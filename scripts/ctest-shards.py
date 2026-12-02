@@ -6,9 +6,10 @@ ctest's own -I Start,End,Stride takes every shard-th entry whatever it costs, so
 guard-page fuzz cases, the differential spec suites, the hostile budgets) can pile onto one shard and push
 it past the job's cap while another idles. This script assigns by cost instead: longest first, each entry to
 the shard with the least so far (the LPT heuristic), from the seconds a previous run measured
-(scripts/<build>-test-times.txt, one table per sharded build: coverage, asan, tsan, gcc-debug). Every job computes the same partition from the same inputs, so the shards
-are disjoint and together run every test the preset selects; an entry the table does not know yet (a quick
-one, or a new test) costs DEFAULT_SECONDS and still runs, on whichever shard is lightest.
+(scripts/<build>-test-times.txt, one table per sharded build: coverage, asan, tsan, gcc-debug, msvc-x64,
+msvc-arm64). Every job computes the same partition from the same inputs, so the shards are disjoint and
+together run every test the preset selects; an entry the table does not know yet (a quick one, or a new test)
+costs DEFAULT_SECONDS and still runs, on whichever shard is lightest.
 
   shard   reads `ctest --show-only=json-v1` (the preset's selection) and prints the names of shard K of N,
           one per line, for `ctest --tests-from-file`; the shards' predicted minutes go to stderr.
@@ -36,8 +37,9 @@ DEFAULT_SECONDS = 0.05
 # One finished entry in a ctest log: `  12/345 Test  #67: name ....   Passed    1.23 sec`.
 RESULT_LINE = re.compile(r"\d+/\d+ Test +#\d+: (\S+) .*?([0-9]+(?:\.[0-9]+)?) sec")
 
-# The builds whose CI shards are balanced by a table of their own, scripts/<build>-test-times.txt.
-BUILDS = ("coverage", "asan", "tsan", "gcc-debug")
+# The builds whose CI shards are balanced by a table of their own, scripts/<build>-test-times.txt: msvc-x64 and
+# msvc-arm64 are the Windows MSVC job's debug builds on x64 and on ARM64.
+BUILDS = ("coverage", "asan", "tsan", "gcc-debug", "msvc-x64", "msvc-arm64")
 
 TIMES_HEADER = """\
 # The seconds each ctest entry took under the {build} build, measured by CI (scripts/ctest-shards.py times

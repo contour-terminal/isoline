@@ -1114,30 +1114,48 @@ jobs:
   # each shard builds the tree and runs every shard-th ctest entry (ctest -I).
   # One row per Windows architecture and shard: x64 runs the whole suite, ARM64 (tier 2) the unit label.
   windows-msvc:
-    name: Windows MSVC (shard ${{ matrix.shard }}/2)${{ matrix.platform.suffix }}
-    runs-on: ${{ matrix.platform.runner }}
+    name: Windows MSVC (shard ${{ matrix.shard }}/${{ matrix.shards }})${{ matrix.suffix }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        platform:
-          - { runner: windows-latest, arch: x64, suffix: "", tests: "" }
-          - { runner: windows-11-arm, arch: arm64, suffix: " ARM64", tests: "-L unit" }
-        shard: [1, 2]
+        arch: [x64, arm64]
+        shard: [1, 2, 3, 4, 5, 6]
+        exclude:
+          - { arch: x64, shard: 5 }
+          - { arch: x64, shard: 6 }
+        include:
+          - { arch: x64, runner: windows-latest, suffix: "", tests: "", shards: 4 }
+          - { arch: arm64, runner: windows-11-arm, suffix: " ARM64", tests: "-L unit", shards: 6 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Enter the MSVC developer environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
-          arch: ${{ matrix.platform.arch }}
+          arch: ${{ matrix.arch }}
       - name: Configure
         run: cmake --preset msvc-debug
       - name: Build
         run: cmake --build --preset msvc-debug
+      - name: Pick the shard's tests
+        # The list's path is absolute: with --preset, ctest reads a relative one against the build tree.
+        shell: pwsh
+        run: |
+          ctest --preset msvc-debug --show-only=json-v1 ${{ matrix.tests }} > out/msvc-debug/tests.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -I scripts/ctest-shards.py shard --tests out/msvc-debug/tests.json `
+            --times scripts/msvc-${{ matrix.arch }}-test-times.txt `
+            --shard ${{ matrix.shard }} --shards ${{ matrix.shards }} > $env:SHARD_TESTS
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-Item $env:SHARD_TESTS).Length -eq 0) { exit 1 }
+        env:
+          SHARD_TESTS: ${{ github.workspace }}/out/msvc-debug/shard-tests.txt
       - name: Test
-        # The shards are the matrix's rows; ctest -I takes every job-total-th entry from the shard's (quoted:
-        # PowerShell reads a bare comma list as an array).
-        run: ctest --preset msvc-debug -I "${{ matrix.shard }},,2" --output-on-failure --no-tests=error ${{ matrix.platform.tests }}
+        shell: pwsh
+        run: ctest --preset msvc-debug --tests-from-file "$env:SHARD_TESTS" --output-on-failure --no-tests=error
+        env:
+          SHARD_TESTS: ${{ github.workspace }}/out/msvc-debug/shard-tests.txt
 
   # The MSVC shards' verdict under the one name the ruleset requires: every shard passed.
   windows-msvc-result:

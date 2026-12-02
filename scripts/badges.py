@@ -119,7 +119,7 @@ def workflowRuns():
 # The jobs that run per platform take their runner from a matrix row (runs-on: ${{ matrix.platform.runner }},
 # or ${{ matrix.runner }} where an include row per architecture adds it): the row of the platform is the evidence.
 LINUX_X64_ROW = r"^          - \{ arch: x64, runner: ubuntu-24\.04, "
-WINDOWS_X64_ROW = r"^          - \{ runner: windows-latest, arch: x64, "
+WINDOWS_X64_ROW = r"^          - \{ arch: x64, runner: windows-latest, "
 
 
 BADGES = (
