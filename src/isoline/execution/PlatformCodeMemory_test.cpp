@@ -801,7 +801,7 @@ TEST_CASE("PlatformCodeMemory.sealedCodeRunsAndIsNotWritable")
         REQUIRE(sealed.has_value());
         CHECK(std::ranges::equal((*sealed)->code(), code));
         CHECK((*sealed)->branchTargets() == BranchTargetState::NotRequested);
-        CHECK(protectionOf((*sealed)->code().data()) == std::optional { expectedProtection });
+        CHECK(protectionOf((*sealed)->code().data()).value_or("unmapped") == expectedProtection);
         (*sealed)->synchronizeThisThread();
         auto const function = reinterpret_cast<isoline::platform::testing::ConstantFunction>(
             reinterpret_cast<std::uintptr_t>((*sealed)->code().subspan(Entry.front()).data()));
@@ -812,7 +812,7 @@ TEST_CASE("PlatformCodeMemory.sealedCodeRunsAndIsNotWritable")
         auto const sealed = (*memory)->seal(SealRequest {});
         REQUIRE(sealed.has_value());
         CHECK((*sealed)->code().empty());
-        CHECK(protectionOf((*sealed)->code().data()) == std::optional { expectedProtection });
+        CHECK(protectionOf((*sealed)->code().data()).value_or("unmapped") == expectedProtection);
     }
     SECTION("unmapped once destroyed")
     {
@@ -820,7 +820,7 @@ TEST_CASE("PlatformCodeMemory.sealedCodeRunsAndIsNotWritable")
         REQUIRE(sealed.has_value());
         auto const* const address = (*sealed)->code().data();
         sealed->reset();
-        CHECK(protectionOf(address) != std::optional { expectedProtection });
+        CHECK(protectionOf(address).value_or("unmapped") != expectedProtection);
     }
     SECTION("the code outlives the code memory, which it keeps")
     {
