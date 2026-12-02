@@ -163,7 +163,7 @@ The published constants (checked against the code by `PublishedLimits.compilerCo
 
 <!-- compiler-constants:begin -->
 - `CompileWeights plain`: 992 bytes per unit, the compile memory a unit of the class reserves, measured on chains of arithmetic, branches, ifs, loops, selects, global accesses, memory.size, table.size and ref.func.
-- `CompileWeights br_table label`: 192 bytes per unit, the compile memory a unit of the class reserves, measured on br_tables of 1'000 labels.
+- `CompileWeights br_table label`: 309 bytes per unit, the compile memory a unit of the class reserves, measured on br_tables of 1'000 labels, and one of 16'384.
 - `CompileWeights declared local`: 24 bytes per unit, the compile memory a unit of the class reserves, measured on 49'000 declared locals.
 - `CompileWeights memory access`: 3585 bytes per unit, the compile memory a unit of the class reserves, measured on loads and stores of a 32-bit, a 64-bit and another memory, and chained loads.
 - `CompileWeights checked arithmetic`: 11274 bytes per unit, the compile memory a unit of the class reserves, measured on trapping and saturating conversions, divisions and remainders.
@@ -198,7 +198,7 @@ and Deterministic alike, Spectre guard on (2026-11-29):
 | Class | Probes | Largest share (bytes per unit) | Weight |
 |---|---|---:|---:|
 | plain | arithmetic, branches, ifs, empty and countdown loops, selects, globals, `memory.size`, `table.size`, `ref.func` | 661 (`ref.func`) | 992 |
-| br_table label | `br_table`s of 1'000 labels | 128 | 192 |
+| br_table label | `br_table`s of 1'000 labels; one of 16'384 labels | 206 (the one of 16'384, 2026-12-02) | 309 |
 | declared local | 49'000 unused `i64` locals | 16 | 24 |
 | memory access | loads and stores of a 32-bit, a 64-bit and another memory; chained loads | 2'384 (chained loads; the plain loads and stores 111, re-measured 2026-11-30) | 3'585 |
 | checked arithmetic | trapping conversions and divisions; remainders and saturating conversions; signed remainders and unsigned divisions | 7'516 (trapping conversions and divisions) | 11'274 |
@@ -208,6 +208,13 @@ and Deterministic alike, Spectre guard on (2026-11-29):
 | bit count | `popcnt`, `clz` and `ctz` without POPCNT, LZCNT and BMI1 | 1'093 | 1'640 |
 | float operation | `f32` and `f64` arithmetic and square roots, minima, maxima and signs; `f32.demote_f64`, `f64.promote_f32`; unsigned conversions to floats | 2'516 (unsigned conversions, Deterministic) | 3'774 |
 | float rounding | `f32` and `f64` `ceil`, `floor`, `trunc` and `nearest` without SSE4.1 | 5'808 (`f32`, Deterministic) | 8'712 |
+
+A `br_table` label is measured on one table of 16'384 labels as well as on runs of narrow ones (2026-12-02):
+a run of narrow tables frees each table's temporaries before the next, so its share is what a label keeps,
+while one wide table holds them all at once (the target list the IR hands the selector, the edge leaders and
+labels, the switch's operand list before the machine function copies it), and its operand storage has just
+outgrown a doubling. That is 206 bytes a label against 129 for the narrow tables, so the weight is calibrated
+from the wide table: under the narrow tables' weight of 192, the wide table overran its reservation.
 
 A loop measured nothing past its units' plain weights, so it is a plain unit. Every probe's result reads the
 values its pieces write, so that no chain of them is dead code the passes remove before it is measured: until

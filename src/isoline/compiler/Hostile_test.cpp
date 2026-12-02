@@ -736,11 +736,11 @@ constexpr auto WideCall = "local.get 2 local.get 2 local.get 2 local.get 2 local
                           "3 local.get 3 local.get 3 "
                           "local.get 3 local.get 3 call $wide local.set 2";
 
-/// A br_table of 1'000 labels, alternating between two blocks.
-[[nodiscard]] std::string wideSwitch()
+/// A br_table of @p count labels (1'000 by default), alternating between two blocks.
+[[nodiscard]] std::string wideSwitch(int count = 1'000)
 {
     auto labels = std::string {};
-    for (auto const label: std::views::iota(0, 1'000))
+    for (auto const label: std::views::iota(0, count))
         labels += label % 2 == 0 ? " 0" : " 1";
     return "block block local.get 0 br_table" + labels + " 0 end end";
 }
@@ -750,6 +750,9 @@ std::vector<WeightProbe> const& weightProbes()
 {
     using isoline::compiler::CompileWeightClass;
     static auto const wideSwitchPiece = wideSwitch();
+    // One table as wide as a power of two: its labels' temporaries are alive at once, where a run of narrow
+    // tables frees each before the next, and its operand list has just outgrown a doubling.
+    static auto const widestSwitchPiece = wideSwitch(16'384);
     static auto const probes = std::vector<WeightProbe> {
         { CompileWeightClass::Plain,
           "arithmetic",
@@ -833,6 +836,7 @@ std::vector<WeightProbe> const& weightProbes()
           "global.get $global i32.const 1 i32.add global.set $global",
           20'000 },
         { CompileWeightClass::SwitchLabel, "br_tables of 1'000 labels", wideSwitchPiece, 100 },
+        { CompileWeightClass::SwitchLabel, "one br_table of 16'384 labels", widestSwitchPiece, 1 },
         { CompileWeightClass::Local, "49'000 unused i64 locals", "", 0, 49'000 },
         { CompileWeightClass::Plain, "empty loops", "loop end", 20'000, 0, ProbeReach::Blocks },
         { CompileWeightClass::Plain,
