@@ -1599,6 +1599,61 @@ TEST_CASE("BoundsChecks.spectreClampKeptInIndexOnly")
     CHECK(optimized.translated->text().contains("[memory=0, offset=4096, span=4]"));
 }
 
+TEST_CASE("BoundsChecks.guardPageAccessesOfOneOffsetShareTheirAddress")
+{
+    // A guard-page guard of the same memory, index and offset as a dominating one at least as wide is the
+    // same address and the same select: it is removed and its access takes that pointer, which is what lets
+    // store forwarding see one address. A proved index check's clampAddress is shared on in its turn; a wider
+    // access keeps a guard of its own, as does another offset (the verifier holds a use to its guard's span).
+    auto const program = Program {
+        .memories = { memoryOf(1) },
+        .steps = { loadOf(8, 4), loadOf(8, 1), loadOf(16, 8), loadOf(16, 4), loadOf(24, 1), loadOf(24, 4) },
+    };
+    SECTION("IndexOnly under the Spectre guard")
+    {
+        auto const optimized = optimize(program.module(), SpectreGuard::Enabled, PassTable, IndexOnlyLayout);
+        CHECK(optimized.countOf(Operation::CheckMemoryIndex) == 1);
+        CHECK(optimized.countOf(Operation::ClampAddress) == 3);
+        CHECK(optimized.counted(PassStatistic::ChecksSharingDominatingAddress) == 2);
+        CHECK(optimized.counted(PassStatistic::IndexChecksProvedByDominator) == 3);
+    }
+    SECTION("IndexOnly without it")
+    {
+        auto const optimized = optimize(program.module(), SpectreGuard::Disabled, PassTable, IndexOnlyLayout);
+        CHECK(optimized.countOf(Operation::CheckMemoryIndex) == 1);
+        CHECK(optimized.countOf(Operation::UnguardedAddress) == 3);
+        CHECK(optimized.counted(PassStatistic::ChecksSharingDominatingAddress) == 2);
+    }
+    SECTION("Elided")
+    {
+        auto const optimized = optimize(program.module(), SpectreGuard::Enabled, PassTable, ElidedLayout);
+        CHECK(optimized.countOf(Operation::UnguardedAddress) == 4);
+        CHECK(optimized.counted(PassStatistic::ChecksSharingDominatingAddress) == 2);
+    }
+    for (auto const layout: { IndexOnlyLayout, ElidedLayout })
+        CHECK(differential(program, layout).count(PassStatistic::ChecksSharingDominatingAddress) == 4);
+}
+
+TEST_CASE("BoundsChecks.guardPageAddressesAreNotSharedAcrossMotionOrMemories")
+{
+    // A grow between two accesses of one offset, or another memory, keeps the second guard: a memory may move
+    // on grow, and another memory's pointer is another address.
+    for (auto const layout: { IndexOnlyLayout, ElidedLayout })
+    {
+        auto const grown =
+            Program { .memories = { memoryOf(1) },
+                      .steps = { loadOf(8, 4), Step { .kind = StepKind::Grow }, loadOf(8, 4) } };
+        auto const optimized = optimize(grown.module(), SpectreGuard::Enabled, PassTable, layout);
+        CHECK(optimized.counted(PassStatistic::ChecksSharingDominatingAddress) == 0);
+        std::ignore = differential(grown, layout);
+        auto const twoMemories = Program { .memories = { memoryOf(1), memoryOf(1) },
+                                           .steps = { loadOf(8, 4, 0), loadOf(8, 4, 1) } };
+        CHECK(optimize(twoMemories.module(), SpectreGuard::Enabled, PassTable, layout)
+                  .counted(PassStatistic::ChecksSharingDominatingAddress)
+              == 0);
+    }
+}
+
 TEST_CASE("BoundsChecks.indexFactPastTheLookupsReadsIsKept")
 {
     // Five memories' checkMemoryIndex at one index, then the first memory's again: the lookup reads the
