@@ -26,6 +26,7 @@
 using isoline::execution::testing::RecurseFrameBytes;
 using isoline::execution::testing::SealedShadowStackCode;
 using isoline::execution::testing::shadowStackCodeOf;
+using isoline::execution::testing::SlotAtExit;
 
 namespace
 {
@@ -85,6 +86,7 @@ TEST_CASE("ShadowStack.gcsRowMatchesTheOracle")
     // The lines the oracle reads as the Decision's text.
     for (auto const expected: { std::string_view { "1f 25 03 d5\tchkfeat x16\tArmGcsSave" },
                                 std::string_view { "70 00 00 37\ttbnz x16, #0, #12\tArmGcsSave" },
+                                std::string_view { "10 01 00 37\ttbnz x16, #0, #32\tArmGcsUnwind" },
                                 std::string_view { "31 25 3b d5\tmrs x17, gcspr_el0\tArmGcsUnwind" },
                                 std::string_view { "31 77 2b d5\tgcspopm x17\tArmGcsUnwind" },
                                 std::string_view { "fc ff ff 17\tb #-16\tArmGcsUnwind" } })
@@ -120,8 +122,8 @@ TEST_CASE("ShadowStack.arm64TrampolineEmitsTheRow")
         std::string_view name;
         std::vector<std::byte> code;
     };
-    auto const rows =
-        std::to_array<Row>({ { .name = "testing::ShadowStackCode", .code = shadowStackCodeOf().code } });
+    auto const rows = std::to_array<Row>(
+        { { .name = "testing::ShadowStackCode", .code = shadowStackCodeOf(SlotAtExit::AsSaved).code } });
     for (auto const& row: rows)
     {
         CAPTURE(row.name);
@@ -144,13 +146,29 @@ TEST_CASE("ShadowStack.gcsSaveIsAHintWithoutGcs", "[arm64]")
     if (isoline::platform::makeSystemShadowStackStatus()->enforcement()
         == isoline::platform::ShadowStackEnforcement::Enforced)
         SKIP("this process runs on GCS: ShadowStack.gcsUnwindBalances covers it");
-    auto const sealed = SealedShadowStackCode { shadowStackCodeOf() };
+    auto const sealed = SealedShadowStackCode { shadowStackCodeOf(SlotAtExit::AsSaved) };
     auto const state = sealed.run(Depth);
     CHECK(state.savedSlot == 0);
     CHECK(state.pointerAfterUnwind == 0);
     CHECK(state.entryStackPointer - state.deepestStackPointer == (Depth + 1) * RecurseFrameBytes);
     // The code runs again alike: nothing of the first run is left behind.
     CHECK(sealed.run(0).savedSlot == 0);
+}
+
+TEST_CASE("ShadowStack.gcsUnwindSkipsAStaleSlotWithoutGcs", "[arm64]")
+{
+    // The slot is not 0 but GCS is off at the exit, as where a host call turned it off after the save: the
+    // unwind asks chkfeat again and skips, never touching gcspr_el0 or gcspopm, which are undefined
+    // (cortex-a53) or trapped where GCS is off. Trusting the slot instead ends the process with SIGILL here.
+    requireArm64();
+    if (isoline::platform::makeSystemShadowStackStatus()->enforcement()
+        == isoline::platform::ShadowStackEnforcement::Enforced)
+        SKIP("this process runs on GCS: the stale slot would be popped to, which is what GCS on means");
+    auto const sealed = SealedShadowStackCode { shadowStackCodeOf(SlotAtExit::Forged) };
+    auto const state = sealed.run(Depth);
+    CHECK(state.savedSlot == state.entryStackPointer);
+    CHECK(state.pointerAfterUnwind == 0);
+    CHECK(state.entryStackPointer - state.deepestStackPointer == (Depth + 1) * RecurseFrameBytes);
 }
 
 TEST_CASE("ShadowStack.gcsUnwindBalances", "[shadow-stack][gcs]")
@@ -160,7 +178,7 @@ TEST_CASE("ShadowStack.gcsUnwindBalances", "[shadow-stack][gcs]")
     // (a mismatch is a GCS fault, SIGSEGV).
     requireArm64();
     isoline::execution::testing::requireShadowStacks();
-    auto const sealed = SealedShadowStackCode { shadowStackCodeOf() };
+    auto const sealed = SealedShadowStackCode { shadowStackCodeOf(SlotAtExit::AsSaved) };
     for (auto const depth: { Depth, uint64_t { 0 }, Depth })
     {
         CAPTURE(depth);

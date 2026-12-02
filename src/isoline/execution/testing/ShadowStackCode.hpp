@@ -44,8 +44,18 @@ struct ShadowStackCode
     uint32_t runOffset = 0;      ///< Where run starts (a call target).
 };
 
+/// What the exit finds in the slot.
+enum class SlotAtExit : uint8_t
+{
+    AsSaved, ///< What the save stored.
+    /// A pointer that is not 0, stored over it before the unwind: GCS as if it went off between the save and
+    /// the trap. The exit then records the slot but never reads gcspr_el0 (pointerAfterUnwind stays 0).
+    Forged,
+};
+
 /// The code, its save and unwind ShadowStackTable's arm64 row's encodings.
-[[nodiscard]] ShadowStackCode shadowStackCodeOf();
+/// @param slot What the exit finds in the slot.
+[[nodiscard]] ShadowStackCode shadowStackCodeOf(SlotAtExit slot);
 
 /// run's signature: run(depth, state).
 using ShadowStackRun = void (*)(uint64_t depth, ShadowStackRunState* state);
