@@ -6,18 +6,18 @@ ctest's own -I Start,End,Stride takes every shard-th entry whatever it costs, so
 guard-page fuzz cases, the differential spec suites, the hostile budgets) can pile onto one shard and push
 it past the job's cap while another idles. This script assigns by cost instead: longest first, each entry to
 the shard with the least so far (the LPT heuristic), from the seconds a previous run measured
-(scripts/coverage-test-times.txt). Every job computes the same partition from the same inputs, so the shards
+(scripts/<build>-test-times.txt, one table per sharded build: coverage, asan). Every job computes the same partition from the same inputs, so the shards
 are disjoint and together run every test the preset selects; an entry the table does not know yet (a quick
 one, or a new test) costs DEFAULT_SECONDS and still runs, on whichever shard is lightest.
 
   shard   reads `ctest --show-only=json-v1` (the preset's selection) and prints the names of shard K of N,
           one per line, for `ctest --tests-from-file`; the shards' predicted minutes go to stderr.
   times   reads ctest logs (a CI job's, timestamps and all) and prints the table of measured seconds, of
-          the entries that took RECORDED_SECONDS or more: rerun it over every shard's log when the suite
-          has grown or a shard's time has drifted from its prediction.
+          the entries that took RECORDED_SECONDS or more, for the named build: rerun it over every shard's
+          log when the suite has grown or a shard's time has drifted from its prediction.
 
 Usage: python3 -I scripts/ctest-shards.py shard --tests <tests.json> --times <times.txt> --shard K --shards N
-       python3 -I scripts/ctest-shards.py times <ctest.log>... > scripts/coverage-test-times.txt
+       python3 -I scripts/ctest-shards.py times --build <build> <ctest.log>... > scripts/<build>-test-times.txt
 """
 
 import argparse
@@ -36,9 +36,12 @@ DEFAULT_SECONDS = 0.05
 # One finished entry in a ctest log: `  12/345 Test  #67: name ....   Passed    1.23 sec`.
 RESULT_LINE = re.compile(r"\d+/\d+ Test +#\d+: (\S+) .*?([0-9]+(?:\.[0-9]+)?) sec")
 
+# The builds whose CI shards are balanced by a table of their own, scripts/<build>-test-times.txt.
+BUILDS = ("coverage", "asan")
+
 TIMES_HEADER = """\
-# The seconds each ctest entry took under the coverage build, measured by CI (scripts/ctest-shards.py times
-# over the shards' logs); scripts/ctest-shards.py shard balances the coverage shards by them. Only the
+# The seconds each ctest entry took under the {build} build, measured by CI (scripts/ctest-shards.py times
+# over the shards' logs); scripts/ctest-shards.py shard balances the {build} shards by them. Only the
 # ratios matter. Entries under a second are left out and cost the script's default, as a new one does.
 """
 
@@ -85,11 +88,12 @@ def measuredTimes(logs):
     return times
 
 
-def formatTimes(times):
-    """The table text for the entries of @p times that took RECORDED_SECONDS or more, slowest first, then by name."""
+def formatTimes(times, build):
+    """The table text of @p build for the entries of @p times that took RECORDED_SECONDS or more, slowest first,
+    then by name."""
     rows = sorted(((name, seconds) for name, seconds in times.items() if seconds >= RECORDED_SECONDS),
                   key=lambda item: (-item[1], item[0]))
-    return TIMES_HEADER + "".join(f"{seconds:.2f} {name}\n" for name, seconds in rows)
+    return TIMES_HEADER.format(build=build) + "".join(f"{seconds:.2f} {name}\n" for name, seconds in rows)
 
 
 def main(argv=None):
@@ -97,10 +101,11 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     shard = commands.add_parser("shard", help="print the names of one shard")
     shard.add_argument("--tests", required=True, help="ctest --show-only=json-v1 output")
-    shard.add_argument("--times", required=True, help="the measured seconds (scripts/coverage-test-times.txt)")
+    shard.add_argument("--times", required=True, help="the measured seconds (scripts/<build>-test-times.txt)")
     shard.add_argument("--shard", type=int, required=True, help="which shard, from 1")
     shard.add_argument("--shards", type=int, required=True, help="how many shards")
     times = commands.add_parser("times", help="print the table of measured seconds from ctest logs")
+    times.add_argument("--build", required=True, choices=BUILDS, help="the build the logs ran")
     times.add_argument("logs", nargs="+", help="ctest logs")
     args = parser.parse_args(argv)
 
@@ -109,7 +114,7 @@ def main(argv=None):
         measured = measuredTimes(logs)
         if not measured:
             raise SystemExit("no finished ctest entries in the logs")
-        sys.stdout.write(formatTimes(measured))
+        sys.stdout.write(formatTimes(measured, args.build))
         return 0
 
     if not 1 <= args.shard <= args.shards:

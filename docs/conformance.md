@@ -119,7 +119,7 @@ comm -3 pinned.txt listed.txt
 ### WASI
 
 Isoline's WASI host interfaces target WASI 0.3, pinned to one tag of its WIT definitions. The core-cpp
-services that will serve them (`core::fs`, `core::net`, `core::http`, vendored from core-cpp v0.24.0)
+services that will serve them (`core::fs`, `core::net`, `core::http`, vendored from core-cpp v0.25.1)
 were mapped function by function against that tag.
 
 | Interface | Repository | Tag | Commit |

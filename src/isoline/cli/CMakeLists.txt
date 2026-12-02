@@ -21,18 +21,31 @@ add_library(isoline_cli STATIC)
 add_library(isoline::cli ALIAS isoline_cli)
 target_sources(isoline_cli
     PRIVATE
+        EngineChoice.cpp
         FileAccess.cpp
         IsolineApp.cpp
+        RunFailures.cpp
+        RunVerb.cpp
+        ToolRuntime.cpp
+        ValueText.cpp
         VerbArguments.cpp
+        VerbSupport.cpp
         Verbs.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
+            EngineChoice.hpp
+            FeatureChoices.hpp
             FileAccess.hpp
             IsolineApp.hpp
+            RunFailures.hpp
+            ToolRuntime.hpp
+            ValueText.hpp
             VerbArguments.hpp
+            VerbSupport.hpp
             Verbs.hpp)
-target_link_libraries(isoline_cli PUBLIC isoline::text isoline::component_text core::cli core::platform)
+# The verbs are coroutines (D13): they read through core::fs, and the tool runs them on a core::net loop.
+target_link_libraries(isoline_cli PUBLIC isoline::text isoline::component_text core::cli core::platform core::async core::fs core::net)
 isoline_apply_target_policy(isoline_cli)
 
 add_executable(isoline main.cpp ${isolineCliEntry} ${isolineCliHost})
@@ -50,13 +63,26 @@ if(ISOLINE_TESTING)
         file(GLOB isolineCliPosixTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/posix/*_test.cpp")
         list(APPEND isolineCliTestSources ${isolineCliPosixTestSources})
     endif()
-    add_executable(isoline_cli_test ${isolineCliTestSources} ${isolineCliHost})
-    target_link_libraries(isoline_cli_test PRIVATE isoline::cli Catch2::Catch2WithMain)
+    # The platform's half of runtime/testing/SmallStackThread.hpp, selected as the unit tests select it: `run`
+    # is tested on a thread of a small stack.
+    if(WIN32)
+        set(isolineCliSmallStackThread "${PROJECT_SOURCE_DIR}/src/isoline/runtime/testing/SmallStackThreadWindows.cpp")
+    else()
+        set(isolineCliSmallStackThread "${PROJECT_SOURCE_DIR}/src/isoline/runtime/testing/SmallStackThreadPosix.cpp")
+    endif()
+    add_executable(isoline_cli_test ${isolineCliTestSources} ${isolineCliHost} "${isolineCliSmallStackThread}")
+    # The file-system test support drives core::fs tasks on this thread, over the native file system or the
+    # in-memory model.
+    target_link_libraries(isoline_cli_test PRIVATE isoline::cli isoline_file_testing core::testing
+                          Catch2::Catch2WithMain)
     # Where SystemFileAccess's tests write their files, under the build tree, and the source tree, whose
     # README.md the exit status table is checked in.
+    # The small thread's stack is the build's host-stack row, as isoline_test's is.
+    get_property(isolineCliSmallStackBytes GLOBAL PROPERTY ISOLINE_SMALL_STACK_BYTES)
     target_compile_definitions(isoline_cli_test PRIVATE
                                ISOLINE_CLI_SCRATCH_DIR="${CMAKE_CURRENT_BINARY_DIR}/scratch"
-                               ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+                               ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+                               ISOLINE_SMALL_STACK_BYTES=${isolineCliSmallStackBytes})
     isoline_apply_target_policy(isoline_cli_test TEST)
     add_test(NAME isoline_cli_test COMMAND isoline_cli_test)
     set_tests_properties(isoline_cli_test PROPERTIES LABELS unit TIMEOUT 120)

@@ -2,8 +2,13 @@
 #include <isoline/cli/FileAccess.hpp>
 
 #include <core/Utf8Path.hpp>
+#include <core/async/Task.hpp>
+#include <core/fs/Descriptor.hpp>
+#include <core/fs/FsError.hpp>
 #include <core/platform/FileSystem.hpp>
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -27,6 +32,21 @@ namespace
     /// The most bytes one read asks a stream for.
     constexpr auto ChunkBytes = std::size_t { 1 } << 16;
 
+    /// How many bytes the next read of a source capped at @p maxBytes asks for, @p held already read:
+    /// a chunk, or what is left up to one byte past the cap, which is enough to tell a source too large.
+    /// Never 0 and never wrapped, @p maxBytes being std::size_t's maximum included.
+    /// @param maxBytes The most bytes the source may hold.
+    /// @param held How many it gave so far, at most @p maxBytes.
+    /// @return The bytes to ask for.
+    [[nodiscard]] constexpr std::size_t nextReadBytes(std::size_t maxBytes, std::size_t held) noexcept
+    {
+        auto const room = maxBytes - held;
+        return room < ChunkBytes ? room + 1 : ChunkBytes;
+    }
+    static_assert(nextReadBytes(SIZE_MAX, 0) == ChunkBytes);
+    static_assert(nextReadBytes(SIZE_MAX, SIZE_MAX - 3) == 4);
+    static_assert(nextReadBytes(5, 5) == 1);
+
     /// The most temporary names a write tries beside its target, should earlier runs have left some.
     constexpr auto TemporaryNameAttempts = 16;
 
@@ -37,6 +57,14 @@ namespace
     {
         return std::unexpected { FileError { .kind = FileErrorKind::Unavailable,
                                              .reason = std::move(reason) } };
+    }
+
+    /// A refusal for a file past its reader's limit.
+    /// @return The FileError.
+    std::unexpected<FileError> tooLarge()
+    {
+        return std::unexpected { FileError { .kind = FileErrorKind::TooLarge,
+                                             .reason = "larger than its limit" } };
     }
 
     /// The path that UTF-8 @p text names.
@@ -50,6 +78,51 @@ namespace
         return std::move(*name);
     }
 
+    /// One row of OpenErrors: what an error opening a file to read means to the tool.
+    struct OpenErrorRow
+    {
+        core::fs::FsErrorCode code; ///< The file system's error.
+        FileErrorKind kind;         ///< What it is to the reader.
+        std::string_view reason;    ///< The phrase for the user.
+    };
+
+    /// The errors opening an input that the tool tells apart; any other is Unavailable, in the file
+    /// system's words. Keyed by the error, a subset of FsErrorCode.
+    constexpr auto OpenErrors = std::to_array<OpenErrorRow>({
+        { .code = core::fs::FsErrorCode::NoEntry,
+          .kind = FileErrorKind::NotFound,
+          .reason = "No such file or directory" },
+        { .code = core::fs::FsErrorCode::Loop,
+          .kind = FileErrorKind::Unavailable,
+          .reason = "Too many levels of symbolic links" },
+        { .code = core::fs::FsErrorCode::IsDirectory,
+          .kind = FileErrorKind::NotARegularFile,
+          .reason = "Is a directory" },
+        { .code = core::fs::FsErrorCode::NotDirectory,
+          .kind = FileErrorKind::Unavailable,
+          .reason = "Not a directory" },
+    });
+
+    /// What an error opening an input is to the reader.
+    /// @param code The file system's error.
+    /// @param words How the file system says it, for an error OpenErrors has no row for.
+    /// @return Its OpenErrors row's FileError, or Unavailable in @p words.
+    std::unexpected<FileError> openFailure(core::fs::FsErrorCode code, std::string words)
+    {
+        auto const row = std::ranges::find(OpenErrors, code, &OpenErrorRow::code);
+        if (row == OpenErrors.end())
+            return unavailable(std::move(words));
+        return std::unexpected { FileError { .kind = row->kind, .reason = std::string { row->reason } } };
+    }
+
+    /// What an error opening an input is to the reader.
+    /// @param error The file system's error.
+    /// @return Its OpenErrors row's FileError, or Unavailable in the file system's words.
+    std::unexpected<FileError> openFailure(core::fs::FsError const& error)
+    {
+        return openFailure(error.code, error.toString());
+    }
+
     /// Reads @p stream to its end, refusing it once it holds more than @p maxBytes: at most @p maxBytes + 1
     /// bytes are read, into a vector grown by doubling (IFileAccess::read).
     /// @param stream The stream.
@@ -60,16 +133,13 @@ namespace
         auto bytes = std::vector<std::byte> {};
         while (stream.good())
         {
-            // One byte past the limit is enough to tell a stream too large.
-            auto const room = maxBytes - bytes.size();
-            auto const wanted = room < ChunkBytes ? room + 1 : ChunkBytes;
+            auto const wanted = nextReadBytes(maxBytes, bytes.size());
             auto const start = bytes.size();
             bytes.resize(start + wanted);
             stream.read(reinterpret_cast<char*>(bytes.data() + start), static_cast<std::streamsize>(wanted));
             bytes.resize(start + static_cast<std::size_t>(stream.gcount()));
             if (bytes.size() > maxBytes)
-                return std::unexpected { FileError { .kind = FileErrorKind::TooLarge,
-                                                     .reason = "larger than its limit" } };
+                return tooLarge();
         }
         // A read that ends at the end of the stream sets failbit with eofbit; one that fails sets
         // badbit, or failbit alone.
@@ -192,24 +262,46 @@ namespace
     }
 } // namespace
 
-std::expected<std::vector<std::byte>, FileError> SystemFileAccess::read(std::string_view path,
-                                                                        std::size_t maxBytes)
+core::async::Task<std::expected<std::vector<std::byte>, FileError>> SystemFileAccess::read(
+    std::string path, std::size_t maxBytes)
 {
+    using Result = std::expected<std::vector<std::byte>, FileError>;
     if (path == StandardStreamPath)
-        return readBounded(_streams.input, maxBytes);
-    return nameOf(path).and_then(
-        [&](std::filesystem::path const& name) -> std::expected<std::vector<std::byte>, FileError> {
-            // A directory opens for reading on POSIX, and libc++ then reads it as an empty stream rather
-            // than failing. This asks by name, not of the opened stream (which cannot say), and is only
-            // about the message: a file swapped for a directory in between reads as empty, the input's own
-            // author's race.
-            if (_fileSystem.isDirectory(name))
-                return unavailable("Is a directory");
-            auto stream = _fileSystem.openRead(name);
-            if (!stream)
-                return unavailable(stream.error());
-            return readBounded(**stream, maxBytes);
-        });
+        co_return readBounded(_streams.input, maxBytes);
+    auto const name = nameOf(path);
+    if (!name)
+        co_return std::unexpected { name.error() }; // uncovered(non-utf8-path)
+    // The user named the path, so the host resolves it and follows its links, the file's own included;
+    // every decision is on the handle. The open never waits, so a FIFO is refused here, not hung on.
+    auto file = co_await _descriptors.openHostFile(*name, core::fs::OpenFlags::None);
+    if (!file)
+        co_return Result { openFailure(file.error()) };
+    auto const stat = co_await (*file)->stat();
+    if (!stat)
+        co_return Result { unavailable(stat.error().toString()) };
+    if (stat->type == core::fs::DescriptorType::Directory)
+        co_return Result { openFailure(core::fs::FsErrorCode::IsDirectory, {}) };
+    if (stat->type != core::fs::DescriptorType::RegularFile)
+        co_return Result { std::unexpected {
+            FileError { .kind = FileErrorKind::NotARegularFile, .reason = "not a regular file" } } };
+    if (stat->size > maxBytes)
+        co_return Result { tooLarge() };
+    // The size is what the handle said; a file that grows meanwhile is still read no further than one
+    // byte past the limit.
+    auto bytes = std::vector<std::byte> {};
+    bytes.reserve(static_cast<std::size_t>(stat->size));
+    while (true)
+    {
+        auto const wanted = nextReadBytes(maxBytes, bytes.size());
+        auto chunk = co_await (*file)->read(wanted, bytes.size());
+        if (!chunk)
+            co_return Result { unavailable(chunk.error().toString()) };
+        bytes.insert(bytes.end(), chunk->bytes.begin(), chunk->bytes.end());
+        if (bytes.size() > maxBytes)
+            co_return Result { tooLarge() };
+        if (chunk->end == core::fs::StreamEnd::Reached || chunk->bytes.empty())
+            co_return Result { std::move(bytes) };
+    }
 }
 
 std::expected<void, FileError> SystemFileAccess::write(std::string_view path,
@@ -274,12 +366,11 @@ bool SystemFileAccess::isTerminal(std::string_view path) const
 
 bool SystemFileAccess::isSameFile(std::string_view first, std::string_view second) const
 {
-    if (first == StandardStreamPath || second == StandardStreamPath)
-        return false;
+    // A standard stream is no file, and text that names no path (not UTF-8, on Windows alone) names none.
     auto const firstName = nameOf(first);
     auto const secondName = nameOf(second);
-    if (!firstName || !secondName)
-        return false; // uncovered(non-utf8-path)
+    if (first == StandardStreamPath || second == StandardStreamPath || !firstName || !secondName)
+        return false;
     // Two existing files are the same when they are one file, through a link or not. core-cpp's
     // FileSystem has no such query, so this asks std::filesystem, of the host's files.
     auto error = std::error_code {};

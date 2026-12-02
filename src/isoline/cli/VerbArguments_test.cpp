@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -12,14 +13,21 @@ using isoline::cli::parseVerbArguments;
 using isoline::cli::VerbArguments;
 using isoline::cli::verbOperand;
 using isoline::cli::VerbOption;
+using isoline::cli::VerbSyntax;
 
 namespace
 {
 
+/// The options of `compile`.
+constexpr auto CompileOptions = std::to_array<VerbOption>({ VerbOption::Output, VerbOption::Features });
+
+/// The syntax of `compile`.
+constexpr auto Compile = VerbSyntax { .verb = "compile", .options = CompileOptions };
+
 /// The arguments of `compile <tokens>`, which must parse.
 VerbArguments parsed(std::vector<std::string_view> const& tokens)
 {
-    auto arguments = parseVerbArguments("compile", tokens);
+    auto arguments = parseVerbArguments(Compile, tokens);
     INFO((arguments.has_value() ? std::string {} : arguments.error()));
     REQUIRE(arguments.has_value());
     return std::move(*arguments);
@@ -28,7 +36,7 @@ VerbArguments parsed(std::vector<std::string_view> const& tokens)
 /// What is wrong with `compile <tokens>`, which must not parse.
 std::string refused(std::vector<std::string_view> const& tokens)
 {
-    auto const arguments = parseVerbArguments("compile", tokens);
+    auto const arguments = parseVerbArguments(Compile, tokens);
     REQUIRE_FALSE(arguments.has_value());
     return arguments.error();
 }
@@ -54,10 +62,11 @@ TEST_CASE("VerbArguments.optionsAroundTheInput")
 
 TEST_CASE("VerbArguments.emptyIsGiven")
 {
-    // An empty value is given, not "not given": --output= and --features= are refused by the verb.
-    auto const empty = parsed({ "a.wat", "--output=", "--features=" });
+    // An empty value is given, not "not given": --output= is refused by the verb, and --features= as a
+    // value outside its choices.
+    auto const empty = parsed({ "a.wat", "--output=" });
     CHECK(empty.option(VerbOption::Output) == "");
-    CHECK(empty.option(VerbOption::Features) == "");
+    CHECK(refused({ "a.wat", "-o", "a.wasm", "--features=" }) == "unknown feature set '' (all, wasm3)");
     CHECK(parsed({ "--output=", "a.wat" }).option(VerbOption::Output) == "");
     CHECK_FALSE(parsed({ "a.wat" }).option(VerbOption::Output).has_value());
 }
@@ -84,7 +93,7 @@ TEST_CASE("VerbArguments.endOfOptions")
         auto const bare = parsed({ "o", "a.wasm", "a.wat" });
         CHECK(bare.input == "a.wat");
         CHECK(bare.option(VerbOption::Output) == "a.wasm");
-        CHECK(verbOperand().helpText.contains("(o, output, features) follows --"));
+        CHECK(verbOperand(Compile).helpText.contains("(o, output, features) follows --"));
     }
     SECTION("a -- that is an option's value ends nothing")
     {
@@ -105,4 +114,49 @@ TEST_CASE("VerbArguments.refused")
     CHECK(refused({ "a.wat", "--unknown" }).starts_with("Unknown option"));
     CHECK(refused({ "a.wat", "b.wat" }).starts_with("Unexpected argument \"b.wat\""));
     CHECK(refused({ "a.wat", "-o" }).starts_with("Option \"output\" expects a value"));
+    // After the input a bare option name is no option, as it is before it.
+    CHECK(refused({ "a.wat", "features", "wasm3" }) == "Unexpected argument \"features\" after the input.");
+    CHECK(refused({ "a.wat", "-o", "x", "o", "y" }) == "Unexpected argument \"o\" after the input.");
+    // An unknown one-letter option after the input is refused, not taken to want the next token.
+    CHECK(refused({ "a.wat", "-x" }).starts_with("Unknown option"));
+    CHECK(refused({ "a.wat", "-x", "b.wat" }).starts_with("Unknown option"));
+}
+
+TEST_CASE("VerbArguments.valueAfterTheInput")
+{
+    // A value option after the input takes the next token as its value, however it is spelled.
+    CHECK(parsed({ "a.wat", "-o", "-x" }).option(VerbOption::Output) == "-x");
+    CHECK(parsed({ "a.wat", "--output", "--", "--features", "all" }).option(VerbOption::Features) == "all");
+    CHECK(parsed({ "a.wat", "--output=y", "--features=all" }).option(VerbOption::Output) == "y");
+}
+
+TEST_CASE("VerbArguments.operandOfAVerbWithoutOptions")
+{
+    auto const operand = verbOperand(VerbSyntax { .verb = "plain", .options = {} });
+    CHECK(operand.helpText == "The input; - is standard input. An input named like an option () follows --.");
+}
+
+TEST_CASE("VerbArguments.unknownOptionLeavesTheNextToken")
+{
+    // parseVerbArguments() refuses an unknown option before anything after it, so the split is asked
+    // directly: only a value option of the verb takes the next token, an unknown one leaves it a
+    // trailing argument (or, spelled like an option, the next option).
+    using isoline::cli::detail::splitVerbTail;
+    auto const split = [](std::vector<std::string_view> const& rest) {
+        return splitVerbTail(Compile, rest);
+    };
+    auto const unknown = split({ "-x", "b.wat" });
+    CHECK(unknown.options == std::vector<std::string_view> { "-x" });
+    CHECK(unknown.trailing == std::vector<std::string_view> { "b.wat" });
+    auto const unknownLong = split({ "--unknown", "b.wat" });
+    CHECK(unknownLong.options == std::vector<std::string_view> { "--unknown" });
+    CHECK(unknownLong.trailing == std::vector<std::string_view> { "b.wat" });
+    // A -- after an unknown option still ends the options: it was nobody's value.
+    auto const ended = split({ "-x", "--", "-o", "y" });
+    CHECK(ended.options == std::vector<std::string_view> { "-x" });
+    CHECK(ended.trailing == std::vector<std::string_view> { "-o", "y" });
+    // A known value option takes the same token.
+    auto const known = split({ "-o", "b.wat" });
+    CHECK(known.options == std::vector<std::string_view> { "-o", "b.wat" });
+    CHECK(known.trailing.empty());
 }

@@ -26,19 +26,70 @@ env:
   GCC_VERSION: "14"
 
 jobs:
-  # The suite under ASan takes over two hours serially, past any job's cap, so it runs as shards: each builds
-  # the tree and runs every shard-th ctest entry (ctest -I), which spreads the long hostile, cancellation and
-  # differential entries over them: by the durations of 2026-11-30 (85 minutes of tests) 31, 28, 10 and 16
-  # minutes, before the build's half hour. The third, the lightest, runs clang-tidy too, which doubles its
-  # build. A shard must end well within the cap; when one nears it, add a shard rather than raise the cap.
+  # The suite under ASan takes over three hours serially, past any job's cap, so it runs as shards: each builds
+  # the tree and runs its share of the ctest entries, by measured cost as the coverage shards are
+  # (scripts/ctest-shards.py over scripts/asan-test-times.txt, 193 minutes of tests serially on 2026-12-02),
+  # about 39 minutes a shard after a build of 20 to 36. ctest -I's every N-th entry left them at 44 to 70
+  # minutes, and the shard that ran clang-tidy too, whose build took 75, past the 120-minute cap. clang-tidy
+  # is a job of its own (linux-clang-tidy). A shard must end well within the cap; when one nears it,
+  # regenerate the table, then add a shard.
   linux-clang-asan:
-    name: Linux Clang (ASan + UBSan, shard ${{ matrix.shard }}/4${{ matrix.shard == 3 && ', clang-tidy' || '' }})
+    name: Linux Clang (ASan + UBSan, shard ${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
+        uses: ./.github/actions/install-llvm
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: ninja-build
+      - name: Configure
+        run: >
+          cmake --preset clang-asan
+          -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
+          -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
+          -DISOLINE_CLANG_TIDY=OFF
+          -DISOLINE_FETCH_DEPS=ON
+      - name: Build
+        run: cmake --build --preset clang-asan
+      - name: Pick the shard's tests
+        # The list's path is absolute: with --preset, ctest reads a relative one against the build tree.
+        run: |
+          ctest --preset clang-asan --show-only=json-v1 > out/clang-asan/tests.json
+          python3 -I scripts/ctest-shards.py shard --tests out/clang-asan/tests.json \
+            --times scripts/asan-test-times.txt \
+            --shard ${{ matrix.shard }} --shards ${{ strategy.job-total }} > "$SHARD_TESTS"
+          test -s "$SHARD_TESTS"
+        env:
+          SHARD_TESTS: ${{ github.workspace }}/out/clang-asan/shard-tests.txt
+      - name: Test
+        # The JUnit reports, one per shard, written into the build tree, are the spec-tests badge's input
+        # (scripts/badges.py).
+        run: >
+          ctest --preset clang-asan --tests-from-file "$SHARD_TESTS" --output-on-failure --no-tests=error
+          --output-junit ctest-junit-${{ matrix.shard }}.xml
+        env:
+          SHARD_TESTS: ${{ github.workspace }}/out/clang-asan/shard-tests.txt
+      - name: Upload the test report
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: asan-ctest-junit-${{ matrix.shard }}
+          path: out/clang-asan/ctest-junit-${{ matrix.shard }}.xml
+          retention-days: 7
+
+  # The clang-tidy gate: the ASan build with every first-party source checked as it compiles, and the entries
+  # that exist only with clang-tidy (the C headers'). It took a test shard's build from 20 minutes to 75
+  # (2026-12-02), so it runs beside the shards instead.
+  linux-clang-tidy:
+    name: Linux Clang (clang-tidy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
@@ -51,37 +102,27 @@ jobs:
           cmake --preset clang-asan
           -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
           -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
-          -DISOLINE_CLANG_TIDY=${{ matrix.shard == 3 && 'ON' || 'OFF' }}
+          -DISOLINE_CLANG_TIDY=ON
           -DISOLINE_CLANG_TIDY_EXE="/usr/bin/clang-tidy-$LLVM_VERSION"
           -DISOLINE_FETCH_DEPS=ON
       - name: Build
         run: cmake --build --preset clang-asan
-      - name: Test
-        # The JUnit reports, one per shard, written into the build tree, are the spec-tests badge's input
-        # (scripts/badges.py).
-        run: >
-          ctest --preset clang-asan -I ${{ matrix.shard }},,4 --output-on-failure
-          --output-junit ctest-junit-${{ matrix.shard }}.xml
-      - name: Upload the test report
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: asan-ctest-junit-${{ matrix.shard }}
-          path: out/clang-asan/ctest-junit-${{ matrix.shard }}.xml
-          retention-days: 7
+      - name: Test the C headers under clang-tidy
+        run: ctest --preset clang-asan -R '^clang-tidy-' --output-on-failure --no-tests=error
 
-  # The ASan shards' verdict under the one name the ruleset requires: every shard passed.
+  # The ASan shards' and clang-tidy's verdict under the one name the ruleset requires: every one passed.
   linux-clang-asan-result:
     name: Linux Clang (ASan + UBSan, clang-tidy)
     if: ${{ !cancelled() }}
-    needs: [linux-clang-asan]
+    needs: [linux-clang-asan, linux-clang-tidy]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Check that every shard passed
         env:
           SHARDS: ${{ needs.linux-clang-asan.result }}
-        run: test "$SHARDS" = success
+          TIDY: ${{ needs.linux-clang-tidy.result }}
+        run: test "$SHARDS" = success && test "$TIDY" = success
 
   # Sharded as the ASan job is: the unit label under TSan takes over an hour and a half serially.
   linux-clang-tsan:
@@ -282,7 +323,7 @@ jobs:
   # The suite under coverage, sharded: each shard builds the tree, runs its share of the ctest entries and hands
   # on its profiles merged into one; the first shard hands on the instrumented binaries too. The report job builds
   # nothing: it holds the shards' profiles, over those binaries, to the ratchet, as a local run does.
-  # The build runs no clang-tidy: the ASan job's third shard is the tidy gate, and here it doubled each shard's
+  # The build runs no clang-tidy: linux-clang-tidy is the tidy gate, and here it doubled each shard's
   # build (47 minutes where the untidied ASan shards of the same run took 20, 2026-12-02; 90 on a slow runner).
   # The shares are by measured cost, not ctest -I's every N-th entry, which piled the guard-page fuzz and
   # differential entries onto one shard: scripts/ctest-shards.py splits the preset's selection longest first by
@@ -1016,7 +1057,7 @@ jobs:
   badges:
     name: Badges
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
-    needs: [linux-clang-asan, linux-clang-tsan, linux-clang-coverage]
+    needs: [linux-clang-asan-result, linux-clang-tsan, linux-clang-coverage]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -1041,14 +1082,15 @@ jobs:
       - name: Write the badges' JSON
         env:
           # The sanitizer jobs, every shard of each (a sharded job has no one test step to read): a build or
-          # clang-tidy failure counts as theirs.
-          ASAN_RESULT: ${{ needs.linux-clang-asan.result }}
+          # clang-tidy failure counts as theirs, the ASan shards' through their verdict with clang-tidy's.
+          ASAN_RESULT: ${{ needs.linux-clang-asan-result.result }}
           TSAN_RESULT: ${{ needs.linux-clang-tsan.result }}
           COVERAGE_RESULT: ${{ needs.linux-clang-coverage.result }}
         run: >
           python3 -I scripts/badges.py json badges
           --spec-junit inputs/asan/ctest-junit-1.xml --spec-junit inputs/asan/ctest-junit-2.xml
           --spec-junit inputs/asan/ctest-junit-3.xml --spec-junit inputs/asan/ctest-junit-4.xml
+          --spec-junit inputs/asan/ctest-junit-5.xml
           --coverage-totals inputs/coverage/coverage-totals.json
           --job "asan=$ASAN_RESULT" --job "tsan=$TSAN_RESULT" --job "coverage=$COVERAGE_RESULT"
       - name: Publish to the badges branch

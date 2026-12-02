@@ -26,6 +26,12 @@ add_library(fixture_core_cli INTERFACE)
 add_library(core::cli ALIAS fixture_core_cli)
 add_library(fixture_core_platform INTERFACE)
 add_library(core::platform ALIAS fixture_core_platform)
+add_library(fixture_core_async INTERFACE)
+add_library(core::async ALIAS fixture_core_async)
+add_library(fixture_core_fs INTERFACE)
+add_library(core::fs ALIAS fixture_core_fs)
+add_library(fixture_core_net INTERFACE)
+add_library(core::net ALIAS fixture_core_net)
 
 if(ISOLINE_FIXTURE_OVERRIDE MATCHES "^(interface-option|c-parent)$")
     # A usage requirement of a library Isoline links.

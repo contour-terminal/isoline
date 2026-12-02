@@ -7,6 +7,33 @@ release may break the API; every break is listed under **Breaking** with a migra
 release tag `vX.Y.Z` equals the version in `project(core-cpp VERSION X.Y.Z)`, and the release
 workflow refuses one without a section here.
 
+## [0.25.1] - 2026-11-30
+
+### Fixed
+
+- **An owner-only directory created on macOS is never replaced under a concurrent opener.** A staged
+  `CreationAccess::OwnerOnly` directory reached its final name by `renameat` over an empty placeholder, so a second
+  process or thread that opened the name in between held the placeholder, which the rename then unlinked: nothing
+  could be created in it (`NoEntry`). macOS now moves it with `renameatx_np(RENAME_EXCL)`, which needs no
+  placeholder. FreeBSD has no such rename and keeps the placeholder, with that window.
+
+## [0.25.0] - 2026-11-30
+
+### Breaking
+
+- **`IDescriptorFileSystem` has a new pure virtual, `openHostFile(std::filesystem::path, OpenFlags)`**
+  ([#109](https://github.com/contour-terminal/core-cpp/issues/109)). Migration: an implementation outside
+  core-cpp, a test double included, overrides it (a decorator forwards it). Consumers grepped (contour, endo,
+  fastcached, Lightweight): none implements `IDescriptorFileSystem`; Isoline's test doubles do.
+
+### Added
+
+- **`IDescriptorFileSystem::openHostFile(path, open)`**: opens a file a tool's user named by an ambient path,
+  following every link on it (absolute targets included) and needing only search access on the way. The open
+  never waits (POSIX `O_NONBLOCK`, cleared for a regular file; Windows shares read, write and delete), and
+  every decision is the caller's, on the handle. `open` is `None` or `Directory`; anything else is `Invalid`
+  (`checkHostOpenFlags()`). The in-memory model resolves the path from its root.
+
 ## [0.24.0] - 2026-11-28
 
 ### Breaking

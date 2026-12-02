@@ -135,6 +135,14 @@ struct Swept
     uint64_t interval = DefaultInterruptionInterval;
     /// The modes the passes and the IR verifier sweep it in; the phases after them sweep Production only.
     std::span<ExecutionMode const> modes = Modes;
+    /// What the shape and the interval are divided by: the shape built at 1/divisor its size, its polls
+    /// asking every interval/divisor steps. A walk's steps grow with the shape, so it asks as many questions,
+    /// at the same points of its walks, as the shape at full size does at the full interval, and each run
+    /// costs 1/divisor as much; walks of a fixed length ask more, never fewer.
+    uint32_t divisor = 1;
+
+    /// The steps between two questions at the divisor.
+    [[nodiscard]] uint64_t pollInterval() const noexcept { return interval / divisor; }
 };
 
 /// Runs @p phase once uncancelled, then once per one of its last questions (@p swept's) answered Stop: each
@@ -143,11 +151,11 @@ struct Swept
 uint64_t sweepLast(std::function<Outcome(IInterruption const&)> const& phase, Swept const& swept)
 {
     auto const questions = swept.questions;
-    auto const [outcome, asked] = stoppedAt(phase, MaximumQuestions, swept.interval);
+    auto const [outcome, asked] = stoppedAt(phase, MaximumQuestions, swept.pollInterval());
     REQUIRE(outcome == Outcome::Finished);
     for (auto const continues: std::views::iota(asked - std::min(asked, questions), asked))
     {
-        auto const [stopped, stoppedAsked] = stoppedAt(phase, continues, swept.interval);
+        auto const [stopped, stoppedAsked] = stoppedAt(phase, continues, swept.pollInterval());
         INFO("stopped at question " << continues + 1 << " of " << asked);
         CHECK(stopped == Outcome::Cancelled);
         CHECK(stoppedAsked == continues + 1);
@@ -166,6 +174,7 @@ uint64_t sweepLast(std::function<Outcome(IInterruption const&)> const& phase, Sw
 /// @return The questions the finishing run asked; the questions swept when the sweep ended before it.
 uint64_t sweep(std::function<Outcome(IInterruption const&)> const& phase, Swept swept = {})
 {
+    REQUIRE(swept.interval % swept.divisor == 0);
     if (swept.end == SweptEnd::Last)
         return sweepLast(phase, swept);
     auto const questions = swept.questions;
@@ -176,7 +185,7 @@ uint64_t sweep(std::function<Outcome(IInterruption const&)> const& phase, Swept 
          std::views::iota(uint64_t { 0 }, questions)
              | std::views::filter([&](uint64_t at) { return at % stride == 0 || at + 1 == questions; }))
     {
-        auto const [outcome, asked] = stoppedAt(phase, continues, swept.interval);
+        auto const [outcome, asked] = stoppedAt(phase, continues, swept.pollInterval());
         INFO("stopped at question " << continues + 1);
         REQUIRE(outcome != Outcome::Refused);
         if (outcome != Outcome::Finished)
@@ -184,7 +193,7 @@ uint64_t sweep(std::function<Outcome(IInterruption const&)> const& phase, Swept 
         CHECK(asked <= continues);
         if (asked != 0 && (asked - 1) % stride != 0)
         {
-            auto const [last, lastAsked] = stoppedAt(phase, asked - 1, swept.interval);
+            auto const [last, lastAsked] = stoppedAt(phase, asked - 1, swept.pollInterval());
             INFO("stopped at its last question, " << asked);
             CHECK(last == Outcome::Cancelled);
             CHECK(lastAsked == asked);
@@ -226,14 +235,28 @@ struct PhaseSweep
     return phases;
 }
 
-/// Every phase of a large shape: each swept as by default, the passes in Production only. Each of their
-/// runs translates and optimizes the shape whole again, so that both modes took a large shape's passes
-/// past 160 s under ASan; the countdown's walks they add are swept at every step, in both modes, by
-/// "every pass's work".
+/// What an allocation sweep divides a large shape and its interval by (Swept::divisor). Each of its runs
+/// selects the shape again and allocates it up to the Stop: at full size the sweep took 654 s under ASan
+/// locally and timed out at 1'200 in CI (2026-12-02); divided by 32, it asks the same questions, in the same
+/// walks, in 38 s.
+constexpr auto AllocationDivisor = uint32_t { 32 };
+
+/// An allocation sweep of a large shape: @p swept, divided by AllocationDivisor.
+[[nodiscard]] PhaseSweep allocationOfALargeShape(Swept swept = {})
+{
+    swept.divisor = AllocationDivisor;
+    return { .phase = Phase::Allocation, .swept = swept };
+}
+
+/// Every phase of a large shape: each swept as by default, the passes in Production only, allocation
+/// divided (allocationOfALargeShape()). Each of the passes' runs translates and optimizes the shape whole
+/// again, so that both modes took a large shape's passes past 160 s under ASan; the countdown's walks they
+/// add are swept at every step, in both modes, by "every pass's work".
 [[nodiscard]] std::vector<PhaseSweep> everyPhaseOfALargeShape()
 {
     auto phases = everyPhase();
     std::ranges::find(phases, Phase::Optimization, &PhaseSweep::phase)->swept.modes = ProductionOnly;
+    *std::ranges::find(phases, Phase::Allocation, &PhaseSweep::phase) = allocationOfALargeShape();
     return phases;
 }
 
@@ -242,9 +265,10 @@ struct PhaseSweep
 /// whose walks it is there for, and the allocation of one whose walks come first only its first questions.
 struct Shape
 {
-    std::string_view name;               ///< What it is.
-    std::function<ModuleBuilder()> make; ///< Its module.
-    std::vector<PhaseSweep> phases;      ///< The phases it is swept through, each with its questions.
+    std::string_view name; ///< What it is.
+    /// Its module, at 1/divisor its size (Swept::divisor); a shape that cannot shrink takes 1 only.
+    std::function<ModuleBuilder(uint32_t divisor)> make;
+    std::vector<PhaseSweep> phases; ///< The phases it is swept through, each with its questions.
 };
 
 /// @p count repetitions of @p piece.
@@ -350,6 +374,13 @@ struct Shape
     return oneFunction(values, std::move(body));
 }
 
+/// @p count at 1/@p divisor, rounded down: a shape's size at the divisor of its sweep (Swept::divisor).
+[[nodiscard]] uint32_t divided(uint32_t count, uint32_t divisor)
+{
+    REQUIRE(count >= divisor);
+    return count / divisor;
+}
+
 /// The shapes: each puts its work, and so its questions, in other walks of the phases. A walk that counts a
 /// unit at a time is stopped in only once it takes an interval (65'536 units) on its own.
 [[nodiscard]] std::vector<Shape> shapes()
@@ -358,37 +389,46 @@ struct Shape
     return {
         // One block of 24'000 additions: the instruction walks.
         { "a long block",
-          [] { return oneFunction(0, repeated({ 0x20, 0x00, 0x20, 0x00, 0x6A, 0x21, 0x00 }, 24'000)); },
+          [](uint32_t divisor) {
+              return oneFunction(
+                  0, repeated({ 0x20, 0x00, 0x20, 0x00, 0x6A, 0x21, 0x00 }, divided(24'000, divisor)));
+          },
           every },
         // One block of 70'000 additions: an interval of instructions in each of the allocator's walks over
-        // them, the read of the facts included. Its 116 questions are swept at every fourth, as each of them
-        // allocates the whole block again.
+        // them, the read of the facts included.
         { "a longer block",
-          [] { return oneFunction(0, repeated({ 0x20, 0x00, 0x20, 0x00, 0x6A, 0x21, 0x00 }, 70'000)); },
-          { { .phase = Phase::Allocation,
-              .swept = Swept { .stride = std::max(uint64_t { 4 }, SweepStride) } } } },
+          [](uint32_t divisor) {
+              return oneFunction(
+                  0, repeated({ 0x20, 0x00, 0x20, 0x00, 0x6A, 0x21, 0x00 }, divided(70'000, divisor)));
+          },
+          { allocationOfALargeShape() } },
         // 8'000 ifs in a row: blocks and edges.
         { "many ifs",
-          [] {
+          [](uint32_t divisor) {
               return oneFunction(
                   0,
                   repeated({ 0x20, 0x00, 0x04, 0x40, 0x20, 0x00, 0x41, 0x01, 0x6A, 0x21, 0x00, 0x0B },
-                           8'000));
+                           divided(8'000, divisor)));
           },
           every },
         // 35'000 loops in a row, each its own back-edge: the walks a block or a loop member at a time (the
         // dominator tree's, the loop nesting's, the layout's; Liveness.stopsAtEveryQuestion has liveness's).
-        // They come first in an allocation, whose sweep stops at only the first 40 of its 96 questions.
+        // They come first in an allocation, whose sweep stops at only its first 40 questions.
         { "many loops",
-          [] { return oneFunction(0, repeated({ 0x03, 0x40, 0x20, 0x00, 0x0D, 0x00, 0x0B }, 35'000)); },
-          { { .phase = Phase::Allocation, .swept = Swept { .end = SweptEnd::First, .questions = 40 } },
+          [](uint32_t divisor) {
+              return oneFunction(
+                  0, repeated({ 0x03, 0x40, 0x20, 0x00, 0x0D, 0x00, 0x0B }, divided(35'000, divisor)));
+          },
+          { allocationOfALargeShape(Swept { .end = SweptEnd::First, .questions = 40 }),
             { .phase = Phase::Encoding } } },
         // One br_table of 65'000 labels to two targets in turn: a switch's targets and its jump table.
         { "a wide br_table",
-          [] {
-              auto body =
-                  Bytes { 0x02, 0x40, 0x02, 0x40, 0x20, 0x00, 0x0E, 0xE8, 0xFB, 0x03 }; // 65'000 labels
-              auto const labels = repeated({ 0x00, 0x01 }, 32'500);
+          [](uint32_t divisor) {
+              auto const pairs = divided(32'500, divisor);
+              auto body = Bytes { 0x02, 0x40, 0x02, 0x40, 0x20, 0x00, 0x0E }; // br_table of 2 × pairs labels
+              auto const count = isoline::binary::testing::encodeU32(2 * pairs);
+              body.insert(body.end(), count.begin(), count.end());
+              auto const labels = repeated({ 0x00, 0x01 }, pairs);
               body.insert(body.end(), labels.begin(), labels.end());
               body.insert(body.end(), { 0x00, 0x0B, 0x0B });
               return oneFunction(0, std::move(body));
@@ -396,11 +436,12 @@ struct Shape
           every },
         // 8'000 calls of a function of (i32) -> (i32): the fixed copies and clobbers around each call.
         { "many calls",
-          [] {
+          [](uint32_t divisor) {
               auto builder = ModuleBuilder {};
               builder.type(FuncType { .params = { I32 }, .results = {} });
               builder.type(FuncType { .params = { I32 }, .results = { I32 } });
-              builder.function(0, {}, repeated({ 0x20, 0x00, 0x10, 0x01, 0x21, 0x00 }, 8'000));
+              builder.function(
+                  0, {}, repeated({ 0x20, 0x00, 0x10, 0x01, 0x21, 0x00 }, divided(8'000, divisor)));
               builder.function(1, {}, { 0x20, 0x00 });
               return builder;
           },
@@ -408,26 +449,34 @@ struct Shape
         // 2'000 loops, each swapping 8 pairs of 16 live locals before its back-edge: the edge moves and
         // their parallel moves. The allocator coalesces the moves between one loop and the next (partner
         // hints), so it takes 2'000 for the encoding's to pass a poll interval.
-        { "many loops of swaps", [] { return loopsOfSwaps(2'000); }, every },
+        { "many loops of swaps",
+          [](uint32_t divisor) { return loopsOfSwaps(divided(2'000, divisor)); },
+          every },
         // 6'000 such loops: their parallel moves' sequentialization, a move at a time, past an interval of
         // its own (96'000 moves), so that a question lands in it whatever the walks before it count. It comes
         // last in an allocation, whose sweep stops at only its last 8 questions.
         { "more loops of swaps",
-          [] { return loopsOfSwaps(6'000); },
-          { { .phase = Phase::Allocation, .swept = Swept { .end = SweptEnd::Last, .questions = 8 } } } },
+          [](uint32_t divisor) { return loopsOfSwaps(divided(6'000, divisor)); },
+          { allocationOfALargeShape(Swept { .end = SweptEnd::Last, .questions = 8 }) } },
         // 512 values live across 256 ifs: 262'144 live-in entries, each of liveness's walks over them and the
         // gap moves' count of them by block past an interval of its own.
-        { "values across ifs", [] { return valuesAcrossIfs(512, 256); }, { { .phase = Phase::Allocation } } },
+        // Divided, it keeps its values and takes fewer ifs: its entries shrink with the divisor, as its
+        // interval does.
+        { "values across ifs",
+          [](uint32_t divisor) { return valuesAcrossIfs(512, divided(256, divisor)); },
+          { allocationOfALargeShape() } },
         // 4 values read after each of 2 calls: those waiting in their slots across the calls are reloaded
         // around each read, the gap moves' refill check of each reload. Its polls ask at every step.
         { "reads between calls",
-          [] { return readsBetweenCalls(4, 2); },
+          [](uint32_t divisor) { return readsBetweenCalls(divided(4, divisor), 2); },
           { { .phase = Phase::Allocation, .swept = Swept { .interval = 1 } } } },
         // 3'000 loads and stores: the memory walks.
         { "memory accesses",
-          [] {
-              auto builder = oneFunction(
-                  0, repeated({ 0x20, 0x00, 0x20, 0x00, 0x28, 0x02, 0x00, 0x36, 0x02, 0x00 }, 3'000));
+          [](uint32_t divisor) {
+              auto builder =
+                  oneFunction(0,
+                              repeated({ 0x20, 0x00, 0x20, 0x00, 0x28, 0x02, 0x00, 0x36, 0x02, 0x00 },
+                                       divided(3'000, divisor)));
               builder.memory(Limits { .min = 1, .max = std::nullopt });
               return builder;
           },
@@ -438,7 +487,7 @@ struct Shape
         // parameters every edge passes the same value), an if on a constant. Its polls ask at every step,
         // in every phase, so that every walk is stopped in, whichever unit of it a question lands on.
         { "every pass's work",
-          [] {
+          [](uint32_t divisor) {
               auto builder = oneFunction(
                   2,
                   repeated({ 0x41, 0x02, 0x41, 0x03, 0x6A, 0x1A,                     // (2 + 3) dropped
@@ -449,14 +498,17 @@ struct Shape
                              0x03, 0x40, 0x20, 0x00, 0x41, 0x01, 0x6B, 0x22, 0x00,   // loop: p = p - 1
                              0x0D, 0x00, 0x0B,                                       //   while p
                              0x41, 0x00, 0x04, 0x40, 0x20, 0x02, 0x21, 0x01, 0x0B }, // if 0: l1 = l2
-                           1));
+                           divided(1, divisor)));
               builder.memory(Limits { .min = 1, .max = std::nullopt });
               return builder;
           },
           everyPhase(Swept { .interval = 1 }) },
         // 70'000 unsigned divisions: a trap path each, the encoder's out-of-line paths past an interval.
         { "many divisions",
-          [] { return oneFunction(0, repeated({ 0x20, 0x00, 0x20, 0x00, 0x6E, 0x21, 0x00 }, 70'000)); },
+          [](uint32_t divisor) {
+              return oneFunction(
+                  0, repeated({ 0x20, 0x00, 0x20, 0x00, 0x6E, 0x21, 0x00 }, divided(70'000, divisor)));
+          },
           { { .phase = Phase::Encoding } } },
     };
 }
@@ -498,7 +550,7 @@ TEST_CASE("CompileCancellation.stopsThePassesAtEveryQuestion")
             auto const config = CompileConfig { descriptionOf(options), mode, options.spectre };
             auto const questions = sweep(
                 [&](IInterruption const& interruption) {
-                    auto const translated = translateOf(shape.make(), options.translation);
+                    auto const translated = translateOf(shape.make(swept.divisor), options.translation);
                     REQUIRE(translated->function.has_value());
                     auto const minimums = isoline::compiler::optimization::memoryMinimumBytesOf(
                         *translated->module, translated->memory);
@@ -522,7 +574,7 @@ TEST_CASE("CompileCancellation.stopsTheVerifierAtEveryQuestion")
         for (auto const mode: swept.modes)
         {
             INFO(shape.name << (mode == ExecutionMode::Deterministic ? ", deterministic" : ", production"));
-            auto const translated = translateOf(shape.make(), optionsIn(mode).translation);
+            auto const translated = translateOf(shape.make(swept.divisor), optionsIn(mode).translation);
             REQUIRE(translated->function.has_value());
             auto const minimums = isoline::compiler::optimization::memoryMinimumBytesOf(*translated->module,
                                                                                         translated->memory);
@@ -545,7 +597,7 @@ TEST_CASE("CompileCancellation.stopsSelectionAtEveryQuestion")
     {
         INFO(shape.name);
         auto const options = SelectionOptions {};
-        auto const translated = translateOf(shape.make(), options.translation);
+        auto const translated = translateOf(shape.make(swept.divisor), options.translation);
         REQUIRE(translated->function.has_value());
         auto const target = isoline::compiler::x86_64::X64Target::create(descriptionOf(options));
         REQUIRE(target.has_value());
@@ -576,7 +628,7 @@ TEST_CASE("CompileCancellation.stopsAllocationAtEveryQuestion")
     {
         INFO(shape.name);
         auto const options = SelectionOptions {};
-        auto const translated = translateOf(shape.make(), options.translation);
+        auto const translated = translateOf(shape.make(swept.divisor), options.translation);
         REQUIRE(translated->function.has_value());
         auto const target = isoline::compiler::x86_64::X64Target::create(descriptionOf(options));
         REQUIRE(target.has_value());
@@ -609,7 +661,7 @@ TEST_CASE("CompileCancellation.stopsEncodingAtEveryQuestion")
     for (auto const& [shape, swept]: shapesOf(Phase::Encoding))
     {
         INFO(shape.name);
-        auto const selected = selectOf(shape.make(), SelectionOptions {});
+        auto const selected = selectOf(shape.make(swept.divisor), SelectionOptions {});
         auto& memory = selected->translated->memory;
         auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
         auto const frame =
