@@ -1712,10 +1712,12 @@ namespace
                 switch (row.emitter.kind)
                 {
                     case EmitterKind::CheckMemoryIndex:
-                        define(index, checkMemoryIndex32(_writer, check));
+                        defineAddress(index, checkMemoryIndex32(_writer, check));
                         break;
-                    case EmitterKind::ClampAddress: define(index, clampAddress32(_writer, check)); break;
-                    default: define(index, unguardedAddress32(_writer, check)); break;
+                    case EmitterKind::ClampAddress:
+                        defineAddress(index, clampAddress32(_writer, check));
+                        break;
+                    default: defineAddress(index, unguardedAddress32(_writer, check)); break;
                 }
             }
                 return;

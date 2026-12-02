@@ -1599,7 +1599,7 @@ TEST_CASE("Selector.spectreRowsFollowStrategy")
             CHECK(selected->statistics.hitsOf(elided ? SelectionRowId::UnguardedAddress
                                                      : SelectionRowId::CheckMemoryIndex)
                   == 1);
-            CHECK(std::ranges::contains(names, std::string_view { "Cmovcc64RR" })
+            CHECK(std::ranges::contains(names, std::string_view { "Cmovcc64RM" })
                   == (!elided && spectre == SpectreGuard::Enabled));
         }
 }

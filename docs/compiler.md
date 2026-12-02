@@ -113,9 +113,12 @@ layouts"): `Explicit` (the check and clamp of explicit mode), `IndexOnly` or `El
 `base + index + offset` against the bound as one address and, under the Spectre guard, clamps that whole
 address with a `cmov` before the access, which then takes no displacement: the offset is never folded after
 the clamp, so a misspeculated access cannot reach past the clamped address (`Lowering.indexOnlyClampsTheWholeAddress`).
-`Elided` emits no check: the 32-bit index is zero-extended, the offset folded into the displacement, and the
-reservation plus the guard covers every such address. Bounds-check elimination reads only `Explicit` checks'
-facts; an index check closes its window.
+`Elided` emits no check: the 32-bit index is zero-extended and folded with the offset into the access's
+addressing mode, `[base + index + offset]`, and the reservation plus the guard covers every such address;
+so does `IndexOnly` without the Spectre guard, which has no select. A dominated index check becomes
+`clampAddress`, and a guard of the very memory, index and offset a dominating guard took shares that guard's
+pointer, which lets store forwarding see one address (`BoundsChecks.guardPageAccessesOfOneOffsetShareTheirAddress`).
+An index check closes a window of explicit checks.
 
 **Fault sites.** Every access left to the guard (`FaultMode::MayFault`) records a `FaultSite` (20 bytes: the
 code offset of the instruction carrying the memory operand, the memory, the trap, and where the step

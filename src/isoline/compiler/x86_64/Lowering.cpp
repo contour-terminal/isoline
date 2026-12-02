@@ -1049,66 +1049,57 @@ GuardedAddress checkMemory64(Writer const& writer, MemoryCheck const& check)
 
 namespace
 {
-    /// The zero-extended index of a guard-page access and its whole effective pointer: what
-    /// checkMemoryIndex32(), clampAddress32() and unguardedAddress32() share. The offset folds into the lea.
-    struct IndexedPointer
-    {
-        VirtualRegister index;   ///< The index, zero-extended.
-        VirtualRegister pointer; ///< base + index + offset.
-    };
-
-    [[nodiscard]] IndexedPointer indexedPointerOf(Writer const& writer, MemoryCheck const& check)
-    {
-        Require(check.offset <= Int32Maximum);
-        auto const index = copyInteger(writer, IntegerWidth::Bits32, check.index);
-        return IndexedPointer { .index = index,
-                                .pointer = effectiveAddress(writer, check.base, index, check.offset) };
-    }
-
-    /// Replaces @p pointer by 0 where @p index is not below @p check's bound, under SpectreGuard::Enabled;
-    /// with @p trap, traps there first.
+    /// Whether a guard-page guard traps where its index is past the end.
     enum class IndexTrap : uint8_t
     {
         None,  ///< Selects only: a dominating check trapped already.
         Traps, ///< Traps OutOfBoundsMemoryAccess where the index is past the end.
     };
 
-    void boundIndex(Writer const& writer,
-                    MemoryCheck const& check,
-                    IndexedPointer const& indexed,
-                    IndexTrap trap)
+    /// What checkMemoryIndex32(), clampAddress32() and unguardedAddress32() share, the index zero-extended.
+    /// Under SpectreGuard::Enabled with a compare: the whole effective pointer base + index + offset by one
+    /// lea, which `cmovae` replaces by 0 where the index is not below the bound, accessed with no index and
+    /// no displacement, so that nothing is added after the select. With no select: [base + index + offset],
+    /// folded into the access.
+    [[nodiscard]] GuardedAddress guardPageAddressOf(Writer const& writer,
+                                                    MemoryCheck const& check,
+                                                    std::optional<IndexTrap> trap)
     {
-        if (check.spectre == SpectreGuard::Disabled && trap == IndexTrap::None)
-            return;
-        auto const zero = check.spectre == SpectreGuard::Enabled
-                              ? std::optional { materializeInteger(writer, IntegerWidth::Bits64, 0) }
-                              : std::nullopt;
-        writer.emit(Mnemonic::Cmp64RR, { writer.use(indexed.index), writer.use(check.bound) });
+        Require(check.offset <= Int32Maximum);
+        auto const index = zeroExtended(writer, check.index);
+        auto const folded = GuardedAddress { .base = check.base,
+                                             .index = index,
+                                             .displacement = static_cast<int64_t>(check.offset) };
+        auto const clamps = trap.has_value() && check.spectre == SpectreGuard::Enabled;
+        if (!clamps && trap != IndexTrap::Traps)
+            return folded;
+        // The pointer is formed before the compare, so that nothing lies between the flags and the select.
+        auto const pointer = clamps
+                                 ? std::optional { effectiveAddress(writer, check.base, index, check.offset) }
+                                 : std::nullopt;
+        writer.emit(Mnemonic::Cmp64RR, { writer.use(index), writer.use(check.bound) });
         if (trap == IndexTrap::Traps)
             trapIf(writer, ConditionCode::AboveOrEqual, TrapCode::OutOfBoundsMemoryAccess);
-        if (zero)
-            conditionalMove(
-                writer, IntegerWidth::Bits64, ConditionCode::AboveOrEqual, indexed.pointer, *zero);
+        if (!pointer)
+            return folded;
+        clampToZero(writer, ConditionCode::AboveOrEqual, *pointer);
+        return GuardedAddress { .base = *pointer };
     }
 } // namespace
 
-VirtualRegister checkMemoryIndex32(Writer const& writer, MemoryCheck const& check)
+GuardedAddress checkMemoryIndex32(Writer const& writer, MemoryCheck const& check)
 {
-    auto const indexed = indexedPointerOf(writer, check);
-    boundIndex(writer, check, indexed, IndexTrap::Traps);
-    return indexed.pointer;
+    return guardPageAddressOf(writer, check, IndexTrap::Traps);
 }
 
-VirtualRegister clampAddress32(Writer const& writer, MemoryCheck const& check)
+GuardedAddress clampAddress32(Writer const& writer, MemoryCheck const& check)
 {
-    auto const indexed = indexedPointerOf(writer, check);
-    boundIndex(writer, check, indexed, IndexTrap::None);
-    return indexed.pointer;
+    return guardPageAddressOf(writer, check, IndexTrap::None);
 }
 
-VirtualRegister unguardedAddress32(Writer const& writer, MemoryCheck const& check)
+GuardedAddress unguardedAddress32(Writer const& writer, MemoryCheck const& check)
 {
-    return indexedPointerOf(writer, check).pointer;
+    return guardPageAddressOf(writer, check, std::nullopt);
 }
 
 VirtualRegister guardAddress(Writer const& writer,
