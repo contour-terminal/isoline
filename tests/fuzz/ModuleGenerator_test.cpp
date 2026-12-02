@@ -830,7 +830,9 @@ TEST_CASE("ModuleGenerator.canonicalizesBeforeEverySink")
 TEST_CASE("ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows")
 {
     // Canonicalizing at the sinks alone leaves a load feeding a float operation: lane 2's modules select
-    // x86-64's memory-operand float rows, which canonicalizing every float made would never reach.
+    // x86-64's memory-operand float rows, which canonicalizing every float made would never reach. Compiling
+    // is the cost, so the case stops at the first seed by which every row was selected (the first few dozen
+    // reach them all); Seeds bounds the search, so a generator that stops reaching a row still fails.
     using compiler::x86_64::SelectionRowId;
     constexpr auto Rows = std::to_array<SelectionRowId>({
         SelectionRowId::F32AddMemory,
@@ -845,8 +847,14 @@ TEST_CASE("ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows")
     constexpr auto Seeds = uint32_t { 2'000 };
     auto const target = countingTarget();
     auto const limits = GeneratorLimits { .nans = fuzz::NanPolicy::Canonicalize };
+    auto const everyRowSelected = [&] {
+        return std::ranges::all_of(Rows,
+                                   [&](SelectionRowId row) { return target->statistics().hitsOf(row) > 0; });
+    };
     for (auto const index: std::views::iota(uint32_t { 0 }, Seeds))
     {
+        if (everyRowSelected())
+            break;
         auto const module = generateModule(entropyOf(index), limits, GeneratorMode::Compiled);
         auto const validated = loaded(module, index);
         auto arena = runtime::CountingArena { uint64_t { 256 } << 20, *std::pmr::new_delete_resource() };

@@ -2,7 +2,6 @@
 # over the shards' logs); scripts/ctest-shards.py shard balances the asan shards by them. Only the
 # ratios matter. Entries under a second are left out and cost the script's default, as a new one does.
 662.58 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops
-646.37 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows
 408.12 isoline_differential_test.spec-seeds.0
 392.63 isoline_benchmark_javascript_test
 344.63 isoline_hostile.eachWeightClassStaysWithinItsWeight.runtime_stub_call
