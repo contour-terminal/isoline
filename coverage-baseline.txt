@@ -716,6 +716,18 @@ exclude src/isoline/api/Engine.cpp prepare-out-of-memory std::bad_alloc while pr
 # adopted), which only a malformed SealStepTable row could reach, and SealStepTable's static_assert (isWellFormed())
 # refuses every such row at compile time, so neither seal() nor a contract case can take them. No line or branch lost
 # its coverage.
+#
+# P7's final review (Task 20) measured the four entries the rebase onto master f55d3cea0 had resolved to the lower side
+# of each conflict rather than measured: src/isoline/api/Store.cpp back to 100.00 lines (branches 95.23, master's),
+# compiler/intermediate/Verifier.cpp to 99.76 / 96.28 (master 99.74 / 96.18) and compiler/machine/CodeBuffer.cpp to
+# 78.22 branches (master 77.90; the merged tree measures above Task 4's 75.45 above, which the conflict kept).
+# compiler/CompileConfig.hpp stays below master's 100.00 in branches, at 85.71 (6 of 7): P7 gave its
+# constructor a Require (a layout exactly in guard mode, well-formed there), whose failing side only
+# Contract.CompileConfig.explicitModeHasNoLayout takes, ending its process before it writes a profile.
+# The final review's Engine::Engine() check that a guard-mode handler reads the host target's registers lowered
+# src/isoline/api/Engine.cpp's branches from 85.33 to 82.75 (72 of 87): its failing side, which only
+# Contract.Engine.faultHandlerReadsTheHostTargetsRegisters takes, in a process that writes no profile, and the
+# no-backend side of its condition, which the x86-64 coverage host never takes. No line or branch lost its coverage.
 exclude src/isoline/c/Error.cpp immortal-error-lifetime the immortal error's holder: constinit, so its constructor runs at compile time, and its destructor, which destroys nothing, runs at exit after the profile is written
 exclude src/isoline/cli/FileAccess.cpp non-utf8-path a path that core::pathFromUtf8 refuses: only Windows refuses one (text that is not UTF-8), and the coverage run is Linux's; SystemFileAccess.files covers it under wine
 exclude src/isoline/cli/RunFailures.cpp exhaustive-switch storeReason()'s fall-through after a switch whose every case returns; -Wswitch makes a new StoreError without a case a build error
@@ -872,7 +884,7 @@ src/isoline/api/Imports.cpp                               100.00 90.00
 src/isoline/api/Imports.hpp                               100.00 -
 src/isoline/api/Module.cpp                                100.00 91.89
 src/isoline/api/Module.hpp                                100.00 -
-src/isoline/api/Store.cpp                                 99.50 95.23
+src/isoline/api/Store.cpp                                 100.00 95.23
 src/isoline/api/Store.hpp                                 100.00 100.00
 src/isoline/binary/BodyUnits.hpp                          100.00 -
 src/isoline/binary/BranchHints.cpp                        100.00 100.00
@@ -930,7 +942,7 @@ src/isoline/compiler/CodeDump.cpp                         100.00 96.61
 src/isoline/compiler/CodeDump.hpp                         100.00 -
 src/isoline/compiler/CodeMap.cpp                          100.00 88.05
 src/isoline/compiler/CodeMap.hpp                          100.00 -
-src/isoline/compiler/CompileConfig.hpp                    100.00 80.00
+src/isoline/compiler/CompileConfig.hpp                    100.00 85.71
 src/isoline/compiler/CompileError.cpp                     100.00 91.66
 src/isoline/compiler/CompileError.hpp                     100.00 -
 src/isoline/compiler/CompileLimits.hpp                    100.00 -
@@ -959,11 +971,11 @@ src/isoline/compiler/intermediate/MemoryStretches.hpp     100.00 -
 src/isoline/compiler/intermediate/Operation.hpp           97.26 93.75
 src/isoline/compiler/intermediate/PolledGrowth.hpp        100.00 90.00
 src/isoline/compiler/intermediate/Printer.cpp             100.00 95.23
-src/isoline/compiler/intermediate/Verifier.cpp            99.74 96.04
+src/isoline/compiler/intermediate/Verifier.cpp            99.76 96.28
 src/isoline/compiler/intermediate/Verifier.hpp            100.00 100.00
 src/isoline/compiler/machine/CallingConvention.cpp        99.23 89.47
 src/isoline/compiler/machine/CallingConvention.hpp        100.00 -
-src/isoline/compiler/machine/CodeBuffer.cpp               100.00 75.45
+src/isoline/compiler/machine/CodeBuffer.cpp               100.00 78.22
 src/isoline/compiler/machine/CodeBuffer.hpp               100.00 80.95
 src/isoline/compiler/machine/ConstantDivision.hpp         97.56 90.00
 src/isoline/compiler/machine/FaultSiteLocation.hpp        100.00 -
