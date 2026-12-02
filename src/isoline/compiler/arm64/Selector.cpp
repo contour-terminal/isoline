@@ -29,6 +29,7 @@
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/TruncationBounds.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
+#include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -746,7 +747,7 @@ namespace
                               == runtime::PollSite::FunctionEntry;
             };
             // The translator emits the entry poll and the frame charge in the entry block only.
-            Require(_blockOf[index] == 0);
+            ISOLINE_INVARIANT(_blockOf[index] == 0);
             auto const& instructions = _function.block(BlockId { 0 }).instructions;
             auto const position = _position[index];
             if (_function.instruction(index).operation == Operation::PollStored)
@@ -1114,6 +1115,7 @@ namespace
                 case EmitterKind::CompareBranch:
                 case EmitterKind::LoadContext:
                 case EmitterKind::StoreContext:
+                case EmitterKind::TrapCountdown:
                 case EmitterKind::Poll:
                 case EmitterKind::PollStored:
                 case EmitterKind::EntryPoll:
@@ -1196,7 +1198,7 @@ namespace
         [[nodiscard]] uint32_t foldedAt(uint32_t index, std::size_t position) const noexcept
         {
             auto const definition = definitionOf(operandsOf(index)[position]);
-            Require(definition.has_value() && _coverage[*definition] == Coverage::Folded);
+            ISOLINE_INVARIANT(definition.has_value() && _coverage[*definition] == Coverage::Folded);
             return *definition;
         }
 
@@ -1839,6 +1841,14 @@ namespace
             case EmitterKind::StoreContext: {
                 auto const& context = ContextValueTable[immediatesOf(index)[0]];
                 Require(context.state.has_value()); // only the countdown is stored
+                _writer.emit(Mnemonic::StrX, { use(operands[0]), stateAt(*context.state) });
+            }
+                return;
+            case EmitterKind::TrapCountdown: {
+                // The countdown the block's trap sites after it store as they trap (Operations.def), stored
+                // here once: the state then holds it at each of them.
+                auto const& context =
+                    ContextValueTable[std::to_underlying(intermediate::ContextValue::StepCountdown)];
                 _writer.emit(Mnemonic::StrX, { use(operands[0]), stateAt(*context.state) });
             }
                 return;

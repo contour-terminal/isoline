@@ -105,6 +105,8 @@ enum class EmitterKind : uint8_t
     CompareSelect,    ///< The folded comparison's flags, then a conditional select by type.
     LoadContext,      ///< A context value: the step countdown, memory 0's base or bound.
     StoreContext,     ///< The step countdown stored.
+    TrapCountdown,    ///< The step countdown stored for the block's trap sites after it: on arm64, before
+                      ///< them, as StoreContext does, rather than on each one's trap path as x86-64 does.
     Poll,             ///< Pseudo::Poll on the countdown's copy, which it defines.
     PollStored,       ///< Pseudo::PollStored.
     EntryPoll,        ///< The FunctionEntry poll, run by the prologue: Pseudo::Entry's.
@@ -314,6 +316,10 @@ inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
 
 /// How many selection rows there are.
 inline constexpr auto SelectionRowCount = SelectionTable.size();
+
+/// The last SelectionRowId enumerator, as SelectionTable counts them. C++23 cannot tell it from the enum's
+/// last enumerator, as both come from Selection.def; a reflection check compares the two.
+inline constexpr auto LastSelectionRowId = static_cast<SelectionRowId>(SelectionRowCount - 1);
 
 static_assert(SelectionRowCount == SelectionDefinitionRows
                   && SelectionRowCount - 1

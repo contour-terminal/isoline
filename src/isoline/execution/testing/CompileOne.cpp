@@ -93,6 +93,10 @@ namespace
         {
             return _inner->unallocatedClobbers();
         }
+        [[nodiscard]] bool copiesRegister(uint16_t machineOpcode) const noexcept override
+        {
+            return _inner->copiesRegister(machineOpcode);
+        }
         [[nodiscard]] std::span<compiler::machine::OperandConstraint const> constraints(
             uint16_t machineOpcode) const override
         {

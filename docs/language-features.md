@@ -309,7 +309,9 @@ that a refused commit is undone (`runtime/ReservedMemoryAllocator.cpp`);
 `shuffle()`'s lane is a check of an installed header (`numerics/SimdLanes.hpp`). The compiled engine's
 sources (`compiler/`, `execution/`, and its additions to `runtime/Store.cpp`) were migrated the same way:
 84 of their checks are contracts, 46 of them entry checks (the `Function`, `MachineFunction` and
-`DominatorTree` accessors, the pool narrowings, `Store::bindDispatch()`'s four among them). In all, 336
+`DominatorTree` accessors, the pool narrowings, `Store::bindDispatch()`'s four among them). arm64's backend (P6,
+`compiler/arm64/`) was spelled the same way: 12 of its checks are contracts, 3 of them entry checks, and its
+other 89 keep `Require()` in 68 functions, most of which emit into a buffer and so allocate. In all, 336
 checks in 225 functions keep `Require()`, as do the 41 of the installed headers. The `noexcept` accessors behind installed declarations, `Engine::Engine`, `StoreLink::owner()`,
 `Function::type()` and `Tag::type()`, also carry their entry check on the declaration ("Declaration
 contracts", above).
@@ -724,6 +726,18 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/x86_64/Encoder.cpp`: `Names`, indexed by EncodeError, no row struct; local to describe(), the messages it returns
 - `compiler/x86_64/Instructions.hpp`: `table`, the working copy of a consteval spread that becomes MnemonicConstraintTable
 - `compiler/x86_64/Selector.hpp`: `ranges`, the working copy of a consteval spread that becomes RowsByOperation
+- `compiler/arm64/Encoder.cpp`: `Names`, indexed by EncodeError, no row struct; local to describe(), the messages it returns
+- `compiler/arm64/EncodingSamples.cpp`: `FieldSampleTable`, keyed by Field, a subset: the immediate fields' sampled values, which only the file's sample generator reads
+- `compiler/arm64/Expansion.cpp`: `SlotAccessTable`, keyed by RegisterClass; its rows name the spill slot's load and store, which only the file's expansions emit
+- `compiler/arm64/Lowering.cpp`: `OverflowCheckFormTable`, indexed by OperandWidth; its rows name the overflow check's forms only the file's lowering emits
+- `compiler/arm64/LoweringFrame.cpp`: `SaveFormTable`, keyed by RegisterClass; its rows name the saves and restores only the file's frame lowering emits
+- `compiler/arm64/LoweringMemory.cpp`: `SubjectTrapCodes`, a set of TrapCode, searched by it, no row struct: the traps whose subject is the guarded index
+- `compiler/arm64/Selector.cpp`: `ContextValueTable`, indexed by ContextValue; its rows say where the selector's loadContext and storeContext find each value
+- `compiler/arm64/Selector.cpp`: `CountFormTable`, indexed by OperandWidth; its rows name the bit-count forms only the selector emits
+- `compiler/arm64/Selector.cpp`: `ZeroTestFormTable`, indexed by OperandWidth; its rows name the cbz and cbnz forms only the selector emits
+- `compiler/arm64/Selector.cpp`: `SelectFormTable`, indexed by the IR Type of a select's result; its rows name the csel or fcsel only the selector emits
+- `compiler/arm64/Selector.hpp`: `ranges`, the working copy of a constexpr grouping that becomes rowsByOperation()'s result
+- `compiler/arm64/Target.cpp`: `RegisterCopies`, a set of Mnemonic, not indexed by it: the forms only Arm64Target::copiesRegister() reads
 - `execution/RuntimeStubs.cpp`: `addresses`, indexed by RuntimeStub; the stubs' entry addresses, which only a run-time initializer can take
 - `interpreter/Interpreter.cpp`: `Runners`, indexed by Dispatch, no row struct; the file's own runner functions
 - `interpreter/Lowering.cpp`: `RefusalFailures`, indexed by ArenaRefusalReason, no row struct; the LoweringFailure only the file's lowering reports

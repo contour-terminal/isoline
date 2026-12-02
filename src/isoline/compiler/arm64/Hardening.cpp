@@ -4,7 +4,7 @@
 #include <core/Assert.hpp>
 
 #include <algorithm>
-#include <cstring>
+#include <cstdint>
 #include <memory_resource>
 #include <ranges>
 #include <vector>
@@ -26,15 +26,6 @@ namespace
             case IndirectTarget::JumpTableTarget: return PadAccepts::Jumps;
         }
         return PadAccepts::Calls; // uncovered(target-without-case)
-    }
-
-    /// The word of @p code at @p offset (Require: within it).
-    [[nodiscard]] uint32_t wordAt(std::span<std::byte const> code, std::size_t offset)
-    {
-        Require(offset % 4 == 0 && offset + 4 <= code.size());
-        auto word = uint32_t { 0 };
-        std::memcpy(&word, code.data() + offset, sizeof(word));
-        return word;
     }
 
     /// The instruction signing scheme @p signing places at @p site; none where it places nothing.
@@ -77,7 +68,7 @@ std::expected<void, HardeningFailure> verifyLandingPads(
     auto const sign = signingFormAt(row.signing, HardeningSite::CallTarget);
     for (auto const& [offset, kind]: targets)
     {
-        auto const word = wordAt(code, offset);
+        auto const word = codeWordAt(code, offset);
         auto const branch = branchOf(kind);
         if (row.pads == LandingPads::Bti)
         {
@@ -98,13 +89,13 @@ std::expected<void, HardeningFailure> verifyLandingPads(
         return {};
     for (auto const word: std::views::iota(std::size_t { 0 }, code.size() / 4))
         if (auto const offset = word * 4;
-            wordAt(code, offset) == wordOf(Mnemonic::Ret)
-            && (offset == 0 || wordAt(code, offset - 4) != wordOf(*authenticate)))
+            codeWordAt(code, offset) == wordOf(Mnemonic::Ret)
+            && (offset == 0 || codeWordAt(code, offset - 4) != wordOf(*authenticate)))
             return fail(HardeningError::UnsignedReturn, offset);
     // A label at a ret: the branch to it skips the autiasp before it. A label at the code's end binds no
     // word.
     for (auto const label: labels)
-        if (label < code.size() && wordAt(code, label) == wordOf(Mnemonic::Ret))
+        if (label < code.size() && codeWordAt(code, label) == wordOf(Mnemonic::Ret))
             return fail(HardeningError::UnsignedReturn, label);
     return {};
 }

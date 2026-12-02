@@ -226,8 +226,8 @@ TEST_CASE("CodeDump.assemblyDecodesEveryInstruction")
         (block $c (block $b (block $a (br_table $a $b $c (local.get 0)))
           (return (i32.const 10))) (return (i32.const 20))) (i32.const 30)))
     )");
-    auto const config =
-        isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Production, {});
+    auto const config = isoline::execution::testing::configFor(
+        isoline::compiler::machine::Architecture::X64, isoline::runtime::ExecutionMode::Production, {});
     auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
     REQUIRE(target.has_value());
     auto arena = isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
@@ -276,24 +276,26 @@ TEST_CASE("CodeDump.aTargetPastTheCodeHasNoRegion")
     // A function of one jmp whose target lies past the code: its offset is named, no region.
     using isoline::compiler::CodeRegion;
     using isoline::compiler::CodeRegionKind;
-    auto const code = isoline::compiler::CompiledCode { .config = isoline::execution::testing::hostConfig(
-                                                            isoline::runtime::ExecutionMode::Production, {}),
-                                                        .code = codeOf("e9 00 01 00 00"),
-                                                        .codeBytes = 5,
-                                                        .functionOffsets = { 0 },
-                                                        .adapterOffsets = { 5 },
-                                                        .trampolineOffset = 5,
-                                                        .trapExitOffset = 5,
-                                                        .frameCosts = {},
-                                                        .hostScratchValues = {},
-                                                        .adapterAreaBytes = {},
-                                                        .dataRanges = {},
-                                                        .faultSites = {},
-                                                        .frames = {},
-                                                        .unwindRecords = {},
-                                                        .callTargets = {},
-                                                        .unwindTableOffset = 0,
-                                                        .unwindTableBytes = 0 };
+    auto const code = isoline::compiler::CompiledCode {
+        .config = isoline::execution::testing::configFor(
+            isoline::compiler::machine::Architecture::X64, isoline::runtime::ExecutionMode::Production, {}),
+        .code = codeOf("e9 00 01 00 00"),
+        .codeBytes = 5,
+        .functionOffsets = { 0 },
+        .adapterOffsets = { 5 },
+        .trampolineOffset = 5,
+        .trapExitOffset = 5,
+        .frameCosts = {},
+        .hostScratchValues = {},
+        .adapterAreaBytes = {},
+        .dataRanges = {},
+        .faultSites = {},
+        .frames = {},
+        .unwindRecords = {},
+        .callTargets = {},
+        .unwindTableOffset = 0,
+        .unwindTableBytes = 0
+    };
     auto const map = std::vector { CodeRegion {
         .kind = CodeRegionKind::Function, .functionIndex = 0, .name = "f", .offset = 0, .size = 5 } };
     auto const text = isoline::compiler::dumpText(
@@ -359,8 +361,10 @@ constexpr auto DataRunsPerFunction = uint32_t { 8 };
 {
     constexpr auto FunctionBytes = 5 + (4 * DataRunsPerFunction); // call rel32, then the .longs
     auto result = ManyFunctions {
-        .code = isoline::compiler::CompiledCode { .config = isoline::execution::testing::hostConfig(
-                                                      isoline::runtime::ExecutionMode::Production, {}),
+        .code = isoline::compiler::CompiledCode { .config = isoline::execution::testing::configFor(
+                                                      isoline::compiler::machine::Architecture::X64,
+                                                      isoline::runtime::ExecutionMode::Production,
+                                                      {}),
                                                   .code = {},
                                                   .codeBytes = 0,
                                                   .functionOffsets = {},

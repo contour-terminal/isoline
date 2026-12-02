@@ -480,7 +480,6 @@ constexpr auto HostileShapes = std::array {
 /// Limits whose artifact cap no shape reaches: what a measurement of the compile memory compiles under.
 [[nodiscard]] CompileConfig uncapped(CompileConfig config)
 {
-    auto config = hostileConfig(mode, {});
     config.limits.artifactBytesFloor = isoline::compiler::MaxModuleCodeBytes;
     config.limits.artifactBytesCeiling = isoline::compiler::MaxModuleCodeBytes;
     return config;
@@ -752,9 +751,6 @@ TEST_CASE("Hostile.liveInEntriesStayWithinTheReservation.pastAPowerOfTwo.Determi
 {
     checkLiveInEntries(PastAPowerOfTwoLiveIns, ExecutionMode::Deterministic);
 }
-
-} // namespace
-
 
 namespace
 {

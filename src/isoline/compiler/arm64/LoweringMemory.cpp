@@ -15,6 +15,7 @@
 
 #include <isoline/compiler/arm64/Immediates.hpp>
 #include <isoline/compiler/arm64/Lowering.hpp>
+#include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Store.hpp>
 
 namespace isoline::compiler::arm64
@@ -225,7 +226,7 @@ LoadForm const& loadFormOf(intermediate::Type type, uint8_t size, intermediate::
     auto const form = std::ranges::find_if(LoadFormTable, [&](LoadForm const& candidate) {
         return candidate.type == type && candidate.size == size && candidate.extension == extension;
     });
-    Require(form != LoadFormTable.end());
+    ISOLINE_INVARIANT(form != LoadFormTable.end());
     return *form;
 }
 
@@ -234,7 +235,7 @@ StoreForm const& storeFormOf(intermediate::Type type, uint8_t size) noexcept
     auto const form = std::ranges::find_if(StoreFormTable, [&](StoreForm const& candidate) {
         return candidate.type == type && candidate.size == size;
     });
-    Require(form != StoreFormTable.end());
+    ISOLINE_INVARIANT(form != StoreFormTable.end());
     return *form;
 }
 

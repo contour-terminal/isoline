@@ -444,7 +444,7 @@ inline constexpr auto ConventionTable = std::to_array<machine::ConventionRow con
 });
 
 /// x86-64's last convention: ConventionTable holds WasmInternal through it (the ones after it are arm64's).
-inline constexpr auto X64LastConvention = machine::Convention::Windows64;
+inline constexpr auto X64LastConvention = machine::Convention::Safepoint;
 
 static_assert(
     [] {

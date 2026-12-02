@@ -13,6 +13,7 @@
 #include <utility>
 
 #include <isoline/compiler/arm64/Immediates.hpp>
+#include <isoline/meta/Check.hpp>
 
 namespace isoline::compiler::arm64
 {
@@ -98,7 +99,7 @@ namespace
 
 FloatWidth floatWidthOf(intermediate::Type type) noexcept
 {
-    Require(type == intermediate::Type::F32 || type == intermediate::Type::F64);
+    ISOLINE_PRECONDITION(type == intermediate::Type::F32 || type == intermediate::Type::F64);
     return type == intermediate::Type::F32 ? FloatWidth::Single : FloatWidth::Double;
 }
 

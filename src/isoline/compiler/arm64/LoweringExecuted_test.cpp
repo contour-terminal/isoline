@@ -14,7 +14,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <expected>
 #include <format>
 #include <future>
@@ -87,8 +86,6 @@ constexpr auto Deterministic = isoline::runtime::ExecutionMode::Deterministic;
 /// How compiled() compiles, beyond Deterministic code for arm64.
 struct CompileChoices
 {
-    /// The compile's artifact cap per module byte (CompileLimits').
-    uint32_t artifactBytesPerModuleByte = isoline::compiler::CompileLimits {}.artifactBytesPerModuleByte;
     CpuFeatures features {}; ///< The CPU features the code may use (the running CPU must have them).
     IrRewrite rewrite {};    ///< Applied to each function before selection; none for none.
     isoline::compiler::SpectreGuard spectre = isoline::compiler::SpectreGuard::Enabled; ///< The clamp.
@@ -103,7 +100,6 @@ struct CompileChoices
     CompileChoices choices = {})
 {
     auto config = configFor(Architecture::Arm64, Deterministic, choices.features);
-    config.limits.artifactBytesPerModuleByte = choices.artifactBytesPerModuleByte;
     config.spectre = choices.spectre;
     if (!hostRuns(Architecture::Arm64))
     {
@@ -465,9 +461,9 @@ TEST_CASE("Arm64Executed.hostStackPastTheImmediateReach")
         return std::vector { isoline::runtime::ExternValue { .kind = isoline::binary::ExternKind::Func,
                                                              .address = *address } };
     };
-    // A wide signature's marshalling, a few instructions per byte of its encoding, outgrows the default cap.
-    auto instance =
-        compiled(*module, std::move(options), CompileChoices { .artifactBytesPerModuleByte = 64 });
+    // A wide signature's marshalling is within its cap: the cap grows with the parameters and results
+    // (ArtifactExpansionTable's bytesPerLocal).
+    auto instance = compiled(*module, std::move(options));
     auto inputs = std::vector<Value> {};
     auto echoed = std::vector<Value> {};
     for (auto const index: std::views::iota(uint64_t { 0 }, uint64_t { Count }))
@@ -727,8 +723,7 @@ TEST_CASE("Arm64Frame.spillsBeyondTheImmediateRange")
     auto reachesPast = false;
     for (auto const offset: std::views::iota(std::size_t { 0 }, bytes.size() / 4))
     {
-        auto word = uint32_t { 0 };
-        std::memcpy(&word, bytes.data() + (offset * 4), sizeof(word));
+        auto const word = isoline::compiler::arm64::codeWordAt(bytes, offset * 4);
         // add (immediate), 64-bit, shifted by 12: sf 1, op 0, S 0, sh 1; Rn sp (31), Rd x16.
         reachesPast =
             reachesPast

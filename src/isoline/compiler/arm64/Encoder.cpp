@@ -14,6 +14,8 @@
 #include <utility>
 #include <variant>
 
+#include <isoline/meta/Check.hpp>
+
 namespace isoline::compiler::arm64
 {
 
@@ -285,15 +287,16 @@ std::expected<void, EncodeError> encode(Mnemonic mnemonic,
 std::array<MachineOperand, SynthesisOperandCount> synthesisOperands(SynthesisStep const& step,
                                                                     GeneralRegister destination) noexcept
 {
-    Require(destination != GeneralRegister::StackPointer && destination != GeneralRegister::Zero);
+    ISOLINE_PRECONDITION(destination != GeneralRegister::StackPointer
+                         && destination != GeneralRegister::Zero);
     auto operands = std::array<MachineOperand, SynthesisOperandCount> {};
     operands[0] = RegisterOperand { .name = RegisterName::of(physical(destination)),
                                     .role = machine::OperandRole::Def };
     if (step.operation == SynthesisOperation::OrrImmediate)
     {
-        Require(step.logical.has_value());
+        ISOLINE_INVARIANT(step.logical.has_value());
         auto const value = decodeLogicalImmediate(*step.logical, step.width);
-        Require(value.has_value());
+        ISOLINE_INVARIANT(value.has_value());
         operands[1] = RegisterOperand { .name = RegisterName::of(physical(GeneralRegister::Zero)) };
         operands[2] = machine::Immediate { .value = static_cast<int64_t>(*value) };
     }

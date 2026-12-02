@@ -29,6 +29,7 @@
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
+#include <isoline/compiler/testing/AllocationArena.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 
@@ -87,11 +88,12 @@ TEST_CASE("Arm64Target.refusesBeyondTheCodeLimit")
         isoline::compiler::arm64::testing::descriptionOf(CpuFeatures {}));
     auto const allocator =
         isoline::compiler::registerallocation::LinearScanAllocator { isoline::compiler::CompileLimits {} };
+    auto allocationArena = isoline::compiler::testing::AllocationArena { selected->translated->memory };
     auto const frame = allocator.allocate(function,
                                           target,
                                           selected->translated->module->frameCost(0),
                                           isoline::compiler::arm64::testing::neverInterrupted,
-                                          selected->translated->memory);
+                                          *allocationArena);
     REQUIRE(frame.has_value());
     auto arena = std::pmr::monotonic_buffer_resource {};
     auto const labels = [&](isoline::compiler::machine::CodeBuffer& buffer) {
@@ -223,6 +225,7 @@ TEST_CASE("Arm64Target.stopsEncodingAtEveryQuestion")
     auto& memory = selected->translated->memory;
     auto const target = isoline::compiler::arm64::testing::targetOf(
         isoline::compiler::arm64::testing::descriptionOf(CpuFeatures {}));
+    auto allocationArena = isoline::compiler::testing::AllocationArena { selected->translated->memory };
     auto const frame =
         isoline::compiler::registerallocation::LinearScanAllocator {
             isoline::compiler::CompileLimits {}
@@ -230,7 +233,7 @@ TEST_CASE("Arm64Target.stopsEncodingAtEveryQuestion")
                    target,
                    selected->translated->module->frameCost(0),
                    isoline::compiler::arm64::testing::neverInterrupted,
-                   memory);
+                   *allocationArena);
     REQUIRE(frame.has_value());
     auto const stopped = sweep([&](isoline::compiler::intermediate::IInterruption const& interruption) {
         auto buffer = isoline::compiler::machine::CodeBuffer { memory };
@@ -262,6 +265,7 @@ TEST_CASE("Arm64Target.refusesCodeWithoutTheLandingPadsItsRowAsks")
     auto const target =
         Arm64Target::create(description, isoline::compiler::arm64::hardeningFor(OperatingSystemAbi::SystemV));
     REQUIRE(target.has_value());
+    auto allocationArena = isoline::compiler::testing::AllocationArena { selected->translated->memory };
     auto const frame =
         isoline::compiler::registerallocation::LinearScanAllocator {
             isoline::compiler::CompileLimits {}
@@ -269,7 +273,7 @@ TEST_CASE("Arm64Target.refusesCodeWithoutTheLandingPadsItsRowAsks")
                    *target,
                    selected->translated->module->frameCost(0),
                    isoline::compiler::arm64::testing::neverInterrupted,
-                   selected->translated->memory);
+                   *allocationArena);
     REQUIRE(frame.has_value());
     auto arena = std::pmr::monotonic_buffer_resource {};
     auto buffer = isoline::compiler::machine::CodeBuffer { arena };

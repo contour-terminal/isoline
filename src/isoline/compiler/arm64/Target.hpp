@@ -67,6 +67,7 @@ class Arm64Target final: public machine::ITarget
     [[nodiscard]] machine::RegisterSet discardedRegisters() const noexcept override;
 
     [[nodiscard]] machine::RegisterSet unallocatedClobbers() const noexcept override;
+    [[nodiscard]] bool copiesRegister(uint16_t machineOpcode) const noexcept override;
 
     [[nodiscard]] std::span<machine::OperandConstraint const> constraints(
         uint16_t machineOpcode) const override;

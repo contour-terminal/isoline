@@ -5,6 +5,7 @@
 // and natively on arm64 Linux.
 
 #include <core/Environment.hpp>
+#include <core/Utils.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -15,7 +16,6 @@
 #include <csignal>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <expected>
 #include <filesystem>
 #include <fstream>
@@ -111,19 +111,28 @@ constexpr auto NopWord = uint32_t { 0xD503'201F };
     return (word & pattern.mask) == pattern.value;
 }
 
+/// Writes @p word into @p code at byte @p offset, little-endian as arm64 code is on every host.
+void putWord(std::span<std::byte> code, std::size_t offset, uint32_t word)
+{
+    for (auto const index: std::views::iota(std::size_t { 0 }, std::size_t { 4 }))
+        code[offset + index] = static_cast<std::byte>(word >> (8 * index));
+}
+
 /// @p words as code bytes.
 [[nodiscard]] std::vector<std::byte> codeOf(std::span<uint32_t const> words)
 {
     auto code = std::vector<std::byte>(words.size() * sizeof(uint32_t));
-    std::memcpy(code.data(), words.data(), code.size());
+    for (auto const [index, word]: core::views::enumerate(words))
+        putWord(code, static_cast<std::size_t>(index) * 4, word);
     return code;
 }
 
 /// The words of @p bytes.
 [[nodiscard]] std::vector<uint32_t> wordsOf(std::span<std::byte const> bytes)
 {
-    auto words = std::vector<uint32_t>(bytes.size() / 4);
-    std::memcpy(words.data(), bytes.data(), words.size() * 4);
+    auto words = std::vector<uint32_t> {};
+    for (auto const offset: std::views::iota(std::size_t { 0 }, bytes.size() / 4))
+        words.push_back(isoline::compiler::arm64::codeWordAt(bytes, offset * 4));
     return words;
 }
 
@@ -565,17 +574,15 @@ TEST_CASE("Arm64Hardening.verifierRejectsAMissingPad")
     for (auto const target: jumpTargets)
     {
         INFO("target " << target);
-        auto word = uint32_t { 0 };
-        std::memcpy(&word, bytes.data() + target, sizeof(word));
-        CHECK(word == wordOf(Mnemonic::BtiJ));
+        CHECK(isoline::compiler::arm64::codeWordAt(bytes, target) == wordOf(Mnemonic::BtiJ));
         auto stripped = bytes;
-        std::memcpy(stripped.data() + target, &NopWord, sizeof(NopWord));
+        putWord(stripped, target, NopWord);
         auto const missing = verifyLandingPads(stripped, targets, {}, row);
         REQUIRE_FALSE(missing.has_value());
         CHECK(missing.error()
               == HardeningFailure { .error = HardeningError::MissingLandingPad, .offset = target });
         auto const callPad = wordOf(Mnemonic::BtiC);
-        std::memcpy(stripped.data() + target, &callPad, sizeof(callPad));
+        putWord(stripped, target, callPad);
         auto const wrong = verifyLandingPads(stripped, targets, {}, row);
         REQUIRE_FALSE(wrong.has_value());
         CHECK(wrong.error()

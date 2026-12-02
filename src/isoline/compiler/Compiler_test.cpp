@@ -31,9 +31,9 @@
 #include <isoline/compiler/WindowsUnwind.hpp>
 #include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/machine/testing/ForwardingTarget.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
-#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/testing/CodeDigest.hpp>
 #include <isoline/compiler/translation/Translator.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
@@ -50,6 +50,7 @@ using isoline::compiler::CompileError;
 using isoline::compiler::CompileErrorCode;
 using isoline::compiler::Compiler;
 using isoline::compiler::machine::OperatingSystemAbi;
+using isoline::execution::testing::configFor;
 using isoline::execution::testing::hostConfig;
 using isoline::execution::testing::moduleOf;
 using isoline::runtime::CountingArena;
@@ -368,7 +369,8 @@ TEST_CASE("Compiler.refusesLivenessPastTheBudget")
     auto const wat = std::string { "(module (func (param i32) (result i32) (local i32) (local.set 1 (i32.add "
                                    "(local.get 0) (i32.const 1)))"
                                    " (block (loop (br_if 1 (local.get 0)) (br 0))) (local.get 1)))" };
-    auto const reservation = isoline::compiler::compileReservationOf(moduleOf(wat)->module().code[0]);
+    auto const reservation =
+        isoline::compiler::compileReservationOf(moduleOf(wat)->module().code[0], config.target.architecture);
     auto const charge = isoline::compiler::LiveInChargeBatch * isoline::compiler::CompileLiveInEntryBytes;
     auto refusedInLiveness = false;
     for (auto const pages: std::views::iota(uint64_t { 0 }, (charge / 4'096) + 64))
@@ -417,7 +419,9 @@ TEST_CASE("Compiler.sealsStraightFromTheCodeBuffer")
 {
     // Given a sealer, the compile hands it the code while the code buffer still holds it, within the budget,
     // and keeps no copy of its own (D3): the code is the same bytes a compile without one holds.
-    auto const config = hostConfig(ExecutionMode::Production, {});
+    // x86-64's code on every host: the sealer is handed what the x86-64 target encodes.
+    auto const config =
+        configFor(isoline::compiler::machine::Architecture::X64, ExecutionMode::Production, {});
     auto const held = compileOf(Mixed, config);
     REQUIRE(held.has_value());
     CHECK(held->codeBytes == held->code.size());
@@ -765,7 +769,8 @@ TEST_CASE("Compiler.selectionStopsInTheReleaseOfTheIr")
             wat += " (local.set 0 (i32.add (local.get 0) (local.get 0)))";
         wat += " (local.get 0)))"; // the sum returned, so that no pass removes the additions
         auto const module = moduleOf(wat);
-        auto const config = hostConfig(ExecutionMode::Production, {});
+        auto const config =
+            configFor(isoline::compiler::machine::Architecture::X64, ExecutionMode::Production, {});
         auto const x64 = isoline::compiler::x86_64::X64Target::create(config.target);
         REQUIRE(x64.has_value());
         auto cancellation = CompileCancellation {};

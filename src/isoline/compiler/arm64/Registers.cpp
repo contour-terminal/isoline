@@ -5,13 +5,15 @@
 
 #include <algorithm>
 
+#include <isoline/meta/Check.hpp>
+
 namespace isoline::compiler::arm64
 {
 
 machine::ConventionRow const& conventionRow(machine::Convention convention) noexcept
 {
     auto const found = std::ranges::find(ConventionRows, convention, &machine::ConventionRow::convention);
-    Require(found != ConventionRows.end());
+    ISOLINE_INVARIANT(found != ConventionRows.end());
     return *found;
 }
 

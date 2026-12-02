@@ -63,7 +63,8 @@ struct Compiled
 [[nodiscard]] Compiled compiledOf(std::string_view wat, OperatingSystemAbi abi = OperatingSystemAbi::SystemV)
 {
     auto const module = isoline::execution::testing::moduleOf(wat);
-    auto config = isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Production, {});
+    auto config = isoline::execution::testing::configFor(
+        isoline::compiler::machine::Architecture::X64, isoline::runtime::ExecutionMode::Production, {});
     config.target.abi = abi;
     auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
     REQUIRE(target.has_value());

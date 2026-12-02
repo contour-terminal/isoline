@@ -115,6 +115,10 @@ inline constexpr auto EncodingTable = std::to_array<EncodingRow>({
 /// How many rows the encoding table has: one per Mnemonic.
 inline constexpr auto MnemonicCount = EncodingTable.size();
 
+/// The last Mnemonic enumerator, as EncodingTable counts them. C++23 cannot tell it from the enum's last
+/// enumerator, as both come from Encodings.def; a reflection check compares the two.
+inline constexpr auto LastMnemonic = static_cast<Mnemonic>(MnemonicCount - 1);
+
 /// The row of @p mnemonic.
 [[nodiscard]] constexpr EncodingRow const& encodingRow(Mnemonic mnemonic) noexcept
 {
@@ -398,6 +402,20 @@ struct EncodeLabels
                                                       std::span<machine::MachineOperand const> operands,
                                                       EncodeLabels const& labels,
                                                       machine::CodeBuffer& buffer);
+
+/// The instruction word of @p code at byte @p offset: little-endian, as arm64 code is wherever it is
+/// written (CodeBuffer::emitLittleEndian()), so that a big-endian host reads what it cross-compiled.
+/// @param code The code.
+/// @param offset The word's offset (Require: 4-aligned, the word within @p code).
+/// @return The word.
+[[nodiscard]] constexpr uint32_t codeWordAt(std::span<std::byte const> code, std::size_t offset)
+{
+    Require(offset % 4 == 0 && offset + 4 <= code.size());
+    auto word = uint32_t { 0 };
+    for (auto const index: std::views::iota(std::size_t { 0 }, std::size_t { 4 }))
+        word |= uint32_t { std::to_integer<uint8_t>(code[offset + index]) } << (8 * index);
+    return word;
+}
 
 /// The row a synthesis step of @p operation and @p width is: one per operation and width.
 struct SynthesisMnemonicRow

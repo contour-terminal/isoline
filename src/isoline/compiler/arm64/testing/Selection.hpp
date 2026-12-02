@@ -155,6 +155,7 @@ inline std::expected<std::unique_ptr<Selected>, CompileError> trySelect(std::vec
     auto const description = descriptionOf(options.features);
     auto const config = CompileConfig { description, options.translation.mode, options.spectre };
     auto cancellation = CompileCancellation {};
+    auto const interruption = CancellationInterruption { cancellation };
     auto const& module = *selected->translated->module;
     if (options.optimization == Optimization::Passes)
     {
@@ -162,7 +163,7 @@ inline std::expected<std::unique_ptr<Selected>, CompileError> trySelect(std::vec
         auto passContext =
             optimization::PassContext { .module = module,
                                         .config = config,
-                                        .cancellation = cancellation,
+                                        .interruption = interruption,
                                         .memory = selected->translated->memory,
                                         .verification = optimization::Verification::AfterEachPass,
                                         .codeIndex = options.translation.codeIndex,
@@ -176,7 +177,6 @@ inline std::expected<std::unique_ptr<Selected>, CompileError> trySelect(std::vec
         options.rewrite(function);
     if (options.cancellation == translation::testing::Cancellation::Cancelled)
         cancellation.cancel();
-    auto const interruption = CancellationInterruption { cancellation };
     auto const context =
         machine::SelectionContext { .config = config,
                                     .module = module,

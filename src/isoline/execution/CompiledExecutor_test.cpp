@@ -1055,8 +1055,9 @@ std::expected<void, isoline::compiler::registerallocation::testing::AssignmentFa
     auto const cancellation = isoline::compiler::CompileCancellation {};
     auto const allocator =
         isoline::compiler::registerallocation::LinearScanAllocator { isoline::compiler::CompileLimits {} };
+    auto arena = isoline::compiler::testing::AllocationArena { memory };
     auto const frame = allocator.allocate(
-        framed, target, 0, isoline::compiler::CancellationInterruption { cancellation }, memory);
+        framed, target, 0, isoline::compiler::CancellationInterruption { cancellation }, *arena);
     REQUIRE(frame.has_value());
     return isoline::compiler::registerallocation::testing::checkAssignment(
         before, after, target, *frame, 0, memory);
