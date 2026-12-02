@@ -279,6 +279,34 @@ TEST_CASE("Arm64Lowering.trapPathsStoreTheCountdown")
     CHECK(stores == 3);
 }
 
+TEST_CASE("Arm64Lowering.storesOfZeroUseTheZeroRegister")
+{
+    // An integer zero is stored from wzr or xzr, at every width: no register is set to 0 for it.
+    auto const code =
+        compiled("(module (memory 1) (func (param i32)"
+                 " (i32.store (local.get 0) (i32.const 0)) (i64.store offset=8 (local.get 0) (i64.const 0))"
+                 " (i32.store8 offset=16 (local.get 0) (i32.const 0))"
+                 " (i64.store16 offset=18 (local.get 0) (i64.const 0))))");
+    auto const function = functionOf(code, 0);
+    INFO(function.text());
+    auto const stores = std::to_array({ Mnemonic::SturW, Mnemonic::SturX, Mnemonic::SturB, Mnemonic::SturH });
+    for (auto const store: stores)
+    {
+        CAPTURE(store);
+        auto const at = std::ranges::find(function.rows, std::optional<Mnemonic> { store });
+        REQUIRE(at != function.rows.end());
+        CHECK(registerAt(function.words[static_cast<std::size_t>(at - function.rows.begin())], 0) == 31);
+    }
+    // No constant of 0 is synthesized in the body, up to its ret (the entry poll's slow path after it passes
+    // its site, 0, to the stub).
+    auto const ret = std::ranges::find(function.rows, std::optional<Mnemonic> { Mnemonic::Ret });
+    REQUIRE(ret != function.rows.end());
+    for (auto const index:
+         std::views::iota(std::size_t { 0 }, static_cast<std::size_t>(ret - function.rows.begin())))
+        if (function.rows[index] == Mnemonic::MovzW || function.rows[index] == Mnemonic::MovzX)
+            CHECK(((function.words[index] >> 5) & 0xFFFF) != 0);
+}
+
 TEST_CASE("Arm64Lowering.enterFrameChecksBeforeAllocating")
 {
     // The entry in the reference's order: the FunctionEntry poll, the call depth, the stack values, the

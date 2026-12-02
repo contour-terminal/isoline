@@ -636,6 +636,14 @@ namespace
             return _function.immediates(instruction.immediates)[0] & maskOf(widthOf(instruction.type));
         }
 
+        /// Whether the instruction at @p index stores an integer zero: from the zero register, which every
+        /// store form's value takes, so that no register is set to 0 for it.
+        [[nodiscard]] bool storesZero(uint32_t index) const noexcept
+        {
+            return _function.instruction(index).operation == Operation::Store
+                   && constantOf(operandsOf(index)[1]) == uint64_t { 0 };
+        }
+
         /// The constant @p value is, as a signed value of its type's width (an I32 sign-extended).
         [[nodiscard]] std::optional<int64_t> signedConstantOf(ValueId value) const noexcept
         {
@@ -924,6 +932,8 @@ namespace
                         continue;
                     auto const [row, match] = rowFor(index);
                     _rows[index] = row;
+                    if (storesZero(index))
+                        ++_foldedUses[std::to_underlying(operandsOf(index)[1])];
                     for (auto const folded: match.folded)
                         if (folded)
                             _coverage[*folded] = Coverage::Folded;
@@ -1734,7 +1744,8 @@ namespace
             auto const value = operandsOf(index)[1];
             auto const& form = storeFormOf(_function.typeOf(value), size);
             auto const mnemonic = address == AccessAddress::Unscaled ? form.unscaled : form.registerOffset;
-            _writer.emit(mnemonic, { use(value), accessAddressOf(index, address) });
+            auto const stored = storesZero(index) ? zeroRegister(machine::OperandRole::Use) : use(value);
+            _writer.emit(mnemonic, { stored, accessAddressOf(index, address) });
         }
 
         /// The cell of global @p global and the value it moves: loaded into a new register of the
