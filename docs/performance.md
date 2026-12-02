@@ -101,7 +101,7 @@ null, and the access traps through the null page's fault. It has no trap branch,
 branches to an out-of-line trap and then clamps. With signals-based traps off, Cranelift emits no masking and
 branches to a trap stub at every check: 136 of them in `shootout-seqhash`, whose count is 42 % lower with them on.
 Wasmtime's defaults (4 GiB reservations and guard pages) measure the platform's
-guard mode, not the compiler; that comparison belongs to P7, which adds guard mode. Its compiled code is not cached between processes
+guard mode, not the compiler; that comparison is the guard rows' (`wasmtime-guard-parity`, `-capped`). Its compiled code is not cached between processes
 (`-C cache=n`), so `t(0)` includes its compilation as the compiled engine's does.
 
 Every C and C++ build of the runners takes one flag table (`FLAG_TABLE`): the release optimization flags
@@ -214,6 +214,59 @@ The worst cell is memmove under GCC 16, 0.946 ±3.1 %. The round trip is 59.0 ns
 instructions, 1'491 against 1'962 (0.760; GCC 16 0.782, GCC 14 0.781, MSVC 0.260 over WAMR's MSVC build,
 `benchmarks/baseline-instructions.json`). WAMR's fast interpreter under MSVC falls back to a switch, which the
 MSVC row's small ratios show; its keccak cell, the one MSVC cell near the others, is 0.730.
+
+### Guard pages (2026-12-02): guard-capped misses its blocking bar; no verdict on the rest yet
+
+Measured at P7's head `4d00882c` plus the harness commit, 2026-12-02 12:14-13:16, on a loaded machine (other
+work running, load average 45-58): `benchmark.py run --guests shootout --core 6 --runs 12 --target-seconds 1.0`
+over `isoline-compiled`, both guard rows, `wasmtime`, both `wasmtime-guard-*` rows, `isoline-interpreter-tailcall`
+and `wamr-contour`, the harness on cores 0-3; then `calls --rounds 15 --invocations 1000000` and `faults
+--rounds 30`, both on core 6. The raw runs are `benchmarks/results/2026-12-02/` (`provenance.txt` the head and the
+load). **Every runner's A/A spread is 7.8-12.2 %, past the 2 % limit: the timed bars get no verdict from this
+run, which is to be repeated in a quiet window.** The instruction counts (callgrind, deterministic whatever the
+load, `benchmarks/baseline-instructions.json`) and the timings agree on the one finding that stands anyway:
+
+| bar | rule | instructions (geomean, worst) | time (geomean, worst, under load) |
+|---|---|---|---|
+| guard parity over explicit | blocking, geomean ≤ 1.00 | 0.964, nestedloop 1.311 | 0.954, nestedloop 1.621 |
+| guard capped over explicit | blocking, geomean ≤ 1.00 | **1.173**, nestedloop 2.024 | **1.123**, nestedloop 2.561 |
+| Wasmtime guard-parity bar | published, P4's rule | 1.034, nestedloop 1.529 | 1.030, 12 of 19 cells missed |
+| Wasmtime guard-capped bar | published, P4's rule | 1.055, nestedloop 1.937 | 1.016, 10 of 19 cells missed; follow-up: P9 makes it Contour's gate |
+
+The capped layout (the index checked, the offset left to the guard) runs more instructions than explicit checks
+on 15 of 19 guests: nestedloop 2.02×, seqhash 1.36×, switch 1.29×, matrix 1.26×, heapsort 1.26×. Its bar is
+missed by the counts alone, which no quiet machine changes: the strategy selection and bounds-check elimination
+under `IndexOnly` are to be tuned and the row measured again (Task 19's rule: a missed floor is tuned, never
+loosened). Guard parity elides every check and meets its bar, but for nestedloop, where it too runs 1.31× the
+instructions of explicit checks.
+
+The P5 bars at this head: the floor holds (compiled over the tail-call interpreter, geomean 0.174). The
+Wasmtime bar's timed cells are missed under this load (fib2 1.043 + 1.7 %), where P5 measured fib2 at 0.979;
+by instructions the compiled engine is where P5 left it, geomean 1.002 over P5's counts, the most ackermann
++2.1 %: wasm-to-wasm calls are one instruction longer (`endbr64` at every function entry, Task 6). The P4 bar's
+tail-call row is met in every cell (geomean 0.556, worst memmove 0.850) and in the round trip (0.941 + 1.6 %).
+
+The host→guest round trip is the explicit-mode cost of P7's trampoline (the shadow-stack save, `endbr64`, the
+16-byte call-target padding and the frame description's prologue): 1'139 instructions per call against P5's
+1'037, of which master already had 1'086 (+53 for P7); in time 100.4 ns against 99.1 ns for the same harness at
+master's `f55d3cea` (+1.3 %). Guard mode's round trip is explicit mode's (99.5 and 99.9 ns).
+
+The first fault, cold (a process's one out-of-bounds access, from the call to its trap returned): 25.1 µs under
+guard parity and 24.8 µs under guard capped, the median of 30 processes (the slowest 40.8 and 39.7 µs), against
+19.4 µs for the explicit check's trap without a fault (slowest 56.7 µs).
+
+CET marking at the interpreter's dispatch targets (the ruling at Task 6: measured against the P4 bar, opted out
+per target if it costs). Every benchmark build already takes `-fcf-protection` from the flag table, which is
+what `ISOLINE_CET_MARKING` adds to an installed package, so the P4 bar above was met with `endbr64` at every
+dispatch target, and it is met again at this head (the tail-call row's geomean 0.556 over `wamr-contour`). An
+unmarked build (`-fcf-protection=none`, `ISOLINE_CET_MARKING=OFF`, 6 `endbr64` left of 7'054, all the C
+runtime's) runs 6.6 % fewer instructions on the tail-call dispatch (geomean over the shootout guests, keccak
+9.8 %, memmove 0.5 %), but no measurable time: its geomean over the same WAMR is 0.559 against the marked
+build's 0.556, the ratio of the two 0.995, within the run's A/A spread. The dispatch targets keep their marking.
+
+The interrupt latency (spec §7, P7 Task 17's carried gate): `Latency.interruptToReturnP99` in a `clang-release`
+build pinned to core 6, every engine row including `compiled-guard`: its p99 interrupt-to-return over 200
+trials is 12.8 µs (p50 4.1 µs, max 15.4 µs), the bound 10 ms; every row's p99 is at most 14.4 µs.
 
 ### The compiled engine (2026-12-01): the Wasmtime bar met in all 19 cells
 
