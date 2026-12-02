@@ -228,29 +228,29 @@ The published constants (checked against the code by `PublishedLimits.compilerCo
 
 <!-- compiler-constants:begin -->
 - `CompileWeights plain (x86-64)`: 992 bytes per unit, the compile memory a unit of the class reserves, measured on chains of arithmetic, branches, ifs, loops, selects, global accesses, memory.size, table.size and ref.func.
-- `CompileWeights plain (arm64)`: 977 bytes per unit, the compile memory a unit of the class reserves, measured on chains of arithmetic, branches, ifs, loops, selects, global accesses, memory.size, table.size and ref.func.
+- `CompileWeights plain (arm64)`: 1157 bytes per unit, the compile memory a unit of the class reserves, measured on chains of arithmetic, branches, ifs, loops, selects, global accesses, memory.size, table.size and ref.func.
 - `CompileWeights br_table label (x86-64)`: 309 bytes per unit, the compile memory a unit of the class reserves, measured on br_tables of 1'000 labels, and one of 16'384.
-- `CompileWeights br_table label (arm64)`: 216 bytes per unit, the compile memory a unit of the class reserves, measured on br_tables of 1'000 labels, and one of 16'384.
+- `CompileWeights br_table label (arm64)`: 291 bytes per unit, the compile memory a unit of the class reserves, measured on br_tables of 1'000 labels, and one of 16'384.
 - `CompileWeights declared local (x86-64)`: 24 bytes per unit, the compile memory a unit of the class reserves, measured on 49'000 declared locals.
-- `CompileWeights declared local (arm64)`: 26 bytes per unit, the compile memory a unit of the class reserves, measured on 49'000 declared locals.
+- `CompileWeights declared local (arm64)`: 24 bytes per unit, the compile memory a unit of the class reserves, measured on 49'000 declared locals.
 - `CompileWeights memory access (x86-64)`: 3585 bytes per unit, the compile memory a unit of the class reserves, measured on loads and stores of a 32-bit, a 64-bit and another memory, and chained loads.
-- `CompileWeights memory access (arm64)`: 1496 bytes per unit, the compile memory a unit of the class reserves, measured on loads and stores of a 32-bit, a 64-bit and another memory, and chained loads.
+- `CompileWeights memory access (arm64)`: 4214 bytes per unit, the compile memory a unit of the class reserves, measured on loads and stores of a 32-bit, a 64-bit and another memory, and chained loads.
 - `CompileWeights checked arithmetic (x86-64)`: 11274 bytes per unit, the compile memory a unit of the class reserves, measured on trapping and saturating conversions, divisions and remainders.
-- `CompileWeights checked arithmetic (arm64)`: 6059 bytes per unit, the compile memory a unit of the class reserves, measured on trapping and saturating conversions, divisions and remainders.
+- `CompileWeights checked arithmetic (arm64)`: 9825 bytes per unit, the compile memory a unit of the class reserves, measured on trapping and saturating conversions, divisions and remainders.
 - `CompileWeights runtime stub call (x86-64)`: 7037 bytes per unit, the compile memory a unit of the class reserves, measured on data.drop, elem.drop, memory.fill, memory.copy, memory.init, memory.grow, table.get of an import, table.set, table.fill, table.copy, table.init and table.grow.
-- `CompileWeights runtime stub call (arm64)`: 6341 bytes per unit, the compile memory a unit of the class reserves, measured on data.drop, elem.drop, memory.fill, memory.copy, memory.init, memory.grow, table.get of an import, table.set, table.fill, table.copy, table.init and table.grow.
+- `CompileWeights runtime stub call (arm64)`: 8016 bytes per unit, the compile memory a unit of the class reserves, measured on data.drop, elem.drop, memory.fill, memory.copy, memory.init, memory.grow, table.get of an import, table.set, table.fill, table.copy, table.init and table.grow.
 - `CompileWeights call (x86-64)`: 4707 bytes per unit, the compile memory a unit of the class reserves, measured on calls of none, two and twenty arguments.
-- `CompileWeights call (arm64)`: 5879 bytes per unit, the compile memory a unit of the class reserves, measured on calls of none, two and twenty arguments.
+- `CompileWeights call (arm64)`: 5690 bytes per unit, the compile memory a unit of the class reserves, measured on calls of none, two and twenty arguments.
 - `CompileWeights call_indirect (x86-64)`: 32391 bytes per unit, the compile memory a unit of the class reserves, measured on call_indirects of none and two arguments.
-- `CompileWeights call_indirect (arm64)`: 37175 bytes per unit, the compile memory a unit of the class reserves, measured on call_indirects of none and two arguments.
+- `CompileWeights call_indirect (arm64)`: 39975 bytes per unit, the compile memory a unit of the class reserves, measured on call_indirects of none and two arguments.
 - `CompileWeights bit count (x86-64)`: 1640 bytes per unit, the compile memory a unit of the class reserves, measured on popcnt, clz and ctz without POPCNT, LZCNT and BMI1.
-- `CompileWeights bit count (arm64)`: 1640 bytes per unit, the compile memory a unit of the class reserves, measured on popcnt, clz and ctz without POPCNT, LZCNT and BMI1.
+- `CompileWeights bit count (arm64)`: 1157 bytes per unit, the compile memory a unit of the class reserves, measured on popcnt, clz and ctz without POPCNT, LZCNT and BMI1.
 - `CompileWeights float operation (x86-64)`: 3774 bytes per unit, the compile memory a unit of the class reserves, measured on f32 and f64 arithmetic, minima, maxima and signs, and unsigned conversions to floats.
-- `CompileWeights float operation (arm64)`: 3774 bytes per unit, the compile memory a unit of the class reserves, measured on f32 and f64 arithmetic, minima, maxima and signs, and unsigned conversions to floats.
+- `CompileWeights float operation (arm64)`: 2588 bytes per unit, the compile memory a unit of the class reserves, measured on f32 and f64 arithmetic, minima, maxima and signs, and unsigned conversions to floats.
 - `CompileWeights float rounding (x86-64)`: 8712 bytes per unit, the compile memory a unit of the class reserves, measured on f32 and f64 ceil, floor, trunc and nearest without SSE4.1.
-- `CompileWeights float rounding (arm64)`: 8712 bytes per unit, the compile memory a unit of the class reserves, measured on f32 and f64 ceil, floor, trunc and nearest without SSE4.1.
+- `CompileWeights float rounding (arm64)`: 2996 bytes per unit, the compile memory a unit of the class reserves, measured on f32 and f64 ceil, floor, trunc and nearest without SSE4.1.
 - `CompileFunctionOverheadBytes (x86-64)`: 187854 bytes, what every function reserves besides, however small its body.
-- `CompileFunctionOverheadBytes (arm64)`: 238499 bytes, what every function reserves besides, however small its body.
+- `CompileFunctionOverheadBytes (arm64)`: 161645 bytes, what every function reserves besides, however small its body.
 - `CompileLiveInEntryBytes`: 21 bytes per live-in entry, what each value live into a block reserves past its function's bound, as liveness finds it.
 - `artifactBytesFloor`: 65536 bytes, the code cap of the smallest function, its entry adapter included.
 - `artifactBytesCeiling`: 67108864 bytes, the hard ceiling on a function's code cap, whatever its shape derives.
@@ -297,24 +297,33 @@ Each architecture has a column of its own (`CompileWeights`' `bytesPerUnit`, and
 `CompileFunctionOverheadBytes`), since each backend's selection, register allocation and encoding allocate
 what they allocate. arm64's was measured the same way by `Arm64Hostile.eachWeightClassStaysWithinItsWeight` (the
 probes compiled for arm64 on an x86-64 host; the compile does not depend on the host), Production and
-Deterministic alike, Spectre guard on (2026-12-01):
+Deterministic alike, Spectre guard on (re-measured 2026-12-02 on P5's merged pipeline, clang-asan: what is
+allocated does not depend on the sanitizer):
 
 | Class | Largest share on arm64 (bytes per unit) | arm64 weight |
 |---|---:|---:|
-| plain | 651 (globals) | 977 |
-| br_table label | 144 | 216 |
-| declared local | 17 | 26 |
-| memory access | 997 | 1'496 |
-| checked arithmetic | 4'039 (trapping conversions and divisions) | 6'059 |
-| runtime stub call | 4'227 (`memory.copy`, `memory.init`) | 6'341 |
-| call | 3'919 (none) | 5'879 |
-| call_indirect | 24'783 (none) | 37'175 |
+| plain | 771 (`ref.func`) | 1'157 |
+| br_table label | 194 (the one of 16'384) | 291 |
+| declared local | 16 | 24 |
+| memory access | 2'809 (chained loads) | 4'214 |
+| checked arithmetic | 6'550 (trapping conversions and divisions) | 9'825 |
+| runtime stub call | 5'344 (`table.set`) | 8'016 |
+| call | 3'793 (none) | 5'690 |
+| call_indirect | 26'650 (none) | 39'975 |
+| bit count | none past Plain (`clz`, `rbit` and `clz`, `cnt`: no sequence of its own) | 1'157 (Plain's) |
+| float operation | 1'725 (`f32` arithmetic and conversions, Deterministic) | 2'588 |
+| float rounding | 1'997 (`f64` roundings, Deterministic: `frint*` and the canonicalization) | 2'996 |
 
-arm64's overhead is the most any spec selftest function allocated past its units' weights on arm64, 158'999
-bytes (`Arm64Hostile.specFunctionsStayWithinTheirReservation`), with half again of headroom: 238'499. Under
+arm64's overhead is the most any spec selftest function allocated past its units' weights on arm64, 107'763
+bytes (`Arm64Hostile.specFunctionsStayWithinTheirReservation`), with half again of headroom: 161'645. Under
 x86-64's column, P5's shape of 70 `br_table`s of 65'520 labels peaked on arm64 at 940'047'260 bytes against a
 reservation of 881'311'068; under arm64's it stays within its reservation, as every other shape does under each
 of arm64's ABI rows (`Arm64Hostile.hostileShapesStayWithinTheBudget`).
+
+arm64's `br_table` label is calibrated from the wide table too: 194 bytes a label against 119 for the narrow
+tables (under its narrow tables' weight of 216 the wide table held, but only just). arm64 writes a jump table's
+entries resolved from the branch layout's block offsets, not as a fixup each (40 bytes in a list that
+doubles), which took its wide table from 197 to 184 bytes an added label.
 
 A loop measured nothing past its units' plain weights, so it is a plain unit. Every probe's result reads the
 values its pieces write, so that no chain of them is dead code the passes remove before it is measured: until
