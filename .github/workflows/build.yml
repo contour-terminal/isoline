@@ -722,7 +722,7 @@ jobs:
           -DISOLINE_FETCH_DEPS=ON
           -DISOLINE_LLVM_MC="$ISOLINE_LLVM_MC"
       - name: Build
-        run: cmake --build --preset clang-release --target isoline_encoding_samples
+        run: cmake --build --preset clang-release --target isoline_encoding_samples isoline_arm64_samples
       - name: Check every encoding against llvm-mc
         run: ctest --test-dir out/clang-release -L "^oracle$" --no-tests=error --output-on-failure
 
