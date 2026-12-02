@@ -193,12 +193,10 @@ namespace
           .amount = FrameCountRow::Amount::FrameCost },
     });
 
-    /// The forms of a count's load, store and arithmetic, by its width.
+    /// The forms of a count's arithmetic, by its width (FrameCountPair's ldp and stp move it).
     struct CountForms
     {
         OperandWidth width;         ///< The width; equal to the row's index.
-        Mnemonic load;              ///< ldr.
-        Mnemonic store;             ///< str.
         Mnemonic subtract;          ///< subs, register.
         Mnemonic add;               ///< add, register.
         Mnemonic subtractImmediate; ///< subs, immediate.
@@ -207,15 +205,11 @@ namespace
 
     constexpr auto CountFormTable = std::to_array<CountForms>({
         { .width = OperandWidth::W32,
-          .load = Mnemonic::LdrW,
-          .store = Mnemonic::StrW,
           .subtract = Mnemonic::SubsW,
           .add = Mnemonic::AddW,
           .subtractImmediate = Mnemonic::SubsImmediateW,
           .addImmediate = Mnemonic::AddImmediateW },
         { .width = OperandWidth::X64,
-          .load = Mnemonic::LdrX,
-          .store = Mnemonic::StrX,
           .subtract = Mnemonic::SubsX,
           .add = Mnemonic::AddX,
           .subtractImmediate = Mnemonic::SubsImmediateX,
@@ -1460,11 +1454,17 @@ namespace
 
         void adjustFrameCounts(uint64_t frameCost, FrameSign sign)
         {
+            // Both counts are one pair of words (FrameCountPair): one ldp, each adjusted, one stp.
+            auto const loaded =
+                std::array { _writer.create(RegisterClass::General), _writer.create(RegisterClass::General) };
+            _writer.emit(Mnemonic::LdpX,
+                         { _writer.def(loaded[0]), _writer.def(loaded[1]), stateAt(FrameCountPair[0]) });
+            auto adjustedPair = loaded;
             for (auto const& count: FrameCountTable)
             {
                 auto const& forms = CountFormTable[std::to_underlying(count.width)];
-                auto const value = _writer.create(RegisterClass::General);
-                _writer.emit(forms.load, { _writer.def(value), stateAt(count.field) });
+                auto const slot = framePairSlotOf(count.field);
+                auto const value = loaded[slot];
                 auto const amount = count.amount == FrameCountRow::Amount::One ? uint64_t { 1 } : frameCost;
                 auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(amount));
                 auto const adjusted = _writer.create(RegisterClass::General);
@@ -1491,8 +1491,11 @@ namespace
                         Pseudo::TrapIf,
                         { conditionOperand(ConditionCode::CarryClear),
                           immediate(std::to_underlying(runtime::TrapCode::CallStackExhausted)) });
-                _writer.emit(forms.store, { _writer.use(adjusted), stateAt(count.field) });
+                adjustedPair[slot] = adjusted;
             }
+            _writer.emit(
+                Mnemonic::StpX,
+                { _writer.use(adjustedPair[0]), _writer.use(adjustedPair[1]), stateAt(FrameCountPair[0]) });
         }
 
         /// The internal convention's call of @p shape: stack arguments stored to the outgoing area, the

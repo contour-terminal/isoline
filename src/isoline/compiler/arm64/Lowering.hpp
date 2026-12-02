@@ -207,6 +207,27 @@ void transferSlot(IAssembler& assembler,
 /// With the stub's own budget it must fit StubReserveBytes, which every caller's native check keeps free.
 [[nodiscard]] uint64_t entryPathBytes() noexcept;
 
+/// The frame counts as one pair of words of the execution state, which one ldp loads and one stp stores:
+/// the stack values left, then the call depth left with the four bytes of padding after it (written back
+/// as they were read, or as zero by a 32-bit operation on the depth: padding either way).
+inline constexpr auto FrameCountPair =
+    std::to_array({ ExecutionStateField::StackValuesLeft, ExecutionStateField::CallDepthLeft });
+
+static_assert(layoutOf(FrameCountPair[1]).offset == layoutOf(FrameCountPair[0]).offset + 8
+                  && layoutOf(FrameCountPair[0]).size == 8 && layoutOf(FrameCountPair[1]).size == 4
+                  && layoutOf(ExecutionStateField::NativeStackLimit).offset
+                         == layoutOf(FrameCountPair[1]).offset + 8
+                  && layoutOf(FrameCountPair[0]).offset % 8 == 0,
+              "the stack values and the call depth must be adjacent words, padding after the depth");
+
+/// The position of @p field in FrameCountPair (Require: one of it).
+[[nodiscard]] constexpr std::size_t framePairSlotOf(ExecutionStateField field) noexcept
+{
+    auto const found = std::ranges::find(FrameCountPair, field);
+    Require(found != FrameCountPair.end());
+    return static_cast<std::size_t>(found - FrameCountPair.begin());
+}
+
 /// The registers a poll's slow path keeps around its host call: every allocatable register the host
 /// convention clobbers, which the Safepoint convention preserves (x0–x15, then v0–v7 and v16–v31), General
 /// then Float, each in its allocation order.

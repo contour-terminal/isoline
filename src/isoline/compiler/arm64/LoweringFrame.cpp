@@ -556,29 +556,42 @@ void FunctionLowering::entryPoll(IAssembler& assembler)
 
 void FunctionLowering::entryCharge(IAssembler& assembler, uint64_t frameCost)
 {
-    // The call depth, then the stack values, each trapping CallStackExhausted on a borrow (lo), through x16
-    // and, for a cost no subs immediate holds, x17.
     auto const exhausted = trapSiteOf(assembler, TrapCode::CallStackExhausted, std::nullopt);
+    // The two counts are one pair of words (FrameCountPair): ldp into x16 (the stack values) and x17 (the
+    // call depth), each charged and trapping CallStackExhausted on a borrow (lo), then one stp, which stores
+    // nothing when either traps. A cost within 24 bits is one or two subs immediates.
+    static_assert(framePairSlotOf(ExecutionStateField::StackValuesLeft) == 0
+                  && framePairSlotOf(ExecutionStateField::CallDepthLeft) == 1);
+    if (frameCost < (uint64_t { 1 } << 24))
+    {
+        auto const pair = stateAt(FrameCountPair[0]);
+        emit(assembler, Mnemonic::LdpX, { reg(Scratch), reg(SecondValue), pair });
+        emit(assembler,
+             Mnemonic::SubsImmediateW,
+             { reg(SecondValue), reg(SecondValue), immediate(1), immediate(0) });
+        branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, exhausted);
+        for (auto const& [shift, part]:
+             { std::pair { 1, frameCost >> 12 }, std::pair { 0, frameCost & 0xFFF } })
+        {
+            if (part == 0)
+                continue;
+            emit(assembler,
+                 Mnemonic::SubsImmediateX,
+                 { reg(Scratch), reg(Scratch), immediate(static_cast<int64_t>(part)), immediate(shift) });
+            branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, exhausted);
+        }
+        emit(assembler, Mnemonic::StpX, { reg(Scratch), reg(SecondValue), pair });
+        return;
+    }
+    // Past 24 bits, one count at a time: the call depth, then the stack values, through x16 and, for the
+    // cost, x17 (no arithmetic immediate reaches 2^24, so the cost is always a constant there).
     emit(assembler, Mnemonic::LdrW, { reg(Scratch), stateAt(ExecutionStateField::CallDepthLeft) });
     emit(assembler, Mnemonic::SubsImmediateW, { reg(Scratch), reg(Scratch), immediate(1), immediate(0) });
     branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, exhausted);
     emit(assembler, Mnemonic::StrW, { reg(Scratch), stateAt(ExecutionStateField::CallDepthLeft) });
     emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::StackValuesLeft) });
-    auto const encoded = frameCost <= uint64_t { INT64_MAX }
-                             ? encodeArithmeticImmediate(static_cast<int64_t>(frameCost))
-                             : std::nullopt;
-    if (encoded && encoded->sign == ImmediateSign::AsIs)
-        emit(assembler,
-             Mnemonic::SubsImmediateX,
-             { reg(Scratch),
-               reg(Scratch),
-               immediate(encoded->immediate12),
-               immediate(encoded->shift == ImmediateShift::Lsl12 ? 1 : 0) });
-    else
-    {
-        expandConstant(assembler, SecondValue, frameCost, OperandWidth::X64, *_memory);
-        emit(assembler, Mnemonic::SubsX, { reg(Scratch), reg(Scratch), reg(SecondValue) });
-    }
+    expandConstant(assembler, SecondValue, frameCost, OperandWidth::X64, *_memory);
+    emit(assembler, Mnemonic::SubsX, { reg(Scratch), reg(Scratch), reg(SecondValue) });
     branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, exhausted);
     emit(assembler, Mnemonic::StrX, { reg(Scratch), stateAt(ExecutionStateField::StackValuesLeft) });
 }
