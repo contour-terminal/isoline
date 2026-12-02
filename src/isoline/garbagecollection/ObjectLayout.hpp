@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <cstdint>
+#include <vector>
+
+#include <isoline/binary/Types.hpp>
+#include <isoline/garbagecollection/StorageTypes.hpp>
+
+namespace isoline::garbagecollection
+{
+
+/// A GC object's place in the store's GC heap: its byte offset, with 0 naming no object (D2) and bit 31
+/// naming the semispace it lies in (D4).
+using HeapOffset = uint32_t;
+
+/// The bytes of every object's header: its TypeId (u32) and an auxiliary u32, the collector's forwarding
+/// word, 0 otherwise (D3).
+inline constexpr uint32_t ObjectHeaderBytes = 8;
+
+/// The bytes of an array's header: an object's header, then its u32 length, padded to ObjectAlignment (D3).
+inline constexpr uint32_t ArrayHeaderBytes = 16;
+
+/// Where an object of one struct or array type keeps its fields, the same on every engine and host (D3).
+///
+/// A struct's fields follow its header in declaration order, each at its storage kind's alignment
+/// (StorageTypeTable), so a subtype's layout is its supertype's with fields appended. An array's elements
+/// follow its header, each elementBytes wide.
+struct ObjectLayout
+{
+    uint32_t headerBytes = 0;              ///< The header: ObjectHeaderBytes, or ArrayHeaderBytes.
+    std::vector<uint32_t> fieldOffsets {}; ///< A struct's fields' offsets from the object's start.
+    uint32_t fixedBytes = 0;               ///< A struct's size, or an array's bytes before its elements.
+    uint32_t elementBytes = 0;             ///< An array's element size; 0 for a struct.
+    std::vector<uint32_t> referenceFieldOffsets {}; ///< The offsets of a struct's reference fields, in order.
+    StorageKind elementKind = StorageKind::I32;     ///< What an array's elements are stored as.
+
+    /// Whether both describe the same layout.
+    [[nodiscard]] bool operator==(ObjectLayout const&) const = default;
+};
+
+/// The layout of an object of @p type (D3: declaration order, natural alignment capped at ObjectAlignment,
+/// the size rounded to it).
+///
+/// Precondition (checked): @p type is a struct or an array type; a function type has no objects.
+/// @param type The struct or array type.
+/// @return Its layout.
+[[nodiscard]] ObjectLayout layoutOf(binary::CompositeType const& type);
+
+/// An array's byte size, from its length and its layout's element size, rounded to ObjectAlignment.
+///
+/// It is computed in u64 and never wraps: 2^32 - 1 elements of 16 bytes and the header take 2^36 bytes. A
+/// struct layout, whose elementBytes is 0, gives its own size.
+/// @param layout The array type's layout.
+/// @param length Its element count.
+/// @return The bytes an object of that length takes.
+[[nodiscard]] constexpr uint64_t arrayBytes(ObjectLayout const& layout, uint32_t length) noexcept
+{
+    auto const bytes =
+        uint64_t { layout.fixedBytes } + (uint64_t { length } * uint64_t { layout.elementBytes });
+    return (bytes + (ObjectAlignment - 1)) & ~uint64_t { ObjectAlignment - 1 };
+}
+
+} // namespace isoline::garbagecollection

@@ -53,6 +53,11 @@ ISOLINE_LAST_ENUMERATOR(binary::LastSectionAnchor, "SectionEncodings' anchors st
 ISOLINE_LAST_ENUMERATOR(binary::LastImmediateKind, "its table is source-local: text/InstructionReader.cpp's ImmediateReaders")
 ISOLINE_LAST_ENUMERATOR(binary::LastNameShape, "its tables are source-local: ShapeCodecs and MultipleNameErrors")
 
+// isoline::garbagecollection
+ISOLINE_ENUM_TABLE(garbagecollection::HeapHalfTable, garbagecollection::LastHeapHalf, garbagecollection::HeapHalfRow::half)
+ISOLINE_ENUM_TABLE(garbagecollection::HeapRefusalTable, garbagecollection::LastHeapRefusal, garbagecollection::HeapRefusalRow::refusal)
+ISOLINE_ENUM_TABLE(garbagecollection::StorageTypeTable, garbagecollection::LastStorageKind, garbagecollection::StorageTypeRow::kind)
+
 // isoline::interpreter
 ISOLINE_ENUM_TABLE(interpreter::OperationFamilyTable, interpreter::LastOperationFamily, interpreter::OperationFamilyRow::family)
 ISOLINE_ENUM_TABLE(interpreter::OperationTable, interpreter::LastOperationId, interpreter::OperationRow::id)

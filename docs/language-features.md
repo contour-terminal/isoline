@@ -161,7 +161,7 @@ by the name at its invocation, so a macro invoked through another macro is not s
 | `src/isoline/**/*.cpp`, tests and `testing/` directories left out | a `Require(` or `Guarantee(` beyond the file's throwing-site rows, fewer than they count, or a row whose file is gone or no longer defines its function (the name before a parameter list a definition's tail follows, not a call) | use `ISOLINE_PRECONDITION`/`ISOLINE_INVARIANT` in a `noexcept` function, or add a row |
 
 Comments are never code, and literals are blanked for every pattern but an `#include`. On success the lint
-prints how many `Require()`s the installed headers keep (79, the component layer's among them). They are
+prints how many `Require()`s the installed headers keep (81, the component layer's among them). They are
 inline header code, where a contract would be evaluated under the consumer's semantic, so they stay `Require()`.
 
 ### Declaration contracts
@@ -594,7 +594,7 @@ from its scope's root down (`isoline`, or `isoline::component`):
 
 `DiscoveredNamespaces` is `isoline` and `isoline::api`, `binary`, `c`, `cli`, `compiler` (with its
 `intermediate`, `machine`, `optimization`, `registerallocation`, `translation` and `x86_64`, and that one's
-`emitters` and `requirements`), `config`, `execution`, `interpreter`, `runtime`, `text` and `validate`.
+`emitters` and `requirements`), `config`, `execution`, `garbagecollection`, `interpreter`, `runtime`, `text` and `validate`.
 
 Each discovery check builds its message once, as a static string (`std::define_static_string`), which the
 assertion prints as it is. A message built as a `std::string` inside the `static_assert` took GCC 16 past

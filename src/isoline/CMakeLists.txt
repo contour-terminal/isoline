@@ -229,6 +229,9 @@ target_sources(isoline_core
         binary/NameSection.cpp
         binary/Opcode.cpp
         binary/TypeCanon.cpp
+        garbagecollection/Heap.cpp
+        garbagecollection/HeapMemory.cpp
+        garbagecollection/ObjectLayout.cpp
         reference/Numerics.cpp
         reference/ReferenceInterpreter.cpp
         reference/Simd.cpp
@@ -279,6 +282,10 @@ target_sources(isoline_core
             binary/Opcodes.def
             binary/TypeCanon.hpp
             binary/Types.hpp
+            garbagecollection/Heap.hpp
+            garbagecollection/HeapMemory.hpp
+            garbagecollection/ObjectLayout.hpp
+            garbagecollection/StorageTypes.hpp
             meta/EnumRows.hpp
             meta/FixedText.hpp
             reference/Numerics.hpp
@@ -336,7 +343,8 @@ add_subdirectory(text)
 add_subdirectory(cli)
 
 # Module isoline: the public names of isoline_core's header set, re-exported by the generated isoline.cppm.
-# binary, runtime, validate, interpreter, reference, compiler, execution, numerics and meta are internal:
+# binary, runtime, validate, interpreter, reference, compiler, execution, numerics, garbagecollection and meta are
+# internal:
 # isoline::api re-exports what of them is public. isoline::api::engines, the engine rows, is public.
 isoline_add_module(
     NAME isoline
@@ -344,7 +352,8 @@ isoline_add_module(
     SOURCE isoline.cppm
     NAMESPACES isoline isoline::api isoline::api::engines isoline::config
     INTERNAL_NAMESPACES isoline::binary isoline::runtime isoline::validate isoline::interpreter isoline::reference
-                        isoline::compiler isoline::execution isoline::numerics isoline::meta
+                        isoline::compiler isoline::execution isoline::numerics isoline::garbagecollection
+                        isoline::meta
     # isoline/Contracts.hpp's: the declarations of the set spell their contracts through them. And
     # isoline/interpreter/DispatchAvailability.hpp's: the spelling of the tail calls the probe row passed with,
     # of the operation bodies' forced inlining where the front end has it, and of the threaded dispatch's
@@ -530,6 +539,8 @@ if(ISOLINE_TESTING)
         "Function"
         "FunctionArena"
         "Guards"
+        "Heap"
+        "HeapMemory"
         "HeapMemoryAllocator"
         "HostBoundary|interpreter"
         "HostCall"
@@ -563,6 +574,7 @@ if(ISOLINE_TESTING)
         "NumericEdges|600"
         "Numerics"
         "Observer"
+        "ObjectLayout"
         "Opcode"
         "OpcodeNames"
         "OperationTable|interpreter"
@@ -591,6 +603,7 @@ if(ISOLINE_TESTING)
         "SpillSlots"
         "StableVector"
         "StackBounds"
+        "StorageTypes"
         "Store"
         "StoreForwarding"
         "Subtyping"

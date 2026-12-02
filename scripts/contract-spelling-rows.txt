@@ -244,6 +244,10 @@ execution/CompiledModuleCode.cpp | CompiledModuleCode::CompiledModuleCode | 1 | 
 execution/CompiledModuleCode.cpp | CompiledModuleCode::function | 1 | a throwing interface
 execution/CompiledModuleCode.cpp | CompiledModuleCode::adapter | 1 | a throwing interface
 execution/CompiledModuleCode.cpp | CompiledModuleCode::at | 1 | a throwing interface
+garbagecollection/Heap.cpp | Heap::reserveHalf | 2 | calls a function that may throw
+garbagecollection/Heap.cpp | Heap::grow | 1 | calls a function that may throw
+garbagecollection/Heap.cpp | Heap::beginCollection | 1 | calls a function that may throw
+garbagecollection/ObjectLayout.cpp | layoutOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 interpreter/Code.cpp | publishedHeaderOperations | 1 | a throwing interface
 interpreter/Code.cpp | publishedHeaderWord | 1 | a throwing interface
 interpreter/Code.cpp | operationOfHeader | 1 | a throwing interface

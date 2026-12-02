@@ -208,15 +208,16 @@ namespace
         });
     }
 
-    /// Checks a type of the type section: a final function type that declares no supertype as its value
-    /// types allow; a struct or an array type, or a function type open to subtypes or declaring a supertype
-    /// (whose call_indirect would need the subtype check), needs garbage collection, which P20b compiles.
+    /// Checks a type of the type section: a final function type as its value types allow; a struct or an
+    /// array type, or a function type open to subtypes (whose call_indirect would need the subtype check),
+    /// needs garbage collection, which P20b compiles. A final function type never declares a supertype here:
+    /// the supertype comes earlier and is open, so it is refused first.
     [[nodiscard]] std::expected<void, CompileError> checkSubType(binary::SubType const& type) noexcept
     {
         static_assert(!compiledFeatures().has(Feature::GarbageCollection),
                       "the compiler compiles GC's types once P20b gives it GC");
         auto const* const function = binary::asFuncType(type);
-        if (function == nullptr || type.supertype || type.finality != binary::Finality::Final)
+        if (function == nullptr || type.finality != binary::Finality::Final)
             return unsupported(Feature::GarbageCollection, std::nullopt);
         return checkFunctionType(*function);
     }
