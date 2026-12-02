@@ -533,9 +533,9 @@ TEST_CASE("Arm64Memory.checkShapeWithoutSpectre")
             selectionOf(moduleOf("i32", "i32", "(drop (i32.load (local.get 0)))"), unclamped);
         auto const names = namesOf(*selection.selected->function);
         INFO(joined(names));
-        CHECK_FALSE(std::ranges::contains(names, "CselX"));
-        CHECK_FALSE(std::ranges::contains(names, "Csdb"));
-        CHECK_FALSE(std::ranges::contains(names, "AddX"));
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "CselX" }));
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "Csdb" }));
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "AddX" }));
         CHECK(selection.selected->statistics.hitsOf(arm64::SelectionRowId::LoadRegisterOffset) == 1);
         auto const load = selection.instructions[positionOf(selection.instructions, "LdrWRegister")];
         auto const address = memoryOf(load);
@@ -560,8 +560,8 @@ TEST_CASE("Arm64Memory.checkShapeWithoutSpectre")
             selectionOf(moduleOf("i32", "i32", "(drop (i64.load offset=8 (local.get 0)))"), unclamped);
         auto const names = namesOf(*selection.selected->function);
         INFO(joined(names));
-        CHECK_FALSE(std::ranges::contains(names, "CselX"));
-        CHECK_FALSE(std::ranges::contains(names, "Csdb"));
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "CselX" }));
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "Csdb" }));
         auto const pointer = selection.instructions[positionOf(selection.instructions, "AddX")];
         auto const load = selection.instructions[positionOf(selection.instructions, "LdurX")];
         CHECK(memoryOf(load).base == registerAt(pointer, 0));
@@ -645,9 +645,9 @@ TEST_CASE("Arm64Memory.memory64OverflowUsesCarry")
     CHECK(immediateAt(instructions[at + 2], 3) == std::to_underlying(ConditionCode::CarryClear));
     CHECK(registerAt(instructions[at + 3], 1) == registerAt(instructions[at + 2], 0));
     CHECK(immediateAt(instructions[at + 4], 0) == std::to_underlying(ConditionCode::Higher));
-    CHECK_FALSE(std::ranges::contains(names, "AddExtendedX"));
+    CHECK_FALSE(std::ranges::contains(names, std::string_view { "AddExtendedX" }));
     // One trap branch: the carry has no branch of its own.
-    CHECK(std::ranges::count(names, "TrapIf") == 1);
+    CHECK(std::ranges::count(names, std::string_view { "TrapIf" }) == 1);
 }
 
 TEST_CASE("Arm64Memory.largeOffsetsAreSynthesized")
@@ -734,7 +734,7 @@ TEST_CASE("Arm64Memory.callIndirectChecksInTheReferenceOrder")
     CHECK(traps == expected);
     auto const names = namesOf(*selection.selected->function);
     INFO(joined(names));
-    CHECK(std::ranges::count(names, "Csdb") == 4);
+    CHECK(std::ranges::count(names, std::string_view { "Csdb" }) == 4);
     CHECK(positionOf(selection.instructions, "CallDispatched")
           > positionOf(selection.instructions, "TrapIf"));
 }
