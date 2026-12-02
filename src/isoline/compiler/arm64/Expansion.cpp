@@ -374,6 +374,24 @@ namespace
         return inverted;
     }
 
+    /// Whether @p mnemonic with @p operands copies a whole register onto itself: orr xd, xzr, xd or
+    /// fmov dd, dd, which change nothing (a W copy clears the upper word, so it is never one).
+    [[nodiscard]] bool isSelfCopy(Mnemonic mnemonic, std::span<MachineOperand const> operands) noexcept
+    {
+        auto const nameAt = [&](std::size_t position) -> std::optional<machine::RegisterName> {
+            if (position >= operands.size()
+                || !std::holds_alternative<machine::RegisterOperand>(operands[position]))
+                return std::nullopt;
+            return std::get<machine::RegisterOperand>(operands[position]).name;
+        };
+        if (mnemonic == Mnemonic::FmovD)
+            return nameAt(0) && nameAt(0) == nameAt(1);
+        if (mnemonic != Mnemonic::OrrX)
+            return false;
+        auto const zero = machine::RegisterName::of(physical(GeneralRegister::Zero));
+        return nameAt(1) == zero && nameAt(0) && nameAt(0) == nameAt(2);
+    }
+
     /// Whether relaxable @p mnemonic with @p operands branches whatever the flags: a b.cond on al or nv.
     bool alwaysBranches(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands)
     {
@@ -573,31 +591,65 @@ void emitBody(machine::MachineFunction const& function,
             observer->blockAt(block, assembler.offset());
         if (lowering != nullptr)
             lowering->enterBlock(assembler, block);
+        // A conditional branch to the next block, held back to see whether a b follows it: then the pair is
+        // the inverted branch to the b's block, falling through to the next one (b.cond next; b other; next:
+        // is b.!cond other; next:).
+        auto held = std::optional<uint32_t> {};
+        auto const emitConditional =
+            [&](uint32_t index, Mnemonic mnemonic, std::span<MachineOperand const> operands) {
+                if (observer != nullptr)
+                    observer->branchAt(index, targetOf(operands), assembler.offset());
+                expandBranch(assembler, mnemonic, operands, forms[index]);
+            };
+        auto const emitHeld = [&] {
+            if (!held)
+                return;
+            emitConditional(*held, *mnemonicOf(function.instruction(*held).opcode), function.operands(*held));
+            held.reset();
+        };
         for (auto const index: function.instructions(block))
         {
-            for (auto const& move: function.movesBefore(index))
-                expandMove(assembler, move);
             auto const opcode = function.instruction(index).opcode;
             auto const operands = function.operands(index);
+            auto const mnemonic = mnemonicOf(opcode);
+            if (held && mnemonic == Mnemonic::B && function.movesBefore(index).empty())
+            {
+                auto inverted =
+                    inverseOf(*mnemonicOf(function.instruction(*held).opcode), function.operands(*held));
+                for (auto& operand: std::span { inverted.operands }.first(inverted.count))
+                    if (std::holds_alternative<machine::LabelOperand>(operand))
+                        operand = operands[0];
+                emitConditional(*held, inverted.mnemonic, inverted.explicitOperands());
+                held.reset();
+                continue;
+            }
+            emitHeld();
+            for (auto const& move: function.movesBefore(index))
+                expandMove(assembler, move);
             if (auto const pseudo = pseudoOf(opcode))
             {
                 expandPseudo(assembler, index, *pseudo, operands, memory, lowering);
                 continue;
             }
-            auto const mnemonic = *mnemonicOf(opcode);
+            if (isSelfCopy(*mnemonic, operands))
+                continue;
             // A b to the next block in the layout falls through.
-            if (mnemonic == Mnemonic::B && next
+            if (*mnemonic == Mnemonic::B && next
                 && std::get<machine::LabelOperand>(operands[0]).block == *next)
                 continue;
-            if (relaxationOf(mnemonic).has_value())
+            if (relaxationOf(*mnemonic).has_value())
             {
-                if (observer != nullptr)
-                    observer->branchAt(index, targetOf(operands), assembler.offset());
-                expandBranch(assembler, mnemonic, operands, forms[index]);
+                if (next && targetOf(operands) == *next && !alwaysBranches(*mnemonic, operands))
+                {
+                    held = index;
+                    continue;
+                }
+                emitConditional(index, *mnemonic, operands);
                 continue;
             }
-            assembler.emit(mnemonic, operands);
+            assembler.emit(*mnemonic, operands);
         }
+        emitHeld();
     }
 }
 

@@ -413,6 +413,99 @@ TEST_CASE("BranchLayout.relaxedBranchesBranchWhereTheShortOneWould")
     }
 }
 
+TEST_CASE("BranchLayout.branchToTheNextBlockOverABInverts")
+{
+    // b.cond next; b other; next: is b.!cond other; next: one word fewer, the branch to the b's block, sized
+    // and relaxed as that branch.
+    struct Case
+    {
+        Mnemonic mnemonic;
+        char const* inverse; // the inverse's word to other (displacement 8), little-endian
+    };
+    for (auto const& entry: std::to_array<Case>({ { .mnemonic = Mnemonic::BCond, .inverse = "40 00 00 54" },
+                                                  { .mnemonic = Mnemonic::CbzX, .inverse = "43 00 00 b5" },
+                                                  { .mnemonic = Mnemonic::Tbnz, .inverse = "43 00 28 36" } }))
+    {
+        INFO(isoline::compiler::arm64::encodingRow(entry.mnemonic).name);
+        auto function = Function {};
+        auto const from = function.block();
+        auto const next = function.block();
+        auto const other = function.block();
+        auto const branch = function.branch(from, entry.mnemonic, next);
+        auto const jump = std::to_array({ MachineOperand { LabelOperand { .block = other } } });
+        std::ignore = function.function.append(from, opcodeOf(Mnemonic::B), jump);
+        function.filler(next, 1);
+        function.filler(other, 1);
+        auto const layout = function.layout();
+        CHECK(layout.forms[branch] == BranchForm::Short);
+        CHECK(layout.codeBytes == 12);
+        CHECK(layout.blockOffsets[std::to_underlying(next)] == 4);
+        CHECK(layout.blockOffsets[std::to_underlying(other)] == 8);
+        checkEncodingAgrees(function, layout);
+        auto buffer = CodeBuffer { function.memory };
+        auto const labels =
+            std::to_array({ buffer.createLabel(), buffer.createLabel(), buffer.createLabel() });
+        auto assembler = BufferAssembler { buffer, labels, function.memory };
+        auto const order = function.order();
+        emitBody(function.function, order, layout.forms, assembler, nullptr, function.memory);
+        REQUIRE(buffer.resolve().has_value());
+        CHECK(isoline::compiler::arm64::hexOf(buffer.bytes().first(4)) == entry.inverse);
+    }
+    SECTION("out of reach, the inverted branch relaxes")
+    {
+        auto function = Function {};
+        auto const from = function.block();
+        auto const next = function.block();
+        auto const other = function.block();
+        auto const branch = function.branch(from, Mnemonic::BCond, next);
+        auto const jump = std::to_array({ MachineOperand { LabelOperand { .block = other } } });
+        std::ignore = function.function.append(from, opcodeOf(Mnemonic::B), jump);
+        function.filler(next, ConditionalReach / 4);
+        function.filler(other, 1);
+        auto const layout = function.layout();
+        CHECK(layout.forms[branch] == BranchForm::Relaxed);
+        CHECK(layout.codeBytes == 8 + ConditionalReach + 4);
+        checkEncodingAgrees(function, layout);
+    }
+    SECTION("an instruction between them keeps both branches")
+    {
+        // Only a b that directly follows the branch may become its target: b.ne next; isb; b other stays.
+        auto function = Function {};
+        auto const from = function.block();
+        auto const next = function.block();
+        auto const other = function.block();
+        std::ignore = function.branch(from, Mnemonic::BCond, next);
+        function.filler(from, 1);
+        auto const jump = std::to_array({ MachineOperand { LabelOperand { .block = other } } });
+        std::ignore = function.function.append(from, opcodeOf(Mnemonic::B), jump);
+        function.filler(next, 1);
+        function.filler(other, 1);
+        auto const layout = function.layout();
+        CHECK(layout.codeBytes == 20);
+        checkEncodingAgrees(function, layout);
+    }
+}
+
+TEST_CASE("BranchLayout.selfCopiesEmitNothing")
+{
+    // orr x3, xzr, x3 and fmov d3, d3 copy a register onto itself: no word. A W copy clears the upper word,
+    // and a copy between two registers copies: one word each.
+    auto function = Function {};
+    auto const block = function.block();
+    auto const zero = reg(GeneralRegister::Zero);
+    auto const x3 = reg(GeneralRegister::X3);
+    auto const x4 = reg(GeneralRegister::X4);
+    auto const d3 =
+        MachineOperand { RegisterOperand { .name = RegisterName::of(physical(FloatRegister::V3)) } };
+    std::ignore = function.function.append(block, opcodeOf(Mnemonic::OrrX), std::to_array({ x3, zero, x3 }));
+    std::ignore = function.function.append(block, opcodeOf(Mnemonic::FmovD), std::to_array({ d3, d3 }));
+    std::ignore = function.function.append(block, opcodeOf(Mnemonic::OrrW), std::to_array({ x3, zero, x3 }));
+    std::ignore = function.function.append(block, opcodeOf(Mnemonic::OrrX), std::to_array({ x4, zero, x3 }));
+    auto const layout = function.layout();
+    CHECK(layout.codeBytes == 8);
+    checkEncodingAgrees(function, layout);
+}
+
 TEST_CASE("BranchLayout.everyRelaxableBranchInvertsToItsPair")
 {
     // Each relaxable row's relaxed form starts with its inverse: the pair named here, of the same operand
