@@ -618,13 +618,13 @@ if(ISOLINE_TESTING)
     # the area, the case's name past the area's dot, and the entry's TIMEOUT in seconds. Each runs as
     # isoline_test.<area>.<case>; the area's own entry runs its other cases. The cancellation sweeps, one per
     # phase, the passes' included, each compile a shape again for every question it stops at: under ASan on a
-    # loaded 32-core host the verifier's took 30 s, selection's 15 s, encoding's 200 s and allocation's 696 s,
-    # whose bound alone stays above the usual 600.
+    # loaded 32-core host the verifier's took 30 s, selection's 15 s and encoding's 200 s; allocation's, which
+    # divides its large shapes (AllocationDivisor), 38 s.
     set(isolineTestAreaCases
         "CompileCancellation|stopsThePassesAtEveryQuestion|600"
         "CompileCancellation|stopsTheVerifierAtEveryQuestion|300"
         "CompileCancellation|stopsSelectionAtEveryQuestion|300"
-        "CompileCancellation|stopsAllocationAtEveryQuestion|1200"
+        "CompileCancellation|stopsAllocationAtEveryQuestion|300"
         "CompileCancellation|stopsEncodingAtEveryQuestion|600")
     foreach(row IN LISTS isolineTestAreaCases)
         if(row MATCHES "^([A-Za-z]+)\\|([A-Za-z]+)\\|([0-9]+)$")
