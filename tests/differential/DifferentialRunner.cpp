@@ -2,6 +2,7 @@
 #include "DifferentialRunner.hpp"
 
 #include <core/Assert.hpp>
+#include <core/Utils.hpp>
 
 #include <algorithm>
 #include <array>
@@ -304,12 +305,12 @@ namespace
     /// What one participant observed of a module, or why it did not lower it.
     using ObservationOutcome = std::expected<ModuleObservation, LoweringRefusal>;
 
-    /// Everything one participant does with one module in one lane and observation mode, on the calling
-    /// thread.
+    /// Everything one participant does with one module, @p lowered as the participant lowered it for the
+    /// lane, in one observation mode, on the calling thread.
     [[nodiscard]] ObservationOutcome observeHere(
         Participant const& participant,
         std::shared_ptr<validate::ValidatedModule const> const& validated,
-        Lane lane,
+        LoweredCode const& lowered,
         ObservationMode mode,
         runtime::StoreLimits const& limits,
         InterruptionPlan const& interruptions,
@@ -317,7 +318,6 @@ namespace
         ArgumentFloats floats,
         Capture* capture)
     {
-        auto const lowered = participant.lowerModule(validated, modeOf(lane));
         if (!lowered)
             return std::unexpected { lowered.error() };
         auto const& code = *lowered;
@@ -424,7 +424,34 @@ namespace
         return result;
     }
 
-    /// observeHere(), on a thread of the participant's stack when it names one.
+    /// observeHere() of the module @p lowered is the participant's code of, on a thread of the participant's
+    /// stack when it names one.
+    [[nodiscard]] ObservationOutcome observeLowered(
+        Participant const& participant,
+        std::shared_ptr<validate::ValidatedModule const> const& validated,
+        LoweredCode const& lowered,
+        ObservationMode mode,
+        runtime::StoreLimits const& limits,
+        InterruptionPlan const& interruptions,
+        std::span<std::byte const> argumentSeed,
+        ArgumentFloats floats,
+        Capture* capture = nullptr)
+    {
+        auto const here = [&] {
+            return observeHere(
+                participant, validated, lowered, mode, limits, interruptions, argumentSeed, floats, capture);
+        };
+        if (!participant.threadStackBytes)
+            return here();
+        auto outcome = ObservationOutcome { std::unexpected { LoweringRefusal::Refused } };
+        auto const ran =
+            runtime::testing::runOnSmallStack(*participant.threadStackBytes, [&] { outcome = here(); });
+        // A harness fault, never the engine's: no thread of the stack the participant needs.
+        Guarantee(ran.has_value());
+        return outcome;
+    }
+
+    /// observeLowered() of @p validated, lowered by the participant first.
     [[nodiscard]] ObservationOutcome observeParticipant(
         Participant const& participant,
         std::shared_ptr<validate::ValidatedModule const> const& validated,
@@ -436,17 +463,15 @@ namespace
         ArgumentFloats floats,
         Capture* capture = nullptr)
     {
-        if (!participant.threadStackBytes)
-            return observeHere(
-                participant, validated, lane, mode, limits, interruptions, argumentSeed, floats, capture);
-        auto outcome = ObservationOutcome { std::unexpected { LoweringRefusal::Refused } };
-        auto const ran = runtime::testing::runOnSmallStack(*participant.threadStackBytes, [&] {
-            outcome = observeHere(
-                participant, validated, lane, mode, limits, interruptions, argumentSeed, floats, capture);
-        });
-        // A harness fault, never the engine's: no thread of the stack the participant needs.
-        Guarantee(ran.has_value());
-        return outcome;
+        return observeLowered(participant,
+                              validated,
+                              participant.lowerModule(validated, modeOf(lane)),
+                              mode,
+                              limits,
+                              interruptions,
+                              argumentSeed,
+                              floats,
+                              capture);
     }
 
     /// Where two memories' bytes first differ, as text for both sides; empty when they do not.
@@ -873,25 +898,30 @@ std::vector<ParticipantObservation> DifferentialRunner::observe(
     std::span<ParticipantObservation const> first) const
 {
     auto observations = std::vector<ParticipantObservation> {};
+    // Each participant lowers the module once, on its first observation: both modes run the same code.
+    auto lowered = std::vector<std::optional<LoweredCode>>(_participants.size());
     for (auto const mode: { ObservationMode::Unobserved, ObservationMode::Observed })
     {
         if (mode == ObservationMode::Observed && !isObserved(_observers, argumentSeed))
             continue;
-        for (auto const& participant: _participants)
+        for (auto const [index, participant]: core::views::enumerate(_participants))
         {
             auto const reused = std::ranges::find_if(first, [&](ParticipantObservation const& observation) {
                 return observation.mode == mode && observation.participant == participant.name;
             });
-            if (&participant == &_participants.front() && reused != first.end())
+            if (index == 0 && reused != first.end())
             {
                 observations.push_back(*reused);
                 continue;
             }
+            auto& code = lowered[static_cast<std::size_t>(index)];
+            if (!code)
+                code = participant.lowerModule(module, modeOf(_lane));
             observations.push_back(ParticipantObservation {
                 .participant = participant.name,
                 .mode = mode,
-                .observation = observeParticipant(
-                    participant, module, _lane, mode, _limits, _interruptions, argumentSeed, _floats) });
+                .observation = observeLowered(
+                    participant, module, *code, mode, _limits, _interruptions, argumentSeed, _floats) });
         }
     }
     return observations;
