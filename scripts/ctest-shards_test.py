@@ -66,7 +66,8 @@ class CtestShardsTest(unittest.TestCase):
             self.assertEqual(members, [name for name in names if name in members])
 
     def test_theLogBecomesTheTable(self):
-        table = ctestShards.formatTimes(ctestShards.measuredTimes([LOG]))
+        table = ctestShards.formatTimes(ctestShards.measuredTimes([LOG]), "asan")
+        self.assertIn("under the asan build", table)
         self.assertEqual(ctestShards.parseTimes(table), {"slow.case.1": 32.11, "broken": 3.53})
         self.assertIn("32.11 slow.case.1\n3.53 broken\n", table)
 
@@ -100,10 +101,14 @@ class CtestShardsTest(unittest.TestCase):
                     ctestShards.main(["shard", "--tests", str(tests), "--times", str(times),
                                       "--shard", "2", "--shards", "2"])
 
-    def test_theCheckedInTableParses(self):
-        table = ctestShards.parseTimes((SCRIPTS / "coverage-test-times.txt").read_text(encoding="utf-8"))
-        self.assertTrue(table)
-        self.assertTrue(all(seconds >= ctestShards.RECORDED_SECONDS for seconds in table.values()))
+    def test_theCheckedInTablesParse(self):
+        for build in ctestShards.BUILDS:
+            with self.subTest(build=build):
+                text = (SCRIPTS / f"{build}-test-times.txt").read_text(encoding="utf-8")
+                self.assertTrue(text.startswith(ctestShards.TIMES_HEADER.format(build=build)))
+                table = ctestShards.parseTimes(text)
+                self.assertTrue(table)
+                self.assertTrue(all(seconds >= ctestShards.RECORDED_SECONDS for seconds in table.values()))
 
 
 if __name__ == "__main__":
