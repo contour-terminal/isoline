@@ -337,19 +337,26 @@ TEST_CASE("Arm64Lowering.enterFrameChecksBeforeAllocating")
     }
     CHECK(registerAt(function.words[*charged + 1], 0) == 17);
     CHECK(registerAt(function.words[*charged + 3], 0) == 16);
-    // The native check: x16 = sp − (frame + reserve), by one subs immediate or, where none holds the
-    // reserve, mov x16, sp, the reserve into x17 and subs; a borrow traps; then x16 against the limit.
-    auto const limit = std::to_array({ Mnemonic::BCond, Mnemonic::LdrX, Mnemonic::SubsX, Mnemonic::BCond });
-    auto const compared = function.find(limit, *charged + charge.size());
-    REQUIRE(compared.has_value());
-    CHECK(*compared + limit.size() == push.front());
+    // The native check: x16 = limit + frame + reserve, by add immediates (the reserve's 16 KiB and the
+    // frame's bytes), sp into x17, compared; lo traps. The sum cannot wrap, so no borrow is tested.
     auto const start = *charged + charge.size();
-    auto const isImmediate = function.rows[start] == Mnemonic::SubsImmediateX;
-    CHECK((isImmediate ? start + 1 : start + 3) == *compared);
-    // It measures from sp (31 in the first instruction's source).
-    CHECK(registerAt(function.words[start], 5) == 31);
-    CHECK(registerAt(function.words[*compared + 1], 5) == 28); // the limit is the execution state's
-    for (auto const position: { *charged + 2, *charged + 4, *compared, *compared + 3 })
+    auto const check = std::to_array({ Mnemonic::LdrX,
+                                       Mnemonic::AddImmediateX,
+                                       Mnemonic::AddImmediateX,
+                                       Mnemonic::AddImmediateX,
+                                       Mnemonic::SubsX,
+                                       Mnemonic::BCond });
+    CHECK(function.hasAt(start, check));
+    CHECK(start + check.size() == push.front());
+    CHECK(registerAt(function.words[start], 5) == 28);     // the limit is the execution state's
+    CHECK(registerAt(function.words[start + 3], 5) == 31); // sp into x17
+    CHECK(registerAt(function.words[start + 3], 0) == 17);
+    // The reserve's 16 KiB (lsl #12) and the frame's bytes, a multiple of 16.
+    auto const added =
+        (((function.words[start + 1] >> 10) & 0xFFF) * 4096) + ((function.words[start + 2] >> 10) & 0xFFF);
+    CHECK(added > isoline::compiler::machine::StubReserveBytes);
+    CHECK(added % 16 == 0);
+    for (auto const position: { *charged + 2, *charged + 4, start + 5 })
         CHECK((function.words[position] & 0xF) == 3); // lo
     // Nothing before the push writes sp.
     for (auto const index: std::views::iota(std::size_t { 0 }, push.front()))
@@ -744,11 +751,12 @@ TEST_CASE("Arm64Lowering.lowersEveryValueShapeOfACall")
     }
 }
 
-TEST_CASE("Arm64Lowering.nativeCheckTakesAnEncodableReserve")
+TEST_CASE("Arm64Lowering.nativeCheckAddsTheReserveByItsParts")
 {
-    // The native check subtracts frame + StubReserveBytes from sp in one subs where that encodes (a multiple
-    // of 4 KiB, lsl #12), else through x17: some caller's frame of 500–540 stack-passing arguments is one.
-    auto const takesTheImmediate = [](int arguments) {
+    // The native check adds frame + StubReserveBytes to the limit by one add immediate per part: the 4 KiB
+    // multiples (lsl #12), then the rest, which some caller's frame of 500–540 stack-passing arguments has
+    // none of.
+    auto const additionsOf = [](int arguments) {
         auto params = std::string {};
         auto args = std::string {};
         for ([[maybe_unused]] auto const index: std::views::iota(0, arguments))
@@ -761,13 +769,24 @@ TEST_CASE("Arm64Lowering.nativeCheckTakesAnEncodableReserve")
                                                params,
                                                args));
         auto const caller = functionOf(code, 1);
-        auto const subtractions = caller.positionsOf(Mnemonic::SubsImmediateX);
-        return std::ranges::any_of(subtractions, [&](std::size_t at) {
+        auto const limit = static_cast<uint32_t>(
+            isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::NativeStackLimit).offset);
+        auto const loads = caller.positionsOf(Mnemonic::LdrX);
+        auto const load = std::ranges::find_if(loads, [&](std::size_t at) {
             auto const word = caller.words[at];
-            return registerAt(word, 0) == 16 && registerAt(word, 5) == 31 && ((word >> 22) & 1) == 1;
+            return registerAt(word, 5) == 28 && registerAt(word, 0) == 16
+                   && ((word >> 10) & 0xFFF) * 8 == limit;
         });
+        REQUIRE(load != loads.end());
+        auto additions = std::size_t { 0 };
+        while (caller.rows[*load + 1 + additions] == Mnemonic::AddImmediateX
+               && registerAt(caller.words[*load + 1 + additions], 0) == 16)
+            ++additions;
+        return additions;
     };
-    CHECK(std::ranges::any_of(std::views::iota(500, 540), takesTheImmediate));
+    CHECK(additionsOf(1) == 2);
+    CHECK(std::ranges::any_of(std::views::iota(500, 540),
+                              [&](int arguments) { return additionsOf(arguments) == 1; }));
 }
 
 namespace
