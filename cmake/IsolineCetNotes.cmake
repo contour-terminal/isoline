@@ -57,8 +57,15 @@ endfunction()
 # AND of all its inputs, the toolchain's own (crti.o, crtn.o, crtbeginS.o, libgcc) among them, so one
 # unmarked object of the toolchain's leaves every library unmarked, however Isoline's objects are compiled.
 # Sets <outcomeVar> to Marked or UnmarkedByToolchain, and <reasonVar> to what the linker's cet-report names
-# (or the failure) when unmarked.
+# (or the failure) when unmarked. A <readelf> that names nothing (empty, find_program's <var>-NOTFOUND, or no
+# file) reads no note: UnmarkedByToolchain, "no readelf", so that marking is off visibly rather than the
+# configure failing.
 function(isoline_probe_cet_marking compiler flags readelf directory outcomeVar reasonVar)
+    if(NOT readelf OR NOT EXISTS "${readelf}")
+        set(${outcomeVar} UnmarkedByToolchain PARENT_SCOPE)
+        set(${reasonVar} "no readelf (found '${readelf}'), so no note can be read" PARENT_SCOPE)
+        return()
+    endif()
     file(MAKE_DIRECTORY "${directory}")
     file(WRITE "${directory}/probe.c" "int isolineCetProbe(int value) { return value + 1; }\n")
     separate_arguments(flagList NATIVE_COMMAND "${flags}")

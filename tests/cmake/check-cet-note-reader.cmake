@@ -4,7 +4,8 @@
 # (cmake/IsolineCetNotes.cmake), held to two libraries this test links: one compiled -fcf-protection=none, which
 # it must name unmarked, and one compiled -fcf-protection=full, which it must find marked, unless the toolchain
 # delivers no mark (UNMARKED_BY_TOOLCHAIN), when the probe must say so too. A reader that passed every object
-# would let install-cet-marked pass an unmarked package.
+# would let install-cet-marked pass an unmarked package. A missing readelf must probe as unmarked by toolchain,
+# "no readelf".
 #
 #   cmake -DCOMPILER=<c compiler> -DREADELF=<readelf> -DDIRECTORY=<scratch> [-DUNMARKED_BY_TOOLCHAIN=<reason>]
 #         -P tests/cmake/check-cet-note-reader.cmake
@@ -32,6 +33,15 @@ if(NOT count EQUAL 1 OR NOT unmarked STREQUAL "${DIRECTORY}/libunmarked.so")
     message(FATAL_ERROR "check-cet-note-reader: a library compiled -fcf-protection=none reads as marked "
                         "(objects ${count}, unmarked '${unmarked}')")
 endif()
+
+# A toolchain without a readelf (find_program's NOTFOUND, or nothing at all): marking off, visibly, never a
+# configure error.
+foreach(missing IN ITEMS "isolineReadelf-NOTFOUND" "" "${DIRECTORY}/no-such-readelf")
+    isoline_probe_cet_marking("${COMPILER}" "" "${missing}" "${DIRECTORY}/probe-no-readelf" outcome reason)
+    if(NOT outcome STREQUAL "UnmarkedByToolchain" OR NOT reason MATCHES "^no readelf")
+        message(FATAL_ERROR "check-cet-note-reader: a missing readelf ('${missing}') probes as ${outcome}: ${reason}")
+    endif()
+endforeach()
 
 isoline_probe_cet_marking("${COMPILER}" "" "${READELF}" "${DIRECTORY}/probe" outcome reason)
 if(UNMARKED_BY_TOOLCHAIN)
