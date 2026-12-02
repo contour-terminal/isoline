@@ -37,8 +37,8 @@
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/FaultHandlerAccess.hpp>
+#include <isoline/execution/testing/RequireShadowStacks.hpp>
 #include <isoline/execution/testing/SentinelThunk.hpp>
-#include <isoline/execution/testing/ShadowStacks.hpp>
 #include <isoline/execution/testing/SystemCodeMemory.hpp>
 #include <isoline/platform/FaultInterception.hpp>
 #include <isoline/platform/ShadowStackStatus.hpp>
@@ -61,6 +61,7 @@ using isoline::execution::testing::guardConfig;
 using isoline::execution::testing::hostConfig;
 using isoline::execution::testing::hostRunsCompiledCode;
 using isoline::execution::testing::moduleOf;
+using isoline::execution::testing::requireShadowStacks;
 using isoline::runtime::Abrupt;
 using isoline::runtime::HostContext;
 using isoline::runtime::I32;
@@ -80,19 +81,6 @@ constexpr auto Endbr64 = std::to_array<std::byte>(
 /// x86-64's shadow-stack row.
 constexpr auto const& CetRow =
     isoline::compiler::machine::shadowStackRow(isoline::compiler::machine::Architecture::X64);
-
-/// Skips the calling [shadow-stack] case unless this process runs on a shadow stack, or fails it where it
-/// could and should (execution/testing/ShadowStacks.hpp).
-void requireShadowStacks()
-{
-    auto const status = isoline::platform::makeSystemShadowStackStatus();
-    auto const decision = isoline::execution::testing::shadowStackDecisionOf(
-        *status, isoline::execution::testing::ThisShadowStackBuild);
-    if (decision.action == isoline::execution::testing::ShadowStackCase::Skips)
-        SKIP(decision.reason);
-    if (decision.action == isoline::execution::testing::ShadowStackCase::Fails)
-        FAIL(decision.reason);
-}
 
 /// One instruction decoded at an offset.
 struct Decoded

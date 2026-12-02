@@ -64,8 +64,10 @@ struct ShadowStackDecision
         };
     return ShadowStackDecision {
         .action = ShadowStackCase::Fails,
-        .reason = "the runner can enforce shadow stacks and the build asks for them, but this process runs "
-                  "without: an object linked unmarked, or GLIBC_TUNABLES lacks glibc.cpu.hwcaps=SHSTK"
+        .reason =
+            "the runner can enforce shadow stacks and the build asks for them, but this process runs "
+            "without: an object linked unmarked, or GLIBC_TUNABLES lacks glibc.cpu.hwcaps=SHSTK (x86-64) "
+            "or glibc.cpu.aarch64_gcs=1 (arm64)"
     };
 }
 

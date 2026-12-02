@@ -12,8 +12,11 @@ namespace isoline::platform::testing
 class FakeAuxiliaryVector final: public IAuxiliaryVector
 {
   public:
+    uint64_t capabilities = 0;       ///< What hardwareCapabilities() reports.
     uint64_t capabilities2 = 0;      ///< What hardwareCapabilities2() reports.
     uint64_t minimumSignalStack = 0; ///< What minimumSignalStackBytes() reports.
+
+    [[nodiscard]] uint64_t hardwareCapabilities() const noexcept override { return capabilities; }
 
     [[nodiscard]] uint64_t hardwareCapabilities2() const noexcept override { return capabilities2; }
 

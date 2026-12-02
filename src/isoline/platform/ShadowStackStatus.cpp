@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The shadow-stack probe's readers, on every platform so that their tests run everywhere: an ELF object's
-// GNU property note (the System V gABI's note layout, and the x86-64 psABI's property section), and
-// /proc/cpuinfo's flags line.
+// GNU property note (the System V gABI's note layout, and the x86-64 and AArch64 psABIs' property sections),
+// /proc/cpuinfo's flags line, and Linux arm64's readings.
 #include <isoline/platform/ShadowStackStatus.hpp>
 
 #include <charconv>
@@ -15,6 +15,8 @@
 #include <system_error>
 #include <utility>
 
+#include <isoline/platform/HardwareCapabilities.hpp>
+
 namespace isoline::platform
 {
 
@@ -25,9 +27,6 @@ namespace
 
     /// The owner name of a GNU note, its terminating NUL included.
     constexpr auto GnuOwner = std::string_view { "GNU\0", 4 };
-
-    /// The property of the x86 features every object of a link has (GNU_PROPERTY_X86_FEATURE_1_AND).
-    constexpr auto X86Feature1And = uint32_t { 0xc000'0002 };
 
     /// A property's alignment in a 64-bit object's property note.
     constexpr auto PropertyAlignment = std::size_t { 8 };
@@ -50,9 +49,9 @@ namespace
         return (bytes + alignment - 1) & ~(alignment - 1);
     }
 
-    /// GNU_PROPERTY_X86_FEATURE_1_AND's bits among the properties @p descriptor holds; none if it lacks it.
-    [[nodiscard]] std::optional<uint32_t> x86FeaturesOfProperties(
-        std::span<std::byte const> descriptor) noexcept
+    /// @p property's bits among the properties @p descriptor holds; none if it lacks it.
+    [[nodiscard]] std::optional<uint32_t> featuresOfProperties(std::span<std::byte const> descriptor,
+                                                               GnuFeatureProperty property) noexcept
     {
         auto offset = std::size_t { 0 };
         while (offset < descriptor.size())
@@ -61,7 +60,7 @@ namespace
             auto const size = wordAt(descriptor, offset + 4);
             if (!type || !size || descriptor.size() - offset - 8 < *size)
                 return std::nullopt;
-            if (*type == X86Feature1And)
+            if (*type == std::to_underlying(property))
                 return *size == sizeof(uint32_t) ? wordAt(descriptor, offset + 8) : std::nullopt;
             offset += 8 + alignedUp(*size, PropertyAlignment);
         }
@@ -69,7 +68,9 @@ namespace
     }
 } // namespace
 
-uint32_t x86FeaturesOfNotes(std::span<std::byte const> notes, std::size_t alignment) noexcept
+uint32_t featuresOfNotes(std::span<std::byte const> notes,
+                         std::size_t alignment,
+                         GnuFeatureProperty property) noexcept
 {
     if (alignment != 4 && alignment != 8)
         return 0;
@@ -88,7 +89,7 @@ uint32_t x86FeaturesOfNotes(std::span<std::byte const> notes, std::size_t alignm
         auto const owner = notes.subspan(name, *nameSize);
         if (*type == NoteGnuPropertyType && owner.size() == GnuOwner.size()
             && std::memcmp(owner.data(), GnuOwner.data(), GnuOwner.size()) == 0)
-            return x86FeaturesOfProperties(notes.subspan(descriptor, *descriptorSize)).value_or(0);
+            return featuresOfProperties(notes.subspan(descriptor, *descriptorSize), property).value_or(0);
         offset = alignedUp(descriptor + *descriptorSize, alignment);
     }
     return 0;
@@ -137,6 +138,32 @@ bool cpuInfoListsFlag(std::string_view cpuInfo, std::string_view flag) noexcept
         return false;
     }
     return false;
+}
+
+ObservedShadowStackStatus gcsStatusOf(GcsReadings const& readings) noexcept
+{
+    auto const supportedIf = [](bool isMet) {
+        return isMet ? CapabilityState::Supported : CapabilityState::Unsupported;
+    };
+    auto const advertised = (readings.hardwareCapabilities & LinuxArm64HardwareCapabilityGcs) != 0;
+    auto const observations = observeEach([&](ShadowStackEvidence evidence) {
+        switch (evidence)
+        {
+            case ShadowStackEvidence::ProcessorFeature: return supportedIf(advertised);
+            case ShadowStackEvidence::KernelInterface: return supportedIf(readings.kernelStatus.has_value());
+            case ShadowStackEvidence::KernelFeature: return supportedIf(advertised);
+            case ShadowStackEvidence::LibraryVersion:
+                return supportedIf(readings.libraryVersion.has_value()
+                                   && *readings.libraryVersion >= FirstGcsLibrary);
+            case ShadowStackEvidence::LibraryMarked: break;
+        }
+        // LibraryMarked's answer, the switch's last case folded into its tail.
+        return supportedIf((readings.libraryFeatures & GnuPropertyAarch64FeatureGcs) != 0);
+    });
+    return ObservedShadowStackStatus { observations,
+                                       (readings.kernelStatus.value_or(0) & LinuxShadowStackEnable) != 0
+                                           ? ShadowStackEnforcement::Enforced
+                                           : ShadowStackEnforcement::Off };
 }
 
 } // namespace isoline::platform

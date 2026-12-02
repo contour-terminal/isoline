@@ -129,13 +129,21 @@ shape tests (`ShadowStack_test`) read the emitted code against:
 | Architecture | Kind | Save | Unwind |
 |---|---|---|---|
 | x86-64 | `IntelCet` | `xor eax, eax; rdsspq rax; mov [rsp], rax` | `xor ecx, ecx; rdsspq rcx`, nothing more for a 0 `rcx`; (saved − rcx) / 8 entries popped by `incsspq`, at most 255 each |
-| arm64 | `ArmGcs` | `chkfeat x16`; `mrs x17, gcspr_el0` where GCS is on, else 0; `str x17, [sp]` | `gcspopm` until `gcspr_el0` reaches the saved pointer (P6 emits it; P7 Task 7 proves it) |
+| arm64 | `ArmGcs` | `chkfeat x16`; `mrs x17, gcspr_el0` where GCS is on, else 0; `str x17, [sp]` | `gcspopm` until `gcspr_el0` reaches the saved pointer |
 
 Where shadow stacks are off, the read is a no-op (`rdsspq` and `chkfeat` are hint-space instructions), the
 slot holds 0 and the unwind is skipped. That matters, because `incsspq` faults where shadow stacks are off.
 Shadow stacks can also go off between the save and the trap: glibc's permissive mode turns them off on a
 `dlopen` of an unmarked object, which a host call may do. The slot then holds a pointer, but `rdsspq` leaves
 `rcx` as it was, so the unwind clears `rcx` before the read and stops on a 0 pointer.
+
+arm64's row also carries both sequences encoded (`ArmGcsSaveCode`, `ArmGcsUnwindCode`), one instruction word
+per line of text, which the arm64 backend emits as they are. The encoding oracle holds the words to the text:
+`isoline_arm64_samples` prints them with each branch's label resolved to its distance, and
+`scripts/check-encodings.py --architecture arm64` has llvm-mc (`-mattr=+gcs`) read them back
+(`encoding-oracle-arm64`, label `oracle`; `tests/encoding/arm64.golden` is the cached agreement the unit tests
+check offline). Until the backend emits them, `execution/testing/ShadowStackCode.hpp` runs them as a
+trampoline and its trap exit would, 40 frames deep.
 
 **Landing pads.** Every address reached indirectly starts with `endbr64`: the trampoline (the host calls it
 through a pointer), the trap exit (so that an indirect jump may enter it), each adapter (the trampoline calls it
@@ -149,11 +157,15 @@ enforce shadow stacks (processor, kernel and, on Linux, the C library) and wheth
 An interface that answers is not enough, so each requirement is decided from every observation of it
 (`ShadowStackEvidenceTable`):
 
-| Requirement | Linux x86-64 | Windows x64 |
-|---|---|---|
-| Processor | CPUID's CET_SS | CPUID's CET_SS |
-| Kernel | `arch_prctl(ARCH_SHSTK_STATUS)` answers, **and** `/proc/cpuinfo` lists `user_shstk` (the kernel clears it where XSAVES lacks CET_U, as in some VMs, and under `nousershstk`, while the query still answers) | the user shadow-stack policy query answers, **and** `IsUserCetAvailableInEnvironment` says user CET is on |
-| Library | glibc 2.39 or later, **and** libc and the dynamic loader marked SHSTK (a glibc built with `--enable-cet`) | none |
+| Requirement | Linux x86-64 | Linux arm64 | Windows x64 |
+|---|---|---|---|
+| Processor | CPUID's CET_SS | `AT_HWCAP`'s `HWCAP_GCS` | CPUID's CET_SS |
+| Kernel | `arch_prctl(ARCH_SHSTK_STATUS)` answers, **and** `/proc/cpuinfo` lists `user_shstk` (the kernel clears it where XSAVES lacks CET_U, as in some VMs, and under `nousershstk`, while the query still answers) | `prctl(PR_GET_SHADOW_STACK_STATUS)` answers (Linux 6.13, `CONFIG_ARM64_GCS`), **and** `HWCAP_GCS` | the user shadow-stack policy query answers, **and** `IsUserCetAvailableInEnvironment` says user CET is on |
+| Library | glibc 2.39 or later, **and** libc and the dynamic loader marked SHSTK (a glibc built with `--enable-cet`) | glibc 2.41 or later, **and** libc and the dynamic loader marked GCS (`GNU_PROPERTY_AARCH64_FEATURE_1_GCS`) | none |
+
+On arm64 the kernel sets `HWCAP_GCS` only where the processor has FEAT_GCS and it gives user space a GCS, so
+one bit stands for both. Linux arm64's readings are decided by `platform::gcsStatusOf()`, which every host's
+tests drive with any combination; the process runs on GCS where the status has `PR_SHADOW_STACK_ENABLE`.
 
 A process that runs on a shadow stack meets every requirement, whatever an observation missed.
 
@@ -199,4 +211,8 @@ marked throughout.
   its faulting body, and a fault resumes at the call's return site, which pops the shadow stack back to the
   entry's own pointer as the trap exit does.
 - **GCS** has no local hardware, and qemu does not stand in for the kernel's enforcement. It is checked only
-  where an arm64 runner enforces it.
+  where an arm64 runner enforces it: the `linux-arm64-clang` job asks `isoline_shadow_stack_enforcement
+  enforceable` under `GLIBC_TUNABLES=glibc.cpu.aarch64_gcs=1`, and where the runner can, requires `enforced`
+  and runs the `[gcs]` cases (`ShadowStack.gcsUnwindBalances`); today's hosted arm64 runners (no FEAT_GCS,
+  glibc 2.39) show the visible skip. Where GCS is off, `ShadowStack.gcsSaveIsAHintWithoutGcs` runs on every
+  arm64 host, qemu's `cortex-a53` included: the slot holds 0 and the unwind is skipped.

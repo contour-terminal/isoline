@@ -850,6 +850,37 @@ jobs:
         run: >
           valgrind --tool=callgrind --callgrind-out-file=/dev/null
           out/clang-release/src/isoline/isoline_test "InstructionCache.sealedOnOneThreadRunsOnEight"
+      # arm64's Guarded Control Stack (P7 Decisions "Shadow-stack proof: probe first, then require"): the probe
+      # asks whether this runner can enforce GCS (HWCAP_GCS, PR_GET_SHADOW_STACK_STATUS, glibc 2.41 marked for
+      # it). Where it cannot (today's hosted arm64 runners: no FEAT_GCS, glibc 2.39), the visible skip, in the log
+      # and the job summary; where it can, enforcement is required: the probe's `enforced` and every [gcs] case
+      # must run on GCS, or the job fails. The probe runs without the tunable: under glibc.cpu.aarch64_gcs=1 glibc
+      # refuses to start a binary not marked for GCS at all ("not GCS compatible", exit 127) on a GCS runner,
+      # which is the enforced step's failure to report, not the probe's.
+      - name: Can this runner enforce GCS?
+        id: gcs
+        run: |
+          set +e
+          out/clang-release/tests/isoline_shadow_stack_enforcement enforceable | tee gcs-probe.txt
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" = 77 ]; then
+            echo "::notice::GCS: $(cat gcs-probe.txt)"
+            { echo "### arm64 GCS: skipped"; echo; cat gcs-probe.txt; } >> "$GITHUB_STEP_SUMMARY"
+            echo "enforceable=false" >> "$GITHUB_OUTPUT"
+          elif [ "$status" = 0 ]; then
+            { echo "### arm64 GCS: enforced and required"; echo; cat gcs-probe.txt; } >> "$GITHUB_STEP_SUMMARY"
+            echo "enforceable=true" >> "$GITHUB_OUTPUT"
+          else
+            exit "$status"
+          fi
+      - name: GCS cases, every process on a Guarded Control Stack
+        if: steps.gcs.outputs.enforceable == 'true'
+        env:
+          GLIBC_TUNABLES: glibc.cpu.aarch64_gcs=1
+        run: |
+          out/clang-release/tests/isoline_shadow_stack_enforcement enforced
+          out/clang-release/src/isoline/isoline_test "[gcs]"
 
   # FreeBSD, x86-64 and arm64, in a VM: the native fault contexts and the fault-code rows of the one system
   # no hosted runner is (P7 Task 13). The whole suite joins it in Task 20.

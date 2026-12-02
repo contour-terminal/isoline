@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-// Whether this process runs on a shadow stack (Intel CET's on x86-64), and whether the runner could make it:
-// the probe behind the shadow-stack proof (tests/platform/ShadowStackEnforcement.cpp, the [shadow-stack]
-// cases). Generated code is correct either way: the trampoline saves the shadow-stack pointer, which reads 0
-// where there is none, and the trap exit unwinds only a non-zero one (compiler/machine/ShadowStack.hpp).
+// Whether this process runs on a shadow stack (Intel CET's on x86-64, the Guarded Control Stack on arm64),
+// and whether the runner could make it: the probe behind the shadow-stack proof
+// (tests/platform/ShadowStackEnforcement.cpp, the [shadow-stack] cases). Generated code is correct either
+// way: the trampoline saves the shadow-stack pointer, which reads 0 where there is none, and the trap exit
+// unwinds only a non-zero one (compiler/machine/ShadowStack.hpp).
 
 #include <algorithm>
 #include <array>
@@ -25,10 +26,12 @@ namespace isoline::platform
 /// What a runner needs before a process of it can run on a shadow stack, in the order a probe checks them.
 enum class ShadowStackRequirement : uint8_t
 {
-    Processor, ///< The processor implements shadow stacks (x86-64: CET_SS, CPUID.(EAX=7,ECX=0):ECX[7]).
+    Processor, ///< The processor implements shadow stacks (x86-64: CET_SS, CPUID.(EAX=7,ECX=0):ECX[7]; arm64:
+               ///< FEAT_GCS).
     Kernel,    ///< The kernel gives user space one: built for it, and turned on for this processor.
-    Library,   ///< The C library enables it at startup when asked (glibc 2.39 or later, built with
-               ///< --enable-cet; the tunable glibc.cpu.hwcaps=SHSTK); Windows has no such step.
+    Library,   ///< The C library enables it at startup when asked (x86-64: glibc 2.39 or later, built with
+               ///< --enable-cet, the tunable glibc.cpu.hwcaps=SHSTK; arm64: glibc 2.41 or later, marked for
+               ///< GCS, the tunable glibc.cpu.aarch64_gcs=1); Windows has no such step.
 };
 
 /// The last ShadowStackRequirement enumerator; it must name whichever enumerator is listed last above.
@@ -46,11 +49,14 @@ inline constexpr auto ShadowStackRequirementTable = std::to_array<ShadowStackReq
     { .requirement = ShadowStackRequirement::Processor,
       .missing = "the processor implements no shadow stack" },
     { .requirement = ShadowStackRequirement::Kernel,
-      .missing = "the kernel gives user space no shadow stack (Linux: no ARCH_SHSTK_STATUS, or no user_shstk "
-                 "in /proc/cpuinfo; Windows: no user shadow-stack policy, or user CET unavailable)" },
+      .missing = "the kernel gives user space no shadow stack (Linux x86-64: no ARCH_SHSTK_STATUS, or no "
+                 "user_shstk in /proc/cpuinfo; Linux arm64: no PR_GET_SHADOW_STACK_STATUS, or no HWCAP_GCS; "
+                 "Windows: no user shadow-stack policy, or user CET unavailable)" },
     { .requirement = ShadowStackRequirement::Library,
-      .missing = "the C library cannot enable a shadow stack at startup (glibc 2.39 or later, with libc and "
-                 "the dynamic loader marked for shadow stacks: built with --enable-cet)" },
+      .missing =
+          "the C library cannot enable a shadow stack at startup (x86-64: glibc 2.39 or later, with libc "
+          "and the dynamic loader marked for shadow stacks, built with --enable-cet; arm64: glibc 2.41 or "
+          "later, with libc and the dynamic loader marked for GCS)" },
 });
 
 static_assert(
@@ -76,18 +82,23 @@ static_assert(
 /// never turns them on for, and a glibc new enough but built without CET support never enables one.
 enum class ShadowStackEvidence : uint8_t
 {
-    ProcessorFeature, ///< CPUID reports CET_SS.
+    ProcessorFeature, ///< CPUID reports CET_SS; Linux arm64: AT_HWCAP has HWCAP_GCS (the kernel's view of
+                      ///< FEAT_GCS, the only one user space has).
     KernelInterface,  ///< The kernel's query answers. Linux: arch_prctl(ARCH_SHSTK_STATUS), a kernel built
-                      ///< with CONFIG_X86_USER_SHADOW_STACK; Windows: GetProcessMitigationPolicy(
-                      ///< ProcessUserShadowStackPolicy).
-    KernelFeature,    ///< The kernel turned shadow stacks on for user space. Linux: /proc/cpuinfo lists
-                      ///< user_shstk, which the kernel clears where XSAVES lacks CET_U (some VMs) or under
-                      ///< nousershstk, though ARCH_SHSTK_STATUS still answers; Windows:
-                      ///< IsUserCetAvailableInEnvironment(USER_CET_ENVIRONMENT_WIN32_PROCESS).
-    LibraryVersion,   ///< The C library is glibc 2.39 or later. Windows has no library step: met.
-    LibraryMarked,    ///< The C library and the dynamic loader are marked for shadow stacks
-                      ///< (GNU_PROPERTY_X86_FEATURE_1_SHSTK in their property notes: a glibc built with
-                      ///< --enable-cet), without which glibc never enables one. Windows: met.
+                     ///< with CONFIG_X86_USER_SHADOW_STACK; Linux arm64: prctl(PR_GET_SHADOW_STACK_STATUS), a
+                     ///< kernel built with CONFIG_ARM64_GCS on a processor with FEAT_GCS; Windows:
+                     ///< GetProcessMitigationPolicy(
+                     ///< ProcessUserShadowStackPolicy).
+    KernelFeature,  ///< The kernel turned shadow stacks on for user space. Linux: /proc/cpuinfo lists
+                    ///< user_shstk, which the kernel clears where XSAVES lacks CET_U (some VMs) or under
+                    ///< nousershstk, though ARCH_SHSTK_STATUS still answers; Linux arm64: HWCAP_GCS, which
+                    ///< the kernel sets only where it gives user space a GCS; Windows:
+                    ///< IsUserCetAvailableInEnvironment(USER_CET_ENVIRONMENT_WIN32_PROCESS).
+    LibraryVersion, ///< The C library is glibc 2.39 or later (arm64: 2.41). Windows has no library step: met.
+    LibraryMarked,  ///< The C library and the dynamic loader are marked for shadow stacks
+                    ///< (GNU_PROPERTY_X86_FEATURE_1_SHSTK in their property notes: a glibc built with
+                    ///< --enable-cet), without which glibc never enables one; arm64: GNU_PROPERTY_AARCH64_
+                    ///< FEATURE_1_GCS. Windows: met.
 };
 
 /// The last ShadowStackEvidence enumerator; it must name whichever enumerator is listed last above.
@@ -164,8 +175,9 @@ class IShadowStackStatus
     /// @return Its state.
     [[nodiscard]] virtual CapabilityState supports(ShadowStackRequirement requirement) const noexcept = 0;
 
-    /// Whether this process runs on a shadow stack (Linux: arch_prctl(ARCH_SHSTK_STATUS)'s ARCH_SHSTK_SHSTK;
-    /// Windows: the user shadow-stack policy's EnableUserShadowStack).
+    /// Whether this process runs on a shadow stack (Linux x86-64: arch_prctl(ARCH_SHSTK_STATUS)'s
+    /// ARCH_SHSTK_SHSTK; Linux arm64: PR_GET_SHADOW_STACK_STATUS's PR_SHADOW_STACK_ENABLE; Windows: the user
+    /// shadow-stack policy's EnableUserShadowStack).
     /// @return Its enforcement.
     [[nodiscard]] virtual ShadowStackEnforcement enforcement() const noexcept = 0;
 };
@@ -239,13 +251,55 @@ inline constexpr auto GnuPropertyX86FeatureIbt = uint32_t { 1 } << 0;
 /// GNU_PROPERTY_X86_FEATURE_1_AND's bit of SHSTK (an object that runs correctly on a shadow stack).
 inline constexpr auto GnuPropertyX86FeatureShadowStack = uint32_t { 1 } << 1;
 
-/// The x86 features an ELF object's notes mark it for: GNU_PROPERTY_X86_FEATURE_1_AND of its
-/// NT_GNU_PROPERTY_TYPE_0 note, as a PT_GNU_PROPERTY or PT_NOTE segment holds it.
+/// GNU_PROPERTY_AARCH64_FEATURE_1_AND's bit of GCS (an object that runs correctly on a Guarded Control
+/// Stack).
+inline constexpr auto GnuPropertyAarch64FeatureGcs = uint32_t { 1 } << 2;
+
+/// The GNU property of an architecture's features every object of a link must have for them.
+enum class GnuFeatureProperty : uint32_t
+{
+    Aarch64Feature1And = 0xc000'0000, ///< GNU_PROPERTY_AARCH64_FEATURE_1_AND: BTI, PAC, GCS.
+    X86Feature1And = 0xc000'0002,     ///< GNU_PROPERTY_X86_FEATURE_1_AND: IBT, SHSTK.
+};
+
+/// The features an ELF object's notes mark it for: the property @p property of its NT_GNU_PROPERTY_TYPE_0
+/// note, as a PT_GNU_PROPERTY or PT_NOTE segment holds it.
 /// @param notes The segment's bytes.
 /// @param alignment The segment's alignment (its p_align: 8 for a 64-bit property note, 4 for older notes).
-/// @return The feature bits (GnuPropertyX86Feature*); 0 where no note carries the property, or a note is
-/// malformed.
-[[nodiscard]] uint32_t x86FeaturesOfNotes(std::span<std::byte const> notes, std::size_t alignment) noexcept;
+/// @param property Which property: the architecture's feature word.
+/// @return The feature bits (GnuPropertyX86Feature*, GnuPropertyAarch64Feature*); 0 where no note carries the
+/// property, or a note is malformed.
+[[nodiscard]] uint32_t featuresOfNotes(std::span<std::byte const> notes,
+                                       std::size_t alignment,
+                                       GnuFeatureProperty property) noexcept;
+
+/// prctl's query of the calling thread's shadow-stack status on Linux arm64 (PR_GET_SHADOW_STACK_STATUS,
+/// Linux 6.13), spelled here because older kernel headers lack it.
+inline constexpr auto LinuxPrGetShadowStackStatus = 74;
+
+/// Its status's bit of an enabled shadow stack (PR_SHADOW_STACK_ENABLE).
+inline constexpr auto LinuxShadowStackEnable = uint64_t { 1 } << 0;
+
+/// The first glibc that enables a Guarded Control Stack at startup: its major and minor version.
+inline constexpr auto FirstGcsLibrary = std::pair { 2, 41 };
+
+/// What Linux arm64's probe reads of the system, each once: the answers its observations are decided from
+/// (gcsStatusOf()), filled by ShadowStackStatusLinux.cpp and by a test with any combination.
+struct GcsReadings
+{
+    uint64_t hardwareCapabilities = 0;                    ///< AT_HWCAP.
+    std::optional<uint64_t> kernelStatus {};              ///< PR_GET_SHADOW_STACK_STATUS's status; none
+                                                          ///< where the kernel refuses the query.
+    std::optional<std::pair<int, int>> libraryVersion {}; ///< glibc's version; none for another C library.
+    uint32_t libraryFeatures = 0; ///< The aarch64 features both the C library and the dynamic loader are
+                                  ///< marked for (GnuPropertyAarch64Feature*).
+};
+
+/// The status Linux arm64's readings @p readings give.
+/// @param readings What the probe read.
+/// @return The status: each ShadowStackEvidence row observed from them, and enforced where the kernel's
+/// status has PR_SHADOW_STACK_ENABLE.
+[[nodiscard]] ObservedShadowStackStatus gcsStatusOf(GcsReadings const& readings) noexcept;
 
 /// The (major, minor) version of the glibc that @p version names, as confstr(_CS_GNU_LIBC_VERSION) gives it.
 /// @param version The text: "glibc 2.43" reads as (2, 43).

@@ -301,6 +301,8 @@
 # round 1): it probes the machine (CPUID's CET_SS, the kernel's ARCH_SHSTK_STATUS and user_shstk, glibc's marking), and which
 # side of each probe a coverage run takes is its runner's, so the share differs between the box and CI. Every line is covered
 # on both, each probe being one line for both answers, and the four lines only a failing system reaches are excluded below.
+# Lowered with P7 Task 7 from 97.10 to 97.05 lines: the same four excluded lines over two fewer, once the library marking
+# read became libraryFeatures(), shared by the x86-64 and arm64 rows (the arm64 row is compiled on arm64 only).
 #
 # src/isoline/compiler/registerallocation/ParallelMoves.cpp's branch entry was lowered from 83.07 to 82.89 when a move
 # cycle came to be broken at a move between two registers (P5 Task 19): the walk round the cycle (moveToBreak()) always
@@ -842,6 +844,7 @@ exclude src/isoline/platform/ShadowStackStatusLinux.cpp cpuid-leaf-7-absent a pr
 exclude src/isoline/platform/ShadowStackStatusLinux.cpp proc-cpuinfo-unopened /proc/cpuinfo that cannot be opened (no /proc mounted): the coverage run has /proc
 exclude src/isoline/platform/ShadowStackStatusLinux.cpp proc-cpuinfo-read-interrupted a read(2) of /proc/cpuinfo interrupted by a signal before any byte: no test sends one into it
 exclude src/isoline/platform/ShadowStackStatusLinux.cpp shadow-stack-evidence-no-case the no-case side of a switch over every ShadowStackEvidence enumerator
+exclude src/isoline/compiler/machine/ShadowStackSamples.cpp shadow-stack-row-malformed a ShadowStackTable row whose encoding does not match its text: the row's static_asserts and ShadowStack.gcsRowMatchesTheOracle exclude it
 exclude src/isoline/platform/VirtualMemoryPosix.cpp posix-madvise-refused madvise(MADV_DONTNEED) refusing a range mprotect has just accepted: both take the same page-aligned range of one private anonymous mapping, and MADV_DONTNEED fails only for a range that is not mapped, locked or not aligned
 exclude src/isoline/reference/ReferenceInterpreter.cpp execute-default an opcode without a case or table row: Opcode.everyRowDecodes runs a module of every row of the opcode table, so an instruction without one aborts that test
 exclude src/isoline/reference/ReferenceInterpreter.cpp number-of numberOf a vector or reference kind: scalar loads have number kinds, and vector loads take accessVector
@@ -977,6 +980,7 @@ src/isoline/compiler/machine/MachineVerifier.cpp          100.00 95.95
 src/isoline/compiler/machine/RegisterRoles.hpp            100.00 -
 src/isoline/compiler/machine/Registers.hpp                100.00 75.00
 src/isoline/compiler/machine/ShadowStack.hpp             100.00 -
+src/isoline/compiler/machine/ShadowStackSamples.cpp       98.24 88.46
 src/isoline/compiler/machine/Target.hpp                   100.00 100.00
 src/isoline/compiler/machine/TargetDescription.hpp        100.00 -
 src/isoline/compiler/machine/TargetTable.cpp              100.00 100.00
@@ -1173,7 +1177,7 @@ src/isoline/platform/NativeFaultContext.hpp               100.00 50.00
 src/isoline/platform/PlatformTable.hpp                    100.00 66.66
 src/isoline/platform/ShadowStackStatus.cpp               100.00 84.37
 src/isoline/platform/ShadowStackStatus.hpp               100.00 100.00
-src/isoline/platform/ShadowStackStatusLinux.cpp           97.10 71.01
+src/isoline/platform/ShadowStackStatusLinux.cpp           97.05 71.01
 src/isoline/platform/UnwindRegistration.hpp               100.00 -
 src/isoline/platform/UnwindRegistrationNone.cpp           100.00 -
 src/isoline/platform/VirtualMemory.cpp                    100.00 66.66

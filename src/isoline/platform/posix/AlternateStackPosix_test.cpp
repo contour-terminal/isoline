@@ -70,7 +70,8 @@ TEST_CASE("AlternateStack.minimumIsTheLargerOfTheLibrarysAndTheKernels")
     // The system's own: at least what the system reports where it reports one (glibc's sysconf, which
     // reads AT_MINSIGSTKSZ itself).
     auto const system = isoline::platform::makeSystemAlternateStack()->minimumBytes();
-    // Its other entry reads without failing too (0 where the kernel passes none).
+    // Its other entries read without failing too (0 where the kernel passes none).
+    std::ignore = isoline::platform::makeSystemAuxiliaryVector()->hardwareCapabilities();
     std::ignore = isoline::platform::makeSystemAuxiliaryVector()->hardwareCapabilities2();
     CHECK(system >= isoline::platform::makeSystemAuxiliaryVector()->minimumSignalStackBytes());
 #ifdef _SC_MINSIGSTKSZ
