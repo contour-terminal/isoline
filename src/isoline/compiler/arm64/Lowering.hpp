@@ -30,7 +30,8 @@
 // the limit. The epilogue reverses it: mov sp, x29, the saves, ldp x29, x30, [sp], #N, ret.
 //
 // Windows arm64 unwinding wants a contiguous prologue (Task 1's carry C12, settled with P7): the entry's
-// steps use x16 and x17 alone and leave sp, x29 and every callee-saved register as the caller left them, so
+// steps use x16, x17 and the entry countdown's x15 alone (EntryCountdown) and leave sp, x29 and every
+// callee-saved register as the caller left them, so
 // the prologue above is one unbroken run its unwind codes describe on their own. The out-of-line
 // FunctionEntry poll slow path pushes a frame record of its own and gets its own description (Task 16,
 // recorded in P7's ledger too).
@@ -207,6 +208,11 @@ void transferSlot(IAssembler& assembler,
 /// argument register of the internal convention (x0–x8, v0–v7) it keeps across PollSlow, rounded to 16.
 /// With the stub's own budget it must fit StubReserveBytes, which every caller's native check keeps free.
 [[nodiscard]] uint64_t entryPathBytes() noexcept;
+
+/// Where the FunctionEntry poll leaves the step countdown it stored, its slow path too: x15, which no
+/// internal argument passes and the prologue keeps, so that the body takes it from there (the selection's
+/// copy out of it) instead of loading it back right after the store.
+inline constexpr auto EntryCountdown = GeneralRegister::X15;
 
 /// The frame counts as one pair of words of the execution state, which one ldp loads and one stp stores:
 /// the stack values left, then the call depth left with the four bytes of padding after it (written back

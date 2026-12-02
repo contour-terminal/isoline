@@ -875,6 +875,32 @@ namespace
             return position == 0 || (position == 1 && isEntryPoll(instructions[0]));
         }
 
+        /// The load of the step countdown the FunctionEntry poll's register stands in for (EntryCountdown):
+        /// the entry block's first, when that poll opens the block and only the frame's charge and other
+        /// context loads come between them.
+        [[nodiscard]] std::optional<uint32_t> entryCountdownLoad() const noexcept
+        {
+            auto const instructions = std::span { _function.block(BlockId { 0 }).instructions };
+            if (instructions.empty()
+                || _function.instruction(instructions[0]).operation != Operation::PollStored
+                || !isAtFunctionEntry(instructions[0]))
+                return std::nullopt;
+            auto const isBetween = [&](uint32_t index) {
+                auto const operation = _function.instruction(index).operation;
+                return operation == Operation::EnterFrame
+                       || (operation == Operation::LoadContext
+                           && ContextValueTable[immediatesOf(index)[0]].value
+                                  != intermediate::ContextValue::StepCountdown);
+            };
+            // The block ends in a terminator, which comes between nothing: the search stops before its end.
+            auto const rest = instructions.subspan(1);
+            auto const load = std::ranges::find_if_not(rest, isBetween);
+            ISOLINE_INVARIANT(load != rest.end());
+            if (_function.instruction(*load).operation != Operation::LoadContext)
+                return std::nullopt;
+            return *load;
+        }
+
         /// The comparison kinds an integer comparison's rows emit.
         static constexpr auto IntegerComparisons =
             std::to_array({ EmitterKind::CompareZero, EmitterKind::CompareImmediate, EmitterKind::Compare });
@@ -1099,6 +1125,11 @@ namespace
                 Require(pointer != nullptr); // the internal row names x8
                 _resultArea = copyIn(*pointer, RegisterClass::General);
             }
+            // The countdown the FunctionEntry poll left in EntryCountdown, first, before any copy may reuse
+            // the register: the body's load of it is that copy.
+            _entryCountdownLoad = entryCountdownLoad();
+            if (_entryCountdownLoad)
+                define(*_entryCountdownLoad, copyIn(physical(EntryCountdown), RegisterClass::General));
             auto const hidden = assignment.arguments.locations.size() - parameterTypes.size();
             auto arguments = std::pmr::vector<VirtualRegister> { &_memory };
             for (auto const [index, type]: core::views::enumerate(parameterTypes))
@@ -1868,8 +1899,9 @@ namespace
             _leaderStamp;                      ///< Per IR block, the terminator that last led an edge to it.
         std::pmr::vector<std::size_t> _leader; ///< Per IR block, that terminator's leading target to it.
         uint32_t _entryInstruction = 0;        ///< Pseudo::Entry, in the entry block.
-        uint64_t _handled = 0;                 ///< The work done, every phase's (poll()).
-        uint64_t _nextPoll = CancellationInterval; ///< The work at which poll() next asks.
+        std::optional<uint32_t> _entryCountdownLoad {}; ///< entryCountdownLoad(), which emitEntry() binds.
+        uint64_t _handled = 0;                          ///< The work done, every phase's (poll()).
+        uint64_t _nextPoll = CancellationInterval;      ///< The work at which poll() next asks.
     };
 
     void FunctionSelection::emitRow(SelectionRow const& row, uint32_t index)
@@ -2052,6 +2084,8 @@ namespace
                 return;
             case EmitterKind::CompareSelect: emitSelect(index, emitFlags(foldedAt(index, 2))); return;
             case EmitterKind::LoadContext: {
+                if (index == _entryCountdownLoad)
+                    return; // emitEntry() bound it to the entry poll's countdown
                 auto const& context = ContextValueTable[immediatesOf(index)[0]];
                 if (context.state)
                 {

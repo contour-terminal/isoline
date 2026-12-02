@@ -241,6 +241,20 @@ TEST_CASE("Arm64Lowering.pollTestsBeforeDecrement")
         // After the Linux row's paciasp, the function's first instruction.
         CHECK(function.rows[0] == Mnemonic::Paciasp);
         CHECK(function.hasAt(1, entry));
+        // In x15 (EntryCountdown), which the body takes over: the countdown is loaded into another register
+        // only by the loop poll's slow path, after the stub; the entry's slow path loads it into x15 again.
+        for (auto const offset: { 4, 5, 6, 7 })
+            CHECK(registerAt(function.words[static_cast<std::size_t>(offset)], 0) == 15);
+        auto const stepsLeft =
+            isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::StepsLeft).offset;
+        auto loads = std::vector<uint32_t> {};
+        for (auto const index: std::views::iota(std::size_t { 0 }, function.rows.size()))
+            if (auto const word = function.words[index];
+                function.rows[index] == Mnemonic::LdrX && registerAt(word, 5) == 28
+                && std::size_t { (word >> 10) & 0xFFF } * 8 == stepsLeft)
+                loads.push_back(registerAt(word, 0));
+        CHECK(std::ranges::count(loads, 15U) == 2);
+        CHECK(loads.size() == 3);
     }
 }
 
@@ -299,11 +313,11 @@ TEST_CASE("Arm64Lowering.trapPathsStoreTheCountdown")
         auto const site = static_cast<std::size_t>(static_cast<int64_t>(index) + offset);
         REQUIRE(site < function.rows.size());
         CHECK(storesTheCountdown(site));
-        // The countdown the site stores is the one the loop's poll tests (cbz x; the entry poll's is x17).
-        auto const indices = std::views::iota(std::size_t { 0 }, function.rows.size());
-        auto const poll = std::ranges::find_if(indices, [&](std::size_t at) {
-            return function.rows[at] == Mnemonic::CbzX && registerAt(function.words[at], 0) != 17;
-        });
+        // The countdown the site stores is the one the loop's poll tests: its cbz x, the last one (the entry
+        // poll's comes first).
+        auto const indices = std::views::iota(std::size_t { 0 }, function.rows.size()) | std::views::reverse;
+        auto const poll = std::ranges::find_if(
+            indices, [&](std::size_t at) { return function.rows[at] == Mnemonic::CbzX; });
         REQUIRE(poll != indices.end());
         CHECK(registerAt(function.words[site], 0) == registerAt(function.words[*poll], 0));
     }

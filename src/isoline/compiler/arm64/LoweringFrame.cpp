@@ -537,18 +537,19 @@ void FunctionLowering::prologue(IAssembler& assembler)
 
 void FunctionLowering::entryPoll(IAssembler& assembler)
 {
-    // Tested before it is decremented, so that the countdown never wraps: x16 the flag, x17 the countdown.
+    // Tested before it is decremented, so that the countdown never wraps: x16 the flag, x15 the countdown,
+    // which the body takes over (EntryCountdown).
     auto const slow = assembler.label();
     auto const resume = assembler.label();
     emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
     emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(Scratch) });
     branch(assembler, Mnemonic::CbnzW, { reg(Scratch), label() }, slow);
-    emit(assembler, Mnemonic::LdrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
-    branch(assembler, Mnemonic::CbzX, { reg(SecondValue), label() }, slow);
+    emit(assembler, Mnemonic::LdrX, { reg(EntryCountdown), stateAt(ExecutionStateField::StepsLeft) });
+    branch(assembler, Mnemonic::CbzX, { reg(EntryCountdown), label() }, slow);
     emit(assembler,
          Mnemonic::SubImmediateX,
-         { reg(SecondValue), reg(SecondValue), immediate(1), immediate(0) });
-    emit(assembler, Mnemonic::StrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
+         { reg(EntryCountdown), reg(EntryCountdown), immediate(1), immediate(0) });
+    emit(assembler, Mnemonic::StrX, { reg(EntryCountdown), stateAt(ExecutionStateField::StepsLeft) });
     assembler.bind(resume);
     _deferred.push_back(
         OutOfLinePath { .kind = OutOfLinePath::Kind::EntryPoll, .label = slow, .resume = resume });
@@ -749,6 +750,8 @@ void FunctionLowering::entrySlowPath(IAssembler& assembler, OutOfLinePath const&
          { reg(GeneralRegister::FramePointer),
            reg(GeneralRegister::LinkRegister),
            at(GeneralRegister::StackPointer, bytes) });
+    // PollSlow took the step and stored the countdown it left: the body reads it in EntryCountdown.
+    emit(assembler, Mnemonic::LdrX, { reg(EntryCountdown), stateAt(ExecutionStateField::StepsLeft) });
     branch(assembler, Mnemonic::B, { label() }, path.resume);
 }
 

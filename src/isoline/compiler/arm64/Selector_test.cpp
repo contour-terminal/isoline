@@ -440,7 +440,8 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::BitTestBranch: return { { "Tbz", "Tbnz" }, { "B" } };
         case EmitterKind::ZeroTestBranch: return { { "CbzW", "CbzX", "CbnzW", "CbnzX" }, { "B" } };
         case EmitterKind::CompareBranch: return { { "BCond" }, { "B" } };
-        case EmitterKind::LoadContext: return { { "LdrX" } };
+        // The countdown right after the entry poll is the copy out of EntryCountdown, in the entry block.
+        case EmitterKind::LoadContext: return { { "LdrX", "OrrX" } };
         case EmitterKind::StoreContext: return { { "StrX" } };
         // The trap sites after it name the countdown: their trap paths store it.
         case EmitterKind::TrapCountdown: return { { "TrapIf", "TrapIfSubject", "TrapIfZero", "Trap" } };
