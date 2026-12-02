@@ -5,6 +5,34 @@ interface, and says per (operating system, architecture) which implementation a 
 `PlatformTable` (`PlatformTable.hpp`), and one CMake-selected file per seam (`cmake/IsolinePlatform.cmake`).
 This page records the decisions the rows carry that the code alone does not explain.
 
+The tables below marked as generated are checked against the code by `PublishedLimits.platformTablesMatchDocs`:
+a row changed in one place and not the other fails the suite, and the failure prints the block to paste.
+
+## The platform table
+
+`PlatformTable`, one row per (system, architecture), generated:
+
+<!-- platform-table:begin -->
+| System | Architecture | Code memory | Faults | Instruction cache | CFG | Unwind registration | Branch targets | Decommit | Alternate-stack guard |
+|---|---|---|---|---|---|---|---|---|---|
+| Linux | x86-64 | `ReserveWriteThenExecute` | `PosixSignals` | `Coherent` | `None` | `None` | `None` | `MadviseDontNeed` | 64 KiB |
+| Linux | arm64 | `ReserveWriteThenExecute` | `PosixSignals` | `LinuxArm64` | `None` | `None` | `LinuxProtBti` | `MadviseDontNeed` | 128 KiB |
+| Linux | other | `Unavailable` | `PosixSignals` | `Coherent` | `None` | `None` | `None` | `MadviseDontNeed` | 128 KiB |
+| macOS | x86-64 | `MapJitWithProtection` | `PosixSignals` | `Coherent` | `None` | `None` | `None` | `MapFixedAnonymous` | 64 KiB |
+| macOS | arm64 | `MapJitWithThreadToggle` | `PosixSignals` | `MacOSArm64` | `None` | `None` | `None` | `MapFixedAnonymous` | 128 KiB |
+| macOS | other | `Unavailable` | `PosixSignals` | `Coherent` | `None` | `None` | `None` | `MapFixedAnonymous` | 128 KiB |
+| FreeBSD | x86-64 | `ReserveWriteThenExecute` | `PosixSignals` | `Coherent` | `None` | `None` | `None` | `MapFixedAnonymous` | 64 KiB |
+| FreeBSD | arm64 | `ReserveWriteThenExecute` | `PosixSignals` | `FreeBSDArm64` | `None` | `None` | `None` | `MapFixedAnonymous` | 128 KiB |
+| FreeBSD | other | `Unavailable` | `PosixSignals` | `Coherent` | `None` | `None` | `None` | `MapFixedAnonymous` | 128 KiB |
+| Windows | x86-64 | `ReserveWriteThenExecute` | `VectoredExceptions` | `Coherent` | `Windows` | `WindowsFunctionTableX64` | `None` | `VirtualFreeDecommit` | none |
+| Windows | arm64 | `ReserveWriteThenExecute` | `VectoredExceptions` | `WindowsArm64` | `Windows` | `WindowsFunctionTableArm64` | `None` | `VirtualFreeDecommit` | none |
+| Windows | other | `Unavailable` | `VectoredExceptions` | `Coherent` | `None` | `None` | `None` | `VirtualFreeDecommit` | none |
+<!-- platform-table:end -->
+
+`Other` is every architecture without a backend: it maps no code, so a compiled engine there refuses every
+load (`EngineUnavailable{NoBackendForHost}`), while the interpreters run. An operating system without a row
+fails the configure with a named message (`platform.unknownPlatformFailsTheConfigure`).
+
 ## JIT memory
 
 Executable memory is never writable and executable at once for any thread. `platform::Protection` has no
@@ -17,6 +45,59 @@ passkey that only the code memory's seal and the test helpers can make.
 
 macOS x86-64 (`MapJitWithProtection`) maps `MAP_JIT` read-write and makes it read-execute with
 `mprotect`. Every other platform never maps `MAP_JIT`.
+
+### Sealing
+
+`execution::PlatformCodeMemory` seals code by interpreting its kind's row of `SealStepTable`: the steps in
+order, generated:
+
+<!-- seal-steps:begin -->
+| Code memory | Steps, in order | Without the per-thread toggle |
+|---|---|---|
+| `ReserveWriteThenExecute` | `Reserve`, `PrepareCallTargets`, `MakeWritable`, `Copy`, `SynchronizeInstructionCache`, `MakeExecutable`, `MarkCallTargets`, `RegisterUnwindTable` | `ReserveWriteThenExecute` |
+| `MapJitWithProtection` | `MapJitReadWrite`, `Copy`, `SynchronizeInstructionCache`, `MakeExecutable` | `MapJitWithProtection` |
+| `MapJitWithThreadToggle` | `MapJitReadWriteExecute`, `OpenJitWrite`, `Copy`, `CloseJitWrite`, `SynchronizeInstructionCache` | `MapJitWithProtection` |
+| `Unavailable` | none | `Unavailable` |
+<!-- seal-steps:end -->
+
+A row is well formed only if it maps once, first, makes the pages writable before the copy and executable
+after the instruction-cache synchronization, and toggles a per-thread write scope around the copy only where
+the kind does (`isWellFormed()`, a `static_assert` over every row). A macOS process without the per-thread
+toggle (a virtual machine) seals the toggling kind by page protection instead, the last column. Every
+sealed region is proved unwritable on every row by a write-to-sealed-code probe (`fault.writeToSealedCodeFaults`).
+
+The final protection of sealed code, per (platform's branch-target protection, the code's landing pads, the
+processor's BTI), is `FinalProtectionTable`, generated:
+
+<!-- final-protection:begin -->
+| Branch targets | Landing pads | BTI | Sealed as | Reports | When refused |
+|---|---|---|---|---|---|
+| `None` | `None` | Unsupported | `ReadExecute` | `NotRequested` | `None` |
+| `None` | `None` | Supported | `ReadExecute` | `NotRequested` | `None` |
+| `None` | `ArmBti` | Unsupported | `ReadExecute` | `Unenforced` | `None` |
+| `None` | `ArmBti` | Supported | `ReadExecute` | `Unenforced` | `None` |
+| `LinuxProtBti` | `None` | Unsupported | `ReadExecute` | `NotRequested` | `None` |
+| `LinuxProtBti` | `None` | Supported | `ReadExecute` | `NotRequested` | `None` |
+| `LinuxProtBti` | `ArmBti` | Unsupported | `ReadExecute` | `Unenforced` | `None` |
+| `LinuxProtBti` | `ArmBti` | Supported | `ReadExecuteBranchTargets` | `Enforced` | `RetryReadExecute` |
+<!-- final-protection:end -->
+
+`PROT_BTI` is asked for only where the code has pads, the platform has `PROT_BTI` and the processor BTI. A
+kernel that refuses it with `EINVAL` still seals the code once more as `ReadExecute`, whose pads the code then
+reports `Unenforced`. No row is writable and executable (a `static_assert`).
+
+**macOS needs `com.apple.security.cs.allow-jit` and nothing else**, on both architectures: arm64 maps `MAP_JIT`
+and toggles per thread; x86-64, which has no toggle, maps `MAP_JIT` read-write and makes it read-execute with
+`mprotect`. Both legs of the `macos-hardened-jit` job sign the test binary with the hardened runtime and
+`allow-jit` alone and run the sealing and fault cases there. Code is always copied in, never mapped from a
+file.
+
+**Windows** seals with Control Flow Guard where the process enforces it (`ControlFlowGuardSealTable`): the
+pages are committed executable with no valid call target first, stay so through the writable phase
+(`PAGE_TARGETS_NO_UPDATE`), and then exactly the trampoline entry, 16-byte aligned, is marked a valid
+call target. Arbitrary Code Guard must be off in a process that compiles (it forbids making pages
+executable). The code is CET-compatible (`/CETCOMPAT`): a guard-page fault resumes at a return address the
+shadow stack holds (below).
 
 ## Guard-page memories
 
@@ -33,6 +114,145 @@ remap, or `VirtualFree`): no page past the committed ones stays accessible. The 
 refused too. Memory64 and custom-page memories, which rely on no guard, are reserved by the same rule.
 So an unbounded memory64 under a raised `StoreLimits::maxMemoryBytes` reserves that much in guard mode,
 and is refused with `HostMemory` where the system cannot reserve it, though explicit mode would run it.
+
+## Bounds strategies and layouts
+
+Every memory access of the compiled engine takes one bounds strategy, decided per access as pure data
+(`runtime::StrategyTable`) shared by the compiler and the store: the first rule that holds, generated:
+
+<!-- bounds-strategies:begin -->
+| Rule, first that holds | Strategy | Relies on the memory for |
+|---|---|---|
+| `ExplicitMode` | `Explicit` | nothing |
+| `Memory64` | `Explicit` | nothing |
+| `CustomPageSize` | `Explicit` | nothing |
+| `BeyondTheGuard` | `Explicit` | nothing |
+| `TearingStore` | `Explicit` | nothing |
+| `WholeIndexRange` | `Elided` | the guard and the reach |
+| `FoldedOffset` | `IndexOnly` | the guard |
+
+`MaximumGuardBytes`: 2 GiB (2147483648 bytes).
+<!-- bounds-strategies:end -->
+
+`Explicit` checks the access in code, as explicit mode does everywhere. `IndexOnly` checks the index and
+leaves the constant offset to the guard; it clamps the **whole** address (`base + index + offset`) under
+misspeculation and accesses it with no displacement, the Spectre posture of Wasmtime's dynamic heaps.
+`Elided` checks nothing: the reservation plus the guard covers every 32-bit index and offset. A memory64 or
+custom-page memory is always explicit, and so is an access whose offset ends past the guard. On arm64 a store
+wider than a byte may write its low bytes before it faults (`StoreFaultAtomicity::MayTear`), so it is
+checked explicitly (`TearingStore`). The guard is at most `MaximumGuardBytes` so that every offset folded
+into an x86-64 address stays a positive signed 32-bit displacement.
+
+The published layouts (`runtime::MemoryLayoutTable`), generated:
+
+<!-- memory-layouts:begin -->
+| Layout | Reservation | Guard |
+|---|---|---|
+| `wasmtime-parity` | 4 GiB | 32 MiB |
+| `capped` | the memory cap, in whole pages | 32 MiB |
+<!-- memory-layouts:end -->
+
+`wasmtime-parity` is Wasmtime's own default, so the comparison with it is like for like; it costs 4 GiB plus
+32 MiB of address space per memory, which a 64-bit Linux, macOS or Windows process has plenty of (47 bits,
+about 30'000 such memories). `capped` reserves only the memory cap and is for any process under an
+address-space cap, FreeBSD's in particular: Contour's helper there runs under `RLIMIT_AS` = 2 × its data limit
++ 256 MiB, which cannot hold even one 4 GiB reservation. **Fit with Contour's helper limits.** Linux's
+`RLIMIT_DATA` (1 GiB in the helper) counts private writable mappings, not the inaccessible reservations, so
+only committed pages count against it; Windows' job `ProcessMemoryLimit` counts commit, not `MEM_RESERVE`;
+macOS has no cap. So both rows fit everywhere they are meant for, and `capped` is the one row for FreeBSD.
+
+## Fault handling
+
+Guard mode installs one process-wide fault handler, `execution::FaultHandler::install()`, which the
+embedder owns and every guard-mode engine shares. It intercepts these signals, generated from
+`FaultSignalTable`:
+
+<!-- fault-signals:begin -->
+| System | Signals | sigaction flags | SA_RESETHAND read back |
+|---|---|---|---|
+| Linux | 11 | 0x48000004 | Reported |
+| macOS | 11, 10 | 0x51 | Hidden |
+| FreeBSD | 11, 10 | 0x51 | Reported |
+| Windows | none (vectored exceptions) | none | none |
+<!-- fault-signals:end -->
+
+The flags are `SA_SIGINFO | SA_ONSTACK | SA_NODEFER`: the handler gets the context, runs on the thread's
+alternate stack, and a previous handler it chains to may leave by `longjmp` without the signal staying
+blocked. Linux takes `SIGSEGV` alone, because its `SIGBUS` also reports hardware memory errors and truncated
+shared mappings, which must never become a guest's trap. A (signal, code) is a fault the handler classifies
+only where `FaultCodeTable` names it, generated:
+
+<!-- fault-codes:begin -->
+| System | Signal or exception | Code | Kind |
+|---|---|---|---|
+| Linux | 11 | 1 | `AccessViolation` |
+| Linux | 11 | 2 | `AccessViolation` |
+| macOS | 11 | 1 | `AccessViolation` |
+| macOS | 11 | 2 | `AccessViolation` |
+| macOS | 10 | 1 | `BusError` |
+| macOS | 10 | 2 | `BusError` |
+| FreeBSD | 11 | 1 | `AccessViolation` |
+| FreeBSD | 11 | 2 | `AccessViolation` |
+| FreeBSD | 10 | 12 | `BusError` |
+| Windows | 0xc0000005 | 0 | `AccessViolation` |
+| Windows | 0xc0000005 | 1 | `AccessViolation` |
+<!-- fault-codes:end -->
+
+Windows' second column is `EXCEPTION_ACCESS_VIOLATION` and the code its `ExceptionInformation[0]` (read 0,
+write 1); an execute violation and `EXCEPTION_IN_PAGE_ERROR` are not the handler's. A signal another process
+or thread sent (`si_code` in `SentCodeTable`'s ranges) is never a guest's fault.
+
+A fault at a registered fault site of guard-page code becomes the trap the explicit check would have raised.
+Every other fault is chained to whatever was installed before, by `ChainActionTable`, generated:
+
+<!-- chain-actions:begin -->
+| Previous disposition | Raised by | Chaining |
+|---|---|---|
+| SIG_DFL | the kernel | `RestoreDefaultAndReraise` |
+| SIG_DFL | sent | `RestoreDefaultAndReraise` |
+| SIG_IGN | the kernel | `RestoreDefaultAndReraise` |
+| SIG_IGN | sent | `ReturnIgnored` |
+| sa_handler | the kernel | `CallPlainHandler` |
+| sa_handler | sent | `CallPlainHandler` |
+| sa_sigaction | the kernel | `CallSigInfoHandler` |
+| sa_sigaction | sent | `CallSigInfoHandler` |
+<!-- chain-actions:end -->
+
+A handler is called with its own `sa_mask` applied, and the mask restored after. `SIG_DFL` restores the
+default and raises the signal again on the thread (`tgkill` on its own process), so the process dies of the
+signal it would have died of without Isoline. Uninstalling restores the previous disposition only where
+Isoline's is still installed; otherwise the interception stays in place, passing every fault through, so a
+handler that chained to Isoline's is never cut off.
+
+**The registry is async-signal-safe.** The handler finds the faulting code in `execution::CodeRegistry`,
+a table of fixed capacity (`FaultHandlerConfig::maxCodeRegions`) allocated when the handler is installed.
+Writers (a module sealed or destroyed) serialize on a mutex; the handler takes no lock and allocates nothing.
+Each slot is a seqlock of atomics: the handler reads its sequence, the fields, the sequence again, and takes
+the fields only from two equal even reads, at most `MaximumSlotReads` times; a slot still torn after that is
+skipped and the search goes on. Skipping is safe because a torn slot belongs to a module being loaded or
+destroyed, and no thread runs either: a module is registered before any executor can run it, and no thread
+runs it once its removal starts. The handler writes only trivially copyable fields of the faulting thread's
+`ExecutionState`, found through the pinned register in the faulting context, so no `thread_local` is read
+in the signal handler. Every registration holds a `std::shared_ptr` to the handler, so the handler outlives
+every module registered with it, and its destructor waits until no fault on any thread is inside it.
+
+## Sandboxes
+
+P7 asks for no new system call. What Contour's seccomp rows for the `Compiled` engine must allow, on Linux,
+guard mode included:
+
+- `mmap` without `PROT_EXEC`, ever: code is reserved inaccessible and mapped read-write, never executable.
+- `mprotect` to read-write, read-execute and `PROT_NONE`, and never to writable and executable. `PROT_BTI`
+  joins `PROT_READ | PROT_EXEC` on arm64; a filter that masks only `PROT_WRITE | PROT_EXEC` admits it.
+- `madvise(MADV_DONTNEED)`, to decommit a reserved memory's pages.
+- `rt_sigaction` and `rt_sigprocmask` (installing the handler, chaining with a previous handler's mask), and
+  `rt_sigreturn`, the return from every handled fault.
+- `tgkill` on its own process only: chaining to `SIG_DFL` raises the signal again on the faulting thread.
+- `sigaltstack`, in `Engine::prepareThread()`, which a thread calls before the sandbox locks down.
+- `membarrier` on AArch64 (`MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE`), registered when the instruction
+  cache is built, before the lock-down, and issued at every seal.
+
+No thread is created and no file is mapped executable.
 
 ## Instruction-cache synchronization
 
@@ -220,3 +440,16 @@ marked throughout.
   asks for shadow stacks and its `[gcs]` cases can only run or skip, never fail on a runner that could
   enforce. Where GCS is off, `ShadowStack.gcsSaveIsAHintWithoutGcs` runs on every
   arm64 host, qemu's `cortex-a53` included: the slot holds 0 and the unwind is skipped.
+
+## P6 obligations (what P6 must produce against P7's seams)
+
+Each item names the P7 seam, the task that defines it, and the test P6 must pass. Published here, verbatim from the P7 plan.
+
+1. **Instruction cache** (Tasks 1, 2). P6 has no instruction-cache files of its own; code memory calls `platform::IInstructionCache::synchronize`, and `CompiledExecutor::prepareInstance` calls `synchronizeThisThread()` (P7's). `CodeMemoryError::InstructionCacheSyncRefused` is P7's row. P6 emits only the trampoline's `isb` (after the landing pad, before the first branch into generated code) and keeps the arm64 CPU-feature probes.
+2. **Frame description** (Tasks 4, 5). For every function, adapter and the trampoline: one `compiler::FrameDescription` and its `UnwindRecord`s in prologue order through `CodeBuffer::recordUnwind` / `recordFrame`, using the arm64 operations (`SaveFramePointerPair`, `SetFramePointer`, `SaveRegisterPair`, `SaveFloatPair`, `AllocateStack`, `SignReturnAddress`) and `ReturnAddressSigning` from its `OsHardeningRow`. P6's `FrameShape` (F6) is dropped; `CompiledCode::frames` replaces it. Epilogues canonical (`ldp`… `add sp`, `autiasp`, `ret`). Test: Task 5's `FrameDescription.arm64PrologueMatchesRecords` row run over P6's encoder output, and `UnwindExecuted.*` on `windows-11-arm`.
+3. **BTI landing pads** (Task 3). `bti c` (or `paciasp`) at every function entry, adapter and the trampoline; `bti j` at every `br_table` target; `SealRequest::branchTargets = BranchTargetEnforcement::ArmBti` on rows whose `OsHardeningRow` has `LandingPads::Bti`. P6's test-only `BtiCodeMemory` retires: `Arm64Hardening.landingPadsHoldUnderEnforcement` seals through `PlatformCodeMemory`.
+4. **PAC flags** (Task 5). Signed frames record `SignReturnAddress` and `ReturnAddressSigning::KeyASpModifier` in their `FrameDescription`. POSIX registers no DWARF (Decisions "Unwind info"), so on Linux/FreeBSD the record is data only (hashed by P8, unencoded); Windows arm64 encodes it as `pac_sign_lr` when a row asks for signing (today none does).
+5. **GCS** (Task 7). The trampoline and trap exit emit exactly `ShadowStackRow`'s arm64 sequences (save after the frame is built, into the trampoline's `SavedShadowStackPointer` slot; unwind with `gcspopm` before the restores). Test: Task 7's `ShadowStack.arm64TrampolineEmitsTheRow` run over P6's trampoline.
+6. **Guard-mode rows P6 fills** (Tasks 8, 10, 11, 12): `TargetFaultRow` for arm64 = `{ StoreFaultAtomicity::MayTear, RegisterRoles { x28, x27, x29 } }`; the `IndexOnly` lowering clamps the **whole** address (`add xA, xBase, wIdx, uxtw`; add the offset; `cmp`; `b.hs trap`; `csel xA, xA, xzr, lo`; `csdb`; access `[xA]` with no offset); `Elided` uses `uxtw` and never the raw X register; `recordFaultSite` at the instruction carrying the memory operand, with the countdown location frame-pointer-relative (the encoder converts `sp`-relative spills); folding through `machine::canFoldLoadAcross` only. Tests: P7's `Lowering.indexOnlyClampsTheWholeAddress`, `FaultSites.*` and `FaultSites.faultingLoadsFoldOnlyAcrossPure` gain arm64 `GENERATE` rows.
+7. **Call-target alignment** (Task 3): every `CompiledCode::callTargets` offset 16-byte aligned (`seal` `Require`s it; the Compiler pads before the trampoline). P6's `Arm64Target` publishes the trampoline entry as the only call target and never assumes an unpadded `trampolineOffset`.
+8. **Spec rows**: if P6 lands second, it registers `spec.compiled-guard.*` for arm64.

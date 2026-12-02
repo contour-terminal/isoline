@@ -452,7 +452,10 @@ the same steps; the totals are the explicit run's, command for command, with no 
 | `capped` | Deterministic | 39'158 | 36 | 25'486 | 0 | 627 |
 
 ThreadSanitizer's run excludes the `guardpages` label (sanitizer jobs do not run guard mode); AddressSanitizer's
-runs them with Isoline's handler allowed over its own.
+runs them with Isoline's handler allowed over its own. The guard rows run wherever the suite runs compiled
+x86-64 code (Linux, Windows, macOS Intel); FreeBSD's job runs the `[guardpages]` unit cases instead, in both of
+its protection-fault translations. arm64 guard-mode code is P6's, and its
+`spec.compiled-guard.*` rows arrive with it (`docs/platform.md`, "P6 obligations", 8).
 
 **Derived scripts.** A file whose deferred skips are a few fields of a module that is otherwise in scope runs on
 compiled code as a derivation too: `scripts/derive-spec-tests.py` strips the fields that use typed function
