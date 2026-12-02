@@ -127,9 +127,16 @@ inline constexpr auto ArmGcsSave = std::to_array<std::string_view>({
     ".store: str x17, [sp]",
 });
 
-/// arm64's unwind (P6 emits it, as ArmGcsUnwindCode): nothing for a 0 slot; otherwise gcspopm until
-/// gcspr_el0, which grows down as sp does, is back at the saved pointer: one entry a pop.
+/// arm64's unwind (P6 emits it, as ArmGcsUnwindCode): nothing where GCS is off now, nothing for a 0 slot;
+/// otherwise gcspopm until gcspr_el0, which grows down as sp does, is back at the saved pointer: one entry a
+/// pop. The unwind asks chkfeat again, as the save did, rather than trust a slot that is not 0: GCS can be
+/// off at the trap although it was on at the save (a host call that disables it, should a C library ever
+/// offer that), and gcspr_el0 and gcspopm are undefined, or trapped, where it is off. So a stale slot is
+/// skipped, as x86-64's row skips one by its 0 current pointer.
 inline constexpr auto ArmGcsUnwind = std::to_array<std::string_view>({
+    "mov x16, #1",
+    "chkfeat x16",
+    "tbnz x16, #0, .done",
     "ldr x16, [sp]",
     "cbz x16, .done",
     ".loop: mrs x17, gcspr_el0",
@@ -152,6 +159,9 @@ inline constexpr auto ArmGcsSaveCode = arm64CodeOf(std::to_array<uint32_t>({
 
 /// ArmGcsUnwind encoded, word by word.
 inline constexpr auto ArmGcsUnwindCode = arm64CodeOf(std::to_array<uint32_t>({
+    0xd280'0030, // mov x16, #1              MOVZ x16, #1
+    0xd503'251f, // chkfeat x16              HINT #40
+    0x3700'0110, // tbnz x16, #0, .done      TBNZ, b40 = 0, imm14 = 8
     0xf940'03f0, // ldr x16, [sp]            LDR (unsigned offset), imm12 = 0
     0xb400'00d0, // cbz x16, .done           CBZ, imm19 = 6
     0xd53b'2531, // .loop: mrs x17, gcspr_el0

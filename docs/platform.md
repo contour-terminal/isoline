@@ -129,7 +129,7 @@ shape tests (`ShadowStack_test`) read the emitted code against:
 | Architecture | Kind | Save | Unwind |
 |---|---|---|---|
 | x86-64 | `IntelCet` | `xor eax, eax; rdsspq rax; mov [rsp], rax` | `xor ecx, ecx; rdsspq rcx`, nothing more for a 0 `rcx`; (saved − rcx) / 8 entries popped by `incsspq`, at most 255 each |
-| arm64 | `ArmGcs` | `chkfeat x16`; `mrs x17, gcspr_el0` where GCS is on, else 0; `str x17, [sp]` | `gcspopm` until `gcspr_el0` reaches the saved pointer |
+| arm64 | `ArmGcs` | `chkfeat x16`; `mrs x17, gcspr_el0` where GCS is on, else 0; `str x17, [sp]` | `chkfeat x16` again, nothing more where GCS is off now; `gcspopm` until `gcspr_el0` reaches the saved pointer |
 
 Where shadow stacks are off, the read is a no-op (`rdsspq` and `chkfeat` are hint-space instructions), the
 slot holds 0 and the unwind is skipped. That matters, because `incsspq` faults where shadow stacks are off.

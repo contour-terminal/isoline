@@ -31,6 +31,7 @@ namespace
         constexpr auto StrX9EntrySp = uint32_t { 0xf900'0029 }; ///< str x9, [x1]
         constexpr auto LdrX9EntrySp = uint32_t { 0xf940'0029 }; ///< ldr x9, [x1]
         constexpr auto StrX9Deepest = uint32_t { 0xf900'0c29 }; ///< str x9, [x1, #24]
+        constexpr auto StrX9Slot = uint32_t { 0xf900'03e9 };    ///< str x9, [sp]
         constexpr auto LdrX0Slot = uint32_t { 0xf940'03e0 };    ///< ldr x0, [sp]
         constexpr auto StrX0Saved = uint32_t { 0xf900'0420 };   ///< str x0, [x1, #8]
         constexpr auto StrX0After = uint32_t { 0xf900'0820 };   ///< str x0, [x1, #16]
@@ -75,7 +76,7 @@ namespace
     }
 } // namespace
 
-ShadowStackCode shadowStackCodeOf()
+ShadowStackCode shadowStackCodeOf(SlotAtExit slot)
 {
     constexpr auto const& Gcs = compiler::machine::shadowStackRow(compiler::machine::Architecture::Arm64);
     auto result = ShadowStackCode {};
@@ -96,18 +97,15 @@ ShadowStackCode shadowStackCodeOf()
     // exit: back to the entry stack pointer, the unwind, the records, run's epilogue.
     auto const exit = here(code);
     emit(code, { a64::LdrX9EntrySp, a64::MovSpX9 });
+    if (slot == SlotAtExit::Forged)
+        emit(code, { a64::StrX9Slot }); // the slot's own address: not 0, and no pointer of a shadow stack
     code.insert(code.end(), Gcs.unwindCode.begin(), Gcs.unwindCode.end());
-    emit(code,
-         { a64::LdrX0Slot,
-           a64::StrX0Saved,
-           a64::CbzX0Skip1,
-           a64::MrsX0Gcspr,
-           a64::StrX0After,
-           a64::AddSp16,
-           a64::LdpFrame,
-           a64::Ret });
+    emit(code, { a64::LdrX0Slot, a64::StrX0Saved });
+    if (slot == SlotAtExit::AsSaved)
+        emit(code, { a64::CbzX0Skip1, a64::MrsX0Gcspr, a64::StrX0After });
+    emit(code, { a64::AddSp16, a64::LdpFrame, a64::Ret });
     auto const patch = [&code](int64_t at, uint32_t word) {
-        for (auto const [index, shift]: { std::pair { 0, 0U }, { 1, 8U }, { 2, 16U }, { 3, 24U } })
+        for (auto const& [index, shift]: { std::pair { 0, 0U }, { 1, 8U }, { 2, 16U }, { 3, 24U } })
             code[static_cast<std::size_t>(at + index)] = static_cast<std::byte>((word >> shift) & 0xffU);
     };
     patch(call, a64::bl(recurse - call));
