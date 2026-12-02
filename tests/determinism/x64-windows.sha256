@@ -52,7 +52,7 @@ be54611ded971466e4f9c59bde96c4762cea816138362ecda31ff70103c21028  custom-page-si
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  custom-page-sizes/core/custom-page-sizes/memory_max_i64/memory_max_i64.1.wasm
 be54611ded971466e4f9c59bde96c4762cea816138362ecda31ff70103c21028  custom-page-sizes/core/custom-page-sizes/memory_max_i64/memory_max_i64.2.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  custom-page-sizes/core/custom-page-sizes/memory_max_i64/memory_max_i64.3.wasm
-731c02761726076716b89414ebd14e3c6b63cdc68b5f0fd1704d7a7e95624739  derived/wasm3/core/br_table/br_table.0.wasm
+14ec94efb5e9b0ba144bc7fc2698a0f742bad6593e7ecbea10b094c8f5a31712  derived/wasm3/core/br_table/br_table.0.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  derived/wasm3/core/bulk-memory/table-sub/table-sub.0.wasm
 8a4bed1bec5cba06edf7dab4cf0ccf49f0bc106d248ae53a12392f78f83437ff  derived/wasm3/core/imports/imports.0.wasm
 dccec216911194d96bd3df036b6c3bf65a16148ef38552b6d0a6785b20048de5  derived/wasm3/core/imports/imports.10.wasm
@@ -288,7 +288,7 @@ e5ec3a5013f1707a0c38c6af229b5ce82916428bb664c9b4b6ed01462ba34bc7  wasm3/core/add
 eabaf79e4100d4f2ddf0e6e0adb8fdf838bfab27776ce266266a67c0619c0d7b  wasm3/core/align/align.0.wasm
 6a0983983ef54ab6e53f5fe7ad551b9be83066466497bba4c424c636a2f7e6c8  wasm3/core/align/align.1.wasm
 b42840258aaf82fbc7061ea5f33459af6d0560eb499ed4a387b5b944c05b877e  wasm3/core/align/align.10.wasm
-13d2d9bb8b7987096129acdb4da57603a7bad4092881a70616996a121b92e454  wasm3/core/align/align.106.wasm
+71389ecac5edde98a5d46aa656f4e19cdbb1504e58884db5ffc395c0d18f478f  wasm3/core/align/align.106.wasm
 ba44ff40768a0319aa0771ee4799ec3d762d83d76c80af9749035a45fe1be5fb  wasm3/core/align/align.11.wasm
 ee918dc43da5bbb52929d2e3294e17329168ece2b8ccbdedf1078b7672c8fb28  wasm3/core/align/align.12.wasm
 85ff24378017d70e2b1201a46aa6b74ab5d6f27785839c98ee31f1ed802e8fec  wasm3/core/align/align.13.wasm
@@ -317,12 +317,12 @@ d789c480fcd5b1fd426ef199fa505b3c9ae0870807d5b48df0c38f8b4df883a2  wasm3/core/ali
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/annotations/annotations.33.wasm
 6d15146994405f164007c044194859a96c3cd0ec13b9a76322b52465210abf3a  wasm3/core/annotations/annotations.69.wasm
 6d15146994405f164007c044194859a96c3cd0ec13b9a76322b52465210abf3a  wasm3/core/annotations/annotations.70.wasm
-3b38ad393acc23f9368eeb3761097bdf964cc642d4aad05e301b92be096fbec3  wasm3/core/annotations/annotations.71.wasm
+b2d76cf87f77e23f6f69fab5add398ac7fbe53d92c63d6d99e8aa55f786920e0  wasm3/core/annotations/annotations.71.wasm
 5747fb301176b97bf627fe1885893ba72f771d91f52cebf6df57733c8b836b37  wasm3/core/annotations/annotations.72.wasm
 5747fb301176b97bf627fe1885893ba72f771d91f52cebf6df57733c8b836b37  wasm3/core/annotations/annotations.73.wasm
-8dd9ffc113659f42fbe29e15d76111c095af6efa78dcc5952269d41515e323a8  wasm3/core/block/block.0.wasm
-67a943a2ddf59c2ab5c25c71925d7439928712d969b7e6d74cc955617d5518e9  wasm3/core/br/br.0.wasm
-3f92c133e9e3a678b3a4f3a116b5987d16c85c8429466636c025ea66b0ca124a  wasm3/core/br_if/br_if.0.wasm
+069879fc61fcd04c70df9c23c81e483cc36cf742685e000be178f8c96c6a2f7e  wasm3/core/block/block.0.wasm
+f3544110c07fd313717521b7d4ddf7bfbe3ba8a313a534f2f2d0f1064081dfa8  wasm3/core/br/br.0.wasm
+da202be52dea4e64e21f4d3dce86d4204d70111d333815ea2c2611e0b87a91a7  wasm3/core/br_if/br_if.0.wasm
 refused 0  wasm3/core/br_on_non_null/br_on_non_null.0.wasm
 refused 0  wasm3/core/br_on_non_null/br_on_non_null.7.wasm
 refused 0  wasm3/core/br_on_non_null/br_on_non_null.8.wasm
@@ -500,8 +500,8 @@ fff219241a31207c63f97ae21799ae27a793731d9c6ff7c38fdd4675f28a9bc2  wasm3/core/bul
 545145081f00418ff4cdf062e6af12dd73418cfe5b596eb6e2ba6207f1f4f099  wasm3/core/bulk-memory/table_init/table_init.761.wasm
 af46ba17f8d805b3c11201acff01191a73a34b4bf4e16ba72f237e59968496b7  wasm3/core/bulk-memory/table_init/table_init.779.wasm
 8dc901d3e97b417265f153008558bd1c8e39ebcf5425bb13c54aef382047d5b3  wasm3/core/bulk-memory/table_init/table_init.98.wasm
-6ace7797726e3824f7dd8467619786446a7a2ab05d8b144150a50b69861925fc  wasm3/core/call/call.0.wasm
-a85d1a2f641beb4cbcb382578e06879e425643645a961712164dd16f3ef0deec  wasm3/core/call_indirect/call_indirect.0.wasm
+4c61dfb19c2c8dd10b625ed5a154888c4fb2c890dfe5e7e1a0646a0460b64b99  wasm3/core/call/call.0.wasm
+25ae487bf08f68a14edd085fe8f3ede456fe98113086f9470e2d10167defe4bc  wasm3/core/call_indirect/call_indirect.0.wasm
 699f2d2acc9f11aeca9d7db83be54273f72acdb8646622c9a48a484945e01f22  wasm3/core/call_indirect/call_indirect.123.wasm
 833f2103377d14389bc5e6680ccc68eff3d1e7d86e8f480789f42e7392e07f22  wasm3/core/call_indirect/call_indirect.171.wasm
 refused 0  wasm3/core/call_ref/call_ref.0.wasm
@@ -1099,7 +1099,7 @@ ec4c41b1b0fd14dee8d5791a024f6ab55de64a57ff18c3016028f1a6b038ac03  wasm3/core/f32
 0015a36099fda288ffe5319509254c29986ee04020d83d97ef1a682e915a4b62  wasm3/core/f64/f64.0.wasm
 2742ca0369cbd5033c8409f02b362b0177766a59c3603aa4a1b040d8d4d38be2  wasm3/core/f64_bitwise/f64_bitwise.0.wasm
 1a55d30de592f40ad23069951a386b170573439e21ca333d7b8f12eb1ae8d39b  wasm3/core/f64_cmp/f64_cmp.0.wasm
-f10afba87093bc484f28c43ec6b0708eaf11bd8a6117bad9c092ae6bbca60f15  wasm3/core/fac/fac.0.wasm
+34464ba98e8c10def404953158a13c169c045d12d2b11a4827942c85fbb78a23  wasm3/core/fac/fac.0.wasm
 d05729416bbfc2c81fa279b486ec40c244b8e6cdc44d258bafaf9d792bfc0292  wasm3/core/float_exprs/float_exprs.0.wasm
 1c300e55f5657ef3f0af3df520fd6df4d0199feceab995caa1e483775437ac90  wasm3/core/float_exprs/float_exprs.105.wasm
 4d7ab26f71f05eed6b2364b58d093592d5a590e40fcec8dec930a1845bc5d06b  wasm3/core/float_exprs/float_exprs.116.wasm
@@ -1135,15 +1135,15 @@ cc26d5c5a19469df0c0160b6b448858d7c99f4334334d0053262958ecca4926e  wasm3/core/flo
 8e010625a82ae937afa1bb88f71aa2ff80b0d6f9f6960f07926892d44fd0146b  wasm3/core/float_exprs/float_exprs.413.wasm
 7c49151679f86d255ade456bbf4e752ecbb5f4484685d916b30e226beec957c5  wasm3/core/float_exprs/float_exprs.42.wasm
 a2c38137dc9a1f98fc4a8b5e7c2cbe8c3a9985d399d772f5be55f0c619c2d017  wasm3/core/float_exprs/float_exprs.446.wasm
-d36b4196c7ac4fea769480133d0659f7c5f324c662815486f0f25f7d462c4b70  wasm3/core/float_exprs/float_exprs.479.wasm
+2dba83eab6730434a1540ef380499aff32e0d2f2ab85a6fb420d13ff73f912bf  wasm3/core/float_exprs/float_exprs.479.wasm
 7ae37ab8a23719ca920a6f1020a4243f960edce67a0f87ac4687e0a11fcb80ed  wasm3/core/float_exprs/float_exprs.51.wasm
 37f14dd0506465895abb3f62ac3280736276fef96c5df5b2c0aa34fbbc3ba3c8  wasm3/core/float_exprs/float_exprs.512.wasm
 e0ad62bd761b351e80d4ea1496f64d39e90c9ceda809b7fa583e219049e5fe8c  wasm3/core/float_exprs/float_exprs.54.wasm
-b057aba0a12ea256f700636ba9ed08ba011be0380686df9740e3a9b299490c5b  wasm3/core/float_exprs/float_exprs.545.wasm
+9ff5679eca4bbc0e233430e87bc8d9a016342f1b73302ec134c216e7a02b7587  wasm3/core/float_exprs/float_exprs.545.wasm
 67999aca83e204af5ce82a952ffa2edd419a0c4691f94163bdbd5eb4f6c756da  wasm3/core/float_exprs/float_exprs.57.wasm
 ff78bc9acfa10873006b8affc7109a186e51e8ed12516a792daeb2d1cc0b9fd0  wasm3/core/float_exprs/float_exprs.578.wasm
-1c78906ac8f3b36208b08cfa80d342f2d1a167ff914adfa6fc54ed18cf714a59  wasm3/core/float_exprs/float_exprs.581.wasm
-8fe89a62a374967536926b7c8420121f6fbe04af3307d95908c3225ebcc58d12  wasm3/core/float_exprs/float_exprs.583.wasm
+ad8332771c79addc252d0fb3aefab797527c8e0f1098582dcf8375964bfa38cd  wasm3/core/float_exprs/float_exprs.581.wasm
+c7255305bdda8d72c3c2edbed5da26d70ad5d2cd2a0ff7b85ed563a1afde624d  wasm3/core/float_exprs/float_exprs.583.wasm
 1b3d789fe0b8995001a7c8c02d24b4f6ed998bfdb87bde0f3854cfd37a1b6b66  wasm3/core/float_exprs/float_exprs.585.wasm
 679824e9566c3c16468f7d8ed9b79aa69c68bff7367f15c3c5d3403812810c51  wasm3/core/float_exprs/float_exprs.587.wasm
 42f97c00a0f4696d6d1f5c2340a7e965aea64f7a567d77ae955ae179899be25f  wasm3/core/float_exprs/float_exprs.589.wasm
@@ -1206,15 +1206,15 @@ c68cb1f5d2b2c2522d9b1cd31eeac16ec244a515d6207ad25c40146f8d58e6e5  wasm3/core/flo
 2ba63d1c7f43b794dc201463f12bfda0815fca7859079d31b9a63f1c77e6e6fa  wasm3/core/float_memory/float_memory.60.wasm
 18d9950afc6ee0044829f2243deba551432f460fdeea9d18d5673f219af86369  wasm3/core/float_memory/float_memory.75.wasm
 a4b8f50d5deff8517e950356a8b75526eb1c58cf94c6a284075d498ba72fa8a5  wasm3/core/float_misc/float_misc.0.wasm
-d2d537f4c2d9eb3f9c07626a6d32e1e9d6a858b04408989539da8636863d737f  wasm3/core/forward/forward.0.wasm
-6043e450216be5373984decb0eb94ea48a05cecb50f0230d6053a6b6a5ea0fa1  wasm3/core/func/func.0.wasm
+d8f09ff5eb397ae39cab0599ad223e3f6d12bcccdc8f4875552379a6c81531b8  wasm3/core/forward/forward.0.wasm
+797a8ab8fe65276b969703e2e708aee214436ffa4cd09dc2c2c15807ecdeb79c  wasm3/core/func/func.0.wasm
 22acad1ac32e62d7d660f5579deb44faef4e01e18e1b29fbcc49061f8cfeb21a  wasm3/core/func/func.90.wasm
 c6d74144e63c6b81634b774bca79823f4a35dc2d011851d29e7b8cf1084937db  wasm3/core/func/func.93.wasm
 f68d13cada62fc13358361ee912fa3c14b9b5b3bdbef783c6b7164d6528ecff9  wasm3/core/func/func.97.wasm
 5b473d0d80884bf5d9bc8fa9cc72e9aaf96de3ff56c785ddbd1227312178aa61  wasm3/core/func_ptrs/func_ptrs.0.wasm
 08586f7432dcc17810568773a8e9cfea7512c3c0224b78d990586289dcde92d7  wasm3/core/func_ptrs/func_ptrs.12.wasm
 5d4b6563b74c24e7fa27b43dd2f05a023ecb60e5548ca645abf5e0bf8cf3c3e3  wasm3/core/func_ptrs/func_ptrs.33.wasm
-5dd0b54032eae617b8cdf5da234a0216ca88d95e2f180166c53ee5e5f10ef10e  wasm3/core/global/global.0.wasm
+478db48ca59e3442f25d180c9026fa4943351ee1b3e0c4653481a076beb4a1c7  wasm3/core/global/global.0.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/global/global.111.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/global/global.65.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/global/global.66.wasm
@@ -1222,8 +1222,8 @@ f68d13cada62fc13358361ee912fa3c14b9b5b3bdbef783c6b7164d6528ecff9  wasm3/core/fun
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/global/global.88.wasm
 c0f4f8761021bbb6a639132cc33c637020e1fedc6afe381514cd66034b588226  wasm3/core/i32/i32.0.wasm
 4ad0267e880c8d72601d0092b2cb674137a5eb80f78a4d484a83b5763f60429f  wasm3/core/i64/i64.0.wasm
-0eaad1bbd627c7ca03d694eb71e68da75101c8b0a2aed6f059f3f9bc294cf018  wasm3/core/id/id.0.wasm
-16c6c84aea596ba42b7cdb3fef93d5b19343e224ce9659d34f5f33eb4103bff0  wasm3/core/if/if.0.wasm
+7dbcf978e2c111441add8336ceda66465a1eab013e0ee326a590a6291237632e  wasm3/core/id/id.0.wasm
+4156d9f09cfba61ad2b5eb0e9fac27244f1625f9a65caa4b231e026f2100e4cc  wasm3/core/if/if.0.wasm
 refused 0  wasm3/core/imports/imports.0.wasm
 refused 0  wasm3/core/imports/imports.10.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/imports/imports.100.wasm
@@ -1411,8 +1411,8 @@ ac1aad9f47c638a8282ab93d522441114d646e9b640548f85b171103deb593a4  wasm3/core/int
 c9940bdac3ae61d40481ded057c4c74a22508e592f8665f1eac8135795085b16  wasm3/core/int_exprs/int_exprs.87.wasm
 d7030daefdd55379f43c6733f993058e8d87226a9d3ccdbb33d177e7fc27c88a  wasm3/core/int_exprs/int_exprs.96.wasm
 eea6834315a6094e02169276a739fd6592e8685f645a5aeb32f93220145fba06  wasm3/core/int_literals/int_literals.0.wasm
-3b82484489380d30ce0fd455bb09b5b15a7f59390299088ad9dd004ed98b5acf  wasm3/core/labels/labels.0.wasm
-30c7afd2cbf83a83d0d0d3bf254d5740e900decf1af7a22d38695afd6043cfb1  wasm3/core/left-to-right/left-to-right.0.wasm
+2f415032945029d298bdbc32058c37bc1e1f4d9807b970a7dac9ed3bbd37128c  wasm3/core/labels/labels.0.wasm
+323949076cd8e93e86e805c10c17f56302ebfdc6a27ba518067c244a6d6a77ac  wasm3/core/left-to-right/left-to-right.0.wasm
 e493c229d1dea6552a5813641be98000ae45a88b61a9b85f040da148b5deb895  wasm3/core/linking/linking.0.wasm
 687cc0d24ffbe8f437607d18840ef9479e7a9a823b5361a3478443d3224a9a6f  wasm3/core/linking/linking.10.wasm
 5747fb301176b97bf627fe1885893ba72f771d91f52cebf6df57733c8b836b37  wasm3/core/linking/linking.107.wasm
@@ -1484,19 +1484,19 @@ refused 0  wasm3/core/linking/linking.60.wasm
 687cc0d24ffbe8f437607d18840ef9479e7a9a823b5361a3478443d3224a9a6f  wasm3/core/linking/linking.7.wasm
 8fbaf2032aed534fecab561d9b5839ab42184fbb69ec46dc1fa95dc92fe44add  wasm3/core/linking/linking.86.wasm
 687cc0d24ffbe8f437607d18840ef9479e7a9a823b5361a3478443d3224a9a6f  wasm3/core/linking/linking.9.wasm
-015d2dcf23c52c62ad48f3cf3b26920643c4be17cc98e38b157f1f693d535110  wasm3/core/load/load.0.wasm
-824059c8f30066633306c65a75519cfef75ad737d875e5a2739fd80d6db45eb5  wasm3/core/local_get/local_get.0.wasm
-bb25f2da2baff11bc728f59fa18d2fb6b90b83ba7457aaf1cb5b089f0f245273  wasm3/core/local_init/local_init.0.wasm
+fbc7c5a12721968a0c0a89e0d77617cf3bb44532b8e437338a75f65fe160bf7f  wasm3/core/load/load.0.wasm
+f15cfbb845ed35db888a8f4ba3cdfcc6a4329828001f659da80409d5ead69d1c  wasm3/core/local_get/local_get.0.wasm
+3bea9569e6f3f15beddf4f901224e31908b9c1813de0d09ccbe65652c36c84fd  wasm3/core/local_init/local_init.0.wasm
 92021f5b796c75265201bc65de245299b282d208a183a25ab8b1bbd5bbaf73ec  wasm3/core/local_init/local_init.8.wasm
-80fa8aee9fa19cecb0375bb92949a6dc9ede5f6605322955beba3a24c39aadb6  wasm3/core/local_set/local_set.0.wasm
-63dfd982948ac944cf001ec6db699b17e10b23dc5ba6343c50394b65b2bf587f  wasm3/core/local_tee/local_tee.0.wasm
-426da5a6b77b83deb203c61bae2b18fedf39785c4f23846de30fb4af17fd5744  wasm3/core/loop/loop.0.wasm
+a34684a723597d16fe5b4ed2688c4ae0a65a1e14905be0c13f3a77f63d5e4d3a  wasm3/core/local_set/local_set.0.wasm
+53e96cba9d033672d82e1630fce7f65b5be6172bec81888b611f588a648cfffe  wasm3/core/local_tee/local_tee.0.wasm
+afbc7ff63a1191ad6469200c127ad43a783ceb87b8c4f4451fc617aaff5f2277  wasm3/core/loop/loop.0.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/memory/memory.0.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/memory/memory.1.wasm
 481838a3b3bbc72333edecedd20bf7100c7705e9fc56db54a255b0d7b0fd8e17  wasm3/core/memory/memory.11.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/memory/memory.2.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/memory/memory.3.wasm
-8bb4f072905b45507a08942ad86bcdb4d7dc2265eb071cf78fdd1387fdb5fee9  wasm3/core/memory/memory.35.wasm
+171ff03b3dbd224a51ce06532504fc6afc02850d647c28d54fdde95861b3a9a2  wasm3/core/memory/memory.35.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/memory/memory.4.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/memory/memory.5.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/memory/memory.6.wasm
@@ -1510,7 +1510,7 @@ df9d8548e4dc20c1f82254f74217198e60bace22ffebba6b9e3860168596f2e4  wasm3/core/mem
 1fb59c676b6bac5d1c39b1444ef45e242ee49990a5cf904b71254c30526c8186  wasm3/core/memory64/align64/align64.0.wasm
 ae75eab8ed1569d99a98f2a900946251a2bf18ba9a0e3d9a155bec8b3e977e0e  wasm3/core/memory64/align64/align64.1.wasm
 53714890a05451c82b6705710c34eba3cde93558873154d5a63b412f862f245c  wasm3/core/memory64/align64/align64.10.wasm
-13d2d9bb8b7987096129acdb4da57603a7bad4092881a70616996a121b92e454  wasm3/core/memory64/align64/align64.106.wasm
+71389ecac5edde98a5d46aa656f4e19cdbb1504e58884db5ffc395c0d18f478f  wasm3/core/memory64/align64/align64.106.wasm
 b1a3376f533ed5252300da050c49d185c6e64c38b6fc272f5a3c8e974634e57e  wasm3/core/memory64/align64/align64.11.wasm
 6b2fe9f8ff6150a8fc8c6d842231a057f0076502d466f2b3a971ba0e1e3609a2  wasm3/core/memory64/align64/align64.12.wasm
 61ebdd445e4d4f458906fd220dd6dc702c2b56a4ca2e39caceeb82c2157ac8f2  wasm3/core/memory64/align64/align64.13.wasm
@@ -1546,7 +1546,7 @@ c68cb1f5d2b2c2522d9b1cd31eeac16ec244a515d6207ad25c40146f8d58e6e5  wasm3/core/mem
 2ed9f9f5cfb9245e72d865b1f0884221580b6d18f7105b9abf1af23acee9b9a8  wasm3/core/memory64/float_memory64/float_memory64.45.wasm
 2ba63d1c7f43b794dc201463f12bfda0815fca7859079d31b9a63f1c77e6e6fa  wasm3/core/memory64/float_memory64/float_memory64.60.wasm
 18d9950afc6ee0044829f2243deba551432f460fdeea9d18d5673f219af86369  wasm3/core/memory64/float_memory64/float_memory64.75.wasm
-d5870a8a19bef42bee7dac565f044cefb48a8313a6c629716ac7a5893d801133  wasm3/core/memory64/load64/load64.0.wasm
+f67a2e7d61a124ffc89d6446e3048974578b3b71b1fc6f4d2e3f1a15a50e53e1  wasm3/core/memory64/load64/load64.0.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/memory64/memory64-imports/memory64-imports.0.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/memory64/memory64-imports/memory64-imports.10.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/memory64/memory64-imports/memory64-imports.12.wasm
@@ -1621,7 +1621,7 @@ d5870a8a19bef42bee7dac565f044cefb48a8313a6c629716ac7a5893d801133  wasm3/core/mem
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/memory64/memory64/memory64.1.wasm
 5d27efc2ef4eec3c821ce4c3a77b9046f4d717c180b6311e34685223b652dcb7  wasm3/core/memory64/memory64/memory64.10.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/memory64/memory64/memory64.2.wasm
-8bb4f072905b45507a08942ad86bcdb4d7dc2265eb071cf78fdd1387fdb5fee9  wasm3/core/memory64/memory64/memory64.26.wasm
+171ff03b3dbd224a51ce06532504fc6afc02850d647c28d54fdde95861b3a9a2  wasm3/core/memory64/memory64/memory64.26.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/memory64/memory64/memory64.3.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/memory64/memory64/memory64.4.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/memory64/memory64/memory64.5.wasm
@@ -1813,7 +1813,7 @@ e9a2df0b8dde359d85ccd81ca52f1c8c2a9583d37da3d53bf74c54e7e358ee1a  wasm3/core/mem
 2cd1d00e29fd5b4463190b4f548f2925c4ede6cbdf97790ac87885305cbff571  wasm3/core/memory_grow/memory_grow.0.wasm
 28caa096e25dba0b7306c5d42eed10d3b9c073d37e3ef74b1c00d49d96921098  wasm3/core/memory_grow/memory_grow.18.wasm
 450887727d2db5f36e3484014b4083f417472d766d1f36b51d496a9a0a082d74  wasm3/core/memory_grow/memory_grow.30.wasm
-9f7a1191db7751256d0e8d606255255b08653953e6d2dfef5506acc883c63c37  wasm3/core/memory_grow/memory_grow.51.wasm
+e6ce934636a32e5711ab03179c74a102a654193044dd0ad6ee61bccae17480bf  wasm3/core/memory_grow/memory_grow.51.wasm
 016e3c78462ac1dccff8fbb2ad2e55512d448135afc3af215700d894c6b15719  wasm3/core/memory_grow/memory_grow.89.wasm
 2cd1d00e29fd5b4463190b4f548f2925c4ede6cbdf97790ac87885305cbff571  wasm3/core/memory_grow/memory_grow.9.wasm
 016e3c78462ac1dccff8fbb2ad2e55512d448135afc3af215700d894c6b15719  wasm3/core/memory_grow/memory_grow.92.wasm
@@ -1827,7 +1827,7 @@ e07e5f16a548ce9efc2bc89b26340c6ae6df36ac5628e88a8629bef5f7abed31  wasm3/core/mem
 0fd7d1a131a90bfd6300e9c13e7031a65ecd74c418078eba6aa4a7a4e9b60cdc  wasm3/core/memory_trap/memory_trap.14.wasm
 00a42a1b8b379b6a0dca1804f36444f2f37ab0b3fbd4c2305e729923ad4d548e  wasm3/core/multi-memory/address0/address0.0.wasm
 9ff4570509bb6815633edd3b82250fcd605ce6ca66e7545cf3b6f27b3d118477  wasm3/core/multi-memory/address1/address1.0.wasm
-09c1931d0d3309c8cc63a233349cf852148ae0dadd5ebcf7b57b86f10682f1cf  wasm3/core/multi-memory/align0/align0.0.wasm
+3380928c08bf1f44592a2690defd389eba32e60fdd3cb6b78122ce0bf0c7d5b9  wasm3/core/multi-memory/align0/align0.0.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/multi-memory/data0/data0.0.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/multi-memory/data0/data0.1.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/multi-memory/data0/data0.2.wasm
@@ -1915,7 +1915,7 @@ b5f472fc8590123d1fec76fcdf15cc97ddcb9b854e843f65766a15a04f42b00d  wasm3/core/mul
 1b1c77a9ed0f2cebf0e15b498325d293e349a18cf908cbb8a2bd6f54ebd801d6  wasm3/core/multi-memory/load0/load0.0.wasm
 d0f9f4a6e2f3984959d2fbe1322be2a977f02cd74fa6dcc1938325ecfd430469  wasm3/core/multi-memory/load1/load1.0.wasm
 58de1b89557d97427e70b63e4e12c7148d42ce7a73ec2ff6ac31d28565151b4e  wasm3/core/multi-memory/load1/load1.2.wasm
-fda98713f2c52d8d9223587c5aa5fa9a78d93277c863dc0f44d3bb8ba118d322  wasm3/core/multi-memory/load2/load2.0.wasm
+67ec65683a3d3cbc347e94cd52db90b248bab0845675562e2167e40a58a4b05d  wasm3/core/multi-memory/load2/load2.0.wasm
 ace06bd4c66f893c5f76e5388202ce5d0a53239089047a74be57e626dfab8564  wasm3/core/multi-memory/memory-multi/memory-multi.0.wasm
 63a97b0b9b5d847d4136bcc078cf4bef8b106d16b8b52afc5f7e0778eb39912a  wasm3/core/multi-memory/memory-multi/memory-multi.3.wasm
 7c1be3fd536543dfef6303b1b08bdba137216fe6a5cf91b06d986dde62535171  wasm3/core/multi-memory/memory_copy0/memory_copy0.0.wasm
@@ -1944,7 +1944,7 @@ a4cc0dfe9d555f17c5e16cc41b9175aa6bcf187e410043dd41a3f0015c58a7d1  wasm3/core/mul
 6f87fa3b73470c802937501f3edfd342f347f44110f413f1f8075b9047114ea0  wasm3/core/names/names.2.wasm
 124f8ce94551c3586c40b919b5e5da812aac97c6ca654940b8fbbe0d35ccb8eb  wasm3/core/names/names.4.wasm
 6f356cc8ef6169ef3839e5f3a7fef2f879a04b2f5cf6d2c1b1a70c51f7ec22d1  wasm3/core/names/names.484.wasm
-396075e6b761537c9adf9af28aac2e0cee38df5d514434f019b3ccf93a695f6c  wasm3/core/nop/nop.0.wasm
+fcf1630eac7d92d083c60b506a8b73de462167c50ad368299d1433b7d90f2a83  wasm3/core/nop/nop.0.wasm
 refused 0  wasm3/core/ref/ref.0.wasm
 refused 0  wasm3/core/ref_as_non_null/ref_as_non_null.0.wasm
 refused 0  wasm3/core/ref_as_non_null/ref_as_non_null.6.wasm
@@ -1961,7 +1961,7 @@ refused 0  wasm3/core/relaxed-simd/relaxed_laneselect/relaxed_laneselect.0.wasm
 refused 0  wasm3/core/relaxed-simd/relaxed_madd_nmadd/relaxed_madd_nmadd.0.wasm
 refused 0  wasm3/core/relaxed-simd/relaxed_madd_nmadd/relaxed_madd_nmadd.17.wasm
 refused 0  wasm3/core/relaxed-simd/relaxed_min_max/relaxed_min_max.0.wasm
-1d4c5e801a0464340cee7dafec492794acd0142e8e3d7c2316b5307d0e8c2452  wasm3/core/return/return.0.wasm
+427e5704234b3ec6acc5eed2d9b743ce8af1797ec2ed8a8e466b2bb0c93f6997  wasm3/core/return/return.0.wasm
 refused 0  wasm3/core/return_call/return_call.0.wasm
 refused 0  wasm3/core/return_call/return_call.38.wasm
 refused 0  wasm3/core/return_call/return_call.39.wasm
@@ -1973,7 +1973,7 @@ refused 0  wasm3/core/return_call_ref/return_call_ref.33.wasm
 refused 0  wasm3/core/return_call_ref/return_call_ref.40.wasm
 refused 0  wasm3/core/return_call_ref/return_call_ref.42.wasm
 refused 0  wasm3/core/return_call_ref/return_call_ref.44.wasm
-c506da5ce695cde3d5e27ec17f6335421a4a26b39c53f900dddecd561b4d802d  wasm3/core/select/select.0.wasm
+192c2f5ba4e5c3f7a86ab22902dca25690d8646f3917f694f0633cdf17e79fd5  wasm3/core/select/select.0.wasm
 2aa331f0e14fe723068885e68f15d1a7ec1cfad7674b4ddb48c84f0e0ea4efae  wasm3/core/select/select.131.wasm
 0e44118bb2156b8309c082623635a80b39466b90a7e6630f54af001b9a5e5a17  wasm3/core/select/select.156.wasm
 refused 0  wasm3/core/simd/simd_address/simd_address.0.wasm
@@ -2444,17 +2444,17 @@ refused 0  wasm3/core/simd/simd_store16_lane/simd_store16_lane.0.wasm
 refused 0  wasm3/core/simd/simd_store32_lane/simd_store32_lane.0.wasm
 refused 0  wasm3/core/simd/simd_store64_lane/simd_store64_lane.0.wasm
 refused 0  wasm3/core/simd/simd_store8_lane/simd_store8_lane.0.wasm
-d3a836dde20265b4a35eb34197635f674d480252f7089cb7d05f419ef94b090b  wasm3/core/skip-stack-guard-page/skip-stack-guard-page.0.wasm
+97a369802f052de05435d66daa6d839fa44f1a44f8fa64cbc15e8bf73ea40bef  wasm3/core/skip-stack-guard-page/skip-stack-guard-page.0.wasm
 33d0430bd862a3f99c0812c8e121ebe45c58b318523d2e31b88212eaacf8bdee  wasm3/core/stack/stack.0.wasm
-8ba43b063b136a4bfda8bca08172fa472eb149e61232850c8edc1de1b535abae  wasm3/core/stack/stack.6.wasm
+743736363cf16a09f4ec38033187a483dfa7b98cdd91b3535b8c37f7dc4a8542  wasm3/core/stack/stack.6.wasm
 57deb67ee6fbe7e9c8110ff8f58b228f2c5a2da41714a92107bfbd7289daea7b  wasm3/core/start/start.15.wasm
 539c3f6231e4042f18384934e4301dbd1f390a64158a7169e6551f20a112d881  wasm3/core/start/start.16.wasm
 be54611ded971466e4f9c59bde96c4762cea816138362ecda31ff70103c21028  wasm3/core/start/start.17.wasm
 fe6793f923e64e9413fe61de320151e98e26d3c18d98d7e228170209d4799799  wasm3/core/start/start.18.wasm
 5d1a51c61f5f16d1ad662339e3774c759397c10ee8f7ad0ca2c6f3a25ef37884  wasm3/core/start/start.3.wasm
 5d1a51c61f5f16d1ad662339e3774c759397c10ee8f7ad0ca2c6f3a25ef37884  wasm3/core/start/start.9.wasm
-80d658eaecfc15aa51a799bf19ca20dbc329e981f3f52be2c5a9bfa2ec7eaf45  wasm3/core/store/store.0.wasm
-b8d501d1ec12881bffc2a96112c0989eafb4f4b6d8881f8d9ce79b6ba78eeabe  wasm3/core/switch/switch.0.wasm
+6cad5e8a98076f84f90f2f11af03ae127240ed1808f0b5fac926fcbe0f626f65  wasm3/core/store/store.0.wasm
+22926130e9ac12db4a4560a86c2687a3a1d64cbd35e7494c34218db314a8d77e  wasm3/core/switch/switch.0.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/table/table.0.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/table/table.1.wasm
 refused 0  wasm3/core/table/table.10.wasm
@@ -2492,12 +2492,12 @@ be54611ded971466e4f9c59bde96c4762cea816138362ecda31ff70103c21028  wasm3/core/tok
 5747fb301176b97bf627fe1885893ba72f771d91f52cebf6df57733c8b836b37  wasm3/core/token/token.15.wasm
 5747fb301176b97bf627fe1885893ba72f771d91f52cebf6df57733c8b836b37  wasm3/core/token/token.16.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/token/token.17.wasm
-93664c67e762d8b4d9f1237e796ae4bd8a08d6202a180bdde1afe529ba229ef6  wasm3/core/token/token.18.wasm
+8561200267d74b3df68a9e0881988a6b2e2563efe8b4a0d2b5b7b95e32724f15  wasm3/core/token/token.18.wasm
 5747fb301176b97bf627fe1885893ba72f771d91f52cebf6df57733c8b836b37  wasm3/core/token/token.2.wasm
-93664c67e762d8b4d9f1237e796ae4bd8a08d6202a180bdde1afe529ba229ef6  wasm3/core/token/token.21.wasm
-93664c67e762d8b4d9f1237e796ae4bd8a08d6202a180bdde1afe529ba229ef6  wasm3/core/token/token.24.wasm
-93664c67e762d8b4d9f1237e796ae4bd8a08d6202a180bdde1afe529ba229ef6  wasm3/core/token/token.27.wasm
-93664c67e762d8b4d9f1237e796ae4bd8a08d6202a180bdde1afe529ba229ef6  wasm3/core/token/token.28.wasm
+8561200267d74b3df68a9e0881988a6b2e2563efe8b4a0d2b5b7b95e32724f15  wasm3/core/token/token.21.wasm
+8561200267d74b3df68a9e0881988a6b2e2563efe8b4a0d2b5b7b95e32724f15  wasm3/core/token/token.24.wasm
+8561200267d74b3df68a9e0881988a6b2e2563efe8b4a0d2b5b7b95e32724f15  wasm3/core/token/token.27.wasm
+8561200267d74b3df68a9e0881988a6b2e2563efe8b4a0d2b5b7b95e32724f15  wasm3/core/token/token.28.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/token/token.29.wasm
 5747fb301176b97bf627fe1885893ba72f771d91f52cebf6df57733c8b836b37  wasm3/core/token/token.3.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/token/token.31.wasm
@@ -2532,15 +2532,15 @@ refused 0  wasm3/core/type-equivalence/type-equivalence.19.wasm
 8219bfbfb15002e3ae464f281a4acbf4c95d073bbb7715820683e03573a487be  wasm3/core/type-equivalence/type-equivalence.6.wasm
 refused 0  wasm3/core/type-equivalence/type-equivalence.8.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/core/type/type.0.wasm
-25d722237ff570f78ebe93ec252a1e51e505ea297c3cca394dacffaf750f567d  wasm3/core/unreachable/unreachable.0.wasm
+331bfeb967468bb9e5b2bb290c359ceff3cdac2438b616a5482178c9a5fd7e87  wasm3/core/unreachable/unreachable.0.wasm
 refused 0  wasm3/core/unreached-valid/unreached-valid.0.wasm
 acf136b781cc265b27835fc36d04911ac34f5fba1d286ccedb74de9254e8c231  wasm3/core/unreached-valid/unreached-valid.10.wasm
 refused 0  wasm3/core/unreached-valid/unreached-valid.12.wasm
-4c6de7f125cf1f8c728a8f2af090ff4eeb4ea8fa442376ca8758b86a4b4b306f  wasm3/core/unwind/unwind.0.wasm
+adf0081bf93230cb0e95daf1274dd821597247dda1f7f7ce91ff62bcd88ca576  wasm3/core/unwind/unwind.0.wasm
 5747fb301176b97bf627fe1885893ba72f771d91f52cebf6df57733c8b836b37  wasm3/custom/custom/custom_annot/custom_annot.0.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/custom/custom/custom_annot/custom_annot.1.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/custom/custom/custom_annot/custom_annot.2.wasm
-ba7c987dcce83db009dbcbc801208a778c277eb24041fb73c54da0c41ac83cec  wasm3/custom/metadata.code.branch_hint/branch_hint/branch_hint.0.wasm
+709a896d6ec4f47bdd0d8bd09cf8f7a43d7244386ba229248475540b508fe65c  wasm3/custom/metadata.code.branch_hint/branch_hint/branch_hint.0.wasm
 f806d22e14b961e5bf78e3e0c94e99c3b6f60b3a28875752a67f3fee9c907484  wasm3/custom/metadata.code.branch_hint/branch_hint/branch_hint.3.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/custom/name/name_annot/name_annot.0.wasm
 91aeaf83337e1639c664d17ba56eaef0e366fad32bdc656c190d261359f4830a  wasm3/custom/name/name_annot/name_annot.1.wasm

@@ -118,8 +118,9 @@ TEST_CASE("Translator.entryPollsThenEntersTheFrame")
 TEST_CASE("Translator.returnsStoreTheCountdownOnlyWhenItChanged")
 {
     // A return stores the countdown for its caller only when the execution state may hold another: after a
-    // loop's polls counted it down, or past a merge of paths; not where it holds the one loaded at the entry
-    // or reloaded after a call (which stored it before).
+    // loop's polls counted it down, or past a merge of a path that did; not where it holds the one loaded at
+    // the entry or reloaded after a call (which stored it before), nor past a merge of paths that each held
+    // the one they pass.
     struct Row
     {
         std::string_view name;
@@ -132,6 +133,17 @@ TEST_CASE("Translator.returnsStoreTheCountdownOnlyWhenItChanged")
         { "after a loop", code({ { 0x03, 0x40 }, localGet(0), { 0x0D, 0x00, 0x0B }, localGet(0) }), 1 },
         { "after an if/else",
           code({ localGet(0), { 0x04, 0x7F }, localGet(0), { 0x05 }, i32Const(1), { 0x0B } }),
+          0 },
+        { "after an if/else with a loop in one arm",
+          code({ localGet(0),
+                 { 0x04, 0x7F },
+                 { 0x03, 0x40 },
+                 localGet(0),
+                 { 0x0D, 0x00, 0x0B },
+                 localGet(0),
+                 { 0x05 },
+                 i32Const(1),
+                 { 0x0B } }),
           1 },
     });
     for (auto const& row: rows)
@@ -601,9 +613,9 @@ TEST_CASE("Translator.deadCodeEmitsNothing")
     INFO(text);
     CHECK(countOf(text, "i32.const") == 0);
     CHECK(text.contains("  trap [trap=0]\n"));
-    // The trap site after the block's merge names the countdown to its trap path: the merge knows nothing
-    // stored.
-    CHECK(text.contains("  trap_countdown v0\n  trap [trap=0]\n"));
+    // The trap site after the block's merge names no countdown to its trap path: the block's one edge held
+    // the countdown loaded at the entry, which the state still holds.
+    CHECK_FALSE(text.contains("trap_countdown"));
 }
 
 TEST_CASE("Translator.branchHintsMakeTheUnlikelySuccessorCold")
