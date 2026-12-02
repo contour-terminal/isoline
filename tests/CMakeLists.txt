@@ -561,6 +561,10 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME fetch-tools-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/fetch-tools_test.py")
     set_tests_properties(fetch-tools-selftest PROPERTIES LABELS lint)
+    # The coverage shards' partition: disjoint, covering the suite, balanced by the measured seconds.
+    add_test(NAME ctest-shards-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/ctest-shards_test.py")
+    set_tests_properties(ctest-shards-selftest PROPERTIES LABELS lint)
     # The x86-64 encoding oracle's checker, against a fake llvm-mc: every way a disassembly must fail it.
     add_test(NAME check-encodings-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-encodings_test.py")

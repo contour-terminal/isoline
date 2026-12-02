@@ -279,10 +279,15 @@ jobs:
       - name: Test
         run: ctest --preset gcc-s390x -j "$(nproc)" --output-on-failure
 
-  # The suite under coverage, sharded as the ASan job is: on a slow runner the build and the whole suite together
-  # reached the two-hour cap. Each shard builds the tree, runs every shard-th ctest entry (ctest -I) and hands on
-  # its profiles merged into one; the first shard hands on the instrumented binaries too. The report job builds
+  # The suite under coverage, sharded: each shard builds the tree, runs its share of the ctest entries and hands
+  # on its profiles merged into one; the first shard hands on the instrumented binaries too. The report job builds
   # nothing: it holds the shards' profiles, over those binaries, to the ratchet, as a local run does.
+  # The build runs no clang-tidy: the ASan job's third shard is the tidy gate, and here it doubled each shard's
+  # build (47 minutes where the untidied ASan shards of the same run took 20, 2026-12-02; 90 on a slow runner).
+  # The shares are by measured cost, not ctest -I's every N-th entry, which piled the guard-page fuzz and
+  # differential entries onto one shard: scripts/ctest-shards.py splits the preset's selection longest first by
+  # scripts/coverage-test-times.txt (91 minutes of tests serially on 2026-12-02), about 23 minutes a shard.
+  # A shard must end well within the cap; when one nears it, regenerate the table, then add a shard.
   linux-clang-coverage-shard:
     name: Linux Clang (coverage, shard ${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-24.04
@@ -290,7 +295,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
@@ -303,13 +308,28 @@ jobs:
           cmake --preset clang-coverage
           -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
           -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
+          -DISOLINE_CLANG_TIDY=OFF
           -DISOLINE_CLANG_TIDY_EXE="/usr/bin/clang-tidy-$LLVM_VERSION"
           -DISOLINE_FETCH_DEPS=ON
       - name: Build
         run: cmake --build --preset clang-coverage
+      - name: Pick the shard's tests
+        # The list's path is absolute: with --preset, ctest reads a relative one against the build tree.
+        run: |
+          ctest --preset clang-coverage --show-only=json-v1 > out/clang-coverage/tests.json
+          python3 -I scripts/ctest-shards.py shard --tests out/clang-coverage/tests.json \
+            --times scripts/coverage-test-times.txt \
+            --shard ${{ matrix.shard }} --shards ${{ strategy.job-total }} > "$SHARD_TESTS"
+          test -s "$SHARD_TESTS"
+        env:
+          SHARD_TESTS: ${{ github.workspace }}/out/clang-coverage/shard-tests.txt
       - name: Test
         # The test preset writes each process's profile to out/clang-coverage/profiles/.
-        run: ctest --preset clang-coverage -I "${{ matrix.shard }},,${{ strategy.job-total }}" --output-on-failure
+        run: >
+          ctest --preset clang-coverage --tests-from-file "$SHARD_TESTS"
+          --output-on-failure --no-tests=error
+        env:
+          SHARD_TESTS: ${{ github.workspace }}/out/clang-coverage/shard-tests.txt
       - name: Merge the profiles
         # One indexed profile per shard, a few MB in place of the processes' GBs; the report merges them again.
         run: |
@@ -352,6 +372,7 @@ jobs:
           cmake --preset clang-coverage
           -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
           -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
+          -DISOLINE_CLANG_TIDY=OFF
           -DISOLINE_CLANG_TIDY_EXE="/usr/bin/clang-tidy-$LLVM_VERSION"
           -DISOLINE_FETCH_DEPS=ON
       - name: Download the shards' profiles

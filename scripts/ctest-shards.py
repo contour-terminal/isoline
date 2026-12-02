@@ -1,0 +1,136 @@
+#!/usr/bin/env -S python3 -I
+# SPDX-License-Identifier: Apache-2.0
+"""Splits a ctest suite into shards of equal measured duration, for CI jobs that each run one of them.
+
+ctest's own -I Start,End,Stride takes every shard-th entry whatever it costs, so a run of slow entries (the
+guard-page fuzz cases, the differential spec suites, the hostile budgets) can pile onto one shard and push
+it past the job's cap while another idles. This script assigns by cost instead: longest first, each entry to
+the shard with the least so far (the LPT heuristic), from the seconds a previous run measured
+(scripts/coverage-test-times.txt). Every job computes the same partition from the same inputs, so the shards
+are disjoint and together run every test the preset selects; an entry the table does not know yet (a quick
+one, or a new test) costs DEFAULT_SECONDS and still runs, on whichever shard is lightest.
+
+  shard   reads `ctest --show-only=json-v1` (the preset's selection) and prints the names of shard K of N,
+          one per line, for `ctest --tests-from-file`; the shards' predicted minutes go to stderr.
+  times   reads ctest logs (a CI job's, timestamps and all) and prints the table of measured seconds, of
+          the entries that took RECORDED_SECONDS or more: rerun it over every shard's log when the suite
+          has grown or a shard's time has drifted from its prediction.
+
+Usage: python3 -I scripts/ctest-shards.py shard --tests <tests.json> --times <times.txt> --shard K --shards N
+       python3 -I scripts/ctest-shards.py times <ctest.log>... > scripts/coverage-test-times.txt
+"""
+
+import argparse
+import json
+import pathlib
+import re
+import sys
+
+# The table records only the entries that took at least this many seconds: the 2026-12-02 coverage run's
+# 182 such entries were 97 % of its time, and the 3,145 others averaged 0.05 s.
+RECORDED_SECONDS = 1.0
+
+# What an entry the table does not know is taken to cost, in seconds: about what an unrecorded one averages.
+DEFAULT_SECONDS = 0.05
+
+# One finished entry in a ctest log: `  12/345 Test  #67: name ....   Passed    1.23 sec`.
+RESULT_LINE = re.compile(r"\d+/\d+ Test +#\d+: (\S+) .*?([0-9]+(?:\.[0-9]+)?) sec")
+
+TIMES_HEADER = """\
+# The seconds each ctest entry took under the coverage build, measured by CI (scripts/ctest-shards.py times
+# over the shards' logs); scripts/ctest-shards.py shard balances the coverage shards by them. Only the
+# ratios matter. Entries under a second are left out and cost the script's default, as a new one does.
+"""
+
+
+def testNames(showOnly):
+    """The names of the entries in ctest's --show-only=json-v1 output, in its order."""
+    return [test["name"] for test in showOnly["tests"]]
+
+
+def parseTimes(text):
+    """The table of `seconds name` lines as {name: seconds}; # comments and blank lines are skipped."""
+    times = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split()
+        if len(fields) != 2:
+            raise ValueError(f"line {number}: expected `seconds name`, got {line!r}")
+        times[fields[1]] = float(fields[0])
+    return times
+
+
+def partition(names, times, shards):
+    """Assigns each name to one of @p shards shards, longest first to the lightest (ties to the lowest shard).
+
+    Returns a list of (seconds, [names]) per shard, each list in the order the names were given."""
+    cost = {name: times.get(name, DEFAULT_SECONDS) for name in names}
+    load = [0.0] * shards
+    owner = {}
+    for name in sorted(cost, key=lambda name: (-cost[name], name)):
+        lightest = min(range(shards), key=lambda shard: (load[shard], shard))
+        load[lightest] += cost[name]
+        owner[name] = lightest
+    return [(load[shard], [name for name in names if owner[name] == shard]) for shard in range(shards)]
+
+
+def measuredTimes(logs):
+    """{name: seconds} of every finished entry in the given ctest logs; a later log's entry wins."""
+    times = {}
+    for text in logs:
+        for match in RESULT_LINE.finditer(text):
+            times[match.group(1)] = float(match.group(2))
+    return times
+
+
+def formatTimes(times):
+    """The table text for the entries of @p times that took RECORDED_SECONDS or more, slowest first, then by name."""
+    rows = sorted(((name, seconds) for name, seconds in times.items() if seconds >= RECORDED_SECONDS),
+                  key=lambda item: (-item[1], item[0]))
+    return TIMES_HEADER + "".join(f"{seconds:.2f} {name}\n" for name, seconds in rows)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    shard = commands.add_parser("shard", help="print the names of one shard")
+    shard.add_argument("--tests", required=True, help="ctest --show-only=json-v1 output")
+    shard.add_argument("--times", required=True, help="the measured seconds (scripts/coverage-test-times.txt)")
+    shard.add_argument("--shard", type=int, required=True, help="which shard, from 1")
+    shard.add_argument("--shards", type=int, required=True, help="how many shards")
+    times = commands.add_parser("times", help="print the table of measured seconds from ctest logs")
+    times.add_argument("logs", nargs="+", help="ctest logs")
+    args = parser.parse_args(argv)
+
+    if args.command == "times":
+        logs = [pathlib.Path(log).read_text(encoding="utf-8", errors="replace") for log in args.logs]
+        measured = measuredTimes(logs)
+        if not measured:
+            raise SystemExit("no finished ctest entries in the logs")
+        sys.stdout.write(formatTimes(measured))
+        return 0
+
+    if not 1 <= args.shard <= args.shards:
+        parser.error(f"--shard must be within 1..{args.shards}")
+    names = testNames(json.loads(pathlib.Path(args.tests).read_text(encoding="utf-8")))
+    if not names:
+        raise SystemExit("the preset selects no tests")
+    table = parseTimes(pathlib.Path(args.times).read_text(encoding="utf-8"))
+    shards = partition(names, table, args.shards)
+    unknown = sum(1 for name in names if name not in table)
+    for number, (seconds, members) in enumerate(shards, 1):
+        print(f"shard {number}/{args.shards}: {len(members)} tests, {seconds / 60:.1f} min measured",
+              file=sys.stderr)
+    print(f"{unknown} of {len(names)} tests not in {args.times}, each taken as {DEFAULT_SECONDS:g} s",
+          file=sys.stderr)
+    members = shards[args.shard - 1][1]
+    if not members:
+        raise SystemExit(f"shard {args.shard} of {args.shards} has no tests: fewer tests than shards")
+    sys.stdout.write("".join(f"{name}\n" for name in members))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
