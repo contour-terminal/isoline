@@ -72,8 +72,8 @@ TEST_CASE("MachineVerifier.acceptsWellFormedFunctions")
                                             MemoryOperand { .base = function.name(base),
                                                             .index = function.name(base),
                                                             .scale = 4,
-                                                            .displacement = 0,
-                                                            .extension = IndexExtension::ZeroExtend32 } }));
+                                                            .extension = IndexExtension::ZeroExtend32,
+                                                            .displacement = 0 } }));
         auto const arguments = std::array { loaded };
         terminate(function, entry, std::array { EdgeTo { .target = next, .arguments = arguments } });
         function.setParameters(next, std::array { parameter });

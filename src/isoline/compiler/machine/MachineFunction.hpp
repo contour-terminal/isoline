@@ -10,6 +10,7 @@
 // no value defined in one block is redefined in another. The selector (Task 13) splits critical edges while
 // it builds the function, so no block is added after selection (R6).
 
+#include <array>
 #include <cstdint>
 #include <memory_resource>
 #include <span>
@@ -117,17 +118,28 @@ enum class IndexExtension : uint8_t
 /// instruction.
 struct MemoryOperand
 {
-    RegisterName base {};  ///< The base register; kind None for none.
-    RegisterName index {}; ///< The index register; kind None for none.
-    uint8_t scale = 1;     ///< The index's scale: 1, 2, 4 or 8.
-    /// The displacement. Wide enough for any frame offset; a target refuses one its encoding cannot hold
-    /// (x86-64: beyond a signed 32 bits), and the selector adds a larger offset by an instruction of its own.
-    int64_t displacement = 0;
+    RegisterName base {};                            ///< The base register; kind None for none.
+    RegisterName index {};                           ///< The index register; kind None for none.
+    uint8_t scale = 1;                               ///< The index's scale: 1, 2, 4 or 8.
     IndexExtension extension = IndexExtension::None; ///< How the index is widened.
     /// Whether an access through it may fault in a guard page (an access the guard pages bound, P7): the
     /// encoder records a FaultSite at its instruction. CannotFault for every other memory operand.
     FaultMode faultMode = FaultMode::CannotFault;
     uint32_t memory = 0; ///< MayFault: the linear memory it accesses.
+    /// MayFault: the register holding the live step countdown at the access, where the fault handler reads
+    /// it (FaultSiteLocationKind::Register); kind None where the execution state holds it. A use of the
+    /// instruction like the base and the index: liveness carries the countdown to the access, the allocator
+    /// gives it a register there, and the encoder records that register in the access's fault site.
+    RegisterName countdown {};
+    /// The displacement. Wide enough for any frame offset; a target refuses one its encoding cannot hold
+    /// (x86-64: beyond a signed 32 bits), and the selector adds a larger offset by an instruction of its own.
+    int64_t displacement = 0;
+
+    /// The registers it reads: the base, the index and the countdown, each of kind None where absent.
+    [[nodiscard]] constexpr std::array<RegisterName, 3> registers() const noexcept
+    {
+        return { base, index, countdown };
+    }
 
     /// Whether both are the same operand.
     [[nodiscard]] constexpr bool operator==(MemoryOperand const&) const noexcept = default;

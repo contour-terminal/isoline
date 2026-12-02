@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -12,6 +14,7 @@
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/binary/Opcode.hpp>
@@ -28,12 +31,16 @@
 #include <isoline/compiler/intermediate/Verifier.hpp>
 #include <isoline/compiler/machine/FaultSiteLocation.hpp>
 #include <isoline/compiler/machine/FoldRules.hpp>
+#include <isoline/compiler/registerallocation/LinearScan.hpp>
+#include <isoline/compiler/registerallocation/testing/AssignmentChecker.hpp>
+#include <isoline/compiler/testing/AllocationArena.hpp>
 #include <isoline/compiler/testing/CodeDigest.hpp>
 #include <isoline/compiler/translation/MemoryTranslation.hpp>
 #include <isoline/compiler/translation/Translator.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
+#include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
@@ -44,7 +51,6 @@
 #include <isoline/runtime/Trap.hpp>
 
 using isoline::binary::FuncType;
-using isoline::binary::testing::block;
 using isoline::binary::testing::brIf;
 using isoline::binary::testing::code;
 using isoline::binary::testing::localGet;
@@ -313,12 +319,15 @@ TEST_CASE("FaultSites.sortedUniqueAndDeterministic")
     REQUIRE(first->faultSites.size() >= 6);
     for (auto const position: std::views::iota(std::size_t { 1 }, first->faultSites.size()))
         CHECK(first->faultSites[position - 1].codeOffset < first->faultSites[position].codeOffset);
-    for (auto const& site: first->faultSites)
+    // The two stores at entry find the countdown the execution state holds; every access from the loop on
+    // finds it in the register the allocator keeps it in (never a frame slot: a spilled one is reloaded).
+    for (auto const& [position, site]: core::views::enumerate(first->faultSites))
     {
         CHECK(site.codeOffset >= first->functionOffsets.front());
         CHECK(site.codeOffset < first->trampolineOffset);
         CHECK(site.trap == TrapCode::OutOfBoundsMemoryAccess);
-        CHECK(site.stepCountdown.kind == FaultSiteLocationKind::ExecutionState);
+        CHECK(site.stepCountdown.kind
+              == (position < 2 ? FaultSiteLocationKind::ExecutionState : FaultSiteLocationKind::Register));
     }
 }
 
@@ -449,7 +458,7 @@ TEST_CASE("FaultSites.digestCoversEverySite")
     CHECK(changed([](FaultSite& site) { ++site.codeOffset; }));
     CHECK(changed([](FaultSite& site) { ++site.memory; }));
     CHECK(changed([](FaultSite& site) { site.trap = TrapCode::Unreachable; }));
-    CHECK(changed([](FaultSite& site) { site.stepCountdown.kind = FaultSiteLocationKind::Register; }));
+    CHECK(changed([](FaultSite& site) { site.stepCountdown.kind = FaultSiteLocationKind::FrameSlot; }));
     CHECK(changed([](FaultSite& site) { ++site.stepCountdown.registerNumber; }));
     CHECK(changed([](FaultSite& site) { site.stepCountdown.frameDisplacement = -8; }));
     auto fewer = *code;
@@ -557,106 +566,128 @@ TEST_CASE("FaultSites.countdownIsStoredAtEverySite")
     CHECK(isoline::compiler::intermediate::verify(stored.function, {}, pageSizes).has_value());
 }
 
-TEST_CASE("FaultSites.aCountdownNamedToTrapPathsIsNotStored")
+TEST_CASE("FaultSites.aCountdownNamedToTheAccessServesIt")
 {
-    // A fault has no trap path: a countdown only named to the block's trap paths (trapCountdown), which an
-    // explicit check's trap stores as it traps, would leave the handler reading a stale one from the state.
+    // A faulting access is a trap site like any check: a countdown named to the block's trap sites
+    // (trapCountdown) serves it, since the fault handler reads it from the register its site records.
     auto const pageSizes = std::array { isoline::binary::DefaultPageSizeLog2 };
     auto const named = GuardedLoad { CountdownStore::NamedToTraps };
-    auto const refused = isoline::compiler::intermediate::verify(named.function, {}, pageSizes);
-    REQUIRE_FALSE(refused.has_value());
-    CHECK(refused.error().code == isoline::compiler::intermediate::VerifierErrorCode::CountdownNotStored);
-    CHECK(refused.error().instruction == named.load);
+    CHECK(isoline::compiler::intermediate::verify(named.function, {}, pageSizes).has_value());
 }
 
-TEST_CASE("FaultSites.translationStoresTheCountdownBeforeAFaultingAccess")
+TEST_CASE("FaultSites.translationNamesTheCountdownToAFaultingAccess")
 {
-    // In a loop the countdown is the header's parameter: an access the guard pages guard follows a store of
-    // it to the execution state, never a trapCountdown, which only an explicit check's trap path honours.
+    // In a loop the countdown is the header's parameter: an access the guard pages guard follows a
+    // trapCountdown of it, and nothing in the loop stores it to the execution state; only the return after
+    // the loop's last poll does.
     auto const selected = selectOf(
         moduleOf(loop(code({ localGet(0), memoryAccess(0x28, 2, 0), { 0x1A }, localGet(1), brIf(0) }))),
         guardPages());
     auto const& function = *selected->translated->function;
     auto loads = std::size_t { 0 };
-    for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
-    {
-        if (function.instruction(index).operation != isoline::compiler::intermediate::Operation::Load)
-            continue;
-        ++loads;
-        auto stored = false;
-        for (auto const before: std::views::iota(uint32_t { 0 }, index) | std::views::reverse)
-        {
-            auto const operation = function.instruction(before).operation;
-            CHECK(operation != isoline::compiler::intermediate::Operation::TrapCountdown);
-            if (operation == isoline::compiler::intermediate::Operation::StoreContext)
-            {
-                stored = true;
-                break;
-            }
-            if (operation == isoline::compiler::intermediate::Operation::Poll)
-                break;
-        }
-        CHECK(stored);
-    }
-    CHECK(loads == 1);
-}
-
-TEST_CASE("FaultSites.aStoredCountdownServesTheNextFaultingAccess")
-{
-    // Two accesses the guard pages guard, with nothing between that moves the countdown: the one the state
-    // holds for the first is still its own at the second, which stores none (and the verifier, after every
-    // pass, holds both to a stored countdown).
-    auto const selected = selectOf(moduleOf(code({ localGet(0),
-                                                   memoryAccess(0x28, 2, 0),
-                                                   { 0x1A },
-                                                   localGet(1),
-                                                   memoryAccess(0x28, 2, 0),
-                                                   { 0x1A } })),
-                                   guardPages());
-    auto const& function = *selected->translated->function;
-    auto loads = std::vector<uint32_t> {};
+    auto lastPoll = uint32_t { 0 };
     auto stores = std::vector<uint32_t> {};
     for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
     {
         auto const operation = function.instruction(index).operation;
-        if (operation == isoline::compiler::intermediate::Operation::Load)
-            loads.push_back(index);
-        else if (operation == isoline::compiler::intermediate::Operation::StoreContext)
+        if (operation == isoline::compiler::intermediate::Operation::Poll)
+            lastPoll = index;
+        if (operation == isoline::compiler::intermediate::Operation::StoreContext)
             stores.push_back(index);
+        if (operation != isoline::compiler::intermediate::Operation::Load)
+            continue;
+        ++loads;
+        auto named = false;
+        for (auto const before: std::views::iota(uint32_t { 0 }, index) | std::views::reverse)
+        {
+            auto const earlier = function.instruction(before).operation;
+            if (earlier == isoline::compiler::intermediate::Operation::TrapCountdown)
+            {
+                named = true;
+                break;
+            }
+            if (earlier == isoline::compiler::intermediate::Operation::Poll)
+                break;
+        }
+        CHECK(named);
     }
-    REQUIRE(loads.size() == 2);
-    CHECK(std::ranges::none_of(stores, [&](uint32_t store) { return store > loads[0] && store < loads[1]; }));
+    CHECK(loads == 1);
+    REQUIRE(lastPoll != 0);
+    CHECK(std::ranges::all_of(stores, [&](uint32_t store) { return store > lastPoll; }));
 }
 
-TEST_CASE("FaultSites.aCountdownEveryEdgeStoredServesTheAccessAfterTheEnd")
+TEST_CASE("FaultSites.aLoopsFaultingAccessFindsTheCountdownInARegister")
 {
-    // In a loop, a faulting access stores the countdown; a block after it whose every edge to its end holds
-    // that store (a br_if out, and the fallthrough after another access) leaves it stored at the end, so the
-    // access after the end stores none. Where an edge left before the first store, the end is not stored, and
-    // the access after it stores the countdown again.
+    // The access after a loop's poll records the register the allocator keeps the countdown in there
+    // (machine::MemoryOperand::countdown), never the execution state, which holds a stale one; the access
+    // at entry, where the state holds the live countdown, records the state. The register recorded is the
+    // one the allocator gave the access's countdown operand; whether it holds the countdown is the
+    // AssignmentChecker's, and GuardPages.guardTrapMatchesTheReferenceExactly's (exact steps after a loop).
     auto const access = code({ localGet(0), memoryAccess(0x28, 2, 0), { 0x1A } });
-    auto const storesBetweenTheLastTwoLoads = [&](isoline::binary::testing::Bytes const& body) {
-        auto const selected = selectOf(moduleOf(loop(code({ body, localGet(1), brIf(0) }))), guardPages());
-        auto const& function = *selected->translated->function;
-        auto loads = std::vector<uint32_t> {};
-        auto stores = std::vector<uint32_t> {};
-        for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
-        {
-            auto const operation = function.instruction(index).operation;
-            if (operation == isoline::compiler::intermediate::Operation::Load)
-                loads.push_back(index);
-            else if (operation == isoline::compiler::intermediate::Operation::StoreContext)
-                stores.push_back(index);
-        }
-        REQUIRE(loads.size() >= 2);
-        auto const last = loads.back();
-        auto const before = loads[loads.size() - 2];
-        return std::ranges::count_if(stores, [&](uint32_t store) { return store > before && store < last; });
+    auto selected =
+        selectOf(moduleOf(code({ access, loop(code({ access, localGet(1), brIf(0) })) })), guardPages());
+    auto const encoding = encodingOf(*selected);
+    REQUIRE(encoding.faultSites.size() == 2);
+    CHECK(encoding.faultSites[0].stepCountdown.kind == FaultSiteLocationKind::ExecutionState);
+    auto const& looped = encoding.faultSites[1].stepCountdown;
+    CHECK(looped.kind == FaultSiteLocationKind::Register);
+    auto const roles = isoline::compiler::x86_64::X64RegisterRoles;
+    CHECK(looped.registerNumber != roles.executionState);
+    CHECK(looped.registerNumber != roles.instanceContext);
+    CHECK(looped.registerNumber < 16);
+    // The one access naming an allocated countdown is the loop's, and its register is the one recorded.
+    auto const& function = *selected->function;
+    auto countdowns = std::vector<uint32_t> {};
+    for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        for (auto const& operand: function.operands(index))
+            if (auto const* address = std::get_if<isoline::compiler::machine::MemoryOperand>(&operand);
+                address && address->faultMode == FaultMode::MayFault
+                && address->countdown.kind == isoline::compiler::machine::RegisterKind::Physical)
+                countdowns.push_back(address->countdown.number);
+    REQUIRE(countdowns.size() == 1);
+    CHECK(looped.registerNumber == countdowns.front());
+}
+
+TEST_CASE("FaultSites.theCheckerHoldsTheCountdownRegisterToTheCountdown")
+{
+    // The register an access names for its countdown is a read like its base and index: the allocation
+    // checker holds it to the countdown's value there, and refuses the loop's access naming another register.
+    auto const access = code({ localGet(0), memoryAccess(0x28, 2, 0), { 0x1A } });
+    auto const module = moduleOf(code({ access, loop(code({ access, localGet(1), brIf(0) })) }));
+    auto const before = selectOf(module, guardPages());
+    auto after = selectOf(module, guardPages());
+    auto& memory = after->translated->memory;
+    auto const frameCost = after->translated->module->frameCost(0);
+    auto const allocator =
+        isoline::compiler::registerallocation::LinearScanAllocator { isoline::compiler::CompileLimits {} };
+    auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
+    auto const frame = allocator.allocate(*after->function,
+                                          *after->target,
+                                          frameCost,
+                                          isoline::compiler::x86_64::testing::neverInterrupted,
+                                          *allocationArena);
+    REQUIRE(frame.has_value());
+    auto const check = [&] {
+        return isoline::compiler::registerallocation::testing::checkAssignment(
+            *before->function, *after->function, *after->target, *frame, frameCost, memory);
     };
-    CHECK(
-        storesBetweenTheLastTwoLoads(code({ access, block(code({ localGet(1), brIf(0), access })), access }))
-        == 0);
-    CHECK(storesBetweenTheLastTwoLoads(code({ block(code({ localGet(1), brIf(0), access })), access })) == 1);
+    REQUIRE(check().has_value());
+    auto& function = *after->function;
+    auto tampered = false;
+    for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        for (auto& operand: function.operands(index))
+            if (auto* address = std::get_if<isoline::compiler::machine::MemoryOperand>(&operand);
+                address && address->faultMode == FaultMode::MayFault
+                && address->countdown.kind == isoline::compiler::machine::RegisterKind::Physical)
+            {
+                address->countdown.number ^= 1U;
+                tampered = true;
+            }
+    REQUIRE(tampered);
+    auto const checked = check();
+    REQUIRE_FALSE(checked.has_value());
+    CHECK(checked.error().kind
+          == isoline::compiler::registerallocation::testing::AssignmentFaultKind::WrongValue);
 }
 
 TEST_CASE("FaultSites.anUnguardedAccessIsNoTrapSite")

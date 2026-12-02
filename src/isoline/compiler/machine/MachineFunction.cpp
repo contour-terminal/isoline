@@ -111,7 +111,7 @@ uint32_t MachineFunction::append(BlockId block, uint16_t opcode, std::span<Machi
         }
         else if (auto const* address = std::get_if<MemoryOperand>(&operand))
         {
-            for (auto const& part: { address->base, address->index })
+            for (auto const& part: address->registers())
             {
                 Require(part.kind == RegisterKind::None || part.registerClass == RegisterClass::General);
                 requireRegister(part);

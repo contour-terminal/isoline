@@ -194,7 +194,7 @@ namespace
         }
         else if (auto const* address = std::get_if<MemoryOperand>(&operand))
         {
-            for (auto const& part: { address->base, address->index })
+            for (auto const& part: address->registers())
                 if (auto const read = virtualOf(part))
                     visit(*read);
         }

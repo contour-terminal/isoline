@@ -162,10 +162,8 @@ namespace
                         reg != nullptr && (reg->role == OperandRole::Use || reg->role == OperandRole::UseDef))
                         read(reg->name);
                     else if (auto const* address = std::get_if<MemoryOperand>(&operand))
-                    {
-                        read(address->base);
-                        read(address->index);
-                    }
+                        for (auto const& part: address->registers())
+                            read(part);
                 for (auto const& operand: operands)
                     if (auto const* reg = std::get_if<RegisterOperand>(&operand);
                         reg != nullptr && reg->role != OperandRole::Use

@@ -322,29 +322,6 @@ static_assert(
     }(),
     "every guard serves a root guard that serves itself");
 
-/// Per bounds strategy, at its enumerator's index, whether an access through its guard may fault: the guard's
-/// GuardTable FaultMode (every strategy's guard has a row, by the check above), read once at compile time.
-inline constexpr auto StrategyFaultModeTable = [] {
-    auto modes = std::array<FaultMode, StrategyGuardTable.size()> {};
-    std::ranges::transform(StrategyGuardTable, modes.begin(), [](StrategyGuardRow const& strategy) {
-        auto const guard = std::ranges::find(GuardTable, strategy.operation, &GuardRow::operation);
-        return guard == GuardTable.end() ? FaultMode::CannotFault : guard->faultMode;
-    });
-    return modes;
-}();
-
-static_assert(StrategyFaultModeTable.size()
-                  == std::size_t { std::to_underlying(runtime::LastBoundsStrategy) } + 1,
-              "StrategyFaultModeTable holds one entry per BoundsStrategy");
-
-/// Whether an access of @p strategy may fault.
-/// @param strategy The strategy.
-/// @return Its guard's FaultMode.
-[[nodiscard]] constexpr FaultMode faultModeOf(runtime::BoundsStrategy strategy) noexcept
-{
-    return StrategyFaultModeTable[std::to_underlying(strategy)];
-}
-
 /// The root guard the uses of @p operation's pointer name in GuardedUseTable (GuardRow::serves); itself
 /// when it is no guard.
 [[nodiscard]] constexpr Operation rootGuardOf(Operation operation) noexcept

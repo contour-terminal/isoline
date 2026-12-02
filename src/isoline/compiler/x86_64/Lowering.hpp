@@ -490,6 +490,13 @@ class Writer
         _trapCountdown = countdown;
     }
 
+    /// The step countdown trapsStore() named, as a memory operand that may fault names it
+    /// (machine::MemoryOperand::countdown); kind None where none is named and the execution state holds it.
+    [[nodiscard]] machine::RegisterName trapCountdownName() const
+    {
+        return _trapCountdown ? _function->name(*_trapCountdown) : machine::RegisterName {};
+    }
+
     /// Appends a trap site, Trap, TrapIf or TrapIfSubject, with @p operands, then the countdown its trap path
     /// stores (trapsStore()), if one is named.
     void emitTrap(Pseudo pseudo, std::initializer_list<machine::MachineOperand> operands) const;
