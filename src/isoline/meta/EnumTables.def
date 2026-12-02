@@ -254,7 +254,6 @@ ISOLINE_ENUM_TABLE(platform::ShadowStackEvidenceTable, platform::LastShadowStack
 ISOLINE_LAST_ENUMERATOR(platform::LastShadowStackEnforcement, "no table is indexed by it: the two answers IShadowStackStatus::enforcement() gives")
 ISOLINE_ENUM_TABLE(compiler::machine::FoldRuleTable, compiler::LastFaultMode, compiler::machine::FoldRuleRow::faultMode)
 ISOLINE_ENUM_TABLE(compiler::intermediate::StrategyGuardTable, runtime::LastBoundsStrategy, compiler::intermediate::StrategyGuardRow::strategy)
-ISOLINE_SIZED_TABLE(compiler::intermediate::StrategyFaultModeTable, runtime::LastBoundsStrategy)
 ISOLINE_ENUM_TABLE(execution::SealStepTable, platform::LastCodeMemoryKind, execution::SealStepRow::kind)
 ISOLINE_KEYED_TABLE(execution::FinalProtectionTable, "one row per (BranchTargetProtectionKind, BranchTargetEnforcement, CapabilityState), at finalProtectionIndex()")
 ISOLINE_ENUM_TABLE(execution::ControlFlowGuardSealTable, platform::LastControlFlowGuardEnforcement, execution::ControlFlowGuardSealRow::enforcement)

@@ -766,7 +766,9 @@ namespace
         if (auto reserved = reserve(type.params.size() + type.results.size(), 0); !reserved)
             return reserved;
         auto const arguments = static_cast<uint32_t>(type.params.size());
-        storeCountdown();
+        // The callee reads the countdown from the execution state: stored unless it holds this one already.
+        if (_storedCountdown != _context[0])
+            storeCountdown();
         auto const operation =
             callee < _input.index.importedFunctionCount() ? Operation::CallImport : Operation::Call;
         auto const results =
@@ -857,15 +859,10 @@ namespace
             _input.storeAtomicity);
         // The strategy's guard, as its row says: its operation, and whether it compares against the bound.
         auto const& guard = intermediate::strategyGuardRowOf(strategy);
-        // An access that may fault in the guard pages has no trap path to store the countdown on: the fault
-        // handler reads it from the execution state (FaultSite::stepCountdown), so it is stored there first.
-        if (intermediate::faultModeOf(strategy) == FaultMode::MayFault)
-        {
-            if (_storedCountdown != _context[0])
-                storeCountdown();
-        }
-        else
-            storeCountdownForTrap();
+        // A trap site, either way: a check's trap path stores the countdown named to it, and an access that
+        // may fault in the guard pages names it to the fault handler, which reads it from the register the
+        // allocator keeps it in there (machine::MemoryOperand::countdown, FaultSite::stepCountdown).
+        storeCountdownForTrap();
         auto const operands = std::array { index, base, bound };
         auto const address =
             emitValue(guard.operation,

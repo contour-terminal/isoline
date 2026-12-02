@@ -1598,8 +1598,15 @@ void Assembler::emit(Mnemonic mnemonic,
     for (auto const& operand: operands)
         if (auto const* address = std::get_if<machine::MemoryOperand>(&operand);
             address && address->faultMode == FaultMode::MayFault)
-            _buffer->recordFaultSite(
-                address->memory, machine::MemoryAccessFault.trap, machine::MemoryAccessFault.stepCountdown);
+        {
+            // An allocated function names physical registers only.
+            Require(address->countdown.kind != machine::RegisterKind::Virtual);
+            auto const fault = machine::memoryAccessFault(
+                address->countdown.kind == machine::RegisterKind::Physical
+                    ? std::optional { static_cast<uint8_t>(address->countdown.number) }
+                    : std::nullopt);
+            _buffer->recordFaultSite(address->memory, fault.trap, fault.stepCountdown);
+        }
     record(mnemonic, encode(mnemonic, operands, labels, *_buffer), start, condition);
 }
 

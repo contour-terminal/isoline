@@ -574,10 +574,8 @@ namespace
             auto const rows = _target.constraints(_function.instruction(instruction).opcode);
             for (auto const& operand: operands)
                 if (auto const* address = std::get_if<MemoryOperand>(&operand))
-                {
-                    readName(address->base, position);
-                    readName(address->index, position);
-                }
+                    for (auto const& part: address->registers())
+                        readName(part, position);
             for (auto const index: std::views::iota(std::size_t { 0 }, operands.size()))
             {
                 auto const* reg = std::get_if<RegisterOperand>(&operands[index]);
@@ -2183,6 +2181,7 @@ namespace
                 {
                     place(address->base, position - 1);
                     place(address->index, position - 1);
+                    place(address->countdown, position - 1);
                     continue;
                 }
                 auto* reg = std::get_if<RegisterOperand>(&operands[operandIndex]);

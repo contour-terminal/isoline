@@ -227,6 +227,7 @@ compiler/x86_64/Lowering.cpp | unguardedAddress32 | 1 | calls a function that ma
 compiler/x86_64/Lowering.cpp | emitCall | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Lowering.cpp | savedRegistersOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Lowering.cpp | callStubNow | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/x86_64/Lowering.cpp | Assembler::emit | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | allocateStack | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | signatureOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Lowering.cpp | FunctionEmitter::expand | 2 | a throwing interface

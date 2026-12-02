@@ -982,12 +982,17 @@ namespace
 
         /// The memory operand of an access of @p memory through @p address (addressOf()): it may fault
         /// exactly where the address's guard relies on the guard pages, and the encoder records a fault site
-        /// there.
+        /// there, with the step countdown named to the block's trap sites (Writer::trapsStore()) as the
+        /// register the handler reads it from, or the execution state where none is named. A load folded into
+        /// its user is placed with that user, but nothing that names or changes the countdown lies between
+        /// them: a faulting load folds across Pure instructions only (machine::FoldRuleTable).
         [[nodiscard]] MachineOperand accessAt(ValueId address, uint64_t memory)
         {
             auto operand = std::get<machine::MemoryOperand>(addressOf(address));
             operand.faultMode = faultModeOfAddress(address);
             operand.memory = static_cast<uint32_t>(memory);
+            if (operand.faultMode == FaultMode::MayFault)
+                operand.countdown = _writer.trapCountdownName();
             return operand;
         }
 

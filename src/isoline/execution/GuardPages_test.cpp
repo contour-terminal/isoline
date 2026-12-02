@@ -190,11 +190,10 @@ template <typename Outcome>
 
 /// Accesses at the edge of a one-page memory, each after a loop of its own frame, so that the step countdown
 /// at the fault differs from the one the function was entered with: the handler must give the trap the
-/// countdown of the faulting access, never an earlier one. Today every site's countdown is in the execution
-/// state (FaultSiteLocationKind::ExecutionState: translation stores the live countdown before every access
-/// that may fault), so the handler writes back what the state holds; the register and frame-slot locations
-/// arrive with P5's register-resident countdown (Task 19), and these rows then hold a handler that never
-/// reads the site's location. The functions take the index.
+/// countdown of the faulting access, never an earlier one. After the loop the execution state holds a stale
+/// countdown and the live one is in the register the access's site records (FaultSiteLocationKind::Register):
+/// these rows hold the handler to reading the site's location, and the encoder to recording the register the
+/// allocator kept the countdown in. The functions take the index.
 constexpr auto EdgeAccesses = std::string_view { R"((module
   (memory 1)
   (func (param i32) (result i32) (local $i i32)

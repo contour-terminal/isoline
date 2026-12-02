@@ -130,8 +130,16 @@ An index check closes a window of explicit checks.
 
 **Fault sites.** Every access left to the guard (`FaultMode::MayFault`) records a `FaultSite` (20 bytes: the
 code offset of the instruction carrying the memory operand, the memory, the trap, and where the step
-countdown is at that instruction, a register or a frame-pointer-relative slot). The countdown is a phantom
-`Use` operand of the access, so the register allocator keeps it where the site says. The sites are sorted by
+countdown is at that instruction). **The countdown stays in a register:** translation names the live
+countdown to a faulting access as it does to an explicit check's trap path (`trapCountdown`; the verifier holds
+the access to `CountdownRule::TrapSite`, stored or named), and the selector puts the named countdown into the
+access's memory operand (`machine::MemoryOperand::countdown`), a phantom use beside its base and index. Liveness
+carries the countdown to every fault site, the allocator gives it a register there (reloading it where it was
+spilled, never a store), the assignment checker holds that register to the countdown's value, and the encoder
+records it (`FaultSiteLocationKind::Register`, `machine::memoryAccessFault()`). Where none is named, the
+execution state holds the live countdown (after a call, or at entry) and the site says `ExecutionState`. No
+site uses `FrameSlot`: that would need the allocator to leave a spilled countdown in its slot for a memory
+operand (`AllowsMemory`), which it does not do yet. The sites are sorted by
 offset and registered with the fault handler, which writes the countdown back to `ExecutionState` and the
 trap into `pending`, and resumes at the trampoline's return site (`ExecutionState::faultResume`), which takes
 the trap exit. A function's code cap grows by `artifactBytesPerMemoryAccess` per access for the sites it may

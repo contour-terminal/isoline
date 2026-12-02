@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 
 #include <isoline/runtime/Trap.hpp>
 
@@ -38,11 +39,20 @@ struct AccessFault
 
 /// What a fault of a memory operand that may fault in a guard page is (FaultMode::MayFault), the one mapping
 /// every target's encoder records its fault sites from: an out-of-bounds memory access, with the step
-/// countdown in the execution state, since translation stores the live countdown before every such access and
-/// the verifier holds every pass to it. Until the register-resident countdown (P5 T19) locates it at the
-/// site, no site has the Register or FrameSlot kind.
-inline constexpr auto MemoryAccessFault =
-    AccessFault { .trap = runtime::TrapCode::OutOfBoundsMemoryAccess,
-                  .stepCountdown = FaultSiteLocation { .kind = FaultSiteLocationKind::ExecutionState } };
+/// countdown in the general register @p countdownRegister, where the access names one
+/// (MemoryOperand::countdown: translation names the live countdown to the access, and the allocator keeps it
+/// in a register there), else in the execution state, which then holds the live one (the verifier holds
+/// every pass to one or the other). No site has the FrameSlot kind: the allocator gives the countdown a
+/// register at the access, reloading it there if it was spilled.
+/// @param countdownRegister The number of the general register holding the countdown, if one does.
+/// @return The fault.
+[[nodiscard]] constexpr AccessFault memoryAccessFault(std::optional<uint8_t> countdownRegister) noexcept
+{
+    auto const countdown = countdownRegister
+                               ? FaultSiteLocation { .kind = FaultSiteLocationKind::Register,
+                                                     .registerNumber = *countdownRegister }
+                               : FaultSiteLocation { .kind = FaultSiteLocationKind::ExecutionState };
+    return AccessFault { .trap = runtime::TrapCode::OutOfBoundsMemoryAccess, .stepCountdown = countdown };
+}
 
 } // namespace isoline::compiler::machine

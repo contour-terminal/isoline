@@ -261,13 +261,14 @@ TEST_CASE("CodeBuffer.faultSitesAreSortedUniqueAndThirtyTwoBit")
     buffer.emit(std::array<uint8_t, 3> { 0x90, 0x90, 0x90 });
     buffer.recordFaultSite(2,
                            isoline::runtime::TrapCode::OutOfBoundsMemoryAccess,
-                           isoline::compiler::machine::MemoryAccessFault.stepCountdown);
+                           isoline::compiler::machine::memoryAccessFault(std::nullopt).stepCountdown);
     REQUIRE(buffer.faultSites().size() == 1);
     CHECK(buffer.faultSites()[0]
           == FaultSite { .codeOffset = 3,
                          .memory = 2,
                          .trap = isoline::runtime::TrapCode::OutOfBoundsMemoryAccess,
-                         .stepCountdown = isoline::compiler::machine::MemoryAccessFault.stepCountdown });
+                         .stepCountdown =
+                             isoline::compiler::machine::memoryAccessFault(std::nullopt).stepCountdown });
 }
 
 TEST_CASE("Contract.CodeBuffer.oneFaultSitePerInstruction", "[.contract]")
@@ -275,7 +276,7 @@ TEST_CASE("Contract.CodeBuffer.oneFaultSitePerInstruction", "[.contract]")
     // Two sites at one offset would be two memory operands at one instruction: the buffer refuses the second.
     isoline::runtime::testing::endAtContractViolation();
     auto buffer = CodeBuffer { *std::pmr::new_delete_resource() };
-    auto const countdown = isoline::compiler::machine::MemoryAccessFault.stepCountdown;
+    auto const countdown = isoline::compiler::machine::memoryAccessFault(std::nullopt).stepCountdown;
     buffer.recordFaultSite(0, isoline::runtime::TrapCode::OutOfBoundsMemoryAccess, countdown);
     buffer.recordFaultSite(0, isoline::runtime::TrapCode::OutOfBoundsMemoryAccess, countdown);
     FAIL("SURVIVED");

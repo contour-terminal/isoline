@@ -454,9 +454,10 @@ namespace detail
             if (was.scale != now.scale || was.displacement != now.displacement
                 || was.extension != now.extension)
                 return fault(AssignmentFaultKind::ShapeChanged, instruction, operand);
-            return read(state, was.base, now.base, instruction, operand).and_then([&] {
-                return read(state, was.index, now.index, instruction, operand);
-            });
+            // The countdown a fault site records must hold the countdown there, as the base and index must.
+            return read(state, was.base, now.base, instruction, operand)
+                .and_then([&] { return read(state, was.index, now.index, instruction, operand); })
+                .and_then([&] { return read(state, was.countdown, now.countdown, instruction, operand); });
         }
 
         /// One instruction: its early definitions are written, then its uses read, then the rest written.

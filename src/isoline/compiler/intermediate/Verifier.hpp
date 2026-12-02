@@ -116,7 +116,10 @@ static_assert(
 enum class CountdownRule : uint8_t
 {
     Neutral, ///< Nothing.
-    /// May trap: the live countdown must be stored, or named to the block's trap paths (TrapsStore).
+    /// May trap: the live countdown must be stored, or named to the block's trap paths (TrapsStore). Also
+    /// every load and store through a pointer a guard-page guard returns (GuardRow::faultMode MayFault),
+    /// though its operation's rule is Neutral: it may fault, and the fault handler reads the named countdown
+    /// from the register its fault site records, else the stored one (FaultSite::stepCountdown).
     TrapSite,
     /// A trap site. The callee leaves the state holding its countdown, which the caller reloads: the state
     /// stays stored, and the caller's countdown from before the call is stale.
@@ -127,10 +130,7 @@ enum class CountdownRule : uint8_t
     /// Names the live countdown to the block's trap sites after it, which store it as they trap
     /// (trapCountdown): a trap site there exits with the right countdown, a call or a read of the state not.
     TrapsStore,
-    /// Reads the stored countdown as its own (pollStored): a trap site whose countdown must be stored. Also
-    /// every load and store through a pointer a guard-page guard returns (GuardRow::faultMode MayFault),
-    /// though its operation's rule is Neutral: it may fault, and the fault handler raises its trap with the
-    /// countdown the state holds (FaultSite::stepCountdown), with no trap path to store it on.
+    /// Reads the stored countdown as its own (pollStored): a trap site whose countdown must be stored.
     ReadsStored,
 };
 
@@ -143,7 +143,7 @@ struct CountdownRuleRow
 
 /// The operations whose rule is not their effect's: every MayTrap operation is a TrapSite and every Call one
 /// a Call; of the rest, these. An operation's rule, not an instruction's: the verifier also holds an access
-/// through a MayFault guard to ReadsStored, whatever its operation's row (CountdownRule::ReadsStored).
+/// through a MayFault guard to TrapSite, whatever its operation's row (CountdownRule::TrapSite).
 inline constexpr auto CountdownRuleTable = std::to_array<CountdownRuleRow>({
     { .operation = Operation::LoadContext, .rule = CountdownRule::Reloads },
     { .operation = Operation::StoreContext, .rule = CountdownRule::Stores },

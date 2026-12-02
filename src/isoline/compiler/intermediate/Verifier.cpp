@@ -862,9 +862,10 @@ namespace
         }
 
         /// The countdown rule of @p instruction: its operation's, except that an access through a pointer the
-        /// guard pages guard (GuardRow::faultMode MayFault) reads the stored countdown: it may fault, and the
-        /// fault handler reads the countdown from the execution state there (FaultSite::stepCountdown), with
-        /// no trap path that could store it as it traps (trapCountdown).
+        /// guard pages guard (GuardRow::faultMode MayFault) is a trap site: it may fault, and the fault
+        /// handler reads the countdown where its site records it (FaultSite::stepCountdown), the register of
+        /// the one named to the block's trap sites (trapCountdown), or the execution state where none is
+        /// named.
         [[nodiscard]] CountdownRule countdownRuleAt(Instruction const& instruction) const noexcept
         {
             if (auto const use = guardedUseOf(instruction.operation);
@@ -875,7 +876,7 @@ namespace
                 auto const address = _function.operands(instruction.operands)[use->operand];
                 if (auto const row = guardRowOf(_definitions[std::to_underlying(address)].operation);
                     row && row->faultMode == FaultMode::MayFault)
-                    return CountdownRule::ReadsStored;
+                    return CountdownRule::TrapSite;
             }
             return countdownRuleOf(instruction.operation);
         }

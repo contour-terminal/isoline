@@ -711,6 +711,13 @@ exclude src/isoline/api/Engine.cpp prepare-out-of-memory std::bad_alloc while pr
 # failing sides of its Requires; P7's 87.75 counted another branch set), platform/ShadowStackStatusLinux.cpp (lines
 # 97.10: its four marked lines, which the raw percentage counts as uncovered; branches 71.01).
 #
+# P7 Task 19 (2026-12-03) lowered src/isoline/compiler/x86_64/Lowering.cpp's branches from 91.42 to 90.90 and
+# src/isoline/compiler/x86_64/Selector.cpp's from 91.93 to 91.82. Every uncovered branch on a line Task 19 changed is
+# the failing side of a Require, which ends the process before it writes a profile: the index clamp's offset bound in
+# checkMemoryIndex32(), clampAddress32() and unguardedAddress32(), clampAddress32()'s dominating index and Selector's
+# dominating guard of a clampAddress (the verifier's GuardedUseTable holds both), and the encoder's countdown register
+# of a faulting access being physical (an allocated function names no virtual register).
+#
 # P7 Task 3's fix round set src/isoline/execution/PlatformCodeMemory.cpp (a file of Task 3's) from 88.65 to 87.61 in
 # branches: the failing sides of the two Requires of the pages' owner (adopted once; asked for its pages only once
 # adopted), which only a malformed SealStepTable row could reach, and SealStepTable's static_assert (isWellFormed())
@@ -1026,11 +1033,11 @@ src/isoline/compiler/x86_64/EncodingSamples.cpp           100.00 97.40
 src/isoline/compiler/x86_64/EncodingSamples.hpp           100.00 -
 src/isoline/compiler/x86_64/InstructionText.cpp           100.00 96.82
 src/isoline/compiler/x86_64/Instructions.hpp              100.00 97.61
-src/isoline/compiler/x86_64/Lowering.cpp                  99.55 91.42
+src/isoline/compiler/x86_64/Lowering.cpp                  99.55 90.90
 src/isoline/compiler/x86_64/Lowering.hpp                  100.00 100.00
 src/isoline/compiler/x86_64/Registers.hpp                 100.00 95.23
 src/isoline/compiler/x86_64/Selection.def                 100.00 -
-src/isoline/compiler/x86_64/Selector.cpp                  99.15 91.93
+src/isoline/compiler/x86_64/Selector.cpp                  99.15 91.82
 src/isoline/compiler/x86_64/Selector.hpp                  100.00 85.71
 src/isoline/compiler/x86_64/SlotCopies.hpp                100.00 93.05
 src/isoline/compiler/x86_64/Target.cpp                    100.00 89.53

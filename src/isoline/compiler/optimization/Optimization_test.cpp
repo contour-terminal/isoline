@@ -952,8 +952,9 @@ TEST_CASE("Optimization.pollsSurviveEveryPass")
 TEST_CASE("Optimization.dceKeepsTrapsStoresAndContextStores")
 {
     // Unused results: a division (its trapIfs), a store, a global.set, a call whose result goes unused, the
-    // countdown stored before it, and a load (ReadsMemory) stay; unused pure arithmetic and an unused
-    // memory.size (ReadsContext) go.
+    // countdown stored before it (changed by the loop's poll: a call stores only a countdown the state
+    // lacks), and a load (ReadsMemory) stay; unused pure arithmetic and an unused memory.size (ReadsContext)
+    // go.
     auto builder = ModuleBuilder {};
     builder.type(FuncType { .params = { WasmI32, WasmI32 }, .results = {} });
     builder.type(FuncType { .params = {}, .results = { WasmI32 } });
@@ -976,7 +977,8 @@ TEST_CASE("Optimization.dceKeepsTrapsStoresAndContextStores")
                          code::localGet(1),
                          code::memoryAccess(0x36, 2, 0), // i32.store
                          code::localGet(0),
-                         Bytes { 0x24, 0x00 }, // global.set 0
+                         Bytes { 0x24, 0x00 },       // global.set 0
+                         Bytes { 0x03, 0x40, 0x0B }, // loop end: its poll takes a step, so the call stores it
                          code::call(1),
                          code::drop(), // call 1
                          code::localGet(0),
