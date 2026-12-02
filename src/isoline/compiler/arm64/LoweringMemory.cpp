@@ -45,9 +45,6 @@ namespace
                                           .role = role };
     }
 
-    /// The option field of an extended-register operand that zero-extends a W register: uxtw.
-    constexpr auto UnsignedExtendWord = int64_t { 0b010 };
-
     /// The largest value an int64_t holds, as an unsigned count.
     constexpr auto Int64Maximum = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
 

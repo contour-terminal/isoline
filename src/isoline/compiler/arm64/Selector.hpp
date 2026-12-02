@@ -55,9 +55,10 @@ enum class Pattern : uint8_t
     RhsArithmeticImmediate, ///< The second operand a constant add/sub takes: imm12, imm12 << 12, or negated.
     RhsLogicalImmediate,    ///< The second operand a constant a logical instruction's bit mask encodes.
     RhsShiftImmediate,      ///< The second operand a constant shift amount, masked to the width.
+    RhsNonZeroConstant,     ///< The second operand a nonzero constant: a divisor that cannot trap.
     RhsShiftedRegister,     ///< An operand a single-use shift by a constant, in the block: the second, or the
-                        ///< first of a commuting root; a rotate only into and, or and xor
-                        ///< (ShiftedRegisterRootTable).
+                            ///< first of a commuting root; a rotate only into and, or and xor
+                            ///< (ShiftedRegisterRootTable).
     MultiplyAccumulate,     ///< An operand a single-use integer mul, in the block: madd or msub.
     BitTestIntoBranch,      ///< A branch on a single-bit and, or its comparison with zero: tbz or tbnz.
     ZeroTestIntoBranch,     ///< A branch on an integer eq or ne with zero, or an eqz: cbz or cbnz.
@@ -100,8 +101,11 @@ enum class EmitterKind : uint8_t
                          ///< parameter's direction (rotl by k is ror by (width − k) mod width).
     Move,                ///< orr (form) from the zero register: a W-register copy that clears the upper word.
     Extend,              ///< A bitfield move (form) of bits 0 … parameter.
-    Divide,           ///< A zero divisor trapped (cbz), the parameter's overflow check, the division (form).
-    Remainder,        ///< A zero divisor trapped, the division (form), the remainder by msub (alternate).
+    Divide,    ///< A zero divisor trapped (cbz), the parameter's overflow check, the division (form).
+    Remainder, ///< A zero divisor trapped, the division (form), the remainder by msub (alternate).
+    /// A 32-bit unsigned division by a nonzero constant as its plan multiplies
+    /// (machine/ConstantDivision.hpp): divideUnsignedByConstant(), the parameter a DivisionResult.
+    DivideByConstant,
     TruncateChecked,  ///< NaN and the root's bounds trapped, then the truncating conversion (form).
     CopySign,         ///< The magnitude's and the sign's bits through General registers: copySign().
     CanonicalizeNan,  ///< A NaN replaced by the canonical NaN of its width: canonicalizeNan().
@@ -174,8 +178,8 @@ struct Emission
     Mnemonic form = Mnemonic::Brk;           ///< Its main instruction form.
     Mnemonic alternate = Mnemonic::Brk;      ///< A second form: the negated immediate's, the second step's.
     ConditionCode condition = ConditionCode::Equal; ///< A comparison's condition: when its result is 1.
-    uint8_t parameter =
-        0; ///< A ShiftDirection, an extension's top bit, a DivisionOverflow or an AccessAddress.
+    uint8_t parameter = 0; ///< A ShiftDirection, an extension's top bit, a DivisionOverflow, a
+                           ///< DivisionResult or an AccessAddress.
 
     /// Whether both emit alike.
     [[nodiscard]] constexpr bool operator==(Emission const&) const noexcept = default;
@@ -248,6 +252,12 @@ namespace emitters
         return Emission { .kind = EmitterKind::Divide,
                           .form = form,
                           .parameter = static_cast<uint8_t>(overflow) };
+    }
+
+    /// A DivideByConstant computing @p result.
+    constexpr Emission divideByConstant(DivisionResult result) noexcept
+    {
+        return Emission { .kind = EmitterKind::DivideByConstant, .parameter = static_cast<uint8_t>(result) };
     }
 
     /// A memory access of @p kind (Load or Store), addressed as @p address says.

@@ -425,6 +425,8 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::Multiply: return { { form } };
         case EmitterKind::Divide: return { { "TrapIfZero" }, { form } };
         case EmitterKind::Remainder: return { { "TrapIfZero" }, { form }, { alternate } };
+        case EmitterKind::DivideByConstant:
+            return { { "UmaddlX", "UbfmW", "AndImmediateW", "MoveConstant" } };
         case EmitterKind::TruncateChecked: return { { "FcmpS", "FcmpD" }, { "TrapIf" }, { form } };
         case EmitterKind::CopySign:
             return { { "FmovWS", "FmovXD" },
@@ -578,6 +580,9 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::Divide:
             return emitters::divide(
                 emitter.form, static_cast<isoline::compiler::arm64::DivisionOverflow>(emitter.parameter));
+        case EmitterKind::DivideByConstant:
+            return emitters::divideByConstant(
+                static_cast<isoline::compiler::arm64::DivisionResult>(emitter.parameter));
         default: return emitters::of(emitter.kind, emitter.form);
     }
 }
@@ -1193,6 +1198,53 @@ TEST_CASE("Arm64Selector.rotateByAConstant")
         CHECK(contains(names, "ExtrW"));
         CHECK(contains(names, "AddW"));
         CHECK_FALSE(contains(names, "AddShiftedW"));
+    }
+}
+
+TEST_CASE("Arm64Selector.unsignedDivisionByAConstantMultiplies")
+{
+    // i32.div_u and i32.rem_u by a nonzero constant: no udiv and no zero-divisor trap, the divisor's plan
+    // (machine/ConstantDivision.hpp) in its instructions. Arm64Executed checks the values.
+    struct Case
+    {
+        std::string_view name;                     ///< What it is.
+        int32_t divisor;                           ///< The constant.
+        uint8_t opcode;                            ///< div_u or rem_u.
+        std::vector<std::string_view> present;     ///< The forms it emits.
+        std::vector<std::string_view> absent = {}; ///< The forms it does not.
+    };
+    auto const cases = std::to_array<Case>({
+        { "div_u by 8: lsr", 8, 0x6E, { "UbfmW" }, { "UmaddlX", "AndImmediateW" } },
+        { "rem_u by 8: and", 8, 0x70, { "AndImmediateW" }, { "UmaddlX", "UbfmW" } },
+        { "rem_u by 1: 0", 1, 0x70, {}, { "AndImmediateW", "UbfmW", "UmaddlX" } },
+        { "div_u by 10: umull, lsr", 10, 0x6E, { "MoveConstant", "UmaddlX", "UbfmX" }, { "AddExtendedX" } },
+        { "div_u by 7: umull, the high word plus a, lsr",
+          7,
+          0x6E,
+          { "MoveConstant", "UmaddlX", "AddExtendedX", "UbfmX" } },
+        { "rem_u by 139968: the quotient's msub", 139968, 0x70, { "UmaddlX", "UbfmX", "MsubW" } },
+        { "div_u by 0xFFFFFFFF", -1, 0x6E, { "UmaddlX", "UbfmX" } },
+    });
+    for (auto const& entry: cases)
+    {
+        INFO(entry.name);
+        auto selected = selectOf(
+            moduleOf(I32, I32, code({ localGet(0), i32Const(entry.divisor), { entry.opcode }, drop() })));
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        for (auto const name: entry.present)
+            CHECK(contains(names, name));
+        for (auto const name: entry.absent)
+            CHECK_FALSE(contains(names, name));
+        CHECK_FALSE(contains(names, "UdivW"));
+        CHECK_FALSE(contains(names, "TrapIfZero"));
+    }
+    SECTION("a zero divisor keeps the division and its trap")
+    {
+        auto selected = selectOf(moduleOf(I32, I32, code({ localGet(0), i32Const(0), { 0x6E }, drop() })));
+        auto const names = namesOf(*selected->function);
+        CHECK(contains(names, "TrapIfZero"));
+        CHECK(contains(names, "UdivW"));
     }
 }
 

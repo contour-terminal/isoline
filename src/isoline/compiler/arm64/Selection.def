@@ -9,9 +9,10 @@
 // - Name: the SelectionRowId enumerator.
 // - RootOperation: the intermediate::Operation it selects.
 // - Pattern: what it asks of the operands (Pattern): Any, RhsArithmeticImmediate, RhsLogicalImmediate,
-//   RhsShiftImmediate, RhsShiftedRegister, MultiplyAccumulate, BitTestIntoBranch, ZeroTestIntoBranch,
-//   CompareIntoBranch, FloatCompareIntoBranch, CompareIntoSelect, FunctionEntry (the entry's poll or charge,
-//   which the prologue runs before the frame), RegisterOffsetAccess (an unclamped access at offset 0).
+//   RhsShiftImmediate, RhsNonZeroConstant, RhsShiftedRegister, MultiplyAccumulate, BitTestIntoBranch,
+//   ZeroTestIntoBranch, CompareIntoBranch, FloatCompareIntoBranch, CompareIntoSelect, FunctionEntry (the
+//   entry's poll or charge, which the prologue runs before the frame), RegisterOffsetAccess (an unclamped
+//   access at offset 0).
 // - Requires: the CPU features the row needs (Cssc), or Baseline. Every operation's last row is its baseline:
 //   Baseline and Any, which every gated or folding row falls back to.
 // - Cost: about how many instructions it emits, for the statistics.
@@ -98,8 +99,10 @@ ISOLINE_ARM64_SELECTION(I32SubShifted,      I32Sub,            RhsShiftedRegiste
 ISOLINE_ARM64_SELECTION(I32Sub,             I32Sub,            Any,                    Baseline, 1,  of(Binary, SubW))
 ISOLINE_ARM64_SELECTION(I32Mul,             I32Mul,            Any,                    Baseline, 1,  of(Multiply, MaddW))
 ISOLINE_ARM64_SELECTION(I32DivS,            I32DivS,           Any,                    Baseline, 6,  divide(SdivW, Trapped))
+ISOLINE_ARM64_SELECTION(I32DivUConstant,    I32DivU,           RhsNonZeroConstant,     Baseline, 4,  divideByConstant(DivisionResult::Quotient))
 ISOLINE_ARM64_SELECTION(I32DivU,            I32DivU,           Any,                    Baseline, 2,  divide(UdivW, Unchecked))
 ISOLINE_ARM64_SELECTION(I32RemS,            I32RemS,           Any,                    Baseline, 3,  pair(Remainder, SdivW, MsubW))
+ISOLINE_ARM64_SELECTION(I32RemUConstant,    I32RemU,           RhsNonZeroConstant,     Baseline, 7,  divideByConstant(DivisionResult::Remainder))
 ISOLINE_ARM64_SELECTION(I32RemU,            I32RemU,           Any,                    Baseline, 3,  pair(Remainder, UdivW, MsubW))
 ISOLINE_ARM64_SELECTION(I32AndImmediate,    I32And,            RhsLogicalImmediate,    Baseline, 1,  of(LogicalImmediate, AndImmediateW))
 ISOLINE_ARM64_SELECTION(I32AndShifted,      I32And,            RhsShiftedRegister,     Baseline, 1,  of(ShiftedRegister, AndShiftedW))

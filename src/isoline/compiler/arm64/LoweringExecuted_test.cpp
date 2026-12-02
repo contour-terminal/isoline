@@ -285,6 +285,32 @@ TEST_CASE("Arm64Executed.integerRowsMatchTheReference")
                     }
         }
     }
+    SECTION("unsigned division and remainder by a constant")
+    {
+        // Each plan kind (machine/ConstantDivision.hpp): a power of two (1 and 2^31 among them), a 32-bit
+        // multiplier (3, 10, 139968), a 33-bit one (7, 641), and the largest divisors; every edge dividend.
+        constexpr auto Divisors = std::to_array<uint32_t>(
+            { 1, 2, 3, 7, 10, 641, 139968, 0x8000'0000, 0x8000'0001, 0xFFFF'FFFE, 0xFFFF'FFFF });
+        auto wat = std::string { "(module" };
+        for (auto const divisor: Divisors)
+            for (auto const operation: { std::string_view { "div_u" }, std::string_view { "rem_u" } })
+                wat += std::format(" (func (param i32) (result i32) (i32.{} (local.get 0) (i32.const {})))",
+                                   operation,
+                                   static_cast<int32_t>(divisor));
+        wat += ")";
+        auto const module = moduleOf(wat);
+        auto instance = compiled(module);
+        // The edges, and dividends at and around multiples of the divisors.
+        auto dividends = std::vector<uint32_t>(I32Edges.begin(), I32Edges.end());
+        dividends.insert(dividends.end(), { 6, 9, 139967, 139968, 279935, 0xFFFF'FFF9, 0xFFFD'DD2F });
+        for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(Divisors.size() * 2)))
+            for (auto const dividend: dividends)
+            {
+                INFO(Divisors[index / 2] << (index % 2 == 0 ? " div_u " : " rem_u ") << dividend);
+                auto const arguments = std::vector<Value> { I32 { dividend } };
+                CHECK(instance->call(index, arguments) == runReference(module, index, arguments).outcome);
+            }
+    }
     SECTION("br_table at count - 1, count and 2^32 - 1, and wrap, select and the extensions")
     {
         constexpr auto Wat = std::string_view { R"((module

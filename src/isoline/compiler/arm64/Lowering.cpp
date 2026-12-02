@@ -252,4 +252,63 @@ VirtualRegister divide(Writer const& writer, Division const& division, VirtualRe
     return remainder;
 }
 
+VirtualRegister divideUnsignedByConstant(Writer const& writer,
+                                         machine::UnsignedDivision32 const& plan,
+                                         DivisionResult result,
+                                         VirtualRegister a)
+{
+    using machine::UnsignedDivisionKind;
+    auto const constant = [&](uint32_t value) {
+        auto const reg = writer.create(RegisterClass::General);
+        writer.emit(Pseudo::MoveConstant,
+                    { writer.def(reg), immediate(value), immediate(std::to_underlying(OperandWidth::W32)) });
+        return reg;
+    };
+    // lsr #shift of a 64-bit value: ubfm #shift, #63.
+    auto const shiftedRight = [&](VirtualRegister value, uint8_t shift) {
+        auto const shifted = writer.create(RegisterClass::General);
+        writer.emit(Mnemonic::UbfmX,
+                    { writer.def(shifted), writer.use(value), immediate(shift), immediate(63) });
+        return shifted;
+    };
+    if (plan.kind == UnsignedDivisionKind::Shift)
+    {
+        // x % 1 is 0, a mask no logical immediate encodes.
+        if (result == DivisionResult::Remainder && plan.divisor == 1)
+            return constant(0);
+        auto const shifted = writer.create(RegisterClass::General);
+        if (result == DivisionResult::Remainder)
+            writer.emit(Mnemonic::AndImmediateW,
+                        { writer.def(shifted), writer.use(a), immediate(plan.divisor - 1) });
+        else // lsr w #shift: ubfm #shift, #31 (a W copy for a divisor of 1).
+            writer.emit(Mnemonic::UbfmW,
+                        { writer.def(shifted), writer.use(a), immediate(plan.shift), immediate(31) });
+        return shifted;
+    }
+    auto const multiplier = constant(plan.multiplier);
+    auto const product = writer.create(RegisterClass::General);
+    writer.emit(Mnemonic::UmaddlX,
+                { writer.def(product),
+                  writer.use(a),
+                  writer.use(multiplier),
+                  zeroRegister(machine::OperandRole::Use) });
+    auto dividend = product;
+    if (plan.kind == UnsignedDivisionKind::MultiplyAdd)
+    {
+        // a + (a · m) / 2^32 fits 33 bits: a is added zero-extended from its W register.
+        auto const high = shiftedRight(product, 32);
+        dividend = writer.create(RegisterClass::General);
+        writer.emit(Mnemonic::AddExtendedX,
+                    { writer.def(dividend), writer.use(high), writer.use(a), immediate(UnsignedExtendWord) });
+    }
+    auto const quotient = shiftedRight(dividend, plan.shift);
+    if (result == DivisionResult::Quotient)
+        return quotient;
+    auto const divisor = constant(plan.divisor);
+    auto const remainder = writer.create(RegisterClass::General);
+    writer.emit(Mnemonic::MsubW,
+                { writer.def(remainder), writer.use(quotient), writer.use(divisor), writer.use(a) });
+    return remainder;
+}
+
 } // namespace isoline::compiler::arm64

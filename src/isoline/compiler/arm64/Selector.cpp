@@ -791,6 +791,10 @@ namespace
                     if (!constantOf(operands[1]))
                         return std::nullopt;
                     return Match { .immediates = { operands[1] } };
+                case Pattern::RhsNonZeroConstant:
+                    if (constantOf(operands[1]).value_or(0) == 0)
+                        return std::nullopt;
+                    return Match { .immediates = { operands[1] } };
                 case Pattern::RhsShiftedRegister: {
                     auto const root = std::ranges::find(
                         ShiftedRegisterRootTable, instruction.operation, &ShiftedRegisterRoot::root);
@@ -1251,6 +1255,7 @@ namespace
                 case EmitterKind::Extend:
                 case EmitterKind::Divide:
                 case EmitterKind::Remainder:
+                case EmitterKind::DivideByConstant:
                 case EmitterKind::TruncateChecked:
                 case EmitterKind::CopySign:
                 case EmitterKind::CanonicalizeNan:
@@ -2004,6 +2009,18 @@ namespace
                                                 : std::nullopt,
                                .overflow = static_cast<DivisionOverflow>(emitter.parameter) };
                 define(index, divide(_writer, division, registerOf(operands[0]), registerOf(operands[1])));
+            }
+                return;
+            case EmitterKind::DivideByConstant: {
+                // RhsNonZeroConstant matched a nonzero divisor, and only I32 roots have the rows.
+                auto const plan =
+                    machine::unsignedDivision32(static_cast<uint32_t>(*constantOf(operands[1])));
+                Require(plan.has_value());
+                define(index,
+                       divideUnsignedByConstant(_writer,
+                                                *plan,
+                                                static_cast<DivisionResult>(emitter.parameter),
+                                                registerOf(operands[0])));
             }
                 return;
             case EmitterKind::TruncateChecked: {

@@ -99,12 +99,14 @@ ISOLINE_ARM64_ENCODING(EorImmediateX,  0xD2000000, (Destination, FirstSource, Lo
 ISOLINE_ARM64_ENCODING(AndsImmediateW, 0x72000000, (Destination, FirstSource, LogicalImmediate), (ZeroW, ZeroW, Immediate), W32, Overwritten, Canonical, None, "ands {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(AndsImmediateX, 0xF2000000, (Destination, FirstSource, LogicalImmediate), (ZeroX, ZeroX, Immediate), X64, Overwritten, Canonical, None, "ands {0}, {1}, {2}")
 
-// Multiply-accumulate (integer only: no row fuses a float multiply and add), division, and the variable
-// shifts, which llvm-mc spells lsl, lsr, asr and ror.
+// Multiply-accumulate (integer only: no row fuses a float multiply and add), umaddl (Xa plus the 64-bit
+// product of two W registers, read zero-extended), division, and the variable shifts, which llvm-mc spells
+// lsl, lsr, asr and ror.
 ISOLINE_ARM64_ENCODING(MaddW,          0x1B000000, (Destination, FirstSource, SecondSource, Addend), (ZeroW, ZeroW, ZeroW, ZeroW), W32, Overwritten, Canonical, None, "madd {0}, {1}, {2}, {3}")
 ISOLINE_ARM64_ENCODING(MaddX,          0x9B000000, (Destination, FirstSource, SecondSource, Addend), (ZeroX, ZeroX, ZeroX, ZeroX), X64, Overwritten, Canonical, None, "madd {0}, {1}, {2}, {3}")
 ISOLINE_ARM64_ENCODING(MsubW,          0x1B008000, (Destination, FirstSource, SecondSource, Addend), (ZeroW, ZeroW, ZeroW, ZeroW), W32, Overwritten, Canonical, None, "msub {0}, {1}, {2}, {3}")
 ISOLINE_ARM64_ENCODING(MsubX,          0x9B008000, (Destination, FirstSource, SecondSource, Addend), (ZeroX, ZeroX, ZeroX, ZeroX), X64, Overwritten, Canonical, None, "msub {0}, {1}, {2}, {3}")
+ISOLINE_ARM64_ENCODING(UmaddlX,        0x9BA00000, (Destination, FirstSource, SecondSource, Addend), (ZeroX, ZeroW, ZeroW, ZeroX), X64, Overwritten, Canonical, None, "umaddl {0}, {1}, {2}, {3}")
 ISOLINE_ARM64_ENCODING(UdivW,          0x1AC00800, (Destination, FirstSource, SecondSource), (ZeroW, ZeroW, ZeroW), W32, Overwritten, Canonical, None, "udiv {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(UdivX,          0x9AC00800, (Destination, FirstSource, SecondSource), (ZeroX, ZeroX, ZeroX), X64, Overwritten, Canonical, None, "udiv {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(SdivW,          0x1AC00C00, (Destination, FirstSource, SecondSource), (ZeroW, ZeroW, ZeroW), W32, Overwritten, Canonical, None, "sdiv {0}, {1}, {2}")
