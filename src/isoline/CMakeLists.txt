@@ -596,6 +596,7 @@ if(ISOLINE_TESTING)
         "Arm64EncodingSamples"
         "Arm64Executed|600"
         "Arm64Frame|300"
+        "Arm64Guests|900"
         "Arm64Hardening"
         "Arm64Hostile"
         "Arm64Instructions"
