@@ -80,7 +80,8 @@ constexpr auto FaultResume = CodeBegin + 0xF00;
 }
 
 /// A guest at a fault of memory 0, for a fake context: its state, instance, one memory, and the context at
-/// the site of a region CodeBegin … CodeBegin + CodeBytes, reading the memory's base.
+/// the site of a region CodeBegin … CodeBegin + CodeBytes, reading the first byte past the memory's end (a
+/// guard hit; a fault inside the accessible bytes chains).
 struct FakeGuest
 {
     std::array<FaultSite, 1> sites { { { .codeOffset = SiteOffset, .memory = 0 } } };
@@ -97,7 +98,7 @@ struct FakeGuest
         instance.memory0 = &memory;
         instance.memories = memories.data();
         context.instructionPointer = CodeBegin + SiteOffset;
-        context.accessedAddress = std::bit_cast<std::uintptr_t>(memory.base);
+        context.accessedAddress = std::bit_cast<std::uintptr_t>(memory.base) + memory.bytes;
         context.registers[FakeRoles.executionState] = std::bit_cast<std::uintptr_t>(&state);
         context.registers[FakeRoles.instanceContext] = std::bit_cast<std::uintptr_t>(&instance);
     }
