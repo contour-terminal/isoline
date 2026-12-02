@@ -666,6 +666,33 @@ TEST_CASE("Arm64Memory.largeOffsetsAreSynthesized")
     CHECK(trap < positionOf(instructions, "LdurW", trap));
 }
 
+TEST_CASE("Arm64Memory.widenedChecksReachPastTheUnscaledRange")
+{
+    // A window of accesses 600 bytes apart, widened into one check: its pointer's bias (604) lies past ldur's
+    // reach (−256), so the access subtracts it first and loads at [start, #0]; every unscaled access stays
+    // within its field. (shootout-ed25519 compiled to an unencodable ldur here.)
+    for (auto const spectre: { SpectreGuard::Enabled, SpectreGuard::Disabled })
+    {
+        INFO("spectre " << std::to_underlying(spectre));
+        auto options = SelectionOptions { .spectre = spectre };
+        options.optimization = arm64::testing::Optimization::Passes;
+        auto const selection = selectionOf(
+            moduleOf("i32",
+                     "i32",
+                     "(drop (i32.add (i32.load (local.get 0)) (i32.load offset=600 (local.get 0))))"),
+            options);
+        auto const& instructions = selection.instructions;
+        auto const subtract = positionOf(instructions, "SubImmediateX");
+        CHECK(immediateAt(instructions[subtract], 2) == 604);
+        auto const load = positionOf(instructions, "LdurW", subtract);
+        CHECK(memoryOf(instructions[load]).base == registerAt(instructions[subtract], 0));
+        CHECK(memoryOf(instructions[load]).displacement == 0);
+        for (auto const& instruction: instructions)
+            if (instruction.name.starts_with("Ldur") || instruction.name.starts_with("Stur"))
+                CHECK(memoryOf(instruction).displacement >= -256);
+    }
+}
+
 TEST_CASE("Arm64Memory.tableElementsByField")
 {
     // table.get and table.set: the element pointer clamped (csel lo, csdb), then its fields one by one at

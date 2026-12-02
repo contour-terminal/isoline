@@ -59,6 +59,12 @@ namespace
         return type == Type::I32 ? OperandWidth::W32 : OperandWidth::X64;
     }
 
+    /// How far below its base an unscaled access (ldur, stur) reaches: imm9's most negative value, −256.
+    constexpr auto UnscaledReach = uint64_t { 1 } << (valueBitsOf(fieldRow(Field::Immediate9)) - 1);
+
+    static_assert(intermediate::MaximumCheckSpan <= (uint64_t { 1 } << 12),
+                  "a widened check's bias is subtracted by one sub immediate (Lsl12 reaches 4'096)");
+
     /// An immediate operand of @p value.
     [[nodiscard]] MachineOperand immediate(int64_t value) noexcept
     {
@@ -1503,12 +1509,29 @@ namespace
         }
 
         /// The address of the access at @p index as its row's @p address says: [pointer, #−bias], or the
-        /// [base, index] of the checkMemory that left it its address (uxtw for a 32-bit memory's index).
+        /// [base, index] of the checkMemory that left it its address (uxtw for a 32-bit memory's index). A
+        /// bias past ldur's and stur's reach (a check widened over a window of accesses, up to
+        /// MaximumCheckSpan bytes) is subtracted first, by a sub immediate of its own: a constant of the
+        /// compiler's, never the guest's, so a pointer its clamp left 0 still reaches below 0.
         [[nodiscard]] MachineOperand accessAddressOf(uint32_t index, AccessAddress address)
         {
             auto const pointer = operandsOf(index)[0];
             if (address == AccessAddress::Unscaled)
-                return _writer.at(registerOf(pointer), -static_cast<int64_t>(pointerBiasOf(pointer)));
+            {
+                auto const bias = pointerBiasOf(pointer);
+                if (bias <= UnscaledReach)
+                    return _writer.at(registerOf(pointer), -static_cast<int64_t>(bias));
+                auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(bias));
+                Require(encoded.has_value()
+                        && encoded->sign == ImmediateSign::AsIs); // bias <= MaximumCheckSpan
+                auto const start = _writer.create(RegisterClass::General);
+                _writer.emit(Mnemonic::SubImmediateX,
+                             { _writer.def(start),
+                               use(pointer),
+                               immediate(encoded->immediate12),
+                               immediate(encoded->shift == ImmediateShift::Lsl12 ? 1 : 0) });
+                return _writer.at(start);
+            }
             auto const check = definitionOf(pointer);
             Require(check.has_value() && _coverage[*check] == Coverage::AddressFolded);
             auto const checked = operandsOf(*check);

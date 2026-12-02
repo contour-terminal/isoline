@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <functional>
 #include <memory_resource>
 #include <ranges>
@@ -16,6 +18,8 @@
 #include <string_view>
 #include <vector>
 
+#include <isoline/Features.hpp>
+#include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
@@ -32,6 +36,7 @@
 #include <isoline/compiler/testing/AllocationArena.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/validate/ValidatedModule.hpp>
 
 using isoline::compiler::CompileErrorCode;
 using isoline::compiler::arm64::Arm64CodeLimit;
@@ -340,6 +345,45 @@ TEST_CASE("Arm64Target.compilesForEveryAbi")
     CHECK(codes[1] == codes[2]);
     CHECK(codes[0] != codes[1]);
     CHECK(codes[0].size() > codes[1].size());
+}
+
+TEST_CASE("Arm64Target.compilesEveryBenchmarkGuest")
+{
+    // The benchmark guests are real programs the spec suite's modules are not: each compiles for arm64 under
+    // every ABI row and mode, on every host, or is refused for a feature the backend defers (SIMD).
+    auto const directory = std::filesystem::path { ISOLINE_SOURCE_DIR } / "benchmarks" / "guests";
+    auto guests = std::vector<std::filesystem::path> {};
+    for (auto const& entry: std::filesystem::directory_iterator { directory })
+        if (entry.path().extension() == ".wasm")
+            guests.push_back(entry.path());
+    std::ranges::sort(guests);
+    REQUIRE(guests.size() > 20);
+    for (auto const& guest: guests)
+    {
+        INFO(guest.filename().string());
+        // Read by size, not through an istreambuf_iterator, which GCC 14's -Wnull-dereference flags.
+        auto text = std::string(static_cast<std::size_t>(std::filesystem::file_size(guest)), '\0');
+        auto file = std::ifstream { guest, std::ios::binary };
+        file.read(text.data(), static_cast<std::streamsize>(text.size()));
+        REQUIRE(file.good());
+        auto const module = isoline::validate::ValidatedModule::load(
+            std::as_bytes(std::span { text }), isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
+        REQUIRE(module.has_value());
+        for (auto const abi: { OperatingSystemAbi::SystemV, OperatingSystemAbi::Apple })
+            for (auto const mode: { isoline::runtime::ExecutionMode::Production,
+                                    isoline::runtime::ExecutionMode::Deterministic })
+            {
+                INFO(std::format("abi {}, mode {}", std::to_underlying(abi), std::to_underlying(mode)));
+                auto config = isoline::execution::testing::configFor(Architecture::Arm64, mode, {});
+                config.target.abi = abi;
+                auto const compiled = isoline::execution::testing::compileModule(**module, config);
+                if (!compiled)
+                {
+                    INFO(std::format("refused {}", std::to_underlying(compiled.error().code)));
+                    CHECK(compiled.error().code == CompileErrorCode::UnsupportedFeature);
+                }
+            }
+    }
 }
 
 TEST_CASE("Arm64Target.relaxesBranchesPastTheShortReach")
