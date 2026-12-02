@@ -17,6 +17,7 @@
 
 #include <isoline/HostTarget.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/AlternateSignalStack.hpp>
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
@@ -172,6 +173,10 @@ Engine::Engine(EngineConfig config) noexcept:
         ISOLINE_INVARIANT(mode.layout.guardBytes != 0 && mode.layout.guardBytes % pageSize == 0);
         ISOLINE_INVARIANT(mode.layout.guardBytes <= runtime::MaximumGuardBytes);
         ISOLINE_INVARIANT(mode.layout.reservationBytes % pageSize == 0);
+        // The handler reads a faulting guest's state from the registers its roles name, and the engine's code
+        // pins them where the host target's roles say: a handler of other roles would read host registers.
+        auto const* const target = compiler::machine::targetRowOf(HostArchitecture);
+        ISOLINE_INVARIANT(target == nullptr || mode.faultHandler->roles() == target->registerRoles);
     }
 }
 

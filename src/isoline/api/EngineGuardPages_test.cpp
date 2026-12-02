@@ -33,6 +33,7 @@
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/FaultSite.hpp>
 #include <isoline/compiler/machine/RegisterRoles.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/AlternateSignalStack.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
@@ -791,5 +792,22 @@ TEST_CASE("Contract.Engine.reservationIsWholePages", "[.contract]")
     auto const fake = FakeHandler {};
     std::ignore = Engine { guardConfig(fake.handler,
                                        { .reservationBytes = 4'097, .guardBytes = uint64_t { 1 } << 16 }) };
+    FAIL("SURVIVED");
+}
+
+TEST_CASE("Contract.Engine.faultHandlerReadsTheHostTargetsRegisters", "[.contract]")
+{
+    // The handler reads the guest's state from the registers its roles name: a handler built for other
+    // registers would read a host register as the execution state at every fault of the engine's code.
+    auto const* const target = isoline::compiler::machine::targetRowOf(isoline::HostArchitecture);
+    if (target == nullptr)
+        SKIP("no backend generates code for this host, so no code relies on the handler's roles");
+    isoline::runtime::testing::endAtContractViolation();
+    auto roles = target->registerRoles;
+    std::swap(roles.executionState, roles.instanceContext);
+    auto interception = FakeFaultInterception {};
+    auto installed = FaultHandler::install(FaultHandlerConfig { .roles = roles }, interception);
+    REQUIRE(installed.has_value());
+    std::ignore = Engine { guardConfig(*installed) };
     FAIL("SURVIVED");
 }
