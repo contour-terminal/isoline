@@ -73,8 +73,8 @@ class IAssembler
     /// The bytes emitted so far.
     [[nodiscard]] virtual uint64_t offset() const noexcept = 0;
 
-    /// Emits a jump table's entry: 4 bytes, @p block's offset from @p anchor (the table's label, bound here
-    /// or before), a TableEntry32 fixup.
+    /// Emits a jump table's entry: 4 bytes of data, @p block's offset from @p anchor (the table's label,
+    /// bound here or before).
     virtual void tableEntryTo(machine::BlockId block, LocalLabel anchor) = 0;
 
   protected:
@@ -107,14 +107,23 @@ class SizingAssembler final: public IAssembler
     uint32_t _labels = 0;
 };
 
-/// An assembler into a CodeBuffer: rows encoded, branches to labels as fixups.
+/// An assembler into a CodeBuffer: rows encoded, branches to labels as fixups, jump table entries resolved
+/// from the layout's block offsets.
 class BufferAssembler final: public IAssembler
 {
   public:
     /// An assembler into @p buffer, a block's label per BlockId in @p blockLabels, the offsets it binds
-    /// labels at kept in @p memory.
+    /// labels at kept in @p memory; for code without a jump table (tableEntryTo() Requires the offsets).
     BufferAssembler(machine::CodeBuffer& buffer,
                     std::span<machine::CodeLabel const> blockLabels,
+                    std::pmr::memory_resource& memory) noexcept;
+
+    /// The same, for a function laid out with @p blockOffsets (BranchLayout::blockOffsets): each block is
+    /// Required to start where they say, and a jump table's entries are written resolved from them, so that
+    /// a table costs no fixup per entry. @p blockOffsets must outlive the assembler.
+    BufferAssembler(machine::CodeBuffer& buffer,
+                    std::span<machine::CodeLabel const> blockLabels,
+                    std::span<uint32_t const> blockOffsets,
                     std::pmr::memory_resource& memory) noexcept;
 
     void emit(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands) override;
@@ -137,6 +146,8 @@ class BufferAssembler final: public IAssembler
   private:
     machine::CodeBuffer* _buffer;
     std::span<machine::CodeLabel const> _blockLabels;
+    std::span<uint32_t const> _blockOffsets; ///< Per block, its offset from the body's start; empty for none.
+    std::optional<uint64_t> _bodyStart;      ///< The body's buffer offset, once its first block is bound.
     std::pmr::vector<uint64_t> _boundOffsets;
 };
 
