@@ -333,6 +333,10 @@ add_subdirectory(compiler)
 add_subdirectory(execution)
 add_subdirectory(interpreter)
 add_subdirectory(text)
+# The test support of the code that reaches files through core::fs, before the tool whose tests link it.
+if(ISOLINE_TESTING)
+    add_subdirectory(testing)
+endif()
 add_subdirectory(cli)
 
 # Module isoline: the public names of isoline_core's header set, re-exported by the generated isoline.cppm.
