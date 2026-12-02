@@ -91,6 +91,16 @@ namespace
         return named->name.physicalRegister();
     }
 
+    /// The step countdown a trap site's trap path stores: its operand at @p position when it has one
+    /// (Writer::trapsStore()); none, the execution state holding it, when not.
+    [[nodiscard]] std::optional<PhysicalRegister> trapCountdownOf(std::span<MachineOperand const> operands,
+                                                                  std::size_t position)
+    {
+        if (operands.size() <= position)
+            return std::nullopt;
+        return physicalOf(operands[position]);
+    }
+
     [[nodiscard]] GeneralRegister generalOf(PhysicalRegister physicalRegister)
     {
         Require(physicalRegister.registerClass == RegisterClass::General);
@@ -475,13 +485,15 @@ void FunctionLowering::beginBody()
     _pendingExit.reset();
 }
 
-LocalLabel FunctionLowering::trapSiteOf(IAssembler& assembler, TrapCode code)
+LocalLabel FunctionLowering::trapSiteOf(IAssembler& assembler,
+                                        TrapCode code,
+                                        std::optional<PhysicalRegister> countdown)
 {
-    for (auto const& [siteCode, site]: _trapSites)
-        if (siteCode == code)
-            return site;
-    _trapSites.emplace_back(code, assembler.label());
-    return _trapSites.back().second;
+    for (auto const& site: _trapSites)
+        if (site.code == code && site.countdown == countdown)
+            return site.label;
+    _trapSites.push_back(TrapSite { .code = code, .countdown = countdown, .label = assembler.label() });
+    return _trapSites.back().label;
 }
 
 LocalLabel FunctionLowering::pendingExit(IAssembler& assembler)
@@ -540,7 +552,7 @@ void FunctionLowering::entryCharge(IAssembler& assembler, uint64_t frameCost)
 {
     // The call depth, then the stack values, each trapping CallStackExhausted on a borrow (lo), through x16
     // and, for a cost no subs immediate holds, x17.
-    auto const exhausted = trapSiteOf(assembler, TrapCode::CallStackExhausted);
+    auto const exhausted = trapSiteOf(assembler, TrapCode::CallStackExhausted, std::nullopt);
     emit(assembler, Mnemonic::LdrW, { reg(Scratch), stateAt(ExecutionStateField::CallDepthLeft) });
     emit(assembler, Mnemonic::SubsImmediateW, { reg(Scratch), reg(Scratch), immediate(1), immediate(0) });
     branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, exhausted);
@@ -569,7 +581,7 @@ void FunctionLowering::nativeStackCheck(IAssembler& assembler)
 {
     // sp − (totalBytes + StubReserveBytes), a borrow included, must stay at or above the limit: x16 the
     // bottom, x17 the reserve (where no subs immediate holds it) and then the limit.
-    auto const exhausted = trapSiteOf(assembler, TrapCode::CallStackExhausted);
+    auto const exhausted = trapSiteOf(assembler, TrapCode::CallStackExhausted, std::nullopt);
     auto const reserve = _frame->totalBytes + machine::StubReserveBytes;
     auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(reserve));
     if (encoded && encoded->sign == ImmediateSign::AsIs)
@@ -721,11 +733,17 @@ void FunctionLowering::entrySlowPath(IAssembler& assembler, OutOfLinePath const&
     branch(assembler, Mnemonic::B, { label() }, path.resume);
 }
 
-void FunctionLowering::trapSite(IAssembler& assembler, TrapCode code, std::optional<PhysicalRegister> subject)
+void FunctionLowering::trapSite(IAssembler& assembler,
+                                TrapCode code,
+                                std::optional<PhysicalRegister> subject,
+                                std::optional<PhysicalRegister> countdown)
 {
     // kind, code and subject presence are one byte each within PendingAbrupt's first word: one store of w16.
-    // The step countdown is already stored: every trap site is preceded by the IR's storeContext, and a
-    // prologue's trap comes before the function changed it.
+    // The step countdown is stored first when the site names it (the selection's TrapCountdown); otherwise
+    // the state holds it already: the IR stored it before the site, or a prologue's trap comes before the
+    // function changed it.
+    if (countdown)
+        emit(assembler, Mnemonic::StrX, { operandOf(*countdown), stateAt(ExecutionStateField::StepsLeft) });
     constexpr auto KindAt = layoutOf(PendingAbruptField::Kind).offset;
     constexpr auto CodeAt = layoutOf(PendingAbruptField::Code).offset;
     constexpr auto SubjectAt = layoutOf(PendingAbruptField::Subject).offset;
@@ -922,7 +940,9 @@ void FunctionLowering::expand(IAssembler& assembler,
             branch(assembler,
                    Mnemonic::BCond,
                    { operands[0], label() },
-                   trapSiteOf(assembler, static_cast<TrapCode>(immediateOf(operands[1]))));
+                   trapSiteOf(assembler,
+                              static_cast<TrapCode>(immediateOf(operands[1])),
+                              trapCountdownOf(operands, 2)));
             return;
         case Pseudo::TrapIfSubject: {
             auto const site = assembler.label();
@@ -930,7 +950,8 @@ void FunctionLowering::expand(IAssembler& assembler,
                                                 .label = site,
                                                 .instruction = instruction,
                                                 .code = static_cast<TrapCode>(immediateOf(operands[1])),
-                                                .reg = physicalOf(operands[2]) });
+                                                .reg = physicalOf(operands[2]),
+                                                .countdown = trapCountdownOf(operands, 3) });
             branch(assembler, Mnemonic::BCond, { operands[0], label() }, site);
         }
             return;
@@ -944,14 +965,18 @@ void FunctionLowering::expand(IAssembler& assembler,
             branch(assembler,
                    width == OperandWidth::W32 ? Mnemonic::CbzW : Mnemonic::CbzX,
                    { operands[0], label() },
-                   trapSiteOf(assembler, static_cast<TrapCode>(immediateOf(operands[1]))));
+                   trapSiteOf(assembler,
+                              static_cast<TrapCode>(immediateOf(operands[1])),
+                              trapCountdownOf(operands, 3)));
         }
             return;
         case Pseudo::Trap:
             branch(assembler,
                    Mnemonic::B,
                    { label() },
-                   trapSiteOf(assembler, static_cast<TrapCode>(immediateOf(operands[0]))));
+                   trapSiteOf(assembler,
+                              static_cast<TrapCode>(immediateOf(operands[0])),
+                              trapCountdownOf(operands, 1)));
             return;
         case Pseudo::Switch: switchTable(assembler, operands); return;
         case Pseudo::Return: leaveFrame(assembler); return;
@@ -988,7 +1013,7 @@ void FunctionLowering::finish(IAssembler& assembler)
         {
             case OutOfLinePath::Kind::TrapSubject:
                 assembler.bind(path.label);
-                trapSite(assembler, path.code, path.reg);
+                trapSite(assembler, path.code, path.reg, path.countdown);
                 break;
             case OutOfLinePath::Kind::PollSlow: pollSlowPath(assembler, path); break;
             case OutOfLinePath::Kind::EntryPoll: entrySlowPath(assembler, path); break;
@@ -997,9 +1022,9 @@ void FunctionLowering::finish(IAssembler& assembler)
     }
     for (auto const index: std::views::iota(std::size_t { 0 }, _trapSites.size()))
     {
-        auto const [code, site] = _trapSites[index];
-        assembler.bind(site);
-        trapSite(assembler, code, std::nullopt);
+        auto const site = _trapSites[index];
+        assembler.bind(site.label);
+        trapSite(assembler, site.code, std::nullopt, site.countdown);
     }
     if (_pendingExit)
     {

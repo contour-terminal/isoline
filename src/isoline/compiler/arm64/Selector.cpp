@@ -28,6 +28,7 @@
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/TruncationBounds.hpp>
+#include <isoline/compiler/intermediate/Verifier.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -1011,6 +1012,7 @@ namespace
             {
                 auto const id = BlockId { block };
                 _writer.moveTo(blockOf(id));
+                _writer.trapsStore(std::nullopt); // what a TrapCountdown names ends with its block
                 auto parameters = std::pmr::vector<VirtualRegister> { &_memory };
                 for (auto const parameter: _function.operands(_function.block(id).parameters))
                     parameters.push_back(registerOf(parameter));
@@ -1020,6 +1022,8 @@ namespace
                 {
                     if (auto polled = poll(index); !polled)
                         return polled;
+                    if (endsTrapCountdown(index))
+                        _writer.trapsStore(std::nullopt);
                     if (_coverage[index] == Coverage::Folded || isFoldedConstant(index))
                         continue;
                     auto const& row = _table[_rows[index]];
@@ -1028,6 +1032,30 @@ namespace
                 }
             }
             return {};
+        }
+
+        /// Whether instruction @p index ends what a TrapCountdown named to the trap sites after it: a poll
+        /// changes the countdown, and a call, or a store or reload of it, leaves the state holding the live
+        /// one.
+        [[nodiscard]] bool endsTrapCountdown(uint32_t index) const noexcept
+        {
+            auto const& instruction = _function.instruction(index);
+            auto const isCountdown = [&] {
+                return _function.immediates(instruction.immediates)[0]
+                       == std::to_underlying(intermediate::ContextValue::StepCountdown);
+            };
+            switch (intermediate::countdownRuleOf(instruction.operation))
+            {
+                case intermediate::CountdownRule::Changes:
+                case intermediate::CountdownRule::Call: return true;
+                case intermediate::CountdownRule::Stores:
+                case intermediate::CountdownRule::Reloads: return isCountdown();
+                case intermediate::CountdownRule::Neutral:
+                case intermediate::CountdownRule::TrapSite:
+                case intermediate::CountdownRule::TrapsStore:
+                case intermediate::CountdownRule::ReadsStored: return false;
+            }
+            return false; // uncovered(countdown-rule-without-case)
         }
 
         /// The entry block: Pseudo::Entry, which the prologue reads; the result area's pointer (x8) when the
@@ -1404,12 +1432,12 @@ namespace
             emitCompareWithZero(Mnemonic::SubsImmediateW, operands[0]);
             auto const code = immediate(static_cast<int64_t>(immediatesOf(index)[0]));
             if (pseudo == Pseudo::TrapIf)
-                _writer.emit(Pseudo::TrapIf, { conditionOperand(ConditionCode::NotEqual), code });
+                _writer.emitTrap(Pseudo::TrapIf, { conditionOperand(ConditionCode::NotEqual), code });
             else
                 // Every I32 is zero-extended in its X register (each W write clears bits 32–63), so the
                 // subject's 64 bits are its value.
-                _writer.emit(Pseudo::TrapIfSubject,
-                             { conditionOperand(ConditionCode::NotEqual), code, use(operands[1]) });
+                _writer.emitTrap(Pseudo::TrapIfSubject,
+                                 { conditionOperand(ConditionCode::NotEqual), code, use(operands[1]) });
         }
 
         /// One count of FrameCountTable charged (@p sign Charge, trapping CallStackExhausted on a borrow) or
@@ -1449,9 +1477,10 @@ namespace
                 }
                 // A borrow clears C: lo.
                 if (sign == FrameSign::Charge)
-                    _writer.emit(Pseudo::TrapIf,
-                                 { conditionOperand(ConditionCode::CarryClear),
-                                   immediate(std::to_underlying(runtime::TrapCode::CallStackExhausted)) });
+                    _writer.emitTrap(
+                        Pseudo::TrapIf,
+                        { conditionOperand(ConditionCode::CarryClear),
+                          immediate(std::to_underlying(runtime::TrapCode::CallStackExhausted)) });
                 _writer.emit(forms.store, { _writer.use(adjusted), stateAt(count.field) });
             }
         }
@@ -2011,14 +2040,9 @@ namespace
                 _writer.emit(Mnemonic::StrX, { use(operands[0]), stateAt(*context.state) });
             }
                 return;
-            case EmitterKind::TrapCountdown: {
-                // The countdown the block's trap sites after it store as they trap (Operations.def), stored
-                // here once: the state then holds it at each of them.
-                auto const& context =
-                    ContextValueTable[std::to_underlying(intermediate::ContextValue::StepCountdown)];
-                _writer.emit(Mnemonic::StrX, { use(operands[0]), stateAt(*context.state) });
-            }
-                return;
+            // The countdown the block's trap sites after it store as they trap (Operations.def): each names
+            // it, and its trap path stores it, so that no store runs on the path that does not trap.
+            case EmitterKind::TrapCountdown: _writer.trapsStore(registerOf(operands[0])); return;
             case EmitterKind::Poll:
             case EmitterKind::PollStored: {
                 auto pollOperands = std::pmr::vector<MachineOperand> { &_memory };
@@ -2339,7 +2363,7 @@ namespace
             case EmitterKind::Return: emitReturn(index); return;
             case EmitterKind::Trap:
                 _machine.setEdges(_writer.block(), {});
-                _writer.emit(Pseudo::Trap, { immediate(static_cast<int64_t>(immediatesOf(index)[0])) });
+                _writer.emitTrap(Pseudo::Trap, { immediate(static_cast<int64_t>(immediatesOf(index)[0])) });
                 return;
         }
     }

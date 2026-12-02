@@ -24,6 +24,7 @@
 #include <isoline/Features.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/compiler/CompiledCode.hpp>
+#include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
@@ -231,6 +232,49 @@ TEST_CASE("Arm64Lowering.pollSlowPathKeepsWhatTheHostClobbers")
     auto const give = function.words[*restored + 20];
     CHECK(registerAt(give, 0) == 31);
     CHECK(((give >> 10) & 0xFFF) == 320);
+}
+
+TEST_CASE("Arm64Lowering.trapPathsStoreTheCountdown")
+{
+    // A division in a loop, after the loop's poll counted down: the countdown is stored on the trap path
+    // alone. The division's cbz goes to a site that stores it to StepsLeft first, and no store of it runs
+    // on the path that does not trap (the entry poll stores the one it decremented, and the loop poll's slow
+    // path stores it only as it calls the stub).
+    using isoline::compiler::ExecutionStateField;
+    auto const code = compiled(
+        "(module (func (param i32 i32) (loop $l (drop (i32.div_u (local.get 0) (local.get 1))) (br $l))))");
+    auto const function = functionOf(code, 0);
+    INFO(function.text());
+    auto const stepsLeft = isoline::compiler::layoutOf(ExecutionStateField::StepsLeft).offset;
+    auto const storesTheCountdown = [&](std::size_t index) {
+        auto const word = function.words[index];
+        return function.rows[index] == Mnemonic::StrX && registerAt(word, 5) == 28
+               && std::size_t { (word >> 10) & 0xFFF } * 8 == stepsLeft;
+    };
+    auto divisions = 0;
+    for (auto const index: std::views::iota(std::size_t { 0 }, function.rows.size()))
+    {
+        if (function.rows[index] != Mnemonic::CbzW)
+            continue;
+        ++divisions;
+        // cbz's imm19, in words, from itself.
+        auto const offset = static_cast<int32_t>(function.words[index] << 8) >> 13;
+        auto const site = static_cast<std::size_t>(static_cast<int64_t>(index) + offset);
+        REQUIRE(site < function.rows.size());
+        CHECK(storesTheCountdown(site));
+        // The countdown the site stores is the one the loop's poll tests (cbz x; the entry poll's is x17).
+        auto const indices = std::views::iota(std::size_t { 0 }, function.rows.size());
+        auto const poll = std::ranges::find_if(indices, [&](std::size_t at) {
+            return function.rows[at] == Mnemonic::CbzX && registerAt(function.words[at], 0) != 17;
+        });
+        REQUIRE(poll != indices.end());
+        CHECK(registerAt(function.words[site], 0) == registerAt(function.words[*poll], 0));
+    }
+    CHECK(divisions == 1);
+    // Stored by the entry poll, on the trap path and on the loop poll's slow path only.
+    auto const stores =
+        std::ranges::count_if(std::views::iota(std::size_t { 0 }, function.rows.size()), storesTheCountdown);
+    CHECK(stores == 3);
 }
 
 TEST_CASE("Arm64Lowering.enterFrameChecksBeforeAllocating")

@@ -439,8 +439,9 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::ZeroTestBranch: return { { "CbzW", "CbzX", "CbnzW", "CbnzX" }, { "B" } };
         case EmitterKind::CompareBranch: return { { "BCond" }, { "B" } };
         case EmitterKind::LoadContext: return { { "LdrX" } };
-        case EmitterKind::StoreContext:
-        case EmitterKind::TrapCountdown: return { { "StrX" } };
+        case EmitterKind::StoreContext: return { { "StrX" } };
+        // The trap sites after it name the countdown: their trap paths store it.
+        case EmitterKind::TrapCountdown: return { { "TrapIf", "TrapIfSubject", "TrapIfZero", "Trap" } };
         case EmitterKind::Poll: return { { "Poll" } };
         case EmitterKind::PollStored: return { { "PollStored" } };
         case EmitterKind::EntryPoll:
@@ -617,7 +618,7 @@ std::vector<Example> frameExamples()
     // The entry's poll and charge, a loop's poll on the countdown, the return.
     result.push_back(
         { "loop", moduleOf(I32, I32, code({ { 0x03, 0x40, 0x0C, 0x00, 0x0B } })), deterministic() });
-    // A loop's poll on the stored countdown (Production keeps no countdown in a register).
+    // The same loop in Production mode.
     result.push_back(
         { "loop, production", moduleOf(I32, I32, code({ { 0x03, 0x40, 0x0C, 0x00, 0x0B } })), none });
     // A trap site in a loop, after its poll counted down: the countdown it names is stored for its trap path.

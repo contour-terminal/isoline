@@ -272,6 +272,8 @@ class FunctionLowering final: public IPseudoExpander
         runtime::TrapCode code {};     ///< TrapSubject: its trap.
         std::optional<machine::PhysicalRegister>
             reg {}; ///< TrapSubject: the subject; PollSlow: the countdown.
+        /// TrapSubject: the step countdown it stores first; none when the state holds it.
+        std::optional<machine::PhysicalRegister> countdown {};
     };
 
     /// How a block is entered.
@@ -281,7 +283,18 @@ class FunctionLowering final: public IPseudoExpander
         JumpTableTarget, ///< By a br_table's br too.
     };
 
-    [[nodiscard]] LocalLabel trapSiteOf(IAssembler& assembler, runtime::TrapCode code);
+    /// A trap site: its code, the step countdown its path stores first (none: the state holds it), and
+    /// where it starts. One per code and countdown.
+    struct TrapSite
+    {
+        runtime::TrapCode code {};                          ///< Its trap.
+        std::optional<machine::PhysicalRegister> countdown; ///< What it stores first, if any.
+        LocalLabel label {};                                ///< Where it starts.
+    };
+
+    [[nodiscard]] LocalLabel trapSiteOf(IAssembler& assembler,
+                                        runtime::TrapCode code,
+                                        std::optional<machine::PhysicalRegister> countdown);
     [[nodiscard]] LocalLabel pendingExit(IAssembler& assembler);
     void entryPoll(IAssembler& assembler);
     void entryCharge(IAssembler& assembler, uint64_t frameCost);
@@ -293,7 +306,8 @@ class FunctionLowering final: public IPseudoExpander
     void entrySlowPath(IAssembler& assembler, OutOfLinePath const& path);
     void trapSite(IAssembler& assembler,
                   runtime::TrapCode code,
-                  std::optional<machine::PhysicalRegister> subject);
+                  std::optional<machine::PhysicalRegister> subject,
+                  std::optional<machine::PhysicalRegister> countdown);
     void switchTable(IAssembler& assembler, std::span<machine::MachineOperand const> operands);
     void callDispatched(IAssembler& assembler, uint32_t instruction);
     void hostCallPath(IAssembler& assembler, OutOfLinePath const& path);
@@ -308,7 +322,7 @@ class FunctionLowering final: public IPseudoExpander
     std::pmr::memory_resource* _memory;
     std::pmr::vector<BlockEntry> _blockEntries; ///< Per block, how it is entered.
     FrameShape _shape;
-    std::pmr::vector<std::pair<runtime::TrapCode, LocalLabel>> _trapSites;
+    std::pmr::vector<TrapSite> _trapSites;
     std::pmr::vector<OutOfLinePath> _deferred;
     std::optional<LocalLabel> _pendingExit {};
     std::size_t _prologueTrapSites = 0; ///< The trap sites the prologue named, which every body keeps.
@@ -447,9 +461,21 @@ class Writer
             _function->append(_block, opcodeOf(pseudo), std::span { operands.begin(), operands.size() });
     }
 
+    /// Names the step countdown the trap sites written from now on store as they trap (TrapCountdown); none
+    /// once the execution state holds the live one, or the block ends.
+    void trapsStore(std::optional<machine::VirtualRegister> countdown) noexcept
+    {
+        _trapCountdown = countdown;
+    }
+
+    /// Appends a trap site, Trap, TrapIf, TrapIfSubject or TrapIfZero, with @p operands, then the countdown
+    /// its trap path stores (trapsStore()), if one is named.
+    void emitTrap(Pseudo pseudo, std::initializer_list<machine::MachineOperand> operands) const;
+
   private:
     machine::MachineFunction* _function;
     machine::BlockId _block;
+    std::optional<machine::VirtualRegister> _trapCountdown {}; ///< What trapsStore() named.
 };
 
 /// The width of a float a sequence works on.
