@@ -234,6 +234,56 @@ TEST_CASE("Arm64Executed.integerRowsMatchTheReference")
                     }
             }
         }
+    SECTION("shifts and rotates by a constant, alone and folded into either operand of their users")
+    {
+        // A rotate by a constant is one extr; a shift or rotate of one use folds into add, sub, and, or and
+        // xor as their shifted operand, from either side where the user commutes (ror into the logical ones
+        // only). Every amount below, at and past the width, against the reference.
+        constexpr auto Shifts = std::to_array<std::string_view>({ "shl", "shr_s", "shr_u", "rotl", "rotr" });
+        constexpr auto Users = std::to_array<std::string_view>({ "add", "sub", "and", "or", "xor" });
+        for (auto const type: { std::string_view { "i32" }, std::string_view { "i64" } })
+        {
+            INFO(type);
+            auto const amounts = type == "i32" ? std::to_array<uint32_t>({ 0, 1, 7, 31, 32, 33 })
+                                               : std::to_array<uint32_t>({ 0, 1, 7, 63, 64, 65 });
+            auto wat = std::string { "(module" };
+            auto shapes = std::vector<std::string> {};
+            for (auto const shift: Shifts)
+                for (auto const amount: amounts)
+                {
+                    auto const shifted =
+                        std::format("({0}.{1} (local.get 1) ({0}.const {2}))", type, shift, amount);
+                    shapes.push_back(shifted);
+                    for (auto const user: Users)
+                    {
+                        shapes.push_back(std::format("({0}.{1} (local.get 0) {2})", type, user, shifted));
+                        shapes.push_back(std::format("({0}.{1} {2} (local.get 0))", type, user, shifted));
+                    }
+                }
+            for (auto const& shape: shapes)
+                wat += std::format(" (func (param {0} {0}) (result {0}) {1})", type, shape);
+            wat += ")";
+            auto const module = moduleOf(wat);
+            auto instance = compiled(module);
+            auto const valueOf = [&](uint64_t bits) -> Value {
+                if (type == "i32")
+                    return I32 { static_cast<uint32_t>(bits) };
+                return I64 { bits };
+            };
+            auto const values = type == "i32" ? std::vector<uint64_t>(I32Edges.begin(), I32Edges.end())
+                                              : std::vector<uint64_t>(I64Edges.begin(), I64Edges.end());
+            for (auto const [index, shape]: core::views::enumerate(shapes))
+                for (auto const left: { values.front(), values.back() })
+                    for (auto const right: values)
+                    {
+                        INFO(shape << ' ' << left << ' ' << right);
+                        auto const arguments = std::vector { valueOf(left), valueOf(right) };
+                        auto const codeIndex = static_cast<uint32_t>(index);
+                        CHECK(instance->call(codeIndex, arguments)
+                              == runReference(module, codeIndex, arguments).outcome);
+                    }
+        }
+    }
     SECTION("br_table at count - 1, count and 2^32 - 1, and wrap, select and the extensions")
     {
         constexpr auto Wat = std::string_view { R"((module
