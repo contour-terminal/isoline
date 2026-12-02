@@ -4,6 +4,7 @@
 #include <array>
 #include <string_view>
 
+#include <isoline/cli/FileAccess.hpp>
 #include <isoline/cli/Verbs.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/text/ModuleWriter.hpp>
@@ -36,5 +37,24 @@ inline constexpr auto WriteRefusals = std::to_array<WriteRefusal>({
 static_assert(meta::firstMisplacedRow<text::LastWriteError>(WriteRefusals, &WriteRefusal::error)
                   == meta::NoMisplacedRow,
               "WriteRefusals must hold one row per WriteError, at the index of its enumerator");
+
+/// One row of InputRefusals: the refusal reading a verb's input ends with, by what the read answered.
+struct InputRefusal
+{
+    FileErrorKind kind; ///< What IFileAccess::read() answered, at its enumerator's index.
+    Refusal refusal;    ///< The refusal it is.
+};
+
+/// Every FileErrorKind, as the refusal of a verb's input.
+inline constexpr auto InputRefusals = std::to_array<InputRefusal>({
+    { .kind = FileErrorKind::Unavailable, .refusal = Refusal::Unreadable },
+    { .kind = FileErrorKind::TooLarge, .refusal = Refusal::InputTooLarge },
+    { .kind = FileErrorKind::NotFound, .refusal = Refusal::InputNotFound },
+    { .kind = FileErrorKind::NotARegularFile, .refusal = Refusal::Unreadable },
+});
+
+static_assert(meta::firstMisplacedRow<LastFileErrorKind>(InputRefusals, &InputRefusal::kind)
+                  == meta::NoMisplacedRow,
+              "InputRefusals must hold one row per FileErrorKind, at the index of its enumerator");
 
 } // namespace isoline::cli

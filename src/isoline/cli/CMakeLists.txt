@@ -23,16 +23,20 @@ target_sources(isoline_cli
     PRIVATE
         FileAccess.cpp
         IsolineApp.cpp
+        ToolRuntime.cpp
         VerbArguments.cpp
         Verbs.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
+            FeatureChoices.hpp
             FileAccess.hpp
             IsolineApp.hpp
+            ToolRuntime.hpp
             VerbArguments.hpp
             Verbs.hpp)
-target_link_libraries(isoline_cli PUBLIC isoline::text isoline::component_text core::cli core::platform)
+# The verbs are coroutines (D13): they read through core::fs, and the tool runs them on a core::net loop.
+target_link_libraries(isoline_cli PUBLIC isoline::text isoline::component_text core::cli core::platform core::async core::fs core::net)
 isoline_apply_target_policy(isoline_cli)
 
 add_executable(isoline main.cpp ${isolineCliEntry} ${isolineCliHost})
@@ -51,7 +55,10 @@ if(ISOLINE_TESTING)
         list(APPEND isolineCliTestSources ${isolineCliPosixTestSources})
     endif()
     add_executable(isoline_cli_test ${isolineCliTestSources} ${isolineCliHost})
-    target_link_libraries(isoline_cli_test PRIVATE isoline::cli Catch2::Catch2WithMain)
+    # The file-system test support drives core::fs tasks on this thread, over the native file system or the
+    # in-memory model.
+    target_link_libraries(isoline_cli_test PRIVATE isoline::cli isoline_file_testing core::testing
+                          Catch2::Catch2WithMain)
     # Where SystemFileAccess's tests write their files, under the build tree, and the source tree, whose
     # README.md the exit status table is checked in.
     target_compile_definitions(isoline_cli_test PRIVATE

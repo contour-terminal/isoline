@@ -2,6 +2,7 @@
 #include <isoline/cli/Verbs.hpp>
 
 #include <core/Overloaded.hpp>
+#include <core/async/Task.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -9,6 +10,7 @@
 #include <expected>
 #include <format>
 #include <new>
+#include <optional>
 #include <ostream>
 #include <span>
 #include <string>
@@ -21,7 +23,9 @@
 #include <isoline/api/Module.hpp>
 #include <isoline/binary/DecodeError.hpp>
 #include <isoline/binary/Decoder.hpp>
+#include <isoline/cli/FeatureChoices.hpp>
 #include <isoline/cli/FileAccess.hpp>
+#include <isoline/cli/VerbArguments.hpp>
 #include <isoline/cli/VerbsTables.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/component/Limits.hpp>
@@ -50,27 +54,30 @@ namespace
         return std::unexpected { Failure { .refusal = refusal, .message = std::move(message) } };
     }
 
-    /// Reads a verb's input within @p maxBytes.
-    /// @param context Where to read it.
-    /// @param input Its path.
+    /// What reading a verb's input within @p maxBytes gave, as the verb's failure.
+    /// @param bytes What IFileAccess::read() answered.
+    /// @param input The input's path.
     /// @param maxBytes The most bytes it may hold.
-    /// @return Its bytes, or Unreadable, or InputTooLarge.
-    std::expected<std::vector<std::byte>, Failure> readInput(VerbContext const& context,
-                                                             std::string_view input,
-                                                             std::size_t maxBytes)
+    /// @return Its bytes, or InputTooLarge, InputNotFound or Unreadable.
+    std::expected<std::vector<std::byte>, Failure> inputOf(
+        std::expected<std::vector<std::byte>, FileError> bytes, std::string_view input, std::size_t maxBytes)
     {
-        auto bytes = context.files.read(input, maxBytes);
         if (bytes)
             return std::move(*bytes);
-        switch (bytes.error().kind)
-        {
-            case FileErrorKind::TooLarge:
-                return fail(Refusal::InputTooLarge,
-                            std::format("{}: error: larger than the limit of {} bytes", input, maxBytes));
-            case FileErrorKind::Unavailable: break;
-        }
-        return fail(Refusal::Unreadable,
-                    std::format("{}: error: cannot read: {}", input, bytes.error().reason));
+        auto const refusal = InputRefusals[static_cast<std::size_t>(bytes.error().kind)].refusal;
+        if (refusal == Refusal::InputTooLarge)
+            return fail(refusal,
+                        std::format("{}: error: larger than the limit of {} bytes", input, maxBytes));
+        return fail(refusal, std::format("{}: error: cannot read: {}", input, bytes.error().reason));
+    }
+
+    /// The output a verb's arguments name.
+    /// @param arguments The arguments of a verb whose output is OutputRule::Required, which IsolineApp
+    ///        checked; std::bad_optional_access, reported as an internal error, where it was not.
+    /// @return The output's path.
+    std::string const& outputOf(VerbArguments const& arguments)
+    {
+        return arguments.option(VerbOption::Output).value();
     }
 
     /// Writes a verb's output.
@@ -88,24 +95,31 @@ namespace
         });
     }
 
-    /// Runs a verb's work, reporting its failure, a thrown exception included.
-    /// @param context Where to report.
-    /// @param input The input's path, which a host failure is reported at.
+    /// A verb's work, as a task: nothing, or its failure.
+    using Work = core::async::Task<std::expected<void, Failure>>;
+
+    /// Awaits a verb's work, turning a thrown exception into its failure.
     /// @param work The work.
-    /// @return Success, or the failure's exit code.
-    template <typename Work>
-    ExitCode report(VerbContext const& context, std::string_view input, Work const& work)
+    /// @param subject What a host failure is reported at: the input's path.
+    /// @return What the work ended with.
+    Work guarded(Work work, std::string subject)
     {
-        auto const outcome = [&]() -> std::expected<void, Failure> {
-            try
-            {
-                return work();
-            }
-            catch (...)
-            {
-                return std::unexpected { failureOfCurrentException(input) };
-            }
-        }();
+        try
+        {
+            co_return co_await std::move(work);
+        }
+        catch (...)
+        {
+            co_return std::unexpected { failureOfCurrentException(subject) };
+        }
+    }
+
+    /// Reports a verb's outcome.
+    /// @param context Where to report.
+    /// @param outcome What the verb's work ended with.
+    /// @return Success, or the failure's exit code.
+    ExitCode reported(VerbContext const& context, std::expected<void, Failure> const& outcome)
+    {
         if (outcome)
             return ExitCode::Success;
         context.diagnostics << outcome.error().message << '\n';
@@ -321,33 +335,61 @@ namespace
     }
 } // namespace
 
-ExitCode compileVerb(VerbContext const& context, std::string_view input, std::string_view output)
+namespace
 {
-    return report(context, input, [&] {
-        return checkOutput(context, input, output, OutputContent::Binary)
-            .and_then([&] { return readInput(context, input, context.limits.maxSourceBytes); })
-            .and_then([&](std::vector<std::byte> const& source) {
-                auto const text =
-                    std::string_view { reinterpret_cast<char const*>(source.data()), source.size() };
-                return compileSource(text, context, input);
-            })
-            .and_then(
-                [&](std::vector<std::byte> const& binary) { return writeOutput(context, output, binary); });
-    });
+    /// Compiles @p arguments' input to its output.
+    /// @param context The files, the diagnostics, the features and the limits.
+    /// @param arguments The input and the output.
+    /// @return Nothing, or the failure.
+    Work compile(VerbContext context, VerbArguments arguments)
+    {
+        auto const& input = arguments.input;
+        auto const& output = outputOf(arguments);
+        if (auto checked = checkOutput(context, input, output, OutputContent::Binary); !checked)
+            co_return std::unexpected { std::move(checked).error() };
+        auto const maxBytes = context.limits.maxSourceBytes;
+        auto source = inputOf(co_await context.files.read(input, maxBytes), input, maxBytes);
+        if (!source)
+            co_return std::unexpected { std::move(source).error() };
+        auto const text = std::string_view { reinterpret_cast<char const*>(source->data()), source->size() };
+        auto binary = compileSource(text, context, input);
+        if (!binary)
+            co_return std::unexpected { std::move(binary).error() };
+        co_return writeOutput(context, output, *binary);
+    }
+
+    /// Disassembles @p arguments' input to its output.
+    /// @param context The files, the diagnostics, the features and the limits.
+    /// @param arguments The input and the output.
+    /// @return Nothing, or the failure.
+    Work disassemble(VerbContext context, VerbArguments arguments)
+    {
+        auto const& input = arguments.input;
+        auto const& output = outputOf(arguments);
+        if (auto checked = checkOutput(context, input, output, OutputContent::Text); !checked)
+            co_return std::unexpected { std::move(checked).error() };
+        auto const maxBytes = context.limits.maxModuleBytes;
+        auto binary = inputOf(co_await context.files.read(input, maxBytes), input, maxBytes);
+        if (!binary)
+            co_return std::unexpected { std::move(binary).error() };
+        auto text = formatOf(*binary).disassemble(*binary, context, input);
+        if (!text)
+            co_return std::unexpected { std::move(text).error() };
+        co_return writeOutput(context, output, std::as_bytes(std::span { *text }));
+    }
+} // namespace
+
+core::async::Task<ExitCode> compileVerb(VerbContext context, VerbArguments arguments)
+{
+    auto subject = arguments.input;
+    co_return reported(context, co_await guarded(compile(context, std::move(arguments)), std::move(subject)));
 }
 
-ExitCode disassembleVerb(VerbContext const& context, std::string_view input, std::string_view output)
+core::async::Task<ExitCode> disassembleVerb(VerbContext context, VerbArguments arguments)
 {
-    return report(context, input, [&] {
-        return checkOutput(context, input, output, OutputContent::Text)
-            .and_then([&] { return readInput(context, input, context.limits.maxModuleBytes); })
-            .and_then([&](std::vector<std::byte> const& binary) {
-                return formatOf(binary).disassemble(binary, context, input);
-            })
-            .and_then([&](std::string const& text) {
-                return writeOutput(context, output, std::as_bytes(std::span { text }));
-            });
-    });
+    auto subject = arguments.input;
+    co_return reported(context,
+                       co_await guarded(disassemble(context, std::move(arguments)), std::move(subject)));
 }
 
 std::expected<std::string, Failure> disassembleCoreModule(std::span<std::byte const> bytes,

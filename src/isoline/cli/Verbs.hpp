@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <core/async/Task.hpp>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -10,9 +12,10 @@
 #include <string>
 #include <string_view>
 
-#include <isoline/Features.hpp>
 #include <isoline/api/Module.hpp>
+#include <isoline/cli/FeatureChoices.hpp>
 #include <isoline/cli/FileAccess.hpp>
+#include <isoline/cli/VerbArguments.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/text/TextLimits.hpp>
 
@@ -22,14 +25,21 @@
 namespace isoline::cli
 {
 
-/// What a verb's run ends with: the process's exit status.
+/// What a verb's run ends with: the process's exit status (D15). The tool's own failures live in a
+/// reserved band, 125 to 127, so that a guest's exit status can pass through below it once `run` runs
+/// WASI commands (P14). Trapped is the one value below the band, until P14 maps traps (134, P14a).
 enum class ExitCode : uint8_t
 {
-    Success = 0,       ///< The verb did what it was asked.
-    InputRejected = 1, ///< The input is malformed, invalid, or past a limit; nothing was written.
-    UsageOrIo = 2,     ///< The command line is wrong, a file could not be read or written, or memory ran out.
-    InternalError = 3, ///< The tool failed in a way it does not expect: an exception it has no row for.
+    Success = 0,         ///< The verb did what it was asked.
+    Trapped = 3,         ///< The guest trapped or exhausted a limit; provisional, replaced by P14a's 134.
+    ToolFailure = 125,   ///< The command line is wrong, a file could not be read or written, memory ran
+                         ///< out, or the tool failed in a way it does not expect.
+    InputRefused = 126,  ///< The input cannot be run here: malformed, invalid, or past a limit.
+    InputNotFound = 127, ///< The input file does not exist.
 };
+
+/// What README.md's exit status table and the help say of Success, which no refusal ends a run with.
+inline constexpr auto SuccessMeaning = std::string_view { "none: the output was written" };
 
 /// Why a verb, or the command line naming it, failed: one row of Refusals each.
 enum class Refusal : uint8_t
@@ -48,10 +58,12 @@ enum class Refusal : uint8_t
     TextTooLarge,        ///< The module's text would be larger than the text limit.
     PageSizeNotWritable, ///< A memory's page size is one the text format cannot say.
     EngineRefused,       ///< The engine cannot run the module: the compiler refused it, or the host.
+    InputNotFound,       ///< The input does not exist.
+    Trapped,             ///< The guest trapped or exhausted a limit (`run`, P8 Task 15).
 };
 
 /// The last Refusal enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastRefusal = Refusal::EngineRefused;
+inline constexpr auto LastRefusal = Refusal::Trapped;
 
 /// One row of Refusals: a refusal, the exit code it ends the run with, and what it means.
 struct RefusalRow
@@ -64,47 +76,51 @@ struct RefusalRow
 /// Every refusal and its exit code. README.md's exit status table lists the same.
 inline constexpr auto Refusals = std::to_array<RefusalRow>({
     { .refusal = Refusal::CommandLine,
-      .exitCode = ExitCode::UsageOrIo,
+      .exitCode = ExitCode::ToolFailure,
       .meaning = "the command line is wrong" },
     { .refusal = Refusal::OutputIsInput,
-      .exitCode = ExitCode::UsageOrIo,
+      .exitCode = ExitCode::ToolFailure,
       .meaning = "the output names the input" },
     { .refusal = Refusal::BinaryToTerminal,
-      .exitCode = ExitCode::UsageOrIo,
+      .exitCode = ExitCode::ToolFailure,
       .meaning = "a binary would be written to a terminal" },
     { .refusal = Refusal::Unreadable,
-      .exitCode = ExitCode::UsageOrIo,
+      .exitCode = ExitCode::ToolFailure,
       .meaning = "the input cannot be read" },
     { .refusal = Refusal::Unwritable,
-      .exitCode = ExitCode::UsageOrIo,
+      .exitCode = ExitCode::ToolFailure,
       .meaning = "the output cannot be written" },
     { .refusal = Refusal::OutOfMemory,
-      .exitCode = ExitCode::UsageOrIo,
+      .exitCode = ExitCode::ToolFailure,
       .meaning = "the host ran out of memory" },
     { .refusal = Refusal::InternalError,
-      .exitCode = ExitCode::InternalError,
+      .exitCode = ExitCode::ToolFailure,
       .meaning = "the tool failed unexpectedly" },
     { .refusal = Refusal::InputTooLarge,
-      .exitCode = ExitCode::InputRejected,
+      .exitCode = ExitCode::InputRefused,
       .meaning = "the input is too large" },
     { .refusal = Refusal::TextMalformed,
-      .exitCode = ExitCode::InputRejected,
+      .exitCode = ExitCode::InputRefused,
       .meaning = "the text is malformed" },
     { .refusal = Refusal::ModuleMalformed,
-      .exitCode = ExitCode::InputRejected,
+      .exitCode = ExitCode::InputRefused,
       .meaning = "the binary is malformed" },
     { .refusal = Refusal::ModuleInvalid,
-      .exitCode = ExitCode::InputRejected,
+      .exitCode = ExitCode::InputRefused,
       .meaning = "the module is invalid" },
     { .refusal = Refusal::TextTooLarge,
-      .exitCode = ExitCode::InputRejected,
+      .exitCode = ExitCode::InputRefused,
       .meaning = "the module's text would be too large" },
     { .refusal = Refusal::PageSizeNotWritable,
-      .exitCode = ExitCode::InputRejected,
+      .exitCode = ExitCode::InputRefused,
       .meaning = "a page size the text format cannot say" },
     { .refusal = Refusal::EngineRefused,
-      .exitCode = ExitCode::InputRejected,
+      .exitCode = ExitCode::InputRefused,
       .meaning = "the engine cannot run the module" },
+    { .refusal = Refusal::InputNotFound,
+      .exitCode = ExitCode::InputNotFound,
+      .meaning = "the input does not exist" },
+    { .refusal = Refusal::Trapped, .exitCode = ExitCode::Trapped, .meaning = "the guest trapped" },
 });
 
 static_assert(meta::firstMisplacedRow<LastRefusal>(Refusals, &RefusalRow::refusal) == meta::NoMisplacedRow,
@@ -139,46 +155,8 @@ struct Failure
 /// @return The failure.
 [[nodiscard]] Failure loadFailure(api::LoadError const& error, std::string_view input);
 
-/// The proposals a verb accepts, as `--features` names them.
-enum class FeatureChoice : uint8_t
-{
-    All,   ///< Every proposal Isoline implements: FeatureSet::all().
-    Wasm3, ///< WebAssembly 3.0: FeatureSet::wasm3().
-};
-
-/// The last FeatureChoice enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastFeatureChoice = FeatureChoice::Wasm3;
-
-/// One row of FeatureChoices: a `--features` value and the proposals it names.
-struct FeatureChoiceRow
-{
-    std::string_view name;                    ///< The value on the command line.
-    FeatureChoice choice;                     ///< What it chooses, at its enumerator's index.
-    FeatureSet features = FeatureSet::none(); ///< The proposals, closed over their prerequisites.
-};
-
-/// Every `--features` value. Adding a set is adding a row.
-inline constexpr auto FeatureChoices = std::to_array<FeatureChoiceRow>({
-    { .name = "all", .choice = FeatureChoice::All, .features = FeatureSet::all().withPrerequisites() },
-    { .name = "wasm3", .choice = FeatureChoice::Wasm3, .features = FeatureSet::wasm3().withPrerequisites() },
-});
-
-static_assert(meta::firstMisplacedRow<LastFeatureChoice>(FeatureChoices, &FeatureChoiceRow::choice)
-                  == meta::NoMisplacedRow,
-              "FeatureChoices must hold one row per FeatureChoice, at the index of its enumerator");
-static_assert(
-    meta::firstRepeatedKey(FeatureChoices, &FeatureChoiceRow::name) == meta::NoRepeatedKey,
-    "FeatureChoices must name each --features value once, as the parser takes the first row it names");
-
-/// The proposals a FeatureChoice names.
-/// @param choice The choice.
-/// @return Its row's feature set, closed over its prerequisites.
-[[nodiscard]] constexpr FeatureSet featuresOf(FeatureChoice choice) noexcept
-{
-    return FeatureChoices[static_cast<std::size_t>(choice)].features;
-}
-
-/// Everything a verb runs with but its operands.
+/// Everything a verb runs with but its arguments. Its members are borrowed: what they name outlives the
+/// verb's task.
 struct VerbContext
 {
     IFileAccess& files;                          ///< Where it reads and writes.
@@ -199,12 +177,11 @@ struct VerbContext
 /// reported as `<input>: error: function <N>, instruction <M>: <message>` within a body, else
 /// `<input>: error: <message>`.
 /// @param context The files, the diagnostics, the features and the limits.
-/// @param input The text's path (StandardStreamPath: standard input); at most limits.maxSourceBytes.
-/// @param output The binary's path (StandardStreamPath: standard output), written only on success.
+/// @param arguments The text's path, the input (StandardStreamPath: standard input; at most
+///        limits.maxSourceBytes), and the binary's, the output (StandardStreamPath: standard output),
+///        written only on success; the output is given (OutputRule::Required).
 /// @return Success, or the exit code of the refusal reported.
-[[nodiscard]] ExitCode compileVerb(VerbContext const& context,
-                                   std::string_view input,
-                                   std::string_view output);
+[[nodiscard]] core::async::Task<ExitCode> compileVerb(VerbContext context, VerbArguments arguments);
 
 /// Disassembles a binary to text: reads it, picks its BinaryFormats row by its preamble, decodes it,
 /// and writes its text.
@@ -213,32 +190,63 @@ struct VerbContext
 /// validated, as the writer prints any module that decodes, valid or not. A decode error is reported
 /// as `<input>: error at offset 0x<hex>: <message>`.
 /// @param context The files, the diagnostics, the features and the limits.
-/// @param input The binary's path (StandardStreamPath: standard input); at most limits.maxModuleBytes.
-/// @param output The text's path (StandardStreamPath: standard output), written only on success.
+/// @param arguments The binary's path, the input (StandardStreamPath: standard input; at most
+///        limits.maxModuleBytes), and the text's, the output (StandardStreamPath: standard output),
+///        written only on success; the output is given (OutputRule::Required).
 /// @return Success, or the exit code of the refusal reported.
-[[nodiscard]] ExitCode disassembleVerb(VerbContext const& context,
-                                       std::string_view input,
-                                       std::string_view output);
+[[nodiscard]] core::async::Task<ExitCode> disassembleVerb(VerbContext context, VerbArguments arguments);
 
-/// What runs a verb: its context, its input path and its output path.
-using VerbFunction = ExitCode (*)(VerbContext const&, std::string_view, std::string_view);
+/// What runs a verb: its context and its arguments, both by value, as the task keeps them.
+using VerbFunction = core::async::Task<ExitCode> (*)(VerbContext, VerbArguments);
+
+/// Whether a verb needs `-o`.
+enum class OutputRule : uint8_t
+{
+    None,     ///< It writes no output file (`run`).
+    Required, ///< It writes one, which the command line must name.
+};
+
+/// The options of the verbs that turn one form of a module into another: compile and disassemble.
+inline constexpr auto ConversionOptions =
+    std::to_array<VerbOption>({ VerbOption::Output, VerbOption::Features });
 
 /// One verb of the tool.
 struct VerbRow
 {
-    std::string_view name; ///< What the command line calls it.
-    std::string_view help; ///< One line for the usage text.
-    VerbFunction run;      ///< What runs it.
+    std::string_view name;               ///< What the command line calls it.
+    std::string_view help;               ///< One line for the usage text.
+    std::span<VerbOption const> options; ///< The options it takes.
+    OutputRule output;                   ///< Whether it needs `-o`.
+    TrailingArguments trailing;          ///< What may follow its input.
+    VerbFunction run;                    ///< What runs it.
 };
 
 /// Every verb of the tool. Adding one is adding a row.
 inline constexpr auto Verbs = std::to_array<VerbRow>({
-    { .name = "compile", .help = "Compiles a text module (.wat) to a binary (.wasm).", .run = &compileVerb },
-    { .name = "disassemble", .help = "Writes a binary (.wasm) as text (.wat).", .run = &disassembleVerb },
+    { .name = "compile",
+      .help = "Compiles a text module (.wat) to a binary (.wasm).",
+      .options = ConversionOptions,
+      .output = OutputRule::Required,
+      .trailing = TrailingArguments::Refused,
+      .run = &compileVerb },
+    { .name = "disassemble",
+      .help = "Writes a binary (.wasm) as text (.wat).",
+      .options = ConversionOptions,
+      .output = OutputRule::Required,
+      .trailing = TrailingArguments::Refused,
+      .run = &disassembleVerb },
 });
 
 static_assert(meta::firstRepeatedKey(Verbs, &VerbRow::name) == meta::NoRepeatedKey,
               "Verbs must name each verb once, as the command line runs the first row it names");
+
+/// The syntax @p verb's command line is parsed by.
+/// @param verb The verb.
+/// @return Its name, options and trailing rule.
+[[nodiscard]] constexpr VerbSyntax syntaxOf(VerbRow const& verb) noexcept
+{
+    return VerbSyntax { .verb = verb.name, .options = verb.options, .trailing = verb.trailing };
+}
 
 /// The magic number and version a binary starts with.
 using Preamble = std::array<std::byte, 8>;

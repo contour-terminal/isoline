@@ -3,6 +3,7 @@
 
 #include <core/cli/CLI.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <expected>
 #include <format>
@@ -34,20 +35,21 @@ namespace
         corecli::FlagStore second; ///< Parsed with SecondDefault.
     };
 
-    /// Parses @p tokens as the command @p verb, with an operand or without, once with each default.
-    /// @param verb The verb's name.
-    /// @param tokens The tokens after it.
+    /// Parses @p tokens as the command @p syntax names, with an operand or without, once with each
+    /// default.
+    /// @param syntax The verb.
+    /// @param tokens The tokens after its name.
     /// @param operand The operand the command takes, or nothing for options alone.
     /// @return Both parses, or ::core::cli's sentence for what is wrong.
-    std::expected<ParsedPart, std::string> parsePart(std::string_view verb,
+    std::expected<ParsedPart, std::string> parsePart(VerbSyntax const& syntax,
                                                      std::span<std::string_view const> tokens,
                                                      std::optional<corecli::Verbatim> const& operand)
     {
-        auto arguments = corecli::StringViewList { verb };
+        auto arguments = corecli::StringViewList { syntax.verb };
         arguments.insert(arguments.end(), tokens.begin(), tokens.end());
         auto const parseWith = [&](std::string_view defaultValue) {
-            return corecli::parse(corecli::Command { .name = verb,
-                                                     .options = verbOptionList(defaultValue),
+            return corecli::parse(corecli::Command { .name = syntax.verb,
+                                                     .options = verbOptionList(syntax.options, defaultValue),
                                                      .verbatim = operand },
                                   arguments);
         };
@@ -61,59 +63,151 @@ namespace
     }
 
     /// Takes the options a part gives into @p arguments, over what they held.
-    /// @param verb The verb's name, the prefix of the parsed keys.
+    /// @param syntax The verb.
     /// @param part The part.
     /// @param arguments The arguments so far.
-    void takeOptions(std::string_view verb, ParsedPart const& part, VerbArguments& arguments)
+    void takeOptions(VerbSyntax const& syntax, ParsedPart const& part, VerbArguments& arguments)
     {
-        for (auto const& row: VerbOptions)
+        for (auto const option: syntax.options)
         {
-            auto const key = std::format("{}.{}", verb, row.name);
+            auto const& row = rowOf(option);
+            auto const key = std::format("{}.{}", syntax.verb, row.name);
+            auto& slot = arguments.options[static_cast<std::size_t>(option)];
+            if (row.kind == OptionKind::Flag)
+            {
+                // A flag is given where it parses true; both parses agree, as a flag has no default.
+                if (part.first.get<bool>(key))
+                    slot = std::string {};
+                continue;
+            }
             if (auto const& value = part.first.str(key); value == part.second.str(key))
-                arguments.options[static_cast<std::size_t>(row.option)] = value;
+                slot = value;
         }
+    }
+
+    /// @return Whether @p token is spelled like an option: `-x`, `-name`, `--name` or `--name=value`, as
+    ///         ::core::cli reads one. `-` (standard input) is not; `--` is, and the caller takes it first.
+    bool looksLikeOption(std::string_view token)
+    {
+        return token.size() > 1 && token.front() == '-';
+    }
+
+    /// @return Whether the option token @p token names a value option of @p syntax without its value,
+    ///         which is then the next token, as ::core::cli reads it.
+    bool takesNextToken(VerbSyntax const& syntax, std::string_view token)
+    {
+        auto const isLong = token.starts_with(EndOfOptions);
+        auto const name = token.substr(isLong ? 2 : 1);
+        if (isLong && name.contains('='))
+            return false;
+        auto const option = std::ranges::find_if(syntax.options, [name](VerbOption candidate) {
+            auto const& row = rowOf(candidate);
+            return name == row.name || (name.size() == 1 && name.front() == row.shortName);
+        });
+        return option != syntax.options.end() && rowOf(*option).kind == OptionKind::Value;
+    }
+
+    /// Refuses a value outside its option's choices.
+    /// @param syntax The verb.
+    /// @param arguments Its arguments.
+    /// @return Nothing, or a sentence naming the value and the choices.
+    std::expected<void, std::string> checkChoices(VerbSyntax const& syntax, VerbArguments const& arguments)
+    {
+        for (auto const option: syntax.options)
+        {
+            auto const& row = rowOf(option);
+            auto const& value = arguments.option(option);
+            if (!value || row.choices.empty() || std::ranges::find(row.choices, *value) != row.choices.end())
+                continue;
+            auto names = std::string {};
+            for (auto const choice: row.choices)
+                names += names.empty() ? std::string { choice } : std::format(", {}", choice);
+            return std::unexpected { std::format("unknown {} '{}' ({})", row.choiceName, *value, names) };
+        }
+        return {};
     }
 } // namespace
 
-corecli::OptionList verbOptionList(std::string_view defaultValue)
+namespace detail
 {
-    auto options = corecli::OptionList {};
-    for (auto const& row: VerbOptions)
-        options.push_back(corecli::Option {
+    VerbTail splitVerbTail(VerbSyntax const& syntax, std::span<std::string_view const> rest)
+    {
+        auto tail = VerbTail {};
+        auto at = std::size_t { 0 };
+        while (at < rest.size())
+        {
+            auto const token = rest[at];
+            if (token == EndOfOptions)
+            {
+                ++at;
+                break;
+            }
+            if (!looksLikeOption(token))
+                break;
+            tail.options.push_back(token);
+            ++at;
+            if (takesNextToken(syntax, token) && at < rest.size())
+                tail.options.push_back(rest[at++]);
+        }
+        auto const trailing = rest.subspan(at);
+        tail.trailing.assign(trailing.begin(), trailing.end());
+        return tail;
+    }
+} // namespace detail
+
+corecli::OptionList verbOptionList(std::span<VerbOption const> options, std::string_view defaultValue)
+{
+    auto list = corecli::OptionList {};
+    for (auto const option: options)
+    {
+        auto const& row = rowOf(option);
+        auto value = row.kind == OptionKind::Flag ? corecli::Value { false }
+                                                  : corecli::Value { std::string { defaultValue } };
+        list.push_back(corecli::Option {
             .name = row.shortName == '\0' ? corecli::OptionName { row.name }
                                           : corecli::OptionName { row.shortName, row.name },
-            .v = corecli::Value { std::string { defaultValue } },
+            .v = std::move(value),
             .helpText = row.help,
             .placeholder = row.placeholder,
         });
-    return options;
+    }
+    return list;
 }
 
-corecli::Verbatim verbOperand()
+corecli::Verbatim verbOperand(VerbSyntax const& syntax)
 {
     auto names = std::string {};
-    for (auto const& row: VerbOptions)
+    for (auto const option: syntax.options)
     {
+        auto const& row = rowOf(option);
         if (row.shortName != '\0')
             names += std::format("{}, ", row.shortName);
         names += std::format("{}, ", row.name);
     }
-    names.resize(names.size() - 2);
+    if (!names.empty())
+        names.resize(names.size() - 2);
+    auto const trailing = syntax.trailing == TrailingArguments::Allowed
+                              ? std::string_view { " The arguments after it are passed on: there, only "
+                                                   "a token starting with - is an option, and options "
+                                                   "end at the first other token, or at --." }
+                              : std::string_view {};
     return corecli::Verbatim {
         .placeholder = "INPUT",
-        .helpText = std::format(
-            "The input; - is standard input. An input named like an option ({}) follows --.", names),
+        .helpText =
+            std::format("The input; - is standard input. An input named like an option ({}) follows --.{}",
+                        names,
+                        trailing),
     };
 }
 
-std::expected<VerbArguments, std::string> parseVerbArguments(std::string_view verb,
+std::expected<VerbArguments, std::string> parseVerbArguments(VerbSyntax const& syntax,
                                                              std::span<std::string_view const> tokens)
 {
-    auto const head = parsePart(verb, tokens, verbOperand());
+    auto const head = parsePart(syntax, tokens, verbOperand(syntax));
     if (!head)
         return std::unexpected { head.error() };
     auto arguments = VerbArguments {};
-    takeOptions(verb, *head, arguments);
+    takeOptions(syntax, *head, arguments);
     auto const& operands = head->first.verbatim;
     if (operands.empty())
         return std::unexpected { std::string { "no input given" } };
@@ -121,17 +215,25 @@ std::expected<VerbArguments, std::string> parseVerbArguments(std::string_view ve
     // value: then the tokens before it do not parse as options alone.
     auto const firstOperand = tokens.size() - operands.size();
     auto const ended = firstOperand > 0 && tokens[firstOperand - 1] == EndOfOptions
-                       && parsePart(verb, tokens.first(firstOperand - 1), std::nullopt).has_value();
-    if (!ended && operands.size() > 1)
-    {
-        auto const tail = parsePart(verb, std::span { operands }.subspan(1), std::nullopt);
-        if (!tail)
-            return std::unexpected { tail.error() };
-        takeOptions(verb, *tail, arguments);
-    }
-    else if (operands.size() > 1)
-        return std::unexpected { std::format("Unexpected argument \"{}\" after the input.", operands[1]) };
+                       && parsePart(syntax, tokens.first(firstOperand - 1), std::nullopt).has_value();
+    auto const rest = std::span { operands }.subspan(1);
     arguments.input = std::string { operands.front() };
+    if (ended)
+        arguments.trailing.assign(rest.begin(), rest.end());
+    else
+    {
+        auto const tail = detail::splitVerbTail(syntax, rest);
+        auto const options = parsePart(syntax, tail.options, std::nullopt);
+        if (!options)
+            return std::unexpected { options.error() };
+        takeOptions(syntax, *options, arguments);
+        arguments.trailing.assign(tail.trailing.begin(), tail.trailing.end());
+    }
+    if (!arguments.trailing.empty() && syntax.trailing != TrailingArguments::Allowed)
+        return std::unexpected { std::format("Unexpected argument \"{}\" after the input.",
+                                             arguments.trailing.front()) };
+    if (auto const checked = checkChoices(syntax, arguments); !checked)
+        return std::unexpected { checked.error() };
     return arguments;
 }
 

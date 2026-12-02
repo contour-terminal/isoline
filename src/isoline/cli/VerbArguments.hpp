@@ -3,52 +3,171 @@
 
 #include <core/cli/CLI.hpp>
 
+#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
+#include <isoline/cli/FeatureChoices.hpp>
 #include <isoline/meta/EnumRows.hpp>
 
-// A verb's command line: its options, as table rows, and its one operand, the input.
+// A verb's command line: its options, as table rows, its one operand, the input, and, for a verb that
+// passes them on, the arguments after it.
 namespace isoline::cli
 {
 
-/// An option every verb takes: one row of VerbOptions each.
+/// An option a verb may take: one row of VerbOptions each. A verb names the ones it takes
+/// (VerbRow::options).
 enum class VerbOption : uint8_t
 {
-    Output,   ///< `-o`/`--output`: where the result goes.
-    Features, ///< `--features`: the proposals the input may use.
+    Output,         ///< `-o`/`--output`: where the result goes.
+    Features,       ///< `--features`: the proposals the input may use.
+    Engine,         ///< `--engine`: the engine that runs the input (D14).
+    Bounds,         ///< `--bounds`: how memory accesses are bounds-checked (D14).
+    Mode,           ///< `--mode`: production or deterministic execution (D14).
+    CpuFeatures,    ///< `--cpu-features`: the CPU features compiled code may use (D14).
+    Invoke,         ///< `--invoke`: the export to call (D14).
+    NoCache,        ///< `--no-cache`: neither read nor write the cache (D14).
+    CacheDirectory, ///< `--cache-dir`: where the cache lies instead of the user's cache directory (D14).
+    CacheMaxBytes,  ///< `--cache-max-bytes`: the most bytes the cache holds (D14).
 };
 
 /// The last VerbOption enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastVerbOption = VerbOption::Features;
+inline constexpr auto LastVerbOption = VerbOption::CacheMaxBytes;
 
-/// One option of every verb.
+/// Whether an option takes a value.
+enum class OptionKind : uint8_t
+{
+    Value, ///< It is given a value: `--name VALUE` or `--name=VALUE`.
+    Flag,  ///< It is given or not, with no value: `--name`.
+};
+
+/// The `--engine` values (D14).
+inline constexpr auto EngineChoiceNames =
+    std::to_array<std::string_view>({ "compiled", "interpreter", "reference" });
+/// The `--bounds` values (D14).
+inline constexpr auto BoundsChoiceNames = std::to_array<std::string_view>({ "explicit", "guard-pages" });
+/// The `--mode` values (D14).
+inline constexpr auto ModeChoiceNames = std::to_array<std::string_view>({ "production", "deterministic" });
+/// The `--cpu-features` values (D14).
+inline constexpr auto CpuFeatureChoiceNames = std::to_array<std::string_view>({ "native", "baseline" });
+
+/// One option a verb may take.
 struct VerbOptionRow
 {
     VerbOption option;            ///< The option, at its enumerator's index.
     char shortName;               ///< Its one-letter spelling, or '\0' for none.
     std::string_view name;        ///< Its long spelling, and its key in the parsed options.
-    std::string_view placeholder; ///< What its value is called in the usage text.
-    std::string_view help;        ///< Its line in the usage text.
+    OptionKind kind;              ///< Whether it takes a value.
+    std::string_view placeholder; ///< What its value is called in the usage text; empty for a flag.
+    std::string_view
+        defaultValue; ///< Its value when it is not given; empty for none (VerbArguments::value()).
+    std::span<std::string_view const> choices; ///< The values it accepts; empty for any.
+    std::string_view choiceName; ///< What a value is called where one outside @c choices is refused.
+    std::string_view help;       ///< Its line in the usage text.
 };
 
-/// Every option every verb takes. Adding one is adding a row.
+/// Every option a verb may take. Adding one is adding a row, and naming it in the verbs that take it.
+/// The engine's default depends on the host (D14's row per architecture), so it is none here: the verb
+/// that takes it decides.
 inline constexpr auto VerbOptions = std::to_array<VerbOptionRow>({
     { .option = VerbOption::Output,
       .shortName = 'o',
       .name = "output",
+      .kind = OptionKind::Value,
       .placeholder = "FILE",
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
       .help = "Where to write the result; - is standard output. Required." },
     { .option = VerbOption::Features,
       .shortName = '\0',
       .name = "features",
+      .kind = OptionKind::Value,
       .placeholder = "SET",
+      .defaultValue = "all",
+      .choices = FeatureChoiceNames,
+      .choiceName = "feature set",
       .help = "The proposals the input may use: all (the default) or wasm3." },
+    { .option = VerbOption::Engine,
+      .shortName = '\0',
+      .name = "engine",
+      .kind = OptionKind::Value,
+      .placeholder = "ENGINE",
+      .defaultValue = {},
+      .choices = EngineChoiceNames,
+      .choiceName = "engine",
+      .help = "The engine: compiled (the default where the host has a code generator), interpreter or "
+              "reference." },
+    { .option = VerbOption::Bounds,
+      .shortName = '\0',
+      .name = "bounds",
+      .kind = OptionKind::Value,
+      .placeholder = "BOUNDS",
+      .defaultValue = "explicit",
+      .choices = BoundsChoiceNames,
+      .choiceName = "bounds mode",
+      .help = "How memory accesses are checked: explicit (the default) or guard-pages." },
+    { .option = VerbOption::Mode,
+      .shortName = '\0',
+      .name = "mode",
+      .kind = OptionKind::Value,
+      .placeholder = "MODE",
+      .defaultValue = "production",
+      .choices = ModeChoiceNames,
+      .choiceName = "mode",
+      .help = "How the input runs: production (the default) or deterministic." },
+    { .option = VerbOption::CpuFeatures,
+      .shortName = '\0',
+      .name = "cpu-features",
+      .kind = OptionKind::Value,
+      .placeholder = "CPU",
+      .defaultValue = "native",
+      .choices = CpuFeatureChoiceNames,
+      .choiceName = "CPU feature set",
+      .help = "The CPU features compiled code may use: native (the default, this host's) or baseline." },
+    { .option = VerbOption::Invoke,
+      .shortName = '\0',
+      .name = "invoke",
+      .kind = OptionKind::Value,
+      .placeholder = "EXPORT",
+      .defaultValue = "_start",
+      .choices = {},
+      .choiceName = {},
+      .help = "The export to call: _start by default." },
+    { .option = VerbOption::NoCache,
+      .shortName = '\0',
+      .name = "no-cache",
+      .kind = OptionKind::Flag,
+      .placeholder = {},
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "Neither reads nor writes the cache." },
+    { .option = VerbOption::CacheDirectory,
+      .shortName = '\0',
+      .name = "cache-dir",
+      .kind = OptionKind::Value,
+      .placeholder = "DIRECTORY",
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "The cache's directory, instead of the user's cache directory." },
+    { .option = VerbOption::CacheMaxBytes,
+      .shortName = '\0',
+      .name = "cache-max-bytes",
+      .kind = OptionKind::Value,
+      .placeholder = "BYTES",
+      .defaultValue = "268435456",
+      .choices = {},
+      .choiceName = {},
+      .help = "The most bytes the cache holds: 268435456 (256 MiB) by default." },
 });
 
 static_assert(meta::firstMisplacedRow<LastVerbOption>(VerbOptions, &VerbOptionRow::option)
@@ -59,48 +178,134 @@ static_assert(meta::firstRepeatedKey(VerbOptions, &VerbOptionRow::name) == meta:
 static_assert(
     meta::firstRepeatedKey(VerbOptions, &VerbOptionRow::shortName, '\0') == meta::NoRepeatedKey,
     "VerbOptions must spell each short option once: the command line tells the options apart by it");
+static_assert(std::ranges::all_of(VerbOptions,
+                                  [](VerbOptionRow const& row) {
+                                      return row.choices.empty()
+                                             || std::ranges::find(row.choices, row.defaultValue)
+                                                    != row.choices.end()
+                                             || row.defaultValue.empty();
+                                  }),
+              "VerbOptions' defaults must be among their choices");
+static_assert(std::ranges::all_of(VerbOptions,
+                                  [](VerbOptionRow const& row) {
+                                      return row.kind == OptionKind::Value
+                                             || (row.placeholder.empty() && row.defaultValue.empty()
+                                                 && row.choices.empty());
+                                  }),
+              "VerbOptions' flags take no value: no placeholder, default or choices");
+
+/// The row of @p option.
+/// @param option The option.
+/// @return Its VerbOptions row.
+[[nodiscard]] constexpr VerbOptionRow const& rowOf(VerbOption option) noexcept
+{
+    return VerbOptions[static_cast<std::size_t>(option)];
+}
+
+/// What a verb does with positional tokens after its input.
+enum class TrailingArguments : uint8_t
+{
+    Refused, ///< None may follow: `compile`, `disassemble`.
+    Allowed, ///< They are passed on: `run`'s arguments to the export it calls (D14).
+};
 
 /// A verb's command line, parsed.
 struct VerbArguments
 {
     std::string input; ///< The one operand.
     /// Each VerbOptions row's value, by index; empty when the command line does not give it. An option
-    /// given an empty value (`--output=`) holds the empty string.
+    /// given an empty value (`--output=`) holds the empty string, and so does a flag given.
     std::array<std::optional<std::string>, VerbOptions.size()> options {};
+    /// The tokens after the input, for a verb whose trailing arguments are Allowed; else empty.
+    std::vector<std::string> trailing;
 
-    /// The value of @p option.
+    /// The value of @p option as given.
     /// @param option The option.
     /// @return Its value, or nothing when it was not given.
     [[nodiscard]] std::optional<std::string> const& option(VerbOption option) const
     {
         return options[static_cast<std::size_t>(option)];
     }
+
+    /// The value of @p option: as given, else its row's default.
+    /// @param option The option.
+    /// @return The value; empty for an option given neither a value nor a default.
+    [[nodiscard]] std::string_view value(VerbOption option) const
+    {
+        auto const& given = this->option(option);
+        return given ? std::string_view { *given } : rowOf(option).defaultValue;
+    }
+
+    /// Whether @p option was given: what a flag's value is.
+    /// @param option The option.
+    /// @return Whether the command line gives it.
+    [[nodiscard]] bool isGiven(VerbOption option) const { return this->option(option).has_value(); }
+};
+
+/// What a verb's command line is parsed by: the verb's name, the options it takes, and whether
+/// tokens may follow its input.
+struct VerbSyntax
+{
+    std::string_view verb;               ///< The verb's name, the prefix of every parsed key.
+    std::span<VerbOption const> options; ///< The options it takes.
+    TrailingArguments trailing = TrailingArguments::Refused; ///< What follows its input.
 };
 
 /// The ::core::cli options of a verb, from VerbOptions.
-/// @param defaultValue Every option's default: what parsing reports for one not given.
+/// @param options The options the verb takes.
+/// @param defaultValue Every value option's default: what parsing reports for one not given.
 /// @return The options.
-[[nodiscard]] ::core::cli::OptionList verbOptionList(std::string_view defaultValue);
+[[nodiscard]] ::core::cli::OptionList verbOptionList(std::span<VerbOption const> options,
+                                                     std::string_view defaultValue);
 
-/// The ::core::cli description of a verb's operand.
-/// @return The `INPUT` operand, whose help says that a name like an option's follows `--`.
-[[nodiscard]] ::core::cli::Verbatim verbOperand();
+/// The ::core::cli description of a verb's operands.
+/// @param syntax The verb.
+/// @return The `INPUT` operand, whose help says that a name like an option's follows `--`, and the
+///         trailing arguments, where the verb allows them.
+[[nodiscard]] ::core::cli::Verbatim verbOperand(VerbSyntax const& syntax);
 
-/// Parses a verb's command line: its options, before and after its input, and the input.
+/// Parses a verb's command line: its options, before and after its input, the input, and the tokens that
+/// follow it.
 ///
 /// ::core::cli takes every token from a command's first operand on as an operand
 /// (contour-terminal/core-cpp#106), so the options after the input are parsed again here, as a command
 /// line of their own; every token is still read by ::core::cli::parse. An option given both before and
 /// after the input takes the later value. A `--` before the input ends the options: what follows it is
-/// the input, and nothing may follow that. Each part is parsed twice, with two defaults, so that an option
-/// not given (both parses report their default) is told from one given (both report its value).
+/// the input, then, where the verb's trailing arguments are Allowed, those arguments, and nothing at
+/// all where they are Refused. Without such a `--`, only a token spelled like an option (`-x`, `--name`,
+/// `--name=value`) is an option after the input, a value option taking the next token as its value; the
+/// options end at the first other token, or at a `--` (`run add.wasm --invoke add 2 3`,
+/// `run a.wasm --invoke f -- -1`): from there on every token is a trailing argument, an option's
+/// spelling included, and where trailing arguments are Refused, any is refused. So no bare word after the
+/// input is an option's name, and no `yes` a flag's value (`run a.wasm --no-cache yes` passes `yes` on). Each
+/// part is parsed twice, with two defaults, so that an option not given (both parses report their default) is
+/// told from one given (both report its value). A value outside its row's choices is refused, naming them.
 ///
 /// ::core::cli also reads a bare option name as the option (its Natural style), so an input named `o`,
 /// `output` or `features` must follow `--`.
-/// @param verb The verb's name.
+/// @param syntax The verb.
 /// @param tokens The tokens after the verb's name.
 /// @return The arguments, or a sentence saying what is wrong.
 [[nodiscard]] std::expected<VerbArguments, std::string> parseVerbArguments(
-    std::string_view verb, std::span<std::string_view const> tokens);
+    VerbSyntax const& syntax, std::span<std::string_view const> tokens);
+
+namespace detail
+{
+    /// The tokens after a verb's input, split where its options end.
+    struct VerbTail
+    {
+        std::vector<std::string_view> options;  ///< The option tokens, each value option's value with it.
+        std::vector<std::string_view> trailing; ///< What follows them.
+    };
+
+    /// Splits the tokens after the input (parseVerbArguments()): only a token spelled like an option is
+    /// one there, and only a value option of @p syntax takes the next token as its value, so an unknown
+    /// option leaves it alone. The options end at the first other token or at a `--`, which is dropped.
+    /// Exposed for its tests: ::core::cli refuses an unknown option before anything that follows it.
+    /// @param syntax The verb.
+    /// @param rest The tokens after the input.
+    /// @return The option tokens and the trailing arguments.
+    [[nodiscard]] VerbTail splitVerbTail(VerbSyntax const& syntax, std::span<std::string_view const> rest);
+} // namespace detail
 
 } // namespace isoline::cli

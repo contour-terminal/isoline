@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <core/async/Task.hpp>
+#include <core/fs/Descriptor.hpp>
 #include <core/platform/FileSystem.hpp>
 
 #include <cstddef>
@@ -24,9 +26,14 @@ inline constexpr std::string_view StandardStreamPath = "-";
 /// Why a file could not be read or written.
 enum class FileErrorKind : uint8_t
 {
-    Unavailable, ///< It could not be opened, read or written: missing, a directory, unreadable, a full disk.
-    TooLarge,    ///< It holds more bytes than its reader accepts.
+    Unavailable,     ///< It could not be opened, read or written: unreadable, a full disk.
+    TooLarge,        ///< It holds more bytes than its reader accepts.
+    NotFound,        ///< It does not exist (a read's alone: a write creates what is missing).
+    NotARegularFile, ///< It is a directory, a FIFO or a device, which a read refuses.
 };
+
+/// The last FileErrorKind enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastFileErrorKind = FileErrorKind::NotARegularFile;
 
 /// A file that could not be read or written, and why.
 struct FileError
@@ -42,13 +49,17 @@ class IFileAccess
     virtual ~IFileAccess() = default;
 
     /// Reads a whole file, refusing it once it is seen to exceed @p maxBytes: no more than @p maxBytes + 1
-    /// of its bytes are read, into a vector grown by doubling, so that reading holds at most about three
-    /// times that, while the vector reallocates.
+    /// of its bytes are read. A file is decided on its open handle, before anything is allocated for its
+    /// bytes: one that is no regular file is refused (a FIFO without waiting for a writer), and one whose
+    /// size is past @p maxBytes is refused unread. Standard input, which may be a pipe, is read as it
+    /// comes, into a vector grown by doubling, so that reading it holds at most about three times
+    /// @p maxBytes while the vector reallocates.
     /// @param path The file, as given on the command line (UTF-8); StandardStreamPath is standard input.
     /// @param maxBytes The most bytes the file may hold.
-    /// @return Its bytes, or why it could not be read: TooLarge past @p maxBytes.
-    [[nodiscard]] virtual std::expected<std::vector<std::byte>, FileError> read(std::string_view path,
-                                                                                std::size_t maxBytes) = 0;
+    /// @return Its bytes, or why it could not be read: NotFound for a file that does not exist,
+    ///         NotARegularFile, TooLarge past @p maxBytes.
+    [[nodiscard]] virtual core::async::Task<std::expected<std::vector<std::byte>, FileError>> read(
+        std::string path, std::size_t maxBytes) = 0;
 
     /// Writes a whole file, replacing what it held. Either the whole new content is there afterwards,
     /// or, when the write fails, what was there before.
@@ -85,7 +96,13 @@ struct StandardStreams
     OutputDevice outputDevice; ///< What @p output is connected to.
 };
 
-/// The host's file system, through a core::platform::FileSystem, and the process's standard streams.
+/// The host's file system, through a core::platform::FileSystem for writes and a
+/// core::fs::IDescriptorFileSystem for reads, and the process's standard streams.
+///
+/// A file is opened as the host resolves the path its user named, every link on it followed, the file's
+/// own included (core::fs::IDescriptorFileSystem::openHostFile, which never waits), and decided on that
+/// handle (stat()): a regular file no larger than the limit, else refused unread. So a FIFO, a device or
+/// a directory named as an input is refused at once.
 ///
 /// A regular file is written atomically: to a new temporary file beside it, synced, then renamed over
 /// it (FileSystem's createNewFile, syncFile, replaceFile and syncDirectory), so that a failed write
@@ -99,19 +116,24 @@ struct StandardStreams
 class SystemFileAccess final: public IFileAccess
 {
   public:
-    /// The file system and the standard streams.
-    /// @param fileSystem The file system; it must outlive this object.
+    /// The file systems and the standard streams.
+    /// @param fileSystem The file system files are written through; it must outlive this object.
+    /// @param descriptors The file system files are read through; it must outlive this object.
     /// @param streams The standard streams; they must outlive this object.
     /// @param newFileMode The mode of a file that replaces none: defaultNewFileMode() in the tool.
     SystemFileAccess(core::platform::FileSystem const& fileSystem,
+                     core::fs::IDescriptorFileSystem& descriptors,
                      StandardStreams streams,
                      std::filesystem::perms newFileMode) noexcept:
-        _fileSystem { fileSystem }, _streams { streams }, _newFileMode { newFileMode }
+        _fileSystem { fileSystem },
+        _descriptors { descriptors },
+        _streams { streams },
+        _newFileMode { newFileMode }
     {
     }
 
-    [[nodiscard]] std::expected<std::vector<std::byte>, FileError> read(std::string_view path,
-                                                                        std::size_t maxBytes) override;
+    [[nodiscard]] core::async::Task<std::expected<std::vector<std::byte>, FileError>> read(
+        std::string path, std::size_t maxBytes) override;
     [[nodiscard]] std::expected<void, FileError> write(std::string_view path,
                                                        std::span<std::byte const> bytes) override;
     [[nodiscard]] bool isTerminal(std::string_view path) const override;
@@ -125,7 +147,8 @@ class SystemFileAccess final: public IFileAccess
     [[nodiscard]] std::expected<void, FileError> replace(std::filesystem::path const& name,
                                                          std::span<std::byte const> bytes) const;
 
-    core::platform::FileSystem const& _fileSystem; ///< The file system.
+    core::platform::FileSystem const& _fileSystem; ///< The file system files are written through.
+    core::fs::IDescriptorFileSystem& _descriptors; ///< The file system files are read through.
     StandardStreams _streams;                      ///< The standard streams.
     std::filesystem::perms _newFileMode;           ///< The mode of a new file.
 };

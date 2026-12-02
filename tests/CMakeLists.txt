@@ -888,9 +888,23 @@ add_test(NAME cli-usage COMMAND isoline)
 set_tests_properties(cli-usage PROPERTIES LABELS unit
                      PASS_REGULAR_EXPRESSION "isoline: no verb given.*compile.*disassemble")
 # PASS_REGULAR_EXPRESSION ignores the exit status: this checks that it is a failure (IsolineApp_test pins
-# its value, UsageOrIo).
+# its value, ToolFailure).
 add_test(NAME cli-usage-exit COMMAND isoline)
 set_tests_properties(cli-usage-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
+# `isoline --help` ends with the exit statuses: README.md's table, row for row and in its order, which
+# Verbs.readmeListsEveryRefusal holds to the Refusals table.
+file(STRINGS "${PROJECT_SOURCE_DIR}/README.md" isolineExitRows REGEX "^\\| [0-9]+ \\| .* \\|$")
+set(isolineExitPattern "Exit status:")
+foreach(isolineExitRow IN LISTS isolineExitRows)
+    string(REGEX REPLACE "^\\| ([0-9]+) \\| (.*) \\|$" "\\1" isolineExitCode "${isolineExitRow}")
+    string(REGEX REPLACE "^\\| ([0-9]+) \\| (.*) \\|$" "\\2" isolineExitMeaning "${isolineExitRow}")
+    string(REGEX REPLACE "([][.*+?^$()|\\\\])" "\\\\\\1" isolineExitMeaning "${isolineExitMeaning}")
+    string(APPEND isolineExitPattern ".*\n +${isolineExitCode}  ${isolineExitMeaning}")
+endforeach()
+string(APPEND isolineExitPattern "\n")
+add_test(NAME isoline-help-lists-exit-codes COMMAND isoline --help)
+set_tests_properties(isoline-help-lists-exit-codes PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "${isolineExitPattern}")
 # compile refuses to write a binary to a terminal: run under a pseudo-terminal by Python's pty module,
 # on a POSIX host that runs what it builds.
 if(UNIX AND NOT CMAKE_CROSSCOMPILING AND Python3_Interpreter_FOUND)

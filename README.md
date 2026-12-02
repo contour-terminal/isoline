@@ -225,25 +225,33 @@ and on the disk, so a run that fails leaves an existing output as it was. The ne
 mode of the file it replaces. A device such as `/dev/null` is written in place. A symbolic link is
 replaced itself, by a file of the mode of the file it named, which is left untouched.
 
-The exit status says why a run failed:
+An input is opened as you named it, every symbolic link on its path followed, and read only when what
+it opens is a regular file, decided on the opened file itself: a directory, a FIFO or a device named as
+the input is refused at once. Standard input, `-`, may be a pipe.
+
+The exit status says why a run failed. The tool's own failures exit in a band of their own, 125 to
+127, as docker's do, so that the codes below it can be a guest program's once `run` runs WASI
+commands; a trap exits with 3 until then:
 
 | Status | Refusal |
 | --- | --- |
 | 0 | none: the output was written |
-| 2 | the command line is wrong |
-| 2 | the output names the input |
-| 2 | a binary would be written to a terminal |
-| 2 | the input cannot be read |
-| 2 | the output cannot be written |
-| 2 | the host ran out of memory |
-| 3 | the tool failed unexpectedly |
-| 1 | the input is too large |
-| 1 | the text is malformed |
-| 1 | the binary is malformed |
-| 1 | the module is invalid |
-| 1 | the module's text would be too large |
-| 1 | a page size the text format cannot say |
-| 1 | the engine cannot run the module |
+| 125 | the command line is wrong |
+| 125 | the output names the input |
+| 125 | a binary would be written to a terminal |
+| 125 | the input cannot be read |
+| 125 | the output cannot be written |
+| 125 | the host ran out of memory |
+| 125 | the tool failed unexpectedly |
+| 126 | the input is too large |
+| 126 | the text is malformed |
+| 126 | the binary is malformed |
+| 126 | the module is invalid |
+| 126 | the module's text would be too large |
+| 126 | a page size the text format cannot say |
+| 126 | the engine cannot run the module |
+| 127 | the input does not exist |
+| 3 | the guest trapped |
 
 ### Inspecting the generated code
 
