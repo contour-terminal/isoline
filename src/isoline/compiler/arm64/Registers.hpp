@@ -14,9 +14,9 @@
 // registers, never allocated; x18 is reserved on every ABI; x27 = InstanceContext*, x28 = ExecutionState*,
 // x29 the frame pointer, x30 the link register. FloatRegisterTable does the same for v0–v31, all of which
 // the allocator assigns as scalars. Everything else is derived from the two tables: the allocation orders,
-// and the set both conventions preserve. The two ConventionRows are the internal convention between compiled
-// Wasm functions and AAPCS64, the one host convention of every arm64 ABI (P6 Decision "Calling conventions
-// are rows"), which the runtime stubs and the entry trampoline use.
+// and the set both conventions preserve. The three ConventionRows are the internal convention between
+// compiled Wasm functions, AAPCS64, the one host convention of every arm64 ABI (P6 Decision "Calling
+// conventions are rows"), which the runtime stubs and the entry trampoline use, and a poll's Safepoint.
 
 #include <core/Assert.hpp>
 
@@ -504,7 +504,21 @@ inline constexpr auto FloatResults = std::to_array<machine::PhysicalRegister>({
     physical(FloatRegister::V1),
 });
 
-/// arm64's conventions, WasmInternal then Aapcs64.
+/// What a poll preserves (machine::Convention::Safepoint): every register the allocator assigns, and what
+/// AAPCS64 preserves besides. Its fast path needs no scratch register beyond x16 and x17, which are never
+/// allocated, so a poll clobbers nothing a loop keeps a value in: its slow path keeps every allocatable
+/// register the host call would clobber (pollKeptRegisters()).
+inline constexpr auto SafepointCalleeSaved = [] {
+    auto saved = Aapcs64CalleeSaved;
+    for (auto const& row: GeneralRegisterTable)
+        if (row.role == RegisterRole::Allocatable)
+            saved = saved.with(physical(row.reg));
+    for (auto const& row: FloatRegisterTable)
+        saved = saved.with(physical(row.reg));
+    return saved;
+}();
+
+/// arm64's conventions, WasmInternal, Aapcs64, then Safepoint.
 ///
 /// WasmInternal, between compiled Wasm functions: AAPCS64's argument and result registers, value by value,
 /// the results past x0, x1 / v0, v1 in the caller's area, whose pointer is passed in x8 (AAPCS64's indirect
@@ -515,7 +529,10 @@ inline constexpr auto FloatResults = std::to_array<machine::PhysicalRegister>({
 /// stub's StubResult), a larger aggregate through a pointer in x8, not given back. x18 is reserved
 /// everywhere, and the host-call boundary takes no stack, variadic or narrow arguments, so the three ABIs
 /// differ in nothing this row describes.
-inline constexpr auto ConventionRows = std::array<machine::ConventionRow, 2> { {
+///
+/// Safepoint, a poll's call out of line: no arguments or results, every allocatable register preserved
+/// (SafepointCalleeSaved).
+inline constexpr auto ConventionRows = std::array<machine::ConventionRow, 3> { {
     {
         .convention = machine::Convention::WasmInternal,
         .integerArguments = IntegerArguments,
@@ -548,12 +565,29 @@ inline constexpr auto ConventionRows = std::array<machine::ConventionRow, 2> { {
         .resultAreaPointer = physical(GeneralRegister::X8),
         .pointerReturned = machine::PointerReturned::No,
     },
+    {
+        .convention = machine::Convention::Safepoint,
+        .integerArguments = {},
+        .floatArguments = {},
+        .integerResults = {},
+        .floatResults = {},
+        .calleeSaved = SafepointCalleeSaved,
+        .slots = machine::ArgumentSlots::Independent,
+        .shadowSpaceBytes = 0,
+        .stackSlotBytes = 8,
+        .stackAlignment = 16,
+        .aggregateResults = machine::AggregateResults::SplitAcrossRegisters,
+        .aggregateRegisterBytes = 0,
+        .resultAreaPointer = std::nullopt,
+        .pointerReturned = machine::PointerReturned::No,
+    },
 } };
 
 static_assert(
     [] {
-        if (ConventionRows.size() != 2 || ConventionRows[0].convention != machine::Convention::WasmInternal
-            || ConventionRows[1].convention != machine::Convention::Aapcs64)
+        if (ConventionRows.size() != 3 || ConventionRows[0].convention != machine::Convention::WasmInternal
+            || ConventionRows[1].convention != machine::Convention::Aapcs64
+            || ConventionRows[2].convention != machine::Convention::Safepoint)
             return false;
         // Every convention preserves the pinned registers: a call never changes a context register or the
         // frame pointer.
@@ -565,10 +599,11 @@ static_assert(
                     return false;
         return true;
     }(),
-    "ConventionRows must hold WasmInternal, then Aapcs64, each preserving the pinned registers");
+    "ConventionRows must hold WasmInternal, Aapcs64, then Safepoint, each preserving the pinned registers");
 
 /// arm64's row of @p convention.
-/// @param convention WasmInternal or Aapcs64 (Require: another architecture's, such as SystemV, has no row
+/// @param convention WasmInternal, Aapcs64 or Safepoint (Require: another architecture's, such as SystemV,
+/// has no row
 ///                   here).
 /// @return Its row.
 [[nodiscard]] machine::ConventionRow const& conventionRow(machine::Convention convention) noexcept;

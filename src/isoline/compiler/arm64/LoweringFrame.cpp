@@ -192,6 +192,25 @@ namespace
                + internal.floatArguments.size();
     }
 
+    /// Visits the registers a poll's slow path keeps (pollKeptRegisters()): every allocatable register the
+    /// host call clobbers that the Safepoint convention preserves, General then Float.
+    template <typename Visit>
+    constexpr void forEachPollKept(Visit const& visit)
+    {
+        machine::forEachCallerSaved(
+            pseudoRows::Host, AllocatableGeneral, AllocatableFloat, [&](PhysicalRegister reg) {
+                if (pseudoRows::Safepoint.calleeSaved.contains(reg))
+                    visit(reg);
+            });
+    }
+
+    /// A poll's slow path's save area (pollPathBytes()): a word per kept register, rounded to 16.
+    inline constexpr auto PollPathBytes = [] {
+        auto words = uint64_t { 0 };
+        forEachPollKept([&](PhysicalRegister /*reg*/) { ++words; });
+        return ((8 * words) + 15) / 16 * 16;
+    }();
+
     /// The entry slow path's save area: the frame record and the kept registers, rounded to 16.
     [[nodiscard]] constexpr uint64_t entrySaveBytes() noexcept
     {
@@ -231,7 +250,7 @@ void transferSaves(IAssembler& assembler,
         auto const& forms = saveFormsOf(first.reg.registerClass);
         auto const paired = index + 1 < saves.size()
                             && saves[index + 1].reg.registerClass == first.reg.registerClass
-                            && saves[index + 1].offset == first.offset + WordBytes && first.offset > 0;
+                            && saves[index + 1].offset == first.offset + WordBytes;
         if (paired)
         {
             emit(assembler,
@@ -269,6 +288,18 @@ FrameShape frameShapeOf(machine::FrameLayout const& frame, std::pmr::memory_reso
 uint64_t entryPathBytes() noexcept
 {
     return entrySaveBytes();
+}
+
+std::pmr::vector<PhysicalRegister> pollKeptRegisters(std::pmr::memory_resource& memory)
+{
+    auto kept = std::pmr::vector<PhysicalRegister> { &memory };
+    forEachPollKept([&](PhysicalRegister reg) { kept.push_back(reg); });
+    return kept;
+}
+
+uint64_t pollPathBytes() noexcept
+{
+    return PollPathBytes;
 }
 
 // --- Stubs and Refs -------------------------------------------------------------------------------------
@@ -629,10 +660,28 @@ void FunctionLowering::pollSlowPath(IAssembler& assembler, OutOfLinePath const& 
 {
     auto const operands = _function->operands(path.instruction);
     auto const site = immediateOf(operands[path.reg ? 1 : 0]);
+    // The poll clobbers nothing (the Safepoint convention): every allocatable register the host call would
+    // clobber is kept below the frame around it, in pairs. A failed status leaves for the pending exit, which
+    // restores sp from the frame pointer.
+    auto const kept = pollKeptRegisters(*_memory);
+    auto saves = std::pmr::vector<SavedRegister> { _memory };
+    for (auto const [index, kept_]: core::views::enumerate(kept))
+        saves.push_back(SavedRegister { .reg = kept_, .offset = WordBytes * static_cast<int64_t>(index) });
+    auto const bytes = pollPathBytes();
     assembler.bind(path.label);
     if (path.reg)
         emit(assembler, Mnemonic::StrX, { operandOf(*path.reg), stateAt(ExecutionStateField::StepsLeft) });
+    allocateStack(assembler, bytes, *_memory);
+    transferSaves(assembler, saves, GeneralRegister::StackPointer, SaveTransfer::Save);
     callStubNow(assembler, RuntimeStub::PollSlow, site, pendingExit(assembler), *_memory);
+    transferSaves(assembler, saves, GeneralRegister::StackPointer, SaveTransfer::Restore);
+    emit(assembler,
+         Mnemonic::AddImmediateX,
+         { reg(GeneralRegister::StackPointer),
+           reg(GeneralRegister::StackPointer),
+           immediate(static_cast<int64_t>(bytes)),
+           immediate(0) });
+    // After the restore: the countdown the stub left, not the one kept.
     if (path.reg)
         emit(assembler, Mnemonic::LdrX, { operandOf(*path.reg), stateAt(ExecutionStateField::StepsLeft) });
     branch(assembler, Mnemonic::B, { label() }, path.resume);

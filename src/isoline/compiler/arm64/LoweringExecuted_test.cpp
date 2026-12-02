@@ -52,6 +52,7 @@
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/testing/PollCounter.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
@@ -575,6 +576,47 @@ TEST_CASE("Arm64Executed.interruptStopsLoops")
         CHECK(trapOf(called) == TrapCode::Interrupted);
         CHECK(elapsed < std::chrono::seconds { 1 });
     }
+}
+
+TEST_CASE("Arm64Executed.loopValuesSurviveEverySlowPoll")
+{
+    // Twelve i64 and six f64 values carried around a loop: more than AAPCS64 preserves, so the allocator
+    // keeps some in the registers the host call clobbers. Observed, every poll takes PollSlow, whose slow
+    // path must keep them all (the Safepoint convention): the loop ends with what it ends with unobserved.
+    constexpr auto Integers = 12;
+    constexpr auto Floats = 6;
+    auto locals = std::string {};
+    auto step = std::string {};
+    auto sum = std::string { "(local.get 1)" };
+    for (auto const index: std::views::iota(1, Integers + 1))
+    {
+        locals += " i64";
+        step += std::format(
+            " (local.set {0} (i64.add (i64.mul (local.get {0}) (i64.const 3)) (i64.const {0})))", index);
+        if (index != 1)
+            sum = std::format("(i64.xor (i64.rotl {} (i64.const 7)) (local.get {}))", sum, index);
+    }
+    for (auto const index: std::views::iota(Integers + 1, Integers + Floats + 1))
+    {
+        locals += " f64";
+        step += std::format(
+            " (local.set {0} (f64.add (f64.mul (local.get {0}) (f64.const 0.5)) (f64.const {0})))", index);
+        sum = std::format(
+            "(i64.add {} (i64.trunc_f64_s (f64.mul (local.get {}) (f64.const 1000))))", sum, index);
+    }
+    auto const wat = std::format("(module (func (param i32) (result i64) (local{})"
+                                 " (loop $l{} (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))"
+                                 " {}))",
+                                 locals,
+                                 step,
+                                 sum);
+    auto const arguments = std::vector<Value> { I32 { 100 } };
+    auto const unobserved = compiled(wat)->call(0, arguments);
+    REQUIRE(unobserved.has_value());
+    auto polls = isoline::runtime::testing::PollCounter {};
+    auto const observed = compiled(wat, InstanceOptions { .observer = &polls })->call(0, arguments);
+    CHECK(observed == unobserved);
+    CHECK(polls.count(isoline::runtime::PollSite::LoopBackEdge) >= 100);
 }
 
 namespace

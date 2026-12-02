@@ -207,6 +207,19 @@ void transferSlot(IAssembler& assembler,
 /// With the stub's own budget it must fit StubReserveBytes, which every caller's native check keeps free.
 [[nodiscard]] uint64_t entryPathBytes() noexcept;
 
+/// The registers a poll's slow path keeps around its host call: every allocatable register the host
+/// convention clobbers, which the Safepoint convention preserves (x0–x15, then v0–v7 and v16–v31), General
+/// then Float, each in its allocation order.
+/// @param memory What the list allocates from.
+/// @return The registers.
+[[nodiscard]] std::pmr::vector<machine::PhysicalRegister> pollKeptRegisters(
+    std::pmr::memory_resource& memory);
+
+/// The stack a poll's slow path takes below its function's frame: a word per pollKeptRegisters() register,
+/// rounded to 16. With the stub's own budget it must fit StubReserveBytes, which every native check keeps
+/// free below its frame.
+[[nodiscard]] uint64_t pollPathBytes() noexcept;
+
 /// What the lowering of a pseudo-instruction emits around its pseudo-instruction, and what it defers: a
 /// function's encode-time emitter over one IAssembler at a time. Constructed per function; the layout's
 /// passes and the encoder each run beginBody() before the body, so that what one pass deferred is not

@@ -350,12 +350,13 @@ inline constexpr auto DispatchRowRegister = physical(GeneralRegister::X9);
 /// @copydoc DispatchRowRegister
 inline constexpr auto DispatchAddressRegister = physical(GeneralRegister::X10);
 
-/// The pseudo-instructions' operand rows: arm64's two conventions are one AAPCS64 register file, so a Wasm
-/// call, a stub and a poll clobber the same registers.
+/// The pseudo-instructions' operand rows: arm64's internal and host conventions are one AAPCS64 register
+/// file, so a Wasm call and a stub clobber the same registers; a poll clobbers none (Safepoint).
 namespace pseudoRows
 {
-    inline constexpr auto& Internal = ConventionRows[0]; ///< WasmInternal.
-    inline constexpr auto& Host = ConventionRows[1];     ///< Aapcs64.
+    inline constexpr auto& Internal = ConventionRows[0];  ///< WasmInternal.
+    inline constexpr auto& Host = ConventionRows[1];      ///< Aapcs64.
+    inline constexpr auto& Safepoint = ConventionRows[2]; ///< A poll's.
 
     /// A Wasm call's layout after @p lead leading operands: every argument register, x8, the clobbers, every
     /// result register.
@@ -375,9 +376,9 @@ namespace pseudoRows
                                                     .arguments = Host.integerArguments.size(),
                                                     .resultPointer = 0,
                                                     .results = Host.integerResults.size() };
-    /// Poll's: its countdown and site, the host's clobbers.
+    /// Poll's: its countdown and site, the Safepoint's clobbers.
     inline constexpr auto PollLayout = CallLayout { .lead = 2 };
-    /// PollStored's: its site, the host's clobbers.
+    /// PollStored's: its site, the Safepoint's clobbers.
     inline constexpr auto PollStoredLayout = CallLayout { .lead = 1 };
 
     using machine::OperandRole;
@@ -389,9 +390,9 @@ namespace pseudoRows
     inline constexpr auto LoadIncomingFloat =
         std::to_array({ detail::ofClass(OperandRole::Def, machine::RegisterClass::Float), detail::NotRead });
     inline constexpr auto Poll = detail::callRows<PollLayout.size()>(
-        PollLayout, std::array { detail::general(OperandRole::UseDef), detail::NotRead }, Host);
-    inline constexpr auto PollStored =
-        detail::callRows<PollStoredLayout.size()>(PollStoredLayout, std::array { detail::NotRead }, Host);
+        PollLayout, std::array { detail::general(OperandRole::UseDef), detail::NotRead }, Safepoint);
+    inline constexpr auto PollStored = detail::callRows<PollStoredLayout.size()>(
+        PollStoredLayout, std::array { detail::NotRead }, Safepoint);
     inline constexpr auto TrapIf = std::to_array({ detail::NotRead, detail::NotRead });
     inline constexpr auto TrapIfSubject =
         std::to_array({ detail::NotRead, detail::NotRead, detail::general(OperandRole::Use) });

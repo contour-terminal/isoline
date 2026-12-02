@@ -240,6 +240,21 @@ TEST_CASE("Arm64Registers.pinnedRegistersAreCalleeSaved")
     CHECK(clobbersOf(conventionRow(Convention::Aapcs64)) == clobbered);
 }
 
+TEST_CASE("Arm64Registers.pollClobbersNothing")
+{
+    // A poll's fast path needs x16 and x17 alone, which are never allocated, and its slow path keeps every
+    // allocatable register the host call clobbers: the Safepoint convention preserves them all, with the
+    // pinned registers and the frame pointer, and passes nothing.
+    auto const& row = conventionRow(Convention::Safepoint);
+    CHECK(row.convention == Convention::Safepoint);
+    CHECK(clobbersOf(row).empty());
+    CHECK(registersNamedBy(row).empty());
+    for (auto const reg: { GeneralRegister::X27, GeneralRegister::X28, GeneralRegister::FramePointer })
+        CHECK(row.calleeSaved.contains(physical(reg)));
+    for (auto const reg: { GeneralRegister::X16, GeneralRegister::X17, GeneralRegister::X18 })
+        CHECK_FALSE(row.calleeSaved.contains(physical(reg)));
+}
+
 TEST_CASE("Arm64Registers.derivationsAtRunTime")
 {
     // The derivations the tables' constants are built with, at run time, on a copy of the tables: they agree
