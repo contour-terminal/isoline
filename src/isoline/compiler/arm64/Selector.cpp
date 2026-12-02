@@ -2034,8 +2034,10 @@ namespace
                     pollOperands.push_back(_writer.useDef(*steps));
                 }
                 pollOperands.push_back(immediate(static_cast<int64_t>(immediatesOf(index)[0])));
+                // Its slow path keeps what the host call would clobber (pollSlowPath()): a loop's values
+                // stay in their registers across the poll.
                 pollOperands.emplace_back(
-                    machine::ClobberOperand { .convention = pseudoRows::Host.convention });
+                    machine::ClobberOperand { .convention = pseudoRows::Safepoint.convention });
                 auto const poll = _writer.append(
                     emitter.kind == EmitterKind::Poll ? Pseudo::Poll : Pseudo::PollStored, pollOperands);
                 _machine.addCallSite(poll, stubOutgoingBytes(1, _memory));

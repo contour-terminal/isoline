@@ -181,7 +181,7 @@ ISOLINE_KEYED_TABLE(compiler::arm64::IntegerArguments, "a register list in argum
 ISOLINE_KEYED_TABLE(compiler::arm64::FloatArguments, "a register list in argument order: a PhysicalRegister starts with its RegisterClass, which neither indexes nor keys it")
 ISOLINE_KEYED_TABLE(compiler::arm64::IntegerResults, "a register list in result order: a PhysicalRegister starts with its RegisterClass, which neither indexes nor keys it")
 ISOLINE_KEYED_TABLE(compiler::arm64::FloatResults, "a register list in result order: a PhysicalRegister starts with its RegisterClass, which neither indexes nor keys it")
-ISOLINE_KEYED_TABLE(compiler::arm64::ConventionRows, "arm64's two conventions, WasmInternal and Aapcs64, of the one AAPCS64 register file")
+ISOLINE_KEYED_TABLE(compiler::arm64::ConventionRows, "arm64's three conventions, WasmInternal, Aapcs64 and a poll's Safepoint, of the one AAPCS64 register file")
 ISOLINE_ENUM_TABLE(compiler::arm64::EncodingTable, compiler::arm64::LastMnemonic, compiler::arm64::EncodingRow::mnemonic)
 ISOLINE_ENUM_TABLE(compiler::arm64::SynthesisMnemonicTable, compiler::arm64::SynthesisOperation::OrrImmediate, compiler::arm64::SynthesisMnemonicRow::operation)
 ISOLINE_ENUM_TABLE(compiler::arm64::SlotKindTable, compiler::arm64::OperandRole::Memory, compiler::arm64::SlotKindRow::role)

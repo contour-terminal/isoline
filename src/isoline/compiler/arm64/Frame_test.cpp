@@ -13,6 +13,7 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <memory_resource>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -203,6 +204,33 @@ TEST_CASE("Arm64Lowering.pollTestsBeforeDecrement")
         CHECK(function.rows[0] == Mnemonic::Paciasp);
         CHECK(function.hasAt(1, entry));
     }
+}
+
+TEST_CASE("Arm64Lowering.pollSlowPathKeepsWhatTheHostClobbers")
+{
+    // A poll clobbers nothing (the Safepoint convention): its slow path stores the countdown, takes 320 bytes
+    // below the frame, keeps x0–x15 and the 24 Float registers AAPCS64 clobbers there in pairs around the
+    // stub's call, gives the bytes back and reloads the countdown the stub left.
+    auto const code = compiled("(module (func (loop $l (br $l))))");
+    auto const function = functionOf(code, 0);
+    INFO(function.text());
+    auto save = std::vector<Mnemonic> { Mnemonic::StrX, Mnemonic::SubImmediateX };
+    save.insert(save.end(), 8, Mnemonic::StpX);
+    save.insert(save.end(), 12, Mnemonic::StpD);
+    auto const saved = function.find(save);
+    REQUIRE(saved.has_value());
+    CHECK(registerAt(function.words[*saved + 1], 0) == 31);
+    CHECK(((function.words[*saved + 1] >> 10) & 0xFFF) == 320);
+    auto restore = std::vector<Mnemonic> {};
+    restore.insert(restore.end(), 8, Mnemonic::LdpX);
+    restore.insert(restore.end(), 12, Mnemonic::LdpD);
+    restore.insert(restore.end(), { Mnemonic::AddImmediateX, Mnemonic::LdrX, Mnemonic::B });
+    auto const restored = function.find(restore);
+    REQUIRE(restored.has_value());
+    CHECK(*restored > *saved);
+    auto const give = function.words[*restored + 20];
+    CHECK(registerAt(give, 0) == 31);
+    CHECK(((give >> 10) & 0xFFF) == 320);
 }
 
 TEST_CASE("Arm64Lowering.enterFrameChecksBeforeAllocating")
@@ -510,6 +538,14 @@ TEST_CASE("Arm64Frame.overheadWithinTheRule")
           <= isoline::compiler::machine::StubReserveBytes);
     CHECK(isoline::compiler::arm64::entryPathBytes() <= 2'560);
     CHECK(isoline::compiler::arm64::entryPathBytes() % 16 == 0);
+    // A poll's slow path below the frame: a word per register the host call clobbers (x0–x15, v0–v7 and
+    // v16–v31), with the stub's own stack within the reserve.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    CHECK(isoline::compiler::arm64::pollKeptRegisters(memory).size() == 40);
+    CHECK(isoline::compiler::arm64::pollPathBytes() == 320);
+    CHECK(isoline::compiler::arm64::pollPathBytes()
+              + isoline::compiler::machine::stubStackBudgetBytes(Architecture::Arm64)
+          <= isoline::compiler::machine::StubReserveBytes);
 }
 
 TEST_CASE("Arm64Frame.oddSaveInsideTheSaveArea")

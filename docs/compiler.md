@@ -44,7 +44,7 @@ an operation, a pattern or an encoding is adding a row:
 | Passes | `PassTable` |
 | Compiler feature support | `CompilerFeatureTable` |
 | Compile weights per instruction class | `CompileWeights` |
-| Calling conventions | `ConventionRow`s: `WasmInternal`, `SystemV`, `Windows64`, `Safepoint` |
+| Calling conventions | `ConventionRow`s: x86-64's `WasmInternal`, `SystemV`, `Windows64`, `Safepoint`; arm64's `WasmInternal`, `Aapcs64`, `Safepoint` |
 | Frame rule | `ITarget::frameRule()`; x86-64's `X64FrameRule` |
 | Instruction selection | `x86_64/Selector.hpp`'s selection table |
 | Encodings | `x86_64/Encodings.def` |
