@@ -97,8 +97,9 @@ struct StatTimes
 /// only a lease on a regular file makes it answer. Where the system has leases (Linux), the name is
 /// opened as a path handle, checked by that handle to be a regular file, and reopened through it
 /// with @p flags, waiting for the lease to be broken: whatever was renamed over the name between
-/// the two opens, a FIFO is never opened blocking. Elsewhere the answer is `WouldBlock`.
-/// @param directory The directory @p name is in.
+/// the two opens, a FIFO is never opened blocking. The path handle follows a final link unless
+/// @p flags carry `O_NOFOLLOW`. Elsewhere the answer is `WouldBlock`.
+/// @param directory The directory @p name is in, or `AT_FDCWD` for a host path.
 /// @param name The name.
 /// @param flags The open's flags, without `O_NONBLOCK`.
 /// @return The handle; `WouldBlock` where @p name no longer names a regular file or the system
@@ -168,5 +169,16 @@ struct StatTimes
 /// @param mode The mode it was created with.
 /// @return Nothing, or what refused the change.
 [[nodiscard]] CORE_FS_API FsResult<void> stripInheritedAcl(int handle, ::mode_t mode);
+
+/// Moves @p from beneath @p fromDirectory to @p to beneath @p toDirectory, refusing an existing
+/// target where the system can: Linux's `renameat2(RENAME_NOREPLACE)`, Apple's
+/// `renameatx_np(RENAME_EXCL)`. Unlike a plain `renameat`, it never replaces an empty directory, so
+/// nothing stands under @p to before the move.
+/// @return 0; -1 with `errno` set: `EEXIST` where @p to exists, `ENOTSUP` or `EINVAL` where the
+///         system or the file system has no such rename (FreeBSD, an old kernel), and nothing moved.
+[[nodiscard]] CORE_FS_API int renameNoReplace(int fromDirectory,
+                                              char const* from,
+                                              int toDirectory,
+                                              char const* to) noexcept;
 
 } // namespace core::fs::detail

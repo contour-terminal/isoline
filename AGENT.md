@@ -250,9 +250,9 @@ offline `ctest` need none of them.
 - `scripts/` — the tooling around the build (tool pins, spec-test import, coverage ratchet, README
   badges, the C++ module export lint).
 - `vendor/core-cpp/` — [core-cpp](https://github.com/contour-terminal/core-cpp), the shared C++23
-  foundation of the Contour Terminal projects, as a verbatim copy of tag v0.24.0 (the tag Contour
-  vendors; the two move in lockstep). When a parent project already defines `core::base`, Isoline
-  uses the parent's core-cpp instead.
+  foundation of the Contour Terminal projects, as a verbatim copy of tag v0.25.1 (Contour vendors
+  core-cpp too, and follows on its next re-vendor). When a parent project already defines
+  `core::base`, Isoline uses the parent's core-cpp instead.
 
 **Never edit `vendor/core-cpp`.** It is checked byte for byte against its `MANIFEST`:
 
