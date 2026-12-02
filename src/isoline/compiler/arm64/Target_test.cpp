@@ -2,9 +2,12 @@
 // Arm64Target: what it serves, its rows, its code limit, and that it compiles a module for every arm64 ABI on
 // any host (P6 Task 9).
 
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
@@ -16,6 +19,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <isoline/Features.hpp>
@@ -35,6 +39,7 @@
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/testing/AllocationArena.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/execution/testing/EnvironmentNumber.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
@@ -347,10 +352,18 @@ TEST_CASE("Arm64Target.compilesForEveryAbi")
     CHECK(codes[0].size() > codes[1].size());
 }
 
-TEST_CASE("Arm64Guests.compileUnderEveryAbiAndMode")
+TEST_CASE("Arm64Target.compilesEveryGuestUnderEveryAbiAndMode")
 {
     // The benchmark guests are real programs the spec suite's modules are not: each compiles for arm64 under
     // every ABI row and mode, on every host, or is refused for a feature the backend defers (SIMD).
+    // Under a sanitizer each of the three JavaScript engines' 1 MiB guests takes minutes a compile, so the
+    // compiles (guest by guest, ABI by ABI, mode by mode) are dealt round-robin into ISOLINE_TEST_PARTS parts
+    // and this run compiles part ISOLINE_TEST_PART, every compile when they are unset: CMake runs the parts
+    // as the entries isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.<part> side by side
+    // (isolineTestAreaCases), the large guests' compiles spread over all of them.
+    auto const parts = isoline::execution::testing::numberFromEnvironment("ISOLINE_TEST_PARTS", 1);
+    auto const part = isoline::execution::testing::numberFromEnvironment("ISOLINE_TEST_PART", 0);
+    REQUIRE(part < parts);
     auto const directory = std::filesystem::path { ISOLINE_SOURCE_DIR } / "benchmarks" / "guests";
     auto guests = std::vector<std::filesystem::path> {};
     for (auto const& entry: std::filesystem::directory_iterator { directory })
@@ -358,8 +371,19 @@ TEST_CASE("Arm64Guests.compileUnderEveryAbiAndMode")
             guests.push_back(entry.path());
     std::ranges::sort(guests);
     REQUIRE(guests.size() > 20);
-    for (auto const& guest: guests)
+    constexpr auto Abis = std::to_array({ OperatingSystemAbi::SystemV, OperatingSystemAbi::Apple });
+    constexpr auto Modes = std::to_array(
+        { isoline::runtime::ExecutionMode::Production, isoline::runtime::ExecutionMode::Deterministic });
+    constexpr auto CompilesPerGuest = uint64_t { Abis.size() * Modes.size() };
+    auto compiled = uint64_t { 0 };
+    for (auto const [guestIndex, guest]: core::views::enumerate(guests))
     {
+        auto const first = static_cast<uint64_t>(guestIndex) * CompilesPerGuest;
+        auto const isOurs = [&](uint64_t compile) {
+            return (first + compile) % parts == part;
+        };
+        if (std::ranges::none_of(std::views::iota(uint64_t { 0 }, CompilesPerGuest), isOurs))
+            continue;
         INFO(guest.filename().string());
         // Read by size, not through an istreambuf_iterator, which GCC 14's -Wnull-dereference flags.
         auto text = std::string(static_cast<std::size_t>(std::filesystem::file_size(guest)), '\0');
@@ -369,21 +393,26 @@ TEST_CASE("Arm64Guests.compileUnderEveryAbiAndMode")
         auto const module = isoline::validate::ValidatedModule::load(
             std::as_bytes(std::span { text }), isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
         REQUIRE(module.has_value());
-        for (auto const abi: { OperatingSystemAbi::SystemV, OperatingSystemAbi::Apple })
-            for (auto const mode: { isoline::runtime::ExecutionMode::Production,
-                                    isoline::runtime::ExecutionMode::Deterministic })
+        for (auto const [abiIndex, abi]: core::views::enumerate(Abis))
+            for (auto const [modeIndex, mode]: core::views::enumerate(Modes))
             {
+                if (!isOurs((static_cast<uint64_t>(abiIndex) * Modes.size())
+                            + static_cast<uint64_t>(modeIndex)))
+                    continue;
                 INFO(std::format("abi {}, mode {}", std::to_underlying(abi), std::to_underlying(mode)));
                 auto config = isoline::execution::testing::configFor(Architecture::Arm64, mode, {});
                 config.target.abi = abi;
-                auto const compiled = isoline::execution::testing::compileModule(**module, config);
-                if (!compiled)
+                auto const code = isoline::execution::testing::compileModule(**module, config);
+                ++compiled;
+                if (!code)
                 {
-                    INFO(std::format("refused {}", std::to_underlying(compiled.error().code)));
-                    CHECK(compiled.error().code == CompileErrorCode::UnsupportedFeature);
+                    INFO(std::format("refused {}", std::to_underlying(code.error().code)));
+                    CHECK(code.error().code == CompileErrorCode::UnsupportedFeature);
                 }
             }
     }
+    // Each part compiles its share: every compile is some part's.
+    CHECK(compiled == ((guests.size() * CompilesPerGuest) + parts - 1 - part) / parts);
 }
 
 TEST_CASE("Arm64Target.relaxesBranchesPastTheShortReach")

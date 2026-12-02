@@ -29,9 +29,9 @@
 #include "Observation.hpp"
 #include "ProcessRunner.hpp"
 #include "WasmtimeOracle.hpp"
-#include "testing/EnvironmentNumber.hpp"
 #include "testing/RecordedRunner.hpp"
 #include "testing/ScratchDirectory.hpp"
+#include <isoline/execution/testing/EnvironmentNumber.hpp>
 #include <isoline/numerics/Float.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
@@ -337,12 +337,12 @@ TEST_CASE("CorpusReplay.everyCorpusModuleAgrees", "[differential]")
     // wasm-tools smith's modules: any NaN.
     auto const all = corpusModules(directory, ModuleNans::Arbitrary);
     REQUIRE_FALSE(all.empty());
-    auto const shards = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SHARDS", 1);
-    auto const shard = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SHARD", 0);
+    auto const shards = isoline::execution::testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SHARDS", 1);
+    auto const shard = isoline::execution::testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SHARD", 0);
     REQUIRE(shard < shards);
     auto const modules = shardOf(all, shard, shards);
-    auto const scope =
-        ReplayScope { .sample = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SAMPLE", 1) };
+    auto const scope = ReplayScope { .sample = isoline::execution::testing::numberFromEnvironment(
+                                         "ISOLINE_DIFFERENTIAL_SAMPLE", 1) };
 
     // Wasmtime, where ISOLINE_WASMTIME names it: set and empty is a failed fetch, never a skipped oracle.
     auto const wasmtime = core::LiveEnvironment {}.get("ISOLINE_WASMTIME");
@@ -407,8 +407,8 @@ TEST_CASE("CorpusReplay.everyShardTogetherAgrees", "[differential]")
     auto const directory = agreesDirectory();
     if (!directory)
         SKIP("no ISOLINE_DIFFERENTIAL_AGREES: outside the corpus replay's ctest entries");
-    auto const shards = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SHARDS", 1);
-    auto const sample = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SAMPLE", 1);
+    auto const shards = isoline::execution::testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SHARDS", 1);
+    auto const sample = isoline::execution::testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SAMPLE", 1);
     auto missing = std::vector<uint64_t> {};
     auto agreed = uint64_t { 0 };
     auto sampled = uint64_t { 0 };

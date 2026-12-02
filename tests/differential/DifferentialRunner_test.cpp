@@ -28,7 +28,6 @@
 #include "Observation.hpp"
 #include "Reach.hpp"
 #include "RecordingHost.hpp"
-#include "testing/EnvironmentNumber.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/HostTarget.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
@@ -46,6 +45,7 @@
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/RuntimeStubs.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/execution/testing/EnvironmentNumber.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/numerics/CanonicalNan.hpp>
 #include <isoline/platform/FaultInterception.hpp>
@@ -375,10 +375,10 @@ struct EntryPart
 [[nodiscard]] EntryPart thisEntrysPart()
 {
     auto const entry = EntryPart {
-        .part = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SPEC_PART", 0),
-        .parts = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SPEC_PARTS", 1),
-        .scope =
-            ReplayScope { .sample = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SPEC_SAMPLE", 1) },
+        .part = isoline::execution::testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SPEC_PART", 0),
+        .parts = isoline::execution::testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SPEC_PARTS", 1),
+        .scope = ReplayScope { .sample = isoline::execution::testing::numberFromEnvironment(
+                                   "ISOLINE_DIFFERENTIAL_SPEC_SAMPLE", 1) },
     };
     REQUIRE(entry.part < entry.parts);
     return entry;

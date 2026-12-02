@@ -46,6 +46,7 @@
 #include <isoline/compiler/x86_64/Selector.hpp>
 #include <isoline/compiler/x86_64/testing/TableTarget.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/testing/EnvironmentNumber.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/Lowering.hpp>
@@ -59,7 +60,6 @@
 #include <isoline/runtime/Value.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 #include <isoline/validate/ValidationError.hpp>
-#include <testing/EnvironmentNumber.hpp>
 
 using namespace isoline;
 using isoline::fuzz::generateModule;
@@ -1063,8 +1063,8 @@ TEST_CASE("Differential.guardOutOfBoundsAgrees", "[guardpages]")
     if (!differential::hasCompiledEngine())
         SKIP("this host runs no compiled code");
     constexpr auto Seeds = uint32_t { 1'000 };
-    auto const shards = differential::testing::numberFromEnvironment("ISOLINE_GUARD_SEED_SHARDS", 1);
-    auto const shard = differential::testing::numberFromEnvironment("ISOLINE_GUARD_SEED_SHARD", 0);
+    auto const shards = execution::testing::numberFromEnvironment("ISOLINE_GUARD_SEED_SHARDS", 1);
+    auto const shard = execution::testing::numberFromEnvironment("ISOLINE_GUARD_SEED_SHARD", 0);
     REQUIRE(shard < shards);
     auto const isInShard = [&](uint32_t index) {
         return index % shards == shard;

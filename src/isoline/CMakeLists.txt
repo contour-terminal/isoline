@@ -596,7 +596,6 @@ if(ISOLINE_TESTING)
         "Arm64EncodingSamples"
         "Arm64Executed|600"
         "Arm64Frame|300"
-        "Arm64Guests|900"
         "Arm64Hardening"
         "Arm64Hostile"
         "Arm64Instructions"
@@ -759,28 +758,49 @@ if(ISOLINE_TESTING)
         "Views"
         "WindowsUnwind")
     # The cases of an area that run an entry each, side by side, as the compiler's hostile cases do: a row is
-    # the area, the case's name past the area's dot, and the entry's TIMEOUT in seconds. Each runs as
-    # isoline_test.<area>.<case>; the area's own entry runs its other cases. The cancellation sweeps, one per
+    # the area, the case's name past the area's dot, the entry's TIMEOUT in seconds, and, for a case that
+    # splits its own work, how many parts it runs in. Each runs as isoline_test.<area>.<case>, a split one as
+    # isoline_test.<area>.<case>.<part> with ISOLINE_TEST_PART and ISOLINE_TEST_PARTS set (the case reads
+    # them, execution/testing/EnvironmentNumber.hpp); the area's own entry runs its other cases. The cancellation sweeps, one per
     # phase, the passes' included, each compile a shape again for every question it stops at: under ASan on a
     # loaded 32-core host the verifier's took 30 s, selection's 15 s and encoding's 200 s; allocation's, which
-    # divides its large shapes (AllocationDivisor), 38 s.
+    # divides its large shapes (AllocationDivisor), 38 s. The arm64 compiles of the benchmark guests, every guest
+    # under two ABIs and two modes, sum to some 900 s under ASan, almost all of it the twelve of the three 1 MiB
+    # JavaScript engines: in six parts, two of those twelve each, every part took about 150 s beside the others.
+    # arm64's own sweeps took 80 s (encoding's) and 26 s (selection's) under ASan beside the asan suite, and
+    # twice that on an arm64 runner, which left their area at its 300 s bound.
     set(isolineTestAreaCases
+        "Arm64Target|compilesEveryGuestUnderEveryAbiAndMode|600|6"
+        "Arm64Target|stopsEncodingAtEveryQuestion|300"
+        "Arm64Target|stopsSelectionAtEveryQuestion|300"
         "CompileCancellation|stopsThePassesAtEveryQuestion|600"
         "CompileCancellation|stopsTheVerifierAtEveryQuestion|300"
         "CompileCancellation|stopsSelectionAtEveryQuestion|300"
         "CompileCancellation|stopsAllocationAtEveryQuestion|300"
         "CompileCancellation|stopsEncodingAtEveryQuestion|600")
     foreach(row IN LISTS isolineTestAreaCases)
-        if(row MATCHES "^([A-Za-z]+)\\|([A-Za-z]+)\\|([0-9]+)$")
+        if(row MATCHES "^([A-Za-z0-9]+)\\|([A-Za-z0-9]+)\\|([0-9]+)(\\|([1-9][0-9]*))?$")
             set(area "${CMAKE_MATCH_1}")
             set(case "${CMAKE_MATCH_2}")
             math(EXPR timeout "${CMAKE_MATCH_3} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
+            set(parts "${CMAKE_MATCH_5}")
         else()
-            message(FATAL_ERROR "isolineTestAreaCases: expected '<area>|<case>|<seconds>', got '${row}'")
+            message(FATAL_ERROR "isolineTestAreaCases: expected '<area>|<case>|<seconds>[|<parts>]', got '${row}'")
         endif()
         string(APPEND isolineTestAreaApart_${area} " ~\"${area}.${case}\"")
-        add_test(NAME isoline_test.${area}.${case} COMMAND isoline_test "~[.] ~[memory] ${area}.${case}")
-        set_tests_properties(isoline_test.${area}.${case} PROPERTIES LABELS unit TIMEOUT ${timeout})
+        if(NOT parts)
+            add_test(NAME isoline_test.${area}.${case} COMMAND isoline_test "~[.] ~[memory] ${area}.${case}")
+            set_tests_properties(isoline_test.${area}.${case} PROPERTIES LABELS unit TIMEOUT ${timeout})
+            continue()
+        endif()
+        math(EXPR lastPart "${parts} - 1")
+        foreach(part RANGE ${lastPart})
+            add_test(NAME isoline_test.${area}.${case}.${part}
+                     COMMAND isoline_test "~[.] ~[memory] ${area}.${case}")
+            set_tests_properties(isoline_test.${area}.${case}.${part} PROPERTIES
+                                 LABELS unit TIMEOUT ${timeout}
+                                 ENVIRONMENT "ISOLINE_TEST_PART=${part};ISOLINE_TEST_PARTS=${parts}")
+        endforeach()
     endforeach()
     set(isolineTestAreaNames)
     foreach(row IN LISTS isolineTestAreas)
