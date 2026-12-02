@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <fstream>
 #include <optional>
@@ -18,14 +19,17 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/arm64/Registers.hpp>
 #include <isoline/compiler/arm64/Target.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/testing/SmallStackThread.hpp>
 
 // arm64's hostile shapes past what Arm64Target_test compiles: a function past the ±1 MiB reach of its
 // conditional branches, run; the largest br_table, run; and the code limit's published block. P5's shapes and
@@ -176,11 +180,22 @@ TEST_CASE("Arm64Hostile.largestBrTable", "[.hostile]")
         return;
     auto instance = CompiledInstance::create(module, arm64Config(OperatingSystemAbi::SystemV), options);
     REQUIRE(instance.has_value());
-    for (auto const index: indices)
+    // The store's grant, about 4 MiB for its 131'040 stack values, is past a Windows main thread's 1 MiB,
+    // where a Deterministic call is refused before it starts: the calls run on a thread with room for it.
+    auto const grant =
+        isoline::execution::requiredNativeStack(isoline::compiler::arm64::FrameRuleRow, options.limits);
+    auto outcomes = std::vector<std::expected<std::vector<Value>, isoline::runtime::Abrupt>> {};
+    auto const ran = isoline::runtime::testing::runOnSmallStack(grant + (std::size_t { 4 } << 20U), [&] {
+        for (auto const index: indices)
+            outcomes.push_back((*instance)->call(0, std::vector<Value> { I32 { index } }));
+    });
+    REQUIRE(ran.has_value());
+    REQUIRE(outcomes.size() == indices.size());
+    for (auto const position: std::views::iota(std::size_t { 0 }, indices.size()))
     {
+        auto const index = indices[position];
         INFO("index " << index);
-        auto const arguments = std::vector<Value> { I32 { index } };
-        CHECK((*instance)->call(0, arguments) == std::vector<Value> { I32 { std::min(index, Labels - 1) } });
+        CHECK(outcomes[position] == std::vector<Value> { I32 { std::min(index, Labels - 1) } });
     }
 }
 

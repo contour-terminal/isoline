@@ -2159,9 +2159,10 @@ TEST_CASE("Store.compiledNestingStackCostIsPublished", "[api]")
     // The host stack one nesting of host re-entry takes on the compiled engine, measured between the host
     // frames of consecutive nestings, is within execution::NestedInvocationBytes, which requiredNativeStack()
     // counts per nesting: for a function of no parameters, and for one of a thousand (the decode limit's),
-    // whose entry adapter's area is the widest an entry takes.
-    if (!isoline::api::hostFrameRule())
-        SKIP("no compiled backend on this host");
+    // whose entry adapter's area is the widest an entry takes. It loads compiled code, which a host with a
+    // frame rule but no pinned float row (MSVC on arm64) refuses.
+    if (!isoline::execution::testing::hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
     constexpr auto Nestings = uint32_t { 12 };
     for (auto const parameters: { std::size_t { 0 }, std::size_t { 1'000 } })
     {

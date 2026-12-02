@@ -650,16 +650,18 @@ class CountingCodeMemory final: public isoline::api::ICodeMemory
 TEST_CASE("Engine.bestExecutionEngineIsCompiledWhereCompiledCodeLoads")
 {
     // The oracle is what the compiled engine does, not the predicate bestExecutionEngine() decides by: a
-    // compiled engine of this CPU's features loads a module here, or is refused for want of a backend.
+    // compiled engine of this CPU's features loads a module here, or is refused for want of a backend or of a
+    // pinned float row (MSVC on arm64), which bestExecutionEngine() names too.
     auto const loaded = Engine { compiledConfig() }.load(addModuleBytes());
     auto const best = isoline::api::bestExecutionEngine();
     auto const* const unavailable =
         loaded ? nullptr : std::get_if<isoline::api::EngineUnavailable>(&loaded.error());
     if (unavailable != nullptr
-        && unavailable->reason == isoline::api::EngineUnavailableReason::NoBackendForHost)
+        && (unavailable->reason == isoline::api::EngineUnavailableReason::NoBackendForHost
+            || unavailable->reason == isoline::api::EngineUnavailableReason::FloatEnvironmentUnpinned))
     {
         CHECK(best.engine == ExecutionEngine::Interpreter);
-        CHECK(best.compiledUnavailable == isoline::api::EngineUnavailableReason::NoBackendForHost);
+        CHECK(best.compiledUnavailable == unavailable->reason);
     }
     else
     {
