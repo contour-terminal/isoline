@@ -1,0 +1,110 @@
+#!/usr/bin/env -S python3 -I
+# SPDX-License-Identifier: Apache-2.0
+"""Self-test of ctest-shards.py: the shards are disjoint, cover the suite and balance by measured cost."""
+
+import contextlib
+import importlib.util
+import io
+import json
+import pathlib
+import tempfile
+import unittest
+
+SCRIPTS = pathlib.Path(__file__).resolve().parent
+SCRIPT = SCRIPTS / "ctest-shards.py"
+
+
+def loadCtestShards():
+    """Loads ctest-shards.py by path: its name is not an importable module name."""
+    spec = importlib.util.spec_from_file_location("ctest_shards", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+ctestShards = loadCtestShards()
+
+# A ctest log as a CI job prints it: timestamps, a pass, a failure and an entry too quick to record.
+LOG = """\
+2026-12-02T03:20:28.3090184Z    1/3 Test    #1: quick ..........   Passed    0.00 sec
+2026-12-02T03:21:00.4199548Z    2/3 Test    #3: slow.case.1 ....   Passed   32.11 sec
+2026-12-02T03:21:03.9484741Z    3/3 Test    #5: broken .........***Failed    3.53 sec
+"""
+
+
+class CtestShardsTest(unittest.TestCase):
+    def test_theShardsAreDisjointAndCoverTheSuite(self):
+        names = [f"test{index}" for index in range(50)]
+        times = {f"test{index}": float(index % 7) for index in range(0, 50, 3)}
+        for shards in (1, 2, 3, 4, 7):
+            with self.subTest(shards=shards):
+                parts = ctestShards.partition(names, times, shards)
+                self.assertEqual(len(parts), shards)
+                assigned = [name for _, members in parts for name in members]
+                self.assertEqual(sorted(assigned), sorted(names))
+
+    def test_slowEntriesAreSpreadNotStrided(self):
+        # Every other entry is slow: ctest -I 1,,2 would put all of them on the first shard.
+        names = [f"test{index}" for index in range(8)]
+        times = {name: 100.0 for name in names[::2]}
+        loads = [seconds for seconds, _ in ctestShards.partition(names, times, 2)]
+        self.assertEqual(loads[0], loads[1])
+
+    def test_theLongestEntryBoundsTheImbalance(self):
+        names = [f"test{index}" for index in range(40)]
+        times = {name: float((index * 37) % 101) for index, name in enumerate(names)}
+        loads = [seconds for seconds, _ in ctestShards.partition(names, times, 4)]
+        self.assertLessEqual(max(loads) - min(loads), max(times.values()))
+
+    def test_anUnknownEntryCostsTheDefault(self):
+        loads = [seconds for seconds, _ in ctestShards.partition(["known", "new"], {"known": 5.0}, 2)]
+        self.assertEqual(sorted(loads), [ctestShards.DEFAULT_SECONDS, 5.0])
+
+    def test_eachShardKeepsCtestsOrder(self):
+        names = ["c", "a", "d", "b"]
+        for _, members in ctestShards.partition(names, {"a": 3.0, "b": 2.0, "c": 2.0, "d": 1.0}, 2):
+            self.assertEqual(members, [name for name in names if name in members])
+
+    def test_theLogBecomesTheTable(self):
+        table = ctestShards.formatTimes(ctestShards.measuredTimes([LOG]))
+        self.assertEqual(ctestShards.parseTimes(table), {"slow.case.1": 32.11, "broken": 3.53})
+        self.assertIn("32.11 slow.case.1\n3.53 broken\n", table)
+
+    def test_aMalformedTableRowIsRefused(self):
+        with self.assertRaises(ValueError):
+            ctestShards.parseTimes("1.0 a b\n")
+
+    def test_theCommandPrintsOneShard(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tests = pathlib.Path(directory, "tests.json")
+            tests.write_text(json.dumps({"tests": [{"name": name} for name in ("a", "b", "c")]}))
+            times = pathlib.Path(directory, "times.txt")
+            times.write_text("# comment\n9.0 a\n")
+            outputs = []
+            for shard in (1, 2):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(ctestShards.main(["shard", "--tests", str(tests), "--times", str(times),
+                                                       "--shard", str(shard), "--shards", "2"]), 0)
+                outputs.append(output.getvalue())
+            self.assertEqual(outputs, ["a\n", "b\nc\n"])
+
+    def test_anEmptyShardIsRefused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tests = pathlib.Path(directory, "tests.json")
+            tests.write_text(json.dumps({"tests": [{"name": "only"}]}))
+            times = pathlib.Path(directory, "times.txt")
+            times.write_text("")
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    ctestShards.main(["shard", "--tests", str(tests), "--times", str(times),
+                                      "--shard", "2", "--shards", "2"])
+
+    def test_theCheckedInTableParses(self):
+        table = ctestShards.parseTimes((SCRIPTS / "coverage-test-times.txt").read_text(encoding="utf-8"))
+        self.assertTrue(table)
+        self.assertTrue(all(seconds >= ctestShards.RECORDED_SECONDS for seconds in table.values()))
+
+
+if __name__ == "__main__":
+    unittest.main()
