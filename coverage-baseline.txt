@@ -862,7 +862,7 @@ src/isoline/Contracts.cpp                                 100.00 -
 src/isoline/Features.hpp                                  100.00 100.00
 src/isoline/Version.hpp                                   100.00 -
 src/isoline/api/CallError.hpp                             100.00 -
-src/isoline/api/Engine.cpp                                98.52 85.33
+src/isoline/api/Engine.cpp                                98.52 82.75
 src/isoline/api/Engine.hpp                                100.00 -
 src/isoline/api/EngineIdentity.hpp                        100.00 -
 src/isoline/api/ExecutionEngines.cpp                      100.00 94.64

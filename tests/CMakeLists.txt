@@ -1120,6 +1120,7 @@ set(isolineContractRows
     "Contract.CompiledExecutor.guardCodeReliesOnTheStoresLayout|compiled\\.boundsMode != compiler::BoundsMode::GuardPages \\|\\| std::optional \\{ compiled\\.layout \\} == _config\\.guardPageLayout"
     "Contract.Engine.guardIsAtMostTwoGiB|mode\\.layout\\.guardBytes <= runtime::MaximumGuardBytes"
     "Contract.Engine.reservationIsWholePages|mode\\.layout\\.reservationBytes % pageSize == 0"
+    "Contract.Engine.faultHandlerReadsTheHostTargetsRegisters|target == nullptr \\|\\| mode\\.faultHandler->roles\\(\\) == target->registerRoles"
     "Contract.CompiledModuleCode.guardCodeNeedsAHandler|!guarded \\|\\| handler != nullptr"
     "Contract.CompiledModuleCode.registeredExactlyWhenItNeedsIt|_registration\\.has_value\\(\\) == needsRegistration\\(\\*_code\\)"
     "Contract.Compiler.trampolineBindsTheTrapExit|trapExitOffset\\.has_value\\(\\)")
@@ -1136,7 +1137,10 @@ foreach(contract IN LISTS isolineContractRows)
     set_tests_properties(${contractCase} PROPERTIES
                          LABELS unit
                          PASS_REGULAR_EXPRESSION "Precondition failed\\. ${contractText}"
-                         FAIL_REGULAR_EXPRESSION "SURVIVED")
+                         FAIL_REGULAR_EXPRESSION "SURVIVED"
+                         # A case whose subject this host lacks (no backend generates code for it) skips,
+                         # and Catch2 exits 4 when every case it ran skipped.
+                         SKIP_RETURN_CODE 4)
 endforeach()
 # Every [.contract] case of isoline_test has a row above, and every row a case: a case without a row
 # would never run.
