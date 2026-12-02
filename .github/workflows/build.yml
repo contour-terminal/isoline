@@ -743,7 +743,10 @@ jobs:
 
   # macOS under a hardened runtime with com.apple.security.cs.allow-jit alone, on both architectures (P7 Task 3):
   # the code memory's MAP_JIT rows, the per-thread toggle on arm64 and the RW -> RX protection on Intel, each
-  # sealing and running code where the system enforces the entitlement.
+  # sealing and running code where the system enforces the entitlement. The Intel leg is also the one native
+  # run of guard mode on macOS x86-64 (macos-clang runs arm64): the native fault context
+  # (FaultContextMacOSX86_64.cpp), the SIGBUS rows of the fault codes and the interception, the fault probes
+  # and every guardpages-labelled test, the guard-page spec rows among them.
   macos-hardened-jit:
     name: macOS hardened runtime, allow-jit (${{ matrix.architecture }})
     runs-on: ${{ matrix.runner }}
@@ -754,16 +757,19 @@ jobs:
         include:
           - architecture: arm64
             runner: macos-15
+            buildTargets: --target isoline_test isoline_fault_probe
           - architecture: x86-64
             runner: macos-15-intel
+            buildTargets: ""
     steps:
       - uses: actions/checkout@v4
       - name: Install Ninja
         run: brew install ninja
       - name: Configure
         run: cmake --preset macos-clang
+      # Intel builds everything: its guard-mode step below runs the spec, differential and fuzz guard rows.
       - name: Build
-        run: cmake --build --preset macos-clang --target isoline_test isoline_fault_probe
+        run: cmake --build --preset macos-clang ${{ matrix.buildTargets }}
       # Both binaries that seal code: the suite, and the fault probe whose write to sealed code must fault.
       - name: Sign with the hardened runtime and allow-jit only
         run: |
@@ -801,9 +807,16 @@ jobs:
         run: >
           ctest --test-dir out/macos-clang --output-on-failure --no-tests=error
           -R '^fault\.writeToSealedCode(FromAFreshThread)?Faults$'
+      - name: Guard mode on Intel macOS (fault context, SIGBUS rows, fault probes, guard-page rows)
+        if: ${{ matrix.architecture == 'x86-64' }}
+        run: |
+          set -euo pipefail
+          out/macos-clang/src/isoline/isoline_test "FaultContext.*,FaultCodes.*,FaultInterception.*,FaultHandler.*"
+          ctest --test-dir out/macos-clang --output-on-failure --no-tests=error -R '^fault\.'
+          ctest --test-dir out/macos-clang --output-on-failure --no-tests=error -L guardpages
 
-  # macOS x86-64, compiled on the arm64 runner: the native fault context and the interception of the one
-  # macOS architecture no runner of this workflow runs (P7 Task 13). Compile only.
+  # macOS x86-64 cross-compiled on the arm64 runner with Apple Clang's other slice: the build an arm64 Mac
+  # makes of an x86-64 embedder (P7 Task 13). Compile only; macos-hardened-jit's Intel leg runs it natively.
   macos-x86_64-compile:
     name: macOS x86-64 Apple Clang (compile)
     runs-on: macos-15
@@ -1374,10 +1387,11 @@ jobs:
           ctest --preset msvc-debug --output-on-failure --no-tests=error -L shadow-stack
           out/msvc-debug/src/isoline/isoline_test "ShadowStack.*,Trampoline.*,Lowering.landingPadsAtEveryIndirectTarget"
 
-  # Windows arm64, natively: the native fault context and the vectored handler of the architecture the x64
-  # job does not build (P7 Task 13), compiled; and the system's unwinder through the hand-encoded arm64
-  # probe's frames by their Windows arm64 unwind table (P7 Task 5), run. Windows arm64 is tier 2: no
-  # backend generates its code yet, so the unwind and code-memory cases are what runs.
+  # Windows arm64, natively: the native fault context (FaultContextWindowsArm64.cpp) and the vectored handler of
+  # the architecture the x64 job does not build (P7 Task 13), each run against hand-encoded faulting code; and
+  # the system's unwinder through the hand-encoded arm64 probe's frames by their Windows arm64 unwind table
+  # (P7 Task 5). Windows arm64 is tier 2: no backend generates its code yet, so no guest code runs here, and
+  # the guard-page engine, spec and differential rows wait for one (P6).
   windows-arm64-compile:
     name: Windows arm64 MSVC (compile, unwind)
     runs-on: windows-11-arm
@@ -1396,6 +1410,8 @@ jobs:
         run: >
           out/msvc-debug/src/isoline/isoline_test
           "UnwindExecuted.*,UnwindProbe.*,WindowsUnwind.*,FrameDescription.*,PlatformCodeMemory.*"
+      - name: The native fault context and the vectored handler
+        run: out/msvc-debug/src/isoline/isoline_test "FaultContext.*,FaultCodes.*,FaultInterception.*"
 
   clang-format:
     name: clang-format
