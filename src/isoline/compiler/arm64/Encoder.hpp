@@ -115,6 +115,10 @@ inline constexpr auto EncodingTable = std::to_array<EncodingRow>({
 /// How many rows the encoding table has: one per Mnemonic.
 inline constexpr auto MnemonicCount = EncodingTable.size();
 
+/// The last Mnemonic enumerator, as EncodingTable counts them. C++23 cannot tell it from the enum's last
+/// enumerator, as both come from Encodings.def; a reflection check compares the two.
+inline constexpr auto LastMnemonic = static_cast<Mnemonic>(MnemonicCount - 1);
+
 /// The row of @p mnemonic.
 [[nodiscard]] constexpr EncodingRow const& encodingRow(Mnemonic mnemonic) noexcept
 {

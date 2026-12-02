@@ -675,12 +675,9 @@ namespace
         }));
 }
 
-/// The artifact bytes per module byte a wide signature's marshalling needs: a stack argument or result is a
-/// few instructions per byte of its type's encoding, past the default cap of 4.
-constexpr auto WideSignatureArtifactBytes = uint32_t { 64 };
-
 /// @p wat compiled for arm64 (SystemV) past the default DecodeLimits: loaded with 4'000 parameters and
-/// results allowed, under WideSignatureArtifactBytes. The refusal, if any, is reported.
+/// results allowed, under the cap its shape derives (ArtifactExpansionTable). The refusal, if any, is
+/// reported.
 [[nodiscard]] auto compiledRaised(std::string const& wat)
 {
     auto const bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
@@ -692,7 +689,6 @@ constexpr auto WideSignatureArtifactBytes = uint32_t { 64 };
     REQUIRE(loaded.has_value());
     auto config = configFor(Architecture::Arm64, Deterministic, {});
     config.target.abi = isoline::compiler::machine::OperatingSystemAbi::SystemV;
-    config.limits.artifactBytesPerModuleByte = WideSignatureArtifactBytes;
     auto code = compileModule(**loaded, config);
     if (!code)
         UNSCOPED_INFO("refused: " << describe(code.error()));

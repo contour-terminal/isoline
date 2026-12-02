@@ -187,8 +187,8 @@ class BadgesReadmeTest(unittest.TestCase):
         # An anchored runner: macos-15-intel is no arm64 lane, ubuntu-24.04-arm no x86-64 one.
         original = self.workflow.read_text(encoding="utf-8")
         for old, new, label, claim in (("runs-on: macos-15\n", "runs-on: macos-15-intel\n", "architectures", "arm64"),
-                                       ("runs-on: ubuntu-24.04\n", "runs-on: ubuntu-24.04-arm\n", "architectures",
-                                        "x86-64")):
+                                       ("- { runner: ubuntu-24.04, ", "- { runner: ubuntu-24.04-arm, ",
+                                        "architectures", "x86-64")):
             with self.subTest(new=new):
                 self.workflow.write_text(original.replace(old, new), encoding="utf-8")
                 self.assertClaimFails(label, claim)

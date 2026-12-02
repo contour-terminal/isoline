@@ -60,8 +60,8 @@ struct Compiled
 [[nodiscard]] Compiled compiledOf(std::string_view wat)
 {
     auto const module = isoline::execution::testing::moduleOf(wat);
-    auto const config =
-        isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Production, {});
+    auto const config = isoline::execution::testing::configFor(
+        isoline::compiler::machine::Architecture::X64, isoline::runtime::ExecutionMode::Production, {});
     auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
     REQUIRE(target.has_value());
     auto arena = isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };

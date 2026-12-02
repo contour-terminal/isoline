@@ -225,8 +225,8 @@ TEST_CASE("CodeDump.assemblyDecodesEveryInstruction")
         (block $c (block $b (block $a (br_table $a $b $c (local.get 0)))
           (return (i32.const 10))) (return (i32.const 20))) (i32.const 30)))
     )");
-    auto const config =
-        isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Production, {});
+    auto const config = isoline::execution::testing::configFor(
+        isoline::compiler::machine::Architecture::X64, isoline::runtime::ExecutionMode::Production, {});
     auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
     REQUIRE(target.has_value());
     auto arena = isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };

@@ -87,6 +87,18 @@ inline constexpr auto ImplicitNamespaces = std::to_array<ImplicitNamespaceRow>({
           "the operand-slot lists of an encoding table's rows (x86_64/Encodings.def), one per row: each "
           "starts with an OperandKind, but only an operand's position indexes it, so none is an enum "
           "table" },
+    { .name = "fields",
+      .depth = ImplicitDepth::Anywhere,
+      .kind = ImplicitNamespace::Skipped,
+      .reason =
+          "the encoding-field lists of an encoding table's rows (arm64/Encodings.def), one per row: each "
+          "starts with a Field, but only a field's position indexes it, so none is an enum table" },
+    { .name = "pseudoRows",
+      .depth = ImplicitDepth::Anywhere,
+      .kind = ImplicitNamespace::Skipped,
+      .reason =
+          "the operand-slot lists of a pseudo table's rows (arm64/Instructions.hpp), one per pseudo: each "
+          "starts with an OperandRole, but only an operand's position indexes it, so none is an enum table" },
 });
 
 namespace detail

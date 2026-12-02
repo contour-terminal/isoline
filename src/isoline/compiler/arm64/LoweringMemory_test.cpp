@@ -569,11 +569,14 @@ TEST_CASE("Arm64Memory.checkShapeWithoutSpectre")
     }
     SECTION("offset 0 of a check of two uses keeps the pointer")
     {
-        // Two accesses of one address, which the passes merge into one check.
+        // Two live accesses of one index, which the passes widen into one check: the second reaches its
+        // address from the first's pointer (guardAddress), so the check's pointer has two uses. (Two loads of
+        // one address would be one load, and two dropped ones none.)
         auto options = unclamped;
         options.optimization = arm64::testing::Optimization::Passes;
         auto const selection = selectionOf(
-            moduleOf("i32", "i32", "(drop (i32.load (local.get 0))) (drop (i32.load (local.get 0)))"),
+            moduleOf(
+                "i32", "i32", "(drop (i32.add (i32.load (local.get 0)) (i32.load offset=4 (local.get 0))))"),
             options);
         CHECK(selection.selected->statistics.hitsOf(arm64::SelectionRowId::LoadRegisterOffset) == 0);
         CHECK(selection.selected->statistics.hitsOf(arm64::SelectionRowId::Load) == 2);

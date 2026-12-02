@@ -13,6 +13,8 @@
 #include <span>
 #include <vector>
 
+#include <isoline/meta/Check.hpp>
+
 namespace isoline::compiler::arm64
 {
 
@@ -298,14 +300,14 @@ namespace detail
     uint8_t logicalThenMovkCost(uint64_t value, OperandWidth width) noexcept
     {
         auto const nearest = nearestLogicalImmediate(value, width);
-        Require(nearest.has_value());
+        ISOLINE_INVARIANT(nearest.has_value());
         return static_cast<uint8_t>(1 + nearest->differing);
     }
 } // namespace detail
 
 SynthesisRow const& synthesisRowFor(uint64_t value, OperandWidth width) noexcept
 {
-    Require((value & ~maskOf(width)) == 0);
+    ISOLINE_PRECONDITION((value & ~maskOf(width)) == 0);
     auto const* best = static_cast<SynthesisRow const*>(nullptr);
     auto bestCost = uint8_t { 0 };
     for (auto const& row: ConstantSynthesisTable)
@@ -321,7 +323,7 @@ SynthesisRow const& synthesisRowFor(uint64_t value, OperandWidth width) noexcept
         if (bestCost == 1)
             break; // no row writes a register in fewer than one instruction
     }
-    Require(best != nullptr); // MovzThenMovk applies to every value
+    ISOLINE_INVARIANT(best != nullptr); // MovzThenMovk applies to every value
     return *best;
 }
 

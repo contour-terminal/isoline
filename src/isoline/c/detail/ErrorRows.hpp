@@ -355,6 +355,9 @@ struct EnumErrorRows<api::EngineUnavailableReason>
         { api::EngineUnavailableReason::ProfilerUnavailable,
           ISOLINE_ERROR_ENGINE_UNAVAILABLE,
           api::engineUnavailableRow(api::EngineUnavailableReason::ProfilerUnavailable).text },
+        { api::EngineUnavailableReason::FloatEnvironmentUnpinned,
+          ISOLINE_ERROR_ENGINE_UNAVAILABLE,
+          api::engineUnavailableRow(api::EngineUnavailableReason::FloatEnvironmentUnpinned).text },
     });
 };
 

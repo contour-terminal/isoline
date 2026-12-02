@@ -194,6 +194,7 @@ Reported with `ISOLINE_ERROR_ENGINE_UNAVAILABLE`, `ISOLINE_ERROR_CPU_FEATURES_MI
 | 4 | `CodeMemoryRefused` |
 | 5 | `TargetRefused` |
 | 6 | `ProfilerUnavailable` |
+| 7 | `FloatEnvironmentUnpinned` |
 
 <a id="details-decodeerrorcode"></a>
 ### Details: DecodeErrorCode

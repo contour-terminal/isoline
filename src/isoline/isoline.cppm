@@ -30,6 +30,7 @@ using isoline::featureRow;
 using isoline::FeatureSet;
 using isoline::FeatureTable;
 using isoline::HostArchitecture;
+using isoline::HostFloatEnvironmentPinning;
 using isoline::HostOperatingSystemAbi;
 using isoline::LastFeature;
 using isoline::Standard;

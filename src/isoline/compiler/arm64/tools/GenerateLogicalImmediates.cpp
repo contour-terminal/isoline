@@ -25,13 +25,8 @@
 
 #include <isoline/compiler/arm64/Immediates.hpp>
 
-namespace
+namespace isoline::compiler::arm64::tools
 {
-
-using isoline::compiler::arm64::decodeLogicalImmediate;
-using isoline::compiler::arm64::LogicalImmediate;
-using isoline::compiler::arm64::LogicalImmediateRow;
-using isoline::compiler::arm64::OperandWidth;
 
 /// One operand width's rows in the file: its macro, and which N values it has.
 struct WidthRow
@@ -107,10 +102,12 @@ int usage()
     return 2;
 }
 
-} // namespace
+} // namespace isoline::compiler::arm64::tools
 
 int main(int argc, char** argv)
 {
+    using isoline::compiler::arm64::tools::generate;
+    using isoline::compiler::arm64::tools::usage;
     auto const arguments = std::span { argv, static_cast<std::size_t>(argc) };
     if (arguments.size() != 3)
         return usage();

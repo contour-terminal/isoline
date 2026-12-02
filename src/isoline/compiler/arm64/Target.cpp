@@ -3,6 +3,8 @@
 
 #include <core/Assert.hpp>
 
+#include <algorithm>
+#include <array>
 #include <memory_resource>
 #include <ranges>
 #include <span>
@@ -75,6 +77,20 @@ machine::RegisterSet Arm64Target::discardedRegisters() const noexcept
 machine::RegisterSet Arm64Target::unallocatedClobbers() const noexcept
 {
     return UnallocatedCallerSaved;
+}
+
+namespace
+{
+    /// The register copies the selector emits: their result is their source's value, so the allocator prefers
+    /// one register for both. fmov s is one though it clears the upper bits, as x86-64's Mov32RR is. A
+    /// General copy is orr from the zero register, whose second operand is not its source, so it is none.
+    constexpr auto RegisterCopies = std::to_array<Mnemonic>({ Mnemonic::FmovD, Mnemonic::FmovS });
+} // namespace
+
+bool Arm64Target::copiesRegister(uint16_t machineOpcode) const noexcept
+{
+    auto const mnemonic = mnemonicOf(machineOpcode);
+    return mnemonic && std::ranges::contains(RegisterCopies, *mnemonic);
 }
 
 std::span<machine::OperandConstraint const> Arm64Target::constraints(uint16_t machineOpcode) const

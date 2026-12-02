@@ -30,6 +30,7 @@
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/MachineVerifier.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
+#include <isoline/compiler/testing/AllocationArena.hpp>
 #include <isoline/compiler/translation/NumericRules.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
 
@@ -438,7 +439,8 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::ZeroTestBranch: return { { "CbzW", "CbzX", "CbnzW", "CbnzX" }, { "B" } };
         case EmitterKind::CompareBranch: return { { "BCond" }, { "B" } };
         case EmitterKind::LoadContext: return { { "LdrX" } };
-        case EmitterKind::StoreContext: return { { "StrX" } };
+        case EmitterKind::StoreContext:
+        case EmitterKind::TrapCountdown: return { { "StrX" } };
         case EmitterKind::Poll: return { { "Poll" } };
         case EmitterKind::PollStored: return { { "PollStored" } };
         case EmitterKind::EntryPoll:
@@ -517,6 +519,7 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::CompareBranch:
         case EmitterKind::LoadContext:
         case EmitterKind::StoreContext:
+        case EmitterKind::TrapCountdown:
         case EmitterKind::Poll:
         case EmitterKind::PollStored:
         case EmitterKind::EntryPoll:
@@ -614,6 +617,14 @@ std::vector<Example> frameExamples()
     // A loop's poll on the stored countdown (Production keeps no countdown in a register).
     result.push_back(
         { "loop, production", moduleOf(I32, I32, code({ { 0x03, 0x40, 0x0C, 0x00, 0x0B } })), none });
+    // A trap site in a loop, after its poll counted down: the countdown it names is stored for its trap path.
+    result.push_back(
+        { "division in a loop",
+          moduleOf(
+              I32,
+              I32,
+              code({ { 0x03, 0x40 }, localGet(0), localGet(1), { 0x6D }, drop(), { 0x0C, 0x00, 0x0B } })),
+          deterministic() });
     // A direct call: the callee charges its frame and gives it back.
     {
         auto builder = ModuleBuilder {};
@@ -914,11 +925,12 @@ TEST_CASE("Arm64Selector.everyRowIsExercised")
         auto const target = isoline::compiler::arm64::testing::targetOf(
             isoline::compiler::arm64::testing::descriptionOf(example.options.features));
         auto& function = *selected->function;
+        auto allocationArena = isoline::compiler::testing::AllocationArena { selected->translated->memory };
         auto const frame = allocator.allocate(function,
                                               target,
                                               selected->translated->module->frameCost(0),
                                               isoline::compiler::arm64::testing::neverInterrupted,
-                                              selected->translated->memory);
+                                              *allocationArena);
         REQUIRE(frame.has_value());
         CHECK(isoline::compiler::machine::verifyAllocatedMachineFunction(function, target).has_value());
     }

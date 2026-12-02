@@ -89,6 +89,10 @@ class TableTarget final: public machine::ITarget
     {
         return _inner.unallocatedClobbers();
     }
+    [[nodiscard]] bool copiesRegister(uint16_t machineOpcode) const noexcept override
+    {
+        return _inner.copiesRegister(machineOpcode);
+    }
     [[nodiscard]] std::span<machine::OperandConstraint const> constraints(
         uint16_t machineOpcode) const override
     {
