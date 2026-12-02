@@ -268,6 +268,9 @@ class IPseudoExpander
     /// where an indirect branch reaches it.
     virtual void enterBlock(IAssembler& assembler, machine::BlockId block) = 0;
 
+    /// Whether enterBlock() emits anything for @p block.
+    [[nodiscard]] virtual bool entersWithCode(machine::BlockId block) const = 0;
+
     /// Emits pseudo-instruction @p pseudo of instruction @p instruction with @p operands.
     virtual void expand(IAssembler& assembler,
                         uint32_t instruction,
