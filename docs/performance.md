@@ -29,6 +29,15 @@ own (`ENGINE_BARS`, each decided by a rule of `BAR_RULES`):
 | floor | `isoline-interpreter-tailcall` | the geomean over the 19 shootout guests at or below 1.00, every cell valid |
 | Wasmtime bar | `wasmtime` | P4's rule: each shootout guest's ratio plus its A/A spread below 1.00 |
 
+Guard pages (`isoline-compiled-guard-parity` and `-capped`, from P7) are held to four more, the same table's rows:
+
+| bar | row | over | rule | role |
+|---|---|---|---|---|
+| guard parity over explicit | `isoline-compiled-guard-parity` | `isoline-compiled` | the shootout geomean at or below 1.00 | blocking |
+| guard capped over explicit | `isoline-compiled-guard-capped` | `isoline-compiled` | the shootout geomean at or below 1.00 | blocking |
+| Wasmtime guard-parity bar | `isoline-compiled-guard-parity` | `wasmtime-guard-parity` | P4's rule | published |
+| Wasmtime guard-capped bar | `isoline-compiled-guard-capped` | `wasmtime-guard-capped` | P4's rule | published, a miss recorded with its follow-up: P9 makes it Contour's gate |
+
 The Wasmtime bar blocks the merge as the WAMR bar did (the owner's ruling, Task 19: match or beat each phase's
 reference before merging), where the plan had it published with a follow-up on a miss. A run's bar is met where
 every blocking row and every blocking engine bar it ran is; `combine` requires every one of both. The compiled
@@ -62,10 +71,14 @@ A table in `scripts/benchmark.py` (`RUNNERS`):
 | `isoline-interpreter-switch-gcc` | `isoline-benchmark`, GCC, the Switch dispatch |
 | `isoline-reference` | `isoline-benchmark`, Clang, the reference interpreter (information) |
 | `isoline-compiled` | `isoline-benchmark --engine compiled`, Clang, the compiled engine in Production mode, Spectre guard on, given the running CPU's features (`HostCpuFeatureProbe`) as an embedder that runs its code where it compiles it names them |
+| `isoline-compiled-guard-parity` | `isoline-benchmark --engine compiled --bounds guard-parity`: the same engine on guard pages of the `wasmtime-parity` layout (4 GiB reserved, a 32 MiB guard), every bounds check elided, the process's fault handler turning an out-of-bounds access into its trap |
+| `isoline-compiled-guard-capped` | `--bounds guard-capped`: the `capped` layout under a 32 MiB memory cap (Contour's), 32 MiB reserved and a 32 MiB guard: the index checked, the offset left to the guard |
 | `wamr-contour` | `isoline-benchmark-wamr`: WAMR 2.4.5 at 25bd7eb with Contour's two patches, built with exactly Contour's options |
 | `wamr-classic` | `isoline-benchmark-wamr`: Contour's WAMR with its classic interpreter instead of the fast one (information) |
 | `wamr-default` | `isoline-benchmark-wamr`: the same WAMR, unpatched, with WAMR's default options (information) |
 | `wasmtime` | the pinned Wasmtime's `wasmtime run -W timeout=86400s -O memory-reservation=0 -O memory-guard-size=0 --invoke`, the engine bar's baseline |
+| `wasmtime-guard-parity` | the same, in its default signals-based mode with its own default layout on 64-bit hosts, named (`-O memory-reservation=4294967296 -O memory-guard-size=33554432`) |
+| `wasmtime-guard-capped` | the same with the capped layout: `-O memory-reservation=33554432 -O memory-guard-size=33554432 -O memory-reservation-for-growth=0` |
 
 `wamr-contour` is what Contour ships: the fast interpreter alone, with the thread manager on, so that it
 checks for termination as Isoline polls its interrupt; no hardware bounds checks; bulk memory, reference
@@ -121,6 +134,13 @@ means the machine was not quiet, and the run is repeated (exit status 3).
 
 `benchmark.py calls` measures the host→guest call round trip: `run(0)` of `micro-loop` called 100'000 times
 in one process, by the runner's own clock.
+
+`benchmark.py faults` times the first fault of a process, a cold row: `isoline-benchmark --measure first-fault`
+loads a one-page module whose run() loads 8 bytes at its argument plus a page (the index in bounds, the offset
+past the end), calls it once, and reports the call's time from its entry to its out-of-bounds trap returned.
+Under guard pages the access faults in the guard and the process's fault handler turns it into the trap, the
+handler's first run in the process; under explicit checks (`isoline-compiled`, its denominator) the check traps
+without a fault. 30 interleaved rounds by default, a process per runner each; the median and the slowest.
 
 `benchmark.py instructions --update|--compare` counts the instructions of `isoline-benchmark`, of
 `wamr-contour` and `wamr-classic`, and of Wasmtime on every guest under callgrind (not `wamr-default`, whose

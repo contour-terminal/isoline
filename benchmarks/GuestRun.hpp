@@ -3,9 +3,11 @@
 
 #include <core/Clock.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -13,12 +15,22 @@
 
 #include <isoline/api/Engine.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/execution/FaultHandler.hpp>
+#include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 
 /// The benchmarks' half that is not a composition root: one guest run on an Isoline engine, timed by an
 /// injected clock, and the guest lock that pins what is run. BenchmarkRunner's main reads the real clock and
 /// the files; the tests hand in a manual clock and the committed guests.
 namespace isoline::benchmarks
 {
+
+/// How a run's call is to end.
+enum class RunOutcome : uint8_t
+{
+    Returns,          ///< run() returns its checksum: a benchmark guest.
+    TrapsOutOfBounds, ///< run() traps on an out-of-bounds memory access: the first-fault row's module.
+};
 
 /// What to run: a guest's bytes, the iterations its run() repeats its kernel, and how often run() is called.
 struct GuestRunRequest
@@ -28,12 +40,14 @@ struct GuestRunRequest
     /// How many times run() is called on the one instance: 1 for a benchmark, many for the host→guest call
     /// round trip (with iterations 0, each call is the entry and the setup).
     uint32_t invocations = 1;
+    /// How each call ends; a call that ends otherwise fails the run (CallFailed).
+    RunOutcome outcome = RunOutcome::Returns;
 };
 
 /// What a run computed and how long its phases took by the injected clock.
 struct GuestRunResult
 {
-    uint64_t checksum = 0;          ///< The last run()'s result, as its bits.
+    uint64_t checksum = 0;          ///< The last run()'s result, as its bits; 0 where it trapped as asked.
     core::SteadyDuration load {};   ///< Loading (decoding, validation, lowering) and instantiation.
     core::SteadyDuration invoke {}; ///< Every run() call together.
 };
@@ -44,7 +58,8 @@ enum class GuestRunError : uint8_t
     LoadFailed,        ///< The engine refused the module.
     InstantiateFailed, ///< Instantiating it failed.
     NoRunExport,       ///< It exports no function named run.
-    CallFailed,        ///< run() trapped, or did not take an i32 and return an i64.
+    CallFailed,        ///< run() did not end as asked, or did not take an i32 and return an i64.
+    PrepareFailed,     ///< The engine could not prepare the calling thread (api::Engine::prepareThread()).
 };
 
 /// A failed run: the step that failed, and what the engine said.
@@ -56,7 +71,7 @@ struct GuestRunFailure
 
 /// The name of @p error, as reports print it.
 /// @param error The error.
-/// @return Its name: load, instantiate, export or call.
+/// @return Its name: load, instantiate, export, call or prepare.
 [[nodiscard]] std::string_view nameOf(GuestRunError error) noexcept;
 
 /// @p config readied for its engine as an embedder readies it: an engine that compiles (its row's
@@ -69,8 +84,67 @@ struct GuestRunFailure
 [[nodiscard]] api::EngineConfig configuredForEngine(api::EngineConfig config,
                                                     compiler::machine::CpuFeatures cpu);
 
-/// Loads, instantiates and runs a guest on an engine of @p config.
-/// @param config The engine: its execution engine, dispatch and features.
+/// How the compiled engine checks a guest's memory accesses.
+enum class BoundsChecks : uint8_t
+{
+    Explicit,   ///< Every access checked by the code (the default).
+    GuardPages, ///< Left to the guard pages of a published layout (api::GuardPageMode).
+};
+
+/// One way isoline-benchmark's --bounds runs the compiled engine: a row of BoundsTable.
+struct BoundsRow
+{
+    std::string_view name;                                          ///< As --bounds names it.
+    BoundsChecks checks = BoundsChecks::Explicit;                   ///< How accesses are checked.
+    runtime::LayoutRow layout = runtime::LayoutRow::WasmtimeParity; ///< The layout, under GuardPages alone.
+    /// The cap of the stores' memories, which a Capped layout reserves.
+    uint64_t memoryCapBytes = runtime::StoreLimits {}.maxMemoryBytes;
+};
+
+/// The memory cap of the guard-capped row: Contour's present one, 32 MiB, as in the spec runner's
+/// guard-capped run. Below 4 GiB, so that its code checks the index and leaves only the offset to the guard
+/// (runtime::BoundsStrategy::IndexOnly), where Wasmtime parity's elides the check.
+inline constexpr auto CappedMemoryBytes = uint64_t { 32 } << 20;
+
+/// Every --bounds: explicit checks, and guard pages of each published layout (runtime::MemoryLayoutTable).
+inline constexpr auto BoundsTable = std::to_array<BoundsRow>({
+    { .name = "explicit" },
+    { .name = "guard-parity",
+      .checks = BoundsChecks::GuardPages,
+      .layout = runtime::LayoutRow::WasmtimeParity },
+    { .name = "guard-capped",
+      .checks = BoundsChecks::GuardPages,
+      .layout = runtime::LayoutRow::Capped,
+      .memoryCapBytes = CappedMemoryBytes },
+});
+
+/// The row of BoundsTable named @p name.
+/// @param name As --bounds names it.
+/// @return The row, or null for a name no row has.
+[[nodiscard]] BoundsRow const* boundsNamed(std::string_view name) noexcept;
+
+/// @p config under @p row's bounds checks: its stores' memories capped at the row's cap and, for guard pages,
+/// the row's layout under that cap on pages of @p pageSize, its faults handled by @p faultHandler.
+/// @param config The engine.
+/// @param row The bounds.
+/// @param faultHandler The process's fault handler; used by guard pages alone (checked there: not null).
+/// @param pageSize The system's page size.
+/// @return The configuration.
+[[nodiscard]] api::EngineConfig withBounds(api::EngineConfig config,
+                                           BoundsRow const& row,
+                                           std::shared_ptr<execution::FaultHandler> faultHandler,
+                                           uint64_t pageSize);
+
+/// The first-fault row's module: one page of memory, and run(i32) -> i64 loading 8 bytes at its argument plus
+/// an offset of one page. The index is in bounds and the offset past the end, so that the access faults in
+/// the guard under either layout (elided, or the index checked and the offset folded), and is checked
+/// explicitly without guard pages. Run with RunOutcome::TrapsOutOfBounds.
+/// @return Its bytes.
+[[nodiscard]] std::span<std::byte const> outOfBoundsModule() noexcept;
+
+/// Loads, instantiates and runs a guest on an engine of @p config, as an embedder does: on a thread the
+/// engine prepared, its memories from the engine's default allocator (guard mode's reserved memories).
+/// @param config The engine: its execution engine, dispatch, features and bounds checks.
 /// @param request The guest and how to call it.
 /// @param clock Times the load and the calls.
 /// @return The checksum and the phases' times, or the step that failed.

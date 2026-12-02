@@ -80,6 +80,44 @@ def engineRunners():
     return [benchmark.runnerNamed(name) for name in ("isoline-compiled", "isoline-interpreter-tailcall", "wasmtime")]
 
 
+def guardKernels(guardOverExplicit, guardOverWasmtime, layout="capped"):
+    """Kernels of the compiled engine on guard pages of @p layout taking each ratio of guardOverExplicit times the
+    explicitly checking engine's time per iteration, and each of guardOverWasmtime times Wasmtime's with the same
+    layout, guest by guest."""
+    guard = f"isoline-compiled-guard-{layout}"
+    return {f"k{index}": {"group": "shootout", "runners": {
+                "isoline-compiled": {"per_iteration": 1e-3},
+                guard: {"per_iteration": overExplicit * 1e-3},
+                f"wasmtime-guard-{layout}": {"per_iteration": overExplicit * 1e-3 / overWasmtime},
+                "isoline-interpreter-tailcall": {"per_iteration": 2e-3}, "wasmtime": {"per_iteration": 2e-3}}}
+            for index, (overExplicit, overWasmtime) in enumerate(zip(guardOverExplicit, guardOverWasmtime))}
+
+
+def guardRunners(layout="capped"):
+    """The guard row of @p layout, its explicit denominator and Wasmtime with the same layout, and the rows the
+    explicit engine's own bars are over."""
+    return [benchmark.runnerNamed(name) for name in (f"isoline-compiled-guard-{layout}", "isoline-compiled",
+                                                     f"wasmtime-guard-{layout}", "isoline-interpreter-tailcall",
+                                                     "wasmtime")]
+
+
+def allGuardRunners():
+    """Both layouts' guard rows and their Wasmtime denominators."""
+    return [benchmark.runnerNamed(f"{row}-guard-{layout}") for layout in ("parity", "capped")
+            for row in ("isoline-compiled", "wasmtime")]
+
+
+def withGuardRows(kernels, overExplicit=0.95, overWasmtime=0.9):
+    """@p kernels with both layouts' guard rows at overExplicit times the compiled engine's time per iteration,
+    and their Wasmtime denominators at 1 / overWasmtime times that."""
+    for entry in kernels.values():
+        explicit = entry["runners"]["isoline-compiled"]["per_iteration"]
+        for layout in ("parity", "capped"):
+            entry["runners"][f"isoline-compiled-guard-{layout}"] = {"per_iteration": explicit * overExplicit}
+            entry["runners"][f"wasmtime-guard-{layout}"] = {"per_iteration": explicit * overExplicit / overWasmtime}
+    return kernels
+
+
 class BenchmarkTest(unittest.TestCase):
     def test_paired_difference_median(self):
         # The fake clock gives each pair t(N) - t(0) exactly the kernel time; noise on one pair moves the mean
@@ -752,11 +790,14 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(combined["problems"], ["isoline-interpreter-tailcall-gcc: no lane ran this blocking row",
                                                 "isoline-interpreter-threaded-gcc14: no lane ran this blocking row",
                                                 "floor: no lane ran this blocking bar",
-                                                "wasmtime: no lane ran this blocking bar"])
+                                                "wasmtime: no lane ran this blocking bar",
+                                                "guard-parity: no lane ran this blocking bar",
+                                                "guard-capped: no lane ran this blocking bar"])
         lanes["gcc16"] = lane("isoline-interpreter-tailcall-gcc", [0.8, 0.9], 0.9)
         lanes["gcc14"] = lane("isoline-interpreter-threaded-gcc14", [0.8, 0.9], 0.9)
-        lanes["compiled"] = {"bar": benchmark.barVerdict(compiledKernels([0.3, 0.3], [0.9, 0.9]), engineRunners(),
-                                                         minimum=2), "failed": {}, "errors": []}
+        lanes["compiled"] = {"bar": benchmark.barVerdict(withGuardRows(compiledKernels([0.3, 0.3], [0.9, 0.9])),
+                                                         engineRunners() + allGuardRunners(), minimum=2),
+                             "failed": {}, "errors": []}
         combined = benchmark.combineLanes(lanes)
         self.assertEqual(combined["problems"], [])
         self.assertTrue(combined["met"])
@@ -891,12 +932,114 @@ class BenchmarkTest(unittest.TestCase):
                       "its ratio plus its A/A spread: geomean", report)
         self.assertIn("missed, 1 of 3 guests at or above 1.00 with their A/A spread.", report)
 
+    def test_guard_rows_exist(self):
+        # Both published layouts are runner rows of the compiled engine (isoline-benchmark --bounds), and Wasmtime
+        # in its signals-based mode with each layout is their denominator: 4 GiB reserved and a 32 MiB guard, and
+        # the capped layout's 32 MiB reserved, nothing more for growth, the same guard.
+        for layout in ("parity", "capped"):
+            guard = benchmark.runnerNamed(f"isoline-compiled-guard-{layout}")
+            self.assertEqual((guard.kind, guard.build, guard.roles, guard.simd), ("isoline", "clang", ("engine",), False))
+            self.assertEqual(guard.arguments, ("--engine", "compiled", "--bounds", f"guard-{layout}"))
+            wasmtime = benchmark.runnerNamed(f"wasmtime-guard-{layout}")
+            self.assertEqual((wasmtime.kind, wasmtime.roles), ("wasmtime", ("baseline",)))
+        self.assertIn("memory-reservation=4294967296", benchmark.runnerNamed("wasmtime-guard-parity").arguments)
+        capped = benchmark.runnerNamed("wasmtime-guard-capped").arguments
+        for option in ("memory-reservation=33554432", "memory-guard-size=33554432", "memory-reservation-for-growth=0"):
+            self.assertIn(option, capped)
+        commandOf = benchmark.commandFactory({"clang": "/tree"}, "/wasmtime")
+        self.assertEqual(commandOf(benchmark.runnerNamed("isoline-compiled-guard-capped"), guest("shootout-fib2.wasm"),
+                                   7, 1)[2:],
+                         ["7", "--engine", "compiled", "--bounds", "guard-capped"])
+        self.assertEqual(benchmark.FIRST_FAULT_RUNNERS, ("isoline-compiled", "isoline-compiled-guard-parity",
+                                                         "isoline-compiled-guard-capped"))
+
+    def test_guard_not_slower_than_explicit_blocks(self):
+        # Guard pages over explicit checks, each layout's shootout geomean at or below 1.00: blocking.
+        for layout in ("parity", "capped"):
+            verdict = benchmark.barVerdict(guardKernels([0.9, 0.95, 1.05], [0.9, 0.9, 0.9], layout),
+                                           guardRunners(layout), minimum=3)
+            bar = verdict["engines"][f"guard-{layout}"]
+            self.assertEqual((bar["runner"], bar["against"], bar["role"], bar["rule"]),
+                             (f"isoline-compiled-guard-{layout}", "isoline-compiled", "blocking", "geomean"))
+            self.assertTrue(bar["met"])
+            self.assertTrue(verdict["met"])
+            verdict = benchmark.barVerdict(guardKernels([1.01, 1.02, 0.99], [0.9, 0.9, 0.9], layout),
+                                           guardRunners(layout), minimum=3)
+            self.assertGreater(verdict["engines"][f"guard-{layout}"]["geomean"], 1.00)
+            self.assertFalse(verdict["engines"][f"guard-{layout}"]["met"])
+            self.assertFalse(verdict["met"])
+        # A combined run lacks its verdict until a lane ran the guard rows with their denominator.
+        self.assertIn("guard-capped: no lane ran this blocking bar", benchmark.combineLanes({})["problems"])
+
+    def test_wasmtime_guard_bar_is_published(self):
+        # guard-capped over Wasmtime's capped layout is published: a miss is recorded with its follow-up (P9 makes
+        # it Contour's gate), and leaves the bar met.
+        kernels = guardKernels([0.9, 0.9, 0.9], [0.8, 1.2, 0.9])
+        verdict = benchmark.barVerdict(kernels, guardRunners(), minimum=3)
+        bar = verdict["engines"]["wasmtime-guard-capped"]
+        self.assertEqual((bar["runner"], bar["against"], bar["role"], bar["rule"]),
+                         ("isoline-compiled-guard-capped", "wasmtime-guard-capped", "published", "cells"))
+        self.assertFalse(bar["met"])
+        self.assertTrue(verdict["met"])
+        for entry in kernels.values():
+            for row in entry["runners"].values():
+                row.update(iterations=10, cold_start=0.01)
+        report = benchmark.reportMarkdown({
+            "kernels": kernels, "runners": [r.name for r in guardRunners()], "runs": 1, "aa": {}, "bar": verdict,
+            "provenance": {"machine": {"machine": "x86_64"}, "flags": []}})
+        self.assertIn("**Wasmtime guard-capped bar** (published) isoline-compiled-guard-capped over "
+                      "wasmtime-guard-capped", report)
+        self.assertIn("missed, 1 of 3 guests at or above 1.00 with their A/A spread; follow-up: P9 makes this bar "
+                      "Contour's gate", report)
+        # Met, it carries no follow-up.
+        verdict = benchmark.barVerdict(guardKernels([0.9, 0.9, 0.9], [0.8, 0.9, 0.9]), guardRunners(), minimum=3)
+        self.assertNotIn("follow-up", benchmark.engineBarMarkdown(verdict["engines"]["wasmtime-guard-capped"]))
+        # The run's exit status does not read it: a bar is published, never an exit status.
+        self.assertEqual(benchmark.EngineBar("x", "a", "b", "cells", 1.0, "published", "X").followUp, "")
+
+    def test_first_fault_is_a_cold_row(self):
+        # Every round runs each runner's process once in turn; each sample is the process's own call time to its
+        # trap; the report states the median and the slowest.
+        calls = []
+
+        class Executor:
+            def run(self, command):
+                calls.append(command)
+                runner = command[-1]
+                return json.dumps({"checksum": 0, "load_ns": 1, "invoke_ns": 2000 if runner == "guard-capped" else 1000})
+
+        runners = [benchmark.runnerNamed(name) for name in benchmark.FIRST_FAULT_RUNNERS]
+        commandOf = benchmark.firstFaultCommandFactory({"clang": "/tree"})
+        self.assertEqual(commandOf(runners[2]), ["/tree/benchmarks/isoline-benchmark", "--measure", "first-fault",
+                                                 "--engine", "compiled", "--bounds", "guard-capped"])
+        faults = benchmark.measureFirstFaults(commandOf, Executor(), runners, 3, ["taskset", "-c", "6"])
+        self.assertEqual([command[-1] for command in calls[:3]], ["compiled", "guard-parity", "guard-capped"])
+        self.assertEqual(calls[0][:3], ["taskset", "-c", "6"])
+        self.assertEqual(len(calls), 9)
+        self.assertAlmostEqual(faults["isoline-compiled-guard-capped"]["median"], 2e-6)
+        self.assertEqual(len(faults["isoline-compiled"]["samples"]), 3)
+        with self.assertRaises(benchmark.Refused):
+            commandOf(benchmark.runnerNamed("wasmtime"))
+        report = benchmark.reportMarkdown({
+            "kernels": {}, "runners": [], "runs": 1, "aa": {}, "bar": {}, "first_fault": faults,
+            "provenance": {"machine": {"machine": "x86_64"}, "flags": []}})
+        self.assertIn("### First fault", report)
+        self.assertIn("| isoline-compiled-guard-capped | 2.0 µs | 2.0 µs |", report)
+
     def test_engine_bars_are_data(self):
         # A bar is a row: its engine, its baseline, a rule of BAR_RULES and its limit.
         self.assertEqual([(bar.name, bar.runner, bar.against, bar.rule, bar.limit, bar.role)
                           for bar in benchmark.ENGINE_BARS],
                          [("floor", "isoline-compiled", "isoline-interpreter-tailcall", "geomean", 1.00, "blocking"),
-                          ("wasmtime", "isoline-compiled", "wasmtime", "cells", 1.00, "blocking")])
+                          ("wasmtime", "isoline-compiled", "wasmtime", "cells", 1.00, "blocking"),
+                          ("guard-parity", "isoline-compiled-guard-parity", "isoline-compiled", "geomean", 1.00,
+                           "blocking"),
+                          ("guard-capped", "isoline-compiled-guard-capped", "isoline-compiled", "geomean", 1.00,
+                           "blocking"),
+                          ("wasmtime-guard-parity", "isoline-compiled-guard-parity", "wasmtime-guard-parity", "cells",
+                           1.00, "published"),
+                          ("wasmtime-guard-capped", "isoline-compiled-guard-capped", "wasmtime-guard-capped", "cells",
+                           1.00, "published")])
         for bar in benchmark.ENGINE_BARS:
             self.assertIn(bar.rule, benchmark.BAR_RULES)
             benchmark.runnerNamed(bar.runner)
@@ -940,10 +1083,13 @@ class BenchmarkTest(unittest.TestCase):
         combined = benchmark.combineLanes(lanes)
         self.assertFalse(combined["met"])
         self.assertEqual(combined["problems"], ["floor: no lane ran this blocking bar",
-                                                "wasmtime: no lane ran this blocking bar"])
+                                                "wasmtime: no lane ran this blocking bar",
+                                                "guard-parity: no lane ran this blocking bar",
+                                                "guard-capped: no lane ran this blocking bar"])
         def engineLane(overWasmtime):
-            return {"bar": benchmark.barVerdict(compiledKernels([0.3, 0.3], overWasmtime), engineRunners(),
-                                                minimum=2), "failed": {}, "errors": []}
+            return {"bar": benchmark.barVerdict(withGuardRows(compiledKernels([0.3, 0.3], overWasmtime)),
+                                                engineRunners() + allGuardRunners(), minimum=2),
+                    "failed": {}, "errors": []}
         lanes["compiled"] = engineLane([0.9, 0.9])
         combined = benchmark.combineLanes(lanes)
         self.assertEqual(combined["problems"], [])
