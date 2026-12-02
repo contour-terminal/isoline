@@ -212,7 +212,11 @@ marked throughout.
   entry's own pointer as the trap exit does.
 - **GCS** has no local hardware, and qemu does not stand in for the kernel's enforcement. It is checked only
   where an arm64 runner enforces it: the `linux-arm64-clang` job asks `isoline_shadow_stack_enforcement
-  enforceable` under `GLIBC_TUNABLES=glibc.cpu.aarch64_gcs=1`, and where the runner can, requires `enforced`
-  and runs the `[gcs]` cases (`ShadowStack.gcsUnwindBalances`); today's hosted arm64 runners (no FEAT_GCS,
-  glibc 2.39) show the visible skip. Where GCS is off, `ShadowStack.gcsSaveIsAHintWithoutGcs` runs on every
+  enforceable` without the tunable (under `glibc.cpu.aarch64_gcs=1` glibc refuses to start a binary not marked
+  for GCS at all, which is the next step's failure to report), and where the runner can, requires `enforced`
+  and runs the `[gcs]` cases (`ShadowStack.gcsUnwindBalances`) under `GLIBC_TUNABLES=glibc.cpu.aarch64_gcs=1`;
+  today's hosted arm64 runners (no FEAT_GCS, glibc 2.39) show the visible skip. That `enforced` call is the
+  whole "require" half on arm64: `ISOLINE_SHADOW_STACK` is an x86-64 build option, so an arm64 build never
+  asks for shadow stacks and its `[gcs]` cases can only run or skip, never fail on a runner that could
+  enforce. Where GCS is off, `ShadowStack.gcsSaveIsAHintWithoutGcs` runs on every
   arm64 host, qemu's `cortex-a53` included: the slot holds 0 and the unwind is skipped.

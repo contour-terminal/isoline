@@ -176,6 +176,10 @@ TEST_CASE("ShadowStack.gcsUnwindBalances", "[shadow-stack][gcs]")
     // On GCS: the slot holds gcspr_el0 as run read it (an entry's address, 8-aligned), the exit pops the 41
     // entries recurse pushed back to it, and run's ret matches the entry its caller pushed: the process lives
     // (a mismatch is a GCS fault, SIGSEGV).
+    // On arm64 this case can only run or skip: ISOLINE_SHADOW_STACK is an x86-64 build option, so no arm64
+    // build asks for shadow stacks and requireShadowStacks() never fails here. The "require" half rests on
+    // the linux-arm64-clang job's `isoline_shadow_stack_enforcement enforced` step, which runs before this
+    // case wherever the runner can enforce GCS.
     requireArm64();
     isoline::execution::testing::requireShadowStacks();
     auto const sealed = SealedShadowStackCode { shadowStackCodeOf(SlotAtExit::AsSaved) };
