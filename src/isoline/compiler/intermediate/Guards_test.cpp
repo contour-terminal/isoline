@@ -231,6 +231,10 @@ TEST_CASE("Guards.onlyTheGuardPageGuardsMayFault")
         CHECK((row.faultMode == FaultMode::MayFault) == guardPages);
         if (guardPages)
             CHECK(row.serves == Operation::CheckMemory);
+        // Only checkMemoryIndex selects an index of its own, and only clampAddress takes a dominating one's.
+        using isoline::compiler::intermediate::IndexSelect;
+        CHECK((row.select == IndexSelect::Own) == (row.operation == Operation::CheckMemoryIndex));
+        CHECK((row.select == IndexSelect::Dominating) == (row.operation == Operation::ClampAddress));
     }
     for (auto const& row: GuardedUseTable)
         CHECK((row.faultingRoot == FaultingRoot::Admitted)

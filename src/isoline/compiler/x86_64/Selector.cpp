@@ -69,11 +69,13 @@ namespace
     };
 
     /// Every operand read only as an address. guardAddress's moves an index-clamped address on by its delta
-    /// (intermediate::MemoryClamp::Index), emitting nothing.
+    /// (intermediate::MemoryClamp::Index), emitting nothing; clampAddress's dominating guard gives it only
+    /// its selected index (clampAddress32()).
     constexpr auto AddressOperandTable = std::to_array<AddressOperand>({
         { .operation = Operation::Load, .operand = 0 },
         { .operation = Operation::Store, .operand = 0 },
         { .operation = Operation::GuardAddress, .operand = 0 },
+        { .operation = Operation::ClampAddress, .operand = intermediate::DominatingGuardOperand },
     });
 
     /// Whether @p operation reads its operand at @p position only as an address (AddressOperandTable).
@@ -1697,8 +1699,15 @@ namespace
             case EmitterKind::InBoundsAddress:
                 define(index, inBoundsAddress(_writer, registerOf(operands[0]), immediates[1]));
                 return;
+            case EmitterKind::ClampAddress: {
+                // The dominating guard's selected index (the verifier holds it to one of this memory and
+                // index), which an index guard always folds into its accesses.
+                auto const dominating = guardedAddressOf(operands[intermediate::DominatingGuardOperand]);
+                Require(dominating.has_value());
+                defineAddress(index, clampAddress32(*dominating, registerOf(operands[1]), immediates[1]));
+            }
+                return;
             case EmitterKind::CheckMemoryIndex:
-            case EmitterKind::ClampAddress:
             case EmitterKind::UnguardedAddress: {
                 // Guard pages serve 32-bit memories only (runtime::boundsStrategyFor(); the verifier).
                 Require(_function.typeOf(operands[0]) == Type::I32);
@@ -1709,16 +1718,10 @@ namespace
                                                  .offset = immediates[1],
                                                  .size = immediates[2],
                                                  .spectre = spectre };
-                switch (row.emitter.kind)
-                {
-                    case EmitterKind::CheckMemoryIndex:
-                        defineAddress(index, checkMemoryIndex32(_writer, check));
-                        break;
-                    case EmitterKind::ClampAddress:
-                        defineAddress(index, clampAddress32(_writer, check));
-                        break;
-                    default: defineAddress(index, unguardedAddress32(_writer, check)); break;
-                }
+                defineAddress(index,
+                              row.emitter.kind == EmitterKind::CheckMemoryIndex
+                                  ? checkMemoryIndex32(_writer, check)
+                                  : unguardedAddress32(_writer, check));
             }
                 return;
             case EmitterKind::Load: {

@@ -253,7 +253,7 @@ ISOLINE_SELECTION(CheckMemory,       CheckMemory,       Any,               Basel
 ISOLINE_SELECTION(GuardAddress,      GuardAddress,      Any,               Baseline, 2,  special(GuardAddress))
 ISOLINE_SELECTION(InBoundsAddress,   InBoundsAddress,   Any,               Baseline, 2,  special(InBoundsAddress))
 ISOLINE_SELECTION(CheckMemoryIndex,  CheckMemoryIndex,  Any,               Baseline, 6,  special(CheckMemoryIndex))
-ISOLINE_SELECTION(ClampAddress,      ClampAddress,      Any,               Baseline, 4,  special(ClampAddress))
+ISOLINE_SELECTION(ClampAddress,      ClampAddress,      Any,               Baseline, 0,  special(ClampAddress))
 ISOLINE_SELECTION(UnguardedAddress,  UnguardedAddress,  Any,               Baseline, 2,  special(UnguardedAddress))
 ISOLINE_SELECTION(Load,              Load,              Any,               Baseline, 2,  special(Load))
 ISOLINE_SELECTION(StoreImmediate,    Store,             StoredConst,       Baseline, 1,  special(StoreImmediate))

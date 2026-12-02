@@ -1047,59 +1047,45 @@ GuardedAddress checkMemory64(Writer const& writer, MemoryCheck const& check)
     return GuardedAddress { .base = pointer };
 }
 
-namespace
-{
-    /// Whether a guard-page guard traps where its index is past the end.
-    enum class IndexTrap : uint8_t
-    {
-        None,  ///< Selects only: a dominating check trapped already.
-        Traps, ///< Traps OutOfBoundsMemoryAccess where the index is past the end.
-    };
-
-    /// What checkMemoryIndex32(), clampAddress32() and unguardedAddress32() share, the index zero-extended.
-    /// Under SpectreGuard::Enabled with a compare: the whole effective pointer base + index + offset by one
-    /// lea, which `cmovae` replaces by 0 where the index is not below the bound, accessed with no index and
-    /// no displacement, so that nothing is added after the select. With no select: [base + index + offset],
-    /// folded into the access.
-    [[nodiscard]] GuardedAddress guardPageAddressOf(Writer const& writer,
-                                                    MemoryCheck const& check,
-                                                    std::optional<IndexTrap> trap)
-    {
-        Require(check.offset <= Int32Maximum);
-        auto const index = zeroExtended(writer, check.index);
-        auto const folded = GuardedAddress { .base = check.base,
-                                             .index = index,
-                                             .displacement = static_cast<int64_t>(check.offset) };
-        auto const clamps = trap.has_value() && check.spectre == SpectreGuard::Enabled;
-        if (!clamps && trap != IndexTrap::Traps)
-            return folded;
-        // The pointer is formed before the compare, so that nothing lies between the flags and the select.
-        auto const pointer = clamps
-                                 ? std::optional { effectiveAddress(writer, check.base, index, check.offset) }
-                                 : std::nullopt;
-        writer.emit(Mnemonic::Cmp64RR, { writer.use(index), writer.use(check.bound) });
-        if (trap == IndexTrap::Traps)
-            trapIf(writer, ConditionCode::AboveOrEqual, TrapCode::OutOfBoundsMemoryAccess);
-        if (!pointer)
-            return folded;
-        clampToZero(writer, ConditionCode::AboveOrEqual, *pointer);
-        return GuardedAddress { .base = *pointer };
-    }
-} // namespace
-
 GuardedAddress checkMemoryIndex32(Writer const& writer, MemoryCheck const& check)
 {
-    return guardPageAddressOf(writer, check, IndexTrap::Traps);
+    Require(check.offset <= Int32Maximum);
+    auto const displacement = static_cast<int64_t>(check.offset);
+    if (check.spectre == SpectreGuard::Disabled)
+    {
+        auto const index = zeroExtended(writer, check.index);
+        writer.emit(Mnemonic::Cmp64RR, { writer.use(index), writer.use(check.bound) });
+        trapIf(writer, ConditionCode::AboveOrEqual, TrapCode::OutOfBoundsMemoryAccess);
+        return GuardedAddress { .base = check.base, .index = index, .displacement = displacement };
+    }
+    // The index is clamped, not the address: the select writes a copy of its own, one mov, which
+    // zero-extends it too unless its high half is known to be zero already. A misspeculated access then
+    // reads base + offset, whose offset + size the guard holds (StrategyRule::BeyondTheGuard).
+    auto const index = copyInteger(writer,
+                                   writer.highHalfOf(check.index) == HighHalf::Zero ? IntegerWidth::Bits64
+                                                                                    : IntegerWidth::Bits32,
+                                   check.index);
+    writer.emit(Mnemonic::Cmp64RR, { writer.use(index), writer.use(check.bound) });
+    trapIf(writer, ConditionCode::AboveOrEqual, TrapCode::OutOfBoundsMemoryAccess);
+    clampToZero(writer, ConditionCode::AboveOrEqual, index);
+    return GuardedAddress { .base = check.base, .index = index, .displacement = displacement };
 }
 
-GuardedAddress clampAddress32(Writer const& writer, MemoryCheck const& check)
+GuardedAddress clampAddress32(GuardedAddress const& dominating, VirtualRegister base, uint64_t offset)
 {
-    return guardPageAddressOf(writer, check, IndexTrap::None);
+    Require(dominating.index.has_value());
+    Require(offset <= Int32Maximum);
+    return GuardedAddress { .base = base,
+                            .index = dominating.index,
+                            .displacement = static_cast<int64_t>(offset) };
 }
 
 GuardedAddress unguardedAddress32(Writer const& writer, MemoryCheck const& check)
 {
-    return guardPageAddressOf(writer, check, std::nullopt);
+    Require(check.offset <= Int32Maximum);
+    return GuardedAddress { .base = check.base,
+                            .index = zeroExtended(writer, check.index),
+                            .displacement = static_cast<int64_t>(check.offset) };
 }
 
 VirtualRegister guardAddress(Writer const& writer,

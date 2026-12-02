@@ -44,12 +44,15 @@
 //
 // Guard pages (P7) add three guards of a 32-bit memory whose accesses fault in the layout's guard rather
 // than being checked whole (GuardRow::faultMode MayFault): checkMemoryIndex compares the index alone and
-// returns the whole effective address base + index + offset, its select replacing that address by 0, never
-// the index; clampAddress is the same address and select without the trap; unguardedAddress compares
-// nothing. Only a load or a store may take their pointers (FaultingRoot): guardAddress would add an offset
-// after the select. Bounds-check elimination applies both rules to them: a constant index within the minimum
-// becomes inBoundsAddress, and a checkMemoryIndex a dominating one of the same memory and index proved
-// becomes clampAddress (SpectreGuard::Enabled) or unguardedAddress (Disabled), any offset within the guard.
+// returns base + index + offset, its select replacing the index by 0, so a misspeculated access reads
+// base + offset, which the guard holds (StrategyRule::BeyondTheGuard); clampAddress takes a dominating one's
+// clamped index at its own offset, with no compare and no select of its own (IndexSelect::Dominating);
+// unguardedAddress compares nothing. Only a load or a store may take their pointers (FaultingRoot), and
+// clampAddress the pointer whose index it takes: guardAddress would move an address past what the guard
+// holds. Bounds-check elimination applies both rules to them: a constant index within the minimum becomes
+// inBoundsAddress, and a checkMemoryIndex a dominating one of the same memory and index proved becomes
+// clampAddress of that one (SpectreGuard::Enabled) or unguardedAddress (Disabled), any offset within the
+// guard.
 // A guard of the very offset a dominating one of the same memory and index took, checkMemoryIndex,
 // clampAddress or unguardedAddress alike, is that guard's pointer: the same address and the same select, so
 // the access takes it and the guard is removed.
@@ -77,7 +80,7 @@ inline constexpr auto RefWordAddressShift = 32U;
 /// What a guard's index is compared against.
 enum class GuardBound : uint8_t
 {
-    None,         ///< Nothing: guardAddress compares nothing, its dominating check did.
+    None,         ///< Nothing: guardAddress and clampAddress compare nothing, their dominating check did.
     MemoryBytes,  ///< The memory's bound operand: its size in bytes.
     TableSize,    ///< The table's size (runtime::TableView::size).
     DispatchRows, ///< The store's dispatch rows (runtime::DispatchView::rows).
@@ -107,6 +110,20 @@ enum class GuardSubject : uint8_t
     SecondOperand, ///< Its second operand: checkDispatch's, the element index the reference came from.
 };
 
+/// Where a guard-page guard's index comes from under SpectreGuard::Enabled, the select that keeps a
+/// misspeculated access within the guard.
+enum class IndexSelect : uint8_t
+{
+    None, ///< No select of an index: not a guard-page guard, or unguardedAddress, which compares nothing.
+    Own,  ///< Its own compare and select: checkMemoryIndex.
+    /// A dominating guard's selected index, of the same memory and index (DominatingGuardOperand), compared
+    /// and selected there: clampAddress.
+    Dominating,
+};
+
+/// The operand of an IndexSelect::Dominating guard that names the dominating guard whose index it takes.
+inline constexpr auto DominatingGuardOperand = uint8_t { 2 };
+
 /// One guarding operation's lowering contract.
 struct GuardRow
 {
@@ -123,6 +140,8 @@ struct GuardRow
     /// Whether an access through its pointer may fault: MayFault for the guard-page guards, whose offset +
     /// size the layout's guard holds rather than a compare.
     FaultMode faultMode = FaultMode::CannotFault;
+    /// Where its index's select is, for a guard-page guard.
+    IndexSelect select = IndexSelect::None;
 };
 
 /// GuardRow::baseOperand of a guard that takes no memory base.
@@ -132,8 +151,8 @@ inline constexpr auto NoBaseOperand = uint8_t { 0xFF };
 inline constexpr auto NoIndexOperand = uint8_t { 0xFF };
 
 /// Every operation that returns a guarded Pointer, with its contract. Under SpectreGuard::Enabled each
-/// selects 0 exactly where it traps (or, for guardAddress, where its operand is 0; clampAddress where its
-/// dominating check trapped; inBoundsAddress and unguardedAddress trap nowhere and select nothing).
+/// selects 0 exactly where it traps (or, for guardAddress, where its operand is 0; clampAddress takes its
+/// dominating check's selected index; inBoundsAddress and unguardedAddress trap nowhere and select nothing).
 inline constexpr auto GuardTable = std::to_array<GuardRow>({
     { .operation = Operation::CheckMemory,
       .indexOperand = 0,
@@ -163,15 +182,17 @@ inline constexpr auto GuardTable = std::to_array<GuardRow>({
       .subject = GuardSubject::None,
       .serves = Operation::CheckMemory,
       .baseOperand = 1,
-      .faultMode = FaultMode::MayFault },
+      .faultMode = FaultMode::MayFault,
+      .select = IndexSelect::Own },
     { .operation = Operation::ClampAddress,
       .indexOperand = 0,
-      .bound = GuardBound::MemoryBytes,
+      .bound = GuardBound::None,
       .overflow = EndOverflow::Impossible,
       .subject = GuardSubject::None,
       .serves = Operation::CheckMemory,
       .baseOperand = 1,
-      .faultMode = FaultMode::MayFault },
+      .faultMode = FaultMode::MayFault,
+      .select = IndexSelect::Dominating },
     { .operation = Operation::UnguardedAddress,
       .indexOperand = 0,
       .bound = GuardBound::Reservation,

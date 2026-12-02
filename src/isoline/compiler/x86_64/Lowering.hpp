@@ -762,20 +762,22 @@ struct GuardedAddress
 [[nodiscard]] GuardedAddress checkMemory64(Writer const& writer, MemoryCheck const& check);
 
 /// checkMemoryIndex of a 32-bit memory (BoundsStrategy::IndexOnly): the index zero-extended, `cmp index,
-/// bound; jae trap`. Under SpectreGuard::Enabled the whole effective pointer base + index + offset by one
-/// lea, which `cmovae` replaces by 0 (a constant's), accessed as [p] with no index and no displacement: never
-/// only the index, which would leave the offset added after the select. Under Disabled there is no select,
-/// and the access reads [base + index + offset]. The offset and size are not compared: they lie within the
-/// guard. Precondition (checked): the offset fits a signed 32-bit displacement (runtime::MaximumGuardBytes).
+/// bound; jae trap`, and the access reads [base + index + offset]. Under SpectreGuard::Enabled the index is a
+/// copy of its own, which `cmovae` replaces by 0 (a constant's) after the compare: a misspeculated access
+/// reads base + offset, which the guard holds (StrategyRule::BeyondTheGuard), so it never leaves the
+/// reservation and its guard, as explicit mode's MemoryClamp::Index never leaves the minimum. The offset and
+/// size are not compared: they lie within the guard. Precondition (checked): the offset fits a signed 32-bit
+/// displacement (runtime::MaximumGuardBytes).
 /// @return The guarded address.
 [[nodiscard]] GuardedAddress checkMemoryIndex32(Writer const& writer, MemoryCheck const& check);
 
-/// clampAddress of a 32-bit memory: checkMemoryIndex32()'s address and select without its trap, for an index
-/// a dominating checkMemoryIndex proved; without SpectreGuard::Enabled nothing is compared, and the access
-/// reads [base + index + offset].
-/// Precondition (checked): the offset fits a signed 32-bit displacement.
+/// clampAddress of a 32-bit memory: [@p base + the dominating guard's index + @p offset], the index that
+/// guard's select left (checkMemoryIndex32() or clampAddress32()), so no instruction of its own.
+/// Precondition (checked): @p dominating folds an index, and @p offset fits a signed 32-bit displacement.
 /// @return The guarded address.
-[[nodiscard]] GuardedAddress clampAddress32(Writer const& writer, MemoryCheck const& check);
+[[nodiscard]] GuardedAddress clampAddress32(GuardedAddress const& dominating,
+                                            machine::VirtualRegister base,
+                                            uint64_t offset);
 
 /// unguardedAddress of a 32-bit memory (BoundsStrategy::Elided): [base + index + offset], the index
 /// zero-extended and folded into the access with the offset as its displacement, compared with nothing

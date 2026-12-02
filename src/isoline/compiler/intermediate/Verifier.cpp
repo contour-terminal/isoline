@@ -399,7 +399,9 @@ namespace
         /// A guard whose access faults in the guard pages (GuardRow::faultMode MayFault) guards a 32-bit
         /// memory of 64 KiB pages by its I32 index (a memory whose page size the verifier was not given
         /// admits none), and its offset + span lies within the largest guard a layout has
-        /// (runtime::MaximumGuardBytes), so every folded offset fits a signed 32-bit displacement.
+        /// (runtime::MaximumGuardBytes), so every folded offset fits a signed 32-bit displacement. One whose
+        /// index a dominating guard selected (IndexSelect::Dominating) names a guard that selects one, of its
+        /// own memory and index.
         [[nodiscard]] std::expected<void, VerifierErrorCode> checkFaultingGuard(
             Instruction const& instruction, GuardRow const& row) const
         {
@@ -412,6 +414,22 @@ namespace
                 || !liesWithin(offset, span, runtime::MaximumGuardBytes)
                 || memory >= _memoryPageSizeLog2s.size()
                 || _memoryPageSizeLog2s[memory] != binary::DefaultPageSizeLog2)
+                return std::unexpected { VerifierErrorCode::UnguardedAddress };
+            if (row.select != IndexSelect::Dominating)
+                return {};
+            // Its index is a dominating guard's, compared and selected there (clampAddress): a guard that
+            // selects an index, of the same memory and the same index. Its definition dominates this use, so
+            // that guard compared first, and trapped where the index was past the end. Operands are checked
+            // in block order, so a dominating guard in a later block may not have its row's operands yet.
+            auto const& dominating = _definitions[std::to_underlying(operands[DominatingGuardOperand])];
+            auto const dominatingRow = guardRowOf(dominating.operation);
+            if (!dominatingRow || dominatingRow->select == IndexSelect::None)
+                return std::unexpected { VerifierErrorCode::UnguardedAddress };
+            auto const dominatingOperands =
+                _function.operands(_function.instruction(dominating.instruction).operands);
+            if (dominatingOperands.size() <= dominatingRow->indexOperand
+                || dominatingOperands[dominatingRow->indexOperand] != operands[row.indexOperand]
+                || fixedImmediateOf(dominating.instruction, ImmediateField::Memory) != memory)
                 return std::unexpected { VerifierErrorCode::UnguardedAddress };
             return {};
         }
