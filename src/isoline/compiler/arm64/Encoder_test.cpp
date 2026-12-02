@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -546,6 +548,65 @@ TEST_CASE("Arm64Encoder.wellFormedRefusesBrokenRows")
     }
     CHECK(arm64::isUnambiguous(arm64::patternOf(add), arm64::patternOf(encodingRow(Mnemonic::SubX))));
     CHECK_FALSE(arm64::isUnambiguous(arm64::patternOf(add), arm64::patternOf(add)));
+}
+
+TEST_CASE("Arm64Encoder.fieldsAdmitTheirRolesAlone")
+{
+    // fits(), which the table's static_asserts run on the rows as they are, at run time on a field and a slot
+    // of each role: a register field takes a general view for a general role and a float view for a float
+    // one; an immediate any field but a register, a displacement or a condition; a condition the condition
+    // field; a label the three branch displacements; memory an offset field of its address form.
+    namespace arm64 = isoline::compiler::arm64;
+    namespace roles = arm64::roles;
+    using arm64::RegisterView;
+    struct Case
+    {
+        Field field;
+        arm64::OperandSlot slot;
+        bool fits;
+    };
+    auto const cases = std::to_array<Case>({
+        { .field = Field::Destination, .slot = roles::ZeroX, .fits = true },
+        { .field = Field::FirstSource, .slot = roles::StackW, .fits = true },
+        { .field = Field::Destination, .slot = roles::zero(RegisterView::None), .fits = false },
+        { .field = Field::Destination, .slot = roles::zero(RegisterView::Byte), .fits = false },
+        { .field = Field::Destination, .slot = roles::zero(RegisterView::Single), .fits = false },
+        { .field = Field::Destination, .slot = roles::zero(RegisterView::Double), .fits = false },
+        { .field = Field::Destination, .slot = roles::zero(RegisterView::EightBytes), .fits = false },
+        { .field = Field::Immediate12, .slot = roles::ZeroX, .fits = false },
+        { .field = Field::Destination, .slot = roles::FloatB, .fits = true },
+        { .field = Field::Destination, .slot = roles::FloatS, .fits = true },
+        { .field = Field::Destination, .slot = roles::FloatD, .fits = true },
+        { .field = Field::Destination, .slot = roles::Vector8B, .fits = true },
+        { .field = Field::Destination, .slot = roles::floating(RegisterView::Doubleword), .fits = false },
+        { .field = Field::Immediate16, .slot = roles::FloatD, .fits = false },
+        { .field = Field::Immediate12, .slot = roles::Immediate, .fits = true },
+        { .field = Field::Destination, .slot = roles::Immediate, .fits = false },
+        { .field = Field::Immediate19, .slot = roles::Immediate, .fits = false },
+        { .field = Field::Condition, .slot = roles::Immediate, .fits = false },
+        { .field = Field::Condition, .slot = roles::Condition, .fits = true },
+        { .field = Field::Immediate12, .slot = roles::Condition, .fits = false },
+        { .field = Field::Immediate26, .slot = roles::Label, .fits = true },
+        { .field = Field::Immediate19, .slot = roles::Label, .fits = true },
+        { .field = Field::Immediate14, .slot = roles::Label, .fits = true },
+        { .field = Field::Immediate12, .slot = roles::Label, .fits = false },
+        { .field = Field::Immediate12, .slot = roles::Offset8, .fits = true },
+        { .field = Field::Immediate12, .slot = roles::PreIndex8, .fits = false },
+        { .field = Field::Immediate9, .slot = roles::PreIndex8, .fits = true },
+        { .field = Field::Immediate7, .slot = roles::PreIndex8, .fits = true },
+        { .field = Field::SecondSource, .slot = roles::Offset8, .fits = true },
+        { .field = Field::SecondSource, .slot = roles::PreIndex8, .fits = false },
+        { .field = Field::Destination, .slot = roles::Offset8, .fits = false },
+    });
+    for (auto const& [index, entry]: core::views::enumerate(cases))
+    {
+        INFO(std::format("case {}", index));
+        CHECK(arm64::fits(entry.field, entry.slot) == entry.fits);
+    }
+    // The operand width of a row with an sf bit, and of one without.
+    CHECK(arm64::operandWidthOf(arm64::encodingRow(Mnemonic::AddW)) == OperandWidth::W32);
+    CHECK(arm64::operandWidthOf(arm64::encodingRow(Mnemonic::AddX)) == OperandWidth::X64);
+    CHECK_FALSE(arm64::operandWidthOf(arm64::encodingRow(Mnemonic::Isb)).has_value());
 }
 
 TEST_CASE("Arm64Encoder.refusesOperandsOfAnotherKind")
