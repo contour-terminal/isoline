@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -19,17 +20,24 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
+#include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/CompiledCode.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/arm64/testing/Selection.hpp>
+#include <isoline/compiler/intermediate/Function.hpp>
+#include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/registerallocation/LinearScan.hpp>
+#include <isoline/compiler/testing/AllocationArena.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/text/TextLimits.hpp>
@@ -117,19 +125,27 @@ struct Disassembly
     }
 };
 
-/// The words of @p code from @p begin to @p end.
-[[nodiscard]] Disassembly disassembled(CompiledCode const& code, std::size_t begin, std::size_t end)
+/// The words of @p code.
+[[nodiscard]] Disassembly disassembled(std::span<std::byte const> code)
 {
-    REQUIRE(begin % 4 == 0);
-    REQUIRE(end <= code.code.size());
+    REQUIRE(code.size() % 4 == 0);
     auto disassembly = Disassembly {};
-    for (auto const index: std::views::iota(begin / 4, end / 4))
+    for (auto const index: std::views::iota(std::size_t { 0 }, code.size() / 4))
     {
-        auto const word = isoline::compiler::arm64::codeWordAt(code.code, index * 4);
+        auto const word = isoline::compiler::arm64::codeWordAt(code, index * 4);
         disassembly.words.push_back(word);
         disassembly.rows.push_back(rowOf(word));
     }
     return disassembly;
+}
+
+/// The words of @p code from @p begin to @p end.
+[[nodiscard]] Disassembly disassembled(CompiledCode const& code, std::size_t begin, std::size_t end)
+{
+    REQUIRE(begin % 4 == 0);
+    REQUIRE(begin <= end);
+    REQUIRE(end <= code.code.size());
+    return disassembled(std::span { code.code }.subspan(begin, end - begin));
 }
 
 /// The function of code index @p codeIndex of @p code: up to the next function, or to the trampoline.
@@ -167,6 +183,27 @@ struct Disassembly
 [[nodiscard]] constexpr uint32_t registerAt(uint32_t word, uint32_t low) noexcept
 {
     return (word >> low) & 0x1F;
+}
+
+/// The constant a movz and the movk after it write into x@p destination from position @p at of @p code, and
+/// how many words they take.
+[[nodiscard]] std::pair<uint64_t, std::size_t> constantAt(Disassembly const& code,
+                                                          std::size_t at,
+                                                          uint32_t destination)
+{
+    REQUIRE(at < code.rows.size());
+    REQUIRE(code.rows[at] == Mnemonic::MovzX);
+    auto value = uint64_t { 0 };
+    auto count = std::size_t { 0 };
+    while (at + count < code.rows.size()
+           && (code.rows[at + count] == (count == 0 ? Mnemonic::MovzX : Mnemonic::MovkX)))
+    {
+        auto const word = code.words[at + count];
+        REQUIRE(registerAt(word, 0) == destination);
+        value |= uint64_t { (word >> 5) & 0xFFFF } << (16 * ((word >> 21) & 3));
+        ++count;
+    }
+    return { value, count };
 }
 
 } // namespace
@@ -335,19 +372,26 @@ TEST_CASE("Arm64Lowering.enterFrameChecksBeforeAllocating")
     }
     CHECK(registerAt(function.words[*charged + 1], 0) == 17);
     CHECK(registerAt(function.words[*charged + 3], 0) == 16);
-    // The native check: x16 = sp − (frame + reserve), by one subs immediate or, where none holds the
-    // reserve, mov x16, sp, the reserve into x17 and subs; a borrow traps; then x16 against the limit.
-    auto const limit = std::to_array({ Mnemonic::BCond, Mnemonic::LdrX, Mnemonic::SubsX, Mnemonic::BCond });
-    auto const compared = function.find(limit, *charged + charge.size());
-    REQUIRE(compared.has_value());
-    CHECK(*compared + limit.size() == push.front());
+    // The native check: x16 = limit + frame + reserve, by add immediates (the reserve's 16 KiB and the
+    // frame's bytes), sp into x17, compared; lo traps. The sum cannot wrap, so no borrow is tested.
     auto const start = *charged + charge.size();
-    auto const isImmediate = function.rows[start] == Mnemonic::SubsImmediateX;
-    CHECK((isImmediate ? start + 1 : start + 3) == *compared);
-    // It measures from sp (31 in the first instruction's source).
-    CHECK(registerAt(function.words[start], 5) == 31);
-    CHECK(registerAt(function.words[*compared + 1], 5) == 28); // the limit is the execution state's
-    for (auto const position: { *charged + 2, *charged + 4, *compared, *compared + 3 })
+    auto const check = std::to_array({ Mnemonic::LdrX,
+                                       Mnemonic::AddImmediateX,
+                                       Mnemonic::AddImmediateX,
+                                       Mnemonic::AddImmediateX,
+                                       Mnemonic::SubsX,
+                                       Mnemonic::BCond });
+    CHECK(function.hasAt(start, check));
+    CHECK(start + check.size() == push.front());
+    CHECK(registerAt(function.words[start], 5) == 28);     // the limit is the execution state's
+    CHECK(registerAt(function.words[start + 3], 5) == 31); // sp into x17
+    CHECK(registerAt(function.words[start + 3], 0) == 17);
+    // The reserve's 16 KiB (lsl #12) and the frame's bytes, a multiple of 16.
+    auto const added =
+        (((function.words[start + 1] >> 10) & 0xFFF) * 4096) + ((function.words[start + 2] >> 10) & 0xFFF);
+    CHECK(added > isoline::compiler::machine::StubReserveBytes);
+    CHECK(added % 16 == 0);
+    for (auto const position: { *charged + 2, *charged + 4, start + 5 })
         CHECK((function.words[position] & 0xF) == 3); // lo
     // Nothing before the push writes sp.
     for (auto const index: std::views::iota(std::size_t { 0 }, push.front()))
@@ -742,30 +786,151 @@ TEST_CASE("Arm64Lowering.lowersEveryValueShapeOfACall")
     }
 }
 
-TEST_CASE("Arm64Lowering.nativeCheckTakesAnEncodableReserve")
+namespace
 {
-    // The native check subtracts frame + StubReserveBytes from sp in one subs where that encodes (a multiple
-    // of 4 KiB, lsl #12), else through x17: some caller's frame of 500–540 stack-passing arguments is one.
-    auto const takesTheImmediate = [](int arguments) {
-        auto params = std::string {};
-        auto args = std::string {};
-        for ([[maybe_unused]] auto const index: std::views::iota(0, arguments))
-        {
-            params += " i64";
-            args += " (i64.const 1)";
-        }
-        auto const code = compiled(std::format("(module (func $callee (param{}) (result i64) (local.get 0)) "
-                                               "(func (result i64) (call $callee{})))",
-                                               params,
-                                               args));
-        auto const caller = functionOf(code, 1);
-        auto const subtractions = caller.positionsOf(Mnemonic::SubsImmediateX);
-        return std::ranges::any_of(subtractions, [&](std::size_t at) {
-            auto const word = caller.words[at];
-            return registerAt(word, 0) == 16 && registerAt(word, 5) == 31 && ((word >> 22) & 1) == 1;
-        });
+
+/// The function of `(func (param i32) (result i32) (local.get 0))` encoded with its charges given @p cost
+/// after translation and its frame @p frameBytes after allocation: sizes no function a test can afford to
+/// compile reaches, or whose alignment the allocator decides rather than the test.
+[[nodiscard]] Disassembly encodedWithFrame(uint64_t cost, uint64_t frameBytes)
+{
+    auto options = isoline::compiler::arm64::testing::SelectionOptions {
+        .frame = isoline::compiler::arm64::testing::FrameRewrite::None,
+        .rewrite =
+            [cost](isoline::compiler::intermediate::Function& function) {
+                auto builder = isoline::compiler::intermediate::Builder { function };
+                for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+                {
+                    auto const operation = function.instruction(index).operation;
+                    if (operation == isoline::compiler::intermediate::Operation::EnterFrame
+                        || operation == isoline::compiler::intermediate::Operation::LeaveFrame)
+                        builder.replaceImmediates(index, std::array { cost });
+                }
+            },
     };
-    CHECK(std::ranges::any_of(std::views::iota(500, 540), takesTheImmediate));
+    options.translation.mode = Deterministic;
+    auto selected = isoline::compiler::arm64::testing::selectOf(
+        isoline::compiler::arm64::testing::bytesOf("(module (func (param i32) (result i32) (local.get 0)))"),
+        options);
+    auto const target = isoline::compiler::arm64::testing::targetOf(
+        isoline::compiler::arm64::testing::descriptionOf(isoline::compiler::machine::CpuFeatures {}));
+    auto const allocator =
+        isoline::compiler::registerallocation::LinearScanAllocator { isoline::compiler::CompileLimits {} };
+    auto allocationArena = isoline::compiler::testing::AllocationArena { selected->translated->memory };
+    auto frame = allocator.allocate(*selected->function,
+                                    target,
+                                    cost,
+                                    isoline::compiler::arm64::testing::neverInterrupted,
+                                    *allocationArena);
+    REQUIRE(frame.has_value());
+    REQUIRE(frame->totalBytes <= frameBytes);
+    frame->totalBytes = frameBytes;
+    auto arena = std::pmr::monotonic_buffer_resource {};
+    auto buffer = isoline::compiler::machine::CodeBuffer { arena };
+    auto const labels = std::array { buffer.createLabel(), buffer.createLabel() };
+    REQUIRE(target
+                .encode(*selected->function,
+                        *frame,
+                        isoline::compiler::machine::ModuleLabels { .functions = std::span { labels }.first(1),
+                                                                   .trapExit = labels[1] },
+                        buffer,
+                        isoline::compiler::arm64::testing::neverInterrupted)
+                .has_value());
+    return disassembled(std::as_bytes(buffer.bytes()));
+}
+
+} // namespace
+
+TEST_CASE("Arm64Lowering.nativeCheckAddsTheReserveByItsParts")
+{
+    // The native check adds frame + StubReserveBytes to the limit by one add immediate per part: the 4 KiB
+    // multiples (lsl #12), then the rest, which a frame of a 4 KiB multiple has none of.
+    auto const additionsOf = [](uint64_t frameBytes) {
+        auto const function = encodedWithFrame(1, frameBytes);
+        INFO(function.text());
+        auto const limit = static_cast<uint32_t>(
+            isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::NativeStackLimit).offset);
+        auto const loads = function.positionsOf(Mnemonic::LdrX);
+        auto const load = std::ranges::find_if(loads, [&](std::size_t at) {
+            auto const word = function.words[at];
+            return registerAt(word, 5) == 28 && registerAt(word, 0) == 16
+                   && ((word >> 10) & 0xFFF) * 8 == limit;
+        });
+        REQUIRE(load != loads.end());
+        auto parts = std::vector<std::pair<uint32_t, uint32_t>> {};
+        while (function.rows[*load + 1 + parts.size()] == Mnemonic::AddImmediateX
+               && registerAt(function.words[*load + 1 + parts.size()], 0) == 16)
+        {
+            auto const word = function.words[*load + 1 + parts.size()];
+            parts.emplace_back((word >> 10) & 0xFFF, (word >> 22) & 1);
+        }
+        return parts;
+    };
+    // The reserve's 4 KiB pages as the 12-bit immediate the add encodes, in the type the parts are read in.
+    static_assert((isoline::compiler::machine::StubReserveBytes >> 12) + 1 <= 0xFFF);
+    constexpr auto Pages = static_cast<uint32_t>(isoline::compiler::machine::StubReserveBytes >> 12);
+    using Parts = std::vector<std::pair<uint32_t, uint32_t>>;
+    CHECK(additionsOf(16) == Parts { { Pages, 1 }, { 16, 0 } });
+    CHECK(additionsOf(4096) == Parts { { Pages + 1, 1 } });
+    CHECK(additionsOf(4096 + 4080) == Parts { { Pages + 1, 1 }, { 4080, 0 } });
+}
+
+TEST_CASE("Arm64Lowering.entryChecksPastTwentyFourBits")
+{
+    // A frame cost past 24 bits (16 Mi stack values) or a native reserve past them (a 16 MiB frame) is past
+    // what one or two add or subs immediates reach; it takes 2 Mi locals and more, far past the default
+    // DecodeLimits, so the function's charges are given such a cost after translation and its frame such a
+    // size after allocation. The charge then goes one count at a time (the call depth by its ldr, subs, b.lo,
+    // str; the stack values by theirs, the cost a constant in x17), and the native check adds the reserve
+    // through x17.
+    constexpr auto Cost = (uint64_t { 1 } << 24) + 3;
+    constexpr auto FrameBytes = uint64_t { 1 } << 24;
+    auto const function = encodedWithFrame(Cost, FrameBytes);
+    INFO(function.text());
+    auto const stateOffset = [](isoline::compiler::ExecutionStateField field, uint32_t scale) {
+        return static_cast<uint32_t>(isoline::compiler::layoutOf(field).offset) / scale;
+    };
+    // The call depth: ldr w16, [x28, #depth]; subs w16, w16, #1; b.lo; str w16, [x28, #depth].
+    auto const depth = function.find(
+        std::to_array({ Mnemonic::LdrW, Mnemonic::SubsImmediateW, Mnemonic::BCond, Mnemonic::StrW }));
+    REQUIRE(depth.has_value());
+    for (auto const position: { *depth, *depth + 3 })
+    {
+        CHECK(registerAt(function.words[position], 0) == 16);
+        CHECK(registerAt(function.words[position], 5) == 28);
+        CHECK(((function.words[position] >> 10) & 0xFFF)
+              == stateOffset(isoline::compiler::ExecutionStateField::CallDepthLeft, 4));
+    }
+    CHECK(((function.words[*depth + 1] >> 10) & 0xFFF) == 1);
+    CHECK((function.words[*depth + 2] & 0xF) == 3); // lo
+    // The stack values: ldr x16, [x28, #values]; the cost into x17; subs x16, x16, x17; b.lo; str.
+    auto const values = *depth + 4;
+    REQUIRE(function.rows[values] == Mnemonic::LdrX);
+    CHECK(((function.words[values] >> 10) & 0xFFF)
+          == stateOffset(isoline::compiler::ExecutionStateField::StackValuesLeft, 8));
+    auto const [cost, costWords] = constantAt(function, values + 1, 17);
+    CHECK(cost == Cost);
+    auto const charge = values + 1 + costWords;
+    REQUIRE(function.hasAt(charge, std::to_array({ Mnemonic::SubsX, Mnemonic::BCond, Mnemonic::StrX })));
+    CHECK(registerAt(function.words[charge], 0) == 16);
+    CHECK(registerAt(function.words[charge], 5) == 16);
+    CHECK(registerAt(function.words[charge], 16) == 17);
+    CHECK((function.words[charge + 1] & 0xF) == 3);
+    CHECK(((function.words[charge + 2] >> 10) & 0xFFF)
+          == stateOffset(isoline::compiler::ExecutionStateField::StackValuesLeft, 8));
+    // The native check: ldr x16, [x28, #limit]; the reserve into x17; add x16, x16, x17; then sp against it.
+    auto const limit = charge + 3;
+    REQUIRE(function.rows[limit] == Mnemonic::LdrX);
+    CHECK(((function.words[limit] >> 10) & 0xFFF)
+          == stateOffset(isoline::compiler::ExecutionStateField::NativeStackLimit, 8));
+    auto const [reserve, reserveWords] = constantAt(function, limit + 1, 17);
+    CHECK(reserve == FrameBytes + isoline::compiler::machine::StubReserveBytes);
+    auto const sum = limit + 1 + reserveWords;
+    REQUIRE(function.rows[sum] == Mnemonic::AddX);
+    CHECK(registerAt(function.words[sum], 0) == 16);
+    CHECK(registerAt(function.words[sum], 5) == 16);
+    CHECK(registerAt(function.words[sum], 16) == 17);
+    CHECK(function.find(std::to_array({ Mnemonic::SubsX, Mnemonic::BCond }), sum).has_value());
 }
 
 namespace

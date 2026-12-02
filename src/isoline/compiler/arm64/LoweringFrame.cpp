@@ -598,27 +598,27 @@ void FunctionLowering::entryCharge(IAssembler& assembler, uint64_t frameCost)
 
 void FunctionLowering::nativeStackCheck(IAssembler& assembler)
 {
-    // sp − (totalBytes + StubReserveBytes), a borrow included, must stay at or above the limit: x16 the
-    // bottom, x17 the reserve (where no subs immediate holds it) and then the limit.
+    // sp must stay at or above limit + totalBytes + StubReserveBytes: x16 the limit plus the reserve (by one
+    // or two add immediates within 24 bits, else through x17), compared with sp in x17. The sum cannot wrap:
+    // the limit is an address of the stack below sp, and the reserve a frame's bytes.
     auto const exhausted = trapSiteOf(assembler, TrapCode::CallStackExhausted, std::nullopt);
     auto const reserve = _frame->totalBytes + machine::StubReserveBytes;
-    auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(reserve));
-    if (encoded && encoded->sign == ImmediateSign::AsIs)
-        emit(assembler,
-             Mnemonic::SubsImmediateX,
-             { reg(Scratch),
-               reg(GeneralRegister::StackPointer),
-               immediate(encoded->immediate12),
-               immediate(encoded->shift == ImmediateShift::Lsl12 ? 1 : 0) });
+    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::NativeStackLimit) });
+    if (reserve < (uint64_t { 1 } << 24))
+    {
+        for (auto const& [shift, part]: { std::pair { 1, reserve >> 12 }, std::pair { 0, reserve & 0xFFF } })
+            if (part != 0)
+                emit(assembler,
+                     Mnemonic::AddImmediateX,
+                     { reg(Scratch), reg(Scratch), immediate(static_cast<int64_t>(part)), immediate(shift) });
+    }
     else
     {
-        moveStack(assembler, Scratch, GeneralRegister::StackPointer);
         expandConstant(assembler, SecondValue, reserve, OperandWidth::X64, *_memory);
-        emit(assembler, Mnemonic::SubsX, { reg(Scratch), reg(Scratch), reg(SecondValue) });
+        emit(assembler, Mnemonic::AddX, { reg(Scratch), reg(Scratch), reg(SecondValue) });
     }
-    branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, exhausted);
-    emit(assembler, Mnemonic::LdrX, { reg(SecondValue), stateAt(ExecutionStateField::NativeStackLimit) });
-    emit(assembler, Mnemonic::SubsX, { reg(GeneralRegister::Zero), reg(Scratch), reg(SecondValue) });
+    moveStack(assembler, SecondValue, GeneralRegister::StackPointer);
+    emit(assembler, Mnemonic::SubsX, { reg(GeneralRegister::Zero), reg(SecondValue), reg(Scratch) });
     branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, exhausted);
 }
 
