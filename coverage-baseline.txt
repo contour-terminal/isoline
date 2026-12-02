@@ -488,6 +488,12 @@
 # src/isoline/cli/Verbs.cpp's line entry was lowered to 96.91 by Task 18: componentLoadFailure()'s branches past
 # validation and decoding (a loader refusing what its engine validated, the host's memory, another engine's
 # modules) are marked (component-load-after-validation), and the marked lines count against the percentage.
+# It was lowered again, from 100.00 to 96.73, by `isoline run`: the verbs' shared helpers, every line covered,
+# moved to cli/VerbSupport.cpp (100.00), leaving the same marked lines among fewer.
+# `isoline run`'s files entered below 100 by their marked lines alone: cli/RunVerb.cpp at 95.00 / 96.00
+# (prepare-thread, store-create: the failing sides of preparing the loop thread and fitting its store),
+# cli/RunFailures.cpp at 98.91 / 87.50 and cli/ValueText.cpp at 97.54 / 92.50 (exhaustive-switch: the
+# fall-through after a switch whose every case returns, and the branch into it).
 
 # Rebased onto P4 (2026-11-30): src/isoline/runtime/Instantiate.cpp's branch entry was lowered from 92.98 to 91.94
 # when the import matching moved into validate/TypeMatching.cpp (its lines all covered), taking covered
@@ -642,6 +648,10 @@
 # 94.11, api/Store.cpp lines 99.84 to 100.00.
 exclude src/isoline/c/Error.cpp immortal-error-lifetime the immortal error's holder: constinit, so its constructor runs at compile time, and its destructor, which destroys nothing, runs at exit after the profile is written
 exclude src/isoline/cli/FileAccess.cpp non-utf8-path a path that core::pathFromUtf8 refuses: only Windows refuses one (text that is not UTF-8), and the coverage run is Linux's; SystemFileAccess.files covers it under wine
+exclude src/isoline/cli/RunFailures.cpp exhaustive-switch storeReason()'s fall-through after a switch whose every case returns; -Wswitch makes a new StoreError without a case a build error
+exclude src/isoline/cli/RunVerb.cpp prepare-thread Engine::prepareThread() refused: no engine's preparation can fail yet (every one returns an empty token); the check is for the compiled engine's guard-page preparation to come
+exclude src/isoline/cli/RunVerb.cpp store-create Store::create() refused a store fitted to the loop thread: the loop thread's stack is the process's main or a default-sized one, which the tool's limits fit, and the engine was chosen for this host; RunFailures_test covers the wording of every StoreError
+exclude src/isoline/cli/ValueText.cpp exhaustive-switch the fall-through after a switch whose every case returns (literalRefusal()'s literal errors, referenceText()'s reference kinds, parseArgument()'s value kinds); -Wswitch makes a new enumerator without a case a build error
 exclude src/isoline/cli/Verbs.cpp component-load-after-validation componentLoadFailure()'s one branch for what is neither a validation nor a decode error: the component's core modules validated in the engine that loads them, so only the host's memory or another engine's modules, which the tool never makes, could refuse it
 exclude src/isoline/cli/main.cpp no-native-file-system core::fs::makeNativeDescriptorFileSystem() refused: on Windows when the process token cannot be read (OpenProcessToken, GetTokenInformation), which no test can make the host refuse; elsewhere only options of a maxReadChunk of 0, which the defaults are not
 exclude src/isoline/component/api/ComponentStore.cpp exhaustive-switch hostFailureText()'s fall-through after a switch over every HostFailureKind
@@ -807,17 +817,22 @@ src/isoline/c/detail/Handles.hpp                          100.00 -
 src/isoline/c/detail/Object.hpp                           100.00 -
 src/isoline/c/detail/Vector.hpp                           100.00 98.27
 src/isoline/c/val.h                                       100.00 -
+src/isoline/cli/EngineChoice.cpp                          100.00 100.00
 src/isoline/cli/EntryPosix.cpp                            100.00 -
 src/isoline/cli/FeatureChoices.hpp                        100.00 -
 src/isoline/cli/FileAccess.cpp                            99.00 95.69
 src/isoline/cli/FileAccess.hpp                            100.00 -
 src/isoline/cli/HostPosix.cpp                             100.00 -
 src/isoline/cli/IsolineApp.cpp                            100.00 100.00
+src/isoline/cli/RunFailures.cpp                           98.93 90.00
+src/isoline/cli/RunVerb.cpp                               96.94 96.42
 src/isoline/cli/ToolRuntime.cpp                           100.00 -
 src/isoline/cli/ToolRuntime.hpp                           100.00 -
+src/isoline/cli/ValueText.cpp                             97.54 92.50
 src/isoline/cli/VerbArguments.cpp                         100.00 100.00
 src/isoline/cli/VerbArguments.hpp                         100.00 100.00
-src/isoline/cli/Verbs.cpp                                 100.00 100.00
+src/isoline/cli/VerbSupport.cpp                           100.00 100.00
+src/isoline/cli/Verbs.cpp                                 96.73 100.00
 src/isoline/cli/Verbs.hpp                                 100.00 -
 src/isoline/cli/main.cpp                                  82.14 75.00
 src/isoline/compiler/CancellationPoll.hpp                 100.00 100.00

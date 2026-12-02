@@ -884,6 +884,47 @@ add_test(NAME cli-disassemble
          COMMAND isoline disassemble "${CMAKE_CURRENT_SOURCE_DIR}/cli/hello.wasm" -o -)
 set_tests_properties(cli-disassemble PROPERTIES LABELS unit
                      PASS_REGULAR_EXPRESSION "\\(export \"hello\" \\(func 0\\)\\)")
+# `run` calls an export of a text module on every engine and prints its result; the default engine too; a trap
+# fails the run.
+foreach(isolineRunEngine IN ITEMS reference interpreter compiled)
+    add_test(NAME cli-run-${isolineRunEngine}
+             COMMAND isoline run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --engine ${isolineRunEngine}
+                     --invoke fib 10)
+    # A host with no compiled backend (arm64, until it gets one) skips the compiled row, as the engine says.
+    set_tests_properties(cli-run-${isolineRunEngine} PROPERTIES LABELS unit PASS_REGULAR_EXPRESSION "^55\n$"
+                         SKIP_REGULAR_EXPRESSION "no compiled backend generates code for this host")
+endforeach()
+add_test(NAME cli-run-default COMMAND isoline run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --invoke fib 90)
+set_tests_properties(cli-run-default PROPERTIES LABELS unit PASS_REGULAR_EXPRESSION "^2880067194370816120\n$")
+# A run's exit status and streams, by examples/hello's ExpectRun.cmake: PASS_REGULAR_EXPRESSION ignores the
+# status and joins the streams. Under a cross build's emulator, which CTest puts before isoline itself but not
+# before the script's isoline.
+function(isoline_cli_expect_run name)
+    cmake_parse_arguments(PARSE_ARGV 1 arg "" "EXIT;STDOUT;STDERR" "COMMAND")
+    set(checks "-DEXIT=${arg_EXIT}")
+    foreach(stream IN ITEMS STDOUT STDERR)
+        if(DEFINED arg_${stream})
+            list(APPEND checks "-D${stream}=${arg_${stream}}")
+        endif()
+    endforeach()
+    list(JOIN arg_COMMAND ";" command)
+    add_test(NAME ${name}
+             COMMAND "${CMAKE_COMMAND}" "-DCOMMAND=${command}" ${checks}
+                     "-DEMULATOR=$<JOIN:$<TARGET_PROPERTY:isoline,CROSSCOMPILING_EMULATOR>,|>"
+                     -P "${PROJECT_SOURCE_DIR}/examples/hello/ExpectRun.cmake")
+    set_tests_properties(${name} PROPERTIES LABELS unit)
+endfunction()
+# A trap exits 3 (ExitCode::Trapped), its message on standard error.
+isoline_cli_expect_run(cli-run-trap EXIT 3 STDOUT "^$" STDERR "fib\\.wat: trap: unreachable\n$"
+                       COMMAND $<TARGET_FILE:isoline> run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --invoke crash)
+# Results that cannot be written fail the run: /dev/full refuses every write (Linux and FreeBSD have it). The
+# shell redirects standard output, so the host's alone, not a cross build's.
+if(EXISTS /dev/full AND NOT CMAKE_CROSSCOMPILING)
+    isoline_cli_expect_run(cli-run-full EXIT 125
+                           STDERR "fib\\.wat: error: cannot write its results to standard output\n$"
+                           COMMAND sh -c "\"$1\" run \"$2\" --invoke fib 10 >/dev/full" sh $<TARGET_FILE:isoline>
+                                   "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat")
+endif()
 add_test(NAME cli-usage COMMAND isoline)
 set_tests_properties(cli-usage PROPERTIES LABELS unit
                      PASS_REGULAR_EXPRESSION "isoline: no verb given.*compile.*disassemble")

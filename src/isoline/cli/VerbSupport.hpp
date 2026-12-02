@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <core/async/Task.hpp>
+
+#include <cstddef>
+#include <expected>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <isoline/cli/FileAccess.hpp>
+#include <isoline/cli/Verbs.hpp>
+
+// What every verb's work is made of (cli/Verbs.cpp, cli/RunVerb.cpp): a failure as a value, the reading
+// of its input, the guard that turns an exception into a failure, and the report of its outcome.
+namespace isoline::cli
+{
+
+/// A verb's failure, as the value of a std::expected.
+/// @param refusal Why it failed.
+/// @param message The diagnostic line.
+/// @return The unexpected value.
+[[nodiscard]] std::unexpected<Failure> fail(Refusal refusal, std::string message);
+
+/// What reading a verb's input within @p maxBytes gave, as the verb's failure.
+/// @param bytes What IFileAccess::read() answered.
+/// @param input The input's path.
+/// @param maxBytes The most bytes it may hold.
+/// @return Its bytes, or InputTooLarge, InputNotFound or Unreadable.
+[[nodiscard]] std::expected<std::vector<std::byte>, Failure> inputOf(
+    std::expected<std::vector<std::byte>, FileError> bytes, std::string_view input, std::size_t maxBytes);
+
+/// The BinaryFormats row of a binary, by its preamble: the core module's when none matches.
+/// @param bytes The binary.
+/// @return Its row.
+[[nodiscard]] BinaryFormat const& formatOf(std::span<std::byte const> bytes);
+
+/// Whether @p bytes start as WebAssembly's binaries do, with `\0asm`: a binary, not text.
+/// @param bytes An input.
+/// @return Whether it starts with the magic number every BinaryFormats row shares.
+[[nodiscard]] bool isBinary(std::span<std::byte const> bytes) noexcept;
+
+/// Compiles a text module or component to its binary (text::compileText, component::text::Forms), without
+/// decoding or validating the binary.
+/// @param source The text.
+/// @param context The limits.
+/// @param input The text's path.
+/// @return The binary, or TextMalformed, placed at the line and column of the error.
+[[nodiscard]] std::expected<std::vector<std::byte>, Failure> compiledText(std::string_view source,
+                                                                          VerbContext const& context,
+                                                                          std::string_view input);
+
+/// A verb's work, as a task: nothing, or its failure.
+using Work = core::async::Task<std::expected<void, Failure>>;
+
+/// Awaits a verb's work, turning a thrown exception into its failure.
+/// @param work The work.
+/// @param subject What a host failure is reported at: the input's path.
+/// @return What the work ended with.
+[[nodiscard]] Work guarded(Work work, std::string subject);
+
+/// Reports a verb's outcome.
+/// @param context Where to report.
+/// @param outcome What the verb's work ended with.
+/// @return Success, or the failure's exit code.
+[[nodiscard]] ExitCode reported(VerbContext const& context, std::expected<void, Failure> const& outcome);
+
+} // namespace isoline::cli

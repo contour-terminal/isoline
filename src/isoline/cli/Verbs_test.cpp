@@ -21,6 +21,7 @@
 #include <isoline/cli/VerbArguments.hpp>
 #include <isoline/cli/Verbs.hpp>
 #include <isoline/cli/testing/MemoryFiles.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -43,6 +44,7 @@ using isoline::cli::VerbArguments;
 using isoline::cli::VerbContext;
 using isoline::cli::VerbOption;
 using isoline::cli::testing::MemoryFiles;
+using isoline::execution::HostCpuFeatureProbe;
 using isoline::text::compileText;
 using isoline::text::CoreForms;
 using isoline::text::TextLimits;
@@ -62,16 +64,21 @@ constexpr auto ComponentPreamble = std::string_view { "\0asm\x0d\0\x01\0", 8 };
 struct Harness
 {
     MemoryFiles files;
+    std::ostringstream printed;
     std::ostringstream diagnostics;
+    HostCpuFeatureProbe cpuProbe;
     FeatureChoice features = FeatureChoice::All;
     TextLimits limits {};
 
     /// The context the verbs run with.
     [[nodiscard]] VerbContext context()
     {
-        return VerbContext {
-            .files = files, .diagnostics = diagnostics, .features = features, .limits = limits
-        };
+        return VerbContext { .files = files,
+                             .output = printed,
+                             .diagnostics = diagnostics,
+                             .cpuProbe = cpuProbe,
+                             .features = features,
+                             .limits = limits };
     }
 
     /// The arguments of a verb reading @p input and writing @p output.

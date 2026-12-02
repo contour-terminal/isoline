@@ -26,6 +26,7 @@
 #include <isoline/cli/FeatureChoices.hpp>
 #include <isoline/cli/FileAccess.hpp>
 #include <isoline/cli/VerbArguments.hpp>
+#include <isoline/cli/VerbSupport.hpp>
 #include <isoline/cli/VerbsTables.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/component/Limits.hpp>
@@ -45,32 +46,6 @@ namespace isoline::cli
 
 namespace
 {
-    /// A verb's failure, as the value of a std::expected.
-    /// @param refusal Why it failed.
-    /// @param message The diagnostic line.
-    /// @return The unexpected value.
-    std::unexpected<Failure> fail(Refusal refusal, std::string message)
-    {
-        return std::unexpected { Failure { .refusal = refusal, .message = std::move(message) } };
-    }
-
-    /// What reading a verb's input within @p maxBytes gave, as the verb's failure.
-    /// @param bytes What IFileAccess::read() answered.
-    /// @param input The input's path.
-    /// @param maxBytes The most bytes it may hold.
-    /// @return Its bytes, or InputTooLarge, InputNotFound or Unreadable.
-    std::expected<std::vector<std::byte>, Failure> inputOf(
-        std::expected<std::vector<std::byte>, FileError> bytes, std::string_view input, std::size_t maxBytes)
-    {
-        if (bytes)
-            return std::move(*bytes);
-        auto const refusal = InputRefusals[static_cast<std::size_t>(bytes.error().kind)].refusal;
-        if (refusal == Refusal::InputTooLarge)
-            return fail(refusal,
-                        std::format("{}: error: larger than the limit of {} bytes", input, maxBytes));
-        return fail(refusal, std::format("{}: error: cannot read: {}", input, bytes.error().reason));
-    }
-
     /// The output a verb's arguments name.
     /// @param arguments The arguments of a verb whose output is OutputRule::Required, which IsolineApp
     ///        checked; std::bad_optional_access, reported as an internal error, where it was not.
@@ -95,37 +70,6 @@ namespace
         });
     }
 
-    /// A verb's work, as a task: nothing, or its failure.
-    using Work = core::async::Task<std::expected<void, Failure>>;
-
-    /// Awaits a verb's work, turning a thrown exception into its failure.
-    /// @param work The work.
-    /// @param subject What a host failure is reported at: the input's path.
-    /// @return What the work ended with.
-    Work guarded(Work work, std::string subject)
-    {
-        try
-        {
-            co_return co_await std::move(work);
-        }
-        catch (...)
-        {
-            co_return std::unexpected { failureOfCurrentException(subject) };
-        }
-    }
-
-    /// Reports a verb's outcome.
-    /// @param context Where to report.
-    /// @param outcome What the verb's work ended with.
-    /// @return Success, or the failure's exit code.
-    ExitCode reported(VerbContext const& context, std::expected<void, Failure> const& outcome)
-    {
-        if (outcome)
-            return ExitCode::Success;
-        context.diagnostics << outcome.error().message << '\n';
-        return exitCodeOf(outcome.error().refusal);
-    }
-
 } // namespace
 
 Failure loadFailure(api::LoadError const& error, std::string_view input)
@@ -147,8 +91,8 @@ Failure loadFailure(api::LoadError const& error, std::string_view input)
                                  .message = std::format("{}: error: out of memory", input) };
             },
             [input](api::CompileLimitExceeded const& tooLarge) {
-                // The verbs load with the reference engine, which lowers nothing: only an embedder's
-                // interpreter refuses this way.
+                // compile and disassemble load with the reference engine, which lowers nothing; run's
+                // interpreter and compiled engine refuse this way, past LoadLimits::maxCompileBytes.
                 auto const& limit = api::compileLimitRow(tooLarge.kind);
                 auto const where = tooLarge.codeIndex == api::ModuleLevel
                                        ? std::string { "the module-level records" }
@@ -200,18 +144,6 @@ Failure loadFailure(api::LoadError const& error, std::string_view input)
 
 namespace
 {
-
-    /// The format of a binary, by its preamble: the core module's when none matches.
-    /// @param bytes The binary.
-    /// @return Its BinaryFormats row.
-    BinaryFormat const& formatOf(std::span<std::byte const> bytes)
-    {
-        auto const format = std::ranges::find_if(BinaryFormats, [bytes](BinaryFormat const& row) {
-            return bytes.size() >= row.preamble.size()
-                   && std::ranges::equal(bytes.first(row.preamble.size()), row.preamble);
-        });
-        return format == BinaryFormats.end() ? BinaryFormats.front() : *format;
-    }
 
     /// The failure a component's load reports.
     /// @param error Why component::api::Component::load() refused it.
@@ -270,20 +202,15 @@ namespace
                                                                  VerbContext const& context,
                                                                  std::string_view input)
     {
-        auto bytes = text::compileText(source, context.limits, component::text::Forms);
+        auto bytes = compiledText(source, context, input);
         if (!bytes)
-            return fail(Refusal::TextMalformed,
-                        std::format("{}:{}:{}: error: {}",
-                                    input,
-                                    bytes.error().position.line,
-                                    bytes.error().position.column,
-                                    text::specMessage(bytes.error())));
+            return std::unexpected { std::move(bytes).error() };
         // The reference engine: a verb decodes and validates, and runs nothing, so it lowers nothing.
         auto const engine = api::Engine { api::EngineConfig {
             .features = featuresOf(context.features),
             .engine = api::ExecutionEngine::Reference,
             .load = api::LoadLimits { .maxModuleBytes = context.limits.maxModuleBytes } } };
-        if (formatOf(*bytes).disassemble == &disassembleComponent)
+        if (formatOf(*bytes).kind == BinaryKind::Component)
         {
             auto loader = component::api::EngineCoreModuleLoader { engine };
             auto validator = component::api::EngineCoreModuleValidator { engine };

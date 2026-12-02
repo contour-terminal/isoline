@@ -15,6 +15,7 @@
 #include <isoline/cli/IsolineApp.hpp>
 #include <isoline/cli/ToolRuntime.hpp>
 #include <isoline/cli/Verbs.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/text/TextLimits.hpp>
 
 // The isoline tool's composition root: the process's environment, executors, file systems and standard
@@ -56,13 +57,13 @@ int runTool(int argc, char const* argv[])
         .output = std::cout,
         .outputDevice = core::log::isStdOutTerminal() ? OutputDevice::Terminal : OutputDevice::Other,
     };
+    auto const cpuProbe = execution::HostCpuFeatureProbe {};
     auto files = SystemFileAccess { fileSystem, **descriptors, streams, defaultNewFileMode() };
-    auto app = IsolineApp { environment,
-                            files,
-                            IsolineApp::Streams { .output = std::cout, .diagnostics = std::cerr },
-                            runtime,
-                            isoline::text::TextLimits {},
-                            Verbs };
+    auto app = IsolineApp {
+        environment, files,    IsolineApp::Streams { .output = std::cout, .diagnostics = std::cerr },
+        runtime,     cpuProbe, isoline::text::TextLimits {},
+        Verbs
+    };
     return app.run(argc, argv);
 }
 

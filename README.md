@@ -197,7 +197,28 @@ The build makes `isoline` (`out/<preset>/src/isoline/cli/isoline`), a thin clien
 ```sh
 isoline compile     app.wat  -o app.wasm   # a text module to a binary
 isoline disassemble app.wasm -o app.wat    # a binary module to text
+isoline run         app.wasm               # runs its _start
+isoline run         tests/cli/fib.wat --invoke fib 10   # calls an export, printing 55
 ```
+
+`run` takes a module as a binary or as text, compiled first, and calls one of its exported functions:
+`_start`, which takes and returns nothing, unless `--invoke` names another. The arguments after the
+export's name are its parameters, written as the text format writes constants: integers in decimal or
+`0x` hexadecimal, signed or unsigned within their type's range (`-1` and `4294967295` are the same
+i32), floats in decimal or hexadecimal, `inf`, `nan` and `nan:0x…`; a `v128` or reference parameter
+cannot be given. An argument that starts with `-` follows a `--`: `isoline run app.wasm --invoke f --
+-1`. The results print one per line: integers in signed decimal, floats in the shortest decimal that
+reads back (`nan:0x…` for a NaN of another payload than the canonical one), a `v128` as `i32x4 a b c d`,
+a reference as `ref.null`, `ref.func`, `ref.extern` or `ref.exn`. A trap ends the run with
+`app.wasm: trap: <message>` and its own exit status.
+
+`--engine` chooses what runs it: `compiled`, the default where the host has a code generator (x86-64
+today), `interpreter`, the default elsewhere, or `reference`, the specification's semantics, slowest. The
+compiled engine compiles the language its compiler covers, a subset of `--features`. A module that imports
+anything is refused before it is compiled: `run` provides no host functions yet. The store is fitted to
+the thread that runs it: where the thread's stack holds fewer nested calls between the guest and the host
+than the store's default limit (a debug build on Windows' 1 MiB main thread), the store takes the lower
+limit rather than being refused.
 
 `-` names standard input as the input and standard output as the output; `compile` refuses to
 write a binary to a terminal, and both verbs refuse an output that names their input. Options may
@@ -211,8 +232,8 @@ each, as `app.wat:3:7: error: …` for text, `app.wasm: error at offset 0x1f: �
 
 An option's name is an option even without its dashes (`o`, `output`, `features`), so an input of
 that name follows `--`: `isoline compile -o out.wasm -- output`. A `--` ends the options, so nothing
-may follow the input after it. On Windows the tool takes its command line in UTF-16 and reads it as
-UTF-8, so a path of any characters can be named, whatever the ANSI code page.
+but `run`'s arguments may follow the input after it. On Windows the tool takes its command line in
+UTF-16 and reads it as UTF-8, so a path of any characters can be named, whatever the ANSI code page.
 
 The inputs are bounded by the text format's published limits (`text::TextLimits`, see
 [docs/conformance.md](docs/conformance.md#text-format-limits)): `compile` reads at most 1 GiB of text,
@@ -235,7 +256,7 @@ commands; a trap exits with 3 until then:
 
 | Status | Refusal |
 | --- | --- |
-| 0 | none: the output was written |
+| 0 | none: the verb did what was asked |
 | 125 | the command line is wrong |
 | 125 | the output names the input |
 | 125 | a binary would be written to a terminal |
@@ -243,6 +264,7 @@ commands; a trap exits with 3 until then:
 | 125 | the output cannot be written |
 | 125 | the host ran out of memory |
 | 125 | the tool failed unexpectedly |
+| 125 | the export cannot be called as asked |
 | 126 | the input is too large |
 | 126 | the text is malformed |
 | 126 | the binary is malformed |
@@ -250,6 +272,8 @@ commands; a trap exits with 3 until then:
 | 126 | the module's text would be too large |
 | 126 | a page size the text format cannot say |
 | 126 | the engine cannot run the module |
+| 126 | the input is a component, which run does not take yet |
+| 126 | the module imports what run does not provide |
 | 127 | the input does not exist |
 | 3 | the guest trapped |
 

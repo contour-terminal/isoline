@@ -3,6 +3,7 @@
 
 #include <core/async/Task.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -16,6 +17,7 @@
 #include <isoline/cli/FeatureChoices.hpp>
 #include <isoline/cli/FileAccess.hpp>
 #include <isoline/cli/VerbArguments.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/text/TextLimits.hpp>
 
@@ -39,25 +41,28 @@ enum class ExitCode : uint8_t
 };
 
 /// What README.md's exit status table and the help say of Success, which no refusal ends a run with.
-inline constexpr auto SuccessMeaning = std::string_view { "none: the output was written" };
+inline constexpr auto SuccessMeaning = std::string_view { "none: the verb did what was asked" };
 
 /// Why a verb, or the command line naming it, failed: one row of Refusals each.
 enum class Refusal : uint8_t
 {
-    CommandLine,         ///< The command line is wrong: an unknown verb or option, a missing operand.
-    OutputIsInput,       ///< The output names the input, which writing it would destroy.
-    BinaryToTerminal,    ///< A binary would be written to a terminal.
-    Unreadable,          ///< The input could not be read.
-    Unwritable,          ///< The output could not be written.
-    OutOfMemory,         ///< The host ran out of memory (std::bad_alloc).
-    InternalError,       ///< Any other exception.
-    InputTooLarge,       ///< The input is larger than its limit.
-    TextMalformed,       ///< The text does not read as a module, component text included.
-    ModuleMalformed,     ///< The binary does not decode.
-    ModuleInvalid,       ///< The module decodes but does not validate.
-    TextTooLarge,        ///< The module's text would be larger than the text limit.
+    CommandLine,      ///< The command line is wrong: an unknown verb or option, a missing operand.
+    OutputIsInput,    ///< The output names the input, which writing it would destroy.
+    BinaryToTerminal, ///< A binary would be written to a terminal.
+    Unreadable,       ///< The input could not be read.
+    Unwritable,       ///< The output could not be written.
+    OutOfMemory,      ///< The host ran out of memory (std::bad_alloc).
+    InternalError,    ///< Any other exception.
+    NotInvocable,     ///< `run`: the export to call is missing, not a function, or not given these arguments.
+    InputTooLarge,    ///< The input is larger than its limit.
+    TextMalformed,    ///< The text does not read as a module, component text included.
+    ModuleMalformed,  ///< The binary does not decode.
+    ModuleInvalid,    ///< The module decodes but does not validate.
+    TextTooLarge,     ///< The module's text would be larger than the text limit.
     PageSizeNotWritable, ///< A memory's page size is one the text format cannot say.
     EngineRefused,       ///< The engine cannot run the module: the compiler refused it, or the host.
+    ComponentInput,      ///< `run`: the input is a component, which runs with WASI 0.3, not yet.
+    ImportsUnprovided,   ///< `run`: the module imports what the tool provides none of.
     InputNotFound,       ///< The input does not exist.
     Trapped,             ///< The guest trapped or exhausted a limit (`run`, P8 Task 15).
 };
@@ -96,6 +101,9 @@ inline constexpr auto Refusals = std::to_array<RefusalRow>({
     { .refusal = Refusal::InternalError,
       .exitCode = ExitCode::ToolFailure,
       .meaning = "the tool failed unexpectedly" },
+    { .refusal = Refusal::NotInvocable,
+      .exitCode = ExitCode::ToolFailure,
+      .meaning = "the export cannot be called as asked" },
     { .refusal = Refusal::InputTooLarge,
       .exitCode = ExitCode::InputRefused,
       .meaning = "the input is too large" },
@@ -117,6 +125,12 @@ inline constexpr auto Refusals = std::to_array<RefusalRow>({
     { .refusal = Refusal::EngineRefused,
       .exitCode = ExitCode::InputRefused,
       .meaning = "the engine cannot run the module" },
+    { .refusal = Refusal::ComponentInput,
+      .exitCode = ExitCode::InputRefused,
+      .meaning = "the input is a component, which run does not take yet" },
+    { .refusal = Refusal::ImportsUnprovided,
+      .exitCode = ExitCode::InputRefused,
+      .meaning = "the module imports what run does not provide" },
     { .refusal = Refusal::InputNotFound,
       .exitCode = ExitCode::InputNotFound,
       .meaning = "the input does not exist" },
@@ -160,7 +174,9 @@ struct Failure
 struct VerbContext
 {
     IFileAccess& files;                          ///< Where it reads and writes.
+    std::ostream& output;                        ///< Where it prints what it answers: `run`'s results.
     std::ostream& diagnostics;                   ///< Where it reports a failure, one line each.
+    execution::ICpuFeatureProbe const& cpuProbe; ///< The CPU features compiled code may use: the host's.
     FeatureChoice features = FeatureChoice::All; ///< The proposals the input may use.
     /// The limits of text: the largest source compile reads and the largest text disassemble writes
     /// (maxSourceBytes), and the largest module either reads or produces (maxModuleBytes).
@@ -196,6 +212,20 @@ struct VerbContext
 /// @return Success, or the exit code of the refusal reported.
 [[nodiscard]] core::async::Task<ExitCode> disassembleVerb(VerbContext context, VerbArguments arguments);
 
+/// Runs a core module: reads it, as a binary or as text, which it compiles; refuses one that imports
+/// anything before compiling it; loads it into the engine `--engine` names (engineConfigFrom()); and calls
+/// the export `--invoke` names (`_start` by default) with the trailing arguments (parseArgument()) in a
+/// store fitted to this thread, printing its results one per line (formatResult()).
+///
+/// A trap, an exhausted limit and an exception nothing caught end the run with Trapped, reported as
+/// `<input>: trap: <message>`; any other failure as `compile`'s are.
+/// @param context The files, the output for the results, the diagnostics, the CPU probe, the features and
+///        the limits: a binary of at most limits.maxModuleBytes or a text of at most limits.maxSourceBytes.
+/// @param arguments The module's path, the input (StandardStreamPath: standard input), the engine, the
+///        export and its arguments (TrailingArguments::Allowed).
+/// @return Success, or the exit code of the refusal reported.
+[[nodiscard]] core::async::Task<ExitCode> runVerb(VerbContext context, VerbArguments arguments);
+
 /// What runs a verb: its context and its arguments, both by value, as the task keeps them.
 using VerbFunction = core::async::Task<ExitCode> (*)(VerbContext, VerbArguments);
 
@@ -209,6 +239,10 @@ enum class OutputRule : uint8_t
 /// The options of the verbs that turn one form of a module into another: compile and disassemble.
 inline constexpr auto ConversionOptions =
     std::to_array<VerbOption>({ VerbOption::Output, VerbOption::Features });
+
+/// The options of `run`.
+inline constexpr auto RunOptions =
+    std::to_array<VerbOption>({ VerbOption::Engine, VerbOption::Features, VerbOption::Invoke });
 
 /// One verb of the tool.
 struct VerbRow
@@ -235,6 +269,12 @@ inline constexpr auto Verbs = std::to_array<VerbRow>({
       .output = OutputRule::Required,
       .trailing = TrailingArguments::Refused,
       .run = &disassembleVerb },
+    { .name = "run",
+      .help = "Runs a module (.wasm or .wat): calls its _start, or the export --invoke names.",
+      .options = RunOptions,
+      .output = OutputRule::None,
+      .trailing = TrailingArguments::Allowed,
+      .run = &runVerb },
 });
 
 static_assert(meta::firstRepeatedKey(Verbs, &VerbRow::name) == meta::NoRepeatedKey,
@@ -256,12 +296,23 @@ using Disassembler = std::expected<std::string, Failure> (*)(std::span<std::byte
                                                              VerbContext const& context,
                                                              std::string_view input);
 
-/// One kind of binary disassemble reads: its preamble and what disassembles it.
+/// What a binary holds.
+enum class BinaryKind : uint8_t
+{
+    CoreModule, ///< A core module, which every verb takes.
+    Component,  ///< A component, which `compile` and `disassemble` take, and `run` not yet.
+};
+
+/// One kind of binary the verbs read: its preamble, what it holds and what disassembles it.
 struct BinaryFormat
 {
     Preamble preamble;        ///< The first eight bytes of such a binary.
+    BinaryKind kind;          ///< What such a binary holds.
     Disassembler disassemble; ///< What disassembles it.
 };
+
+/// How many of a preamble's bytes are WebAssembly's magic number, `\0asm`, which every binary starts with.
+inline constexpr auto MagicBytes = std::size_t { 4 };
 
 /// Disassembles a core module: decodes it with the chosen features and writes it with a ModuleWriter.
 /// @param bytes The binary.
@@ -294,6 +345,7 @@ inline constexpr auto BinaryFormats = std::to_array<BinaryFormat>({
                     std::byte { 0x00 },
                     std::byte { 0x00 },
                     std::byte { 0x00 } },
+      .kind = BinaryKind::CoreModule,
       .disassemble = &disassembleCoreModule },
     { .preamble = { std::byte { 0x00 },
                     std::byte { 0x61 },
@@ -303,10 +355,18 @@ inline constexpr auto BinaryFormats = std::to_array<BinaryFormat>({
                     std::byte { 0x00 },
                     std::byte { 0x01 },
                     std::byte { 0x00 } },
+      .kind = BinaryKind::Component,
       .disassemble = &disassembleComponent },
 });
 
 static_assert(meta::firstRepeatedKey(BinaryFormats, &BinaryFormat::preamble) == meta::NoRepeatedKey,
               "BinaryFormats must hold each preamble once, as disassemble takes the first row it matches");
+static_assert(std::ranges::all_of(BinaryFormats,
+                                  [](BinaryFormat const& row) {
+                                      return std::ranges::equal(
+                                          std::span { row.preamble }.first(MagicBytes),
+                                          std::span { BinaryFormats.front().preamble }.first(MagicBytes));
+                                  }),
+              "BinaryFormats' preambles must share the magic number, by which a binary is told from text");
 
 } // namespace isoline::cli

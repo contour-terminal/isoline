@@ -23,6 +23,7 @@
 #include <isoline/cli/VerbArguments.hpp>
 #include <isoline/cli/Verbs.hpp>
 #include <isoline/cli/testing/MemoryFiles.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/text/TextLimits.hpp>
 
 using isoline::cli::ExitCode;
@@ -59,6 +60,7 @@ struct Tool
     std::ostringstream output;
     std::ostringstream diagnostics;
     ToolRuntime runtime;
+    isoline::execution::HostCpuFeatureProbe cpuProbe;
 
     /// Runs `isoline` with @p arguments.
     /// @return Its exit code.
@@ -66,8 +68,9 @@ struct Tool
     {
         arguments.insert(arguments.begin(), "isoline");
         auto app = IsolineApp {
-            environment, files,         IsolineApp::Streams { .output = output, .diagnostics = diagnostics },
-            runtime,     TextLimits {}, verbs
+            environment, files,    IsolineApp::Streams { .output = output, .diagnostics = diagnostics },
+            runtime,     cpuProbe, TextLimits {},
+            verbs
         };
         return static_cast<ExitCode>(app.run(static_cast<int>(arguments.size()), arguments.data()));
     }
@@ -246,7 +249,7 @@ namespace
 {
 
 /// The options of the recording verbs: those `run` takes (D14).
-constexpr auto RunOptions = std::to_array<VerbOption>({
+constexpr auto RecordedOptions = std::to_array<VerbOption>({
     VerbOption::Features,
     VerbOption::Engine,
     VerbOption::Bounds,
@@ -263,7 +266,7 @@ constexpr auto RunOptions = std::to_array<VerbOption>({
 core::async::Task<ExitCode> record(VerbContext context, VerbArguments arguments)
 {
     auto text = std::format("input={}\n", arguments.input);
-    for (auto const option: RunOptions)
+    for (auto const option: RecordedOptions)
         text += std::format("{}={} ({})\n",
                             rowOf(option).name,
                             arguments.isGiven(option) ? *arguments.option(option) : std::string { "-" },
@@ -278,13 +281,13 @@ core::async::Task<ExitCode> record(VerbContext context, VerbArguments arguments)
 constexpr auto RecordingVerbs = std::to_array<VerbRow>({
     { .name = "run",
       .help = "Records its arguments, trailing ones too.",
-      .options = RunOptions,
+      .options = RecordedOptions,
       .output = OutputRule::None,
       .trailing = TrailingArguments::Allowed,
       .run = &record },
     { .name = "check",
       .help = "Records its arguments, refusing trailing ones.",
-      .options = RunOptions,
+      .options = RecordedOptions,
       .output = OutputRule::None,
       .trailing = TrailingArguments::Refused,
       .run = &record },
@@ -422,6 +425,8 @@ TEST_CASE("IsolineApp.helpListsExitCodes")
         auto const help = tool.output.str();
         INFO(help);
         CHECK(help.contains("isoline compile"));
+        CHECK(help.contains("isoline run [engine ENGINE] [features SET] [invoke EXPORT] [INPUT]"));
+        CHECK(help.contains("Runs a module (.wasm or .wat)"));
         CHECK(help.contains("Exit status:"));
         CHECK(help.contains(std::format("      0  {}\n", SuccessMeaning)));
         for (auto const& row: Refusals)
