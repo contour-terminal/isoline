@@ -43,6 +43,14 @@ reference before merging), where the plan had it published with a follow-up on a
 every blocking row and every blocking engine bar it ran is; `combine` requires every one of both. The compiled
 engine compiles no SIMD before P5b, so it has no SIMD cell.
 
+On arm64 the engine bars are measured natively on GitHub's Cobalt 100 runners (`ubuntu-24.04-arm`) by the
+`Benchmark arm64` workflow (`.github/workflows/benchmark-arm64.yml`): the Clang tree with the flag table, the
+compiled engine given the host's features, the fast interpreter its build ships, Wasmtime and Contour's WAMR. A
+shared runner is not a quiet machine, so a run whose A/A spread is 2 % or more is measured again, at most three
+times in all. `benchmark.py gate` then reads the run: it exits 0 where every blocking engine bar is met, 5 where
+one is missed, and 6 where one is **unmeasured** (no verdict, or a noisy A/A spread) and none missed. An
+unmeasured bar is never met.
+
 ## The guests
 
 `benchmarks/guests/` holds 28 guests, each exporting `run(i32 iterations) -> i64 checksum` and importing

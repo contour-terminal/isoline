@@ -1,0 +1,78 @@
+name: Benchmark arm64
+
+# The compiled engine's merge bars on arm64 (docs/performance.md): its shootout geomean over the fast interpreter
+# of its build at or below 1.00 (the floor), and every shootout cell at or below Wasmtime's (the owner's ruling:
+# match or beat the reference before merging). Measured by scripts/benchmark.py with P4's method on GitHub's
+# Cobalt 100 runners, natively: a shared runner is not a quiet machine, so a run whose A/A spread is 2 % or more
+# is measured again, at most three times, and is then unmeasured, which fails the gate as a miss does.
+# A branch without a pull request (or before this workflow reaches master, where workflow_dispatch needs it) is
+# measured by pushing a tag bench-arm64/<anything> at its commit.
+on:
+  push:
+    tags: ["bench-arm64/*"]
+  pull_request:
+    paths:
+      - "src/isoline/compiler/**"
+      - "src/isoline/execution/**"
+      - "benchmarks/**"
+      - "scripts/benchmark.py"
+      - ".github/workflows/benchmark-arm64.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  LLVM_VERSION: "22"
+
+jobs:
+  bars:
+    name: Floor and Wasmtime bars (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
+        uses: ./.github/actions/install-llvm
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: ninja-build
+      # benchmark.py's clang tree names the compiler clang/clang++, as the flag table's builds do.
+      - name: Select Clang ${{ env.LLVM_VERSION }}
+        run: |
+          sudo ln -sf "/usr/bin/clang-$LLVM_VERSION" /usr/local/bin/clang
+          sudo ln -sf "/usr/bin/clang++-$LLVM_VERSION" /usr/local/bin/clang++
+      - name: Build the runners
+        run: python3 -I scripts/benchmark.py build --builds clang --jobs "$(nproc)"
+      - name: Run
+        # The engine, the fast interpreter its build ships, Wasmtime, and Contour's WAMR (every table's
+        # baseline). Exit 3 is a noisy A/A spread: measured again, at most three times in all.
+        run: |
+          runners=isoline-compiled,isoline-interpreter-tailcall,wasmtime,wamr-contour
+          for attempt in 1 2 3; do
+            status=0
+            python3 -I scripts/benchmark.py run --runners "$runners" --json out/benchmark-arm64.json || status=$?
+            echo "attempt $attempt: exit $status"
+            [ "$status" -ne 3 ] && break
+          done
+          if [ "$status" -ne 0 ] && [ "$status" -ne 3 ]; then exit "$status"; fi
+      - name: Report
+        if: always()
+        # The report's block of docs/performance.md, written into a copy of it.
+        run: |
+          cp docs/performance.md out/performance-arm64.md
+          python3 -I scripts/benchmark.py report --json out/benchmark-arm64.json --doc out/performance-arm64.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: benchmark-arm64
+          path: |
+            out/benchmark-arm64.json
+            out/benchmark-arm64.samples.json
+            out/performance-arm64.md
+      - name: Gate
+        run: python3 -I scripts/benchmark.py gate --json out/benchmark-arm64.json
