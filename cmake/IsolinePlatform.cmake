@@ -52,6 +52,7 @@ set(ISOLINE_PLATFORM_SOURCE_ROWS
     "core|UnwindRegistration|Windows|Arm64|UnwindRegistrationWindows.cpp"
     "core|UnwindRegistration|*|*|UnwindRegistrationNone.cpp"
     "core|ShadowStackStatus|Linux|X64|ShadowStackStatusLinux.cpp"
+    "core|ShadowStackStatus|Linux|Arm64|ShadowStackStatusLinux.cpp"
     "core|ShadowStackStatus|Windows|X64|ShadowStackStatusWindows.cpp"
     "core|ShadowStackStatus|*|*|ShadowStackStatusNone.cpp"
     "test|BackedMemory|Windows|*|testing/BackedMemoryWindows.cpp"

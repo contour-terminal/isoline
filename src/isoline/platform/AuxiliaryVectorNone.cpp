@@ -14,6 +14,8 @@ namespace
     class NoAuxiliaryVector final: public IAuxiliaryVector
     {
       public:
+        [[nodiscard]] uint64_t hardwareCapabilities() const noexcept override { return 0; }
+
         [[nodiscard]] uint64_t hardwareCapabilities2() const noexcept override { return 0; }
 
         [[nodiscard]] uint64_t minimumSignalStackBytes() const noexcept override { return 0; }

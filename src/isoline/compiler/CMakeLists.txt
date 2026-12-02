@@ -97,6 +97,7 @@ target_sources(isoline_core
             machine/RegisterRoles.hpp
             machine/Registers.hpp
             machine/ShadowStack.hpp
+            machine/ShadowStackSamples.hpp
             machine/Target.hpp
             machine/TargetDescription.hpp
             machine/TargetTable.hpp

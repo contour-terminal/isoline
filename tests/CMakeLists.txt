@@ -530,14 +530,16 @@ if(ISOLINE_PRLIMIT AND NOT CMAKE_CROSSCOMPILING AND NOT ISOLINE_SANITIZE)
     set_tests_properties(platform.addressSpaceExhaustionIsARefusal PROPERTIES LABELS "unit;guardpages" TIMEOUT 120)
 endif()
 
-# The shadow-stack proof (P7 Decisions "Shadow-stack proof: probe first, then require"), in a build that asks
-# for shadow stacks: platform.shadowStackEnforceable says whether this runner can enforce them, a visible skip
-# with its reason where it cannot; platform.shadowStackEnforced, built and run as every test of the build, fails
-# where the runner can but this process runs without, and skips alike where it cannot.
+# The shadow-stack proof (P7 Decisions "Shadow-stack proof: probe first, then require"). The probe program is
+# built everywhere, so that a job whose build does not ask for shadow stacks (the arm64 GCS step) can still ask
+# whether its runner could enforce them. In a build that asks for them, platform.shadowStackEnforceable says
+# whether this runner can, a visible skip with its reason where it cannot; platform.shadowStackEnforced, built
+# and run as every test of the build, fails where the runner can but this process runs without, and skips alike
+# where it cannot.
+add_executable(isoline_shadow_stack_enforcement platform/ShadowStackEnforcement.cpp)
+target_link_libraries(isoline_shadow_stack_enforcement PRIVATE isoline::core)
+isoline_apply_target_policy(isoline_shadow_stack_enforcement TEST)
 if(ISOLINE_SHADOW_STACK)
-    add_executable(isoline_shadow_stack_enforcement platform/ShadowStackEnforcement.cpp)
-    target_link_libraries(isoline_shadow_stack_enforcement PRIVATE isoline::core)
-    isoline_apply_target_policy(isoline_shadow_stack_enforcement TEST)
     # One row per ctest: its name, and the proof the program is asked for.
     foreach(row IN ITEMS "platform.shadowStackEnforceable|enforceable" "platform.shadowStackEnforced|enforced")
         string(REPLACE "|" ";" row "${row}")

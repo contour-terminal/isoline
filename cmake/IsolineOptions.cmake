@@ -151,7 +151,7 @@ endif()
 # runtimes are not marked. A build of it registers the enforcement ctests (tests/platform/ShadowStackEnforcement.cpp),
 # and its [shadow-stack] cases fail rather than skip on a runner that could enforce but did not
 # (ISOLINE_TEST_REQUESTS_SHADOW_STACKS, execution/testing/ShadowStacks.hpp). x86-64 only: CET is Intel's (arm64's
-# Guarded Control Stack is P7 Task 7's).
+# Guarded Control Stack is probed by the arm64 job's GCS step, docs/platform.md, and needs no flag here yet).
 option(ISOLINE_SHADOW_STACK "Compile and link every target shadow-stack compatible (-fcf-protection=full, /CETCOMPAT)" OFF)
 set(isolineTestRequestsShadowStacks 0)
 if(ISOLINE_SHADOW_STACK)

@@ -1,6 +1,6 @@
 #!/usr/bin/env -S python3 -I
 # SPDX-License-Identifier: Apache-2.0
-"""The x86-64 encoding oracle: llvm-mc must read each sample's bytes as the instruction it is meant to be.
+"""The encoding oracle: llvm-mc must read each sample's bytes as the instruction it is meant to be.
 
 isoline_encoding_samples (tests/encoding) prints one `hex<TAB>intended<TAB>row` line per sample of every
 row of src/isoline/compiler/x86_64/Encodings.def: the encoder's bytes, and the row's Intel template
@@ -14,24 +14,25 @@ printed with the Encodings.def row it belongs to. A row whose prefix llvm-mc's d
 (UNPRINTED_PREFIXES: notrack) is read back without it, and its prefix checked by having llvm-mc assemble the
 intended text to the sample's bytes.
 
+With --architecture arm64, the samples are arm64's fixed sequences (isoline_arm64_samples: the shadow-stack
+row's encoded words, compiler/machine/ShadowStack.hpp), read by llvm-mc as aarch64 with the extensions they
+use (ARCHITECTURES), and normalized by ARM64_NORMALIZATION.
+
 With --golden, the samples must also equal the cached agreement, tests/encoding/x86_64.golden, line for
 line, which Encoder.matchesTheCachedAgreement checks offline; --update rewrites it, and only once llvm-mc
 agrees with every sample. The golden is never hand-written.
 
 Usage: python3 -I scripts/check-encodings.py (--samples <isoline_encoding_samples> | --input <file>)
-           --llvm-mc <llvm-mc> [--golden <x86_64.golden> [--update]]
+           --llvm-mc <llvm-mc> [--architecture x86_64|arm64] [--golden <golden> [--update]]
 The llvm-mc is the release scripts/fetch-tools.py pins (`--tool llvm-mc`).
 """
 
 import argparse
+import dataclasses
 import pathlib
 import re
 import subprocess
 import sys
-
-# The instruction that fences one sample's decoding from the next: no row of the table encodes it.
-FENCE_BYTES = "0xcc"
-FENCE_TEXT = "int3"
 
 # Seconds llvm-mc may take over the whole table.
 LLVM_MC_TIMEOUT = 600
@@ -71,6 +72,45 @@ UNPRINTED_PREFIXES = {
                                "its assembler encodes `notrack jmp r64` as 3E FF /4"),
 }
 
+# arm64's rows, as NORMALIZATION's: llvm-mc's comments start with `//`, and a test-bit branch on a bit below 32
+# names its register as w<n> (its b5 is 0), however the intended text spells it.
+ARM64_NORMALIZATION = [
+    # llvm-mc may annotate an instruction (`// =0x1`); the annotation is no part of it.
+    ("comment", re.compile(r"\s*//.*$"), "", ("mov x16, #1 // =0x1", "mov x16, #1")),
+    ("whitespace", re.compile(r"\s+"), " ", ("cmp\tx17,  x16", "cmp x17, x16")),
+    ("trim", re.compile(r"^ | $"), "", (" ret ", "ret")),
+    # System register names are case-blind.
+    ("case", re.compile(r"[A-Z]+"), lambda match: match.group(0).lower(), ("mrs x17, GCSPR_EL0",
+                                                                            "mrs x17, gcspr_el0")),
+    # tbz/tbnz test bit 0-31 of the register's low word: x<n> and w<n> are one encoding.
+    ("testBitRegister", re.compile(r"\b(tbn?z) x(\d+), #([0-9]|[12][0-9]|3[01]),"), r"\1 w\2, #\3,",
+     ("tbnz x16, #0, #12", "tbnz w16, #0, #12")),
+]
+
+
+@dataclasses.dataclass(frozen=True)
+class Architecture:
+    """How llvm-mc reads one architecture's samples."""
+    disassemble: list      # llvm-mc's options to disassemble them.
+    assemble: list         # Its options to assemble an intended text (--show-encoding).
+    assemblyPrefix: str    # The directive an assembled text starts with.
+    fenceBytes: str        # The instruction that fences one sample's decoding from the next, which no row
+    fenceText: str         # encodes: its bytes, and its normalized text.
+    normalization: list    # The rows that make texts comparable.
+    unprinted: dict        # The rows whose prefix the disassembler leaves unprinted.
+
+
+# The architectures, by --architecture.
+ARCHITECTURES = {
+    "x86_64": Architecture(disassemble=["-triple=x86_64", "--output-asm-variant=1"], assemble=["-triple=x86_64"],
+                           assemblyPrefix=".intel_syntax noprefix\n", fenceBytes="0xcc", fenceText="int3",
+                           normalization=NORMALIZATION, unprinted=UNPRINTED_PREFIXES),
+    # FEAT_GCS's instructions (gcspopm, gcspr_el0) need +gcs; chkfeat is a hint every arm64 decodes.
+    "arm64": Architecture(disassemble=["-triple=aarch64", "-mattr=+gcs"], assemble=["-triple=aarch64", "-mattr=+gcs"],
+                          assemblyPrefix="", fenceBytes="0x00 0x00 0x00 0x00", fenceText="udf #0",
+                          normalization=ARM64_NORMALIZATION, unprinted={}),
+}
+
 # The encoding llvm-mc --show-encoding prints after an instruction it assembles: `# encoding: [0x3e,0xff,0xe0]`.
 ENCODING = re.compile(r"# encoding: \[(?P<bytes>[^\]]*)\]")
 
@@ -91,12 +131,12 @@ def parseSamples(text):
     return samples
 
 
-def llvmInput(samples):
+def llvmInput(samples, architecture):
     """llvm-mc's input: each sample's bytes as one atomic block on line 2i + 1, each followed by the fence."""
     lines = []
     for hexText, _, _ in samples:
         lines.append("[" + " ".join("0x" + byte for byte in hexText.split()) + "]")
-        lines.append(f"[{FENCE_BYTES}]")
+        lines.append(f"[{architecture.fenceBytes}]")
     return "\n".join(lines) + "\n"
 
 
@@ -107,12 +147,12 @@ def normalize(text, rules=NORMALIZATION):
     return text
 
 
-def splitAtFences(decoded):
+def splitAtFences(decoded, fenceText):
     """llvm-mc's instructions, split into one list per sample at each fence."""
     groups = []
     current = []
     for line in decoded:
-        if line == FENCE_TEXT:
+        if line == fenceText:
             groups.append(current)
             current = []
         else:
@@ -138,11 +178,11 @@ def diagnosticsBySample(stderr, count):
     return found
 
 
-def disassemble(llvmMc, samples):
+def disassemble(llvmMc, samples, architecture):
     """llvm-mc's reading of each sample, in order: (its normalized instructions, its diagnostics) per sample."""
     completed = subprocess.run(
-        [llvmMc, "--disassemble", "-triple=x86_64", "--output-asm-variant=1"],
-        input=llvmInput(samples),
+        [llvmMc, "--disassemble", *architecture.disassemble],
+        input=llvmInput(samples, architecture),
         capture_output=True,
         text=True,
         timeout=LLVM_MC_TIMEOUT,
@@ -150,8 +190,8 @@ def disassemble(llvmMc, samples):
     )
     # An invalid encoding is a warning and a non-zero exit, yet its fence still decodes: the sample reads as
     # nothing and carries the warning, which compare() reports. Only a missing fence makes the output unusable.
-    decoded = [normalize(line) for line in completed.stdout.splitlines()]
-    groups = splitAtFences([line for line in decoded if line and not line.startswith(".")])
+    decoded = [normalize(line, architecture.normalization) for line in completed.stdout.splitlines()]
+    groups = splitAtFences([line for line in decoded if line and not line.startswith(".")], architecture.fenceText)
     if len(groups) != len(samples):
         raise SystemExit(f"llvm-mc decoded {len(groups)} fenced samples, expected {len(samples)} "
                          f"(exit {completed.returncode}): {completed.stderr.strip()[:2000]}")
@@ -162,31 +202,31 @@ def disassemble(llvmMc, samples):
     return [(group, diagnostics.get(index, [])) for index, group in enumerate(groups)]
 
 
-def readable(sample):
+def readable(sample, architecture):
     """What llvm-mc's disassembler is to read @p sample as: its intended text, less an unprinted prefix."""
     _, intended, row = sample
-    prefix = UNPRINTED_PREFIXES.get(row, ("", ""))[0]
-    return normalize(intended.removeprefix(prefix))
+    prefix = architecture.unprinted.get(row, ("", ""))[0]
+    return normalize(intended.removeprefix(prefix), architecture.normalization)
 
 
-def compare(samples, readings):
+def compare(samples, readings, architecture):
     """The samples llvm-mc does not read as intended: (index, sample, what llvm-mc read and reported)."""
     mismatches = []
     for index, (sample, (group, diagnostics)) in enumerate(zip(samples, readings)):
-        if diagnostics or group != [readable(sample)]:
+        if diagnostics or group != [readable(sample, architecture)]:
             mismatches.append((index, sample, group + diagnostics))
     return mismatches
 
 
-def assembleUnprinted(llvmMc, samples):
-    """The samples of UNPRINTED_PREFIXES' rows whose intended text llvm-mc assembles to other bytes than
-    theirs: (index, sample, [what llvm-mc encoded]); none when no sample is of such a row."""
-    chosen = [(index, sample) for index, sample in enumerate(samples) if sample[2] in UNPRINTED_PREFIXES]
+def assembleUnprinted(llvmMc, samples, architecture):
+    """The samples of the architecture's unprinted rows whose intended text llvm-mc assembles to other bytes
+    than theirs: (index, sample, [what llvm-mc encoded]); none when no sample is of such a row."""
+    chosen = [(index, sample) for index, sample in enumerate(samples) if sample[2] in architecture.unprinted]
     if not chosen:
         return []
     completed = subprocess.run(
-        [llvmMc, "-triple=x86_64", "--show-encoding"],
-        input=".intel_syntax noprefix\n" + "".join(sample[1] + "\n" for _, sample in chosen),
+        [llvmMc, *architecture.assemble, "--show-encoding"],
+        input=architecture.assemblyPrefix + "".join(sample[1] + "\n" for _, sample in chosen),
         capture_output=True,
         text=True,
         timeout=LLVM_MC_TIMEOUT,
@@ -210,7 +250,9 @@ def main(argv=None):
     source.add_argument("--samples", help="the isoline_encoding_samples executable")
     source.add_argument("--input", help="a file holding its output")
     parser.add_argument("--llvm-mc", required=True, help="the pinned llvm-mc")
-    parser.add_argument("--golden", help="tests/encoding/x86_64.golden")
+    parser.add_argument("--architecture", choices=sorted(ARCHITECTURES), default="x86_64",
+                        help="whose samples they are (default x86_64)")
+    parser.add_argument("--golden", help="tests/encoding/<architecture>.golden")
     parser.add_argument("--update", action="store_true", help="rewrite the golden once llvm-mc agrees")
     args = parser.parse_args(argv)
     if args.update and not args.golden:
@@ -227,7 +269,9 @@ def main(argv=None):
     if not samples:
         raise SystemExit("no samples")
 
-    mismatches = compare(samples, disassemble(args.llvm_mc, samples)) + assembleUnprinted(args.llvm_mc, samples)
+    architecture = ARCHITECTURES[args.architecture]
+    mismatches = (compare(samples, disassemble(args.llvm_mc, samples, architecture), architecture)
+                  + assembleUnprinted(args.llvm_mc, samples, architecture))
     rows = {sample[2] for sample in samples}
     for index, (hexText, intended, row), read in mismatches[:REPORTED_MISMATCHES]:
         print(f"{row}: sample {index + 1}: {hexText}: intended `{intended}`, llvm-mc read {read}")

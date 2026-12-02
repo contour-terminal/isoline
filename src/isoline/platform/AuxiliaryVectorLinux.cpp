@@ -15,6 +15,8 @@ namespace
     class SystemAuxiliaryVector final: public IAuxiliaryVector
     {
       public:
+        [[nodiscard]] uint64_t hardwareCapabilities() const noexcept override { return getauxval(AT_HWCAP); }
+
         [[nodiscard]] uint64_t hardwareCapabilities2() const noexcept override
         {
             return getauxval(AT_HWCAP2);

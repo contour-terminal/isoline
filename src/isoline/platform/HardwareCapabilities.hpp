@@ -31,6 +31,10 @@ class IHardwareCapabilities
 /// because only arm64 headers define it.
 inline constexpr uint64_t LinuxArm64HardwareCapability2Bti = uint64_t { 1 } << 17;
 
+/// AT_HWCAP's GCS bit on Linux arm64 (HWCAP_GCS, Linux 6.13): the processor implements FEAT_GCS and the
+/// kernel gives user space a Guarded Control Stack; spelled here because only arm64 headers define it.
+inline constexpr uint64_t LinuxArm64HardwareCapabilityGcs = uint64_t { 1 } << 32;
+
 /// Linux arm64's capabilities, as its auxiliary vector reports them, read once at construction.
 class AuxiliaryVectorCapabilities final: public IHardwareCapabilities
 {

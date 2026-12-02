@@ -5,8 +5,8 @@
 // the hardware capabilities and the stack a signal frame needs among them. Linux has one (getauxval,
 // AuxiliaryVectorLinux.cpp, on glibc and musl alike); every other row reports nothing
 // (AuxiliaryVectorNone.cpp): macOS and Windows have none, and FreeBSD's (elf_aux_info) has neither entry a
-// consumer reads, AT_HWCAP2 being read only for Linux arm64's BTI and AT_MINSIGSTKSZ being Linux's alone
-// (FreeBSD's sys/elf_common.h ends at AT_COUNT 40 without it).
+// consumer reads, AT_HWCAP and AT_HWCAP2 being read only for Linux arm64's GCS and BTI and AT_MINSIGSTKSZ
+// being Linux's alone (FreeBSD's sys/elf_common.h ends at AT_COUNT 40 without it).
 
 #include <cstdint>
 #include <memory>
@@ -19,6 +19,10 @@ class IAuxiliaryVector
 {
   public:
     virtual ~IAuxiliaryVector() = default;
+
+    /// The AT_HWCAP entry: the first word of hardware-capability bits (Linux arm64's GCS among them).
+    /// @return Its bits; 0 when the kernel passes none.
+    [[nodiscard]] virtual uint64_t hardwareCapabilities() const noexcept = 0;
 
     /// The AT_HWCAP2 entry: the second word of hardware-capability bits.
     /// @return Its bits; 0 when the kernel passes none.

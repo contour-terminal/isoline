@@ -466,7 +466,8 @@ if(ISOLINE_TESTING)
     # The compiled-code harness (execution/testing/CompileOne.hpp) and the platform's half of the page
     # protection the code memory tests read (execution/testing/PageProtection.hpp), one row per platform.
     list(APPEND isolineTestSources execution/testing/CompileOne.cpp execution/testing/SentinelThunk.cpp
-                                   execution/testing/UnwindProbeCode.cpp)
+                                   execution/testing/UnwindProbeCode.cpp
+                                   execution/testing/ShadowStackCode.cpp)
     if(ISOLINE_TARGET_WINDOWS)
         list(APPEND isolineTestSources execution/testing/PageProtectionWindows.cpp)
         set_source_files_properties(execution/testing/PageProtectionWindows.cpp
@@ -476,9 +477,9 @@ if(ISOLINE_TESTING)
     else()
         list(APPEND isolineTestSources execution/testing/PageProtectionLinux.cpp)
     endif()
-    # The encoding oracle's samples (compiler/x86_64/EncodingSamples.hpp): test support, built into the unit
-    # tests and tests/encoding's isoline_encoding_samples, never into the library.
-    list(APPEND isolineTestSources compiler/x86_64/EncodingSamples.cpp)
+    # The encoding oracle's samples (compiler/x86_64/EncodingSamples.hpp, compiler/machine/ShadowStackSamples.hpp):
+    # test support, built into the unit tests and tests/encoding's samples programs, never into the library.
+    list(APPEND isolineTestSources compiler/x86_64/EncodingSamples.cpp compiler/machine/ShadowStackSamples.cpp)
     # The platform row's test helpers (platform/testing/), one file per seam (cmake/IsolinePlatform.cmake).
     isoline_platform_sources(test "${ISOLINE_PLATFORM_SYSTEM}" "${ISOLINE_PLATFORM_ARCHITECTURE}"
                              isolinePlatformTestSources)

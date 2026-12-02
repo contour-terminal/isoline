@@ -263,6 +263,12 @@ constexpr auto PropertyNote = uint32_t { 5 };
 /// GNU_PROPERTY_X86_FEATURE_1_AND.
 constexpr auto X86FeatureAnd = uint32_t { 0xc000'0002 };
 
+/// The property featuresOfNotes() reads for x86-64.
+constexpr auto X86FeatureProperty = isoline::platform::GnuFeatureProperty::X86Feature1And;
+
+/// GNU_PROPERTY_AARCH64_FEATURE_1_AND.
+constexpr auto Aarch64FeatureAnd = uint32_t { 0xc000'0000 };
+
 /// GNU_PROPERTY_X86_ISA_1_NEEDED: a property before the one read.
 constexpr auto X86IsaNeeded = uint32_t { 0xc000'8002 };
 
@@ -272,7 +278,9 @@ TEST_CASE("ShadowStackStatus.readsTheX86FeatureNote")
 {
     using isoline::platform::GnuPropertyX86FeatureIbt;
     using isoline::platform::GnuPropertyX86FeatureShadowStack;
-    using isoline::platform::x86FeaturesOfNotes;
+    auto const x86FeaturesOfNotes = [](std::span<std::byte const> notes, std::size_t alignment) {
+        return isoline::platform::featuresOfNotes(notes, alignment, X86FeatureProperty);
+    };
     constexpr auto Both = GnuPropertyX86FeatureIbt | GnuPropertyX86FeatureShadowStack;
     // glibc's own shape: a build-id note (4-aligned) elsewhere, the property note behind PT_GNU_PROPERTY with
     // an ISA property before the features.
@@ -304,6 +312,108 @@ TEST_CASE("ShadowStackStatus.readsTheX86FeatureNote")
     auto oversized = propertiesOf({ { X86FeatureAnd, Both } });
     oversized[4] = std::byte { 0xff };
     CHECK(x86FeaturesOfNotes(noteOf(PropertyNote, Gnu, oversized, 8), 8) == 0);
+}
+
+TEST_CASE("ShadowStackStatus.readsTheAarch64FeatureNote")
+{
+    // An arm64 object marked for BTI, PAC and GCS (the AArch64 psABI's property), read as arm64's: its bits;
+    // read as x86-64's, nothing. And an x86-64 note read as arm64's: nothing.
+    using isoline::platform::featuresOfNotes;
+    using isoline::platform::GnuFeatureProperty;
+    using isoline::platform::GnuPropertyAarch64FeatureGcs;
+    constexpr auto All = uint32_t { 0b111 };
+    auto const arm64 = noteOf(PropertyNote, Gnu, propertiesOf({ { Aarch64FeatureAnd, All } }), 8);
+    CHECK(featuresOfNotes(arm64, 8, GnuFeatureProperty::Aarch64Feature1And) == All);
+    CHECK((featuresOfNotes(arm64, 8, GnuFeatureProperty::Aarch64Feature1And) & GnuPropertyAarch64FeatureGcs)
+          != 0);
+    CHECK(featuresOfNotes(arm64, 8, GnuFeatureProperty::X86Feature1And) == 0);
+    auto const x86 = noteOf(PropertyNote, Gnu, propertiesOf({ { X86FeatureAnd, 3 } }), 8);
+    CHECK(featuresOfNotes(x86, 8, GnuFeatureProperty::Aarch64Feature1And) == 0);
+    // BTI and PAC without GCS: an object built before GCS marking.
+    CHECK((featuresOfNotes(noteOf(PropertyNote, Gnu, propertiesOf({ { Aarch64FeatureAnd, 0b011 } }), 8),
+                           8,
+                           GnuFeatureProperty::Aarch64Feature1And)
+           & GnuPropertyAarch64FeatureGcs)
+          == 0);
+}
+
+TEST_CASE("ShadowStackStatus.gcsReadingRows")
+{
+    // Linux arm64's readings, decided on every host: each missing answer names its requirement, a process
+    // whose kernel status has PR_SHADOW_STACK_ENABLE is enforced, and whatever else is missing it then meets
+    // all.
+    using isoline::platform::FirstGcsLibrary;
+    using isoline::platform::GcsReadings;
+    using isoline::platform::LinuxArm64HardwareCapabilityGcs;
+    using isoline::platform::LinuxShadowStackEnable;
+    constexpr auto Marked = isoline::platform::GnuPropertyAarch64FeatureGcs;
+    auto const everything = GcsReadings { .hardwareCapabilities = LinuxArm64HardwareCapabilityGcs,
+                                          .kernelStatus = uint64_t { 0 },
+                                          .libraryVersion = FirstGcsLibrary,
+                                          .libraryFeatures = Marked };
+    struct Row
+    {
+        std::string_view shape;
+        GcsReadings readings;
+        ShadowStackEnforcement enforcement;
+        std::optional<ShadowStackRequirement> lacking;
+    };
+    auto const with = [&everything](auto change) {
+        auto readings = everything;
+        change(readings);
+        return readings;
+    };
+    auto const rows = std::to_array<Row>({
+        { "every answer given, GCS not enabled", everything, ShadowStackEnforcement::Off, std::nullopt },
+        { "no HWCAP_GCS: a processor without FEAT_GCS, or a kernel that does not give it",
+          with([](GcsReadings& readings) { readings.hardwareCapabilities = 0; }),
+          ShadowStackEnforcement::Off,
+          ShadowStackRequirement::Processor },
+        { "only another AT_HWCAP bit",
+          with([](GcsReadings& readings) {
+              readings.hardwareCapabilities = LinuxArm64HardwareCapabilityGcs >> 1;
+          }),
+          ShadowStackEnforcement::Off,
+          ShadowStackRequirement::Processor },
+        { "a kernel without PR_GET_SHADOW_STACK_STATUS (before 6.13, or no CONFIG_ARM64_GCS)",
+          with([](GcsReadings& readings) { readings.kernelStatus = std::nullopt; }),
+          ShadowStackEnforcement::Off,
+          ShadowStackRequirement::Kernel },
+        { "glibc 2.40: before GCS",
+          with([](GcsReadings& readings) { readings.libraryVersion = std::pair { 2, 40 }; }),
+          ShadowStackEnforcement::Off,
+          ShadowStackRequirement::Library },
+        { "another C library",
+          with([](GcsReadings& readings) { readings.libraryVersion = std::nullopt; }),
+          ShadowStackEnforcement::Off,
+          ShadowStackRequirement::Library },
+        { "glibc 2.41 whose libc or loader is not marked for GCS",
+          with([](GcsReadings& readings) { readings.libraryFeatures = Marked >> 1; }),
+          ShadowStackEnforcement::Off,
+          ShadowStackRequirement::Library },
+        { "on GCS: glibc.cpu.aarch64_gcs=1, every object marked",
+          with([](GcsReadings& readings) { readings.kernelStatus = LinuxShadowStackEnable; }),
+          ShadowStackEnforcement::Enforced,
+          std::nullopt },
+        { "on GCS, with another status bit (PR_SHADOW_STACK_WRITE)",
+          with([](GcsReadings& readings) { readings.kernelStatus = LinuxShadowStackEnable | 2U; }),
+          ShadowStackEnforcement::Enforced,
+          std::nullopt },
+        { "a status of other bits alone is not GCS",
+          with([](GcsReadings& readings) { readings.kernelStatus = uint64_t { 2 }; }),
+          ShadowStackEnforcement::Off,
+          std::nullopt },
+    });
+    for (auto const& row: rows)
+    {
+        CAPTURE(row.shape);
+        auto const status = isoline::platform::gcsStatusOf(row.readings);
+        CHECK(status.enforcement() == row.enforcement);
+        auto const enforceable = isoline::platform::enforceability(status);
+        CHECK(enforceable.has_value() == !row.lacking.has_value());
+        if (row.lacking.has_value() && !enforceable.has_value())
+            CHECK(enforceable.error() == *row.lacking);
+    }
 }
 
 TEST_CASE("ShadowStackStatus.readsTheGlibcVersion")

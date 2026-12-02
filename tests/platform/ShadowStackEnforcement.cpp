@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The shadow-stack proof's two ctests (P7 Decisions "Shadow-stack proof: probe first, then require"),
-// registered by tests/CMakeLists.txt in a build that asks for shadow stacks (ISOLINE_SHADOW_STACK):
+// registered by tests/CMakeLists.txt in a build that asks for shadow stacks (ISOLINE_SHADOW_STACK), and run
+// directly by the arm64 job's GCS step:
 //
 //   platform.shadowStackEnforceable  `enforceable`: whether this runner can enforce shadow stacks (processor,
 //                                    kernel, C library). It can: exit 0. It cannot: the visible skip, exit
@@ -68,6 +69,7 @@ int main(int argc, char** argv)
     std::println(
         stderr,
         "the runner can enforce shadow stacks, but this process runs without: an object linked unmarked, "
-        "or GLIBC_TUNABLES lacks glibc.cpu.hwcaps=SHSTK (the clang-cet test preset sets it)");
+        "or GLIBC_TUNABLES lacks glibc.cpu.hwcaps=SHSTK (x86-64; the clang-cet test preset sets it) or "
+        "glibc.cpu.aarch64_gcs=1 (arm64)");
     return 1;
 }

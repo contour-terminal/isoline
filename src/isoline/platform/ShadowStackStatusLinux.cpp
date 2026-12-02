@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// Linux x86-64's row of the shadow-stack status, each observation probed once: the processor's CET_SS bit
+// Linux's rows of the shadow-stack status, one per architecture, chosen at compile time.
+//
+// x86-64's, each observation probed once: the processor's CET_SS bit
 // (CPUID); the kernel's arch_prctl(ARCH_SHSTK_STATUS) (Linux 6.6 and later,
 // Documentation/arch/x86/shstk.rst), which answers on every kernel built for shadow stacks, and
 // /proc/cpuinfo's user_shstk, which says it turned them on for this processor (absent where XSAVES lacks
@@ -8,6 +10,13 @@
 // glibc.cpu.hwcaps=SHSTK asks it to (glibc leaves CET inactive by default since 2.39; glibc.cpu.x86_shstk=on
 // alone does not enable it), and only a glibc built with --enable-cet, whose libc and dynamic loader are
 // themselves marked, does so.
+//
+// arm64's (the Guarded Control Stack): AT_HWCAP's HWCAP_GCS, which the kernel sets only where the processor
+// has FEAT_GCS and it gives user space a GCS (Linux 6.13 and later, CONFIG_ARM64_GCS);
+// prctl(PR_GET_SHADOW_STACK_STATUS), which answers on such a kernel and says whether this thread runs on one;
+// and the C library: glibc 2.41 and later enables it at startup under the tunable glibc.cpu.aarch64_gcs=1
+// when its libc and dynamic loader, and the binary, are marked for it. The readings are decided by
+// gcsStatusOf() (ShadowStackStatus.cpp), which every host's tests drive with any combination.
 #include <sys/auxv.h>
 #include <sys/syscall.h>
 
@@ -23,12 +32,19 @@
 #include <string_view>
 #include <utility>
 
-#include <cpuid.h>
+#ifdef __x86_64__
+    #include <cpuid.h>
+#endif
 #include <elf.h>
 #include <fcntl.h>
 #include <link.h>
 #include <unistd.h>
 
+#ifdef __aarch64__
+    #include <sys/prctl.h>
+#endif
+
+#include <isoline/platform/AuxiliaryVector.hpp>
 #include <isoline/platform/HardwareCapabilities.hpp>
 #include <isoline/platform/Platform.hpp>
 #include <isoline/platform/ShadowStackStatus.hpp>
@@ -37,11 +53,14 @@
 namespace isoline::platform
 {
 
-static_assert(ThisPlatform.system == OperatingSystem::Linux && ThisPlatform.architecture == Architecture::X64,
-              "ShadowStackStatusLinux.cpp is Linux x86-64's shadow-stack row");
+static_assert(ThisPlatform.system == OperatingSystem::Linux
+                  && (ThisPlatform.architecture == Architecture::X64
+                      || ThisPlatform.architecture == Architecture::Arm64),
+              "ShadowStackStatusLinux.cpp is Linux x86-64's and arm64's shadow-stack row");
 
 namespace
 {
+#ifdef __x86_64__
     /// arch_prctl's query of the shadow-stack features enabled for the calling thread
     /// (arch/x86/include/uapi/asm/prctl.h), spelled here because older kernel headers lack it.
     constexpr auto ArchShadowStackStatus = 0x5005;
@@ -76,28 +95,6 @@ namespace
                                                                               : std::nullopt;
     }
 
-    /// The C library's (major, minor) version, where it is glibc: "glibc 2.43" reads as (2, 43).
-    [[nodiscard]] std::optional<std::pair<int, int>> glibcVersion() noexcept
-    {
-        auto text = std::array<char, 64> {};
-        auto const length = confstr(_CS_GNU_LIBC_VERSION, text.data(), text.size());
-        return glibcVersionOf(length == 0 || length > text.size()
-                                  ? std::string_view {}
-                                  : std::string_view { text.data(), length - 1 });
-    }
-
-    /// Whether the C library is glibc 2.39 or later.
-    [[nodiscard]] CapabilityState librarySupport() noexcept
-    {
-        auto const version = glibcVersion();
-        return version.has_value() && *version >= FirstShadowStackLibrary ? CapabilityState::Supported
-                                                                          : CapabilityState::Unsupported;
-    }
-
-    /// The program header type of a GNU property note's segment (PT_GNU_PROPERTY), spelled here because older
-    /// headers lack it.
-    constexpr auto ProgramHeaderGnuProperty = uint32_t { 0x6474'e553 };
-
     /// The text of the file at @p path, read with read(2); empty where it cannot be opened. (A /proc file
     /// reports no size, so it is read in chunks until the end.)
     [[nodiscard]] std::string fileText(char const* path)
@@ -126,6 +123,21 @@ namespace
         return cpuInfoListsFlag(fileText("/proc/cpuinfo"), "user_shstk") ? CapabilityState::Supported
                                                                          : CapabilityState::Unsupported;
     }
+#endif
+
+    /// The C library's (major, minor) version, where it is glibc: "glibc 2.43" reads as (2, 43).
+    [[nodiscard]] std::optional<std::pair<int, int>> glibcVersion() noexcept
+    {
+        auto text = std::array<char, 64> {};
+        auto const length = confstr(_CS_GNU_LIBC_VERSION, text.data(), text.size());
+        return glibcVersionOf(length == 0 || length > text.size()
+                                  ? std::string_view {}
+                                  : std::string_view { text.data(), length - 1 });
+    }
+
+    /// The program header type of a GNU property note's segment (PT_GNU_PROPERTY), spelled here because older
+    /// headers lack it.
+    constexpr auto ProgramHeaderGnuProperty = uint32_t { 0x6474'e553 };
 
     /// How a loaded object to check is found.
     enum class ObjectMatch : uint8_t
@@ -159,45 +171,68 @@ namespace
                                    });
     }
 
-    /// dl_iterate_phdr's callback: records the x86 features of each object (a std::array<MarkedObject, 2>) it
-    /// visits.
+    /// The objects to check, and the property whose features are read from them.
+    struct MarkedObjects
+    {
+        /// The architecture's feature property.
+        GnuFeatureProperty property = GnuFeatureProperty::X86Feature1And;
+        /// The C library and the dynamic loader (or the program, twice).
+        std::array<MarkedObject, 2> objects {};
+    };
+
+    /// dl_iterate_phdr's callback: records the features of each object (a MarkedObjects) it visits.
     int recordFeatures(dl_phdr_info* info, std::size_t /*size*/, void* data) noexcept
     {
         auto const headers = std::span { info->dlpi_phdr, info->dlpi_phnum };
-        for (auto& object: *static_cast<std::array<MarkedObject, 2>*>(data))
+        auto& marked = *static_cast<MarkedObjects*>(data);
+        for (auto& object: marked.objects)
         {
             if (!isObjectOf(*info, object))
                 continue;
-            auto marked = uint32_t { 0 };
+            auto features = uint32_t { 0 };
             for (auto const& header: headers)
                 if (header.p_type == ProgramHeaderGnuProperty || header.p_type == PT_NOTE)
-                    marked |= x86FeaturesOfNotes(
+                    features |= featuresOfNotes(
                         std::span { reinterpret_cast<std::byte const*>(info->dlpi_addr + header.p_vaddr),
                                     header.p_memsz },
-                        header.p_align);
-            object.features = marked;
+                        header.p_align,
+                        marked.property);
+            object.features = features;
         }
         return 0;
     }
 
-    /// Whether the C library and the dynamic loader are marked for shadow stacks: a glibc built with
-    /// --enable-cet. The C library is found by its soname, not by the address of one of its functions, which
-    /// in a non-PIE executable is the executable's PLT entry. A static program has no loader (AT_BASE 0) and
-    /// no libc.so: its own marking, the object holding this function, stands for both.
-    [[nodiscard]] CapabilityState libraryMarked() noexcept
+    /// The features of @p property that both the C library and the dynamic loader are marked for (an object
+    /// not found is marked for none). The C library is found by its soname, not by the address of one of its
+    /// functions, which in a non-PIE executable is the executable's PLT entry. A static program has no loader
+    /// (AT_BASE 0) and no libc.so: its own marking, the object holding this function, stands for both.
+    [[nodiscard]] uint32_t libraryFeatures(GnuFeatureProperty property) noexcept
     {
         auto const loader = static_cast<std::uintptr_t>(getauxval(AT_BASE));
-        auto const self = reinterpret_cast<std::uintptr_t>(&libraryMarked);
-        auto objects =
+        auto const self = reinterpret_cast<std::uintptr_t>(&libraryFeatures);
+        auto const objects =
             loader != 0 ? std::array { MarkedObject { .match = ObjectMatch::CLibrary },
                                        MarkedObject { .address = loader } }
                         : std::array { MarkedObject { .address = self }, MarkedObject { .address = self } };
-        dl_iterate_phdr(recordFeatures, &objects);
-        return std::ranges::all_of(objects,
-                                   [](MarkedObject const& object) {
-                                       return (object.features.value_or(0) & GnuPropertyX86FeatureShadowStack)
-                                              != 0;
-                                   })
+        auto marked = MarkedObjects { .property = property, .objects = objects };
+        dl_iterate_phdr(recordFeatures, &marked);
+        return marked.objects[0].features.value_or(0) & marked.objects[1].features.value_or(0);
+    }
+
+#ifdef __x86_64__
+    /// Whether the C library is glibc 2.39 or later.
+    [[nodiscard]] CapabilityState librarySupport() noexcept
+    {
+        auto const version = glibcVersion();
+        return version.has_value() && *version >= FirstShadowStackLibrary ? CapabilityState::Supported
+                                                                          : CapabilityState::Unsupported;
+    }
+
+    /// Whether the C library and the dynamic loader are marked for shadow stacks: a glibc built with
+    /// --enable-cet.
+    [[nodiscard]] CapabilityState libraryMarked() noexcept
+    {
+        return (libraryFeatures(GnuFeatureProperty::X86Feature1And) & GnuPropertyX86FeatureShadowStack) != 0
                    ? CapabilityState::Supported
                    : CapabilityState::Unsupported;
     }
@@ -223,6 +258,19 @@ namespace
             (features.value_or(0) & ArchShadowStackEnabled) != 0 ? ShadowStackEnforcement::Enforced
                                                                  : ShadowStackEnforcement::Off);
     }
+#elifdef __aarch64__
+    /// Linux arm64's readings, decided by gcsStatusOf().
+    [[nodiscard]] std::unique_ptr<IShadowStackStatus> probe()
+    {
+        auto status = uint64_t { 0 };
+        auto const answered = prctl(LinuxPrGetShadowStackStatus, &status, 0, 0, 0) == 0;
+        return std::make_unique<ObservedShadowStackStatus>(gcsStatusOf(
+            GcsReadings { .hardwareCapabilities = makeSystemAuxiliaryVector()->hardwareCapabilities(),
+                          .kernelStatus = answered ? std::optional { status } : std::nullopt,
+                          .libraryVersion = glibcVersion(),
+                          .libraryFeatures = libraryFeatures(GnuFeatureProperty::Aarch64Feature1And) }));
+    }
+#endif
 } // namespace
 
 std::unique_ptr<IShadowStackStatus> makeSystemShadowStackStatus()

@@ -39,6 +39,11 @@ READINGS = {
     "0xcc": ["int3"],
     "0x3e 0xff 0xe0": ["jmp\trax"],
     "0xff 0xe0": ["jmp\trax"],
+    # arm64's, as llvm-mc -triple=aarch64 prints them.
+    "0x30 0x00 0x80 0xd2": ["mov\tx16, #1                         // =0x1"],
+    "0x70 0x00 0x00 0x37": ["tbnz\tw16, #0, #12"],
+    "0x31 0x25 0x3b 0xd5": ["mrs\tx17, GCSPR_EL0"],
+    "0x00 0x00 0x00 0x00": ["udf\t#0"],
 }
 
 # The fake llvm-mc's encodings of the Intel text it assembles (--show-encoding).
@@ -54,10 +59,12 @@ class FakeLlvmMc:
     def __init__(self, readings=None):
         self.readings = readings or READINGS
         self.calls = 0
+        self.commands = []
 
     def __call__(self, command, input, **_):
         self.calls += 1
-        assert "-triple=x86_64" in command, command
+        assert "-triple=x86_64" in command or ("-triple=aarch64" in command and "-mattr=+gcs" in command), command
+        self.commands.append(command)
         if "--show-encoding" in command:
             lines = [line for line in input.splitlines() if not line.startswith(".")]
             stdout = [f"\t{line}  # encoding: {ENCODINGS[line]}" for line in lines]
@@ -106,6 +113,20 @@ class CheckEncodingsTest(unittest.TestCase):
         self.assertEqual(status, 0, printed)
         self.assertIn("llvm-mc agrees with all 3 samples of 3 rows", printed)
         self.assertEqual(self.fake.calls, 1, "every sample goes to llvm-mc in one batch")
+
+    ARM64 = [("30 00 80 d2", "mov x16, #1", "ArmGcsSave"), ("70 00 00 37", "tbnz x16, #0, #12", "ArmGcsSave"),
+             ("31 25 3b d5", "mrs x17, gcspr_el0", "ArmGcsUnwind")]
+
+    def test_arm64SamplesAreReadAsAarch64WithGcs(self):
+        status, printed = self.check(self.ARM64, "--architecture", "arm64")
+        self.assertEqual(status, 0, printed)
+        self.assertIn("llvm-mc agrees with all 3 samples of 2 rows", printed)
+        self.assertEqual(self.fake.commands, [["llvm-mc", "--disassemble", "-triple=aarch64", "-mattr=+gcs"]])
+
+    def test_anArm64RegisterOtherThanIntendedFails(self):
+        status, printed = self.check([("31 25 3b d5", "mrs x16, gcspr_el0", "ArmGcsUnwind")], "--architecture", "arm64")
+        self.assertEqual(status, 1)
+        self.assertIn("ArmGcsUnwind: sample 1", printed)
 
     def test_anotherInstructionFailsNamingTheRowEvenWithUpdate(self):
         # A dropped REX.B: 48 89 c8 is `mov rax, rcx`, where the intent says r9 (4c 89 c8).
@@ -192,14 +213,16 @@ class CheckEncodingsTest(unittest.TestCase):
         self.assertEqual(failure.exception.code, 2)
 
     def test_eachNormalizationRowIsExercised(self):
-        # Each row turns its example into the expected text, and without that row the example stays apart.
-        names = [name for name, _, _, _ in checkEncodings.NORMALIZATION]
-        self.assertEqual(len(names), len(set(names)), "row names are unique")
-        for name, _, _, (raw, expected) in checkEncodings.NORMALIZATION:
-            with self.subTest(row=name):
-                self.assertEqual(checkEncodings.normalize(raw), expected)
-                others = [row for row in checkEncodings.NORMALIZATION if row[0] != name]
-                self.assertNotEqual(checkEncodings.normalize(raw, others), expected, "the row is needed")
+        # Each row turns its example into the expected text, and without that row the example stays apart: every
+        # architecture's rows.
+        for architecture, rules in [(name, row.normalization) for name, row in checkEncodings.ARCHITECTURES.items()]:
+            names = [name for name, _, _, _ in rules]
+            self.assertEqual(len(names), len(set(names)), "row names are unique")
+            for name, _, _, (raw, expected) in rules:
+                with self.subTest(architecture=architecture, row=name):
+                    self.assertEqual(checkEncodings.normalize(raw, rules), expected)
+                    others = [row for row in rules if row[0] != name]
+                    self.assertNotEqual(checkEncodings.normalize(raw, others), expected, "the row is needed")
 
     def test_normalizationKeepsWhatAnEncodingDecides(self):
         # An operand size (REX.W), a register (REX.B/R/X), the operand order and a displacement's sign.
@@ -210,6 +233,12 @@ class CheckEncodingsTest(unittest.TestCase):
                                ("mov r9b, al", "mov r9w, ax"), ("add rax, 0x10", "add rax, 10")]:
             with self.subTest(intended=intended, read=read):
                 self.assertNotEqual(checkEncodings.normalize(intended), checkEncodings.normalize(read))
+        # arm64: a test bit of the high word, the register, and an immediate stay significant.
+        arm64 = checkEncodings.ARM64_NORMALIZATION
+        for intended, read in [("tbnz x16, #32, #12", "tbnz w16, #32, #12"), ("tbnz x16, #0, #12", "tbnz w17, #0, #12"),
+                               ("mov x16, #1", "mov x16, #2"), ("b #-16", "b #16")]:
+            with self.subTest(intended=intended, read=read):
+                self.assertNotEqual(checkEncodings.normalize(intended, arm64), checkEncodings.normalize(read, arm64))
 
     def test_theRowsAreAppliedInOrder(self):
         # Case comes before the radix: an upper-case hex immediate is still read as hex.

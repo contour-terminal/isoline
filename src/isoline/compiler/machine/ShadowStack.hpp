@@ -15,7 +15,9 @@
 // One row per architecture: its kind, the unit and the reach of its pop, and the sequences as the
 // instructions' text, which the shape tests read the emitted code against (ShadowStack_test). A sequence's
 // line may start with a label, `.name: `; a branch names one as its operand, `.done` being the instruction
-// after the sequence.
+// after the sequence. A fixed-width architecture's row also carries the sequences encoded, one instruction
+// word per line of text, which its backend emits verbatim (arm64: P6's obligation 5); the encoding oracle
+// holds the words to the text (tests/encoding/arm64.golden, ShadowStack.gcsRowMatchesTheOracle).
 
 #include <array>
 #include <cstddef>
@@ -53,11 +55,31 @@ struct ShadowStackRow
 {
     Architecture architecture;       ///< The architecture; equal to the row's index.
     ShadowStackKind kind;            ///< Its shadow stack.
+    std::string_view name;           ///< Its name, which its sequences' oracle rows start with (ArmGcsSave).
     uint32_t entryBytes;             ///< One return address's bytes on it: the unit the unwind counts in.
     uint32_t mostPopsPerInstruction; ///< How many entries one pop instruction discards at most.
     std::span<std::string_view const> save;   ///< The trampoline's read into its slot.
     std::span<std::string_view const> unwind; ///< The trap exit's pop back to the slot's pointer.
+    std::span<std::byte const> saveCode;      ///< save encoded, for a backend to emit as is; empty where
+                                              ///< the backend's encoder renders it (x86-64's, from
+                                              ///< compiler/x86_64/Encodings.def).
+    std::span<std::byte const> unwindCode;    ///< unwind encoded, likewise.
 };
+
+/// The bytes of arm64 instruction words, each little-endian, as they lie in memory.
+/// @param words The words.
+/// @return Their bytes.
+template <std::size_t Count>
+[[nodiscard]] constexpr std::array<std::byte, 4 * Count> arm64CodeOf(
+    std::array<uint32_t, Count> const& words) noexcept
+{
+    auto bytes = std::array<std::byte, 4 * Count> {};
+    auto index = std::size_t { 0 };
+    for (auto const word: words)
+        for (auto const shift: { 0U, 8U, 16U, 24U })
+            bytes[index++] = static_cast<std::byte>((word >> shift) & 0xffU);
+    return bytes;
+}
 
 /// x86-64's save: 0 where shadow stacks are off (rdsspq is a no-op there), then the slot.
 inline constexpr auto IntelCetSave = std::to_array<std::string_view>({
@@ -92,7 +114,9 @@ inline constexpr auto IntelCetUnwind = std::to_array<std::string_view>({
     ".last: incsspq rax",
 });
 
-/// arm64's save (P6 emits it; Task 7 proves it): 0 where GCS is off (chkfeat is a hint there), then the slot.
+/// arm64's save (P6 emits it, as ArmGcsSaveCode): 0 where GCS is off, then the slot. chkfeat x16 clears x16's
+/// bit 0 where GCS is enabled for the process; elsewhere, FEAT_GCS or not, it is a hint (HINT #40) and leaves
+/// it set, so gcspr_el0, undefined without FEAT_GCS, is read only where GCS is on.
 inline constexpr auto ArmGcsSave = std::to_array<std::string_view>({
     "mov x16, #1",
     "chkfeat x16",
@@ -103,7 +127,8 @@ inline constexpr auto ArmGcsSave = std::to_array<std::string_view>({
     ".store: str x17, [sp]",
 });
 
-/// arm64's unwind: nothing for a 0 slot; otherwise gcspopm until gcspr_el0 reaches the saved pointer.
+/// arm64's unwind (P6 emits it, as ArmGcsUnwindCode): nothing for a 0 slot; otherwise gcspopm until
+/// gcspr_el0, which grows down as sp does, is back at the saved pointer: one entry a pop.
 inline constexpr auto ArmGcsUnwind = std::to_array<std::string_view>({
     "ldr x16, [sp]",
     "cbz x16, .done",
@@ -114,20 +139,53 @@ inline constexpr auto ArmGcsUnwind = std::to_array<std::string_view>({
     "b .loop",
 });
 
+/// ArmGcsSave encoded (Arm ARM, A64 base and FEAT_GCS encodings), word by word.
+inline constexpr auto ArmGcsSaveCode = arm64CodeOf(std::to_array<uint32_t>({
+    0xd280'0030, // mov x16, #1              MOVZ x16, #1
+    0xd503'251f, // chkfeat x16              HINT #40
+    0x3700'0070, // tbnz x16, #0, .none      TBNZ, b40 = 0, imm14 = 3
+    0xd53b'2531, // mrs x17, gcspr_el0       MRS, GCSPR_EL0 = S3_3_C2_C5_1
+    0x1400'0002, // b .store                 B, imm26 = 2
+    0xaa1f'03f1, // .none: mov x17, xzr      ORR x17, xzr, xzr
+    0xf900'03f1, // .store: str x17, [sp]    STR (unsigned offset), imm12 = 0
+}));
+
+/// ArmGcsUnwind encoded, word by word.
+inline constexpr auto ArmGcsUnwindCode = arm64CodeOf(std::to_array<uint32_t>({
+    0xf940'03f0, // ldr x16, [sp]            LDR (unsigned offset), imm12 = 0
+    0xb400'00d0, // cbz x16, .done           CBZ, imm19 = 6
+    0xd53b'2531, // .loop: mrs x17, gcspr_el0
+    0xeb10'023f, // cmp x17, x16             SUBS xzr, x17, x16
+    0x5400'0062, // b.hs .done               B.cond, imm19 = 3, cond = HS
+    0xd52b'7731, // gcspopm x17              SYSL x17, #3, C7, C7, #1
+    0x17ff'fffc, // b .loop                  B, imm26 = -4
+}));
+
+static_assert(ArmGcsSaveCode.size() == 4 * ArmGcsSave.size()
+                  && ArmGcsUnwindCode.size() == 4 * ArmGcsUnwind.size(),
+              "arm64's sequences are encoded one word per line of their text");
+static_assert(SavedShadowStackPointerOffset == 0, "arm64's encodings address the slot as [sp]");
+
 /// The rows, at their architectures' indexes.
 inline constexpr auto ShadowStackTable = std::to_array<ShadowStackRow>({
     { .architecture = Architecture::X64,
       .kind = ShadowStackKind::IntelCet,
+      .name = "IntelCet",
       .entryBytes = 8,
       .mostPopsPerInstruction = 255,
       .save = IntelCetSave,
-      .unwind = IntelCetUnwind },
+      .unwind = IntelCetUnwind,
+      .saveCode = {},
+      .unwindCode = {} },
     { .architecture = Architecture::Arm64,
       .kind = ShadowStackKind::ArmGcs,
+      .name = "ArmGcs",
       .entryBytes = 8,
       .mostPopsPerInstruction = 1,
       .save = ArmGcsSave,
-      .unwind = ArmGcsUnwind },
+      .unwind = ArmGcsUnwind,
+      .saveCode = ArmGcsSaveCode,
+      .unwindCode = ArmGcsUnwindCode },
 });
 
 static_assert(
