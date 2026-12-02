@@ -570,6 +570,9 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::ShiftImmediate:
             return emitters::shiftImmediate(
                 emitter.form, static_cast<isoline::compiler::arm64::ShiftDirection>(emitter.parameter));
+        case EmitterKind::RotateImmediate:
+            return emitters::rotateImmediate(
+                emitter.form, static_cast<isoline::compiler::arm64::ShiftDirection>(emitter.parameter));
         case EmitterKind::Extend: return emitters::extend(emitter.form, emitter.parameter);
         case EmitterKind::Divide:
             return emitters::divide(
@@ -1070,6 +1073,125 @@ TEST_CASE("Arm64Selector.shiftedOperandFoldsOnlySingleUse")
         auto const names = namesOf(*selected->function);
         CHECK(contains(names, "LslvW"));
         CHECK(contains(names, "AddW"));
+    }
+}
+
+TEST_CASE("Arm64Selector.shiftedOperandFoldsFromEitherSideOfACommutingRoot")
+{
+    // shl(y, k) op x, the shift first: add, and, or and xor commute, so it folds as x op (y shifted).
+    struct Case
+    {
+        std::string_view name; ///< What it is.
+        ValueType type;        ///< The operands' type.
+        Bytes shift;           ///< The shift's opcode.
+        Bytes root;            ///< The root's opcode.
+        std::string_view form; ///< The shifted form it selects.
+        int64_t shiftType;     ///< The form's shift field.
+    };
+    auto const cases = std::to_array<Case>({
+        { "i32 shl first into add", I32, { 0x74 }, { 0x6A }, "AddShiftedW", 0 },
+        { "i32 shr_u first into xor", I32, { 0x76 }, { 0x73 }, "EorShiftedW", 1 },
+        { "i64 shr_s first into and", I64, { 0x87 }, { 0x83 }, "AndShiftedX", 2 },
+        { "i64 shl first into or", I64, { 0x86 }, { 0x84 }, "OrrShiftedX", 0 },
+    });
+    for (auto const& entry: cases)
+    {
+        INFO(entry.name);
+        auto const amount = entry.type == I32 ? i32Const(13) : i64Const(13);
+        auto selected =
+            selectOf(moduleOf(entry.type,
+                              entry.type,
+                              code({ localGet(1), amount, entry.shift, localGet(0), entry.root, drop() })));
+        auto const instructions = instructionsOf(*selected->function);
+        INFO(joined(namesOf(*selected->function)));
+        auto const found = named(instructions, entry.form);
+        REQUIRE(found.size() == 1);
+        // The unshifted operand is x (local 0), the shifted one y (local 1): copied out in order (OrrX).
+        auto const copies = named(instructions, "OrrX");
+        REQUIRE(copies.size() >= 2);
+        CHECK(registerAt(found[0], 1) == registerAt(copies[0], 0));
+        CHECK(registerAt(found[0], 2) == registerAt(copies[1], 0));
+        CHECK(immediateAt(found[0], 3) == entry.shiftType);
+        CHECK(immediateAt(found[0], 4) == 13);
+    }
+    SECTION("sub folds only its second operand")
+    {
+        auto selected = selectOf(
+            moduleOf(I32, I32, code({ localGet(1), i32Const(3), { 0x74 }, localGet(0), { 0x6B }, drop() })));
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(contains(names, "UbfmW"));
+        CHECK(contains(names, "SubW"));
+        CHECK_FALSE(contains(names, "SubShiftedW"));
+    }
+}
+
+TEST_CASE("Arm64Selector.rotateByAConstant")
+{
+    SECTION("rotl and rotr by a constant are one extr of the value with itself, rotl by k as ror by w - k")
+    {
+        struct Case
+        {
+            std::string_view name; ///< What it is.
+            ValueType type;        ///< The operand type.
+            Bytes constant;        ///< The amount.
+            Bytes operation;       ///< rotl or rotr.
+            std::string_view form; ///< ExtrW or ExtrX.
+            int64_t rotation;      ///< The ror amount.
+        };
+        auto const cases = std::to_array<Case>({
+            { "i32.rotl x, 7 → ror #25", I32, i32Const(7), { 0x77 }, "ExtrW", 25 },
+            { "i32.rotr x, 39 → ror #7", I32, i32Const(39), { 0x78 }, "ExtrW", 7 },
+            { "i32.rotl x, 32 → ror #0", I32, i32Const(32), { 0x77 }, "ExtrW", 0 },
+            { "i64.rotl x, 1 → ror #63", I64, i64Const(1), { 0x89 }, "ExtrX", 63 },
+            { "i64.rotr x, 64 → ror #0", I64, i64Const(64), { 0x8A }, "ExtrX", 0 },
+        });
+        for (auto const& entry: cases)
+        {
+            INFO(entry.name);
+            auto selected = selectOf(moduleOf(
+                entry.type, entry.type, code({ localGet(0), entry.constant, entry.operation, drop() })));
+            auto const instructions = instructionsOf(*selected->function);
+            auto const names = namesOf(*selected->function);
+            INFO(joined(names));
+            auto const found = named(instructions, entry.form);
+            REQUIRE(found.size() == 1);
+            CHECK(registerAt(found[0], 1) == registerAt(found[0], 2));
+            CHECK(immediateAt(found[0], 3) == entry.rotation);
+            CHECK_FALSE(contains(names, "MoveConstant"));
+            CHECK_FALSE(contains(names, "RorvW"));
+            CHECK_FALSE(contains(names, "RorvX"));
+        }
+    }
+    SECTION("a single-use rotate by a constant folds into and, or and xor as ror")
+    {
+        // x ^ rotl(y, 7): eor x, y, ror #25.
+        auto selected = selectOf(
+            moduleOf(I32, I32, code({ localGet(0), localGet(1), i32Const(7), { 0x77 }, { 0x73 }, drop() })));
+        auto const instructions = instructionsOf(*selected->function);
+        INFO(joined(namesOf(*selected->function)));
+        auto const found = named(instructions, "EorShiftedW");
+        REQUIRE(found.size() == 1);
+        CHECK(immediateAt(found[0], 3) == 3); // ror
+        CHECK(immediateAt(found[0], 4) == 25);
+        CHECK(named(instructions, "ExtrW").empty());
+        // rotr(y, 9) | x, the rotate first: orr x, y, ror #9.
+        auto first = selectOf(
+            moduleOf(I64, I64, code({ localGet(1), i64Const(9), { 0x8A }, localGet(0), { 0x84 }, drop() })));
+        auto const orrs = named(instructionsOf(*first->function), "OrrShiftedX");
+        REQUIRE(orrs.size() == 1);
+        CHECK(immediateAt(orrs[0], 3) == 3);
+        CHECK(immediateAt(orrs[0], 4) == 9);
+    }
+    SECTION("a rotate never folds into add or sub, whose shift field reserves ror")
+    {
+        auto selected = selectOf(
+            moduleOf(I32, I32, code({ localGet(0), localGet(1), i32Const(7), { 0x77 }, { 0x6A }, drop() })));
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(contains(names, "ExtrW"));
+        CHECK(contains(names, "AddW"));
+        CHECK_FALSE(contains(names, "AddShiftedW"));
     }
 }
 

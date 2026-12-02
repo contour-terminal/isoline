@@ -55,11 +55,13 @@ enum class Pattern : uint8_t
     RhsArithmeticImmediate, ///< The second operand a constant add/sub takes: imm12, imm12 << 12, or negated.
     RhsLogicalImmediate,    ///< The second operand a constant a logical instruction's bit mask encodes.
     RhsShiftImmediate,      ///< The second operand a constant shift amount, masked to the width.
-    RhsShiftedRegister, ///< The second operand a single-use shl, shr_s or shr_u by a constant, in the block.
-    MultiplyAccumulate, ///< An operand a single-use integer mul, in the block: madd or msub.
-    BitTestIntoBranch,  ///< A branch on a single-bit and, or its comparison with zero: tbz or tbnz.
-    ZeroTestIntoBranch, ///< A branch on an integer eq or ne with zero, or an eqz: cbz or cbnz.
-    CompareIntoBranch,  ///< A branch on an integer comparison of one use, in the block: cmp and b.cond.
+    RhsShiftedRegister,     ///< An operand a single-use shift by a constant, in the block: the second, or the
+                        ///< first of a commuting root; a rotate only into and, or and xor
+                        ///< (ShiftedRegisterRootTable).
+    MultiplyAccumulate,     ///< An operand a single-use integer mul, in the block: madd or msub.
+    BitTestIntoBranch,      ///< A branch on a single-bit and, or its comparison with zero: tbz or tbnz.
+    ZeroTestIntoBranch,     ///< A branch on an integer eq or ne with zero, or an eqz: cbz or cbnz.
+    CompareIntoBranch,      ///< A branch on an integer comparison of one use, in the block: cmp and b.cond.
     FloatCompareIntoBranch, ///< A branch on a float comparison of one use, in the block: fcmp and b.cond.
     CompareIntoSelect,      ///< A select on a comparison of one use, in the block: cmp or fcmp, and csel.
     /// The function's entry: the FunctionEntry poll first in the entry block, or the frame's charge first or
@@ -94,6 +96,8 @@ enum class EmitterKind : uint8_t
     Multiply,            ///< madd (form) with the zero register as its addend.
     ShiftImmediate,      ///< A bitfield move (form) by the masked amount, in the parameter's direction.
     RotateLeft,          ///< The amount negated, then a rotate right (form).
+    RotateImmediate,     ///< extr (form) of the operand with itself: a rotate by the masked amount, in the
+                         ///< parameter's direction (rotl by k is ror by (width − k) mod width).
     Move,                ///< orr (form) from the zero register: a W-register copy that clears the upper word.
     Extend,              ///< A bitfield move (form) of bits 0 … parameter.
     Divide,           ///< A zero divisor trapped (cbz), the parameter's overflow check, the division (form).
@@ -149,11 +153,11 @@ enum class EmitterKind : uint8_t
     Trap,           ///< Pseudo::Trap of its code.
 };
 
-/// The direction a ShiftImmediate row shifts in: its parameter.
+/// The direction a ShiftImmediate or RotateImmediate row shifts in: its parameter.
 enum class ShiftDirection : uint8_t
 {
-    Left,  ///< lsl: the bitfield move's ubfiz form.
-    Right, ///< lsr or asr: the bitfield move's ubfx or sbfx form.
+    Left,  ///< lsl (the bitfield move's ubfiz form), or rotl.
+    Right, ///< lsr or asr (the bitfield move's ubfx or sbfx form), or rotr.
 };
 
 /// How a Load or Store row addresses memory: its parameter.
@@ -220,6 +224,14 @@ namespace emitters
     constexpr Emission shiftImmediate(Mnemonic form, ShiftDirection direction) noexcept
     {
         return Emission { .kind = EmitterKind::ShiftImmediate,
+                          .form = form,
+                          .parameter = static_cast<uint8_t>(direction) };
+    }
+
+    /// A RotateImmediate of extract @p form, rotating in @p direction.
+    constexpr Emission rotateImmediate(Mnemonic form, ShiftDirection direction) noexcept
+    {
+        return Emission { .kind = EmitterKind::RotateImmediate,
                           .form = form,
                           .parameter = static_cast<uint8_t>(direction) };
     }

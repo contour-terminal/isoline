@@ -155,6 +155,11 @@ ISOLINE_ARM64_ENCODING(SbfmX,          0x93400000, (Destination, FirstSource, Bi
 ISOLINE_ARM64_ENCODING(UbfmW,          0x53000000, (Destination, FirstSource, BitfieldRotation, BitfieldTopBit), (ZeroW, ZeroW, Immediate, Immediate), W32, Overwritten, Canonical, UnsignedBitfield, "ubfm {0}, {1}, {2}, {3}")
 ISOLINE_ARM64_ENCODING(UbfmX,          0xD3400000, (Destination, FirstSource, BitfieldRotation, BitfieldTopBit), (ZeroX, ZeroX, Immediate, Immediate), X64, Overwritten, Canonical, UnsignedBitfield, "ubfm {0}, {1}, {2}, {3}")
 
+// Extract: bits lsb … lsb+width−1 of the concatenation Rn:Rm. Of a register with itself it is a rotate right by
+// lsb (ror #lsb), which llvm-mc prints as extr under -M no-aliases.
+ISOLINE_ARM64_ENCODING(ExtrW,          0x13800000, (Destination, FirstSource, SecondSource, BitfieldTopBit), (ZeroW, ZeroW, ZeroW, Immediate), W32, Overwritten, Canonical, None, "extr {0}, {1}, {2}, {3}")
+ISOLINE_ARM64_ENCODING(ExtrX,          0x93C00000, (Destination, FirstSource, SecondSource, BitfieldTopBit), (ZeroX, ZeroX, ZeroX, Immediate), X64, Overwritten, Canonical, None, "extr {0}, {1}, {2}, {3}")
+
 // Loads and stores at an unsigned offset scaled by the access size: [base, #offset], base sp or a register.
 ISOLINE_ARM64_ENCODING(StrB,           0x39000000, (Transfer, Immediate12), (ZeroW, Offset1), None, Overwritten, Canonical, None, "strb {0}, {1}")
 ISOLINE_ARM64_ENCODING(LdrB,           0x39400000, (Transfer, Immediate12), (ZeroW, Offset1), None, Overwritten, Canonical, None, "ldrb {0}, {1}")

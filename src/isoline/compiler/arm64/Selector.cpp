@@ -321,21 +321,101 @@ namespace
         }(),
         "SelectFormTable must hold one row per Type, at the index of its enumerator");
 
-    /// A shift a shifted-register operand folds: its operation, and the shift its field encodes (the same
-    /// numbers in add's and sub's ArithmeticShiftType as in a logical instruction's ShiftType).
+    /// Which roots a shift folds into as a shifted-register operand.
+    enum class ShiftRoots : uint8_t
+    {
+        Every,   ///< add, sub and the logical instructions.
+        Logical, ///< and, orr and eor only: ror is reserved in add's and sub's shift field.
+    };
+
+    /// How a folded shift's amount becomes the field's.
+    enum class ShiftAmount : uint8_t
+    {
+        AsGiven, ///< The amount, masked to the width.
+        Negated, ///< Its negation modulo the width: rotl by k is ror by (width - k) mod width.
+    };
+
+    /// A shift a shifted-register operand folds: its operation, the shift its field encodes (the same
+    /// numbers in add's and sub's ArithmeticShiftType as in a logical instruction's ShiftType), the roots it
+    /// folds into, and how its amount is encoded.
     struct FoldableShift
     {
         Operation operation; ///< The shift.
-        uint8_t shiftType;   ///< lsl 0, lsr 1, asr 2.
+        uint8_t shiftType;   ///< lsl 0, lsr 1, asr 2, ror 3.
+        ShiftRoots roots;    ///< The roots it folds into.
+        ShiftAmount amount;  ///< How its amount is encoded.
     };
 
     constexpr auto FoldableShiftTable = std::to_array<FoldableShift>({
-        { .operation = Operation::I32Shl, .shiftType = 0 },
-        { .operation = Operation::I32ShrS, .shiftType = 2 },
-        { .operation = Operation::I32ShrU, .shiftType = 1 },
-        { .operation = Operation::I64Shl, .shiftType = 0 },
-        { .operation = Operation::I64ShrS, .shiftType = 2 },
-        { .operation = Operation::I64ShrU, .shiftType = 1 },
+        { .operation = Operation::I32Shl,
+          .shiftType = 0,
+          .roots = ShiftRoots::Every,
+          .amount = ShiftAmount::AsGiven },
+        { .operation = Operation::I32ShrS,
+          .shiftType = 2,
+          .roots = ShiftRoots::Every,
+          .amount = ShiftAmount::AsGiven },
+        { .operation = Operation::I32ShrU,
+          .shiftType = 1,
+          .roots = ShiftRoots::Every,
+          .amount = ShiftAmount::AsGiven },
+        { .operation = Operation::I32Rotr,
+          .shiftType = 3,
+          .roots = ShiftRoots::Logical,
+          .amount = ShiftAmount::AsGiven },
+        { .operation = Operation::I32Rotl,
+          .shiftType = 3,
+          .roots = ShiftRoots::Logical,
+          .amount = ShiftAmount::Negated },
+        { .operation = Operation::I64Shl,
+          .shiftType = 0,
+          .roots = ShiftRoots::Every,
+          .amount = ShiftAmount::AsGiven },
+        { .operation = Operation::I64ShrS,
+          .shiftType = 2,
+          .roots = ShiftRoots::Every,
+          .amount = ShiftAmount::AsGiven },
+        { .operation = Operation::I64ShrU,
+          .shiftType = 1,
+          .roots = ShiftRoots::Every,
+          .amount = ShiftAmount::AsGiven },
+        { .operation = Operation::I64Rotr,
+          .shiftType = 3,
+          .roots = ShiftRoots::Logical,
+          .amount = ShiftAmount::AsGiven },
+        { .operation = Operation::I64Rotl,
+          .shiftType = 3,
+          .roots = ShiftRoots::Logical,
+          .amount = ShiftAmount::Negated },
+    });
+
+    /// Which operands of a shifted-register root the shift may be.
+    enum class ShiftedSide : uint8_t
+    {
+        Second, ///< The second only: sub(a, shl(b, k)) is sub's shifted form, sub(shl(b, k), a) none.
+        Either, ///< Either: the root commutes.
+    };
+
+    /// A root a RhsShiftedRegister row folds a shift into: where the shift may stand, and which shifts its
+    /// shift field takes.
+    struct ShiftedRegisterRoot
+    {
+        Operation root;   ///< The add, sub, and, or or xor.
+        ShiftedSide side; ///< Where the shift may stand.
+        ShiftRoots kind;  ///< Logical for and, or and xor, whose field takes ror; Every for add and sub.
+    };
+
+    constexpr auto ShiftedRegisterRootTable = std::to_array<ShiftedRegisterRoot>({
+        { .root = Operation::I32Add, .side = ShiftedSide::Either, .kind = ShiftRoots::Every },
+        { .root = Operation::I32Sub, .side = ShiftedSide::Second, .kind = ShiftRoots::Every },
+        { .root = Operation::I32And, .side = ShiftedSide::Either, .kind = ShiftRoots::Logical },
+        { .root = Operation::I32Or, .side = ShiftedSide::Either, .kind = ShiftRoots::Logical },
+        { .root = Operation::I32Xor, .side = ShiftedSide::Either, .kind = ShiftRoots::Logical },
+        { .root = Operation::I64Add, .side = ShiftedSide::Either, .kind = ShiftRoots::Every },
+        { .root = Operation::I64Sub, .side = ShiftedSide::Second, .kind = ShiftRoots::Every },
+        { .root = Operation::I64And, .side = ShiftedSide::Either, .kind = ShiftRoots::Logical },
+        { .root = Operation::I64Or, .side = ShiftedSide::Either, .kind = ShiftRoots::Logical },
+        { .root = Operation::I64Xor, .side = ShiftedSide::Either, .kind = ShiftRoots::Logical },
     });
 
     /// The shift @p operation is, when a shifted-register operand folds it.
@@ -655,6 +735,25 @@ namespace
             return bitTest;
         }
 
+        /// The shift by a constant defining @p value, when it may fold into @p user, a root of @p kind, as
+        /// its shifted-register operand: the shift and its amount.
+        [[nodiscard]] std::optional<Match> shiftedOperandOf(uint32_t user,
+                                                            ValueId value,
+                                                            ShiftRoots kind) const
+        {
+            auto const definition = definitionOf(value);
+            if (!definition)
+                return std::nullopt;
+            auto const shift = foldableShiftOf(_function.instruction(*definition).operation);
+            if (!shift || (shift->roots == ShiftRoots::Logical && kind != ShiftRoots::Logical)
+                || !foldable(user, value, std::array { shift->operation }))
+                return std::nullopt;
+            auto const amount = operandsOf(*definition)[1];
+            if (!constantOf(amount))
+                return std::nullopt;
+            return Match { .folded = { definition }, .immediates = { amount } };
+        }
+
         /// Whether @p pattern matches the instruction at @p index, and what it folds.
         [[nodiscard]] std::optional<Match> matches(Pattern pattern, uint32_t index) const
         {
@@ -681,16 +780,15 @@ namespace
                         return std::nullopt;
                     return Match { .immediates = { operands[1] } };
                 case Pattern::RhsShiftedRegister: {
-                    auto const definition = definitionOf(operands[1]);
-                    if (!definition)
-                        return std::nullopt;
-                    auto const shift = foldableShiftOf(_function.instruction(*definition).operation);
-                    if (!shift || !foldable(index, operands[1], std::array { shift->operation }))
-                        return std::nullopt;
-                    auto const amount = operandsOf(*definition)[1];
-                    if (!constantOf(amount))
-                        return std::nullopt;
-                    return Match { .folded = { definition }, .immediates = { amount } };
+                    auto const root = std::ranges::find(
+                        ShiftedRegisterRootTable, instruction.operation, &ShiftedRegisterRoot::root);
+                    if (root == ShiftedRegisterRootTable.end())
+                        return std::nullopt; // uncovered(shifted-register-row-without-root)
+                    if (auto match = shiftedOperandOf(index, operands[1], root->kind))
+                        return match;
+                    if (root->side == ShiftedSide::Either)
+                        return shiftedOperandOf(index, operands[0], root->kind);
+                    return std::nullopt;
                 }
                 case Pattern::MultiplyAccumulate: {
                     for (auto const& root: MultiplyAccumulateTable)
@@ -1107,6 +1205,7 @@ namespace
                 case EmitterKind::Multiply:
                 case EmitterKind::ShiftImmediate:
                 case EmitterKind::RotateLeft:
+                case EmitterKind::RotateImmediate:
                 case EmitterKind::Move:
                 case EmitterKind::Extend:
                 case EmitterKind::Divide:
@@ -1164,6 +1263,50 @@ namespace
                     // uncovered-end(flags-of-a-non-comparison)
             }
             return emitter.condition;
+        }
+
+        /// @p emitter's form of the instruction at @p index, of @p operands at @p width, with its folded
+        /// shift as the shifted-register operand: the second operand where it is the shift, else the first
+        /// (RhsShiftedRegister matched one of them).
+        void emitShiftedRegister(uint32_t index,
+                                 Emission const& emitter,
+                                 std::span<ValueId const> operands,
+                                 OperandWidth width)
+        {
+            // The shift is the second operand where it may be (matches() tries it first), else the first.
+            auto const second = definitionOf(operands[1]);
+            auto const isSecond = second && _coverage[*second] == Coverage::Folded;
+            auto const shift = foldedAt(index, isSecond ? 1 : 0);
+            auto const shiftOperands = operandsOf(shift);
+            auto const folded = *foldableShiftOf(_function.instruction(shift).operation);
+            auto const bits = bitsOf(width);
+            auto const amount = *constantOf(shiftOperands[1]) & (bits - 1);
+            auto const encoded = folded.amount == ShiftAmount::Negated ? (bits - amount) % bits : amount;
+            _writer.emit(emitter.form,
+                         { _writer.def(resultOf(index)),
+                           use(operands[isSecond ? 0 : 1]),
+                           use(shiftOperands[0]),
+                           immediate(folded.shiftType),
+                           immediate(static_cast<int64_t>(encoded)) });
+        }
+
+        /// @p emitter's extract of the instruction at @p index's first operand with itself, rotating it by
+        /// its constant second operand at @p width in the emitter's direction.
+        void emitRotateImmediate(uint32_t index,
+                                 Emission const& emitter,
+                                 std::span<ValueId const> operands,
+                                 OperandWidth width)
+        {
+            // extr of a register with itself by #k is ror #k; Wasm masks the amount to the width, and rotl by
+            // k is ror by (w - k) mod w.
+            auto const bits = bitsOf(width);
+            auto const amount = static_cast<uint32_t>(*constantOf(operands[1]) & (bits - 1));
+            auto const isLeft = static_cast<ShiftDirection>(emitter.parameter) == ShiftDirection::Left;
+            _writer.emit(emitter.form,
+                         { _writer.def(resultOf(index)),
+                           use(operands[0]),
+                           use(operands[0]),
+                           immediate(isLeft ? (bits - amount) % bits : amount) });
         }
 
         /// @p emitter's form, or for a negated immediate its alternate, of @p destination, @p left and @p
@@ -1739,18 +1882,7 @@ namespace
                                use(operands[0]),
                                immediate(static_cast<int64_t>(*constantOf(operands[1]))) });
                 return;
-            case EmitterKind::ShiftedRegister: {
-                auto const shift = foldedAt(index, 1);
-                auto const shiftOperands = operandsOf(shift);
-                auto const amount = *constantOf(shiftOperands[1]) & (bitsOf(width) - 1);
-                _writer.emit(emitter.form,
-                             { _writer.def(resultOf(index)),
-                               use(operands[0]),
-                               use(shiftOperands[0]),
-                               immediate(foldableShiftOf(_function.instruction(shift).operation)->shiftType),
-                               immediate(static_cast<int64_t>(amount)) });
-            }
-                return;
+            case EmitterKind::ShiftedRegister: emitShiftedRegister(index, emitter, operands, width); return;
             case EmitterKind::MultiplyAccumulate: {
                 // The mul is the second operand where it may be (matches() tries it first), else the first.
                 auto const second = definitionOf(operands[1]);
@@ -1786,6 +1918,7 @@ namespace
                                immediate(topBit) });
             }
                 return;
+            case EmitterKind::RotateImmediate: emitRotateImmediate(index, emitter, operands, width); return;
             case EmitterKind::RotateLeft: {
                 // rotl by k is rotr by -k: rorv takes the amount modulo the width, as Wasm does.
                 auto const negated = _writer.create(RegisterClass::General);
