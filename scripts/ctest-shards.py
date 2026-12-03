@@ -6,7 +6,7 @@ ctest's own -I Start,End,Stride takes every shard-th entry whatever it costs, so
 guard-page fuzz cases, the differential spec suites, the hostile budgets) can pile onto one shard and push
 it past the job's cap while another idles. This script assigns by cost instead: longest first, each entry to
 the shard with the least so far (the LPT heuristic), from the seconds a previous run measured
-(scripts/<build>-test-times.txt, one table per sharded build: coverage, asan). Every job computes the same partition from the same inputs, so the shards
+(scripts/<build>-test-times.txt, one table per sharded build: coverage, asan, tsan, gcc-debug). Every job computes the same partition from the same inputs, so the shards
 are disjoint and together run every test the preset selects; an entry the table does not know yet (a quick
 one, or a new test) costs DEFAULT_SECONDS and still runs, on whichever shard is lightest.
 
@@ -37,7 +37,7 @@ DEFAULT_SECONDS = 0.05
 RESULT_LINE = re.compile(r"\d+/\d+ Test +#\d+: (\S+) .*?([0-9]+(?:\.[0-9]+)?) sec")
 
 # The builds whose CI shards are balanced by a table of their own, scripts/<build>-test-times.txt.
-BUILDS = ("coverage", "asan")
+BUILDS = ("coverage", "asan", "tsan", "gcc-debug")
 
 TIMES_HEADER = """\
 # The seconds each ctest entry took under the {build} build, measured by CI (scripts/ctest-shards.py times

@@ -154,7 +154,7 @@ BADGES = (
     Badge("reach", "compilers", "compilers", "static",
           message="GCC 14 | 15 | 16, Clang 19 | 22, Apple Clang, MSVC", link=workflowRuns(),
           evidence=(Evidence("GCC 14", WORKFLOW, r'^  GCC_VERSION: "14"$'),
-                    *lane("GCC 14", "linux-gcc", r"^        preset: \[gcc-debug, gcc-release\]$",
+                    *lane("GCC 14", "linux-gcc", r"^          - \{ preset: gcc-debug, shard: 1, shards: 3 \}$",
                           r'^          -DCMAKE_CXX_COMPILER="g\+\+-\$GCC_VERSION"$',
                           buildStep(r"\$\{\{ matrix\.preset \}\}")),
                     *lane("GCC 15", "linux-gcc-modules", r"^    container: gcc:15\.\d+\.\d+@sha256:[0-9a-f]{64}$",
