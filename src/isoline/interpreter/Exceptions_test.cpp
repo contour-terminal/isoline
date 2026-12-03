@@ -22,6 +22,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
 #include <isoline/interpreter/Lowering.hpp>
@@ -53,6 +54,8 @@ using isoline::binary::testing::i64Const;
 using isoline::binary::testing::localGet;
 using isoline::binary::testing::localSet;
 using isoline::binary::testing::ModuleBuilder;
+using isoline::garbagecollection::CollectorRow;
+using isoline::garbagecollection::CollectorTable;
 using isoline::interpreter::LoweredModule;
 using isoline::interpreter::OperationFamily;
 using isoline::interpreter::OperationTable;
@@ -65,6 +68,7 @@ using isoline::interpreter::testing::loweredWithinTheBounds;
 using isoline::interpreter::testing::op;
 using isoline::interpreter::testing::operationsOf;
 using isoline::interpreter::testing::Reference;
+using isoline::interpreter::testing::referenceAndInterpreterOfEachDispatch;
 using isoline::runtime::Abrupt;
 using isoline::runtime::ExternValue;
 using isoline::runtime::FuncAddr;
@@ -592,6 +596,23 @@ TEST_CASE("Exceptions.slotHeldExnrefSurvivesSweep")
         CHECK(reference.outcomes.back() == Outcome { std::vector { i32(42) } });
         CHECK(pollsAt(reference, PollSite::Sweep) > 0);
     }
+}
+
+TEST_CASE("Exceptions.arenaReclaimedUnderEveryCollector")
+{
+    // A module that uses no GC, throwing and catching 1,000 times as many exceptions as its store of 4 holds,
+    // under every collector: each full arena reclaims the caught ones, as P3's sweep did before the GC heap
+    // came, the null collector included; a long-running exception-heavy guest never traps where it did not.
+    auto const engine = referenceAndInterpreterOfEachDispatch();
+    auto const kinds = CollectorTable | std::views::transform(&CollectorRow::kind);
+    auto const collector = GENERATE_COPY(from_range(std::vector(kinds.begin(), kinds.end())));
+    INFO("collector " << CollectorTable[std::to_underlying(collector)].name);
+    auto constexpr Arena = 4U;
+    auto module = withTypesAndTags();
+    module.function(Nullary, { binary::I32 }, throwAndCatchRounds(int32_t { 1'000 } * Arena));
+    auto harness = Harness { module, engine, collector, StoreLimits { .maxExceptions = Arena } };
+    CHECK(harness.outcome(0, {}).has_value());
+    CHECK(harness.store().liveExceptions() <= Arena);
 }
 
 namespace

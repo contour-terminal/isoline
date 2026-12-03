@@ -16,12 +16,14 @@
 #include <ranges>
 #include <set>
 #include <span>
+#include <utility>
 #include <variant>
 #include <vector>
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
@@ -179,6 +181,16 @@ class Harness
     {
     }
 
+    /// Decodes, validates and instantiates @p builder's module on @p engine, in a store of @p limits whose
+    /// collector is @p collector's row of CollectorTable.
+    Harness(ModuleBuilder const& builder,
+            EngineUnderTest engine,
+            garbagecollection::CollectorKind collector,
+            runtime::StoreLimits limits = {}):
+        Harness { builder, engine, CodeRewrite {}, Imports {}, limits, nullptr, nullptr, collector }
+    {
+    }
+
     /// The executor that runs the module: the reference interpreter, or the interpreter.
     [[nodiscard]] runtime::ICodeExecutor& executor() noexcept { return *_executor; }
 
@@ -192,10 +204,14 @@ class Harness
             Imports const& imports,
             runtime::StoreLimits limits,
             runtime::IPollObserver* observer,
-            runtime::IMemoryAllocator* allocator = nullptr):
+            runtime::IMemoryAllocator* allocator = nullptr,
+            garbagecollection::CollectorKind collector = garbagecollection::CollectorKind::Copying):
         _store { limits,
-                 runtime::StoreServices { .allocator = allocator != nullptr ? *allocator : _allocator,
-                                          .pollObserver = observer } },
+                 runtime::StoreServices {
+                     .allocator = allocator != nullptr ? *allocator : _allocator,
+                     .pollObserver = observer,
+                     .collector =
+                         garbagecollection::CollectorTable[std::to_underlying(collector)].factory } },
         _executor { executorOf(engine) }
     {
         auto validated =

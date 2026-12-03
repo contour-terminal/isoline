@@ -198,6 +198,7 @@ class EveryEncodingSource final: public IRootSource
             case RootEncoding::SlotPair: return slots.data();
             case RootEncoding::ReferenceWord: return &word;
             case RootEncoding::TwoWordReference: return twoWords.data();
+            case RootEncoding::RefCell: return &ref;
         }
         return nullptr;
     }
@@ -207,6 +208,7 @@ class EveryEncodingSource final: public IRootSource
     std::array<uint64_t, 2> slots {};
     uint64_t word = 0;
     std::array<uint64_t, 2> twoWords {};
+    Ref ref {};
 };
 
 /// A table of value cells reported as one span (RootVisitor::visitCells()), as a store's table is.
@@ -292,6 +294,7 @@ TEST_CASE("CopyingCollector.updatesEveryRootEncoding")
     source.word = isoline::runtime::referenceWord(referenceOf(RootEncoding::ReferenceWord));
     source.twoWords = { isoline::runtime::referenceWord(referenceOf(RootEncoding::TwoWordReference)),
                         codeWord };
+    source.ref = referenceOf(RootEncoding::RefCell);
     auto poll = ScriptedPoll {};
     auto context = world.context(poll);
     context.roots.host = source;

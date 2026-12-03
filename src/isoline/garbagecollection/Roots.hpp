@@ -27,10 +27,11 @@ enum class RootEncoding : uint8_t
     SlotPair,         ///< Two interpreter slots, as a RawValue's words: the tag word, then the address.
     ReferenceWord,    ///< One 64-bit word, P5's Ref word (runtime::referenceWord()).
     TwoWordReference, ///< P5b's two-word spill form: the Ref word, then a code word that is never read.
+    RefCell,          ///< A runtime::Ref: a table's slot, an element segment's item.
 };
 
 /// The last RootEncoding enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastRootEncoding = RootEncoding::TwoWordReference;
+inline constexpr auto LastRootEncoding = RootEncoding::RefCell;
 
 /// One row of RootEncodingTable: a cell shape and how a reference is read from it and written into it.
 struct RootEncodingRow
@@ -51,6 +52,8 @@ namespace detail
     void writeWordPair(void* cell, runtime::Ref const& reference) noexcept;
     [[nodiscard]] runtime::Ref readReferenceWord(void const* cell) noexcept;
     void writeReferenceWord(void* cell, runtime::Ref const& reference) noexcept;
+    [[nodiscard]] runtime::Ref readRefCell(void const* cell) noexcept;
+    void writeRefCell(void* cell, runtime::Ref const& reference) noexcept;
 } // namespace detail
 
 /// Every cell shape, one row each, in RootEncoding order. A RawValue and a slot pair hold the same two words,
@@ -66,6 +69,7 @@ inline constexpr auto RootEncodingTable = std::to_array<RootEncodingRow>({
     { .encoding = RootEncoding::TwoWordReference,
       .read = detail::readReferenceWord,
       .write = detail::writeReferenceWord },
+    { .encoding = RootEncoding::RefCell, .read = detail::readRefCell, .write = detail::writeRefCell },
 });
 
 static_assert(meta::firstMisplacedRow<LastRootEncoding>(RootEncodingTable, &RootEncodingRow::encoding)
@@ -160,7 +164,9 @@ class RootVisitor
     /// A visitor for a collection of @p heap that hands what roots reach to @p tracer and counts them at
     /// @p pacer.
     ///
-    /// Precondition (checked): @p heap is Collecting, so that to-space is known.
+    /// Precondition (checked): @p heap is Collecting, so that to-space is known; or Allocating, for a
+    /// collection that moves nothing (the null collector's): every object is in the active half then, so none
+    /// is forwarded.
     /// @param heap The heap being collected; it outlives the visitor.
     /// @param tracer The collector's side; it outlives the visitor.
     /// @param pacer The collection's pacer, which polls (D7); it outlives the visitor.

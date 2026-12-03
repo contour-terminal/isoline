@@ -83,6 +83,7 @@ struct Cells
     std::array<uint64_t, 2> slots;
     uint64_t word;
     std::array<uint64_t, 2> twoWords;
+    Ref ref;
 
     /// Cells holding @p reference.
     explicit Cells(Ref const& reference):
@@ -90,7 +91,8 @@ struct Cells
         raw { isoline::runtime::encodeValue(reference) },
         slots { raw.words },
         word { wordOf(reference) },
-        twoWords { wordOf(reference), CodeWord }
+        twoWords { wordOf(reference), CodeWord },
+        ref { reference }
     {
     }
 
@@ -104,6 +106,7 @@ struct Cells
             case RootEncoding::SlotPair: return slots.data();
             case RootEncoding::ReferenceWord: return &word;
             case RootEncoding::TwoWordReference: return twoWords.data();
+            case RootEncoding::RefCell: return &ref;
         }
         return nullptr;
     }
@@ -119,6 +122,7 @@ struct Cells
             case RootEncoding::SlotPair: return slots == expected.slots;
             case RootEncoding::ReferenceWord: return word == expected.word;
             case RootEncoding::TwoWordReference: return twoWords == expected.twoWords;
+            case RootEncoding::RefCell: return ref == expected.ref;
         }
         return false;
     }

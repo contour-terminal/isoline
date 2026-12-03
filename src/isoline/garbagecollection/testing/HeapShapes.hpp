@@ -203,10 +203,17 @@ class ExceptionArena final: public IExceptionSpace
         ++collections;
     }
 
+    void forgetReached() noexcept override
+    {
+        _reached.reset();
+        ++abandoned;
+    }
+
     std::map<uint32_t, std::vector<runtime::Value>> payloads; ///< Every live exception's payload.
     std::vector<uint32_t> escaped;                            ///< The exceptions that escaped to the host.
     std::bitset<ArenaSlots> reclaimed;                        ///< The exceptions reclaimed.
     uint64_t collections = 0;                                 ///< The collections that ended.
+    uint64_t abandoned = 0;                                   ///< The collections abandoned.
 
   private:
     std::bitset<ArenaSlots> _reached;
