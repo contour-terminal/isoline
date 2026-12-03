@@ -239,13 +239,17 @@ TEST_CASE("CompiledModuleCode.sealsTheLandingPadsItCarries")
         SKIP("no code can be sealed on this platform");
     using isoline::execution::BranchTargetEnforcement;
     using isoline::execution::BranchTargetState;
+    auto const config =
+        isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Deterministic, {});
     auto const sealed = isoline::execution::testing::compileModule(
-        *isoline::execution::testing::moduleOf(OneAccess),
-        isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Deterministic, {}),
-        nullptr);
+        *isoline::execution::testing::moduleOf(OneAccess), config, nullptr);
     REQUIRE(sealed.has_value());
-    CHECK((*sealed)->compiled().branchTargets == BranchTargetEnforcement::None);
-    CHECK((*sealed)->branchTargets() == BranchTargetState::NotRequested);
+    // The host target's pads (arm64 Linux's BTI, none elsewhere), as this system's code memory seals them.
+    auto const target = isoline::compiler::machine::createTarget(config.target);
+    REQUIRE(target.has_value());
+    auto const pads = (*target)->branchTargets();
+    CHECK((*sealed)->compiled().branchTargets == pads);
+    CHECK((*sealed)->branchTargets() == isoline::execution::testing::systemBranchTargetStateOf(pads));
     for (auto const& [carried, reported]:
          { std::pair { BranchTargetEnforcement::None, BranchTargetState::NotRequested },
            std::pair { BranchTargetEnforcement::ArmBti, BranchTargetState::Enforced },

@@ -58,6 +58,7 @@ class Arm64Target final: public machine::ITarget
     [[nodiscard]] machine::StackRule stackRule() const noexcept override;
 
     [[nodiscard]] uint64_t codeLimit() const noexcept override;
+    [[nodiscard]] BranchTargetEnforcement branchTargets() const noexcept override;
 
     [[nodiscard]] machine::ConventionRow const& conventionRow(machine::Convention convention) const override;
 

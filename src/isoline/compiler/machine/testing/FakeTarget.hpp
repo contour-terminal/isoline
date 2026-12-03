@@ -423,6 +423,12 @@ class BasicFakeTarget final: public ITarget
         return static_cast<uint64_t>(maximumDisplacement(fixupKindRow(FixupKind::Rel32)));
     }
 
+    /// The fake places no landing pads.
+    [[nodiscard]] BranchTargetEnforcement branchTargets() const noexcept override
+    {
+        return BranchTargetEnforcement::None;
+    }
+
     [[nodiscard]] ConventionRow const& conventionRow(Convention convention) const override
     {
         Require(convention == Convention::WasmInternal || convention == File.host->convention);

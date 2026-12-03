@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // The hardening helper (P6 Task 12): a process of its own that runs a br_table program and must die by a
-// signal where its code breaks what the hardening enforces. Arm64Hardening.landingPadsHoldUnderEnforcement
-// and Arm64Hardening.misSignedFramesDieWherePacRuns spawn it, under qemu through the kernel's binfmt
-// registration. Which signal ends a padless program is not asserted: a BTI fault and a core's other faults
-// differ by core.
+// signal where its code breaks what the hardening enforces.
+// Arm64Hardening.landingPadsHoldUnderPlatformSealing and Arm64Hardening.misSignedFramesDieWherePacRuns spawn
+// it, under qemu through the kernel's binfmt registration. Which signal ends a padless program is not
+// asserted: a BTI fault and a core's other faults differ by core.
 //
 // Usage: isoline_hardening_helper padded|padless|mis-signed|stalled
-//   padded      sealed with PROT_BTI; exits 0 when every target returned its value
-//   padless     every bti j replaced by a nop before the PROT_BTI seal; the br into a target must fault
+//   padded      sealed by the system's code memory (PROT_BTI where BTI runs); exits 0 when every target
+//               returned its value
+//   padless     every bti j replaced by a nop before that seal; the br into a target must fault
 //   mis-signed  every paciasp replaced by paciaz (key A, modifier 0, not sp), sealed without PROT_BTI:
-//   autiasp
-//               fails where PAC runs and the process dies; where every hint is a NOP it exits 0
+//               autiasp fails where PAC runs and the process dies; where every hint is a NOP it exits 0
 //   stalled     sleeps until killed: what a runner's deadline is checked against
 // Exits 2 for a usage error, 3 when a program returned what it should not (or a padless one ran at all).
+
+#include <isoline/execution/testing/HardeningHelper.hpp>
 
 #include <sys/resource.h>
 
@@ -32,7 +34,6 @@
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/CodeMemory.hpp>
-#include <isoline/execution/testing/BtiCodeMemory.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/SystemCodeMemory.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
@@ -62,12 +63,16 @@ constexpr auto NopWord = uint32_t { 0xD503'201F };
 /// program is sealed without PROT_BTI.
 constexpr auto PaciazWord = uint32_t { 0xD503'231F };
 
-/// Code memory that replaces every word @p from by @p to before @p inner seals it.
+/// Code memory that replaces every word @p from by @p to before @p inner seals it, asking it to enforce
+/// @p branchTargets.
 class RewritingMemory final: public isoline::execution::ICodeMemory
 {
   public:
-    RewritingMemory(isoline::execution::ICodeMemory& inner, uint32_t from, uint32_t to) noexcept:
-        _inner { &inner }, _from { from }, _to { to }
+    RewritingMemory(isoline::execution::ICodeMemory& inner,
+                    uint32_t from,
+                    uint32_t to,
+                    isoline::execution::BranchTargetEnforcement branchTargets) noexcept:
+        _inner { &inner }, _from { from }, _to { to }, _branchTargets { branchTargets }
     {
     }
 
@@ -85,6 +90,7 @@ class RewritingMemory final: public isoline::execution::ICodeMemory
         }
         auto rewrittenRequest = request;
         rewrittenRequest.code = rewritten;
+        rewrittenRequest.branchTargets = _branchTargets;
         return _inner->seal(rewrittenRequest);
     }
 
@@ -92,6 +98,7 @@ class RewritingMemory final: public isoline::execution::ICodeMemory
     isoline::execution::ICodeMemory* _inner;
     uint32_t _from;
     uint32_t _to;
+    isoline::execution::BranchTargetEnforcement _branchTargets;
 };
 
 /// Runs @p program, its code sealed by @p memory: whether every target returned its value.
@@ -121,18 +128,20 @@ class RewritingMemory final: public isoline::execution::ICodeMemory
 [[nodiscard]] bool runs(HardeningHelperProgram program)
 {
     using isoline::compiler::arm64::Mnemonic;
-    auto bti = isoline::execution::testing::BtiCodeMemory {};
+    using isoline::execution::BranchTargetEnforcement;
+    auto& system = isoline::execution::testing::systemCodeMemory();
     switch (program)
     {
-        case HardeningHelperProgram::Padded: return runs(bti);
+        case HardeningHelperProgram::Padded: return runs(system);
         case HardeningHelperProgram::Padless: {
-            auto stripping = RewritingMemory { bti, wordOf(Mnemonic::BtiJ), NopWord };
+            auto stripping =
+                RewritingMemory { system, wordOf(Mnemonic::BtiJ), NopWord, BranchTargetEnforcement::ArmBti };
             return runs(stripping);
         }
         case HardeningHelperProgram::MisSigned: {
-            auto misSigning = RewritingMemory { isoline::execution::testing::systemCodeMemory(),
-                                                wordOf(Mnemonic::Paciasp),
-                                                PaciazWord };
+            auto misSigning = RewritingMemory {
+                system, wordOf(Mnemonic::Paciasp), PaciazWord, BranchTargetEnforcement::None
+            };
             return runs(misSigning);
         }
         case HardeningHelperProgram::Stalled:

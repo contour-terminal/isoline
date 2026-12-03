@@ -33,8 +33,10 @@
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
+#include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/SystemCodeMemory.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/validate/ValidationError.hpp>
@@ -977,10 +979,14 @@ TEST_CASE("Engine.codeMemoryFromItsFactory")
         auto const enforced = Engine { config }.load(addModuleBytes());
         REQUIRE(enforced.has_value());
         CHECK(enforced->branchTargets() == isoline::api::BranchTargetState::Enforced);
-        // The system's: this host's code carries no pads.
+        // The system's: what it makes of this host's pads (arm64 Linux's BTI, none elsewhere).
         auto const system = Engine { compiledConfig() }.load(addModuleBytes());
         REQUIRE(system.has_value());
-        CHECK(system->branchTargets() == isoline::api::BranchTargetState::NotRequested);
+        auto const target = isoline::compiler::machine::createTarget(
+            isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Production, {}).target);
+        REQUIRE(target.has_value());
+        CHECK(system->branchTargets()
+              == isoline::execution::testing::systemBranchTargetStateOf((*target)->branchTargets()));
         // The interpreters' code carries none either.
         for (auto const engine: { ExecutionEngine::Reference, ExecutionEngine::Interpreter })
         {

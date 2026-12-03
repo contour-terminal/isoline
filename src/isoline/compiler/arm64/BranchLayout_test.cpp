@@ -334,8 +334,8 @@ TEST_CASE("BranchLayout.sizesIncludeEveryExpandedForm")
     allocate(0);                         // nothing
     allocate(48);                        // sub: 1
     allocate(ProbePageBytes);            // sub #1, lsl #12: 1
-    allocate((3 * ProbePageBytes) + 48); // mov x17, #3; loop of 4; sub #48: 6
-    allocate(5 * ProbePageBytes);        // mov x17, #5; loop of 4: 5
+    allocate((3 * ProbePageBytes) + 48); // mov x16, sp; mov x17, #3; loop of 4; sub #3, lsl #12; sub #48: 8
+    allocate(5 * ProbePageBytes);        // mov x16, sp; mov x17, #5; loop of 4; sub #5, lsl #12: 7
     auto const slotGeneral = [](uint32_t offset) {
         return Location::slot(RegisterClass::General, offset);
     };
@@ -366,7 +366,7 @@ TEST_CASE("BranchLayout.sizesIncludeEveryExpandedForm")
     auto const layout = function.layout();
     CHECK(layout.forms[far] == BranchForm::Relaxed);
     auto const constantWords = 1 + 1 + 4 + 1;
-    auto const allocationWords = 0 + 1 + 1 + 6 + 5;
+    auto const allocationWords = 0 + 1 + 1 + 8 + 7;
     auto const moveWords = 1 + 1 + 1 + 1 + 2 + 2 + 1 + 2 + 2 + 3 + 4;
     auto const entryWords = constantWords + allocationWords + moveWords + 1 + 2 + (ConditionalReach / 4);
     CHECK(layout.blockOffsets[std::to_underlying(next)] == 4 * entryWords);

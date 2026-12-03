@@ -56,6 +56,11 @@ uint64_t Arm64Target::codeLimit() const noexcept
     return Arm64CodeLimit;
 }
 
+BranchTargetEnforcement Arm64Target::branchTargets() const noexcept
+{
+    return branchTargetsOf(_hardening.pads);
+}
+
 machine::ConventionRow const& Arm64Target::conventionRow(machine::Convention convention) const
 {
     return arm64::conventionRow(convention);

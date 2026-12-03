@@ -33,6 +33,10 @@ class ForwardingTarget: public ITarget
     [[nodiscard]] FrameRule frameRule() const noexcept override { return _target->frameRule(); }
     [[nodiscard]] StackRule stackRule() const noexcept override { return _target->stackRule(); }
     [[nodiscard]] uint64_t codeLimit() const noexcept override { return _target->codeLimit(); }
+    [[nodiscard]] BranchTargetEnforcement branchTargets() const noexcept override
+    {
+        return _target->branchTargets();
+    }
     [[nodiscard]] ConventionRow const& conventionRow(Convention convention) const override
     {
         return _target->conventionRow(convention);

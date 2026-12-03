@@ -35,13 +35,16 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompiledCode.hpp>
+#include <isoline/compiler/IndirectTargets.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Hardening.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
-#include <isoline/execution/testing/BtiCodeMemory.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/execution/testing/HardeningHelper.hpp>
+#include <isoline/execution/testing/SystemCodeMemory.hpp>
+#include <isoline/platform/HardwareCapabilities.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -49,6 +52,7 @@
 #include <isoline/validate/ValidatedModule.hpp>
 
 using isoline::compiler::CompiledCode;
+using isoline::compiler::ReturnAddressSigning;
 using isoline::compiler::arm64::encodingRow;
 using isoline::compiler::arm64::HardeningError;
 using isoline::compiler::arm64::HardeningFailure;
@@ -61,13 +65,10 @@ using isoline::compiler::arm64::OsHardeningRow;
 using isoline::compiler::arm64::OsHardeningTable;
 using isoline::compiler::arm64::patternOf;
 using isoline::compiler::arm64::placementOf;
-using isoline::compiler::ReturnAddressSigning;
 using isoline::compiler::arm64::verifyLandingPads;
 using isoline::compiler::machine::Architecture;
 using isoline::compiler::machine::OperatingSystemAbi;
 using isoline::execution::HardwareCapabilityWord;
-using isoline::execution::testing::BtiCodeMemory;
-using isoline::execution::testing::BtiEnforcement;
 using isoline::execution::testing::CompiledInstance;
 using isoline::execution::testing::compileModule;
 using isoline::execution::testing::configFor;
@@ -405,6 +406,20 @@ constexpr auto LanePromiseTable = std::to_array<LanePromiseRow>({
     return reportsHardwareCapability(HardwareCapabilityWord::Hwcap, HwcapPaca);
 }
 
+/// The processor's capabilities, probed once: what decides whether BTI is enforced and the helper's
+/// requirements.
+[[nodiscard]] isoline::platform::IHardwareCapabilities const& systemHardware()
+{
+    static auto const hardware = isoline::platform::makeSystemHardwareCapabilities();
+    return *hardware;
+}
+
+/// Whether the processor (and the kernel) enforce BTI on pages that ask for it.
+[[nodiscard]] bool enforcesBranchTargets()
+{
+    return systemHardware().branchTargetIdentification() == isoline::platform::CapabilityState::Supported;
+}
+
 /// Requires what the lane promises (lanePromiseOf() of the process's environment): each capability present
 /// or absent as its row says, BTI's enforcement with its report; where nothing is promised, nothing.
 void requireLanePromise()
@@ -412,7 +427,7 @@ void requireLanePromise()
     auto const promise = lanePromiseOf(core::LiveEnvironment {});
     auto const pac = runsPac();
     auto const bti = reportsHardwareCapability(HardwareCapabilityWord::Hwcap2, Hwcap2Bti);
-    auto const enforced = isoline::execution::testing::btiEnforcement() == BtiEnforcement::Enforced;
+    auto const enforced = enforcesBranchTargets();
     INFO("PAC " << pac << " BTI " << bti << " enforced " << enforced);
     if (!promise)
         return;
@@ -719,39 +734,41 @@ TEST_CASE("Arm64Hardening.trapFromDepthAuthenticates")
           == std::expected<std::vector<Value>, Abrupt> { std::vector<Value> { I32 { 12 } } });
 }
 
-TEST_CASE("Arm64Hardening.landingPadsHoldUnderEnforcement")
+TEST_CASE("Arm64Hardening.landingPadsHoldUnderPlatformSealing")
 {
-    // Where the system enforces BTI (HWCAP2_BTI: qemu -cpu max, native arm64 Linux), the code sealed with
-    // PROT_BTI runs every executed call, each as the reference ends it; and the hardening helper runs its
-    // br_table program padded, then dies by a signal (not a Require's abort) once its bti j pads are
-    // stripped: the enforcement bites, and so the pads are what keeps the code running. Which signal is not
-    // asserted (BTI and a core's other faults differ). Where the lane promises BTI (qemu -cpu max) it is
-    // required: the case cannot skip there.
+    // Where the system enforces BTI (HWCAP2_BTI: qemu -cpu max, native arm64 Linux), the system's code memory
+    // seals the code, which asks for its pads (CompiledCode::branchTargets), with PROT_BTI, and it runs every
+    // executed call, each as the reference ends it; and the hardening helper runs its br_table program
+    // padded, then dies by a signal (not a Require's abort) once its bti j pads are stripped: the enforcement
+    // bites, and so the pads are what keeps the code running. Which signal is not asserted (BTI and a core's
+    // other faults differ). Where the lane promises BTI (qemu -cpu max) it is required: the case cannot skip
+    // there. The system code memory is P7's PlatformCodeMemory, sealing with ArmBti; a kernel that refuses
+    // PROT_BTI as unknown (EINVAL) leaving the seal unenforced, not failed, is that memory's own row, with a
+    // fake kernel (PlatformCodeMemory.branchTargetRows).
     auto const module = moduleOf(Executed);
-    auto memory = BtiCodeMemory {};
     requireLanePromise();
-    if (isoline::execution::testing::btiEnforcement() == BtiEnforcement::Unavailable)
+    // Every Linux row's code asks for its pads, enforced or not.
+    CHECK(compiledFor(*module, OperatingSystemAbi::SystemV).branchTargets
+          == isoline::compiler::BranchTargetEnforcement::ArmBti);
+    if (!enforcesBranchTargets())
     {
-        // Nothing is enforced here: every seal is refused, and no helper runs.
-        auto const bytes = std::array<std::byte, 4> {};
-        auto const sealed = memory.seal({ .code = bytes });
-        REQUIRE_FALSE(sealed.has_value());
-        CHECK(sealed.error() == isoline::execution::CodeMemoryError::ProtectRefused);
+        // Nothing is enforced here, and no helper runs.
         CHECK_FALSE(
-            runHardeningHelper(ISOLINE_HARDENING_HELPER, HardeningHelperProgram::Padded, HelperDeadline)
+            runHardeningHelper(
+                ISOLINE_HARDENING_HELPER, HardeningHelperProgram::Padded, HelperDeadline, systemHardware())
                 .has_value());
-        [[maybe_unused]] auto const compiled = compiledFor(*module, OperatingSystemAbi::SystemV);
         SKIP("BTI is not enforced here");
     }
-    auto instance = executedInstance(module, &memory);
+    auto instance = executedInstance(module, &isoline::execution::testing::systemCodeMemory());
+    CHECK(instance->code().branchTargets() == isoline::execution::BranchTargetState::Enforced);
     CHECK(runExecutedCalls(*instance, module) == 3);
-    auto const padded =
-        runHardeningHelper(ISOLINE_HARDENING_HELPER, HardeningHelperProgram::Padded, HelperDeadline);
+    auto const padded = runHardeningHelper(
+        ISOLINE_HARDENING_HELPER, HardeningHelperProgram::Padded, HelperDeadline, systemHardware());
     REQUIRE(padded.has_value());
     CHECK(padded->ending == ProcessEnding::Exited);
     CHECK(padded->code == 0);
-    auto const padless =
-        runHardeningHelper(ISOLINE_HARDENING_HELPER, HardeningHelperProgram::Padless, HelperDeadline);
+    auto const padless = runHardeningHelper(
+        ISOLINE_HARDENING_HELPER, HardeningHelperProgram::Padless, HelperDeadline, systemHardware());
     REQUIRE(padless.has_value());
     INFO("ending " << static_cast<int>(padless->ending) << " code " << padless->code);
     CHECK(padless->ending == ProcessEnding::Signaled);
@@ -782,8 +799,8 @@ TEST_CASE("Arm64Hardening.misSignedFramesDieWherePacRuns")
     if (!hasHardeningHelper())
         SKIP("no hardening helper here: it runs on arm64 Linux");
     requireLanePromise();
-    auto const ended =
-        runHardeningHelper(ISOLINE_HARDENING_HELPER, HardeningHelperProgram::MisSigned, HelperDeadline);
+    auto const ended = runHardeningHelper(
+        ISOLINE_HARDENING_HELPER, HardeningHelperProgram::MisSigned, HelperDeadline, systemHardware());
     REQUIRE(ended.has_value());
     INFO("PAC " << runsPac() << " ending " << static_cast<int>(ended->ending) << " code " << ended->code);
     if (runsPac())
@@ -802,8 +819,10 @@ TEST_CASE("Arm64Hardening.helperPastItsDeadlineIsKilled")
     // stalled program outlives a short deadline and is killed.
     if (!hasHardeningHelper())
         SKIP("no hardening helper here: it runs on arm64 Linux");
-    auto const ended = runHardeningHelper(
-        ISOLINE_HARDENING_HELPER, HardeningHelperProgram::Stalled, std::chrono::milliseconds { 500 });
+    auto const ended = runHardeningHelper(ISOLINE_HARDENING_HELPER,
+                                          HardeningHelperProgram::Stalled,
+                                          std::chrono::milliseconds { 500 },
+                                          systemHardware());
     REQUIRE(ended.has_value());
     CHECK(ended->ending == ProcessEnding::TimedOut);
 }

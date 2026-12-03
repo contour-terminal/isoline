@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// BtiCodeMemory on arm64 Linux: anonymous pages from mmap, made coherent for instruction fetch, sealed by
-// mprotect with PROT_BTI where the kernel reports HWCAP2_BTI; and the hardening helper process, by
-// posix_spawn, waited for until its deadline.
+// The hardening helper's runner on arm64 Linux: the helper process, by posix_spawn, waited for until its
+// deadline.
 
-#include <isoline/execution/testing/BtiCodeMemory.hpp>
-
-#include <sys/auxv.h>
-#include <sys/mman.h>
 #include <sys/wait.h>
 
 #include <array>
@@ -14,12 +9,8 @@
 #include <chrono>
 #include <csignal>
 #include <cstddef>
-#include <cstring>
-#include <expected>
-#include <memory>
 #include <optional>
 #include <ranges>
-#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -28,49 +19,13 @@
 #include <spawn.h>
 #include <unistd.h>
 
-#include <isoline/execution/CpuFeatureProbe.hpp>
-#include <isoline/execution/PlatformCodeMemory.hpp>
+#include <isoline/execution/testing/HardeningHelper.hpp>
 
 namespace isoline::execution::testing
 {
 
 namespace
 {
-    /// Pages sealed read-execute with PROT_BTI, unmapped when destroyed.
-    class BtiPages final: public ISealedCode
-    {
-      public:
-        BtiPages(void* base, std::size_t mappedBytes, std::size_t codeBytes) noexcept:
-            _base { base }, _mappedBytes { mappedBytes }, _codeBytes { codeBytes }
-        {
-        }
-
-        BtiPages(BtiPages const&) = delete;
-        BtiPages(BtiPages&&) = delete;
-        BtiPages& operator=(BtiPages const&) = delete;
-        BtiPages& operator=(BtiPages&&) = delete;
-
-        ~BtiPages() override { ::munmap(_base, _mappedBytes); }
-
-        [[nodiscard]] std::span<std::byte const> code() const noexcept override
-        {
-            return { static_cast<std::byte const*>(_base), _codeBytes };
-        }
-
-        [[nodiscard]] BranchTargetState branchTargets() const noexcept override
-        {
-            return BranchTargetState::Enforced;
-        }
-
-        // The seal cleared the data cache to the point of unification; a thread discards what it fetched.
-        void synchronizeThisThread() const noexcept override { asm volatile("isb" ::: "memory"); }
-
-      private:
-        void* _base;
-        std::size_t _mappedBytes;
-        std::size_t _codeBytes;
-    };
-
     /// What a sanitizer must leave to the kernel in the helper: its deaths by SIGSEGV, SIGBUS and SIGILL are
     /// the point, so AddressSanitizer reporting them and exiting would read as a helper that survived.
     constexpr auto HelperSanitizerOptions =
@@ -118,41 +73,14 @@ namespace
     }
 } // namespace
 
-BtiEnforcement btiEnforcement() noexcept
-{
-    auto const word = readHardwareCapabilityWord(HardwareCapabilityWord::Hwcap2).value_or(0);
-    return (word & HWCAP2_BTI) != 0 ? BtiEnforcement::Enforced : BtiEnforcement::Unavailable;
-}
-
-std::expected<std::unique_ptr<ISealedCode>, CodeMemoryError> BtiCodeMemory::seal(SealRequest const& request)
-{
-    auto const bytes = request.code;
-    if (btiEnforcement() == BtiEnforcement::Unavailable)
-        return std::unexpected { CodeMemoryError::ProtectRefused };
-    auto const pageBytes = static_cast<std::size_t>(::sysconf(_SC_PAGESIZE));
-    auto const mappedBytes = static_cast<std::size_t>(mappedBytesOf(bytes.size(), pageBytes));
-    auto* const base =
-        ::mmap(nullptr, mappedBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (base == MAP_FAILED)
-        return std::unexpected { CodeMemoryError::MapRefused };
-    if (!bytes.empty())
-        std::memcpy(base, bytes.data(), bytes.size());
-    auto* const begin = static_cast<char*>(base);
-    __builtin___clear_cache(begin, begin + bytes.size());
-    // Owned before it is sealed, so that a refusal unmaps it too.
-    auto sealed = std::make_unique<BtiPages>(base, mappedBytes, bytes.size());
-    if (::mprotect(base, mappedBytes, PROT_READ | PROT_EXEC | PROT_BTI) != 0)
-        return std::unexpected { CodeMemoryError::ProtectRefused };
-    return sealed;
-}
-
 std::optional<ProcessEnd> runHardeningHelper(std::string_view path,
                                              HardeningHelperProgram program,
-                                             std::chrono::milliseconds deadline)
+                                             std::chrono::milliseconds deadline,
+                                             platform::IHardwareCapabilities const& hardware)
 {
     auto const& row = helperRowOf(program);
     if (row.requirement == HelperRequirement::BranchTargetEnforced
-        && btiEnforcement() == BtiEnforcement::Unavailable)
+        && hardware.branchTargetIdentification() != platform::CapabilityState::Supported)
         return std::nullopt;
     auto executable = std::string { path };
     auto argument = std::string { row.argument };

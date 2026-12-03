@@ -333,14 +333,16 @@ TEST_CASE("Arm64Target.jumpTableTargetsAreEverySwitchSuccessor")
 
 TEST_CASE("Arm64Target.compilesForEveryAbi")
 {
-    // Windows' and Apple's code is the same: they differ in no row the backend reads. SystemV's differs by
-    // its hardening row alone (Arm64Hardening.*), which pads and signs.
+    // Windows' and Apple's instructions are the same: they differ in no row the backend reads, and Windows'
+    // code alone is followed by its unwind table (UnwindTableFormat::Windows). SystemV's differs by its
+    // hardening row alone (Arm64Hardening.*), which pads and signs.
     constexpr auto Wat = std::string_view { R"((module
   (func $f (param i32 i64) (result i64) (i64.add (i64.extend_i32_u (local.get 0)) (local.get 1)))
   (func (param i32) (result i64) (call $f (local.get 0) (i64.const 7))))
 )" };
     auto const module = isoline::execution::testing::moduleOf(Wat);
     auto codes = std::vector<std::vector<std::byte>> {};
+    auto unwindTableOffsets = std::vector<uint32_t> {};
     for (auto const abi:
          { OperatingSystemAbi::SystemV, OperatingSystemAbi::Apple, OperatingSystemAbi::Windows })
     {
@@ -350,8 +352,13 @@ TEST_CASE("Arm64Target.compilesForEveryAbi")
         auto const compiled = isoline::execution::testing::compileModule(*module, config);
         REQUIRE(compiled.has_value());
         codes.push_back((*compiled)->compiled().code);
+        unwindTableOffsets.push_back((*compiled)->compiled().unwindTableOffset);
     }
-    CHECK(codes[1] == codes[2]);
+    CHECK(unwindTableOffsets[1] == 0);
+    REQUIRE(unwindTableOffsets[2] >= codes[1].size());
+    REQUIRE(unwindTableOffsets[2] < codes[2].size());
+    // The DWORD padding before Windows' table aside.
+    CHECK(std::ranges::equal(codes[1], std::span { codes[2] }.first(codes[1].size())));
     CHECK(codes[0] != codes[1]);
     CHECK(codes[0].size() > codes[1].size());
 }

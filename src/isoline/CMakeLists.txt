@@ -499,14 +499,14 @@ if(ISOLINE_TESTING)
     else()
         list(APPEND isolineTestSources execution/testing/PageProtectionLinux.cpp)
     endif()
-    # The BTI code memory of the arm64 hardening tests (execution/testing/BtiCodeMemory.hpp): arm64 Linux seals
-    # with PROT_BTI and spawns the hardening helper; every other target enforces nothing.
+    # The hardening helper's runner of the arm64 hardening tests (execution/testing/HardeningHelper.hpp): arm64
+    # Linux spawns the helper; every other target runs none.
     if(isolineHostArchitecture STREQUAL "Arm64" AND ISOLINE_TARGET_LINUX)
-        set(isolineBtiCodeMemory execution/testing/BtiCodeMemory.cpp)
+        set(isolineHardeningHelperRunner execution/testing/HardeningHelperRunner.cpp)
     else()
-        set(isolineBtiCodeMemory execution/testing/BtiCodeMemoryNone.cpp)
+        set(isolineHardeningHelperRunner execution/testing/HardeningHelperRunnerNone.cpp)
     endif()
-    list(APPEND isolineTestSources ${isolineBtiCodeMemory})
+    list(APPEND isolineTestSources ${isolineHardeningHelperRunner})
     # The encoding oracles' samples (compiler/x86_64/EncodingSamples.hpp, compiler/arm64/EncodingSamples.hpp,
     # compiler/machine/ShadowStackSamples.hpp): test support, built into the unit tests and tests/encoding's
     # samples programs, never into the library.
@@ -519,11 +519,11 @@ if(ISOLINE_TESTING)
     list(APPEND isolineTestSources ${isolinePlatformTestSources})
     add_executable(isoline_test ${isolineTestSources})
     # The hardening helper, a process of its own that must die by a signal where its code breaks what the
-    # hardening enforces (HardeningHelper.cpp): built where BTI code memory seals (arm64 Linux), and named to the
-    # tests by ISOLINE_HARDENING_HELPER, empty elsewhere.
-    if(isolineBtiCodeMemory STREQUAL "execution/testing/BtiCodeMemory.cpp")
+    # hardening enforces (HardeningHelper.cpp): built where it runs (arm64 Linux), and named to the tests by
+    # ISOLINE_HARDENING_HELPER, empty elsewhere.
+    if(isolineHardeningHelperRunner STREQUAL "execution/testing/HardeningHelperRunner.cpp")
         add_executable(isoline_hardening_helper
-            execution/testing/HardeningHelper.cpp execution/testing/CompileOne.cpp ${isolineBtiCodeMemory})
+            execution/testing/HardeningHelper.cpp execution/testing/CompileOne.cpp)
         target_link_libraries(isoline_hardening_helper PRIVATE isoline::core isoline::text)
         if(NOT WIN32)
             find_package(Threads REQUIRED)

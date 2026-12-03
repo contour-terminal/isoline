@@ -72,6 +72,10 @@ class TableTarget final: public machine::ITarget
     [[nodiscard]] machine::FrameRule frameRule() const noexcept override { return _inner.frameRule(); }
     [[nodiscard]] machine::StackRule stackRule() const noexcept override { return _inner.stackRule(); }
     [[nodiscard]] uint64_t codeLimit() const noexcept override { return _inner.codeLimit(); }
+    [[nodiscard]] BranchTargetEnforcement branchTargets() const noexcept override
+    {
+        return _inner.branchTargets();
+    }
     [[nodiscard]] machine::ConventionRow const& conventionRow(machine::Convention convention) const override
     {
         return _inner.conventionRow(convention);

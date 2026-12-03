@@ -1,49 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-// Code memory whose pages ask the CPU to enforce branch targets (BTI), for the arm64 hardening tests (P6 Task
-// 12), and the helper process that proves the enforcement bites and that PAC authentication runs. A test
-// double, linked into no shipped binary: P7's code memory takes its place with the ArmBti seal row (P6 Task
-// 16). The platform's half is CMake-selected: BtiCodeMemory.cpp on arm64 Linux, which seals by
-// mprotect(PROT_READ | PROT_EXEC | PROT_BTI) and spawns the helper; BtiCodeMemoryNone.cpp everywhere else,
-// where nothing is enforced and no helper runs.
+// The hardening helper of the arm64 hardening tests (P6 Task 12): the process that proves BTI enforcement
+// bites and that PAC authentication runs, its programs, and how a test runs it. Its code is sealed by the
+// system's code memory, which seals with PROT_BTI where the platform row, the code's landing pads and the
+// processor allow (execution::FinalProtectionTable). Test support, linked into no shipped binary. The
+// runner is CMake-selected: HardeningHelperRunner.cpp on arm64 Linux, which spawns the helper by
+// posix_spawn; HardeningHelperRunnerNone.cpp everywhere else, where no helper runs.
 
 #include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <expected>
-#include <memory>
 #include <optional>
 #include <ranges>
-#include <span>
 #include <string_view>
 #include <utility>
 
-#include <isoline/execution/CodeMemory.hpp>
+#include <isoline/platform/HardwareCapabilities.hpp>
 
 namespace isoline::execution::testing
 {
-
-/// Whether the running system enforces BTI on pages that ask for it.
-enum class BtiEnforcement : uint8_t
-{
-    Unavailable, ///< It does not: another system, or an arm64 CPU or kernel without BTI (HWCAP2_BTI unset).
-    Enforced,    ///< It does: an indirect branch to anything but a landing pad of its kind faults.
-};
-
-/// The running system's BTI enforcement.
-[[nodiscard]] BtiEnforcement btiEnforcement() noexcept;
-
-/// Code memory that maps the code read-write, copies it, makes it coherent for instruction fetch, and seals
-/// it read-execute with PROT_BTI, so that every indirect branch into it must land on a pad. Where enforcement
-/// is unavailable, every seal is refused (ProtectRefused). Stateless.
-class BtiCodeMemory final: public ICodeMemory
-{
-  public:
-    [[nodiscard]] std::expected<std::unique_ptr<ISealedCode>, CodeMemoryError> seal(
-        SealRequest const& request) override;
-};
 
 /// What the hardening helper (HardeningHelper.cpp) runs.
 enum class HardeningHelperProgram : uint8_t
@@ -60,7 +37,7 @@ enum class HardeningHelperProgram : uint8_t
 enum class HelperRequirement : uint8_t
 {
     None,                 ///< Nothing: it runs on any arm64 Linux.
-    BranchTargetEnforced, ///< BTI enforcement: btiEnforcement() == Enforced.
+    BranchTargetEnforced, ///< BTI: platform::IHardwareCapabilities::branchTargetIdentification() Supported.
 };
 
 /// One helper program: its argument on the helper's command line, and what it requires.
@@ -122,10 +99,12 @@ struct ProcessEnd
 /// @param path The helper executable; CMake's ISOLINE_HARDENING_HELPER.
 /// @param program What it runs.
 /// @param deadline How long it may run.
+/// @param hardware The processor's capabilities, which decide @p program's requirement.
 /// @return How it ended; none where @p program's requirement does not hold, where no helper is built (every
 ///         system but arm64 Linux), or where the process could not be started or waited for.
 [[nodiscard]] std::optional<ProcessEnd> runHardeningHelper(std::string_view path,
                                                            HardeningHelperProgram program,
-                                                           std::chrono::milliseconds deadline);
+                                                           std::chrono::milliseconds deadline,
+                                                           platform::IHardwareCapabilities const& hardware);
 
 } // namespace isoline::execution::testing

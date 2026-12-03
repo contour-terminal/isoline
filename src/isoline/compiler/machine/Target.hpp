@@ -18,6 +18,7 @@
 
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/IndirectTargets.hpp>
 #include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
@@ -92,6 +93,10 @@ class ITarget
     /// module's code buffer must keep from its first byte to its last (x86-64's rel32: 2 GiB − 1; arm64's
     /// b and bl: 128 MiB). A module past it is refused with ArtifactTooLarge, never encoded.
     [[nodiscard]] virtual uint64_t codeLimit() const noexcept = 0;
+
+    /// The landing pads the target's code carries at every indirect-branch target, which sealing may enforce
+    /// (CompiledCode::branchTargets): arm64's where its OS row places them, none on x86-64.
+    [[nodiscard]] virtual BranchTargetEnforcement branchTargets() const noexcept = 0;
 
     /// The target's row of @p convention: its internal convention's, its polls' (Safepoint), or its host's
     /// (hostConvention(description())), which the stubs and the entry trampoline use.

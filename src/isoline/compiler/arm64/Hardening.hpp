@@ -20,6 +20,7 @@
 #include <utility>
 
 #include <isoline/compiler/FrameDescription.hpp>
+#include <isoline/compiler/IndirectTargets.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -33,6 +34,14 @@ enum class LandingPads : uint8_t
     None, ///< No pads: the OS does not enforce BTI on generated code.
     Bti,  ///< bti c (or paciasp) at every call target, bti j at every jump-table target.
 };
+
+/// What code with @p pads asks sealing to enforce (CompiledCode::branchTargets).
+/// @param pads The OS row's landing pads.
+/// @return ArmBti where the code carries BTI pads; None where it carries none.
+[[nodiscard]] constexpr BranchTargetEnforcement branchTargetsOf(LandingPads pads) noexcept
+{
+    return pads == LandingPads::Bti ? BranchTargetEnforcement::ArmBti : BranchTargetEnforcement::None;
+}
 
 /// What one OS asks of generated code.
 struct OsHardeningRow

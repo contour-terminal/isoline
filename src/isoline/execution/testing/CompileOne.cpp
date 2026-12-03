@@ -76,6 +76,10 @@ namespace
             return _inner->stackRule();
         }
         [[nodiscard]] uint64_t codeLimit() const noexcept override { return _inner->codeLimit(); }
+        [[nodiscard]] compiler::BranchTargetEnforcement branchTargets() const noexcept override
+        {
+            return _inner->branchTargets();
+        }
         [[nodiscard]] compiler::machine::ConventionRow const& conventionRow(
             compiler::machine::Convention convention) const override
         {

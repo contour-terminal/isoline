@@ -44,6 +44,7 @@
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/WindowsUnwind.hpp>
 #include <isoline/compiler/arm64/Hardening.hpp>
 #include <isoline/compiler/arm64/Target.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -379,9 +380,10 @@ TEST_CASE("CrossHost.arm64CodeIsIdenticalOnEveryHost")
 
 TEST_CASE("CrossHost.abiRowsDiffer")
 {
-    // arm64's code differs between OS ABIs only by their hardening rows (BTI pads, PAC signing): two ABIs of
-    // the same row have the same goldens, and two of different rows differ in every function's code (the
-    // entry's pad, the signed return).
+    // arm64's code differs between OS ABIs only by their hardening rows (BTI pads, PAC signing) and their
+    // unwind table formats (Windows' table follows the code): two ABIs of the same rows have the same
+    // goldens, and two of different rows differ in every function's code (the entry's pad, the signed return)
+    // or in the table after it.
     auto const binaries = specBinaries();
     for (auto const& left: GoldenRows)
         for (auto const& right: GoldenRows)
@@ -391,7 +393,14 @@ TEST_CASE("CrossHost.abiRowsDiffer")
             INFO(left.file << " against " << right.file);
             auto const& leftRow = isoline::compiler::arm64::hardeningFor(left.abi);
             auto const& rightRow = isoline::compiler::arm64::hardeningFor(right.abi);
-            auto const sameRow = leftRow.pads == rightRow.pads && leftRow.signing == rightRow.signing;
+            auto const unwindFormatOf = [](OperatingSystemAbi abi) {
+                return isoline::compiler::unwindTableFormatOf(isoline::compiler::machine::TargetDescription {
+                    .architecture = isoline::compiler::machine::Architecture::Arm64,
+                    .abi = abi,
+                    .features = {} });
+            };
+            auto const sameRow = leftRow.pads == rightRow.pads && leftRow.signing == rightRow.signing
+                                 && unwindFormatOf(left.abi) == unwindFormatOf(right.abi);
             auto const leftText = readText(goldenPathOf(left));
             auto const rightText = readText(goldenPathOf(right));
             REQUIRE_FALSE(leftText.empty());

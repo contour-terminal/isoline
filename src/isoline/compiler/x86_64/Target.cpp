@@ -105,6 +105,11 @@ uint64_t X64Target::codeLimit() const noexcept
     return X64CodeLimit;
 }
 
+BranchTargetEnforcement X64Target::branchTargets() const noexcept
+{
+    return BranchTargetEnforcement::None;
+}
+
 machine::ConventionRow const& X64Target::conventionRow(machine::Convention convention) const
 {
     Require(convention == machine::Convention::WasmInternal || convention == machine::Convention::Safepoint

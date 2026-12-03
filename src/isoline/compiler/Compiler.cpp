@@ -339,7 +339,9 @@ namespace
                 // The trampoline: the one address host code calls indirectly.
                 .callTargets = { trampolineOffset },
                 .unwindTableOffset = narrowedOffset(unwindTableOffset),
-                .unwindTableBytes = narrowedOffset(unwindTableBytes)
+                .unwindTableBytes = narrowedOffset(unwindTableBytes),
+                // The target's landing pads, for sealing to enforce.
+                .branchTargets = _target.branchTargets()
             };
             // Sealed from the buffer, the code is never copied: the copy would lie outside the budget.
             if (_sealer != nullptr)
