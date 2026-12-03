@@ -7,9 +7,7 @@
 228.05 isoline_fuzz_test_guardpages.out-of-bounds.2
 227.75 isoline_benchmark_javascript_test
 209.57 isoline_fuzz_test_guardpages.out-of-bounds.0
-199.56 isoline_differential_test.spec-seeds.1
 181.97 isoline_test.CompileCancellation.stopsAllocationAtEveryQuestion
-161.24 isoline_differential_test.spec-seeds.0
 154.43 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows
 124.53 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops
 108.57 isoline_hostile.eachWeightClassStaysWithinItsWeight.runtime_stub_call
@@ -20,9 +18,7 @@
 73.57 isoline_benchmark_test
 73.08 isoline_fuzz_test
 69.54 isoline_differential_test.spec-interpreters.1
-65.60 isoline_differential_test.spec-seeds.3
 64.04 isoline_differential_test.rest
-63.78 isoline_differential_test.spec-seeds.2
 62.23 isoline_differential_test.spec-interpreters.0
 61.72 isoline_hostile.eachWeightClassStaysWithinItsWeight.float_operation
 56.60 isoline_hostile.eachWeightClassStaysWithinItsWeight.plain
@@ -183,3 +179,17 @@
 1.05 spec.wasm3.core.memory64.memory_grow64
 1.04 spec.wasm3.core.skip-stack-guard-page
 1.02 isoline_component_text_fuzzer.replay
+# Estimated, not measured: spec-seeds split into 12 parts of (binary, shift) runs on 2026-12-03, the old four
+# parts' total shared out as the new parts share it under ASan locally.
+57.62 isoline_differential_test.spec-seeds.4
+56.74 isoline_differential_test.spec-seeds.11
+55.12 isoline_differential_test.spec-seeds.6
+52.48 isoline_differential_test.spec-seeds.8
+51.28 isoline_differential_test.spec-seeds.10
+49.63 isoline_differential_test.spec-seeds.9
+47.78 isoline_differential_test.spec-seeds.5
+46.34 isoline_differential_test.spec-seeds.7
+21.56 isoline_differential_test.spec-seeds.0
+19.37 isoline_differential_test.spec-seeds.3
+17.02 isoline_differential_test.spec-seeds.1
+15.26 isoline_differential_test.spec-seeds.2
