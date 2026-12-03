@@ -113,7 +113,7 @@ jobs:
         uses: ./.github/actions/install-llvm
         with:
           version: ${{ env.LLVM_VERSION }}
-          packages: clang-tidy-${{ env.LLVM_VERSION }} ninja-build
+          packages: ninja-build
       - name: Configure
         run: >
           cmake --preset clang-asan
@@ -195,7 +195,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
@@ -232,10 +232,10 @@ jobs:
         env:
           SHARD_TESTS: ${{ github.workspace }}/out/clang-tsan/shard-tests.txt
 
-  # gcc-debug runs the whole suite in shards by measured cost (scripts/ctest-shards.py over
-  # scripts/gcc-debug-test-times.txt, 57 minutes of tests serially in PR #47's run); unsharded, it reached the
-  # 120-minute cap under load (2026-12-03). Three shards take about 19 minutes of tests each. gcc-release runs
-  # in one job. When a shard nears the cap, regenerate the table, then add a shard.
+  # The debug build's suite took 68 minutes of tests serially after a 15-minute build (2026-12-02), and a slow
+  # runner took it past the 120-minute cap; so it runs as two shards by measured cost, as the ASan job does
+  # (scripts/gcc-debug-test-times.txt), about 34 minutes of tests each. The release build's suite runs whole: its
+  # row's one shard takes every entry.
   linux-gcc:
     name: Linux GCC (${{ matrix.preset }}${{ matrix.shards > 1 && format(', shard {0}/{1}', matrix.shard, matrix.shards) || '' }})
     runs-on: ubuntu-24.04
@@ -244,11 +244,13 @@ jobs:
       fail-fast: false
       matrix:
         # Release too: its optimizer raises warnings, -Wmaybe-uninitialized among them, Debug does not.
+        preset: [gcc-debug, gcc-release]
+        shard: [1, 2]
+        exclude:
+          - { preset: gcc-release, shard: 2 }
         include:
-          - { preset: gcc-debug, shard: 1, shards: 3 }
-          - { preset: gcc-debug, shard: 2, shards: 3 }
-          - { preset: gcc-debug, shard: 3, shards: 3 }
-          - { preset: gcc-release, shard: 1, shards: 1 }
+          - { preset: gcc-debug, shards: 2 }
+          - { preset: gcc-release, shards: 1 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install GCC ${{ env.GCC_VERSION }} and Ninja
@@ -266,20 +268,33 @@ jobs:
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
       - name: Pick the shard's tests
-        if: matrix.shards > 1
         # The list's path is absolute: with --preset, ctest reads a relative one against the build tree.
         run: |
-          ctest --preset ${{ matrix.preset }} --show-only=json-v1 > "$RUNNER_TEMP/tests.json"
-          python3 -I scripts/ctest-shards.py shard --tests "$RUNNER_TEMP/tests.json" \
-            --times scripts/${{ matrix.preset }}-test-times.txt \
-            --shard ${{ matrix.shard }} --shards ${{ matrix.shards }} > "$RUNNER_TEMP/shard-tests.txt"
-          test -s "$RUNNER_TEMP/shard-tests.txt"
+          ctest --preset ${{ matrix.preset }} --show-only=json-v1 > "out/${{ matrix.preset }}/tests.json"
+          python3 -I scripts/ctest-shards.py shard --tests "out/${{ matrix.preset }}/tests.json" \
+            --times scripts/gcc-debug-test-times.txt \
+            --shard ${{ matrix.shard }} --shards ${{ matrix.shards }} > "$SHARD_TESTS"
+          test -s "$SHARD_TESTS"
+        env:
+          SHARD_TESTS: ${{ github.workspace }}/out/${{ matrix.preset }}/shard-tests.txt
       - name: Test
-        if: matrix.shards == 1
-        run: ctest --preset ${{ matrix.preset }} --output-on-failure
-      - name: Test the shard
-        if: matrix.shards > 1
-        run: ctest --preset ${{ matrix.preset }} --tests-from-file "$RUNNER_TEMP/shard-tests.txt" --output-on-failure --no-tests=error
+        run: ctest --preset ${{ matrix.preset }} --tests-from-file "$SHARD_TESTS" --output-on-failure --no-tests=error
+        env:
+          SHARD_TESTS: ${{ github.workspace }}/out/${{ matrix.preset }}/shard-tests.txt
+
+  # The GCC rows' verdict under the one name the ruleset requires (the debug build's, from before it was
+  # sharded): every shard of both builds passed.
+  linux-gcc-result:
+    name: Linux GCC (gcc-debug)
+    if: ${{ !cancelled() }}
+    needs: [linux-gcc]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check that every shard passed
+        env:
+          SHARDS: ${{ needs.linux-gcc.result }}
+        run: test "$SHARDS" = success
 
   linux-gcc-cxx26:
     name: Linux GCC ${{ matrix.compilerVersion }} (${{ matrix.preset }}, C++26 reflection and contracts)
@@ -1327,8 +1342,11 @@ jobs:
           fi
           grep -E "skipped \(mode import-std\)" "$log"
 
+  # The whole suite took 63 minutes of tests after a 16-minute build (2026-12-02), and a slow runner took the
+  # job past the 120-minute cap; so it runs as two shards by measured cost, as the ASan job does
+  # (scripts/gcc-modules-test-times.txt), about 32 minutes of tests each.
   linux-gcc-modules:
-    name: Linux GCC (C++ modules, ${{ matrix.preset }})
+    name: Linux GCC (C++ modules, ${{ matrix.preset }}, shard ${{ matrix.shard }}/${{ matrix.shards }})
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     # The GCC modules floor, 15.2, which no ubuntu-24.04 package provides. Pinned by the digest of the
@@ -1337,6 +1355,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        shard: [1, 2]
         include:
           - preset: gcc-modules
             compiler: g++
@@ -1344,6 +1363,7 @@ jobs:
             cmake: pinned
             ninja: pinned
             expectImportStd: "ON"
+            shards: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the pinned CMake and Ninja
@@ -1370,8 +1390,21 @@ jobs:
           -DISOLINE_FETCH_DEPS=ON
       - name: Build
         run: cmake --build --preset "${{ matrix.preset }}"
+      - name: Pick the shard's tests
+        # The list's path is absolute: with --preset, ctest reads a relative one against the build tree. It is
+        # $GITHUB_WORKSPACE's, the container's view; github.workspace is the host's.
+        run: |
+          ctest --preset "${{ matrix.preset }}" --show-only=json-v1 > "out/${{ matrix.preset }}/tests.json"
+          python3 -I scripts/ctest-shards.py shard --tests "out/${{ matrix.preset }}/tests.json" \
+            --times scripts/gcc-modules-test-times.txt \
+            --shard ${{ matrix.shard }} --shards ${{ matrix.shards }} > "$GITHUB_WORKSPACE/$SHARD_TESTS"
+          test -s "$GITHUB_WORKSPACE/$SHARD_TESTS"
+        env:
+          SHARD_TESTS: out/${{ matrix.preset }}/shard-tests.txt
       - name: Test
-        run: ctest --preset "${{ matrix.preset }}" --output-on-failure
+        run: ctest --preset "${{ matrix.preset }}" --tests-from-file "$GITHUB_WORKSPACE/$SHARD_TESTS" --output-on-failure --no-tests=error
+        env:
+          SHARD_TESTS: out/${{ matrix.preset }}/shard-tests.txt
 
   windows-msvc-modules:
     name: Windows MSVC (C++ modules, ${{ matrix.preset }})
