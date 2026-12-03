@@ -19,6 +19,7 @@
 #include <span>
 #include <utility>
 
+#include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -33,22 +34,13 @@ enum class LandingPads : uint8_t
     Bti,  ///< bti c (or paciasp) at every call target, bti j at every jump-table target.
 };
 
-/// Whether a frame signs its return address (arm64 pointer authentication). P7's
-/// compiler::ReturnAddressSigning (FrameDescription.hpp, P7 Task 4), the signing column of its
-/// FrameDescription, takes this one's place when the branches stack up (Task 16): the same enumerators in the
-/// same order.
-enum class ReturnAddressSigning : uint8_t
-{
-    None,           ///< It does not.
-    KeyASpModifier, ///< paciasp at the entry, autiasp before the return: key A, sp the modifier.
-};
-
 /// What one OS asks of generated code.
 struct OsHardeningRow
 {
-    machine::OperatingSystemAbi abi;   ///< The OS.
-    LandingPads pads;                  ///< Its landing pads.
-    ReturnAddressSigning signing = {}; ///< Its return-address signing.
+    machine::OperatingSystemAbi abi; ///< The OS.
+    LandingPads pads;                ///< Its landing pads.
+    /// Its return-address signing (FrameDescription.hpp's, the signing column of every frame it builds).
+    ReturnAddressSigning signing = ReturnAddressSigning::None;
 };
 
 /// One row per OperatingSystemAbi, in its order. SystemV (Linux, FreeBSD) matches distribution toolchains'

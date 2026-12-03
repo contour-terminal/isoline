@@ -724,15 +724,15 @@ TEST_CASE("Arm64Frame.oddSaveInsideTheSaveArea")
     INFO(function.text());
     CHECK(saveAreaOf(function) == 80);
     auto const push = function.positionsOf(Mnemonic::StpXPreIndex).front();
-    // The saves follow the push and mov x29, sp; the body's sub after them (the call's two stack arguments
-    // give the body an outgoing area).
+    // The saves follow the push, then mov x29, sp and the body's sub (the call's two stack arguments give
+    // the body an outgoing area).
     auto const isSave = [](std::optional<Mnemonic> row) {
         return row == Mnemonic::StpX || row == Mnemonic::StpD || row == Mnemonic::StrX
                || row == Mnemonic::StrD;
     };
     auto saves = std::vector<std::optional<Mnemonic>> {};
-    auto last = push + 1;
-    for (auto const index: std::views::iota(push + 2, function.rows.size()))
+    auto last = push;
+    for (auto const index: std::views::iota(push + 1, function.rows.size()))
     {
         if (!isSave(function.rows[index]))
             break;
@@ -743,7 +743,8 @@ TEST_CASE("Arm64Frame.oddSaveInsideTheSaveArea")
     CHECK(saves
           == std::vector<std::optional<Mnemonic>> {
               Mnemonic::StpX, Mnemonic::StpX, Mnemonic::StpX, Mnemonic::StrX });
-    CHECK(((function.words[last] >> 10) & 0xFFF) * 8 == 64); // the seventh, at [sp, #64]
+    CHECK(((function.words[last] >> 10) & 0xFFF) * 8 == 64);   // the seventh, at [sp, #64]
+    CHECK(function.rows[last + 1] == Mnemonic::AddImmediateX); // mov x29, sp
     CHECK(function.positionsOf(Mnemonic::SturX).empty());
 }
 
@@ -811,25 +812,12 @@ TEST_CASE("Arm64Lowering.lowersEveryValueShapeOfACall")
 namespace
 {
 
-/// The function of `(func (param i32) (result i32) (local.get 0))` encoded with its charges given @p cost
-/// after translation and its frame @p frameBytes after allocation: sizes no function a test can afford to
-/// compile reaches, or whose alignment the allocator decides rather than the test.
-[[nodiscard]] Disassembly encodedWithFrame(uint64_t cost, uint64_t frameBytes)
+/// The function of `(func (param i32) (result i32) (local.get 0))` selected for @p options, allocated for
+/// a frame cost of @p cost, its frame made @p frameBytes where given, and encoded.
+[[nodiscard]] Disassembly encodedOf(isoline::compiler::arm64::testing::SelectionOptions options,
+                                    uint64_t cost,
+                                    std::optional<uint64_t> frameBytes)
 {
-    auto options = isoline::compiler::arm64::testing::SelectionOptions {
-        .frame = isoline::compiler::arm64::testing::FrameRewrite::None,
-        .rewrite =
-            [cost](isoline::compiler::intermediate::Function& function) {
-                auto builder = isoline::compiler::intermediate::Builder { function };
-                for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
-                {
-                    auto const operation = function.instruction(index).operation;
-                    if (operation == isoline::compiler::intermediate::Operation::EnterFrame
-                        || operation == isoline::compiler::intermediate::Operation::LeaveFrame)
-                        builder.replaceImmediates(index, std::array { cost });
-                }
-            },
-    };
     options.translation.mode = Deterministic;
     auto selected = isoline::compiler::arm64::testing::selectOf(
         isoline::compiler::arm64::testing::bytesOf("(module (func (param i32) (result i32) (local.get 0)))"),
@@ -845,8 +833,11 @@ namespace
                                     isoline::compiler::arm64::testing::neverInterrupted,
                                     *allocationArena);
     REQUIRE(frame.has_value());
-    REQUIRE(frame->totalBytes <= frameBytes);
-    frame->totalBytes = frameBytes;
+    if (frameBytes)
+    {
+        REQUIRE(frame->totalBytes <= *frameBytes);
+        frame->totalBytes = *frameBytes;
+    }
     auto arena = std::pmr::monotonic_buffer_resource {};
     auto buffer = isoline::compiler::machine::CodeBuffer { arena };
     auto const labels = std::array { buffer.createLabel(), buffer.createLabel() };
@@ -861,7 +852,48 @@ namespace
     return disassembled(std::as_bytes(buffer.bytes()));
 }
 
+/// The same function encoded with its charges given @p cost after translation and its frame @p frameBytes
+/// after allocation, where given: sizes no function a test can afford to compile reaches, or whose
+/// alignment the allocator decides rather than the test.
+[[nodiscard]] Disassembly encodedWithFrame(uint64_t cost, std::optional<uint64_t> frameBytes)
+{
+    return encodedOf(
+        isoline::compiler::arm64::testing::SelectionOptions {
+            .frame = isoline::compiler::arm64::testing::FrameRewrite::None,
+            .rewrite =
+                [cost](isoline::compiler::intermediate::Function& function) {
+                    auto builder = isoline::compiler::intermediate::Builder { function };
+                    for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+                    {
+                        auto const operation = function.instruction(index).operation;
+                        if (operation == isoline::compiler::intermediate::Operation::EnterFrame
+                            || operation == isoline::compiler::intermediate::Operation::LeaveFrame)
+                            builder.replaceImmediates(index, std::array { cost });
+                    }
+                },
+        },
+        cost,
+        frameBytes);
+}
+
 } // namespace
+
+TEST_CASE("Arm64Lowering.entryWithoutAPollHasNoSlowPath")
+{
+    // An entry that neither polls nor charges (withoutFrame(): IR no translation emits, which keeps the
+    // FunctionEntry poll) encodes its frame alone: no flag or countdown test, so no entry slow path and no
+    // pending exit after the body. The translated function, as the control, has both.
+    auto const polled = encodedWithFrame(1, std::nullopt);
+    INFO(polled.text());
+    CHECK_FALSE(polled.positionsOf(Mnemonic::CbzX).empty());
+    CHECK_FALSE(polled.positionsOf(Mnemonic::CbnzW).empty());
+    auto const bare = encodedOf(
+        { .frame = isoline::compiler::arm64::testing::FrameRewrite::WithoutFrame }, 0, std::nullopt);
+    INFO(bare.text());
+    CHECK(bare.positionsOf(Mnemonic::CbzX).empty());
+    CHECK(bare.positionsOf(Mnemonic::CbnzW).empty());
+    CHECK(bare.words.size() < polled.words.size());
+}
 
 TEST_CASE("Arm64Lowering.nativeCheckAddsTheReserveByItsParts")
 {

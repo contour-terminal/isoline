@@ -23,11 +23,14 @@
 //   [spill slots][outgoing area]                                       body: totalBytes − N, sp at its bottom
 //
 // The prologue is the canonical form P7's unwind information is built from (P6 "What P6 produces for P7"):
-// stp x29, x30, [sp, #-N]!; mov x29, sp; stp (or str, for an odd last one) of each saved register into the
-// save area; the body allocated by one sub or the probe loop. Before it, the entry's steps in the reference's
-// order: the FunctionEntry poll, the call depth, the stack values, then the native stack check of sp −
-// (totalBytes + StubReserveBytes) against ExecutionState::nativeStackLimit, so that nothing is allocated past
-// the limit. The epilogue reverses it: mov sp, x29, the saves, ldp x29, x30, [sp], #N, ret.
+// stp x29, x30, [sp, #-N]!; stp (or str, for an odd last one) of each saved register into the save area;
+// mov x29, sp; the body allocated by one sub or the probe loop. x29 is set last of the saves because Windows
+// undoes the codes in reverse wherever it unwinds past the prologue: set_fp then restores sp from x29 before
+// any save is read, so sp may move in the body (the poll slow path's saves below it) unrecorded. Before it,
+// the entry's steps in the reference's order: the FunctionEntry poll, the call depth, the stack values, then
+// the native stack check of sp − (totalBytes + StubReserveBytes) against ExecutionState::nativeStackLimit, so
+// that nothing is allocated past the limit. The epilogue reverses it: mov sp, x29, the saves, ldp x29, x30,
+// [sp], #N, ret.
 //
 // Windows arm64 unwinding wants a contiguous prologue (Task 1's carry C12, settled with P7): the entry's
 // steps use x16, x17 and the entry countdown's x15 alone (EntryCountdown) and leave sp, x29 and every
@@ -185,12 +188,15 @@ enum class SaveTransfer : uint8_t
     Save,    ///< Stores.
 };
 
-/// Saves or restores @p saves at their offsets above @p base: adjacent registers of one file as a pair (stp,
-/// ldp), any other one alone (str, ldr).
+/// Saves or restores @p saves at their offsets above @p base: adjacent registers of one file in adjacent
+/// slots as a pair (stp, ldp), any other one alone (str, ldr), so that a recorded save is one an unwind
+/// code describes.
+/// @param recording Whether each save is recorded (a prologue's: Require: @p base is sp, @p transfer Save).
 void transferSaves(IAssembler& assembler,
                    std::span<SavedRegister const> saves,
                    GeneralRegister base,
-                   SaveTransfer transfer);
+                   SaveTransfer transfer,
+                   UnwindRecording recording);
 
 /// Stores @p value to, or loads it from, the word slot at @p offset from sp: [sp, #offset] within the scaled
 /// immediate's reach, through x16 past it (expandMove()), so that a slot of any offset encodes. A 32-bit
@@ -390,6 +396,24 @@ void callStubWith(IAssembler& assembler, RuntimeStub stub, GeneralRegister opera
 
 /// Emits what @p row places at @p site (placementOf()): nothing where it places nothing.
 void placeHardening(IAssembler& assembler, OsHardeningRow const& row, HardeningSite site);
+
+/// Opens a frame description at a call target (IAssembler::recordFrame()), signed as @p row asks, and
+/// places the target's entry (HardeningSite::CallTarget): the signing instruction recorded where it signs.
+/// @param assembler Where it is emitted.
+/// @param row The OS's row.
+void enterCallTarget(IAssembler& assembler, OsHardeningRow const& row);
+
+/// Pushes the frame record with @p bytes reserved for it and the saves (`stp x29, x30, [sp, #-bytes]!`),
+/// recorded; setFramePointer() points x29 at it once the saves are stored.
+/// @param assembler Where it is emitted.
+/// @param bytes The bytes reserved (Require: a multiple of 16, at most 512: save_fplr_x's reach).
+void pushFrameRecord(IAssembler& assembler, uint64_t bytes);
+
+/// Points x29 at the frame record just pushed (`mov x29, sp`), recorded: after the prologue's saves, sp
+/// still at the record, so that an unwinder undoing the codes in reverse restores sp from x29 before it
+/// reads a save, wherever sp stands in the body.
+/// @param assembler Where it is emitted.
+void setFramePointer(IAssembler& assembler);
 
 /// Emits @p function, allocated, through @p lowering: the prologue, the body in @p order, the out-of-line
 /// paths, every branch in its form of @p layout (emitFunctionWith()). What both the encoder and

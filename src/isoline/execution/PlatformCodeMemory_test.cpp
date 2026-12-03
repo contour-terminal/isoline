@@ -1026,16 +1026,17 @@ TEST_CASE("ControlFlowGuard.onlyEntriesAreCallTargets")
     // Compiled code marks exactly one call target, its trampoline (CompiledCode::callTargets): the one
     // address C++ calls indirectly; no function, adapter or mid-function address. Under enforcement Off
     // nothing is marked at all. A Windows target's unwind table is registered where the Compiler put it.
-    // x86-64's code on any host, sealed and never run: arm64 records no frames yet (P6 Task 16, P7 T4-T5), so
-    // its Windows code carries no table to check.
+    // Each architecture's code on any host, sealed and never run.
     auto const module = isoline::execution::testing::moduleOf(
         "(module (func $f (result i32) (i32.const 7)) (func (export \"g\") (result i32) (call $f)))");
+    auto const architecture = GENERATE(isoline::compiler::machine::Architecture::X64,
+                                       isoline::compiler::machine::Architecture::Arm64);
     auto const abi = GENERATE(isoline::compiler::machine::OperatingSystemAbi::SystemV,
                               isoline::compiler::machine::OperatingSystemAbi::Windows);
     {
-        CAPTURE(std::to_underlying(abi));
+        CAPTURE(std::to_underlying(architecture), std::to_underlying(abi));
         auto config = isoline::execution::testing::configFor(
-            isoline::compiler::machine::Architecture::X64, isoline::runtime::ExecutionMode::Production, {});
+            architecture, isoline::runtime::ExecutionMode::Production, {});
         config.target.abi = abi;
         SECTION("enforced: the trampoline alone, once")
         {
@@ -1050,7 +1051,7 @@ TEST_CASE("ControlFlowGuard.onlyEntriesAreCallTargets")
             CHECK(rig.controlFlowGuard.marked == std::vector<uint32_t> { compiled.trampolineOffset });
             CHECK(compiled.callTargets == rig.controlFlowGuard.marked);
             CHECK(rig.virtualMemory.protections.back() == Protection::ReadExecuteMarkedCallTargets);
-            // Registered only on a host that runs x86-64 code (registeredUnwindTableOf()).
+            // Registered only on a host that runs the code's architecture (registeredUnwindTableOf()).
             auto const registered = isoline::execution::registeredUnwindTableOf(
                 compiled, compiled.code, isoline::HostArchitecture);
             CHECK(rig.unwindRegistration.tableBytes == registered.size());

@@ -114,16 +114,43 @@ namespace
         assembler.emit(slotAccessOf(registerClass).store, operands);
     }
 
-    /// sp moved down by @p bytes of one sub: imm12, or a multiple of 4096 up to 0xFFF000 shifted by 12.
-    void subtractFromStackPointer(IAssembler& assembler, uint64_t bytes)
+    /// @p target moved down from @p source by @p bytes of one sub: imm12, or a multiple of 4096 up to
+    /// 0xFFF000 shifted by 12.
+    void subtractImmediate(IAssembler& assembler,
+                           GeneralRegister target,
+                           GeneralRegister source,
+                           uint64_t bytes)
     {
         auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(bytes));
         Require(encoded.has_value() && encoded->sign == ImmediateSign::AsIs);
-        auto const operands = std::to_array({ reg(GeneralRegister::StackPointer),
-                                              reg(GeneralRegister::StackPointer),
+        auto const operands = std::to_array({ reg(target),
+                                              reg(source),
                                               immediate(encoded->immediate12),
                                               immediate(encoded->shift == ImmediateShift::Lsl12 ? 1 : 0) });
         assembler.emit(Mnemonic::SubImmediateX, operands);
+    }
+
+    /// sp moved down by @p bytes (a multiple of 16 below 16 MiB, which a frame within the frame rule is):
+    /// the multiple of 4096, then the rest, each one sub, recorded as @p recording asks.
+    void subtractFromStackPointer(IAssembler& assembler, uint64_t bytes, UnwindRecording recording)
+    {
+        Require(bytes < (uint64_t { 1 } << 24));
+        for (auto const part: { bytes & ~uint64_t { 0xFFF }, bytes & uint64_t { 0xFFF } })
+        {
+            if (part == 0)
+                continue;
+            subtractImmediate(assembler, GeneralRegister::StackPointer, GeneralRegister::StackPointer, part);
+            if (recording == UnwindRecording::Recorded)
+                assembler.recordUnwind(UnwindOperation::AllocateStack, 0, static_cast<uint32_t>(part));
+        }
+    }
+
+    /// mov @p destination, sp: add #0, whose slots name sp.
+    void moveStackPointerTo(IAssembler& assembler, GeneralRegister destination)
+    {
+        auto const operands = std::to_array(
+            { reg(destination), reg(GeneralRegister::StackPointer), immediate(0), immediate(0) });
+        assembler.emit(Mnemonic::AddImmediateX, operands);
     }
 
     /// The Immediate of @p operand (Require: one).
@@ -160,7 +187,8 @@ namespace
                              std::pmr::memory_resource& memory)
     {
         Require(operands.size() == 1);
-        allocateStack(assembler, static_cast<uint64_t>(immediateOf(operands[0])), memory);
+        allocateStack(
+            assembler, static_cast<uint64_t>(immediateOf(operands[0])), memory, UnwindRecording::Omitted);
     }
 
     /// Emits pseudo-instruction @p pseudo of instruction @p instruction with @p operands: a frame-free one
@@ -251,6 +279,16 @@ void SizingAssembler::bindBlock(machine::BlockId /*block*/)
 void SizingAssembler::tableEntryTo(machine::BlockId /*block*/, LocalLabel /*anchor*/)
 {
     _offset += 4;
+}
+
+void SizingAssembler::recordFrame(ReturnAddressSigning /*signing*/)
+{
+}
+
+void SizingAssembler::recordUnwind(UnwindOperation /*operation*/,
+                                   uint8_t /*registerNumber*/,
+                                   uint32_t /*size*/)
+{
 }
 
 BufferAssembler::BufferAssembler(machine::CodeBuffer& buffer,
@@ -351,6 +389,16 @@ void BufferAssembler::tableEntryTo(machine::BlockId block, LocalLabel anchor)
     Require(displacement >= std::numeric_limits<int32_t>::min()
             && displacement <= std::numeric_limits<int32_t>::max());
     _buffer->emitData(static_cast<uint32_t>(static_cast<int32_t>(displacement)), 4);
+}
+
+void BufferAssembler::recordFrame(ReturnAddressSigning signing)
+{
+    _buffer->recordFrame(signing);
+}
+
+void BufferAssembler::recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size)
+{
+    _buffer->recordUnwind(operation, registerNumber, size);
 }
 
 namespace
@@ -517,6 +565,16 @@ void FarBranchAssembler::tableEntryTo(machine::BlockId block, LocalLabel anchor)
     _inner->tableEntryTo(block, anchor);
 }
 
+void FarBranchAssembler::recordFrame(ReturnAddressSigning signing)
+{
+    _inner->recordFrame(signing);
+}
+
+void FarBranchAssembler::recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size)
+{
+    _inner->recordUnwind(operation, registerNumber, size);
+}
+
 void expandConstant(IAssembler& assembler,
                     GeneralRegister destination,
                     uint64_t value,
@@ -560,31 +618,33 @@ void expandMove(IAssembler& assembler, machine::Move const& move)
     assembler.emit(Mnemonic::OrrX, operands);
 }
 
-void allocateStack(IAssembler& assembler, uint64_t bytes, std::pmr::memory_resource& memory)
+void allocateStack(IAssembler& assembler,
+                   uint64_t bytes,
+                   std::pmr::memory_resource& memory,
+                   UnwindRecording recording)
 {
     Require(bytes % 16 == 0); // sp stays 16-byte aligned at every instruction boundary
-    if (bytes <= ProbePageBytes)
+    if (bytes > ProbePageBytes)
     {
-        if (bytes != 0)
-            subtractFromStackPointer(assembler, bytes);
-        return;
+        // A page at a time below sp, touching each, x16 walking down and x17 counting; sp is left alone until
+        // the probe is done, so that an unwinder finds it where the frame's records say anywhere in the loop.
+        moveStackPointerTo(assembler, AddressScratch);
+        expandConstant(assembler, ValueScratch, bytes / ProbePageBytes, OperandWidth::X64, memory);
+        auto const probe = assembler.label();
+        assembler.bind(probe);
+        subtractImmediate(assembler, AddressScratch, AddressScratch, ProbePageBytes);
+        auto const touch = std::to_array(
+            { reg(GeneralRegister::Zero),
+              MachineOperand { MemoryOperand { .base = RegisterName::of(physical(AddressScratch)) } } });
+        assembler.emit(Mnemonic::StrX, touch);
+        auto const count =
+            std::to_array({ reg(ValueScratch), reg(ValueScratch), immediate(1), immediate(0) });
+        assembler.emit(Mnemonic::SubsImmediateX, count);
+        auto const loop =
+            std::to_array({ immediate(1), MachineOperand { machine::LabelOperand {} } }); // b.ne
+        assembler.branchTo(Mnemonic::BCond, loop, probe);
     }
-    // A page at a time, touching each, counted down in x17; then what is left of the last page.
-    expandConstant(assembler, ValueScratch, bytes / ProbePageBytes, OperandWidth::X64, memory);
-    auto const probe = assembler.label();
-    assembler.bind(probe);
-    subtractFromStackPointer(assembler, ProbePageBytes);
-    auto const touch =
-        std::to_array({ reg(GeneralRegister::Zero),
-                        MachineOperand { MemoryOperand {
-                            .base = RegisterName::of(physical(GeneralRegister::StackPointer)) } } });
-    assembler.emit(Mnemonic::StrX, touch);
-    auto const count = std::to_array({ reg(ValueScratch), reg(ValueScratch), immediate(1), immediate(0) });
-    assembler.emit(Mnemonic::SubsImmediateX, count);
-    auto const loop = std::to_array({ immediate(1), MachineOperand { machine::LabelOperand {} } }); // b.ne
-    assembler.branchTo(Mnemonic::BCond, loop, probe);
-    if (auto const rest = bytes % ProbePageBytes; rest != 0)
-        subtractFromStackPointer(assembler, rest);
+    subtractFromStackPointer(assembler, bytes, recording);
 }
 
 namespace

@@ -61,7 +61,7 @@ using isoline::compiler::arm64::OsHardeningRow;
 using isoline::compiler::arm64::OsHardeningTable;
 using isoline::compiler::arm64::patternOf;
 using isoline::compiler::arm64::placementOf;
-using isoline::compiler::arm64::ReturnAddressSigning;
+using isoline::compiler::ReturnAddressSigning;
 using isoline::compiler::arm64::verifyLandingPads;
 using isoline::compiler::machine::Architecture;
 using isoline::compiler::machine::OperatingSystemAbi;

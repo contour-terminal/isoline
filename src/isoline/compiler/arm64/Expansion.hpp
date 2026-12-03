@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/arm64/BranchLayout.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Immediates.hpp>
@@ -81,6 +82,18 @@ class IAssembler
     /// bound here or before).
     virtual void tableEntryTo(machine::BlockId block, LocalLabel anchor) = 0;
 
+    /// Opens a frame description here (machine::CodeBuffer::recordFrame()); an assembler that writes no
+    /// buffer records nothing.
+    /// @param signing Whether the frame signs its return address.
+    virtual void recordFrame(ReturnAddressSigning signing) = 0;
+
+    /// Records the prologue instruction just emitted (machine::CodeBuffer::recordUnwind()); an assembler
+    /// that writes no buffer records nothing.
+    /// @param operation What the instruction does to the frame.
+    /// @param registerNumber The register it saves or establishes (0 for an allocation).
+    /// @param size Its bytes: the allocation, the frame pointer's offset or the save's.
+    virtual void recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size) = 0;
+
   protected:
     IAssembler() = default;
     IAssembler(IAssembler const&) = default;
@@ -106,6 +119,8 @@ class SizingAssembler final: public IAssembler
     void bindBlock(machine::BlockId block) override;
     [[nodiscard]] uint64_t offset() const noexcept override { return _offset; }
     void tableEntryTo(machine::BlockId block, LocalLabel anchor) override;
+    void recordFrame(ReturnAddressSigning signing) override;
+    void recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size) override;
 
   private:
     uint64_t _offset = 0;
@@ -144,6 +159,8 @@ class BufferAssembler final: public IAssembler
     void bindBlock(machine::BlockId block) override;
     [[nodiscard]] uint64_t offset() const noexcept override;
     void tableEntryTo(machine::BlockId block, LocalLabel anchor) override;
+    void recordFrame(ReturnAddressSigning signing) override;
+    void recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size) override;
 
     /// The buffer offset of every label this assembler bound, block and local alike, in binding order: where
     /// a direct branch into its code may land (verifyEmittedHardening()).
@@ -251,9 +268,21 @@ void expandConstant(IAssembler& assembler,
 /// slot-to-slot copy through x17.
 void expandMove(IAssembler& assembler, machine::Move const& move);
 
-/// Moves sp down by @p bytes (Require: a multiple of 16): one sub, or past ProbePageBytes a page at a time,
-/// storing to each, counted in x17.
-void allocateStack(IAssembler& assembler, uint64_t bytes, std::pmr::memory_resource& memory);
+/// Whether an emitter records the prologue instructions it emits (IAssembler::recordUnwind()): a frame's
+/// prologue does, code that moves sp within a frame already described does not.
+enum class UnwindRecording : uint8_t
+{
+    Omitted,  ///< Nothing is recorded.
+    Recorded, ///< Every instruction that moves sp or saves a register is.
+};
+
+/// Moves sp down by @p bytes (Require: a multiple of 16): past ProbePageBytes the pages below sp are touched
+/// first, top down, x16 walking and x17 counting; then sp moves in at most two subs, each recorded as
+/// @p recording asks.
+void allocateStack(IAssembler& assembler,
+                   uint64_t bytes,
+                   std::pmr::memory_resource& memory,
+                   UnwindRecording recording);
 
 /// Expands the pseudo-instructions that need the frame, the module's labels or out-of-line paths: the
 /// frame's, the poll's, the calls', the traps' and the switch's (Lowering.hpp's FunctionLowering). The
@@ -362,6 +391,8 @@ class FarBranchAssembler final: public IAssembler
     void bindBlock(machine::BlockId block) override;
     [[nodiscard]] uint64_t offset() const noexcept override;
     void tableEntryTo(machine::BlockId block, LocalLabel anchor) override;
+    void recordFrame(ReturnAddressSigning signing) override;
+    void recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size) override;
 
     /// The far branches emitted so far.
     [[nodiscard]] uint32_t farBranches() const noexcept { return _farBranches; }

@@ -85,9 +85,12 @@ namespace
         return MemoryOperand { .base = RegisterName::of(physical(base)), .displacement = displacement };
     }
 
-    [[nodiscard]] MachineOperand stateAt(ExecutionStateField field) noexcept
+    /// The bytes of one instruction.
+    constexpr auto InstructionBytes = int64_t { 4 };
+
+    [[nodiscard]] MachineOperand stateAt(ExecutionStateField field, int64_t within = 0) noexcept
     {
-        return at(ExecutionStateRegister, static_cast<int64_t>(layoutOf(field).offset));
+        return at(ExecutionStateRegister, static_cast<int64_t>(layoutOf(field).offset) + within);
     }
 
     void emit(IAssembler& assembler, Mnemonic mnemonic, std::initializer_list<MachineOperand> operands)
@@ -139,14 +142,16 @@ namespace
     {
         EnterCallTarget,         ///< The OS row's call-target placement: bti c, paciasp, or nothing.
         Synchronize,             ///< isb: the context-synchronizing event after acquiring code (F5).
-        PushFrameRecord,         ///< stp x29, x30, [sp, #-frame]!
-        SetFramePointer,         ///< mov x29, sp.
+        PushFrameRecord,         ///< stp x29, x30, [sp, #-frame]!.
         SaveRegisters,           ///< The host's callee-saved registers, in pairs.
+        SetFramePointer,         ///< mov x29, sp: after the saves, as a function's (setFramePointer()).
         AllocateShadowStackSlot, ///< sub sp, sp, #16: the saved shadow-stack pointer's slot.
         SaveShadowStackPointer,  ///< The row's save: gcspr_el0, or 0 where GCS is off, into [sp].
         SetPinnedRegisters,      ///< x28 and x27 from x0 and x1.
         RecordEntryStackPointer, ///< sp to ExecutionState::entryStackPointer, through x16.
+        RecordFaultResume,       ///< adr x16 of the call's return site, to ExecutionState::faultResume.
         CallAdapter,             ///< blr x2, the function in x3 and the cells in x4.
+        LeaveOnPending,          ///< The return site: to the trap exit when a trap is pending.
         Returned,                ///< w0 = EntryStatus::Returned.
         ResetStackPointer,       ///< sp from ExecutionState::entryStackPointer, through x16.
         UnwindShadowStack,       ///< The row's unwind: gcspopm back to the slot's pointer.
@@ -163,13 +168,15 @@ namespace
         TrampolineStep::EnterCallTarget,
         TrampolineStep::Synchronize,
         TrampolineStep::PushFrameRecord,
-        TrampolineStep::SetFramePointer,
         TrampolineStep::SaveRegisters,
+        TrampolineStep::SetFramePointer,
         TrampolineStep::AllocateShadowStackSlot,
         TrampolineStep::SaveShadowStackPointer,
         TrampolineStep::SetPinnedRegisters,
         TrampolineStep::RecordEntryStackPointer,
+        TrampolineStep::RecordFaultResume,
         TrampolineStep::CallAdapter,
+        TrampolineStep::LeaveOnPending,
         TrampolineStep::Returned,
     });
 
@@ -205,9 +212,11 @@ namespace
         return placed;
     }
 
-    /// Emits @p step of a trampoline of frame @p frame saving @p saves, hardened as @p hardening asks.
+    /// Emits @p step of a trampoline of frame @p frame saving @p saves, hardened as @p hardening asks, whose
+    /// trap exit is @p trapExit.
     void emitStep(IAssembler& assembler,
                   TrampolineStep step,
+                  LocalLabel trapExit,
                   int64_t frame,
                   std::span<SavedRegister const> saves,
                   OsHardeningRow const& hardening,
@@ -215,23 +224,19 @@ namespace
     {
         switch (step)
         {
-            case TrampolineStep::EnterCallTarget:
-                placeHardening(assembler, hardening, HardeningSite::CallTarget);
-                return;
+            case TrampolineStep::EnterCallTarget: enterCallTarget(assembler, hardening); return;
             case TrampolineStep::Synchronize: emit(assembler, Mnemonic::Isb, {}); return;
             case TrampolineStep::PushFrameRecord:
-                emit(assembler,
-                     Mnemonic::StpXPreIndex,
-                     { reg(GeneralRegister::FramePointer),
-                       reg(GeneralRegister::LinkRegister),
-                       at(GeneralRegister::StackPointer, -frame) });
-                return;
-            case TrampolineStep::SetFramePointer:
-                moveStack(assembler, GeneralRegister::FramePointer, GeneralRegister::StackPointer);
+                pushFrameRecord(assembler, static_cast<uint64_t>(frame));
                 return;
             case TrampolineStep::SaveRegisters:
-                transferSaves(assembler, saves, GeneralRegister::StackPointer, SaveTransfer::Save);
+                transferSaves(assembler,
+                              saves,
+                              GeneralRegister::StackPointer,
+                              SaveTransfer::Save,
+                              UnwindRecording::Recorded);
                 return;
+            case TrampolineStep::SetFramePointer: setFramePointer(assembler); return;
             case TrampolineStep::AllocateShadowStackSlot:
                 emit(assembler,
                      Mnemonic::SubImmediateX,
@@ -239,6 +244,8 @@ namespace
                        reg(GeneralRegister::StackPointer),
                        immediate(ShadowStackSlotBytes),
                        immediate(0) });
+                assembler.recordUnwind(
+                    UnwindOperation::AllocateStack, 0, static_cast<uint32_t>(ShadowStackSlotBytes));
                 return;
             case TrampolineStep::SaveShadowStackPointer: assembler.emitCode(ShadowStack.saveCode); return;
             case TrampolineStep::UnwindShadowStack: assembler.emitCode(ShadowStack.unwindCode); return;
@@ -260,8 +267,33 @@ namespace
                      Mnemonic::StrX,
                      { reg(FirstScratch), stateAt(ExecutionStateField::EntryStackPointer) });
                 return;
+            case TrampolineStep::RecordFaultResume:
+                // Where a fault at a site resumes (ExecutionState::faultResume): the call's return site,
+                // three instructions on (this adr, the store, the blr), which the shadow stack holds while
+                // generated code runs.
+                emit(assembler, Mnemonic::Adr, { reg(FirstScratch), immediate(3 * InstructionBytes) });
+                emit(assembler,
+                     Mnemonic::StrX,
+                     { reg(FirstScratch), stateAt(ExecutionStateField::FaultResume) });
+                return;
             case TrampolineStep::CallAdapter:
                 emit(assembler, Mnemonic::Blr, { reg(GeneralRegister::X2) });
+                return;
+            case TrampolineStep::LeaveOnPending: {
+                // The return site: a normal return, or a fault resumed here with a trap pending (the fault
+                // handler wrote it before resuming; nothing else is pending on a return, which every entry
+                // begins with none), which leaves through the trap exit. x28 is pinned, so it still points at
+                // the state either way.
+                static_assert(std::to_underlying(PendingKind::None) == 0);
+                emit(assembler,
+                     Mnemonic::LdrB,
+                     { reg(FirstScratch),
+                       stateAt(ExecutionStateField::Pending,
+                               static_cast<int64_t>(layoutOf(PendingAbruptField::Kind).offset)) });
+                auto const pending =
+                    std::to_array({ reg(FirstScratch), MachineOperand { machine::LabelOperand {} } });
+                assembler.branchTo(Mnemonic::CbnzW, pending, trapExit);
+            }
                 return;
             case TrampolineStep::Returned:
                 expandConstant(assembler,
@@ -284,7 +316,11 @@ namespace
                                memory);
                 return;
             case TrampolineStep::RestoreRegisters:
-                transferSaves(assembler, saves, GeneralRegister::StackPointer, SaveTransfer::Restore);
+                transferSaves(assembler,
+                              saves,
+                              GeneralRegister::StackPointer,
+                              SaveTransfer::Restore,
+                              UnwindRecording::Omitted);
                 return;
             case TrampolineStep::PopFrameRecord:
                 emit(assembler,
@@ -368,16 +404,17 @@ void Arm64Target::emitEntryTrampoline(machine::CodeBuffer& buffer, machine::Code
     auto const frame = trampolineFrameBytes(hostSaves);
     auto const& hardening = hardeningFor(_description.abi);
     for (auto const step: TrampolineEntryRows)
-        emitStep(assembler, step, frame, saves, hardening, memory);
+        emitStep(assembler, step, localOf(trapExit), frame, saves, hardening, memory);
     auto const restore = assembler.label();
     assembler.bind(restore);
     for (auto const step: TrampolineReturnRows)
-        emitStep(assembler, step, frame, saves, hardening, memory);
+        emitStep(assembler, step, localOf(trapExit), frame, saves, hardening, memory);
     assembler.bind(localOf(trapExit));
     for (auto const step: TrapExitRows)
-        emitStep(assembler, step, frame, saves, hardening, memory);
+        emitStep(assembler, step, localOf(trapExit), frame, saves, hardening, memory);
     auto const jump = std::to_array({ MachineOperand { machine::LabelOperand {} } });
     assembler.branchTo(Mnemonic::B, jump, restore);
+    buffer.closeFrame();
     verifyFixedHardening(
         buffer, start, IndirectTarget::Trampoline, assembler.boundOffsets(), _hardening, memory);
 }
@@ -392,15 +429,11 @@ void Arm64Target::emitEntryAdapter(binary::FuncType const& type, machine::CodeBu
     auto const hidden = assignment.arguments.locations.size() - layout.parameters.size();
     auto const& hardening = hardeningFor(_description.abi);
     // The trampoline's blr lands here; a signed frame signs against the trampoline's sp.
-    placeHardening(assembler, hardening, HardeningSite::CallTarget);
-    emit(assembler,
-         Mnemonic::StpXPreIndex,
-         { reg(GeneralRegister::FramePointer),
-           reg(GeneralRegister::LinkRegister),
-           at(GeneralRegister::StackPointer, -static_cast<int64_t>(FrameRecordBytes)) });
-    moveStack(assembler, GeneralRegister::FramePointer, GeneralRegister::StackPointer);
+    enterCallTarget(assembler, hardening);
+    pushFrameRecord(assembler, FrameRecordBytes);
+    setFramePointer(assembler);
     // The probe loop counts in x17, no input of the adapter's.
-    allocateStack(assembler, static_cast<uint64_t>(layout.frameBytes), memory);
+    allocateStack(assembler, static_cast<uint64_t>(layout.frameBytes), memory, UnwindRecording::Recorded);
     transferSlot(assembler, physical(AdapterValues), layout.valuesSlot, SaveTransfer::Save);
     transferSlot(assembler, physical(AdapterFunction), layout.functionSlot, SaveTransfer::Save);
     moveGeneral(assembler, Cells, AdapterValues);
@@ -491,6 +524,7 @@ void Arm64Target::emitEntryAdapter(binary::FuncType const& type, machine::CodeBu
            at(GeneralRegister::StackPointer, static_cast<int64_t>(FrameRecordBytes)) });
     placeHardening(assembler, hardening, HardeningSite::BeforeReturn);
     emit(assembler, Mnemonic::Ret, {});
+    buffer.closeFrame();
     verifyFixedHardening(
         buffer, start, IndirectTarget::EntryAdapter, assembler.boundOffsets(), _hardening, memory);
 }

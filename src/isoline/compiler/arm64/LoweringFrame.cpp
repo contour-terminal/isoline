@@ -10,6 +10,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -159,6 +160,8 @@ namespace
         Mnemonic pairLoad;           ///< ldp.
         Mnemonic store;              ///< str, scaled.
         Mnemonic load;               ///< ldr, scaled.
+        UnwindOperation pairSaved;   ///< What a prologue's stp records.
+        UnwindOperation saved;       ///< What a prologue's str records.
     };
 
     constexpr auto SaveFormTable = std::to_array<SaveForms>({
@@ -166,12 +169,16 @@ namespace
           .pairStore = Mnemonic::StpX,
           .pairLoad = Mnemonic::LdpX,
           .store = Mnemonic::StrX,
-          .load = Mnemonic::LdrX },
+          .load = Mnemonic::LdrX,
+          .pairSaved = UnwindOperation::SaveRegisterPair,
+          .saved = UnwindOperation::SaveRegister },
         { .registerClass = RegisterClass::Float,
           .pairStore = Mnemonic::StpD,
           .pairLoad = Mnemonic::LdpD,
           .store = Mnemonic::StrD,
-          .load = Mnemonic::LdrD },
+          .load = Mnemonic::LdrD,
+          .pairSaved = UnwindOperation::SaveFloatPair,
+          .saved = UnwindOperation::SaveFloat },
     });
 
     [[nodiscard]] SaveForms const& saveFormsOf(RegisterClass registerClass)
@@ -251,8 +258,11 @@ Type typeOf(binary::ValueType const& type) noexcept
 void transferSaves(IAssembler& assembler,
                    std::span<SavedRegister const> saves,
                    GeneralRegister base,
-                   SaveTransfer transfer)
+                   SaveTransfer transfer,
+                   UnwindRecording recording)
 {
+    Require(recording == UnwindRecording::Omitted
+            || (base == GeneralRegister::StackPointer && transfer == SaveTransfer::Save));
     auto index = std::size_t { 0 };
     while (index < saves.size())
     {
@@ -260,19 +270,21 @@ void transferSaves(IAssembler& assembler,
         auto const& forms = saveFormsOf(first.reg.registerClass);
         auto const paired = index + 1 < saves.size()
                             && saves[index + 1].reg.registerClass == first.reg.registerClass
+                            && saves[index + 1].reg.number == first.reg.number + 1
                             && saves[index + 1].offset == first.offset + WordBytes;
         if (paired)
-        {
             emit(assembler,
                  transfer == SaveTransfer::Save ? forms.pairStore : forms.pairLoad,
                  { operandOf(first.reg), operandOf(saves[index + 1].reg), at(base, first.offset) });
-            index += 2;
-            continue;
-        }
-        emit(assembler,
-             transfer == SaveTransfer::Save ? forms.store : forms.load,
-             { operandOf(first.reg), at(base, first.offset) });
-        ++index;
+        else
+            emit(assembler,
+                 transfer == SaveTransfer::Save ? forms.store : forms.load,
+                 { operandOf(first.reg), at(base, first.offset) });
+        if (recording == UnwindRecording::Recorded)
+            assembler.recordUnwind(paired ? forms.pairSaved : forms.saved,
+                                   first.reg.number,
+                                   static_cast<uint32_t>(first.offset));
+        index += paired ? 2 : 1;
     }
 }
 
@@ -471,6 +483,34 @@ void placeHardening(IAssembler& assembler, OsHardeningRow const& row, HardeningS
         emit(assembler, *form, {});
 }
 
+void enterCallTarget(IAssembler& assembler, OsHardeningRow const& row)
+{
+    assembler.recordFrame(row.signing);
+    placeHardening(assembler, row, HardeningSite::CallTarget);
+    if (row.signing != ReturnAddressSigning::None)
+        assembler.recordUnwind(UnwindOperation::SignReturnAddress, 0, 0);
+}
+
+void pushFrameRecord(IAssembler& assembler, uint64_t bytes)
+{
+    Require(bytes % 16 == 0 && bytes <= 512);
+    emit(assembler,
+         Mnemonic::StpXPreIndex,
+         { reg(GeneralRegister::FramePointer),
+           reg(GeneralRegister::LinkRegister),
+           at(GeneralRegister::StackPointer, -static_cast<int64_t>(bytes)) });
+    assembler.recordUnwind(UnwindOperation::SaveFramePointerPair,
+                           std::to_underlying(GeneralRegister::FramePointer),
+                           static_cast<uint32_t>(bytes));
+}
+
+void setFramePointer(IAssembler& assembler)
+{
+    moveStack(assembler, GeneralRegister::FramePointer, GeneralRegister::StackPointer);
+    assembler.recordUnwind(
+        UnwindOperation::SetFramePointer, std::to_underlying(GeneralRegister::FramePointer), 0);
+}
+
 void FunctionLowering::enterBlock(IAssembler& assembler, machine::BlockId block)
 {
     if (_blockEntries[std::to_underlying(block)] == BlockEntry::JumpTableTarget)
@@ -515,8 +555,9 @@ void FunctionLowering::prologue(IAssembler& assembler)
     _deferred.clear();
     _pendingExit.reset();
     // The function's first instruction: the blr that reaches it lands here, and a signed frame signs its
-    // return address against the caller's sp, before anything moves it.
-    placeHardening(assembler, _hardening, HardeningSite::CallTarget);
+    // return address against the caller's sp, before anything moves it. The function's range starts here;
+    // the checks before the frame record are prologue instructions that leave the frame alone.
+    enterCallTarget(assembler, _hardening);
     auto const instructions = _function->instructions(machine::BlockId { 0 });
     if (!instructions.empty() && _function->instruction(instructions[0]).opcode == opcodeOf(Pseudo::Entry))
     {
@@ -625,22 +666,28 @@ void FunctionLowering::nativeStackCheck(IAssembler& assembler)
 
 void FunctionLowering::buildFrame(IAssembler& assembler)
 {
-    // The canonical prologue: the frame record pushed with the save area, x29 at it, every save inside the
-    // area (an odd last one alone), then the body.
-    emit(assembler,
-         Mnemonic::StpXPreIndex,
-         { reg(GeneralRegister::FramePointer),
-           reg(GeneralRegister::LinkRegister),
-           at(GeneralRegister::StackPointer, -static_cast<int64_t>(_shape.saveAreaBytes)) });
-    moveStack(assembler, GeneralRegister::FramePointer, GeneralRegister::StackPointer);
-    transferSaves(assembler, _shape.saves, GeneralRegister::StackPointer, SaveTransfer::Save);
-    allocateStack(assembler, _shape.bodyBytes, *_memory);
+    // The canonical prologue: the frame record pushed with the save area, every save inside the area (an
+    // odd last one alone), x29 at the record, then the body. x29 is set after the saves so that Windows,
+    // which undoes the codes in reverse, moves sp back to x29 (set_fp) before it reads a save: sp may stand
+    // anywhere below the body then (a poll's slow path keeps registers below it).
+    pushFrameRecord(assembler, _shape.saveAreaBytes);
+    transferSaves(assembler,
+                  _shape.saves,
+                  GeneralRegister::StackPointer,
+                  SaveTransfer::Save,
+                  UnwindRecording::Recorded);
+    setFramePointer(assembler);
+    allocateStack(assembler, _shape.bodyBytes, *_memory, UnwindRecording::Recorded);
 }
 
 void FunctionLowering::leaveFrame(IAssembler& assembler)
 {
     moveStack(assembler, GeneralRegister::StackPointer, GeneralRegister::FramePointer);
-    transferSaves(assembler, _shape.saves, GeneralRegister::StackPointer, SaveTransfer::Restore);
+    transferSaves(assembler,
+                  _shape.saves,
+                  GeneralRegister::StackPointer,
+                  SaveTransfer::Restore,
+                  UnwindRecording::Omitted);
     emit(assembler,
          Mnemonic::LdpXPostIndex,
          { reg(GeneralRegister::FramePointer),
@@ -703,10 +750,12 @@ void FunctionLowering::pollSlowPath(IAssembler& assembler, OutOfLinePath const& 
     assembler.bind(path.label);
     if (path.reg)
         emit(assembler, Mnemonic::StrX, { operandOf(*path.reg), stateAt(ExecutionStateField::StepsLeft) });
-    allocateStack(assembler, bytes, *_memory);
-    transferSaves(assembler, saves, GeneralRegister::StackPointer, SaveTransfer::Save);
+    allocateStack(assembler, bytes, *_memory, UnwindRecording::Omitted);
+    transferSaves(
+        assembler, saves, GeneralRegister::StackPointer, SaveTransfer::Save, UnwindRecording::Omitted);
     callStubNow(assembler, RuntimeStub::PollSlow, site, pendingExit(assembler), *_memory);
-    transferSaves(assembler, saves, GeneralRegister::StackPointer, SaveTransfer::Restore);
+    transferSaves(
+        assembler, saves, GeneralRegister::StackPointer, SaveTransfer::Restore, UnwindRecording::Omitted);
     emit(assembler,
          Mnemonic::AddImmediateX,
          { reg(GeneralRegister::StackPointer),
@@ -732,19 +781,18 @@ void FunctionLowering::entrySlowPath(IAssembler& assembler, OutOfLinePath const&
                                         .offset = static_cast<int64_t>(FrameRecordBytes)
                                                   + (WordBytes * static_cast<int64_t>(index)) });
     assembler.bind(path.label);
-    emit(assembler,
-         Mnemonic::StpXPreIndex,
-         { reg(GeneralRegister::FramePointer),
-           reg(GeneralRegister::LinkRegister),
-           at(GeneralRegister::StackPointer, -bytes) });
-    moveStack(assembler, GeneralRegister::FramePointer, GeneralRegister::StackPointer);
-    transferSaves(assembler, saves, GeneralRegister::StackPointer, SaveTransfer::Save);
+    pushFrameRecord(assembler, static_cast<uint64_t>(bytes));
+    setFramePointer(assembler);
+    // The arguments are volatile: no unwinder restores them, so their saves are no prologue records.
+    transferSaves(
+        assembler, saves, GeneralRegister::StackPointer, SaveTransfer::Save, UnwindRecording::Omitted);
     callStubNow(assembler,
                 RuntimeStub::PollSlow,
                 static_cast<int64_t>(std::to_underlying(runtime::PollSite::FunctionEntry)),
                 pendingExit(assembler),
                 *_memory);
-    transferSaves(assembler, saves, GeneralRegister::StackPointer, SaveTransfer::Restore);
+    transferSaves(
+        assembler, saves, GeneralRegister::StackPointer, SaveTransfer::Restore, UnwindRecording::Omitted);
     emit(assembler,
          Mnemonic::LdpXPostIndex,
          { reg(GeneralRegister::FramePointer),
@@ -1038,7 +1086,7 @@ void FunctionLowering::finish(IAssembler& assembler)
                 trapSite(assembler, path.code, path.reg, path.countdown);
                 break;
             case OutOfLinePath::Kind::PollSlow: pollSlowPath(assembler, path); break;
-            case OutOfLinePath::Kind::EntryPoll: entrySlowPath(assembler, path); break;
+            case OutOfLinePath::Kind::EntryPoll: break; // last, in a range of its own
             case OutOfLinePath::Kind::HostCall: hostCallPath(assembler, path); break;
         }
     }
@@ -1048,11 +1096,23 @@ void FunctionLowering::finish(IAssembler& assembler)
         assembler.bind(site.label);
         trapSite(assembler, site.code, std::nullopt, site.countdown);
     }
+    auto const entryPoll = std::ranges::find(_deferred, OutOfLinePath::Kind::EntryPoll, &OutOfLinePath::kind);
+    if (entryPoll != _deferred.end())
+        std::ignore = pendingExit(assembler); // the slow path leaves through it, emitted before it
     if (_pendingExit)
     {
         assembler.bind(*_pendingExit);
         branch(assembler, Mnemonic::B, { label() }, localOf(_labels->trapExit));
     }
+    if (entryPoll == _deferred.end())
+        return;
+    // The FunctionEntry poll's slow path runs before the function's frame is built, under a frame record of
+    // its own, which only its own description can say (the function's would restore registers not yet
+    // saved). Last, so that the function's range ends where it starts; left open, so that whatever follows
+    // before the next frame lies in a range too. It signs nothing itself: the lr it saves is the one the
+    // function's entry signed, and no OS row that signs registers a table (OsHardeningTable).
+    assembler.recordFrame(ReturnAddressSigning::None);
+    entrySlowPath(assembler, *entryPoll);
 }
 
 BodyExtent emitFunction(machine::MachineFunction const& function,
