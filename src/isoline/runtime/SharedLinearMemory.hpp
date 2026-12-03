@@ -15,6 +15,7 @@
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/WaiterTable.hpp>
 
 namespace isoline::runtime
 {
@@ -198,6 +199,11 @@ class SharedLinearMemory
     /// @param source The bytes.
     void write(uint64_t offset, std::span<std::byte const> source) noexcept;
 
+    /// Its wait queues (D7), which every store sharing it and the host wait and notify through; const, as a
+    /// wait or a notify changes no byte and no length.
+    /// @return Them.
+    [[nodiscard]] WaiterTable& waiters() const noexcept { return _waiters; }
+
   private:
     binary::MemoryType _type;
     SharedBoundsStrategy _strategy;
@@ -208,6 +214,8 @@ class SharedLinearMemory
     std::byte* _base;              ///< _reservation's base, kept so that base() is a plain load.
     std::mutex _growth;            ///< Serializes grow(): the commit and the length's publication.
     std::atomic<uint64_t> _length; ///< The bytes committed and published (length()).
+    /// Its wait queues over _base: mutable, as they are synchronized state of their own, like a lock.
+    mutable WaiterTable _waiters;
 };
 
 } // namespace isoline::runtime

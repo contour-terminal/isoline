@@ -141,6 +141,16 @@ if(WIN32)
 else()
     set(isolineSharedMemoryReservation runtime/SharedMemoryReservationPosix.cpp)
 endif()
+# The park-wake rows a wait parks on so that an interrupt ends it at once (runtime/Waiting.hpp's ParkWakeTable,
+# D7): the futex, the eventfd and the pipe on Linux, the pipe on every other POSIX system, none on Windows,
+# whose waits park in slices.
+if(WIN32)
+    set(isolineParkWakeRows runtime/WaitingWindows.cpp)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(isolineParkWakeRows runtime/WaitingLinux.cpp runtime/WaitingPosix.cpp)
+else()
+    set(isolineParkWakeRows runtime/WaitingOtherPosix.cpp runtime/WaitingPosix.cpp)
+endif()
 add_library(isoline::core ALIAS isoline_core)
 
 # isoline_identity (isoline::identity, P8 D1): the complete, standard-library-only EngineIdentity, the one
@@ -464,6 +474,7 @@ target_sources(isoline_core
         reference/Simd.cpp
         ${isolineFloatControl}
         ${isolineSharedMemoryReservation}
+        ${isolineParkWakeRows}
         runtime/AtomicAccess.cpp
         runtime/ConstantExpression.cpp
         runtime/CountingArena.cpp
@@ -480,6 +491,8 @@ target_sources(isoline_core
         runtime/SharedLinearMemory.cpp
         runtime/Store.cpp
         runtime/ValueCheck.cpp
+        runtime/WaiterTable.cpp
+        runtime/Waiting.cpp
         runtime/ValueWords.cpp
         validate/Subtyping.cpp
         validate/TypeMatching.cpp
@@ -495,6 +508,7 @@ target_sources(isoline_core
             api/ExecutionEngines.hpp
             api/Extern.hpp
             api/Imports.hpp
+            api/InterruptWake.hpp
             api/Module.hpp
             api/RunnableHere.hpp
             api/Store.hpp
@@ -554,6 +568,10 @@ target_sources(isoline_core
             runtime/ValueCheck.hpp
             runtime/ValueCheckTables.hpp
             runtime/ValueWords.hpp
+            runtime/WaiterTable.hpp
+            runtime/Waiting.hpp
+            runtime/WaitingLinux.hpp
+            runtime/WaitingPosix.hpp
             validate/Subtyping.hpp
             validate/TypeMatching.hpp
             validate/ValidatedModule.hpp
@@ -929,6 +947,7 @@ if(ISOLINE_TESTING)
         "PlatformCodeMemory"
         "PlatformTable"
         "PollGate"
+        "PollSiteTable"
         "PolledGrowth"
         "Precompiled"
         "PrecompiledPlacement"
@@ -988,6 +1007,8 @@ if(ISOLINE_TESTING)
         "Version"
         "VirtualMemory"
         "Views"
+        "Wait"
+        "WaiterTable"
         "WindowsUnwind")
     # The cases of an area that run an entry each, side by side, as the compiler's hostile cases do: a row is
     # the area, the case's name past the area's dot, the entry's TIMEOUT in seconds, and, for a case that

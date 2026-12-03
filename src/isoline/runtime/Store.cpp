@@ -29,6 +29,8 @@
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/ValueCheck.hpp>
+#include <isoline/runtime/WaiterTable.hpp>
+#include <isoline/runtime/Waiting.hpp>
 
 namespace isoline::runtime
 {
@@ -187,6 +189,14 @@ namespace
         return static_cast<uint32_t>(instances.size() - 1);
     }
 
+    /// @p environment, which a store parks through and takes its interrupter's wake from.
+    /// Precondition (checked): it is not null.
+    [[nodiscard]] IWaitEnvironment* checkedWaitEnvironment(IWaitEnvironment* environment) noexcept
+    {
+        ISOLINE_PRECONDITION(environment != nullptr);
+        return environment;
+    }
+
     /// @p memory's bytes as generated code reads them. Precondition (checked): @p memory is not null.
     [[nodiscard]] MemoryView viewOf(ILinearMemory* memory) noexcept
     {
@@ -265,7 +275,9 @@ Store::Store(StoreLimits limits, StoreServices services):
     _sharedMemoryOptions { services.sharedMemoryOptions },
     _pollObserver { services.pollObserver },
     _roundingMode { services.roundingMode },
-    _interrupter { std::make_shared<Interrupter>() },
+    _waitEnvironment { checkedWaitEnvironment(services.waitEnvironment) },
+    _waitPolicy { services.waitPolicy },
+    _interrupter { std::make_shared<Interrupter>(_waitEnvironment->interruptWake()) },
     _interrupt { _interrupter.get() },
     _limits { limits },
     _growthRecord {},
@@ -273,6 +285,22 @@ Store::Store(StoreLimits limits, StoreServices services):
 {
     Require(_roundingMode != nullptr && _sharedAllocator != nullptr);
     Require(!services.guardPageLayout.has_value() || isWellFormed(*services.guardPageLayout));
+}
+
+std::expected<WaitOutcome, Trap> Store::atomicWait(SharedLinearMemory const& memory,
+                                                   uint64_t address,
+                                                   ExpectedValue expected,
+                                                   int64_t timeoutNanoseconds) const noexcept
+{
+    if (_waitPolicy == WaitPolicy::Trap)
+        return trap(TrapCode::WaitNotAllowed);
+    return memory.waiters().wait(address,
+                                 expected,
+                                 timeoutNanoseconds,
+                                 WaitContext { .waiter = _waitEnvironment->waiter(),
+                                               .clock = _waitEnvironment->clock(),
+                                               .interrupter = *_interrupt,
+                                               .maxWaiters = memory.options().maxWaiters });
 }
 
 TypeId Store::internType(binary::FuncType type)
