@@ -547,7 +547,6 @@ namespace
         /// Copies an active data segment's @p source into shared @p memory from @p offset on, in relaxed
         /// steps, as memory.init does there (copySegmentToShared()); its bounds checked against one load of
         /// the length, as instantiation's bounds checks are atomic.
-        // uncovered-begin(shared-data-segment)
         [[nodiscard]] std::expected<void, Trap> copyToShared(SharedLinearMemory& memory,
                                                              std::span<std::byte const> source,
                                                              uint64_t offset)
@@ -561,7 +560,6 @@ namespace
                                        TrapCode::OutOfBoundsMemoryAccess,
                                        granulePoll());
         }
-        // uncovered-end(shared-data-segment)
 
         /// Copies each active data segment into its memory, as memory.init then data.drop. Traps at
         /// the first segment out of the memory's bounds.

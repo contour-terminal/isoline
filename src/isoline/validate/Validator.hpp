@@ -77,16 +77,20 @@ enum class BodyOrder : uint8_t
     Last,
 };
 
-/// validateModule, checking the bodies where @p order says.
+/// validateModule, refusing the proposals of @p unrunnable once the module is typed in full
+/// (ValidationErrorCode::UnsupportedProposal) instead of UnrunnableProposals: how a module is validated for
+/// an engine that runs some proposals other engines do not yet (api::Engine::load()).
 /// @param module The decoded module.
 /// @param features The proposals whose typing rules apply; those decodeModule accepted.
 /// @param limits The implementation limits; the validator enforces maxOperandsPerInstruction.
 /// @param order Where the bodies are checked.
+/// @param unrunnable The proposals the engine does not run; a subset of UnrunnableProposals.
 /// @return As validateModule.
 [[nodiscard]] std::expected<ModuleShape, ValidationError> validateModule(binary::Module const& module,
                                                                          FeatureSet const& features,
                                                                          binary::DecodeLimits const& limits,
-                                                                         BodyOrder order);
+                                                                         BodyOrder order,
+                                                                         FeatureSet unrunnable);
 
 /// Watches the work validation does, for a test or a profiler to bound it: never consulted for what is
 /// valid. A seam of the validator for its tests, not part of the embedding API.

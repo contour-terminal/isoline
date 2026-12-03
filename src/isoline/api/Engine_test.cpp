@@ -1041,13 +1041,22 @@ TEST_CASE("Engine.identityCoversCompileConfig")
 
 TEST_CASE("Engine.threadsInstructionsAreRefusedNotRun")
 {
-    // Through the public API, on every engine: a module using any threads instruction, the fence included,
-    // is refused at load with a validation error, never handed to an engine that cannot run it.
+    // Through the public API, on every engine that does not run threads yet (its row's unrunnable): a module
+    // using any threads instruction, the fence included, is refused at load with a validation error, never
+    // handed to an engine that cannot run it. The reference interpreter runs them, so it loads each.
     using isoline::binary::OpcodeTable;
     using isoline::binary::testing::fixtureOf;
     using isoline::binary::testing::isThreadsRow;
     using isoline::binary::testing::moduleOf;
-    for (auto const engineKind: { ExecutionEngine::Reference, ExecutionEngine::Interpreter })
+    auto const reference =
+        Engine { EngineConfig { .features = FeatureSet::all(), .engine = ExecutionEngine::Reference } };
+    for (auto const& row: OpcodeTable)
+        if (isThreadsRow(row.opcode))
+        {
+            INFO(row.text);
+            CHECK(reference.load(moduleOf(fixtureOf(row)).build()).has_value());
+        }
+    for (auto const engineKind: { ExecutionEngine::Interpreter })
     {
         auto const engine = Engine { EngineConfig { .features = FeatureSet::all(), .engine = engineKind } };
         for (auto const& row: OpcodeTable)
@@ -1069,9 +1078,9 @@ TEST_CASE("Engine.threadsInstructionsAreRefusedNotRun")
 
 TEST_CASE("Engine.sharedMemoryIsRefusedNotInstantiated")
 {
-    // (memory 1 1 shared), defined or imported, decodes under all(); load refuses it on every engine with a
-    // validation error naming threads, so it never reaches the store, whose addMemory requires an unshared
-    // memory.
+    // (memory 1 1 shared), defined or imported, decodes under all(); load refuses it on every engine that
+    // does not run threads yet with a validation error naming threads, so it never reaches a store it cannot
+    // run. The reference interpreter loads both.
     using isoline::binary::MemoryType;
     using isoline::binary::Sharing;
     using isoline::binary::testing::ModuleBuilder;
@@ -1080,7 +1089,11 @@ TEST_CASE("Engine.sharedMemoryIsRefusedNotInstantiated")
     defined.memory(shared);
     auto imported = ModuleBuilder {};
     imported.importMemory("host", "memory", shared);
-    for (auto const engineKind: { ExecutionEngine::Reference, ExecutionEngine::Interpreter })
+    auto const reference =
+        Engine { EngineConfig { .features = FeatureSet::all(), .engine = ExecutionEngine::Reference } };
+    CHECK(reference.load(defined.build()).has_value());
+    CHECK(reference.load(imported.build()).has_value());
+    for (auto const engineKind: { ExecutionEngine::Interpreter })
         for (auto const* builder: { &defined, &imported })
         {
             auto const engine =

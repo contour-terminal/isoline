@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cassert>
 #include <cfenv>
@@ -16,14 +17,17 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/reference/Atomics.hpp>
 #include <isoline/reference/Numerics.hpp>
 #include <isoline/reference/Simd.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/AtomicTrapOrder.hpp>
 #include <isoline/runtime/ConstantExpression.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/HostCall.hpp>
@@ -33,6 +37,7 @@
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/ValueCheck.hpp>
+#include <isoline/runtime/Waiting.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 namespace isoline::reference
@@ -652,8 +657,45 @@ namespace
             return address + offset;
         }
 
-        /// Executes a load or store. Bytes are read and written one at a time, little-endian
-        /// whatever the host's byte order, and the memory's bytes are fetched afresh.
+        /// The bytes of @p target as an instruction sees them at that instruction (AtomicMemory): a shared
+        /// memory's length is read sequentially consistently and afresh at every access (D4).
+        [[nodiscard]] static AtomicMemory bytesOf(runtime::MemoryInstance& target) noexcept
+        {
+            if (auto const& shared = target.shared())
+                return AtomicMemory { .base = shared->base(),
+                                      .length = shared->sizeBytes(),
+                                      .sharing = binary::Sharing::Shared };
+            auto const bytes = target.bytes();
+            return AtomicMemory { .base = bytes.data(),
+                                  .length = bytes.size(),
+                                  .sharing = binary::Sharing::Unshared };
+        }
+
+        /// Reads the bytes of @p memory at @p effective into @p bytes: in relaxed steps on a shared memory
+        /// (readSharedBytes()), plainly on an unshared one.
+        static void loadBytes(AtomicMemory const& memory,
+                              uint64_t effective,
+                              std::span<std::byte> bytes) noexcept
+        {
+            if (memory.sharing == binary::Sharing::Shared)
+                readSharedBytes(memory.base + effective, bytes);
+            else
+                std::ranges::copy(std::span { memory.base + effective, bytes.size() }, bytes.begin());
+        }
+
+        /// Writes @p bytes to @p memory at @p effective, as loadBytes() reads them.
+        static void storeBytes(AtomicMemory const& memory,
+                               uint64_t effective,
+                               std::span<std::byte const> bytes) noexcept
+        {
+            if (memory.sharing == binary::Sharing::Shared)
+                writeSharedBytes(memory.base + effective, bytes);
+            else
+                std::ranges::copy(bytes, memory.base + effective);
+        }
+
+        /// Executes a load or store. Bytes are composed and decomposed little-endian whatever the host's
+        /// byte order, and the memory's bytes are fetched afresh: a shared memory's in relaxed steps (D5).
         [[nodiscard]] Step accessMemory(MemoryAccess const& row, Instruction const& instruction)
         {
             if (row.value == ValueKind::V128)
@@ -662,14 +704,17 @@ namespace
             auto const raw = row.access == MemoryAccessKind::Store ? rawBits(pop()) : uint64_t { 0 };
             auto& target = memory(instruction.b);
             auto const address = popAddress(target.type.limits.addressType);
-            auto const effective = effectiveAddress(address, instruction.c, width, target.bytes().size());
+            auto const view = bytesOf(target);
+            auto const effective = effectiveAddress(address, instruction.c, width, view.length);
             if (!effective)
                 return trap(TrapCode::OutOfBoundsMemoryAccess);
-            auto const bytes = target.bytes().subspan(*effective, width);
+            auto buffer = std::array<std::byte, 8> {};
+            auto const bytes = std::span { buffer }.first(width);
             if (row.access == MemoryAccessKind::Store)
             {
                 for (auto const index: std::views::iota(0U, width))
                     bytes[index] = static_cast<std::byte>(raw >> (8U * index));
+                storeBytes(view, *effective, bytes);
                 tellWritten(instruction.b,
                             *effective,
                             width,
@@ -678,6 +723,7 @@ namespace
                                 : MemoryWriteKind::Bytes);
                 return {};
             }
+            loadBytes(view, *effective, bytes);
             auto loaded = uint64_t { 0 };
             for (auto const index: std::views::iota(0U, width))
                 loaded |= uint64_t { std::to_integer<uint8_t>(bytes[index]) } << (8U * index);
@@ -697,19 +743,22 @@ namespace
                               : std::array<std::byte, 16> {};
             auto& target = memory(instruction.b);
             auto const address = popAddress(target.type.limits.addressType);
-            auto const effective = effectiveAddress(address, instruction.c, width, target.bytes().size());
+            auto const view = bytesOf(target);
+            auto const effective = effectiveAddress(address, instruction.c, width, view.length);
             if (!effective)
                 return trap(TrapCode::OutOfBoundsMemoryAccess);
-            auto const bytes = target.bytes().subspan(*effective, width);
+            auto buffer = std::array<std::byte, 16> {};
+            auto const bytes = std::span { buffer }.first(width);
             // Where in the vector the accessed bytes sit: lane `lane` of a lane access, else the start.
             auto const offset = row.shape == VectorShape::Lane ? width * instruction.lane : std::size_t { 0 };
             auto const lanes = std::span { vector }.subspan(offset, width);
             if (row.access == MemoryAccessKind::Store)
             {
-                std::ranges::copy(lanes, bytes.begin());
+                storeBytes(view, *effective, lanes);
                 tellWritten(instruction.b, *effective, width, MemoryWriteKind::Bytes);
                 return {};
             }
+            loadBytes(view, *effective, bytes);
             std::ranges::copy(bytes, lanes.begin());
             switch (row.shape)
             {
@@ -756,11 +805,12 @@ namespace
             pushAddress(type, _store.growMemory(address, delta).value_or(RefusedGrowth));
         }
 
+        /// memory.size: of a shared memory, a sequentially consistent load of its length (D4).
         void memorySize(Instruction const& instruction)
         {
-            auto const& target = memory(instruction.a);
+            auto& target = memory(instruction.a);
             pushAddress(target.type.limits.addressType,
-                        target.bytes().size() / binary::pageSize(target.type));
+                        bytesOf(target).length / binary::pageSize(target.type));
         }
 
         [[nodiscard]] Step memoryFill(Instruction const& instruction)
@@ -771,8 +821,18 @@ namespace
             auto const value = static_cast<std::byte>(popI32());
             auto const destination = popAddress(type);
             auto poll = granulePoll();
-            auto filled = runtime::fillItems(
-                target.bytes(), destination, count, value, TrapCode::OutOfBoundsMemoryAccess, poll);
+            auto const view = bytesOf(target);
+            auto filled =
+                view.sharing == binary::Sharing::Shared
+                    ? runtime::fillSharedBytes(view.base,
+                                               view.length,
+                                               destination,
+                                               count,
+                                               std::to_integer<uint8_t>(value),
+                                               TrapCode::OutOfBoundsMemoryAccess,
+                                               poll)
+                    : runtime::fillItems(
+                          target.bytes(), destination, count, value, TrapCode::OutOfBoundsMemoryAccess, poll);
             if (filled)
                 tellWritten(instruction.a, destination, count, MemoryWriteKind::Bytes);
             return filled;
@@ -789,13 +849,25 @@ namespace
             auto const source = popAddress(sourceType);
             auto const destination = popAddress(destinationType);
             auto poll = granulePoll();
-            auto copied = runtime::copyItems(std::as_const(sourceMemory).bytes(),
-                                             source,
-                                             destinationMemory.bytes(),
-                                             destination,
-                                             count,
-                                             TrapCode::OutOfBoundsMemoryAccess,
-                                             poll);
+            auto const from = bytesOf(sourceMemory);
+            auto const to = bytesOf(destinationMemory);
+            auto copied = from.sharing == binary::Sharing::Shared || to.sharing == binary::Sharing::Shared
+                              ? runtime::copySharedBytes(from.base,
+                                                         from.length,
+                                                         source,
+                                                         to.base,
+                                                         to.length,
+                                                         destination,
+                                                         count,
+                                                         TrapCode::OutOfBoundsMemoryAccess,
+                                                         poll)
+                              : runtime::copyItems(std::as_const(sourceMemory).bytes(),
+                                                   source,
+                                                   destinationMemory.bytes(),
+                                                   destination,
+                                                   count,
+                                                   TrapCode::OutOfBoundsMemoryAccess,
+                                                   poll);
             if (copied && _writes != nullptr)
                 _writes->copied(
                     MemoryRange {
@@ -811,16 +883,130 @@ namespace
             auto const count = popI32();
             auto const source = popI32();
             auto const destination = popAddress(target.type.limits.addressType);
-            auto initialized = runtime::copySegment(segment,
-                                                    source,
-                                                    count,
-                                                    target.bytes(),
-                                                    destination,
-                                                    TrapCode::OutOfBoundsMemoryAccess,
-                                                    granulePoll());
+            auto const view = bytesOf(target);
+            auto initialized = view.sharing == binary::Sharing::Shared
+                                   ? runtime::copySegmentToShared(segment,
+                                                                  source,
+                                                                  count,
+                                                                  view.base,
+                                                                  view.length,
+                                                                  destination,
+                                                                  TrapCode::OutOfBoundsMemoryAccess,
+                                                                  granulePoll())
+                                   : runtime::copySegment(segment,
+                                                          source,
+                                                          count,
+                                                          target.bytes(),
+                                                          destination,
+                                                          TrapCode::OutOfBoundsMemoryAccess,
+                                                          granulePoll());
             if (initialized)
                 tellWritten(instruction.b, destination, count, MemoryWriteKind::Bytes);
             return initialized;
+        }
+
+        // --- Threads ---
+
+        /// Polls at @p site where its PollSiteTable row has executors poll: an ObserverOnly site only when
+        /// the store has a poll observer (D10), so that an unobserved run takes no Atomic poll and its steps
+        /// and schedule points are the same as without the site.
+        [[nodiscard]] Step pollWhereEmitted(PollSite site) noexcept
+        {
+            if (runtime::PollSiteTable[static_cast<std::size_t>(site)].emission
+                    == runtime::PollEmission::ObserverOnly
+                && !_store.isObserved())
+                return {};
+            return poll(site);
+        }
+
+        /// An atomic load, store or read-modify-write (an AtomicAccessTable row): its Atomic poll, then its
+        /// checks in AtomicTrapOrderTable's order against the length read after the poll (D4), then the
+        /// access.
+        [[nodiscard]] Step atomicAccess(binary::AtomicAccessRow const& row, Instruction const& instruction)
+        {
+            auto const& operation = binary::atomicOperationRow(row.operation);
+            auto operands = AtomicOperands {};
+            for (auto const index:
+                 std::views::iota(0U, uint32_t { operation.valueOperands }) | std::views::reverse)
+                operands.at(index) = rawBits(pop());
+            auto& target = memory(instruction.b);
+            auto const address = popAddress(target.type.limits.addressType);
+            if (auto const polled = pollWhereEmitted(PollSite::Atomic); !polled)
+                return polled;
+            auto const view = bytesOf(target);
+            auto const effective = checkAtomicAddress(
+                runtime::AtomicAddressUse::Access, view, address, instruction.c, row.widthBytes);
+            if (!effective)
+                return std::unexpected { effective.error() };
+            auto const result = executeAtomicAccess(row, view, *effective, operands);
+            if (operation.valueResults != 0)
+                push(numberOf(row.value.kind, result));
+            if (row.operation != binary::AtomicOperation::Load)
+                tellWritten(instruction.b, *effective, row.widthBytes, MemoryWriteKind::Bytes);
+            return {};
+        }
+
+        /// The AtomicSynchronizationTable row of @p opcode, which has one.
+        [[nodiscard]] static binary::AtomicSynchronizationRow const& synchronizationOf(Opcode opcode) noexcept
+        {
+            return *std::ranges::find(
+                binary::AtomicSynchronizationTable, opcode, &binary::AtomicSynchronizationRow::opcode);
+        }
+
+        /// memory.atomic.wait32 and wait64 (D7): the checks in AtomicTrapOrderTable's order (an unshared
+        /// memory traps), the AtomicWait poll, its only one, then the store's wait (Store::atomicWait()).
+        [[nodiscard]] Step atomicWait(Instruction const& instruction)
+        {
+            auto const width = *synchronizationOf(instruction.opcode).widthBytes;
+            auto const timeout = static_cast<int64_t>(rawBits(pop()));
+            auto const expected = rawBits(pop());
+            auto& target = memory(instruction.b);
+            auto const address = popAddress(target.type.limits.addressType);
+            auto const effective = checkAtomicAddress(
+                runtime::AtomicAddressUse::Wait, bytesOf(target), address, instruction.c, width);
+            if (!effective)
+                return std::unexpected { effective.error() };
+            if (auto const polled = poll(PollSite::AtomicWait); !polled)
+                return polled;
+            auto const outcome =
+                _store.atomicWait(*target.shared(),
+                                  *effective,
+                                  runtime::ExpectedValue { .value = expected, .widthBytes = width },
+                                  timeout);
+            if (!outcome)
+                return std::unexpected { outcome.error() };
+            push(I32 { runtime::WaitOutcomeTable[static_cast<std::size_t>(*outcome)].resultCode });
+            return {};
+        }
+
+        /// memory.atomic.notify: its Atomic poll, the checks in AtomicTrapOrderTable's order, then the wake
+        /// of up to the count of waiters on the address, in FIFO order; an unshared memory has none, so 0.
+        [[nodiscard]] Step atomicNotify(Instruction const& instruction)
+        {
+            auto const width = *synchronizationOf(instruction.opcode).widthBytes;
+            auto const count = popI32();
+            auto& target = memory(instruction.b);
+            auto const address = popAddress(target.type.limits.addressType);
+            if (auto const polled = pollWhereEmitted(PollSite::Atomic); !polled)
+                return polled;
+            auto const view = bytesOf(target);
+            auto const effective =
+                checkAtomicAddress(runtime::AtomicAddressUse::Notify, view, address, instruction.c, width);
+            if (!effective)
+                return std::unexpected { effective.error() };
+            push(I32 { view.sharing == binary::Sharing::Shared
+                           ? target.shared()->waiters().notify(*effective, count)
+                           : 0U });
+            return {};
+        }
+
+        /// atomic.fence: its Atomic poll, then a sequentially consistent fence.
+        [[nodiscard]] Step atomicFence()
+        {
+            if (auto const polled = pollWhereEmitted(PollSite::Atomic); !polled)
+                return polled;
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            return {};
         }
 
         // --- Tables ---
@@ -1020,6 +1206,8 @@ namespace
             }
             if (auto const* row = binary::memoryAccessOf(opcode))
                 return accessMemory(*row, instruction);
+            if (auto const* row = binary::atomicAccessOf(opcode))
+                return atomicAccess(*row, instruction);
             if (auto const constant = constantOf(*instance().module, instruction))
             {
                 push(*constant);
@@ -1128,6 +1316,10 @@ namespace
                 case Opcode::MemoryCopy: return memoryCopy(instruction);
                 case Opcode::MemoryInit: return memoryInit(instruction);
                 case Opcode::DataDrop: instance().data.at(instruction.a).reset(); return {};
+                case Opcode::MemoryAtomicNotify: return atomicNotify(instruction);
+                case Opcode::MemoryAtomicWait32:
+                case Opcode::MemoryAtomicWait64: return atomicWait(instruction);
+                case Opcode::AtomicFence: return atomicFence();
 
                 // References
                 case Opcode::RefNull: push(nullOf(instruction)); return {};

@@ -12,7 +12,7 @@ compiler/Compiler.cpp | 1 | the code buffer being sealed, not a memory's bytes
 compiler/x86_64/EncodingSamples.cpp | 1 | an assembler buffer, not a memory's bytes
 execution/RuntimeStubs.cpp | 4 | the compiled engine's memory.fill/copy/init stubs: no module with a shared memory compiles until P21b (compiler::CompilerFeatureTable defers threads, and the api refuses a compiled engine whose features exceed compiledFeatures())
 interpreter/Interpreter.cpp | 1 | memory 0's cache at entry: as interpreter/Operations.hpp's row
-reference/ReferenceInterpreter.cpp | 9 | the reference interpreter's memory instructions: no module with a shared memory validates until P21 Task 9 reaches them through the shared primitives (validate::UnrunnableProposals)
+reference/ReferenceInterpreter.cpp | 5 | the reference interpreter's unshared paths: bytesOf() reads bytes() only where MemoryInstance::shared() is null, and memory.fill, memory.copy and memory.init take the shared primitives' path whenever a memory is shared
 runtime/LinearMemory.hpp | 1 | keepsItsTail() reads an ILinearMemory, an unshared memory's storage
 runtime/Store.hpp | 4 | MemoryInstance's own: bytes() requires _memory (an unshared memory); sizeBytes() and chargedBytes() read it only where _shared is null
 runtime/Store.cpp | 3 | viewOf() reads an ILinearMemory, an unshared memory's storage (a shared memory's view stays empty until P21b Task 15); addMemory() reads the ILinearMemory it just allocated; growMemory() takes a shared memory's path first

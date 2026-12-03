@@ -292,10 +292,10 @@ namespace
         return std::nullopt;
     }
 
-    /// Whether @p proposal is one no engine of this build runs yet (UnrunnableProposals).
-    [[nodiscard]] constexpr bool isUnrunnable(std::optional<Feature> proposal) noexcept
+    /// Whether @p proposal is one of @p unrunnable, the proposals the engine validated for does not run yet.
+    [[nodiscard]] constexpr bool isUnrunnable(std::optional<Feature> proposal, FeatureSet unrunnable) noexcept
     {
-        return proposal && UnrunnableProposals.has(*proposal);
+        return proposal && unrunnable.has(*proposal);
     }
 
     /// The largest memarg offset a memory of i32 addresses admits.
@@ -308,6 +308,7 @@ namespace
     {
         Module const& module;
         FeatureSet features;
+        FeatureSet unrunnable;                   ///< The proposals refused once typed (checkSupported()).
         binary::DecodeLimits limits;             ///< The limits bodies are validated under.
         std::vector<uint32_t> functionTypes;     ///< The type index of every function, imports first.
         std::vector<TableType> tables;           ///< Every table, imports first.
@@ -1438,10 +1439,12 @@ namespace
       public:
         ModuleValidator(Module const& module,
                         FeatureSet features,
+                        FeatureSet unrunnable,
                         binary::DecodeLimits const& limits,
                         IValidationObserver* observer):
             _context { .module = module,
                        .features = features,
+                       .unrunnable = unrunnable,
                        .limits = limits,
                        .functionTypes = {},
                        .tables = {},
@@ -1729,18 +1732,22 @@ namespace
             return {};
         }
 
-        /// Refuses a module, valid in full, that uses a memory or an instruction of a proposal no engine
-        /// runs yet (UnrunnableProposals): its first such memory, imported ones first, else its first
-        /// such instruction. Running after every other check, it never hides why an invalid module is
-        /// invalid.
+        /// Refuses a module, valid in full, that uses a memory or an instruction of a proposal the engine it
+        /// is validated for does not run yet (Context::unrunnable): its first such memory, imported ones
+        /// first, else its first such instruction. Running after every other check, it never hides why an
+        /// invalid module is invalid.
         [[nodiscard]] std::expected<void, ValidationError> checkSupported() const
         {
             // The decoder admits no memory and no instruction of a proposal whose feature is off, and a
             // module is validated under the features it was decoded under (ValidatedModule::load).
-            if (!_context.features.intersects(UnrunnableProposals))
+            auto const unrunnable = _context.unrunnable;
+            if (!_context.features.intersects(unrunnable))
                 return {};
-            if (auto const memory = std::ranges::find_if(
-                    _context.memories, [](MemoryType const& type) { return isUnrunnable(proposalOf(type)); });
+            if (auto const memory =
+                    std::ranges::find_if(_context.memories,
+                                         [unrunnable](MemoryType const& type) {
+                                             return isUnrunnable(proposalOf(type), unrunnable);
+                                         });
                 memory != _context.memories.end())
                 return moduleError(Fault { .code = ValidationErrorCode::UnsupportedProposal,
                                            .subject = static_cast<uint32_t>(*proposalOf(*memory)),
@@ -1750,7 +1757,7 @@ namespace
             for (auto const [index, function]: core::views::enumerate(module().code))
                 for (auto const [position, instruction]: core::views::enumerate(function.body))
                     if (auto const proposal = binary::opcodeInfo(instruction.opcode).proposal;
-                        isUnrunnable(proposal))
+                        isUnrunnable(proposal, unrunnable))
                         return std::unexpected { errorAt(
                             Fault { .code = ValidationErrorCode::UnsupportedProposal,
                                     .subject = static_cast<uint32_t>(*proposal),
@@ -1853,11 +1860,12 @@ namespace
                                                                 FeatureSet const& features,
                                                                 binary::DecodeLimits const& limits,
                                                                 IValidationObserver* observer,
-                                                                BodyOrder order)
+                                                                BodyOrder order,
+                                                                FeatureSet unrunnable)
     {
         // A set decodeModule accepted is closed; this keeps a validator called with another set honest.
         Require(features.checkPrerequisites().has_value());
-        return ModuleValidator { module, features, limits, observer }.validate(order);
+        return ModuleValidator { module, features, unrunnable, limits, observer }.validate(order);
     }
 
 } // namespace
@@ -1868,15 +1876,16 @@ std::expected<ModuleShape, ValidationError> validateModule(binary::Module const&
                                                            FeatureSet const& features,
                                                            binary::DecodeLimits const& limits)
 {
-    return validateWatched(module, features, limits, nullptr, BodyOrder::InSectionOrder);
+    return validateWatched(module, features, limits, nullptr, BodyOrder::InSectionOrder, UnrunnableProposals);
 }
 
 std::expected<ModuleShape, ValidationError> validateModule(binary::Module const& module,
                                                            FeatureSet const& features,
                                                            binary::DecodeLimits const& limits,
-                                                           BodyOrder order)
+                                                           BodyOrder order,
+                                                           FeatureSet unrunnable)
 {
-    return validateWatched(module, features, limits, nullptr, order);
+    return validateWatched(module, features, limits, nullptr, order, unrunnable);
 }
 
 std::expected<ModuleShape, ValidationError> validateModule(binary::Module const& module,
@@ -1884,7 +1893,8 @@ std::expected<ModuleShape, ValidationError> validateModule(binary::Module const&
                                                            binary::DecodeLimits const& limits,
                                                            IValidationObserver& observer)
 {
-    return validateWatched(module, features, limits, &observer, BodyOrder::InSectionOrder);
+    return validateWatched(
+        module, features, limits, &observer, BodyOrder::InSectionOrder, UnrunnableProposals);
 }
 
 } // namespace isoline::validate

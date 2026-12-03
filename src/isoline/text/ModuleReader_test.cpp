@@ -2020,8 +2020,9 @@ TEST_CASE("ModuleReader.everyOpcodeRowRoundTrips")
 
 TEST_CASE("ModuleReader.threadsInstructionsAreRefusedNotRun")
 {
-    // Text input through the public API: every threads instruction, written in text, compiles, and loading
-    // it on either engine fails with a validation error instead of ending the process.
+    // Text input through the public API: every threads instruction, written in text, compiles; the reference
+    // interpreter loads it, and the interpreter, which does not run threads yet, refuses it with a validation
+    // error instead of ending the process.
     using isoline::api::Engine;
     using isoline::api::EngineConfig;
     using isoline::api::ExecutionEngine;
@@ -2039,6 +2040,11 @@ TEST_CASE("ModuleReader.threadsInstructionsAreRefusedNotRun")
             auto const bytes = compileText(source, TextLimits {});
             REQUIRE(bytes.has_value());
             auto const loaded = engine.load(*bytes);
+            if (engineKind == ExecutionEngine::Reference)
+            {
+                CHECK(loaded.has_value());
+                continue;
+            }
             REQUIRE_FALSE(loaded.has_value());
             auto const* invalid = std::get_if<isoline::validate::ValidationError>(&loaded.error());
             REQUIRE(invalid != nullptr);
