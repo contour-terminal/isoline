@@ -389,19 +389,25 @@ tests drive with any combination; the process runs on GCS where the status has `
 
 A process that runs on a shadow stack meets every requirement, whatever an observation missed.
 
-**The installed package is CET-marked.** On Linux x86-64, wherever the toolchain delivers it, every object
-Isoline builds carries IBT and SHSTK in its `.note.gnu.property` (`ISOLINE_CET_MARKING`, on by default). The
-loader runs a process on a shadow stack only where every object is marked, so an unmarked library would
-silently strip a consumer's shadow stack. A consumer that links unmarked objects loses nothing it had. The
-`install-cet-marked` test installs the package and reads every installed object's note with `readelf -n`.
+**The installed package is control-flow marked.** On Linux, wherever the toolchain delivers it, every object
+Isoline builds carries its architecture's features in its `.note.gnu.property` (`ISOLINE_CONTROL_FLOW_MARKING`,
+on by default): IBT and SHSTK on x86-64 (`-fcf-protection=full`), BTI and PAC on arm64
+(`-mbranch-protection=standard`, which also asks GCS; the note keeps GCS where every input has it, and no
+shipping glibc's `crtbeginS.o` does yet, so GCS is not required). The loader runs a process on a shadow stack
+only where every object is marked, and maps a library's code `PROT_BTI` only where it is marked, so an unmarked
+library would silently strip a consumer's shadow stack or landing pads. A consumer that links unmarked objects
+loses nothing it had. The `install-control-flow-marked` test installs the package and reads every installed
+object's note with `readelf -n`. The rows live in `cmake/IsolineControlFlowNotes.cmake`.
 
 A shared library's note is the AND of all its inputs, the toolchain's own among them (`crti.o`, `crtn.o`,
-`crtbeginS.o`, libgcc). Taking `-fcf-protection=full` is therefore not enough: configure links a one-function
+`crtbeginS.o`, libgcc). Taking the flag is therefore not enough: configure links a one-function
 shared library and reads its note. Where it comes out unmarked, marking is off, and configure says so
-(`CET marking off, unmarked by toolchain: …`, naming the inputs `-z cet-report` reports). `install-cet-marked`
+(`X86Cet marking off, unmarked by toolchain: …`, naming the inputs `-z cet-report` or `-z bti-report` reports).
+`install-control-flow-marked`
 is then a skip with the same reason, and `ISOLINE_SHADOW_STACK` refuses to configure. Debian's glibc ships
 `crti.o` and `crtn.o` without the note, so the `gcc:15.2.0` image behind the GCC modules lane is such a
-toolchain. The `cet-note-reader` test holds the note reader to a library compiled `-fcf-protection=none`,
+toolchain. The `control-flow-note-reader` test holds the note reader to a library compiled unmarked (`-fcf-protection=none`,
+`-mbranch-protection=none`),
 which it must name unmarked.
 
 A build with `ISOLINE_SHADOW_STACK` (the `clang-cet` preset: `-fcf-protection=full`, an unmarked

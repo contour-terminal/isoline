@@ -286,9 +286,9 @@ guard parity and 24.8 µs under guard capped, the median of 30 processes (the sl
 
 CET marking at the interpreter's dispatch targets (the ruling at Task 6: measured against the P4 bar, opted out
 per target if it costs). Every benchmark build already takes `-fcf-protection` from the flag table, which is
-what `ISOLINE_CET_MARKING` adds to an installed package, so the P4 bar above was met with `endbr64` at every
+what `ISOLINE_CONTROL_FLOW_MARKING` adds to an installed package, so the P4 bar above was met with `endbr64` at every
 dispatch target, and it is met again at this head (the tail-call row's geomean 0.556 over `wamr-contour`). An
-unmarked build (`-fcf-protection=none`, `ISOLINE_CET_MARKING=OFF`, 6 `endbr64` left of 7'054, all the C
+unmarked build (`-fcf-protection=none`, `ISOLINE_CONTROL_FLOW_MARKING=OFF`, 6 `endbr64` left of 7'054, all the C
 runtime's) runs 6.6 % fewer instructions on the tail-call dispatch (geomean over the shootout guests, keccak
 9.8 %, memmove 0.5 %), but no measurable time: its geomean over the same WAMR is 0.559 against the marked
 build's 0.556, the ratio of the two 0.995, within the run's A/A spread. The dispatch targets keep their marking.
