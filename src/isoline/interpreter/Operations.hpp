@@ -699,19 +699,25 @@ template <binary::MemoryAccess Access>
 {
     using Lane = MemoryWord<Access.memoryLaneWidth()>;
     if constexpr (Access.shape == binary::VectorShape::Whole)
-        return runtime::V128 { .lanes = { loadLittleEndian<uint64_t>(bytes),
-                                          loadLittleEndian<uint64_t>(bytes + 8) } };
+    {
+        auto const whole = std::span<std::byte const, sizeof(runtime::V128)> { bytes, sizeof(runtime::V128) };
+        return runtime::V128 { .lanes = { loadLittleEndian<uint64_t>(whole.first<sizeof(uint64_t)>()),
+                                          loadLittleEndian<uint64_t>(whole.last<sizeof(uint64_t)>()) } };
+    }
     else if constexpr (Access.shape == binary::VectorShape::Extend8x8
                        || Access.shape == binary::VectorShape::Extend16x4
                        || Access.shape == binary::VectorShape::Extend32x2)
     {
         using Wide = MemoryWord<2 * Access.memoryLaneWidth()>;
+        constexpr auto Lanes = numerics::LaneCount<Wide>;
+        auto const narrow = std::span<std::byte const, Lanes * sizeof(Lane)> { bytes, Lanes * sizeof(Lane) };
         auto result = runtime::V128 {};
-        for (auto const index: std::views::iota(0U, numerics::LaneCount<Wide>))
-            numerics::setLane<Wide>(result,
-                                    index,
-                                    numerics::widened<Wide, Access.extension>(
-                                        loadLittleEndian<Lane>(bytes + (index * sizeof(Lane)))));
+        for (auto const index: std::views::iota(0U, Lanes))
+            numerics::setLane<Wide>(
+                result,
+                index,
+                numerics::widened<Wide, Access.extension>(loadLittleEndian<Lane>(
+                    narrow.subspan(index * sizeof(Lane)).template first<sizeof(Lane)>())));
         return result;
     }
     else if constexpr (Access.shape == binary::VectorShape::Splat)
@@ -739,8 +745,9 @@ inline void storeVectorBytes(std::byte* bytes, runtime::V128 vector, [[maybe_unu
 {
     if constexpr (Access.shape == binary::VectorShape::Whole)
     {
-        storeLittleEndian<uint64_t>(bytes, vector.lanes[0]);
-        storeLittleEndian<uint64_t>(bytes + 8, vector.lanes[1]);
+        auto const whole = std::span<std::byte, sizeof(runtime::V128)> { bytes, sizeof(runtime::V128) };
+        storeLittleEndian<uint64_t>(whole.first<sizeof(uint64_t)>(), vector.lanes[0]);
+        storeLittleEndian<uint64_t>(whole.last<sizeof(uint64_t)>(), vector.lanes[1]);
     }
     else
     {
