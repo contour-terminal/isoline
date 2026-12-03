@@ -31,6 +31,7 @@
 #include <isoline/compiler/intermediate/Verifier.hpp>
 #include <isoline/compiler/machine/FaultSiteLocation.hpp>
 #include <isoline/compiler/machine/FoldRules.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/registerallocation/testing/AssignmentChecker.hpp>
 #include <isoline/compiler/testing/AllocationArena.hpp>
@@ -153,8 +154,9 @@ std::expected<CompiledCode, isoline::compiler::CompileError> compiled(
     std::optional<isoline::runtime::MemoryLayout> layout,
     isoline::compiler::CompileLimits limits = {})
 {
-    auto const host =
-        isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Production, {});
+    // x86-64's target on any host: the sites are compiled, never run.
+    auto const host = isoline::execution::testing::configFor(
+        isoline::compiler::machine::Architecture::X64, isoline::runtime::ExecutionMode::Production, {});
     auto const config = CompileConfig { host.target,
                                         host.mode,
                                         host.spectre,

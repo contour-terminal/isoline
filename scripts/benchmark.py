@@ -330,8 +330,9 @@ RUNNERS = (
 class EngineBar:
     """One bar an engine row is held to over another row, on the shootout guests: its name in reports, the row
     held and the row it is over, its rule (a key of BAR_RULES: how the guests' ratios decide it), its limit, and
-    its role (blocking: the merge gate reads it, as it reads every blocking row; published: reported only), and
-    the follow-up a published bar's miss is recorded with (never an exit status)."""
+    its role (blocking: the merge gate reads it, as it reads every blocking row; published: reported only), the
+    follow-up a published bar's miss is recorded with (never an exit status), and the machines whose runs the
+    gate holds to it, as platform.machine() names them (empty: every machine's)."""
     name: str
     runner: str
     against: str
@@ -340,7 +341,12 @@ class EngineBar:
     role: str
     title: str
     followUp: str = ""
+    machines: tuple = ()
 
+
+# The machines whose compiled engine runs guard-page code: x86-64's (AMD64 on Windows). arm64 compiles none until
+# its guard-page rows land (P6's Task 16 adds aarch64 and arm64 here).
+GUARD_PAGE_MACHINES = ("x86_64", "AMD64")
 
 # The engine bars. Adding a bar is adding a row. The floor (P5's plan): the compiled engine is at least as fast as
 # the fast interpreter of its build over the shootout geomean. The Wasmtime bar: the owner's ruling (Task 19) holds
@@ -353,9 +359,9 @@ ENGINE_BARS = (
     # geomean; a miss blocks. Over Wasmtime with the same layout the bars are published; P9 makes the capped one
     # Contour's gate, so a miss is recorded with that follow-up.
     EngineBar("guard-parity", "isoline-compiled-guard-parity", "isoline-compiled", "geomean", 1.00, "blocking",
-              "Guard parity over explicit"),
+              "Guard parity over explicit", machines=GUARD_PAGE_MACHINES),
     EngineBar("guard-capped", "isoline-compiled-guard-capped", "isoline-compiled", "geomean", 1.00, "blocking",
-              "Guard capped over explicit"),
+              "Guard capped over explicit", machines=GUARD_PAGE_MACHINES),
     EngineBar("wasmtime-guard-parity", "isoline-compiled-guard-parity", "wasmtime-guard-parity", "cells", 1.00,
               "published", "Wasmtime guard-parity bar"),
     EngineBar("wasmtime-guard-capped", "isoline-compiled-guard-capped", "wasmtime-guard-capped", "cells", 1.00,
@@ -1851,8 +1857,10 @@ def gateOf(result):
     A/A spread says the machine was not quiet. An unmeasured bar is never met. {bar: (state, why)}."""
     aa = result.get("aa", {})
     engines = result.get("bar", {}).get("engines", {})
+    machine = result.get("provenance", {}).get("machine", {}).get("machine")
     states = {}
-    for bar in (bar for bar in ENGINE_BARS if bar.role == "blocking"):
+    for bar in (bar for bar in ENGINE_BARS
+                if bar.role == "blocking" and (not bar.machines or machine in bar.machines)):
         noisy = [name for name in (bar.runner, bar.against) if aa.get(name, (0, AA_VERDICT_OK))[1] == AA_VERDICT_REPEAT]
         verdict = engines.get(bar.name)
         if verdict is None:

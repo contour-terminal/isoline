@@ -19,12 +19,14 @@
 
 #include <isoline/binary/BodyUnits.hpp>
 #include <isoline/binary/Module.hpp>
+#include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/FunctionArena.hpp>
 #include <isoline/compiler/LiveInCharge.hpp>
 #include <isoline/compiler/WindowsUnwind.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
@@ -554,6 +556,11 @@ uint64_t artifactCapOf(CompileLimits const& limits,
 std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const& input,
                                                              std::pmr::memory_resource& memory)
 {
+    // Guard-page code is the target row's to offer (machine::offersGuardPages()): a backend without its
+    // sequences yet refuses it here, never miscompiles it.
+    if (input.config.boundsMode == BoundsMode::GuardPages
+        && !machine::offersGuardPages(input.config.target.architecture))
+        return std::unexpected { CompileError { .code = CompileErrorCode::UnsupportedTarget } };
     auto translated = translation::translate(
         translation::TranslationInput {
             .module = input.module,

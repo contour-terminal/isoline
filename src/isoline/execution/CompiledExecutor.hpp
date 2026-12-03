@@ -100,6 +100,13 @@ enum class ExecutorError : uint8_t
 /// @return Whether both hold.
 [[nodiscard]] bool hostRunsCompiledCode() noexcept;
 
+/// Whether guard-page code (compiler::BoundsMode::GuardPages) runs on this host: compiled code does
+/// (hostRunsCompiledCode()) and its backend's target row offers guard-page code
+/// (compiler::machine::offersGuardPages()). Where it does not, a guard-page compile is refused
+/// (UnsupportedTarget), and the suites that need guard-page code skip.
+/// @return Whether both hold.
+[[nodiscard]] bool hostRunsGuardPageCode() noexcept;
+
 /// Whether compiled code runs on a host whose backend's frame rule is @p rule and whose float row is
 /// @p pinning: hostRunsCompiledCode()'s decision, of any host.
 /// @param rule The frame rule of the backend offered for the host's architecture; nullopt where none is.

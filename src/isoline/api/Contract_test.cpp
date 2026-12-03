@@ -30,7 +30,6 @@
 #include <variant>
 #include <vector>
 
-#include <isoline/HostTarget.hpp>
 #include <isoline/api/CallError.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Imports.hpp>
@@ -40,7 +39,8 @@
 #include <isoline/api/testing/Contract.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
-#include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
+#include <isoline/execution/testing/RequireGuardPages.hpp>
 #include <isoline/runtime/testing/ProvidedMemory.hpp>
 
 using isoline::api::Abrupt;
@@ -1537,15 +1537,20 @@ TEST_CASE("Contract.storeDeletedHandlesAreValues", "[contract]")
     CHECK(results[0] == Value {});
 }
 
-TEST_CASE("Contract.guardPageRowRunsWhereCompiledCodeRuns", "[contract]")
+TEST_CASE("Contract.guardPageRowRunsWhereGuardPageCodeRuns", "[contract]")
 {
-    // The contract runs on guard pages wherever the compiled engine runs and the build may fault (every build
-    // but ThreadSanitizer's), and the engine rows other suites run never include it.
+    // The contract runs on guard pages wherever the host's backend offers guard-page code
+    // (execution::hostRunsGuardPageCode()) and the build may fault (every build but ThreadSanitizer's), and
+    // the engine rows other suites run never include it. Where the row is left out, every contract case runs
+    // without it: this case says why, as a skip.
     auto const isGuard = [](EngineRow const& row) {
         return row.guardPages.has_value();
     };
-    auto const compiledRuns = isoline::compiler::machine::targetRowOf(isoline::HostArchitecture) != nullptr;
     CHECK(std::ranges::any_of(engineRowsWithGuardPages(), isGuard)
-          == (compiledRuns && isoline::api::testing::BuildRunsGuardPages));
+          == (isoline::execution::hostRunsGuardPageCode() && isoline::api::testing::BuildRunsGuardPages));
     CHECK(std::ranges::none_of(isoline::api::testing::engineRows(), isGuard));
+    if (!isoline::api::testing::BuildRunsGuardPages)
+        SKIP(
+            "this build runs no guard pages (ThreadSanitizer): the contract runs without its guard-page row");
+    isoline::execution::testing::requireGuardPageCode();
 }

@@ -917,6 +917,17 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertIn("floor: met", output)
 
+    def test_guard_bars_bind_only_where_guard_pages_compile(self):
+        # The guard bars are blocking on the machines that compile guard-page code (GUARD_PAGE_MACHINES): an
+        # x86-64 run without the guard rows is unmeasured, an arm64 one is gated on its other bars alone.
+        self.assertEqual(benchmark.GUARD_PAGE_MACHINES, ("x86_64", "AMD64"))
+        status, output = self.gateRun([0.4, 0.6, 0.9], [0.5, 0.5, 0.5], machine="x86_64")
+        self.assertEqual(status, benchmark.EXIT_UNMEASURED)
+        self.assertIn("guard-parity: unmeasured", output)
+        status, output = self.gateRun([0.4, 0.6, 0.9], [0.5, 0.5, 0.5], machine="aarch64")
+        self.assertEqual(status, 0)
+        self.assertNotIn("guard-", output)
+
     def test_arm64_wasmtime_bar_blocks(self):
         # The owner's ruling (match or beat the reference before merging): a cell past Wasmtime fails the gate.
         status, output = self.gateRun([0.2, 0.2, 0.2], [0.8, 0.9, 1.05])

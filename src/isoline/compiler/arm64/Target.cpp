@@ -13,6 +13,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/arm64/BranchLayout.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
@@ -23,6 +24,7 @@
 #include <isoline/compiler/arm64/Selector.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 
 namespace isoline::compiler::arm64
 {
@@ -103,6 +105,10 @@ std::expected<machine::MachineFunction, CompileError> Arm64Target::select(
     intermediate::Function const& function, machine::SelectionContext const& context) const
 {
     Require(context.config.target == _description);
+    // arm64 has no guard-page rows yet (P6 Task 16): its target row withholds guard-page code, which
+    // selectFunction() refuses before it reaches here.
+    Require(context.config.boundsMode != BoundsMode::GuardPages
+            || machine::offersGuardPages(_description.architecture));
     auto selector = Selector { _description.features, pseudoRows::Internal, SelectionTable };
     return selector.select(function, context);
 }

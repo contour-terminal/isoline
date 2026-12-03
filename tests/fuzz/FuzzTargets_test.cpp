@@ -30,6 +30,7 @@
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/execution/testing/RequireGuardPages.hpp>
 #include <isoline/interpreter/Lowering.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 
@@ -440,6 +441,7 @@ TEST_CASE("FuzzRegressions.passOnGuardPages", "[guardpages]")
     // isoline_differential_guard_fuzzer's replay runs, here under every build that runs guard pages.
     if (!differential::hasCompiledEngine())
         SKIP("this host runs no compiled code");
+    execution::testing::requireGuardPageCode();
     auto const root = std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "fuzz" / "regressions";
     auto inputs = 0;
     for (auto const& entry: std::filesystem::directory_iterator { root / "differential" })

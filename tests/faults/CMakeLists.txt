@@ -101,6 +101,9 @@ set(faultProbeEnvironment
     "WINEDLLOVERRIDES=winedbg.exe=d")
 # The ASAN rows keep AddressSanitizer's own handler, under Isoline's.
 set(faultProbeEnvironment_ASAN "ASAN_OPTIONS=handle_segv=1:allow_user_segv_handler=1")
+# A scenario that cannot run on this host (ProbeExit::GuardPageCodeWithheld: guard-page code its backend
+# withholds) exits with this status, which the test counts as skipped.
+set(faultProbeSkipStatus 10)
 foreach(row IN LISTS faultProbeTests)
     string(REPLACE "|" ";" fields "${row}")
     list(GET fields 0 testName)
@@ -122,14 +125,14 @@ foreach(row IN LISTS faultProbeTests)
     endif()
     add_test(NAME fault.${testName}
              COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/expect_fault.py"
-                     --expect ${expectation} ${outputArguments} --timeout 20
+                     --expect ${expectation} ${outputArguments} --timeout 20 --skip-status ${faultProbeSkipStatus}
                      -- ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:isoline_fault_probe> ${scenario})
     set(environment "${faultProbeEnvironment}")
     if(DEFINED faultProbeEnvironment_${systems})
         set(environment "${faultProbeEnvironment_${systems}}")
     endif()
     set_tests_properties(fault.${testName} PROPERTIES LABELS "faults;guardpages" TIMEOUT 60
-                         ENVIRONMENT "${environment}")
+                         ENVIRONMENT "${environment}" SKIP_RETURN_CODE ${faultProbeSkipStatus})
 endforeach()
 
 # ControlFlowGuard.cfgRejectsAMidFunctionCall: under enforced Control Flow Guard (a /guard:cf build,

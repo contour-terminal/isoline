@@ -19,12 +19,14 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/testing/Code.hpp>
+#include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
@@ -41,6 +43,8 @@
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/EnvironmentNumber.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 using isoline::compiler::CompileErrorCode;
@@ -325,6 +329,66 @@ TEST_CASE("Arm64Target.jumpTableTargetsAreEverySwitchSuccessor")
     std::ranges::sort(successors);
     CHECK(successors.size() == 4);
     CHECK(std::ranges::equal(targets, successors));
+}
+
+TEST_CASE("Arm64Target.refusesGuardPageCode")
+{
+    // arm64 has no guard-page rows yet (P6 Task 16): a guard-page compile is refused, never miscompiled.
+    constexpr auto Wat = std::string_view { R"((module
+  (memory 1)
+  (func (param i32) (result i32) (i32.load (local.get 0))))
+)" };
+    auto const module = isoline::execution::testing::moduleOf(Wat);
+    auto const explicitConfig = isoline::execution::testing::configFor(
+        Architecture::Arm64, isoline::runtime::ExecutionMode::Deterministic, {});
+    auto const guarded = isoline::compiler::CompileConfig {
+        explicitConfig.target,
+        explicitConfig.mode,
+        explicitConfig.spectre,
+        explicitConfig.limits,
+        isoline::compiler::BoundsMode::GuardPages,
+        isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
+                                         .guardBytes = uint64_t { 32 } << 20 },
+    };
+    auto const compiled = isoline::execution::testing::compileModule(*module, guarded);
+    REQUIRE_FALSE(compiled.has_value());
+    CHECK(compiled.error().code == CompileErrorCode::UnsupportedTarget);
+    CHECK(isoline::execution::testing::compileModule(*module, explicitConfig).has_value());
+}
+
+TEST_CASE("Contract.Arm64Target.selectRefusesGuardPageCode", "[.contract]")
+{
+    // selectFunction() refuses guard-page code from the target row before arm64's select() sees it; a
+    // caller reaching select() with it anyway is a bug, not a compile error (P6 Task 16 lifts both).
+    isoline::runtime::testing::endAtContractViolation();
+    auto builder = isoline::compiler::translation::testing::ModuleBuilder {};
+    builder.type(isoline::binary::FuncType { .params = {}, .results = {} });
+    builder.function(0, {}, {});
+    auto const translated = isoline::compiler::translation::testing::translateOf(builder);
+    REQUIRE(translated->function.has_value());
+    auto const description = isoline::compiler::arm64::testing::descriptionOf(CpuFeatures {});
+    auto const target = isoline::compiler::arm64::testing::targetOf(description);
+    auto const config = isoline::compiler::CompileConfig {
+        description,
+        isoline::runtime::ExecutionMode::Production,
+        isoline::compiler::SpectreGuard::Enabled,
+        {},
+        isoline::compiler::BoundsMode::GuardPages,
+        isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
+                                         .guardBytes = uint64_t { 32 } << 20 },
+    };
+    auto const interruption = isoline::compiler::intermediate::testing::FixedInterruption {
+        isoline::compiler::intermediate::WalkControl::Continue
+    };
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto const context = isoline::compiler::machine::SelectionContext { .config = config,
+                                                                        .module = *translated->module,
+                                                                        .codeIndex = 0,
+                                                                        .importedFunctions = 0,
+                                                                        .interruption = interruption,
+                                                                        .memory = memory };
+    std::ignore = target.select(*translated->function, context);
+    FAIL("SURVIVED: arm64 selected guard-page code");
 }
 
 TEST_CASE("Arm64Target.compilesForEveryAbi")

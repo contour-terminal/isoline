@@ -123,7 +123,9 @@ foreach(row IN LISTS isolineFuzzTargets)
     else()
         add_executable(${target} ${source} FuzzReplayMain.cpp)
         add_test(NAME ${target}.replay COMMAND ${target} "${CMAKE_CURRENT_SOURCE_DIR}/regressions/${inputs}")
-        set_tests_properties(${target}.replay PROPERTIES LABELS "${labels}" TIMEOUT ${isolineFuzzTestTimeout})
+        # A target that cannot run on this host exits FuzzerEntry.hpp's ExitSkipped at initialization.
+        set_tests_properties(${target}.replay PROPERTIES LABELS "${labels}" TIMEOUT ${isolineFuzzTestTimeout}
+                                                         SKIP_RETURN_CODE 4)
     endif()
     if(bounds STREQUAL "guard")
         target_compile_definitions(${target} PRIVATE ISOLINE_FUZZ_GUARD_PAGES=1)

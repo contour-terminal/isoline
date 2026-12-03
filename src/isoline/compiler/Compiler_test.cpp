@@ -861,8 +861,10 @@ class TrapExitUnboundTarget final: public isoline::compiler::machine::testing::F
 TEST_CASE("Contract.Compiler.trampolineBindsTheTrapExit", "[.contract]")
 {
     // A target whose trampoline binds no trap exit: a fault at a site would resume at offset 0 of the code.
-    // The module has no function, so nothing jumps to the label and the code resolves.
-    auto const config = hostConfig(ExecutionMode::Deterministic, {});
+    // The module has no function, so nothing jumps to the label and the code resolves. Compile-only: x86-64's
+    // target on any host.
+    auto const config =
+        configFor(isoline::compiler::machine::Architecture::X64, ExecutionMode::Deterministic, {});
     auto const x64 = isoline::compiler::x86_64::X64Target::create(config.target);
     REQUIRE(x64.has_value());
     auto const target = TrapExitUnboundTarget { *x64 };

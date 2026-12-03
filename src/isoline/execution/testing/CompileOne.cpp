@@ -4,6 +4,7 @@
 #include <core/Assert.hpp>
 #include <core/Utils.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -198,6 +199,21 @@ compiler::CompileConfig guardConfig(runtime::ExecutionMode mode, runtime::Memory
     auto const host = hostConfig(mode, {});
     return compiler::CompileConfig {
         host.target, mode, host.spectre, host.limits, compiler::BoundsMode::GuardPages, layout
+    };
+}
+
+compiler::CompileConfig compileOnlyGuardConfig(runtime::ExecutionMode mode, runtime::MemoryLayout layout)
+{
+    auto const host = guardConfig(mode, layout);
+    if (compiler::machine::offersGuardPages(host.target.architecture))
+        return host;
+    auto const rows = compiler::machine::targetRows();
+    auto const offering = std::ranges::find(
+        rows, compiler::machine::GuardPageOffer::Offered, &compiler::machine::TargetRow::guardPages);
+    Require(offering != rows.end());
+    auto const other = configFor(offering->architecture, mode, {});
+    return compiler::CompileConfig {
+        other.target, mode, other.spectre, other.limits, compiler::BoundsMode::GuardPages, layout
     };
 }
 

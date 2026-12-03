@@ -1026,14 +1026,16 @@ TEST_CASE("ControlFlowGuard.onlyEntriesAreCallTargets")
     // Compiled code marks exactly one call target, its trampoline (CompiledCode::callTargets): the one
     // address C++ calls indirectly; no function, adapter or mid-function address. Under enforcement Off
     // nothing is marked at all. A Windows target's unwind table is registered where the Compiler put it.
+    // x86-64's code on any host, sealed and never run: arm64 records no frames yet (P6 Task 16, P7 T4-T5), so
+    // its Windows code carries no table to check.
     auto const module = isoline::execution::testing::moduleOf(
         "(module (func $f (result i32) (i32.const 7)) (func (export \"g\") (result i32) (call $f)))");
     auto const abi = GENERATE(isoline::compiler::machine::OperatingSystemAbi::SystemV,
                               isoline::compiler::machine::OperatingSystemAbi::Windows);
     {
         CAPTURE(std::to_underlying(abi));
-        auto config =
-            isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Production, {});
+        auto config = isoline::execution::testing::configFor(
+            isoline::compiler::machine::Architecture::X64, isoline::runtime::ExecutionMode::Production, {});
         config.target.abi = abi;
         SECTION("enforced: the trampoline alone, once")
         {

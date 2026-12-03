@@ -33,6 +33,7 @@
 #include <isoline/execution/PlatformCodeMemory.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/execution/testing/RequireGuardPages.hpp>
 #include <isoline/platform/ControlFlowGuard.hpp>
 #include <isoline/platform/FaultInterception.hpp>
 #include <isoline/platform/HardwareCapabilities.hpp>
@@ -342,8 +343,7 @@ TEST_CASE("GuardPages.explicitAndGuardAgreeOnSelftests", "[guardpages]")
     // The contract corpus, compiled as explicit code and as guard-page code under each published layout:
     // identical results, traps, poll sites, steps and stack, their memory accesses checked by a guard page
     // where the explicit code compares.
-    if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+    isoline::execution::testing::requireGuardPageCode();
     auto limits = HarnessLimits;
     limits.maxMemoryBytes = uint64_t { 16 } << 16;
     auto handler = isoline::execution::FaultHandler::install(isoline::execution::FaultHandlerConfig {},

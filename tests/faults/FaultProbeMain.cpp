@@ -24,6 +24,7 @@
 #include <isoline/compiler/machine/RegisterRoles.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/CodeMemory.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/PlatformCodeMemory.hpp>
@@ -81,6 +82,11 @@ namespace
     /// which it says on stderr before the host's fault.
     int hostFaultInHostCall()
     {
+        if (!execution::hostRunsGuardPageCode())
+        {
+            std::cerr << "skipped: this host's backend withholds guard-page code (TargetRow::guardPages)\n";
+            return std::to_underlying(ProbeExit::GuardPageCodeWithheld);
+        }
         if (auto const installed = installFaultHandler(); !installed)
             return std::to_underlying(installed.error());
         constexpr auto Calling = std::string_view {

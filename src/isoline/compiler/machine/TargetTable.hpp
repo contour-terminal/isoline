@@ -32,12 +32,23 @@ enum class EngineOffer : uint8_t
     Offered,  ///< The compiled engine uses it on its host.
 };
 
+/// Whether a backend generates guard-page code (BoundsMode::GuardPages): a backend without its guard-page
+/// sequences yet refuses such a compile (CompileErrorCode::UnsupportedTarget), and the suites that need
+/// guard-page code skip on its host (offersGuardPages()).
+enum class GuardPageOffer : uint8_t
+{
+    Withheld, ///< Not offered yet: the backend has no guard-page sequences.
+    Offered,  ///< The backend compiles guard-page code.
+};
+
 /// One compiled backend: the architecture it generates code for, its published frame rule, whether the
-/// engine offers it, the registers its code pins, and the factory of its target.
+/// engine offers it, whether it generates guard-page code, the registers its code pins, and the factory of
+/// its target.
 struct TargetRow
 {
-    Architecture architecture = Architecture::X64; ///< The architecture.
-    EngineOffer engine = EngineOffer::Withheld;    ///< Whether the compiled engine uses it.
+    Architecture architecture = Architecture::X64;        ///< The architecture.
+    EngineOffer engine = EngineOffer::Withheld;           ///< Whether the compiled engine uses it.
+    GuardPageOffer guardPages = GuardPageOffer::Withheld; ///< Whether it generates guard-page code.
     FrameRule frameRule {}; ///< Its backend's bound on a native frame (ITarget::frameRule()).
     /// The registers its generated code pins, which the fault handler reads from a native context.
     RegisterRoles registerRoles {};
@@ -72,6 +83,19 @@ struct TargetRow
 /// @param architecture The architecture; none for one the compiler does not describe.
 /// @return Its row; null where no backend is offered for it.
 [[nodiscard]] TargetRow const* offeredTargetRowOf(std::optional<Architecture> architecture) noexcept;
+
+/// Whether the row of @p architecture among @p rows generates guard-page code: the one question both the
+/// compiler (refusing such a compile) and the suites that need guard-page code (skipping) ask.
+/// @param rows The rows: targetRows(), or a table a test makes.
+/// @param architecture The architecture; none for one the compiler does not describe.
+/// @return Whether it has a row and the row offers guard-page code.
+[[nodiscard]] bool offersGuardPages(std::span<TargetRow const> rows,
+                                    std::optional<Architecture> architecture) noexcept;
+
+/// Whether the backend of @p architecture generates guard-page code: offersGuardPages() among targetRows().
+/// @param architecture The architecture; none for one the compiler does not describe.
+/// @return Whether it has a backend and the backend offers guard-page code.
+[[nodiscard]] bool offersGuardPages(std::optional<Architecture> architecture) noexcept;
 
 /// The target for @p description, from its architecture's row.
 /// @param description What to generate code for.

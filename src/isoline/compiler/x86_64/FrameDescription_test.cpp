@@ -40,7 +40,7 @@ using isoline::compiler::FrameDescription;
 using isoline::compiler::UnwindOperation;
 using isoline::compiler::UnwindRecord;
 using isoline::compiler::machine::OperatingSystemAbi;
-using isoline::execution::testing::hostConfig;
+using isoline::execution::testing::configFor;
 using isoline::execution::testing::moduleOf;
 using isoline::runtime::ExecutionMode;
 
@@ -80,10 +80,10 @@ namespace
     return text;
 }
 
-/// A compile of @p wat for the host's x86-64 in @p mode under @p abi.
+/// A compile of @p wat for x86-64, on any host, in @p mode under @p abi.
 [[nodiscard]] CompiledCode compiled(std::string_view wat, ExecutionMode mode, OperatingSystemAbi abi)
 {
-    auto config = hostConfig(mode, {});
+    auto config = configFor(isoline::compiler::machine::Architecture::X64, mode, {});
     config.target.abi = abi;
     auto const target = x64::X64Target::create(config.target);
     REQUIRE(target.has_value());

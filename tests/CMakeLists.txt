@@ -1054,6 +1054,7 @@ set(isolineContractRows
     "Contract.Store.guardPageLayoutIsWellFormed|!services\\.guardPageLayout\\.has_value\\(\\) .. isWellFormed\\(\\*services\\.guardPageLayout\\)"
     "Contract.Store.destroyedMidCall|_invocationDepth == 0"
     "Contract.Lowering.dispatchMustBeAvailable|isAvailable\\(config\\.dispatch\\)"
+    "Contract.Arm64Target.selectRefusesGuardPageCode|context\\.config\\.boundsMode != BoundsMode::GuardPages \\|\\| machine::offersGuardPages\\(_description\\.architecture\\)"
     # IPollObserver: one row per row of runtime::ObserverRefusedEntryPoints.
     "Contract.Observer.growMemory|_pollObservation == PollObservation::Idle"
     "Contract.Observer.growTable|_pollObservation == PollObservation::Idle"

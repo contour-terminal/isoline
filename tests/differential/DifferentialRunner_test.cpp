@@ -46,6 +46,7 @@
 #include <isoline/execution/RuntimeStubs.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/EnvironmentNumber.hpp>
+#include <isoline/execution/testing/RequireGuardPages.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/numerics/CanonicalNan.hpp>
 #include <isoline/platform/FaultInterception.hpp>
@@ -676,6 +677,7 @@ TEST_CASE("Differential.guardAgreesOnTheSpecSelftests", "[guardpages]")
 {
     if (!hasCompiledEngine())
         SKIP("this host runs no compiled code");
+    isoline::execution::testing::requireGuardPageCode();
     // As compiledAgreesOnTheSpecSelftests, with the compiled engine on guard pages on both published layouts
     // beside the explicit one (spec §7): every out-of-bounds access of the suite traps through a fault, or
     // through the explicit check the layout leaves, as the reference's explicit check does, with its steps
@@ -1673,6 +1675,7 @@ TEST_CASE("Differential.regressionCorpusAgreesInGuardMode", "[guardpages]")
     // pages too.
     if (!hasCompiledEngine())
         SKIP("this host runs no compiled code");
+    isoline::execution::testing::requireGuardPageCode();
     auto const modules = regressionModules(sourceDirectory() / "tests" / "differential" / "regressions");
     if (!modules)
         UNSCOPED_INFO(modules.error());
@@ -1700,6 +1703,7 @@ TEST_CASE("Differential.guardParticipantsRelyOnTheirLayout", "[guardpages]")
     // compile explicit checks and keep their memories on the heap.
     if (!hasCompiledEngine())
         SKIP("this host runs no compiled code");
+    isoline::execution::testing::requireGuardPageCode();
     auto const validated = loadForComparison(compiled(R"((module
   (memory 1)
   (func (export "load") (param i32) (result i32) (i32.load (local.get 0)))))"));
@@ -1787,6 +1791,7 @@ TEST_CASE("Differential.guardEdgesOfAGrownMemoryAgree", "[guardpages]")
     // and guard-page code leaves to its fault traps alike, and each layout's code faults.
     if (!hasCompiledEngine())
         SKIP("this host runs no compiled code");
+    isoline::execution::testing::requireGuardPageCode();
     REQUIRE(harnessLayoutOf(runtime::LayoutRow::Capped).reservationBytes == uint64_t { 1'024 } << 16);
     auto const module = compiled(GrownEdgesModule);
     auto const features = execution::HostCpuFeatureProbe {}.features();

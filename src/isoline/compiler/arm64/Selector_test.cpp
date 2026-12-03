@@ -461,6 +461,7 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
             return { { "MoveConstant" }, { "AddExtendedX", "AddsX" }, { "SubsX" }, { "TrapIf" } };
         case EmitterKind::GuardAddress:
         case EmitterKind::InBoundsAddress: return { { "AddImmediateX", "AddX" } };
+        case EmitterKind::GuardPageAddress: return {};
         case EmitterKind::Load:
         case EmitterKind::Store: {
             // One of the forms of its table, addressed as its parameter says.
@@ -538,6 +539,7 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::CheckMemory:
         case EmitterKind::GuardAddress:
         case EmitterKind::InBoundsAddress:
+        case EmitterKind::GuardPageAddress:
         case EmitterKind::MemoryBase:
         case EmitterKind::MemoryBound:
         case EmitterKind::CheckTable:
@@ -946,6 +948,9 @@ TEST_CASE("Arm64Selector.everyRowIsExercised")
     }
     for (auto const index: std::views::iota(std::size_t { 0 }, SelectionRowCount))
     {
+        // The guard-page rows are never selected: Arm64Target::select() refuses guard-page code (Task 16).
+        if (SelectionTable[index].emitter.kind == EmitterKind::GuardPageAddress)
+            continue;
         INFO(SelectionTable[index].name);
         CHECK(hits[index] > 0);
     }

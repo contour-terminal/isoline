@@ -9,7 +9,9 @@
 // component suite (<s> = component) asserts its messages by substring and words core traps as Wasmtime
 // does (D12). It fails when a command fails, when a module given as text does not encode as the oracle's
 // binary does, and when the script skips other than <skips> commands: every skip is pinned in
-// tests/spec/files.txt, so none appears unnoticed.
+// tests/spec/files.txt, so none appears unnoticed. A guard-page run (--bounds) on a host whose backend
+// withholds guard-page code (execution::hostRunsGuardPageCode()) runs nothing and exits with status 4, which
+// its test counts as skipped.
 
 #include <core/Assert.hpp>
 #include <core/Overloaded.hpp>
@@ -1754,12 +1756,17 @@ namespace
         return status;
     }
 
+    /// The exit status of a guard-page run on a host whose backend withholds guard-page code: its test's
+    /// SKIP_RETURN_CODE (tests/spec/CMakeLists.txt).
+    constexpr auto GuardPageCodeWithheldStatus = 4;
+
     /// Runs the script in @p directory: `<name>.wast` against `<name>.oracle`.
     /// @param directory The directory of one imported .wast file.
     /// @param expectedSkips How many of its commands are skipped.
     /// @param options The features the decoder and the validator accept, the engine and the suite's rules.
     /// @return 0 when every command passed and exactly @p expectedSkips were skipped, 1 when not or when
-    ///         the oracle does not describe the script, and 2 when a file cannot be read.
+    ///         the oracle does not describe the script, 2 when a file cannot be read, and
+    ///         GuardPageCodeWithheldStatus when the run needs guard-page code this host does not run.
     [[nodiscard]] int runDirectory(std::filesystem::path directory,
                                    std::size_t expectedSkips,
                                    ScriptOptions const& options)
@@ -1774,6 +1781,12 @@ namespace
             return script.error().status;
         }
 
+        if (options.run.engine.guardPages && !execution::hostRunsGuardPageCode())
+        {
+            std::cout << "isoline_spec_runner: skipped, this host's backend withholds guard-page code "
+                         "(TargetRow::guardPages)\n";
+            return GuardPageCodeWithheldStatus;
+        }
         auto resources = boundsResourcesOf(options.run);
         if (!resources)
         {

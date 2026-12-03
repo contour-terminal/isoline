@@ -26,6 +26,7 @@ namespace
     constexpr auto TargetTable = std::to_array<TargetRow>({
         { .architecture = Architecture::X64,
           .engine = EngineOffer::Offered,
+          .guardPages = GuardPageOffer::Offered,
           .frameRule = x86_64::X64FrameRule,
           .registerRoles = x86_64::X64RegisterRoles,
           .create = [](TargetDescription const& description) -> TargetOutcome {
@@ -36,6 +37,8 @@ namespace
           } },
         { .architecture = Architecture::Arm64,
           .engine = EngineOffer::Offered,
+          // No guard-page sequences yet (P6 Task 16 adds them and flips this row).
+          .guardPages = GuardPageOffer::Withheld,
           .frameRule = arm64::FrameRuleRow,
           .create = [](TargetDescription const& description) -> TargetOutcome {
               return arm64::Arm64Target::create(description).transform([](arm64::Arm64Target target) {
@@ -82,6 +85,17 @@ TargetRow const* offeredTargetRowOf(std::span<TargetRow const> rows,
 TargetRow const* offeredTargetRowOf(std::optional<Architecture> architecture) noexcept
 {
     return offeredTargetRowOf(TargetTable, architecture);
+}
+
+bool offersGuardPages(std::span<TargetRow const> rows, std::optional<Architecture> architecture) noexcept
+{
+    auto const* const row = targetRowOf(rows, architecture);
+    return row != nullptr && row->guardPages == GuardPageOffer::Offered;
+}
+
+bool offersGuardPages(std::optional<Architecture> architecture) noexcept
+{
+    return offersGuardPages(TargetTable, architecture);
 }
 
 TargetOutcome createTarget(TargetDescription const& description)

@@ -15,6 +15,7 @@
 
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <expected>
 #include <filesystem>
 #include <format>
@@ -32,6 +33,7 @@
 #include <Corpus.hpp>
 #include <DifferentialRunner.hpp>
 #include <Observation.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/FaultHandler.hpp>
 
 namespace
@@ -73,7 +75,19 @@ std::expected<void, std::string> initialize()
 {
     if constexpr (Engines == isoline::fuzz::EngineSet::WithGuardPages)
         if (isoline::differential::hasCompiledEngine())
+        {
+            // A target of guard-page code cannot run where the host's backend withholds it: a visible skip,
+            // never a run that compares without the participants it exists for.
+            if (!isoline::execution::hostRunsGuardPageCode())
+            {
+                std::println(stderr,
+                             "isoline_differential_guard_fuzzer: skipped, this host's backend withholds "
+                             "guard-page code (TargetRow::guardPages)");
+                // _Exit, not exit: nothing of the process is set up to tear down yet.
+                std::_Exit(isoline::fuzz::ExitSkipped);
+            }
             faultHandler = isoline::differential::harnessFaultHandler();
+        }
     auto const environment = core::LiveEnvironment {};
     if (auto const path = environment.get("ISOLINE_FUZZ_LAST_INPUT"); path && !path->empty())
         lastInputPath = std::filesystem::path { *path };

@@ -843,6 +843,9 @@ if(ISOLINE_TESTING)
     # excludes (CMakePresets.json): sanitizer jobs do not run guard mode.
     isoline_add_capped_test(NAME isoline_test_guardpages TARGET isoline_test LABELS unit guardpages
                             ARGS "[guardpages]")
+    # Where the host's backend withholds guard-page code, its cases skip with the reason
+    # (execution/testing/RequireGuardPages.hpp): a run whose every case skipped exits 4, a visible skip.
+    set_tests_properties(isoline_test_guardpages PROPERTIES SKIP_RETURN_CODE 4)
     # The [shadow-stack] cases run apart, with the shadow-stack label the clang-cet job selects. Each runs where
     # the process runs on a shadow stack, fails where the build asks for one and the runner could give it but
     # the process has none, and skips with its reason elsewhere (execution/testing/ShadowStacks.hpp): a run

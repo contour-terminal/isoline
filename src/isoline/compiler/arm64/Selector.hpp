@@ -129,6 +129,7 @@ enum class EmitterKind : uint8_t
     CheckMemory,      ///< checkMemory32() or checkMemory64(), by the index's type.
     GuardAddress,     ///< guardAddress().
     InBoundsAddress,  ///< inBoundsAddress().
+    GuardPageAddress, ///< The guard-page addresses: never emitted, the target row withholding them.
     Load,             ///< A load of LoadFormTable's form, addressed as the parameter (an AccessAddress) says.
     Store,            ///< A store of StoreFormTable's form, addressed as the parameter says.
     MemoryBase,       ///< A memory's base through the instance's views.

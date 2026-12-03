@@ -100,6 +100,11 @@ bool hostRunsCompiledCode() noexcept
     return runsCompiledCode(hostFrameRule(), HostFloatEnvironmentPinning);
 }
 
+bool hostRunsGuardPageCode() noexcept
+{
+    return hostRunsCompiledCode() && compiler::machine::offersGuardPages(HostArchitecture);
+}
+
 CompiledExecutor::StoreBinding::StoreBinding(runtime::Store& store, CompiledExecutor& executor):
     store { &store },
     gate { store },

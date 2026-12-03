@@ -69,10 +69,19 @@ namespace isoline::execution::testing
 [[nodiscard]] compiler::CompileConfig hostConfig(runtime::ExecutionMode mode,
                                                  compiler::machine::CpuFeatures features);
 
-/// hostConfig() of guard-page code (BoundsMode::GuardPages) relying on @p layout.
+/// hostConfig() of guard-page code (BoundsMode::GuardPages) relying on @p layout. A host whose backend
+/// withholds guard-page code refuses to compile it: a case that runs the code first calls
+/// requireGuardPageCode().
 /// @param mode The mode.
 /// @param layout The layout the code relies on; well-formed (checked).
 [[nodiscard]] compiler::CompileConfig guardConfig(runtime::ExecutionMode mode, runtime::MemoryLayout layout);
+
+/// guardConfig() where the host's backend offers guard-page code, else the same for the first backend whose
+/// target row does: what a case compiles, seals or registers on any host, and never runs.
+/// @param mode The mode.
+/// @param layout The layout the code relies on; well-formed (checked).
+[[nodiscard]] compiler::CompileConfig compileOnlyGuardConfig(runtime::ExecutionMode mode,
+                                                             runtime::MemoryLayout layout);
 
 /// Whether the engine's suites execute compiled code on this host (execution::hostRunsCompiledCode()).
 using execution::hostRunsCompiledCode;

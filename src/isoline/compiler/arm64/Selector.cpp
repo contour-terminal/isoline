@@ -1314,6 +1314,7 @@ namespace
                 case EmitterKind::CheckMemory:
                 case EmitterKind::GuardAddress:
                 case EmitterKind::InBoundsAddress:
+                case EmitterKind::GuardPageAddress:
                 case EmitterKind::Load:
                 case EmitterKind::Store:
                 case EmitterKind::MemoryBase:
@@ -2239,6 +2240,11 @@ namespace
             case EmitterKind::InBoundsAddress:
                 define(index, inBoundsAddress(_writer, registerOf(operands[0]), immediatesOf(index)[1]));
                 return;
+            // arm64's target row withholds guard-page code (selectFunction() refuses it), so no test reaches
+            // these rows until Task 16 gives them their emitters.
+            // uncovered-begin(guard-page-address)
+            case EmitterKind::GuardPageAddress: Require(false); return;
+            // uncovered-end(guard-page-address)
             case EmitterKind::Load:
             case EmitterKind::Store: emitAccess(emitter, index); return;
             case EmitterKind::MemoryBase:

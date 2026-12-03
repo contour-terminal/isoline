@@ -47,6 +47,7 @@
 #include <isoline/compiler/x86_64/testing/TableTarget.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/testing/EnvironmentNumber.hpp>
+#include <isoline/execution/testing/RequireGuardPages.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/Lowering.hpp>
@@ -1062,6 +1063,7 @@ TEST_CASE("Differential.guardOutOfBoundsAgrees", "[guardpages]")
     // its traps are known to come from its faults, not from explicit checks.
     if (!differential::hasCompiledEngine())
         SKIP("this host runs no compiled code");
+    execution::testing::requireGuardPageCode();
     constexpr auto Seeds = uint32_t { 1'000 };
     auto const shards = execution::testing::numberFromEnvironment("ISOLINE_GUARD_SEED_SHARDS", 1);
     auto const shard = execution::testing::numberFromEnvironment("ISOLINE_GUARD_SEED_SHARD", 0);

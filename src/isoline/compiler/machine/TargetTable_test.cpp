@@ -24,7 +24,9 @@ using isoline::compiler::CompileErrorCode;
 using isoline::compiler::machine::Architecture;
 using isoline::compiler::machine::createTarget;
 using isoline::compiler::machine::EngineOffer;
+using isoline::compiler::machine::GuardPageOffer;
 using isoline::compiler::machine::offeredTargetRowOf;
+using isoline::compiler::machine::offersGuardPages;
 using isoline::compiler::machine::OperatingSystemAbi;
 using isoline::compiler::machine::TargetDescription;
 using isoline::compiler::machine::targetRowOf;
@@ -111,6 +113,33 @@ TEST_CASE("TargetTable.withheldAndMissingRowsOfferNothing")
     CHECK(offeredTargetRowOf(x64Only, Architecture::Arm64) == nullptr);
     CHECK_FALSE(isoline::execution::frameRuleOf(x64Only, Architecture::Arm64).has_value());
     CHECK(targetRowOf(x64Only, std::nullopt) == nullptr);
+}
+
+TEST_CASE("TargetTable.guardPageCodeIsTheRowsOffer")
+{
+    // The row answers, whatever its engine offer: a table of a test's own withholds guard-page code from
+    // x86-64 and offers it on arm64; an architecture the table leaves out, or none, offers none.
+    auto const& x64 = targetRows()[0];
+    REQUIRE(x64.architecture == Architecture::X64);
+    auto const swapped = std::to_array<isoline::compiler::machine::TargetRow>({
+        { .architecture = Architecture::X64,
+          .engine = EngineOffer::Offered,
+          .guardPages = GuardPageOffer::Withheld,
+          .frameRule = x64.frameRule,
+          .create = x64.create },
+        { .architecture = Architecture::Arm64,
+          .engine = EngineOffer::Withheld,
+          .guardPages = GuardPageOffer::Offered,
+          .frameRule = x64.frameRule,
+          .create = x64.create },
+    });
+    CHECK_FALSE(offersGuardPages(swapped, Architecture::X64));
+    CHECK(offersGuardPages(swapped, Architecture::Arm64));
+    CHECK_FALSE(offersGuardPages(std::span { swapped }.first(1), Architecture::Arm64));
+    CHECK_FALSE(offersGuardPages(swapped, std::nullopt));
+    for (auto const& row: targetRows())
+        CHECK(offersGuardPages(row.architecture) == (row.guardPages == GuardPageOffer::Offered));
+    CHECK_FALSE(offersGuardPages(std::nullopt));
 }
 
 TEST_CASE("TargetTable.compiledCodeRunsWhereABackendIsOfferedAndTheFloatRowPins")
