@@ -7,9 +7,11 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -86,6 +88,33 @@ namespace
         if (auto const* const trapped = std::get_if<runtime::Trap>(&error.detail))
             description += std::format(": {}", runtime::specMessage(*trapped));
         return description;
+    }
+
+    /// Calls @p run @p invocations times on @p store, each call to end as @p Outcome says. The outcome is a
+    /// template argument so that the loop tests it once, not at every call: the host→guest call row counts
+    /// this loop's body, and a test the engine does not make is no part of the engine's call.
+    /// @return Nothing, or the first call that ended otherwise (CallFailed).
+    template <RunOutcome Outcome>
+    std::expected<void, GuestRunFailure> callEach(api::Store& store,
+                                                  api::Function const& run,
+                                                  std::span<api::Value const> args,
+                                                  std::span<api::Value> results,
+                                                  uint32_t invocations)
+    {
+        for ([[maybe_unused]] auto const invocation: std::views::iota(uint32_t { 0 }, invocations))
+        {
+            auto const called = store.call(run, args, results);
+            if constexpr (Outcome == RunOutcome::TrapsOutOfBounds)
+            {
+                if (called)
+                    return failure(GuestRunError::CallFailed, "run() returned where it should have trapped");
+                if (!isOutOfBounds(called.error()))
+                    return failure(GuestRunError::CallFailed, describe(called.error()));
+            }
+            else if (!called)
+                return failure(GuestRunError::CallFailed, describe(called.error()));
+        }
+        return {};
     }
 
     /// Splits @p text into its lines, without their line ends.
@@ -195,19 +224,12 @@ std::expected<GuestRunResult, GuestRunFailure> runGuest(api::EngineConfig const&
     auto const args = std::array { api::Value { api::I32 { request.iterations } } };
     auto results = std::array { api::Value { api::I64 {} } };
     auto const invokeStart = clock.now();
-    for ([[maybe_unused]] auto const invocation: std::views::iota(uint32_t { 0 }, request.invocations))
-    {
-        auto const called = store.call(*run, args, results);
-        if (request.outcome == RunOutcome::TrapsOutOfBounds)
-        {
-            if (called)
-                return failure(GuestRunError::CallFailed, "run() returned where it should have trapped");
-            if (!isOutOfBounds(called.error()))
-                return failure(GuestRunError::CallFailed, describe(called.error()));
-        }
-        else if (!called)
-            return failure(GuestRunError::CallFailed, describe(called.error()));
-    }
+    auto const called =
+        request.outcome == RunOutcome::TrapsOutOfBounds
+            ? callEach<RunOutcome::TrapsOutOfBounds>(store, *run, args, results, request.invocations)
+            : callEach<RunOutcome::Returns>(store, *run, args, results, request.invocations);
+    if (!called)
+        return std::unexpected { called.error() };
     auto const invoke = clock.now() - invokeStart;
     if (request.outcome == RunOutcome::TrapsOutOfBounds)
         return GuestRunResult { .checksum = 0, .load = load, .invoke = invoke };
