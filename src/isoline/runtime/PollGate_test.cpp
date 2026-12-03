@@ -117,7 +117,7 @@ TEST_CASE("PollGate.interruptBeatsStepLimit")
 
 TEST_CASE("PollGate.observerSeesEveryPoll")
 {
-    SECTION("each poll, Unwind and Sweep included, charged as the store charges it")
+    SECTION("each poll, Unwind and Collection included, charged as the store charges it")
     {
         auto counter = PollCounter {};
         auto invoked = InvokedStore { StoreLimits { .maxSteps = 10 }, &counter };
@@ -126,15 +126,15 @@ TEST_CASE("PollGate.observerSeesEveryPoll")
         for (auto const site: { PollSite::LoopBackEdge,
                                 PollSite::Unwind,
                                 PollSite::LoopBackEdge,
-                                PollSite::Sweep,
+                                PollSite::Collection,
                                 PollSite::Unwind })
             REQUIRE(gate.poll(site, stepsLeft).has_value());
         CHECK(counter.count(PollSite::LoopBackEdge) == 2);
         CHECK(counter.count(PollSite::Unwind) == 2);
-        CHECK(counter.count(PollSite::Sweep) == 1);
-        // The slow path keeps the countdown and the store in step: 3 charged, Unwind free.
-        CHECK(stepsLeft == 7);
-        CHECK(invoked.store.used(Limit::Steps) == 3);
+        CHECK(counter.count(PollSite::Collection) == 1);
+        // The slow path keeps the countdown and the store in step: 2 charged, Unwind and Collection free.
+        CHECK(stepsLeft == 8);
+        CHECK(invoked.store.used(Limit::Steps) == 2);
     }
 
     SECTION("before the interrupt is checked")
@@ -155,22 +155,19 @@ TEST_CASE("PollGate.observerSeesEveryPoll")
 
 TEST_CASE("PollGate.commitSharesTheBudgetWithStorePolls")
 {
-    // A nested invocation's entry poll and an exception sweep's poll: two polls through the store,
-    // between the gate's own, all against one budget.
-    auto invoked = InvokedStore { StoreLimits { .maxExceptions = 1, .maxSteps = 6 } };
+    // Two nested invocations' entry polls: two polls through the store, between the gate's own, all
+    // against one budget.
+    auto invoked = InvokedStore { StoreLimits { .maxSteps = 6 } };
     auto& store = invoked.store;
-    auto const tag = store.addTag(store.internType(isoline::binary::FuncType {})).value();
-    REQUIRE(store.addException(tag, {}).has_value());
     auto gate = PollGate { store };
     auto stepsLeft = gate.reload();
     for ([[maybe_unused]] auto const poll: std::views::iota(0, 3))
         REQUIRE(gate.poll(PollSite::LoopBackEdge, stepsLeft).has_value());
     gate.commit(stepsLeft);
+    for ([[maybe_unused]] auto const nesting: std::views::iota(0, 2))
     {
         auto const nested = InvocationScope { store };
         REQUIRE(store.poll(PollSite::FunctionEntry).has_value());
-        // The arena is full: the allocation sweeps, one item, one poll at Sweep.
-        REQUIRE(store.addException(tag, {}).has_value());
     }
     REQUIRE(store.used(Limit::Steps) == 5);
     stepsLeft = gate.reload();

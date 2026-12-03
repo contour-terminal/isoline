@@ -790,6 +790,10 @@ class Store
     friend class Imports;
     friend struct testing::RuntimeAccess;
 
+    /// Completes a paused collection without polling (D7): what every accessor that reads or writes the
+    /// store's roots does first, having no trap channel.
+    void completePausedCollection() noexcept;
+
     /// call(), out of line, its spans by reference. By value, with the error returned in memory, the
     /// results span is the seventh word and passes on the stack, where the caller's compiler writes it as
     /// two words and copies it as one sixteen-byte load no store forwards to: a stall of every call

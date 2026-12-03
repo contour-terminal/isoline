@@ -441,10 +441,10 @@ class InvocationStorage
     FrameStack frames;                ///< The active frames, the invocation's own function first.
     std::vector<Value> hostArguments; ///< A host call's arguments, reused by every host call.
     std::vector<Value> hostResults;   ///< A host call's results, reused by every host call.
-    /// The values a sweep reads (Invocation::appendExceptionRoots()), decoded afresh by each sweep into the
+    /// The values a collection reads (Invocation::visitRoots()), decoded afresh by each collection into the
     /// same buffer, which comes from the slot memory, as the frames' slots it decodes do. Made at the first
-    /// sweep: an allocator-aware container of MSVC's debug library allocates a proxy from its allocator when
-    /// it is made, which an invocation that never sweeps must not take from the slot memory.
+    /// collection: an allocator-aware container of MSVC's debug library allocates a proxy from its allocator
+    /// when it is made, which an invocation that never collects must not take from the slot memory.
     std::optional<std::pmr::vector<Value>> rootValues;
 };
 
@@ -468,7 +468,7 @@ void InvocationStorageDeleter::operator()(InvocationStorage* storage) const noex
 ///
 /// Every frame it entered is given back when it ends, however execution stopped: the depth and the stack
 /// charge of each (~Invocation()).
-class Invocation final: public runtime::IExceptionRoots
+class Invocation final: public garbagecollection::IRootSource
 {
   public:
     /// @param store The store to execute on.
@@ -483,7 +483,7 @@ class Invocation final: public runtime::IExceptionRoots
         _storage { _taken != nullptr ? _taken.get() : &_nested.emplace() },
         _context { store, *this },
         _stepsLeft { _context.gate.reload() },
-        _rootsRegistration { store, *this }
+        _rootsRegistration { store.rootSources(), *this }
     {
     }
 
@@ -508,7 +508,7 @@ class Invocation final: public runtime::IExceptionRoots
         while (_storage->chunks.size() > keep)
             _storage->chunks.pop_back();
         _storage->frames.clear();
-        // The sweep's buffer stays where it is no larger than the first chunk's slots: a guest that once
+        // The collection's buffer stays where it is no larger than the first chunk's slots: a guest that once
         // swept a million values would otherwise keep their buffer for as long as the interpreter lives.
         if (_storage->rootValues && _storage->rootValues->capacity() > FirstChunkSlots)
             _storage->rootValues.reset();
@@ -551,18 +551,22 @@ class Invocation final: public runtime::IExceptionRoots
         return {};
     }
 
-    /// Appends the values the reference interpreter's operand and locals stacks hold where a throw of this
-    /// invocation allocates its exception (Store::addException(), the only place a sweep runs while guest
-    /// code does): every local of every frame, and every operand its site's operand tree names (OperandNode),
-    /// the throwing frame's below the payload, every other frame's below its call's arguments. A reference
-    /// is decoded into a scratch buffer of the slot memory, reserved to the values' number: never more values
-    /// than the frames' stack charge. Every other value (a number, a vector) holds no exnref, so it is only
-    /// counted (runtime::ExceptionRoots::opaqueItems): the sweep visits it all the same, unread.
-    /// @param roots Receives the one range of references, and the count of the rest.
-    void appendExceptionRoots(runtime::ExceptionRoots& roots) const override
+    /// Visits the values the reference interpreter's operand and locals stacks hold where a throw of this
+    /// invocation allocates its exception (Store::addException(), the only place a collection runs while
+    /// guest code does, until Task 12's allocations): every local of every frame, and every operand its
+    /// site's operand tree names (OperandNode), the throwing frame's below the payload, every other frame's
+    /// below its call's arguments. A reference is decoded into a scratch buffer of the slot memory, reserved
+    /// to the values' number: never more values than the frames' stack charge. Every other value (a number, a
+    /// vector) holds no exnref, so it is only counted (garbagecollection::RootVisitor::visitOpaque()): the
+    /// collection visits it all the same, unread. The references are visited in the scratch buffer, not in
+    /// their slots: nothing moves an object yet, as no engine allocates one before Task 12, which writes them
+    /// back (or visits the slots, SlotPair).
+    /// @param visitor Receives the references, then the count of the rest.
+    /// @return Stop once a visit answered Stop.
+    [[nodiscard]] garbagecollection::RootWalk visitRoots(garbagecollection::RootVisitor& visitor) override
     {
-        // A sweep runs only under no host function, so only within a throw of the innermost frame: the
-        // invocation's registration outlives its frames, but no sweep reaches it without one.
+        // A collection runs only under no host function, so only within a throw of the innermost frame: the
+        // invocation's registration outlives its frames, but no collection reaches it without one.
         Require(!_storage->frames.empty());
         Require(_throwOffset.has_value());
         auto count = std::size_t { 0 };
@@ -578,8 +582,11 @@ class Invocation final: public runtime::IExceptionRoots
             appendLocals(frame, opaque);
             appendOperands(frame, site, opaque);
         });
-        roots.ranges.emplace_back(*_storage->rootValues);
-        roots.opaqueItems += opaque;
+        if (visitor.visitCells(garbagecollection::RootEncoding::ValueCell,
+                               std::span { *_storage->rootValues })
+            == garbagecollection::RootWalk::Stop)
+            return garbagecollection::RootWalk::Stop;
+        return visitor.visitOpaque(opaque);
     }
 
     /// Runs throw from the current frame (throwException()).
@@ -592,7 +599,7 @@ class Invocation final: public runtime::IExceptionRoots
         payload.reserve(params.size());
         appendValues(params, state.fp + payloadSlot, payload);
         auto const offset = static_cast<std::size_t>(state.pc - _context.code);
-        // Committed first: a full arena sweeps, which polls through the store; its roots read this frame at
+        // Committed first: a full arena collects, which polls through the store; its roots read this frame at
         // the throw's site.
         _context.gate.commit(state.stepsLeft);
         _throwOffset = offset;
@@ -1264,7 +1271,7 @@ class Invocation final: public runtime::IExceptionRoots
     }
 
     /// Appends a root of @p type in @p slots to the roots' scratch buffer where it is a reference, or counts
-    /// it in @p opaque where it holds no exnref (appendExceptionRoots()).
+    /// it in @p opaque where it holds no exnref (visitRoots()).
     void appendRoot(binary::ValueType type, std::span<Slot const> slots, uint64_t& opaque) const
     {
         if (type.kind == binary::ValueKind::Ref)
@@ -1344,7 +1351,7 @@ class Invocation final: public runtime::IExceptionRoots
     uint64_t _stepsLeft;
     /// While a throw allocates its exception: the code offset of the throw, the newest frame's site.
     std::optional<std::size_t> _throwOffset;
-    runtime::ExceptionRootsRegistration _rootsRegistration; ///< Last, so that it ends first.
+    garbagecollection::RootSourceRegistration _rootsRegistration; ///< Last, so that it ends first.
 };
 
 Flow callFunction(State& state, CallSite const& site) noexcept

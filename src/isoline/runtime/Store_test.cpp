@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -22,7 +23,12 @@
 #include <isoline/binary/TypeCanon.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/garbagecollection/CollectionPoll.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/garbagecollection/Heap.hpp>
+#include <isoline/garbagecollection/ObjectLayout.hpp>
+#include <isoline/garbagecollection/Roots.hpp>
+#include <isoline/garbagecollection/testing/StressCollector.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/HostFunction.hpp>
@@ -373,21 +379,24 @@ Ref exnRef(isoline::runtime::ExnAddr address)
     return Ref { .kind = RefKind::Exn, .heap = isoline::binary::ExnRef.heap, .address = address };
 }
 
-/// Exception roots of the values it holds, as an executor's stacks are.
-class HeldRoots final: public isoline::runtime::IExceptionRoots
+/// Roots of the values it holds, as an executor's stacks are.
+class HeldRoots final: public isoline::garbagecollection::IRootSource
 {
   public:
     /// @param held The values it keeps.
     explicit HeldRoots(std::vector<Value> held): _held { std::move(held) } {}
 
-    /// @param held The values it hands out.
-    /// @param opaque How many more it keeps of a type that holds no exnref, which it only counts.
+    /// @param held The values it visits.
+    /// @param opaque How many more it keeps of a type that holds no reference, which it only counts.
     HeldRoots(std::vector<Value> held, uint64_t opaque): _held { std::move(held) }, _opaque { opaque } {}
 
-    void appendExceptionRoots(isoline::runtime::ExceptionRoots& roots) const override
+    [[nodiscard]] isoline::garbagecollection::RootWalk visitRoots(
+        isoline::garbagecollection::RootVisitor& visitor) override
     {
-        roots.ranges.emplace_back(_held);
-        roots.opaqueItems += _opaque;
+        if (visitor.visitCells(isoline::garbagecollection::RootEncoding::ValueCell, std::span { _held })
+            == isoline::garbagecollection::RootWalk::Stop)
+            return isoline::garbagecollection::RootWalk::Stop;
+        return visitor.visitOpaque(_opaque);
     }
 
   private:
@@ -490,7 +499,7 @@ TEST_CASE("Store.escapedExceptionsAreKept")
     store.markEscaped(exnRef(1'000));
 }
 
-TEST_CASE("Store.sweepKeepsItsRoots")
+TEST_CASE("Store.collectionKeepsItsRoots")
 {
     // What a registered root, a table, a global, an element segment or an escaped exception's payload
     // refers to survives 20 rounds of drops; what nothing refers to is reclaimed and its address
@@ -515,16 +524,16 @@ TEST_CASE("Store.sweepKeepsItsRoots")
     auto segments = isoline::runtime::ModuleInstance {};
     segments.elements = { std::nullopt, std::vector { exnRef(segmented) } };
     std::ignore = store.addModuleInstance(std::move(segments));
-    auto const roots =
-        HeldRoots { { exnRef(rooted), I32 { .bits = 9 }, exnRef(rooted) } }; // twice: marked once
-    auto const none = HeldRoots { {} };
+    auto roots = HeldRoots { { exnRef(rooted), I32 { .bits = 9 }, exnRef(rooted) } }; // twice: reached once
+    auto none = HeldRoots { {} };
+    auto newestNone = HeldRoots { {} };
     // Three registrations, the rooted one in the middle of the store's list, which ends first.
-    using isoline::runtime::ExceptionRootsRegistration;
-    auto oldest = std::optional<ExceptionRootsRegistration> {};
-    oldest.emplace(store, none);
-    auto middle = std::optional<ExceptionRootsRegistration> {};
-    middle.emplace(store, roots);
-    auto const newest = ExceptionRootsRegistration { store, none };
+    using isoline::garbagecollection::RootSourceRegistration;
+    auto oldest = std::optional<RootSourceRegistration> {};
+    oldest.emplace(store.rootSources(), none);
+    auto middle = std::optional<RootSourceRegistration> {};
+    middle.emplace(store.rootSources(), roots);
+    auto const newest = RootSourceRegistration { store.rootSources(), newestNone };
     arena.dropRounds(20);
     for (auto const& [address, bits]: std::to_array<std::pair<isoline::runtime::ExnAddr, uint32_t>>(
              { { rooted, 1 }, { tabled, 2 }, { globaled, 3 }, { inPayload, 4 }, { segmented, 5 } }))
@@ -546,27 +555,33 @@ TEST_CASE("Store.sweepKeepsItsRoots")
 namespace
 {
 
-/// A store of 2 exceptions whose sweep visits 3 × SweepPollItems + 2 items: the slots of a null exnref
-/// table of 3 × 4096, and the 2 arena slots, holding exceptions nothing refers to.
-struct MeteredSweep
+/// A store of 2 exceptions whose collection does 3 × CollectionPollItems + 1 units of work: the slots of a
+/// null exnref table, then nothing more, the 2 exceptions being reached by nothing.
+struct MeteredCollection
 {
-    /// The polls the sweep takes: before items 0, 4096, 8192 and 12'288.
-    static constexpr auto Polls = uint64_t { 4 };
+    /// The polls the collection takes: before units 4096, 8192 and 12'288, never before the first.
+    static constexpr auto Polls = uint64_t { 3 };
 
-    /// @param maxSteps The store's step budget.
     /// @param trigger Where its poll counter triggers; none when nullopt.
-    explicit MeteredSweep(uint64_t maxSteps,
-                          std::optional<isoline::runtime::testing::PollTrigger> trigger = {}):
+    /// @param collector The store's collector.
+    explicit MeteredCollection(std::optional<isoline::runtime::testing::PollTrigger> trigger = {},
+                               isoline::garbagecollection::CollectorKind collector =
+                                   isoline::garbagecollection::CollectorKind::Copying):
         counter { trigger },
-        store { StoreLimits { .maxExceptions = 2, .maxSteps = maxSteps },
-                StoreServices { .allocator = allocator, .pollObserver = &counter } },
+        store { StoreLimits { .maxExceptions = 2, .maxSteps = 1 },
+                StoreServices {
+                    .allocator = allocator,
+                    .pollObserver = &counter,
+                    .collector =
+                        isoline::garbagecollection::CollectorTable[std::to_underlying(collector)].factory } },
         tag { store.addTag(store.internType(FuncType {})).value() }
     {
         auto const nullExn =
             Ref { .kind = RefKind::Null, .heap = isoline::binary::ExnRef.heap, .address = 0 };
         REQUIRE(store
                     .addTable(TableType { .element = isoline::binary::ExnRef,
-                                          .limits = atLeast(3 * isoline::runtime::SweepPollItems) },
+                                          .limits = atLeast(
+                                              (3 * isoline::garbagecollection::CollectionPollItems) + 1) },
                               nullExn)
                     .has_value());
         REQUIRE(store.addException(tag, {}).has_value());
@@ -579,39 +594,48 @@ struct MeteredSweep
     isoline::runtime::TagAddr tag;
 };
 
+/// The rows of every collector a store can be given.
+auto const& everyCollector()
+{
+    return isoline::garbagecollection::CollectorTable;
+}
+
 } // namespace
 
-TEST_CASE("Store.sweepChargesItsItems")
+TEST_CASE("Store.collectionChargesNoSteps")
 {
-    // 12'290 items: a poll before every 4096 of them, the first included, each charging a step.
-    auto sweep = MeteredSweep { std::numeric_limits<uint64_t>::max() };
-    auto& store = sweep.store;
+    // 12'289 units: a poll before every 4096 of them past the first, none charging a step, so a budget of
+    // one step, spent before the collection, stops nothing (controller ruling, 2026-12-04).
+    auto metered = MeteredCollection {};
+    auto& store = metered.store;
     auto const invocation = InvocationScope { store };
-    REQUIRE(store.used(Limit::Steps) == 0);
-    REQUIRE(store.addException(sweep.tag, {}).has_value());
-    CHECK(sweep.counter.count(PollSite::Sweep) == MeteredSweep::Polls);
-    CHECK(store.used(Limit::Steps) == MeteredSweep::Polls);
+    REQUIRE(store.poll(PollSite::FunctionEntry).has_value());
+    REQUIRE(store.used(Limit::Steps) == 1);
+    REQUIRE(store.addException(metered.tag, {}).has_value());
+    CHECK(metered.counter.count(PollSite::Collection) == MeteredCollection::Polls);
+    CHECK(store.used(Limit::Steps) == 1);
     CHECK(store.liveExceptions() == 1);
 }
 
-TEST_CASE("Store.sweepChargesCountedRootsAsItReadsThem")
+TEST_CASE("Store.collectionCountsRootsAsItReadsThem")
 {
-    // A holder may count the values of a type that holds no exnref instead of handing them out: the sweep
-    // takes the polls reading them would, after values handed out and before the arena's slots alike.
-    auto const pollsOf = [](HeldRoots const& roots) {
+    // A source may count the values of a type that holds no reference instead of visiting them: the
+    // collection takes the polls reading them would.
+    auto const pollsOf = [](HeldRoots roots) {
         auto counter = isoline::runtime::testing::PollCounter { std::nullopt };
         auto allocator = HeapMemoryAllocator {};
         auto store = Store { StoreLimits { .maxExceptions = 2 },
                              StoreServices { .allocator = allocator, .pollObserver = &counter } };
         auto const tag = store.addTag(store.internType(FuncType {})).value();
         auto const invocation = InvocationScope { store };
-        auto const registration = isoline::runtime::ExceptionRootsRegistration { store, roots };
+        auto const registration =
+            isoline::garbagecollection::RootSourceRegistration { store.rootSources(), roots };
         REQUIRE(store.addException(tag, {}).has_value());
         REQUIRE(store.addException(tag, {}).has_value());
         REQUIRE(store.addException(tag, {}).has_value());
-        return counter.count(PollSite::Sweep);
+        return counter.count(PollSite::Collection);
     };
-    constexpr auto Granule = isoline::runtime::SweepPollItems;
+    constexpr auto Granule = isoline::garbagecollection::CollectionPollItems;
     for (auto const& [handed, counted]:
          std::to_array<std::pair<uint64_t, uint64_t>>({ { 0, 0 },
                                                         { 0, 1 },
@@ -626,102 +650,173 @@ TEST_CASE("Store.sweepChargesCountedRootsAsItReadsThem")
         };
         auto const read = pollsOf(HeldRoots { values(handed + counted) });
         CHECK(pollsOf(HeldRoots { values(handed), counted }) == read);
-        // A poll before every SweepPollItems of the roots and the 2 arena slots, the first included.
-        CHECK(read == (handed + counted + 2 + Granule - 1) / Granule);
+        // A poll before every CollectionPollItems of the roots, never before the first.
+        auto const units = handed + counted;
+        CHECK(read == (units == 0 ? 0 : (units - 1) / Granule));
     }
 }
 
-TEST_CASE("Store.interruptEndsASweepWithinCountedRoots")
+TEST_CASE("Store.interruptStopsACollectionWithinCountedRoots")
 {
     // The polls of counted roots are polls as every other: an interrupt observed at the second, which falls
-    // within them, ends the sweep there, and the allocation reports Interrupted with nothing reclaimed.
+    // within them, stops the collection there, and the allocation reports Interrupted with nothing
+    // reclaimed. The copying collector pauses; completed, it reclaims both exceptions.
     auto counter = isoline::runtime::testing::PollCounter { isoline::runtime::testing::PollTrigger {
-        .site = PollSite::Sweep, .ordinal = 2 } };
+        .site = PollSite::Collection, .ordinal = 2 } };
     auto allocator = HeapMemoryAllocator {};
     auto store = Store { StoreLimits { .maxExceptions = 2 },
                          StoreServices { .allocator = allocator, .pollObserver = &counter } };
     counter.interruptAtTrigger(store.interrupter());
     auto const tag = store.addTag(store.internType(FuncType {})).value();
-    auto const invocation = InvocationScope { store };
-    auto const roots = HeldRoots { {}, 3 * isoline::runtime::SweepPollItems };
-    auto const registration = isoline::runtime::ExceptionRootsRegistration { store, roots };
-    REQUIRE(store.addException(tag, {}).has_value());
-    REQUIRE(store.addException(tag, {}).has_value());
-    auto const added = store.addException(tag, {});
-    REQUIRE_FALSE(added.has_value());
-    CHECK(added.error() == Trap { TrapCode::Interrupted });
-    CHECK(counter.count(PollSite::Sweep) == 2);
-    CHECK(store.liveExceptions() == 2);
-}
-
-TEST_CASE("Store.interruptEndsASweepWithinOneGranule")
-{
-    // Raised at the second poll, which observes it: the sweep ends there, reclaims nothing, and the
-    // allocation reports Interrupted.
-    auto sweep =
-        MeteredSweep { std::numeric_limits<uint64_t>::max(),
-                       isoline::runtime::testing::PollTrigger { .site = PollSite::Sweep, .ordinal = 2 } };
-    auto& store = sweep.store;
-    sweep.counter.interruptAtTrigger(store.interrupter());
-    auto const added = store.addException(sweep.tag, {});
-    REQUIRE_FALSE(added.has_value());
-    CHECK(added.error() == Trap { TrapCode::Interrupted });
-    CHECK(sweep.counter.count(PollSite::Sweep) == 2);
-    CHECK(sweep.counter.pollsAfterTrigger() == 0);
-    CHECK(store.liveExceptions() == 2);
-    CHECK(store.isLiveException(0));
-    CHECK(store.isLiveException(1));
-}
-
-TEST_CASE("Store.abandonedSweepLeavesTheStoreUsable")
-{
-    // A budget of exactly the sweep's 4 steps, one of them spent: its last poll traps, and it reclaims
-    // nothing. The next invocation's fresh budget lets the same sweep finish, and the allocation take
-    // the lowest address it reclaimed.
-    auto sweep = MeteredSweep { MeteredSweep::Polls };
-    auto& store = sweep.store;
+    auto roots = HeldRoots { {}, 3 * isoline::garbagecollection::CollectionPollItems };
     {
         auto const invocation = InvocationScope { store };
-        REQUIRE(store.poll(PollSite::FunctionEntry).has_value());
-        auto const added = store.addException(sweep.tag, {});
+        auto const registration =
+            isoline::garbagecollection::RootSourceRegistration { store.rootSources(), roots };
+        REQUIRE(store.addException(tag, {}).has_value());
+        REQUIRE(store.addException(tag, {}).has_value());
+        auto const added = store.addException(tag, {});
         REQUIRE_FALSE(added.has_value());
-        CHECK(added.error() == Trap { TrapCode::StepLimitExceeded });
+        CHECK(added.error() == Trap { TrapCode::Interrupted });
+        CHECK(counter.count(PollSite::Collection) == 2);
+        CHECK(store.liveExceptions() == 2);
+        CHECK(store.isCollectionPaused());
+    }
+    REQUIRE(store.completePausedCollection(isoline::garbagecollection::PollMode::None).has_value());
+    CHECK_FALSE(store.isCollectionPaused());
+    CHECK(store.liveExceptions() == 0);
+}
+
+TEST_CASE("Store.interruptStopsACollectionWithinOneGranule")
+{
+    // Raised at the second poll, which observes it: under every collector, the collection stops there,
+    // reclaims nothing, and the allocation reports Interrupted.
+    for (auto const& row: everyCollector())
+    {
+        CAPTURE(row.name);
+        auto metered = MeteredCollection {
+            isoline::runtime::testing::PollTrigger { .site = PollSite::Collection, .ordinal = 2 }, row.kind
+        };
+        auto& store = metered.store;
+        metered.counter.interruptAtTrigger(store.interrupter());
+        auto const invocation = InvocationScope { store };
+        auto const added = store.addException(metered.tag, {});
+        REQUIRE_FALSE(added.has_value());
+        CHECK(added.error() == Trap { TrapCode::Interrupted });
+        CHECK(metered.counter.count(PollSite::Collection) == 2);
+        CHECK(metered.counter.pollsAfterTrigger() == 0);
         CHECK(store.liveExceptions() == 2);
         CHECK(store.isLiveException(0));
         CHECK(store.isLiveException(1));
+        // The copying collector pauses (D7); the null collector abandons, as P3's sweep did.
+        CHECK(store.isCollectionPaused() == (row.kind == isoline::garbagecollection::CollectorKind::Copying));
     }
+}
+
+TEST_CASE("Store.stoppedCollectionLeavesTheStoreUsable")
+{
+    // An interrupt stops the collection at its second poll: nothing is reclaimed. The next entry completes
+    // it (here as a host accessor does, unpolled, the interrupt being sticky), and the allocation takes the
+    // lowest address it reclaimed, charging no step.
+    auto metered = MeteredCollection { isoline::runtime::testing::PollTrigger { .site = PollSite::Collection,
+                                                                                .ordinal = 2 } };
+    auto& store = metered.store;
+    metered.counter.interruptAtTrigger(store.interrupter());
+    {
+        auto const invocation = InvocationScope { store };
+        auto const added = store.addException(metered.tag, {});
+        REQUIRE_FALSE(added.has_value());
+        CHECK(added.error() == Trap { TrapCode::Interrupted });
+        CHECK(store.liveExceptions() == 2);
+    }
+    REQUIRE(store.isCollectionPaused());
+    REQUIRE(store.completePausedCollection(isoline::garbagecollection::PollMode::None).has_value());
+    CHECK(store.liveExceptions() == 0);
     auto const invocation = InvocationScope { store };
-    auto const added = store.addException(sweep.tag, {});
+    auto const added = store.addException(metered.tag, {});
     REQUIRE(added.has_value());
     CHECK(*added == 0);
-    CHECK(store.used(Limit::Steps) == MeteredSweep::Polls);
+    CHECK(store.used(Limit::Steps) == 0);
     CHECK(store.liveExceptions() == 1);
     CHECK_FALSE(store.isLiveException(1));
 }
 
-TEST_CASE("Store.sweepAbandonedWhileTracingReclaimsNothing")
+TEST_CASE("Store.collectionStoppedWhileTracingReclaimsNothing")
 {
-    // An escaped exception of 5000 values in a store of 2: the third allocation's sweep visits the 2
-    // arena slots, then traces those values; its second poll, before item 4096, comes while tracing,
-    // past a budget of one step. Nothing is reclaimed, the unescaped exception included.
-    auto allocator = HeapMemoryAllocator {};
-    auto store =
-        Store { StoreLimits { .maxExceptions = 2, .maxSteps = 1 }, StoreServices { .allocator = allocator } };
-    auto const wide = store
-                          .addTag(store.internType(
-                              FuncType { .params = std::vector(5000, isoline::binary::I32), .results = {} }))
-                          .value();
-    auto const empty = store.addTag(store.internType(FuncType {})).value();
-    auto const escaped = store.addException(wide, std::vector<Value>(5000, I32 { .bits = 3 })).value();
-    store.markEscaped(exnRef(escaped));
-    auto const dropped = store.addException(empty, {}).value();
-    auto const invocation = InvocationScope { store };
-    auto const added = store.addException(empty, {});
-    REQUIRE_FALSE(added.has_value());
-    CHECK(added.error() == Trap { TrapCode::StepLimitExceeded });
-    CHECK(store.liveExceptions() == 2);
-    CHECK(store.isLiveException(dropped));
-    CHECK(store.exception(escaped).payload.size() == 5000);
+    // An escaped exception of 5000 values in a store of 2: the third allocation's collection reaches it,
+    // then traces those values; its first poll, before unit 4096, comes while tracing and sees an
+    // interrupt. Nothing is reclaimed, the unescaped exception included, under every collector.
+    for (auto const& row: everyCollector())
+    {
+        CAPTURE(row.name);
+        auto counter = isoline::runtime::testing::PollCounter { isoline::runtime::testing::PollTrigger {
+            .site = PollSite::Collection, .ordinal = 1 } };
+        auto allocator = HeapMemoryAllocator {};
+        auto store = Store {
+            StoreLimits { .maxExceptions = 2 },
+            StoreServices { .allocator = allocator, .pollObserver = &counter, .collector = row.factory }
+        };
+        counter.interruptAtTrigger(store.interrupter());
+        auto const wide = store
+                              .addTag(store.internType(FuncType {
+                                  .params = std::vector(5000, isoline::binary::I32), .results = {} }))
+                              .value();
+        auto const empty = store.addTag(store.internType(FuncType {})).value();
+        auto const escaped = store.addException(wide, std::vector<Value>(5000, I32 { .bits = 3 })).value();
+        store.markEscaped(exnRef(escaped));
+        auto const dropped = store.addException(empty, {}).value();
+        {
+            auto const invocation = InvocationScope { store };
+            auto const added = store.addException(empty, {});
+            REQUIRE_FALSE(added.has_value());
+            CHECK(added.error() == Trap { TrapCode::Interrupted });
+            CHECK(counter.count(PollSite::Collection) == 1);
+            CHECK(store.liveExceptions() == 2);
+            CHECK(store.isLiveException(dropped));
+            CHECK(store.exception(escaped).payload.size() == 5000);
+        }
+        // Completed, the paused one reclaims the dropped exception and keeps the escaped one.
+        REQUIRE(store.completePausedCollection(isoline::garbagecollection::PollMode::None).has_value());
+        if (row.kind == isoline::garbagecollection::CollectorKind::Copying)
+            CHECK_FALSE(store.isLiveException(dropped));
+        CHECK(store.isLiveException(escaped));
+    }
+}
+TEST_CASE("Store.stressCollectsAtEveryThrow")
+{
+    // A throw is a safepoint (carry (d)): under the stress collector every allocation of an exception first
+    // collects, so a dropped one never outlives the next throw, while an escaped one and what its payload
+    // refers to survive every one. The plain copying collector waits for the arena to fill.
+    auto const liveAfterEachDrop = [](std::unique_ptr<isoline::garbagecollection::ICollector> (
+                                       *collector)()) {
+        auto allocator = HeapMemoryAllocator {};
+        auto store = Store { StoreLimits { .maxExceptions = 16 },
+                             StoreServices { .allocator = allocator, .collector = collector } };
+        auto const tag =
+            store.addTag(store.internType(FuncType { .params = { isoline::binary::ExnRef }, .results = {} }))
+                .value();
+        auto const nullExn =
+            Ref { .kind = RefKind::Null, .heap = isoline::binary::ExnRef.heap, .address = 0 };
+        auto const inner = store.addException(tag, { nullExn }).value();
+        auto const escaped = store.addException(tag, { exnRef(inner) }).value();
+        store.markEscaped(exnRef(escaped));
+        auto live = std::vector<std::size_t> {};
+        for ([[maybe_unused]] auto const round: std::views::iota(0, 40))
+        {
+            REQUIRE(store.addException(tag, { nullExn }).has_value());
+            live.push_back(store.liveExceptions());
+        }
+        CHECK(store.isLiveException(inner));
+        CHECK(store.exception(escaped).payload == std::vector<Value> { exnRef(inner) });
+        return live;
+    };
+    auto const stressed = liveAfterEachDrop(isoline::garbagecollection::testing::makeStressCollector);
+    CHECK(std::ranges::all_of(stressed, [](std::size_t live) { return live == 3; }));
+    auto const plain = liveAfterEachDrop(
+        isoline::garbagecollection::CollectorTable[std::to_underlying(
+                                                       isoline::garbagecollection::CollectorKind::Copying)]
+            .factory);
+    CHECK(std::ranges::max(plain) == 16);
 }
 
 TEST_CASE("Store.memoryLimitIsStoreWide")
@@ -1666,6 +1761,57 @@ TEST_CASE("Store.dispatchRowsOnlyWhenKept")
     INFO("rows kept: " << (rows == DispatchRows::Kept));
     CHECK(view.rows == (rows == DispatchRows::Kept ? DispatchChunkRows + 1 : 0));
     CHECK((view.chunks == nullptr) == (rows == DispatchRows::Omitted));
+}
+
+TEST_CASE("Store.heapAndCollectorFromServices")
+{
+    // The heap is the limit's size at most; the collector is the copying one unless the services name
+    // another, and a fresh store has no collection paused.
+    using isoline::garbagecollection::MovesObjects;
+    auto allocator = HeapMemoryAllocator {};
+    auto limits = StoreLimits {};
+    limits.maxGcHeapBytes = 1U << 20U;
+    auto const copying = Store { limits, StoreServices { .allocator = allocator } };
+    CHECK(copying.heap().maxBytes() == limits.maxGcHeapBytes);
+    CHECK(copying.collectorTraits().moves == MovesObjects::Yes);
+    CHECK_FALSE(copying.isCollectionPaused());
+    auto const null = Store { limits,
+                              StoreServices { .allocator = allocator,
+                                              .collector = isoline::garbagecollection::makeNullCollector } };
+    CHECK(null.collectorTraits().moves == MovesObjects::No);
+    CHECK_FALSE(null.isCollectionPaused());
+}
+
+TEST_CASE("Store.layoutsByTypeId")
+{
+    // Every struct and array type the store interns has its objects' layout at its TypeId, the one
+    // layoutOf() computes, in every group; a function type has none to ask for.
+    using isoline::binary::ArrayType;
+    using isoline::binary::FieldType;
+    using isoline::binary::StructType;
+    using isoline::binary::SubType;
+    auto const structure = SubType { .composite = StructType { .fields = std::vector(3, FieldType {}) } };
+    auto const array = SubType { .composite = ArrayType {} };
+    auto const function = SubType { .composite = FuncType {} };
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    REQUIRE(store.internRecursionGroup(std::vector { structure, function, array }) == 0U);
+    REQUIRE(store.internRecursionGroup(std::vector { array, structure }) == 3U);
+    auto const& layouts = store.objectLayouts();
+    auto const expectedStruct = isoline::garbagecollection::layoutOf(structure.composite);
+    auto const expectedArray = isoline::garbagecollection::layoutOf(array.composite);
+    for (auto const typeId: { 0U, 4U })
+    {
+        INFO("struct TypeId " << typeId);
+        CHECK(layouts.layoutOf(typeId).fieldOffsets == expectedStruct.fieldOffsets);
+        CHECK(layouts.layoutOf(typeId).fixedBytes == expectedStruct.fixedBytes);
+    }
+    for (auto const typeId: { 2U, 3U })
+    {
+        INFO("array TypeId " << typeId);
+        CHECK(layouts.layoutOf(typeId).elementBytes == expectedArray.elementBytes);
+        CHECK(layouts.layoutOf(typeId).headerBytes == expectedArray.headerBytes);
+    }
 }
 
 // The contract checks: each ends the process on purpose, so the unit run skips them and CTest runs

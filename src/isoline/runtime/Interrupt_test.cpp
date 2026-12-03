@@ -10,6 +10,7 @@
 #include <memory>
 #include <thread>
 
+#include <isoline/garbagecollection/CollectionPoll.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -59,10 +60,11 @@ TEST_CASE("Interrupt.pollSitesPublishTheirRules")
     {
         CHECK_FALSE(row.name.empty());
         CHECK_FALSE(row.rule.empty());
-        // Unwinding charges no step: how many clauses an engine scans is its own business. The host's
-        // bulk work charges by the bytes it did.
+        // Unwinding charges no step: how many clauses an engine scans is its own business; nor does a
+        // collection, bounded by the heap and the arena (controller ruling, 2026-12-04). The host's bulk work
+        // charges by the bytes it did.
         auto expected = StepCharge::OneStep;
-        if (row.site == PollSite::Unwind)
+        if (row.site == PollSite::Unwind || row.site == PollSite::Collection)
             expected = StepCharge::None;
         if (row.site == PollSite::HostBulk)
             expected = StepCharge::PerGranule;
@@ -82,8 +84,9 @@ TEST_CASE("Interrupt.pollSitesPublishTheirRules")
     STATIC_CHECK(isoline::runtime::BulkPollElements
                  == isoline::runtime::BulkPollBytes / sizeof(isoline::runtime::Ref));
     STATIC_CHECK(isoline::runtime::UnwindPollItems == 4'096);
-    CHECK(ruleOf(PollSite::Sweep).contains(std::format("every {} items", isoline::runtime::SweepPollItems)));
-    STATIC_CHECK(isoline::runtime::SweepPollItems == 4'096);
+    CHECK(ruleOf(PollSite::Collection)
+              .contains(std::format("every {} units", isoline::garbagecollection::CollectionPollItems)));
+    STATIC_CHECK(isoline::garbagecollection::CollectionPollItems == 4'096);
     CHECK(
         ruleOf(PollSite::HostBulk).contains(std::format("every {} bytes", isoline::runtime::BulkPollBytes)));
     CHECK(isoline::runtime::StepChargeTable[static_cast<std::size_t>(StepCharge::PerGranule)].name.contains(

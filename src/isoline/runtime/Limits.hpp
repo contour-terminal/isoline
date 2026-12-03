@@ -108,7 +108,7 @@ struct StoreLimits
     uint32_t maxInstances = 10'000;
 
     /// How many exceptions the store may hold at once; a throw past it traps with ExceptionLimitExceeded.
-    /// An allocation on a full arena first sweeps it (PollSite::ExceptionSweep) and reclaims what no
+    /// An allocation on a full arena first collects (PollSite::Collection) and reclaims what no
     /// root reaches; escaped exceptions are never reclaimed, so this bounds those a guest may pin.
     uint32_t maxExceptions = 65'536;
 

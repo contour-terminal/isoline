@@ -32,4 +32,10 @@ void HostHeapMemory::release(std::span<std::byte> region) noexcept
     ::operator delete(region.data());
 }
 
+IHeapMemory& hostHeapMemory() noexcept
+{
+    static auto instance = HostHeapMemory {};
+    return instance;
+}
+
 } // namespace isoline::garbagecollection

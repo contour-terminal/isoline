@@ -12,6 +12,7 @@
 #include <vector>
 
 #include <isoline/binary/Types.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -103,6 +104,9 @@ std::expected<ExnAddr, Abrupt> HostContext::addException(TagAddr tag, std::vecto
 {
     if (tag >= _store->tagCount())
         return std::unexpected { mismatchFailure(HostFailureKind::ArgumentMismatch, std::nullopt) };
+    // A host accessor completes a paused collection without polling (D7); none is paused under a host
+    // function, whose caller completed it on entry, so this only keeps the rule where it is stated.
+    std::ignore = _store->completePausedCollection(garbagecollection::PollMode::None);
     auto const& params = _store->type(_store->tag(tag).typeId).params;
     return checkHostValues(*_store, HostFailureKind::ArgumentMismatch, payload, params)
         .and_then([&]() -> std::expected<ExnAddr, Abrupt> {
@@ -146,6 +150,11 @@ InvocationResult invokeChecked(Store& store,
     auto scope = std::optional<RefusalScope> {};
     if (!isHeldDirectly)
         scope.emplace(store);
+    // A paused collection is completed before guest code runs (D7): it may pause again, the call trapping.
+    if (auto const completed = store.completePausedCollection(garbagecollection::PollMode::Polls); !completed)
+        return InvocationResult { .entry = Entry::Entered,
+                                  .outcome = std::unexpected { Abrupt { completed.error() } },
+                                  .refusedGrowth = store.growthRecord() };
     // A host's null enters as its hierarchy's bottom, as every engine stores it: here, the one checked entry
     // into a guest or a host function, for every engine. Only a null that is not yet stored so is copied.
     auto stored = std::vector<Value> {};

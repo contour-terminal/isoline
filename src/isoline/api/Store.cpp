@@ -28,6 +28,7 @@
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/execution/StackBounds.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
@@ -598,8 +599,16 @@ std::expected<uint64_t, MemoryGrowthError> Store::growMemory(Memory const& memor
     });
 }
 
+void Store::completePausedCollection() noexcept
+{
+    // Unpolled, it never stops: only a polling completion can pause again.
+    auto const completed = _runtime.completePausedCollection(garbagecollection::PollMode::None);
+    ISOLINE_INVARIANT(completed.has_value());
+}
+
 std::expected<Value, GlobalAccessError> Store::globalValue(Global const& global) noexcept
 {
+    completePausedCollection();
     if (!global.isOf(*_id))
         return std::unexpected { GlobalAccessError::ForeignHandle };
     auto const value = _runtime.global(global.address()).value();
@@ -611,6 +620,7 @@ std::expected<Value, GlobalAccessError> Store::globalValue(Global const& global)
 std::expected<void, GlobalAccessError> Store::setGlobal(Global const& global, Value value) noexcept
 {
     _runtime.requireUnobserved(); // compiled code may hold the global across a poll
+    completePausedCollection();
     if (!global.isOf(*_id))
         return std::unexpected { GlobalAccessError::ForeignHandle };
     auto& instance = _runtime.global(global.address());
@@ -639,6 +649,7 @@ std::expected<uint64_t, TableAccessError> Store::tableSize(Table const& table) c
 
 std::expected<Ref, TableAccessError> Store::tableGet(Table const& table, uint64_t index) noexcept
 {
+    completePausedCollection();
     if (!table.isOf(*_id))
         return std::unexpected { TableAccessError::ForeignHandle };
     auto const elements = _runtime.table(table.address()).elements();
@@ -653,6 +664,7 @@ std::expected<Ref, TableAccessError> Store::tableGet(Table const& table, uint64_
 std::expected<void, TableAccessError> Store::tableSet(Table const& table, uint64_t index, Ref value) noexcept
 {
     _runtime.requireUnobserved(); // an executor may hold the element across a poll
+    completePausedCollection();
     if (!table.isOf(*_id))
         return std::unexpected { TableAccessError::ForeignHandle };
     auto& instance = _runtime.table(table.address());

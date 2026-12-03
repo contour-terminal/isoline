@@ -30,7 +30,7 @@ void Reach::add(Observation const& observation)
         ++refusedGrowth;
     bulkGranules += observation.polls[std::to_underlying(runtime::PollSite::BulkGranule)];
     unwinds += observation.polls[std::to_underlying(runtime::PollSite::Unwind)];
-    sweeps += observation.polls[std::to_underlying(runtime::PollSite::Sweep)];
+    collections += observation.polls[std::to_underlying(runtime::PollSite::Collection)];
     // The recording host's trace lines (RecordingHost.hpp): a re-entry names how it ended.
     auto const exhausted =
         std::format("trap '{}'", runtime::specMessage(runtime::TrapCode::CallStackExhausted));
@@ -56,18 +56,19 @@ void Reach::add(ModuleObservation const& observation)
 
 std::string describe(Reach const& reach)
 {
-    auto text = std::format("calls {}, refused growth {}, thrown {}, host failures {}, bulk granules {}, "
-                            "unwinds {}, sweeps {}, re-entries {} (nesting exhausted {}), host writes {}",
-                            reach.calls,
-                            reach.refusedGrowth,
-                            reach.thrown,
-                            reach.hostFailures,
-                            reach.bulkGranules,
-                            reach.unwinds,
-                            reach.sweeps,
-                            reach.reentries,
-                            reach.nestingExhausted,
-                            reach.hostWrites);
+    auto text =
+        std::format("calls {}, refused growth {}, thrown {}, host failures {}, bulk granules {}, "
+                    "unwinds {}, collection polls {}, re-entries {} (nesting exhausted {}), host writes {}",
+                    reach.calls,
+                    reach.refusedGrowth,
+                    reach.thrown,
+                    reach.hostFailures,
+                    reach.bulkGranules,
+                    reach.unwinds,
+                    reach.collections,
+                    reach.reentries,
+                    reach.nestingExhausted,
+                    reach.hostWrites);
     for (auto const& row: runtime::TrapTable)
         text += std::format(", trap '{}' {}", row.specMessage, reach.traps[std::to_underlying(row.code)]);
     return text;

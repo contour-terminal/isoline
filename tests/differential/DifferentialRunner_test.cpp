@@ -1016,7 +1016,7 @@ TEST_CASE("Differential.reachesTheEdges")
     CHECK(reach.hostFailures > 0);
     CHECK(reach.bulkGranules > 0);
     CHECK(reach.unwinds > 0);
-    CHECK(reach.sweeps > 0);
+    CHECK(reach.collections > 0);
     // The host re-enters the guest, as deep as the store's nested invocations go, and writes the caller's
     // memory between the guest's own accesses.
     CHECK(reach.reentries > 0);

@@ -20,6 +20,7 @@
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/TypeCanon.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ConstantExpression.hpp>
@@ -153,10 +154,14 @@ namespace
             Require(_imports.size() <= _module->imports.size());
         }
 
-        /// Instantiates, polling at Instantiation first: an interrupted store instantiates nothing.
+        /// Instantiates, completing a paused collection first (D7), before anything reads the store's roots,
+        /// then polling at Instantiation: an interrupted store instantiates nothing.
         /// What prepare() allocates may throw; once commit() changes the store, nothing is thrown.
         [[nodiscard]] std::expected<uint32_t, InstantiationError> run()
         {
+            if (auto const completed = _store.completePausedCollection(garbagecollection::PollMode::Polls);
+                !completed)
+                return std::unexpected { InstantiationError { completed.error() } };
             if (auto const polled = _store.poll(PollSite::Instantiation); !polled)
                 return std::unexpected { InstantiationError { polled.error() } };
             return prepare().and_then([this](ModuleInstance pending) { return commit(std::move(pending)); });

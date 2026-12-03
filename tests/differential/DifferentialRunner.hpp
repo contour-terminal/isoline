@@ -103,9 +103,9 @@ enum class Applicability : uint8_t
 loadForComparison(std::span<std::byte const> module);
 
 /// The step budget of a generated module that throws (a throw or a throw_ref in a body), in place of
-/// FuzzLimits.maxSteps: every throw on a full exception arena sweeps it, and a sweep charges one step per
-/// SweepPollItems items it visits, so a throw-dense module's steps buy far more work than any other's (the
-/// fuzz smoke's timeouts, tests/fuzz/regressions/differential/timeout-sweep-per-throw-*.bin).
+/// FuzzLimits.maxSteps: every throw on a full exception arena collects it, and a collection charges no step
+/// (PollSite::Collection), so a throw-dense module's steps buy far more work than any other's (the fuzz
+/// smoke's timeouts, tests/fuzz/regressions/differential/timeout-sweep-per-throw-*.bin).
 inline constexpr auto ThrowingModuleSteps = uint64_t { 10'000 };
 
 /// The instructions one call of a generated module may run on one participant, at the most: a step is a

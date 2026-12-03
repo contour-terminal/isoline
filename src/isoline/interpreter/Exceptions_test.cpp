@@ -22,6 +22,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/garbagecollection/CollectionPoll.hpp>
 #include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
@@ -41,7 +42,7 @@
 #include <isoline/runtime/testing/PollCounter.hpp>
 
 // The interpreter's exceptions against the reference interpreter's: what a throw allocates and where
-// it is caught, the polls and steps its unwinding and its sweeps take, and what the sweeps keep.
+// it is caught, the polls and steps its unwinding and its collections take, and what the collections keep.
 
 using isoline::binary::CatchKind;
 using isoline::binary::ExternKind;
@@ -535,11 +536,11 @@ TEST_CASE("Exceptions.everyCatchKindAndLabel")
     }
 }
 
-TEST_CASE("Exceptions.slotHeldExnrefSurvivesSweep")
+TEST_CASE("Exceptions.slotHeldExnrefSurvivesCollection")
 {
     // Review Focus 6: an exnref caught by catch_ref and held only in a local, or only in an operand below a
     // call (the local it came from cleared after a first call found the operand there), across 40
-    // throw-and-catch rounds of a callee in a store of 16 exceptions, whose sweeps reclaim the rounds'
+    // throw-and-catch rounds of a callee in a store of 16 exceptions, whose collections reclaim the rounds'
     // exceptions: rethrown, it is caught with its payload, 42.
     auto const engine = interpreterOfEachDispatch();
     auto module = withTypesAndTags();
@@ -593,8 +594,8 @@ TEST_CASE("Exceptions.slotHeldExnrefSurvivesSweep")
             { { .function = function, .args = {} }, { .function = function, .args = {} } },
             limits);
         CHECK(reference.outcomes.front() == Outcome { std::vector { i32(42) } });
+        // More rounds than the arena holds: both calls returning shows the collections reclaimed them.
         CHECK(reference.outcomes.back() == Outcome { std::vector { i32(42) } });
-        CHECK(pollsAt(reference, PollSite::Sweep) > 0);
     }
 }
 
@@ -669,32 +670,32 @@ namespace
 
 } // namespace
 
-TEST_CASE("Exceptions.sweepChargesLikeReference", "[memory]")
+TEST_CASE("Exceptions.collectionPollsLikeReference", "[memory]")
 {
     // Review Focus 6: 100'000 operands of mixed types below a throwing call in a store of 8 exceptions: every
-    // sweep visits as many values as the reference's, so it polls as often and charges as many steps. A
-    // count off by any number shows at the operand count where the reference's sweeps start to poll once
+    // collection visits as many values as the reference's, so it polls as often. A
+    // count off by any number shows at the operand count where the reference's collections start to poll once
     // more, which the reference itself finds: there, and one below it.
     auto const engine = interpreterOfEachDispatch();
     auto const limits = StoreLimits { .maxExceptions = 8 };
     auto const calls = std::vector<Call> { { .function = 1, .args = {} },
                                            { .function = 1, .args = {} },
                                            { .function = 1, .args = {} } };
-    auto const sweepPolls = [&](uint32_t operands) {
+    auto const collectionPolls = [&](uint32_t operands) {
         return pollsAt(observe(wideStackBelowAThrowingCall(operands), Reference, calls, limits),
-                       PollSite::Sweep);
+                       PollSite::Collection);
     };
     constexpr auto Base = uint32_t { 100'000 };
-    auto const basePolls = sweepPolls(Base);
+    auto const basePolls = collectionPolls(Base);
     REQUIRE(basePolls > 0);
     // The first count that polls once more, within one poll granule above the base.
     auto low = Base;
-    auto high = Base + static_cast<uint32_t>(isoline::runtime::SweepPollItems);
-    REQUIRE(sweepPolls(high) > basePolls);
+    auto high = Base + static_cast<uint32_t>(isoline::garbagecollection::CollectionPollItems);
+    REQUIRE(collectionPolls(high) > basePolls);
     while (high - low > 1)
     {
         auto const middle = low + ((high - low) / 2);
-        if (sweepPolls(middle) > basePolls)
+        if (collectionPolls(middle) > basePolls)
             high = middle;
         else
             low = middle;
@@ -708,12 +709,12 @@ TEST_CASE("Exceptions.sweepChargesLikeReference", "[memory]")
     }
 }
 
-TEST_CASE("Exceptions.sweepReadsRunsOfResultsAndParams")
+TEST_CASE("Exceptions.collectionReadsRunsOfResultsAndParams")
 {
     // f1 returns an i32 and an exnref; f2 keeps both, a run of a call's results, below a call of f0, whose
-    // throws and catches sweep a store of 16 exceptions; f3 hands both to an if as its params, and calls f0
-    // in either arm, the else's holding them as a run of params. Each sweep reads them as the reference's
-    // operand stack holds them.
+    // throws and catches collect a store of 16 exceptions; f3 hands both to an if as its params, and calls f0
+    // in either arm, the else's holding them as a run of params. Each collection reads them as the
+    // reference's operand stack holds them.
     auto const engine = interpreterOfEachDispatch();
     auto module = withTypesAndTags();
     module.type(FuncType { .params = { binary::I32, binary::ExnRef }, .results = {} }); // 8
@@ -744,16 +745,16 @@ TEST_CASE("Exceptions.sweepReadsRunsOfResultsAndParams")
     {
         INFO("function " << call.function);
         auto const reference = checkAgainstReference(module, engine, { call }, { .maxExceptions = 16 });
+        // More throws than the arena holds: returning shows the collections reclaimed them.
         CHECK(reference.outcomes.front() == Outcome { std::vector<Value> {} });
-        CHECK(pollsAt(reference, PollSite::Sweep) > 0);
     }
 }
 
 TEST_CASE("Exceptions.unwoundFramesHoldNoRoots")
 {
     // A callee catches an exception into its local and throws another out; its caller catches that, then
-    // throws and catches until the store of 4 exceptions sweeps. The callee's frame is gone: its local's
-    // exnref is no root any more, so the sweep reclaims what the reference's does, and as many.
+    // throws and catches until the store of 4 exceptions collects. The callee's frame is gone: its local's
+    // exnref is no root any more, so the collection reclaims what the reference's does, and as many.
     auto const engine = interpreterOfEachDispatch();
     auto module = withTypesAndTags();
     module.function(Nullary, { binary::I32 }, throwAndCatchRounds(12));
@@ -781,14 +782,16 @@ TEST_CASE("Exceptions.unwoundFramesHoldNoRoots")
                               engine,
                               { { .function = 2, .args = {} }, { .function = 2, .args = {} } },
                               { .maxExceptions = 4 });
-    CHECK(pollsAt(reference, PollSite::Sweep) > 0);
+    // More throws than the arena holds: both calls returning shows the collections reclaimed them.
+    CHECK(reference.outcomes.front() == Outcome { std::vector<Value> {} });
+    CHECK(reference.outcomes.back() == Outcome { std::vector<Value> {} });
 }
 
 TEST_CASE("Exceptions.rootsScratchComesFromTheSlotMemory")
 {
     // One frame throws and catches 40 times in a store of 16 exceptions: the slot memory gives the frame its
-    // one chunk, and its sweeps the roots' scratch buffer. With room for every exception, nothing sweeps, and
-    // the chunk is all it gives.
+    // one chunk, and its collections the roots' scratch buffer. With room for every exception, nothing
+    // collects, and the chunk is all it gives.
     auto const engine = interpreterOfEachDispatch();
     auto module = withTypesAndTags();
     module.function(Nullary, { binary::I32 }, throwAndCatchRounds(40));
@@ -804,11 +807,12 @@ TEST_CASE("Exceptions.rootsScratchComesFromTheSlotMemory")
     CHECK(allocationsWith(StoreLimits { .maxExceptions = 16 }) > 1);
 }
 
-TEST_CASE("Exceptions.sweepBufferIsNotKeptLarge")
+TEST_CASE("Exceptions.rootsBufferIsNotKeptLarge")
 {
-    // A sweep over 2'000 operands decodes them into a buffer of the slot memory; once the invocation ends,
-    // the interpreter keeps no more of it than of a small sweep's, as it keeps no chunk but its first: what
-    // it holds between invocations stays below the first chunk's bytes twice, whatever the guest swept.
+    // A collection over 2'000 operands decodes them into a buffer of the slot memory; once the invocation
+    // ends, the interpreter keeps no more of it than of a small collection's, as it keeps no chunk but its
+    // first: what it holds between invocations stays below the first chunk's bytes twice, whatever the guest
+    // swept.
     auto const engine = interpreterOfEachDispatch();
     auto const heldAfter = [&](uint32_t operands) {
         auto memory = CountingResource {};
@@ -956,7 +960,7 @@ TEST_CASE("Exceptions.limitsHitMidUnwind")
     // A throw past 8'200 labels polls twice at Unwind, which charges no step: an interrupt at either poll
     // ends the invocation. A catch to a loop polls its back-edge right after the unwinding, which charges
     // one: a step budget that runs out there, or at the next round's entry, ends it. An arena too full for a
-    // throw (ExceptionLimitExceeded), or swept with a step budget that runs out at its Sweep poll, ends it;
+    // throw even after its collection (ExceptionLimitExceeded), which charges no step, ends it;
     // and a catch is followed by a descent to the depth limit. Each as the reference's does, at the same
     // step, every frame's depth and charge given back.
     auto const engine = interpreterOfEachDispatch();
@@ -1090,7 +1094,8 @@ TEST_CASE("Exceptions.limitsHitMidUnwind")
     SECTION("the arena")
     {
         // f1 holds two exceptions, one in its local and one passed to f0 as its argument, which fill a store
-        // of two: f0's throw sweeps, keeps both, and traps; with too few steps, its Sweep poll ends it first.
+        // of two: f0's throw collects, keeps both, and traps; with too few steps, f0's entry poll ends it
+        // first.
         auto const caughtInto = [](uint32_t local) {
             return code({ { 0x02, ExnRefResult },
                           tryTable(NoResult, { { .kind = CatchKind::CatchAllRef, .label = 0 } }),
