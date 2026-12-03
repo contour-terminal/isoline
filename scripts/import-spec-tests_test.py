@@ -197,11 +197,11 @@ class CutSourcesTest(unittest.TestCase):
         self.assertNotIn("cut.exempt", lock)
         self.assertIn("-gc", lock["cut.features"].split(","))
         # wasm-tools' wasm3 group includes threads, so the cut states Isoline's stance on it explicitly: the
-        # threads suite is imported (P21 Task 5), so the cut names threads exactly, and what needs it to run is
-        # skipped by its UNRUNNABLE row until the engines run atomics.
+        # threads suite is imported (P21 Task 5), so the cut names threads exactly; the reference interpreter
+        # runs it since P21 Task 9, so no UNRUNNABLE row skips what needs it.
         self.assertIn("threads", lock["cut.features"].split(","))
         self.assertNotIn("-threads", lock["cut.features"].split(","))
-        self.assertIn("threads", [row.feature for row in importer.UNRUNNABLE])
+        self.assertNotIn("threads", [row.feature for row in importer.UNRUNNABLE])
 
 
 class CutTest(unittest.TestCase):

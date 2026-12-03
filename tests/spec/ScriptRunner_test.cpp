@@ -21,8 +21,10 @@
 #include "Oracle.hpp"
 #include "Script.hpp"
 #include "ScriptRunner.hpp"
+#include "SpecEngine.hpp"
 #include "WastReader.hpp"
 #include <isoline/Features.hpp>
+#include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/text/TextLimits.hpp>
 
@@ -56,19 +58,20 @@ struct Ran
     std::string output;
 };
 
-/// Runs @p script, under every feature Isoline knows, on the reference engine, against @p oracle (one
-/// without entries when it counts no command).
+/// Runs @p script, under every feature Isoline knows, on @p engine (the reference by default), against
+/// @p oracle (one without entries when it counts no command).
 Ran run(std::string_view script,
         IAgentObserver& observer,
         std::chrono::milliseconds waitDeadline = isoline::spectest::DefaultWaitDeadline,
-        Oracle oracle = {})
+        Oracle oracle = {},
+        isoline::spectest::SpecEngine engine = {})
 {
     auto const commands = commandsOf(script);
     if (oracle.commands == 0)
         oracle.commands = commands.size();
     auto output = std::ostringstream {};
     auto const runner = ScriptRunner {
-        ScriptOptions { .features = FeatureSet::all(), .engine = {}, .waitDeadline = waitDeadline },
+        ScriptOptions { .features = FeatureSet::all(), .engine = engine, .waitDeadline = waitDeadline },
         output,
         observer
     };
@@ -351,18 +354,22 @@ TEST_CASE("ScriptRunner.loadsUnrunnableModulesOnly")
 {
     // A module the oracle records as unrunnable is decoded and typed, and must be refused as an unsupported
     // proposal; it is never instantiated, so a module that validates, or fails otherwise, fails the command.
+    // It runs on the interpreter, which refuses threads still, where the reference runs them.
     auto oracle = Oracle { .commands = 4, .entries = {} };
     for (auto const ordinal: { std::size_t { 0 }, std::size_t { 1 }, std::size_t { 2 } })
         oracle.entries.emplace(ordinal, OracleEntry { ordinal, ordinal + 1 }).first->second.unrunnable =
             "threads: runs from P21 Task 9";
     auto observer = NoAgentObserver {};
-    auto const ran = run("(module (memory 1 1 shared))\n"
-                         "(module (func (export \"f\")))\n"
-                         "(module (memory 1 shared))\n"
-                         "(module (memory 1 1 shared))\n",
-                         observer,
-                         isoline::spectest::DefaultWaitDeadline,
-                         oracle);
+    auto const ran =
+        run("(module (memory 1 1 shared))\n"
+            "(module (func (export \"f\")))\n"
+            "(module (memory 1 shared))\n"
+            "(module (memory 1 1 shared))\n",
+            observer,
+            isoline::spectest::DefaultWaitDeadline,
+            oracle,
+            isoline::spectest::SpecEngine {
+                .row = isoline::api::engines::rowOf(isoline::runtime::ExecutionEngine::Interpreter) });
     INFO(ran.output);
     constexpr auto P = Verdict::Passed;
     constexpr auto F = Verdict::Failed;
@@ -427,22 +434,21 @@ TEST_CASE("ScriptRunner.harnessExceptionsCrossThePromise", "[threading]")
     CHECK(unknown.output == "script.wast:2: the thread ended: an exception of an unknown type\n");
 }
 
-TEST_CASE("ScriptRunner.importsFromASharedModuleNeedTask10", "[threading]")
+TEST_CASE("ScriptRunner.importsOnlyMemoriesFromASharedModule", "[threading]")
 {
-    // A thread's import from a module another agent shares names the task that brings shared memories to the
-    // API (cross-store imports), whatever it imports.
-    auto const ran = run("(module $M)\n"
+    // A thread imports the shared memories of a module another agent shares into its own store, and nothing
+    // else: a sharable module exports only those, so any other name is an unknown import.
+    auto const ran = run("(module $M (memory (export \"m\") 1 1 shared))\n"
                          "(thread $T (shared (module $M))\n"
                          "  (register \"m\" $M)\n"
+                         "  (module (import \"m\" \"m\" (memory 1 1 shared)))\n"
                          "  (module (import \"m\" \"f\" (func))))\n"
                          "(wait $T)\n");
     INFO(ran.output);
     constexpr auto P = Verdict::Passed;
     constexpr auto F = Verdict::Failed;
-    CHECK(ran.verdicts == std::vector { P, P, P, F, P });
-    CHECK(ran.output
-          == "script.wast:4: importing 'f' from another agent's store needs the API's shared "
-             "memories (P21 Task 10)\n");
+    CHECK(ran.verdicts == std::vector { P, P, P, P, F, P });
+    CHECK(ran.output == "script.wast:5: unexpected failure: unknown import\n");
 }
 
 namespace

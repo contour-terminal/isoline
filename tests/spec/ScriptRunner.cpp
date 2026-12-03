@@ -67,6 +67,7 @@
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
@@ -383,8 +384,9 @@ namespace
     /// starts, so that the thread never reads the other agent's store while that agent runs.
     struct SharedInstance
     {
-        /// Its exports, their addresses in the store of the agent that shares it.
-        std::vector<std::pair<std::string, ExternValue>> exports;
+        /// Its exports, every one a shared memory, which each agent that imports it imports into its own
+        /// store.
+        std::vector<std::pair<std::string, std::shared_ptr<runtime::SharedLinearMemory>>> memories;
     };
 
     /// A core module instance a script names: one of the agent's store, or one another agent shares.
@@ -825,11 +827,16 @@ namespace
                 Stage::Custom, command.text, Failure { .stage = Stage::Custom, .message = message });
         }
 
-        /// Decodes and validates a module.
+        /// Decodes and validates a module for the agent's engine, which refuses the proposals it does not run
+        /// yet (its row's unrunnable), as api::Engine::load() does.
         [[nodiscard]] std::expected<std::shared_ptr<validate::ValidatedModule const>, Failure> loadModule(
             std::span<std::byte const> bytes) const
         {
-            return validate::ValidatedModule::load(bytes, _context.options.features, binary::DecodeLimits {})
+            return validate::ValidatedModule::load(bytes,
+                                                   _context.options.features,
+                                                   binary::DecodeLimits {},
+                                                   validate::BodyOrder::InSectionOrder,
+                                                   _context.options.engine.row->unrunnable)
                 .transform_error(&loadFailure);
         }
 
@@ -920,15 +927,40 @@ namespace
         }
 
         /// The export @p name of a core instance, its address in the store the instance lives in.
-        [[nodiscard]] std::optional<ExternValue> exportOf(CoreInstance const& instance,
-                                                          std::string_view name) const
+        /// A shared memory of another agent's store imports into this one once (Store::importSharedMemory()),
+        /// so that every module of this agent that imports it reaches the same memory.
+        [[nodiscard]] std::optional<ExternValue> exportOf(CoreInstance const& instance, std::string_view name)
         {
-            auto const& exports = std::holds_alternative<uint32_t>(instance)
-                                      ? _store.moduleInstance(std::get<uint32_t>(instance)).exports
-                                      : std::get<std::shared_ptr<SharedInstance const>>(instance)->exports;
-            auto const found = std::ranges::find(
-                exports, name, [](auto const& entry) -> std::string_view { return entry.first; });
-            return found == exports.end() ? std::nullopt : std::optional { found->second };
+            auto const byName = [](auto const& entry) -> std::string_view {
+                return entry.first;
+            };
+            if (auto const* local = std::get_if<uint32_t>(&instance))
+            {
+                auto const& exports = _store.moduleInstance(*local).exports;
+                auto const found = std::ranges::find(exports, name, byName);
+                return found == exports.end() ? std::nullopt : std::optional { found->second };
+            }
+            auto const& memories = std::get<std::shared_ptr<SharedInstance const>>(instance)->memories;
+            auto const found = std::ranges::find(memories, name, byName);
+            if (found == memories.end())
+                return std::nullopt;
+            return importedShared(found->second);
+        }
+
+        /// The address in this agent's store of another agent's shared @p memory, imported at its first use.
+        /// @return Its extern value; nullopt when the store refuses it (Store::importSharedMemory()).
+        [[nodiscard]] std::optional<ExternValue> importedShared(
+            std::shared_ptr<runtime::SharedLinearMemory> const& memory)
+        {
+            auto address = _importedShared.find(memory.get());
+            if (address == _importedShared.end())
+            {
+                auto const imported = _store.importSharedMemory(memory);
+                if (!imported)
+                    return std::nullopt;
+                address = _importedShared.emplace(memory.get(), *imported).first;
+            }
+            return ExternValue { .kind = ExternKind::Memory, .address = address->second };
         }
 
         /// Resolves a module's imports against the registered modules, in import order.
@@ -942,13 +974,6 @@ namespace
                     deferred != _deferredRegistered.end())
                     return std::unexpected { defer(deferred->second) };
                 auto const exporter = _registered.find(binary::importModuleOf(module, import));
-                // A shared module's exports are shared memories of another agent's store, which the API
-                // cannot import into this one yet; nor can it tell which of them the store would admit.
-                if (exporter != _registered.end() && !std::holds_alternative<uint32_t>(exporter->second))
-                    return std::unexpected { harnessFailure(
-                        std::format("importing '{}' from another agent's store needs the API's shared "
-                                    "memories (P21 Task 10)",
-                                    import.name)) };
                 auto const value =
                     exporter == _registered.end() ? std::nullopt : exportOf(exporter->second, import.name);
                 if (!value)
@@ -1464,7 +1489,11 @@ namespace
             };
             if (!std::ranges::all_of(exports, sharable))
                 return std::unexpected { std::format("module {} is not sharable", name) };
-            return std::make_shared<SharedInstance const>(SharedInstance { .exports = exports });
+            auto memories =
+                std::vector<std::pair<std::string, std::shared_ptr<runtime::SharedLinearMemory>>> {};
+            for (auto const& [exportName, value]: exports)
+                memories.emplace_back(exportName, _store.memory(value.address).shared());
+            return std::make_shared<SharedInstance const>(SharedInstance { .memories = std::move(memories) });
         }
 
         /// Starts the thread of the Thread command at @p ordinal: an agent of its own, sharing the modules it
@@ -1735,6 +1764,8 @@ namespace
         /// The names of deferred instances, and of deferred registered modules, with why each is.
         std::map<std::string, std::string, std::less<>> _deferredNamed;
         std::map<std::string, std::string, std::less<>> _deferredRegistered;
+        /// The shared memories of other agents' stores imported into this one, by memory.
+        std::map<runtime::SharedLinearMemory const*, runtime::MemAddr> _importedShared;
     };
 } // namespace
 
