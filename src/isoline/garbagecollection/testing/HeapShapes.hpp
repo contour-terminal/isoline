@@ -338,13 +338,21 @@ struct World
             offset = heap.tryBump(bytes);
         }
         REQUIRE(offset.has_value());
-        auto* const object = heap.at(*offset);
-        std::memset(object, 0, static_cast<std::size_t>(bytes));
+        initialize(*offset, shape, length);
+        return *offset;
+    }
+
+    /// Writes a new object of @p shape at @p offset, of @p length elements if an array: zeroed but for its
+    /// header.
+    void initialize(HeapOffset offset, Shape shape, uint32_t length = 0)
+    {
+        auto const& layout = layouts.of(shape);
+        auto* const object = heap.at(offset);
+        std::memset(object, 0, static_cast<std::size_t>(arrayBytes(layout, length)));
         auto const typeId = static_cast<uint32_t>(shape);
         std::memcpy(object + ObjectTypeIdOffset, &typeId, sizeof(typeId));
         if (layout.elementBytes != 0)
             std::memcpy(object + ArrayLengthOffset, &length, sizeof(length));
-        return *offset;
     }
 
     /// A new Leaf holding @p value.

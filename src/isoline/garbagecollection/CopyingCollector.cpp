@@ -49,12 +49,6 @@ namespace
         return arrayBytes(layout, loadWord(object + ArrayLengthOffset));
     }
 
-    /// The bytes of an object's header that forwarding copies: an array's holds its length too.
-    [[nodiscard]] uint64_t headerBytes(ObjectLayout const& layout) noexcept
-    {
-        return layout.elementBytes == 0 ? ObjectHeaderBytes : ArrayHeaderBytes;
-    }
-
     /// The first index of the elements, each @p width wide from @p first, whose offset is at least @p byte.
     [[nodiscard]] uint64_t firstElementFrom(uint64_t byte, uint64_t first, uint64_t width) noexcept
     {
@@ -94,7 +88,7 @@ class CopyingCollector::Tracer final: public IRootTracer
         // word names its original, and no one reads the copy but the scan: the mutator runs only once the
         // collection completed (D7).
         auto* const copy = heap.at(*to);
-        std::memcpy(copy, from, static_cast<std::size_t>(headerBytes(layout)));
+        std::memcpy(copy, from, static_cast<std::size_t>(layout.headerBytes));
         storeWord(copy + ObjectForwardingOffset, offset);
         storeWord(from + ObjectForwardingOffset, *to);
         return *to;
@@ -123,7 +117,7 @@ std::expected<void, CollectionStop> CopyingCollector::collect(CollectionCause /*
 {
     Require(_phase == CollectionPhase::Idle);
     auto& heap = context.heap.get();
-    auto const lead = leadFor(heap);
+    auto const lead = leadFor(heap, context.pendingBytes);
     auto const fromExtent = heap.gapBytes() + heap.usedBytes();
     // Reserved before anything moves: a refusal leaves every root and every object as it was (D4).
     if (!heap.beginCollection(heap.bound()))
@@ -151,12 +145,19 @@ std::expected<void, CollectionStop> CopyingCollector::resume(CollectionContext& 
     return runSlice(context, mode);
 }
 
-uint64_t CopyingCollector::leadFor(Heap const& heap) const noexcept
+uint64_t CopyingCollector::leadFor(Heap const& heap, uint64_t pendingBytes) const noexcept
 {
     if (_fromSpace != FromSpace::Poison)
         return 0;
-    // To-space must still hold every survivor, as many bytes as from-space's objects at most.
-    return _retiredExtent + heap.usedBytes() <= heap.bound() ? _retiredExtent : 0;
+    // To-space must still hold every survivor, as many bytes as from-space's objects at most; and the gap
+    // must cost the allocation that collects no room a plain run gives it, the half grown to its limit: a
+    // stress run fails no allocation a plain one passes. Each term is at most a half's limit, so the sum
+    // cannot wrap.
+    auto const survivors = heap.usedBytes();
+    auto const fits =
+        _retiredExtent + survivors <= heap.bound()
+        && _retiredExtent + survivors + std::min(pendingBytes, MaxHeapBytes) <= heap.halfLimit();
+    return fits ? _retiredExtent : 0;
 }
 
 std::expected<void, CollectionStop> CopyingCollector::runSlice(CollectionContext& context, PollMode mode)
@@ -241,7 +242,7 @@ RootWalk CopyingCollector::scanObject(CollectionContext& context, Tracer& tracer
     // The header was copied when the object was forwarded, and the forwarding word names the original.
     auto const& layout = context.layouts.get().layoutOf(loadWord(copy + ObjectTypeIdOffset));
     auto const bytes = objectBytes(layout, copy);
-    auto const header = headerBytes(layout);
+    auto const header = uint64_t { layout.headerBytes };
     auto const* const original = heap.at(loadWord(copy + ObjectForwardingOffset));
     auto const granules = (bytes + CollectionGranuleBytes - 1) / CollectionGranuleBytes;
     auto const traceField = [&](uint64_t offset) {

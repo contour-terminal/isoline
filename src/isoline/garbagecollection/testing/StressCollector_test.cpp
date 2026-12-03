@@ -6,6 +6,7 @@
 #include <cstring>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <vector>
@@ -13,11 +14,13 @@
 #include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/garbagecollection/Heap.hpp>
 #include <isoline/garbagecollection/HeapMemory.hpp>
+#include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/garbagecollection/testing/HeapShapes.hpp>
 #include <isoline/garbagecollection/testing/RecordingBarrier.hpp>
 #include <isoline/garbagecollection/testing/StressCollector.hpp>
 #include <isoline/runtime/Value.hpp>
 
+using isoline::garbagecollection::arrayBytes;
 using isoline::garbagecollection::BarrierKind;
 using isoline::garbagecollection::CollectionCause;
 using isoline::garbagecollection::CollectionSchedule;
@@ -31,11 +34,13 @@ using isoline::garbagecollection::HostHeapMemory;
 using isoline::garbagecollection::ICollector;
 using isoline::garbagecollection::makeCopyingCollector;
 using isoline::garbagecollection::makeNullCollector;
+using isoline::garbagecollection::MinimumHalfBytes;
 using isoline::garbagecollection::MovesObjects;
 using isoline::garbagecollection::PollMode;
 using isoline::garbagecollection::testing::makeStressCollector;
 using isoline::garbagecollection::testing::RecordedStore;
 using isoline::garbagecollection::testing::RecordingBarrier;
+using isoline::garbagecollection::testing::shapes::arrayRef;
 using isoline::garbagecollection::testing::shapes::FirstField;
 using isoline::garbagecollection::testing::shapes::KeepingHeapMemory;
 using isoline::garbagecollection::testing::shapes::refOf;
@@ -93,6 +98,38 @@ void safepoint(ICollector& collector, World& world, CollectionTrigger& trigger)
     for (auto const index: std::views::iota(uint32_t { 0 }, count))
         CHECK(world.leafValue(refOf(world.store.cells[index]).address) == index);
     return real;
+}
+
+/// Allocates an array of @p shape and @p length as a store's slow path does (D4, D5): a safepoint first, then
+/// a bump, a growth, and once the heap refuses to grow, a real collection with the allocation pending and
+/// one more try. The array is kept by a store root.
+/// @return Whether it was allocated.
+[[nodiscard]] bool allocateAsAStore(ICollector& collector, World& world, Shape shape, uint32_t length)
+{
+    auto trigger = CollectionTrigger { uint64_t { 1 } << 30 };
+    safepoint(collector, world, trigger);
+    auto const bytes = arrayBytes(world.layouts.of(shape), length);
+    auto const place = [&] -> std::optional<HeapOffset> {
+        if (auto const offset = world.heap.tryBump(bytes))
+            return offset;
+        if (!world.heap.grow(bytes))
+            return std::nullopt;
+        return world.heap.tryBump(bytes);
+    };
+    auto offset = place();
+    if (!offset)
+    {
+        auto poll = ScriptedPoll {};
+        auto context = world.context(poll);
+        context.pendingBytes = bytes;
+        REQUIRE(collector.collect(CollectionCause::HeapFull, context));
+        offset = place();
+    }
+    if (!offset)
+        return false;
+    world.initialize(*offset, shape, length);
+    world.store.cells.emplace_back(arrayRef(*offset));
+    return true;
 }
 
 } // namespace
@@ -216,6 +253,23 @@ TEST_CASE("StressCollector.leavesTheTriggerCounterAlone")
     auto const plainCollections = allocateLeaves(*plain, 200);
     CHECK(plainCollections.size() >= 2);
     CHECK(allocateLeaves(*stress, 200) == plainCollections);
+}
+
+TEST_CASE("StressCollector.passesNearTheLimitAsAPlainRunDoes")
+{
+    // A stress run's gap must not cost an allocation the room a plain run has
+    // (CollectionContext::pendingBytes): 20 KiB, a leaf and then 40 KiB live fit a half of 64 KiB, though not
+    // behind the 20 KiB the gap retires.
+    auto const run = [](ICollector& collector) {
+        auto memory = HostHeapMemory {};
+        auto world = World { memory, 2 * MinimumHalfBytes };
+        auto const allocated = allocateAsAStore(collector, world, Shape::ByteArray, 20'000)
+                               && allocateAsAStore(collector, world, Shape::ByteArray, 0)
+                               && allocateAsAStore(collector, world, Shape::ByteArray, 40'000);
+        return allocated && world.heap.usedBytes() == uint64_t { 20'016 + 16 + 40'016 };
+    };
+    CHECK(run(*makeCopyingCollector(FromSpace::Release)));
+    CHECK(run(*makeStressCollector()));
 }
 
 TEST_CASE("RecordingBarrier.recordsEveryStoreInOrder")

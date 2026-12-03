@@ -191,6 +191,9 @@ struct CollectionContext
     std::reference_wrapper<IExceptionSpace> exceptions;   ///< The exception arena, which never moves (D8).
     RootSources roots;                            ///< The root sources, visited in RootOrderTable's order.
     std::reference_wrapper<ICollectionPoll> poll; ///< How the collection polls (D7).
+    /// The bytes of the allocation that collects, which must fit once it completes; 0 when no allocation
+    /// does.
+    uint64_t pendingBytes = 0;
 };
 
 /// A garbage collector: what reclaims the GC heap's unreachable objects and the arena's exceptions.
@@ -234,7 +237,8 @@ enum class FromSpace : uint8_t
              ///< object holds, and gives it back, so that under ASan a stale read aborts (StressCollector).
              ///< When the half is to-space again, two collections on, its survivors start past every offset
              ///< it held, behind poison, so that an offset held across both flips names no live object
-             ///< either; unless to-space would then have no room for every survivor.
+             ///< either; unless to-space would then have no room for every survivor, or the half, grown to
+             ///< its limit, none for the allocation that collects (CollectionContext::pendingBytes).
 };
 
 /// The word a poisoned from-space is filled with (FromSpace::Poison), in host byte order.

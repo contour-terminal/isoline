@@ -87,8 +87,11 @@ class CopyingCollector final: public ICollector
 
     /// The bytes to-space's survivors start past in a collection of @p heap: 0 in production; under Poison,
     /// what the half held when it was from-space last, so that no offset it held then names a survivor, or 0
-    /// when to-space would have no room for every survivor past it.
-    [[nodiscard]] uint64_t leadFor(Heap const& heap) const noexcept;
+    /// when to-space would have no room for every survivor past it, or the half, grown to its limit, none for
+    /// the allocation that collects as well.
+    /// @param heap The heap, before the collection begins.
+    /// @param pendingBytes The bytes of the allocation that collects (CollectionContext::pendingBytes).
+    [[nodiscard]] uint64_t leadFor(Heap const& heap, uint64_t pendingBytes) const noexcept;
 
     /// Runs one slice of the collection under way, from where the one before stopped, up to its end or a
     /// stopping poll.
