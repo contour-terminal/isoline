@@ -20,6 +20,7 @@
 
 #include <isoline/binary/TypeCanon.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/garbagecollection/Heap.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/runtime/Abrupt.hpp>
@@ -246,6 +247,9 @@ Store::Store(StoreLimits limits, StoreServices services):
     _dispatchRows { services.dispatchRows }
 {
     Require(_roundingMode != nullptr);
+    // Both halves of the heap are addressed by u32 offsets, and a host root's slot index has 20 bits (D9).
+    Require(_limits.maxGcHeapBytes <= garbagecollection::MaxHeapBytes);
+    Require(_limits.maxHostRoots <= MaxHostRoots);
 }
 
 std::expected<TypeId, LimitExceeded> Store::internRecursionGroup(std::span<binary::SubType const> group)
@@ -803,7 +807,8 @@ uint64_t Store::used(Limit limit) const noexcept
         Limit limit;                                   ///< The limit; equal to the row's index.
         uint64_t (*held)(Store const& store) noexcept; ///< What the store holds of it.
     };
-    // One row per Limit; the call depth is counted by the executor, not held here.
+    // One row per Limit; the call depth is counted by the executor, not held here, nor are the GC heap's
+    // bytes and the host's roots, which no instantiation claims.
     static constexpr auto Usages = std::to_array<Usage>({
         { .limit = Limit::CallDepth, .held = [](Store const&) noexcept -> uint64_t { return 0; } },
         { .limit = Limit::StackValues,
@@ -830,6 +835,10 @@ uint64_t Store::used(Limit limit) const noexcept
           .held = [](Store const& store) noexcept -> uint64_t { return store._tags.size(); } },
         { .limit = Limit::Steps,
           .held = [](Store const& store) noexcept -> uint64_t { return store._steps; } },
+        // The GC heap is charged by its own reservations (garbagecollection::Heap), never by a claim.
+        { .limit = Limit::GcHeapBytes, .held = [](Store const&) noexcept -> uint64_t { return 0; } },
+        // The host's roots are counted by the root table (D9), never by a claim.
+        { .limit = Limit::HostRoots, .held = [](Store const&) noexcept -> uint64_t { return 0; } },
     });
     static_assert(meta::firstMisplacedRow<LastLimit>(Usages, &Usage::limit) == meta::NoMisplacedRow,
                   "Usages must hold one row per Limit, at the index of its enumerator");

@@ -321,6 +321,8 @@ Reported with `ISOLINE_ERROR_LIMIT_EXCEEDED`.
 | 11 | `Types` |
 | 12 | `Tags` |
 | 13 | `Steps` |
+| 14 | `GcHeapBytes` |
+| 15 | `HostRoots` |
 
 <a id="details-refusal"></a>
 ### Details: Refusal

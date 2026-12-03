@@ -37,6 +37,23 @@ TEST_CASE("Limits.tablesAreComplete")
     CHECK(describe(Refusal::Embedder) == "refused by the embedder");
 }
 
+TEST_CASE("Limits.everyRowNamed")
+{
+    // Every row is named by its own name, unit and field, so that no two limits read alike in a message,
+    // in docs/embedding.md or in a StoreLimits initializer; the GC rows included.
+    auto names = std::map<std::string_view, Limit> {};
+    auto fields = std::map<std::string_view, Limit> {};
+    for (auto const& row: LimitTable)
+    {
+        INFO(row.name);
+        CHECK(names.emplace(row.name, row.limit).second);
+        CHECK(fields.emplace(row.field, row.limit).second);
+        CHECK(row.field.starts_with("max"));
+    }
+    CHECK(describe(LimitExceeded { Limit::GcHeapBytes }) == "GC heap bytes limit exceeded");
+    CHECK(describe(LimitExceeded { Limit::HostRoots }) == "host roots limit exceeded");
+}
+
 TEST_CASE("Limits.limitValueReadsEveryField")
 {
     // Distinct values in every field, so that a row reading another row's field shows.
@@ -52,7 +69,9 @@ TEST_CASE("Limits.limitValueReadsEveryField")
                                       .maxExceptionValues = 10,
                                       .maxTypes = 11,
                                       .maxTags = 12,
-                                      .maxSteps = 13 };
+                                      .maxSteps = 13,
+                                      .maxGcHeapBytes = 14,
+                                      .maxHostRoots = 15 };
     for (auto const& row: LimitTable)
         CHECK(limitValue(limits, row.limit) == static_cast<uint64_t>(row.limit) + 1);
 }
@@ -74,6 +93,8 @@ TEST_CASE("Limits.defaults")
     CHECK(limits.maxTags == 1'000'000);
     // No step limit: the budget is the whole range, and the docs say "unlimited".
     CHECK(limits.maxSteps == std::numeric_limits<uint64_t>::max());
+    CHECK(limits.maxGcHeapBytes == uint64_t { 1 } << 30);
+    CHECK(limits.maxHostRoots == 65'536);
 }
 
 TEST_CASE("Limits.eachRowNamesTheFieldItReads")
@@ -91,13 +112,15 @@ TEST_CASE("Limits.eachRowNamesTheFieldItReads")
                                         .maxExceptionValues = 10,
                                         .maxTypes = 11,
                                         .maxTags = 12,
-                                        .maxSteps = 13 };
+                                        .maxSteps = 13,
+                                        .maxGcHeapBytes = 14,
+                                        .maxHostRoots = 15 };
     auto const fields = std::map<std::string_view, uint64_t> {
         { "maxCallDepth", 1 },        { "maxStackValues", 2 },   { "maxNestedInvocations", 3 },
         { "maxMemoryBytes", 4 },      { "maxTableElements", 5 }, { "maxMemories", 6 },
         { "maxTables", 7 },           { "maxInstances", 8 },     { "maxExceptions", 9 },
         { "maxExceptionValues", 10 }, { "maxTypes", 11 },        { "maxTags", 12 },
-        { "maxSteps", 13 },
+        { "maxSteps", 13 },           { "maxGcHeapBytes", 14 },  { "maxHostRoots", 15 },
     };
     CHECK(fields.size() == LimitTable.size());
     for (auto const& row: LimitTable)

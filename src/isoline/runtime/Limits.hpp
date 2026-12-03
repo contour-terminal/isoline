@@ -36,10 +36,12 @@ enum class Limit : uint8_t
     Types,             ///< The interned function types, weighted 1 + params + results each.
     Tags,              ///< The tags of the store.
     Steps,             ///< The steps of the outermost invocation; past it, StepLimitExceeded.
+    GcHeapBytes,       ///< The bytes the GC heap reserves, both halves; past it, AllocationLimitExceeded.
+    HostRoots,         ///< The GC references the host owns at once (D9).
 };
 
 /// The last Limit enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastLimit = Limit::Steps;
+inline constexpr auto LastLimit = Limit::HostRoots;
 
 /// The limits a store keeps to, fixed at its construction: everything a guest may claim of the host's
 /// stack and memory. Every count and size here caps the whole store, all its instances together, so
@@ -134,7 +136,21 @@ struct StoreLimits
     /// past its forwarder (Store::bindForwarder()) is called without the forwarder's poll at entry, so each
     /// of its calls takes one step fewer than the same call through the forwarder. The default is no limit.
     uint64_t maxSteps = std::numeric_limits<uint64_t>::max();
+
+    /// How many bytes the GC heap may reserve at once, both semispaces included (D4): a collection's peak
+    /// never exceeds it, so a guest holds at most half of it live. Past it, an allocation traps with
+    /// AllocationLimitExceeded, and an instantiation's is refused. At most
+    /// garbagecollection::MaxHeapBytes, two halves of the u32 offset range.
+    uint64_t maxGcHeapBytes = uint64_t { 1 } << 30;
+
+    /// How many GC references the host may own at once (D9): each a slot of the store's root table. At most
+    /// MaxHostRoots, the slot index's bits in a handle.
+    uint32_t maxHostRoots = 65'536;
 };
+
+/// The most host roots a store may allow (StoreLimits::maxHostRoots): 2^20, the slot index's bits in a
+/// handle (D9).
+inline constexpr auto MaxHostRoots = uint32_t { 1 } << 20;
 
 /// The static stack cost of a host function's frame, charged against StoreLimits::maxStackValues
 /// while it runs: params + results + 1.
@@ -222,6 +238,16 @@ inline constexpr auto LimitTable = std::to_array<LimitRow>({
       .unit = "steps",
       .field = "maxSteps",
       .value = [](StoreLimits const& limits) noexcept -> uint64_t { return limits.maxSteps; } },
+    { .limit = Limit::GcHeapBytes,
+      .name = "GC heap bytes",
+      .unit = "bytes",
+      .field = "maxGcHeapBytes",
+      .value = [](StoreLimits const& limits) noexcept -> uint64_t { return limits.maxGcHeapBytes; } },
+    { .limit = Limit::HostRoots,
+      .name = "host roots",
+      .unit = "roots",
+      .field = "maxHostRoots",
+      .value = [](StoreLimits const& limits) noexcept -> uint64_t { return limits.maxHostRoots; } },
 });
 
 static_assert(meta::firstMisplacedRow<LastLimit>(LimitTable, &LimitRow::limit) == meta::NoMisplacedRow,

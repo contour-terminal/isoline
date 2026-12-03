@@ -54,6 +54,7 @@ namespace
         runtime::TrapCode::ExceptionLimitExceeded,
         runtime::TrapCode::Interrupted,
         runtime::TrapCode::StackBoundsUnavailable,
+        runtime::TrapCode::AllocationLimitExceeded,
     });
 
     struct LaneName

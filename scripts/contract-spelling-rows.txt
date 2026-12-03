@@ -314,7 +314,7 @@ runtime/Instantiate.cpp | Instantiation::resolveExports | 1 | allocates (std::ba
 runtime/Instantiate.cpp | instantiateReporting | 2 | a throwing interface
 runtime/Store.cpp | at | 1 | a throwing interface
 runtime/Store.cpp | append | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-runtime/Store.cpp | Store::Store | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+runtime/Store.cpp | Store::Store | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::internRecursionGroup | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::displayOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::subtypeDepths | 2 | allocates (std::bad_alloc reaches the P17 boundary)

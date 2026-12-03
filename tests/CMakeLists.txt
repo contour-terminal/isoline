@@ -970,6 +970,8 @@ set(isolineContractRows
     "Contract.HostCall.argumentsAsWideAsTheParams|args\\.size\\(\\) == type\\.params\\.size\\(\\)"
     "Contract.HostCall.resultsAsWideAsTheResults|results\\.size\\(\\) == type\\.results\\.size\\(\\)"
     "Contract.RawValue.globalAssignsItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
+    "Contract.Store.gcHeapWithinTheOffsetRange|_limits\\.maxGcHeapBytes <= garbagecollection::MaxHeapBytes"
+    "Contract.Store.hostRootsWithinTheSlotBits|_limits\\.maxHostRoots <= MaxHostRoots"
     "Contract.Store.addGlobalOfItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
     "Contract.Store.internRecursionGroupInGroupForm|std::ranges::all_of\\(group, inGroupForm\\)"
     "Contract.Store.supertypeBeforeItsSubtype|position < depths\\.size\\(\\)"

@@ -22,6 +22,7 @@
 #include <isoline/binary/TypeCanon.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/garbagecollection/Heap.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/HostFunction.hpp>
@@ -928,6 +929,9 @@ TEST_CASE("Store.usedReadsEveryLimit")
         { .limit = Limit::Types, .used = 2 },
         { .limit = Limit::Tags, .used = 1 },
         { .limit = Limit::Steps, .used = 0 },
+        // The heap charges its own reservation, and the root table its slots: no entity claims either.
+        { .limit = Limit::GcHeapBytes, .used = 0 },
+        { .limit = Limit::HostRoots, .used = 0 },
     });
     static_assert(isoline::meta::firstMisplacedRow<isoline::runtime::LastLimit>(Rows, &Row::limit)
                   == isoline::meta::NoMisplacedRow);
@@ -1666,6 +1670,26 @@ TEST_CASE("Store.dispatchRowsOnlyWhenKept")
 
 // The contract checks: each ends the process on purpose, so the unit run skips them and CTest runs
 // each alone (tests/CMakeLists.txt).
+
+TEST_CASE("Contract.Store.gcHeapWithinTheOffsetRange", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto limits = StoreLimits {};
+    limits.maxGcHeapBytes = isoline::garbagecollection::MaxHeapBytes + 1;
+    std::ignore = Store { limits, StoreServices { .allocator = allocator } };
+    FAIL("SURVIVED: a GC heap limit past both halves' u32 offsets");
+}
+
+TEST_CASE("Contract.Store.hostRootsWithinTheSlotBits", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto limits = StoreLimits {};
+    limits.maxHostRoots = isoline::runtime::MaxHostRoots + 1;
+    std::ignore = Store { limits, StoreServices { .allocator = allocator } };
+    FAIL("SURVIVED: a host root limit past a handle's slot bits");
+}
 
 TEST_CASE("Contract.Store.addGlobalOfItsOwnKind", "[.contract]")
 {

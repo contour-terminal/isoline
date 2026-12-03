@@ -580,6 +580,8 @@ instantiation would exceed refuses it with `LimitExceeded`. The defaults:
 - `maxTypes` (types): 1000000 type units
 - `maxTags` (tags): 1000000 tags
 - `maxSteps` (steps): unlimited
+- `maxGcHeapBytes` (GC heap bytes): 1073741824 bytes
+- `maxHostRoots` (host roots): 65536 roots
 <!-- limits:end -->
 
 The block is generated from `runtime::LimitTable` and `StoreLimits {}`; `PublishedLimits.docsMatchTables`
