@@ -51,6 +51,9 @@ namespace
     }
 } // namespace
 
+// Out of line, so that the interface's vtable has one home.
+IObjectLayouts::~IObjectLayouts() = default;
+
 ObjectLayout layoutOf(binary::CompositeType const& type)
 {
     if (auto const* const structure = std::get_if<binary::StructType>(&type))

@@ -54,12 +54,13 @@ ISOLINE_LAST_ENUMERATOR(binary::LastImmediateKind, "its table is source-local: t
 ISOLINE_LAST_ENUMERATOR(binary::LastNameShape, "its tables are source-local: ShapeCodecs and MultipleNameErrors")
 
 // isoline::garbagecollection
+ISOLINE_ENUM_TABLE(garbagecollection::CollectionCauseTable, garbagecollection::LastCollectionCause, garbagecollection::CollectionCauseRow::cause)
 ISOLINE_ENUM_TABLE(garbagecollection::CollectorTable, garbagecollection::LastCollectorKind, garbagecollection::CollectorRow::kind)
 ISOLINE_ENUM_TABLE(garbagecollection::HeapHalfTable, garbagecollection::LastHeapHalf, garbagecollection::HeapHalfRow::half)
 ISOLINE_ENUM_TABLE(garbagecollection::HeapRefusalTable, garbagecollection::LastHeapRefusal, garbagecollection::HeapRefusalRow::refusal)
 ISOLINE_ENUM_TABLE(garbagecollection::RootEncodingTable, garbagecollection::LastRootEncoding, garbagecollection::RootEncodingRow::encoding)
 ISOLINE_ENUM_TABLE(garbagecollection::RootOrderTable, garbagecollection::LastRootCategory, garbagecollection::RootOrderRow::category)
-ISOLINE_LAST_ENUMERATOR(garbagecollection::LastTracing, "indexes no table: Roots.cpp's RootVisitor::visit() static_asserts it, naming every case it traces")
+ISOLINE_LAST_ENUMERATOR(garbagecollection::LastTracing, "indexes no table: Roots.cpp's traceCell() static_asserts it, naming every case it traces")
 ISOLINE_ENUM_TABLE(garbagecollection::StorageTypeTable, garbagecollection::LastStorageKind, garbagecollection::StorageTypeRow::kind)
 ISOLINE_ENUM_TABLE(garbagecollection::TracingTable, runtime::LastRefKind, garbagecollection::TracingRow::kind)
 

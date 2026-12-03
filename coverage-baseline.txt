@@ -697,9 +697,20 @@
 # alone: writeReferenceWord()'s type index, RootVisitor's collecting heap and its cell's reference kind, and the root
 # source list's outliving its registrations. Only the Contract.Roots.* tests take them, each in a process of its own,
 # unrecorded. visit() traces by tests, not a switch, so no hidden default is left for no kind to take.
+# P20 Task 10 (the copying collector): CopyingCollector.cpp's 2 untaken branches are contract failing sides: forward()'s
+# invariant that to-space has room for every survivor (it is reserved at from-space's size, so a bump into it never
+# fails), and collect()'s precondition that no collection is paused, which only Contract.CopyingCollector.
+# collectOnlyWhenIdle takes, in a process of its own, unrecorded. Lowered src/isoline/garbagecollection/Heap.cpp,
+# branches 76.66 to 76.19 (15 of 63 untaken): the new fromSpace()'s precondition that the heap is collecting, whose
+# failing side only Contract.Heap.fromSpaceOnlyInACollection takes, unrecorded as well.
 # Its review fix lowered src/isoline/execution/RuntimeStubs.cpp, lines 99.30 to 99.27 (2 of 275 uncovered): its own
 # copy of the Ref-word codec (refOfWord, wordOfRef) gave way to runtime/ValueWords.hpp's, taking covered lines with it;
 # the 2 uncovered lines are still exactly its host-call-out-of-memory exclusion.
+# Its fix round 1 (resumable root walk, granule-wise copy, the stress gap) lowered CopyingCollector.cpp, branches
+# 96.61 to 96.38, by the failing side of resume()'s new precondition that the mutator did not allocate since the
+# pause, which only Contract.CopyingCollector.resumeBeforeTheMutator takes, unrecorded; and Heap.cpp, branches 76.19
+# to 72.97, by the failing sides of leaveGap()'s precondition (a collecting heap, nothing in to-space yet, an aligned
+# gap within bound()), which only Contract.Heap.gapFirstInToSpace takes, unrecorded as well.
 
 exclude src/isoline/c/Error.cpp immortal-error-lifetime the immortal error's holder: constinit, so its constructor runs at compile time, and its destructor, which destroys nothing, runs at exit after the profile is written
 exclude src/isoline/cli/FileAccess.cpp non-utf8-path a path that core::pathFromUtf8 refuses: only Windows refuses one (text that is not UTF-8), and the coverage run is Linux's; SystemFileAccess.files covers it under wine
@@ -1051,16 +1062,18 @@ src/isoline/execution/StackBoundsKeyPosix.cpp             83.33 50.00
 src/isoline/execution/StackBoundsPosix.cpp                85.71 50.00
 src/isoline/garbagecollection/CollectionPoll.hpp          100.00 100.00
 src/isoline/garbagecollection/Collector.cpp               100.00 -
-src/isoline/garbagecollection/Collector.hpp               100.00 -
-src/isoline/garbagecollection/Heap.cpp                    100.00 76.66
+src/isoline/garbagecollection/Collector.hpp               100.00 100.00
+src/isoline/garbagecollection/CopyingCollector.cpp        100.00 96.38
+src/isoline/garbagecollection/CopyingCollector.hpp        100.00 -
+src/isoline/garbagecollection/Heap.cpp                    100.00 72.97
 src/isoline/garbagecollection/Heap.hpp                    100.00 -
 src/isoline/garbagecollection/HeapMemory.cpp              92.30 75.00
 src/isoline/garbagecollection/HeapMemory.hpp              100.00 -
 src/isoline/garbagecollection/NullCollector.cpp           100.00 -
 src/isoline/garbagecollection/ObjectLayout.cpp            100.00 88.88
 src/isoline/garbagecollection/ObjectLayout.hpp            100.00 -
-src/isoline/garbagecollection/Roots.cpp                   100.00 90.47
-src/isoline/garbagecollection/Roots.hpp                   100.00 -
+src/isoline/garbagecollection/Roots.cpp                   100.00 90.90
+src/isoline/garbagecollection/Roots.hpp                   100.00 100.00
 src/isoline/garbagecollection/StorageTypes.hpp            100.00 85.71
 src/isoline/interpreter/Bounds.hpp                        100.00 100.00
 src/isoline/interpreter/Code.cpp                          100.00 73.80

@@ -97,6 +97,7 @@ std::expected<void, AllocationFailure> Heap::beginCollection(uint64_t bytes)
         _regions[std::to_underlying(_active)] = region;
         _phase = HeapPhase::Collecting;
         _used = 0;
+        _gap = 0;
     });
 }
 
@@ -108,6 +109,20 @@ void Heap::finishCollection() noexcept
         _memory->release(from);
     from = {};
     _phase = HeapPhase::Allocating;
+}
+
+void Heap::leaveGap(uint64_t bytes) noexcept
+{
+    ISOLINE_PRECONDITION(_phase == HeapPhase::Collecting && _used == 0 && bytes % ObjectAlignment == 0
+                         && bytes <= bound());
+    _used = bytes;
+    _gap = bytes;
+}
+
+std::span<std::byte> Heap::fromSpace() noexcept
+{
+    ISOLINE_PRECONDITION(_phase == HeapPhase::Collecting);
+    return _regions[std::to_underlying(otherHalf(_active))];
 }
 
 std::byte* Heap::at(HeapOffset offset) noexcept

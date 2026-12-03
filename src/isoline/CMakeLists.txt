@@ -230,6 +230,7 @@ target_sources(isoline_core
         binary/Opcode.cpp
         binary/TypeCanon.cpp
         garbagecollection/Collector.cpp
+        garbagecollection/CopyingCollector.cpp
         garbagecollection/Heap.cpp
         garbagecollection/HeapMemory.cpp
         garbagecollection/NullCollector.cpp
@@ -287,6 +288,7 @@ target_sources(isoline_core
             binary/Types.hpp
             garbagecollection/CollectionPoll.hpp
             garbagecollection/Collector.hpp
+            garbagecollection/CopyingCollector.hpp
             garbagecollection/Heap.hpp
             garbagecollection/HeapMemory.hpp
             garbagecollection/ObjectLayout.hpp
@@ -436,6 +438,9 @@ if(ISOLINE_TESTING)
         list(APPEND isolineTestSources runtime/testing/ContractViolationHandler.cpp)
         set_source_files_properties(runtime/testing/ContractViolationHandler.cpp PROPERTIES SKIP_LINTING ON)
     endif()
+    # The stress collector (garbagecollection/testing/StressCollector.hpp), which the stress runs decorate their
+    # collector with.
+    list(APPEND isolineTestSources garbagecollection/testing/StressCollector.cpp)
     # The compiled-code harness (execution/testing/CompileOne.hpp) and the platform's half of the page
     # protection the code memory tests read (execution/testing/PageProtection.hpp), one row per platform.
     list(APPEND isolineTestSources execution/testing/CompileOne.cpp)
@@ -514,6 +519,7 @@ if(ISOLINE_TESTING)
         "CodeDump"
         "CodeMap"
         "CodeMemory"
+        "CollectionTrigger"
         "Collector"
         "CompileCancellation"
         "CompileConfig"
@@ -524,6 +530,7 @@ if(ISOLINE_TESTING)
         "ContextLayout"
         "Contract|300"
         "Contracts"
+        "CopyingCollector"
         "CountingArena"
         "CountingSort"
         "CpuFeatureProbe"
@@ -596,6 +603,7 @@ if(ISOLINE_TESTING)
         "RawValue"
         "Readme"
         "ReallocatingMemoryAllocator"
+        "RecordingBarrier"
         "ReferenceInterpreter|300"
         "Registers"
         "Relaxed"
@@ -615,6 +623,7 @@ if(ISOLINE_TESTING)
         "StorageTypes"
         "Store"
         "StoreForwarding"
+        "StressCollector"
         "Subtyping"
         "Tables|interpreter"
         "Target|1200"

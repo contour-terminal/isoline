@@ -128,6 +128,15 @@ class Heap
     /// Precondition (checked): the heap is Collecting.
     void finishCollection() noexcept;
 
+    /// Leaves the first @p bytes of to-space to no object, so that the survivors start past them: what a
+    /// stress collection does (FromSpace::Poison). They count in no usedBytes(), and allocations land past
+    /// them.
+    ///
+    /// Precondition (checked): the heap is Collecting, nothing allocated in to-space yet, and @p bytes a
+    /// multiple of ObjectAlignment within bound().
+    /// @param bytes The gap.
+    void leaveGap(uint64_t bytes) noexcept;
+
     /// The active half's first byte: the byte of activeHalfStart().
     [[nodiscard]] std::byte* base() noexcept { return _regions[std::to_underlying(_active)].data(); }
 
@@ -149,6 +158,11 @@ class Heap
         return ((offset ^ activeHalfStart()) & HalfBit) == 0;
     }
 
+    /// From-space's region: the half a collection copies out of, given back when it finishes.
+    ///
+    /// Precondition (checked): the heap is Collecting.
+    [[nodiscard]] std::span<std::byte> fromSpace() noexcept;
+
     /// The byte of @p offset, in either half.
     ///
     /// Precondition (checked): @p offset lies in a region its half holds.
@@ -157,8 +171,17 @@ class Heap
     /// Whether the heap is between collections or in one.
     [[nodiscard]] HeapPhase phase() const noexcept { return _phase; }
 
-    /// The bytes allocated in the active half.
-    [[nodiscard]] uint64_t usedBytes() const noexcept { return _used; }
+    /// The bytes allocated in the active half, its gap (leaveGap()) left out.
+    [[nodiscard]] uint64_t usedBytes() const noexcept { return _used - _gap; }
+
+    /// The bytes at the active half's start that hold no object (leaveGap()).
+    [[nodiscard]] uint64_t gapBytes() const noexcept { return _gap; }
+
+    /// The offset the active half's next allocation lands at: past its gap and every object in it.
+    [[nodiscard]] HeapOffset bumpOffset() const noexcept
+    {
+        return activeHalfStart() + static_cast<HeapOffset>(_used);
+    }
 
     /// The bytes reserved from the memory now, both halves included: what maxGcHeapBytes charges (D4).
     [[nodiscard]] uint64_t reservedBytes() const noexcept { return _regions[0].size() + _regions[1].size(); }
@@ -179,6 +202,7 @@ class Heap
     HeapHalf _active = HeapHalf::A;
     HeapPhase _phase = HeapPhase::Allocating;
     uint64_t _used = 0; ///< The active half's bump pointer, from its start.
+    uint64_t _gap = 0;  ///< The bytes at the active half's start that hold no object.
 };
 
 } // namespace isoline::garbagecollection

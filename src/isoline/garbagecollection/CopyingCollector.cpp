@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <isoline/garbagecollection/CopyingCollector.hpp>
+
+#include <core/Assert.hpp>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <expected>
+#include <memory>
+#include <ranges>
+#include <span>
+#include <tuple>
+
+#include <isoline/garbagecollection/StorageTypes.hpp>
+#include <isoline/meta/Check.hpp>
+
+namespace isoline::garbagecollection
+{
+
+namespace
+{
+    /// A poll that never stops a collection: what a host accessor's resume polls through (PollMode::None).
+    class NeverStops final: public ICollectionPoll
+    {
+      public:
+        [[nodiscard]] std::expected<void, CollectionStop> poll() override { return {}; }
+    };
+
+    [[nodiscard]] uint32_t loadWord(std::byte const* at) noexcept
+    {
+        auto word = uint32_t { 0 };
+        std::memcpy(&word, at, sizeof(word));
+        return word;
+    }
+
+    void storeWord(std::byte* at, uint32_t word) noexcept
+    {
+        std::memcpy(at, &word, sizeof(word));
+    }
+
+    /// The bytes of the object at @p object, whose layout is @p layout: a struct's fixed size, or an array's
+    /// by the length its header holds.
+    [[nodiscard]] uint64_t objectBytes(ObjectLayout const& layout, std::byte const* object) noexcept
+    {
+        if (layout.elementBytes == 0)
+            return layout.fixedBytes;
+        return arrayBytes(layout, loadWord(object + ArrayLengthOffset));
+    }
+
+    /// The bytes of an object's header that forwarding copies: an array's holds its length too.
+    [[nodiscard]] uint64_t headerBytes(ObjectLayout const& layout) noexcept
+    {
+        return layout.elementBytes == 0 ? ObjectHeaderBytes : ArrayHeaderBytes;
+    }
+
+    /// The first index of the elements, each @p width wide from @p first, whose offset is at least @p byte.
+    [[nodiscard]] uint64_t firstElementFrom(uint64_t byte, uint64_t first, uint64_t width) noexcept
+    {
+        return byte <= first ? 0 : (byte - first + width - 1) / width;
+    }
+
+    /// Fills @p region with FromSpacePoison, so that a stale offset into it reads a pattern no object holds.
+    void poison(std::span<std::byte> region) noexcept
+    {
+        for (auto const word: std::views::iota(std::size_t { 0 }, region.size() / sizeof(FromSpacePoison)))
+            storeWord(region.data() + (word * sizeof(FromSpacePoison)), FromSpacePoison);
+    }
+} // namespace
+
+/// The collector's side of a slice's visitors: copies what they forward, and queues the exceptions they
+/// reach for the first time.
+class CopyingCollector::Tracer final: public IRootTracer
+{
+  public:
+    Tracer(CopyingCollector& collector, CollectionContext& context) noexcept:
+        _collector { &collector }, _context { &context }
+    {
+    }
+
+    [[nodiscard]] HeapOffset forward(HeapOffset offset) noexcept override
+    {
+        auto& heap = _context->heap.get();
+        auto* const from = heap.at(offset);
+        if (auto const forwarded = loadWord(from + ObjectForwardingOffset); forwarded != 0)
+            return forwarded;
+        auto const& layout = _context->layouts.get().layoutOf(loadWord(from + ObjectTypeIdOffset));
+        // To-space is as large as from-space's region, and each object is copied once: it always has room.
+        auto const to = heap.tryBump(objectBytes(layout, from));
+        ISOLINE_INVARIANT(to.has_value());
+        // Only the header is copied now, so that forwarding costs the same whatever the object's size: the
+        // scan copies each granule just before it traces it (scanObject()). Until then the copy's forwarding
+        // word names its original, and no one reads the copy but the scan: the mutator runs only once the
+        // collection completed (D7).
+        auto* const copy = heap.at(*to);
+        std::memcpy(copy, from, static_cast<std::size_t>(headerBytes(layout)));
+        storeWord(copy + ObjectForwardingOffset, offset);
+        storeWord(from + ObjectForwardingOffset, *to);
+        return *to;
+    }
+
+    void reachException(uint32_t address) override
+    {
+        if (_context->exceptions.get().reach(address) == ExceptionReach::First)
+            _collector->_exceptions.push_back(address);
+    }
+
+  private:
+    CopyingCollector* _collector;
+    CollectionContext* _context;
+};
+
+CollectorTraits CopyingCollector::traits() const noexcept
+{
+    return { .moves = MovesObjects::Yes,
+             .barrier = BarrierKind::None,
+             .schedule = CollectionSchedule::Trigger };
+}
+
+std::expected<void, CollectionStop> CopyingCollector::collect(CollectionCause /*cause*/,
+                                                              CollectionContext& context)
+{
+    Require(_phase == CollectionPhase::Idle);
+    auto& heap = context.heap.get();
+    auto const lead = leadFor(heap);
+    auto const fromExtent = heap.gapBytes() + heap.usedBytes();
+    // Reserved before anything moves: a refusal leaves every root and every object as it was (D4).
+    if (!heap.beginCollection(heap.bound()))
+        return std::unexpected { CollectionStop::ReservationRefused };
+    _retiredExtent = fromExtent;
+    if (lead != 0)
+    {
+        poison(std::span(heap.at(heap.activeHalfStart()), static_cast<std::size_t>(lead)));
+        heap.leaveGap(lead);
+    }
+    _roots = RootCursor {};
+    _scan = ScanCursor { .object = heap.bumpOffset(), .granule = 0 };
+    return runSlice(context, PollMode::Polls);
+}
+
+std::expected<void, CollectionStop> CopyingCollector::resume(CollectionContext& context, PollMode mode)
+{
+    if (_phase == CollectionPhase::Idle)
+        return {};
+    // A slice continues where the one before stopped, so nothing the mutator does may come between (D7's
+    // resume-first rule). Its allocations are what the collector can see of it: to-space must be as it was.
+    // The frames of a trapped call do unwind between slices, but they only drop roots, from the end of their
+    // category, which leaves every cursor where it was.
+    Require(context.heap.get().usedBytes() == _pausedUsedBytes);
+    return runSlice(context, mode);
+}
+
+uint64_t CopyingCollector::leadFor(Heap const& heap) const noexcept
+{
+    if (_fromSpace != FromSpace::Poison)
+        return 0;
+    // To-space must still hold every survivor, as many bytes as from-space's objects at most.
+    return _retiredExtent + heap.usedBytes() <= heap.bound() ? _retiredExtent : 0;
+}
+
+std::expected<void, CollectionStop> CopyingCollector::runSlice(CollectionContext& context, PollMode mode)
+{
+    auto never = NeverStops {};
+    auto pacer = CollectionPacer { mode == PollMode::Polls ? context.poll.get() : never };
+    auto tracer = Tracer { *this, context };
+    // A stopping pacer always holds its stop; Interrupted only names the impossible otherwise.
+    auto const pause = [&](CollectionPhase phase) -> std::expected<void, CollectionStop> {
+        _phase = phase;
+        _pausedUsedBytes = context.heap.get().usedBytes();
+        return std::unexpected { pacer.stop().value_or(CollectionStop::Interrupted) };
+    };
+
+    // Each stage continues from its cursor; the stages before it are done, every root they reached forwarded.
+    if ((_phase == CollectionPhase::Idle || _phase == CollectionPhase::PausedInRoots)
+        && walkRoots(context, tracer, pacer) == RootWalk::Stop)
+        return pause(CollectionPhase::PausedInRoots);
+    if (_phase == CollectionPhase::PausedInPayload && visitPayload(context, tracer, pacer) == RootWalk::Stop)
+        return pause(CollectionPhase::PausedInPayload);
+    if (auto const stopped = drain(context, tracer, pacer); stopped != CollectionPhase::Idle)
+        return pause(stopped);
+    finish(context);
+    return {};
+}
+
+RootWalk CopyingCollector::walkRoots(CollectionContext& context, Tracer& tracer, CollectionPacer& pacer)
+{
+    for (auto const& row: RootOrderTable | std::views::drop(std::to_underlying(_roots.category)))
+    {
+        _roots.category = row.category;
+        auto visitor = RootVisitor { context.heap.get(), tracer, pacer, _roots.visited };
+        // The escaped exceptions are the store's (RootCategory::Store), so they come first.
+        auto walk = row.category == RootCategory::Store ? context.exceptions.get().reachEscaped(visitor)
+                                                        : RootWalk::Continue;
+        if (walk == RootWalk::Continue)
+            walk = (context.roots.*row.source).get().visitRoots(visitor);
+        if (walk == RootWalk::Stop)
+        {
+            _roots.visited = visitor.logicalRoots();
+            return RootWalk::Stop;
+        }
+        _roots.visited = 0;
+    }
+    return RootWalk::Continue;
+}
+
+RootWalk CopyingCollector::visitPayload(CollectionContext& context, Tracer& tracer, CollectionPacer& pacer)
+{
+    auto visitor = RootVisitor { context.heap.get(), tracer, pacer, _payloadVisited };
+    if (context.exceptions.get().visitPayload(_exceptions[_nextException], visitor) == RootWalk::Stop)
+    {
+        _payloadVisited = visitor.logicalRoots();
+        return RootWalk::Stop;
+    }
+    _payloadVisited = 0;
+    ++_nextException;
+    return RootWalk::Continue;
+}
+
+CollectionPhase CopyingCollector::drain(CollectionContext& context, Tracer& tracer, CollectionPacer& pacer)
+{
+    auto& heap = context.heap.get();
+    // Breadth-first: every copy is scanned before the next payload copies more.
+    do
+    {
+        while (_scan.object < heap.bumpOffset())
+        {
+            if (scanObject(context, tracer, pacer) == RootWalk::Stop)
+                return CollectionPhase::PausedInObjects;
+        }
+        if (_nextException == _exceptions.size())
+            return CollectionPhase::Idle;
+    } while (visitPayload(context, tracer, pacer) == RootWalk::Continue);
+    return CollectionPhase::PausedInPayload;
+}
+
+RootWalk CopyingCollector::scanObject(CollectionContext& context, Tracer& tracer, CollectionPacer& pacer)
+{
+    auto& heap = context.heap.get();
+    auto* const copy = heap.at(_scan.object);
+    // The header was copied when the object was forwarded, and the forwarding word names the original.
+    auto const& layout = context.layouts.get().layoutOf(loadWord(copy + ObjectTypeIdOffset));
+    auto const bytes = objectBytes(layout, copy);
+    auto const header = headerBytes(layout);
+    auto const* const original = heap.at(loadWord(copy + ObjectForwardingOffset));
+    auto const granules = (bytes + CollectionGranuleBytes - 1) / CollectionGranuleBytes;
+    auto const traceField = [&](uint64_t offset) {
+        traceCell(heap, tracer, RootEncoding::ReferenceWord, copy + offset);
+    };
+    while (_scan.granule < granules)
+    {
+        // The granules are counted together; those before a stopping poll are copied and scanned, the rest
+        // left, so the work between two polls is bounded by granules, not by the object's size.
+        auto const before = pacer.units();
+        auto const advanced = pacer.advance(granules - _scan.granule);
+        auto const begin = _scan.granule * CollectionGranuleBytes;
+        _scan.granule += pacer.units() - before;
+        auto const end = _scan.granule * CollectionGranuleBytes;
+        // Each granule is copied just before it is traced, as it is in from-space then.
+        auto const first = std::max(begin, header);
+        auto const last = std::min(end, bytes);
+        if (first < last)
+            std::memcpy(copy + first, original + first, static_cast<std::size_t>(last - first));
+        if (layout.elementBytes == 0)
+        {
+            auto const& fields = layout.referenceFieldOffsets;
+            for (auto const field:
+                 std::ranges::subrange(std::ranges::lower_bound(fields, begin), fields.end())
+                     | std::views::take_while([&](uint32_t offset) { return offset < end; }))
+                traceField(field);
+        }
+        else if (layout.elementKind == StorageKind::Ref)
+        {
+            auto const length = uint64_t { loadWord(copy + ArrayLengthOffset) };
+            auto const first = firstElementFrom(begin, layout.fixedBytes, layout.elementBytes);
+            auto const last = std::min(length, firstElementFrom(end, layout.fixedBytes, layout.elementBytes));
+            for (auto const element: std::views::iota(std::min(first, last), last))
+                traceField(layout.fixedBytes + (element * layout.elementBytes));
+        }
+        if (!advanced)
+            return RootWalk::Stop;
+    }
+    // The copy complete, its forwarding word is a to-space object's: 0.
+    storeWord(copy + ObjectForwardingOffset, 0);
+    _scan = ScanCursor { .object = _scan.object + static_cast<HeapOffset>(bytes), .granule = 0 };
+    return RootWalk::Continue;
+}
+
+void CopyingCollector::finish(CollectionContext& context)
+{
+    auto& heap = context.heap.get();
+    if (_fromSpace == FromSpace::Poison)
+        poison(heap.fromSpace());
+    heap.finishCollection();
+    context.exceptions.get().reclaimUnreached();
+    _exceptions.clear();
+    _nextException = 0;
+    _payloadVisited = 0;
+    _phase = CollectionPhase::Idle;
+    // Survivors filling more than half of the half leave the next allocations little room: it doubles,
+    // within the limit. A refused growth leaves the heap as it was, and the allocation that follows grows
+    // or fails on its own.
+    if (heap.usedBytes() > heap.bound() / 2 && heap.bound() < heap.halfLimit())
+        std::ignore = heap.grow(0);
+}
+
+std::unique_ptr<ICollector> makeCopyingCollector(FromSpace fromSpace)
+{
+    return std::make_unique<CopyingCollector>(fromSpace);
+}
+
+} // namespace isoline::garbagecollection

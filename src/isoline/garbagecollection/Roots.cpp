@@ -3,6 +3,7 @@
 
 #include <core/Assert.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -67,9 +68,24 @@ IRootTracer::~IRootTracer() = default;
 IRootSource::~IRootSource() = default;
 
 RootVisitor::RootVisitor(Heap const& heap, IRootTracer& tracer, CollectionPacer& pacer) noexcept:
-    _heap { &heap }, _tracer { &tracer }, _pacer { &pacer }
+    RootVisitor { heap, tracer, pacer, 0 }
+{
+}
+
+RootVisitor::RootVisitor(Heap const& heap,
+                         IRootTracer& tracer,
+                         CollectionPacer& pacer,
+                         uint64_t visitedBefore) noexcept:
+    _heap { &heap }, _tracer { &tracer }, _pacer { &pacer }, _visitedBefore { visitedBefore }
 {
     ISOLINE_PRECONDITION(heap.phase() == HeapPhase::Collecting);
+}
+
+uint64_t RootVisitor::pass(uint64_t count) noexcept
+{
+    auto const passed = std::min(count, _visitedBefore - std::min(_visitedBefore, _logicalRoots));
+    _logicalRoots += passed;
+    return passed;
 }
 
 RootWalk RootVisitor::advance(uint64_t units)
@@ -80,43 +96,56 @@ RootWalk RootVisitor::advance(uint64_t units)
     return advanced ? RootWalk::Continue : RootWalk::Stop;
 }
 
-RootWalk RootVisitor::visit(RootEncoding encoding, void* cell)
+void traceCell(Heap const& heap, IRootTracer& tracer, RootEncoding encoding, void* cell)
 {
-    if (advance(1) == RootWalk::Stop)
-        return RootWalk::Stop;
     auto const& row = RootEncodingTable[std::to_underlying(encoding)];
     auto reference = row.read(cell);
     // A cell that holds no reference, or a corrupt one, would index past TracingTable.
     Require(reference.kind <= runtime::LastRefKind);
-    // Tests rather than a switch, whose hidden default no kind takes: the assert names the cases instead.
-    // Counts the enumerators, so one added anywhere fails here until it is handled below.
+    // Tests rather than a switch, whose hidden default no kind takes: the assert names the cases instead. It
+    // counts the enumerators up to LastTracing, so a new one fails here once LastTracing names it, as its
+    // declaration asks of whoever appends one.
     static_assert(std::to_underlying(LastTracing) == 2,
-                  "visit() traces None, Object and Exception: no other");
+                  "traceCell() traces None, Object and Exception: no other");
     auto const tracing = TracingTable[std::to_underlying(reference.kind)].tracing;
     if (tracing == Tracing::Exception)
-        _tracer->reachException(reference.address);
+        tracer.reachException(reference.address);
     // One compare decides an object's (D18): a cell already forwarded holds a to-space offset and is left.
-    else if (tracing == Tracing::Object && !_heap->isInToSpace(reference.address))
+    else if (tracing == Tracing::Object && !heap.isInToSpace(reference.address))
     {
-        reference.address = _tracer->forward(reference.address);
+        reference.address = tracer.forward(reference.address);
         row.write(cell, reference);
     }
+}
+
+RootWalk RootVisitor::visit(RootEncoding encoding, void* cell)
+{
+    if (pass(1) == 1)
+        return RootWalk::Continue;
+    if (advance(1) == RootWalk::Stop)
+        return RootWalk::Stop;
+    traceCell(*_heap, *_tracer, encoding, cell);
+    return RootWalk::Continue;
+}
+
+RootWalk RootVisitor::visitException(uint32_t address)
+{
+    if (pass(1) == 1)
+        return RootWalk::Continue;
+    if (advance(1) == RootWalk::Stop)
+        return RootWalk::Stop;
+    _tracer->reachException(address);
     return RootWalk::Continue;
 }
 
 RootWalk RootVisitor::visitOpaque(uint64_t count)
 {
-    return advance(count);
+    return advance(count - pass(count));
 }
 
 RootWalk ValueSpanRoots::visitRoots(RootVisitor& visitor)
 {
-    for (auto& value: _values)
-    {
-        if (visitor.visit(RootEncoding::ValueCell, &value) == RootWalk::Stop)
-            return RootWalk::Stop;
-    }
-    return RootWalk::Continue;
+    return visitor.visitCells(RootEncoding::ValueCell, _values);
 }
 
 RootSourceList::~RootSourceList()

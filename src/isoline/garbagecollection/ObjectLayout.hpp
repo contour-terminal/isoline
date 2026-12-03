@@ -18,6 +18,16 @@ using HeapOffset = uint32_t;
 /// word, 0 otherwise (D3).
 inline constexpr uint32_t ObjectHeaderBytes = 8;
 
+/// Where an object's header holds its TypeId (u32), from the object's start (D3).
+inline constexpr uint32_t ObjectTypeIdOffset = 0;
+
+/// Where an object's header holds its auxiliary word (u32), from the object's start: the to-space offset of
+/// its copy once a collection forwarded it, 0 otherwise (D3).
+inline constexpr uint32_t ObjectForwardingOffset = 4;
+
+/// Where an array's header holds its length (u32), from the object's start (D3).
+inline constexpr uint32_t ArrayLengthOffset = 8;
+
 /// The bytes of an array's header: an object's header, then its u32 length, padded to ObjectAlignment (D3).
 inline constexpr uint32_t ArrayHeaderBytes = 16;
 
@@ -37,6 +47,21 @@ struct ObjectLayout
 
     /// Whether both describe the same layout.
     [[nodiscard]] bool operator==(ObjectLayout const&) const = default;
+};
+
+/// The layouts of a store's object types, by the TypeId an object's header holds: how a collection finds an
+/// object's size and its reference fields.
+class IObjectLayouts
+{
+  public:
+    virtual ~IObjectLayouts();
+
+    /// The layout of the objects of the type @p typeId names.
+    ///
+    /// Precondition: @p typeId names a struct or an array type of the store, as every object's header does.
+    /// @param typeId The type's TypeId.
+    /// @return Its layout, which lives as long as the store.
+    [[nodiscard]] virtual ObjectLayout const& layoutOf(uint32_t typeId) const noexcept = 0;
 };
 
 /// The layout of an object of @p type (D3: declaration order, natural alignment capped at ObjectAlignment,

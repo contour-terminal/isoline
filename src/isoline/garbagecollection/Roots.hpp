@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <span>
@@ -118,8 +119,19 @@ class IRootTracer
 
     /// Reaches the exception at @p address: it, and what its payload refers to, survive the collection.
     /// @param address The exception's store address (runtime::ExnAddr).
-    virtual void reachException(uint32_t address) noexcept = 0;
+    virtual void reachException(uint32_t address) = 0;
 };
+
+/// Traces the reference in @p cell by its kind (TracingTable), uncounted: an object's cell is forwarded only
+/// if it holds a from-space offset (D18), and rewritten in place; an exception is reached. What a visit does
+/// once it counted its root, and what a collection does with each reference field of an object it scans.
+///
+/// Precondition (checked): the reference's kind is a RefKind, as it is in a cell that holds a reference.
+/// @param heap The heap being collected.
+/// @param tracer The collector's side.
+/// @param encoding The cell's shape.
+/// @param cell The cell; written in place when its object moves.
+void traceCell(Heap const& heap, IRootTracer& tracer, RootEncoding encoding, void* cell);
 
 /// Whether a walk of the roots goes on: what a visit tells the source that made it.
 enum class RootWalk : uint8_t
@@ -131,9 +143,12 @@ enum class RootWalk : uint8_t
 /// Visits the roots of one collection: counts every logical root and updates each physical cell once (D18).
 ///
 /// A cell may be reported more than once in a collection: a fast-interpreter Local operand is its local's
-/// slot, a spill slot can back two operands, and a resumed collection (D7) re-visits what it forwarded
-/// before. Every visit counts one unit, so a collection's poll positions follow the logical root set; a cell
-/// is forwarded only while it holds a from-space offset, so its object moves and the cell is written once.
+/// slot, and a spill slot can back two operands. Every visit counts one unit, so a collection's poll
+/// positions follow the logical root set; a cell is forwarded only while it holds a from-space offset, so its
+/// object moves and the cell is written once.
+///
+/// A walk a collection resumes (D7) passes the roots an earlier slice visited: they are counted here, left
+/// untouched and not counted at the pacer, so the slice's polls follow work no slice did before.
 ///
 /// Every root counts at its pacer, whatever it holds: an i31, a null, an opaque one and a to-space offset
 /// poll as an object does, so a huge table of them cannot run unpolled. A poll that stops the collection
@@ -151,6 +166,16 @@ class RootVisitor
     /// @param pacer The collection's pacer, which polls (D7); it outlives the visitor.
     RootVisitor(Heap const& heap, IRootTracer& tracer, CollectionPacer& pacer) noexcept;
 
+    /// A visitor that resumes a walk: as the one above, but it passes the first @p visitedBefore roots.
+    /// @param heap The heap being collected; it outlives the visitor.
+    /// @param tracer The collector's side; it outlives the visitor.
+    /// @param pacer The collection's pacer, which polls (D7); it outlives the visitor.
+    /// @param visitedBefore The roots of this walk an earlier slice visited (logicalRoots() when it stopped).
+    RootVisitor(Heap const& heap,
+                IRootTracer& tracer,
+                CollectionPacer& pacer,
+                uint64_t visitedBefore) noexcept;
+
     /// Counts one logical root, the reference in @p cell, polling first when its count is due (D7), and
     /// traces it by its kind (TracingTable): an object's cell is forwarded only if it holds a from-space
     /// offset (D18), so a cell reported twice is updated once; an exception is reached.
@@ -161,22 +186,51 @@ class RootVisitor
     /// @return Stop once a poll stopped the collection, now or before: then the cell is left untouched.
     [[nodiscard]] RootWalk visit(RootEncoding encoding, void* cell);
 
+    /// Counts one logical root, the exception at @p address, polling first when its count is due (D7), and
+    /// reaches it: an exception the store holds by its address rather than in a cell, as an escaped one.
+    /// @param address The exception's store address (runtime::ExnAddr).
+    /// @return Stop once a poll stopped the collection, now or before: then the exception is not reached.
+    [[nodiscard]] RootWalk visitException(uint32_t address);
+
     /// Counts @p count roots that are visited unread: values of types that hold no reference (P3's opaque
     /// items), and a fast interpreter's Constant operands, which are no cells. They poll as visits do.
     /// @param count How many.
     /// @return Stop once a poll stopped the collection, now or before: the roots before it are counted.
     [[nodiscard]] RootWalk visitOpaque(uint64_t count);
 
-    /// The logical roots visited so far, each visit and each opaque one counted, up to a stopping poll.
+    /// Visits each of @p cells, of shape @p encoding, as visit() does, up to a stopping poll: how a source
+    /// holding many roots, as a table, reports them, so that a resumed walk passes those an earlier slice
+    /// visited at once rather than one by one.
+    /// @param encoding The cells' shape.
+    /// @param cells The cells, contiguous; each written in place when its object moves.
+    /// @return Stop once a poll stopped the collection, now or before: the cells from it on left untouched.
+    template <typename Cell>
+    [[nodiscard]] RootWalk visitCells(RootEncoding encoding, std::span<Cell> cells)
+    {
+        for (auto& cell: cells.subspan(static_cast<std::size_t>(pass(cells.size()))))
+        {
+            if (visit(encoding, &cell) == RootWalk::Stop)
+                return RootWalk::Stop;
+        }
+        return RootWalk::Continue;
+    }
+
+    /// The logical roots visited so far, each visit and each opaque one counted, up to a stopping poll; those
+    /// passed as visited before included.
     [[nodiscard]] uint64_t logicalRoots() const noexcept { return _logicalRoots; }
 
   private:
+    /// Passes as many of the next @p count roots as an earlier slice visited, counting them here only.
+    /// @return How many it passed.
+    [[nodiscard]] uint64_t pass(uint64_t count) noexcept;
+
     /// Counts @p units roots at the pacer and here, as far as a stopping poll lets them.
     [[nodiscard]] RootWalk advance(uint64_t units);
 
     Heap const* _heap;
     IRootTracer* _tracer;
     CollectionPacer* _pacer;
+    uint64_t _visitedBefore;
     uint64_t _logicalRoots = 0;
 };
 
@@ -190,6 +244,11 @@ class IRootSource
     /// Reports every root it holds to @p visitor, each cell with its shape (RootVisitor::visit()), and counts
     /// what it visits unread (RootVisitor::visitOpaque()), returning as soon as a visit answers Stop. The
     /// cells must stay where they are until the collection ends, which no guest code runs during.
+    ///
+    /// A collection that paused walks the source again from its start, and the visitor passes the roots an
+    /// earlier slice visited: so its roots keep their order between slices, and only those at its end may go
+    /// (an unwound frame's). A source holding many roots reports them as a span (RootVisitor::visitCells()),
+    /// which the visitor passes at once.
     /// @param visitor Receives them.
     /// @return Stop once a visit answered Stop; Continue when every root was reported.
     [[nodiscard]] virtual RootWalk visitRoots(RootVisitor& visitor) = 0;

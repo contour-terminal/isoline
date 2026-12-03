@@ -166,6 +166,28 @@ TEST_CASE("Heap.offsetZeroNeverAllocated")
     heap.finishCollection();
 }
 
+TEST_CASE("Heap.gapHoldsNoObject")
+{
+    auto memory = HostHeapMemory {};
+    auto heap = Heap { memory, 4 * MinimumHalfBytes };
+    REQUIRE(heap.grow(8).has_value());
+    REQUIRE(heap.beginCollection(heap.bound()).has_value());
+    heap.leaveGap(64);
+    // The gap counts in no used bytes, and the first object lands past it.
+    CHECK(heap.gapBytes() == 64);
+    CHECK(heap.usedBytes() == 0);
+    CHECK(heap.bumpOffset() == heap.activeHalfStart() + 64);
+    CHECK(heap.tryBump(16) == HeapOffset { heap.activeHalfStart() + 64 });
+    CHECK(heap.usedBytes() == 16);
+    heap.finishCollection();
+    CHECK(heap.gapBytes() == 64);
+    // The next collection's to-space has none.
+    REQUIRE(heap.beginCollection(heap.bound()).has_value());
+    CHECK(heap.gapBytes() == 0);
+    CHECK(heap.bumpOffset() == heap.activeHalfStart());
+    heap.finishCollection();
+}
+
 TEST_CASE("Heap.refusesPastMaxBytes")
 {
     auto memory = RecordingHeapMemory {};
@@ -371,6 +393,15 @@ TEST_CASE("Contract.Heap.bumpWholeObjects", "[.contract]")
     FAIL("SURVIVED: a bump of a size no object has");
 }
 
+TEST_CASE("Contract.Heap.fromSpaceOnlyInACollection", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto memory = HostHeapMemory {};
+    auto heap = Heap { memory, MinimumHalfBytes };
+    std::ignore = heap.fromSpace();
+    FAIL("SURVIVED: from-space between collections");
+}
+
 TEST_CASE("Contract.Heap.growOnlyBetweenCollections", "[.contract]")
 {
     isoline::runtime::testing::endAtContractViolation();
@@ -426,4 +457,15 @@ TEST_CASE("Contract.Heap.regionAligned", "[.contract]")
     auto heap = Heap { memory, 4 * MinimumHalfBytes };
     std::ignore = heap.grow(8);
     FAIL("SURVIVED: a region off the alignment the heap's objects need");
+}
+
+TEST_CASE("Contract.Heap.gapFirstInToSpace", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto memory = HostHeapMemory {};
+    auto heap = Heap { memory, 4 * MinimumHalfBytes };
+    REQUIRE(heap.beginCollection(MinimumHalfBytes).has_value());
+    std::ignore = heap.tryBump(16);
+    heap.leaveGap(64);
+    FAIL("SURVIVED: a gap left behind an object");
 }

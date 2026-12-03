@@ -1025,6 +1025,10 @@ set(isolineContractRows
     "Contract.Roots.referenceWordHasNoTypeIndex|reference\\.heap\\.typeIndex == 0"
     "Contract.Roots.visitedCellHoldsAReference|reference\\.kind <= runtime::LastRefKind"
     "Contract.Roots.listOutlivesItsRegistrations|_first == nullptr"
+    "Contract.Heap.fromSpaceOnlyInACollection|_phase == HeapPhase::Collecting"
+    "Contract.CopyingCollector.collectOnlyWhenIdle|_phase == CollectionPhase::Idle"
+    "Contract.CopyingCollector.resumeBeforeTheMutator|context\\.heap\\.get\\(\\)\\.usedBytes\\(\\) == _pausedUsedBytes"
+    "Contract.Heap.gapFirstInToSpace|_phase == HeapPhase::Collecting && _used == 0 && bytes % ObjectAlignment == 0"
     "Contract.Listing.wholeOperations|row\\.words <= code\\.size\\(\\)"
     "Contract.Interpreter.dispatchMustBeAvailable|isAvailable\\(dispatch\\)"
     # Engine's constructor checks each engine's own precondition through its row (EngineRow::admits).
@@ -1058,6 +1062,15 @@ foreach(contract IN LISTS isolineContractRows)
                          PASS_REGULAR_EXPRESSION "Precondition failed\\. ${contractText}"
                          FAIL_REGULAR_EXPRESSION "SURVIVED")
 endforeach()
+# A stale read of a from-space the stress collector poisoned and released: only ASan sees it, as a use after
+# free (StressCollector.poisonsFromSpace sees the poison itself, through a memory that keeps what it releases).
+if(ISOLINE_SANITIZE STREQUAL "address")
+    add_test(NAME StressCollector.staleReadAborts COMMAND isoline_test "StressCollector.staleReadAborts")
+    set_tests_properties(StressCollector.staleReadAborts PROPERTIES
+                         LABELS unit
+                         PASS_REGULAR_EXPRESSION "heap-use-after-free"
+                         FAIL_REGULAR_EXPRESSION "SURVIVED")
+endif()
 # Every [.contract] case of isoline_test has a row above, and every row a case: a case without a row
 # would never run.
 string(REPLACE ";" "," isolineContractCaseList "${isolineContractCases}")

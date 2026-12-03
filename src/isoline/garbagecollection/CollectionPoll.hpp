@@ -14,6 +14,10 @@ namespace isoline::garbagecollection
 /// per 64 bytes copied.
 inline constexpr auto CollectionPollItems = uint64_t { 4'096 };
 
+/// The bytes of a copied object that count one unit of a collection's work (D7): an object counts one unit
+/// per granule of it, the last one partial, as the scan reaches it.
+inline constexpr auto CollectionGranuleBytes = uint64_t { 64 };
+
 /// Why a collection stopped before it completed.
 enum class CollectionStop : uint8_t
 {

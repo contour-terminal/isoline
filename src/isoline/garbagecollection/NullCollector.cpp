@@ -15,7 +15,9 @@ namespace
       public:
         [[nodiscard]] CollectorTraits traits() const noexcept override
         {
-            return { .moves = MovesObjects::No, .barrier = BarrierKind::None };
+            return { .moves = MovesObjects::No,
+                     .barrier = BarrierKind::None,
+                     .schedule = CollectionSchedule::Trigger };
         }
 
         [[nodiscard]] std::expected<void, CollectionStop> collect(CollectionCause /*cause*/,

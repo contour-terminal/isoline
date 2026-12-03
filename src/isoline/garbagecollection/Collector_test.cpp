@@ -15,12 +15,16 @@
 #include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/garbagecollection/Heap.hpp>
 #include <isoline/garbagecollection/HeapMemory.hpp>
+#include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/garbagecollection/Roots.hpp>
 
 using isoline::garbagecollection::BarrierKind;
 using isoline::garbagecollection::CollectionCause;
+using isoline::garbagecollection::CollectionCauseTable;
 using isoline::garbagecollection::CollectionContext;
+using isoline::garbagecollection::CollectionSchedule;
 using isoline::garbagecollection::CollectionStop;
+using isoline::garbagecollection::CollectionTrigger;
 using isoline::garbagecollection::CollectorKind;
 using isoline::garbagecollection::CollectorTable;
 using isoline::garbagecollection::CollectorTraits;
@@ -31,15 +35,17 @@ using isoline::garbagecollection::HeapPhase;
 using isoline::garbagecollection::HostHeapMemory;
 using isoline::garbagecollection::ICollectionPoll;
 using isoline::garbagecollection::IExceptionSpace;
+using isoline::garbagecollection::IObjectLayouts;
 using isoline::garbagecollection::IRootSource;
-using isoline::garbagecollection::IRootTracer;
 using isoline::garbagecollection::makeNullCollector;
 using isoline::garbagecollection::MinimumHalfBytes;
 using isoline::garbagecollection::MovesObjects;
+using isoline::garbagecollection::ObjectLayout;
 using isoline::garbagecollection::PollMode;
 using isoline::garbagecollection::RootSources;
 using isoline::garbagecollection::RootVisitor;
 using isoline::garbagecollection::RootWalk;
+using isoline::garbagecollection::TriggerReset;
 
 namespace
 {
@@ -67,7 +73,11 @@ class CountingExceptionSpace final: public IExceptionSpace
         return ExceptionReach::First;
     }
 
-    void reachEscaped(IRootTracer& /*tracer*/) override { ++calls; }
+    [[nodiscard]] RootWalk reachEscaped(RootVisitor& /*visitor*/) override
+    {
+        ++calls;
+        return RootWalk::Continue;
+    }
     [[nodiscard]] RootWalk visitPayload(uint32_t /*address*/, RootVisitor& /*visitor*/) override
     {
         ++calls;
@@ -96,11 +106,29 @@ class CountingPoll final: public ICollectionPoll
 {
     switch (kind)
     {
-        case CollectorKind::Copying: return { .moves = MovesObjects::Yes, .barrier = BarrierKind::None };
+        case CollectorKind::Copying:
+            return { .moves = MovesObjects::Yes,
+                     .barrier = BarrierKind::None,
+                     .schedule = CollectionSchedule::Trigger };
         case CollectorKind::None: break;
     }
-    return { .moves = MovesObjects::No, .barrier = BarrierKind::None };
+    return { .moves = MovesObjects::No,
+             .barrier = BarrierKind::None,
+             .schedule = CollectionSchedule::Trigger };
 }
+
+/// The layouts of a heap whose objects no test reads.
+class NoLayouts final: public IObjectLayouts
+{
+  public:
+    [[nodiscard]] ObjectLayout const& layoutOf(uint32_t /*typeId*/) const noexcept override
+    {
+        return _layout;
+    }
+
+  private:
+    ObjectLayout _layout;
+};
 
 } // namespace
 
@@ -120,8 +148,10 @@ TEST_CASE("NullCollector.neverReclaims")
     auto sources = std::array<CountingSource, 4> {};
     auto exceptions = CountingExceptionSpace {};
     auto poll = CountingPoll {};
+    auto const layouts = NoLayouts {};
     auto context = CollectionContext {
         .heap = heap,
+        .layouts = layouts,
         .exceptions = exceptions,
         .roots =
             RootSources {
@@ -129,7 +159,7 @@ TEST_CASE("NullCollector.neverReclaims")
         .poll = poll,
     };
     auto const collector = makeNullCollector();
-    CHECK(collector->traits() == CollectorTraits { .moves = MovesObjects::No, .barrier = BarrierKind::None });
+    CHECK(collector->traits() == expectedTraits(CollectorKind::None));
 
     // Whatever the cause, nothing is visited, moved or reclaimed, and nothing is left paused.
     for (auto const cause: { CollectionCause::HeapFull,
@@ -165,16 +195,46 @@ TEST_CASE("Collector.tableRowsBuildTheirCollector")
     {
         CHECK_FALSE(row.name.empty());
         CHECK(names.insert(row.name).second);
-        // The copying collector arrives with its own task (P20 Task 10); until then its row builds nothing.
-        if (row.factory == nullptr)
-        {
-            CHECK(row.kind == CollectorKind::Copying);
-            continue;
-        }
+        REQUIRE(row.factory != nullptr);
         auto const collector = row.factory();
         REQUIRE(collector != nullptr);
         CHECK(collector->traits() == expectedTraits(row.kind));
         CHECK_FALSE(collector->isPaused());
     }
     CHECK(names.size() == CollectorTable.size());
+}
+
+TEST_CASE("CollectionTrigger.realCollectionsRestartTheCount")
+{
+    // Only the collections a full heap or arena asks for are real: a host's and a stress collection keep the
+    // count, as does a resume, whose first cause decides.
+    for (auto const& row: CollectionCauseTable)
+    {
+        CHECK_FALSE(row.name.empty());
+        auto const real =
+            row.cause == CollectionCause::HeapFull || row.cause == CollectionCause::ExceptionArenaFull;
+        CHECK(row.trigger == (real ? TriggerReset::Resets : TriggerReset::Keeps));
+    }
+
+    auto trigger = CollectionTrigger { 100 };
+    trigger.recordAllocation(99);
+    CHECK_FALSE(trigger.isDue());
+    trigger.recordAllocation(1);
+    CHECK(trigger.isDue());
+    for (auto const cause: { CollectionCause::HostRequest, CollectionCause::Stress, CollectionCause::Resume })
+    {
+        trigger.recordCollection(cause, 0);
+        CHECK(trigger.allocatedBytes() == 100);
+        CHECK(trigger.isDue());
+    }
+    // A real collection restarts it, due again after the minimum or the live bytes, whichever is more.
+    trigger.recordCollection(CollectionCause::HeapFull, 40);
+    CHECK(trigger.allocatedBytes() == 0);
+    trigger.recordAllocation(100);
+    CHECK(trigger.isDue());
+    trigger.recordCollection(CollectionCause::ExceptionArenaFull, 300);
+    trigger.recordAllocation(299);
+    CHECK_FALSE(trigger.isDue());
+    trigger.recordAllocation(1);
+    CHECK(trigger.isDue());
 }
