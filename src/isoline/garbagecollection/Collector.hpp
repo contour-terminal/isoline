@@ -181,6 +181,10 @@ class IExceptionSpace
     /// Reclaims every exception the collection did not reach, and forgets which it reached: the collection's
     /// end.
     virtual void reclaimUnreached() noexcept = 0;
+
+    /// Forgets which exceptions the collection reached, reclaiming none: a collection abandoned before its
+    /// end (the null collector's, stopped by a poll), so that the next one starts with none reached.
+    virtual void forgetReached() noexcept = 0;
 };
 
 /// What one collection works on: the heap, the exception space, the root sources in their order and the poll.
@@ -224,8 +228,14 @@ class ICollector
                                                                      PollMode mode) = 0;
 };
 
-/// A collector that never reclaims: Wasmtime's null collector's analogue, the benchmark floor, and what
-/// short-lived stores choose. Its collections do nothing, so an allocation the heap has no room for fails.
+/// A collector that never reclaims an object: Wasmtime's null collector's analogue, the benchmark floor, and
+/// what short-lived stores choose. An allocation the heap has no room for fails. The exception arena is
+/// reclaimed all the same, as P3's sweep did before the GC heap came: a guest that uses no GC throws and
+/// catches without bound under it, as it did before (controller ruling, 2026-12-03).
+///
+/// Its collection marks without moving: the roots, then every object of the heap (none is reclaimed, so each
+/// one's exnref fields are roots too), then the payload of each exception reached. It never pauses: a poll
+/// that stops it abandons it, nothing reclaimed (IExceptionSpace::forgetReached()), as P3's sweep was.
 /// @return A new one.
 [[nodiscard]] std::unique_ptr<ICollector> makeNullCollector();
 
@@ -254,7 +264,7 @@ inline constexpr auto FromSpacePoison = uint32_t { 0xDEAD'BEEF };
 enum class CollectorKind : uint8_t
 {
     Copying, ///< The Cheney semispace collector, the default (D4).
-    None,    ///< The null collector: never reclaims.
+    None,    ///< The null collector: never reclaims an object; exceptions it reclaims as P3 did.
 };
 
 /// The last CollectorKind enumerator; it must name whichever enumerator is listed last above.

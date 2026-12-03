@@ -61,6 +61,16 @@ namespace detail
         auto const word = runtime::referenceWord(reference);
         std::memcpy(cell, &word, sizeof(word));
     }
+
+    runtime::Ref readRefCell(void const* cell) noexcept
+    {
+        return *static_cast<runtime::Ref const*>(cell);
+    }
+
+    void writeRefCell(void* cell, runtime::Ref const& reference) noexcept
+    {
+        *static_cast<runtime::Ref*>(cell) = reference;
+    }
 } // namespace detail
 
 IRootTracer::~IRootTracer() = default;
@@ -78,7 +88,6 @@ RootVisitor::RootVisitor(Heap const& heap,
                          uint64_t visitedBefore) noexcept:
     _heap { &heap }, _tracer { &tracer }, _pacer { &pacer }, _visitedBefore { visitedBefore }
 {
-    ISOLINE_PRECONDITION(heap.phase() == HeapPhase::Collecting);
 }
 
 uint64_t RootVisitor::pass(uint64_t count) noexcept

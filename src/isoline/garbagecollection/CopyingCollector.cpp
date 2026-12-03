@@ -40,15 +40,6 @@ namespace
         std::memcpy(at, &word, sizeof(word));
     }
 
-    /// The bytes of the object at @p object, whose layout is @p layout: a struct's fixed size, or an array's
-    /// by the length its header holds.
-    [[nodiscard]] uint64_t objectBytes(ObjectLayout const& layout, std::byte const* object) noexcept
-    {
-        if (layout.elementBytes == 0)
-            return layout.fixedBytes;
-        return arrayBytes(layout, loadWord(object + ArrayLengthOffset));
-    }
-
     /// The first index of the elements, each @p width wide from @p first, whose offset is at least @p byte.
     [[nodiscard]] uint64_t firstElementFrom(uint64_t byte, uint64_t first, uint64_t width) noexcept
     {

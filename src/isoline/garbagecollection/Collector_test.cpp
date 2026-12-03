@@ -17,89 +17,36 @@
 #include <isoline/garbagecollection/HeapMemory.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/garbagecollection/Roots.hpp>
+#include <isoline/garbagecollection/testing/HeapShapes.hpp>
 
 using isoline::garbagecollection::BarrierKind;
 using isoline::garbagecollection::CollectionCause;
 using isoline::garbagecollection::CollectionCauseTable;
-using isoline::garbagecollection::CollectionContext;
+using isoline::garbagecollection::CollectionPollItems;
 using isoline::garbagecollection::CollectionSchedule;
 using isoline::garbagecollection::CollectionStop;
 using isoline::garbagecollection::CollectionTrigger;
 using isoline::garbagecollection::CollectorKind;
 using isoline::garbagecollection::CollectorTable;
 using isoline::garbagecollection::CollectorTraits;
-using isoline::garbagecollection::ExceptionReach;
-using isoline::garbagecollection::Heap;
 using isoline::garbagecollection::HeapOffset;
 using isoline::garbagecollection::HeapPhase;
 using isoline::garbagecollection::HostHeapMemory;
-using isoline::garbagecollection::ICollectionPoll;
-using isoline::garbagecollection::IExceptionSpace;
-using isoline::garbagecollection::IObjectLayouts;
-using isoline::garbagecollection::IRootSource;
 using isoline::garbagecollection::makeNullCollector;
-using isoline::garbagecollection::MinimumHalfBytes;
 using isoline::garbagecollection::MovesObjects;
-using isoline::garbagecollection::ObjectLayout;
 using isoline::garbagecollection::PollMode;
-using isoline::garbagecollection::RootSources;
-using isoline::garbagecollection::RootVisitor;
-using isoline::garbagecollection::RootWalk;
 using isoline::garbagecollection::TriggerReset;
+using isoline::garbagecollection::testing::shapes::exnRef;
+using isoline::garbagecollection::testing::shapes::FirstField;
+using isoline::garbagecollection::testing::shapes::refOf;
+using isoline::garbagecollection::testing::shapes::ScriptedPoll;
+using isoline::garbagecollection::testing::shapes::Shape;
+using isoline::garbagecollection::testing::shapes::structRef;
+using isoline::garbagecollection::testing::shapes::World;
+using isoline::runtime::Value;
 
 namespace
 {
-
-/// A root source that counts its visits.
-class CountingSource final: public IRootSource
-{
-  public:
-    [[nodiscard]] RootWalk visitRoots(RootVisitor& /*visitor*/) override
-    {
-        ++visits;
-        return RootWalk::Continue;
-    }
-
-    uint64_t visits = 0; ///< How many times it was visited.
-};
-
-/// An exception space that counts every call made to it.
-class CountingExceptionSpace final: public IExceptionSpace
-{
-  public:
-    [[nodiscard]] ExceptionReach reach(uint32_t /*address*/) noexcept override
-    {
-        ++calls;
-        return ExceptionReach::First;
-    }
-
-    [[nodiscard]] RootWalk reachEscaped(RootVisitor& /*visitor*/) override
-    {
-        ++calls;
-        return RootWalk::Continue;
-    }
-    [[nodiscard]] RootWalk visitPayload(uint32_t /*address*/, RootVisitor& /*visitor*/) override
-    {
-        ++calls;
-        return RootWalk::Continue;
-    }
-    void reclaimUnreached() noexcept override { ++calls; }
-
-    uint64_t calls = 0; ///< How many calls were made to it.
-};
-
-/// A poll that counts its calls and never stops a collection.
-class CountingPoll final: public ICollectionPoll
-{
-  public:
-    [[nodiscard]] std::expected<void, CollectionStop> poll() override
-    {
-        ++calls;
-        return {};
-    }
-
-    uint64_t calls = 0; ///< How many polls ran.
-};
 
 /// The traits each collector is expected to have, by CollectorKind.
 [[nodiscard]] CollectorTraits expectedTraits(CollectorKind kind) noexcept
@@ -117,51 +64,28 @@ class CountingPoll final: public ICollectionPoll
              .schedule = CollectionSchedule::Trigger };
 }
 
-/// The layouts of a heap whose objects no test reads.
-class NoLayouts final: public IObjectLayouts
-{
-  public:
-    [[nodiscard]] ObjectLayout const& layoutOf(uint32_t /*typeId*/) const noexcept override
-    {
-        return _layout;
-    }
-
-  private:
-    ObjectLayout _layout;
-};
-
 } // namespace
 
-TEST_CASE("NullCollector.neverReclaims")
+TEST_CASE("NullCollector.neverReclaimsAnObject")
 {
     auto memory = HostHeapMemory {};
-    auto heap = Heap { memory, 4 * MinimumHalfBytes };
-    REQUIRE(heap.grow(48));
-    auto objects = std::vector<HeapOffset> {};
-    for (auto const index: { 1U, 2U, 3U })
-    {
-        auto const offset = *heap.tryBump(16);
-        std::memset(heap.at(offset), static_cast<int>(index), 16);
-        objects.push_back(offset);
-    }
-    auto const used = heap.usedBytes();
-    auto sources = std::array<CountingSource, 4> {};
-    auto exceptions = CountingExceptionSpace {};
-    auto poll = CountingPoll {};
-    auto const layouts = NoLayouts {};
-    auto context = CollectionContext {
-        .heap = heap,
-        .layouts = layouts,
-        .exceptions = exceptions,
-        .roots =
-            RootSources {
-                .store = sources[0], .registrations = sources[1], .host = sources[2], .pending = sources[3] },
-        .poll = poll,
-    };
+    auto world = World { memory };
+    // A box held by a root, one by nothing; each refers to an exception, and a third exception nothing
+    // reaches.
+    auto const held = world.allocate(Shape::Box);
+    auto const dropped = world.allocate(Shape::Box);
+    world.setField(held, FirstField, exnRef(1));
+    world.setField(dropped, FirstField, exnRef(2));
+    world.exceptions.payloads = { { 0, {} }, { 1, {} }, { 2, {} }, { 3, {} } };
+    world.store.cells = { structRef(held), exnRef(0) };
+    auto const before = world.activeBytes();
+    auto const used = world.heap.usedBytes();
+    auto poll = ScriptedPoll {};
+    auto context = world.context(poll);
     auto const collector = makeNullCollector();
     CHECK(collector->traits() == expectedTraits(CollectorKind::None));
 
-    // Whatever the cause, nothing is visited, moved or reclaimed, and nothing is left paused.
+    // Whatever the cause, no object moves or goes; every exception a root or an object reaches stays.
     for (auto const cause: { CollectionCause::HeapFull,
                              CollectionCause::ExceptionArenaFull,
                              CollectionCause::HostRequest,
@@ -174,18 +98,42 @@ TEST_CASE("NullCollector.neverReclaims")
     for (auto const mode: { PollMode::None, PollMode::Polls })
         CHECK(collector->resume(context, mode).has_value());
 
-    CHECK(heap.phase() == HeapPhase::Allocating);
-    CHECK(heap.usedBytes() == used);
-    for (auto const index: { 0U, 1U, 2U })
-    {
-        auto const* const bytes = heap.at(objects.at(index));
-        for (auto const byte: std::span(bytes, 16))
-            CHECK(std::to_integer<unsigned>(byte) == index + 1);
-    }
-    for (auto const& source: sources)
-        CHECK(source.visits == 0);
-    CHECK(exceptions.calls == 0);
-    CHECK(poll.calls == 0);
+    CHECK(world.heap.phase() == HeapPhase::Allocating);
+    CHECK(world.heap.usedBytes() == used);
+    CHECK(world.activeBytes() == before);
+    CHECK(refOf(world.store.cells[0]) == structRef(held));
+    CHECK(world.exceptions.collections == 5);
+    CHECK_FALSE(world.exceptions.reclaimed[0]);
+    CHECK_FALSE(world.exceptions.reclaimed[1]);
+    CHECK_FALSE(world.exceptions.reclaimed[2]); // Its box is unreachable, but the null collector keeps it.
+    CHECK(world.exceptions.reclaimed[3]);
+}
+
+TEST_CASE("NullCollector.stoppedCollectionReclaimsNothing")
+{
+    auto memory = HostHeapMemory {};
+    auto world = World { memory };
+    world.exceptions.payloads = { { 0, {} }, { 1, {} } };
+    world.store.cells.assign(CollectionPollItems + 1, Value { exnRef(0) });
+    auto stopping = ScriptedPoll { 1, ScriptedPoll::Repeat::Once, CollectionStop::StepLimitExceeded };
+    auto context = world.context(stopping);
+    auto const collector = makeNullCollector();
+
+    // Abandoned as P3's sweep was: nothing reclaimed, nothing left paused, nothing left reached.
+    auto const stopped = collector->collect(CollectionCause::ExceptionArenaFull, context);
+    REQUIRE_FALSE(stopped.has_value());
+    CHECK(stopped.error() == CollectionStop::StepLimitExceeded);
+    CHECK_FALSE(collector->isPaused());
+    CHECK(world.exceptions.abandoned == 1);
+    CHECK(world.exceptions.collections == 0);
+    CHECK(world.exceptions.reclaimed.none());
+
+    // The next one starts afresh and completes.
+    auto poll = ScriptedPoll {};
+    auto again = world.context(poll);
+    REQUIRE(collector->collect(CollectionCause::ExceptionArenaFull, again).has_value());
+    CHECK_FALSE(world.exceptions.reclaimed[0]);
+    CHECK(world.exceptions.reclaimed[1]);
 }
 
 TEST_CASE("Collector.tableRowsBuildTheirCollector")

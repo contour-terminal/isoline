@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 #include <isoline/binary/Types.hpp>
@@ -84,6 +86,20 @@ class IObjectLayouts
     auto const bytes =
         uint64_t { layout.fixedBytes } + (uint64_t { length } * uint64_t { layout.elementBytes });
     return (bytes + (ObjectAlignment - 1)) & ~uint64_t { ObjectAlignment - 1 };
+}
+
+/// The bytes of the object at @p object, whose layout is @p layout: a struct's fixed size, or an array's by
+/// the length its header holds.
+/// @param layout The object's layout.
+/// @param object The object's first byte.
+/// @return The bytes it takes.
+[[nodiscard]] inline uint64_t objectBytes(ObjectLayout const& layout, std::byte const* object) noexcept
+{
+    if (layout.elementBytes == 0)
+        return layout.fixedBytes;
+    auto length = uint32_t { 0 };
+    std::memcpy(&length, object + ArrayLengthOffset, sizeof(length));
+    return arrayBytes(layout, length);
 }
 
 } // namespace isoline::garbagecollection
