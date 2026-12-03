@@ -217,8 +217,8 @@ namespace
                                   .index = generalName(index == 31 ? register31Of(OperandRole::GeneralOrZero)
                                                                    : index),
                                   .scale = scale,
-                                  .displacement = 0,
-                                  .extension = extension } });
+                                  .extension = extension,
+                                  .displacement = 0 } });
             return values;
         }
         auto offsets = std::span<int64_t const> { ScaledOffsetUnits };

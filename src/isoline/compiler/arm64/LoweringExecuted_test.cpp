@@ -46,6 +46,7 @@
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/execution/testing/SystemCodeMemory.hpp>
 #include <isoline/numerics/Float.hpp>
 #include <isoline/numerics/Integer.hpp>
 #include <isoline/runtime/HostFunction.hpp>
@@ -749,8 +750,9 @@ class SentinelThunk
         REQUIRE(buffer.resolve().has_value());
         auto padded = std::vector<std::byte>(16, std::byte { 0 });
         std::ranges::copy(std::as_bytes(buffer.bytes()), std::back_inserter(padded));
-        auto sealed = isoline::execution::PortableCodeMemory {}.seal(padded);
+        auto sealed = isoline::execution::testing::systemCodeMemory().seal({ .code = padded });
         REQUIRE(sealed.has_value());
+        (*sealed)->synchronizeThisThread();
         _sealed = std::move(*sealed);
     }
 

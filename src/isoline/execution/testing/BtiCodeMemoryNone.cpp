@@ -14,13 +14,13 @@
 namespace isoline::execution::testing
 {
 
-BranchTargetEnforcement branchTargetEnforcement() noexcept
+BtiEnforcement btiEnforcement() noexcept
 {
-    return BranchTargetEnforcement::Unavailable;
+    return BtiEnforcement::Unavailable;
 }
 
 std::expected<std::unique_ptr<ISealedCode>, CodeMemoryError> BtiCodeMemory::seal(
-    std::span<std::byte const> /*bytes*/)
+    SealRequest const& /*request*/)
 {
     return std::unexpected { CodeMemoryError::ProtectRefused };
 }

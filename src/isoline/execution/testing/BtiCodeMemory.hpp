@@ -26,14 +26,14 @@ namespace isoline::execution::testing
 {
 
 /// Whether the running system enforces BTI on pages that ask for it.
-enum class BranchTargetEnforcement : uint8_t
+enum class BtiEnforcement : uint8_t
 {
     Unavailable, ///< It does not: another system, or an arm64 CPU or kernel without BTI (HWCAP2_BTI unset).
     Enforced,    ///< It does: an indirect branch to anything but a landing pad of its kind faults.
 };
 
 /// The running system's BTI enforcement.
-[[nodiscard]] BranchTargetEnforcement branchTargetEnforcement() noexcept;
+[[nodiscard]] BtiEnforcement btiEnforcement() noexcept;
 
 /// Code memory that maps the code read-write, copies it, makes it coherent for instruction fetch, and seals
 /// it read-execute with PROT_BTI, so that every indirect branch into it must land on a pad. Where enforcement
@@ -42,7 +42,7 @@ class BtiCodeMemory final: public ICodeMemory
 {
   public:
     [[nodiscard]] std::expected<std::unique_ptr<ISealedCode>, CodeMemoryError> seal(
-        std::span<std::byte const> bytes) override;
+        SealRequest const& request) override;
 };
 
 /// What the hardening helper (HardeningHelper.cpp) runs.
@@ -60,7 +60,7 @@ enum class HardeningHelperProgram : uint8_t
 enum class HelperRequirement : uint8_t
 {
     None,                 ///< Nothing: it runs on any arm64 Linux.
-    BranchTargetEnforced, ///< BTI enforcement: branchTargetEnforcement() == Enforced.
+    BranchTargetEnforced, ///< BTI enforcement: btiEnforcement() == Enforced.
 };
 
 /// One helper program: its argument on the helper's command line, and what it requires.

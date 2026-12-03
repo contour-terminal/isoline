@@ -34,6 +34,7 @@
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/testing/BtiCodeMemory.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/execution/testing/SystemCodeMemory.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/Value.hpp>
 
@@ -72,9 +73,9 @@ class RewritingMemory final: public isoline::execution::ICodeMemory
 
     [[nodiscard]] std::expected<std::unique_ptr<isoline::execution::ISealedCode>,
                                 isoline::execution::CodeMemoryError>
-    seal(std::span<std::byte const> bytes) override
+    seal(isoline::execution::SealRequest const& request) override
     {
-        auto rewritten = std::vector<std::byte>(bytes.begin(), bytes.end());
+        auto rewritten = std::vector<std::byte>(request.code.begin(), request.code.end());
         for (auto const index: std::views::iota(std::size_t { 0 }, rewritten.size() / 4))
         {
             auto word = uint32_t { 0 };
@@ -82,7 +83,9 @@ class RewritingMemory final: public isoline::execution::ICodeMemory
             if (word == _from)
                 std::memcpy(rewritten.data() + (index * 4), &_to, sizeof(_to));
         }
-        return _inner->seal(rewritten);
+        auto rewrittenRequest = request;
+        rewrittenRequest.code = rewritten;
+        return _inner->seal(rewrittenRequest);
     }
 
   private:
@@ -119,7 +122,6 @@ class RewritingMemory final: public isoline::execution::ICodeMemory
 {
     using isoline::compiler::arm64::Mnemonic;
     auto bti = isoline::execution::testing::BtiCodeMemory {};
-    auto portable = isoline::execution::PortableCodeMemory {};
     switch (program)
     {
         case HardeningHelperProgram::Padded: return runs(bti);
@@ -128,7 +130,9 @@ class RewritingMemory final: public isoline::execution::ICodeMemory
             return runs(stripping);
         }
         case HardeningHelperProgram::MisSigned: {
-            auto misSigning = RewritingMemory { portable, wordOf(Mnemonic::Paciasp), PaciazWord };
+            auto misSigning = RewritingMemory { isoline::execution::testing::systemCodeMemory(),
+                                                wordOf(Mnemonic::Paciasp),
+                                                PaciazWord };
             return runs(misSigning);
         }
         case HardeningHelperProgram::Stalled:

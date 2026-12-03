@@ -34,6 +34,7 @@
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/execution/CodeMemory.hpp>
+#include <isoline/execution/testing/SystemCodeMemory.hpp>
 
 using isoline::compiler::arm64::encode;
 using isoline::compiler::arm64::EncodeError;
@@ -95,8 +96,8 @@ MachineOperand indexed(GeneralRegister base, GeneralRegister index, uint8_t scal
     return MemoryOperand { .base = RegisterName::of(physical(base)),
                            .index = RegisterName::of(physical(index)),
                            .scale = scale,
-                           .displacement = 0,
-                           .extension = extension };
+                           .extension = extension,
+                           .displacement = 0 };
 }
 
 /// A General or Float register, an Immediate, or a ready operand: what bytesOf() and refusalOf() take.
@@ -811,9 +812,9 @@ TEST_CASE("Arm64Encoder.synthesizedConstantsRun")
         REQUIRE(encode(Mnemonic::Ret, {}, EncodeLabels {}, buffer).has_value());
         std::ranges::transform(
             buffer.bytes(), std::back_inserter(code), [](uint8_t byte) { return std::byte { byte }; });
-        auto codeMemory = isoline::execution::PortableCodeMemory {};
-        auto const sealed = codeMemory.seal(code);
+        auto const sealed = isoline::execution::testing::systemCodeMemory().seal({ .code = code });
         REQUIRE(sealed.has_value());
+        (*sealed)->synchronizeThisThread();
         using Function = uint64_t (*)(uint64_t) noexcept;
         auto const function = reinterpret_cast<Function>(
             reinterpret_cast<std::uintptr_t>((*sealed)->code().subspan(16).data()));

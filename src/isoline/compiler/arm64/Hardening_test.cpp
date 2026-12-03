@@ -66,8 +66,8 @@ using isoline::compiler::arm64::verifyLandingPads;
 using isoline::compiler::machine::Architecture;
 using isoline::compiler::machine::OperatingSystemAbi;
 using isoline::execution::HardwareCapabilityWord;
-using isoline::execution::testing::BranchTargetEnforcement;
 using isoline::execution::testing::BtiCodeMemory;
+using isoline::execution::testing::BtiEnforcement;
 using isoline::execution::testing::CompiledInstance;
 using isoline::execution::testing::compileModule;
 using isoline::execution::testing::configFor;
@@ -306,7 +306,7 @@ std::size_t runExecutedCalls(CompiledInstance& instance,
     return traps;
 }
 
-/// Executed compiled for this host's arm64 ABI, sealed by @p memory (PortableCodeMemory when null) and
+/// Executed compiled for this host's arm64 ABI, sealed by @p memory (the system's when null) and
 /// instantiated. On a host that runs no arm64 code the module is still compiled, so that the x86-64 coverage
 /// run lowers what only arm64 executes, and the case then skips.
 [[nodiscard]] std::unique_ptr<CompiledInstance> executedInstance(
@@ -412,8 +412,7 @@ void requireLanePromise()
     auto const promise = lanePromiseOf(core::LiveEnvironment {});
     auto const pac = runsPac();
     auto const bti = reportsHardwareCapability(HardwareCapabilityWord::Hwcap2, Hwcap2Bti);
-    auto const enforced =
-        isoline::execution::testing::branchTargetEnforcement() == BranchTargetEnforcement::Enforced;
+    auto const enforced = isoline::execution::testing::btiEnforcement() == BtiEnforcement::Enforced;
     INFO("PAC " << pac << " BTI " << bti << " enforced " << enforced);
     if (!promise)
         return;
@@ -731,11 +730,11 @@ TEST_CASE("Arm64Hardening.landingPadsHoldUnderEnforcement")
     auto const module = moduleOf(Executed);
     auto memory = BtiCodeMemory {};
     requireLanePromise();
-    if (isoline::execution::testing::branchTargetEnforcement() == BranchTargetEnforcement::Unavailable)
+    if (isoline::execution::testing::btiEnforcement() == BtiEnforcement::Unavailable)
     {
         // Nothing is enforced here: every seal is refused, and no helper runs.
         auto const bytes = std::array<std::byte, 4> {};
-        auto const sealed = memory.seal(bytes);
+        auto const sealed = memory.seal({ .code = bytes });
         REQUIRE_FALSE(sealed.has_value());
         CHECK(sealed.error() == isoline::execution::CodeMemoryError::ProtectRefused);
         CHECK_FALSE(

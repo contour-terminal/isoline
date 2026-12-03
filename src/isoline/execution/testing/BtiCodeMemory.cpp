@@ -29,6 +29,7 @@
 #include <unistd.h>
 
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/PlatformCodeMemory.hpp>
 
 namespace isoline::execution::testing
 {
@@ -55,6 +56,14 @@ namespace
         {
             return { static_cast<std::byte const*>(_base), _codeBytes };
         }
+
+        [[nodiscard]] BranchTargetState branchTargets() const noexcept override
+        {
+            return BranchTargetState::Enforced;
+        }
+
+        // The seal cleared the data cache to the point of unification; a thread discards what it fetched.
+        void synchronizeThisThread() const noexcept override { asm volatile("isb" ::: "memory"); }
 
       private:
         void* _base;
@@ -109,20 +118,19 @@ namespace
     }
 } // namespace
 
-BranchTargetEnforcement branchTargetEnforcement() noexcept
+BtiEnforcement btiEnforcement() noexcept
 {
     auto const word = readHardwareCapabilityWord(HardwareCapabilityWord::Hwcap2).value_or(0);
-    return (word & HWCAP2_BTI) != 0 ? BranchTargetEnforcement::Enforced
-                                    : BranchTargetEnforcement::Unavailable;
+    return (word & HWCAP2_BTI) != 0 ? BtiEnforcement::Enforced : BtiEnforcement::Unavailable;
 }
 
-std::expected<std::unique_ptr<ISealedCode>, CodeMemoryError> BtiCodeMemory::seal(
-    std::span<std::byte const> bytes)
+std::expected<std::unique_ptr<ISealedCode>, CodeMemoryError> BtiCodeMemory::seal(SealRequest const& request)
 {
-    if (branchTargetEnforcement() == BranchTargetEnforcement::Unavailable)
+    auto const bytes = request.code;
+    if (btiEnforcement() == BtiEnforcement::Unavailable)
         return std::unexpected { CodeMemoryError::ProtectRefused };
     auto const pageBytes = static_cast<std::size_t>(::sysconf(_SC_PAGESIZE));
-    auto const mappedBytes = mappedBytesOf(bytes.size(), pageBytes);
+    auto const mappedBytes = static_cast<std::size_t>(mappedBytesOf(bytes.size(), pageBytes));
     auto* const base =
         ::mmap(nullptr, mappedBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (base == MAP_FAILED)
@@ -144,7 +152,7 @@ std::optional<ProcessEnd> runHardeningHelper(std::string_view path,
 {
     auto const& row = helperRowOf(program);
     if (row.requirement == HelperRequirement::BranchTargetEnforced
-        && branchTargetEnforcement() == BranchTargetEnforcement::Unavailable)
+        && btiEnforcement() == BtiEnforcement::Unavailable)
         return std::nullopt;
     auto executable = std::string { path };
     auto argument = std::string { row.argument };
