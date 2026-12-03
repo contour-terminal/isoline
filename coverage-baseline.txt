@@ -1087,7 +1087,7 @@ src/isoline/runtime/SharedLinearMemory.hpp                100.00 100.00
 src/isoline/runtime/SharedMemoryReservation.hpp           100.00 -
 src/isoline/runtime/SharedMemoryReservationPosix.cpp      90.19 80.00
 src/isoline/runtime/StableVector.hpp                      100.00 100.00
-src/isoline/runtime/Store.cpp                             99.73 82.08
+src/isoline/runtime/Store.cpp                             99.76 82.08
 src/isoline/runtime/Store.hpp                             100.00 77.14
 src/isoline/runtime/Trap.hpp                              100.00 75.00
 src/isoline/runtime/Value.hpp                             100.00 94.44
