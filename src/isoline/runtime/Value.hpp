@@ -92,10 +92,13 @@ enum class RefKind : uint8_t
     Func,   ///< A function instance, by its store address.
     Extern, ///< A host object, by an address the embedder assigns.
     Exn,    ///< An exception instance, by its store address (exception handling's exnref).
+    Struct, ///< A struct in the store's GC heap, by its heap offset (garbagecollection::HeapOffset).
+    Array,  ///< An array in the store's GC heap, by its heap offset (garbagecollection::HeapOffset).
+    I31,    ///< An unboxed 31-bit integer, the address its payload: it refers to no object.
 };
 
 /// The last RefKind enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastRefKind = RefKind::Exn;
+inline constexpr auto LastRefKind = RefKind::I31;
 
 /// A reference value.
 ///

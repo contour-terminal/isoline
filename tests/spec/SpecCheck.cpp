@@ -155,14 +155,23 @@ namespace
         std::to_array({ binary::AbstractHeapType::Extern, binary::AbstractHeapType::Any });
     constexpr auto ExceptionPatternHeaps =
         std::to_array({ binary::AbstractHeapType::Exn, binary::AbstractHeapType::Any });
+    constexpr auto StructPatternHeaps = std::to_array(
+        { binary::AbstractHeapType::Struct, binary::AbstractHeapType::Eq, binary::AbstractHeapType::Any });
+    constexpr auto ArrayPatternHeaps = std::to_array(
+        { binary::AbstractHeapType::Array, binary::AbstractHeapType::Eq, binary::AbstractHeapType::Any });
+    constexpr auto I31PatternHeaps = std::to_array(
+        { binary::AbstractHeapType::I31, binary::AbstractHeapType::Eq, binary::AbstractHeapType::Any });
 
-    /// Every RefKind's pattern heaps, in enumerator order: a null matches none. P20 Task 11's struct, array
-    /// and i31 kinds add theirs (struct, eq and any for a struct).
+    /// Every RefKind's pattern heaps, in enumerator order: a null matches none; a GC kind matches its own
+    /// abstract heap, eq and any.
     constexpr auto ReferencePatternKinds = std::to_array<ReferencePatternKind>({
         { .kind = runtime::RefKind::Null, .heaps = {} },
         { .kind = runtime::RefKind::Func, .heaps = FunctionPatternHeaps },
         { .kind = runtime::RefKind::Extern, .heaps = ExternPatternHeaps },
         { .kind = runtime::RefKind::Exn, .heaps = ExceptionPatternHeaps },
+        { .kind = runtime::RefKind::Struct, .heaps = StructPatternHeaps },
+        { .kind = runtime::RefKind::Array, .heaps = ArrayPatternHeaps },
+        { .kind = runtime::RefKind::I31, .heaps = I31PatternHeaps },
     });
 
     static_assert(meta::firstMisplacedRow<runtime::LastRefKind>(ReferencePatternKinds,

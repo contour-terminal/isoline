@@ -46,6 +46,9 @@ namespace
             case runtime::RefKind::Func: return "ref.func";
             case runtime::RefKind::Extern: return "ref.extern";
             case runtime::RefKind::Exn: return "ref.exn";
+            case runtime::RefKind::Struct: return "ref.struct";
+            case runtime::RefKind::Array: return "ref.array";
+            case runtime::RefKind::I31: return "ref.i31";
         }
         return "ref.?";
     }

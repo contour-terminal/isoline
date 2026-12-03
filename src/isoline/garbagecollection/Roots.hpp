@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <span>
+#include <string_view>
+
+#include <isoline/garbagecollection/CollectionPoll.hpp>
+#include <isoline/garbagecollection/Heap.hpp>
+#include <isoline/garbagecollection/ObjectLayout.hpp>
+#include <isoline/meta/EnumRows.hpp>
+#include <isoline/runtime/Value.hpp>
+
+namespace isoline::garbagecollection
+{
+
+/// The shape of a cell a root source reports: how a reference is read from it and written back in place.
+/// Every shape but ValueCell holds a reference, never a number: a cell's words are read as one, whose kind
+/// must be a RefKind (RootVisitor::visit() checks it).
+enum class RootEncoding : uint8_t
+{
+    ValueCell,        ///< A runtime::Value; one that holds no reference is counted and left.
+    RawValueCell,     ///< A runtime::RawValue: the tag word, then the address word (runtime::encodeWords()).
+    SlotPair,         ///< Two interpreter slots, as a RawValue's words: the tag word, then the address.
+    ReferenceWord,    ///< One 64-bit word, P5's Ref word (runtime::referenceWord()).
+    TwoWordReference, ///< P5b's two-word spill form: the Ref word, then a code word that is never read.
+};
+
+/// The last RootEncoding enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastRootEncoding = RootEncoding::TwoWordReference;
+
+/// One row of RootEncodingTable: a cell shape and how a reference is read from it and written into it.
+struct RootEncodingRow
+{
+    RootEncoding encoding; ///< The shape; equal to the row's index.
+    /// The reference @p cell holds; a null one when it holds no reference (a ValueCell's number).
+    runtime::Ref (*read)(void const* cell) noexcept;
+    /// Writes @p reference into @p cell, in place, leaving whatever else the cell holds as it is. A
+    /// ReferenceWord's form has no type index: @p reference must name none (checked).
+    void (*write)(void* cell, runtime::Ref const& reference) noexcept;
+};
+
+namespace detail
+{
+    [[nodiscard]] runtime::Ref readValueCell(void const* cell) noexcept;
+    void writeValueCell(void* cell, runtime::Ref const& reference) noexcept;
+    [[nodiscard]] runtime::Ref readWordPair(void const* cell) noexcept;
+    void writeWordPair(void* cell, runtime::Ref const& reference) noexcept;
+    [[nodiscard]] runtime::Ref readReferenceWord(void const* cell) noexcept;
+    void writeReferenceWord(void* cell, runtime::Ref const& reference) noexcept;
+} // namespace detail
+
+/// Every cell shape, one row each, in RootEncoding order. A RawValue and a slot pair hold the same two words,
+/// and a two-word spill begins with the one Ref word, so they share their codecs; each is a row of its own,
+/// since a root source names the shape it has, not the codec.
+inline constexpr auto RootEncodingTable = std::to_array<RootEncodingRow>({
+    { .encoding = RootEncoding::ValueCell, .read = detail::readValueCell, .write = detail::writeValueCell },
+    { .encoding = RootEncoding::RawValueCell, .read = detail::readWordPair, .write = detail::writeWordPair },
+    { .encoding = RootEncoding::SlotPair, .read = detail::readWordPair, .write = detail::writeWordPair },
+    { .encoding = RootEncoding::ReferenceWord,
+      .read = detail::readReferenceWord,
+      .write = detail::writeReferenceWord },
+    { .encoding = RootEncoding::TwoWordReference,
+      .read = detail::readReferenceWord,
+      .write = detail::writeReferenceWord },
+});
+
+static_assert(meta::firstMisplacedRow<LastRootEncoding>(RootEncodingTable, &RootEncodingRow::encoding)
+                  == meta::NoMisplacedRow,
+              "RootEncodingTable must hold one row per RootEncoding, at the index of its enumerator");
+
+/// What a collection does with a reference of some kind that a root holds.
+enum class Tracing : uint8_t
+{
+    None,   ///< Nothing: it refers to no object (a null, an i31), or to one that never moves nor dies here.
+    Object, ///< Forwards it: a GC object, which moves to to-space.
+    Exception, ///< Reaches it: an exception, which never moves (D8) but keeps what its payload refers to.
+};
+
+/// The last Tracing enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastTracing = Tracing::Exception;
+
+/// One row of TracingTable: a reference kind and what a collection does with it.
+struct TracingRow
+{
+    runtime::RefKind kind; ///< The reference kind; equal to the row's index.
+    Tracing tracing;       ///< What a collection does with a reference of it.
+};
+
+/// Every reference kind, one row each, in RefKind order. A function lives as long as its store and a host
+/// object is the embedder's, so neither is traced.
+inline constexpr auto TracingTable = std::to_array<TracingRow>({
+    { .kind = runtime::RefKind::Null, .tracing = Tracing::None },
+    { .kind = runtime::RefKind::Func, .tracing = Tracing::None },
+    { .kind = runtime::RefKind::Extern, .tracing = Tracing::None },
+    { .kind = runtime::RefKind::Exn, .tracing = Tracing::Exception },
+    { .kind = runtime::RefKind::Struct, .tracing = Tracing::Object },
+    { .kind = runtime::RefKind::Array, .tracing = Tracing::Object },
+    { .kind = runtime::RefKind::I31, .tracing = Tracing::None },
+});
+
+static_assert(meta::firstMisplacedRow<runtime::LastRefKind>(TracingTable, &TracingRow::kind)
+                  == meta::NoMisplacedRow,
+              "TracingTable must hold one row per RefKind, at the index of its enumerator");
+
+/// The collector's side of a RootVisitor: what it does with each object and exception a root reaches.
+class IRootTracer
+{
+  public:
+    virtual ~IRootTracer();
+
+    /// The to-space offset of the object at from-space offset @p offset, copied there first if it is not yet.
+    /// @param offset A from-space object's offset.
+    /// @return Its to-space offset.
+    [[nodiscard]] virtual HeapOffset forward(HeapOffset offset) noexcept = 0;
+
+    /// Reaches the exception at @p address: it, and what its payload refers to, survive the collection.
+    /// @param address The exception's store address (runtime::ExnAddr).
+    virtual void reachException(uint32_t address) noexcept = 0;
+};
+
+/// Whether a walk of the roots goes on: what a visit tells the source that made it.
+enum class RootWalk : uint8_t
+{
+    Continue, ///< It goes on: the source reports its next root.
+    Stop,     ///< A poll stopped the collection (D7): the source reports no more roots and returns.
+};
+
+/// Visits the roots of one collection: counts every logical root and updates each physical cell once (D18).
+///
+/// A cell may be reported more than once in a collection: a fast-interpreter Local operand is its local's
+/// slot, a spill slot can back two operands, and a resumed collection (D7) re-visits what it forwarded
+/// before. Every visit counts one unit, so a collection's poll positions follow the logical root set; a cell
+/// is forwarded only while it holds a from-space offset, so its object moves and the cell is written once.
+///
+/// Every root counts at its pacer, whatever it holds: an i31, a null, an opaque one and a to-space offset
+/// poll as an object does, so a huge table of them cannot run unpolled. A poll that stops the collection
+/// ends the walk: that root and every later one are left untouched and uncounted, and each visit answers
+/// RootWalk::Stop, which the source returns on.
+class RootVisitor
+{
+  public:
+    /// A visitor for a collection of @p heap that hands what roots reach to @p tracer and counts them at
+    /// @p pacer.
+    ///
+    /// Precondition (checked): @p heap is Collecting, so that to-space is known.
+    /// @param heap The heap being collected; it outlives the visitor.
+    /// @param tracer The collector's side; it outlives the visitor.
+    /// @param pacer The collection's pacer, which polls (D7); it outlives the visitor.
+    RootVisitor(Heap const& heap, IRootTracer& tracer, CollectionPacer& pacer) noexcept;
+
+    /// Counts one logical root, the reference in @p cell, polling first when its count is due (D7), and
+    /// traces it by its kind (TracingTable): an object's cell is forwarded only if it holds a from-space
+    /// offset (D18), so a cell reported twice is updated once; an exception is reached.
+    ///
+    /// Precondition (checked): the reference's kind is a RefKind, as it is in a cell that holds a reference.
+    /// @param encoding The cell's shape.
+    /// @param cell The cell; written in place when its object moves.
+    /// @return Stop once a poll stopped the collection, now or before: then the cell is left untouched.
+    [[nodiscard]] RootWalk visit(RootEncoding encoding, void* cell);
+
+    /// Counts @p count roots that are visited unread: values of types that hold no reference (P3's opaque
+    /// items), and a fast interpreter's Constant operands, which are no cells. They poll as visits do.
+    /// @param count How many.
+    /// @return Stop once a poll stopped the collection, now or before: the roots before it are counted.
+    [[nodiscard]] RootWalk visitOpaque(uint64_t count);
+
+    /// The logical roots visited so far, each visit and each opaque one counted, up to a stopping poll.
+    [[nodiscard]] uint64_t logicalRoots() const noexcept { return _logicalRoots; }
+
+  private:
+    /// Counts @p units roots at the pacer and here, as far as a stopping poll lets them.
+    [[nodiscard]] RootWalk advance(uint64_t units);
+
+    Heap const* _heap;
+    IRootTracer* _tracer;
+    CollectionPacer* _pacer;
+    uint64_t _logicalRoots = 0;
+};
+
+/// What holds roots: an executor's stacks, the store's entities, the host's handles. Its roots are mutable
+/// cells (D8): a moving collector rewrites them in place.
+class IRootSource
+{
+  public:
+    virtual ~IRootSource();
+
+    /// Reports every root it holds to @p visitor, each cell with its shape (RootVisitor::visit()), and counts
+    /// what it visits unread (RootVisitor::visitOpaque()), returning as soon as a visit answers Stop. The
+    /// cells must stay where they are until the collection ends, which no guest code runs during.
+    /// @param visitor Receives them.
+    /// @return Stop once a visit answered Stop; Continue when every root was reported.
+    [[nodiscard]] virtual RootWalk visitRoots(RootVisitor& visitor) = 0;
+};
+
+/// A span of values as roots, each a ValueCell: the pending values of an allocation (a struct's fields, an
+/// array's elements) and a constant expression's operands, which the caller owns and no other source reports.
+class ValueSpanRoots final: public IRootSource
+{
+  public:
+    /// The roots @p values hold.
+    /// @param values The values; they outlive the source.
+    explicit ValueSpanRoots(std::span<runtime::Value> values) noexcept: _values { values } {}
+
+    [[nodiscard]] RootWalk visitRoots(RootVisitor& visitor) override;
+
+  private:
+    std::span<runtime::Value> _values;
+};
+
+class RootSourceRegistration;
+
+/// The root sources registered for as long as each lives (RootSourceRegistration), in registration order:
+/// the executors' invocations and every other holder of roots the store cannot see. As a root source itself,
+/// it visits each registered one in that order. It is a store's, and used by one thread at a time.
+class RootSourceList final: public IRootSource
+{
+  public:
+    RootSourceList() noexcept = default;
+    ~RootSourceList() override;
+
+    RootSourceList(RootSourceList const&) = delete;
+    RootSourceList(RootSourceList&&) = delete;
+    RootSourceList& operator=(RootSourceList const&) = delete;
+    RootSourceList& operator=(RootSourceList&&) = delete;
+
+    /// Visits every registered source, the earliest registered first, up to one that answers Stop.
+    [[nodiscard]] RootWalk visitRoots(RootVisitor& visitor) override;
+
+  private:
+    friend class RootSourceRegistration;
+
+    RootSourceRegistration* _first = nullptr; ///< The earliest registration; non-owning.
+    RootSourceRegistration* _last = nullptr;  ///< The latest registration; non-owning.
+};
+
+/// Registers a root source with a RootSourceList for as long as it lives, last in its order. An intrusive
+/// list node: registering allocates nothing, since every invocation of every engine registers on entry.
+class RootSourceRegistration
+{
+  public:
+    /// Registers @p source with @p list, after every source registered before.
+    /// @param list The list; it outlives the registration.
+    /// @param source The source; it outlives the registration.
+    RootSourceRegistration(RootSourceList& list, IRootSource& source) noexcept;
+
+    /// Unregisters it.
+    ~RootSourceRegistration();
+
+    RootSourceRegistration(RootSourceRegistration const&) = delete;
+    RootSourceRegistration(RootSourceRegistration&&) = delete;
+    RootSourceRegistration& operator=(RootSourceRegistration const&) = delete;
+    RootSourceRegistration& operator=(RootSourceRegistration&&) = delete;
+
+  private:
+    friend class RootSourceList;
+
+    RootSourceList* _list;                   ///< The list it is registered with.
+    IRootSource* _source;                    ///< The source.
+    RootSourceRegistration* _previous;       ///< The registration before it; non-owning.
+    RootSourceRegistration* _next = nullptr; ///< The registration after it; non-owning.
+};
+
+/// The kinds of root sources of a collection, in the order it visits them: copy order is root order, so the
+/// order is part of what makes the heap after a collection the same on every engine (D4).
+enum class RootCategory : uint8_t
+{
+    /// The store's entities: globals, tables, element segments. Not the escaped exceptions, which
+    /// IExceptionSpace::reachEscaped() reaches, their one owner, so that none is reached twice.
+    Store,
+    Registrations, ///< The registered sources (RootSourceList), in registration order.
+    Host,          ///< The host's handles (D9).
+    Pending,       ///< The values of the allocation that collects, not yet in an object.
+};
+
+/// The last RootCategory enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastRootCategory = RootCategory::Pending;
+
+/// The root sources of one collection, one of each category, named so that none is passed for another.
+struct RootSources
+{
+    std::reference_wrapper<IRootSource> store;         ///< RootCategory::Store.
+    std::reference_wrapper<IRootSource> registrations; ///< RootCategory::Registrations.
+    std::reference_wrapper<IRootSource> host;          ///< RootCategory::Host.
+    std::reference_wrapper<IRootSource> pending;       ///< RootCategory::Pending.
+};
+
+/// One row of RootOrderTable: a category and which source of a RootSources it is.
+struct RootOrderRow
+{
+    RootCategory category;                                     ///< The category; equal to the row's index.
+    std::string_view name;                                     ///< How it reads.
+    std::reference_wrapper<IRootSource> RootSources::* source; ///< Its source.
+};
+
+/// Every category, one row each, in RootCategory order, which is the order a collection visits them in.
+inline constexpr auto RootOrderTable = std::to_array<RootOrderRow>({
+    { .category = RootCategory::Store, .name = "store", .source = &RootSources::store },
+    { .category = RootCategory::Registrations,
+      .name = "registrations",
+      .source = &RootSources::registrations },
+    { .category = RootCategory::Host, .name = "host", .source = &RootSources::host },
+    { .category = RootCategory::Pending, .name = "pending", .source = &RootSources::pending },
+});
+
+static_assert(meta::firstMisplacedRow<LastRootCategory>(RootOrderTable, &RootOrderRow::category)
+                  == meta::NoMisplacedRow,
+              "RootOrderTable must hold one row per RootCategory, at the index of its enumerator");
+
+/// Visits every source of @p sources, in RootOrderTable's order, up to one that answers Stop.
+/// @param sources The sources.
+/// @param visitor Receives their roots.
+/// @return Stop once a source answered Stop; Continue when every root was reported.
+[[nodiscard]] RootWalk visitRoots(RootSources const& sources, RootVisitor& visitor);
+
+} // namespace isoline::garbagecollection

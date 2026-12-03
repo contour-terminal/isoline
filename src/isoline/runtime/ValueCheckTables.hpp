@@ -24,6 +24,9 @@ enum class Referent : uint8_t
     Host,      ///< A host object, whose address is the embedder's: any is accepted.
     Function,  ///< A function, which must exist in the store.
     Exception, ///< An exception, which must be live in the store (Store::isLiveException).
+    /// A GC object or an i31, which no store admits from outside yet: none is ever found. The store's GC
+    /// heap (P20 Task 11) replaces it with the view each one is checked by.
+    GarbageCollected,
 };
 
 /// One row of ReferenceTable: a reference kind, the heap hierarchy it belongs to, and its referent.
@@ -43,6 +46,9 @@ inline constexpr auto ReferenceTable = std::to_array<ReferenceRow>({
     { .kind = RefKind::Func, .top = binary::AbstractHeapType::Func, .referent = Referent::Function },
     { .kind = RefKind::Extern, .top = binary::AbstractHeapType::Extern, .referent = Referent::Host },
     { .kind = RefKind::Exn, .top = binary::AbstractHeapType::Exn, .referent = Referent::Exception },
+    { .kind = RefKind::Struct, .top = binary::AbstractHeapType::Any, .referent = Referent::GarbageCollected },
+    { .kind = RefKind::Array, .top = binary::AbstractHeapType::Any, .referent = Referent::GarbageCollected },
+    { .kind = RefKind::I31, .top = binary::AbstractHeapType::Any, .referent = Referent::GarbageCollected },
 });
 
 static_assert(meta::firstMisplacedRow<LastRefKind>(ReferenceTable, &ReferenceRow::kind)

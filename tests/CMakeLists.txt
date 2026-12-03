@@ -1021,6 +1021,10 @@ set(isolineContractRows
     "Contract.Heap.offsetInItsRegion|offset >= start && offset - start < region\\.size\\(\\)"
     "Contract.Heap.regionOfTheSizeAsked|!region \\|\\| region->size\\(\\) == size"
     "Contract.Heap.regionAligned|!region \\|\\| std::bit_cast<uintptr_t>\\(region->data\\(\\)\\) % ObjectAlignment == 0"
+    "Contract.Roots.visitOnlyInACollection|heap\\.phase\\(\\) == HeapPhase::Collecting"
+    "Contract.Roots.referenceWordHasNoTypeIndex|reference\\.heap\\.typeIndex == 0"
+    "Contract.Roots.visitedCellHoldsAReference|reference\\.kind <= runtime::LastRefKind"
+    "Contract.Roots.listOutlivesItsRegistrations|_first == nullptr"
     "Contract.Listing.wholeOperations|row\\.words <= code\\.size\\(\\)"
     "Contract.Interpreter.dispatchMustBeAvailable|isAvailable\\(dispatch\\)"
     # Engine's constructor checks each engine's own precondition through its row (EngineRow::admits).

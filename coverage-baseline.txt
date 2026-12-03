@@ -693,6 +693,13 @@
 # exclusion; the untaken branches are the failing sides of the heap's, the layout's and the storage table's
 # preconditions (Heap's maxBytes cap, tryBump()'s size, the collection phase, at()'s offset, reserve()'s region size,
 # layoutOf() of a function type, a storage row for every kind, unpack() of a packed kind), and that exclusion's.
+# P20 Task 9 (roots and the collector seam): Roots.cpp's untaken branches are the failing sides of its contract checks
+# alone: writeReferenceWord()'s type index, RootVisitor's collecting heap and its cell's reference kind, and the root
+# source list's outliving its registrations. Only the Contract.Roots.* tests take them, each in a process of its own,
+# unrecorded. visit() traces by tests, not a switch, so no hidden default is left for no kind to take.
+# Its review fix lowered src/isoline/execution/RuntimeStubs.cpp, lines 99.30 to 99.27 (2 of 275 uncovered): its own
+# copy of the Ref-word codec (refOfWord, wordOfRef) gave way to runtime/ValueWords.hpp's, taking covered lines with it;
+# the 2 uncovered lines are still exactly its host-call-out-of-memory exclusion.
 
 exclude src/isoline/c/Error.cpp immortal-error-lifetime the immortal error's holder: constinit, so its constructor runs at compile time, and its destructor, which destroys nothing, runs at exit after the profile is written
 exclude src/isoline/cli/FileAccess.cpp non-utf8-path a path that core::pathFromUtf8 refuses: only Windows refuses one (text that is not UTF-8), and the coverage run is Linux's; SystemFileAccess.files covers it under wine
@@ -1035,19 +1042,25 @@ src/isoline/execution/Profiler.hpp                        100.00 -
 src/isoline/execution/ProfilerFiles.cpp                   100.00 94.28
 src/isoline/execution/ProfilerFiles.hpp                   100.00 -
 src/isoline/execution/ProfilerSinkLinux.cpp               100.00 92.85
-src/isoline/execution/RuntimeStubs.cpp                    99.30 90.90
+src/isoline/execution/RuntimeStubs.cpp                    99.27 90.90
 src/isoline/execution/RuntimeStubs.hpp                    100.00 -
 src/isoline/execution/StackAddressGnu.cpp                 100.00 -
 src/isoline/execution/StackBounds.cpp                     100.00 95.45
 src/isoline/execution/StackBounds.hpp                     100.00 100.00
 src/isoline/execution/StackBoundsKeyPosix.cpp             83.33 50.00
 src/isoline/execution/StackBoundsPosix.cpp                85.71 50.00
+src/isoline/garbagecollection/CollectionPoll.hpp          100.00 100.00
+src/isoline/garbagecollection/Collector.cpp               100.00 -
+src/isoline/garbagecollection/Collector.hpp               100.00 -
 src/isoline/garbagecollection/Heap.cpp                    100.00 76.66
 src/isoline/garbagecollection/Heap.hpp                    100.00 -
 src/isoline/garbagecollection/HeapMemory.cpp              92.30 75.00
 src/isoline/garbagecollection/HeapMemory.hpp              100.00 -
+src/isoline/garbagecollection/NullCollector.cpp           100.00 -
 src/isoline/garbagecollection/ObjectLayout.cpp            100.00 88.88
 src/isoline/garbagecollection/ObjectLayout.hpp            100.00 -
+src/isoline/garbagecollection/Roots.cpp                   100.00 90.47
+src/isoline/garbagecollection/Roots.hpp                   100.00 -
 src/isoline/garbagecollection/StorageTypes.hpp            100.00 85.71
 src/isoline/interpreter/Bounds.hpp                        100.00 100.00
 src/isoline/interpreter/Code.cpp                          100.00 73.80

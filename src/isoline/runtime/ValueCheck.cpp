@@ -43,14 +43,14 @@ namespace
     /// @param store The store.
     /// @param referent What the address names.
     /// @param address The address.
-    /// @return Whether the store holds it; a host object always is.
+    /// @return Whether the store holds it; a host object always is, a GC object or an i31 never yet.
     [[nodiscard]] bool exists(Store const& store, Referent referent, uint32_t address) noexcept
     {
         if (referent == Referent::Function)
             return address < store.functionCount();
         if (referent == Referent::Exception)
             return store.isLiveException(address);
-        return true;
+        return referent != Referent::GarbageCollected;
     }
 
     /// Why @p reference is not of @p type in @p store, if it is not.

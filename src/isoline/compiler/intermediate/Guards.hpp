@@ -50,14 +50,15 @@
 #include <optional>
 
 #include <isoline/compiler/intermediate/Operation.hpp>
+#include <isoline/runtime/ValueWords.hpp>
 
 namespace isoline::compiler::intermediate
 {
 
-/// The bit at which a Ref's word holds its heap's kind: the word is kind | heap.kind << 8 | address << 32.
-inline constexpr auto RefWordHeapKindShift = 8U;
-/// The bit at which a Ref's word holds its address: the word is kind | heap.kind << 8 | address << 32.
-inline constexpr auto RefWordAddressShift = 32U;
+/// The bit at which a Ref's word holds its heap's kind: the word is runtime::referenceWord()'s.
+inline constexpr auto RefWordHeapKindShift = runtime::ReferenceWordHeapKindShift;
+/// The bit at which a Ref's word holds its address: the word is runtime::referenceWord()'s.
+inline constexpr auto RefWordAddressShift = runtime::ReferenceWordAddressShift;
 
 /// What a guard's index is compared against.
 enum class GuardBound : uint8_t

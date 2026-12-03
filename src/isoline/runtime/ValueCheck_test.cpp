@@ -277,6 +277,24 @@ TEST_CASE("ValueCheck.hostAndExceptionReferences")
           == mismatch(MismatchKind::Heap, 0));
 }
 
+TEST_CASE("ValueCheck.garbageCollectedReferencesNotYetAdmitted")
+{
+    // A struct, an array or an i31 belongs to any's hierarchy, and no store admits one from outside until it
+    // holds a GC heap: in any, it is foreign; elsewhere, of another hierarchy.
+    auto const fixture = CheckedStore {};
+    auto const& store = fixture.store;
+    auto const anyRef = ValueType { .kind = ValueKind::Ref,
+                                    .nullable = Nullable::Yes,
+                                    .heap = { .kind = AbstractHeapType::Any } };
+    for (auto const kind: { RefKind::Struct, RefKind::Array, RefKind::I31 })
+    {
+        auto const reference = Ref { .kind = kind, .heap = { .kind = AbstractHeapType::Any }, .address = 8 };
+        CHECK(checkValues(store, values(reference), types(anyRef))
+              == mismatch(MismatchKind::ForeignReference, 0));
+        CHECK(checkValues(store, values(reference), types(ExternRef)) == mismatch(MismatchKind::Heap, 0));
+    }
+}
+
 TEST_CASE("ValueCheck.reclaimedExceptionIsForeign")
 {
     // Two exceptions nothing refers to, in a store of two: the third allocation's sweep reclaims both

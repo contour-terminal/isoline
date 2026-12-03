@@ -229,9 +229,12 @@ target_sources(isoline_core
         binary/NameSection.cpp
         binary/Opcode.cpp
         binary/TypeCanon.cpp
+        garbagecollection/Collector.cpp
         garbagecollection/Heap.cpp
         garbagecollection/HeapMemory.cpp
+        garbagecollection/NullCollector.cpp
         garbagecollection/ObjectLayout.cpp
+        garbagecollection/Roots.cpp
         reference/Numerics.cpp
         reference/ReferenceInterpreter.cpp
         reference/Simd.cpp
@@ -282,9 +285,12 @@ target_sources(isoline_core
             binary/Opcodes.def
             binary/TypeCanon.hpp
             binary/Types.hpp
+            garbagecollection/CollectionPoll.hpp
+            garbagecollection/Collector.hpp
             garbagecollection/Heap.hpp
             garbagecollection/HeapMemory.hpp
             garbagecollection/ObjectLayout.hpp
+            garbagecollection/Roots.hpp
             garbagecollection/StorageTypes.hpp
             meta/EnumRows.hpp
             meta/FixedText.hpp
@@ -508,6 +514,7 @@ if(ISOLINE_TESTING)
         "CodeDump"
         "CodeMap"
         "CodeMemory"
+        "Collector"
         "CompileCancellation"
         "CompileConfig"
         "CompileError"
@@ -572,6 +579,7 @@ if(ISOLINE_TESTING)
         "NameSection"
         "NullNormalization|interpreter"
         "NumericEdges|600"
+        "NullCollector"
         "Numerics"
         "Observer"
         "ObjectLayout"
@@ -592,6 +600,7 @@ if(ISOLINE_TESTING)
         "Registers"
         "Relaxed"
         "Rewrite"
+        "Roots"
         "RuntimeStubs"
         "Segment"
         "Selector|600"

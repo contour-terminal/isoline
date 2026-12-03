@@ -20,7 +20,6 @@
 #include <utility>
 #include <variant>
 
-#include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/execution/InlineCells.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/numerics/Float.hpp>
@@ -29,6 +28,7 @@
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Segment.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/ValueWords.hpp>
 
 namespace isoline::execution
 {
@@ -150,27 +150,6 @@ namespace
         ExecutorRecord* _record;
         Settles _settles;
     };
-
-    /// The Ref a word of generated code's holds: kind | heap.kind << 8 | address << 32 (P5 Decision "Types").
-    [[nodiscard]] runtime::Ref refOfWord(uint64_t word) noexcept
-    {
-        constexpr auto Byte = uint64_t { 0xff };
-        return runtime::Ref {
-            .kind = static_cast<runtime::RefKind>(word & Byte),
-            .heap = binary::HeapType { .kind = static_cast<binary::AbstractHeapType>(
-                                           (word >> compiler::intermediate::RefWordHeapKindShift) & Byte) },
-            .address = static_cast<uint32_t>(word >> compiler::intermediate::RefWordAddressShift),
-        };
-    }
-
-    /// The word generated code holds @p ref in: refOfWord()'s inverse.
-    [[nodiscard]] uint64_t wordOfRef(runtime::Ref const& ref) noexcept
-    {
-        return uint64_t { std::to_underlying(ref.kind) }
-               | (uint64_t { std::to_underlying(ref.heap.kind) }
-                  << compiler::intermediate::RefWordHeapKindShift)
-               | (uint64_t { ref.address } << compiler::intermediate::RefWordAddressShift);
-    }
 
     /// What a refused grow returns: -1 as an I64, which translation narrows for a 32-bit memory or table.
     constexpr auto RefusedGrowth = ~uint64_t { 0 };
@@ -432,7 +411,8 @@ StubResult tableGrow(ExecutionState* state,
 {
     auto const call = StubCall { *state, RuntimeStub::TableGrow };
     auto const address = itemAt(call.instance(*context).tables, table);
-    return StubCall::done(call.store().growTable(address, delta, refOfWord(initial)).value_or(RefusedGrowth));
+    return StubCall::done(
+        call.store().growTable(address, delta, runtime::referenceOfWord(initial)).value_or(RefusedGrowth));
 }
 
 StubResult tableFill(ExecutionState* state,
@@ -447,7 +427,7 @@ StubResult tableFill(ExecutionState* state,
     return call.finish(runtime::fillItems(tableAt(call, *context, table).elements(),
                                           destination,
                                           count,
-                                          refOfWord(value),
+                                          runtime::referenceOfWord(value),
                                           runtime::TrapCode::OutOfBoundsTableAccess,
                                           poll));
 }
@@ -509,7 +489,7 @@ StubResult tableGet(ExecutionState* state,
     auto const elements = tableAt(call, *context, table).elements();
     if (index >= elements.size())
         return call.pending(runtime::Abrupt { runtime::Trap { runtime::TrapCode::OutOfBoundsTableAccess } });
-    return StubCall::done(wordOfRef(elements[static_cast<std::size_t>(index)]));
+    return StubCall::done(runtime::referenceWord(elements[static_cast<std::size_t>(index)]));
 }
 
 StubResult tableSet(ExecutionState* state,
@@ -522,7 +502,7 @@ StubResult tableSet(ExecutionState* state,
     auto const elements = tableAt(call, *context, table).elements();
     if (index >= elements.size())
         return call.pending(runtime::Abrupt { runtime::Trap { runtime::TrapCode::OutOfBoundsTableAccess } });
-    elements[static_cast<std::size_t>(index)] = refOfWord(value);
+    elements[static_cast<std::size_t>(index)] = runtime::referenceOfWord(value);
     return StubCall::done();
 }
 

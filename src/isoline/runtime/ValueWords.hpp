@@ -12,6 +12,57 @@
 namespace isoline::runtime
 {
 
+/// The first of a reference's two words (encodeWords()): `kind | heap.kind << 8 | heap.typeIndex << 32`.
+/// @param reference The reference.
+/// @return Its tag word.
+[[nodiscard]] constexpr uint64_t referenceTagWord(Ref const& reference) noexcept
+{
+    return uint64_t { static_cast<uint8_t>(reference.kind) }
+           | (uint64_t { static_cast<uint8_t>(reference.heap.kind) } << 8U)
+           | (uint64_t { reference.heap.typeIndex } << 32U);
+}
+
+/// The reference whose two words (encodeWords()) are @p tag and @p address: referenceTagWord()'s inverse.
+/// @param tag Its tag word.
+/// @param address Its address word; the low 32 bits are the address.
+/// @return The reference, as it was stored: nothing is normalized.
+[[nodiscard]] constexpr Ref referenceOfWords(uint64_t tag, uint64_t address) noexcept
+{
+    return Ref { .kind = static_cast<RefKind>(tag & 0xFFU),
+                 .heap = { .kind = static_cast<binary::AbstractHeapType>((tag >> 8U) & 0xFFU),
+                           .typeIndex = static_cast<uint32_t>(tag >> 32U) },
+                 .address = static_cast<uint32_t>(address) };
+}
+
+/// The bit at which a reference's one-word form (referenceWord()) holds its heap's kind.
+inline constexpr auto ReferenceWordHeapKindShift = 8U;
+
+/// The bit at which a reference's one-word form (referenceWord()) holds its address.
+inline constexpr auto ReferenceWordAddressShift = 32U;
+
+/// A reference's one-word form, P5's Ref word and a GC object's reference field (a RefWord, D3):
+/// `kind | heap.kind << 8 | address << 32`. It has no room for the heap's type index, which no reference
+/// held in it names (a null is its bottom, a GC object's heap its view's top).
+/// @param reference The reference.
+/// @return Its word.
+[[nodiscard]] constexpr uint64_t referenceWord(Ref const& reference) noexcept
+{
+    return uint64_t { static_cast<uint8_t>(reference.kind) }
+           | (uint64_t { static_cast<uint8_t>(reference.heap.kind) } << ReferenceWordHeapKindShift)
+           | (uint64_t { reference.address } << ReferenceWordAddressShift);
+}
+
+/// The reference whose one-word form (referenceWord()) is @p word: its inverse, with type index 0.
+/// @param word The word.
+/// @return The reference.
+[[nodiscard]] constexpr Ref referenceOfWord(uint64_t word) noexcept
+{
+    return Ref { .kind = static_cast<RefKind>(word & 0xFFU),
+                 .heap = { .kind = static_cast<binary::AbstractHeapType>((word >> ReferenceWordHeapKindShift)
+                                                                         & 0xFFU) },
+                 .address = static_cast<uint32_t>(word >> ReferenceWordAddressShift) };
+}
+
 /// Encodes @p value as two 64-bit words, an exact bijection on values as every engine stores them:
 /// decodeWords() gives such a value back bit for bit, and two values equal by operator== give equal words.
 ///

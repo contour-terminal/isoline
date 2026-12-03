@@ -248,6 +248,7 @@ garbagecollection/Heap.cpp | Heap::reserveHalf | 2 | calls a function that may t
 garbagecollection/Heap.cpp | Heap::grow | 1 | calls a function that may throw
 garbagecollection/Heap.cpp | Heap::beginCollection | 1 | calls a function that may throw
 garbagecollection/ObjectLayout.cpp | layoutOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+garbagecollection/Roots.cpp | RootVisitor::visit | 1 | calls a function that may throw
 interpreter/Code.cpp | publishedHeaderOperations | 1 | a throwing interface
 interpreter/Code.cpp | publishedHeaderWord | 1 | a throwing interface
 interpreter/Code.cpp | operationOfHeader | 1 | a throwing interface
