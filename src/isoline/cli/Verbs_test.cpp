@@ -549,20 +549,18 @@ TEST_CASE("Verbs.readmeListsEveryRefusal")
     CHECK(text.contains(table + "\n"));
 }
 
-TEST_CASE("Verbs.threadsInstructionsAreRefusedNotRun")
+TEST_CASE("Verbs.threadsInstructionsCompileAndDisassemble")
 {
-    // The CLI's default feature set is all(), which decodes threads instructions: compiling text that uses
-    // them is refused as unsupported, and a binary that holds them is disassembled, never run.
+    // The CLI's default feature set is all(), and its verbs validate on the reference engine, which runs
+    // threads: text that uses threads instructions compiles, and a binary that holds them is disassembled.
     auto harness = Harness {};
     harness.files.add("a.wat",
                       "(module (memory 1)\n  (func atomic.fence)\n"
                       "  (func (result i32) (i32.atomic.load (i32.const 0))))");
-    CHECK(harness.compile() == ExitCode::InputRejected);
-    auto const diagnostics = harness.diagnostics.str();
-    INFO(diagnostics);
-    CHECK(diagnostics.starts_with("a.wat: error: function 0, instruction 0: "));
-    CHECK(diagnostics.contains("unsupported proposal threads"));
-    CHECK_FALSE(harness.files.files.contains("a.wasm"));
+    CHECK(harness.compile() == ExitCode::Success);
+    INFO(harness.diagnostics.str());
+    CHECK(harness.diagnostics.str().empty());
+    CHECK(harness.files.files.contains("a.wasm"));
 
     harness.diagnostics.str({});
     // (func atomic.fence) and (func (result i32) (i32.atomic.load (i32.const 0))), encoded by hand.
@@ -582,18 +580,16 @@ TEST_CASE("Verbs.threadsInstructionsAreRefusedNotRun")
     CHECK_FALSE(text.contains("align="));
 }
 
-TEST_CASE("Verbs.sharedMemoryIsRefusedNotRun")
+TEST_CASE("Verbs.sharedMemoryCompilesAndDisassembles")
 {
-    // A shared memory is refused, never handed to a store: text declaring one does not compile, and a
+    // The reference engine the verbs validate on takes a shared memory: text declaring one compiles, and a
     // binary holding (memory 1 1 shared) is disassembled as one.
     auto harness = Harness {};
     harness.files.add("a.wat", "(module (memory 1 1 shared))");
-    CHECK(harness.compile() == ExitCode::InputRejected);
+    CHECK(harness.compile() == ExitCode::Success);
     INFO(harness.diagnostics.str());
-    // Until the text format reads `shared` (P21 Task 4) the parser refuses it; then validation does.
-    CHECK(harness.diagnostics.str().starts_with("a.wat:"));
-    CHECK(harness.diagnostics.str().contains("error: "));
-    CHECK_FALSE(harness.files.files.contains("a.wasm"));
+    CHECK(harness.diagnostics.str().empty());
+    CHECK(harness.files.files.contains("a.wasm"));
 
     harness.diagnostics.str({});
     harness.files.add("b.wasm", std::string_view { "\0asm\x01\0\0\0\x05\x04\x01\x03\x01\x01", 14 });

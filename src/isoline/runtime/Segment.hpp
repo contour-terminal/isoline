@@ -388,4 +388,81 @@ template <GranulePoll Poll>
                           });
 }
 
+/// fillItems() of a shared memory's bytes, as memory.fill does there: the same checks, masking and granules,
+/// each granule written in relaxed steps (sharedFill()), since another agent may read the bytes while they
+/// are written (D5).
+/// @param target The memory's first byte.
+/// @param targetBytes The memory's length, read once for the check.
+/// @param destination The first byte filled.
+/// @param count How many bytes.
+/// @param value What each becomes.
+/// @param outOfBounds The trap an out-of-bounds range ends with.
+/// @param poll Polled before each granule.
+/// @return Nothing, the trap @p outOfBounds, or the poll's error.
+template <GranulePoll Poll>
+[[nodiscard]] std::expected<void, Trap> fillSharedBytes(std::byte* target,
+                                                        uint64_t targetBytes,
+                                                        uint64_t destination,
+                                                        uint64_t count,
+                                                        uint8_t value,
+                                                        TrapCode outOfBounds,
+                                                        Poll& poll)
+{
+    auto const checked =
+        checkedRanges<RangeWidth::Wide>(std::array { ItemRange { destination, count, targetBytes } });
+    if (checked.left < 0)
+        return trap(outOfBounds);
+    auto const mask = checked.mask;
+    destination &= mask;
+    count &= mask;
+    return forEachGranule(count,
+                          GranuleItems<std::byte>,
+                          GranuleOrder::Ascending,
+                          poll,
+                          [target, destination, value](uint64_t offset, uint64_t size) {
+                              sharedFill(target + destination + offset, value, size);
+                          });
+}
+
+/// copyItems() of bytes where either memory is shared, as memory.copy does there: the same checks, masking,
+/// granules and order, each granule copied in relaxed steps (sharedCopy()), overlap-safe, since another agent
+/// may access the bytes while they are copied (D5).
+/// @param from The source memory's first byte.
+/// @param fromBytes The source's length, read once for the check.
+/// @param source The first byte copied.
+/// @param to The destination memory's first byte; may be @p from.
+/// @param toBytes The destination's length, read once for the check.
+/// @param destination Where the first byte goes.
+/// @param count How many bytes.
+/// @param outOfBounds The trap either range out of bounds ends with.
+/// @param poll Polled before each granule.
+/// @return Nothing, the trap @p outOfBounds, or the poll's error.
+template <GranulePoll Poll>
+[[nodiscard]] std::expected<void, Trap> copySharedBytes(std::byte const* from,
+                                                        uint64_t fromBytes,
+                                                        uint64_t source,
+                                                        std::byte* to,
+                                                        uint64_t toBytes,
+                                                        uint64_t destination,
+                                                        uint64_t count,
+                                                        TrapCode outOfBounds,
+                                                        Poll& poll)
+{
+    auto const checked = checkedRanges<RangeWidth::Wide>(
+        std::array { ItemRange { source, count, fromBytes }, ItemRange { destination, count, toBytes } });
+    if (checked.left < 0)
+        return trap(outOfBounds);
+    auto const mask = checked.mask;
+    source &= mask;
+    destination &= mask;
+    count &= mask;
+    return forEachGranule(count,
+                          GranuleItems<std::byte>,
+                          copyOrder(source, destination),
+                          poll,
+                          [from, to, source, destination](uint64_t offset, uint64_t size) {
+                              sharedCopy(to + destination + offset, from + source + offset, size);
+                          });
+}
+
 } // namespace isoline::runtime
