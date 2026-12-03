@@ -26,8 +26,10 @@
 // the dominating one has the same offset too, and is at least as wide, the dominated one is removed and its
 // access takes the dominating pointer itself, which is the same address and the same select; so does an
 // unguardedAddress of a dominating one's memory, index and offset. One pointer for both accesses is what lets
-// store forwarding see that they read the same bytes. A checkMemory and a checkMemoryIndex never prove each
-// other: one covers bytes, the other an index.
+// store forwarding see that they read the same bytes. A checkMemoryIndex never proves a checkMemory: it
+// compares no end. A checkMemory proves the guard-page guard whose bytes it covered, as it proves a
+// checkMemory: where a store that may tear kept its explicit check (runtime::StoreFaultAtomicity), the
+// accesses it dominates take its pointer rather than their own, so that store forwarding sees one address.
 //
 // Rule (b)'s "no motion between" is intermediate/MemoryStretches.hpp's numbering, which the verifier holds
 // every use of a guarded pointer to as well: the dominator-tree walk keeps, per index value, every check of
@@ -234,20 +236,8 @@ namespace
                 _context.statistics.add(PassStatistic::ChecksProvedByMinimum);
                 return;
             }
-            if (auto const covering = coveringFactOf(checked, memory, stretch, offset, size))
-            {
-                auto const& [fact, delta] = *covering;
-                if (delta == 0)
-                {
-                    _substitution.replace(address, fact.address);
-                    _function.remove(index);
-                    _context.statistics.add(PassStatistic::ChecksSharingDominatingAddress);
-                    return;
-                }
-                rewrite(index, Operation::GuardAddress, std::array { fact.address }, std::array { delta });
-                _context.statistics.add(PassStatistic::ChecksMovedFromDominatingAddress);
+            if (takeCoveringCheck(index, stretch))
                 return;
-            }
             // Kept: a fact for what it dominates, as no fact in scope covers it, whatever their reach.
             // Translation never emits an end past 2^64 - 1 (staticEndOverflows()).
             if (intermediate::staticEndOverflows(offset, size))
@@ -272,7 +262,8 @@ namespace
             auto const immediates = _function.immediates(instruction.immediates);
             auto const checked = operands[0];
             auto const memory = immediates[0];
-            if (shareAddress(index, stretch, Operation::CheckMemoryIndex))
+            if (takeCoveringCheck(index, stretch)
+                || shareAddress(index, stretch, Operation::CheckMemoryIndex))
                 return;
             // Read before rewrite(), which may move the function's operand and immediate storage.
             auto const fact = Fact { .memory = memory,
@@ -304,7 +295,8 @@ namespace
         /// for the guard at @p index (StrategyElimination::MinimumOnly); records it as a fact when it stays.
         void proveMinimumOnly(uint32_t index, Stretch stretch)
         {
-            if (proveByMinimum(index) || shareAddress(index, stretch, Operation::UnguardedAddress))
+            if (proveByMinimum(index) || takeCoveringCheck(index, stretch)
+                || shareAddress(index, stretch, Operation::UnguardedAddress))
                 return;
             auto const& instruction = _function.instruction(index);
             auto const immediates = _function.immediates(instruction.immediates);
@@ -315,6 +307,37 @@ namespace
                           .offset = immediates[1],
                           .size = immediates[2],
                           .check = Operation::UnguardedAddress });
+        }
+
+        /// Rule (b) for the checkMemory or guard-page guard at @p index whose bytes a dominating checkMemory
+        /// of the same memory and index in @p stretch covered: its access takes that check's pointer, at the
+        /// same offset, else moved on by guardAddress, and the check's select is the clamp. A guard-page
+        /// guard is covered where a store that may tear kept its explicit check
+        /// (runtime::StoreFaultAtomicity): its access then no longer faults, and one pointer for the store
+        /// and the accesses after it is what lets store forwarding see them.
+        /// @return Whether it did.
+        bool takeCoveringCheck(uint32_t index, Stretch stretch)
+        {
+            auto const& instruction = _function.instruction(index);
+            auto const immediates = _function.immediates(instruction.immediates);
+            auto const covering = coveringFactOf(_function.operands(instruction.operands)[0],
+                                                 immediates[0],
+                                                 stretch,
+                                                 immediates[1],
+                                                 immediates[2]);
+            if (!covering)
+                return false;
+            auto const& [fact, delta] = *covering;
+            if (delta == 0)
+            {
+                _substitution.replace(_function.operands(instruction.results)[0], fact.address);
+                _function.remove(index);
+                _context.statistics.add(PassStatistic::ChecksSharingDominatingAddress);
+                return true;
+            }
+            rewrite(index, Operation::GuardAddress, std::array { fact.address }, std::array { delta });
+            _context.statistics.add(PassStatistic::ChecksMovedFromDominatingAddress);
+            return true;
         }
 
         /// Rule (b) for a guard-page guard at @p index whose pointer a dominating @p check of the same

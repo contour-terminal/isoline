@@ -52,7 +52,9 @@
 // holds. Bounds-check elimination applies both rules to them: a constant index within the minimum becomes
 // inBoundsAddress, and a checkMemoryIndex a dominating one of the same memory and index proved becomes
 // clampAddress of that one (SpectreGuard::Enabled) or unguardedAddress (Disabled), any offset within the
-// guard.
+// guard; and a guard-page guard whose bytes a dominating checkMemory of the same memory and index covered
+// (guardCovers(); a store that may tear keeps one) takes that check's pointer, through guardAddress when its
+// offset is further on, as a covered checkMemory does.
 // A guard of the very offset a dominating one of the same memory and index took, checkMemoryIndex,
 // clampAddress or unguardedAddress alike, is that guard's pointer: the same address and the same select, so
 // the access takes it and the guard is removed.

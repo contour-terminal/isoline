@@ -83,6 +83,7 @@ using isoline::compiler::optimization::Verification;
 using isoline::compiler::translation::testing::Translated;
 using isoline::compiler::translation::testing::translateOf;
 using isoline::runtime::ExecutionMode;
+using isoline::runtime::StoreFaultAtomicity;
 using isoline::runtime::TrapCode;
 
 namespace intermediate = isoline::compiler::intermediate;
@@ -261,16 +262,18 @@ struct Optimized
     [[nodiscard]] uint64_t counted(PassStatistic statistic) const { return statistics.count(statistic); }
 };
 
-/// Translates function 0 of @p builder and runs @p rows over it in @p spectre, verifying after each against
-/// the module's memory minimums.
+/// Translates function 0 of @p builder, its straddling stores doing what @p atomicity says, and runs @p rows
+/// over it in @p spectre, verifying after each against the module's memory minimums.
 Optimized optimize(ModuleBuilder const& builder,
                    SpectreGuard spectre,
                    std::span<PassRow const> rows = PassTable,
-                   std::optional<isoline::runtime::MemoryLayout> layout = std::nullopt)
+                   std::optional<isoline::runtime::MemoryLayout> layout = std::nullopt,
+                   StoreFaultAtomicity atomicity = StoreFaultAtomicity::AllOrNothing)
 {
     auto result = Optimized {};
     auto options = isoline::compiler::translation::testing::Options {};
     options.guardLayout = layout;
+    options.storeAtomicity = atomicity;
     result.translated = translateOf(builder, options);
     REQUIRE(result.translated->function.has_value());
     auto& memory = result.translated->memory;
@@ -1773,6 +1776,49 @@ TEST_CASE("BoundsChecks.explicitAndIndexChecksNeverProveEachOther")
     CHECK(optimized.countOf(Operation::CheckMemory) == 2);
     CHECK(optimized.counted(PassStatistic::IndexChecksProvedByDominator) == 0);
     std::ignore = differential(program, IndexOnlyLayout);
+}
+
+TEST_CASE("BoundsChecks.aTearingStoreCheckProvesTheGuardPageAccessesItCovers")
+{
+    // A counter in memory, bumped twice, then a byte of it read: i32.store offset=8 (i, i32.load offset=8 (i)
+    // + 1), twice, then i32.load8_u offset=10 (i). A store that may tear keeps its explicit checkMemory under
+    // guard pages, and the bytes it proved hold every access within them: the second load takes the first
+    // store's pointer, which lets forwarding see one address, and the byte moves on from it by guardAddress.
+    // Only the first load, which no check dominates, keeps its guard-page guard. The other way round proves
+    // nothing: a guard-page guard compares no end.
+    auto const bump = code({ isoline::binary::testing::localGet(0),
+                             isoline::binary::testing::localGet(0),
+                             { 0x28 }, // i32.load
+                             memargOf(0, 8),
+                             isoline::binary::testing::i32Const(1),
+                             { 0x6A }, // i32.add
+                             { 0x36 }, // i32.store
+                             memargOf(0, 8) });
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = { isoline::binary::I32 }, .results = {} })
+        .memory(memoryOf(1))
+        .function(0,
+                  {},
+                  code({ bump,
+                         bump,
+                         isoline::binary::testing::localGet(0),
+                         { 0x2D }, // i32.load8_u
+                         memargOf(0, 10),
+                         isoline::binary::testing::drop() }));
+    for (auto const layout: { IndexOnlyLayout, ElidedLayout })
+    {
+        CAPTURE(layout.reservationBytes);
+        auto const optimized =
+            optimize(builder, SpectreGuard::Enabled, PassTable, layout, StoreFaultAtomicity::MayTear);
+        CHECK(optimized.countOf(Operation::CheckMemory) == 1);
+        CHECK(optimized.countOf(Operation::CheckMemoryIndex) + optimized.countOf(Operation::UnguardedAddress)
+              == 1);
+        CHECK(optimized.countOf(Operation::GuardAddress) == 1);
+        // The second store and the second load share the first store's address; the byte moves on from it.
+        CHECK(optimized.counted(PassStatistic::ChecksSharingDominatingAddress) == 2);
+        CHECK(optimized.counted(PassStatistic::ChecksMovedFromDominatingAddress) == 1);
+        CHECK(optimized.counted(PassStatistic::LoadsForwarded) == 1);
+    }
 }
 
 TEST_CASE("BoundsChecks.randomProgramsUnderGuardPages")

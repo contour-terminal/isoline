@@ -333,6 +333,27 @@ TEST_CASE("Arm64GuardMode.wideStoresKeepTheExplicitCheck")
     CHECK(encodedOf(Narrow, guardPages(layout)).sites.size() == 1);
 }
 
+TEST_CASE("Arm64GuardMode.aWideStoreCheckServesTheAccessesAfterIt")
+{
+    // A counter in memory, bumped twice (nestedloop's loop body): the first store's explicit check covers the
+    // second load, which takes its pointer, so that the load is forwarded from the store and the second store
+    // shares the check. One check and one access left to the guard, the first load: the shape explicit mode
+    // has, but for the first load's own address.
+    auto const layout = GENERATE(CappedLayout, WholeLayout);
+    CAPTURE(layout.reservationBytes);
+    constexpr auto Counter = std::string_view { R"((module (memory 1)
+  (func (param i32)
+    (i32.store offset=8 (local.get 0) (i32.add (i32.load offset=8 (local.get 0)) (i32.const 1)))
+    (i32.store offset=8 (local.get 0) (i32.add (i32.load offset=8 (local.get 0)) (i32.const 1)))))
+)" };
+    auto options = guardPages(layout);
+    options.optimization = isoline::compiler::arm64::testing::Optimization::Passes;
+    auto const counter = encodedOf(Counter, options);
+    CHECK(counter.selected->statistics.hitsOf(SelectionRowId::CheckMemory) == 1);
+    CHECK(counter.selected->statistics.hitsOf(SelectionRowId::Store) == 2);
+    CHECK(counter.sites.size() == 1);
+}
+
 TEST_CASE("Arm64GuardMode.indexOnlyClampsTheIndex")
 {
     // P7's clamp of the index, not the address: `cmp bound, wIndex, uxtw; b.ls trap; csel wOwn, wIndex, wzr,
