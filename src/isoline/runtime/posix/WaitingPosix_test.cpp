@@ -72,14 +72,16 @@ std::vector<std::string> wakeBodies(std::string const& text)
 
 /// The names in @p body that a wake may not use: a call (a name before `(`, `<` or `{`, in either spelling of
 /// an initialization) outside the allow-list, or any name holding a word of a lock or an allocation, whether
-/// called, constructed or a keyword (`new T {}` calls nothing by name).
+/// called, constructed or a keyword (`new T {}` calls nothing by name), or one that allocates without a call:
+/// a string, a stream or a vector, copy-initialized (`std::string s = "…";`) or grown by an operator (`+=`,
+/// `<<`).
 std::set<std::string> refusedNames(std::string const& body)
 {
     static auto const allowed = std::set<std::string> {
         "exchange", "fetch_add", "syscall", "write", "static_cast", "if", "uint64_t",
     };
-    static constexpr auto Denied =
-        std::to_array<std::string_view>({ "lock", "mutex", "new", "malloc", "make_shared", "make_unique" });
+    static constexpr auto Denied = std::to_array<std::string_view>(
+        { "lock", "mutex", "new", "malloc", "make_shared", "make_unique", "string", "stream", "vector" });
     auto const call = std::regex { R"(([A-Za-z_][A-Za-z_0-9]*)\s*[(<{])" };
     auto const name = std::regex { R"([A-Za-z_][A-Za-z_0-9]*)" };
     auto refused = std::set<std::string> {};
@@ -116,6 +118,11 @@ TEST_CASE("Interrupter.wakeBodyScanRefusesLocksAndAllocations")
     CHECK_FALSE(scanned("auto const node = std::make_shared<Node>();").empty());
     CHECK_FALSE(scanned("auto const node = std::make_unique<Node>();").empty());
     CHECK_FALSE(scanned("_wakes.push_back(1);").empty());
+    // Allocations that call nothing by name: a copy-initialized string, a stream's operator, a vector's copy.
+    CHECK(scanned("std::string message = \"woken\";") == std::set<std::string> { "string" });
+    CHECK(scanned("messageString += suffix;") == std::set<std::string> { "messageString" });
+    CHECK(scanned("logStream << 1;") == std::set<std::string> { "logStream" });
+    CHECK(scanned("auto copy = wakeVector;") == std::set<std::string> { "wakeVector" });
     CHECK(scanned("_word.fetch_add(1, std::memory_order_acq_rel);").empty());
     CHECK(wakeBodies("// async-signal-safe: begin\nx\n// async-signal-safe: end").size() == 1);
 }
