@@ -422,11 +422,10 @@ class Unrunnable:
         return f"{self.feature}: runs from {self.until}"
 
 
-# The proposals the cut admits that Isoline's engines do not run yet, each with the task that makes them run.
+# The proposals the cut admits that Isoline's engines do not run yet, each with the task that makes them run. Empty
+# since P21 Task 9: the reference interpreter runs threads, the only engine the threads suite runs on until Task 12.
 # Lifting a row turns its skips into commands that run, and its files' pinned skip counts drop with it.
-UNRUNNABLE = (
-    Unrunnable("threads", "P21 Task 9"),
-)
+UNRUNNABLE = ()
 
 
 def unrunnableReason(wasmTools, cutFeatures, path):

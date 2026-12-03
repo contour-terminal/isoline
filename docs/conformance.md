@@ -519,21 +519,6 @@ and row, `<source> <path>: <n> skipped, <m> loaded only, <feature>: runs from <t
 
 <!-- pending:begin -->
 ```text
-threads core/exports: 0 skipped, 6 loaded only, threads: runs from P21 Task 9
-threads core/memory: 0 skipped, 2 loaded only, threads: runs from P21 Task 9
-threads core/threads/LB: 10 skipped, 4 loaded only, threads: runs from P21 Task 9
-threads core/threads/LB_atomic: 10 skipped, 4 loaded only, threads: runs from P21 Task 9
-threads core/threads/MP: 10 skipped, 4 loaded only, threads: runs from P21 Task 9
-threads core/threads/MP_atomic: 10 skipped, 4 loaded only, threads: runs from P21 Task 9
-threads core/threads/SB: 10 skipped, 4 loaded only, threads: runs from P21 Task 9
-threads core/threads/SB_atomic: 10 skipped, 4 loaded only, threads: runs from P21 Task 9
-threads core/threads/atomic: 274 skipped, 5 loaded only, threads: runs from P21 Task 9
-threads core/threads/deeply_nested: 25 skipped, 7 loaded only, threads: runs from P21 Task 9
-threads core/threads/nested: 13 skipped, 4 loaded only, threads: runs from P21 Task 9
-threads core/threads/simple: 6 skipped, 3 loaded only, threads: runs from P21 Task 9
-threads core/threads/thread: 10 skipped, 6 loaded only, threads: runs from P21 Task 9
-threads core/threads/unlinkable: 2 skipped, 3 loaded only, threads: runs from P21 Task 9
-threads core/threads/wait_notify: 9 skipped, 3 loaded only, threads: runs from P21 Task 9
 ```
 <!-- pending:end -->
 
