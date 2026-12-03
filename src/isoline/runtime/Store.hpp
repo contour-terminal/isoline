@@ -795,6 +795,11 @@ class Store
                                                               ExpectedValue expected,
                                                               int64_t timeoutNanoseconds) const noexcept;
 
+    /// Whether the store has a poll observer (StoreServices::pollObserver): whether executors poll at the
+    /// sites whose PollSiteTable row is PollEmission::ObserverOnly.
+    /// @return Whether it has one.
+    [[nodiscard]] bool isObserved() const noexcept { return _pollObserver != nullptr; }
+
     /// What the store's waits do when a guest would park, fixed at construction.
     /// @return The policy.
     [[nodiscard]] WaitPolicy waitPolicy() const noexcept { return _waitPolicy; }

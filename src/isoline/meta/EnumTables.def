@@ -72,6 +72,8 @@ ISOLINE_KEYED_TABLE(interpreter::MultiplyAddTable, "one row per fused (mul, add)
 // isoline::runtime
 ISOLINE_KEYED_TABLE(runtime::NestedInvocationTable, "the interpreting engines' rows; the compiled engine bounds its nesting by its stack bounds, so it has none and nestedInvocationBytes() is 0 for it")
 ISOLINE_LAST_ENUMERATOR(runtime::LastExecutionEngine, "ExecutionEngine indexes no table: NestedInvocationTable is keyed")
+ISOLINE_ENUM_TABLE(runtime::AtomicCheckTable, runtime::LastAtomicCheck, runtime::AtomicCheckRow::check)
+ISOLINE_ENUM_TABLE(runtime::AtomicTrapOrderTable, runtime::LastAtomicAddressUse, runtime::AtomicTrapOrderRow::use)
 ISOLINE_ENUM_TABLE(runtime::LimitTable, runtime::LastLimit, runtime::LimitRow::limit)
 ISOLINE_ENUM_TABLE(runtime::LinkErrorTable, runtime::LastLinkErrorCode, runtime::LinkErrorRow::code)
 ISOLINE_ENUM_TABLE(runtime::MaximumClampTable, runtime::LastMaximumClamp, runtime::MaximumClampRow::clamp)

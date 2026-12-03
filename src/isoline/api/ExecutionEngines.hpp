@@ -6,6 +6,7 @@
 #include <memory>
 #include <string_view>
 
+#include <isoline/Features.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
@@ -64,6 +65,9 @@ struct EngineRow
     /// Whether its stores keep dispatch rows (runtime::StoreServices::dispatchRows): Kept for code that calls
     /// through them.
     runtime::DispatchRows dispatchRows;
+    /// The proposals it validates but does not run yet: a valid module that uses one is refused once typed
+    /// in full (validate::ValidationErrorCode::UnsupportedProposal), as Engine::load() validates with it.
+    FeatureSet unrunnable;
     /// Whether an Engine may be constructed of @p config, whose engine is the row's: what Engine's
     /// constructor checks of it beyond the feature set's closure.
     bool (*admits)(EngineConfig const& config);

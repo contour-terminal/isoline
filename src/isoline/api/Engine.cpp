@@ -88,14 +88,18 @@ std::expected<Module, LoadError> Engine::load(std::span<std::byte const> bytes,
     // of memory is a refusal, never an exception in the embedder's lap.
     try
     {
-        return validate::ValidatedModule::load(bytes, _config.features, _config.load.decode)
+        auto const& engine = *engines::rowOf(_config.engine);
+        return validate::ValidatedModule::load(bytes,
+                                               _config.features,
+                                               _config.load.decode,
+                                               validate::BodyOrder::InSectionOrder,
+                                               engine.unrunnable)
             .transform_error([](validate::ModuleError error) {
                 return std::visit([](auto alternative) { return LoadError { std::move(alternative) }; },
                                   std::move(error));
             })
             .and_then([&](std::shared_ptr<validate::ValidatedModule const> validated) {
-                return engines::rowOf(_config.engine)
-                    ->code(*validated, _config, cancellation)
+                return engine.code(*validated, _config, cancellation)
                     .transform([&](std::shared_ptr<runtime::ModuleCode const> code) {
                         return Module {
                             Module::Key {}, std::move(validated), _config.identity(), std::move(code)

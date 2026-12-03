@@ -30,6 +30,7 @@
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/NestedInvocationBytes.hpp>
+#include <isoline/validate/ValidationError.hpp>
 
 namespace isoline::api::engines
 {
@@ -227,6 +228,8 @@ namespace
           .dispatch = DispatchUse::None,
           .compile = CompileUse::None,
           .dispatchRows = runtime::DispatchRows::Omitted,
+          // The oracle runs every proposal it validates: shared memories and atomics from P21 Task 9 on.
+          .unrunnable = FeatureSet::none(),
           .admits = [](EngineConfig const& /*config*/) { return true; },
           .code = [](validate::ValidatedModule const& /*module*/,
                      EngineConfig const& /*config*/,
@@ -242,6 +245,8 @@ namespace
           .dispatch = DispatchUse::Lowered,
           .compile = CompileUse::None,
           .dispatchRows = runtime::DispatchRows::Omitted,
+          // Threads until P21 Task 12 lowers atomics.
+          .unrunnable = validate::UnrunnableProposals,
           // An engine that lowers for its dispatch runs with it too, which this build must have compiled.
           .admits = [](EngineConfig const& config) { return interpreter::isAvailable(config.dispatch); },
           .code = [](validate::ValidatedModule const& module,
@@ -266,6 +271,8 @@ namespace
           .dispatch = DispatchUse::None,
           .compile = CompileUse::Compiled,
           .dispatchRows = runtime::DispatchRows::Kept,
+          // Threads until P21b compiles atomics.
+          .unrunnable = validate::UnrunnableProposals,
           // Every engine refuses exactly the same modules: the compiled one decodes and validates only with
           // features it compiles (P5 Decision "Scope of the compiled language"). In Deterministic mode the
           // engine's own store limits must fit its grant, so that its stores' static limits fire first.
