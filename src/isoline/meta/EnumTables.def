@@ -75,6 +75,7 @@ ISOLINE_LAST_ENUMERATOR(runtime::LastExecutionEngine, "ExecutionEngine indexes n
 ISOLINE_ENUM_TABLE(runtime::LimitTable, runtime::LastLimit, runtime::LimitRow::limit)
 ISOLINE_ENUM_TABLE(runtime::LinkErrorTable, runtime::LastLinkErrorCode, runtime::LinkErrorRow::code)
 ISOLINE_ENUM_TABLE(runtime::MaximumClampTable, runtime::LastMaximumClamp, runtime::MaximumClampRow::clamp)
+ISOLINE_ENUM_TABLE(runtime::ParkWakeTable, runtime::LastParkWake, runtime::ParkWakeRow::wake)
 ISOLINE_ENUM_TABLE(runtime::PollSiteTable, runtime::LastPollSite, runtime::PollSiteRow::site)
 ISOLINE_ENUM_TABLE(runtime::StepChargeTable, runtime::LastStepCharge, runtime::StepChargeRow::charge)
 ISOLINE_ENUM_TABLE(runtime::RankTable, validate::LastHeapRank, runtime::RankRow::rank)
@@ -82,6 +83,8 @@ ISOLINE_ENUM_TABLE(runtime::ReferenceTable, runtime::LastRefKind, runtime::Refer
 ISOLINE_ENUM_TABLE(runtime::RefusalTable, runtime::LastRefusal, runtime::RefusalRow::refusal)
 ISOLINE_ENUM_TABLE(runtime::SharedMemoryLimitTable, runtime::LastSharedMemoryLimit, runtime::SharedMemoryLimitRow::limit)
 ISOLINE_ENUM_TABLE(runtime::TrapTable, runtime::LastTrapCode, runtime::TrapRow::code)
+ISOLINE_ENUM_TABLE(runtime::WaitOutcomeTable, runtime::LastWaitOutcome, runtime::WaitOutcomeRow::outcome)
+ISOLINE_ENUM_TABLE(runtime::WaitPolicyTable, runtime::LastWaitPolicy, runtime::WaitPolicyRow::policy)
 
 // isoline::validate
 ISOLINE_ENUM_TABLE(validate::AddressBoundTable, binary::LastAddressType, validate::AddressBoundRow::addressType)

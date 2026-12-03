@@ -1088,6 +1088,24 @@ instruction runs.
 interrupts from a signal handler keeps a raw `Interrupter*` (`store.interrupter().get()`) where the
 handler finds it, and keeps the `shared_ptr` alive for as long as the handler may run.
 
+A guest parked in `memory.atomic.wait32` or `wait64` on a shared memory ends on an interrupt too, with
+`Trap { Interrupted }`, even when a notify woke it at the same time (the notify still counts it). How fast
+depends on the store's wait environment (`runtime::StoreServices::waitEnvironment`, which pairs the waiter a
+wait parks through with the clock its timeout is measured on):
+
+- `runtime::systemWaitEnvironment()`, the default, parks on a condition variable in slices of
+  `runtime::DefaultWaitInterruptSlice` (1 ms) and sees an interrupt when its slice ends.
+- `runtime::SystemWaitEnvironment::create(ParkWake)` parks on a wake seam, which `interrupt()` wakes at once:
+  the store's `Interrupter` shares the waiter's ownership as its `api::IInterruptWake`, called after the
+  flag is raised. The seams (`ParkWakeTable`) are the futex and the eventfd on Linux and the pipe on every
+  POSIX system; Windows has none yet. One store parks on such an environment.
+
+A wake is wait-free, allocates nothing, takes no lock and calls only async-signal-safe functions, so
+`interrupt()` keeps all its guarantees with one. `runtime::StoreServices::waitPolicy` decides what a wait
+does at all: `WaitPolicy::Block` (the default) parks, `WaitPolicy::Trap` traps `WaitNotAllowed` before it
+compares, for a store on a thread that must never park. A memory admits `SharedMemoryOptions::maxWaiters`
+waiting agents at once; the next traps `WaiterLimitExceeded`.
+
 Every engine polls at the same Wasm-level places, so a limit cuts off at the same point in each.
 At one poll the interrupt is checked before the step charge, so `Interrupted` beats `StepLimitExceeded`:
 
@@ -1100,6 +1118,8 @@ At one poll the interrupt is checked before the step charge, so `Interrupted` be
 - **unwind** (no step): every 4096 labels, catch clauses and frames an exception unwinds past.
 - **exception sweep** (one step): before every 4096 items an exception sweep visits, the first included, when an exception is allocated on a full arena and no host function is running; the items, in order: each value of the payload being allocated, each global, each slot of each table of exn type, each item of each element segment not dropped, each operand and each local of every active frame (every one, none pruned as dead), each slot of the exception arena (which grows to the high-water mark of slots not Free, reusing the lowest free address first), then each payload value of each exception found reachable, once per exception; a sweep a poll ends reclaims nothing, and the allocation ends with that poll's trap.
 - **host bulk** (a step per 65536 bytes, at least one): where the embedder polls its own bulk work (Store::poll), at least every 65536 bytes of a component call's copies and transcodes; it charges the step budget of the invocation in progress, which an invocation scope (Store::openInvocation) shares between the calls made directly in it, and a charge the budget cannot take whole is refused, charging nothing.
+- **atomic** (no step): before every atomic instruction other than memory.atomic.wait32 and memory.atomic.wait64, memory.atomic.notify and atomic.fence included, after its bounds and alignment checks; only when the store has a poll observer, so it charges nothing and an unobserved run takes none.
+- **atomic wait** (one step): before every memory.atomic.wait32 and memory.atomic.wait64, after its bounds, alignment and sharing checks and before its wait policy is applied: the only poll a wait takes, so a spin on a wait whose timeout is 0 is metered as a loop is.
 <!-- poll-sites:end -->
 
 The block is generated from `runtime::PollSiteTable`, as the limits are. An `IPollObserver` given to the

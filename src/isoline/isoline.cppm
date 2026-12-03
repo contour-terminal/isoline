@@ -15,6 +15,7 @@ module;
 #include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/api/Extern.hpp>
 #include <isoline/api/Imports.hpp>
+#include <isoline/api/InterruptWake.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
@@ -121,6 +122,7 @@ using isoline::api::I64;
 using isoline::api::ICodeMemory;
 using isoline::api::ICpuFeatureProbe;
 using isoline::api::IHostFunction;
+using isoline::api::IInterruptWake;
 using isoline::api::ILinearMemory;
 using isoline::api::IMemoryAllocator;
 using isoline::api::ImportCountMismatch;

@@ -822,7 +822,8 @@ endif()
 # build leaves it out; the bounds hold under every other build.
 if(NOT ISOLINE_SANITIZE STREQUAL "thread")
     add_executable(isoline_memory_test
-                   memory/AllocationCounter.cpp memory/AmplifyingModules.cpp memory/MemoryBounds_test.cpp)
+                   memory/AllocationCounter.cpp memory/AmplifyingModules.cpp memory/InterruptWaitFree_test.cpp
+                   memory/MemoryBounds_test.cpp)
     target_link_libraries(isoline_memory_test PRIVATE isoline::core Catch2::Catch2WithMain)
     isoline_apply_target_policy(isoline_memory_test TEST)
     # The [host-memory] cases refuse allocations at every budget. MSVC's debug STL allocates a container
