@@ -118,7 +118,7 @@ ProcessRunner's child, run through it, honouring the exported `QEMU_CPU` and `QE
 a complete sysroot (`scripts/make-aarch64-sysroot.sh --check` names what is missing). It prints the qemu
 version, `QEMU_CPU` and the guest's `AT_HWCAP`/`AT_HWCAP2`, configures `out/clang-aarch64-cross-release`
 once (with `ISOLINE_CONFIGURE_ARGS`; `--preset` picks another tree), builds it, and runs ctest under a
-6 GiB address-space cap with the arguments after `--`, exiting with its status. `pauth-impdef` keeps PAC's
+6 GiB data cap (`prlimit --data`: guard-page reservations are address space, never data) with the arguments after `--`, exiting with its status. `pauth-impdef` keeps PAC's
 semantics but replaces QARMA5, which costs hundreds of host instructions per `paciasp`. Under `max`, qemu
 10.2 reports PAC, BTI and CSSC (`HWCAP2_CSSC`, bit 34), so `max` is the one place CSSC code executes:
 none of the CI hardware has it.

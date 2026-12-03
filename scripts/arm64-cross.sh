@@ -15,7 +15,7 @@
 # then exits with ctest's status.
 # Programs a test starts itself run through the kernel's binfmt registration, which honours the exported
 # QEMU_CPU and QEMU_LD_PREFIX, so the script refuses to run without it. ctest runs under a 6 GiB
-# address-space cap.
+# data cap.
 #
 # Environment: ISOLINE_AARCH64_SYSROOT (the sysroot, as the toolchain file reads it), ISOLINE_CONFIGURE_ARGS
 # (added to a first configure, e.g. -DPACE_SCHEDULER=...), ISOLINE_BUILD_JOBS (default: every core),
@@ -82,6 +82,9 @@ fi
 cmake --build --preset "$preset" -j "${ISOLINE_BUILD_JOBS:-$(nproc)}"
 
 status=0
-prlimit --as=$((6 * 1024 * 1024 * 1024)) -- ctest --preset "$preset" -j "${ISOLINE_BUILD_JOBS:-$(nproc)}" "$@" \
+# The cap is on data (private writable mappings), not on the address space: a guard-page memory reserves
+# 4 GiB + 32 MiB of inaccessible pages, which qemu maps as the guest does, and a spec script holds dozens of
+# instances at once, so that any address-space cap refuses reservations no byte of which is ever written.
+prlimit --data=$((6 * 1024 * 1024 * 1024)) -- ctest --preset "$preset" -j "${ISOLINE_BUILD_JOBS:-$(nproc)}" "$@" \
     || status=$?
 exit "$status"
