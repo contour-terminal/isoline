@@ -26,6 +26,7 @@
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/StableVector.hpp>
@@ -378,9 +379,11 @@ struct StoreServices
     /// Allocates every linear memory of the store; referenced, so it must outlive the store.
     IMemoryAllocator& allocator;
 
-    /// The guard region every memory must declare after its bytes (ILinearMemory::guardBytes()): a
-    /// memory with a smaller one is refused with Guard. 0 requires none, as HeapMemoryAllocator has.
-    uint64_t requiredGuardBytes = 0;
+    /// The layout guard-page code relies on (std::nullopt: explicit bounds checks, which rely on
+    /// nothing). Each memory must then provide what memoryRequirementsFor() derives from it for the
+    /// memory's type, or is refused with Guard: none for memory64 and custom page sizes, which stay
+    /// explicitly checked. Precondition (checked): well-formed (isWellFormed()).
+    std::optional<MemoryLayout> guardPageLayout = std::nullopt;
 
     /// Observes every poll (Store::poll()); none when null. Referenced, so it must outlive the store.
     IPollObserver* pollObserver = nullptr;
@@ -502,8 +505,9 @@ class Store
     /// @return Its address; LimitExceeded when the store holds StoreLimits::maxMemories memories
     ///         already or its bytes exceed those left; otherwise an AllocationFailure: TypeMaximum when
     ///         its size is past its type's reach, the allocator's refusal (Embedder, HostMemory), or
-    ///         Guard when the memory's guard is smaller than StoreServices::requiredGuardBytes, or its tail
-    ///         and guard together than its MemoryRequest::requiredTailBytes.
+    ///         Guard when the memory provides less guard or reach than its type requires under
+    ///         StoreServices::guardPageLayout (memoryRequirementsFor()), or its tail and guard together less
+    ///         than its MemoryRequest::requiredTailBytes.
     [[nodiscard]] std::expected<MemAddr, AllocationError> addMemory(binary::MemoryType type);
 
     /// Adds a global. Precondition (checked): @p value is of type.type's kind (GlobalInstance::assign()).
@@ -573,6 +577,23 @@ class Store
     /// The limits the store was constructed with.
     /// @return Its StoreLimits.
     [[nodiscard]] StoreLimits const& limits() const noexcept { return _limits; }
+
+    /// The layout guard-page code relies on in this store (StoreServices::guardPageLayout).
+    /// @return It; std::nullopt where every access is checked explicitly.
+    [[nodiscard]] std::optional<MemoryLayout> const& guardPageLayout() const noexcept
+    {
+        return _guardPageLayout;
+    }
+
+    /// Whether the memory at @p address provides what code that accesses it as a memory of @p type relies on
+    /// under guardPageLayout() (memoryRequirementsFor()): the check an imported memory meets at
+    /// instantiation, as every memory meets it at allocation and after every grow.
+    /// Precondition (checked): @p address is a memory of the store.
+    /// @param address The memory.
+    /// @param type The type its accessing code declares for it (an import's).
+    /// @return Whether it provides the guard and the reach.
+    [[nodiscard]] bool providesGuardPageLayout(MemAddr address,
+                                               binary::MemoryType const& type) const noexcept;
 
     /// How much of @p limit the store holds: what an embedder reads before adding to a budget the
     /// guests share. StackValues reads the static costs of the frames in progress (chargeFrame()),
@@ -979,7 +1000,7 @@ class Store
     [[nodiscard]] std::expected<void, Trap> sweepExceptions(std::span<Value const> pending);
 
     IMemoryAllocator* _allocator;
-    uint64_t _requiredGuardBytes;
+    std::optional<MemoryLayout> _guardPageLayout; ///< StoreServices::guardPageLayout.
     IPollObserver* _pollObserver;
     IRoundingMode* _roundingMode; ///< How the floating-point scopes switch the rounding mode; never null.
     std::shared_ptr<Interrupter> _interrupter;

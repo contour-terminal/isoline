@@ -115,8 +115,12 @@ static_assert(
 /// a trap exits with the countdown the state holds, so the live one must be stored there before it.
 enum class CountdownRule : uint8_t
 {
-    Neutral,  ///< Nothing.
-    TrapSite, ///< May trap: the live countdown must be stored.
+    Neutral, ///< Nothing.
+    /// May trap: the live countdown must be stored, or named to the block's trap paths (TrapsStore). Also
+    /// every load and store through a pointer a guard-page guard returns (GuardRow::faultMode MayFault),
+    /// though its operation's rule is Neutral: it may fault, and the fault handler reads the named countdown
+    /// from the register its fault site records, else the stored one (FaultSite::stepCountdown).
+    TrapSite,
     /// A trap site. The callee leaves the state holding its countdown, which the caller reloads: the state
     /// stays stored, and the caller's countdown from before the call is stale.
     Call,
@@ -138,7 +142,8 @@ struct CountdownRuleRow
 };
 
 /// The operations whose rule is not their effect's: every MayTrap operation is a TrapSite and every Call one
-/// a Call; of the rest, these.
+/// a Call; of the rest, these. An operation's rule, not an instruction's: the verifier also holds an access
+/// through a MayFault guard to TrapSite, whatever its operation's row (CountdownRule::TrapSite).
 inline constexpr auto CountdownRuleTable = std::to_array<CountdownRuleRow>({
     { .operation = Operation::LoadContext, .rule = CountdownRule::Reloads },
     { .operation = Operation::StoreContext, .rule = CountdownRule::Stores },
@@ -188,7 +193,9 @@ struct VerifierError
 /// typed as its row says, an access's `size` fitting its type (at most as wide, a float exactly as wide,
 /// a sign extension only when narrower); each target a block other than the entry, passed as many
 /// arguments as it has parameters, of their types; every return of the same values' types; and every trap
-/// site (CountdownRule) reached on every path with the live step countdown stored: no poll since the last
+/// site (CountdownRule, and every load or store through a pointer a guard-page guard returns, whose fault the
+/// handler raises with the countdown the state holds) reached on every path with the live step countdown
+/// stored: no poll since the last
 /// store or reload of it (a call leaves the callee's stored), where a block's entry is stored only when every
 /// edge into it leaves it stored (the entry's always is); and every store of the countdown stores the live
 /// one on every path: the result of the last poll or reload, or a block parameter every edge passed the live
@@ -213,6 +220,18 @@ struct VerifierError
 [[nodiscard]] std::expected<void, VerifierError> verify(Function const& function,
                                                         std::span<uint64_t const> memoryMinimumBytes);
 
+/// verify(), knowing each memory's declared minimum and its page size: a guard-page guard
+/// (GuardRow::faultMode MayFault) serves a memory of 64 KiB pages only, as runtime::boundsStrategyFor()
+/// decides (spec §7). Without the page sizes every such guard is refused (UnguardedAddress), as every
+/// inBoundsAddress is without minimums.
+/// @param function The function, however it was built.
+/// @param memoryMinimumBytes Per memory of the module's index space, imports first, its declared minimum.
+/// @param memoryPageSizeLog2s Per memory of the module's index space, imports first, its page size's log2.
+/// @return As verify().
+[[nodiscard]] std::expected<void, VerifierError> verify(Function const& function,
+                                                        std::span<uint64_t const> memoryMinimumBytes,
+                                                        std::span<uint8_t const> memoryPageSizeLog2s);
+
 /// verify(function, memoryMinimumBytes), asking @p interruption every InterruptionPoll::Interval instructions
 /// whether to go on, so that a cancelled compile stops verifying a large function promptly.
 /// @param function The function, however it was built.
@@ -222,6 +241,18 @@ struct VerifierError
 ///         there, the rest unchecked); or the first fault.
 [[nodiscard]] std::expected<WalkControl, VerifierError> verify(Function const& function,
                                                                std::span<uint64_t const> memoryMinimumBytes,
+                                                               IInterruption const& interruption);
+
+/// verify(function, memoryMinimumBytes, memoryPageSizeLog2s), asking @p interruption as the overload above
+/// does: what a compile's passes run, knowing both the minimums and the page sizes.
+/// @param function The function, however it was built.
+/// @param memoryMinimumBytes Per memory of the module's index space, imports first, its declared minimum.
+/// @param memoryPageSizeLog2s Per memory of the module's index space, imports first, its page size's log2.
+/// @param interruption Asked whether to go on.
+/// @return As the overload above.
+[[nodiscard]] std::expected<WalkControl, VerifierError> verify(Function const& function,
+                                                               std::span<uint64_t const> memoryMinimumBytes,
+                                                               std::span<uint8_t const> memoryPageSizeLog2s,
                                                                IInterruption const& interruption);
 
 } // namespace isoline::compiler::intermediate

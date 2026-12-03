@@ -194,6 +194,8 @@ namespace
         uint32_t passedBegin = 0;   ///< The locals it passed, in _passed.
         uint32_t passedCount = 0;   ///< How many.
         uint32_t next = Unnumbered; ///< The next edge to the same end.
+        std::optional<ValueId>
+            storedCountdown {}; ///< The countdown the execution state held on it, if known.
     };
 
     /// A local modified on the current path since a construct's entry, in the construct's list.
@@ -339,6 +341,7 @@ namespace
                                        std::span<ValueId const> arguments,
                                        std::size_t position) const;
         [[nodiscard]] uint64_t compareEnds(Frame const& frame);
+        [[nodiscard]] bool everyEdgeStoredItsCountdown(Frame const& frame) const;
         void addMergeParameters(Frame const& frame, BlockId label, std::span<Type const> resultTypes);
         void settleEdges(Frame const& frame, uint64_t parameters);
         void noteModification(uint32_t local, ValueId entry);
@@ -763,7 +766,9 @@ namespace
         if (auto reserved = reserve(type.params.size() + type.results.size(), 0); !reserved)
             return reserved;
         auto const arguments = static_cast<uint32_t>(type.params.size());
-        storeCountdown();
+        // The callee reads the countdown from the execution state: stored unless it holds this one already.
+        if (_storedCountdown != _context[0])
+            storeCountdown();
         auto const operation =
             callee < _input.index.importedFunctionCount() ? Operation::CallImport : Operation::Call;
         auto const results =
@@ -834,19 +839,37 @@ namespace
         // -Wmaybe-uninitialized misreads across the switch below.
         auto const value = row.kind == AccessKind::Store ? pop() : ValueId {};
         auto const index = pop();
-        storeCountdownForTrap();
         if (intermediate::staticEndOverflows(offset, row.size))
         {
             // No index fits: a memory64 access past 2^64 - 1 traps, its operands evaluated.
+            storeCountdownForTrap();
             _builder.trap(runtime::TrapCode::OutOfBoundsMemoryAccess);
             _reach = Reach::Unreachable;
             return;
         }
         auto const [base, bound] = memoryValues(memory);
-        auto const address = emitValue(Operation::CheckMemory,
-                                       Type::Pointer,
-                                       std::array { index, base, bound },
-                                       std::array { uint64_t { memory }, offset, uint64_t { row.size } });
+        auto const immediates = std::array { uint64_t { memory }, offset, uint64_t { row.size } };
+        auto const strategy = runtime::boundsStrategyFor(
+            _input.boundsMode == BoundsMode::GuardPages ? std::optional { _input.layout } : std::nullopt,
+            _input.index.memoryType(memory),
+            runtime::MemoryAccess { .offset = offset,
+                                    .size = row.size,
+                                    .kind = row.kind == AccessKind::Store ? runtime::AccessKind::Store
+                                                                          : runtime::AccessKind::Load },
+            _input.storeAtomicity);
+        // The strategy's guard, as its row says: its operation, and whether it compares against the bound.
+        auto const& guard = intermediate::strategyGuardRowOf(strategy);
+        // A trap site, either way: a check's trap path stores the countdown named to it, and an access that
+        // may fault in the guard pages names it to the fault handler, which reads it from the register the
+        // allocator keeps it in there (machine::MemoryOperand::countdown, FaultSite::stepCountdown).
+        storeCountdownForTrap();
+        auto const operands = std::array { index, base, bound };
+        auto const address =
+            emitValue(guard.operation,
+                      Type::Pointer,
+                      std::span { operands }.first(
+                          guard.operands == intermediate::StrategyOperands::IndexBaseBound ? 3 : 2),
+                      immediates);
         switch (row.kind)
         {
             case AccessKind::Load:
@@ -1376,6 +1399,8 @@ namespace
         }
         collectUnion();
         auto const parameters = compareEnds(frame);
+        // Read before settleEdges() rewrites the edges' arguments to the differing ones.
+        auto const countdownStored = everyEdgeStoredItsCountdown(frame);
         if (auto checked = checkBlockParameters(parameters); !checked)
             return checked;
         if (auto charged = charge(parameters * _edgeList.size()); !charged)
@@ -1406,9 +1431,19 @@ namespace
         }
         for (auto const value: std::views::iota(uint32_t { 0 }, _contextCount))
             _context[value] = _merged[frame.resultCount + value];
-        _storedCountdown.reset();
+        // Where every edge had stored the countdown it passes, the state holds the merged one: a store before
+        // an access after the end (a faulting one's) would store what is there already.
+        _storedCountdown = countdownStored ? std::optional { _context[0] } : std::nullopt;
         _reach = Reach::Reachable;
         return {};
+    }
+
+    bool Translation::everyEdgeStoredItsCountdown(Frame const& frame) const
+    {
+        return std::ranges::all_of(_edgeList, [&](uint32_t index) {
+            auto const& edge = _edges[index];
+            return edge.storedCountdown == endValue(frame, edgeArguments(edge), frame.resultCount);
+        });
     }
 
     Translation::Outcome Translation::branch(uint32_t depth)
@@ -1577,7 +1612,8 @@ namespace
         _edges.push_back(Edge { .instruction = _function.instructionCount() - 1,
                                 .passedBegin = passedBegin,
                                 .passedCount = static_cast<uint32_t>(_passed.size() - passedBegin),
-                                .next = frame.edges });
+                                .next = frame.edges,
+                                .storedCountdown = _storedCountdown });
         frame.edges = static_cast<uint32_t>(_edges.size() - 1);
         return {};
     }
@@ -1841,6 +1877,16 @@ std::expected<intermediate::Function, CompileError> translate(TranslationInput c
         return std::unexpected { error };
     }
     return Translation { input, *assignments, memory }.run();
+}
+
+uint64_t memoryAccessesOf(intermediate::Function const& function) noexcept
+{
+    auto accesses = uint64_t { 0 };
+    for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        if (auto const operation = function.instruction(index).operation;
+            operation == intermediate::Operation::Load || operation == intermediate::Operation::Store)
+            ++accesses;
+    return accesses;
 }
 
 } // namespace isoline::compiler::translation

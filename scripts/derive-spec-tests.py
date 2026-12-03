@@ -241,28 +241,50 @@ def derivedText(spec, source, path):
     return header(source, path, upstream) + body
 
 
-# A row of docs/conformance.md's table of the compiled engine's pinned totals: the mode, then its counts.
-TOTALS_ROW = re.compile(r"^\| (Production|Deterministic) \| ([0-9']+) \| ([0-9']+) \| ([0-9']+) \| ([0-9']+) \|$")
+# A row of docs/conformance.md's tables of the compiled engine's pinned totals: for explicit checks the mode,
+# then its counts; on guard pages the layout first, then the mode, its counts and the derived commands.
+TOTALS_ROW = re.compile(r"^\| (?:`(?P<layout>parity|capped)` \| )?(?P<mode>Production|Deterministic)"
+                        r" \| (?P<passed>[0-9']+) \| (?P<cut>[0-9']+) \| (?P<deferred>[0-9']+) \| (?P<failed>[0-9']+)"
+                        r" \|(?: (?P<derived>[0-9']+) \|)?$")
+
+# The guard-page layouts the guard totals table pins, each in both modes (tests/spec/CMakeLists.txt's
+# specGuardLayouts).
+GUARD_LAYOUTS = {"parity", "capped"}
+MODES = {"Production", "Deterministic"}
 
 
 def checkPinnedTotals(spec, doc):
-    """Fails unless docs/conformance.md pins, for each mode, the deferred skips tests/spec/compiled-skips.txt
-    sums to, and the GC cut's files.txt sums to."""
+    """Fails unless docs/conformance.md pins, for each mode and each bounds mode (explicit, and guard pages of
+    each layout), the deferred skips tests/spec/compiled-skips.txt sums to and the GC cut's files.txt sums to,
+    no failure, and on guard pages the explicit run's passed commands."""
     def total(path, column):
         lines = path.read_text(encoding="utf-8").splitlines()
         fields = [line.split() for line in lines if line.strip() and not line.startswith("#")]
         return sum(int(row[column]) for row in fields if len(row) > column and row[column].isdigit())
 
+    def number(text):
+        return int(text.replace("'", ""))
+
     deferred = total(spec / "compiled-skips.txt", 2)
     cut = total(spec / "files.txt", 2)
     rows = [TOTALS_ROW.match(line) for line in doc.read_text(encoding="utf-8").splitlines()]
     rows = [row for row in rows if row]
-    if {row[1] for row in rows} != {"Production", "Deterministic"}:
-        raise SystemExit(f"{doc}: expected the compiled engine's totals table with a row per mode")
+    keys = [(row["layout"], row["mode"]) for row in rows]
+    expected = {(None, mode) for mode in MODES} | {(layout, mode) for layout in GUARD_LAYOUTS for mode in MODES}
+    if sorted(keys, key=str) != sorted(expected, key=str):
+        raise SystemExit(f"{doc}: expected the compiled engine's totals with a row per mode, explicit and on "
+                         f"guard pages of {sorted(GUARD_LAYOUTS)}; found {sorted(keys, key=str)}")
+    explicit = {row["mode"]: number(row["passed"]) for row in rows if row["layout"] is None}
     for row in rows:
-        if int(row[3].replace("'", "")) != cut or int(row[4].replace("'", "")) != deferred:
-            raise SystemExit(f"{doc}: the {row[1]} row pins {row[3]} cut and {row[4]} deferred skips, but "
+        name = f"the {row['layout'] or 'explicit'} {row['mode']} row"
+        if number(row["cut"]) != cut or number(row["deferred"]) != deferred:
+            raise SystemExit(f"{doc}: {name} pins {row['cut']} cut and {row['deferred']} deferred skips, but "
                              f"files.txt sums to {cut} and compiled-skips.txt to {deferred}")
+        if number(row["failed"]) != 0:
+            raise SystemExit(f"{doc}: {name} pins {row['failed']} failed commands")
+        if row["layout"] is not None and (row["derived"] is None or number(row["passed"]) != explicit[row["mode"]]):
+            raise SystemExit(f"{doc}: {name} must pin the explicit run's {explicit[row['mode']]} passed commands "
+                             "and its derived commands")
 
 
 def main():

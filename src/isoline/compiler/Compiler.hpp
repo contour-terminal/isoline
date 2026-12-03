@@ -348,6 +348,9 @@ struct ArtifactShape
 {
     uint64_t bodyUnits = 0; ///< Its body's units (binary::bodyUnits()).
     uint64_t locals = 0;    ///< Its parameters, its results and its declared locals.
+    /// The guest memory accesses translation counted in it (translation::memoryAccessesOf()), each allowed
+    /// a fault site past the derived cap; artifactShapeOf() leaves it 0, as only translation counts it.
+    uint64_t memoryAccesses = 0;
 };
 
 /// The shape of the function of @p codeIndex in @p module.
@@ -358,7 +361,9 @@ struct ArtifactShape
 
 /// The cap on the code of a function of @p shape and its entry adapter on @p architecture:
 /// min(artifactBytesCeiling, max(artifactBytesFloor, bytesPerUnit × body units + bytesPerLocal × locals))
-/// (ArtifactExpansionTable). The empty shape's is the entry trampoline's.
+/// (ArtifactExpansionTable), and artifactBytesPerMemoryAccess × its memory accesses past that, for the fault
+/// sites they may record (sizeof(FaultSite) each, guard-page mode only): the same in either bounds mode.
+/// The empty shape's is the entry trampoline's.
 /// @param limits The caps.
 /// @param architecture The target's architecture.
 /// @param shape The function's shape (artifactShapeOf()).
@@ -380,9 +385,19 @@ struct FunctionInput
     machine::ITarget const& target;               ///< What for.
     CompileCancellation const& cancellation;      ///< Polled throughout.
     std::span<uint64_t const> memoryMinimumBytes; ///< optimization::memoryMinimumBytesOf()'s.
+    std::span<uint8_t const> memoryPageSizeLog2s; ///< optimization::memoryPageSizeLog2sOf()'s.
     optimization::Verification verification;      ///< When the passes verify.
     uint32_t importedFunctions = 0;               ///< The functions the module imports.
     uint32_t codeIndex = 0;                       ///< The function, by its code-section index.
+};
+
+/// What selectFunction() yields for one function.
+struct SelectedFunction
+{
+    machine::MachineFunction function; ///< The machine function, selected.
+    /// The guest memory accesses translation counted in it (translation::memoryAccessesOf()): what the
+    /// artifact cap allows a fault site for.
+    uint64_t memoryAccesses = 0;
 };
 
 /// Takes one function through translation, the passes and instruction selection: what Compiler::compile()
@@ -390,9 +405,9 @@ struct FunctionInput
 /// as selected (registerallocation::testing::checkAssignment()).
 /// @param input The function and its module's shared state.
 /// @param memory What every temporary allocates from.
-/// @return The selected machine function; or the first compile error.
-[[nodiscard]] std::expected<machine::MachineFunction, CompileError> selectFunction(
-    FunctionInput const& input, std::pmr::memory_resource& memory);
+/// @return The selected machine function and its memory accesses; or the first compile error.
+[[nodiscard]] std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const& input,
+                                                                           std::pmr::memory_resource& memory);
 
 /// Compiles validated modules into CompiledCode for one target and configuration.
 ///

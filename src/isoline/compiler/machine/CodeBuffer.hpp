@@ -23,6 +23,8 @@
 #include <vector>
 
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/FaultSite.hpp>
+#include <isoline/compiler/FrameDescription.hpp>
 
 namespace isoline::compiler::machine
 {
@@ -218,6 +220,23 @@ struct FixupRequest
     int64_t addend = 0;
 };
 
+/// Whether a fault site may be recorded at an offset, after the sites recorded so far.
+enum class FaultSiteAdmission : uint8_t
+{
+    Admitted,            ///< It may: the sites stay sorted and unique, and the offset fits a site.
+    NotAfterThePrevious, ///< The last site recorded is at or after it: two memory operands at one
+                         ///< instruction.
+    PastThirtyTwoBits,   ///< The offset does not fit FaultSite::codeOffset.
+};
+
+/// Whether a fault site may be recorded at @p offset after @p recorded: code is emitted in order, one memory
+/// operand per instruction, so the sites are sorted and unique, and each offset fits 32 bits.
+/// @param offset The offset the site would record.
+/// @param recorded The sites recorded so far, in order.
+/// @return Admitted, or the rule it breaks.
+[[nodiscard]] FaultSiteAdmission faultSiteAdmissionOf(uint64_t offset,
+                                                      std::span<FaultSite const> recorded) noexcept;
+
 /// A run of a CodeBuffer's bytes that is data, not instructions (CodeBuffer::dataRanges()).
 struct DataRange
 {
@@ -269,6 +288,41 @@ class CodeBuffer
     ///         its limit. The buffer is then partly resolved and is not to be used.
     [[nodiscard]] std::expected<void, CompileError> resolve();
 
+    /// Records a fault site at the current offset: the next instruction's first byte, prefixes included,
+    /// where the native context's instruction pointer stands when its memory operand faults (Require:
+    /// faultSiteAdmissionOf() admits it).
+    /// @param memory The memory the instruction accesses.
+    /// @param trap The trap a fault there is.
+    /// @param countdown Where the step countdown is there.
+    void recordFaultSite(uint32_t memory, runtime::TrapCode trap, FaultSiteLocation countdown);
+
+    /// The fault sites recorded, in the order of their offsets.
+    [[nodiscard]] std::span<FaultSite const> faultSites() const noexcept { return _faultSites; }
+
+    /// Opens a frame description at the current offset (FrameDescription.hpp), closing the open one, if
+    /// any, there: the range of code that unwinds alike starts here, and recordUnwind() describes its
+    /// prologue.
+    /// @param signing Whether the frame signs its return address.
+    void recordFrame(ReturnAddressSigning signing);
+
+    /// Records one prologue instruction of the open frame, just emitted: its effect ends at the current
+    /// offset (Require: a frame is open, the offset lies within UnwindRecord::prologueOffset's range of the
+    /// frame's start, and at or after the frame's previous record). Recorded at the frame's start, before
+    /// any instruction, a record describes the frame the range is entered with.
+    /// @param operation What the instruction does.
+    /// @param registerNumber The register it saves or establishes (0 for an allocation).
+    /// @param size Its bytes: the allocation, the frame pointer's offset or the save's.
+    void recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size);
+
+    /// Closes the open frame at the current offset (Require: one is open).
+    void closeFrame();
+
+    /// The frames recorded, in code order; the last one may still be open (its functionBytes 0).
+    [[nodiscard]] std::span<FrameDescription const> frames() const noexcept { return _frames; }
+
+    /// The unwind records of every frame, frame by frame, each frame's in prologue order.
+    [[nodiscard]] std::span<UnwindRecord const> unwindRecords() const noexcept { return _unwindRecords; }
+
     /// The current offset: how many bytes were emitted.
     [[nodiscard]] uint64_t offset() const noexcept { return _bytes.size(); }
 
@@ -296,6 +350,10 @@ class CodeBuffer
     std::pmr::vector<uint64_t> _labels; ///< Per label, its offset, or Unbound.
     std::pmr::vector<Fixup> _fixups;
     std::pmr::vector<DataRange> _data; ///< What emitData() appended, adjacent runs joined, in offset order.
+    std::pmr::vector<FaultSite> _faultSites;
+    std::pmr::vector<FrameDescription> _frames;
+    std::pmr::vector<UnwindRecord> _unwindRecords;
+    std::optional<uint32_t> _openFrame {}; ///< The index of the open frame; none while none is.
 };
 
 } // namespace isoline::compiler::machine

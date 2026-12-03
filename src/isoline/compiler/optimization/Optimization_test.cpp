@@ -952,8 +952,9 @@ TEST_CASE("Optimization.pollsSurviveEveryPass")
 TEST_CASE("Optimization.dceKeepsTrapsStoresAndContextStores")
 {
     // Unused results: a division (its trapIfs), a store, a global.set, a call whose result goes unused, the
-    // countdown stored before it, and a load (ReadsMemory) stay; unused pure arithmetic and an unused
-    // memory.size (ReadsContext) go.
+    // countdown stored before it (changed by the loop's poll: a call stores only a countdown the state
+    // lacks), and a load (ReadsMemory) stay; unused pure arithmetic and an unused memory.size (ReadsContext)
+    // go.
     auto builder = ModuleBuilder {};
     builder.type(FuncType { .params = { WasmI32, WasmI32 }, .results = {} });
     builder.type(FuncType { .params = {}, .results = { WasmI32 } });
@@ -976,7 +977,8 @@ TEST_CASE("Optimization.dceKeepsTrapsStoresAndContextStores")
                          code::localGet(1),
                          code::memoryAccess(0x36, 2, 0), // i32.store
                          code::localGet(0),
-                         Bytes { 0x24, 0x00 }, // global.set 0
+                         Bytes { 0x24, 0x00 },       // global.set 0
+                         Bytes { 0x03, 0x40, 0x0B }, // loop end: its poll takes a step, so the call stores it
                          code::call(1),
                          code::drop(), // call 1
                          code::localGet(0),
@@ -2226,4 +2228,49 @@ TEST_CASE("Optimization.linearOnLongChains", "[.perf]")
         INFO("all passes: " << seconds << " s, " << instructionsOf(fixture.function) << " instructions left");
         CHECK(seconds < 2.0);
     }
+}
+
+TEST_CASE("Optimization.deadFaultingLoadIsKept")
+{
+    // Under Wasmtime's layout an unused load is the only check its access has: every pass keeps it, and the
+    // address it faults through.
+    auto builder = isoline::compiler::translation::testing::oneFunction(
+        isoline::binary::FuncType { .params = { isoline::binary::I32 }, .results = {} },
+        {},
+        isoline::binary::testing::code(
+            { isoline::binary::testing::localGet(0),
+              isoline::compiler::translation::testing::access(isoline::binary::Opcode::I32Load, 0, 8),
+              isoline::binary::testing::drop() }));
+    builder.memory(isoline::compiler::translation::testing::memoryOf(isoline::binary::AddressType::I32));
+    auto options = isoline::compiler::translation::testing::Options {};
+    options.guardLayout = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
+                                                           .guardBytes = uint64_t { 32 } << 20 };
+    auto translated = isoline::compiler::translation::testing::translateOf(builder, options);
+    auto& function = *translated->function;
+    auto const minimums =
+        isoline::compiler::optimization::memoryMinimumBytesOf(*translated->module, translated->memory);
+    auto const pageSizes =
+        isoline::compiler::optimization::memoryPageSizeLog2sOf(*translated->module, translated->memory);
+    auto const config = isoline::compiler::CompileConfig {
+        isoline::compiler::machine::TargetDescription {}, isoline::runtime::ExecutionMode::Production,
+        isoline::compiler::SpectreGuard::Enabled,         {},
+        isoline::compiler::BoundsMode::GuardPages,        *options.guardLayout
+    };
+    auto const cancellation = isoline::compiler::CompileCancellation {};
+    auto const interruption = isoline::compiler::CancellationInterruption { cancellation };
+    auto context = isoline::compiler::optimization::PassContext {
+        .module = *translated->module,
+        .config = config,
+        .interruption = interruption,
+        .memory = translated->memory,
+        .verification = isoline::compiler::optimization::Verification::AfterEachPass,
+        .codeIndex = 0,
+        .memoryMinimumBytes = minimums,
+        .memoryPageSizeLog2s = pageSizes
+    };
+    REQUIRE(isoline::compiler::optimization::runPasses(function, context).has_value());
+    auto const text = translated->text();
+    INFO(text);
+    CHECK(text.contains("unguarded_address"));
+    CHECK(text.contains(" = load "));
 }

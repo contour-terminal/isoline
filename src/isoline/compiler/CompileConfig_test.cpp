@@ -3,11 +3,16 @@
 
 #include <cstdint>
 #include <thread>
+#include <tuple>
 #include <type_traits>
 
+#include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 
+using isoline::compiler::BoundsMode;
 using isoline::compiler::CancellationState;
 using isoline::compiler::CompileCancellation;
 using isoline::compiler::CompileConfig;
@@ -34,6 +39,7 @@ TEST_CASE("CompileConfig.defaults")
     CHECK(limits.maxLiveInEntries == uint64_t { 1 } << 24U);
     CHECK(limits.artifactBytesFloor == uint64_t { 64 } * 1024);
     CHECK(limits.artifactBytesCeiling == uint64_t { 64 } << 20U);
+    CHECK(limits.artifactBytesPerMemoryAccess == 20);
     auto const config = CompileConfig { TargetDescription {}, ExecutionMode::Production };
     CHECK(config.spectre == SpectreGuard::Enabled);
     CHECK(config.limits == limits);
@@ -59,9 +65,26 @@ TEST_CASE("CompileConfig.equalityCoversEveryField")
     auto ceiling = base;
     ceiling.limits.artifactBytesCeiling = 1;
     CHECK(ceiling != base);
+    auto perAccess = base;
+    perAccess.limits.artifactBytesPerMemoryAccess = 1;
+    CHECK(perAccess != base);
     auto liveSet = base;
     liveSet.limits.maxLiveInEntries = 1;
     CHECK(liveSet != base);
+}
+
+TEST_CASE("Contract.CompileConfig.explicitModeHasNoLayout", "[.contract]")
+{
+    // Explicit code relies on no layout: one given anyway would split the artifact key of identical code.
+    isoline::runtime::testing::endAtContractViolation();
+    std::ignore = CompileConfig { TargetDescription {},
+                                  ExecutionMode::Production,
+                                  SpectreGuard::Enabled,
+                                  CompileLimits {},
+                                  BoundsMode::Explicit,
+                                  isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 1 } << 20,
+                                                                   .guardBytes = uint64_t { 1 } << 16 } };
+    FAIL("SURVIVED");
 }
 
 TEST_CASE("CompileCancellation.startsRunningAndStaysCancelled")

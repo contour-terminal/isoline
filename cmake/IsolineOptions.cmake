@@ -48,9 +48,145 @@ endif()
 option(ISOLINE_BENCHMARKS
        "Build the benchmark runners of benchmarks/ (isoline-benchmark and the WAMR runners, which download WAMR)" OFF)
 
+# Windows' hardened build (the windows-cfg-cet CI job): every target compiled and linked with Control Flow Guard,
+# so the process enforces it and each indirect call is checked. The probes that need enforcement
+# (tests/faults: ControlFlowGuard.*) are registered only here, where they must find it (probe first, then
+# require). The same job links CET-compatible too (ISOLINE_SHADOW_STACK, below).
+option(ISOLINE_CONTROL_FLOW_GUARD "Compile and link every target with /guard:cf (MSVC, clang-cl)" OFF)
+if(ISOLINE_CONTROL_FLOW_GUARD)
+    if(NOT MSVC)
+        message(FATAL_ERROR "ISOLINE_CONTROL_FLOW_GUARD needs MSVC or clang-cl: it is Windows' Control Flow Guard.")
+    endif()
+    add_compile_options(/guard:cf)
+    add_link_options(/guard:cf)
+endif()
+
 set(ISOLINE_SANITIZE "" CACHE STRING
     "Sanitizer mode for Isoline's own targets: empty, address (ASan + UBSan) or thread")
 set_property(CACHE ISOLINE_SANITIZE PROPERTY STRINGS "" address thread)
+
+# Whether this build's tests run guard-page mode, whose faults need Isoline's handler (spec §7): every build
+# but ThreadSanitizer's. The one rule behind both halves of it: the tests that fault on purpose carry the
+# guardpages label, which clang-tsan's test preset excludes (CMakePresets.json), and the engine rows of the
+# contract cases read it as ISOLINE_TEST_RUNS_GUARD_PAGES (api/testing/EngineRows.hpp). Under AddressSanitizer
+# such a test appends ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT to the environment's ASAN_OPTIONS, which lets
+# Isoline's handler install over ASan's; every other fault still chains to ASan's.
+if(ISOLINE_SANITIZE STREQUAL "thread")
+    set(ISOLINE_TEST_RUNS_GUARD_PAGES 0)
+else()
+    set(ISOLINE_TEST_RUNS_GUARD_PAGES 1)
+endif()
+set(ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT "")
+if(ISOLINE_SANITIZE STREQUAL "address")
+    set(ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT "ASAN_OPTIONS=string_append::allow_user_segv_handler=1")
+endif()
+
+# Intel CET is x86-64's: the flags below apply to a build for it alone. The checks are src/isoline's, cached,
+# so the platform row there reads the same answers.
+include(CheckCXXSymbolExists)
+include(CheckCCompilerFlag)
+include(CheckCXXCompilerFlag)
+check_cxx_symbol_exists(__x86_64__ "" ISOLINE_TARGET_X86_64_GNU)
+check_cxx_symbol_exists(_M_X64 "" ISOLINE_TARGET_X86_64_MSVC)
+check_cxx_symbol_exists(_M_ARM64EC "" ISOLINE_TARGET_ARM64EC)
+set(isolineTargetsX64 OFF)
+if((ISOLINE_TARGET_X86_64_GNU OR ISOLINE_TARGET_X86_64_MSVC) AND NOT ISOLINE_TARGET_ARM64EC)
+    set(isolineTargetsX64 ON)
+endif()
+
+# CET marking, by default on Linux x86-64 wherever the compiler takes -fcf-protection=full: every object
+# Isoline builds (dependencies built from source too, so the C API's shared library links marked throughout)
+# carries IBT and SHSTK in its .note.gnu.property, so that a consumer's binary built for CET stays marked
+# when it links the installed package; an unmarked library would silently strip the consumer's shadow stack
+# (the loader runs a process with one only where every object is marked). A consumer that links unmarked
+# objects loses nothing: the loader leaves CET off for the process either way. install-cet-marked
+# (tests/cmake/check-cet-marked.cmake) reads every installed object's note. The build's global flags, as
+# ISOLINE_SHADOW_STACK's below, so that they reach every object.
+#
+# A library's note is the AND of all its inputs, the toolchain's own among them (crti.o, crtn.o, crtbeginS.o,
+# libgcc): taking the flag is not delivering the mark. So the toolchain is probed first, linking a one-function
+# shared library and reading its note (isoline_probe_cet_marking(), cmake/IsolineCetNotes.cmake). Where it comes
+# out unmarked (Debian's glibc ships crti.o and crtn.o without the note, so the gcc:15.2.0 image does), marking
+# is off, said so here and by install-cet-marked's skip ("unmarked by toolchain"): the package never claims a
+# mark the toolchain cannot deliver.
+option(ISOLINE_CET_MARKING
+       "Mark every object for Intel CET (-fcf-protection=full) on Linux x86-64 where the toolchain delivers it" ON)
+set(isolineCetMarked OFF)
+set(isolineCetUnmarkedReason "")
+if(ISOLINE_CET_MARKING AND isolineTargetsX64 AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
+    check_c_compiler_flag(-fcf-protection=full ISOLINE_C_TAKES_CF_PROTECTION)
+    check_cxx_compiler_flag(-fcf-protection=full ISOLINE_CXX_TAKES_CF_PROTECTION)
+    if(ISOLINE_C_TAKES_CF_PROTECTION AND ISOLINE_CXX_TAKES_CF_PROTECTION)
+        include("${CMAKE_CURRENT_LIST_DIR}/IsolineCetNotes.cmake")
+        set(isolineReadelf "${CMAKE_READELF}")
+        if(NOT isolineReadelf)
+            find_program(isolineReadelf NAMES readelf llvm-readelf)
+        endif()
+        # Probed once per compiler and flags: the answer is cached with what it was probed for.
+        set(isolineCetProbeKey "${CMAKE_C_COMPILER}|${CMAKE_C_FLAGS}|${isolineReadelf}")
+        if(NOT ISOLINE_CET_PROBE_KEY STREQUAL isolineCetProbeKey)
+            isoline_probe_cet_marking("${CMAKE_C_COMPILER}" "${CMAKE_C_FLAGS}" "${isolineReadelf}"
+                                      "${CMAKE_BINARY_DIR}/CMakeFiles/isoline-cet-probe" outcome reason)
+            set(ISOLINE_CET_PROBE_KEY "${isolineCetProbeKey}" CACHE INTERNAL "What the CET probe probed")
+            set(ISOLINE_CET_PROBE_OUTCOME "${outcome}" CACHE INTERNAL "The CET probe's outcome")
+            set(ISOLINE_CET_PROBE_REASON "${reason}" CACHE INTERNAL "Why the CET probe came out unmarked")
+        endif()
+        if(ISOLINE_CET_PROBE_OUTCOME STREQUAL "Marked")
+            foreach(language IN ITEMS C CXX)
+                string(APPEND CMAKE_${language}_FLAGS " -fcf-protection=full")
+            endforeach()
+            set(isolineCetMarked ON)
+        else()
+            set(isolineCetUnmarkedReason "unmarked by toolchain: ${ISOLINE_CET_PROBE_REASON}")
+            message(STATUS "[isoline] CET marking off, ${isolineCetUnmarkedReason}")
+        endif()
+    endif()
+endif()
+
+# Shadow stacks (the clang-cet preset, the linux-shadow-stack and windows-cfg-cet CI jobs): every target compiled
+# and linked so that the process may run on a shadow stack, which the trampoline's save and the trap exit's
+# unwind keep balanced (compiler/machine/ShadowStack.hpp). GCC and Clang mark each object for CET
+# (-fcf-protection=full), and the link refuses an unmarked input (-z cet-report=error), which would leave the
+# whole binary unmarked and glibc running it without one; MSVC and clang-cl link /CETCOMPAT. No sanitizer: their
+# runtimes are not marked. A build of it registers the enforcement ctests (tests/platform/ShadowStackEnforcement.cpp),
+# and its [shadow-stack] cases fail rather than skip on a runner that could enforce but did not
+# (ISOLINE_TEST_REQUESTS_SHADOW_STACKS, execution/testing/ShadowStacks.hpp). x86-64 only: CET is Intel's (arm64's
+# Guarded Control Stack is probed by the arm64 job's GCS step, docs/platform.md, and needs no flag here yet).
+option(ISOLINE_SHADOW_STACK "Compile and link every target shadow-stack compatible (-fcf-protection=full, /CETCOMPAT)" OFF)
+set(isolineTestRequestsShadowStacks 0)
+if(ISOLINE_SHADOW_STACK)
+    if(ISOLINE_SANITIZE)
+        message(FATAL_ERROR "ISOLINE_SHADOW_STACK takes no sanitizer: their runtimes are not marked for shadow stacks.")
+    endif()
+    if(NOT isolineTargetsX64)
+        message(FATAL_ERROR "ISOLINE_SHADOW_STACK is for x86-64 builds: Intel CET's shadow stack (-fcf-protection, "
+                            "/CETCOMPAT) exists on no other architecture.")
+    endif()
+    # The build's global flags, not target options: every object of the build needs them, dependencies built
+    # from source too (Catch2, core-cpp), and none is recorded with an installed target.
+    if(MSVC)
+        foreach(kind IN ITEMS EXE SHARED MODULE)
+            string(APPEND CMAKE_${kind}_LINKER_FLAGS " /CETCOMPAT")
+        endforeach()
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        if(NOT isolineCetUnmarkedReason STREQUAL "")
+            message(FATAL_ERROR "ISOLINE_SHADOW_STACK needs a toolchain that marks what it links; this one is "
+                                "${isolineCetUnmarkedReason}")
+        endif()
+        if(NOT isolineCetMarked)
+            foreach(language IN ITEMS C CXX)
+                string(APPEND CMAKE_${language}_FLAGS " -fcf-protection=full")
+            endforeach()
+            set(isolineCetMarked ON)
+        endif()
+        foreach(kind IN ITEMS EXE SHARED MODULE)
+            string(APPEND CMAKE_${kind}_LINKER_FLAGS " -Wl,-z,cet-report=error")
+        endforeach()
+    else()
+        message(FATAL_ERROR "ISOLINE_SHADOW_STACK is for Linux (GCC, Clang) and Windows (MSVC, clang-cl) builds.")
+    endif()
+    set(isolineTestRequestsShadowStacks 1)
+endif()
 
 # The C++26 language features' options, ISOLINE_<FEATURE> (AUTO, ON or OFF, default AUTO), are defined by
 # cmake/IsolineLanguageFeatures.cmake from its feature rows, so that a feature is one row there; see

@@ -12,6 +12,7 @@
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/DispatchAvailability.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 
 using isoline::FeatureSet;
 using isoline::interpreter::bestDispatch;
@@ -77,6 +78,29 @@ TEST_CASE("SpecEngine.optionsNameTheMode")
     CHECK_FALSE(isoline::spectest::modeNamed("relaxed").has_value());
 }
 
+TEST_CASE("SpecEngine.optionsNameTheBounds")
+{
+    // The compiled engine checks explicitly unless --bounds names a published layout's guard pages.
+    auto const plain = parsed({ "--features", "wasm3", "--engine", "compiled" });
+    REQUIRE(plain.has_value());
+    CHECK_FALSE(plain->engine.guardPages.has_value());
+    for (auto const& row: isoline::spectest::BoundsNames)
+    {
+        INFO(row.name);
+        auto const named =
+            parsed({ "--bounds", row.name.data(), "--engine", "compiled", "--features", "wasm3" });
+        REQUIRE(named.has_value());
+        CHECK(named->engine.guardPages == row.guardPages);
+        CHECK(isoline::spectest::boundsNamed(row.name) == &row);
+    }
+    CHECK(isoline::spectest::boundsNamed("guard-parity")->guardPages
+          == isoline::runtime::LayoutRow::WasmtimeParity);
+    CHECK(isoline::spectest::boundsNamed("guard-capped")->guardPages == isoline::runtime::LayoutRow::Capped);
+    CHECK(isoline::spectest::boundsNamed("guard") == nullptr);
+    // An interpreter may name explicit checks, which it makes anyway.
+    CHECK(parsed({ "--features", "wasm3", "--bounds", "explicit" }).has_value());
+}
+
 TEST_CASE("SpecEngine.refusesWhatNamesNoRun")
 {
     for (auto const& arguments: std::to_array<std::vector<char const*>>({
@@ -102,6 +126,17 @@ TEST_CASE("SpecEngine.refusesWhatNamesNoRun")
              { "--features", "wasm3", "--mode", "relaxed" },
              { "--features", "wasm3", "--mode", "production", "--mode", "production" },
              { "--features", "wasm3", "--engine", "compiled", "--dispatch", "switch" },
+             { "--features", "wasm3", "--engine", "compiled", "--bounds", "guard" },
+             { "--features", "wasm3", "--engine", "fast", "--bounds", "guard-parity" },
+             { "--features", "wasm3", "--bounds", "guard-capped" },
+             { "--features",
+               "wasm3",
+               "--engine",
+               "compiled",
+               "--bounds",
+               "explicit",
+               "--bounds",
+               "explicit" },
          }))
     {
         INFO(arguments.size() << " arguments");

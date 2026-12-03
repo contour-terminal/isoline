@@ -17,10 +17,12 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/binary/Types.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/Verifier.hpp>
 #include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 
 using isoline::compiler::intermediate::BlockId;
 using isoline::compiler::intermediate::BranchTo;
@@ -1693,4 +1695,191 @@ TEST_CASE("Verifier.remainingRowAndCountdownBranches")
         builder.ret({});
         CHECK(verify(fixture.function).has_value());
     }
+}
+
+TEST_CASE("Verifier.guardPageGuardsServeAccessesOnly")
+{
+    // A guard-page guard (checkMemoryIndex, clampAddress, unguardedAddress) guards a 32-bit memory of 64 KiB
+    // pages by its I32 index, with an offset + size within the largest guard; a load or store takes its
+    // pointer, guardAddress never: its 0 + offset would be a guest-chosen address. Each refusal below is
+    // checked with memory 0's page size given, so that it is refused for its own reason.
+    auto const refusedWith = [](Function const& function, uint8_t pageSizeLog2) {
+        auto const pageSizes = std::array { pageSizeLog2 };
+        auto const verified = verify(function, {}, pageSizes);
+        return verified ? std::optional<VerifierErrorCode> {} : std::optional { verified.error().code };
+    };
+    auto const unguarded = std::optional { VerifierErrorCode::UnguardedAddress };
+    auto const guardOf = [](Fixture& fixture, Operation operation, Type indexType, uint64_t offset) {
+        auto const index = fixture.builder.addParameter(fixture.entry, indexType);
+        auto const base = baseOf(fixture, 0);
+        auto const bound = fixture.builder.addParameter(fixture.entry, Type::I64);
+        auto operands = operation == Operation::UnguardedAddress ? std::vector { index, base }
+                                                                 : std::vector { index, base, bound };
+        // clampAddress takes the selected index of a dominating checkMemoryIndex of its memory and index.
+        if (operation == Operation::ClampAddress)
+            operands[2] = fixture.builder.emit(Operation::CheckMemoryIndex,
+                                               std::array { Type::Pointer },
+                                               std::array { index, base, bound },
+                                               std::array<uint64_t, 3> { 0, 0, 4 })[0];
+        return fixture.builder.emit(
+            operation, std::array { Type::Pointer }, operands, std::array<uint64_t, 3> { 0, offset, 4 })[0];
+    };
+    auto const largest = isoline::runtime::MaximumGuardBytes - 4;
+    for (auto const operation:
+         { Operation::CheckMemoryIndex, Operation::ClampAddress, Operation::UnguardedAddress })
+    {
+        INFO(isoline::compiler::intermediate::nameOf(operation));
+        SECTION("loaded and stored through: accepted")
+        {
+            auto fixture = Fixture {};
+            auto const address = guardOf(fixture, operation, Type::I32, largest);
+            auto const value = fixture.builder.emit(Operation::Load,
+                                                    std::array { Type::I32 },
+                                                    std::array { address },
+                                                    loadOf(4, Extension::Zero, Type::I32))[0];
+            std::ignore = fixture.builder.emit(
+                Operation::Store, {}, std::array { address, value }, std::array<uint64_t, 2> { 0, 4 });
+            fixture.builder.ret({});
+            CHECK_FALSE(refusedWith(fixture.function, isoline::binary::DefaultPageSizeLog2).has_value());
+            // A memory of 1-byte pages is checked explicitly (spec §7), and a verifier that was given no page
+            // size admits no guard-page guard at all.
+            CHECK(refusedWith(fixture.function, 0) == unguarded);
+            CHECK(refusal(fixture.function).code == VerifierErrorCode::UnguardedAddress);
+        }
+        SECTION("moved by guardAddress: refused")
+        {
+            auto fixture = Fixture {};
+            auto const address = guardOf(fixture, operation, Type::I32, 0);
+            auto const moved = fixture.builder.emit(Operation::GuardAddress,
+                                                    std::array { Type::Pointer },
+                                                    std::array { address },
+                                                    std::array<uint64_t, 1> { 0 })[0];
+            std::ignore = fixture.builder.emit(Operation::Load,
+                                               std::array { Type::I32 },
+                                               std::array { moved },
+                                               loadOf(4, Extension::Zero, Type::I32));
+            fixture.builder.ret({});
+            CHECK(refusedWith(fixture.function, isoline::binary::DefaultPageSizeLog2) == unguarded);
+        }
+        SECTION("an offset past the largest guard, or a 64-bit index: refused")
+        {
+            auto past = Fixture {};
+            std::ignore = guardOf(past, operation, Type::I32, largest + 1);
+            past.builder.ret({});
+            CHECK(refusedWith(past.function, isoline::binary::DefaultPageSizeLog2) == unguarded);
+            auto wide = Fixture {};
+            std::ignore = guardOf(wide, operation, Type::I64, 0);
+            wide.builder.ret({});
+            CHECK(refusedWith(wide.function, isoline::binary::DefaultPageSizeLog2) == unguarded);
+        }
+    }
+}
+
+TEST_CASE("Verifier.clampAddressTakesTheIndexOfASelectingGuard")
+{
+    // clampAddress has no compare and no select of its own: its index is the one a dominating guard of the
+    // same memory and index selected. A guard that selects nothing (unguardedAddress), another index's,
+    // another memory's or something that is no guard is refused.
+    auto const pageSizes =
+        std::array { isoline::binary::DefaultPageSizeLog2, isoline::binary::DefaultPageSizeLog2 };
+    auto const verdictOf = [&](Function const& function) {
+        auto const verified = verify(function, {}, pageSizes);
+        return verified ? std::optional<VerifierErrorCode> {} : std::optional { verified.error().code };
+    };
+    enum class Dominating : uint8_t
+    {
+        CheckMemoryIndex,
+        ClampAddress,
+        UnguardedAddress,
+        OtherIndex,
+        OtherMemory,
+        Parameter,
+    };
+    for (auto const dominating: { Dominating::CheckMemoryIndex,
+                                  Dominating::ClampAddress,
+                                  Dominating::UnguardedAddress,
+                                  Dominating::OtherIndex,
+                                  Dominating::OtherMemory,
+                                  Dominating::Parameter })
+    {
+        INFO("dominating " << static_cast<int>(dominating));
+        auto fixture = Fixture {};
+        auto const index = fixture.builder.addParameter(fixture.entry, Type::I32);
+        auto const other = fixture.builder.addParameter(fixture.entry, Type::I32);
+        auto const pointer = fixture.builder.addParameter(fixture.entry, Type::Pointer);
+        auto const base = baseOf(fixture, 0);
+        auto const bound = fixture.builder.addParameter(fixture.entry, Type::I64);
+        auto const otherBase = baseOf(fixture, 1);
+        auto const guard =
+            [&](Operation operation, ValueId guarded, std::span<ValueId const> rest, uint64_t memory = 0) {
+                auto operands = std::vector { guarded, memory == 0 ? base : otherBase };
+                operands.insert(operands.end(), rest.begin(), rest.end());
+                return fixture.builder.emit(operation,
+                                            std::array { Type::Pointer },
+                                            operands,
+                                            std::array<uint64_t, 3> { memory, 0, 4 })[0];
+            };
+        auto const checked = guard(Operation::CheckMemoryIndex,
+                                   dominating == Dominating::OtherIndex ? other : index,
+                                   std::array { bound },
+                                   dominating == Dominating::OtherMemory ? 1 : 0);
+        auto const taken = [&] {
+            switch (dominating)
+            {
+                case Dominating::ClampAddress:
+                    return guard(Operation::ClampAddress, index, std::array { checked });
+                case Dominating::UnguardedAddress:
+                    return guard(Operation::UnguardedAddress, index, std::span<ValueId const> {});
+                case Dominating::Parameter: return pointer;
+                case Dominating::CheckMemoryIndex:
+                case Dominating::OtherIndex:
+                case Dominating::OtherMemory: break;
+            }
+            return checked;
+        }();
+        auto const clamped = guard(Operation::ClampAddress, index, std::array { taken });
+        std::ignore = fixture.builder.emit(Operation::Load,
+                                           std::array { Type::I32 },
+                                           std::array { clamped },
+                                           loadOf(4, Extension::Zero, Type::I32));
+        fixture.builder.ret({});
+        auto const accepted =
+            dominating == Dominating::CheckMemoryIndex || dominating == Dominating::ClampAddress;
+        CHECK(verdictOf(fixture.function)
+              == (accepted ? std::optional<VerifierErrorCode> {}
+                           : std::optional { VerifierErrorCode::UnguardedAddress }));
+    }
+}
+
+TEST_CASE("Verifier.clampAddressRefusesADominatingGuardWithoutItsOperands")
+{
+    // Operands are checked in block order, so a dominating guard in a later block is read before its own
+    // operand count was: one with none names no index to compare, and is refused rather than read past.
+    auto const pageSizes = std::array { isoline::binary::DefaultPageSizeLog2 };
+    auto fixture = Fixture {};
+    auto const index = fixture.builder.addParameter(fixture.entry, Type::I32);
+    auto const base = baseOf(fixture, 0);
+    auto const early = fixture.builder.createBlock();
+    auto const late = fixture.builder.createBlock();
+    fixture.builder.jump(late, {});
+    fixture.builder.switchTo(late);
+    auto const checked = fixture.builder.emit(Operation::CheckMemoryIndex,
+                                              std::array { Type::Pointer },
+                                              std::span<ValueId const> {},
+                                              std::array<uint64_t, 3> { 0, 0, 4 })[0];
+    fixture.builder.jump(early, {});
+    fixture.builder.switchTo(early);
+    auto const clamped = fixture.builder.emit(Operation::ClampAddress,
+                                              std::array { Type::Pointer },
+                                              std::array { index, base, checked },
+                                              std::array<uint64_t, 3> { 0, 0, 4 })[0];
+    std::ignore = fixture.builder.emit(Operation::Load,
+                                       std::array { Type::I32 },
+                                       std::array { clamped },
+                                       loadOf(4, Extension::Zero, Type::I32));
+    fixture.builder.ret({});
+    auto const verified = verify(fixture.function, {}, pageSizes);
+    REQUIRE_FALSE(verified.has_value());
+    CHECK(verified.error().code == VerifierErrorCode::UnguardedAddress);
+    CHECK(verified.error().block == early);
 }

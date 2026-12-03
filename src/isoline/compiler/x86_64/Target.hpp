@@ -74,7 +74,8 @@ class X64Target final: public machine::ITarget
     /// convention: rbp pushed, every other General register the convention preserves pushed, every Float one
     /// saved whole below them (Microsoft x64's xmm6–15), the pinned registers and the adapter's r10 and r11
     /// taken from the arguments, rsp recorded as ExecutionState::entryStackPointer, the adapter called; the
-    /// trap exit resets rsp from entryStackPointer, so both ways out restore from the same layout.
+    /// trap exit resets rbp and then rsp from entryStackPointer, so both ways out restore from the same
+    /// layout through the canonical epilogue.
     void emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLabel trapExit) const override;
 
     /// The conventions its calls are selected under: the internal one, and the description's host one.

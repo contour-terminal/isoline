@@ -24,12 +24,25 @@
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
+#include <isoline/execution/FaultHandler.hpp>
+#include <isoline/execution/PlatformCodeMemory.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/platform/ControlFlowGuard.hpp>
+#include <isoline/platform/FaultInterception.hpp>
+#include <isoline/platform/HardwareCapabilities.hpp>
+#include <isoline/platform/InstructionCache.hpp>
+#include <isoline/platform/JitMemory.hpp>
+#include <isoline/platform/Membarrier.hpp>
+#include <isoline/platform/ThisPlatform.hpp>
+#include <isoline/platform/UnwindRegistration.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/platform/testing/RecordingInstructionCache.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -317,6 +330,42 @@ TEST_CASE("Contract.pollsMatchTheReference")
         CHECK(instance->store().used(Limit::Steps) == reference.steps);
         CHECK(instance->store().chargedStackValues() == 0);
     }
+}
+
+TEST_CASE("GuardPages.explicitAndGuardAgreeOnSelftests", "[guardpages]")
+{
+    // The contract corpus, compiled as explicit code and as guard-page code under each published layout:
+    // identical results, traps, poll sites, steps and stack, their memory accesses checked by a guard page
+    // where the explicit code compares.
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    auto limits = HarnessLimits;
+    limits.maxMemoryBytes = uint64_t { 16 } << 16;
+    auto handler = isoline::execution::FaultHandler::install(isoline::execution::FaultHandlerConfig {},
+                                                             isoline::platform::systemFaultInterception());
+    REQUIRE(handler.has_value());
+    auto const pageSize = isoline::platform::SystemVirtualMemory {}.pageSize();
+    for (auto const& row: isoline::runtime::MemoryLayoutTable)
+        for (auto const& program: contractPrograms())
+        {
+            INFO(row.name << ": " << program.name);
+            auto explicitPolls = PollRecorder {};
+            auto explicitInstance =
+                compiled(program.wat, InstanceOptions { .limits = limits, .observer = &explicitPolls });
+            auto const expected = explicitInstance->call(program.codeIndex, program.arguments);
+            auto guardPolls = PollRecorder {};
+            auto created = CompiledInstance::create(
+                moduleOf(program.wat),
+                isoline::execution::testing::guardConfig(
+                    Deterministic, isoline::runtime::layoutOf(row.row, limits.maxMemoryBytes, pageSize)),
+                InstanceOptions { .limits = limits, .observer = &guardPolls, .faultHandler = *handler });
+            REQUIRE(created.has_value());
+            auto& guarded = **created;
+            CHECK(guarded.call(program.codeIndex, program.arguments) == expected);
+            CHECK(guardPolls.sites() == explicitPolls.sites());
+            CHECK(guarded.store().used(Limit::Steps) == explicitInstance->store().used(Limit::Steps));
+            CHECK(guarded.store().chargedStackValues() == 0);
+        }
 }
 
 TEST_CASE("Contract.exhaustsAtTheSamePointAsTheReference")
@@ -864,6 +913,7 @@ TEST_CASE("Contract.assignmentsCheckOnWholeModules")
         auto const validated = moduleOf(program.wat);
         auto const index = isoline::compiler::translation::ModuleIndex { validated->module(), memory };
         auto const minimums = isoline::compiler::optimization::memoryMinimumBytesOf(*validated, memory);
+        auto const pageSizes = isoline::compiler::optimization::memoryPageSizeLog2sOf(*validated, memory);
         for (auto const codeIndex:
              std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(validated->module().code.size())))
         {
@@ -874,6 +924,7 @@ TEST_CASE("Contract.assignmentsCheckOnWholeModules")
                 .target = *target,
                 .cancellation = cancellation,
                 .memoryMinimumBytes = minimums,
+                .memoryPageSizeLog2s = pageSizes,
                 .verification = isoline::compiler::optimization::Verification::AfterEachPass,
                 .importedFunctions = 0,
                 .codeIndex = codeIndex
@@ -885,14 +936,14 @@ TEST_CASE("Contract.assignmentsCheckOnWholeModules")
             auto const frameCost = validated->frameCost(codeIndex);
             auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
             auto const frame =
-                allocator.allocate(*after,
+                allocator.allocate(after->function,
                                    *target,
                                    frameCost,
                                    isoline::compiler::CancellationInterruption { cancellation },
                                    *allocationArena);
             REQUIRE(frame.has_value());
             auto const assignment = isoline::compiler::registerallocation::testing::checkAssignment(
-                *before, *after, *target, *frame, frameCost, memory);
+                before->function, after->function, *target, *frame, frameCost, memory);
             CHECK(assignment.has_value());
             ++checked;
         }
@@ -925,7 +976,7 @@ TEST_CASE("Contract.executorDescribesItself")
       public:
         [[nodiscard]] std::expected<std::unique_ptr<isoline::execution::ISealedCode>,
                                     isoline::execution::CodeMemoryError>
-        seal(std::span<std::byte const> /*bytes*/) override
+        seal(isoline::execution::SealRequest const& /*request*/) override
         {
             return std::unexpected { isoline::execution::CodeMemoryError::ProtectRefused };
         }
@@ -943,8 +994,49 @@ TEST_CASE("Contract.executorDescribesItself")
                                               .frameCosts = {},
                                               .hostScratchValues = {},
                                               .adapterAreaBytes = {},
-                                              .dataRanges = {} }),
-        memory);
+                                              .dataRanges = {},
+                                              .faultSites = {},
+                                              .frames = {},
+                                              .unwindRecords = {},
+                                              .callTargets = {},
+                                              .unwindTableOffset = 0,
+                                              .unwindTableBytes = 0 }),
+        memory,
+        nullptr);
     REQUIRE_FALSE(code.has_value());
     CHECK(code.error() == isoline::execution::CodeMemoryError::ProtectRefused);
+}
+
+TEST_CASE("Contract.prepareInstanceSynchronizesTheThread")
+{
+    // A host function that instantiates mid-call reaches the new code through a shared table without
+    // re-entering the trampoline: the thread that prepares the instance synchronizes itself, once per
+    // instance, after the code memory synchronized the code once for every thread.
+    using isoline::platform::testing::InstructionCacheCall;
+    if (isoline::platform::ThisPlatform.codeMemory == isoline::platform::CodeMemoryKind::Unavailable)
+        SKIP("this platform generates no code");
+    auto virtualMemory = isoline::platform::SystemVirtualMemory {};
+    auto jitMemory = isoline::platform::SystemJitMemory {};
+    auto const membarrier = isoline::platform::makeSystemMembarrier();
+    auto cache = isoline::platform::makeSystemInstructionCache(*membarrier);
+    REQUIRE(cache.has_value());
+    auto recording = isoline::platform::testing::RecordingInstructionCache { **cache, std::nullopt };
+    auto const hardware = isoline::platform::NoHardwareCapabilities {};
+    auto controlFlowGuard = isoline::platform::NoControlFlowGuard {};
+    auto unwindRegistration = isoline::platform::NoUnwindRegistration {};
+    auto memory = isoline::execution::PlatformCodeMemory::create(
+        isoline::platform::ThisPlatform,
+        isoline::execution::CodeMemoryServices { .virtualMemory = virtualMemory,
+                                                 .jitMemory = jitMemory,
+                                                 .instructionCache = recording,
+                                                 .hardware = hardware,
+                                                 .controlFlowGuard = controlFlowGuard,
+                                                 .unwindRegistration = unwindRegistration });
+    REQUIRE(memory.has_value());
+    auto const instance = CompiledInstance::create(moduleOf("(module (func (export \"f\")))"),
+                                                   hostConfig(Production, {}),
+                                                   InstanceOptions { .codeMemory = memory->get() });
+    REQUIRE(instance.has_value());
+    CHECK(std::vector(recording.calls().begin(), recording.calls().end())
+          == std::vector { InstructionCacheCall::Synchronize, InstructionCacheCall::SynchronizeThisThread });
 }

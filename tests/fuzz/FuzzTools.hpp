@@ -78,19 +78,27 @@ static_assert(meta::firstMisplacedRow<LastFuzzToolOption>(FuzzToolOptions, &Fuzz
                   == meta::NoMisplacedRow,
               "FuzzToolOptions must hold one row per FuzzToolOption, at the index of its enumerator");
 
+/// Whether a command line must give an operand.
+enum class OperandPresence : uint8_t
+{
+    Required, ///< It must be given.
+    Optional, ///< It may be left out, and with it every operand after it: optional operands come last.
+};
+
 /// One operand of a tool's command line.
 struct FuzzToolOperand
 {
-    std::string_view placeholder; ///< What it is called in the usage text.
-    std::string_view help;        ///< What it is.
+    std::string_view placeholder;                         ///< What it is called in the usage text.
+    std::string_view help;                                ///< What it is.
+    OperandPresence presence = OperandPresence::Required; ///< Whether it must be given.
 };
 
 /// How many operands a tool takes.
 enum class OperandCount : uint8_t
 {
-    Exactly,      ///< One per FuzzToolRow::operands row.
-    AtLeast,      ///< One or more of the last row, after one of each before it.
-    LastOptional, ///< One per row, but the last row's, which may be left out.
+    Exactly,          ///< One per FuzzToolRow::operands row.
+    AtLeast,          ///< One or more of the last row, after one of each before it.
+    TrailingOptional, ///< One per row, but the Optional rows', which may be left out from the last on.
 };
 
 /// The replay main's operand: every fuzz target's, outside libFuzzer.
@@ -106,7 +114,12 @@ inline constexpr auto ModuleWriterOperands = std::to_array<FuzzToolOperand>({
     { .placeholder = "DIRECTORY",
       .help = "Where <seed>.wasm is written: tests/differential/regressions for a regression." },
     { .placeholder = "LANE",
-      .help = "The lane whose module to write, deterministic or production; deterministic when left out." },
+      .help = "The lane whose module to write, deterministic or production; deterministic when left out.",
+      .presence = OperandPresence::Optional },
+    { .placeholder = "ENGINES",
+      .help = "The engine set whose module to write, explicit or guard-pages (the guard-page fuzzer's); "
+              "explicit when left out.",
+      .presence = OperandPresence::Optional },
 });
 
 /// isoline-fuzz-seeds's operands.
@@ -205,7 +218,7 @@ inline constexpr auto FuzzTools = std::to_array<FuzzToolRow>({
                  "of a differential regression, which isoline-differential-replay replays with that seed. "
                  "Prints the path written. Never overwrites a file.",
       .operands = ModuleWriterOperands,
-      .operandCount = OperandCount::LastOptional,
+      .operandCount = OperandCount::TrailingOptional,
       .inputs = "",
       .maxLength = 0,
       .seeds = "",

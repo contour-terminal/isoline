@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <expected>
@@ -18,6 +19,7 @@
 #include <print>
 #include <span>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 #include "CheckPositions.hpp"
@@ -31,6 +33,20 @@
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/platform/InstructionCache.hpp>
+#include <isoline/platform/JitMemory.hpp>
+#include <isoline/platform/Membarrier.hpp>
+#include <isoline/platform/Platform.hpp>
+#include <isoline/platform/PlatformTable.hpp>
+#include <isoline/platform/ThisPlatform.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/platform/testing/JitWriteScopeKeys.hpp>
+#include <isoline/platform/testing/RecordingVirtualMemory.hpp>
+#include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/ReservedMemoryAllocator.hpp>
+#include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/testing/ProvidedMemory.hpp>
 
 namespace
 {
@@ -47,6 +63,19 @@ using namespace isoline::api;
 using isoline::api::testing::engineRows;
 using isoline::api::testing::contract::configOf;
 using isoline::api::testing::contract::ContractLimits;
+using isoline::platform::CodeMemoryKind;
+using isoline::platform::DecommitKind;
+using isoline::platform::IVirtualMemory;
+using isoline::platform::JitMapping;
+using isoline::platform::OperatingSystem;
+using isoline::platform::Protection;
+using isoline::platform::SystemJitMemory;
+using isoline::platform::SystemVirtualMemory;
+using isoline::platform::ThisPlatform;
+using isoline::platform::VirtualMemoryError;
+using isoline::platform::VirtualMemoryFailure;
+using isoline::platform::testing::CallRefusal;
+using isoline::platform::testing::RecordingVirtualMemory;
 
 /// Relaxed SIMD without SIMD: a feature set not closed over its prerequisites, which Engine's
 /// constructor refuses (Engine.cpp).
@@ -357,6 +386,435 @@ void positionInvariantInNoexceptLambdaInTry()
 {
     isoline::canary::invariantInNoexceptLambdaInTry(1);
     wentThrough("ISOLINE_INVARIANT in a noexcept lambda inside a try block", 0);
+}
+
+/// How a virtual-memory call a precondition should have stopped ended.
+enum class CallResult : uint8_t
+{
+    Failed,    ///< It returned a failure.
+    Succeeded, ///< It returned success.
+};
+
+/// The result of @p outcome, as the canary reports it.
+/// @param outcome Whether the call returned a value.
+/// @return Its CallResult.
+template <typename Expected>
+[[nodiscard]] CallResult resultOf(Expected const& outcome)
+{
+    return outcome.has_value() ? CallResult::Succeeded : CallResult::Failed;
+}
+
+/// Reports a virtual-memory call a precondition should have stopped.
+/// @param what The call.
+/// @param result How it ended.
+void virtualMemoryWentThrough(std::string_view what, CallResult result)
+{
+    std::println("{} returned ({})", what, result == CallResult::Succeeded ? "success" : "a failure");
+}
+
+/// One allocation granule of @p memory, reserved: the set-up of the protect() and release() cases.
+/// @param memory The memory.
+/// @return The reservation.
+[[nodiscard]] isoline::platform::Region reservedGranule(SystemVirtualMemory& memory)
+{
+    auto const region = memory.reserve(memory.allocationGranularity());
+    setUp(region.has_value(), "reserve one allocation granule");
+    return *region;
+}
+
+void virtualMemoryReserveNothing()
+{
+    auto memory = SystemVirtualMemory {};
+    virtualMemoryWentThrough("reserve(0)", resultOf(memory.reserve(0)));
+}
+
+void virtualMemoryReservePartGranule()
+{
+    auto memory = SystemVirtualMemory {};
+    virtualMemoryWentThrough("reserve(granularity + 1)",
+                             resultOf(memory.reserve(memory.allocationGranularity() + 1)));
+}
+
+void virtualMemoryProtectNothing()
+{
+    auto memory = SystemVirtualMemory {};
+    auto const empty = isoline::platform::Region { .base = reservedGranule(memory).base, .bytes = 0 };
+    virtualMemoryWentThrough("protect() of no bytes", resultOf(memory.protect(empty, Protection::ReadWrite)));
+}
+
+void virtualMemoryProtectPartPage()
+{
+    auto memory = SystemVirtualMemory {};
+    auto const part =
+        isoline::platform::Region { .base = reservedGranule(memory).base, .bytes = memory.pageSize() / 2 };
+    virtualMemoryWentThrough("protect() of half a page",
+                             resultOf(memory.protect(part, Protection::ReadWrite)));
+}
+
+void virtualMemoryReleaseUnaligned()
+{
+    auto memory = SystemVirtualMemory {};
+    auto const shifted =
+        isoline::platform::Region { .base = reservedGranule(memory).base + 1, .bytes = memory.pageSize() };
+    virtualMemoryWentThrough("release() of an unaligned region", resultOf(memory.release(shifted)));
+}
+
+void virtualMemoryReleasePart()
+{
+    // The system checks a whole reservation where it can tell (Windows); the recording double does on
+    // every platform, so the case runs through whichever checks it here.
+    auto system = SystemVirtualMemory {};
+    auto recording = RecordingVirtualMemory { system, std::nullopt };
+    auto& memory = ThisPlatform.system == OperatingSystem::Windows ? static_cast<IVirtualMemory&>(system)
+                                                                   : static_cast<IVirtualMemory&>(recording);
+    auto const reservation = memory.reserve(memory.allocationGranularity() * 2);
+    setUp(reservation.has_value(), "reserve two allocation granules");
+    auto const half =
+        isoline::platform::Region { .base = reservation->base, .bytes = memory.allocationGranularity() };
+    virtualMemoryWentThrough("release() of half a reservation", resultOf(memory.release(half)));
+}
+
+void virtualMemoryRefusedProtectNothing()
+{
+    // A refused call still checks its preconditions: a test double never accepts what the system would not.
+    auto system = SystemVirtualMemory {};
+    auto const refusal = VirtualMemoryFailure { .error = VirtualMemoryError::ProtectRefused };
+    auto memory = RecordingVirtualMemory { system, CallRefusal { .call = 1, .failure = refusal } };
+    auto const empty = isoline::platform::Region { .base = reservedGranule(system).base, .bytes = 0 };
+    virtualMemoryWentThrough("a refused protect() of no bytes",
+                             resultOf(memory.protect(empty, Protection::ReadWrite)));
+}
+
+void virtualMemoryForeignDecommit()
+{
+    // A decommit mechanism of another system's rows.
+    // Windows' on POSIX, a POSIX one on Windows: never one that decommits here.
+    auto const foreign = ThisPlatform.system == OperatingSystem::Windows ? DecommitKind::MapFixedAnonymous
+                                                                         : DecommitKind::VirtualFreeDecommit;
+    auto memory = SystemVirtualMemory { foreign };
+    virtualMemoryWentThrough("a memory of a foreign decommit row",
+                             resultOf(memory.reserve(memory.allocationGranularity())));
+}
+
+void protectionRowOutOfRange()
+{
+    auto const& row = isoline::platform::protectionRow(static_cast<Protection>(200));
+    virtualMemoryWentThrough("protectionRow(200)",
+                             row.read == isoline::platform::PageAccess::Allowed ? CallResult::Succeeded
+                                                                                : CallResult::Failed);
+}
+
+void platformRowOutOfRange()
+{
+    auto const& row = isoline::platform::platformRow(OperatingSystem::Linux,
+                                                     static_cast<isoline::platform::Architecture>(200));
+    virtualMemoryWentThrough("platformRow(Linux, 200)",
+                             row.codeMemory == isoline::platform::CodeMemoryKind::Unavailable
+                                 ? CallResult::Failed
+                                 : CallResult::Succeeded);
+}
+
+void jitMappingWritableExecutableWithoutToggle()
+{
+    // The system's mapJit() wherever the row has no per-thread toggle; on the row that has one (macOS
+    // arm64), the same check of macOS x86-64's kind, which it would refuse.
+    if (!isoline::platform::togglesJitPerThread(ThisPlatform.codeMemory))
+    {
+        auto memory = SystemJitMemory {};
+        virtualMemoryWentThrough(
+            "mapJit(ReadWriteExecute) without the toggle",
+            resultOf(memory.mapJit(SystemVirtualMemory {}.pageSize(), JitMapping::ReadWriteExecute)));
+        return;
+    }
+    isoline::platform::detail::requireJitMapping(CodeMemoryKind::MapJitWithProtection,
+                                                 JitMapping::ReadWriteExecute);
+    virtualMemoryWentThrough("requireJitMapping(MapJitWithProtection, ReadWriteExecute)",
+                             CallResult::Succeeded);
+}
+
+void jitAccessWithoutToggle()
+{
+    if (!isoline::platform::togglesJitPerThread(ThisPlatform.codeMemory))
+    {
+        auto memory = SystemJitMemory {};
+        memory.setThreadAccess(isoline::platform::JitAccess::Write);
+        virtualMemoryWentThrough("setThreadAccess(Write) without the toggle", CallResult::Succeeded);
+        return;
+    }
+    isoline::platform::detail::requireJitThreadToggle(CodeMemoryKind::MapJitWithProtection);
+    virtualMemoryWentThrough("requireJitThreadToggle(MapJitWithProtection)", CallResult::Succeeded);
+}
+
+void jitReleaseWithoutMapJit()
+{
+    // The system's release() wherever there is no MAP_JIT, of a region it cannot have mapped; on the
+    // macOS rows, the same check of a row without MAP_JIT.
+    if (!isoline::platform::mapsJit(ThisPlatform.codeMemory))
+    {
+        auto virtualMemory = SystemVirtualMemory {};
+        auto memory = SystemJitMemory {};
+        virtualMemoryWentThrough("release() without MAP_JIT",
+                                 resultOf(memory.release(reservedGranule(virtualMemory))));
+        return;
+    }
+    isoline::platform::detail::requireJitMapping(CodeMemoryKind::ReserveWriteThenExecute,
+                                                 JitMapping::ReadWrite);
+    virtualMemoryWentThrough("requireJitMapping(ReserveWriteThenExecute, ReadWrite)", CallResult::Succeeded);
+}
+
+/// JIT memory that maps nothing and toggles no thread: what the scope case needs, without MAP_JIT.
+class InertJitMemory final: public isoline::platform::IJitMemory
+{
+  public:
+    [[nodiscard]] std::expected<isoline::platform::Region, VirtualMemoryFailure> mapJit(
+        uint64_t /*bytes*/, JitMapping /*mapping*/) noexcept override
+    {
+        return std::unexpected { VirtualMemoryFailure { .error = VirtualMemoryError::ReserveRefused } };
+    }
+
+    void setThreadAccess(isoline::platform::JitAccess /*access*/) noexcept override {}
+
+    [[nodiscard]] isoline::platform::CapabilityState threadWriteProtection() const noexcept override
+    {
+        return isoline::platform::CapabilityState::Supported;
+    }
+
+    [[nodiscard]] std::expected<void, VirtualMemoryFailure> release(
+        isoline::platform::Region /*region*/) noexcept override
+    {
+        return std::unexpected { VirtualMemoryFailure { .error = VirtualMemoryError::ReleaseRefused } };
+    }
+};
+
+void jitScopeEndedOnAnotherThread()
+{
+    // Opened here, ended on another thread, as a coroutine resumed elsewhere would: it could restore only
+    // that thread's view, and leave this one writable.
+    auto memory = InertJitMemory {};
+    auto scope = std::make_unique<isoline::platform::JitWriteScope>(
+        memory, isoline::platform::testing::JitWriteScopeKeys::key());
+    auto ender = std::thread { [&scope] { scope.reset(); } };
+    ender.join();
+    virtualMemoryWentThrough("a JitWriteScope ended on another thread", CallResult::Succeeded);
+}
+
+void codeMemoryRowOutOfRange()
+{
+    auto const& row = isoline::platform::codeMemoryRow(static_cast<CodeMemoryKind>(200));
+    virtualMemoryWentThrough("codeMemoryRow(200)",
+                             row.jit == isoline::platform::JitMappingUse::None ? CallResult::Failed
+                                                                               : CallResult::Succeeded);
+}
+
+void jitMappingOutOfRange()
+{
+    auto const allowed = isoline::platform::allowsJitMapping(CodeMemoryKind::MapJitWithThreadToggle,
+                                                             static_cast<JitMapping>(200));
+    virtualMemoryWentThrough("allowsJitMapping(MapJitWithThreadToggle, 200)",
+                             allowed ? CallResult::Succeeded : CallResult::Failed);
+}
+
+void instructionCacheRowOutOfRange()
+{
+    auto const& row =
+        isoline::platform::instructionCacheRow(static_cast<isoline::platform::InstructionCacheKind>(200));
+    virtualMemoryWentThrough("instructionCacheRow(200)",
+                             row.invalidation == isoline::platform::InstructionCacheInvalidation::None
+                                 ? CallResult::Failed
+                                 : CallResult::Succeeded);
+}
+
+void instructionCacheWithoutMaintenance()
+{
+    auto const membarrier = isoline::platform::makeSystemMembarrier();
+    virtualMemoryWentThrough("makeInstructionCache() without maintenance",
+                             resultOf(isoline::platform::makeInstructionCache(
+                                 isoline::platform::InstructionCacheKind::Coherent, nullptr, *membarrier)));
+}
+
+/// Reports a memory-layout call a precondition should have stopped.
+/// @param what The call.
+void memoryLayoutWentThrough(std::string_view what)
+{
+    std::println("{} returned", what);
+}
+
+/// A memory of i32 addresses and 64 KiB pages, of one page.
+[[nodiscard]] isoline::binary::MemoryType onePageMemory32()
+{
+    return isoline::binary::MemoryType {
+        .limits = { .min = 1, .max = 1, .addressType = isoline::binary::AddressType::I32 }
+    };
+}
+
+void memoryLayoutGuardAboveMaximum()
+{
+    auto const layout = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 32 } << 20,
+                                                         .guardBytes = (uint64_t { 2 } << 30) + (64 << 10) };
+    [[maybe_unused]] auto const strategy = isoline::runtime::boundsStrategyFor(
+        layout,
+        onePageMemory32(),
+        { .offset = 0, .size = 4, .kind = isoline::runtime::AccessKind::Load },
+        isoline::runtime::StoreFaultAtomicity::AllOrNothing);
+    memoryLayoutWentThrough("boundsStrategyFor() under a guard above 2 GiB");
+}
+
+void memoryRequirementsReachOverflows()
+{
+    auto const layout =
+        isoline::runtime::MemoryLayout { .reservationBytes = ~uint64_t { 0 }, .guardBytes = 1 };
+    [[maybe_unused]] auto const requirements =
+        isoline::runtime::memoryRequirementsFor(layout, onePageMemory32());
+    memoryLayoutWentThrough("memoryRequirementsFor() of a reach past 2^64");
+}
+
+void layoutOfPageSizeNotAPower()
+{
+    [[maybe_unused]] auto const layout =
+        isoline::runtime::layoutOf(isoline::runtime::LayoutRow::Capped, 0, 3'000);
+    memoryLayoutWentThrough("layoutOf() of a 3000-byte page");
+}
+
+void layoutOfCapPastTheReach()
+{
+    [[maybe_unused]] auto const layout =
+        isoline::runtime::layoutOf(isoline::runtime::LayoutRow::Capped, ~uint64_t { 0 }, 4'096);
+    memoryLayoutWentThrough("layoutOf() of a cap of 2^64 - 1");
+}
+
+void layoutOfRowOutOfRange()
+{
+    [[maybe_unused]] auto const layout =
+        isoline::runtime::layoutOf(static_cast<isoline::runtime::LayoutRow>(200), 0, 4'096);
+    memoryLayoutWentThrough("layoutOf(200)");
+}
+
+void storeFaultAtomicityOutOfRange()
+{
+    [[maybe_unused]] auto const atomicity =
+        isoline::runtime::storeFaultAtomicityOf(static_cast<isoline::platform::Architecture>(200));
+    memoryLayoutWentThrough("storeFaultAtomicityOf(200)");
+}
+
+/// boundsStrategyFor() of a load of @p size bytes into a one-page memory32 under Contour's layout.
+/// @param size The access's size, which its precondition refuses.
+void strategyOfAccessSize(uint8_t size)
+{
+    auto const layout = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 32 } << 20,
+                                                         .guardBytes = uint64_t { 32 } << 20 };
+    [[maybe_unused]] auto const strategy = isoline::runtime::boundsStrategyFor(
+        layout,
+        onePageMemory32(),
+        { .offset = 0, .size = size, .kind = isoline::runtime::AccessKind::Load },
+        isoline::runtime::StoreFaultAtomicity::AllOrNothing);
+    memoryLayoutWentThrough("boundsStrategyFor() of an access no instruction makes");
+}
+
+void memoryAccessSizeNotAPower()
+{
+    strategyOfAccessSize(3);
+}
+
+void memoryAccessTooWide()
+{
+    strategyOfAccessSize(32);
+}
+
+void storeGrowBelowTheGuard()
+{
+    // Contour's layout needs 32 MiB of guard behind a memory32. A provided mapping of 64 MiB has it at one
+    // page, but a grow to 48 MiB leaves only 16 MiB behind the bytes.
+    auto const layout = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 32 } << 20,
+                                                         .guardBytes = uint64_t { 32 } << 20 };
+    auto allocator = isoline::runtime::testing::ProvidedMemoryAllocator {
+        uint64_t { 64 } << 20,
+        isoline::runtime::testing::ProvidedReach { uint64_t { 64 } << 20 },
+        [](uint64_t /*newBytes*/) { return isoline::runtime::testing::GrowDecision::Grant; }
+    };
+    auto store = isoline::runtime::Store { isoline::runtime::StoreLimits {},
+                                           isoline::runtime::StoreServices { .allocator = allocator,
+                                                                             .guardPageLayout = layout } };
+    auto const memory = store.addMemory(isoline::binary::MemoryType {
+        .limits = { .min = 1, .max = 1'024, .addressType = isoline::binary::AddressType::I32 } });
+    setUp(memory.has_value(), "add a memory of 64 MiB reach");
+    [[maybe_unused]] auto const grown = store.growMemory(*memory, 767);
+    memoryLayoutWentThrough("growMemory() to 48 MiB of a 64 MiB reach");
+}
+
+void storeOfIllFormedLayout()
+{
+    auto allocator = isoline::runtime::HeapMemoryAllocator {};
+    [[maybe_unused]] auto const store = isoline::runtime::Store {
+        isoline::runtime::StoreLimits {},
+        isoline::runtime::StoreServices {
+            .allocator = allocator,
+            .guardPageLayout = isoline::runtime::MemoryLayout { .reservationBytes = 0,
+                                                                .guardBytes = (uint64_t { 2 } << 30) + 1 } }
+    };
+    memoryLayoutWentThrough("Store() under a guard above 2 GiB");
+}
+
+void reservedAllocatorOfIllFormedLayout()
+{
+    auto system = isoline::platform::SystemVirtualMemory {};
+    [[maybe_unused]] auto const allocator = isoline::runtime::ReservedMemoryAllocator {
+        system,
+        isoline::runtime::MemoryLayout { .reservationBytes = 0, .guardBytes = (uint64_t { 2 } << 30) + 1 }
+    };
+    memoryLayoutWentThrough("ReservedMemoryAllocator() under a guard above 2 GiB");
+}
+
+/// The system's address space, but every protect() refused: a commit the system refuses, and then refuses
+/// to undo.
+class RefusingProtection final: public isoline::platform::IVirtualMemory
+{
+  public:
+    [[nodiscard]] uint64_t pageSize() const noexcept override { return _system.pageSize(); }
+
+    [[nodiscard]] uint64_t allocationGranularity() const noexcept override
+    {
+        return _system.allocationGranularity();
+    }
+
+    [[nodiscard]] isoline::platform::DecommitKind decommitKind() const noexcept override
+    {
+        return _system.decommitKind();
+    }
+
+    [[nodiscard]] std::expected<isoline::platform::Region, isoline::platform::VirtualMemoryFailure> reserve(
+        uint64_t bytes) noexcept override
+    {
+        return _system.reserve(bytes);
+    }
+
+    [[nodiscard]] std::expected<void, isoline::platform::VirtualMemoryFailure> protect(
+        isoline::platform::Region /*region*/, isoline::platform::Protection /*protection*/) noexcept override
+    {
+        return std::unexpected { isoline::platform::VirtualMemoryFailure {
+            .error = isoline::platform::VirtualMemoryError::ProtectRefused, .systemCode = 12 } };
+    }
+
+    [[nodiscard]] std::expected<void, isoline::platform::VirtualMemoryFailure> release(
+        isoline::platform::Region region) noexcept override
+    {
+        return _system.release(region);
+    }
+
+  private:
+    isoline::platform::SystemVirtualMemory _system;
+};
+
+void reservedMemoryCommitNotUndone()
+{
+    auto refusing = RefusingProtection {};
+    auto allocator = isoline::runtime::ReservedMemoryAllocator {
+        refusing, isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 1 } << 20, .guardBytes = 0 }
+    };
+    [[maybe_unused]] auto const memory =
+        allocator.allocate(isoline::runtime::MemoryRequest { .type = onePageMemory32(),
+                                                             .initialBytes = uint64_t { 64 } << 10,
+                                                             .maximumBytes = uint64_t { 64 } << 10 });
+    memoryLayoutWentThrough("allocate() whose refused commit is not undone");
 }
 
 /// A case: its name on the command line, and what it calls.

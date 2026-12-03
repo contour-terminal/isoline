@@ -29,6 +29,7 @@
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
 #include <isoline/compiler/x86_64/testing/TableTarget.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 
 namespace
 {
@@ -236,6 +237,30 @@ std::vector<Example> examples()
         Example { .name = "a constant access",
                   .module = moduleOf(i32, i32, code({ i32Const(16), memoryAccess(0x28, 0, 0), { 0x1A } })),
                   .options = SelectionOptions { .optimization = Optimization::Passes } });
+    // Guard pages: a capped layout checks the index alone and clamps the access it dominates
+    // (checkMemoryIndex, clampAddress); Wasmtime's layout checks nothing (unguardedAddress).
+    auto capped = SelectionOptions { .optimization = Optimization::Passes };
+    capped.translation.guardLayout =
+        isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 1 } << 20,
+                                         .guardBytes = uint64_t { 32 } << 20 };
+    result.push_back(Example { .name = "a dominated access under a capped layout",
+                               .module = moduleOf(i32,
+                                                  i32,
+                                                  code({ localGet(2),
+                                                         memoryAccess(0x28, 0, 0),
+                                                         { 0x1A },
+                                                         localGet(2),
+                                                         memoryAccess(0x28, 0, 64),
+                                                         { 0x1A } })),
+                               .options = capped });
+    auto parity = SelectionOptions {};
+    parity.translation.guardLayout =
+        isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
+                                         .guardBytes = uint64_t { 32 } << 20 };
+    result.push_back(
+        Example { .name = "an access under Wasmtime's layout",
+                  .module = moduleOf(i32, i32, code({ localGet(2), memoryAccess(0x28, 0, 8), { 0x1A } })),
+                  .options = parity });
     // A loop's back edge polls its countdown; a Deterministic f32.add is canonicalized; memory 1's base and
     // bound come through the instance's views; an imported function is called through its dispatch row; and
     // an instruction a pass removed (left in place) selects nothing.
@@ -553,6 +578,25 @@ TEST_CASE("Selector.foldsSingleUseLoadOnlyAcrossAllowedEffects")
         auto const names = namesOf(*selected->function);
         INFO(joined(names));
         CHECK(std::ranges::contains(names, std::string_view { "Add32RM" }));
+    }
+    SECTION("a load that may fault (guard pages), a division between: a separate load")
+    {
+        // Explicitly checked, the same load folds across the division (above); under Wasmtime's layout the
+        // load is the access's only check, a trap site of its own, and stays where translation put it.
+        auto const divide = code({ localGet(0), localGet(2), { 0x6D, 0x1A } }); // i32.div_s, drop
+        auto options = SelectionOptions {};
+        options.translation.guardLayout =
+            isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
+                                             .guardBytes = uint64_t { 32 } << 20 };
+        auto const selected =
+            selectOf(moduleOf(i32, i32, code({ localGet(0), load, divide, add, { 0x1A } })), options);
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(selected->statistics.hitsOf(SelectionRowId::UnguardedAddress) == 1);
+        CHECK(selected->statistics.hitsOf(SelectionRowId::I32AddMemory) == 0);
+        CHECK(std::ranges::contains(names, std::string_view { "Mov32RM" }));
+        // The add takes the loaded register, however it is selected: never the load as its operand.
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { "Add32RM" }));
     }
     SECTION("a store between (WritesMemory): a separate load")
     {
@@ -1532,4 +1576,30 @@ TEST_CASE("Selector.emittersSpellTheirRows")
         CHECK(emissions[static_cast<std::size_t>(row.row)] == row.emitter);
         CHECK(isoline::compiler::x86_64::nameOf(row.row) == row.name);
     }
+}
+
+TEST_CASE("Selector.spectreRowsFollowStrategy")
+{
+    // The clamp follows the strategy: IndexOnly selects 0 with a cmov under SpectreGuard::Enabled and not
+    // under Disabled; Elided compares nothing, so it emits no cmov under either.
+    auto const i32 = isoline::binary::I32;
+    auto const body = code({ localGet(0), memoryAccess(0x28, 0, 8), { 0x1A } });
+    for (auto const spectre: { SpectreGuard::Enabled, SpectreGuard::Disabled })
+        for (auto const reservation: { uint64_t { 1 } << 20, uint64_t { 4 } << 30 })
+        {
+            INFO("spectre " << static_cast<int>(spectre) << " reservation " << reservation);
+            auto options = SelectionOptions { .spectre = spectre };
+            options.translation.guardLayout =
+                isoline::runtime::MemoryLayout { .reservationBytes = reservation,
+                                                 .guardBytes = uint64_t { 32 } << 20 };
+            auto const selected = selectOf(moduleOf(i32, i32, body), options);
+            auto const names = namesOf(*selected->function);
+            INFO(joined(names));
+            auto const elided = reservation == (uint64_t { 4 } << 30);
+            CHECK(selected->statistics.hitsOf(elided ? SelectionRowId::UnguardedAddress
+                                                     : SelectionRowId::CheckMemoryIndex)
+                  == 1);
+            CHECK(std::ranges::contains(names, std::string_view { "Cmovcc64RM" })
+                  == (!elided && spectre == SpectreGuard::Enabled));
+        }
 }

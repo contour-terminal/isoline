@@ -25,6 +25,7 @@
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/MachineVerifier.hpp>
@@ -127,7 +128,13 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
     auto target = X64Target::create(descriptionOf(options));
     REQUIRE(target.has_value());
     selected->target.emplace(std::move(*target));
-    auto const config = CompileConfig { descriptionOf(options), options.translation.mode, options.spectre };
+    auto const config =
+        CompileConfig { descriptionOf(options),
+                        options.translation.mode,
+                        options.spectre,
+                        {},
+                        options.translation.guardLayout ? BoundsMode::GuardPages : BoundsMode::Explicit,
+                        options.translation.guardLayout.value_or(runtime::MemoryLayout {}) };
     auto const cancellation = CompileCancellation {};
     auto const interruption = CancellationInterruption { cancellation };
     auto const& module = *selected->translated->module;
@@ -144,6 +151,7 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
                                                               : std::span<uint64_t const> {} };
     if (options.optimization == Optimization::Passes)
     {
+        auto const pageSizes = optimization::memoryPageSizeLog2sOf(module, selected->translated->memory);
         auto passContext =
             optimization::PassContext { .module = module,
                                         .config = config,
@@ -151,7 +159,8 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
                                         .memory = selected->translated->memory,
                                         .verification = optimization::Verification::AfterEachPass,
                                         .codeIndex = options.translation.codeIndex,
-                                        .memoryMinimumBytes = minimums };
+                                        .memoryMinimumBytes = minimums,
+                                        .memoryPageSizeLog2s = pageSizes };
         auto const optimized =
             optimization::runPasses(*selected->translated->function, passContext, optimization::PassTable);
         REQUIRE(optimized.has_value());
@@ -188,9 +197,20 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
     return selected;
 }
 
+/// What encodingOf() encoded: the rows in order, each with its offset, the fault sites recorded, the bytes,
+/// and the frame descriptions with their records (the last range still open: its functionBytes 0).
+struct Encoding
+{
+    std::pmr::vector<TraceEntry> trace;
+    std::vector<FaultSite> faultSites;
+    std::vector<uint8_t> bytes;
+    std::vector<FrameDescription> frames;
+    std::vector<UnwindRecord> unwindRecords;
+};
+
 /// @p selected's function allocated, encoded and resolved, two functions and the trap exit bound as labels.
-/// @return The rows it encoded to, in order.
-[[nodiscard]] inline std::pmr::vector<TraceEntry> encodedOf(Selected& selected)
+/// @return The rows it encoded to, in order, and its fault sites.
+[[nodiscard]] inline Encoding encodingOf(Selected& selected)
 {
     auto& memory = selected.translated->memory;
     auto& function = *selected.function;
@@ -213,7 +233,20 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
         buffer.bind(label);
     buffer.bind(labels.trapExit);
     REQUIRE(buffer.resolve().has_value());
-    return trace;
+    return Encoding { .trace = std::move(trace),
+                      .faultSites =
+                          std::vector<FaultSite>(buffer.faultSites().begin(), buffer.faultSites().end()),
+                      .bytes = std::vector<uint8_t>(buffer.bytes().begin(), buffer.bytes().end()),
+                      .frames = std::vector<FrameDescription>(buffer.frames().begin(), buffer.frames().end()),
+                      .unwindRecords = std::vector<UnwindRecord>(buffer.unwindRecords().begin(),
+                                                                 buffer.unwindRecords().end()) };
+}
+
+/// @p selected's function allocated, encoded and resolved (encodingOf()).
+/// @return The rows it encoded to, in order.
+[[nodiscard]] inline std::pmr::vector<TraceEntry> encodedOf(Selected& selected)
+{
+    return encodingOf(selected).trace;
 }
 
 /// The name of machine opcode @p opcode: its encoding row's, or its pseudo-instruction's.

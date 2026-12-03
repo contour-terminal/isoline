@@ -17,6 +17,7 @@
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/PollGate.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -35,9 +36,13 @@ struct CompiledExecutorConfig
     /// A configuration for code of @p mode.
     /// @param mode The mode of the code it runs.
     /// @param nativeStackBytes The native stack an outermost invocation is granted.
-    explicit CompiledExecutorConfig(runtime::ExecutionMode mode,
-                                    uint64_t nativeStackBytes = uint64_t { 1 } << 20) noexcept:
-        mode { mode }, nativeStackBytes { nativeStackBytes }
+    /// @param guardPageLayout The layout of the store it serves (runtime::Store::guardPageLayout()), which
+    ///        the guard-page code it runs must rely on; std::nullopt where the store checks explicitly.
+    explicit CompiledExecutorConfig(
+        runtime::ExecutionMode mode,
+        uint64_t nativeStackBytes = uint64_t { 1 } << 20,
+        std::optional<runtime::MemoryLayout> guardPageLayout = std::nullopt) noexcept:
+        mode { mode }, nativeStackBytes { nativeStackBytes }, guardPageLayout { guardPageLayout }
     {
     }
 
@@ -48,6 +53,10 @@ struct CompiledExecutorConfig
     /// The native stack an outermost invocation may take below its entry (P5 Decision "Native stack limit
     /// from the real stack"): 1 MiB unless the embedder grants another.
     uint64_t nativeStackBytes;
+    /// The layout of the store it serves: guard-page code it prepares an instance of must have been compiled
+    /// for exactly this layout (checked), and the store must have it (checked), so that every memory the code
+    /// reaches provides what the code relies on. Explicit code runs under any.
+    std::optional<runtime::MemoryLayout> guardPageLayout;
 };
 
 /// Why a CompiledExecutor could not be created.
@@ -80,13 +89,13 @@ enum class ExecutorError : uint8_t
 ///
 /// It serves one store: the first it prepares an instance in or invokes in (checked), and keeps that store's
 /// ExecutionState, ExecutorRecord and PollGate, shared by the invocations host functions nest
-/// (P5 Decision "Per-invocation state"). Each invocation saves {entryStackPointer, callDepthLeft, the stack
-/// values left at its entry, pending} on its own C++ frame and restores them on both ways out of the
-/// trampoline, so that a nested trap gives back the depth and stack its dropped frames held, and the outer
-/// invocation's trap exit finds its own entry stack pointer. Only the outermost invocation starts the depth
-/// count and sets the native stack limit, max(entry − grant, lowest + StubReserve); every entry, nested or
-/// not, first checks that the trampoline, its adapter's area and the stub reserve fit above that limit, and
-/// refuses the call with Trap{CallStackExhausted} before any poll when they do not
+/// (P5 Decision "Per-invocation state"). Each invocation saves {entryStackPointer, faultResume,
+/// callDepthLeft, the stack values left at its entry, pending} on its own C++ frame and restores them on both
+/// ways out of the trampoline, so that a nested trap gives back the depth and stack its dropped frames held,
+/// and the outer invocation's trap exit finds its own entry stack pointer. Only the outermost invocation
+/// starts the depth count and sets the native stack limit, max(entry − grant, lowest + StubReserve); every
+/// entry, nested or not, first checks that the trampoline, its adapter's area and the stub reserve fit above
+/// that limit, and refuses the call with Trap{CallStackExhausted} before any poll when they do not
 /// (Trap{StackBoundsUnavailable} when an outermost entry's thread does not report its stack bounds).
 ///
 /// The embedder's callbacks reached from generated code run on the stack it left: the poll observer

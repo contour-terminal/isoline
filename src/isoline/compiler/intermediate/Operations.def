@@ -184,9 +184,23 @@ ISOLINE_OPERATION(CanonicalizeNan, "canonicalize_nan", Float, SameAsOperand0, Pu
 // minimum in bytes, which every size the memory can have reaches (memories never shrink). It traps nowhere
 // and selects nothing: no index the guest chooses reaches it. The verifier holds it to the minimum it is
 // given (verify()), so no pass can claim more.
+// Guard pages (BoundsMode::GuardPages, runtime::BoundsStrategy) add three, each of a 32-bit memory of 64 KiB
+// pages only, whose offset + size the layout's guard holds: checkMemoryIndex(index, base, bound) traps unless
+// the zero-extended index is below bound, and returns base + index + offset, its index selected 0 under
+// misspeculation (base + offset, which the guard holds): an access past the end faults in the guard
+// (IndexOnly). clampAddress(index, base, guard) is a dominated checkMemoryIndex's replacement under
+// SpectreGuard::Enabled: base + index + offset with the clamped index of `guard`, the pointer of a dominating
+// checkMemoryIndex or clampAddress of the same memory and index, compared nowhere again, since that one
+// trapped already where the index was past the end. unguardedAddress(index, base) is base + index
+// + offset, checked nowhere: the layout's reservation and guard hold every index (Elided), or a dominating
+// checkMemoryIndex did under SpectreGuard::Disabled. An access through any of the three may fault
+// (GuardTable's FaultMode column), so no pass removes it or moves it past another effect.
 ISOLINE_OPERATION(CheckMemory, "check_memory", CheckMemory, Pointer, MayTrap, MemoryAccess)
 ISOLINE_OPERATION(GuardAddress, "guard_address", Pointer, Pointer, Pure, Offset)
 ISOLINE_OPERATION(InBoundsAddress, "in_bounds_address", Base, Pointer, Pure, MemoryAccess)
+ISOLINE_OPERATION(CheckMemoryIndex, "check_memory_index", CheckMemory, Pointer, MayTrap, MemoryAccess)
+ISOLINE_OPERATION(ClampAddress, "clamp_address", IndexBaseGuard, Pointer, Pure, MemoryAccess)
+ISOLINE_OPERATION(UnguardedAddress, "unguarded_address", IndexBase, Pointer, Pure, MemoryAccess)
 ISOLINE_OPERATION(Load, "load", Pointer, FromImmediate, ReadsMemory, Load)
 ISOLINE_OPERATION(Store, "store", Store, None, WritesMemory, StoreAccess)
 ISOLINE_OPERATION(MemoryBase, "memory_base", None, Pointer, ReadsContext, Memory)

@@ -253,7 +253,11 @@ namespace
                     return _store.function(value.address).typeId == _types.at(import.typeIndex);
                 case ExternKind::Table:
                     return tableMatches(_store.table(value.address), storeForm(import.table));
-                case ExternKind::Memory: return memoryMatches(_store.memory(value.address), import.memory);
+                case ExternKind::Memory:
+                    // Guard-page code relies on the guard and reach its own type requires of the memory,
+                    // which a memory handed in must provide as one the instance allocates does.
+                    return memoryMatches(_store.memory(value.address), import.memory)
+                           && _store.providesGuardPageLayout(value.address, import.memory);
                 case ExternKind::Global:
                     return globalMatches(_store.global(value.address), storeForm(import.global));
                 case ExternKind::Tag: break; // matched below the switch

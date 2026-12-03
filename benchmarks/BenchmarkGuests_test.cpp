@@ -34,17 +34,23 @@
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 
 using isoline::Feature;
 using isoline::FeatureSet;
 using isoline::api::EngineConfig;
 using isoline::api::testing::engineRows;
+using isoline::benchmarks::BoundsChecks;
+using isoline::benchmarks::BoundsTable;
 using isoline::benchmarks::GuestRow;
 using isoline::benchmarks::GuestRunError;
 using isoline::benchmarks::GuestRunRequest;
 using isoline::benchmarks::parseGuestLock;
 using isoline::benchmarks::runGuest;
+using isoline::benchmarks::RunOutcome;
 using isoline::benchmarks::usesSimd;
+using isoline::benchmarks::withBounds;
 
 namespace
 {
@@ -354,6 +360,115 @@ TEST_CASE("BenchmarkGuests.validateUnderContoursWamrFeatures", "[benchmark]")
             CHECK(loaded.has_value());
     }
     CHECK(simdGuests == 1);
+}
+
+TEST_CASE("BenchmarkGuests.checksumsAgreeUnderGuardPages", "[benchmark]")
+{
+    // Every guest the compiled engine compiles returns the same checksum under each guard-page row of
+    // BoundsTable as with explicit checks: the rows isoline-benchmark --bounds runs, on memories from the
+    // engine's own allocator, on a thread it prepared. Not where the build runs no guard pages
+    // (ThreadSanitizer) or has no compiled engine for the host.
+    auto const compiledGuard =
+        std::ranges::find_if(isoline::api::testing::engineRowsWithGuardPages(),
+                             [](auto const& row) { return row.guardPages.has_value(); });
+    if (compiledGuard == isoline::api::testing::engineRowsWithGuardPages().end())
+        SKIP("this build runs no guard pages, or has no compiled engine for the host");
+    auto const guest =
+        GENERATE(filter([](GuestRow const& row) { return !isJavaScriptGuest(row) && !usesSimd(row); },
+                        from_range(committedGuests())));
+    CAPTURE(guest.file);
+    auto const bytes = guestBytes(guest);
+    auto const clock = core::SteadyClock {};
+    auto const request = GuestRunRequest { .module = bytes, .iterations = ChecksumIterations };
+    auto const pageSize = isoline::platform::SystemVirtualMemory {}.pageSize();
+    auto const explicitly = runGuest(configOf(*compiledGuard), request, clock);
+    REQUIRE(explicitly.has_value());
+    for (auto const& bounds: BoundsTable)
+    {
+        if (bounds.checks != BoundsChecks::GuardPages)
+            continue;
+        CAPTURE(bounds.name);
+        auto const config = withBounds(
+            configOf(*compiledGuard), bounds, isoline::api::testing::sharedFaultHandler(), pageSize);
+        auto const outcome = runGuest(config, request, clock);
+        if (!outcome)
+            FAIL_CHECK(std::string { nameOf(outcome.error().error) } + ": " + outcome.error().detail);
+        REQUIRE(outcome.has_value());
+        CHECK(outcome->checksum == explicitly->checksum);
+    }
+}
+
+TEST_CASE("GuestRun.boundsRowsConfigureTheEngine", "[benchmark]")
+{
+    // --bounds explicit leaves the engine as it is; each guard row lays memories out as its published layout
+    // under its memory cap, which the stores are held to, and hands the fault handler on.
+    constexpr auto PageSize = uint64_t { 4096 };
+    auto const handler = std::shared_ptr<isoline::execution::FaultHandler> {};
+    REQUIRE(isoline::benchmarks::boundsNamed("explicit") == BoundsTable.data());
+    CHECK(isoline::benchmarks::boundsNamed("guard") == nullptr);
+    auto const explicitly = withBounds(EngineConfig {}, BoundsTable[0], handler, PageSize);
+    CHECK_FALSE(explicitly.guardPages.has_value());
+    CHECK(explicitly.store.maxMemoryBytes == isoline::runtime::StoreLimits {}.maxMemoryBytes);
+    auto const* const parity = isoline::benchmarks::boundsNamed("guard-parity");
+    REQUIRE(parity != nullptr);
+    auto const parityConfig = withBounds(EngineConfig {}, *parity, handler, PageSize);
+    REQUIRE(parityConfig.guardPages.has_value());
+    CHECK(parityConfig.guardPages->layout
+          == isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
+                                              .guardBytes = uint64_t { 32 } << 20 });
+    auto const* const capped = isoline::benchmarks::boundsNamed("guard-capped");
+    REQUIRE(capped != nullptr);
+    auto const cappedConfig = withBounds(EngineConfig {}, *capped, handler, PageSize);
+    REQUIRE(cappedConfig.guardPages.has_value());
+    CHECK(cappedConfig.guardPages->layout
+          == isoline::runtime::MemoryLayout { .reservationBytes = isoline::benchmarks::CappedMemoryBytes,
+                                              .guardBytes = uint64_t { 32 } << 20 });
+    CHECK(cappedConfig.store.maxMemoryBytes == isoline::benchmarks::CappedMemoryBytes);
+}
+
+TEST_CASE("GuestRun.firstFaultModuleTrapsOutOfBounds", "[benchmark]")
+{
+    // The first-fault row's module traps out of bounds on every engine, which a run asked for that trap
+    // reports as its outcome; a run asked for a checksum reports it as the call's failure. Under guard pages
+    // the access faults (the index in bounds, the offset past the end), and the fault becomes the same trap.
+    auto const clock = core::ManualClock {};
+    auto const pageSize = isoline::platform::SystemVirtualMemory {}.pageSize();
+    auto configs = std::vector<EngineConfig> {};
+    for (auto const& row: isoline::api::testing::engineRowsWithGuardPages())
+    {
+        if (!row.guardPages)
+        {
+            configs.push_back(configOf(row));
+            continue;
+        }
+        for (auto const& bounds: BoundsTable | std::views::drop(1))
+            configs.push_back(
+                withBounds(configOf(row), bounds, isoline::api::testing::sharedFaultHandler(), pageSize));
+    }
+    for (auto const& config: configs)
+    {
+        auto const engine = isoline::api::executionEngineName(config.engine);
+        CAPTURE(engine, config.guardPages.has_value());
+        auto const trapped = runGuest(config,
+                                      GuestRunRequest { .module = isoline::benchmarks::outOfBoundsModule(),
+                                                        .outcome = RunOutcome::TrapsOutOfBounds },
+                                      clock);
+        if (!trapped)
+            FAIL_CHECK(std::string { nameOf(trapped.error().error) } + ": " + trapped.error().detail);
+        CHECK(trapped.has_value());
+        auto const failed =
+            runGuest(config, GuestRunRequest { .module = isoline::benchmarks::outOfBoundsModule() }, clock);
+        REQUIRE_FALSE(failed.has_value());
+        CHECK(failed.error().error == GuestRunError::CallFailed);
+        CHECK(failed.error().detail == "trap: out of bounds memory access");
+    }
+    // A module that returns fails a run asked for the trap.
+    auto const returned =
+        runGuest(EngineConfig {},
+                 GuestRunRequest { .module = incrementModule(), .outcome = RunOutcome::TrapsOutOfBounds },
+                 clock);
+    REQUIRE_FALSE(returned.has_value());
+    CHECK(returned.error().detail == "run() returned where it should have trapped");
 }
 
 TEST_CASE("GuestRun.configuresAnEngineAsItsEmbedderWould", "[benchmark]")

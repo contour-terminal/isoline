@@ -50,7 +50,10 @@ the two runtimes it carries today — is the first milestone that proves the run
   execution steps, compile time and memory. A runaway guest can always be interrupted from another
   thread. Traps never escape as crashes, a guest can never exhaust the host's memory, executable memory is
   never writable at the same time, and cached compiled code is authenticated before it runs. Untrusted
-  input is decoded without recursion and with published bounds.
+  input is decoded without recursion and with published bounds. Bounds are checked explicitly by default;
+  guard pages are opt-in, behind a fault handler the embedder installs. Generated x86-64 code runs under
+  CET shadow stacks and Windows' Control Flow Guard, and macOS code under the hardened runtime
+  ([docs/platform.md](docs/platform.md), [docs/embedding.md](docs/embedding.md#bounds-checks-explicit-or-guard-pages)).
 - **Modern standards, nothing legacy.** WebAssembly 3.0 (minus garbage collection), the **component
   model** with async, and **100 % WASI 0.3** — and deliberately no WASI preview 1, no WASI 0.2, no
   superseded proposal drafts.
@@ -134,6 +137,9 @@ best engine the host has, defines a host function and calls the guest.
 | 1 (release-gating) | Linux x86-64 and arm64, macOS arm64, Windows x86-64 | compiler + interpreters |
 | 2 (tested in CI) | Windows arm64, macOS x86-64, FreeBSD x86-64 and arm64, s390x (emulated) | compiler where available, interpreters everywhere |
 | Everything else 64-bit | ppc64le, riscv64, s390x, … | interpreter |
+
+What each platform does for code memory, faults, the instruction cache, unwinding and shadow stacks is one
+row of `platform::PlatformTable` ([docs/platform.md](docs/platform.md)).
 
 ## Building
 

@@ -17,6 +17,18 @@
 // (b). Where any check of the window would trap, the widened one traps instead, at the same trap code, with
 // nothing observable between: the window holds no write and no other trap.
 //
+// Under guard pages both rules apply to the guards that rely on them (intermediate/Guards.hpp): rule (a) to
+// checkMemoryIndex and unguardedAddress, which become inBoundsAddress and so no longer fault; rule (b) to a
+// checkMemoryIndex that a dominating checkMemoryIndex of the same memory and index proved, whatever either's
+// offset (the index is compared alone, and every offset lies within the guard): it becomes clampAddress
+// under SpectreGuard::Enabled, its own offset on the dominating check's selected index (the index the
+// dominating pointer's select left, 0 where that check trapped), or unguardedAddress under Disabled. Where
+// the dominating one has the same offset too, and is at least as wide, the dominated one is removed and its
+// access takes the dominating pointer itself, which is the same address and the same select; so does an
+// unguardedAddress of a dominating one's memory, index and offset. One pointer for both accesses is what lets
+// store forwarding see that they read the same bytes. A checkMemory and a checkMemoryIndex never prove each
+// other: one covers bytes, the other an index.
+//
 // Rule (b)'s "no motion between" is intermediate/MemoryStretches.hpp's numbering, which the verifier holds
 // every use of a guarded pointer to as well: the dominator-tree walk keeps, per index value, every check of
 // the current stretch in scope that no earlier one covers, and a check reads the newest FactsReadPerIndex of
@@ -31,6 +43,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -71,6 +84,9 @@ namespace
         uint64_t offset = 0;        ///< Its static offset.
         uint64_t size = 0;          ///< Its width.
         uint32_t next = Unnumbered; ///< The fact of the same index it shadows; Unnumbered if none.
+        /// The check it is: checkMemory (bytes covered), checkMemoryIndex (the index below the bound, a
+        /// proved one's clampAddress included) or unguardedAddress (no proof; only its address is shared).
+        Operation check = Operation::CheckMemory;
     };
 
     /// What a block's walk changed, to undo when its subtree is done.
@@ -189,8 +205,8 @@ namespace
             {
                 if (auto stepped = _cancellation.step(1); !stepped)
                     return stepped;
-                if (_function.instruction(index).operation == Operation::CheckMemory)
-                    eliminate(index, stretch);
+                if (auto const row = intermediate::strategyGuardRowOf(_function.instruction(index).operation))
+                    (this->*EliminationRules[std::to_underlying(row->elimination)])(index, stretch);
                 stretch = intermediate::MemoryStretches::after(_function, index, stretch);
             }
             return {};
@@ -244,6 +260,120 @@ namespace
                           .size = size });
         }
 
+        /// Rule (a), else rule (b), to the checkMemoryIndex at @p index, made in @p stretch; records it as a
+        /// fact when it stays. A dominating checkMemoryIndex proves its index below the bound, which every
+        /// size the memory grows to keeps: its own address, clamped (clampAddress) or not (unguardedAddress).
+        void eliminateIndexCheck(uint32_t index, Stretch stretch)
+        {
+            if (proveByMinimum(index))
+                return;
+            auto const& instruction = _function.instruction(index);
+            auto const operands = _function.operands(instruction.operands);
+            auto const immediates = _function.immediates(instruction.immediates);
+            auto const checked = operands[0];
+            auto const memory = immediates[0];
+            if (shareAddress(index, stretch, Operation::CheckMemoryIndex))
+                return;
+            // Read before rewrite(), which may move the function's operand and immediate storage.
+            auto const fact = Fact { .memory = memory,
+                                     .stretch = stretch,
+                                     .address = _function.operands(instruction.results)[0],
+                                     .offset = immediates[1],
+                                     .size = immediates[2],
+                                     .check = Operation::CheckMemoryIndex };
+            if (auto const dominating = factOf(checked, memory, stretch, Operation::CheckMemoryIndex))
+            {
+                auto const own = std::array { immediates[0], immediates[1], immediates[2] };
+                // Under the Spectre guard it takes the dominating guard's selected index (clampAddress): no
+                // compare and no select of its own.
+                if (_context.config.spectre == SpectreGuard::Enabled)
+                    rewrite(index,
+                            Operation::ClampAddress,
+                            std::array { operands[0], operands[1], dominating->address },
+                            own);
+                else
+                    rewrite(index, Operation::UnguardedAddress, std::array { operands[0], operands[1] }, own);
+                _context.statistics.add(PassStatistic::IndexChecksProvedByDominator);
+            }
+            // Kept or proved, its pointer is base + index + offset, 0 under misspeculation where the index
+            // was past the end: what a later check of the same offset shares (shareAddress()).
+            record(checked, fact);
+        }
+
+        /// Rule (a), else the address of a dominating unguardedAddress of the same memory, index and offset,
+        /// for the guard at @p index (StrategyElimination::MinimumOnly); records it as a fact when it stays.
+        void proveMinimumOnly(uint32_t index, Stretch stretch)
+        {
+            if (proveByMinimum(index) || shareAddress(index, stretch, Operation::UnguardedAddress))
+                return;
+            auto const& instruction = _function.instruction(index);
+            auto const immediates = _function.immediates(instruction.immediates);
+            record(_function.operands(instruction.operands)[0],
+                   Fact { .memory = immediates[0],
+                          .stretch = stretch,
+                          .address = _function.operands(instruction.results)[0],
+                          .offset = immediates[1],
+                          .size = immediates[2],
+                          .check = Operation::UnguardedAddress });
+        }
+
+        /// Rule (b) for a guard-page guard at @p index whose pointer a dominating @p check of the same
+        /// memory, index and offset in @p stretch already computed: base + index + offset, and under
+        /// SpectreGuard::Enabled its select already leaves 0 wherever this one's would (the index was
+        /// compared with a bound no larger). The guard is removed, and its uses take that pointer. The
+        /// dominating one is at least as wide, as the verifier holds every use of a guarded pointer to its
+        /// guard's span.
+        /// @return Whether it was.
+        bool shareAddress(uint32_t index, Stretch stretch, Operation check)
+        {
+            auto const& instruction = _function.instruction(index);
+            auto const immediates = _function.immediates(instruction.immediates);
+            auto const shared = factAt(_function.operands(instruction.operands)[0],
+                                       immediates[0],
+                                       stretch,
+                                       check,
+                                       immediates[1],
+                                       immediates[2]);
+            if (!shared)
+                return false;
+            _substitution.replace(_function.operands(instruction.results)[0], shared->address);
+            _function.remove(index);
+            _context.statistics.add(PassStatistic::ChecksSharingDominatingAddress);
+            return true;
+        }
+
+        /// Per StrategyElimination, at its enumerator's index, the rule a guard of its rows is eliminated by.
+        static constexpr auto EliminationRules = std::to_array<void (Elimination::*)(uint32_t, Stretch)>({
+            &Elimination::eliminate,
+            &Elimination::eliminateIndexCheck,
+            &Elimination::proveMinimumOnly,
+        });
+        static_assert(
+            EliminationRules.size()
+                == std::size_t { std::to_underlying(intermediate::StrategyElimination::MinimumOnly) } + 1,
+            "EliminationRules holds one rule per StrategyElimination");
+
+        /// Rule (a) for a guard-page guard at @p index (checkMemoryIndex, unguardedAddress): a constant index
+        /// whose access ends within the memory's declared minimum becomes inBoundsAddress.
+        /// @return Whether it did.
+        bool proveByMinimum(uint32_t index)
+        {
+            auto const& instruction = _function.instruction(index);
+            auto const operands = _function.operands(instruction.operands);
+            auto const immediates = _function.immediates(instruction.immediates);
+            auto const memory = immediates[0];
+            auto const size = immediates[2];
+            auto const effective = provedByMinimum(operands[0], memory, immediates[1], size);
+            if (!effective)
+                return false;
+            rewrite(index,
+                    Operation::InBoundsAddress,
+                    std::array { operands[1] },
+                    std::array { memory, *effective, size });
+            _context.statistics.add(PassStatistic::ChecksProvedByMinimum);
+            return true;
+        }
+
         /// Rule (a): the offset of the access when @p checked is a constant and the access ends within the
         /// memory's declared minimum (intermediate::guardMemoryAccess() against it); none otherwise.
         [[nodiscard]] std::optional<uint64_t> provedByMinimum(ValueId checked,
@@ -261,9 +391,11 @@ namespace
                 _function.typeOf(checked), *bits, offset, size, minimums[static_cast<std::size_t>(memory)]);
         }
 
-        /// A fact of @p checked for @p memory in @p stretch that covers the access of @p offset and @p size,
-        /// the newest among the first FactsReadPerIndex, and how far into its address the access lies; the
-        /// facts of a stretch are always the newest, so the first of another stretch ends the search.
+        /// A checkMemory fact of @p checked for @p memory in @p stretch that covers the access of @p offset
+        /// and
+        /// @p size, the newest among the first FactsReadPerIndex, and how far into its address the access
+        /// lies; the facts of a stretch are always the newest, so the first of another stretch ends the
+        /// search.
         [[nodiscard]] std::optional<std::pair<Fact, uint64_t>> coveringFactOf(
             ValueId checked, uint64_t memory, Stretch stretch, uint64_t offset, uint64_t size) const noexcept
         {
@@ -273,9 +405,52 @@ namespace
                 if (position == Unnumbered || _facts[position].stretch != stretch)
                     return std::nullopt;
                 auto const& fact = _facts[position];
-                if (fact.memory == memory)
+                if (fact.memory == memory && fact.check == Operation::CheckMemory)
                     if (auto const delta = intermediate::guardCovers(fact.offset, fact.size, offset, size))
                         return std::pair { fact, *delta };
+                position = fact.next;
+            }
+            return std::nullopt;
+        }
+
+        /// The newest fact of @p checked for @p memory made by a @p check in @p stretch, among the first
+        /// FactsReadPerIndex; the facts of a stretch are always the newest, so the first of another stretch
+        /// ends the search.
+        [[nodiscard]] std::optional<Fact> factOf(ValueId checked,
+                                                 uint64_t memory,
+                                                 Stretch stretch,
+                                                 Operation check) const noexcept
+        {
+            auto position = _heads[std::to_underlying(checked)];
+            for ([[maybe_unused]] auto const read: std::views::iota(0U, FactsReadPerIndex))
+            {
+                if (position == Unnumbered || _facts[position].stretch != stretch)
+                    return std::nullopt;
+                if (_facts[position].memory == memory && _facts[position].check == check)
+                    return _facts[position];
+                position = _facts[position].next;
+            }
+            return std::nullopt;
+        }
+
+        /// The newest fact of @p checked for @p memory made by a @p check of @p offset and at least @p size
+        /// bytes in @p stretch, among the first FactsReadPerIndex, as factOf() reads them.
+        [[nodiscard]] std::optional<Fact> factAt(ValueId checked,
+                                                 uint64_t memory,
+                                                 Stretch stretch,
+                                                 Operation check,
+                                                 uint64_t offset,
+                                                 uint64_t size) const noexcept
+        {
+            auto position = _heads[std::to_underlying(checked)];
+            for ([[maybe_unused]] auto const read: std::views::iota(0U, FactsReadPerIndex))
+            {
+                if (position == Unnumbered || _facts[position].stretch != stretch)
+                    return std::nullopt;
+                auto const& fact = _facts[position];
+                if (fact.memory == memory && fact.check == check && fact.offset == offset
+                    && fact.size >= size)
+                    return fact;
                 position = fact.next;
             }
             return std::nullopt;
@@ -479,14 +654,15 @@ namespace
         CancellationPoll _cancellation;
     };
 
-    /// Whether a function has a checkMemory.
+    /// Whether a function has a guard the pass may remove (checkMemory, checkMemoryIndex, unguardedAddress).
     enum class MemoryChecks : uint8_t
     {
         None, ///< It has none: the pass has nothing to do.
         Some, ///< It has one at least.
     };
 
-    /// Whether @p function has a checkMemory, a step of the cancellation's poll per instruction looked at.
+    /// Whether @p function has a guard the pass may remove, a step of the cancellation's poll per instruction
+    /// looked at.
     /// @return It; or Cancelled.
     [[nodiscard]] std::expected<MemoryChecks, CompileError> memoryChecksOf(
         intermediate::Function const& function, PassContext const& context) noexcept
@@ -496,7 +672,7 @@ namespace
         {
             if (auto stepped = cancellation.step(1); !stepped)
                 return std::unexpected { stepped.error() };
-            if (function.instruction(index).operation == Operation::CheckMemory)
+            if (intermediate::strategyGuardRowOf(function.instruction(index).operation).has_value())
                 return MemoryChecks::Some;
         }
         return MemoryChecks::None;

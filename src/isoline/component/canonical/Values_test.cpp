@@ -1003,6 +1003,18 @@ TEST_CASE("Values.textForms")
                   b.scalar(std::bit_cast<uint32_t>(-std::numeric_limits<float>::infinity()));
               },
           .text = "(f32.const -inf)" },
+        { .type = types.primitive(ValueKind::F32),
+          .steps =
+              [](ValueBuilder& b) {
+                  b.scalar(std::bit_cast<uint32_t>(std::numeric_limits<float>::infinity()));
+              },
+          .text = "(f32.const inf)" },
+        { .type = types.primitive(ValueKind::F64),
+          .steps =
+              [](ValueBuilder& b) {
+                  b.scalar(std::bit_cast<uint64_t>(-std::numeric_limits<double>::infinity()));
+              },
+          .text = "(f64.const -inf)" },
         { .type = types.primitive(ValueKind::F64),
           .steps =
               [](ValueBuilder& b) {

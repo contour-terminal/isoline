@@ -194,6 +194,7 @@ Reported with `ISOLINE_ERROR_ENGINE_UNAVAILABLE`, `ISOLINE_ERROR_CPU_FEATURES_MI
 | 4 | `CodeMemoryRefused` |
 | 5 | `TargetRefused` |
 | 6 | `ProfilerUnavailable` |
+| 7 | `CodeRegistryFull` |
 
 <a id="details-decodeerrorcode"></a>
 ### Details: DecodeErrorCode
@@ -336,6 +337,7 @@ Reported with `ISOLINE_ERROR_THREAD_PREPARATION_UNAVAILABLE`.
 | Detail | Cause |
 |---|---|
 | 1 | `Unavailable` |
+| 2 | `AlternateStackRefused` |
 
 <a id="details-mismatchkind"></a>
 ### Details: MismatchKind

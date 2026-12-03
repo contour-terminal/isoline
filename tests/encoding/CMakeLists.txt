@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# The x86-64 encoding oracle's samples: every row of src/isoline/compiler/x86_64/Encodings.def, encoded and
+# The encoding oracle's samples. x86-64's: every row of src/isoline/compiler/x86_64/Encodings.def, encoded and
 # rendered as the text it is meant to be, one `hex<TAB>intended<TAB>row` line per sample.
 # scripts/check-encodings.py has llvm-mc disassemble the hex and compares its text with the intended one;
 # x86_64.golden is the cached copy of that agreement, which Encoder.matchesTheCachedAgreement checks offline.
@@ -9,6 +9,14 @@ add_executable(isoline_encoding_samples
     "${PROJECT_SOURCE_DIR}/src/isoline/compiler/x86_64/EncodingSamples.cpp")
 target_link_libraries(isoline_encoding_samples PRIVATE isoline::core)
 isoline_apply_target_policy(isoline_encoding_samples TEST)
+
+# The arm64 sequences Isoline carries encoded (compiler/machine/ShadowStack.hpp's GCS row), one line per
+# instruction word; arm64.golden is the cached agreement, which ShadowStack.gcsRowMatchesTheOracle checks offline.
+add_executable(isoline_arm64_samples
+    Arm64SamplesMain.cpp
+    "${PROJECT_SOURCE_DIR}/src/isoline/compiler/machine/ShadowStackSamples.cpp")
+target_link_libraries(isoline_arm64_samples PRIVATE isoline::core)
+isoline_apply_target_policy(isoline_arm64_samples TEST)
 
 # The oracle itself (label oracle, so `ctest -L oracle` runs it alone), registered wherever an llvm-mc is at
 # hand: -DISOLINE_LLVM_MC=<path>, or else the pinned one when scripts/fetch-tools.py has fetched it into its
@@ -47,6 +55,13 @@ if(isolineLlvmMc)
                      --llvm-mc "${isolineLlvmMc}"
                      --golden "${CMAKE_CURRENT_SOURCE_DIR}/x86_64.golden")
     set_tests_properties(encoding-oracle PROPERTIES LABELS oracle)
+    # arm64's encoded sequences, read by llvm-mc as aarch64 with FEAT_GCS.
+    add_test(NAME encoding-oracle-arm64
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-encodings.py"
+                     --samples "$<TARGET_FILE:isoline_arm64_samples>" --architecture arm64
+                     --llvm-mc "${isolineLlvmMc}"
+                     --golden "${CMAKE_CURRENT_SOURCE_DIR}/arm64.golden")
+    set_tests_properties(encoding-oracle-arm64 PROPERTIES LABELS oracle)
     # The disassembler on the same samples: what it reads in the encoder's bytes is what llvm-mc reads.
     add_test(NAME disassembler-oracle
              COMMAND ${CMAKE_COMMAND} "-DSAMPLES=$<TARGET_FILE:isoline_encoding_samples>"

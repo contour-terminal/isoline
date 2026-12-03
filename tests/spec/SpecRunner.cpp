@@ -83,13 +83,18 @@
 #include <isoline/component/validate/Validator.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/StackBounds.hpp>
+#include <isoline/execution/testing/SystemCodeMemory.hpp>
+#include <isoline/platform/FaultInterception.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -518,18 +523,23 @@ namespace
     class Runner
     {
       public:
-        /// A runner of @p options, whose store keeps @p limits and whose executor is @p executor, made for
+        /// A runner of @p options, whose store keeps @p limits, allocates its memories through @p allocator
+        /// and lays them out as @p config's code relies on, and whose executor is @p executor, made for
         /// @p config, which its components' engine is configured with too where it admits it
         /// (componentEngineConfig()).
         Runner(ScriptOptions const& options,
                isoline::api::EngineConfig config,
                runtime::StoreLimits const& limits,
-               std::unique_ptr<runtime::ICodeExecutor> executor):
+               std::unique_ptr<runtime::ICodeExecutor> executor,
+               std::unique_ptr<runtime::IMemoryAllocator> allocator):
             _options { options },
             _config { std::move(config) },
             _executor { std::move(executor) },
+            _allocator { std::move(allocator) },
             _store { limits,
-                     runtime::StoreServices { .allocator = _allocator,
+                     runtime::StoreServices { .allocator = *_allocator,
+                                              .guardPageLayout =
+                                                  isoline::api::engines::guardPageLayoutOf(_config),
                                               .dispatchRows = options.run.engine.row->dispatchRows } },
             _engine { componentEngineConfig(_config) },
             _loader { _engine },
@@ -1319,7 +1329,7 @@ namespace
         ScriptOptions _options;
         isoline::api::EngineConfig _config; ///< What the engine's code is made under.
         std::unique_ptr<runtime::ICodeExecutor> _executor;
-        runtime::HeapMemoryAllocator _allocator;
+        std::unique_ptr<runtime::IMemoryAllocator> _allocator; ///< The store's memories' allocator.
         runtime::Store _store;
         isoline::api::Engine _engine;
         component::api::EngineCoreModuleLoader _loader;
@@ -1646,10 +1656,28 @@ namespace
         return {};
     }
 
-    /// The engine configuration a run's code is made under: the command line's features, engine, dispatch and
-    /// mode, the running CPU's features, and in Deterministic mode a grant of the default store limits'
-    /// requiredNativeStack() (P5 R9), which the run's thread holds (runOnThread()).
-    [[nodiscard]] isoline::api::EngineConfig configOf(RunOptions const& options)
+    /// The memory cap the guard-capped run's layout reserves (runtime::LayoutRow::Capped): Contour's present
+    /// one, 32 MiB. Below 4 GiB, so that its code checks the index and leaves only the offset to the guard
+    /// (BoundsStrategy::IndexOnly), where Wasmtime parity's elides the check; the store keeps its default
+    /// caps.
+    constexpr auto CappedReservationBytes = uint64_t { 32 } << 20;
+
+    /// The layout of guard pages of the published row @p row for a run's default store limits.
+    [[nodiscard]] runtime::MemoryLayout layoutOf(runtime::LayoutRow row)
+    {
+        auto const pageSize = platform::SystemVirtualMemory {}.pageSize();
+        auto const maxMemoryBytes = row == runtime::LayoutRow::Capped
+                                        ? CappedReservationBytes
+                                        : runtime::StoreLimits {}.maxMemoryBytes;
+        return runtime::layoutOf(row, maxMemoryBytes, pageSize);
+    }
+
+    /// The engine configuration a run's code is made under: the command line's features, engine, dispatch,
+    /// mode and bounds (guard pages handled by @p faultHandler), the running CPU's features, and in
+    /// Deterministic mode a grant of the default store limits' requiredNativeStack() (P5 R9), which the run's
+    /// thread holds (runOnThread()).
+    [[nodiscard]] isoline::api::EngineConfig configOf(
+        RunOptions const& options, std::shared_ptr<execution::FaultHandler> faultHandler = nullptr)
     {
         auto config = isoline::api::EngineConfig {};
         config.features = options.features;
@@ -1657,10 +1685,54 @@ namespace
         config.dispatch = options.engine.dispatch;
         config.mode = options.engine.mode;
         config.cpuFeatures = execution::HostCpuFeatureProbe {}.features();
+        // The runner makes code through the engine's row itself (instantiateModule()), not through an
+        // api::Engine, whose constructor would build the system's code memory.
+        if (config.engine == runtime::ExecutionEngine::Compiled)
+            config.codeMemory = execution::testing::sharedSystemCodeMemory();
         if (auto const rule = execution::hostFrameRule();
             rule && options.engine.mode == runtime::ExecutionMode::Deterministic)
             config.nativeStackBytes = execution::requiredNativeStack(*rule, runtime::StoreLimits {});
+        if (options.engine.guardPages)
+            config.guardPages = isoline::api::GuardPageMode { .layout = layoutOf(*options.engine.guardPages),
+                                                              .faultHandler = std::move(faultHandler) };
         return config;
+    }
+
+    /// What a run's store needs beside its code in guard mode: the process's fault handler, the run's thread
+    /// prepared for faults (api::Engine::prepareThread()), and memories reserved with the layout
+    /// (api::Engine::defaultMemoryAllocator()); for explicit checks, the heap's memories alone.
+    struct BoundsResources
+    {
+        std::shared_ptr<execution::FaultHandler> faultHandler;      ///< Null for explicit checks.
+        std::optional<isoline::api::ThreadPreparation> preparation; ///< None for explicit checks.
+        std::unique_ptr<runtime::IMemoryAllocator> allocator;       ///< The store's memories' allocator.
+    };
+
+    /// The resources of @p options' bounds mode (BoundsResources).
+    /// @return They; or why the run cannot set them up.
+    [[nodiscard]] std::expected<BoundsResources, std::string> boundsResourcesOf(RunOptions const& options)
+    {
+        if (!options.engine.guardPages)
+            return BoundsResources { .faultHandler = nullptr,
+                                     .preparation = std::nullopt,
+                                     .allocator = std::make_unique<runtime::HeapMemoryAllocator>() };
+        auto installed = execution::FaultHandler::install(execution::FaultHandlerConfig {},
+                                                          platform::systemFaultInterception());
+        if (!installed)
+            return std::unexpected { std::format("the fault handler did not install (error {})",
+                                                 std::to_underlying(installed.error())) };
+        // An engine of the compiled language: what prepares the thread and lays out the memories depends on
+        // the bounds mode alone, and the run's own features may name one the compiler defers.
+        auto config = configOf(options, *installed);
+        config.features = compiler::compiledFeatures();
+        auto const engine = isoline::api::Engine { config };
+        auto preparation = engine.prepareThread();
+        if (!preparation)
+            return std::unexpected { std::format("the thread could not be prepared (error {})",
+                                                 std::to_underlying(preparation.error())) };
+        return BoundsResources { .faultHandler = std::move(*installed),
+                                 .preparation = std::move(*preparation),
+                                 .allocator = engine.defaultMemoryAllocator() };
     }
 
     /// Runs @p run on a thread with the stack the run's engine needs (EngineRow::threadStack()) and a MiB
@@ -1702,7 +1774,13 @@ namespace
             return script.error().status;
         }
 
-        auto config = configOf(options.run);
+        auto resources = boundsResourcesOf(options.run);
+        if (!resources)
+        {
+            std::cerr << std::format("isoline_spec_runner: {}\n", resources.error());
+            return 2;
+        }
+        auto config = configOf(options.run, resources->faultHandler);
         auto const limits = runtime::StoreLimits {};
         auto const bounds = execution::ThreadStackBounds {};
         auto executor = options.run.engine.row->executor(
@@ -1713,7 +1791,9 @@ namespace
                                      std::to_underlying(executor.error()));
             return 2;
         }
-        auto runner = Runner { options, std::move(config), limits, std::move(*executor) };
+        auto runner = Runner {
+            options, std::move(config), limits, std::move(*executor), std::move(resources->allocator)
+        };
         auto counts = std::array<std::size_t, 3> {};
         auto const location = scriptPath.string();
         for (auto const [ordinal, command]: core::views::enumerate(script->commands))
@@ -1865,7 +1945,7 @@ namespace
         auto text = std::string {
             "usage: isoline_spec_runner <directory> <expected skips> --features <wasm2|wasm3|all>[,-feature…]"
             " [--engine <reference|interpreter|compiled>] [--dispatch <switch|threaded|tailcall>]"
-            " [--mode <production|deterministic>]"
+            " [--mode <production|deterministic>] [--bounds <explicit|guard-parity|guard-capped>]"
         };
         for (auto const& option: Options)
             text += std::format(" [{} {}]", option.flag, option.usage);

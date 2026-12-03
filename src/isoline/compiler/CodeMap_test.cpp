@@ -20,6 +20,7 @@
 #include <isoline/compiler/CodeMap.hpp>
 #include <isoline/compiler/CompiledCode.hpp>
 #include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/CountingArena.hpp>
@@ -34,6 +35,7 @@ using isoline::compiler::DumpFormat;
 using isoline::compiler::DumpInput;
 using isoline::compiler::findFunction;
 using isoline::compiler::functionNamesOf;
+using isoline::compiler::machine::OperatingSystemAbi;
 
 namespace
 {
@@ -56,12 +58,13 @@ struct Compiled
     std::vector<NameAssoc> names;
 };
 
-/// @p wat compiled for this host's x86-64 ABI, with its names.
-[[nodiscard]] Compiled compiledOf(std::string_view wat)
+/// @p wat compiled for x86-64 under @p abi (the same on every host: a map does not run its code), with its
+/// names.
+[[nodiscard]] Compiled compiledOf(std::string_view wat, OperatingSystemAbi abi = OperatingSystemAbi::SystemV)
 {
     auto const module = isoline::execution::testing::moduleOf(wat);
-    auto const config =
-        isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Production, {});
+    auto config = isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Production, {});
+    config.target.abi = abi;
     auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
     REQUIRE(target.has_value());
     auto arena = isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
@@ -117,6 +120,41 @@ TEST_CASE("CodeMap.coversTheCodeInOrder")
     CHECK(map[4].offset == code.trampolineOffset);
     CHECK(map[5].offset == code.trapExitOffset);
     CHECK(code.trapExitOffset > code.trampolineOffset);
+}
+
+TEST_CASE("CodeMap.endsWithTheUnwindTableWhereTheAbiHasOne")
+{
+    // Windows: the unwind table and the pad that aligns it follow the last adapter, as data. A System V
+    // module has none, and its last adapter ends the code (CodeMap.coversTheCodeInOrder).
+    auto const [code, names] = compiledOf(Named, OperatingSystemAbi::Windows);
+    REQUIRE(code.unwindTableBytes > 0);
+    auto const map = codeMapOf(code, names);
+    REQUIRE(map.size() == 10);
+    auto const& table = map.back();
+    CHECK(table.kind == CodeRegionKind::UnwindTable);
+    CHECK(table.name == "unwind table");
+    CHECK(table.functionIndex == std::nullopt);
+    CHECK(table.offset == map[8].offset + map[8].size); // right after the last adapter
+    CHECK(table.offset <= code.unwindTableOffset);
+    CHECK(code.unwindTableOffset - table.offset < 16); // at most the alignment's pad before the table
+    CHECK(table.offset + table.size == code.code.size());
+    CHECK(code.unwindTableOffset + code.unwindTableBytes == code.code.size());
+    // Its bytes are data: the dump decodes none of them, and a profiler names none.
+    CHECK(isoline::compiler::contentOf(table.kind) == isoline::compiler::CodeRegionContent::Data);
+    auto const selection = std::span { &table, 1 };
+    auto const text = isoline::compiler::dumpText(
+        DumpFormat::Assembly, DumpInput { .code = code, .map = map, .selection = selection });
+    REQUIRE(text.has_value());
+    INFO(*text);
+    auto lines = std::vector<std::string_view> {};
+    for (auto const line: std::views::split(std::string_view { *text }, '\n'))
+        if (!line.empty())
+            lines.emplace_back(line.begin(), line.end());
+    REQUIRE(lines.size() > 1);
+    CHECK(lines.front().starts_with("unwind table (unwind table, "));
+    CHECK(std::ranges::all_of(lines | std::views::drop(1), [](std::string_view line) {
+        return line.contains(" .long ") || line.contains(" .byte ");
+    }));
 }
 
 TEST_CASE("CodeMap.namesFromTheNameSection")
@@ -205,6 +243,13 @@ TEST_CASE("CodeMap.jumpTablesAreData")
     CHECK(table.offset + table.size <= map[3].offset + map[3].size);
     // A module without a br_table has none.
     CHECK(compiledOf("(module (func (result i32) (i32.const 1)))").code.dataRanges.empty());
+    // Under Windows the unwind table is data too: one more range, which its own region spans exactly.
+    auto const [windows, windowsNames] = compiledOf(Named, OperatingSystemAbi::Windows);
+    auto const windowsMap = codeMapOf(windows, windowsNames);
+    REQUIRE(windows.dataRanges.size() == 2);
+    CHECK(windows.dataRanges.front().size == table.size);
+    CHECK(windows.dataRanges.back().offset == windowsMap.back().offset);
+    CHECK(windows.dataRanges.back().size == windowsMap.back().size);
 }
 
 TEST_CASE("CodeDump.mapTextListsEveryRegion")

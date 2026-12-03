@@ -21,9 +21,11 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/binary/Types.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/MemoryStretches.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 
 namespace isoline::compiler::intermediate
 {
@@ -129,11 +131,13 @@ namespace
       public:
         Verification(Function const& function,
                      std::span<uint64_t const> memoryMinimumBytes,
+                     std::span<uint8_t const> memoryPageSizeLog2s,
                      IInterruption const* interruption):
             _function { function },
             _interruption { interruption },
             _poll { interruption },
             _memoryMinimumBytes { memoryMinimumBytes },
+            _memoryPageSizeLog2s { memoryPageSizeLog2s },
             _definitions(function.valueCount(), Definition {}, &function.memory()),
             _isListed(function.instructionCount(), false, &function.memory()),
             _spans(function.valueCount(), GuardSpan {}, &function.memory()),
@@ -379,6 +383,8 @@ namespace
         [[nodiscard]] std::expected<void, VerifierErrorCode> checkGuard(Instruction const& instruction) const
         {
             auto const row = guardRowOf(instruction.operation);
+            if (row && row->faultMode == FaultMode::MayFault)
+                return checkFaultingGuard(instruction, *row);
             if (!row || row->bound != GuardBound::MemoryMinimum)
                 return {};
             auto const memory = immediateOf(instruction, ImmediateField::Memory).value_or(0);
@@ -386,6 +392,44 @@ namespace
             auto const size = immediateOf(instruction, ImmediateField::Span).value_or(0);
             if (memory >= _memoryMinimumBytes.size()
                 || !liesWithin(offset, size, _memoryMinimumBytes[memory]))
+                return std::unexpected { VerifierErrorCode::UnguardedAddress };
+            return {};
+        }
+
+        /// A guard whose access faults in the guard pages (GuardRow::faultMode MayFault) guards a 32-bit
+        /// memory of 64 KiB pages by its I32 index (a memory whose page size the verifier was not given
+        /// admits none), and its offset + span lies within the largest guard a layout has
+        /// (runtime::MaximumGuardBytes), so every folded offset fits a signed 32-bit displacement. One whose
+        /// index a dominating guard selected (IndexSelect::Dominating) names a guard that selects one, of its
+        /// own memory and index.
+        [[nodiscard]] std::expected<void, VerifierErrorCode> checkFaultingGuard(
+            Instruction const& instruction, GuardRow const& row) const
+        {
+            auto const operands = _function.operands(instruction.operands);
+            auto const offset = immediateOf(instruction, ImmediateField::Offset).value_or(0);
+            auto const span = immediateOf(instruction, ImmediateField::Span).value_or(0);
+            auto const memory = immediateOf(instruction, ImmediateField::Memory).value_or(0);
+            // checkOperands() ran first: the instruction has its row's operands, the index among them.
+            if (_function.typeOf(operands[row.indexOperand]) != Type::I32
+                || !liesWithin(offset, span, runtime::MaximumGuardBytes)
+                || memory >= _memoryPageSizeLog2s.size()
+                || _memoryPageSizeLog2s[memory] != binary::DefaultPageSizeLog2)
+                return std::unexpected { VerifierErrorCode::UnguardedAddress };
+            if (row.select != IndexSelect::Dominating)
+                return {};
+            // Its index is a dominating guard's, compared and selected there (clampAddress): a guard that
+            // selects an index, of the same memory and the same index. Its definition dominates this use, so
+            // that guard compared first, and trapped where the index was past the end. Operands are checked
+            // in block order, so a dominating guard in a later block may not have its row's operands yet.
+            auto const& dominating = _definitions[std::to_underlying(operands[DominatingGuardOperand])];
+            auto const dominatingRow = guardRowOf(dominating.operation);
+            if (!dominatingRow || dominatingRow->select == IndexSelect::None)
+                return std::unexpected { VerifierErrorCode::UnguardedAddress };
+            auto const dominatingOperands =
+                _function.operands(_function.instruction(dominating.instruction).operands);
+            if (dominatingOperands.size() <= dominatingRow->indexOperand
+                || dominatingOperands[dominatingRow->indexOperand] != operands[row.indexOperand]
+                || fixedImmediateOf(dominating.instruction, ImmediateField::Memory) != memory)
                 return std::unexpected { VerifierErrorCode::UnguardedAddress };
             return {};
         }
@@ -400,7 +444,13 @@ namespace
                 return {};
             auto const unguarded = std::unexpected { VerifierErrorCode::UnguardedAddress };
             auto const span = guardSpanOf(_function.operands(instruction.operands)[use->operand]);
-            if (!span || rootGuardOf(_function.instruction(span->root).operation) != use->guard)
+            auto const rootOperation =
+                span ? _function.instruction(span->root).operation : Operation::Removed;
+            if (!span || rootGuardOf(rootOperation) != use->guard)
+                return unguarded;
+            // A pointer the guard pages guard reaches a load or a store only (FaultingRoot).
+            if (guardRowOf(rootOperation)->faultMode == FaultMode::MayFault
+                && use->faultingRoot == FaultingRoot::Refused)
                 return unguarded;
             if (auto const field = scopeFieldOf(use->scope))
             {
@@ -765,7 +815,7 @@ namespace
                 auto const& instruction = _function.instruction(index);
                 if (instruction.operation == Operation::Removed)
                     continue;
-                switch (countdownRuleOf(instruction.operation))
+                switch (countdownRuleAt(instruction))
                 {
                     case CountdownRule::Neutral: break;
                     case CountdownRule::TrapSite:
@@ -812,6 +862,26 @@ namespace
                 }
             }
             return state;
+        }
+
+        /// The countdown rule of @p instruction: its operation's, except that an access through a pointer the
+        /// guard pages guard (GuardRow::faultMode MayFault) is a trap site: it may fault, and the fault
+        /// handler reads the countdown where its site records it (FaultSite::stepCountdown), the register of
+        /// the one named to the block's trap sites (trapCountdown), or the execution state where none is
+        /// named.
+        [[nodiscard]] CountdownRule countdownRuleAt(Instruction const& instruction) const noexcept
+        {
+            if (auto const use = guardedUseOf(instruction.operation);
+                use && use->faultingRoot == FaultingRoot::Admitted)
+            {
+                // The rows were checked before the countdown: the access has its operands, and each operand
+                // a definition (a block parameter's is Removed, no guard's).
+                auto const address = _function.operands(instruction.operands)[use->operand];
+                if (auto const row = guardRowOf(_definitions[std::to_underlying(address)].operation);
+                    row && row->faultMode == FaultMode::MayFault)
+                    return CountdownRule::TrapSite;
+            }
+            return countdownRuleOf(instruction.operation);
         }
 
         /// What @p exit knows of the live countdown on the edge to @p target: its values, and each of the
@@ -1060,6 +1130,7 @@ namespace
         /// changes nothing a phase checks).
         mutable InterruptionPoll _poll;
         std::span<uint64_t const> _memoryMinimumBytes; ///< Per memory, its declared minimum in bytes.
+        std::span<uint8_t const> _memoryPageSizeLog2s; ///< Per memory, its page size's log2.
         std::pmr::vector<Definition> _definitions;
         std::pmr::vector<bool> _isListed;
         /// Per value, where its guardAddress chain leads, worked out once by guardSpanOf(): what keeps the
@@ -1087,14 +1158,29 @@ std::expected<void, VerifierError> verify(Function const& function)
 std::expected<void, VerifierError> verify(Function const& function,
                                           std::span<uint64_t const> memoryMinimumBytes)
 {
-    return Verification { function, memoryMinimumBytes, nullptr }.run();
+    return verify(function, memoryMinimumBytes, std::span<uint8_t const> {});
+}
+
+std::expected<void, VerifierError> verify(Function const& function,
+                                          std::span<uint64_t const> memoryMinimumBytes,
+                                          std::span<uint8_t const> memoryPageSizeLog2s)
+{
+    return Verification { function, memoryMinimumBytes, memoryPageSizeLog2s, nullptr }.run();
 }
 
 std::expected<WalkControl, VerifierError> verify(Function const& function,
                                                  std::span<uint64_t const> memoryMinimumBytes,
                                                  IInterruption const& interruption)
 {
-    auto verification = Verification { function, memoryMinimumBytes, &interruption };
+    return verify(function, memoryMinimumBytes, {}, interruption);
+}
+
+std::expected<WalkControl, VerifierError> verify(Function const& function,
+                                                 std::span<uint64_t const> memoryMinimumBytes,
+                                                 std::span<uint8_t const> memoryPageSizeLog2s,
+                                                 IInterruption const& interruption)
+{
+    auto verification = Verification { function, memoryMinimumBytes, memoryPageSizeLog2s, &interruption };
     return verification.run().transform([&] { return verification.control(); });
 }
 

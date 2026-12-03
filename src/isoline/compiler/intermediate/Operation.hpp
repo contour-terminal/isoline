@@ -174,25 +174,29 @@ enum class OperandTail : uint8_t
 /// The operand lists of Operations.def's Operands column: the rows of OperandSignatureTable, in order.
 enum class OperandSignature : uint8_t
 {
-    None,              ///< No operands.
-    I32,               ///< One I32.
-    I64,               ///< One I64.
-    F32,               ///< One F32.
-    F64,               ///< One F64.
-    Ref,               ///< One Ref.
-    Pointer,           ///< One Pointer.
-    Integer,           ///< One I32 or I64.
-    Float,             ///< One F32 or F64.
-    Any,               ///< One value of any type.
-    Wasm,              ///< One WebAssembly value: a numeric type or Ref.
-    I32I32,            ///< Two I32.
-    I64I64,            ///< Two I64.
-    F32F32,            ///< Two F32.
-    F64F64,            ///< Two F64.
-    Select,            ///< Two values of one type, then an I32 condition.
-    Store,             ///< A Pointer, then the value stored.
-    StoreReference,    ///< A Pointer, then the Ref stored.
-    CheckMemory,       ///< The index (I32 or I64), the memory's base (Pointer) and bound (I64).
+    None,           ///< No operands.
+    I32,            ///< One I32.
+    I64,            ///< One I64.
+    F32,            ///< One F32.
+    F64,            ///< One F64.
+    Ref,            ///< One Ref.
+    Pointer,        ///< One Pointer.
+    Integer,        ///< One I32 or I64.
+    Float,          ///< One F32 or F64.
+    Any,            ///< One value of any type.
+    Wasm,           ///< One WebAssembly value: a numeric type or Ref.
+    I32I32,         ///< Two I32.
+    I64I64,         ///< Two I64.
+    F32F32,         ///< Two F32.
+    F64F64,         ///< Two F64.
+    Select,         ///< Two values of one type, then an I32 condition.
+    Store,          ///< A Pointer, then the value stored.
+    StoreReference, ///< A Pointer, then the Ref stored.
+    CheckMemory,    ///< The index (I32 or I64), the memory's base (Pointer) and bound (I64).
+    IndexBase,      ///< The index (I32 or I64), then the memory's base (Pointer).
+    /// The index (I32 or I64), the memory's base (Pointer), then the pointer of the dominating guard whose
+    /// clamped index it takes (clampAddress).
+    IndexBaseGuard,
     Base,              ///< A memory's base (Pointer): an address no guard returned, which no access takes.
     ConditionIndex,    ///< An I32 condition, then an index (I32 or I64): a trap's subject.
     RefIndex,          ///< A Ref, then an index (I32 or I64): a trap's subject.
@@ -248,6 +252,12 @@ inline constexpr auto OperandSignatureTable = std::to_array<OperandSignatureRow>
       .count = 2 },
     { .signature = OperandSignature::CheckMemory,
       .types = { OperandType::Integer, OperandType::Pointer, OperandType::I64 },
+      .count = 3 },
+    { .signature = OperandSignature::IndexBase,
+      .types = { OperandType::Integer, OperandType::Pointer },
+      .count = 2 },
+    { .signature = OperandSignature::IndexBaseGuard,
+      .types = { OperandType::Integer, OperandType::Pointer, OperandType::Pointer },
       .count = 3 },
     { .signature = OperandSignature::Base, .types = { OperandType::Pointer }, .count = 1 },
     { .signature = OperandSignature::ConditionIndex,
@@ -450,17 +460,19 @@ inline constexpr auto ImmediateFieldTable = std::to_array<ImmediateFieldRow>({
 /// The immediate layouts of Operations.def's ImmediateSchema column: the rows of ImmediateSchemaTable.
 enum class ImmediateSchema : uint8_t
 {
-    None,         ///< No immediates.
-    Value,        ///< {value}: a constant.
-    Heap,         ///< {heap}: ref.null.
-    Function,     ///< {function}: ref.func, call, call_import.
-    Memory,       ///< {memory}: memoryBase, memoryBound.
-    MemoryAccess, ///< {memory, offset, span}: checkMemory, inBoundsAddress.
-    Load,         ///< {memory, size, extension, type}: load, whose result is a numeric type.
-    StoreAccess,  ///< {memory, size}: store, of its value's width or narrower.
-    Offset,       ///< {offset}: guardAddress.
-    TableCheck,   ///< {table, trap}: checkTable.
-    Table,        ///< {table}: tableSize.
+    None,     ///< No immediates.
+    Value,    ///< {value}: a constant.
+    Heap,     ///< {heap}: ref.null.
+    Function, ///< {function}: ref.func, call, call_import.
+    Memory,   ///< {memory}: memoryBase, memoryBound.
+    /// {memory, offset, span}: checkMemory, checkMemoryIndex, clampAddress, unguardedAddress,
+    /// inBoundsAddress.
+    MemoryAccess,
+    Load,        ///< {memory, size, extension, type}: load, whose result is a numeric type.
+    StoreAccess, ///< {memory, size}: store, of its value's width or narrower.
+    Offset,      ///< {offset}: guardAddress.
+    TableCheck,  ///< {table, trap}: checkTable.
+    Table,       ///< {table}: tableSize.
     /// {table, kind_offset, heap_kind_offset, heap_type_index_offset, address_offset}: loadTableElement and
     /// storeTableElement, which read and write a table element's fields one by one at these offsets.
     TableElement,

@@ -32,7 +32,9 @@ if(ISOLINE_TESTING)
     add_executable(isoline_benchmark_test BenchmarkGuests_test.cpp)
     target_link_libraries(isoline_benchmark_test PRIVATE isoline_benchmarks Catch2::Catch2WithMain)
     # The committed guests and their lock, read from the source tree.
-    target_compile_definitions(isoline_benchmark_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+    # testing/EngineRows.hpp's guard-page row follows the build's rule (cmake/IsolineOptions.cmake).
+    target_compile_definitions(isoline_benchmark_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+                                                              ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
     isoline_apply_target_policy(isoline_benchmark_test TEST)
     math(EXPR isolineBenchmarkTimeout "600 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
     add_test(NAME isoline_benchmark_test COMMAND isoline_benchmark_test "~[javascript]")

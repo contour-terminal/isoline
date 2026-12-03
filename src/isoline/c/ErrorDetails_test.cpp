@@ -230,6 +230,7 @@ TEST_CASE("ErrorDetails.PrepareErrorIsPinned", "[c-api]")
                 api::LastPrepareError,
                 std::to_array<Pinned<api::PrepareError>>({
                     { 1, api::PrepareError::Unavailable },
+                    { 2, api::PrepareError::AlternateStackRefused },
                 }));
 }
 
@@ -245,6 +246,7 @@ TEST_CASE("ErrorDetails.EngineUnavailableReasonIsPinned", "[c-api]")
                     { 4, api::EngineUnavailableReason::CodeMemoryRefused },
                     { 5, api::EngineUnavailableReason::TargetRefused },
                     { 6, api::EngineUnavailableReason::ProfilerUnavailable },
+                    { 7, api::EngineUnavailableReason::CodeRegistryFull },
                 }));
     checkPinned(ISOLINE_ERROR_CPU_FEATURES_MISSING,
                 api::LastEngineUnavailableReason,
@@ -255,6 +257,7 @@ TEST_CASE("ErrorDetails.EngineUnavailableReasonIsPinned", "[c-api]")
                     { 4, api::EngineUnavailableReason::CodeMemoryRefused },
                     { 5, api::EngineUnavailableReason::TargetRefused },
                     { 6, api::EngineUnavailableReason::ProfilerUnavailable },
+                    { 7, api::EngineUnavailableReason::CodeRegistryFull },
                 }));
 }
 

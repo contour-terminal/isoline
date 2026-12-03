@@ -29,8 +29,10 @@ namespace isoline::runtime
 /// enumerator here and a row there.
 enum class LinkErrorCode : uint8_t
 {
-    UnknownImport,          ///< No external value was supplied for it.
-    IncompatibleImportType, ///< The value supplied is of another kind, or its type does not match.
+    UnknownImport, ///< No external value was supplied for it.
+    /// The value supplied is of another kind, or its type does not match; or it is a memory without the
+    /// guard and reach guard-page code relies on under the store's layout (Store::providesGuardPageLayout()).
+    IncompatibleImportType,
 };
 
 /// The last LinkErrorCode enumerator; it must name whichever enumerator is listed last above.

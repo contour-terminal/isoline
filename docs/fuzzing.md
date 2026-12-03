@@ -108,10 +108,13 @@ reads the others.
   ```
 
   The differential target needs no seeds: any bytes generate a module.
-- `isoline-fuzz-module <input> <directory>` writes the module a differential input generates, as
-  `<directory>/<seed>.wasm`. That is the form of `tests/differential/regressions/`, which
-  `isoline-differential-replay <module> <seed>` replays and `CorpusReplay.everyRegressionAgrees` keeps
-  checking. It never overwrites a file.
+- `isoline-fuzz-module <input> <directory> [deterministic|production [explicit|guard-pages]]` writes the
+  module a differential input generates in the lane for the engine set (the guard-page target's:
+  `guard-pages`), as `<directory>/<seed>.wasm`. That is the form of `tests/differential/regressions/`, which
+  `isoline-differential-replay <module> <seed>` replays (`--engines guard-pages` for a guard-page finding,
+  within the limits the fuzzer ran it with) and `CorpusReplay.everyRegressionAgrees` keeps checking. It never
+  overwrites a file. Minimize a finding with `tests/fuzz/shrink-predicate.py` (its docstring has the command
+  line; `ISOLINE_ENGINES=guard-pages` for a guard-page finding).
 
 `out/` is never committed. Use this layout:
 
@@ -414,11 +417,43 @@ Every finding becomes a committed input and a unit test in the task that owns th
   `CorpusReplay.everyRegressionAgrees` keeps checking on every engine.
 - The unit test that pins the fix goes with the code it fixes.
 
+## Guard pages
+
+`isoline_differential_guard_fuzzer` is the differential target built with `ISOLINE_FUZZ_GUARD_PAGES`
+(`DifferentialFuzzer.cpp`). It runs `everyEngineWithGuardPages()` (`DifferentialRunner.hpp`): every engine,
+and the compiled engine on guard pages (spec §7) on each `MemoryLayoutTable` row, its code registered with
+the process's fault handler, which the target installs at initialization. Its modules are generated with
+`AccessEdges::Biased` (`ModuleGenerator.hpp`): half the addresses an edge seed (the last in-bounds index, one
+straddling the end, the end, the top of the address space, an i32 wrapped from an i64 whose upper word is not
+zero), a quarter of the static offsets the guard's (guard − size, guard), so that the faults and the explicit
+checks the layout leaves are both reached. `AccessEdges::Rare`, every other target's, generates what it did
+before (`ModuleGenerator.rareEdgesGenerateAsBefore`), so the committed inputs keep their modules.
+
+It runs without a sanitizer (P7 Decision "Sanitizers coexist by mode"): CMake builds it only where
+`ISOLINE_SANITIZE` is empty, in `clang-fuzz` and in the replay builds, and libFuzzer runs it with
+`-handle_segv=0 -handle_bus=0`, so that its own handler leaves the guests' faults to Isoline's, which chains
+every other fault to the default action, a crash libFuzzer reports as one. It writes no crash file for it,
+though: a fault Isoline's handler chains kills the process outside libFuzzer's handler. So, with
+`ISOLINE_FUZZ_LAST_INPUT=<file>` set, the differential targets write each input there before running it, and
+CI's smoke job uploads `out/fuzz/differential-guard*` (the lanes' corpora and logs) and every
+`out/fuzz/*-last-input` when it fails: the input that killed the lane is its last input. Installing a handler
+over libFuzzer's instead is ruled out (P7 Decision "Sanitizers coexist by mode"). Its unit cases run apart
+(`[guardpages]`, never under ThreadSanitizer, under AddressSanitizer with `allow_user_segv_handler=1`).
+
+```sh
+cmake --preset clang-fuzz && cmake --build --preset clang-fuzz --target isoline_differential_guard_fuzzer
+mkdir -p out/fuzz/differential-guard
+ISOLINE_FUZZ_LANE=deterministic out/clang-fuzz/tests/fuzz/isoline_differential_guard_fuzzer \
+    -handle_segv=0 -handle_bus=0 -max_total_time=300 -rss_limit_mb=2048 -timeout=10 -max_len=8192 \
+    out/fuzz/differential-guard tests/fuzz/regressions/differential
+```
+
 ## CI
 
 The `linux-clang-fuzz-smoke` job (`.github/workflows/build.yml`) builds `clang-fuzz-asan` on every push. It
 writes the generated seeds, adds the spec suite's binaries to the load seeds, and runs each target and active
-lane for five minutes side by side. The runs start from the committed inputs, the seeds and, for the text
+lane for five minutes side by side, and the guard-page target in each lane under `clang-fuzz`; it then
+replays what the guard-page lanes grew under `clang-release`. The runs start from the committed inputs, the seeds and, for the text
 target, `tests/differential/edges`. A finding fails the job, and its files and logs are uploaded as the
 `fuzz-findings` artifact: download it, and triage as above. The job's run table holds each target's
 `-max_len` (8192 for the differential target, 262144 for load and text), the same values as each target's

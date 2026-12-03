@@ -105,6 +105,71 @@ generated frames lie between a trap and its trampoline. **P7 owns** what that ju
 CET shadow-stack correctness (`incssp` over the generated frames the exit leaves), unwind information for
 generated code, and control-flow-guard registration of the entry points.
 
+## Guard-page mode (P7)
+
+**Strategies and the index clamp.** Each memory access takes the strategy `runtime::StrategyTable`
+decides for its memory's type, the engine's layout and the access (`docs/platform.md`, "Bounds strategies and
+layouts"): `Explicit` (the check and clamp of explicit mode), `IndexOnly` or `Elided`. `IndexOnly` compares the
+zero-extended index alone against the bound (the offset and size lie within the guard) and, under the Spectre
+guard, clamps **the index**, not the address: a copy of its own (`mov`), `cmp`, `jae` to the trap, `cmovae`
+from the function's constant 0, and the access reads `[base + index + offset]`. A misspeculated access thus
+reads `base + offset`, which the guard holds (`StrategyRule::BeyondTheGuard`): it never leaves the reservation
+and its guard, as explicit mode's `MemoryClamp::Index` never leaves the declared minimum
+(`Lowering.indexOnlyClampsTheIndex`). This replaced the whole-address clamp (owner decision, 2026-12-02), whose
+`lea` cost an instruction per checked access and whose "0, never a guest-chosen low address" argument does not
+arise with the base still added; the safety bar, nothing outside the sandbox's reservation and guard, is the
+same. `Elided` emits no check: the 32-bit index is zero-extended and folded with the offset into the access's
+addressing mode, `[base + index + offset]`, and the reservation plus the guard covers every such address;
+so does `IndexOnly` without the Spectre guard, which has no select. A dominated index check becomes
+`clampAddress(index, base, dominating)`: its own offset on the dominating check's clamped index, no
+instruction of its own (the verifier holds `dominating` to a guard that selects an index, of the same memory
+and index: `Verifier.clampAddressTakesTheIndexOfASelectingGuard`). A guard of the very memory, index and
+offset a dominating guard took shares that guard's pointer, which lets store forwarding see one address
+(`BoundsChecks.guardPageAccessesOfOneOffsetShareTheirAddress`).
+An index check closes a window of explicit checks.
+
+**Fault sites.** Every access left to the guard (`FaultMode::MayFault`) records a `FaultSite` (20 bytes: the
+code offset of the instruction carrying the memory operand, the memory, the trap, and where the step
+countdown is at that instruction). **The countdown stays in a register:** translation names the live
+countdown to a faulting access as it does to an explicit check's trap path (`trapCountdown`; the verifier holds
+the access to `CountdownRule::TrapSite`, stored or named), and the selector puts the named countdown into the
+access's memory operand (`machine::MemoryOperand::countdown`), a phantom use beside its base and index. Liveness
+carries the countdown to every fault site, the allocator gives it a register there (reloading it where it was
+spilled, never a store), the assignment checker holds that register to the countdown's value, and the encoder
+records it (`FaultSiteLocationKind::Register`, `machine::memoryAccessFault()`). Where none is named, the
+execution state holds the live countdown (after a call, or at entry) and the site says `ExecutionState`. No
+site uses `FrameSlot`: that would need the allocator to leave a spilled countdown in its slot for a memory
+operand (`AllowsMemory`), which it does not do yet. The sites are sorted by
+offset and registered with the fault handler, which writes the countdown back to `ExecutionState` and the
+trap into `pending`, and resumes at the trampoline's return site (`ExecutionState::faultResume`), which takes
+the trap exit. A function's code cap grows by `artifactBytesPerMemoryAccess` per access for the sites it may
+record.
+
+**The fold-rule column.** The selector folds a load into its user's memory operand only across what the
+load's `FaultMode` row of `machine::FoldRuleTable` lists. A load that cannot fault passes `Pure` and `MayTrap`
+instructions; a load that may fault is a trap site of its own and passes only `Pure` ones: moved past a trap
+it would report the wrong trap, past a write it would leave the write undone at its fault
+(`FaultSites.faultingLoadsFoldOnlyAcrossPure`).
+
+**Frame descriptions.** Every function, adapter, out-of-line slow path and the trampoline records one
+`compiler::FrameDescription` and its `UnwindRecord`s in prologue order (`CodeBuffer::recordFrame`,
+`recordUnwind`). One x86-64 prologue shape serves every ABI: `push rbp; mov rbp, rsp`, the callee-saved
+pushes, one `sub rsp`, and canonical `lea rsp, [rbp - k]; pop …; ret` epilogues, so that Windows can describe
+every frame. A frame is a code range, not a function: an out-of-line slow path is a range of its own. Windows
+targets encode the descriptions as unwind tables in the code buffer, sealed and registered with the code;
+POSIX registers none, since every walker there follows the frame-pointer chain.
+
+**Shadow-stack rows.** The trampoline saves the shadow-stack pointer into its own frame's lowest slot and the
+trap exit pops back to it (`machine::ShadowStackTable`, `docs/platform.md`, "Shadow stacks and landing pads").
+Every address reached indirectly starts with `endbr64`; a `br_table` jumps with `notrack jmp`.
+
+**Cross-plan notes for P5.** P7 extends P5's files: (a) the phantom countdown operand touches the operand
+pools, the selector, the encoder and `AssignmentChecker`; (b) the trampoline and trap-exit bytes change in
+explicit mode too (the shadow-stack save and unwind, `endbr64`, the canonical epilogues), which moved P5's
+shape tests and `benchmarks/baseline-instructions.json`; (c) Control Flow Guard needs 16-byte-aligned call
+targets, so the trampoline offset is padded in every mode. The `IndexOnly` clamp follows P5's Spectre
+Decision and never contradicts it.
+
 ## Exception roots (P5b's obligation)
 
 P3's contract has every local and operand of every active frame a root of the exception sweep. Compiled code
@@ -294,7 +359,7 @@ sweeps stop each phase at every question it asks, one run per question, over sha
 its walks. A phase's sorts are counting sorts by their keys (`compiler::countingSort()`), polled like any walk, so
 no sort of millions runs unpolled. `Hostile.cancelsALargeFunctionPromptly` (release only, `ctest -L perf`)
 compiles a function of 600'000 blocks, one of `i32.load`s at `CompileLimits::maxFunctionInstructions` (1'999'996
-loads) and one of 12.6 M live-in entries (2'048 values across the 6'150 blocks of 2'048 `if`s), and cancels
+loads) and one of 12.6 M live-in entries (2'048 values across the 6'146 blocks of 2'048 `if`s), and cancels
 each from another thread at each eighth of its compile's time. Its work stops at the first poll that sees the
 cancellation (`CompileCancellation::hasStopped()`, which tells compute that allocates nothing from the
 unwinding), within 100 ms in every case; the 600'000 blocks and the live-ins also return `Cancelled` within

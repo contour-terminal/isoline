@@ -19,6 +19,7 @@
 #include <expected>
 #include <iterator>
 #include <memory>
+#include <new>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -43,12 +44,22 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/execution/CodeMemory.hpp>
+#include <isoline/execution/PlatformCodeMemory.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
 #include <isoline/interpreter/Lowering.hpp>
 #include <isoline/interpreter/testing/Engines.hpp>
 #include <isoline/interpreter/testing/HostileModules.hpp>
+#include <isoline/platform/ControlFlowGuard.hpp>
+#include <isoline/platform/HardwareCapabilities.hpp>
+#include <isoline/platform/InstructionCache.hpp>
+#include <isoline/platform/JitMemory.hpp>
+#include <isoline/platform/Platform.hpp>
+#include <isoline/platform/ThisPlatform.hpp>
+#include <isoline/platform/UnwindRegistration.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
@@ -1004,4 +1015,119 @@ TEST_CASE("TypeMatching.diagonalChainsLinearMemory")
     auto const single = peakOf(10'000);
     auto const twice = peakOf(20'000);
     CHECK(twice * 10 <= single * 22);
+}
+
+namespace
+{
+
+/// Address space that maps nothing and never allocates: one granule of the process's, handed out by
+/// reserve(), with a count of the reservations not released yet.
+class CountingVirtualMemory final: public isoline::platform::IVirtualMemory
+{
+  public:
+    static constexpr auto Granule = uint64_t { 4096 };
+
+    [[nodiscard]] uint64_t pageSize() const noexcept override { return Granule; }
+    [[nodiscard]] uint64_t allocationGranularity() const noexcept override { return Granule; }
+    [[nodiscard]] isoline::platform::DecommitKind decommitKind() const noexcept override
+    {
+        return isoline::platform::ThisPlatform.decommit;
+    }
+
+    [[nodiscard]] std::expected<isoline::platform::Region, isoline::platform::VirtualMemoryFailure> reserve(
+        uint64_t bytes) noexcept override
+    {
+        ++outstanding;
+        return isoline::platform::Region { .base = _pages->bytes.data(), .bytes = bytes };
+    }
+
+    [[nodiscard]] std::expected<void, isoline::platform::VirtualMemoryFailure> protect(
+        isoline::platform::Region /*region*/, isoline::platform::Protection /*protection*/) noexcept override
+    {
+        return {};
+    }
+
+    [[nodiscard]] std::expected<void, isoline::platform::VirtualMemoryFailure> release(
+        isoline::platform::Region /*region*/) noexcept override
+    {
+        --outstanding;
+        return {};
+    }
+
+    int outstanding = 0; ///< Reservations not released yet.
+
+  private:
+    /// One granule, aligned to it: on the heap, so that its alignment pads no object (MSVC's C4324).
+    struct Pages
+    {
+        alignas(Granule) std::array<std::byte, Granule> bytes {}; ///< The granule.
+    };
+
+    std::unique_ptr<Pages> _pages = std::make_unique<Pages>();
+};
+
+/// An instruction cache with nothing to synchronize.
+class CoherentInstructionCache final: public isoline::platform::IInstructionCache
+{
+  public:
+    [[nodiscard]] std::expected<void, isoline::platform::InstructionCacheFailure> synchronize(
+        std::span<std::byte const> /*code*/) noexcept override
+    {
+        return {};
+    }
+
+    void synchronizeThisThread() noexcept override {}
+};
+
+} // namespace
+
+TEST_CASE("MemoryBounds.sealLeavesNothingMappedWhenTheHostRefusesMemory", "[host-memory]")
+{
+    // Every budget from nothing up to what one seal needs: a seal either succeeds, or throws the host's
+    // refusal with nothing left mapped, since the pages' owner exists before the pages do.
+    auto virtualMemory = CountingVirtualMemory {};
+    auto jitMemory = isoline::platform::SystemJitMemory {};
+    auto instructionCache = CoherentInstructionCache {};
+    auto const hardware = isoline::platform::NoHardwareCapabilities {};
+    auto controlFlowGuard = isoline::platform::NoControlFlowGuard {};
+    auto unwindRegistration = isoline::platform::NoUnwindRegistration {};
+    auto memory = isoline::execution::PlatformCodeMemory::create(
+        isoline::platform::PlatformRow { .codeMemory =
+                                             isoline::platform::CodeMemoryKind::ReserveWriteThenExecute },
+        isoline::execution::CodeMemoryServices { .virtualMemory = virtualMemory,
+                                                 .jitMemory = jitMemory,
+                                                 .instructionCache = instructionCache,
+                                                 .hardware = hardware,
+                                                 .controlFlowGuard = controlFlowGuard,
+                                                 .unwindRegistration = unwindRegistration });
+    REQUIRE(memory.has_value());
+    constexpr auto Code = std::array<std::byte, 32> {};
+    auto refusals = 0;
+    auto sealedWithin = std::optional<std::size_t> {};
+    for (auto const budget: std::views::iota(std::size_t { 0 }, std::size_t { 512 }))
+    {
+        auto refused = false;
+        {
+            auto const limit = AllocationLimit { budget };
+            try
+            {
+                auto const sealed = (*memory)->seal(isoline::execution::SealRequest { .code = Code });
+                REQUIRE(sealed.has_value());
+            }
+            catch (std::bad_alloc const&)
+            {
+                refused = true;
+            }
+        }
+        CAPTURE(budget);
+        CHECK(virtualMemory.outstanding == 0);
+        if (!refused)
+        {
+            sealedWithin = budget;
+            break;
+        }
+        ++refusals;
+    }
+    CHECK(refusals > 0);
+    CHECK(sealedWithin.has_value());
 }

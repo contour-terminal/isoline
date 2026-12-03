@@ -7,6 +7,9 @@
 #include <vector>
 
 #include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/FaultSite.hpp>
+#include <isoline/compiler/FrameDescription.hpp>
+#include <isoline/compiler/IndirectTargets.hpp>
 
 namespace isoline::compiler
 {
@@ -33,9 +36,10 @@ struct CodeRange
 /// It holds no pointer and no absolute address: the code is position independent (calls within it are
 /// rel32, jump tables RIP-relative, runtime addresses come through ExecutionState and InstanceContext), so
 /// the same bytes run wherever they are sealed, and P8 serializes the struct as it is. Its layout, in code
-/// order: a pad no entry lies in, every function of the code section, the entry trampoline with its trap
-/// exit, then one entry adapter per function. Equal input and configuration give an equal CompiledCode, byte
-/// for byte (Compiler.isDeterministic).
+/// order: a pad no entry lies in, every function of the code section, a pad to CallTargetAlignment, the entry
+/// trampoline with its trap exit, then one entry adapter per function; for a Windows target, a pad to 4 and
+/// the unwind table (unwindTableOffset). Equal input and configuration give an equal CompiledCode, byte for
+/// byte (Compiler.isDeterministic).
 struct CompiledCode
 {
     CompileConfig config; ///< How it was compiled: its target, mode, guard and caps.
@@ -45,8 +49,11 @@ struct CompiledCode
     std::vector<uint32_t> functionOffsets; ///< Per code index, its function's offset into code.
     std::vector<uint32_t> adapterOffsets;  ///< Per code index, its entry adapter's offset into code.
     uint32_t trampolineOffset = 0;         ///< The entry trampoline's offset into code.
-    uint32_t trapExitOffset = 0;           ///< The trap exit's offset into code, within the trampoline.
-    std::vector<uint64_t> frameCosts;      ///< Per code index, its frame's cost in stack values (charged).
+    /// The trampoline's trap exit's offset into code, within the trampoline: where every trap site jumps, and
+    /// where a fault at one of faultSites leaves from, past the return site it resumes at
+    /// (ExecutionState::faultResume, execution::FaultHandler).
+    uint32_t trapExitOffset = 0;
+    std::vector<uint64_t> frameCosts; ///< Per code index, its frame's cost in stack values (charged).
     /// Per imported function, in import order, the host-call scratch cells a call of it takes:
     /// max(params, results), the RawValue cells a CallHost of it marshals through
     /// (ExecutionState::hostScratch).
@@ -58,6 +65,29 @@ struct CompiledCode
     /// The runs of code that are data, not instructions (the jump tables), in offset order: what a
     /// disassembler of it skips (CodeMap.hpp).
     std::vector<CodeRange> dataRanges;
+    /// Every instruction whose memory operand may fault in a guard page (BoundsMode::GuardPages), sorted by
+    /// codeOffset, unique, offsets into code: where the fault handler turns a fault into the site's trap.
+    /// Empty in explicit mode.
+    std::vector<FaultSite> faultSites;
+    /// The code's frame descriptions, which are code ranges, not one per function: one per range of code that
+    /// unwinds alike, in code order. Each function takes two, its own and then its pre-frame range (what runs
+    /// before its frame is built: the FunctionEntry poll's slow path and the exits from before the pushes;
+    /// the pad before the trampoline lies at its end); then the trampoline's and one per adapter. Sorted,
+    /// disjoint and none empty, they cover the code exactly, from LeadingPadBytes to the end of the last
+    /// adapter (the start of the unwind table's pad): no byte between is in none (FrameDescription_test).
+    std::vector<FrameDescription> frames;
+    /// The prologue records of every frame, frame by frame (FrameDescription::firstRecord).
+    std::vector<UnwindRecord> unwindRecords;
+    /// The offsets into code that host code calls indirectly: the trampoline's only, each a multiple of
+    /// CallTargetAlignment. Under Windows Control Flow Guard, the only valid call targets.
+    std::vector<uint32_t> callTargets;
+    /// Where in code the Windows unwind table lies (encodeWindowsUnwindInfo()): RUNTIME_FUNCTIONs, then
+    /// their unwind blobs, registered when the code is sealed; 0 with unwindTableBytes 0 for none (POSIX).
+    uint32_t unwindTableOffset = 0;
+    uint32_t unwindTableBytes = 0; ///< The unwind table's bytes; 0 for none.
+    /// Which landing pads the code carries at its indirect branch targets, which sealing may enforce
+    /// (execution::SealRequest::branchTargets): none until P6's arm64 rows emit BTI pads.
+    BranchTargetEnforcement branchTargets = BranchTargetEnforcement::None;
 
     /// Whether both are the same code with the same metadata.
     [[nodiscard]] bool operator==(CompiledCode const&) const = default;
@@ -76,10 +106,12 @@ class ICodeSealer
     ICodeSealer& operator=(ICodeSealer&&) = delete;
     virtual ~ICodeSealer() = default;
 
-    /// Seals @p code, a module's whole code; an implementation keeps its outcome, which the compile does not
-    /// read (a sealing failure is the engine's, not a compile error).
+    /// Seals @p code, a module's whole code, as @p compiled describes it (its call targets, landing pads and
+    /// unwind table); an implementation keeps its outcome, which the compile does not read (a sealing failure
+    /// is the engine's, not a compile error).
     /// @param code The code, valid for the call only.
-    virtual void seal(std::span<std::byte const> code) = 0;
+    /// @param compiled Its metadata; its code is empty.
+    virtual void seal(std::span<std::byte const> code, CompiledCode const& compiled) = 0;
 };
 
 } // namespace isoline::compiler

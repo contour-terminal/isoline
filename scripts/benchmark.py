@@ -29,7 +29,9 @@ guest has no WAMR column. The JavaScript guests (QuickJS running Splay, Richards
 are information only, run where --guests names them (`--guests javascript`), and counted by cachegrind (GUEST_GROUPS).
 The engine bars are a table too (ENGINE_BARS, decided by BAR_RULES): the compiled engine's floor, its shootout
 geomean over the fast interpreter's at or below 1.00, and the Wasmtime bar, P4's rule over Wasmtime (the owner's
-ruling, Task 19); both block.
+ruling, Task 19); both block. Guard pages (P7) are held to explicit checks, each published layout's shootout
+geomean at or below 1.00 (blocking), and to Wasmtime with the same layout (published; P9 makes the capped one
+Contour's gate). `faults` times the first fault of a process, from the call to its trap returned: a cold row.
 
 Every C and C++ build of the runners takes the one flag table (FLAG_TABLE), recorded in benchmark.json with
 the compilers' versions; `build` configures the trees with it.
@@ -43,6 +45,8 @@ Usage: python3 -I scripts/benchmark.py build [--jobs N] [--pace-scheduler HOST:P
                                            [--json out/benchmark.json]
        python3 -I scripts/benchmark.py calls [--runners a,b,...] [--invocations 100000] [--rounds 10] [--core 2]
                                              [--no-aa] [--tree BUILD=DIR ...] [--json out/benchmark.json]
+       python3 -I scripts/benchmark.py faults [--runners a,b,...] [--rounds 30] [--core 2] [--tree BUILD=DIR ...]
+                                              [--json out/benchmark.json]
        python3 -I scripts/benchmark.py combine LANE.json... [--json out/benchmark-combined.json]
        python3 -I scripts/benchmark.py instructions (--update | --compare) [--tree BUILD=DIR ...]
        python3 -I scripts/benchmark.py merge BASE.json RERUN.json... [--json out/benchmark.json]
@@ -290,6 +294,13 @@ RUNNERS = (
     # The compiled engine, given the host CPU's features as an embedder would (isoline-benchmark probes them). It
     # compiles no SIMD before P5b, so it has no SIMD cell.
     Runner("isoline-compiled", "isoline", "clang", ("--engine", "compiled"), ("engine",), False),
+    # The compiled engine on guard pages (P7), one row per published layout (isoline-benchmark --bounds, which
+    # GuestRun.hpp's BoundsTable names): Wasmtime parity's 4 GiB reservation, every check elided, and the capped
+    # layout's 32 MiB (Contour's memory cap), the index checked and the offset left to the 32 MiB guard.
+    Runner("isoline-compiled-guard-parity", "isoline", "clang", ("--engine", "compiled", "--bounds", "guard-parity"),
+           ("engine",), False),
+    Runner("isoline-compiled-guard-capped", "isoline", "clang", ("--engine", "compiled", "--bounds", "guard-capped"),
+           ("engine",), False),
     Runner("wamr-contour", "wamr", "clang", ("contour",), ("baseline",), False),
     Runner("wamr-contour-msvc", "wamr", "msvc", ("contour",), ("baseline",), False),
     Runner("wamr-classic", "wamr", "clang", ("classic",), ("information",), False),
@@ -303,6 +314,14 @@ RUNNERS = (
     # page. Guard mode is P7's comparison.
     Runner("wasmtime", "wasmtime", "", ("-W", "timeout=86400s", "-O", "memory-reservation=0", "-O",
                                         "memory-guard-size=0"), ("baseline",), True),
+    # Wasmtime in its default signals-based mode with each guard row's layout: its defaults on 64-bit hosts
+    # (4 GiB reserved, a 32 MiB guard), named so that the row does not move with them; and the capped layout,
+    # 32 MiB reserved and nothing more for growth, the same guard. The guard rows' denominators.
+    Runner("wasmtime-guard-parity", "wasmtime", "", ("-W", "timeout=86400s", "-O", "memory-reservation=4294967296",
+                                                     "-O", "memory-guard-size=33554432"), ("baseline",), False),
+    Runner("wasmtime-guard-capped", "wasmtime", "", ("-W", "timeout=86400s", "-O", "memory-reservation=33554432",
+                                                     "-O", "memory-guard-size=33554432", "-O",
+                                                     "memory-reservation-for-growth=0"), ("baseline",), False),
 )
 
 
@@ -310,7 +329,8 @@ RUNNERS = (
 class EngineBar:
     """One bar an engine row is held to over another row, on the shootout guests: its name in reports, the row
     held and the row it is over, its rule (a key of BAR_RULES: how the guests' ratios decide it), its limit, and
-    its role (blocking: the merge gate reads it, as it reads every blocking row; published: reported only)."""
+    its role (blocking: the merge gate reads it, as it reads every blocking row; published: reported only), and
+    the follow-up a published bar's miss is recorded with (never an exit status)."""
     name: str
     runner: str
     against: str
@@ -318,6 +338,7 @@ class EngineBar:
     limit: float
     role: str
     title: str
+    followUp: str = ""
 
 
 # The engine bars. Adding a bar is adding a row. The floor (P5's plan): the compiled engine is at least as fast as
@@ -327,6 +348,18 @@ class EngineBar:
 ENGINE_BARS = (
     EngineBar("floor", "isoline-compiled", "isoline-interpreter-tailcall", "geomean", 1.00, "blocking", "Floor"),
     EngineBar("wasmtime", "isoline-compiled", "wasmtime", "cells", 1.00, "blocking", "Wasmtime bar"),
+    # P7's plan (Task 19): guard pages are never slower than explicit checks, on each layout, over the shootout
+    # geomean; a miss blocks. Over Wasmtime with the same layout the bars are published; P9 makes the capped one
+    # Contour's gate, so a miss is recorded with that follow-up.
+    EngineBar("guard-parity", "isoline-compiled-guard-parity", "isoline-compiled", "geomean", 1.00, "blocking",
+              "Guard parity over explicit"),
+    EngineBar("guard-capped", "isoline-compiled-guard-capped", "isoline-compiled", "geomean", 1.00, "blocking",
+              "Guard capped over explicit"),
+    EngineBar("wasmtime-guard-parity", "isoline-compiled-guard-parity", "wasmtime-guard-parity", "cells", 1.00,
+              "published", "Wasmtime guard-parity bar"),
+    EngineBar("wasmtime-guard-capped", "isoline-compiled-guard-capped", "wasmtime-guard-capped", "cells", 1.00,
+              "published", "Wasmtime guard-capped bar",
+              followUp="P9 makes this bar Contour's gate: the guard-capped engine is to be tuned until it is met"),
 )
 
 # The runner every table's ratios are over: Contour's WAMR, which ships.
@@ -356,7 +389,8 @@ EXIT_REPEAT = 3
 EXIT_INCOMPLETE = 4
 # The guest the host→guest call round trip runs, at 0 iterations: run(0) does its setup alone.
 CALLS_GUEST = "micro-loop.wasm"
-# The iterations every guest runs under callgrind, and the spread of its instruction count allowed.
+# The iterations a guest runs under callgrind where no counter of the runners compared asks for more
+# (guestIterations()), and the spread of its instruction count allowed.
 INSTRUCTION_ITERATIONS = 1
 INSTRUCTION_TOLERANCE = 0.01
 # The runner kinds callgrind counts: Isoline's engines, WAMR's interpreters and Wasmtime (its compiler on the
@@ -369,6 +403,12 @@ SINGLE_CALL_KINDS = ("wasmtime",)
 # count of the round trip itself, so that a cost every call pays (a 64 KiB memset once did) fails --compare.
 CALL_INSTRUCTION_ROW = "host-to-guest-call"
 CALL_INSTRUCTION_INVOCATIONS = 1000
+# The runners the first-fault row times (isoline-benchmark --measure first-fault, a process per sample): the
+# compiled engine's explicit checks, which trap without a fault, and each guard row, whose access faults in its
+# guard and is turned into the trap by the fault handler.
+FIRST_FAULT_RUNNERS = ("isoline-compiled", "isoline-compiled-guard-parity", "isoline-compiled-guard-capped")
+# The interleaved rounds of the first-fault row: a cold sample per runner and round.
+FIRST_FAULT_ROUNDS = 30
 # Runners of those kinds callgrind cannot run, and why.
 INSTRUCTION_EXCLUDED = {
     "wamr-default": "its hardware bounds checks catch SIGSEGV, which valgrind's own handler does not pass on",
@@ -763,7 +803,8 @@ def barVerdict(kernels, runners, minimum=BAR_MINIMUM_SHOOTOUT_GUESTS):
             continue
         row = summaryOf(cellsOver(kernels, ratios, bar.runner, bar.against, bar.limit))
         result["engines"][bar.name] = {"runner": bar.runner, "against": bar.against, "rule": bar.rule,
-                                       "limit": bar.limit, "role": bar.role, "title": bar.title, **row,
+                                       "limit": bar.limit, "role": bar.role, "title": bar.title,
+                                       "follow_up": bar.followUp, **row,
                                        "met": BAR_RULES[bar.rule].decide(row, bar.limit)}
     blocking = [row["met"] for rows in (result["rows"], result["engines"]) for row in rows.values()
                 if row["role"] == "blocking"]
@@ -1024,6 +1065,8 @@ def engineBarMarkdown(row):
              f"missed, {missed} of {row['guests']} guests at or above {row['limit']:.2f} with their A/A spread")
     if row["invalid"]:
         state += f"; invalid, to be measured again: {', '.join(row['invalid'])}"
+    if not row["met"] and row.get("follow_up"):
+        state += f"; follow-up: {row['follow_up']}"
     return f"{head}: {BAR_RULES[row['rule']].describe(row, row['limit'])}, {state}."
 
 
@@ -1105,6 +1148,12 @@ def reportMarkdown(result, instructions=None):
         lines += ["", "### Host → guest call round trip", "", "| runner | per call |", "|---|---:|"]
         for runner, perCall in sorted(result["calls"].items()):
             lines.append(f"| {runner} | {perCall * 1e9:.0f} ns |")
+    if result.get("first_fault"):
+        lines += ["", "### First fault", "", "Cold: a process's one out-of-bounds access, from the call's entry to "
+                  "its trap returned (`scripts/benchmark.py faults`), the median and the slowest of its processes.",
+                  "", "| runner | median | max |", "|---|---:|---:|"]
+        for runner, row in result["first_fault"].items():
+            lines.append(f"| {runner} | {row['median'] * 1e6:.1f} µs | {row['max'] * 1e6:.1f} µs |")
     if instructions:
         lines += [""] + instructionsMarkdown(instructions, baseline)
     flags = " ".join(f"`{flag['flag']}`" for flag in result["provenance"]["flags"])
@@ -1204,6 +1253,34 @@ def iterationsOf(counter, guest, baseline):
     if not counter.sizedTo or not counts:
         return counter.iterations
     return min(counter.maximum, max(1, math.ceil(counter.sizedTo / min(counts))))
+
+
+def comparedRunners(runner, runners=RUNNERS):
+    """The names of the runners of @p runners whose counts a ratio compares with @p runner's, directly or through
+    another: each dispatch row (a blocking or published one) with the row it is over (Runner.against), each engine
+    bar's runner with its (ENGINE_BARS); @p runner among them, alone where nothing compares it."""
+    names = {runner.name}
+    pairs = [(r.name, r.against) for r in runners if {"blocking", "published"} & set(r.roles)]
+    pairs += [(bar.runner, bar.against) for bar in ENGINE_BARS]
+    while True:
+        grown = names | {b for a, b in pairs if a in names} | {a for a, b in pairs if b in names}
+        if grown == names:
+            return names
+        names = grown
+
+
+def guestIterations(runner, guest, baseline, runners=RUNNERS):
+    """The iterations @p runner counts @p guest's kernel at: the most any counted runner of @p runners that a ratio
+    compares with it (comparedRunners()) asks for (iterationsOf() of its counter, by @p baseline), the same for
+    each of them. A guest whose state persists from one iteration to the next (ratelimit's slot table) takes
+    shorter paths in later ones, so a kernel counted at another N is other work, and a ratio between two runners
+    counted at different N measures that too. A runner nothing compares counts at its own counter's N, so that a
+    slow one (the reference engine, WAMR's classic interpreter) is not run at a sized counter's N for no ratio."""
+    compared = comparedRunners(runner, runners)
+    counted = [r for r in runners if r.name in compared and r.kind in INSTRUCTION_KINDS
+               and r.name not in INSTRUCTION_EXCLUDED and (r.simd or not guest.simd)]
+    return max((iterationsOf(counterOf(r, guest), guest.name, baseline) for r in counted),
+               default=iterationsOf(counterOf(runner, guest), guest.name, baseline))
 
 
 def counterFor(build, guest):
@@ -1446,6 +1523,51 @@ def measureCalls(timer, runners, guest, invocations, rounds, aa=True):
     return calls
 
 
+def firstFaultCommandFactory(trees):
+    """How each Isoline runner's first-fault process is formed, from the build trees ({build: directory})."""
+
+    def commandOf(runner):
+        if runner.kind != "isoline":
+            raise Refused(f"{runner.name}: only isoline-benchmark measures a first fault")
+        build = buildNamed(runner.build)
+        tree = pathlib.Path(trees[runner.build])
+        command = [str(tree / (ISOLINE_BINARY + build.suffix)), "--measure", "first-fault", *runner.arguments]
+        return [inTree(build.launcher, tree), *command] if build.launcher else command
+
+    return commandOf
+
+
+def measureFirstFaults(commandOf, executor, runners, rounds, pin=()):
+    """The first-fault row, a cold one: each process's single out-of-bounds access (outOfBoundsModule()), from the
+    call's entry to its trap returned, by the runner's own clock, in seconds; @p rounds rounds, each running every
+    runner once in turn, interleaved as measureCalls() does. {runner: {"samples", "median", "max"}}."""
+    samples = {runner.name: [] for runner in runners}
+    for _ in range(rounds):
+        for runner in runners:
+            output = executor.run(list(pin) + commandOf(runner))
+            samples[runner.name].append(innerTimes(runner, output)["invoke"])
+    return {name: {"samples": values, "median": statistics.median(values), "max": max(values)}
+            for name, values in samples.items()}
+
+
+def commandFaults(arguments):
+    """The first-fault row (measureFirstFaults()) of --runners (default: FIRST_FAULT_RUNNERS), pinned to --core
+    where given; added to --json where it exists, else written there."""
+    names = arguments.runners.split(",") if arguments.runners else list(FIRST_FAULT_RUNNERS)
+    runners = [runnerNamed(name) for name in names]
+    pin = [part.format(core=arguments.core) for part in PIN_COMMAND] if arguments.core is not None else []
+    faults = measureFirstFaults(firstFaultCommandFactory(treesOf(arguments)), ProcessExecutor(), runners,
+                                arguments.rounds, pin)
+    for name, row in faults.items():
+        print(f"{name}: first fault {row['median'] * 1e6:.1f} us median, {row['max'] * 1e6:.1f} us max")
+    path = pathlib.Path(arguments.json)
+    result = json.loads(path.read_text()) if path.is_file() else {"schema": 1, "runners": names}
+    result["first_fault"] = faults
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(result, indent=2) + "\n")
+    return 0
+
+
 def roundTripVerdict(calls, runners):
     """The round trip's cells of the dispatch rows over their baselines (the bar holds a blocking row to it as to
     every shootout guest): {runner: {"against", "role", "ratio", "spread", "met"}} for each row whose baseline
@@ -1632,10 +1754,11 @@ def mergedInstructions(baseline, measured, known):
 def instructionRows(runners, guests, commandOf, baseline):
     """The counted processes of `instructions`, as a table: the runners of INSTRUCTION_KINDS among @p runners, and
     a row (runner, row, combine, counter, its two points (count, command)) per runner and guest of @p guests, at
-    the counter's iterations for the guest (iterationsOf(), by @p baseline) and at 0, plus the round trip's row
-    (CALL_INSTRUCTION_ROW, CALL_INSTRUCTION_INVOCATIONS + 1 calls and one) where @p guests include CALLS_GUEST and
-    the runner calls more than once (SINGLE_CALL_KINDS), so that counting another group (--guests javascript)
-    leaves the round trip's count as it was. Each point is its own process, so that --jobs runs them side by side."""
+    the iterations it shares with the runners compared with it (guestIterations(), by @p baseline), and at 0, plus
+    the round trip's row (CALL_INSTRUCTION_ROW, CALL_INSTRUCTION_INVOCATIONS + 1 calls and one) where @p guests
+    include CALLS_GUEST and the runner calls more than once (SINGLE_CALL_KINDS), so that counting another group
+    (--guests javascript) leaves the round trip's count as it was. Each point is its own process, so that --jobs
+    runs them side by side."""
     rows = []
     runners = [runner for runner in runners
                if runner.kind in INSTRUCTION_KINDS and runner.name not in INSTRUCTION_EXCLUDED]
@@ -1643,7 +1766,7 @@ def instructionRows(runners, guests, commandOf, baseline):
     for runner in runners:
         for guest in [g for g in guests if runner.simd or not g.simd]:
             counter = counterOf(runner, guest)
-            iterations = iterationsOf(counter, guest.name, baseline)
+            iterations = guestIterations(runner, guest, baseline)
             rows.append((runner, guest.name, functools.partial(kernelInstructions, iterations=iterations),
                          counter, [(points, commandOf(runner, guest, points, 1, counter.runnerArguments))
                                    for points in (iterations, 0)]))
@@ -1656,10 +1779,11 @@ def instructionRows(runners, guests, commandOf, baseline):
 
 
 def commandInstructions(arguments):
-    """valgrind (counterFor()) on every runner of INSTRUCTION_KINDS and guest at INSTRUCTION_ITERATIONS less at 0,
-    --jobs processes at once: --update writes the measured runners into the baseline, --compare fails on a kernel that
-    moved by more than the tolerance; --matrix measures nothing and prints the blocking rows' ratios
-    (instructionMatrix()), failing on a miss and on a blocking row or bar the baseline cannot hold (missingBars())."""
+    """valgrind (counterFor()) on every runner of INSTRUCTION_KINDS and guest at the iterations it shares with the
+    runners compared with it (guestIterations()) less at 0, --jobs processes at once: --update writes the measured
+    runners into the baseline, --compare fails on a kernel that moved by more than the tolerance; --matrix measures
+    nothing and prints the blocking rows' ratios (instructionMatrix()), failing on a miss and on a blocking row or
+    bar the baseline cannot hold (missingBars())."""
     if arguments.matrix:
         counts = json.loads(INSTRUCTIONS_BASELINE.read_text())
         rows, misses = instructionMatrix(counts, RUNNERS)
@@ -1796,6 +1920,13 @@ def main(argv=None):
                        help="the core each call's process is pinned to, as run pins it (default: none)")
     calls.add_argument("--json", default=str(DEFAULT_JSON), help="adds the rows to this benchmark.json, or writes it")
 
+    faults = commands.add_parser("faults", help="the first fault's latency per compiled runner, a cold row")
+    common(faults)
+    faults.add_argument("--rounds", type=int, default=FIRST_FAULT_ROUNDS,
+                        help="the interleaved rounds, a process per runner each (default: %(default)s)")
+    faults.add_argument("--core", type=int, default=None, help="the core each process is pinned to (default: none)")
+    faults.add_argument("--json", default=str(DEFAULT_JSON), help="adds the row to this benchmark.json, or writes it")
+
     instructions = commands.add_parser("instructions", help="valgrind instruction counts of isoline-benchmark")
     common(instructions)
     instructions.add_argument("--jobs", type=int, default=os.cpu_count() or 1,
@@ -1819,7 +1950,7 @@ def main(argv=None):
     report.add_argument("--doc", default=str(DEFAULT_DOC))
 
     arguments = parser.parse_args(argv)
-    handlers = {"build": commandBuild, "run": commandRun, "calls": commandCalls,
+    handlers = {"build": commandBuild, "run": commandRun, "calls": commandCalls, "faults": commandFaults,
                 "instructions": commandInstructions, "merge": commandMerge, "report": commandReport,
                 "combine": commandCombine}
     try:

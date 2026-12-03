@@ -6,27 +6,70 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 #include <utility>
+
+#include <isoline/HostTarget.hpp>
+#include <isoline/compiler/BoundsMode.hpp>
 
 namespace isoline::execution
 {
 
-std::expected<std::shared_ptr<CompiledModuleCode const>, CodeMemoryError> CompiledModuleCode::create(
-    std::shared_ptr<compiler::CompiledCode const> code, ICodeMemory& memory)
+bool needsRegistration(compiler::CompiledCode const& code) noexcept
 {
-    Require(code != nullptr && code->code.size() == code->codeBytes);
-    auto sealed = memory.seal(code->code);
-    if (!sealed)
-        return std::unexpected { sealed.error() };
-    return create(std::move(code), std::move(*sealed));
+    return code.config.boundsMode == compiler::BoundsMode::GuardPages && !code.faultSites.empty();
 }
 
-std::shared_ptr<CompiledModuleCode const> CompiledModuleCode::create(
-    std::shared_ptr<compiler::CompiledCode const> code, std::unique_ptr<ISealedCode> sealed)
+std::span<std::byte const> registeredUnwindTableOf(
+    compiler::CompiledCode const& compiled,
+    std::span<std::byte const> code,
+    std::optional<compiler::machine::Architecture> host) noexcept
+{
+    if (host != compiled.config.target.architecture)
+        return {};
+    return code.subspan(compiled.unwindTableOffset, compiled.unwindTableBytes);
+}
+
+SealRequest sealRequestOf(compiler::CompiledCode const& compiled, std::span<std::byte const> code)
+{
+    // The trampoline is the one address host code calls indirectly (CompiledCode::callTargets): under Control
+    // Flow Guard, the only valid call target. A Windows target's unwind table lies in the code, registered
+    // once it is sealed; the landing pads the code carries the platform enforces where it can
+    // (branchTargets()).
+    Require(code.size() == compiled.codeBytes);
+    Require(code.empty()
+            || std::ranges::equal(compiled.callTargets,
+                                  std::span<uint32_t const> { &compiled.trampolineOffset, 1 }));
+    Require(uint64_t { compiled.unwindTableOffset } + compiled.unwindTableBytes <= code.size());
+    return SealRequest { .code = code,
+                         .callTargets = compiled.callTargets,
+                         .unwindTable = registeredUnwindTableOf(compiled, code, HostArchitecture),
+                         .branchTargets = compiled.branchTargets };
+}
+
+std::expected<std::shared_ptr<CompiledModuleCode const>, CodeMemoryError> CompiledModuleCode::create(
+    std::shared_ptr<compiler::CompiledCode const> code,
+    ICodeMemory& memory,
+    std::shared_ptr<FaultHandler> const& handler)
+{
+    Require(code != nullptr && code->code.size() == code->codeBytes);
+    auto sealed = memory.seal(sealRequestOf(*code, code->code));
+    if (!sealed)
+        return std::unexpected { sealed.error() };
+    return create(std::move(code), std::move(*sealed), handler);
+}
+
+std::expected<std::shared_ptr<CompiledModuleCode const>, CodeMemoryError> CompiledModuleCode::create(
+    std::shared_ptr<compiler::CompiledCode const> code,
+    std::unique_ptr<ISealedCode> sealed,
+    std::shared_ptr<FaultHandler> const& handler)
 {
     Require(code != nullptr && sealed != nullptr && sealed->code().size() == code->codeBytes);
+    auto const guarded = code->config.boundsMode == compiler::BoundsMode::GuardPages;
+    Require(!guarded || handler != nullptr);
     // Every entry lies past the pad, where UBSan's function check reads before it (LeadingPadBytes).
     auto const pastThePad = [](uint32_t offset) {
         return offset >= compiler::LeadingPadBytes;
@@ -34,16 +77,34 @@ std::shared_ptr<CompiledModuleCode const> CompiledModuleCode::create(
     Require(std::ranges::all_of(code->functionOffsets, pastThePad)
             && std::ranges::all_of(code->adapterOffsets, pastThePad)
             && (code->codeBytes == 0 || pastThePad(code->trampolineOffset)));
-    return std::make_shared<CompiledModuleCode const>(std::move(code), std::move(sealed));
+    auto registration = std::optional<CodeRegistration> {};
+    if (needsRegistration(*code))
+    {
+        // Before the code is handed to any executor: a fault at its first access already finds it.
+        auto const bytes = sealed->code();
+        auto const begin = reinterpret_cast<std::uintptr_t>(bytes.data());
+        auto registered = handler->registerCode(CodeRegion { .begin = begin,
+                                                             .end = begin + bytes.size(),
+                                                             .sites = code->faultSites,
+                                                             .layout = code->config.layout });
+        if (!registered)
+            return std::unexpected { CodeMemoryError::RegistryFull };
+        registration.emplace(std::move(*registered));
+    }
+    return std::make_shared<CompiledModuleCode const>(
+        std::move(code), std::move(sealed), std::move(registration));
 }
 
 CompiledModuleCode::CompiledModuleCode(std::shared_ptr<compiler::CompiledCode const> code,
-                                       std::unique_ptr<ISealedCode> sealed):
+                                       std::unique_ptr<ISealedCode> sealed,
+                                       std::optional<CodeRegistration> registration):
     runtime::ModuleCode { runtime::ExecutionEngine::Compiled },
     _code { std::move(code) },
-    _sealed { std::move(sealed) }
+    _sealed { std::move(sealed) },
+    _registration { std::move(registration) }
 {
     Require(_code != nullptr && _sealed != nullptr);
+    Require(_registration.has_value() == needsRegistration(*_code));
 }
 
 compiler::EntryTrampoline CompiledModuleCode::trampoline() const noexcept
@@ -62,6 +123,16 @@ void const* CompiledModuleCode::adapter(uint32_t codeIndex) const
 {
     Require(codeIndex < _code->adapterOffsets.size());
     return at(_code->adapterOffsets[codeIndex]);
+}
+
+BranchTargetState CompiledModuleCode::branchTargets() const noexcept
+{
+    return _sealed->branchTargets();
+}
+
+void CompiledModuleCode::synchronizeThisThread() const noexcept
+{
+    _sealed->synchronizeThisThread();
 }
 
 void const* CompiledModuleCode::at(uint64_t offset) const

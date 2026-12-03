@@ -1,0 +1,17 @@
+30 00 80 d2	mov x16, #1	ArmGcsSave
+1f 25 03 d5	chkfeat x16	ArmGcsSave
+70 00 00 37	tbnz x16, #0, #12	ArmGcsSave
+31 25 3b d5	mrs x17, gcspr_el0	ArmGcsSave
+02 00 00 14	b #8	ArmGcsSave
+f1 03 1f aa	mov x17, xzr	ArmGcsSave
+f1 03 00 f9	str x17, [sp]	ArmGcsSave
+30 00 80 d2	mov x16, #1	ArmGcsUnwind
+1f 25 03 d5	chkfeat x16	ArmGcsUnwind
+10 01 00 37	tbnz x16, #0, #32	ArmGcsUnwind
+f0 03 40 f9	ldr x16, [sp]	ArmGcsUnwind
+d0 00 00 b4	cbz x16, #24	ArmGcsUnwind
+31 25 3b d5	mrs x17, gcspr_el0	ArmGcsUnwind
+3f 02 10 eb	cmp x17, x16	ArmGcsUnwind
+62 00 00 54	b.hs #12	ArmGcsUnwind
+31 77 2b d5	gcspopm x17	ArmGcsUnwind
+fc ff ff 17	b #-16	ArmGcsUnwind

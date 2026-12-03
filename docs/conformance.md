@@ -418,7 +418,9 @@ modules the other engines do with those features. Its own caps are `compiler::Co
 a named `CompileRefused`: `maxFunctionInstructions` of 4'000'000 IR instructions per function, the block
 parameter, branch argument, pool and live-in caps (`maxLiveInEntries`, 2^24 values live into blocks), and the
 per-function code cap, derived from the function's shape (its body units, parameters, results and declared
-locals, by `compiler::ArtifactExpansionTable`'s row for the target), at least 64 KiB and at most 64 MiB.
+locals, by `compiler::ArtifactExpansionTable`'s row for the target), at least 64 KiB and at most 64 MiB, plus 20
+bytes per memory access for the fault sites the code may record (20 bytes each, guard-page mode only), the same in
+either bounds mode.
 A function's compile memory is its units' weights by class plus 187'854 bytes (`docs/compiler.md`), out of
 `LoadLimits::maxCompileBytes`: the default 256 MiB compiles a function of about 270'400 plain units, or of 50'000
 units of calls, and refuses a larger one `BudgetExceeded` before any of its work.
@@ -429,6 +431,31 @@ units of calls, and refuses a larger one `BudgetExceeded` before any of its work
 |---|---|---|---|---|
 | Production | 39'158 | 36 | 25'486 | 0 |
 | Deterministic | 39'158 | 36 | 25'486 | 0 |
+
+**On guard pages.** The compiled engine runs the whole suite, the derived scripts included, with its bounds
+checks left to guard pages too (spec §7, opt-in): CTest registers
+`spec.compiled-guard.<layout>.<mode>.<source>.<path>` (labels `spec`, `compiled` and `guardpages`) for both
+published layouts and both modes, on the same hosts. The runner (`--bounds guard-parity|guard-capped`) installs
+the process's fault handler, prepares its thread (`Engine::prepareThread()`), compiles every module for the
+layout and reserves every memory with it (`Engine::defaultMemoryAllocator()`). `parity` is Wasmtime's layout
+(4 GiB reservation, 32 MiB guard: index checks elided); `capped` is Contour's present one, a 32 MiB reservation
+and a 32 MiB guard, where the index is checked and only the offset is left to the guard. A memory64 or
+custom-page memory stays explicitly checked in either. Every out-of-bounds access whose check the layout
+leaves to the guard faults, and the handler turns it into the trap the explicit check would have raised, with
+the same steps; the totals are the explicit run's, command for command, with no skip of its own:
+
+| Layout | Mode | Commands passed | Skipped: the GC cut's | Skipped: deferred to P5b | Failed | Derived commands |
+|---|---|---|---|---|---|---|
+| `parity` | Production | 39'158 | 36 | 25'486 | 0 | 627 |
+| `parity` | Deterministic | 39'158 | 36 | 25'486 | 0 | 627 |
+| `capped` | Production | 39'158 | 36 | 25'486 | 0 | 627 |
+| `capped` | Deterministic | 39'158 | 36 | 25'486 | 0 | 627 |
+
+ThreadSanitizer's run excludes the `guardpages` label (sanitizer jobs do not run guard mode); AddressSanitizer's
+runs them with Isoline's handler allowed over its own. The guard rows run wherever the suite runs compiled
+x86-64 code (Linux, Windows, macOS Intel); FreeBSD's job runs the `[guardpages]` unit cases instead, in both of
+its protection-fault translations. arm64 guard-mode code is P6's, and its
+`spec.compiled-guard.*` rows arrive with it (`docs/platform.md`, "P6 obligations", 8).
 
 **Derived scripts.** A file whose deferred skips are a few fields of a module that is otherwise in scope runs on
 compiled code as a derivation too: `scripts/derive-spec-tests.py` strips the fields that use typed function

@@ -34,7 +34,23 @@ enum class NanPolicy : uint8_t
 /// compares exactly.
 inline constexpr auto NanCanonicalizationInstructions = uint32_t { 7 };
 
-/// The caps on what generateModule() builds, and what its bodies do with NaNs.
+/// How often a generated memory access lies at an edge: of its memory, of the 32-bit address space, or of the
+/// guard pages after a memory (spec §7).
+enum class AccessEdges : uint8_t
+{
+    /// Mostly within memory's first page, now and then at its end, so that most calls do not trap at once:
+    /// what every committed input generates with.
+    Rare,
+    /// Half of the addresses an edge seed: the last in-bounds index (bytes − size), one straddling the end,
+    /// the end (bytes), the top of the address space (2^32 − 1, or 2^64 − 1), and an i32 wrapped from an
+    /// i64 whose upper word is not zero; and a quarter of the static offsets the guard's: guard − size and
+    /// guard, for each published layout's guard (runtime::MemoryLayoutTable). What guard-page code is fuzzed
+    /// with.
+    Biased,
+};
+
+/// The caps on what generateModule() builds, what its bodies do with NaNs, and how often its accesses lie at
+/// an edge.
 struct GeneratorLimits
 {
     uint32_t maxFunctions = 8;          ///< The most functions the module defines; its imports aside.
@@ -46,7 +62,8 @@ struct GeneratorLimits
     /// The most empty functions it defines now and then past its own: in the store, as many function
     /// instances.
     uint32_t maxExtraFunctions = 8'192;
-    NanPolicy nans = NanPolicy::Raw; ///< What the bodies do with the NaNs they make.
+    NanPolicy nans = NanPolicy::Raw;             ///< What the bodies do with the NaNs they make.
+    AccessEdges accessEdges = AccessEdges::Rare; ///< How often an access lies at an edge.
 };
 
 /// The features every generated module validates under: WebAssembly 3.0, and the proposals Isoline runs

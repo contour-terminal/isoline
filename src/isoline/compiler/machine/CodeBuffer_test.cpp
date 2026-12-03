@@ -10,7 +10,12 @@
 #include <vector>
 
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/FaultSite.hpp>
+#include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/FaultSiteLocation.hpp>
+#include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 
 using isoline::compiler::CompileErrorCode;
 using isoline::compiler::machine::Anchor;
@@ -235,6 +240,48 @@ TEST_CASE("CodeBuffer.fixupRangesFollowFromTheRows")
     CHECK_FALSE(isWellFormed(zeroWidth));
 }
 
+TEST_CASE("CodeBuffer.faultSitesAreSortedUniqueAndThirtyTwoBit")
+{
+    // A site may follow only an earlier one, and its offset must fit FaultSite::codeOffset; a buffer records
+    // one at its current offset, the instruction about to be emitted.
+    using isoline::compiler::FaultSite;
+    using isoline::compiler::machine::FaultSiteAdmission;
+    using isoline::compiler::machine::faultSiteAdmissionOf;
+    constexpr auto Largest = uint64_t { std::numeric_limits<uint32_t>::max() };
+    auto const earlier = std::array { FaultSite { .codeOffset = 7 } };
+    CHECK(faultSiteAdmissionOf(0, {}) == FaultSiteAdmission::Admitted);
+    CHECK(faultSiteAdmissionOf(8, earlier) == FaultSiteAdmission::Admitted);
+    CHECK(faultSiteAdmissionOf(7, earlier) == FaultSiteAdmission::NotAfterThePrevious);
+    CHECK(faultSiteAdmissionOf(6, earlier) == FaultSiteAdmission::NotAfterThePrevious);
+    CHECK(faultSiteAdmissionOf(Largest, earlier) == FaultSiteAdmission::Admitted);
+    CHECK(faultSiteAdmissionOf(Largest + 1, {}) == FaultSiteAdmission::PastThirtyTwoBits);
+    CHECK(faultSiteAdmissionOf(Largest + 1, earlier) == FaultSiteAdmission::PastThirtyTwoBits);
+
+    auto buffer = CodeBuffer { *std::pmr::new_delete_resource() };
+    buffer.emit(std::array<uint8_t, 3> { 0x90, 0x90, 0x90 });
+    buffer.recordFaultSite(2,
+                           isoline::runtime::TrapCode::OutOfBoundsMemoryAccess,
+                           isoline::compiler::machine::memoryAccessFault(std::nullopt).stepCountdown);
+    REQUIRE(buffer.faultSites().size() == 1);
+    CHECK(buffer.faultSites()[0]
+          == FaultSite { .codeOffset = 3,
+                         .memory = 2,
+                         .trap = isoline::runtime::TrapCode::OutOfBoundsMemoryAccess,
+                         .stepCountdown =
+                             isoline::compiler::machine::memoryAccessFault(std::nullopt).stepCountdown });
+}
+
+TEST_CASE("Contract.CodeBuffer.oneFaultSitePerInstruction", "[.contract]")
+{
+    // Two sites at one offset would be two memory operands at one instruction: the buffer refuses the second.
+    isoline::runtime::testing::endAtContractViolation();
+    auto buffer = CodeBuffer { *std::pmr::new_delete_resource() };
+    auto const countdown = isoline::compiler::machine::memoryAccessFault(std::nullopt).stepCountdown;
+    buffer.recordFaultSite(0, isoline::runtime::TrapCode::OutOfBoundsMemoryAccess, countdown);
+    buffer.recordFaultSite(0, isoline::runtime::TrapCode::OutOfBoundsMemoryAccess, countdown);
+    FAIL("SURVIVED");
+}
+
 TEST_CASE("CodeBuffer.dataRangesAreTheDataFields")
 {
     // Two tables, the second right after the first, then a jump and a third table: the first two make one
@@ -287,4 +334,57 @@ TEST_CASE("CodeBuffer.emittedDataJoinsTheDataRanges")
           == std::vector { DataRange { .offset = 0, .size = 12 }, DataRange { .offset = 17, .size = 14 } });
     CHECK(buffer.bytes()[4] == 0x88);
     CHECK(buffer.bytes()[11] == 0x11);
+}
+
+TEST_CASE("Contract.CodeBuffer.unwindRecordNeedsAnOpenFrame", "[.contract]")
+{
+    // A prologue record outside any frame would describe no range the unwinder can find.
+    isoline::runtime::testing::endAtContractViolation();
+    auto buffer = CodeBuffer { *std::pmr::new_delete_resource() };
+    buffer.recordUnwind(isoline::compiler::UnwindOperation::PushNonvolatile, 5, 0);
+    FAIL("SURVIVED");
+}
+
+TEST_CASE("Contract.CodeBuffer.unwindRecordWithinItsPrologueRange", "[.contract]")
+{
+    // A record past 255 bytes into its frame: no unwind format's prologue offset holds it.
+    isoline::runtime::testing::endAtContractViolation();
+    auto buffer = CodeBuffer { *std::pmr::new_delete_resource() };
+    buffer.recordFrame(isoline::compiler::ReturnAddressSigning::None);
+    buffer.emit(std::vector<uint8_t>(256, 0x90));
+    buffer.recordUnwind(isoline::compiler::UnwindOperation::PushNonvolatile, 5, 0);
+    FAIL("SURVIVED");
+}
+
+TEST_CASE("Contract.CodeBuffer.closeFrameNeedsAnOpenFrame", "[.contract]")
+{
+    // Closing a frame never opened would size a range that does not exist.
+    isoline::runtime::testing::endAtContractViolation();
+    auto buffer = CodeBuffer { *std::pmr::new_delete_resource() };
+    buffer.closeFrame();
+    FAIL("SURVIVED");
+}
+
+TEST_CASE("CodeBuffer.framesCloseWhereTheNextOpens")
+{
+    // Opening a frame closes the open one where the next starts, so consecutive ranges are contiguous; the
+    // last stays open until closed.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto buffer = CodeBuffer { memory };
+    buffer.recordFrame(isoline::compiler::ReturnAddressSigning::None);
+    buffer.emit(std::vector<uint8_t>(3, 0x90));
+    buffer.recordUnwind(isoline::compiler::UnwindOperation::PushNonvolatile, 5, 0);
+    buffer.emit(std::vector<uint8_t>(2, 0x90));
+    buffer.recordFrame(isoline::compiler::ReturnAddressSigning::None);
+    buffer.emit(std::vector<uint8_t>(4, 0x90));
+    REQUIRE(buffer.frames().size() == 2);
+    CHECK(buffer.frames()[0].functionOffset == 0);
+    CHECK(buffer.frames()[0].functionBytes == 5);
+    CHECK(buffer.frames()[0].prologueBytes == 3);
+    CHECK(buffer.frames()[0].recordCount == 1);
+    CHECK(buffer.frames()[1].functionOffset == 5);
+    CHECK(buffer.frames()[1].functionBytes == 0);
+    CHECK(buffer.frames()[1].firstRecord == 1);
+    buffer.closeFrame();
+    CHECK(buffer.frames()[1].functionBytes == 4);
 }

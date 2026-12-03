@@ -4,12 +4,24 @@
 // (FuzzTargets.hpp's DifferentialLanes) or the one a non-empty ISOLINE_FUZZ_LANE names (deterministic,
 // production), and reports the first divergence as a finding: a Finding. A NanPayload or Inconclusive verdict
 // passes. A finding's module is `isoline-fuzz-module <input> <directory>`.
+//
+// Built with ISOLINE_FUZZ_GUARD_PAGES (isoline_differential_guard_fuzzer, only without sanitizers), it runs
+// FuzzTargets.hpp's EngineSet::WithGuardPages instead: the compiled engine on guard pages beside the others,
+// on modules whose accesses are biased to the edges, under the process's fault handler, which it installs at
+// initialization and holds. libFuzzer then runs with -handle_segv=0 -handle_bus=0, so that Isoline's handler
+// takes the guest's faults and chains every other to the default action: a crash libFuzzer reports. A
+// finding's module is `isoline-fuzz-module <input> <directory> <lane> guard-pages`.
 #include <core/Environment.hpp>
 
 #include <cstddef>
 #include <cstdio>
 #include <expected>
+#include <filesystem>
 #include <format>
+#include <fstream>
+#include <ios>
+#include <memory>
+#include <optional>
 #include <print>
 #include <span>
 #include <string>
@@ -18,13 +30,31 @@
 #include "FuzzTargets.hpp"
 #include "FuzzerEntry.hpp"
 #include <Corpus.hpp>
+#include <DifferentialRunner.hpp>
 #include <Observation.hpp>
+#include <isoline/execution/FaultHandler.hpp>
 
 namespace
 {
 
 /// The lanes every input runs in: set once, at initialization.
 auto lanes = isoline::fuzz::LaneSelection::Active;
+
+/// The engines every input runs on: this build's.
+#ifdef ISOLINE_FUZZ_GUARD_PAGES
+constexpr auto Engines = isoline::fuzz::EngineSet::WithGuardPages;
+#else
+constexpr auto Engines = isoline::fuzz::EngineSet::Explicit;
+#endif
+
+/// The process's fault handler, held from initialization on in a guard-page build, so that the inputs do not
+/// install and uninstall it each; none otherwise.
+auto faultHandler = std::shared_ptr<isoline::execution::FaultHandler> {};
+
+/// Where each input is written before it runs, when ISOLINE_FUZZ_LAST_INPUT names a file: what a guard-page
+/// lane leaves of the input that killed it, since libFuzzer, run with -handle_segv=0 -handle_bus=0, writes no
+/// crash file for a fault Isoline's handler chains to the default action.
+auto lastInputPath = std::optional<std::filesystem::path> {};
 
 /// What the run compares, for its first line.
 [[nodiscard]] std::string_view lanesCompared(isoline::fuzz::LaneSelection selection)
@@ -41,7 +71,13 @@ auto lanes = isoline::fuzz::LaneSelection::Active;
 
 std::expected<void, std::string> initialize()
 {
-    auto const name = core::LiveEnvironment {}.get("ISOLINE_FUZZ_LANE");
+    if constexpr (Engines == isoline::fuzz::EngineSet::WithGuardPages)
+        if (isoline::differential::hasCompiledEngine())
+            faultHandler = isoline::differential::harnessFaultHandler();
+    auto const environment = core::LiveEnvironment {};
+    if (auto const path = environment.get("ISOLINE_FUZZ_LAST_INPUT"); path && !path->empty())
+        lastInputPath = std::filesystem::path { *path };
+    auto const name = environment.get("ISOLINE_FUZZ_LANE");
     if (name && !name->empty())
     {
         auto const lane = isoline::differential::laneNamed(*name);
@@ -61,7 +97,12 @@ std::expected<void, std::string> initialize()
 
 std::expected<void, std::string> run(std::span<std::byte const> input)
 {
-    auto const outcome = isoline::fuzz::runDifferential(input, lanes);
+    if (lastInputPath)
+    {
+        auto file = std::ofstream { *lastInputPath, std::ios::binary | std::ios::trunc };
+        file.write(reinterpret_cast<char const*>(input.data()), static_cast<std::streamsize>(input.size()));
+    }
+    auto const outcome = isoline::fuzz::runDifferential(input, lanes, Engines);
     if (!outcome)
         return std::unexpected { std::format(
             "isoline_differential_fuzzer: DIVERGENCE: {} differs from the reference interpreter in {}\n"

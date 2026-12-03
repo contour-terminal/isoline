@@ -31,9 +31,12 @@
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
+#include <isoline/compiler/x86_64/testing/CanonicalEpilogue.hpp>
 #include <isoline/compiler/x86_64/testing/Evaluator.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 
 namespace
 {
@@ -213,7 +216,7 @@ TEST_CASE("Lowering.switchTableClampsTheIndex")
         auto const names = encodedNamesOf(moduleOf(body));
         INFO(joined(names));
         auto const clamped = Names { "Mov32RR", "Mov32RI",     "Cmp64RR", "Cmovcc64RR.ae",
-                                     "Lea64RM", "Movsxd64M32", "Add64RR", "Jmp64R" };
+                                     "Lea64RM", "Movsxd64M32", "Add64RR", "NotrackJmp" };
         CHECK(findRun(names, clamped).has_value());
     }
     SECTION("SpectreGuard::Disabled: a bound check branches to the fallback")
@@ -222,7 +225,7 @@ TEST_CASE("Lowering.switchTableClampsTheIndex")
             encodedNamesOf(moduleOf(body), SelectionOptions { .spectre = SpectreGuard::Disabled });
         INFO(joined(names));
         auto const checked =
-            Names { "Mov32RR", "Cmp32RI", "Jcc.ae", "Lea64RM", "Movsxd64M32", "Add64RR", "Jmp64R" };
+            Names { "Mov32RR", "Cmp32RI", "Jcc.ae", "Lea64RM", "Movsxd64M32", "Add64RR", "NotrackJmp" };
         CHECK(findRun(names, checked).has_value());
         CHECK_FALSE(std::ranges::contains(names, std::string_view { "Cmovcc64RR.ae" }));
     }
@@ -582,6 +585,110 @@ TEST_CASE("Lowering.loopsCarryTheirValuesWithoutMoves")
     }
 }
 
+namespace
+{
+
+/// Where the rel32 jcc or jmp traced at @p entry of @p encoding lands; none for any other row.
+[[nodiscard]] std::optional<uint64_t> jumpTargetOf(x64::testing::Encoding const& encoding,
+                                                   x64::TraceEntry const& entry)
+{
+    auto length = uint64_t { 0 };
+    if (entry.mnemonic == Mnemonic::Jcc)
+        length = 6;
+    else if (entry.mnemonic == Mnemonic::Jmp)
+        length = 5;
+    if (length == 0)
+        return std::nullopt;
+    REQUIRE(entry.offset + length <= encoding.bytes.size());
+    auto displacement = uint32_t { 0 };
+    for (auto const index: std::views::iota(uint64_t { 0 }, uint64_t { 4 }))
+        displacement |= uint32_t { encoding.bytes[entry.offset + length - 4 + index] } << (8U * index);
+    return entry.offset + length
+           + static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(displacement)));
+}
+
+} // namespace
+
+TEST_CASE("Lowering.everyExitIsCanonical")
+{
+    // Every way a function leaves: each return through the canonical epilogue (an unwinder recognizes it
+    // anywhere in it), every pop part of one; each exit taken before the pushes from the pre-frame range,
+    // whose description pops nothing the prologue did not push, and none taken after them from it. Bodies
+    // with several returns, traps (a shared site, one with a subject), a frame past a page, and the entry's
+    // poll and charge.
+    auto const many = std::vector<Bytes> {
+        // block block block (br_table 0 1 2) return end return end end: three returns.
+        code({ { 0x02, 0x40, 0x02, 0x40, 0x02, 0x40 },
+               localGet(0),
+               { 0x0E, 0x02, 0x00, 0x01, 0x02, 0x0B, 0x0F, 0x0B, 0x0F, 0x0B } }),
+        // if (unreachable) end; i32.div_s; drop.
+        code({ localGet(0), { 0x04, 0x40, 0x00, 0x0B }, localGet(1), localGet(2), { 0x6D, 0x1A } }),
+    };
+    auto const i32 = isoline::binary::I32;
+    for (auto const& [index, locals]:
+         std::to_array<std::pair<std::size_t, std::size_t>>({ { 0, 0 }, { 1, 0 }, { 0, 5'000 } }))
+    {
+        CAPTURE(index, locals);
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType { .params = { i32, i32, i32 }, .results = {} });
+        builder.function(0, std::vector<isoline::binary::ValueType>(locals, i32), many[index]);
+        auto const selected = selectOf(builder);
+        auto const returns = std::ranges::count(namesOf(*selected->function), std::string_view { "return" });
+        auto const encoding = x64::testing::encodingOf(*selected);
+        REQUIRE(encoding.frames.size() == 2);
+        auto const& function = encoding.frames[0];
+        auto const& preFrame = encoding.frames[1];
+        CHECK(preFrame.prologueBytes == 0);
+        REQUIRE(function.functionOffset + function.functionBytes == preFrame.functionOffset);
+        auto const epilogue = x64::testing::canonicalEpilogueOf(
+            std::span { encoding.unwindRecords }.subspan(function.firstRecord, function.recordCount));
+        auto const prologueEnd = uint64_t { function.functionOffset } + function.prologueBytes;
+        auto const bodyEnd = uint64_t { preFrame.functionOffset };
+        auto rets = std::size_t { 0 };
+        auto epilogueBytes = std::vector<std::pair<uint64_t, uint64_t>> {};
+        for (auto const& entry: encoding.trace)
+        {
+            CAPTURE(entry.offset, x64::encodingRow(entry.mnemonic).name);
+            if (entry.mnemonic == Mnemonic::Ret)
+            {
+                ++rets;
+                // In the function's range, the canonical epilogue ending here.
+                REQUIRE(entry.offset + 1 >= epilogue.size());
+                auto const start = entry.offset + 1 - epilogue.size();
+                CHECK(start >= prologueEnd);
+                CHECK(entry.offset < bodyEnd);
+                CHECK(std::ranges::equal(std::span { encoding.bytes }.subspan(start, epilogue.size()),
+                                         epilogue));
+                epilogueBytes.emplace_back(start, entry.offset + 1);
+            }
+            auto const target = jumpTargetOf(encoding, entry);
+            if (!target || *target >= encoding.bytes.size())
+                continue; // the trap exit, the other functions: bound after the code
+            auto const inPreFrame = [&](uint64_t offset) {
+                return offset >= preFrame.functionOffset;
+            };
+            // A frame that pushes and allocates nothing past rbp's is described as its pre-frame range is,
+            // all of it.
+            auto const prePushEnd = function.recordCount > 2 ? prologueEnd : bodyEnd;
+            auto const inPrologue = [&](uint64_t offset) {
+                return offset >= function.functionOffset && offset < prePushEnd;
+            };
+            if (inPrologue(entry.offset) || inPreFrame(entry.offset))
+                CHECK((inPrologue(*target) || inPreFrame(*target)));
+            else
+                CHECK_FALSE(inPreFrame(*target));
+        }
+        CHECK(std::cmp_equal(rets, returns));
+        CHECK(rets != 0);
+        // Every pop lies in an epilogue: no other instruction moves rsp back past the pushes.
+        for (auto const& entry: encoding.trace)
+            if (entry.mnemonic == Mnemonic::Pop64R)
+                CHECK(std::ranges::any_of(epilogueBytes, [&](auto const& range) {
+                    return entry.offset >= range.first && entry.offset < range.second;
+                }));
+    }
+}
+
 TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
 {
     SECTION("a small frame: the native check, then one sub")
@@ -589,7 +696,8 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
         auto harness = EncodeHarness { FrameLayout { .totalBytes = 64 } };
         x64::enterFrame(harness.emitter);
         CHECK(harness.names()
-              == Names { "Push64R", "Mov64RR", "Mov64RM", "Add64RI", "Cmp64RR", "Jcc.b", "Sub64RI" });
+              == Names {
+                  "Endbr64", "Push64R", "Mov64RR", "Mov64RM", "Add64RI", "Cmp64RR", "Jcc.b", "Sub64RI" });
         // The limit plus the frame's body (the sub rsp, imm32 that allocates it) and the stubs' reserve: add
         // rax, imm32, the whole of both, which rsp must stay at or above.
         auto const bytes = harness.buffer.bytes();
@@ -608,18 +716,22 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
                                                   static_cast<uint8_t>(reserve >> 24U) });
         CHECK_FALSE(std::ranges::search(bytes, add).empty());
     }
-    SECTION("a frame past a page: the native check, then the probe loop")
+    SECTION("a frame past a page: the native check, the probe loop through rax, then one sub")
     {
+        // The loop walks rax down a page at a time and touches each page; rsp moves once, after it, so an
+        // unwinder stopped in the loop finds rsp where the pushes left it.
         auto harness = EncodeHarness { FrameLayout { .totalBytes = 16 + (3 * x64::ProbePageBytes) + 32 } };
         x64::enterFrame(harness.emitter);
         CHECK(harness.names()
-              == Names { "Push64R",
+              == Names { "Endbr64",
+                         "Push64R",
                          "Mov64RR",
                          "Mov64RM",
                          "Add64RI",
                          "Cmp64RR",
                          "Jcc.b",
                          "Mov64RI",
+                         "Mov64RR",
                          "Sub64RI",
                          "Test64MR",
                          "Dec64R",
@@ -635,9 +747,9 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
         auto const conventions = systemV();
         auto const below = x64::pollPathBytes(conventions, memory) + 8;
         auto const check = std::to_array<std::string_view>(
-            { "Push64R", "Mov64RR", "Mov64RM", "Add64RI", "Cmp64RR", "Jcc.b" });
-        auto const loop =
-            std::to_array<std::string_view>({ "Mov64RI", "Sub64RI", "Test64MR", "Dec64R", "Jcc.ne" });
+            { "Endbr64", "Push64R", "Mov64RR", "Mov64RM", "Add64RI", "Cmp64RR", "Jcc.b" });
+        auto const loop = std::to_array<std::string_view>(
+            { "Mov64RI", "Mov64RR", "Sub64RI", "Test64MR", "Dec64R", "Jcc.ne" });
         struct Row
         {
             std::string_view name;
@@ -664,18 +776,28 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
             CHECK(harness.names() == expected);
         }
     }
-    SECTION("saved registers after the frame is allocated")
+    SECTION("saved registers pushed below the frame pointer, then the rest of the frame allocated")
     {
+        // Pushed, not stored: Windows' unwind information describes no save below a frame pointer
+        // established before it; the slots are the ones the stores took (the top of the frame body).
         auto const rbx = x64::physical(x64::Gpr::Rbx);
         auto harness = EncodeHarness { FrameLayout {
             .totalBytes = 32, .calleeSaved = isoline::compiler::machine::RegisterSet::of({ rbx }) } };
         x64::enterFrame(harness.emitter);
         CHECK(harness.names()
-              == Names {
-                  "Push64R", "Mov64RR", "Mov64RM", "Add64RI", "Cmp64RR", "Jcc.b", "Sub64RI", "Mov64MR" });
+              == Names { "Endbr64",
+                         "Push64R",
+                         "Mov64RR",
+                         "Mov64RM",
+                         "Add64RI",
+                         "Cmp64RR",
+                         "Jcc.b",
+                         "Push64R",
+                         "Sub64RI" });
+        // The canonical epilogue: rsp back to the pushes from rbp, the pops, ret.
         auto epilogue = EncodeHarness { harness.frame };
         x64::leaveFrame(epilogue.emitter);
-        CHECK(epilogue.names() == Names { "Mov64RM", "Mov64RR", "Pop64R", "Ret" });
+        CHECK(epilogue.names() == Names { "Lea64RM", "Pop64R", "Pop64R", "Ret" });
     }
     SECTION("a function's entry: the poll, the depth, the stack values, then the native check and the frame")
     {
@@ -690,8 +812,8 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
         INFO(joined(names));
         // Each count is adjusted in place, its borrow tested by the jb that follows.
         auto const prologue =
-            Names { "Push64R", "Mov64RR", "Mov64RM", "Cmp8MI",  "Jcc.ne",  "Sub64MI8", "Jcc.b", "Sub32MI8",
-                    "Jcc.b",   "Sub64MI", "Jcc.b",   "Mov64RM", "Add64RI", "Cmp64RR",  "Jcc.b" };
+            Names { "Endbr64",  "Push64R", "Mov64RR", "Mov64RM", "Cmp8MI",  "Jcc.ne",  "Sub64MI8", "Jcc.b",
+                    "Sub32MI8", "Jcc.b",   "Sub64MI", "Jcc.b",   "Mov64RM", "Add64RI", "Cmp64RR",  "Jcc.b" };
         REQUIRE(names.size() > prologue.size());
         CHECK(std::ranges::equal(std::span { names }.first(prologue.size()), prologue));
         // Nothing of the entry is left in the body: one depth charge, one interrupt test.
@@ -733,6 +855,11 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
         CHECK(findRun(names, charge).has_value());
         auto const native = Names { "Mov64RR", "Mov64RI", "Sub64RR", "Jcc.b", "Cmp64RM", "Jcc.b", "Mov64RI" };
         CHECK(findRun(names, native).has_value());
+        // The allocation past INT32_MAX: the probe loop, then one sub through a register.
+        auto const allocation =
+            Names { "Mov64RI", "Mov64RR", "Sub64RI", "Test64MR", "Dec64R", "Jcc.ne", "Mov64RI", "Sub64RR" };
+        CHECK(findRun(names, allocation).has_value());
+        CHECK(std::ranges::equal(std::span { names }.last(2), Names { "Mov64RI", "Sub64RR" }));
         // No FunctionEntry poll was asked for.
         CHECK_FALSE(std::ranges::contains(names, std::string_view { "Cmp8MI" }));
     }
@@ -1022,6 +1149,39 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "Cmp64RR",
             "trap-if",
             "Cmovcc64RM" } },
+        { "checkMemoryIndex32 (Enabled): the index clamped",
+          [&](Writer const& w) {
+              std::ignore = x64::checkMemoryIndex32(
+                  w,
+                  x64::MemoryCheck {
+                      .index = general(w), .base = general(w), .bound = general(w), .offset = 8, .size = 4 });
+          },
+          { "Mov32RR", "Cmp64RR", "trap-if", "Cmovcc64RM" } },
+        { "checkMemoryIndex32 (Disabled)",
+          [&](Writer const& w) {
+              std::ignore = x64::checkMemoryIndex32(w,
+                                                    x64::MemoryCheck { .index = general(w),
+                                                                       .base = general(w),
+                                                                       .bound = general(w),
+                                                                       .offset = 8,
+                                                                       .size = 4,
+                                                                       .spectre = SpectreGuard::Disabled });
+          },
+          { "Mov32RR", "Cmp64RR", "trap-if" } },
+        { "clampAddress32: the dominating guard's selected index, no instruction of its own",
+          [&](Writer const& w) {
+              std::ignore = x64::clampAddress32(
+                  x64::GuardedAddress { .base = general(w), .index = general(w), .displacement = 4 },
+                  general(w),
+                  8);
+          },
+          {} },
+        { "unguardedAddress32: the zero-extended index, the address folded into the access",
+          [&](Writer const& w) {
+              std::ignore = x64::unguardedAddress32(
+                  w, x64::MemoryCheck { .index = general(w), .base = general(w), .offset = 8, .size = 4 });
+          },
+          { "Mov32RR" } },
         { "guardAddress (Enabled)",
           [&](Writer const& w) { std::ignore = x64::guardAddress(w, general(w), 4, SpectreGuard::Enabled); },
           { "Lea64RM", "Test64RR", "Cmovcc64RR" } },
@@ -1204,6 +1364,59 @@ TEST_CASE("Lowering.guardsHoldOnEveryEdgeRow")
                     CHECK(effectiveOf(evaluation, address) == Base + edge.fits);
                 }
             }
+    }
+    SECTION("checkMemoryIndex and clampAddress")
+    {
+        for (auto const& edge: isoline::compiler::intermediate::testing::MemoryIndexGuardEdges)
+            for (auto const spectre: { SpectreGuard::Enabled, SpectreGuard::Disabled })
+                for (auto const clamp: { false, true })
+                {
+                    INFO("index " << edge.index << " offset " << edge.offset << " bound " << edge.bound
+                                  << " spectre " << static_cast<int>(spectre) << " clamp " << clamp);
+                    auto scratch = Scratch {};
+                    auto const index = scratch.writer.general();
+                    auto const base = scratch.writer.general();
+                    auto const bound = scratch.writer.general();
+                    auto const check = x64::MemoryCheck { .index = index,
+                                                          .base = base,
+                                                          .bound = bound,
+                                                          .offset = edge.offset,
+                                                          .size = 4,
+                                                          .spectre = spectre };
+                    // clampAddress takes the selected index of a dominating checkMemoryIndex of the same
+                    // index at another offset, which traps where it would have.
+                    auto const address =
+                        clamp ? x64::clampAddress32(
+                                    x64::checkMemoryIndex32(scratch.writer,
+                                                            x64::MemoryCheck { .index = index,
+                                                                               .base = base,
+                                                                               .bound = bound,
+                                                                               .offset = 0,
+                                                                               .size = 1,
+                                                                               .spectre = spectre }),
+                                    base,
+                                    edge.offset)
+                              : x64::checkMemoryIndex32(scratch.writer, check);
+                    auto const evaluation = evaluate(scratch.function,
+                                                     scratch.block,
+                                                     { { std::to_underlying(index), edge.index },
+                                                       { std::to_underlying(base), Base },
+                                                       { std::to_underlying(bound), edge.bound } });
+                    CHECK(evaluation.misunderstood == 0);
+                    auto const traps = edge.outcome == EdgeOutcome::Traps;
+                    CHECK(evaluation.trap.has_value() == traps);
+                    // Misspeculated past the trap, the index is 0: the access reads base + offset, which
+                    // the guard holds (StrategyRule::BeyondTheGuard), never a guest-chosen index past it.
+                    if (traps && spectre == SpectreGuard::Enabled)
+                    {
+                        REQUIRE(address.index.has_value());
+                        CHECK(evaluation.valueOf(*address.index) == 0);
+                        CHECK(effectiveOf(evaluation, address) == Base + edge.offset);
+                        CHECK(edge.offset + 4 <= runtime::MaximumGuardBytes);
+                    }
+                    if (!traps)
+                        CHECK(effectiveOf(evaluation, address) == Base + edge.fits);
+                }
     }
     SECTION("guardAddress: 0 stays 0")
     {
@@ -1865,4 +2078,102 @@ TEST_CASE("Lowering.branchesFallThroughWhereTheyCan")
         auto const traced = namesOf(std::span<x64::TraceEntry const> { trace });
         CHECK(Names { traced.begin(), traced.end() } == names);
     }
+}
+
+TEST_CASE("Lowering.indexOnlyClampsTheIndex")
+{
+    // An access under a capped layout, selected: a zero-extending copy of the index, compared alone, the
+    // trap, the select of that copy (by a constant 0), and the load through [base + index + offset]: a
+    // mispredicted path reads base + offset, which the guard holds, never the guest's index past the end.
+    auto options = SelectionOptions {};
+    options.translation.guardLayout = runtime::MemoryLayout { .reservationBytes = uint64_t { 1 } << 20,
+                                                              .guardBytes = uint64_t { 32 } << 20 };
+    auto const selected =
+        selectOf(moduleOf(code({ localGet(0), memoryAccess(0x28, 0, 8), { 0x1A } })), options);
+    auto const names = namesOf(*selected->function);
+    INFO(joined(names));
+    CHECK(selected->statistics.hitsOf(x64::SelectionRowId::CheckMemoryIndex) == 1);
+    CHECK(findRun(names, Names { "Mov32RR", "Cmp64RR", "trap-if", "Cmovcc64RM", "Mov32RM" }).has_value());
+    // The load's memory operand is [base + clamped + 8]: its index the cmov's destination, scaled by 1.
+    auto const& function = *selected->function;
+    auto clamped = std::optional<isoline::compiler::machine::RegisterName> {};
+    auto checked = 0;
+    for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+        for (auto const index: function.instructions(isoline::compiler::machine::BlockId { block }))
+        {
+            auto const name = x64::testing::opcodeName(function.instruction(index).opcode);
+            auto const operands = function.operands(index);
+            if (name == "Cmovcc64RM")
+            {
+                // Its destination: the register it reads and writes.
+                for (auto const& operand: operands)
+                    if (auto const* reg = std::get_if<isoline::compiler::machine::RegisterOperand>(&operand);
+                        reg && reg->role == isoline::compiler::machine::OperandRole::UseDef)
+                        clamped = reg->name;
+                REQUIRE(clamped.has_value());
+            }
+            else if (name == "Mov32RM" && clamped)
+            {
+                auto const memoryOperand = std::ranges::find_if(operands, [](auto const& operand) {
+                    return std::holds_alternative<isoline::compiler::machine::MemoryOperand>(operand);
+                });
+                REQUIRE(memoryOperand != operands.end());
+                auto const& at = std::get<isoline::compiler::machine::MemoryOperand>(*memoryOperand);
+                CHECK(at.index == *clamped);
+                CHECK(at.base != *clamped);
+                CHECK(at.scale == 1);
+                CHECK(at.displacement == 8);
+                ++checked;
+                clamped.reset(); // the access right after the select; later loads read the context
+            }
+        }
+    CHECK(checked == 1);
+}
+
+TEST_CASE("Lowering.elidedAccessFoldsItsAddress")
+{
+    // Under Wasmtime's layout nothing is compared: the index zero-extended and the load through
+    // [base + index + offset], with no lea between.
+    auto options = SelectionOptions {};
+    options.translation.guardLayout = runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
+                                                              .guardBytes = uint64_t { 32 } << 20 };
+    auto const selected =
+        selectOf(moduleOf(code({ localGet(0), memoryAccess(0x28, 0, 8), { 0x1A } })), options);
+    auto const names = namesOf(*selected->function);
+    INFO(joined(names));
+    CHECK(selected->statistics.hitsOf(x64::SelectionRowId::UnguardedAddress) == 1);
+    CHECK(findRun(names, Names { "Mov32RR", "Mov32RM" }).has_value());
+    CHECK_FALSE(findRun(names, Names { "Lea64RM", "Mov32RM" }).has_value());
+    CHECK_FALSE(findRun(names, Names { "trap-if" }).has_value());
+}
+
+TEST_CASE("Lowering.foldedOffsetIsNeverNegative")
+{
+    // The largest offset a guard holds, 2^31 - 8, is a positive displacement: the address is base + index +
+    // 0x7FFF'FFF8, never an address below the base.
+    auto scratch = Scratch {};
+    auto const index = scratch.writer.general();
+    auto const base = scratch.writer.general();
+    auto const address = x64::unguardedAddress32(
+        scratch.writer, x64::MemoryCheck { .index = index, .base = base, .offset = 0x7FFF'FFF8, .size = 8 });
+    auto const evaluation = evaluate(
+        scratch.function,
+        scratch.block,
+        { { std::to_underlying(index), 0xFFFF'FFFF'0000'0010U }, { std::to_underlying(base), 0x1000 } });
+    CHECK(evaluation.misunderstood == 0);
+    CHECK(address.displacement == 0x7FFF'FFF8);
+    CHECK(effectiveOf(evaluation, address) == uint64_t { 0x1000 + 0x10 } + 0x7FFF'FFF8U);
+}
+
+TEST_CASE("Contract.Lowering.foldedOffsetFitsADisplacement", "[.contract]")
+{
+    // An offset of 2^31 would be a negative displacement: no guard holds it, and the lowering refuses it.
+    isoline::runtime::testing::endAtContractViolation();
+    auto scratch = Scratch {};
+    std::ignore = x64::unguardedAddress32(scratch.writer,
+                                          x64::MemoryCheck { .index = scratch.writer.general(),
+                                                             .base = scratch.writer.general(),
+                                                             .offset = 0x8000'0000U,
+                                                             .size = 1 });
+    FAIL("SURVIVED");
 }

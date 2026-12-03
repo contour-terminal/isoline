@@ -13,14 +13,19 @@
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
+#include <isoline/platform/AlternateStack.hpp>
+#include <isoline/platform/FaultInterception.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -29,7 +34,8 @@
 /// The names of the lower layers the embedding API is spoken in, re-exported into isoline::api.
 ///
 /// This list *is* the public subset of the feature vocabulary (isoline/Features.hpp), runtime/, binary/,
-/// validate/, and of compiler/ and execution/ what configures the compiled engine: an embedder names these
+/// validate/, of compiler/ and execution/ what configures the compiled engine, and of platform/ what guard
+/// mode reserves and intercepts faults through: an embedder names these
 /// through isoline::api, and api headers spell them unqualified. Every other runtime name is internal,
 /// installed but not the embedding API; raw access to a runtime::Store is test-only
 /// (api/testing/RuntimeAccess.hpp), because it bypasses every check the api makes.
@@ -123,8 +129,8 @@ using interpreter::bestDispatch;
 using interpreter::Dispatch;
 using interpreter::isAvailable;
 
-// --- The compiled engine (EngineConfig::cpuFeatures, ::compile, ::spectre, ::codeMemory, ::cpuProbe,
-// ::stackBounds, ::nativeStackBytes) ---
+// --- The compiled engine (EngineConfig::cpuFeatures, ::compile, ::spectre, ::codeMemory,
+// ::codeMemoryFactory, ::cpuProbe, ::stackBounds, ::nativeStackBytes) ---
 using compiler::compiledFeatures;
 /// What an embedder cancels a load with (Engine::load()): cancel() from any thread stops the compile at its
 /// next poll, and the load is refused CompileRefused with CompileErrorCode::Cancelled.
@@ -135,17 +141,35 @@ using compiler::CompileLimits;
 using compiler::SpectreGuard;
 using compiler::machine::CpuFeature;
 using compiler::machine::CpuFeatures;
+using execution::BranchTargetEnforcement;
+using execution::BranchTargetState;
 using execution::CodeMemoryError;
+using execution::CodeMemoryFactory;
 using execution::HostCpuFeatureProbe;
 using execution::hostFrameRule;
 using execution::ICodeMemory;
 using execution::ICpuFeatureProbe;
 using execution::ISealedCode;
 using execution::IStackBounds;
-using execution::PortableCodeMemory;
 using execution::requiredNativeStack;
+using execution::SealRequest;
 using execution::StackBoundsError;
 using execution::ThreadStackBounds;
+
+// --- Guard pages (EngineConfig::guardPages, ::virtualMemory, ::alternateStack): the process's fault handler,
+// the layout every memory is reserved with, and the address space and signal stacks it is reserved from ---
+using execution::FaultHandler;
+using execution::FaultHandlerConfig;
+using execution::FaultHandlerError;
+using platform::IAlternateStack;
+using platform::IFaultInterception;
+using platform::IVirtualMemory;
+using platform::systemFaultInterception;
+using platform::SystemVirtualMemory;
+using runtime::layoutOf;
+using runtime::LayoutRow;
+using runtime::MemoryLayout;
+using runtime::MemoryRequirements;
 
 // --- Loading ---
 using binary::DecodeError;

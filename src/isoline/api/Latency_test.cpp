@@ -33,7 +33,6 @@
 using isoline::api::CallFailure;
 using isoline::api::Engine;
 using isoline::api::FuncType;
-using isoline::api::HeapMemoryAllocator;
 using isoline::api::I32;
 using isoline::api::Imports;
 using isoline::api::IPollObserver;
@@ -41,7 +40,7 @@ using isoline::api::PollSite;
 using isoline::api::Store;
 using isoline::api::StoreOptions;
 using isoline::api::Value;
-using isoline::api::testing::engineRows;
+using isoline::api::testing::engineRowsWithGuardPages;
 using isoline::api::testing::contract::addModule;
 using isoline::api::testing::contract::configOf;
 using isoline::api::testing::contract::ContractLimits;
@@ -215,14 +214,14 @@ TEST_CASE("Latency.interruptToReturnP99", "[.perf]")
     // for the guest's first poll, lets it spin a while, stamps t0 and interrupts; t1 is stamped when
     // the call returns. The spin is the shortest loop: every iteration a back-edge poll. On every engine row:
     // the p99 holds for each.
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     auto config = configOf(ContractLimits {}, row, BackstopSteps);
     auto const engine = Engine { config };
     auto builder = ModuleBuilder {};
     builder.type(FuncType {}).function(0, {}, loop(br(0))).exportFunction("spin", 0);
     auto const module = engine.load(builder.build());
     REQUIRE(module.has_value());
-    auto allocator = HeapMemoryAllocator {};
+    auto const allocator = engine.defaultMemoryAllocator();
     auto const imports = Imports {};
 
     auto samples = std::vector<Clock::duration> {};
@@ -231,7 +230,7 @@ TEST_CASE("Latency.interruptToReturnP99", "[.perf]")
     {
         auto observer = FirstPoll {};
         auto store =
-            Store { engine, allocator, StoreOptions { .limits = std::nullopt, .observer = &observer } };
+            Store { engine, *allocator, StoreOptions { .limits = std::nullopt, .observer = &observer } };
         auto const instance = store.instantiate(*module, imports);
         REQUIRE(instance.has_value());
         auto const spin = instance->function("spin");
@@ -271,13 +270,13 @@ TEST_CASE("Latency.callRoundTrip", "[.perf]")
     // handle's store, the arguments) included: the guest's add of two i32s, so that the entry, not the
     // guest, is what is timed. Instance::call() checks the alive-token, then enters as Store::call()
     // does; the two are timed batch for batch, alternating which goes first.
-    auto const row = GENERATE(from_range(engineRows()));
+    auto const row = GENERATE(from_range(engineRowsWithGuardPages()));
     CAPTURE(row);
     auto const engine = Engine { configOf(ContractLimits {}, row) };
     auto const module = engine.load(addModule().build());
     REQUIRE(module.has_value());
-    auto allocator = HeapMemoryAllocator {};
-    auto store = Store { engine, allocator };
+    auto const allocator = engine.defaultMemoryAllocator();
+    auto store = Store { engine, *allocator };
     auto const instance = store.instantiate(*module, Imports {});
     REQUIRE(instance.has_value());
     auto const add = instance->function("add");

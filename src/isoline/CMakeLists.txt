@@ -20,12 +20,15 @@ add_library(isoline_core STATIC)
 # The target this build's code runs on, chosen here from the compiler's target architecture (its
 # predefined macros, so cross and Visual Studio -A builds choose right), so that no source selects
 # with #ifdef: the floating-point control register's row (runtime/FloatEnvironment.hpp), exactly one
-# per build, and the generated isoline/HostTarget.hpp, which names the architecture and the operating
-# system ABI as the compiler describes them (compiler/machine/TargetDescription.hpp). MSVC has no
-# inline assembly for arm64's FPCR and defines no __aarch64__, so it takes the portable float row
-# there; so does a build for several architectures at once, where one object serves them all and no
-# one architecture is the host's. ARM64EC runs x86-64 code under an arm64 ABI no row describes.
+# per build, the generated isoline/HostTarget.hpp, which names the architecture and the operating
+# system ABI as the compiler describes them (compiler/machine/TargetDescription.hpp), and the platform
+# row (platform/PlatformTable.hpp, cmake/IsolinePlatform.cmake), which names the implementation of
+# every platform seam. MSVC has no inline assembly for arm64's FPCR and defines no __aarch64__, so it
+# takes the portable float row there; so does a build for several architectures at once, where one
+# object serves them all and no one architecture is the host's (platform row Other). ARM64EC runs
+# x86-64 code under an arm64 ABI no row describes (Other too).
 include(CheckCXXSymbolExists)
+include(IsolinePlatform)
 list(LENGTH CMAKE_OSX_ARCHITECTURES isolineOsxArchitectureCount)
 set(isolineHostArchitecture "")
 if(isolineOsxArchitectureCount GREATER 1)
@@ -50,8 +53,11 @@ else()
         set(isolineFloatControl runtime/FloatControlPortable.cpp)
     endif()
 endif()
+# __APPLE__ before __linux__/__FreeBSD__, none of which an Apple target defines.
 check_cxx_symbol_exists(_WIN32 "" ISOLINE_TARGET_WINDOWS)
 check_cxx_symbol_exists(__APPLE__ "" ISOLINE_TARGET_APPLE)
+check_cxx_symbol_exists(__linux__ "" ISOLINE_TARGET_LINUX)
+check_cxx_symbol_exists(__FreeBSD__ "" ISOLINE_TARGET_FREEBSD)
 if(ISOLINE_TARGET_WINDOWS)
     set(isolineHostAbi Windows)
 elseif(ISOLINE_TARGET_APPLE)
@@ -76,6 +82,32 @@ if(isolineHostArchitecture IN_LIST isolineCompiledArchitectures)
 else()
     set_property(GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE OFF)
 endif()
+# The platform row: a system none of the macros names selects with a name no row has, and fails the
+# configure: no row falls back silently. CMake's name for the system only goes into the message, never
+# into the selection. An architecture no compiled backend or float row names is the row Other.
+if(ISOLINE_TARGET_WINDOWS)
+    set(isolineTargetSystem Windows)
+elseif(ISOLINE_TARGET_APPLE)
+    set(isolineTargetSystem MacOS)
+elseif(ISOLINE_TARGET_LINUX)
+    set(isolineTargetSystem Linux)
+elseif(ISOLINE_TARGET_FREEBSD)
+    set(isolineTargetSystem FreeBSD)
+else()
+    set(isolineTargetSystem "<unrecognized>")
+endif()
+set(isolineTargetArchitecture Other)
+if(isolineHostArchitecture)
+    set(isolineTargetArchitecture "${isolineHostArchitecture}")
+endif()
+isoline_platform_row("${isolineTargetSystem}" "${isolineTargetArchitecture}"
+                     ISOLINE_PLATFORM_SYSTEM ISOLINE_PLATFORM_ARCHITECTURE isolinePlatformError)
+if(isolinePlatformError)
+    message(FATAL_ERROR "${isolinePlatformError} (CMake names the target system '${CMAKE_SYSTEM_NAME}')")
+endif()
+message(STATUS "[isoline] platform row: ${ISOLINE_PLATFORM_SYSTEM}, ${ISOLINE_PLATFORM_ARCHITECTURE}")
+# For the directories that register tests by platform row (tests/faults: the branch-target probe's rows).
+set_property(GLOBAL PROPERTY ISOLINE_PLATFORM_ROW "${ISOLINE_PLATFORM_SYSTEM}|${ISOLINE_PLATFORM_ARCHITECTURE}")
 message(STATUS "[isoline] float control row: ${isolineFloatControl}")
 message(STATUS "[isoline] host target: ${ISOLINE_HOST_ARCHITECTURE}, ${ISOLINE_HOST_OPERATING_SYSTEM_ABI}")
 add_library(isoline::core ALIAS isoline_core)
@@ -241,6 +273,8 @@ target_sources(isoline_core
         runtime/HostFunction.cpp
         runtime/Instantiate.cpp
         runtime/LinearMemory.cpp
+        runtime/MemoryLayout.cpp
+        runtime/ReservedMemoryAllocator.cpp
         runtime/PollGate.cpp
         runtime/Store.cpp
         runtime/ValueCheck.cpp
@@ -296,9 +330,11 @@ target_sources(isoline_core
             runtime/Interrupt.hpp
             runtime/Limits.hpp
             runtime/LinearMemory.hpp
+            runtime/MemoryLayout.hpp
             runtime/ModuleCode.hpp
             runtime/PollGate.hpp
             runtime/RawValue.hpp
+            runtime/ReservedMemoryAllocator.hpp
             runtime/Segment.hpp
             runtime/StableVector.hpp
             runtime/Store.hpp
@@ -319,6 +355,8 @@ target_sources(isoline_core
             "${PROJECT_BINARY_DIR}/include/isoline/VersionConfig.hpp"
             "${PROJECT_BINARY_DIR}/include/isoline/runtime/NestedInvocationBytes.hpp"
             "${PROJECT_BINARY_DIR}/include/isoline/runtime/OptimizationBarrier.hpp")
+# The platform layer (isoline::platform): its sources and headers, the row's implementation files among them.
+add_subdirectory(platform)
 target_compile_features(isoline_core PUBLIC cxx_std_23)
 # Header-based like every target but the module consumers: never scanned for module dependencies, whatever
 # CMP0155 says (module isoline is a target of its own, isoline_core_module).
@@ -340,7 +378,7 @@ endif()
 add_subdirectory(cli)
 
 # Module isoline: the public names of isoline_core's header set, re-exported by the generated isoline.cppm.
-# binary, runtime, validate, interpreter, reference, compiler, execution, numerics and meta are internal:
+# binary, runtime, validate, interpreter, reference, compiler, execution, numerics, meta and platform are internal:
 # isoline::api re-exports what of them is public. isoline::api::engines, the engine rows, is public.
 isoline_add_module(
     NAME isoline
@@ -348,7 +386,7 @@ isoline_add_module(
     SOURCE isoline.cppm
     NAMESPACES isoline isoline::api isoline::api::engines isoline::config
     INTERNAL_NAMESPACES isoline::binary isoline::runtime isoline::validate isoline::interpreter isoline::reference
-                        isoline::compiler isoline::execution isoline::numerics isoline::meta
+                        isoline::compiler isoline::execution isoline::numerics isoline::meta isoline::platform
     # isoline/Contracts.hpp's: the declarations of the set spell their contracts through them. And
     # isoline/interpreter/DispatchAvailability.hpp's: the spelling of the tail calls the probe row passed with,
     # of the operation bodies' forced inlining where the front end has it, and of the threaded dispatch's
@@ -427,24 +465,35 @@ if(ISOLINE_TESTING)
     endif()
     # The compiled-code harness (execution/testing/CompileOne.hpp) and the platform's half of the page
     # protection the code memory tests read (execution/testing/PageProtection.hpp), one row per platform.
-    list(APPEND isolineTestSources execution/testing/CompileOne.cpp)
+    list(APPEND isolineTestSources execution/testing/CompileOne.cpp execution/testing/SentinelThunk.cpp
+                                   execution/testing/UnwindProbeCode.cpp
+                                   execution/testing/ShadowStackCode.cpp)
     if(ISOLINE_TARGET_WINDOWS)
         list(APPEND isolineTestSources execution/testing/PageProtectionWindows.cpp)
         set_source_files_properties(execution/testing/PageProtectionWindows.cpp
             PROPERTIES COMPILE_DEFINITIONS "NOMINMAX;WIN32_LEAN_AND_MEAN")
     elseif(ISOLINE_TARGET_APPLE)
         list(APPEND isolineTestSources execution/testing/PageProtectionMacOS.cpp)
+    elseif(ISOLINE_TARGET_FREEBSD)
+        list(APPEND isolineTestSources execution/testing/PageProtectionFreeBSD.cpp)
     else()
         list(APPEND isolineTestSources execution/testing/PageProtectionLinux.cpp)
     endif()
-    # The encoding oracle's samples (compiler/x86_64/EncodingSamples.hpp): test support, built into the unit
-    # tests and tests/encoding's isoline_encoding_samples, never into the library.
-    list(APPEND isolineTestSources compiler/x86_64/EncodingSamples.cpp)
+    # The encoding oracle's samples (compiler/x86_64/EncodingSamples.hpp, compiler/machine/ShadowStackSamples.hpp):
+    # test support, built into the unit tests and tests/encoding's samples programs, never into the library.
+    list(APPEND isolineTestSources compiler/x86_64/EncodingSamples.cpp compiler/machine/ShadowStackSamples.cpp)
+    # The platform row's test helpers (platform/testing/), one file per seam (cmake/IsolinePlatform.cmake).
+    isoline_platform_sources(test "${ISOLINE_PLATFORM_SYSTEM}" "${ISOLINE_PLATFORM_ARCHITECTURE}"
+                             isolinePlatformTestSources)
+    list(TRANSFORM isolinePlatformTestSources PREPEND platform/)
+    list(APPEND isolineTestSources ${isolinePlatformTestSources})
     add_executable(isoline_test ${isolineTestSources})
     # The text format, which the compiled-code suites build their modules from (execution/testing/CompileOne.hpp).
     target_link_libraries(isoline_test PRIVATE isoline::core isoline::text Catch2::Catch2WithMain)
     # The stack of the tests' small threads (SmallStackBytes): the host-stack row's, above.
-    target_compile_definitions(isoline_test PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes})
+    target_compile_definitions(isoline_test PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes}
+                                                   ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES}
+                                                   ISOLINE_TEST_REQUESTS_SHADOW_STACKS=${isolineTestRequestsShadowStacks})
     # A function the tests need called, never inlined (the stack painting's calibration): the attribute each
     # compiler frontend spells it with, MSVC's (and clang-cl's) or GCC's and Clang's.
     if(MSVC)
@@ -462,17 +511,25 @@ if(ISOLINE_TESTING)
     # compiler's predefined macros chose, against.
     # The architecture CMake found a backend's row for (empty where none, as on s390x), which HostTarget_test
     # checks the generated HostArchitecture against; and whether the tests run under a cross build's emulator
-    # (qemu-user, wine), whose guest stack no RLIMIT_STACK sizes.
+    # (qemu-user, wine), whose guest stack no RLIMIT_STACK sizes. Whether this is a build for several
+    # architectures at once, whose platform row is Other although each architecture's compile names its own:
+    # what PlatformTable_test expects of ThisPlatform then.
     if(CMAKE_CROSSCOMPILING_EMULATOR)
         set(isolineTestEmulated 1)
     else()
         set(isolineTestEmulated 0)
     endif()
+    if(isolineOsxArchitectureCount GREATER 1)
+        set(isolineTestSeveralArchitectures 1)
+    else()
+        set(isolineTestSeveralArchitectures 0)
+    endif()
     target_compile_definitions(isoline_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
                                                    ISOLINE_TEST_SYSTEM_NAME="${CMAKE_SYSTEM_NAME}"
                                                    ISOLINE_TEST_HOST_ARCHITECTURE="${isolineHostArchitecture}"
                                                    ISOLINE_TEST_EMULATED=${isolineTestEmulated}
-                                                   ISOLINE_CANCELLATION_SWEEP_STRIDE=${isolineSweepStride})
+                                                   ISOLINE_CANCELLATION_SWEEP_STRIDE=${isolineSweepStride}
+                                                   ISOLINE_TEST_SEVERAL_ARCHITECTURES=${isolineTestSeveralArchitectures})
     # The architectures CMake registers the compiled engine's tests for, which TargetTable_test checks against
     # the target table.
     list(JOIN isolineCompiledArchitectures "," isolineCompiledArchitectureList)
@@ -491,6 +548,8 @@ if(ISOLINE_TESTING)
     # broken bound fails small instead of starving a shared machine.
     set(isolineTestDefaultTimeout 120)
     set(isolineTestAreas
+        "AlternateSignalStack"
+        "AlternateStack"
         "BodyUnits"
         "BoundsChecks|300"
         "BranchHints"
@@ -498,18 +557,21 @@ if(ISOLINE_TESTING)
         "ByteReader"
         "CallingConvention"
         "Calls|300|interpreter"
+        "ChainAction"
         "Code|interpreter"
         "CodeBuffer"
         "CodeDump"
         "CodeMap"
-        "CodeMemory"
+        "CodeRegistry"
         "CompileCancellation"
         "CompileConfig"
         "CompileError"
+        "CompiledModuleCode"
         "Compiler|300"
         "ConstantDivision"
         "ConstantExpression"
         "ContextLayout"
+        "ControlFlowGuard"
         "Contract|300"
         "Contracts"
         "CountingArena"
@@ -527,13 +589,21 @@ if(ISOLINE_TESTING)
         "EnumRows"
         "Exceptions|interpreter"
         "Externs"
+        "FaultClassification"
+        "FaultCodes"
+        "FaultContext"
+        "FaultHandler"
+        "FaultInterception"
+        "FaultSites"
         "FeatureSupport"
         "Features"
         "FixedText"
+        "FrameDescription"
         "FloatEnvironment"
         "Function"
         "FunctionArena"
         "Guards"
+        "HardwareCapabilities"
         "HeapMemoryAllocator"
         "HostBoundary|interpreter"
         "HostCall"
@@ -542,10 +612,12 @@ if(ISOLINE_TESTING)
         "Hostile|600"
         "Imports"
         "Instantiate"
+        "InstructionCache"
         "Interpreter|interpreter"
         "Interrupt"
         "Interrupter"
         "KnownStackBounds"
+        "JitMemory"
         "Limits"
         "LinearMemory"
         "LinearScan|300"
@@ -559,6 +631,7 @@ if(ISOLINE_TESTING)
         "MachineVerifier"
         "Memory|interpreter"
         "MemoryAccess"
+        "MemoryLayout"
         "MemoryTranslation|300"
         "Module"
         "ModuleEquality"
@@ -572,6 +645,8 @@ if(ISOLINE_TESTING)
         "OperationTable|interpreter"
         "Optimization|300"
         "ParallelMoves"
+        "PlatformCodeMemory"
+        "PlatformTable"
         "PollGate"
         "PolledGrowth"
         "Profiler"
@@ -587,6 +662,8 @@ if(ISOLINE_TESTING)
         "RuntimeStubs"
         "Segment"
         "Selector|600"
+        "ShadowStack"
+        "ShadowStackStatus"
         "Simd|300|interpreter"
         "SimdKernels"
         "SlotCodec|interpreter"
@@ -609,6 +686,9 @@ if(ISOLINE_TESTING)
         "Trap"
         "TypeCanon"
         "TypeMatching"
+        "UnwindExecuted"
+        "UnwindProbe"
+        "UnwindRegistration"
         "Types"
         "ValidatedModule"
         "Validator"
@@ -617,7 +697,9 @@ if(ISOLINE_TESTING)
         "ValueWords"
         "Verifier|300"
         "Version"
-        "Views")
+        "VirtualMemory"
+        "Views"
+        "WindowsUnwind")
     # The cases of an area that run an entry each, side by side, as the compiler's hostile cases do: a row is
     # the area, the case's name past the area's dot, and the entry's TIMEOUT in seconds. Each runs as
     # isoline_test.<area>.<case>; the area's own entry runs its other cases. The cancellation sweeps, one per
@@ -658,18 +740,37 @@ if(ISOLINE_TESTING)
         list(APPEND isolineTestAreaNames "${area}")
         # The tags and the cases run apart first: Catch2 reads a name pattern to the end of the argument. A name
         # pattern selects hidden cases too, which ~[.] leaves to their own tests.
-        add_test(NAME isoline_test.${area} COMMAND isoline_test "~[.] ~[memory]${isolineTestAreaApart_${area}} ${area}.*")
-        set_tests_properties(isoline_test.${area} PROPERTIES LABELS "${labels}" TIMEOUT ${timeout})
+        add_test(NAME isoline_test.${area} COMMAND isoline_test "~[.] ~[memory] ~[guardpages] ~[shadow-stack]${isolineTestAreaApart_${area}} ${area}.*")
+        # An area whose every case skips on this host (no backend to seal code for) exits 4: skipped.
+        set_tests_properties(isoline_test.${area} PROPERTIES LABELS "${labels}" TIMEOUT ${timeout}
+                                                             SKIP_RETURN_CODE 4)
+        # The contract and latency cases run a guard-page engine row too (api/testing/EngineRows.hpp).
+        if(ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT)
+            set_tests_properties(isoline_test.${area} PROPERTIES
+                                 ENVIRONMENT_MODIFICATION "${ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT}")
+        endif()
     endforeach()
     # A cross build's emulator runs the binary there too; a list, passed with | between its items.
     string(REPLACE ";" "|" isolineAreaEmulator "${CMAKE_CROSSCOMPILING_EMULATOR}")
     string(REPLACE ";" "," isolineTestAreaList "${isolineTestAreaNames}")
     add_test(NAME isoline_test.areas
              COMMAND ${CMAKE_COMMAND} -DTEST_BINARY=$<TARGET_FILE:isoline_test>
-                     "-DTEST_EMULATOR=${isolineAreaEmulator}" "-DSELECTION=~[memory]"
+                     "-DTEST_EMULATOR=${isolineAreaEmulator}" "-DSELECTION=~[memory]~[guardpages]~[shadow-stack]"
                      "-DAREAS=${isolineTestAreaList}" -P "${PROJECT_SOURCE_DIR}/tests/CheckTestAreas.cmake")
     set_tests_properties(isoline_test.areas PROPERTIES LABELS unit)
     isoline_add_capped_test(NAME isoline_test_memory TARGET isoline_test LABELS unit ARGS "[memory]")
+    # The [guardpages] cases reserve guard-page memories (Wasmtime parity: 4 GiB + 32 MiB of address space
+    # each) and run apart, under the same cap and with the guardpages label, which a ThreadSanitizer run
+    # excludes (CMakePresets.json): sanitizer jobs do not run guard mode.
+    isoline_add_capped_test(NAME isoline_test_guardpages TARGET isoline_test LABELS unit guardpages
+                            ARGS "[guardpages]")
+    # The [shadow-stack] cases run apart, with the shadow-stack label the clang-cet job selects. Each runs where
+    # the process runs on a shadow stack, fails where the build asks for one and the runner could give it but
+    # the process has none, and skips with its reason elsewhere (execution/testing/ShadowStacks.hpp): a run
+    # whose every case skipped exits 4, a visible skip, as on every build without ISOLINE_SHADOW_STACK.
+    add_test(NAME isoline_test_shadow_stack COMMAND isoline_test "[shadow-stack]")
+    set_tests_properties(isoline_test_shadow_stack PROPERTIES LABELS "unit;shadow-stack" SKIP_RETURN_CODE 4
+                                                              TIMEOUT ${isolineTestDefaultTimeout})
     # The interrupt latency the specification publishes (p99 interrupt-to-return within 10 ms) is a
     # property of optimized code: measured in release builds only, by the hidden [perf] cases, which
     # the unit run above skips. It asserts wall-clock time, so every test preset but clang-release-perf
@@ -755,10 +856,14 @@ if(ISOLINE_TESTING)
         HEADER_TARGETS isoline_core isoline_text isoline_cli
         EXCLUDE ${isolineDeclarationContractsExcludes})
     # The test helpers it reads include runtime/testing/SmallStackThread.hpp, whose stack size is the build's
-    # host-stack row, as isoline_test's is.
+    # host-stack row, api/testing/EngineRows.hpp, which reads whether the guard-page rows run, and
+    # execution/testing/ShadowStacks.hpp, which reads whether the build asks for shadow stacks, as
+    # isoline_test's do.
     if(TARGET isoline_declaration_contracts_check)
         target_compile_definitions(isoline_declaration_contracts_check
-                                   PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes})
+                                   PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes}
+                                           ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES}
+                                           ISOLINE_TEST_REQUESTS_SHADOW_STACKS=${isolineTestRequestsShadowStacks})
     endif()
 endif()
 

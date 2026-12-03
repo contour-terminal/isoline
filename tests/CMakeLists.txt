@@ -23,6 +23,8 @@ add_subdirectory(encoding)
 add_subdirectory(determinism)
 # The compiler's code dumps and profiler output, for a person or a profiler to read the generated code.
 add_subdirectory(inspect)
+# Outcomes that end a process: the fault handler's chaining, on a probe of its own.
+add_subdirectory(faults)
 
 # The spec runner's self-test: a script with wrong assertions the runner must report and fail on.
 # Two are wrong in their values (1 + 2 is not 4, and dividing by zero is no overflow). The rest pin
@@ -255,6 +257,7 @@ if(ISOLINE_CONTRACTS_PATH STREQUAL "native")
     set_target_properties(isoline_canary_check_positions PROPERTIES CXX_CLANG_TIDY "")
 endif()
 add_executable(isoline_require_canary canary/RequireCanary.cpp)
+target_compile_definitions(isoline_require_canary PRIVATE ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
 target_link_libraries(isoline_require_canary PRIVATE isoline_canary_check_positions isoline::core)
 isoline_apply_target_policy(isoline_require_canary TEST)
 target_link_libraries(isoline_require_canary PRIVATE Catch2::Catch2) # testing/EngineRows.hpp's StringMaker
@@ -270,6 +273,8 @@ if(ISOLINE_CONTRACTS_PATH STREQUAL "native")
     target_link_libraries(isoline_require_canary_throwing_handler
                           PRIVATE isoline_canary_throwing_handler isoline_canary_check_positions isoline::core
                                   Catch2::Catch2)
+    target_compile_definitions(isoline_require_canary_throwing_handler
+                               PRIVATE ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
     isoline_apply_target_policy(isoline_require_canary_throwing_handler TEST)
     # The same, its calls compiled with the compiler's caller-side checking of declaration contracts, which a
     # consumer may turn on: a caller-side `pre` must still end the process, not let the handler's exception
@@ -285,6 +290,8 @@ if(ISOLINE_CONTRACTS_PATH STREQUAL "native")
                                   PRIVATE isoline_canary_throwing_handler isoline_canary_check_positions isoline::core
                                           Catch2::Catch2)
             target_compile_options(isoline_require_canary_client_check PRIVATE ${clientCheckFlag})
+            target_compile_definitions(isoline_require_canary_client_check
+                                       PRIVATE ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
             isoline_apply_target_policy(isoline_require_canary_client_check TEST)
         endif()
     endforeach()
@@ -503,6 +510,45 @@ add_test(NAME coverage-binaries
          COMMAND "${CMAKE_COMMAND}" "-DLIST=${ISOLINE_COVERAGE_BINARIES_FILE}"
                  "-DREQUIRED=${isolineRequiredCoverageBinaries}" -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckCoverageBinaries.cmake")
 set_tests_properties(coverage-binaries PROPERTIES LABELS lint)
+
+# The platform row's selection (cmake/IsolinePlatform.cmake), in script mode: an operating system without a
+# row fails the configure with a message naming the pair, and an unknown architecture maps to Other.
+add_test(NAME platform.unknownPlatformFailsTheConfigure
+         COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/platform/UnknownPlatformConfigure.cmake")
+set_tests_properties(platform.unknownPlatformFailsTheConfigure PROPERTIES LABELS lint TIMEOUT 60)
+
+# Address-space exhaustion is a refusal, never a crash (src/isoline/runtime/ReservedMemoryAllocator.hpp): a
+# process of its own under prlimit's 12 GiB address-space cap, so that no setrlimit leaks into another test.
+# Natively only: a sanitizer's shadow memory defeats an address-space cap, and a cross build's emulator would
+# be capped instead of the test.
+if(ISOLINE_PRLIMIT AND NOT CMAKE_CROSSCOMPILING AND NOT ISOLINE_SANITIZE)
+    add_executable(isoline_address_space_exhaustion platform/AddressSpaceExhaustion.cpp)
+    target_link_libraries(isoline_address_space_exhaustion PRIVATE isoline::core)
+    isoline_apply_target_policy(isoline_address_space_exhaustion TEST)
+    add_test(NAME platform.addressSpaceExhaustionIsARefusal
+             COMMAND "${ISOLINE_PRLIMIT}" --as=12884901888 -- $<TARGET_FILE:isoline_address_space_exhaustion>)
+    set_tests_properties(platform.addressSpaceExhaustionIsARefusal PROPERTIES LABELS "unit;guardpages" TIMEOUT 120)
+endif()
+
+# The shadow-stack proof (P7 Decisions "Shadow-stack proof: probe first, then require"). The probe program is
+# built everywhere, so that a job whose build does not ask for shadow stacks (the arm64 GCS step) can still ask
+# whether its runner could enforce them. In a build that asks for them, platform.shadowStackEnforceable says
+# whether this runner can, a visible skip with its reason where it cannot; platform.shadowStackEnforced, built
+# and run as every test of the build, fails where the runner can but this process runs without, and skips alike
+# where it cannot.
+add_executable(isoline_shadow_stack_enforcement platform/ShadowStackEnforcement.cpp)
+target_link_libraries(isoline_shadow_stack_enforcement PRIVATE isoline::core)
+isoline_apply_target_policy(isoline_shadow_stack_enforcement TEST)
+if(ISOLINE_SHADOW_STACK)
+    # One row per ctest: its name, and the proof the program is asked for.
+    foreach(row IN ITEMS "platform.shadowStackEnforceable|enforceable" "platform.shadowStackEnforced|enforced")
+        string(REPLACE "|" ";" row "${row}")
+        list(GET row 0 name)
+        list(GET row 1 proof)
+        add_test(NAME ${name} COMMAND isoline_shadow_stack_enforcement ${proof})
+        set_tests_properties(${name} PROPERTIES LABELS "unit;shadow-stack" SKIP_RETURN_CODE 77 TIMEOUT 60)
+    endforeach()
+endif()
 
 # The coverage ratchet's checker, tested on fixture reports: it needs Python, not a coverage build.
 # The Python tests name the interpreter by its path, not as the imported target Python3::Interpreter:
@@ -797,6 +843,7 @@ if(NOT ISOLINE_SANITIZE STREQUAL "thread")
     add_executable(isoline_memory_test
                    memory/AllocationCounter.cpp memory/AmplifyingModules.cpp memory/MemoryBounds_test.cpp)
     target_link_libraries(isoline_memory_test PRIVATE isoline::core Catch2::Catch2WithMain)
+    target_compile_definitions(isoline_memory_test PRIVATE ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
     isoline_apply_target_policy(isoline_memory_test TEST)
     # The [host-memory] cases refuse allocations at every budget. MSVC's debug STL allocates a container
     # proxy in container constructors that are noexcept, where a refusal terminates (a debug-CRT dialog
@@ -986,6 +1033,7 @@ set(isolineContractRows
     "Contract.RawValue.globalAssignsItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
     "Contract.Store.addGlobalOfItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
     "Contract.Store.grownMemoryKeepsItsTail|keepsItsTail\\(memory\\)"
+    "Contract.Store.guardPageLayoutIsWellFormed|!services\\.guardPageLayout\\.has_value\\(\\) .. isWellFormed\\(\\*services\\.guardPageLayout\\)"
     "Contract.Store.destroyedMidCall|_invocationDepth == 0"
     "Contract.Lowering.dispatchMustBeAvailable|isAvailable\\(config\\.dispatch\\)"
     # IPollObserver: one row per row of runtime::ObserverRefusedEntryPoints.
@@ -1039,7 +1087,44 @@ set(isolineContractRows
     "Contract.Function.removeBlocksLeavesNoEdgeIntoThem|target != Unnumbered"
     "Contract.Rewrite.substitutionRefusesACycle|resolve\\(to\\) != from"
     "Contract.Rewrite.substitutionReplacesOnce|index < _next\\.size\\(\\) && _next\\[index\\] == from"
-    "Contract.Rewrite.dropsNoParameterOfTheEntry|!isDropped\\(value\\)")
+    "Contract.Rewrite.dropsNoParameterOfTheEntry|!isDropped\\(value\\)"
+    "Contract.Lowering.foldedOffsetFitsADisplacement|check\\.offset <= Int32Maximum"
+    "Contract.CodeBuffer.oneFaultSitePerInstruction|faultSiteAdmissionOf\\(offset\\(\\), _faultSites\\) == FaultSiteAdmission::Admitted"
+    "Contract.CodeBuffer.unwindRecordNeedsAnOpenFrame|_openFrame\\.has_value\\(\\)"
+    "Contract.CodeBuffer.unwindRecordWithinItsPrologueRange|prologueOffset <= std::numeric_limits<uint8_t>::max\\(\\)"
+    "Contract.CodeBuffer.closeFrameNeedsAnOpenFrame|_openFrame\\.has_value\\(\\)"
+    "Contract.PlatformCodeMemory.callTargetsMustBeAligned|std::ranges::all_of\\(request\\.callTargets, isAlignedCallTarget\\)"
+    "Contract.PlatformCodeMemory.callTargetsLieWithinTheCode|std::ranges::all_of\\(request\\.callTargets, withinTheCode\\)"
+    "Contract.PlatformCodeMemory.unwindTableLiesWithinTheCode|liesWithin\\(request\\.unwindTable, request\\.code\\)"
+    "Contract.CompiledModuleCode.callTargetsAreTheTrampoline|code\\.empty\\(\\) \\|\\| std::ranges::equal\\(compiled\\.callTargets"
+    "Contract.CompiledModuleCode.unwindTableLiesWithinTheCode|uint64_t \\{ compiled\\.unwindTableOffset \\} \\+ compiled\\.unwindTableBytes <= code\\.size\\(\\)"
+    "Contract.WindowsUnwind.framePointerOffsetAtMost240|record\\.size <= MaximumFramePointerOffset"
+    "Contract.WindowsUnwind.framePointerOffsetIsAMultipleOf16|record\\.size % 16 == 0"
+    "Contract.WindowsUnwind.arm64PairOffsetPastItsForm|value\\.has_value\\(\\)"
+    "Contract.WindowsUnwind.arm64RegisterBelowItsBase|value\\.has_value\\(\\)"
+    "Contract.WindowsUnwind.arm64AllocationInWholeSlots|value\\.has_value\\(\\)"
+    "Contract.WindowsUnwind.arm64LengthInWholeInstructions|frame\\.functionBytes % Arm64InstructionBytes == 0"
+    "Contract.WindowsUnwind.arm64OperationHasItsCode|code\\.has_value\\(\\)"
+    "Contract.WindowsUnwind.signedFrameWithoutItsSigningRecord|signingAgrees\\(frame, own\\)"
+    "Contract.WindowsUnwind.signingRecordInAnUnsignedFrame|signingAgrees\\(frame, own\\)"
+    "Contract.CodeRegistry.capacityIsNotZero|capacity != 0"
+    "Contract.CodeRegistry.sitesAreSorted|isWellFormed\\(region\\)"
+    "Contract.CodeRegistry.removesOnlyAnOccupiedSlot|index < states\\.size\\(\\) && states\\[index\\] == SlotState::Occupied"
+    "Contract.AlternateSignalStack.destroyedOnItsOwnThread|_stacks->currentThread\\(\\) == _owner"
+    "Contract.AlternateSignalStack.pageSizeIsAPowerOfTwo|std::has_single_bit\\(memory->pageSize\\(\\)\\) && std::has_single_bit\\(memory->allocationGranularity\\(\\)\\)"
+    "Contract.Engine.guardPagesNeedTheCompiledEngine|_config\\.engine == ExecutionEngine::Compiled"
+    "Contract.Engine.guardPagesNeedAFaultHandler|mode\\.faultHandler != nullptr"
+    "Contract.Engine.guardMustBeAPageMultipleOfTheInjectedPageSize|mode\\.layout\\.guardBytes != 0 && mode\\.layout\\.guardBytes % pageSize == 0"
+    "Contract.Engine.guardMustNotBeEmpty|mode\\.layout\\.guardBytes != 0 && mode\\.layout\\.guardBytes % pageSize == 0"
+    "Contract.CompiledExecutor.storeHasTheExecutorsLayout|store\\.guardPageLayout\\(\\) == _config\\.guardPageLayout"
+    "Contract.CompiledExecutor.guardCodeReliesOnTheStoresLayout|compiled\\.boundsMode != compiler::BoundsMode::GuardPages \\|\\| std::optional \\{ compiled\\.layout \\} == _config\\.guardPageLayout"
+    "Contract.Engine.guardIsAtMostTwoGiB|mode\\.layout\\.guardBytes <= runtime::MaximumGuardBytes"
+    "Contract.Engine.reservationIsWholePages|mode\\.layout\\.reservationBytes % pageSize == 0"
+    "Contract.CompileConfig.explicitModeHasNoLayout|boundsMode == BoundsMode::GuardPages \\? runtime::isWellFormed\\(layout\\)"
+    "Contract.Engine.faultHandlerReadsTheHostTargetsRegisters|target == nullptr \\|\\| mode\\.faultHandler->roles\\(\\) == target->registerRoles"
+    "Contract.CompiledModuleCode.guardCodeNeedsAHandler|!guarded \\|\\| handler != nullptr"
+    "Contract.CompiledModuleCode.registeredExactlyWhenItNeedsIt|_registration\\.has_value\\(\\) == needsRegistration\\(\\*_code\\)"
+    "Contract.Compiler.trampolineBindsTheTrapExit|trapExitOffset\\.has_value\\(\\)")
 set(isolineContractCases)
 foreach(contract IN LISTS isolineContractRows)
     string(FIND "${contract}" "|" separator)
@@ -1053,7 +1138,10 @@ foreach(contract IN LISTS isolineContractRows)
     set_tests_properties(${contractCase} PROPERTIES
                          LABELS unit
                          PASS_REGULAR_EXPRESSION "Precondition failed\\. ${contractText}"
-                         FAIL_REGULAR_EXPRESSION "SURVIVED")
+                         FAIL_REGULAR_EXPRESSION "SURVIVED"
+                         # A case whose subject this host lacks (no backend generates code for it) skips,
+                         # and Catch2 exits 4 when every case it ran skipped.
+                         SKIP_RETURN_CODE 4)
 endforeach()
 # Every [.contract] case of isoline_test has a row above, and every row a case: a case without a row
 # would never run.

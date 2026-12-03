@@ -118,8 +118,9 @@ TEST_CASE("Translator.entryPollsThenEntersTheFrame")
 TEST_CASE("Translator.returnsStoreTheCountdownOnlyWhenItChanged")
 {
     // A return stores the countdown for its caller only when the execution state may hold another: after a
-    // loop's polls counted it down, or past a merge of paths; not where it holds the one loaded at the entry
-    // or reloaded after a call (which stored it before).
+    // loop's polls counted it down, or past a merge of a path that did; not where it holds the one loaded at
+    // the entry or reloaded after a call (which stored it before), nor past a merge of paths that each held
+    // the one they pass.
     struct Row
     {
         std::string_view name;
@@ -132,6 +133,17 @@ TEST_CASE("Translator.returnsStoreTheCountdownOnlyWhenItChanged")
         { "after a loop", code({ { 0x03, 0x40 }, localGet(0), { 0x0D, 0x00, 0x0B }, localGet(0) }), 1 },
         { "after an if/else",
           code({ localGet(0), { 0x04, 0x7F }, localGet(0), { 0x05 }, i32Const(1), { 0x0B } }),
+          0 },
+        { "after an if/else with a loop in one arm",
+          code({ localGet(0),
+                 { 0x04, 0x7F },
+                 { 0x03, 0x40 },
+                 localGet(0),
+                 { 0x0D, 0x00, 0x0B },
+                 localGet(0),
+                 { 0x05 },
+                 i32Const(1),
+                 { 0x0B } }),
           1 },
     });
     for (auto const& row: rows)
@@ -601,9 +613,9 @@ TEST_CASE("Translator.deadCodeEmitsNothing")
     INFO(text);
     CHECK(countOf(text, "i32.const") == 0);
     CHECK(text.contains("  trap [trap=0]\n"));
-    // The trap site after the block's merge names the countdown to its trap path: the merge knows nothing
-    // stored.
-    CHECK(text.contains("  trap_countdown v0\n  trap [trap=0]\n"));
+    // The trap site after the block's merge names no countdown to its trap path: the block's one edge held
+    // the countdown loaded at the entry, which the state still holds.
+    CHECK_FALSE(text.contains("trap_countdown"));
 }
 
 TEST_CASE("Translator.branchHintsMakeTheUnlikelySuccessorCold")
@@ -720,6 +732,9 @@ TEST_CASE("Translator.refusesPastItsCaps")
 namespace
 {
 
+/// The layout of an explicit compile: none.
+constexpr auto ExplicitLayout = isoline::runtime::MemoryLayout {};
+
 /// A resource that cancels a compile once it has handed out more than a threshold of bytes: the one way
 /// a single-threaded test reaches a compile between two of its cancellation polls.
 class CancellingResource final: public std::pmr::memory_resource
@@ -773,13 +788,17 @@ std::expected<Function, CompileError> translateOn(ModuleBuilder const& builder,
     REQUIRE(loaded.has_value());
     auto const module = std::move(*loaded);
     auto const index = ModuleIndex { module->module(), memory };
-    return translate(TranslationInput { .module = *module,
-                                        .index = index,
-                                        .codeIndex = 0,
-                                        .mode = ExecutionMode::Production,
-                                        .limits = limits,
-                                        .cancellation = cancellation },
-                     memory);
+    return translate(
+        TranslationInput { .module = *module,
+                           .index = index,
+                           .codeIndex = 0,
+                           .mode = ExecutionMode::Production,
+                           .limits = limits,
+                           .cancellation = cancellation,
+                           .boundsMode = isoline::compiler::BoundsMode::Explicit,
+                           .layout = ExplicitLayout,
+                           .storeAtomicity = isoline::runtime::StoreFaultAtomicity::AllOrNothing },
+        memory);
 }
 
 /// A switch of @p cases: as many nested blocks, a br_table to each, and case i assigning local i and
@@ -993,13 +1012,17 @@ std::vector<double> interleavedTranslationSeconds(std::span<ModuleBuilder const>
             auto const cancellation = CompileCancellation {};
             auto const limits = CompileLimits {};
             auto const start = std::chrono::steady_clock::now();
-            auto const translated = translate(TranslationInput { .module = *module,
-                                                                 .index = index,
-                                                                 .codeIndex = 0,
-                                                                 .mode = ExecutionMode::Production,
-                                                                 .limits = limits,
-                                                                 .cancellation = cancellation },
-                                              memory);
+            auto const translated = translate(
+                TranslationInput { .module = *module,
+                                   .index = index,
+                                   .codeIndex = 0,
+                                   .mode = ExecutionMode::Production,
+                                   .limits = limits,
+                                   .cancellation = cancellation,
+                                   .boundsMode = isoline::compiler::BoundsMode::Explicit,
+                                   .layout = ExplicitLayout,
+                                   .storeAtomicity = isoline::runtime::StoreFaultAtomicity::AllOrNothing },
+                memory);
             auto const seconds =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
             REQUIRE(translated.has_value());

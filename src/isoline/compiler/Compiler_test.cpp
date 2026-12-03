@@ -28,6 +28,7 @@
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/LiveInCharge.hpp>
+#include <isoline/compiler/WindowsUnwind.hpp>
 #include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/machine/testing/ForwardingTarget.hpp>
@@ -38,6 +39,7 @@
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/runtime/testing/FloatEnvironment.hpp>
 
 using isoline::compiler::CompileCancellation;
@@ -394,7 +396,7 @@ class RecordingSealer final: public isoline::compiler::ICodeSealer
   public:
     explicit RecordingSealer(isoline::runtime::ICountingArena const& arena) noexcept: _arena { arena } {}
 
-    void seal(std::span<std::byte const> code) override
+    void seal(std::span<std::byte const> code, isoline::compiler::CompiledCode const& /*compiled*/) override
     {
         sealed.emplace_back(code.begin(), code.end());
         chargedThen = _arena.charged();
@@ -493,6 +495,7 @@ TEST_CASE("Compiler.checksTheArtifactPerFunction")
     auto const firstBytes = uint64_t { fits->functionOffsets[1] } - fits->functionOffsets[0];
     auto config = hostConfig(ExecutionMode::Production, {});
     config.limits.artifactBytesCeiling = 1;
+    config.limits.artifactBytesPerMemoryAccess = 0;
     auto const compiled = compileOf(Mixed, config);
     REQUIRE_FALSE(compiled.has_value());
     CHECK(compiled.error().code == CompileErrorCode::ArtifactTooLarge);
@@ -529,6 +532,14 @@ TEST_CASE("Compiler.checksTheArtifactPerFunction")
         auto tight = defaults;
         tight.artifactBytesCeiling = 100;
         CHECK(artifactCapOf(tight, Architecture::X64, ArtifactShape {}) == 100);
+        // Each memory access adds its fault site's record past the floor and the ceiling.
+        CHECK(artifactCapOf(defaults, Architecture::X64, ArtifactShape { .memoryAccesses = 4'000 })
+              == (uint64_t { 64 } * 1024) + 80'000);
+        CHECK(artifactCapOf(defaults,
+                            Architecture::X64,
+                            ArtifactShape { .bodyUnits = 100'000, .locals = 0, .memoryAccesses = 30'000 })
+              == (uint64_t { x64.bytesPerUnit } * 100'000) + 600'000);
+        CHECK(artifactCapOf(tight, Architecture::X64, ArtifactShape { .memoryAccesses = 1 }) == 120);
     }
     SECTION("the shape counts the body's units, the parameters, the results and the declared locals")
     {
@@ -543,6 +554,7 @@ TEST_CASE("Compiler.checksTheArtifactPerFunction")
     {
         auto tight = hostConfig(ExecutionMode::Production, {});
         tight.limits.artifactBytesFloor = fits->adapterOffsets[0] - fits->trampolineOffset - 1;
+        tight.limits.artifactBytesPerMemoryAccess = 0;
         auto const refused = compileOf(Mixed, tight);
         REQUIRE_FALSE(refused.has_value());
         CHECK(refused.error().code == CompileErrorCode::ArtifactTooLarge);
@@ -565,6 +577,7 @@ TEST_CASE("Compiler.checksTheArtifactPerFunction")
         REQUIRE(fits->adapterOffsets[0] - fits->trampolineOffset <= largest);
         auto tight = hostConfig(ExecutionMode::Production, {});
         tight.limits.artifactBytesCeiling = largest;
+        tight.limits.artifactBytesPerMemoryAccess = 0;
         auto const refused = compileOf(Mixed, tight);
         REQUIRE_FALSE(refused.has_value());
         CHECK(refused.error().code == CompileErrorCode::ArtifactTooLarge);
@@ -751,6 +764,7 @@ TEST_CASE("Compiler.selectionStopsInTheReleaseOfTheIr")
         auto memory = std::pmr::monotonic_buffer_resource {};
         auto const index = isoline::compiler::translation::ModuleIndex { module->module(), memory };
         auto const minimums = isoline::compiler::optimization::memoryMinimumBytesOf(*module, memory);
+        auto const pageSizes = isoline::compiler::optimization::memoryPageSizeLog2sOf(*module, memory);
         auto const input =
             isoline::compiler::FunctionInput { .module = *module,
                                                .index = index,
@@ -758,6 +772,7 @@ TEST_CASE("Compiler.selectionStopsInTheReleaseOfTheIr")
                                                .target = target,
                                                .cancellation = cancellation,
                                                .memoryMinimumBytes = minimums,
+                                               .memoryPageSizeLog2s = pageSizes,
                                                .verification =
                                                    isoline::compiler::optimization::Verification::AtEnd,
                                                .importedFunctions = 0,
@@ -810,4 +825,36 @@ TEST_CASE("CompileCancellation.growAheadStopsInWhicheverPoolAsks")
             CHECK(pools[index].size() == capacities[index]);
         }
     }
+}
+
+namespace
+{
+
+/// x86-64's target whose trampoline leaves the trap exit unbound: the one bound every target must give.
+class TrapExitUnboundTarget final: public isoline::compiler::machine::testing::ForwardingTarget
+{
+  public:
+    using ForwardingTarget::ForwardingTarget;
+
+    void emitEntryTrampoline(isoline::compiler::machine::CodeBuffer& /*buffer*/,
+                             isoline::compiler::machine::CodeLabel /*trapExit*/) const override
+    {
+    }
+};
+
+} // namespace
+
+TEST_CASE("Contract.Compiler.trampolineBindsTheTrapExit", "[.contract]")
+{
+    // A target whose trampoline binds no trap exit: a fault at a site would resume at offset 0 of the code.
+    // The module has no function, so nothing jumps to the label and the code resolves.
+    auto const config = hostConfig(ExecutionMode::Deterministic, {});
+    auto const x64 = isoline::compiler::x86_64::X64Target::create(config.target);
+    REQUIRE(x64.has_value());
+    auto const target = TrapExitUnboundTarget { *x64 };
+    auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
+    auto const cancellation = CompileCancellation {};
+    isoline::runtime::testing::endAtContractViolation();
+    std::ignore = Compiler { config, target, arena, cancellation }.compile(*moduleOf("(module)"));
+    FAIL("SURVIVED");
 }

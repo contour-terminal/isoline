@@ -13,6 +13,7 @@
 #include <new>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -22,6 +23,7 @@
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/FunctionArena.hpp>
 #include <isoline/compiler/LiveInCharge.hpp>
+#include <isoline/compiler/WindowsUnwind.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/meta/Check.hpp>
@@ -56,6 +58,7 @@ namespace
         ModuleState(validate::ValidatedModule const& module, std::pmr::memory_resource& arena):
             index { module.module(), arena },
             minimums { optimization::memoryMinimumBytesOf(module, arena) },
+            pageSizes { optimization::memoryPageSizeLog2sOf(module, arena) },
             buffer { arena },
             labels { &arena }
         {
@@ -63,6 +66,7 @@ namespace
 
         translation::ModuleIndex index;
         std::pmr::vector<uint64_t> minimums;
+        std::pmr::vector<uint8_t> pageSizes;
         machine::CodeBuffer buffer;
         std::pmr::vector<machine::CodeLabel> labels;
     };
@@ -213,13 +217,20 @@ namespace
                     return std::unexpected { cancelled(codeIndex) };
                 buffer.bind(state.labels[codeIndex]);
                 functions.push_back(buffer.offset());
+                auto const sitesBefore = buffer.faultSites().size();
                 if (auto const compiled = compileFunction(state, labels, codeIndex); !compiled)
                     return std::unexpected { compiled.error() };
-                functionBytes.push_back(buffer.offset() - functions.back());
+                functionBytes.push_back((buffer.offset() - functions.back())
+                                        + ((buffer.faultSites().size() - sitesBefore) * sizeof(FaultSite)));
                 if (auto const capped = checkCap(buffer, functionBytes.back(), codeIndex); !capped)
                     return std::unexpected { capped.error() };
             }
             _current = std::nullopt;
+            // The trampoline is a call target (CallTargetAlignment); the pad, like the leading one, never
+            // runs.
+            static constexpr auto Pad = std::array<uint8_t, CallTargetAlignment> {};
+            buffer.emit(std::span { Pad }.first(
+                (CallTargetAlignment - (buffer.offset() % CallTargetAlignment)) % CallTargetAlignment));
             auto const trampoline = buffer.offset();
             _target.emitEntryTrampoline(buffer, labels.trapExit);
             if (auto const capped = checkCap(buffer, buffer.offset() - trampoline, std::nullopt); !capped)
@@ -239,20 +250,66 @@ namespace
                     !capped)
                     return std::unexpected { capped.error() };
             }
-            return buffer.resolve().transform([&] {
-                return codeOf(
-                    buffer, functions, trampoline, labels.trapExit, adapters, std::move(adapterAreas));
+            // A Windows target's unwind table follows the code, DWORD-aligned, as data: its RVAs do not move
+            // when the fixups are resolved, and it is sealed with the code.
+            auto const unwindTable = unwindTableOf(buffer);
+            for ([[maybe_unused]] auto const zero: std::views::iota(std::size_t { 0 }, unwindTable.pad))
+                buffer.emitData(0, 1);
+            auto const unwindTableOffset = unwindTable.bytes.empty() ? uint64_t { 0 } : buffer.offset();
+            for (auto const byte: unwindTable.bytes)
+                buffer.emitData(std::to_integer<uint64_t>(byte), 1);
+            // The table belongs to no function: only the module's bound applies to it.
+            return checkModuleCap(buffer).and_then([&] { return buffer.resolve(); }).transform([&] {
+                return codeOf(buffer,
+                              functions,
+                              trampoline,
+                              labels.trapExit,
+                              adapters,
+                              std::move(adapterAreas),
+                              unwindTableOffset,
+                              unwindTable.bytes.size());
             });
         }
 
-        /// The module's code once resolved, with its metadata.
+        /// A target's unwind table: the zeros that align it after the code, then its bytes.
+        struct UnwindTable
+        {
+            std::size_t pad = 0;          ///< The zeros before it.
+            std::vector<std::byte> bytes; ///< The table; empty for none.
+        };
+
+        /// The unwind table of @p buffer's frames in the target's format (unwindTableFormatOf()), to be
+        /// placed right after its code.
+        [[nodiscard]] UnwindTable unwindTableOf(machine::CodeBuffer const& buffer) const
+        {
+            if (unwindTableFormatOf(_config.target) == UnwindTableFormat::None)
+                return {};
+            auto const pad =
+                (UnwindTableAlignment - (buffer.offset() % UnwindTableAlignment)) % UnwindTableAlignment;
+            auto const tableOffset = buffer.offset() + pad;
+            Require(tableOffset <= std::numeric_limits<uint32_t>::max());
+            return UnwindTable { .pad = static_cast<std::size_t>(pad),
+                                 .bytes = encodeWindowsUnwindInfo(
+                                     machine::platformArchitectureOf(_config.target.architecture),
+                                     buffer.frames(),
+                                     buffer.unwindRecords(),
+                                     static_cast<uint32_t>(tableOffset)) };
+        }
+
+        /// The module's code once resolved, with its metadata: its unwind table @p unwindTableBytes at
+        /// @p unwindTableOffset of it (none when empty).
         [[nodiscard]] CompiledCode codeOf(machine::CodeBuffer const& buffer,
                                           std::span<uint64_t const> functions,
                                           uint64_t trampoline,
                                           machine::CodeLabel trapExit,
                                           std::span<uint64_t const> adapters,
-                                          std::vector<uint64_t> adapterAreas) const
+                                          std::vector<uint64_t> adapterAreas,
+                                          uint64_t unwindTableOffset,
+                                          uint64_t unwindTableBytes) const
         {
+            // Bound by every target's trampoline (ITarget::emitEntryTrampoline()), and resolved with it.
+            auto const trapExitOffset = buffer.labelOffset(trapExit);
+            Require(trapExitOffset.has_value());
             auto const& module = _module.module();
             auto const functionCount = static_cast<uint32_t>(module.code.size());
             auto frameCosts = std::vector<uint64_t> {};
@@ -260,23 +317,34 @@ namespace
             for (auto const codeIndex: std::views::iota(uint32_t { 0 }, functionCount))
                 frameCosts.push_back(_module.frameCost(codeIndex));
             auto const bytes = std::as_bytes(buffer.bytes());
+            auto const trampolineOffset = narrowed(std::span { &trampoline, 1 }).front();
+            auto compiled = CompiledCode {
+                .config = _config,
+                .code = {},
+                .codeBytes = narrowedOffset(bytes.size()),
+                .functionOffsets = narrowed(functions),
+                .adapterOffsets = narrowed(adapters),
+                .trampolineOffset = trampolineOffset,
+                .trapExitOffset = narrowedOffset(*trapExitOffset),
+                .frameCosts = std::move(frameCosts),
+                .hostScratchValues = hostScratchValuesOf(module),
+                .adapterAreaBytes = std::move(adapterAreas),
+                .dataRanges = dataRangesOf(buffer),
+                .faultSites = std::vector<FaultSite>(buffer.faultSites().begin(), buffer.faultSites().end()),
+                .frames = std::vector<FrameDescription>(buffer.frames().begin(), buffer.frames().end()),
+                .unwindRecords =
+                    std::vector<UnwindRecord>(buffer.unwindRecords().begin(), buffer.unwindRecords().end()),
+                // The trampoline: the one address host code calls indirectly.
+                .callTargets = { trampolineOffset },
+                .unwindTableOffset = narrowedOffset(unwindTableOffset),
+                .unwindTableBytes = narrowedOffset(unwindTableBytes)
+            };
             // Sealed from the buffer, the code is never copied: the copy would lie outside the budget.
-            auto code = std::vector<std::byte> {};
             if (_sealer != nullptr)
-                _sealer->seal(bytes);
+                _sealer->seal(bytes, compiled);
             else
-                code.assign(bytes.begin(), bytes.end());
-            return CompiledCode { .config = _config,
-                                  .code = std::move(code),
-                                  .codeBytes = narrowedOffset(bytes.size()),
-                                  .functionOffsets = narrowed(functions),
-                                  .adapterOffsets = narrowed(adapters),
-                                  .trampolineOffset = narrowed(std::span { &trampoline, 1 }).front(),
-                                  .trapExitOffset = narrowedOffset(*buffer.labelOffset(trapExit)),
-                                  .frameCosts = std::move(frameCosts),
-                                  .hostScratchValues = hostScratchValuesOf(module),
-                                  .adapterAreaBytes = std::move(adapterAreas),
-                                  .dataRanges = dataRangesOf(buffer) };
+                compiled.code.assign(bytes.begin(), bytes.end());
+            return compiled;
         }
 
         /// Compiles the function of @p codeIndex at the buffer's offset, its bound reserved first.
@@ -306,6 +374,7 @@ namespace
                                                .target = _target,
                                                .cancellation = _cancellation,
                                                .memoryMinimumBytes = state.minimums,
+                                               .memoryPageSizeLog2s = state.pageSizes,
                                                .verification = BuildVerification,
                                                .importedFunctions = importedFunctionsOf(_module.module()),
                                                .codeIndex = codeIndex };
@@ -316,11 +385,12 @@ namespace
             // everything allocated from it.
             auto memory = FunctionArena { _arena, _cancellation };
             auto selected = selectFunction(input, memory);
-            return selected.and_then([&](machine::MachineFunction& function) {
+            return selected.and_then([&](SelectedFunction& function) {
+                _memoryAccesses.push_back(function.memoryAccesses);
                 return allocator
-                    .allocate(function, _target, _module.frameCost(codeIndex), _interruption, memory)
+                    .allocate(function.function, _target, _module.frameCost(codeIndex), _interruption, memory)
                     .and_then([&](machine::FrameLayout const& frame) {
-                        return _target.encode(function, frame, labels, state.buffer, _interruption);
+                        return _target.encode(function.function, frame, labels, state.buffer, _interruption);
                     })
                     .transform_error([&](CompileError error) {
                         // Allocation and encoding know no code index: the function they refused is this one.
@@ -331,26 +401,39 @@ namespace
         }
 
         /// Nothing while @p bytes, the code of @p function and what of its adapter is built (the entry
-        /// trampoline's without a function), are within its cap and the module's code within
-        /// MaxModuleCodeBytes; ArtifactTooLarge otherwise, at @p function, or at none past the module's.
+        /// trampoline's without a function), with its fault sites (sizeof(FaultSite) each), are within its
+        /// cap and the module's code within MaxModuleCodeBytes; ArtifactTooLarge otherwise, at @p function,
+        /// or at none past the module's.
         [[nodiscard]] std::expected<void, CompileError> checkCap(machine::CodeBuffer const& buffer,
                                                                  uint64_t bytes,
                                                                  std::optional<uint32_t> function) const
         {
-            if (buffer.offset() > MaxModuleCodeBytes)
-                // uncovered-begin(module-code-past-offsets)
+            return checkModuleCap(buffer).and_then([&]() -> std::expected<void, CompileError> {
+                auto shape = function ? artifactShapeOf(_module.module(), *function) : ArtifactShape {};
+                if (function)
+                    shape.memoryAccesses = _memoryAccesses[*function];
+                auto const cap = artifactCapOf(_config.limits, _config.target.architecture, shape);
+                if (bytes <= cap)
+                    return {};
                 return std::unexpected { CompileError { .code = CompileErrorCode::ArtifactTooLarge,
-                                                        .requested = buffer.offset(),
-                                                        .limit = MaxModuleCodeBytes } };
-            // uncovered-end(module-code-past-offsets)
-            auto const shape = function ? artifactShapeOf(_module.module(), *function) : ArtifactShape {};
-            auto const cap = artifactCapOf(_config.limits, _config.target.architecture, shape);
-            if (bytes <= cap)
+                                                        .function = function,
+                                                        .requested = bytes,
+                                                        .limit = cap } };
+            });
+        }
+
+        /// Nothing while the module's code in @p buffer is within MaxModuleCodeBytes; ArtifactTooLarge, at no
+        /// function, otherwise.
+        [[nodiscard]] static std::expected<void, CompileError> checkModuleCap(
+            machine::CodeBuffer const& buffer)
+        {
+            if (buffer.offset() <= MaxModuleCodeBytes)
                 return {};
+            // uncovered-begin(module-code-past-offsets)
             return std::unexpected { CompileError { .code = CompileErrorCode::ArtifactTooLarge,
-                                                    .function = function,
-                                                    .requested = bytes,
-                                                    .limit = cap } };
+                                                    .requested = buffer.offset(),
+                                                    .limit = MaxModuleCodeBytes } };
+            // uncovered-end(module-code-past-offsets)
         }
 
         CompileConfig const& _config;
@@ -360,6 +443,8 @@ namespace
         CancellationInterruption _interruption; ///< _cancellation, as allocation and encoding ask it.
         validate::ValidatedModule const& _module;
         ICodeSealer* _sealer; ///< Where the code is sealed from the buffer; none to hold it in CompiledCode.
+        /// Per code index compiled so far, the guest memory accesses translation counted in its function.
+        std::vector<uint64_t> _memoryAccesses;
         std::optional<uint32_t> _current {}; ///< The function being compiled, which a refusal names.
     };
 } // namespace
@@ -457,20 +542,28 @@ uint64_t artifactCapOf(CompileLimits const& limits,
     // A body has at most a few million units and a function at most a few million locals (DecodeLimits),
     // and an expansion is a few hundred bytes: the products and their sum stay far from uint64_t's range.
     auto const derived = (row.bytesPerUnit * shape.bodyUnits) + (row.bytesPerLocal * shape.locals);
-    return std::min(limits.artifactBytesCeiling, std::max(limits.artifactBytesFloor, derived));
+    // An access is at least three bytes of its function (DecodeLimits bounds those), so the allowance stays
+    // as far from uint64_t's range.
+    return std::min(limits.artifactBytesCeiling, std::max(limits.artifactBytesFloor, derived))
+           + (uint64_t { limits.artifactBytesPerMemoryAccess } * shape.memoryAccesses);
 }
 
-std::expected<machine::MachineFunction, CompileError> selectFunction(FunctionInput const& input,
-                                                                     std::pmr::memory_resource& memory)
+std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const& input,
+                                                             std::pmr::memory_resource& memory)
 {
-    auto translated =
-        translation::translate(translation::TranslationInput { .module = input.module,
-                                                               .index = input.index,
-                                                               .codeIndex = input.codeIndex,
-                                                               .mode = input.config.mode,
-                                                               .limits = input.config.limits,
-                                                               .cancellation = input.cancellation },
-                               memory);
+    auto translated = translation::translate(
+        translation::TranslationInput {
+            .module = input.module,
+            .index = input.index,
+            .codeIndex = input.codeIndex,
+            .mode = input.config.mode,
+            .limits = input.config.limits,
+            .cancellation = input.cancellation,
+            .boundsMode = input.config.boundsMode,
+            .layout = input.config.layout,
+            .storeAtomicity = runtime::storeFaultAtomicityOf(
+                machine::platformArchitectureOf(input.config.target.architecture)) },
+        memory);
     auto const interruption = CancellationInterruption { input.cancellation };
     auto const selection = machine::SelectionContext { .config = input.config,
                                                        .module = input.module,
@@ -480,24 +573,27 @@ std::expected<machine::MachineFunction, CompileError> selectFunction(FunctionInp
                                                        .memory = memory,
                                                        .memoryMinimumBytes = input.memoryMinimumBytes };
     return translated.and_then([&](intermediate::Function& function) {
+        auto const memoryAccesses = translation::memoryAccessesOf(function);
         auto passes = optimization::PassContext { .module = input.module,
                                                   .config = input.config,
                                                   .interruption = interruption,
                                                   .memory = memory,
                                                   .verification = input.verification,
                                                   .codeIndex = input.codeIndex,
-                                                  .memoryMinimumBytes = input.memoryMinimumBytes };
+                                                  .memoryMinimumBytes = input.memoryMinimumBytes,
+                                                  .memoryPageSizeLog2s = input.memoryPageSizeLog2s };
         return optimization::runPasses(function, passes, optimization::PassTable)
             .and_then([&] { return input.target.select(function, selection); })
-            .and_then([&](machine::MachineFunction&& selected)
-                          -> std::expected<machine::MachineFunction, CompileError> {
-                // The IR is done with: given back pool by pool, polled, before the allocation's first
-                // question.
-                auto poll = intermediate::InterruptionPoll { &interruption };
-                if (function.release(poll) == intermediate::WalkControl::Stop)
-                    return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
-                return std::move(selected);
-            });
+            .and_then(
+                [&](machine::MachineFunction&& selected) -> std::expected<SelectedFunction, CompileError> {
+                    // The IR is done with: given back pool by pool, polled, before the allocation's first
+                    // question.
+                    auto poll = intermediate::InterruptionPoll { &interruption };
+                    if (function.release(poll) == intermediate::WalkControl::Stop)
+                        return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
+                    return SelectedFunction { .function = std::move(selected),
+                                              .memoryAccesses = memoryAccesses };
+                });
     });
 }
 

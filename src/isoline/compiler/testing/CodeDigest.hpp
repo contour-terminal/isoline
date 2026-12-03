@@ -13,6 +13,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <isoline/compiler/CompiledCode.hpp>
 
@@ -53,6 +54,38 @@ namespace isoline::compiler::testing
         word(range.offset);
         word(range.size);
     }
+    word(code.faultSites.size());
+    for (auto const& site: code.faultSites)
+    {
+        word(site.codeOffset);
+        word(site.memory);
+        word(std::to_underlying(site.trap));
+        word(std::to_underlying(site.stepCountdown.kind));
+        word(site.stepCountdown.registerNumber);
+        word(static_cast<uint64_t>(static_cast<int64_t>(site.stepCountdown.frameDisplacement)));
+    }
+    word(code.frames.size());
+    for (auto const& frame: code.frames)
+    {
+        word(frame.functionOffset);
+        word(frame.functionBytes);
+        word(frame.prologueBytes);
+        word(frame.firstRecord);
+        word(frame.recordCount);
+        word(std::to_underlying(frame.signing));
+    }
+    word(code.unwindRecords.size());
+    for (auto const& record: code.unwindRecords)
+    {
+        word(record.function);
+        word(record.prologueOffset);
+        word(std::to_underlying(record.operation));
+        word(record.registerNumber);
+        word(record.size);
+    }
+    words(code.callTargets);
+    word(code.unwindTableOffset);
+    word(code.unwindTableBytes);
     return hasher.finish();
 }
 

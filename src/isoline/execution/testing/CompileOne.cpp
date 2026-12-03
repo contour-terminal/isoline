@@ -9,19 +9,23 @@
 #include <expected>
 #include <memory>
 #include <memory_resource>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
 
 #include <isoline/Features.hpp>
 #include <isoline/HostTarget.hpp>
+#include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
+#include <isoline/execution/testing/SystemCodeMemory.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
+#include <isoline/runtime/ReservedMemoryAllocator.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -34,6 +38,25 @@ namespace
     [[nodiscard]] runtime::IRoundingMode* roundingModeOf(InstanceOptions const& options) noexcept
     {
         return options.roundingMode != nullptr ? options.roundingMode : &runtime::libraryRoundingMode();
+    }
+
+    /// The layout guard-page code of @p config relies on; std::nullopt for explicit code.
+    [[nodiscard]] std::optional<runtime::MemoryLayout> guardPageLayoutOf(
+        compiler::CompileConfig const& config) noexcept
+    {
+        if (config.boundsMode != compiler::BoundsMode::GuardPages)
+            return std::nullopt;
+        return config.layout;
+    }
+
+    /// The allocator of code of @p config: guard-page memories reserved in @p virtualMemory with its layout,
+    /// or the heap's.
+    [[nodiscard]] std::unique_ptr<runtime::IMemoryAllocator> allocatorOf(
+        compiler::CompileConfig const& config, platform::IVirtualMemory& virtualMemory)
+    {
+        if (auto const layout = guardPageLayoutOf(config))
+            return std::make_unique<runtime::ReservedMemoryAllocator>(virtualMemory, *layout);
+        return std::make_unique<runtime::HeapMemoryAllocator>();
     }
 } // namespace
 
@@ -56,13 +79,24 @@ compiler::CompileConfig hostConfig(runtime::ExecutionMode mode, compiler::machin
                                      compiler::SpectreGuard::Enabled };
 }
 
+compiler::CompileConfig guardConfig(runtime::ExecutionMode mode, runtime::MemoryLayout layout)
+{
+    auto const host = hostConfig(mode, {});
+    return compiler::CompileConfig {
+        host.target, mode, host.spectre, host.limits, compiler::BoundsMode::GuardPages, layout
+    };
+}
+
 bool hostRunsCompiledCode() noexcept
 {
     return HostArchitecture == compiler::machine::Architecture::X64;
 }
 
 std::expected<std::shared_ptr<CompiledModuleCode const>, compiler::CompileError> compileModule(
-    validate::ValidatedModule const& module, compiler::CompileConfig const& config)
+    validate::ValidatedModule const& module,
+    compiler::CompileConfig const& config,
+    std::shared_ptr<FaultHandler> const& handler,
+    ICodeMemory* memory)
 {
     auto target = compiler::x86_64::X64Target::create(config.target);
     if (!target)
@@ -73,9 +107,10 @@ std::expected<std::shared_ptr<CompiledModuleCode const>, compiler::CompileError>
     auto compiled = compiler.compile(module);
     if (!compiled)
         return std::unexpected { compiled.error() };
-    auto memory = PortableCodeMemory {};
-    auto sealed = CompiledModuleCode::create(
-        std::make_shared<compiler::CompiledCode const>(std::move(*compiled)), memory);
+    auto sealed =
+        CompiledModuleCode::create(std::make_shared<compiler::CompiledCode const>(std::move(*compiled)),
+                                   memory != nullptr ? *memory : systemCodeMemory(),
+                                   handler);
     Require(sealed.has_value());
     return std::move(*sealed);
 }
@@ -85,7 +120,7 @@ std::expected<std::unique_ptr<CompiledInstance>, compiler::CompileError> Compile
     compiler::CompileConfig const& config,
     InstanceOptions options)
 {
-    auto code = compileModule(*module, config);
+    auto code = compileModule(*module, config, options.faultHandler, options.codeMemory);
     if (!code)
         return std::unexpected { code.error() };
     return std::unique_ptr<CompiledInstance> { new CompiledInstance {
@@ -98,8 +133,10 @@ CompiledInstance::CompiledInstance(std::shared_ptr<validate::ValidatedModule con
     _module { std::move(module) },
     _code { std::move(code) },
     _options { std::move(options) },
+    _allocator { allocatorOf(_code->compiled().config, _virtualMemory) },
     _store { _options.limits,
-             runtime::StoreServices { .allocator = _allocator,
+             runtime::StoreServices { .allocator = *_allocator,
+                                      .guardPageLayout = guardPageLayoutOf(_code->compiled().config),
                                       .pollObserver = _options.observer,
                                       .roundingMode = roundingModeOf(_options),
                                       .dispatchRows = runtime::DispatchRows::Kept } }
@@ -107,7 +144,7 @@ CompiledInstance::CompiledInstance(std::shared_ptr<validate::ValidatedModule con
     auto const& bounds = _options.bounds != nullptr ? *_options.bounds : _threadBounds;
     auto const grant = _options.nativeStackBytes.value_or(
         requiredNativeStack(compiler::x86_64::X64FrameRule, _store.limits()));
-    auto const config = CompiledExecutorConfig { _code->mode(), grant };
+    auto const config = CompiledExecutorConfig { _code->mode(), grant, _store.guardPageLayout() };
     if (hostFrameRule())
     {
         auto executor = CompiledExecutor::create(config, _store.limits(), bounds);

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory_resource>
+#include <optional>
 #include <vector>
 
 #include <isoline/binary/Module.hpp>
@@ -17,6 +18,7 @@
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 
 namespace isoline::validate
 {
@@ -88,6 +90,13 @@ struct TranslationInput
     /// Polled before the first instruction and every 65'536 IR instructions after, at a WebAssembly
     /// instruction boundary.
     CompileCancellation const& cancellation;
+    /// Explicit checks every access; GuardPages lets accesses rely on layout where it covers them.
+    BoundsMode boundsMode;
+    /// The layout accesses rely on in BoundsMode::GuardPages (CompileConfig::layout); {} in Explicit mode.
+    /// A reference, as the caps are: the input names every field, none defaulted.
+    runtime::MemoryLayout const& layout;
+    /// What the target's stores do when they straddle the end: whether the guard may catch a wide store.
+    runtime::StoreFaultAtomicity storeAtomicity;
 };
 
 /// Translates one function into SSA.
@@ -109,7 +118,10 @@ struct TranslationInput
 /// of NumericRuleTable's rows. Dead code emits nothing; a branch hint makes the unlikely successor cold.
 ///
 /// A load or store is checkMemory(index, base, bound) [memory, offset, size] and a load or store of the
-/// guarded address it returns; the index keeps the memory's address type (intermediate/Guards.hpp). A
+/// guarded address it returns; the index keeps the memory's address type (intermediate/Guards.hpp). Under a
+/// guard layout, runtime::boundsStrategyFor() decides each access instead: Explicit keeps checkMemory,
+/// IndexOnly is checkMemoryIndex(index, base, bound) and Elided unguardedAddress(index, base), both with the
+/// same immediates, and the access through either may fault in the guard. A
 /// 64-bit memory's access whose offset + size alone passes 2^64 - 1 traps OutOfBoundsMemoryAccess after
 /// its operands. Memory 0's base and bound are the context values, another memory's memoryBase and
 /// memoryBound, loaded once per block and again after a call or stub. memory.size is the bound shifted by
@@ -128,5 +140,12 @@ struct TranslationInput
 ///         naming the function.
 [[nodiscard]] std::expected<intermediate::Function, CompileError> translate(
     TranslationInput const& input, std::pmr::memory_resource& memory);
+
+/// The guest memory accesses of a function translate() returned: its loads and stores, one per scalar load or
+/// store of linear memory it translated (dead code emits none), before any pass. What the artifact cap allows
+/// a fault site for (CompileLimits::artifactBytesPerMemoryAccess), in either bounds mode.
+/// @param function The function as translated.
+/// @return How many.
+[[nodiscard]] uint64_t memoryAccessesOf(intermediate::Function const& function) noexcept;
 
 } // namespace isoline::compiler::translation

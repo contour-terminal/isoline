@@ -8,6 +8,7 @@
 #include <core/Utils.hpp>
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <memory_resource>
@@ -19,6 +20,7 @@
 
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
+#include <isoline/compiler/machine/ShadowStack.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
@@ -57,6 +59,14 @@ namespace
     /// The stack's alignment at every call.
     constexpr auto Alignment = static_cast<int64_t>(X64StackRule.alignment);
 
+    /// x86-64's shadow-stack row: the save, the unwind, and the reach of one incsspq.
+    constexpr auto const& ShadowStack = machine::shadowStackRow(machine::Architecture::X64);
+
+    /// The saved shadow-stack pointer's slot: the frame's lowest word, at entryStackPointer.
+    constexpr auto SlotBytes = static_cast<int64_t>(machine::SavedShadowStackPointerBytes);
+    static_assert(machine::SavedShadowStackPointerOffset == 0,
+                  "the trampoline keeps the saved shadow-stack pointer in its frame's lowest word");
+
     [[nodiscard]] constexpr MachineOperand gpr(Gpr reg) noexcept
     {
         return physicalOperand(reg);
@@ -85,14 +95,66 @@ namespace
         std::pmr::vector<Gpr> general;
         std::pmr::vector<Xmm> floats;
 
-        /// The bytes below the pushes: the Float saves, then what keeps rsp 16-aligned at the adapter's call
-        /// (the call into the trampoline pushed 8 bytes, rbp 8 more, each General save 8).
+        /// Where the Float saves start above rsp: past the saved shadow-stack pointer's slot at rsp itself,
+        /// on the 16-byte boundary movaps needs.
+        [[nodiscard]] int64_t floatSavesOffset() const noexcept
+        {
+            return floats.empty() ? SlotBytes : roundUp(SlotBytes);
+        }
+
+        /// The bytes below the pushes: the shadow-stack slot, the Float saves, then what keeps rsp 16-aligned
+        /// at the adapter's call (the call into the trampoline pushed 8 bytes, rbp 8 more, each General save
+        /// 8).
         [[nodiscard]] int64_t floatAreaBytes() const noexcept
         {
             auto const pushed = WordBytes * static_cast<int64_t>(general.size());
-            return roundUp(pushed + (FloatSaveBytes * static_cast<int64_t>(floats.size()))) - pushed;
+            return roundUp(pushed + floatSavesOffset()
+                           + (FloatSaveBytes * static_cast<int64_t>(floats.size())))
+                   - pushed;
+        }
+
+        /// The XMM save of the @p index th Float register: its offset above rsp.
+        [[nodiscard]] int64_t floatSaveOffset(std::size_t index) const noexcept
+        {
+            return floatSavesOffset() + (FloatSaveBytes * static_cast<int64_t>(index));
         }
     };
+
+    /// The trap exit's shadow-stack unwind (ShadowStack's unwind sequence), once rsp is entryStackPointer
+    /// again: nothing for a 0 slot (shadow stacks off, where incsspq would fault), a 0 current pointer
+    /// (shadow stacks turned off since the save, as glibc's permissive mode does on a dlopen of an unmarked
+    /// object inside a host call: rdsspq is then a no-op, so rcx is cleared first) or a balanced shadow
+    /// stack; otherwise the entries above the saved pointer, (saved − current) / entryBytes, popped at most
+    /// mostPopsPerInstruction at a time. rax counts, rcx is the chunk.
+    void emitShadowStackUnwind(Assembler& assembler)
+    {
+        auto const rax = gpr(Gpr::Rax);
+        auto const rcx = gpr(Gpr::Rcx);
+        auto const done = assembler.label();
+        auto const loop = assembler.label();
+        auto const last = assembler.label();
+        assembler.emit(Mnemonic::Mov64RM,
+                       { rax, at(Gpr::Rsp, static_cast<int64_t>(machine::SavedShadowStackPointerOffset)) });
+        assembler.emit(Mnemonic::Test64RR, { rax, rax });
+        assembler.jumpTo(done, ConditionCode::Equal);
+        assembler.emit(Mnemonic::Xor32RR, { rcx, rcx });
+        assembler.emit(Mnemonic::Rdsspq, { rcx });
+        assembler.emit(Mnemonic::Test64RR, { rcx, rcx });
+        assembler.jumpTo(done, ConditionCode::Equal);
+        assembler.emit(Mnemonic::Sub64RR, { rax, rcx });
+        assembler.emit(Mnemonic::Shr64RI8, { rax, immediate(std::countr_zero(ShadowStack.entryBytes)) });
+        assembler.jumpTo(done, ConditionCode::Equal);
+        assembler.emit(Mnemonic::Mov32RI, { rcx, immediate(ShadowStack.mostPopsPerInstruction) });
+        assembler.bind(loop);
+        assembler.emit(Mnemonic::Cmp64RR, { rax, rcx });
+        assembler.jumpTo(last, ConditionCode::BelowOrEqual);
+        assembler.emit(Mnemonic::Incsspq, { rcx });
+        assembler.emit(Mnemonic::Sub64RR, { rax, rcx });
+        assembler.jumpTo(loop);
+        assembler.bind(last);
+        assembler.emit(Mnemonic::Incsspq, { rax });
+        assembler.bind(done);
+    }
 
     [[nodiscard]] HostSaves hostSavesOf(machine::ConventionRow const& host, std::pmr::memory_resource& memory)
     {
@@ -162,16 +224,47 @@ void X64Target::emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLa
     auto const& host = x86_64::conventionRow(_host);
     auto const saves = hostSavesOf(host, memory);
     auto const floatArea = saves.floatAreaBytes();
-    // rbp first: the trampoline is a frame like any other, for profilers and P7's unwind information.
+    auto const pushed = WordBytes * static_cast<int64_t>(saves.general.size());
+    // rbp first: the trampoline is a frame like any other, for profilers and the unwind information. Each
+    // instruction that builds it is recorded as it is emitted (FrameDescription.hpp). The frame pointer is
+    // established once the fixed allocation is made, as the saved rbp's address (so the rbp chain holds),
+    // `pushed + floatArea` above rsp (a multiple of 16: the float area aligns it); the XMM saves follow,
+    // above rsp, which is where Windows' unwinder reads them from: the frame pointer less that offset.
+    buffer.recordFrame(ReturnAddressSigning::None);
+    // The landing pad of an indirect call: the host calls the trampoline through a pointer.
+    assembler.emit(Mnemonic::Endbr64, {});
     assembler.emit(Mnemonic::Push64R, { gpr(Gpr::Rbp) });
-    assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::Rbp), gpr(Gpr::Rsp) });
+    buffer.recordUnwind(UnwindOperation::PushNonvolatile, std::to_underlying(Gpr::Rbp), 0);
     for (auto const reg: saves.general)
+    {
         assembler.emit(Mnemonic::Push64R, { gpr(reg) });
-    if (floatArea != 0)
-        assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(floatArea) });
+        buffer.recordUnwind(UnwindOperation::PushNonvolatile, std::to_underlying(reg), 0);
+    }
+    // Never empty: it holds the shadow-stack slot at least.
+    assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(floatArea) });
+    buffer.recordUnwind(
+        x86AllocationOf(static_cast<uint64_t>(floatArea)), 0, static_cast<uint32_t>(floatArea));
+    assembler.emit(Mnemonic::Lea64RM, { gpr(Gpr::Rbp), at(Gpr::Rsp, pushed + floatArea) });
+    buffer.recordUnwind(UnwindOperation::SetFramePointer,
+                        std::to_underlying(Gpr::Rbp),
+                        static_cast<uint32_t>(pushed + floatArea));
     for (auto const [index, reg]: core::views::enumerate(saves.floats))
-        assembler.emit(Mnemonic::MovapsMR,
-                       { at(Gpr::Rsp, FloatSaveBytes * static_cast<int64_t>(index)), xmm(reg) });
+    {
+        auto const offset = saves.floatSaveOffset(static_cast<std::size_t>(index));
+        assembler.emit(Mnemonic::MovapsMR, { at(Gpr::Rsp, offset), xmm(reg) });
+        buffer.recordUnwind(
+            UnwindOperation::SaveXmm128, std::to_underlying(reg), static_cast<uint32_t>(offset));
+    }
+    // The shadow-stack pointer, read once into the frame's slot, which entryStackPointer will point at (no
+    // push or allocation follows): 0 where shadow stacks are off, where rdsspq is a NOP (ShadowStack.hpp).
+    // Its store goes through rsp, never through r15, which is still the caller's. rax is no argument register
+    // of either host convention, so no parameter is lost.
+    Require(!std::ranges::contains(host.integerArguments, physical(Gpr::Rax)));
+    assembler.emit(Mnemonic::Xor32RR, { gpr(Gpr::Rax), gpr(Gpr::Rax) });
+    assembler.emit(Mnemonic::Rdsspq, { gpr(Gpr::Rax) });
+    assembler.emit(
+        Mnemonic::Mov64MR,
+        { at(Gpr::Rsp, static_cast<int64_t>(machine::SavedShadowStackPointerOffset)), gpr(Gpr::Rax) });
     // The parameters, where the host convention passed them: a register, or the caller's stack above the
     // return address and the saved rbp.
     auto const parameters = std::pmr::vector<Type>(EntryParameterTargets.size(), Type::Pointer, &memory);
@@ -194,35 +287,71 @@ void X64Target::emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLa
             assembler.emit(Mnemonic::Mov64RM, { gpr(target), at(Gpr::Rbp, offset) });
         }
     }
-    // Where the trap exit resets rsp to: below every save, so that both ways out restore from one layout.
-    // P7 owns what a reset owes a CET shadow stack (incssp) and the unwind registration of this frame.
+    // Where a fault at a site resumes (ExecutionState::faultResume): the call's return site, which the
+    // shadow stack holds while generated code runs, so that Windows admits the continuation under enforced
+    // CET (its context-IP validation admits a target found on the shadow stack, and pops past it; a jump
+    // target in generated code it refuses with a fail-fast). rcx is none of EntryParameterTargets, and the
+    // parameters are read.
+    auto const resume = assembler.label();
+    auto const resumeLabels = std::array { resume };
+    auto const resumeAddress =
+        std::array { gpr(Gpr::Rcx), MachineOperand { machine::ConstantOperand { .slot = 0 } } };
+    assembler.emit(Mnemonic::Lea64RM, resumeAddress, resumeLabels);
+    assembler.emit(Mnemonic::Mov64MR,
+                   { at(Gpr::R15, static_cast<int64_t>(layoutOf(ExecutionStateField::FaultResume).offset)),
+                     gpr(Gpr::Rcx) });
+    // Where the trap exit resets rsp to: below every save, so that both ways out restore from one layout; the
+    // shadow-stack slot lies there.
     assembler.emit(
         Mnemonic::Mov64MR,
         { at(Gpr::R15, static_cast<int64_t>(layoutOf(ExecutionStateField::EntryStackPointer).offset)),
           gpr(Gpr::Rsp) });
     assembler.emit(Mnemonic::Call64R, { gpr(Gpr::Rax) });
+    // The return site: a normal return, or a fault resumed here with a trap pending (the fault handler wrote
+    // it before resuming; nothing else is pending on a return, which every entry begins with none), which
+    // leaves through the trap exit. r15 is pinned, so it still points at the state either way.
+    assembler.bind(resume);
+    assembler.emit(Mnemonic::Cmp8MI,
+                   { at(Gpr::R15,
+                        static_cast<int64_t>(layoutOf(ExecutionStateField::Pending).offset
+                                             + layoutOf(PendingAbruptField::Kind).offset)),
+                     immediate(std::to_underlying(PendingKind::None)) });
+    assembler.jumpTo(trapExit, ConditionCode::NotEqual);
     auto const status = operandOf(host.integerResults[0]);
     assembler.emit(Mnemonic::Xor32RR, { status, status });
     auto const restore = assembler.label();
     assembler.bind(restore);
     for (auto const [index, reg]: core::views::enumerate(saves.floats))
         assembler.emit(Mnemonic::MovapsRM,
-                       { xmm(reg), at(Gpr::Rsp, FloatSaveBytes * static_cast<int64_t>(index)) });
-    if (floatArea != 0)
-        assembler.emit(Mnemonic::Add64RI, { gpr(Gpr::Rsp), immediate(floatArea) });
+                       { xmm(reg), at(Gpr::Rsp, saves.floatSaveOffset(static_cast<std::size_t>(index))) });
+    // The canonical epilogue: rsp back to the pushes, from the frame pointer; the pops; ret.
+    assembler.emit(Mnemonic::Lea64RM, { gpr(Gpr::Rsp), at(Gpr::Rbp, -pushed) });
     for (auto const reg: saves.general | std::views::reverse)
         assembler.emit(Mnemonic::Pop64R, { gpr(reg) });
     assembler.emit(Mnemonic::Pop64R, { gpr(Gpr::Rbp) });
     assembler.emit(Mnemonic::Ret, {});
     // The trap exit: only generated frames lie between it and the trampoline, so resetting rsp skips no C++
     // frame (P5 Decision "Traps never skip a C++ frame"). r15 is pinned, so it still points at the state.
+    // rbp first, which the generated frames left as theirs (the epilogue reaches the pushes through it), then
+    // rsp: rbp never points below rsp, so a signal or an exception taken in between pushes its frame below
+    // every frame a walker may still follow from rbp, and from the trampoline's frame pointer on the
+    // unwinder recovers its caller. r11, rax and rcx are volatile in both host conventions and hold nothing
+    // here. A landing pad first, so that an indirect jump may enter it as well as the generated direct ones
+    // (a fault resumes at the return site above, not here).
+    for (auto const scratch: { Gpr::R11, Gpr::Rax, Gpr::Rcx })
+        Require(!host.calleeSaved.contains(physical(scratch)));
     assembler.bind(trapExit);
+    assembler.emit(Mnemonic::Endbr64, {});
     assembler.emit(
         Mnemonic::Mov64RM,
-        { gpr(Gpr::Rsp),
+        { gpr(Gpr::R11),
           at(Gpr::R15, static_cast<int64_t>(layoutOf(ExecutionStateField::EntryStackPointer).offset)) });
+    assembler.emit(Mnemonic::Lea64RM, { gpr(Gpr::Rbp), at(Gpr::R11, pushed + floatArea) });
+    assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::Rsp), gpr(Gpr::R11) });
+    emitShadowStackUnwind(assembler);
     assembler.emit(Mnemonic::Mov32RI, { status, immediate(std::to_underlying(EntryStatus::Pending)) });
     assembler.jumpTo(restore);
+    buffer.closeFrame();
     Require(!assembler.failure().has_value());
 }
 
@@ -242,14 +371,23 @@ void X64Target::emitEntryAdapter(binary::FuncType const& type, machine::CodeBuff
     auto const valuesSlot = layout.valuesSlot;
     auto const functionSlot = layout.functionSlot;
     auto const frameBytes = layout.frameBytes;
+    buffer.recordFrame(ReturnAddressSigning::None);
+    // The landing pad of an indirect call: the trampoline calls the adapter through a register.
+    emit(Mnemonic::Endbr64, {});
     emit(Mnemonic::Push64R, { gpr(Gpr::Rbp) });
+    buffer.recordUnwind(UnwindOperation::PushNonvolatile, std::to_underlying(Gpr::Rbp), 0);
     emit(Mnemonic::Mov64RR, { gpr(Gpr::Rbp), gpr(Gpr::Rsp) });
-    // rax is no input of the adapter's, so it may count the probe loop of a frame past a page.
-    // Below the frame: the return address of the call into the function.
+    buffer.recordUnwind(UnwindOperation::SetFramePointer, std::to_underlying(Gpr::Rbp), 0);
+    // Neither rax nor rcx is an input of the adapter's (rcx's argument is loaded after), so they may count
+    // and walk the probe loop of a frame past a page. Below the frame: the return address of the call into
+    // the function.
     allocateStack(assembler,
                   StackAllocation { .bytes = static_cast<uint64_t>(frameBytes),
                                     .below = X64StackRule.returnAddressBytes },
-                  Gpr::Rax);
+                  Gpr::Rax,
+                  Gpr::Rcx);
+    buffer.recordUnwind(
+        x86AllocationOf(static_cast<uint64_t>(frameBytes)), 0, static_cast<uint32_t>(frameBytes));
     emit(Mnemonic::Mov64MR, { at(Gpr::Rsp, valuesSlot), gpr(AdapterValues) });
     emit(Mnemonic::Mov64MR, { at(Gpr::Rsp, functionSlot), gpr(AdapterFunction) });
     // The arguments, each from its cell. rax and r11 are no argument register of the internal convention,
@@ -324,9 +462,11 @@ void X64Target::emitEntryAdapter(binary::FuncType const& type, machine::CodeBuff
         emit(Mnemonic::Mov64MI32, { at(AdapterValues, cell + WordBytes), immediate(0) });
         emit(valueFormOf(result).store, { at(AdapterValues, cell), operandOf(source) });
     }
-    emit(Mnemonic::Mov64RR, { gpr(Gpr::Rsp), gpr(Gpr::Rbp) });
+    // The canonical epilogue: rsp back from the frame pointer, the pop, ret.
+    emit(Mnemonic::Lea64RM, { gpr(Gpr::Rsp), at(Gpr::Rbp, 0) });
     emit(Mnemonic::Pop64R, { gpr(Gpr::Rbp) });
     emit(Mnemonic::Ret, {});
+    buffer.closeFrame();
     Require(!assembler.failure().has_value());
 }
 

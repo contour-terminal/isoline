@@ -313,6 +313,9 @@ struct EnumErrorRows<api::PrepareError>
         { api::PrepareError::Unavailable,
           ISOLINE_ERROR_THREAD_PREPARATION_UNAVAILABLE,
           "what the engine needs of a thread could not be set up" },
+        { api::PrepareError::AlternateStackRefused,
+          ISOLINE_ERROR_THREAD_PREPARATION_UNAVAILABLE,
+          "the system refused to install the thread's alternate signal stack" },
     });
 };
 
@@ -355,6 +358,9 @@ struct EnumErrorRows<api::EngineUnavailableReason>
         { api::EngineUnavailableReason::ProfilerUnavailable,
           ISOLINE_ERROR_ENGINE_UNAVAILABLE,
           api::engineUnavailableRow(api::EngineUnavailableReason::ProfilerUnavailable).text },
+        { api::EngineUnavailableReason::CodeRegistryFull,
+          ISOLINE_ERROR_ENGINE_UNAVAILABLE,
+          api::engineUnavailableRow(api::EngineUnavailableReason::CodeRegistryFull).text },
     });
 };
 

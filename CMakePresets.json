@@ -94,6 +94,27 @@
             ]
         },
         {
+            "name": "clang-cet",
+            "displayName": "Clang Release with assertions, shadow stacks (CET)",
+            "description": "Linux x86-64 only (listed on Linux, where presets cannot name the architecture; ISOLINE_SHADOW_STACK refuses another at configure): every target marked for Intel CET (ISOLINE_SHADOW_STACK: -fcf-protection=full, an unmarked input refused at link), optimized with assertions kept, no sanitizer (their runtimes are unmarked); its test preset asks glibc for the shadow stack",
+            "inherits": [
+                "clang-common",
+                "linux-host"
+            ],
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            },
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_C_FLAGS_RELEASE": "-O2",
+                "CMAKE_CXX_FLAGS_RELEASE": "-O2",
+                "ISOLINE_CLANG_TIDY": "OFF",
+                "ISOLINE_SHADOW_STACK": "ON"
+            }
+        },
+        {
             "name": "clang-coverage",
             "displayName": "Clang Debug + source-based coverage",
             "inherits": [
@@ -402,13 +423,14 @@
         { "name": "clang-tsan", "configurePreset": "clang-tsan" },
         { "name": "clang-release", "configurePreset": "clang-release" },
         { "name": "clang-coverage", "configurePreset": "clang-coverage" },
+        { "name": "clang-cet", "configurePreset": "clang-cet", "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" } },
         {
             "name": "clang-libcxx-hardened",
             "configurePreset": "clang-libcxx-hardened",
             "description": "What the hardened-stdlib label's tests run",
             "targets": ["isoline_hardened_stdlib_tests"]
         },
-        { "name": "clang-fuzz", "configurePreset": "clang-fuzz", "targets": [ "isoline_differential_fuzzer", "isoline_load_fuzzer", "isoline_compile_fuzzer", "isoline_text_fuzzer", "isoline_component_decode_fuzzer", "isoline_component_lift_fuzzer", "isoline_component_text_fuzzer", "isoline-fuzz-module", "isoline-fuzz-seeds", "isoline_fuzz_tools_test" ] },
+        { "name": "clang-fuzz", "configurePreset": "clang-fuzz", "targets": [ "isoline_differential_fuzzer", "isoline_differential_guard_fuzzer", "isoline_load_fuzzer", "isoline_compile_fuzzer", "isoline_text_fuzzer", "isoline_component_decode_fuzzer", "isoline_component_lift_fuzzer", "isoline_component_text_fuzzer", "isoline-fuzz-module", "isoline-fuzz-seeds", "isoline_fuzz_tools_test" ] },
         { "name": "clang-fuzz-asan", "configurePreset": "clang-fuzz-asan", "targets": [ "isoline_differential_fuzzer", "isoline_load_fuzzer", "isoline_compile_fuzzer", "isoline_text_fuzzer", "isoline_component_decode_fuzzer", "isoline_component_lift_fuzzer", "isoline_component_text_fuzzer", "isoline-fuzz-module", "isoline-fuzz-seeds", "isoline_fuzz_tools_test" ] },
         { "name": "gcc-debug", "configurePreset": "gcc-debug" },
         { "name": "gcc-release", "configurePreset": "gcc-release" },
@@ -453,8 +475,32 @@
             }
         },
         { "name": "clang-asan", "inherits": "isoline-test-common", "configurePreset": "clang-asan" },
-        { "name": "clang-tsan", "inherits": "isoline-test-common", "configurePreset": "clang-tsan" },
+        {
+            "name": "clang-tsan",
+            "inherits": "isoline-test-base",
+            "configurePreset": "clang-tsan",
+            "description": "Every test but the perf label's and the guardpages label's: sanitizer jobs do not run guard mode",
+            "filter": {
+                "exclude": {
+                    "label": "perf|guardpages"
+                }
+            }
+        },
         { "name": "clang-release", "inherits": "isoline-test-common", "configurePreset": "clang-release" },
+        {
+            "name": "clang-cet",
+            "inherits": "isoline-test-common",
+            "configurePreset": "clang-cet",
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            },
+            "description": "Every test, each process asking glibc for its shadow stack (glibc 2.39 or later enables it for a binary marked throughout); platform.shadowStackEnforced proves it took",
+            "environment": {
+                "GLIBC_TUNABLES": "glibc.cpu.hwcaps=SHSTK"
+            }
+        },
         {
             "name": "clang-release-perf",
             "inherits": "isoline-test-base",

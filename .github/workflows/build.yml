@@ -125,6 +125,47 @@ jobs:
         run: test "$SHARDS" = success && test "$TIDY" = success
 
   # Sharded as the ASan job is: the unit label under TSan takes over an hour and a half serially.
+  # Intel CET shadow stacks (P7 Task 6), probe first, then require: every target marked (clang-cet,
+  # ISOLINE_SHADOW_STACK), every test run with glibc asked for the shadow stack. platform.shadowStackEnforceable
+  # says whether this runner can enforce one (processor, kernel, glibc); where it can, platform.shadowStackEnforced
+  # fails unless the tests ran on one and every [shadow-stack] case runs; where it cannot, the probe's reason is
+  # the visible skip, in the log and the job summary, never a silent pass.
+  linux-shadow-stack:
+    name: Linux Clang (CET shadow stacks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
+        uses: ./.github/actions/install-llvm
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: ninja-build
+      - name: Configure
+        run: >
+          cmake --preset clang-cet
+          -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
+          -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
+          -DISOLINE_FETCH_DEPS=ON
+      - name: Build
+        run: cmake --build --preset clang-cet
+      - name: Can this runner enforce shadow stacks?
+        run: |
+          set +e
+          GLIBC_TUNABLES=glibc.cpu.hwcaps=SHSTK out/clang-cet/tests/isoline_shadow_stack_enforcement enforceable | tee probe.txt
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" = 77 ]; then
+            echo "::notice::$(cat probe.txt)"
+            { echo "### CET shadow stacks: skipped"; echo; cat probe.txt; } >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$status" = 0 ]; then
+            { echo "### CET shadow stacks: enforced and required"; echo; cat probe.txt; } >> "$GITHUB_STEP_SUMMARY"
+          else
+            exit "$status"
+          fi
+      - name: Test, every process on a shadow stack where the runner enforces one
+        run: ctest --preset clang-cet --output-on-failure
+
   linux-clang-tsan:
     name: Linux Clang (TSan, shard ${{ matrix.shard }}/2)
     runs-on: ubuntu-24.04
@@ -512,9 +553,9 @@ jobs:
       sample: ${{ fromJSON(inputs.differential-sample || '8') }}
 
   linux-clang-fuzz-smoke:
-    name: Linux Clang (fuzz smoke, libFuzzer + ASan)
+    name: Linux Clang (fuzz smoke, libFuzzer + ASan, and the guard-page lanes)
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
@@ -532,6 +573,12 @@ jobs:
       - name: Test the tools
         # The seven fuzz tools under libFuzzer: -h, an unknown option, and Ctrl+C (tests/fuzz/FuzzToolProcess_test.cpp).
         run: ctest --test-dir out/clang-fuzz-asan -R '^isoline_fuzz_tools_test$' --output-on-failure
+      - name: Configure and build the guard-page fuzzer
+        # The differential target with the compiled engine on guard pages runs without a sanitizer (spec §7;
+        # tests/fuzz/CMakeLists.txt), so it is built in the plain clang-fuzz preset.
+        run: |
+          cmake --preset clang-fuzz -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION" -DISOLINE_FETCH_DEPS=ON
+          cmake --build --preset clang-fuzz --target isoline_differential_guard_fuzzer
       - name: Seed
         # Each target's generated seeds within its -max_len (the table below), and the spec suite's binaries for
         # the load target, each under its digest.
@@ -544,37 +591,58 @@ jobs:
           done
           mkdir -p out/fuzz/seeds/differential out/fuzz/seeds/compile out/fuzz/seeds/disassembler
       - name: Fuzz
-        # Five minutes per target and active lane, side by side on the runner's cores, from the committed inputs
+        # Five minutes per target and active lane, as many side by side as the runner has cores (more starve
+        # each other into libFuzzer's 10 s timeout), from the committed inputs
         # (tests/fuzz/regressions/<target>) and the generated seeds. One row per run: its name, its target, its
-        # inputs, its -max_len, and the lane the differential target runs (empty: every active lane). Both lanes
-        # are active since P5 (FuzzTargets.hpp's DifferentialLanes), each with the compiled participant on this
-        # x86-64 runner; the compile target feeds the Compiler alone.
+        # inputs, its -max_len, the lane the differential target runs (empty: every active lane), its build
+        # tree, and its own libFuzzer flags. Both lanes are active since P5 (FuzzTargets.hpp's
+        # DifferentialLanes), each with the compiled participant on this x86-64 runner; the compile target feeds
+        # the Compiler alone. The guard-page lanes run the plain build with -handle_segv=0 -handle_bus=0, so that
+        # libFuzzer leaves the guests' faults to Isoline's handler, which chains every other to the default
+        # action: a crash libFuzzer still reports, but writes no crash file for. So each differential run writes
+        # the input it is on to out/fuzz/<name>-last-input (ISOLINE_FUZZ_LAST_INPUT), and a failure uploads it
+        # with the guard lanes' corpora: the reproducer of a host crash.
         run: |
           mkdir -p out/fuzz
           runs=(
-            "differential|isoline_differential_fuzzer|differential|8192|deterministic"
-            "differential-production|isoline_differential_fuzzer|differential|8192|production"
-            "compile|isoline_compile_fuzzer|compile|262144|"
-            "load|isoline_load_fuzzer|load|262144|"
-            "text|isoline_text_fuzzer|text|262144|"
-            "disassembler|isoline_disassembler_fuzzer|disassembler|4096|"
+            "differential|isoline_differential_fuzzer|differential|8192|deterministic|clang-fuzz-asan|"
+            "differential-production|isoline_differential_fuzzer|differential|8192|production|clang-fuzz-asan|"
+            "differential-guard|isoline_differential_guard_fuzzer|differential|8192|deterministic|clang-fuzz|-handle_segv=0 -handle_bus=0"
+            "differential-guard-production|isoline_differential_guard_fuzzer|differential|8192|production|clang-fuzz|-handle_segv=0 -handle_bus=0"
+            "compile|isoline_compile_fuzzer|compile|262144||clang-fuzz-asan|"
+            "load|isoline_load_fuzzer|load|262144||clang-fuzz-asan|"
+            "text|isoline_text_fuzzer|text|262144||clang-fuzz-asan|"
+            "disassembler|isoline_disassembler_fuzzer|disassembler|4096||clang-fuzz-asan|"
           )
           pids=()
+          declare -A statusOf=()
+          # Waits for one run to end, and keeps its exit status by its process id.
+          reapOne() {
+            local finished
+            if wait -n -p finished; then statusOf[$finished]=0; else statusOf[$finished]=$?; fi
+          }
           for row in "${runs[@]}"; do
-            IFS='|' read -r name target inputs maxLength lane <<< "$row"
+            while [ "$(jobs -rp | wc -l)" -ge "$(nproc)" ]; do reapOne; done
+            IFS='|' read -r name target inputs maxLength lane tree flags <<< "$row"
             mkdir -p "out/fuzz/$name"
             extra=()
             if [ "$inputs" = text ]; then extra=(tests/differential/edges); fi
-            ISOLINE_FUZZ_LANE="$lane" "out/clang-fuzz-asan/tests/fuzz/$target" -max_total_time=300 \
-              -rss_limit_mb=2048 -timeout=10 -max_len="$maxLength" -print_final_stats=1 \
+            read -r -a ownFlags <<< "$flags"
+            ISOLINE_FUZZ_LANE="$lane" ISOLINE_FUZZ_LAST_INPUT="out/fuzz/$name-last-input" \
+              "out/$tree/tests/fuzz/$target" -max_total_time=300 \
+              -rss_limit_mb=2048 -timeout=10 -max_len="$maxLength" -print_final_stats=1 "${ownFlags[@]}" \
               -artifact_prefix="out/fuzz/$name-" "out/fuzz/$name" "tests/fuzz/regressions/$inputs" \
               "out/fuzz/seeds/$inputs" "${extra[@]}" > "out/fuzz/$name.log" 2>&1 &
             pids+=($!)
           done
+          for pid in "${pids[@]}"; do
+            if [ -n "${statusOf[$pid]+reaped}" ]; then continue; fi
+            if wait "$pid"; then statusOf[$pid]=0; else statusOf[$pid]=$?; fi
+          done
           status=0
           for index in "${!runs[@]}"; do
             name="${runs[$index]%%|*}"
-            if ! wait "${pids[$index]}"; then
+            if [ "${statusOf[${pids[$index]}]}" -ne 0 ]; then
               status=1
               echo "::error::fuzz run $name found a failure"
             fi
@@ -582,6 +650,19 @@ jobs:
             tail -n 30 "out/fuzz/$name.log"
           done
           exit "$status"
+      - name: Replay the guard-page corpus under clang-release
+        # What the guard-page lanes grew, and the committed inputs, through the optimized build's replay main
+        # (FuzzReplayMain.cpp): code the release compiler optimized meets the same faults.
+        run: |
+          cmake --preset clang-release -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION" -DISOLINE_FETCH_DEPS=ON \
+            -DISOLINE_CLANG_TIDY=OFF
+          cmake --build --preset clang-release --target isoline_differential_guard_fuzzer
+          for row in "differential-guard|deterministic" "differential-guard-production|production"; do
+            IFS='|' read -r name lane <<< "$row"
+            echo "== $name"
+            ISOLINE_FUZZ_LANE="$lane" out/clang-release/tests/fuzz/isoline_differential_guard_fuzzer \
+              "out/fuzz/$name" tests/fuzz/regressions/differential
+          done
       - name: Upload the findings
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -593,6 +674,8 @@ jobs:
             out/fuzz/*-timeout-*
             out/fuzz/*-oom-*
             out/fuzz/*-leak-*
+            out/fuzz/*-last-input
+            out/fuzz/differential-guard*
           if-no-files-found: ignore
 
   # The x86-64 encoding oracle (tests/encoding, scripts/check-encodings.py): llvm-mc must read every sample of
@@ -606,7 +689,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
         run: |
           wget -q https://apt.llvm.org/llvm.sh
@@ -639,7 +722,7 @@ jobs:
           -DISOLINE_FETCH_DEPS=ON
           -DISOLINE_LLVM_MC="$ISOLINE_LLVM_MC"
       - name: Build
-        run: cmake --build --preset clang-release --target isoline_encoding_samples
+        run: cmake --build --preset clang-release --target isoline_encoding_samples isoline_arm64_samples
       - name: Check every encoding against llvm-mc
         run: ctest --test-dir out/clang-release -L "^oracle$" --no-tests=error --output-on-failure
 
@@ -657,6 +740,210 @@ jobs:
         run: cmake --build --preset macos-clang
       - name: Test
         run: ctest --preset macos-clang --output-on-failure
+
+  # macOS under a hardened runtime with com.apple.security.cs.allow-jit alone, on both architectures (P7 Task 3):
+  # the code memory's MAP_JIT rows, the per-thread toggle on arm64 and the RW -> RX protection on Intel, each
+  # sealing and running code where the system enforces the entitlement. The Intel leg is also the one native
+  # run of guard mode on macOS x86-64 (macos-clang runs arm64): the native fault context
+  # (FaultContextMacOSX86_64.cpp), the SIGBUS rows of the fault codes and the interception, the fault probes
+  # and every guardpages-labelled test, the guard-page spec rows among them.
+  macos-hardened-jit:
+    name: macOS hardened runtime, allow-jit (${{ matrix.architecture }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - architecture: arm64
+            runner: macos-15
+            buildTargets: --target isoline_test isoline_fault_probe
+          - architecture: x86-64
+            runner: macos-15-intel
+            buildTargets: ""
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja
+        run: brew install ninja
+      - name: Configure
+        run: cmake --preset macos-clang
+      # Intel builds everything: its guard-mode step below runs the spec, differential and fuzz guard rows.
+      - name: Build
+        run: cmake --build --preset macos-clang ${{ matrix.buildTargets }}
+      # Both binaries that seal code: the suite, and the fault probe whose write to sealed code must fault.
+      - name: Sign with the hardened runtime and allow-jit only
+        run: |
+          for binary in out/macos-clang/src/isoline/isoline_test out/macos-clang/tests/faults/isoline_fault_probe; do
+            codesign --force --sign - --options runtime \
+              --entitlements tests/platform/allow-jit.entitlements "$binary"
+          done
+      # A check, not a print: each binary carries the hardened runtime flag, and its entitlements are exactly
+      # allow-jit, so the run below proves that allow-jit alone suffices.
+      - name: Check the hardened runtime and the allow-jit entitlement
+        run: |
+          set -euo pipefail
+          for binary in out/macos-clang/src/isoline/isoline_test out/macos-clang/tests/faults/isoline_fault_probe; do
+            codesign --display --verbose=2 "$binary" > signature.txt 2>&1
+            cat signature.txt
+            if ! grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime[^)]*\)' signature.txt; then
+              echo "::error::$binary is not signed with the hardened runtime"
+              exit 1
+            fi
+            codesign --display --entitlements - --xml "$binary" > entitlements.plist
+            if ! grep -q '<key>com.apple.security.cs.allow-jit</key>' entitlements.plist; then
+              echo "::error::$binary lacks the com.apple.security.cs.allow-jit entitlement"
+              exit 1
+            fi
+            python3 -I -c 'import plistlib, sys
+          entitlements = plistlib.load(open(sys.argv[1], "rb"))
+          key = "com.apple.security.cs.allow-jit"
+          value = entitlements.get(key)
+          exact = set(entitlements) == {key} and type(value) is bool and value is True
+          sys.exit(0 if exact else f"entitlements are not exactly allow-jit (the boolean true): {entitlements}")' entitlements.plist
+          done
+      - name: Platform code memory under the hardened runtime
+        run: out/macos-clang/src/isoline/isoline_test "PlatformCodeMemory.*"
+      - name: A write to sealed code faults under the hardened runtime
+        run: >
+          ctest --test-dir out/macos-clang --output-on-failure --no-tests=error
+          -R '^fault\.writeToSealedCode(FromAFreshThread)?Faults$'
+      - name: Guard mode on Intel macOS (fault context, SIGBUS rows, fault probes, guard-page rows)
+        if: ${{ matrix.architecture == 'x86-64' }}
+        run: |
+          set -euo pipefail
+          out/macos-clang/src/isoline/isoline_test "FaultContext.*,FaultCodes.*,FaultInterception.*,FaultHandler.*"
+          ctest --test-dir out/macos-clang --output-on-failure --no-tests=error -R '^fault\.'
+          ctest --test-dir out/macos-clang --output-on-failure --no-tests=error -L guardpages
+
+  # macOS x86-64 cross-compiled on the arm64 runner with Apple Clang's other slice: the build an arm64 Mac
+  # makes of an x86-64 embedder (P7 Task 13). Compile only; macos-hardened-jit's Intel leg runs it natively.
+  macos-x86_64-compile:
+    name: macOS x86-64 Apple Clang (compile)
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Ninja
+        run: brew install ninja
+      - name: Configure
+        run: cmake --preset macos-clang -DCMAKE_OSX_ARCHITECTURES=x86_64
+      - name: Build
+        run: cmake --build --preset macos-clang --target isoline_test
+
+  # Native arm64: what qemu cannot show, a weakly ordered processor whose instruction fetch is not
+  # coherent with stores, so that code written on one thread and run on others needs the instruction-cache
+  # seam (src/isoline/platform/InstructionCache.hpp). Callgrind runs that case once more: whether
+  # valgrind passes membarrier(SYNC_CORE) through decides whether a callgrind run can execute compiled
+  # code, and a refusal must surface as one, never as success.
+  linux-arm64-clang:
+    name: Linux arm64 Clang
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install LLVM ${{ env.LLVM_VERSION }}, Ninja and Valgrind
+        run: |
+          wget -q https://apt.llvm.org/llvm.sh
+          chmod +x llvm.sh
+          sudo ./llvm.sh "$LLVM_VERSION"
+          sudo apt-get install -qy ninja-build valgrind
+      - name: Configure
+        # clang-tidy runs in the ASan job already.
+        run: >
+          cmake --preset clang-release
+          -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
+          -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
+          -DISOLINE_CLANG_TIDY=OFF
+          -DISOLINE_FETCH_DEPS=ON
+      - name: Build
+        run: cmake --build --preset clang-release
+      - name: Test
+        run: ctest --preset clang-release --output-on-failure
+      - name: Instruction cache under callgrind
+        run: >
+          valgrind --tool=callgrind --callgrind-out-file=/dev/null
+          out/clang-release/src/isoline/isoline_test "InstructionCache.sealedOnOneThreadRunsOnEight"
+      # arm64's Guarded Control Stack (P7 Decisions "Shadow-stack proof: probe first, then require"): the probe
+      # asks whether this runner can enforce GCS (HWCAP_GCS, PR_GET_SHADOW_STACK_STATUS, glibc 2.41 marked for
+      # it). Where it cannot (today's hosted arm64 runners: no FEAT_GCS, glibc 2.39), the visible skip, in the log
+      # and the job summary; where it can, enforcement is required: the probe's `enforced` and every [gcs] case
+      # must run on GCS, or the job fails. The probe runs without the tunable: under glibc.cpu.aarch64_gcs=1 glibc
+      # refuses to start a binary not marked for GCS at all ("not GCS compatible", exit 127) on a GCS runner,
+      # which is the enforced step's failure to report, not the probe's.
+      - name: Can this runner enforce GCS?
+        id: gcs
+        run: |
+          set +e
+          out/clang-release/tests/isoline_shadow_stack_enforcement enforceable | tee gcs-probe.txt
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" = 77 ]; then
+            echo "::notice::GCS: $(cat gcs-probe.txt)"
+            { echo "### arm64 GCS: skipped"; echo; cat gcs-probe.txt; } >> "$GITHUB_STEP_SUMMARY"
+            echo "enforceable=false" >> "$GITHUB_OUTPUT"
+          elif [ "$status" = 0 ]; then
+            { echo "### arm64 GCS: enforced and required"; echo; cat gcs-probe.txt; } >> "$GITHUB_STEP_SUMMARY"
+            echo "enforceable=true" >> "$GITHUB_OUTPUT"
+          else
+            exit "$status"
+          fi
+      - name: GCS cases, every process on a Guarded Control Stack
+        if: steps.gcs.outputs.enforceable == 'true'
+        env:
+          GLIBC_TUNABLES: glibc.cpu.aarch64_gcs=1
+        run: |
+          out/clang-release/tests/isoline_shadow_stack_enforcement enforced
+          out/clang-release/src/isoline/isoline_test "[gcs]"
+      # EMULATION, NOT PROOF: the GCS row run on qemu's emulated Guarded Control Stack, so that the [gcs] cases
+      # execute on every run although no hosted runner has FEAT_GCS. qemu-user (10.1 or later, -cpu max)
+      # emulates GCS and the kernel's prctl, and glibc 2.41 or later turns it on for an unmarked binary under
+      # glibc.cpu.aarch64_gcs=3 (override, given to the guest alone with -E). That is neither the hardware's enforcement nor the kernel's, which
+      # only the step above proves; it catches a sequence that does not balance the stack. Fedora's container
+      # supplies both versions; the binaries are this job's.
+      - name: GCS cases under qemu's emulated GCS (emulation, not proof)
+        run: |
+          docker run --rm -v "$PWD:$PWD" -w "$PWD" -e QEMU_CPU=max fedora:44 sh -ec '
+            dnf install -qy qemu-user-static-aarch64 >/dev/null
+            qemu-aarch64-static --version | head -n 1
+            gcs="-E GLIBC_TUNABLES=glibc.cpu.aarch64_gcs=3"
+            qemu-aarch64-static $gcs out/clang-release/tests/isoline_shadow_stack_enforcement enforced
+            qemu-aarch64-static $gcs out/clang-release/src/isoline/isoline_test "[gcs]"'
+
+  # FreeBSD, x86-64 and arm64, in a VM: what no hosted runner is. The native fault contexts and the fault-code
+  # rows, the platform code memory (W^X sealing by its row, the instruction cache), the guard-page cases in
+  # both protection-fault translations, and the subprocess fault probes (fault.*: chaining, sent signals, a
+  # write to sealed code).
+  freebsd:
+    name: FreeBSD ${{ matrix.architecture }} Clang
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        architecture: [x86_64, aarch64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and test in a FreeBSD VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "14.3"
+          arch: ${{ matrix.architecture }}
+          usesh: true
+          prepare: pkg install -y cmake ninja git python3 pkgconf
+          # The guard-page tests run twice: in FreeBSD's default protection-fault translation (SIGSEGV's
+          # SEGV_ACCERR), and in its compatibility translation (SIGBUS with UCODE_PAGEFLT).
+          run: |
+            set -e
+            cmake --preset clang-release -DISOLINE_CLANG_TIDY=OFF -DISOLINE_FETCH_DEPS=ON
+            cmake --build --preset clang-release --target isoline_test isoline_fault_probe
+            out/clang-release/src/isoline/isoline_test "FaultContext.*,FaultCodes.*,ChainAction.*,FaultInterception.*"
+            out/clang-release/src/isoline/isoline_test "PlatformCodeMemory.*,InstructionCache.*"
+            out/clang-release/src/isoline/isoline_test "[guardpages]"
+            ctest --test-dir out/clang-release -R '^fault\.' --output-on-failure
+            sysctl machdep.prot_fault_translation=1
+            out/clang-release/src/isoline/isoline_test "[guardpages]"
+            ctest --test-dir out/clang-release -R '^fault\.' --output-on-failure
+            sysctl machdep.prot_fault_translation=0
 
   # Sharded as the ASan job is: on a slow runner the build and the suite together reached the two-hour cap, so
   # each shard builds the tree and runs every shard-th ctest entry (ctest -I).
@@ -1017,6 +1304,114 @@ jobs:
         run: cmake --build --preset "${{ matrix.visualStudioPreset }}" --target isoline_module_test
       - name: Test the module consumer (Visual Studio generator)
         run: ctest --preset "${{ matrix.visualStudioPreset }}" --tests-regex "^isoline_module_test$" --output-on-failure
+
+  # Windows x64 hardened: every target compiled and linked /guard:cf (ISOLINE_CONTROL_FLOW_GUARD), so the process
+  # enforces Control Flow Guard (P7 Task 4), and linked /CETCOMPAT (ISOLINE_SHADOW_STACK, P7 Task 6), so that the
+  # system runs it on a shadow stack where the runner can. Probe first, then require: the enforcement probe exits
+  # ControlFlowGuardNotEnforced (8), a failure, where the build does not enforce it; where it does, an indirect
+  # call into the middle of compiled code must fail fast; and shadow stacks, where the runner can enforce them,
+  # must be on (platform.shadowStackEnforced), else the probe's reason is a visible skip. The probe
+  # runs from a release build too, where the optimizer could otherwise fold the one unchecked call
+  # (SetProcessValidCallTargets) into a checked caller. UnwindExecuted.* runs here natively: wine's
+  # RtlVirtualUnwind is a reimplementation, this is the system's own.
+  windows-cfg-cet:
+    name: Windows MSVC /guard:cf /CETCOMPAT
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enter the MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Configure
+        run: cmake --preset msvc-debug -DISOLINE_CONTROL_FLOW_GUARD=ON -DISOLINE_SHADOW_STACK=ON
+      - name: Build
+        run: cmake --build --preset msvc-debug --target isoline_test isoline_fault_probe isoline_shadow_stack_enforcement
+      - name: The binaries carry Control Flow Guard
+        shell: bash
+        # Git Bash would turn dumpbin's /options into paths.
+        env:
+          MSYS_NO_PATHCONV: "1"
+        run: |
+          set -euo pipefail
+          for binary in out/msvc-debug/src/isoline/isoline_test.exe out/msvc-debug/tests/faults/isoline_fault_probe.exe; do
+            dumpbin /headers /loadconfig "$binary" > headers.txt
+            if ! grep -q 'Guard' headers.txt || ! grep -qi 'CF Instrumented' headers.txt; then
+              echo "::error::$binary is not built with /guard:cf"
+              exit 1
+            fi
+          done
+      - name: Control Flow Guard rejects a mid-function call
+        run: ctest --preset msvc-debug --output-on-failure --no-tests=error -L windows-enforcement
+      - name: Control Flow Guard rejects a mid-function call, optimized
+        run: |
+          cmake --preset msvc-debug -B out/msvc-cfg-release -DCMAKE_BUILD_TYPE=Release -DISOLINE_CONTROL_FLOW_GUARD=ON
+          cmake --build out/msvc-cfg-release --target isoline_fault_probe
+          ctest --test-dir out/msvc-cfg-release --output-on-failure --no-tests=error -L windows-enforcement
+      - name: The system's unwinder through compiled frames, and only entries as call targets
+        run: >
+          out/msvc-debug/src/isoline/isoline_test
+          "UnwindExecuted.*,ControlFlowGuard.*,WindowsUnwind.*,FrameDescription.*,PlatformCodeMemory.*,CompiledModuleCode.*,Trampoline.*"
+      - name: Shadow stacks, probe first, then require (/CETCOMPAT)
+        shell: bash
+        run: |
+          set +e
+          out/msvc-debug/tests/isoline_shadow_stack_enforcement.exe enforceable | tee probe.txt
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" = 77 ]; then
+            echo "::notice::$(cat probe.txt)"
+            { echo "### Windows CET shadow stacks: skipped"; echo; cat probe.txt; } >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$status" != 0 ]; then
+            exit "$status"
+          fi
+          # Each [shadow-stack] and [guardpages] case alone, so that one ending the process is named (a #CP,
+          # or a fault's continuation the kernel refuses, is 0xc0000409). Every guard-page fault resumes
+          # through NtContinue's context-IP validation here; a case that fails or ends fails the step (4 is a
+          # skip).
+          failed=0
+          set +e
+          while read -r name; do
+            out/msvc-debug/src/isoline/isoline_test "$name" > case.txt 2>&1
+            status=$?
+            echo "$name: exit $status"; tail -n 6 case.txt
+            if [ "$status" != 0 ] && [ "$status" != 4 ]; then
+              echo "::error::$name ended with exit $status under /CETCOMPAT"
+              failed=1
+            fi
+          done < <(out/msvc-debug/src/isoline/isoline_test "[shadow-stack],[guardpages]" --list-tests --verbosity quiet |
+            tr -d '\r' | grep -v '^$')
+          set -e
+          [ "$failed" = 0 ]
+          ctest --preset msvc-debug --output-on-failure --no-tests=error -L shadow-stack
+          out/msvc-debug/src/isoline/isoline_test "ShadowStack.*,Trampoline.*,Lowering.landingPadsAtEveryIndirectTarget"
+
+  # Windows arm64, natively: the native fault context (FaultContextWindowsArm64.cpp) and the vectored handler of
+  # the architecture the x64 job does not build (P7 Task 13), each run against hand-encoded faulting code; and
+  # the system's unwinder through the hand-encoded arm64 probe's frames by their Windows arm64 unwind table
+  # (P7 Task 5). Windows arm64 is tier 2: no backend generates its code yet, so no guest code runs here, and
+  # the guard-page engine, spec and differential rows wait for one (P6).
+  windows-arm64-compile:
+    name: Windows arm64 MSVC (compile, unwind)
+    runs-on: windows-11-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Enter the MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: arm64
+      - name: Configure
+        run: cmake --preset msvc-debug
+      - name: Build
+        run: cmake --build --preset msvc-debug --target isoline_test
+      - name: The system's unwinder through the arm64 probe's frames, and its table's encoding
+        run: >
+          out/msvc-debug/src/isoline/isoline_test
+          "UnwindExecuted.*,UnwindProbe.*,WindowsUnwind.*,FrameDescription.*,PlatformCodeMemory.*"
+      - name: The native fault context and the vectored handler
+        run: out/msvc-debug/src/isoline/isoline_test "FaultContext.*,FaultCodes.*,FaultInterception.*"
 
   clang-format:
     name: clang-format

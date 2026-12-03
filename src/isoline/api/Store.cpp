@@ -236,9 +236,9 @@ Store::Store(Engine const& engine,
     _id { std::make_shared<StoreId>() },
     _runtime { options.limits.value_or(engine.config().store),
                runtime::StoreServices { .allocator = allocator,
-                                        // The engine's guard, never sized from an override (P8: a guard
-                                        // derived from maxMemoryBytes must check the effective limits).
-                                        .requiredGuardBytes = engine.requiredGuardBytes(),
+                                        // The engine's, never sized from an override: every memory is
+                                        // laid out as the engine's code relies on, whatever the store's caps.
+                                        .guardPageLayout = engines::guardPageLayoutOf(engine.config()),
                                         .pollObserver = options.observer,
                                         .dispatchRows =
                                             engines::rowOf(engine.config().engine)->dispatchRows } },

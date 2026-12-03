@@ -2,6 +2,8 @@
 //
 // isoline-benchmark <module.wasm> <iterations> [--engine interpreter|reference|compiled]
 //                   [--dispatch switch|threaded|tailcall] [--invocations <count>]
+//                   [--bounds explicit|guard-parity|guard-capped]
+// isoline-benchmark --measure first-fault [--engine ...] [--bounds ...]
 //
 // Loads a benchmark guest (benchmarks/guests) on one Isoline engine (the compiled one given the running CPU's
 // features, as an embedder that runs its code where it compiles it names them), calls its run(iterations)
@@ -9,7 +11,11 @@
 // returned, and the load and invocation times by the steady clock. scripts/benchmark.py times the whole
 // process with its own clock, which is what the benchmark reports; the inner times are for the cold-start
 // row's breakdown and for the host→guest call round trip (iterations 0, many invocations). The composition
-// root: the only place here that reads the clock, the file system and the CPU's features.
+// root: the only place here that reads the clock, the file system and the CPU's features, and that installs
+// the process's fault handler (--bounds guard-*: the compiled engine leaves its bounds checks to guard pages
+// of a published layout, GuestRun.hpp's BoundsTable). --measure first-fault runs outOfBoundsModule() instead
+// of a guest, once: the call's time from entry to its out-of-bounds trap returned, the process's first fault,
+// which scripts/benchmark.py publishes as a cold row.
 #include <core/Clock.hpp>
 
 #include <charconv>
@@ -23,11 +29,13 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include "GuestRun.hpp"
@@ -35,6 +43,8 @@
 #include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
+#include <isoline/platform/FaultInterception.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
 
 namespace
 {
@@ -47,6 +57,13 @@ enum class ExitStatus : uint8_t
     Usage = 2,     ///< The command line is wrong.
 };
 
+/// What a process measures.
+enum class Measure : uint8_t
+{
+    Guest,      ///< A guest's run(iterations), invocations times.
+    FirstFault, ///< One out-of-bounds access: the process's first fault.
+};
+
 /// What the command line asks for.
 struct Arguments
 {
@@ -56,13 +73,17 @@ struct Arguments
     isoline::api::EngineConfig config {};        ///< The engine.
     std::string_view engineName = "interpreter"; ///< The engine, as named.
     std::string_view dispatchName = "best";      ///< The dispatch, as named.
+    isoline::benchmarks::BoundsRow const* bounds =
+        isoline::benchmarks::BoundsTable.data(); ///< The bounds checks.
+    Measure measure = Measure::Guest;            ///< What is measured.
 };
 
 /// The usage line.
 constexpr auto Usage =
     std::string_view { "usage: isoline-benchmark <module.wasm> <iterations> [--engine "
                        "interpreter|reference|compiled] [--dispatch switch|threaded|tailcall] [--invocations "
-                       "<count>]\n" };
+                       "<count>] [--bounds explicit|guard-parity|guard-capped]\n"
+                       "       isoline-benchmark --measure first-fault [--engine ...] [--bounds ...]\n" };
 
 /// @p text as a whole unsigned 32-bit number, or nothing.
 std::optional<uint32_t> numberOf(std::string_view text)
@@ -119,8 +140,30 @@ std::expected<Arguments, std::string> parse(std::span<char const* const> argv)
                                                      value) };
             arguments.invocations = *count;
         }
+        else if (word == "--bounds")
+        {
+            arguments.bounds = isoline::benchmarks::boundsNamed(value);
+            if (arguments.bounds == nullptr)
+                return std::unexpected { std::format("unknown bounds '{}'", value) };
+        }
+        else if (word == "--measure")
+        {
+            if (value == "first-fault")
+                arguments.measure = Measure::FirstFault;
+            else if (value != "guest")
+                return std::unexpected { std::format("unknown measure '{}'", value) };
+        }
         else
             return std::unexpected { std::format("unknown option {}", word) };
+    }
+    if (arguments.bounds->checks == isoline::benchmarks::BoundsChecks::GuardPages
+        && arguments.config.engine != isoline::api::ExecutionEngine::Compiled)
+        return std::unexpected { std::string { "guard pages are the compiled engine's alone" } };
+    if (arguments.measure == Measure::FirstFault)
+    {
+        if (!positional.empty())
+            return std::unexpected { std::string { "--measure first-fault runs its own module" } };
+        return arguments;
     }
     if (positional.size() != 2)
         return std::unexpected { std::string { "expected a module and an iteration count" } };
@@ -182,36 +225,61 @@ int main(int argc, char const* argv[])
         std::cerr << "isoline-benchmark: " << arguments.error() << '\n' << Usage;
         return static_cast<int>(ExitStatus::Usage);
     }
-    auto const bytes = readFile(arguments->module);
-    if (!bytes)
+    auto const firstFault = arguments->measure == Measure::FirstFault;
+    auto const bytes = firstFault ? std::optional<std::vector<std::byte>> {} : readFile(arguments->module);
+    if (!firstFault && !bytes)
     {
         std::cerr << "isoline-benchmark: cannot read " << arguments->module << '\n';
         return static_cast<int>(ExitStatus::RunFailed);
     }
+    auto faultHandler = std::shared_ptr<isoline::execution::FaultHandler> {};
+    if (arguments->bounds->checks == isoline::benchmarks::BoundsChecks::GuardPages)
+    {
+        auto installed = isoline::execution::FaultHandler::install(
+            isoline::execution::FaultHandlerConfig {}, isoline::platform::systemFaultInterception());
+        if (!installed)
+        {
+            std::cerr << std::format("isoline-benchmark: the fault handler did not install (error {})\n",
+                                     std::to_underlying(installed.error()));
+            return static_cast<int>(ExitStatus::RunFailed);
+        }
+        faultHandler = std::move(*installed);
+    }
     auto const clock = core::SteadyClock {};
-    auto const config = isoline::benchmarks::configuredForEngine(
-        arguments->config, isoline::api::HostCpuFeatureProbe {}.features());
-    auto const outcome = isoline::benchmarks::runGuest(config,
-                                                       isoline::benchmarks::GuestRunRequest {
-                                                           .module = *bytes,
-                                                           .iterations = arguments->iterations,
-                                                           .invocations = arguments->invocations,
-                                                       },
-                                                       clock);
+    auto const config = isoline::benchmarks::withBounds(
+        isoline::benchmarks::configuredForEngine(arguments->config,
+                                                 isoline::api::HostCpuFeatureProbe {}.features()),
+        *arguments->bounds,
+        std::move(faultHandler),
+        isoline::platform::SystemVirtualMemory {}.pageSize());
+    auto const module =
+        firstFault ? isoline::benchmarks::outOfBoundsModule() : std::span<std::byte const> { *bytes };
+    auto const moduleName = firstFault ? std::string { "first-fault" } : arguments->module;
+    auto const outcome = isoline::benchmarks::runGuest(
+        config,
+        isoline::benchmarks::GuestRunRequest {
+            .module = module,
+            .iterations = arguments->iterations,
+            .invocations = arguments->invocations,
+            .outcome = firstFault ? isoline::benchmarks::RunOutcome::TrapsOutOfBounds
+                                  : isoline::benchmarks::RunOutcome::Returns,
+        },
+        clock);
     if (!outcome)
     {
         std::cerr << std::format("isoline-benchmark: {}: {} failed: {}\n",
-                                 arguments->module,
+                                 moduleName,
                                  isoline::benchmarks::nameOf(outcome.error().error),
                                  outcome.error().detail);
         return static_cast<int>(ExitStatus::RunFailed);
     }
-    std::cout << std::format("{{\"runner\": \"isoline\", \"engine\": {}, \"dispatch\": {}, \"module\": {}, "
-                             "\"iterations\": {}, \"invocations\": {}, \"checksum\": {}, \"load_ns\": {}, "
-                             "\"invoke_ns\": {}}}\n",
+    std::cout << std::format("{{\"runner\": \"isoline\", \"engine\": {}, \"dispatch\": {}, \"bounds\": {}, "
+                             "\"module\": {}, \"iterations\": {}, \"invocations\": {}, \"checksum\": {}, "
+                             "\"load_ns\": {}, \"invoke_ns\": {}}}\n",
                              jsonString(arguments->engineName),
                              jsonString(arguments->dispatchName),
-                             jsonString(arguments->module),
+                             jsonString(arguments->bounds->name),
+                             jsonString(moduleName),
                              arguments->iterations,
                              arguments->invocations,
                              outcome->checksum,
