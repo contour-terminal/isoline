@@ -557,9 +557,9 @@ std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const
                                                              std::pmr::memory_resource& memory)
 {
     // Guard-page code is the target row's to offer (machine::offersGuardPages()): a backend without its
-    // sequences yet refuses it here, never miscompiles it.
+    // sequences refuses it here, never miscompiles it.
     if (input.config.boundsMode == BoundsMode::GuardPages
-        && !machine::offersGuardPages(input.config.target.architecture))
+        && !machine::offersGuardPages(input.targetRows, input.config.target.architecture))
         return std::unexpected { CompileError { .code = CompileErrorCode::UnsupportedTarget } };
     auto translated = translation::translate(
         translation::TranslationInput {

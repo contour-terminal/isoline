@@ -50,9 +50,12 @@ jobs:
         run: python3 -I scripts/benchmark.py build --builds clang --jobs "$(nproc)"
       - name: Run
         # The engine, the fast interpreter its build ships, Wasmtime, and Contour's WAMR (every table's
-        # baseline). Exit 3 is a noisy A/A spread: measured again, at most three times in all.
+        # baseline), and both guard-page layouts with Wasmtime on each (arm64 compiles guard-page code, so the gate
+        # holds it to the guard bars). Exit 3 is a noisy A/A spread: measured again, at most three times in all.
         run: |
           runners=isoline-compiled,isoline-interpreter-tailcall,wasmtime,wamr-contour
+          runners="$runners,isoline-compiled-guard-parity,isoline-compiled-guard-capped"
+          runners="$runners,wasmtime-guard-parity,wasmtime-guard-capped"
           for attempt in 1 2 3; do
             status=0
             python3 -I scripts/benchmark.py run --runners "$runners" --json out/benchmark-arm64.json || status=$?

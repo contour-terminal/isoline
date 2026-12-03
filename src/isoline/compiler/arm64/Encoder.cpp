@@ -14,6 +14,7 @@
 #include <utility>
 #include <variant>
 
+#include <isoline/compiler/machine/FaultSiteLocation.hpp>
 #include <isoline/meta/Check.hpp>
 
 namespace isoline::compiler::arm64
@@ -278,6 +279,21 @@ std::expected<void, EncodeError> encode(Mnemonic mnemonic,
             return std::unexpected { placed.error() };
         ++operand;
     }
+    // A memory operand that may fault in a guard page records a fault site at the instruction, the step
+    // countdown in the register the access names, else in the execution state (machine::memoryAccessFault()):
+    // after the word encodes, so that a refused instruction records nothing.
+    for (auto const& candidate: operands)
+        if (auto const* address = std::get_if<MemoryOperand>(&candidate);
+            address != nullptr && address->faultMode == FaultMode::MayFault)
+        {
+            // An allocated function names physical registers only.
+            Require(address->countdown.kind != RegisterKind::Virtual);
+            auto const fault = machine::memoryAccessFault(
+                address->countdown.kind == RegisterKind::Physical
+                    ? std::optional { static_cast<uint8_t>(address->countdown.number) }
+                    : std::nullopt);
+            buffer.recordFaultSite(address->memory, fault.trap, fault.stepCountdown);
+        }
     if (assembly.fixup)
         buffer.emitFixup(*assembly.fixup);
     buffer.emitLittleEndian(assembly.word, 4);

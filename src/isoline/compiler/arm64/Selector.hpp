@@ -71,10 +71,13 @@ enum class Pattern : uint8_t
     /// A load's or store's address a checkMemory of offset 0 and one use, in the block, leaves to it under
     /// SpectreGuard::Disabled: [base, index], uxtw for a 32-bit memory.
     RegisterOffsetAccess,
+    /// A load's or store's address a guard-page guard (checkMemoryIndex, clampAddress, unguardedAddress)
+    /// gives it: register-offset, unscaled or scaled by its offset.
+    GuardPageAccess,
 };
 
 /// The last Pattern enumerator.
-inline constexpr auto LastPattern = Pattern::RegisterOffsetAccess;
+inline constexpr auto LastPattern = Pattern::GuardPageAccess;
 
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t
@@ -170,6 +173,10 @@ enum class AccessAddress : uint8_t
 {
     Unscaled,       ///< [pointer, #−bias]: ldur, stur.
     RegisterOffset, ///< [base, index]: the address an unclamped checkMemory of offset 0 left to it.
+    /// A guard-page address's (IndexedAddress): the form its offset takes (indexedAccess()), which no row
+    /// can know, since a guard-page address is no value of the IR but the guard's address, its offset the
+    /// guard's.
+    GuardPage,
 };
 
 /// The Emitter column: what interprets a row, and the data it is given.

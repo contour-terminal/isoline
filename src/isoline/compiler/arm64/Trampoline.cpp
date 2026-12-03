@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // arm64's entry code (P6 Decision "The trampoline and entry adapters"): the module's entry trampoline with
-// its trap exit, written as rows (TrampolineEntryRows, TrapExitRows, TrampolineReturnRows) so that P7's
-// shadow-stack sequences (Task 16) are rows added, not logic edited; and the entry adapters, which place what
-// assignCall() places under the internal convention.
+// its trap exit, written as rows (TrampolineEntryRows, TrapExitRows, TrampolineReturnRows), P7's shadow-stack
+// sequences among them (FEAT_GCS: the save into a slot at entryStackPointer, the trap exit's unwind back to
+// it, both emitted as machine::ShadowStackTable's arm64 row encodes them); and the entry adapters, which
+// place what assignCall() places under the internal convention.
 
 #include <core/Assert.hpp>
 #include <core/Utils.hpp>
@@ -26,6 +27,8 @@
 #include <isoline/compiler/arm64/Registers.hpp>
 #include <isoline/compiler/arm64/Target.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
+#include <isoline/compiler/machine/ShadowStack.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/runtime/RawValue.hpp>
 
 namespace isoline::compiler::arm64
@@ -42,6 +45,16 @@ namespace
     using machine::RegisterOperand;
 
     constexpr auto WordBytes = int64_t { 8 };
+
+    /// arm64's shadow-stack row (FEAT_GCS): the save and the unwind, emitted as the row encodes them.
+    constexpr auto const& ShadowStack = machine::shadowStackRow(machine::Architecture::Arm64);
+
+    /// The saved shadow-stack pointer's slot below the saves, at entryStackPointer, where the row's sequences
+    /// address it ([sp]); 16 bytes, so that sp stays aligned.
+    constexpr auto ShadowStackSlotBytes = int64_t { 16 };
+    static_assert(machine::SavedShadowStackPointerOffset == 0
+                      && machine::SavedShadowStackPointerBytes <= ShadowStackSlotBytes,
+                  "the trampoline keeps the saved shadow-stack pointer in the word at entryStackPointer");
 
     /// Where the adapter finds the function's code and the RawValue cells: EntryTrampoline's fourth and fifth
     /// arguments, which the trampoline leaves where the host convention passed them.
@@ -129,11 +142,15 @@ namespace
         PushFrameRecord,         ///< stp x29, x30, [sp, #-frame]!
         SetFramePointer,         ///< mov x29, sp.
         SaveRegisters,           ///< The host's callee-saved registers, in pairs.
+        AllocateShadowStackSlot, ///< sub sp, sp, #16: the saved shadow-stack pointer's slot.
+        SaveShadowStackPointer,  ///< The row's save: gcspr_el0, or 0 where GCS is off, into [sp].
         SetPinnedRegisters,      ///< x28 and x27 from x0 and x1.
         RecordEntryStackPointer, ///< sp to ExecutionState::entryStackPointer, through x16.
         CallAdapter,             ///< blr x2, the function in x3 and the cells in x4.
         Returned,                ///< w0 = EntryStatus::Returned.
         ResetStackPointer,       ///< sp from ExecutionState::entryStackPointer, through x16.
+        UnwindShadowStack,       ///< The row's unwind: gcspopm back to the slot's pointer.
+        ReleaseShadowStackSlot,  ///< add sp, sp, #16.
         Pending,                 ///< w0 = EntryStatus::Pending.
         RestoreRegisters,        ///< The saves, reloaded.
         PopFrameRecord,          ///< ldp x29, x30, [sp], #frame.
@@ -148,6 +165,8 @@ namespace
         TrampolineStep::PushFrameRecord,
         TrampolineStep::SetFramePointer,
         TrampolineStep::SaveRegisters,
+        TrampolineStep::AllocateShadowStackSlot,
+        TrampolineStep::SaveShadowStackPointer,
         TrampolineStep::SetPinnedRegisters,
         TrampolineStep::RecordEntryStackPointer,
         TrampolineStep::CallAdapter,
@@ -159,6 +178,7 @@ namespace
     /// still points at the state.
     constexpr auto TrapExitRows = std::to_array<TrampolineStep>({
         TrampolineStep::ResetStackPointer,
+        TrampolineStep::UnwindShadowStack,
         TrampolineStep::Pending,
     });
 
@@ -166,6 +186,7 @@ namespace
     /// reset sp to the entry's, so that sp is the host's again after the frame record, as the entry signed
     /// against.
     constexpr auto TrampolineReturnRows = std::to_array<TrampolineStep>({
+        TrampolineStep::ReleaseShadowStackSlot,
         TrampolineStep::RestoreRegisters,
         TrampolineStep::PopFrameRecord,
         TrampolineStep::LeaveFrame,
@@ -210,6 +231,24 @@ namespace
                 return;
             case TrampolineStep::SaveRegisters:
                 transferSaves(assembler, saves, GeneralRegister::StackPointer, SaveTransfer::Save);
+                return;
+            case TrampolineStep::AllocateShadowStackSlot:
+                emit(assembler,
+                     Mnemonic::SubImmediateX,
+                     { reg(GeneralRegister::StackPointer),
+                       reg(GeneralRegister::StackPointer),
+                       immediate(ShadowStackSlotBytes),
+                       immediate(0) });
+                return;
+            case TrampolineStep::SaveShadowStackPointer: assembler.emitCode(ShadowStack.saveCode); return;
+            case TrampolineStep::UnwindShadowStack: assembler.emitCode(ShadowStack.unwindCode); return;
+            case TrampolineStep::ReleaseShadowStackSlot:
+                emit(assembler,
+                     Mnemonic::AddImmediateX,
+                     { reg(GeneralRegister::StackPointer),
+                       reg(GeneralRegister::StackPointer),
+                       immediate(ShadowStackSlotBytes),
+                       immediate(0) });
                 return;
             case TrampolineStep::SetPinnedRegisters:
                 moveGeneral(assembler, ExecutionStateRegister, GeneralRegister::X0);

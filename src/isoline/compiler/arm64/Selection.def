@@ -12,7 +12,7 @@
 //   RhsShiftImmediate, RhsNonZeroConstant, RhsShiftedRegister, MultiplyAccumulate, BitTestIntoBranch,
 //   ZeroTestIntoBranch, CompareIntoBranch, FloatCompareIntoBranch, CompareIntoSelect, FunctionEntry (the
 //   entry's poll or charge, which the prologue runs before the frame), RegisterOffsetAccess (an unclamped
-//   access at offset 0).
+//   access at offset 0), GuardPageAccess (an access of a guard-page address).
 // - Requires: the CPU features the row needs (Cssc), or Baseline. Every operation's last row is its baseline:
 //   Baseline and Any, which every gated or folding row falls back to.
 // - Cost: about how many instructions it emits, for the statistics.
@@ -235,8 +235,10 @@ ISOLINE_ARM64_SELECTION(InBoundsAddress,    InBoundsAddress,   Any,             
 ISOLINE_ARM64_SELECTION(CheckMemoryIndex,   CheckMemoryIndex,  Any,                    Baseline, 0,  special(GuardPageAddress))
 ISOLINE_ARM64_SELECTION(ClampAddress,       ClampAddress,      Any,                    Baseline, 0,  special(GuardPageAddress))
 ISOLINE_ARM64_SELECTION(UnguardedAddress,   UnguardedAddress,  Any,                    Baseline, 0,  special(GuardPageAddress))
+ISOLINE_ARM64_SELECTION(LoadGuardPage,      Load,              GuardPageAccess,        Baseline, 1,  access(Load, AccessAddress::GuardPage))
 ISOLINE_ARM64_SELECTION(LoadRegisterOffset, Load,              RegisterOffsetAccess,   Baseline, 1,  access(Load, AccessAddress::RegisterOffset))
 ISOLINE_ARM64_SELECTION(Load,               Load,              Any,                    Baseline, 1,  access(Load, AccessAddress::Unscaled))
+ISOLINE_ARM64_SELECTION(StoreGuardPage,     Store,             GuardPageAccess,        Baseline, 1,  access(Store, AccessAddress::GuardPage))
 ISOLINE_ARM64_SELECTION(StoreRegisterOffset, Store,            RegisterOffsetAccess,   Baseline, 1,  access(Store, AccessAddress::RegisterOffset))
 ISOLINE_ARM64_SELECTION(Store,              Store,             Any,                    Baseline, 1,  access(Store, AccessAddress::Unscaled))
 ISOLINE_ARM64_SELECTION(MemoryBase,         MemoryBase,        Any,                    Baseline, 3,  special(MemoryBase))

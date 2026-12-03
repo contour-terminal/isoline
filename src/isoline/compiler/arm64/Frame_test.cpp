@@ -35,6 +35,7 @@
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
+#include <isoline/compiler/machine/ShadowStack.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/testing/AllocationArena.hpp>
@@ -543,8 +544,9 @@ TEST_CASE("Arm64Trampoline.entryContextSynchronizes")
 TEST_CASE("Arm64Trampoline.trapExitRestoresByShape")
 {
     // Offline, the trap exit's exact steps: sp back to the entry's (ldr x16, [x28, #entryStackPointer];
-    // mov sp, x16), the Pending status into w0, then a b to the restores both ways out share: 5 ldp x
-    // (x19–x28) and 4 ldp d (d8–d15), the frame record, the Linux row's autiasp, ret.
+    // mov sp, x16), the GCS row's unwind (ShadowStack.arm64TrampolineEmitsTheRow), the Pending status into
+    // w0, then a b to the restores both ways out share: the shadow-stack slot released (add sp, sp, #16), 5
+    // ldp x (x19–x28) and 4 ldp d (d8–d15), the frame record, the Linux row's autiasp, ret.
     auto const code = compiled("(module (func))");
     auto const trampoline = trampolineOf(code);
     INFO(trampoline.text());
@@ -558,7 +560,8 @@ TEST_CASE("Arm64Trampoline.trapExitRestoresByShape")
     auto restores = std::vector<std::optional<Mnemonic>> {};
     for (auto const index: std::views::iota(restore, returns.front() + 1))
         restores.push_back(trampoline.rows[index]);
-    auto expected = std::vector<std::optional<Mnemonic>>(5, Mnemonic::LdpX);
+    auto expected = std::vector<std::optional<Mnemonic>> { Mnemonic::AddImmediateX };
+    expected.insert(expected.end(), 5, Mnemonic::LdpX);
     expected.insert(expected.end(), 4, Mnemonic::LdpD);
     expected.emplace_back(Mnemonic::LdpXPostIndex);
     expected.emplace_back(Mnemonic::Autiasp);
@@ -572,7 +575,12 @@ TEST_CASE("Arm64Trampoline.trapExitRestoresByShape")
     CHECK(trampoline.rows[exit + 1] == Mnemonic::AddImmediateX); // mov sp, x16
     CHECK(registerAt(trampoline.words[exit + 1], 0) == 31);
     CHECK(registerAt(trampoline.words[exit + 1], 5) == 16);
-    for (auto const index: std::views::iota(exit + 2, jump))
+    auto const unwindWords =
+        isoline::compiler::machine::shadowStackRow(isoline::compiler::machine::Architecture::Arm64)
+            .unwindCode.size()
+        / 4;
+    REQUIRE(exit + 2 + unwindWords < jump);
+    for (auto const index: std::views::iota(exit + 2 + unwindWords, jump))
         CHECK(registerAt(trampoline.words[index], 0) == 0); // the status, into w0
 }
 

@@ -498,6 +498,13 @@ class Writer
         _trapCountdown = countdown;
     }
 
+    /// The step countdown trapsStore() named, as a memory operand that may fault names it
+    /// (machine::MemoryOperand::countdown); kind None where none is named and the execution state holds it.
+    [[nodiscard]] machine::RegisterName trapCountdownName() const
+    {
+        return _trapCountdown ? _function->name(*_trapCountdown) : machine::RegisterName {};
+    }
+
     /// Appends a trap site, Trap, TrapIf, TrapIfSubject or TrapIfZero, with @p operands, then the countdown
     /// its trap path stores (trapsStore()), if one is named.
     void emitTrap(Pseudo pseudo, std::initializer_list<machine::MachineOperand> operands) const;
@@ -701,6 +708,81 @@ struct MemoryCheck
                                                     uint64_t offset,
                                                     SpectreGuard spectre);
 
+// Guard pages (BoundsMode::GuardPages, P7) bound a 32-bit memory by its reservation and guard rather than by
+// a compare of the end: an access past the end faults in the guard, and the encoder records a fault site at
+// it (machine::MemoryOperand::faultMode). Their addresses are not pointers but base + uxtw(index) + offset
+// (IndexedAddress), which an access reads in one instruction where the offset is 0, [base, wIndex, uxtw],
+// and through one add of the base and the index otherwise, the offset in the access's own immediate where it
+// encodes. Under SpectreGuard::Enabled the index is clamped, not the address (P7's checkMemoryIndex): `csel
+// wOwn, wIndex, wzr, hi; csdb`, so a misspeculated access reads base + offset, which the guard holds
+// (runtime::StrategyRule::BeyondTheGuard); a dominated clampAddress reuses that clamped index.
+
+/// A guard-page guard's address: base + uxtw(index) + offset, the index's low 32 bits alone read (an I32's
+/// register is trusted for those only).
+struct IndexedAddress
+{
+    machine::VirtualRegister base {};  ///< The memory's base.
+    machine::VirtualRegister index {}; ///< The index, read through uxtw; clamped where the guard selects it.
+    uint64_t offset = 0;               ///< The static offset, which the guard holds.
+};
+
+/// checkMemoryIndex of a 32-bit memory (runtime::BoundsStrategy::IndexOnly): `cmp bound, wIndex, uxtw;
+/// b.ls trap`, then under SpectreGuard::Enabled the index clamped (`csel wOwn, wIndex, wzr, hi; csdb`). The
+/// offset and size are not compared: they lie within the guard. @p check's size and address are unused.
+/// @return The address, its index the clamped one under SpectreGuard::Enabled.
+[[nodiscard]] IndexedAddress checkMemoryIndex32(Writer const& writer, MemoryCheck const& check);
+
+/// clampAddress of a 32-bit memory: @p base + the dominating guard's index + @p offset, the index that
+/// guard's select left (checkMemoryIndex32() or clampAddress32()), so no instruction of its own.
+/// @param dominating The dominating guard's address.
+/// @return The address.
+[[nodiscard]] IndexedAddress clampAddress32(IndexedAddress const& dominating,
+                                            machine::VirtualRegister base,
+                                            uint64_t offset) noexcept;
+
+/// unguardedAddress of a 32-bit memory (runtime::BoundsStrategy::Elided): @p base + uxtw(@p index) +
+/// @p offset, checked nowhere.
+[[nodiscard]] IndexedAddress unguardedAddress32(machine::VirtualRegister base,
+                                                machine::VirtualRegister index,
+                                                uint64_t offset) noexcept;
+
+/// Which column of its LoadForm or StoreForm an access takes: how its instruction addresses memory.
+enum class AccessForm : uint8_t
+{
+    Unscaled,       ///< ldur*, stur*: a signed 9-bit byte displacement.
+    Scaled,         ///< ldr*, str* [address, #offset]: 12 unsigned bits in units of the access's size.
+    RegisterOffset, ///< ldr*, str* [base, index]: no displacement.
+};
+
+/// The mnemonic of @p form's column @p column (a LoadForm or a StoreForm).
+template <typename Form>
+[[nodiscard]] constexpr Mnemonic mnemonicOf(Form const& form, AccessForm column) noexcept
+{
+    // In AccessForm's order.
+    constexpr auto Columns = std::to_array({ &Form::unscaled, &Form::scaled, &Form::registerOffset });
+    return form.*Columns[std::to_underlying(column)];
+}
+
+/// An access's memory operand and the form that reads it (indexedAccess()).
+struct IndexedOperand
+{
+    machine::MemoryOperand operand;         ///< The address.
+    AccessForm form = AccessForm::Unscaled; ///< The column that encodes it.
+};
+
+/// The memory operand an access of @p address reads and its form: [base, wIndex, uxtw] for an offset of 0,
+/// else [sum, #offset] with sum = base + uxtw(index) (`add sum, base, wIndex, uxtw`), the offset folded
+/// into the access where it encodes (unscaled up to 255 bytes, else scaled: a multiple of @p size within
+/// 4095 of them), else added to the sum first. It may fault (FaultMode::MayFault) in @p memory, with the
+/// countdown Writer::trapsStore() named.
+/// @param memory The linear memory the access reads or writes.
+/// @param size The bytes it reads or writes: the scaled form's unit.
+/// @return The operand and its form.
+[[nodiscard]] IndexedOperand indexedAccess(Writer const& writer,
+                                           IndexedAddress const& address,
+                                           uint32_t memory,
+                                           uint8_t size);
+
 /// inBoundsAddress: @p base + @p offset, a pointer of bias 0 (no index the guest chose reaches it).
 [[nodiscard]] machine::VirtualRegister inBoundsAddress(Writer const& writer,
                                                        machine::VirtualRegister base,
@@ -719,44 +801,109 @@ struct LoadForm
     uint8_t size;                      ///< The bytes read.
     intermediate::Extension extension; ///< How a narrower access widens (Zero for a full-width one).
     Mnemonic unscaled;                 ///< ldur*: [pointer, #−bias].
+    Mnemonic scaled;                   ///< ldr* [address, #offset], the offset in units of size.
     Mnemonic registerOffset;           ///< ldr* [base, index]: an unclamped access at offset 0.
 };
 
 /// Every load a Load's immediates name: each type's widths and extensions, a full-width access under both
 /// extensions (it has nothing to extend).
 inline constexpr auto LoadFormTable = std::to_array<LoadForm>({
-    { intermediate::Type::I32, 1, intermediate::Extension::Zero, Mnemonic::LdurB, Mnemonic::LdrBRegister },
+    { intermediate::Type::I32,
+      1,
+      intermediate::Extension::Zero,
+      Mnemonic::LdurB,
+      Mnemonic::LdrB,
+      Mnemonic::LdrBRegister },
     { intermediate::Type::I32,
       1,
       intermediate::Extension::Sign,
       Mnemonic::LdursbW,
+      Mnemonic::LdrsbW,
       Mnemonic::LdrsbWRegister },
-    { intermediate::Type::I32, 2, intermediate::Extension::Zero, Mnemonic::LdurH, Mnemonic::LdrHRegister },
+    { intermediate::Type::I32,
+      2,
+      intermediate::Extension::Zero,
+      Mnemonic::LdurH,
+      Mnemonic::LdrH,
+      Mnemonic::LdrHRegister },
     { intermediate::Type::I32,
       2,
       intermediate::Extension::Sign,
       Mnemonic::LdurshW,
+      Mnemonic::LdrshW,
       Mnemonic::LdrshWRegister },
-    { intermediate::Type::I32, 4, intermediate::Extension::Zero, Mnemonic::LdurW, Mnemonic::LdrWRegister },
-    { intermediate::Type::I32, 4, intermediate::Extension::Sign, Mnemonic::LdurW, Mnemonic::LdrWRegister },
-    { intermediate::Type::I64, 1, intermediate::Extension::Zero, Mnemonic::LdurB, Mnemonic::LdrBRegister },
+    { intermediate::Type::I32,
+      4,
+      intermediate::Extension::Zero,
+      Mnemonic::LdurW,
+      Mnemonic::LdrW,
+      Mnemonic::LdrWRegister },
+    { intermediate::Type::I32,
+      4,
+      intermediate::Extension::Sign,
+      Mnemonic::LdurW,
+      Mnemonic::LdrW,
+      Mnemonic::LdrWRegister },
+    { intermediate::Type::I64,
+      1,
+      intermediate::Extension::Zero,
+      Mnemonic::LdurB,
+      Mnemonic::LdrB,
+      Mnemonic::LdrBRegister },
     { intermediate::Type::I64,
       1,
       intermediate::Extension::Sign,
       Mnemonic::LdursbX,
+      Mnemonic::LdrsbX,
       Mnemonic::LdrsbXRegister },
-    { intermediate::Type::I64, 2, intermediate::Extension::Zero, Mnemonic::LdurH, Mnemonic::LdrHRegister },
+    { intermediate::Type::I64,
+      2,
+      intermediate::Extension::Zero,
+      Mnemonic::LdurH,
+      Mnemonic::LdrH,
+      Mnemonic::LdrHRegister },
     { intermediate::Type::I64,
       2,
       intermediate::Extension::Sign,
       Mnemonic::LdurshX,
+      Mnemonic::LdrshX,
       Mnemonic::LdrshXRegister },
-    { intermediate::Type::I64, 4, intermediate::Extension::Zero, Mnemonic::LdurW, Mnemonic::LdrWRegister },
-    { intermediate::Type::I64, 4, intermediate::Extension::Sign, Mnemonic::Ldursw, Mnemonic::LdrswRegister },
-    { intermediate::Type::I64, 8, intermediate::Extension::Zero, Mnemonic::LdurX, Mnemonic::LdrXRegister },
-    { intermediate::Type::I64, 8, intermediate::Extension::Sign, Mnemonic::LdurX, Mnemonic::LdrXRegister },
-    { intermediate::Type::F32, 4, intermediate::Extension::Zero, Mnemonic::LdurS, Mnemonic::LdrSRegister },
-    { intermediate::Type::F64, 8, intermediate::Extension::Zero, Mnemonic::LdurD, Mnemonic::LdrDRegister },
+    { intermediate::Type::I64,
+      4,
+      intermediate::Extension::Zero,
+      Mnemonic::LdurW,
+      Mnemonic::LdrW,
+      Mnemonic::LdrWRegister },
+    { intermediate::Type::I64,
+      4,
+      intermediate::Extension::Sign,
+      Mnemonic::Ldursw,
+      Mnemonic::Ldrsw,
+      Mnemonic::LdrswRegister },
+    { intermediate::Type::I64,
+      8,
+      intermediate::Extension::Zero,
+      Mnemonic::LdurX,
+      Mnemonic::LdrX,
+      Mnemonic::LdrXRegister },
+    { intermediate::Type::I64,
+      8,
+      intermediate::Extension::Sign,
+      Mnemonic::LdurX,
+      Mnemonic::LdrX,
+      Mnemonic::LdrXRegister },
+    { intermediate::Type::F32,
+      4,
+      intermediate::Extension::Zero,
+      Mnemonic::LdurS,
+      Mnemonic::LdrS,
+      Mnemonic::LdrSRegister },
+    { intermediate::Type::F64,
+      8,
+      intermediate::Extension::Zero,
+      Mnemonic::LdurD,
+      Mnemonic::LdrD,
+      Mnemonic::LdrDRegister },
 });
 
 /// One store form: a store of @p size bytes of a value of @p type.
@@ -765,20 +912,21 @@ struct StoreForm
     intermediate::Type type; ///< The stored value's type.
     uint8_t size;            ///< The bytes written: its own width, or an integer's narrower low bytes.
     Mnemonic unscaled;       ///< stur*: [pointer, #−bias].
+    Mnemonic scaled;         ///< str* [address, #offset], the offset in units of size.
     Mnemonic registerOffset; ///< str* [base, index]: an unclamped access at offset 0.
 };
 
 /// Every store a Store names.
 inline constexpr auto StoreFormTable = std::to_array<StoreForm>({
-    { intermediate::Type::I32, 1, Mnemonic::SturB, Mnemonic::StrBRegister },
-    { intermediate::Type::I32, 2, Mnemonic::SturH, Mnemonic::StrHRegister },
-    { intermediate::Type::I32, 4, Mnemonic::SturW, Mnemonic::StrWRegister },
-    { intermediate::Type::I64, 1, Mnemonic::SturB, Mnemonic::StrBRegister },
-    { intermediate::Type::I64, 2, Mnemonic::SturH, Mnemonic::StrHRegister },
-    { intermediate::Type::I64, 4, Mnemonic::SturW, Mnemonic::StrWRegister },
-    { intermediate::Type::I64, 8, Mnemonic::SturX, Mnemonic::StrXRegister },
-    { intermediate::Type::F32, 4, Mnemonic::SturS, Mnemonic::StrSRegister },
-    { intermediate::Type::F64, 8, Mnemonic::SturD, Mnemonic::StrDRegister },
+    { intermediate::Type::I32, 1, Mnemonic::SturB, Mnemonic::StrB, Mnemonic::StrBRegister },
+    { intermediate::Type::I32, 2, Mnemonic::SturH, Mnemonic::StrH, Mnemonic::StrHRegister },
+    { intermediate::Type::I32, 4, Mnemonic::SturW, Mnemonic::StrW, Mnemonic::StrWRegister },
+    { intermediate::Type::I64, 1, Mnemonic::SturB, Mnemonic::StrB, Mnemonic::StrBRegister },
+    { intermediate::Type::I64, 2, Mnemonic::SturH, Mnemonic::StrH, Mnemonic::StrHRegister },
+    { intermediate::Type::I64, 4, Mnemonic::SturW, Mnemonic::StrW, Mnemonic::StrWRegister },
+    { intermediate::Type::I64, 8, Mnemonic::SturX, Mnemonic::StrX, Mnemonic::StrXRegister },
+    { intermediate::Type::F32, 4, Mnemonic::SturS, Mnemonic::StrS, Mnemonic::StrSRegister },
+    { intermediate::Type::F64, 8, Mnemonic::SturD, Mnemonic::StrD, Mnemonic::StrDRegister },
 });
 
 /// The load form of a @p size byte access into @p type, extended by @p extension (Require: one exists).

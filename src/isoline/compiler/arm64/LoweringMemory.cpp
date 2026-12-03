@@ -143,6 +143,9 @@ namespace
         { .bytes = 8, .scaled = Mnemonic::LdrX, .registerOffset = Mnemonic::LdrXRegister },
     });
 
+    /// The highest displacement an unscaled access (ldur, stur) encodes: its signed 9-bit immediate's.
+    constexpr auto UnscaledHighest = uint64_t { 255 };
+
     /// How many of its units a scaled unsigned offset reaches.
     constexpr auto ScaledOffsetUnits = uint64_t { 4095 };
 } // namespace
@@ -192,6 +195,81 @@ VirtualRegister guardAddress(Writer const& writer,
     writer.emit(Mnemonic::SubsImmediateX,
                 { zeroRegister(machine::OperandRole::Def), writer.use(pointer), immediate(0), immediate(0) });
     return clamped(writer, moved, ConditionCode::NotEqual);
+}
+
+IndexedAddress checkMemoryIndex32(Writer const& writer, MemoryCheck const& check)
+{
+    // bound − uxtw(index): the trap is taken where the bound is at most the index (ls), a bound of 2^32 bytes
+    // included, which no W compare could hold.
+    writer.emit(Mnemonic::SubsExtendedX,
+                { zeroRegister(machine::OperandRole::Def),
+                  writer.use(check.bound),
+                  writer.use(check.index),
+                  immediate(UnsignedExtendWord) });
+    trapIf(writer, ConditionCode::LowerOrSame, TrapCode::OutOfBoundsMemoryAccess);
+    if (check.spectre == SpectreGuard::Disabled)
+        return IndexedAddress { .base = check.base, .index = check.index, .offset = check.offset };
+    // The index is clamped, not the address: a W csel of its own, which zero-extends it, then csdb. A
+    // misspeculated access reads base + offset, which the guard holds.
+    auto const index = writer.create(RegisterClass::General);
+    writer.emit(Mnemonic::CselW,
+                { writer.def(index),
+                  writer.use(check.index),
+                  zeroRegister(machine::OperandRole::Use),
+                  conditionOperand(ConditionCode::Higher) });
+    writer.emit(Mnemonic::Csdb, {});
+    return IndexedAddress { .base = check.base, .index = index, .offset = check.offset };
+}
+
+IndexedAddress clampAddress32(IndexedAddress const& dominating,
+                              VirtualRegister base,
+                              uint64_t offset) noexcept
+{
+    return IndexedAddress { .base = base, .index = dominating.index, .offset = offset };
+}
+
+IndexedAddress unguardedAddress32(VirtualRegister base, VirtualRegister index, uint64_t offset) noexcept
+{
+    return IndexedAddress { .base = base, .index = index, .offset = offset };
+}
+
+IndexedOperand indexedAccess(Writer const& writer,
+                             IndexedAddress const& address,
+                             uint32_t memory,
+                             uint8_t size)
+{
+    auto access = IndexedOperand { .operand = {}, .form = AccessForm::RegisterOffset };
+    if (address.offset == 0)
+    {
+        access.operand = std::get<machine::MemoryOperand>(writer.indexed(address.base, address.index, 1));
+        access.operand.extension = machine::IndexExtension::ZeroExtend32;
+    }
+    else
+    {
+        auto sum = writer.create(RegisterClass::General);
+        writer.emit(Mnemonic::AddExtendedX,
+                    { writer.def(sum),
+                      writer.use(address.base),
+                      writer.use(address.index),
+                      immediate(UnsignedExtendWord) });
+        auto displacement = static_cast<int64_t>(address.offset);
+        access.form = AccessForm::Unscaled;
+        if (address.offset > UnscaledHighest)
+        {
+            if (address.offset % size == 0 && address.offset / size <= ScaledOffsetUnits)
+                access.form = AccessForm::Scaled;
+            else
+            {
+                sum = addConstant(writer, sum, address.offset);
+                displacement = 0;
+            }
+        }
+        access.operand = std::get<machine::MemoryOperand>(writer.at(sum, displacement));
+    }
+    access.operand.faultMode = FaultMode::MayFault;
+    access.operand.memory = memory;
+    access.operand.countdown = writer.trapCountdownName();
+    return access;
 }
 
 VirtualRegister inBoundsAddress(Writer const& writer, VirtualRegister base, uint64_t offset)

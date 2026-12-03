@@ -1070,7 +1070,6 @@ set(isolineContractRows
     "Contract.Store.guardPageLayoutIsWellFormed|!services\\.guardPageLayout\\.has_value\\(\\) .. isWellFormed\\(\\*services\\.guardPageLayout\\)"
     "Contract.Store.destroyedMidCall|_invocationDepth == 0"
     "Contract.Lowering.dispatchMustBeAvailable|isAvailable\\(config\\.dispatch\\)"
-    "Contract.Arm64Target.selectRefusesGuardPageCode|context\\.config\\.boundsMode != BoundsMode::GuardPages \\|\\| machine::offersGuardPages\\(_description\\.architecture\\)"
     # IPollObserver: one row per row of runtime::ObserverRefusedEntryPoints.
     "Contract.Observer.growMemory|_pollObservation == PollObservation::Idle"
     "Contract.Observer.growTable|_pollObservation == PollObservation::Idle"
@@ -1120,6 +1119,7 @@ set(isolineContractRows
     "Contract.Registers.registerRowOfARegister|reg\\.number < RegistersPerFile"
     "Contract.Arm64Conventions.conventionRowOfAnotherArchitecture|found != ConventionRows\\.end\\(\\)"
     "Contract.Immediates.synthesisOfAValuePastTheWidth|\\(value & ~maskOf\\(width\\)\\) == 0"
+    "Contract.Arm64Encoder.faultingAccessWithAVirtualCountdown|address->countdown\\.kind != RegisterKind::Virtual"
     "Contract.BranchLayout.branchToABlockLeftOut|order\\.position\\(site\\.target\\)\\.has_value\\(\\)"
     "Contract.BranchLayout.conditionIsAnImmediate|condition != nullptr"
     "Contract.BranchLayout.farBranchToALabelNeverBound|index < labelOffsets\\.size\\(\\) && labelOffsets\\[index\\] != Unbound"

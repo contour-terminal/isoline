@@ -344,9 +344,9 @@ class EngineBar:
     machines: tuple = ()
 
 
-# The machines whose compiled engine runs guard-page code: x86-64's (AMD64 on Windows). arm64 compiles none until
-# its guard-page rows land (P6's Task 16 adds aarch64 and arm64 here).
-GUARD_PAGE_MACHINES = ("x86_64", "AMD64")
+# The machines whose compiled engine runs guard-page code, as platform.machine() names them: x86-64's (AMD64 on
+# Windows) and arm64's (aarch64 on Linux, arm64 on macOS and Windows).
+GUARD_PAGE_MACHINES = ("x86_64", "AMD64", "aarch64", "arm64")
 
 # The engine bars. Adding a bar is adding a row. The floor (P5's plan): the compiled engine is at least as fast as
 # the fast interpreter of its build over the shootout geomean. The Wasmtime bar: the owner's ruling (Task 19) holds

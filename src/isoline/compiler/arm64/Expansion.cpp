@@ -215,6 +215,12 @@ void SizingAssembler::emit(Mnemonic /*mnemonic*/, std::span<machine::MachineOper
     _offset += 4;
 }
 
+void SizingAssembler::emitCode(std::span<std::byte const> code)
+{
+    Require(code.size() % 4 == 0);
+    _offset += code.size();
+}
+
 void SizingAssembler::branchTo(Mnemonic /*mnemonic*/,
                                std::span<machine::MachineOperand const> /*operands*/,
                                LocalLabel /*target*/)
@@ -269,6 +275,13 @@ void BufferAssembler::emit(Mnemonic mnemonic, std::span<machine::MachineOperand 
 {
     auto const encoded = encode(mnemonic, operands, EncodeLabels { .blocks = _blockLabels }, *_buffer);
     Require(encoded.has_value()); // what the expansions emit, the encoder takes
+}
+
+void BufferAssembler::emitCode(std::span<std::byte const> code)
+{
+    Require(code.size() % 4 == 0);
+    for (auto const byte: code)
+        _buffer->emitLittleEndian(std::to_integer<uint64_t>(byte), 1);
 }
 
 void BufferAssembler::branchTo(Mnemonic mnemonic,
@@ -433,6 +446,11 @@ FarBranchAssembler::FarBranchAssembler(IAssembler& inner,
 void FarBranchAssembler::emit(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands)
 {
     _inner->emit(mnemonic, operands);
+}
+
+void FarBranchAssembler::emitCode(std::span<std::byte const> code)
+{
+    _inner->emitCode(code);
 }
 
 void FarBranchAssembler::branchTo(Mnemonic mnemonic,

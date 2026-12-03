@@ -544,7 +544,8 @@ namespace
             _predecessors(function.blockCount(), 0, &_memory),
             _resultTypes { &_memory },
             _leaderStamp(function.blockCount(), intermediate::Unnumbered, &_memory),
-            _leader(function.blockCount(), 0, &_memory)
+            _leader(function.blockCount(), 0, &_memory),
+            _indexed(function.valueCount(), std::nullopt, &_memory)
         {
         }
 
@@ -850,6 +851,18 @@ namespace
                         || _blockOf[*check] != _blockOf[index])
                         return std::nullopt;
                     return Match { .address = check };
+                }
+                case Pattern::GuardPageAccess: {
+                    // The guard-page guards are the operations whose rows emit GuardPageAddress.
+                    auto const guard = definitionOf(operands[0]);
+                    if (!guard)
+                        return std::nullopt;
+                    auto const& range =
+                        _ranges[static_cast<std::size_t>(_function.instruction(*guard).operation)];
+                    if (range.begin == range.end
+                        || _table[range.end - 1].emitter.kind != EmitterKind::GuardPageAddress)
+                        return std::nullopt;
+                    return Match {};
                 }
             }
             return std::nullopt; // uncovered(pattern-without-case)
@@ -1773,28 +1786,79 @@ namespace
                                                              : machine::IndexExtension::None };
         }
 
-        /// The load or store at @p index, of its LoadFormTable or StoreFormTable form, at its row's address.
+        /// Gives the result of the guard at @p index the guard-page address @p address, which its accesses
+        /// read; no register.
+        void indexedResult(uint32_t index, IndexedAddress const& address)
+        {
+            _indexed[std::to_underlying(_function.operands(_function.instruction(index).results)[0])] =
+                address;
+        }
+
+        /// The guard-page guard at @p index (checkMemoryIndex, clampAddress or unguardedAddress, of a 32-bit
+        /// memory: runtime::boundsStrategyFor(), the verifier), its address left to its accesses.
+        void emitGuardPageAddress(uint32_t index)
+        {
+            auto const operands = operandsOf(index);
+            auto const immediates = immediatesOf(index);
+            auto const operation = _function.instruction(index).operation;
+            Require(_function.typeOf(operands[0]) == Type::I32);
+            if (operation == Operation::CheckMemoryIndex)
+            {
+                indexedResult(index,
+                              checkMemoryIndex32(_writer,
+                                                 MemoryCheck { .index = registerOf(operands[0]),
+                                                               .base = registerOf(operands[1]),
+                                                               .bound = registerOf(operands[2]),
+                                                               .offset = immediates[1],
+                                                               .size = immediates[2],
+                                                               .spectre = _context.config.spectre }));
+                return;
+            }
+            if (operation == Operation::ClampAddress)
+            {
+                // The dominating guard's selected index (the verifier holds it to one of this memory and
+                // index).
+                auto const& dominating =
+                    _indexed[std::to_underlying(operands[intermediate::DominatingGuardOperand])];
+                Require(dominating.has_value());
+                indexedResult(index, clampAddress32(*dominating, registerOf(operands[1]), immediates[1]));
+                return;
+            }
+            Require(operation == Operation::UnguardedAddress);
+            indexedResult(
+                index, unguardedAddress32(registerOf(operands[1]), registerOf(operands[0]), immediates[1]));
+        }
+
+        /// The load or store at @p index, of its LoadFormTable or StoreFormTable form, at its row's address:
+        /// a guard-page address's in the form its offset takes (indexedAccess()).
         void emitAccess(Emission const& emitter, uint32_t index)
         {
             auto const immediates = immediatesOf(index);
-            auto const address = static_cast<AccessAddress>(emitter.parameter);
             auto const size = static_cast<uint8_t>(immediates[1]);
+            auto const& indexed = _indexed[std::to_underlying(operandsOf(index)[0])];
+            auto const address = static_cast<AccessAddress>(emitter.parameter);
+            Require(indexed.has_value() == (address == AccessAddress::GuardPage));
+            auto access = IndexedOperand { .operand = {}, .form = AccessForm::Unscaled };
+            if (indexed)
+                access = indexedAccess(_writer, *indexed, static_cast<uint32_t>(immediates[0]), size);
+            else
+                access = IndexedOperand {
+                    .operand = std::get<machine::MemoryOperand>(accessAddressOf(index, address)),
+                    .form =
+                        address == AccessAddress::Unscaled ? AccessForm::Unscaled : AccessForm::RegisterOffset
+                };
             if (emitter.kind == EmitterKind::Load)
             {
                 auto const& form = loadFormOf(static_cast<Type>(immediates[3]),
                                               size,
                                               static_cast<intermediate::Extension>(immediates[2]));
-                auto const mnemonic =
-                    address == AccessAddress::Unscaled ? form.unscaled : form.registerOffset;
-                auto const result = resultOf(index);
-                _writer.emit(mnemonic, { _writer.def(result), accessAddressOf(index, address) });
+                _writer.emit(mnemonicOf(form, access.form), { _writer.def(resultOf(index)), access.operand });
                 return;
             }
             auto const value = operandsOf(index)[1];
             auto const& form = storeFormOf(_function.typeOf(value), size);
-            auto const mnemonic = address == AccessAddress::Unscaled ? form.unscaled : form.registerOffset;
             auto const stored = storesZero(index) ? zeroRegister(machine::OperandRole::Use) : use(value);
-            _writer.emit(mnemonic, { stored, accessAddressOf(index, address) });
+            _writer.emit(mnemonicOf(form, access.form), { stored, access.operand });
         }
 
         /// The cell of global @p global and the value it moves: loaded into a new register of the
@@ -1899,7 +1963,10 @@ namespace
         std::pmr::vector<uint32_t>
             _leaderStamp;                      ///< Per IR block, the terminator that last led an edge to it.
         std::pmr::vector<std::size_t> _leader; ///< Per IR block, that terminator's leading target to it.
-        uint32_t _entryInstruction = 0;        ///< Pseudo::Entry, in the entry block.
+        /// Per value, the guard-page address its guard defines (IndexedAddress), which its accesses read;
+        /// none for every other value.
+        std::pmr::vector<std::optional<IndexedAddress>> _indexed;
+        uint32_t _entryInstruction = 0;                 ///< Pseudo::Entry, in the entry block.
         std::optional<uint32_t> _entryCountdownLoad {}; ///< entryCountdownLoad(), which emitEntry() binds.
         uint64_t _handled = 0;                          ///< The work done, every phase's (poll()).
         uint64_t _nextPoll = CancellationInterval;      ///< The work at which poll() next asks.
@@ -2232,6 +2299,8 @@ namespace
             }
                 return;
             case EmitterKind::GuardAddress:
+                // Always of a checkMemory's register: the verifier refuses a guardAddress of a guard-page
+                // address (FaultingRoot), so none moves an address of _indexed on.
                 define(
                     index,
                     guardAddress(
@@ -2240,11 +2309,7 @@ namespace
             case EmitterKind::InBoundsAddress:
                 define(index, inBoundsAddress(_writer, registerOf(operands[0]), immediatesOf(index)[1]));
                 return;
-            // arm64's target row withholds guard-page code (selectFunction() refuses it), so no test reaches
-            // these rows until Task 16 gives them their emitters.
-            // uncovered-begin(guard-page-address)
-            case EmitterKind::GuardPageAddress: Require(false); return;
-            // uncovered-end(guard-page-address)
+            case EmitterKind::GuardPageAddress: emitGuardPageAddress(index); return;
             case EmitterKind::Load:
             case EmitterKind::Store: emitAccess(emitter, index); return;
             case EmitterKind::MemoryBase:

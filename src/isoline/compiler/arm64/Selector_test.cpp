@@ -464,20 +464,25 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::GuardPageAddress: return {};
         case EmitterKind::Load:
         case EmitterKind::Store: {
-            // One of the forms of its table, addressed as its parameter says.
-            auto const isRegisterOffset =
-                static_cast<isoline::compiler::arm64::AccessAddress>(emitter.parameter)
-                == isoline::compiler::arm64::AccessAddress::RegisterOffset;
+            // One of the forms of its table, addressed as its parameter says: a guard-page address's access
+            // in whichever its offset takes (indexedAccess()), every other in its row's alone.
+            auto const address = static_cast<isoline::compiler::arm64::AccessAddress>(emitter.parameter);
             auto forms = std::vector<std::string_view> {};
-            auto const add = [&](Mnemonic unscaled, Mnemonic registerOffset) {
-                forms.push_back(encodingRow(isRegisterOffset ? registerOffset : unscaled).name);
+            using isoline::compiler::arm64::AccessAddress;
+            using isoline::compiler::arm64::AccessForm;
+            auto columns = std::vector { AccessForm::RegisterOffset };
+            if (address == AccessAddress::GuardPage)
+                columns = { AccessForm::Unscaled, AccessForm::Scaled, AccessForm::RegisterOffset };
+            else if (address == AccessAddress::Unscaled)
+                columns = { AccessForm::Unscaled };
+            auto const add = [&](auto const& entry) {
+                for (auto const column: columns)
+                    forms.push_back(encodingRow(isoline::compiler::arm64::mnemonicOf(entry, column)).name);
             };
             if (emitter.kind == EmitterKind::Load)
-                for (auto const& entry: isoline::compiler::arm64::LoadFormTable)
-                    add(entry.unscaled, entry.registerOffset);
+                std::ranges::for_each(isoline::compiler::arm64::LoadFormTable, add);
             else
-                for (auto const& entry: isoline::compiler::arm64::StoreFormTable)
-                    add(entry.unscaled, entry.registerOffset);
+                std::ranges::for_each(isoline::compiler::arm64::StoreFormTable, add);
             return { forms };
         }
         case EmitterKind::MemoryBase:
@@ -737,6 +742,23 @@ std::vector<Example> memoryExamples()
     constexpr auto AtOffsetZero = std::string_view { R"((module (memory 1)
   (func (param i32) (drop (i32.load (local.get 0))) (i64.store (local.get 0) (i64.const 1))))
 )" };
+    // Guard pages: a capped layout checks the index (checkMemoryIndex), and a dominated access reuses its
+    // clamped index (clampAddress); a layout whose reservation holds every index checks none
+    // (unguardedAddress).
+    constexpr auto Dominated = std::string_view { R"((module (memory 1)
+  (func (param i32) (drop (i32.load offset=8 (local.get 0))) (drop (i32.load8_u offset=300 (local.get 0)))
+    (i32.store8 (local.get 0) (i32.const 1))))
+)" };
+    auto capped =
+        SelectionOptions { .optimization = isoline::compiler::arm64::testing::Optimization::Passes };
+    capped.translation.guardLayout =
+        isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 1 } << 20,
+                                         .guardBytes = uint64_t { 32 } << 20 };
+    auto whole = SelectionOptions {};
+    whole.translation.guardLayout = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
+                                                                     .guardBytes = uint64_t { 32 } << 20 };
+    result.push_back({ "guard pages, the index checked", {}, capped, Dominated });
+    result.push_back({ "guard pages, nothing checked", {}, whole, Dominated });
     result.push_back({ "every access", {}, {}, EveryAccess });
     result.push_back({ "accesses at offset 0, unclamped", {}, unclamped, AtOffsetZero });
     result.push_back(
@@ -948,9 +970,6 @@ TEST_CASE("Arm64Selector.everyRowIsExercised")
     }
     for (auto const index: std::views::iota(std::size_t { 0 }, SelectionRowCount))
     {
-        // The guard-page rows are never selected: Arm64Target::select() refuses guard-page code (Task 16).
-        if (SelectionTable[index].emitter.kind == EmitterKind::GuardPageAddress)
-            continue;
         INFO(SelectionTable[index].name);
         CHECK(hits[index] > 0);
     }

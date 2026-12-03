@@ -1251,3 +1251,29 @@ TEST_CASE("Contract.BranchLayout.farFormWithoutABranch", "[.contract]")
         function.function, order, {}, farForms, sizing, nullptr, function.memory, &lowering);
     FAIL("SURVIVED: a far form no branch took");
 }
+
+TEST_CASE("BranchLayout.rawCodeSizesAndPassesThrough")
+{
+    // Raw code (a row's encoded sequence, IAssembler::emitCode()) takes its bytes in the sizing pass, and a
+    // far branch assembler hands it to the assembler it wraps unchanged.
+    auto const code = std::to_array<std::byte>({ std::byte { 0x1F },
+                                                 std::byte { 0x20 },
+                                                 std::byte { 0x03 },
+                                                 std::byte { 0xD5 },
+                                                 std::byte { 0x1F },
+                                                 std::byte { 0x20 },
+                                                 std::byte { 0x03 },
+                                                 std::byte { 0xD5 } });
+    auto sizing = isoline::compiler::arm64::SizingAssembler {};
+    sizing.emitCode(code);
+    CHECK(sizing.offset() == code.size());
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto buffer = CodeBuffer { memory };
+    auto inner = BufferAssembler { buffer, {}, memory };
+    auto far = isoline::compiler::arm64::FarBranchAssembler { inner, {}, nullptr };
+    far.emitCode(code);
+    CHECK(far.offset() == code.size());
+    REQUIRE(buffer.resolve().has_value());
+    CHECK(std::ranges::equal(
+        buffer.bytes(), code, {}, {}, [](std::byte byte) { return std::to_integer<uint8_t>(byte); }));
+}

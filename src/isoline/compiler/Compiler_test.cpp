@@ -23,6 +23,7 @@
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/BodyUnits.hpp>
+#include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
@@ -40,6 +41,7 @@
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/runtime/testing/FloatEnvironment.hpp>
 
@@ -799,6 +801,57 @@ TEST_CASE("Compiler.selectionStopsInTheReleaseOfTheIr")
             CHECK(selected.error().code == *row.expected);
         }
     }
+}
+
+TEST_CASE("Compiler.guardPagesWithheldByTheRowAreRefused")
+{
+    // A GuardPages compile asks the target rows it is given (FunctionInput::targetRows) whether its backend
+    // generates guard-page code: under a row withholding it the function is refused UnsupportedTarget before
+    // anything is translated, never miscompiled; under the compiled backends' own table it is selected.
+    auto const module =
+        moduleOf("(module (memory 1) (func (param i32) (result i32) (i32.load (local.get 0))))");
+    auto const host = configFor(isoline::compiler::machine::Architecture::X64, ExecutionMode::Production, {});
+    auto const config =
+        CompileConfig { host.target,
+                        host.mode,
+                        host.spectre,
+                        host.limits,
+                        isoline::compiler::BoundsMode::GuardPages,
+                        isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
+                                                         .guardBytes = uint64_t { 32 } << 20 } };
+    auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
+    REQUIRE(target.has_value());
+    // The compiled backends' rows, x86-64's withholding guard pages.
+    auto withheld = std::vector<isoline::compiler::machine::TargetRow>(
+        isoline::compiler::machine::targetRows().begin(), isoline::compiler::machine::targetRows().end());
+    for (auto& row: withheld)
+        if (row.architecture == isoline::compiler::machine::Architecture::X64)
+            row.guardPages = isoline::compiler::machine::GuardPageOffer::Withheld;
+    REQUIRE_FALSE(isoline::compiler::machine::offersGuardPages(withheld, config.target.architecture));
+    auto const cancellation = CompileCancellation {};
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto const index = isoline::compiler::translation::ModuleIndex { module->module(), memory };
+    auto const minimums = isoline::compiler::optimization::memoryMinimumBytesOf(*module, memory);
+    auto const pageSizes = isoline::compiler::optimization::memoryPageSizeLog2sOf(*module, memory);
+    auto const inputUnder = [&](std::span<isoline::compiler::machine::TargetRow const> rows) {
+        return isoline::compiler::FunctionInput { .module = *module,
+                                                  .index = index,
+                                                  .config = config,
+                                                  .target = *target,
+                                                  .cancellation = cancellation,
+                                                  .memoryMinimumBytes = minimums,
+                                                  .memoryPageSizeLog2s = pageSizes,
+                                                  .verification =
+                                                      isoline::compiler::optimization::Verification::AtEnd,
+                                                  .importedFunctions = 0,
+                                                  .codeIndex = 0,
+                                                  .targetRows = rows };
+    };
+    auto const refused = isoline::compiler::selectFunction(inputUnder(withheld), memory);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code == CompileErrorCode::UnsupportedTarget);
+    CHECK(isoline::compiler::selectFunction(inputUnder(isoline::compiler::machine::targetRows()), memory)
+              .has_value());
 }
 
 TEST_CASE("CompileCancellation.growAheadStopsInWhicheverPoolAsks")

@@ -37,8 +37,7 @@ namespace
           } },
         { .architecture = Architecture::Arm64,
           .engine = EngineOffer::Offered,
-          // No guard-page sequences yet (P6 Task 16 adds them and flips this row).
-          .guardPages = GuardPageOffer::Withheld,
+          .guardPages = GuardPageOffer::Offered,
           .frameRule = arm64::FrameRuleRow,
           .registerRoles = arm64::Arm64RegisterRoles,
           .create = [](TargetDescription const& description) -> TargetOutcome {

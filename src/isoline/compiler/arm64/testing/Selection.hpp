@@ -25,6 +25,7 @@
 #include <vector>
 
 #include <isoline/binary/Module.hpp>
+#include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
@@ -39,6 +40,7 @@
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
 #include <isoline/compiler/translation/testing/Translation.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -153,13 +155,21 @@ inline std::expected<std::unique_ptr<Selected>, CompileError> trySelect(std::vec
     REQUIRE(selected->translated->function.has_value());
     auto& function = *selected->translated->function;
     auto const description = descriptionOf(options.features);
-    auto const config = CompileConfig { description, options.translation.mode, options.spectre };
+    // Guard-page code where the translation relies on a layout: the passes' verifier holds the guards to it.
+    auto const config =
+        CompileConfig { description,
+                        options.translation.mode,
+                        options.spectre,
+                        {},
+                        options.translation.guardLayout ? BoundsMode::GuardPages : BoundsMode::Explicit,
+                        options.translation.guardLayout.value_or(runtime::MemoryLayout {}) };
     auto cancellation = CompileCancellation {};
     auto const interruption = CancellationInterruption { cancellation };
     auto const& module = *selected->translated->module;
     if (options.optimization == Optimization::Passes)
     {
         auto const minimums = optimization::memoryMinimumBytesOf(module, selected->translated->memory);
+        auto const pageSizes = optimization::memoryPageSizeLog2sOf(module, selected->translated->memory);
         auto passContext =
             optimization::PassContext { .module = module,
                                         .config = config,
@@ -167,7 +177,8 @@ inline std::expected<std::unique_ptr<Selected>, CompileError> trySelect(std::vec
                                         .memory = selected->translated->memory,
                                         .verification = optimization::Verification::AfterEachPass,
                                         .codeIndex = options.translation.codeIndex,
-                                        .memoryMinimumBytes = minimums };
+                                        .memoryMinimumBytes = minimums,
+                                        .memoryPageSizeLog2s = pageSizes };
         auto const optimized = optimization::runPasses(function, passContext, optimization::PassTable);
         REQUIRE(optimized.has_value());
     }

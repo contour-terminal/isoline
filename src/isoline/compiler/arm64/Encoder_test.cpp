@@ -22,6 +22,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -35,6 +36,7 @@
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/testing/SystemCodeMemory.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 
 using isoline::compiler::arm64::encode;
 using isoline::compiler::arm64::EncodeError;
@@ -918,4 +920,18 @@ TEST_CASE("Arm64EncodingSamples.skipUnpredictableForms")
                    == std::get<MemoryOperand>(sample.operands[2]).base.number;
         });
     CHECK(floatMeetsBase);
+}
+
+TEST_CASE("Contract.Arm64Encoder.faultingAccessWithAVirtualCountdown", "[.contract]")
+{
+    // A guard-page access records its fault site with the countdown's location; an allocated function names
+    // physical registers only, so a virtual countdown there is the register allocator's bug.
+    isoline::runtime::testing::endAtContractViolation();
+    auto address =
+        MemoryOperand { .base = RegisterName::of(physical(GeneralRegister::X1)), .displacement = 0 };
+    address.faultMode = isoline::compiler::FaultMode::MayFault;
+    address.countdown =
+        RegisterName::of(VirtualRegister { 3 }, isoline::compiler::machine::RegisterClass::General);
+    std::ignore = encoded(Mnemonic::LdurX, GeneralRegister::X0, MachineOperand { address });
+    FAIL("SURVIVED: a fault site with a virtual countdown");
 }

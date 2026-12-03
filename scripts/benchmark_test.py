@@ -893,11 +893,16 @@ class BenchmarkTest(unittest.TestCase):
         kernels["k1"]["runners"]["isoline-compiled"]["per_iteration"] = -1e-6
         self.assertFalse(benchmark.barVerdict(kernels, engineRunners(), minimum=3)["engines"]["floor"]["met"])
 
-    def gateRun(self, overInterpreter, overWasmtime, machine="aarch64", aa=None):
-        """A benchmark.json of the compiled engine's bars on @p machine, as `run` writes it, and gate's exit
-        status and output over it."""
-        result = {"bar": benchmark.barVerdict(compiledKernels(overInterpreter, overWasmtime), engineRunners(),
-                                              minimum=3),
+    def gateRun(self, overInterpreter, overWasmtime, machine="aarch64", aa=None, guardOverExplicit=0.95):
+        """A benchmark.json of the compiled engine's bars on @p machine, as `run` writes it, with both guard
+        layouts at guardOverExplicit times the explicit engine (None: no guard rows), and gate's exit status and
+        output over it."""
+        kernels = compiledKernels(overInterpreter, overWasmtime)
+        runners = engineRunners()
+        if guardOverExplicit is not None:
+            kernels = withGuardRows(kernels, guardOverExplicit)
+            runners += allGuardRunners()
+        result = {"bar": benchmark.barVerdict(kernels, runners, minimum=3),
                   "aa": aa or {}, "provenance": {"machine": {"machine": machine}}}
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "benchmark.json"
@@ -919,14 +924,29 @@ class BenchmarkTest(unittest.TestCase):
 
     def test_guard_bars_bind_only_where_guard_pages_compile(self):
         # The guard bars are blocking on the machines that compile guard-page code (GUARD_PAGE_MACHINES): an
-        # x86-64 run without the guard rows is unmeasured, an arm64 one is gated on its other bars alone.
-        self.assertEqual(benchmark.GUARD_PAGE_MACHINES, ("x86_64", "AMD64"))
-        status, output = self.gateRun([0.4, 0.6, 0.9], [0.5, 0.5, 0.5], machine="x86_64")
-        self.assertEqual(status, benchmark.EXIT_UNMEASURED)
-        self.assertIn("guard-parity: unmeasured", output)
-        status, output = self.gateRun([0.4, 0.6, 0.9], [0.5, 0.5, 0.5], machine="aarch64")
+        # x86-64 or arm64 run without the guard rows is unmeasured; a machine with no guard-page code (riscv64) is
+        # gated on its other bars alone.
+        self.assertEqual(benchmark.GUARD_PAGE_MACHINES, ("x86_64", "AMD64", "aarch64", "arm64"))
+        for machine in benchmark.GUARD_PAGE_MACHINES:
+            status, output = self.gateRun([0.4, 0.6, 0.9], [0.5, 0.5, 0.5], machine=machine, guardOverExplicit=None)
+            self.assertEqual(status, benchmark.EXIT_UNMEASURED, machine)
+            self.assertIn("guard-parity: unmeasured", output)
+            self.assertIn("guard-capped: unmeasured", output)
+            status, output = self.gateRun([0.4, 0.6, 0.9], [0.5, 0.5, 0.5], machine=machine)
+            self.assertEqual(status, 0, machine)
+            self.assertIn("guard-parity: met", output)
+            self.assertIn("guard-capped: met", output)
+        status, output = self.gateRun([0.4, 0.6, 0.9], [0.5, 0.5, 0.5], machine="riscv64", guardOverExplicit=None)
         self.assertEqual(status, 0)
         self.assertNotIn("guard-", output)
+
+    def test_arm64_guard_bars_block(self):
+        # arm64 compiles guard-page code (P6's Task 16), so its guard rows are held to P7's bars: a guard layout
+        # slower than explicit checks over the shootout geomean fails the gate.
+        status, output = self.gateRun([0.4, 0.6, 0.9], [0.5, 0.5, 0.5], guardOverExplicit=1.05)
+        self.assertEqual(status, benchmark.EXIT_MISSED)
+        self.assertIn("guard-parity: missed", output)
+        self.assertIn("guard-capped: missed", output)
 
     def test_arm64_wasmtime_bar_blocks(self):
         # The owner's ruling (match or beat the reference before merging): a cell past Wasmtime fails the gate.

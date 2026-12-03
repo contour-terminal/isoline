@@ -18,6 +18,7 @@
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
 #include <isoline/compiler/translation/Translator.hpp>
 #include <isoline/runtime/CountingArena.hpp>
@@ -408,6 +409,9 @@ struct FunctionInput
     optimization::Verification verification;      ///< When the passes verify.
     uint32_t importedFunctions = 0;               ///< The functions the module imports.
     uint32_t codeIndex = 0;                       ///< The function, by its code-section index.
+    /// The backend rows whose guard-page offer decides a GuardPages compile (machine::offersGuardPages()):
+    /// the compiled backends' own table, or one a test makes (a row withholding guard pages).
+    std::span<machine::TargetRow const> targetRows = machine::targetRows();
 };
 
 /// What selectFunction() yields for one function.

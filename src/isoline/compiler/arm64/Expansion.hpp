@@ -47,6 +47,10 @@ class IAssembler
     /// Emits one encoding row with its explicit @p operands (Require: the encoder takes them).
     virtual void emit(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands) = 0;
 
+    /// Emits @p code verbatim: whole instruction words a row carries encoded (P7's shadow-stack sequences,
+    /// machine::ShadowStackRow::saveCode), which branch within themselves only.
+    virtual void emitCode(std::span<std::byte const> code) = 0;
+
     /// Emits a branch row to @p target: @p operands are its explicit ones, a LabelOperand standing in for the
     /// label.
     virtual void branchTo(Mnemonic mnemonic,
@@ -90,6 +94,7 @@ class SizingAssembler final: public IAssembler
 {
   public:
     void emit(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands) override;
+    void emitCode(std::span<std::byte const> code) override;
     void branchTo(Mnemonic mnemonic,
                   std::span<machine::MachineOperand const> operands,
                   LocalLabel target) override;
@@ -127,6 +132,7 @@ class BufferAssembler final: public IAssembler
                     std::pmr::memory_resource& memory) noexcept;
 
     void emit(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands) override;
+    void emitCode(std::span<std::byte const> code) override;
     void branchTo(Mnemonic mnemonic,
                   std::span<machine::MachineOperand const> operands,
                   LocalLabel target) override;
@@ -344,6 +350,7 @@ class FarBranchAssembler final: public IAssembler
                        IBodyObserver* observer) noexcept;
 
     void emit(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands) override;
+    void emitCode(std::span<std::byte const> code) override;
     void branchTo(Mnemonic mnemonic,
                   std::span<machine::MachineOperand const> operands,
                   LocalLabel target) override;
