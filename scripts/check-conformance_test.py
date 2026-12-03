@@ -23,6 +23,18 @@ def loadChecker():
 
 
 checker = loadChecker()
+loadRealImporter = checker.loadImporter
+
+
+def loadFixtureImporter():
+    """The importer with an UNRUNNABLE row of the fixture's own, so the pending block stays exercised: the real
+    table is empty since P21 Task 9, when the reference interpreter began to run threads."""
+    importer = loadRealImporter()
+    importer.UNRUNNABLE = (importer.Unrunnable("threads", "P21 Task 9"),)
+    return importer
+
+
+checker.loadImporter = loadFixtureImporter
 
 
 def skipEntry(ordinal, line, reason):

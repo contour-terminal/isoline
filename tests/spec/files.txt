@@ -280,19 +280,19 @@ compact-imports core/compact-import-section/imports-compact 0
 # that supersedes it, but core/ref_null, imported whole: its wasm3 successor is excluded for GC. Every module
 # that needs threads to run is loaded only until the engines run atomics (P21 Task 9), and every command that
 # uses one is skipped: the GC cut skips none of these files, so the counts below fall to 0 when Task 9 lands.
-threads core/threads/LB                     10
-threads core/threads/LB_atomic              10
-threads core/threads/MP                     10
-threads core/threads/MP_atomic              10
-threads core/threads/SB                     10
-threads core/threads/SB_atomic              10
-threads core/threads/atomic                 274
-threads core/threads/deeply_nested          25
-threads core/threads/nested                 13
-threads core/threads/simple                 6
-threads core/threads/thread                 10
-threads core/threads/unlinkable             2
-threads core/threads/wait_notify            9
+threads core/threads/LB                     0
+threads core/threads/LB_atomic              0
+threads core/threads/MP                     0
+threads core/threads/MP_atomic              0
+threads core/threads/SB                     0
+threads core/threads/SB_atomic              0
+threads core/threads/atomic                 0
+threads core/threads/deeply_nested          0
+threads core/threads/nested                 0
+threads core/threads/simple                 0
+threads core/threads/thread                 0
+threads core/threads/unlinkable             0
+threads core/threads/wait_notify            0
 threads core/binary                         0
 threads core/exports                        0
 threads core/memory                         0
