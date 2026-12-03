@@ -90,10 +90,17 @@ set_property(GLOBAL PROPERTY ISOLINE_COMPILED_ARCHITECTURES ${isolineCompiledArc
 # The host's architecture (a machine::Architecture enumerator's name, empty where none is the host's), for the
 # tests whose expectation depends on it, such as tests/inspect's assembly dump.
 set_property(GLOBAL PROPERTY ISOLINE_HOST_ARCHITECTURE "${isolineHostArchitecture}")
+# Where it does not, why: the EngineUnavailableReason a compiled load is refused with (api/Module.hpp).
 if(isolineHostArchitecture IN_LIST isolineCompiledArchitectures AND isolineFloatEnvironmentPinning STREQUAL "Pinned")
     set_property(GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE ON)
+    set_property(GLOBAL PROPERTY ISOLINE_HOST_COMPILED_UNAVAILABLE "")
 else()
     set_property(GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE OFF)
+    if(isolineHostArchitecture IN_LIST isolineCompiledArchitectures)
+        set_property(GLOBAL PROPERTY ISOLINE_HOST_COMPILED_UNAVAILABLE FloatEnvironmentUnpinned)
+    else()
+        set_property(GLOBAL PROPERTY ISOLINE_HOST_COMPILED_UNAVAILABLE NoBackendForHost)
+    endif()
 endif()
 # The platform row: a system none of the macros names selects with a name no row has, and fails the
 # configure: no row falls back silently. CMake's name for the system only goes into the message, never

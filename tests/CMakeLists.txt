@@ -950,14 +950,18 @@ add_test(NAME cli-disassemble
 set_tests_properties(cli-disassemble PROPERTIES LABELS unit
                      PASS_REGULAR_EXPRESSION "\\(export \"hello\" \\(func 0\\)\\)")
 # `run` calls an export of a text module on every engine and prints its result; the default engine too; a trap
-# fails the run.
-foreach(isolineRunEngine IN ITEMS reference interpreter compiled)
+# fails the run. The compiled engine only where it loads: a backend generates code for the host and its float
+# row pins the control register (src/isoline/CMakeLists.txt; not MSVC on arm64, which refuses it).
+set(isolineRunEngines reference interpreter)
+get_property(isolineHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
+if(isolineHostRunsCompiledCode)
+    list(APPEND isolineRunEngines compiled)
+endif()
+foreach(isolineRunEngine IN LISTS isolineRunEngines)
     add_test(NAME cli-run-${isolineRunEngine}
              COMMAND isoline run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --engine ${isolineRunEngine}
                      --invoke fib 10)
-    # A host with no compiled backend (arm64, until it gets one) skips the compiled row, as the engine says.
-    set_tests_properties(cli-run-${isolineRunEngine} PROPERTIES LABELS unit PASS_REGULAR_EXPRESSION "^55\n$"
-                         SKIP_REGULAR_EXPRESSION "no compiled backend generates code for this host")
+    set_tests_properties(cli-run-${isolineRunEngine} PROPERTIES LABELS unit PASS_REGULAR_EXPRESSION "^55\n$")
 endforeach()
 add_test(NAME cli-run-default COMMAND isoline run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --invoke fib 90)
 set_tests_properties(cli-run-default PROPERTIES LABELS unit PASS_REGULAR_EXPRESSION "^2880067194370816120\n$")
@@ -979,6 +983,18 @@ function(isoline_cli_expect_run name)
                      -P "${PROJECT_SOURCE_DIR}/examples/hello/ExpectRun.cmake")
     set_tests_properties(${name} PROPERTIES LABELS unit)
 endfunction()
+# Where the compiled engine does not load, `run` refuses it with the reason (exit 126, EngineRefused), each
+# reason's text as api/Module.hpp's EngineUnavailableTable words it.
+get_property(isolineHostCompiledUnavailable GLOBAL PROPERTY ISOLINE_HOST_COMPILED_UNAVAILABLE)
+set(isolineUnavailableText_FloatEnvironmentUnpinned "this build cannot pin the floating-point control register")
+set(isolineUnavailableText_NoBackendForHost "no compiled backend generates code for this host")
+if(isolineHostCompiledUnavailable)
+    set(isolineUnavailableText "${isolineUnavailableText_${isolineHostCompiledUnavailable}}")
+    isoline_cli_expect_run(cli-run-compiled EXIT 126 STDOUT "^$"
+                           STDERR "fib\\.wat: error: the engine cannot run here: ${isolineUnavailableText}\n$"
+                           COMMAND $<TARGET_FILE:isoline> run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --engine compiled
+                                   --invoke fib 10)
+endif()
 # A trap exits 3 (ExitCode::Trapped), its message on standard error.
 isoline_cli_expect_run(cli-run-trap EXIT 3 STDOUT "^$" STDERR "fib\\.wat: trap: unreachable\n$"
                        COMMAND $<TARGET_FILE:isoline> run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --invoke crash)
