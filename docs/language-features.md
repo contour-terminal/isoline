@@ -1037,8 +1037,9 @@ Each has a build and a test preset. `gcc-debug` keeps `AUTO`, so on GCC 16.2 it 
 
 `linux-gcc-cxx26` is one row of a matrix in the shape of `linux-gcc-modules`: the preset, the compiler and
 the release it must report (`compilerVersion`), where CMake and Ninja come from (`pinned`: the release
-archives of `scripts/tools.lock`), and the path its features must take (`languageFeatures`). Adding a native
-lane means adding a row. The job refuses to go on unless:
+archives of `scripts/tools.lock`), the path its features must take (`languageFeatures`), and how many shards
+its suite runs as (`shards`, balanced by `scripts/<preset>-test-times.txt`). Adding a native lane means adding
+a row, its preset to the matrix's list and its measured times table. The job refuses to go on unless:
 
 - every tool reports its row's version (`scripts/fetch-tools.py --check-version`), the compiler the row's
   release and no snapshot, so a changed image cannot swap it;

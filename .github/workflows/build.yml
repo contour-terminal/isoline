@@ -296,8 +296,12 @@ jobs:
           SHARDS: ${{ needs.linux-gcc.result }}
         run: test "$SHARDS" = success
 
+  # The suite runs as shards by measured cost, as the ASan job does (scripts/<preset>-test-times.txt): gcc-cxx26
+  # took 87 minutes of tests for 2,281 of its 2,339 entries after a 28-minute build and was cancelled at the
+  # 120-minute cap (2026-12-03), the rest about 37 minutes more; gcc-cxx26-modules took 62 minutes of tests
+  # after a 19-minute build. Three shards and two, about 42 and 31 minutes of tests each.
   linux-gcc-cxx26:
-    name: Linux GCC ${{ matrix.compilerVersion }} (${{ matrix.preset }}, C++26 reflection and contracts)
+    name: Linux GCC ${{ matrix.compilerVersion }} (${{ matrix.preset }}, C++26 reflection and contracts, shard ${{ matrix.shard }}/${{ matrix.shards }})
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     # The tag's index digest, Debian trixie; GCC 16.2 is the first release with -freflection and -fcontracts.
@@ -306,8 +310,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # One row per preset and shard: the shard list runs to the largest count, the exclusion drops the
+        # modules row's shard past its own.
+        preset: [gcc-cxx26, gcc-cxx26-modules]
+        shard: [1, 2, 3]
+        exclude:
+          - { preset: gcc-cxx26-modules, shard: 3 }
         include:
           - preset: gcc-cxx26
+            shards: 3
             compiler: g++
             compilerVersion: "16.2.0"
             cmake: pinned
@@ -317,6 +328,7 @@ jobs:
             moduleSurface: "ON"
           # Module isoline over the C++26, contracts-native isoline_core; the preset expects import std.
           - preset: gcc-cxx26-modules
+            shards: 2
             compiler: g++
             compilerVersion: "16.2.0"
             cmake: pinned
@@ -385,8 +397,21 @@ jobs:
           fi
       - name: Build
         run: cmake --build --preset "${{ matrix.preset }}"
+      - name: Pick the shard's tests
+        # The list's path is absolute: with --preset, ctest reads a relative one against the build tree. It is
+        # $GITHUB_WORKSPACE's, the container's view; github.workspace is the host's.
+        run: |
+          ctest --preset "${{ matrix.preset }}" --show-only=json-v1 > "out/${{ matrix.preset }}/tests.json"
+          python3 -I scripts/ctest-shards.py shard --tests "out/${{ matrix.preset }}/tests.json" \
+            --times "scripts/${{ matrix.preset }}-test-times.txt" \
+            --shard ${{ matrix.shard }} --shards ${{ matrix.shards }} > "$GITHUB_WORKSPACE/$SHARD_TESTS"
+          test -s "$GITHUB_WORKSPACE/$SHARD_TESTS"
+        env:
+          SHARD_TESTS: out/${{ matrix.preset }}/shard-tests.txt
       - name: Test
-        run: ctest --preset "${{ matrix.preset }}" --output-on-failure
+        run: ctest --preset "${{ matrix.preset }}" --tests-from-file "$GITHUB_WORKSPACE/$SHARD_TESTS" --output-on-failure --no-tests=error
+        env:
+          SHARD_TESTS: out/${{ matrix.preset }}/shard-tests.txt
 
   # The one big-endian host: s390x, cross-compiled with GCC, the tests under qemu-user. Wasm memory and the
   # interpreter's slots stay little-endian, and so do the canonical ABI's lowered values, so every byte-order

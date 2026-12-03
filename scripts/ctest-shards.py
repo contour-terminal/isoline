@@ -7,9 +7,10 @@ guard-page fuzz cases, the differential spec suites, the hostile budgets) can pi
 it past the job's cap while another idles. This script assigns by cost instead: longest first, each entry to
 the shard with the least so far (the LPT heuristic), from the seconds a previous run measured
 (scripts/<build>-test-times.txt, one table per sharded build: coverage, asan, asan-arm64, tsan, gcc-debug,
-gcc-modules, msvc-x64, msvc-arm64). Every job computes the same partition from the same inputs, so the
-shards are disjoint and together run every test the preset selects; an entry the table does not know yet (a
-quick one, or a new test) costs DEFAULT_SECONDS and still runs, on whichever shard is lightest.
+gcc-modules, gcc-cxx26, gcc-cxx26-modules, msvc-x64, msvc-arm64). Every job computes the same partition from
+the same inputs, so the shards are disjoint and together run every test the preset selects; an entry the
+table does not know yet (a quick one, or a new test) costs DEFAULT_SECONDS and still runs, on whichever
+shard is lightest.
 
   shard   reads `ctest --show-only=json-v1` (the preset's selection) and prints the names of shard K of N,
           one per line, for `ctest --tests-from-file`; the shards' predicted minutes go to stderr.
@@ -38,9 +39,10 @@ DEFAULT_SECONDS = 0.05
 RESULT_LINE = re.compile(r"\d+/\d+ Test +#\d+: (\S+) .*?([0-9]+(?:\.[0-9]+)?) sec")
 
 # The builds whose CI shards are balanced by a table of their own, scripts/<build>-test-times.txt: asan and
-# asan-arm64 are the ASan job's on x86-64 and on arm64 (Cobalt 100), msvc-x64 and msvc-arm64 the Windows MSVC
-# job's debug builds on x64 and on ARM64.
-BUILDS = ("coverage", "asan", "asan-arm64", "tsan", "gcc-debug", "gcc-modules", "msvc-x64", "msvc-arm64")
+# asan-arm64 are the ASan job's on x86-64 and on arm64 (Cobalt 100), gcc-cxx26 and gcc-cxx26-modules the GCC 16
+# C++26 job's two rows, msvc-x64 and msvc-arm64 the Windows MSVC job's debug builds on x64 and on ARM64.
+BUILDS = ("coverage", "asan", "asan-arm64", "tsan", "gcc-debug", "gcc-modules", "gcc-cxx26", "gcc-cxx26-modules",
+          "msvc-x64", "msvc-arm64")
 
 TIMES_HEADER = """\
 # The seconds each ctest entry took under the {build} build, measured by CI (scripts/ctest-shards.py times
