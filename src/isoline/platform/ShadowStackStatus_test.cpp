@@ -3,6 +3,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -216,23 +217,18 @@ namespace
                                             std::span<std::byte const> descriptor,
                                             std::size_t alignment)
 {
-    auto bytes = std::vector<std::byte> {};
-    auto const append = [&](uint32_t word) {
-        auto const raw = std::bit_cast<std::array<std::byte, sizeof(word)>>(word);
-        bytes.insert(bytes.end(), raw.begin(), raw.end());
+    // Sized once and written in place: appending piecewise makes GCC 14 at -O2 and above report a
+    // stringop-overflow into the vector's not yet grown storage.
+    auto const padded = [&](std::size_t size) {
+        return (size + alignment - 1) / alignment * alignment;
     };
-    auto const pad = [&] {
-        while (bytes.size() % alignment != 0)
-            bytes.push_back(std::byte { 0 });
-    };
-    append(static_cast<uint32_t>(owner.size()));
-    append(static_cast<uint32_t>(descriptor.size()));
-    append(type);
-    for (auto const character: owner)
-        bytes.push_back(static_cast<std::byte>(character));
-    pad();
-    bytes.insert(bytes.end(), descriptor.begin(), descriptor.end());
-    pad();
+    auto const header = std::bit_cast<std::array<std::byte, 3 * sizeof(uint32_t)>>(std::array<uint32_t, 3> {
+        static_cast<uint32_t>(owner.size()), static_cast<uint32_t>(descriptor.size()), type });
+    auto const descriptorOffset = padded(header.size() + owner.size());
+    auto bytes = std::vector<std::byte>(descriptorOffset + padded(descriptor.size()));
+    auto const ownerAt = std::ranges::copy(header, bytes.begin()).out;
+    std::ranges::transform(owner, ownerAt, [](char character) { return static_cast<std::byte>(character); });
+    std::ranges::copy(descriptor, bytes.begin() + static_cast<std::ptrdiff_t>(descriptorOffset));
     return bytes;
 }
 

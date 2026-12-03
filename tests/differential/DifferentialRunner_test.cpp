@@ -358,26 +358,49 @@ struct SpecBinary
     uint64_t seed = 0;
 };
 
-/// This ctest entry's part of the spec binaries (partOf()): ISOLINE_DIFFERENTIAL_SPEC_PART of
-/// ISOLINE_DIFFERENTIAL_SPEC_PARTS, which CMake sets per entry (isolineDifferentialShards' part counts), and
-/// all of them when unset; of the part, the ISOLINE_DIFFERENTIAL_SPEC_SAMPLE-th.
-struct SpecPart
+/// Which part of a split this ctest entry runs (partOf()): ISOLINE_DIFFERENTIAL_SPEC_PART of
+/// ISOLINE_DIFFERENTIAL_SPEC_PARTS, which CMake sets per entry (isolineDifferentialShards' part counts), the
+/// whole when unset; of the part, the ISOLINE_DIFFERENTIAL_SPEC_SAMPLE-th.
+struct EntryPart
 {
-    std::vector<SpecBinary> binaries; ///< The part's binaries, in the suite's order.
-    uint64_t stride = 1; ///< How many binaries of the suite each one taken stands for: parts × sample.
+    uint64_t part = 0;    ///< The part.
+    uint64_t parts = 1;   ///< How many parts there are.
+    ReplayScope scope {}; ///< Which of the part's items are taken.
 };
 
-/// This ctest entry's SpecPart.
-[[nodiscard]] SpecPart specBinariesOfThisPart()
+/// This ctest entry's EntryPart.
+[[nodiscard]] EntryPart thisEntrysPart()
+{
+    auto const entry = EntryPart {
+        .part = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SPEC_PART", 0),
+        .parts = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SPEC_PARTS", 1),
+        .scope =
+            ReplayScope { .sample = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SPEC_SAMPLE", 1) },
+    };
+    REQUIRE(entry.part < entry.parts);
+    return entry;
+}
+
+/// @p entry's part of @p items (partOf()), and of the part every sample-th.
+/// @param items Every item of the split, in the suite's order.
+/// @param entry The part this ctest entry runs.
+/// @return The items taken, in their order.
+template <typename Item>
+[[nodiscard]] std::vector<Item> sampledPartOf(std::span<Item const> items, EntryPart const& entry)
+{
+    auto taken = std::vector<Item> {};
+    for (auto&& [index, item]: core::views::enumerate(partOf(items, entry.part, entry.parts)))
+        if (isSampled(static_cast<uint64_t>(index), entry.scope))
+            taken.push_back(std::move(item));
+    return taken;
+}
+
+/// Every binary of the spec suite, loaded, each with its seed: the other parts' too, for the count of
+/// compared ones before each (SpecBinary::seed).
+[[nodiscard]] std::vector<SpecBinary> loadedSpecBinaries()
 {
     auto const binaries = specBinaries();
     REQUIRE(binaries.size() > 1'000);
-    auto const parts = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SPEC_PARTS", 1);
-    auto const part = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SPEC_PART", 0);
-    REQUIRE(part < parts);
-    auto const scope =
-        ReplayScope { .sample = testing::numberFromEnvironment("ISOLINE_DIFFERENTIAL_SPEC_SAMPLE", 1) };
-    // Every binary is loaded, the other parts' too, for the count of compared ones before it (its seed).
     auto all = std::vector<SpecBinary> {};
     auto compared = uint64_t { 0 };
     for (auto const& path: binaries)
@@ -391,12 +414,23 @@ struct SpecPart
         all.push_back(SpecBinary {
             .path = path, .bytes = std::move(*bytes), .comparison = comparison, .seed = compared });
     }
-    auto taken = SpecPart { .binaries = {}, .stride = parts * std::max(scope.sample, uint64_t { 1 }) };
-    for (auto&& [index, binary]:
-         core::views::enumerate(partOf(std::span<SpecBinary const> { all }, part, parts)))
-        if (isSampled(static_cast<uint64_t>(index), scope))
-            taken.binaries.push_back(std::move(binary));
-    return taken;
+    return all;
+}
+
+/// This ctest entry's part of the spec binaries (thisEntrysPart()).
+struct SpecPart
+{
+    std::vector<SpecBinary> binaries; ///< The part's binaries, in the suite's order.
+    uint64_t stride = 1; ///< How many binaries of the suite each one taken stands for: parts × sample.
+};
+
+/// This ctest entry's SpecPart.
+[[nodiscard]] SpecPart specBinariesOfThisPart()
+{
+    auto const entry = thisEntrysPart();
+    auto const all = loadedSpecBinaries();
+    return SpecPart { .binaries = sampledPartOf(std::span<SpecBinary const> { all }, entry),
+                      .stride = entry.parts * std::max(entry.scope.sample, uint64_t { 1 }) };
 }
 
 /// How a spec binary is compared, lane by lane: its arguments, and the lanes it is left out of.
@@ -646,35 +680,52 @@ TEST_CASE("Differential.guardAgreesOnTheSpecSelftests", "[guardpages]")
     requireCompiledAgreementOnTheSpecSelftests(Engines::CompiledGuard);
 }
 
+namespace
+{
+
+/// One run of Differential.specLane2HoldsWhateverTheSeed: a compared spec binary at one shifted seed.
+struct ShiftedSeed
+{
+    SpecBinary const* binary = nullptr; ///< The binary.
+    uint64_t shift = 0;                 ///< How far its seed is shifted.
+};
+
+} // namespace
+
 TEST_CASE("Differential.specLane2HoldsWhateverTheSeed")
 {
     // A binary added to the suite shifts every later binary's seed by one (SpecBinary::seed): lane 2's green
-    // must not rest on a seed's luck. Every compared binary of this entry's part, on every engine in lane 2,
-    // with its seed shifted by one to SeedShifts: none diverges but those SpecExclusions leaves out, which
-    // are left out whatever the seed.
+    // must not rest on a seed's luck. Every compared binary, on every engine in lane 2, with its seed shifted
+    // by one to SeedShifts: none diverges but those SpecExclusions leaves out, which are left out whatever
+    // the seed. The ctest entries split the (binary, shift) runs, not the binaries: a binary's shifts cost
+    // alike, and the costliest binaries (call.0, call_indirect.0: about 100 s a shift under AddressSanitizer)
+    // would take a part past its budget on their own; their shifts land in parts of their own instead.
     constexpr auto SeedShifts = uint64_t { 4 };
-    auto failures = std::vector<std::string> {};
-    for (auto const& binary: specBinariesOfThisPart().binaries)
+    auto const all = loadedSpecBinaries();
+    auto runs = std::vector<ShiftedSeed> {};
+    for (auto const& binary: all)
     {
         if (binary.comparison == SpecComparison::NotCompared
             || isExcludedSpecModule(binary.path.string(), Lane::Production))
             continue;
         for (auto const shift: std::views::iota(uint64_t { 1 }, SeedShifts + 1))
-        {
-            auto const seed = seedBytes(binary.seed + shift);
-            auto const runner = DifferentialRunner {
-                everyEngine(Lane::Production), Lane::Production, FuzzLimits,
-                interruptionFor(seed),         EveryRunObserved, ArgumentFloats::NanFree
-            };
-            if (auto const outcome = runner.run(binary.bytes, seed); !outcome)
-                failures.push_back(std::format("{} (shift {}): {} diverges in {}: expected {}, got {}",
-                                               binary.path.string(),
-                                               shift,
-                                               outcome.error().participant,
-                                               outcome.error().field,
-                                               outcome.error().expected,
-                                               outcome.error().actual));
-        }
+            runs.push_back(ShiftedSeed { .binary = &binary, .shift = shift });
+    }
+    auto failures = std::vector<std::string> {};
+    for (auto const& [binary, shift]: sampledPartOf(std::span<ShiftedSeed const> { runs }, thisEntrysPart()))
+    {
+        auto const seed = seedBytes(binary->seed + shift);
+        auto const runner =
+            DifferentialRunner { everyEngine(Lane::Production), Lane::Production, FuzzLimits,
+                                 interruptionFor(seed),         EveryRunObserved, ArgumentFloats::NanFree };
+        if (auto const outcome = runner.run(binary->bytes, seed); !outcome)
+            failures.push_back(std::format("{} (shift {}): {} diverges in {}: expected {}, got {}",
+                                           binary->path.string(),
+                                           shift,
+                                           outcome.error().participant,
+                                           outcome.error().field,
+                                           outcome.error().expected,
+                                           outcome.error().actual));
     }
     for (auto const& failure: failures)
         UNSCOPED_INFO(failure);

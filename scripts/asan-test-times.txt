@@ -2,7 +2,6 @@
 # over the shards' logs); scripts/ctest-shards.py shard balances the asan shards by them. Only the
 # ratios matter. Entries under a second are left out and cost the script's default, as a new one does.
 662.58 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops
-408.12 isoline_differential_test.spec-seeds.0
 392.63 isoline_benchmark_javascript_test
 344.63 isoline_hostile.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 277.23 isoline_test.CompileCancellation.stopsEncodingAtEveryQuestion
@@ -15,8 +14,6 @@
 218.18 isoline_fuzz_test.ModuleGenerator.canonicalizeLeavesNoNaNPayloads
 215.85 isoline_lowering_bounds_test
 200.52 isoline_hostile.eachWeightClassStaysWithinItsWeight.float_operation
-194.72 isoline_differential_test.spec-seeds.2
-193.20 isoline_differential_test.spec-seeds.3
 179.45 isoline_differential_test.rest
 174.87 isoline_test.CompileCancellation.stopsThePassesAtEveryQuestion
 173.46 isoline_hostile.manyTinyFunctionsStayWithinTheArtifactCap
@@ -221,7 +218,20 @@
 # reached, at their coverage seconds times their siblings' ASan-to-coverage ratio, and the allocation sweep,
 # which timed out at 1'200 s there: its local time since it was divided, 38 s, times CI's 1.4 to local.
 55.00 isoline_test.CompileCancellation.stopsAllocationAtEveryQuestion
-560.00 isoline_differential_test.spec-seeds.1
 418.00 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2
 175.00 isoline_differential_test.spec-interpreters.1
 157.00 isoline_differential_test.spec-compiled.1
+# Estimated, not measured: spec-seeds split into 12 parts of (binary, shift) runs on 2026-12-03, their local
+# seconds times CI's 0.55 to local (spec-seeds.2's 194.72 s against its 356.95 s here, under the old split).
+145.65 isoline_differential_test.spec-seeds.4
+143.41 isoline_differential_test.spec-seeds.11
+139.33 isoline_differential_test.spec-seeds.6
+132.65 isoline_differential_test.spec-seeds.8
+129.61 isoline_differential_test.spec-seeds.10
+125.46 isoline_differential_test.spec-seeds.9
+120.78 isoline_differential_test.spec-seeds.5
+117.14 isoline_differential_test.spec-seeds.7
+54.50 isoline_differential_test.spec-seeds.0
+48.97 isoline_differential_test.spec-seeds.3
+43.02 isoline_differential_test.spec-seeds.1
+38.56 isoline_differential_test.spec-seeds.2
