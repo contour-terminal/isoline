@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -217,8 +218,8 @@ namespace
 {
     auto bytes = std::vector<std::byte> {};
     auto const append = [&](uint32_t word) {
-        auto const* const first = reinterpret_cast<std::byte const*>(&word);
-        bytes.insert(bytes.end(), first, first + sizeof(word));
+        auto const raw = std::bit_cast<std::array<std::byte, sizeof(word)>>(word);
+        bytes.insert(bytes.end(), raw.begin(), raw.end());
     };
     auto const pad = [&] {
         while (bytes.size() % alignment != 0)
@@ -241,8 +242,8 @@ namespace
 {
     auto bytes = std::vector<std::byte> {};
     auto const append = [&](uint32_t word) {
-        auto const* const first = reinterpret_cast<std::byte const*>(&word);
-        bytes.insert(bytes.end(), first, first + sizeof(word));
+        auto const raw = std::bit_cast<std::array<std::byte, sizeof(word)>>(word);
+        bytes.insert(bytes.end(), raw.begin(), raw.end());
     };
     for (auto const& [type, value]: properties)
     {
