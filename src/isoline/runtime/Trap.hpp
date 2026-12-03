@@ -39,10 +39,14 @@ enum class TrapCode : uint8_t
     Interrupted,
     StepLimitExceeded,
     StackBoundsUnavailable,
+    UnalignedAtomic,
+    ExpectedSharedMemory,
+    WaiterLimitExceeded,
+    WaitNotAllowed,
 };
 
 /// The last TrapCode enumerator, for checking TrapTable's size.
-inline constexpr auto LastTrapCode = TrapCode::StackBoundsUnavailable;
+inline constexpr auto LastTrapCode = TrapCode::WaitNotAllowed;
 
 /// What the reference interpreter appends to a trap's message.
 enum class TrapDetail : uint8_t
@@ -90,6 +94,17 @@ inline constexpr auto TrapTable = std::to_array<TrapRow>({
     // unknown (execution::StackBoundsError::Unavailable), so no native stack limit could be set: Isoline's,
     // the spec has none. Not an exhaustion: the thread may have stack enough, the system did not say.
     { .code = TrapCode::StackBoundsUnavailable, .specMessage = "stack bounds unavailable" },
+    // An atomic access whose effective address is not a multiple of its width: the threads proposal's, which
+    // the spec interpreter spells "unaligned atomic memory access" and its suite matches by this prefix.
+    { .code = TrapCode::UnalignedAtomic, .specMessage = "unaligned atomic" },
+    // memory.atomic.wait32 or wait64 on a memory that is not shared: the threads proposal's.
+    { .code = TrapCode::ExpectedSharedMemory, .specMessage = "expected shared memory" },
+    // A wait past SharedMemoryOptions::maxWaiters agents waiting on its memory at once: Isoline's, the spec
+    // has none.
+    { .code = TrapCode::WaiterLimitExceeded, .specMessage = "waiter limit exceeded" },
+    // A wait in a store whose WaitPolicy is Trap, which must never park its thread: Isoline's, the spec has
+    // none.
+    { .code = TrapCode::WaitNotAllowed, .specMessage = "wait not allowed" },
 });
 
 static_assert(meta::firstMisplacedRow<LastTrapCode>(TrapTable, &TrapRow::code) == meta::NoMisplacedRow,

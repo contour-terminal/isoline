@@ -121,7 +121,8 @@ SharedLinearMemory::SharedLinearMemory(Key /*key*/,
     _clamp { clamp },
     _reservation { std::move(reservation) },
     _base { _reservation->base() },
-    _length { initialBytes }
+    _length { initialBytes },
+    _waiters { _base }
 {
 }
 
