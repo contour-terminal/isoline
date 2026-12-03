@@ -127,6 +127,7 @@ Every memory access of the compiled engine takes one bounds strategy, decided pe
 | `Memory64` | `Explicit` | nothing |
 | `CustomPageSize` | `Explicit` | nothing |
 | `BeyondTheGuard` | `Explicit` | nothing |
+| `ContainedTearingStore` | `Contained` | the guard and the reach |
 | `TearingStore` | `Explicit` | nothing |
 | `WholeIndexRange` | `Elided` | the guard and the reach |
 | `FoldedOffset` | `IndexOnly` | the guard |
@@ -140,7 +141,14 @@ misspeculation and accesses it with no displacement, the Spectre posture of Wasm
 `Elided` checks nothing: the reservation plus the guard covers every 32-bit index and offset. A memory64 or
 custom-page memory is always explicit, and so is an access whose offset ends past the guard. On arm64 a store
 wider than a byte may write its low bytes before it faults (`StoreFaultAtomicity::MayTear`), so it is
-checked explicitly (`TearingStore`). The guard is at most `MaximumGuardBytes` so that every offset folded
+checked explicitly, and a store past the end traps before it writes any byte. Where the layout contains every
+address the store can form (`ContainedTearingStore`: a 32-bit index whose `WholeIndexRange` holds, the
+offset and size within the guard; Wasmtime parity, never a capped reservation), its check is `Contained`:
+it compares and traps but does not clamp, since the clamp exists to stop a misspeculated **load** from
+reading outside the sandbox, and the reservation plus the guard already holds every address it can form.
+Elsewhere it keeps the clamp (`TearingStore`). x86-64's stores fault before they write, so they take the
+guard strategies and are never checked under guard pages at all: dropping the store's clamp keeps the two
+targets consistent, arm64 merely keeping the compare. The guard is at most `MaximumGuardBytes` so that every offset folded
 into an x86-64 address stays a positive signed 32-bit displacement.
 
 The published layouts (`runtime::MemoryLayoutTable`), generated:

@@ -328,7 +328,9 @@ TEST_CASE("Arm64GuardMode.wideStoresKeepTheExplicitCheck")
     CHECK(compiledFor(Wide, layout).faultSites.empty());
     CHECK(compiledFor(Narrow, layout).faultSites.size() == 1);
     auto const wide = encodedOf(Wide, guardPages(layout));
-    CHECK(wide.selected->statistics.hitsOf(SelectionRowId::CheckMemory) == 1);
+    CHECK(wide.selected->statistics.hitsOf(SelectionRowId::CheckMemory)
+              + wide.selected->statistics.hitsOf(SelectionRowId::CheckMemoryContained)
+          == 1);
     CHECK(wide.sites.empty());
     CHECK(encodedOf(Narrow, guardPages(layout)).sites.size() == 1);
 }
@@ -349,9 +351,80 @@ TEST_CASE("Arm64GuardMode.aWideStoreCheckServesTheAccessesAfterIt")
     auto options = guardPages(layout);
     options.optimization = isoline::compiler::arm64::testing::Optimization::Passes;
     auto const counter = encodedOf(Counter, options);
-    CHECK(counter.selected->statistics.hitsOf(SelectionRowId::CheckMemory) == 1);
+    CHECK(counter.selected->statistics.hitsOf(SelectionRowId::CheckMemory)
+              + counter.selected->statistics.hitsOf(SelectionRowId::CheckMemoryContained)
+          == 1);
     CHECK(counter.selected->statistics.hitsOf(SelectionRowId::Store) == 2);
     CHECK(counter.sites.size() == 1);
+}
+
+TEST_CASE("Arm64GuardMode.aContainedStoreCheckSelectsNothing")
+{
+    // Under Wasmtime parity a wide store keeps its check (it may tear) but not its clamp: the reservation and
+    // its guard contain every address it can form (runtime::BoundsStrategy::Contained), so it compares and
+    // traps, `cmp end, bound; b.hi trap`, with no csel and no csdb. Capped contains nothing past its
+    // reservation, and keeps both. The store still records no fault site: it traps before it writes.
+    constexpr auto Wide = std::string_view { R"((module (memory 1)
+  (func (param i32) (i64.store offset=16 (local.get 0) (i64.const 1))))
+)" };
+    for (auto const layout: { WholeLayout, CappedLayout })
+    {
+        CAPTURE(layout.reservationBytes);
+        auto const contained = layout == WholeLayout;
+        auto const selected = isoline::compiler::arm64::testing::selectOf(
+            isoline::compiler::arm64::testing::bytesOf(Wide), guardPages(layout));
+        CHECK(selected->statistics.hitsOf(SelectionRowId::CheckMemoryContained) == (contained ? 1U : 0U));
+        CHECK(selected->statistics.hitsOf(SelectionRowId::CheckMemory) == (contained ? 0U : 1U));
+        auto const names = isoline::compiler::arm64::testing::namesOf(*selected->function);
+        CHECK(std::ranges::count(names, std::string_view { "CselX" }) == (contained ? 0 : 1));
+        CHECK(std::ranges::count(names, std::string_view { "Csdb" }) == (contained ? 0 : 1));
+        CHECK(std::ranges::count(names, std::string_view { "TrapIf" }) == 1);
+        auto const wide = encodedOf(Wide, guardPages(layout));
+        CHECK(wide.sites.empty());
+    }
+    // At offset 0 the unclamped check leaves its address to the store, [base, wIndex, uxtw], as explicit mode
+    // does with the Spectre guard off.
+    constexpr auto AtZero = std::string_view { R"((module (memory 1)
+  (func (param i32) (i64.store (local.get 0) (i64.const 1))))
+)" };
+    auto const atZero = isoline::compiler::arm64::testing::selectOf(
+        isoline::compiler::arm64::testing::bytesOf(AtZero), guardPages(WholeLayout));
+    CHECK(atZero->statistics.hitsOf(SelectionRowId::StoreRegisterOffset) == 1);
+}
+
+TEST_CASE("Arm64GuardMode.loadsServedByAContainedStoreCheckStayUnclamped")
+{
+    // nestedloop's counter under Wasmtime parity: the first load keeps its own unguarded address, the second
+    // takes the first store's checked pointer (bounds-check elimination), and nothing in the function clamps.
+    // That is safe under misspeculation: the store's check covers the second load's bytes, of the same index
+    // and an end no further, so the reservation and its guard contain the load's address by the same proof
+    // that elided its own guard. A byte read further on moves on from the pointer by guardAddress, which
+    // keeps no select of a check that has none. Capped clamps the store's pointer, and its guardAddress too.
+    constexpr auto Counter = std::string_view { R"((module (memory 1)
+  (func (param i32) (result i32)
+    (i32.store offset=8 (local.get 0) (i32.add (i32.load offset=8 (local.get 0)) (i32.const 1)))
+    (i32.store offset=8 (local.get 0) (i32.add (i32.load offset=8 (local.get 0)) (i32.const 1)))
+    (i32.load8_u offset=10 (local.get 0))))
+)" };
+    for (auto const layout: { WholeLayout, CappedLayout })
+    {
+        CAPTURE(layout.reservationBytes);
+        auto const contained = layout == WholeLayout;
+        auto options = guardPages(layout);
+        options.optimization = isoline::compiler::arm64::testing::Optimization::Passes;
+        auto const selected = isoline::compiler::arm64::testing::selectOf(
+            isoline::compiler::arm64::testing::bytesOf(Counter), options);
+        CHECK(selected->statistics.hitsOf(SelectionRowId::CheckMemoryContained) == (contained ? 1U : 0U));
+        CHECK(selected->statistics.hitsOf(SelectionRowId::GuardAddress) == 1);
+        auto const names = isoline::compiler::arm64::testing::namesOf(*selected->function);
+        auto const clamps = std::ranges::count(names, std::string_view { "Csdb" });
+        if (contained)
+            CHECK(clamps == 0);
+        else
+            CHECK(clamps >= 2); // the store's pointer, and guardAddress's
+        // The first load alone may fault: every other access goes through the store's check.
+        CHECK(encodedOf(Counter, options).sites.size() == 1);
+    }
 }
 
 TEST_CASE("Arm64GuardMode.indexOnlyClampsTheIndex")

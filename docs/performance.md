@@ -52,6 +52,11 @@ measured again, at most three times in all. `benchmark.py gate` then reads the r
 blocking engine bar is met, 5 where one is missed, and 6 where one is **unmeasured** (no verdict, or a noisy A/A
 spread) and none missed. An unmeasured bar is never met.
 
+One arm64 guard bar is open: on the Wasmtime-parity layout the compiled engine runs at 1.026 of Wasmtime on the
+same layout (probe of 2026-12-03, geomean over the 19 shootout guests; explicit 0.980, capped 0.953). Most of the
+gap is not the guard itself: fib2 and ackermann trail by as much with explicit checks, and the rest is calls,
+the back-edge poll and ratelimit's stores. Tracked in issue #42.
+
 ## The guests
 
 `benchmarks/guests/` holds 28 guests, each exporting `run(i32 iterations) -> i64 checksum` and importing

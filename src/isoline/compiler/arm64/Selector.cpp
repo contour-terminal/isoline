@@ -843,20 +843,22 @@ namespace
                     return std::nullopt;
                 case Pattern::RegisterOffsetAccess: {
                     // The pointer an unclamped check of offset 0 forms is base + index + size, which the
-                    // access takes back by −size; [base, index] is the same address in one instruction.
+                    // access takes back by −size; [base, index] is the same address in one instruction. A
+                    // check is unclamped with the Spectre guard off, or where it needs no select.
+                    // GuardedUseTable: an access's pointer comes from its guard, through guardAddress only.
                     auto const check = definitionOf(operands[0]);
-                    if (_context.config.spectre != SpectreGuard::Disabled || !check
-                        || _function.instruction(*check).operation != Operation::CheckMemory
-                        || immediatesOf(*check)[1] != 0 || _uses[std::to_underlying(operands[0])] != 1
-                        || _blockOf[*check] != _blockOf[index])
+                    Require(check.has_value());
+                    auto const operation = _function.instruction(*check).operation;
+                    if ((operation != Operation::CheckMemory && operation != Operation::CheckMemoryContained)
+                        || spectreOf(operation) != SpectreGuard::Disabled || immediatesOf(*check)[1] != 0
+                        || _uses[std::to_underlying(operands[0])] != 1 || _blockOf[*check] != _blockOf[index])
                         return std::nullopt;
                     return Match { .address = check };
                 }
                 case Pattern::GuardPageAccess: {
                     // The guard-page guards are the operations whose rows emit GuardPageAddress.
                     auto const guard = definitionOf(operands[0]);
-                    if (!guard)
-                        return std::nullopt;
+                    Require(guard.has_value()); // GuardedUseTable, as RegisterOffsetAccess's
                     auto const& range =
                         _ranges[static_cast<std::size_t>(_function.instruction(*guard).operation)];
                     if (range.begin == range.end
@@ -1744,11 +1746,38 @@ namespace
                 Require(definition.has_value());
                 switch (_function.instruction(*definition).operation)
                 {
-                    case Operation::CheckMemory: return immediatesOf(*definition)[2];
+                    case Operation::CheckMemory:
+                    case Operation::CheckMemoryContained: return immediatesOf(*definition)[2];
                     case Operation::InBoundsAddress: return 0;
                     case Operation::GuardAddress: value = operandsOf(*definition)[0]; break;
                     default: Require(false); return 0; // uncovered(unguarded-pointer)
                 }
+            }
+        }
+
+        /// The Spectre guard the lowering of guard @p guard applies: the configuration's, or none where its
+        /// pointer needs no select (intermediate::needsNoSelect(): checkMemoryContained, whose every address
+        /// the layout's reservation contains).
+        [[nodiscard]] SpectreGuard spectreOf(Operation guard) const noexcept
+        {
+            auto const row = intermediate::guardRowOf(guard);
+            return row && intermediate::needsNoSelect(*row) ? SpectreGuard::Disabled
+                                                            : _context.config.spectre;
+        }
+
+        /// The guard at the root of @p pointer's guardAddress chain.
+        [[nodiscard]] Operation rootGuardOfPointer(ValueId pointer) const noexcept
+        {
+            auto value = pointer;
+            while (true)
+            {
+                auto const definition = definitionOf(value);
+                // GuardedUseTable: a guardAddress's pointer comes from its guard, through guardAddress only.
+                ISOLINE_INVARIANT(definition.has_value());
+                auto const operation = _function.instruction(*definition).operation;
+                if (operation != Operation::GuardAddress)
+                    return operation;
+                value = operandsOf(*definition)[0];
             }
         }
 
@@ -2287,7 +2316,7 @@ namespace
                                                  .bound = registerOf(operands[2]),
                                                  .offset = immediates[1],
                                                  .size = immediates[2],
-                                                 .spectre = _context.config.spectre,
+                                                 .spectre = spectreOf(_function.instruction(index).operation),
                                                  .address = _coverage[index] == Coverage::AddressFolded
                                                                 ? AddressUse::FoldedIntoUser
                                                                 : AddressUse::Formed };
@@ -2301,10 +2330,12 @@ namespace
             case EmitterKind::GuardAddress:
                 // Always of a checkMemory's register: the verifier refuses a guardAddress of a guard-page
                 // address (FaultingRoot), so none moves an address of _indexed on.
-                define(
-                    index,
-                    guardAddress(
-                        _writer, registerOf(operands[0]), immediatesOf(index)[0], _context.config.spectre));
+                // Its root's select is the clamp, and 0 stays 0; a root that needs none has none to keep.
+                define(index,
+                       guardAddress(_writer,
+                                    registerOf(operands[0]),
+                                    immediatesOf(index)[0],
+                                    spectreOf(rootGuardOfPointer(operands[0]))));
                 return;
             case EmitterKind::InBoundsAddress:
                 define(index, inBoundsAddress(_writer, registerOf(operands[0]), immediatesOf(index)[1]));

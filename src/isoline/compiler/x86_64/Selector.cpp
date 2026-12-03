@@ -367,7 +367,8 @@ namespace
                     }
                     for (auto const result: _function.operands(instruction.results))
                         _definition[std::to_underlying(result)] = index;
-                    if (instruction.operation == Operation::CheckMemory)
+                    if (instruction.operation == Operation::CheckMemory
+                        || instruction.operation == Operation::CheckMemoryContained)
                         noteBoundWidth(index);
                     if (intermediate::isTerminator(instruction.operation))
                     {
@@ -1678,16 +1679,21 @@ namespace
             }
                 return;
             case EmitterKind::CheckMemory: {
-                auto const check =
-                    MemoryCheck { .index = registerOf(operands[0]),
-                                  .base = registerOf(operands[1]),
-                                  .bound = registerOf(operands[2]),
-                                  .offset = immediates[1],
-                                  .size = immediates[2],
-                                  .spectre = spectre,
-                                  .clamp = intermediate::memoryClampOf(
-                                      immediates[1], immediates[2], memoryMinimumOf(immediates[0])),
-                                  .limit = boundLessOf(operands[2], immediates[2]) };
+                auto const check = MemoryCheck {
+                    .index = registerOf(operands[0]),
+                    .base = registerOf(operands[1]),
+                    .bound = registerOf(operands[2]),
+                    .offset = immediates[1],
+                    .size = immediates[2],
+                    // None where the check needs no select (checkMemoryContained), as on arm64;
+                    // x86-64's stores never tear, so translation emits none for it today.
+                    .spectre = intermediate::needsNoSelect(*intermediate::guardRowOf(instruction.operation))
+                                   ? SpectreGuard::Disabled
+                                   : spectre,
+                    .clamp = intermediate::memoryClampOf(
+                        immediates[1], immediates[2], memoryMinimumOf(immediates[0])),
+                    .limit = boundLessOf(operands[2], immediates[2])
+                };
                 defineAddress(index,
                               _function.typeOf(operands[0]) == Type::I32 ? checkMemory32(_writer, check)
                                                                          : checkMemory64(_writer, check));

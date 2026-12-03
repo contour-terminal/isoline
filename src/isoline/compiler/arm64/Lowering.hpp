@@ -686,7 +686,11 @@ struct Division
 // pointer whose clamp left 0 reaches −bias, which no EL0 mapping holds, never a byte the guest chose.
 // guardAddress keeps its operand's bias and clamps again; inBoundsAddress, which no guest index reaches, has
 // a bias of 0. No offset the guest chose is ever added to a register after its csel and csdb (Guards.hpp's
-// rule, tested by Arm64Memory.clampCoversTheStaticOffset).
+// rule, tested by Arm64Memory.clampCoversTheStaticOffset). checkMemoryContained, a store's check under guard
+// pages whose every address the layout's reservation contains
+// (intermediate::PointerClamp::WithinReservation), is lowered as checkMemory under SpectreGuard::Disabled:
+// the compare and the trap, no csel, no csdb; a guardAddress of its pointer keeps no select either (the
+// selector's spectreOf()).
 //
 // Every memory32 address computation reads the index through uxtw (Review Focus 2: an I32's register is
 // trusted for its low 32 bits only). A memory64 end is computed with adds and its carry folded into all ones
@@ -696,8 +700,10 @@ struct Division
 /// Whether a checkMemory forms its pointer, or leaves its address to the one access that uses it.
 enum class AddressUse : uint8_t
 {
-    Formed,         ///< The pointer: the end, base + it, clamped under SpectreGuard::Enabled.
-    FoldedIntoUser, ///< None: its access addresses [base, index] itself (offset 0, SpectreGuard::Disabled).
+    Formed, ///< The pointer: the end, base + it, clamped under SpectreGuard::Enabled.
+    /// None: its access addresses [base, index] itself (offset 0, unclamped: SpectreGuard::Disabled, or a
+    /// check that needs no select).
+    FoldedIntoUser,
 };
 
 /// One checkMemory's operands and immediates.

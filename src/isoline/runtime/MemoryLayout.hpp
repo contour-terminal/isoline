@@ -56,10 +56,16 @@ enum class BoundsStrategy : uint8_t
     /// Nothing is checked: every index and folded offset lands inside the reservation and its guard, and
     /// faults there unless it is in bounds.
     Elided,
+    /// The index, offset and size are checked as Explicit, so the access traps before it writes any byte,
+    /// but the pointer is not clamped under the Spectre guard: as for Elided, every address the access can
+    /// form lies within the reservation and its guard (StrategyRule::ContainedTearingStore), so a
+    /// misspeculated access past the check reaches nothing outside them. The clamp keeps a speculative
+    /// load from reading what the guest may not; a check the reservation contains needs only to trap.
+    Contained,
 };
 
 /// The last BoundsStrategy enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastBoundsStrategy = BoundsStrategy::Elided;
+inline constexpr auto LastBoundsStrategy = BoundsStrategy::Contained;
 
 /// What a strategy relies on the memory to provide.
 enum class MemoryReliance : uint8_t
@@ -84,6 +90,7 @@ inline constexpr auto BoundsStrategyTable = std::to_array<BoundsStrategyRow>({
     { .strategy = BoundsStrategy::Explicit, .reliance = MemoryReliance::Nothing },
     { .strategy = BoundsStrategy::IndexOnly, .reliance = MemoryReliance::Guard },
     { .strategy = BoundsStrategy::Elided, .reliance = MemoryReliance::GuardAndReach },
+    { .strategy = BoundsStrategy::Contained, .reliance = MemoryReliance::GuardAndReach },
 });
 
 static_assert(meta::firstMisplacedRow<LastBoundsStrategy>(BoundsStrategyTable, &BoundsStrategyRow::strategy)
@@ -156,10 +163,13 @@ struct MemoryAccess
 /// Why an access takes its strategy: one row of StrategyTable each, asked in this order.
 enum class StrategyRule : uint8_t
 {
-    ExplicitMode,    ///< No layout: the embedder chose explicit checks.
-    Memory64,        ///< 64-bit indices, which no guard covers (spec §7).
-    CustomPageSize,  ///< A page size other than 64 KiB (spec §7).
-    BeyondTheGuard,  ///< offset + size exceeds the guard, so the guard cannot catch the access.
+    ExplicitMode,   ///< No layout: the embedder chose explicit checks.
+    Memory64,       ///< 64-bit indices, which no guard covers (spec §7).
+    CustomPageSize, ///< A page size other than 64 KiB (spec §7).
+    BeyondTheGuard, ///< offset + size exceeds the guard, so the guard cannot catch the access.
+    /// A store that may tear (TearingStore) whose every address the layout contains (WholeIndexRange): it
+    /// keeps its check, which needs no clamp.
+    ContainedTearingStore,
     TearingStore,    ///< A store wider than a byte, on a target whose straddling stores may tear.
     WholeIndexRange, ///< The reservation holds every i32 index and the memory's maximum: no check at all.
     FoldedOffset,    ///< Otherwise: the index is checked, and the offset folded.
@@ -246,6 +256,16 @@ namespace detail
                && maximumPages <= reservation / DefaultPageBytes;
     }
 
+    /// StrategyRule::ContainedTearingStore: whether the access is a tearing store (isTearingStore()) whose
+    /// every address the layout contains (coversTheWholeIndexRange()): base + an i32 index + an offset and
+    /// size within the guard (the rows above declined) stays below reservation + guard. A property of the
+    /// layout row, not of a target: Wasmtime parity's 4 GiB reservation holds, a capped one does not, and
+    /// its store keeps the clamp.
+    [[nodiscard]] constexpr bool isContainedTearingStore(StrategyQuery const& query) noexcept
+    {
+        return isTearingStore(query) && coversTheWholeIndexRange(query);
+    }
+
     /// StrategyRule::FoldedOffset: always, the decision's last row.
     [[nodiscard]] constexpr bool otherwise(StrategyQuery const& /*query*/) noexcept
     {
@@ -276,6 +296,9 @@ inline constexpr auto StrategyTable = std::to_array<StrategyRow>({
     { .rule = StrategyRule::BeyondTheGuard,
       .strategy = BoundsStrategy::Explicit,
       .holds = &detail::endsBeyondTheGuard },
+    { .rule = StrategyRule::ContainedTearingStore,
+      .strategy = BoundsStrategy::Contained,
+      .holds = &detail::isContainedTearingStore },
     { .rule = StrategyRule::TearingStore,
       .strategy = BoundsStrategy::Explicit,
       .holds = &detail::isTearingStore },

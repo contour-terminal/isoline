@@ -55,6 +55,15 @@
 // guard; and a guard-page guard whose bytes a dominating checkMemory of the same memory and index covered
 // (guardCovers(); a store that may tear keeps one) takes that check's pointer, through guardAddress when its
 // offset is further on, as a covered checkMemory does.
+// A store that may tear keeps its explicit check under guard pages, so that a store past the end traps
+// before it writes any byte; where the layout contains every address the store can form (runtime::
+// StrategyRule::ContainedTearingStore: Wasmtime parity, never a capped reservation), that check is
+// checkMemoryContained, which compares and traps but selects nothing (PointerClamp::WithinReservation): the
+// select stops a misspeculated load from reading what the guest may not, and the reservation already does.
+// Bounds-check elimination lets a check prove only guards whose clamp it gives: one that needs no select
+// proves only guards that need none either (needsNoSelect()). Its covered accesses are of the same memory and
+// index and end no further, so the layout contains them by the same proof, and a load that takes its pointer
+// (an unguardedAddress it covered) is as safe under misspeculation as its own unguarded pointer was.
 // A guard of the very offset a dominating one of the same memory and index took, checkMemoryIndex,
 // clampAddress or unguardedAddress alike, is that guard's pointer: the same address and the same select, so
 // the access takes it and the guard is removed.
@@ -123,6 +132,22 @@ enum class IndexSelect : uint8_t
     Dominating,
 };
 
+/// Whether a guard's pointer needs a select under SpectreGuard::Enabled: what keeps an access that runs
+/// ahead of a mispredicted trap branch from reaching memory the guest may not read.
+enum class PointerClamp : uint8_t
+{
+    /// It does: its own select, its dominating guard's (clampAddress), or its root check's, which
+    /// guardAddress keeps (0 stays 0), and so needs none where that root needs none (needsNoSelect()).
+    Selected,
+    /// It does not: every address it can form lies within its memory's declared minimum (inBoundsAddress).
+    WithinMinimum,
+    /// It does not: every address it can form, a 32-bit index plus an offset and size within the guard, lies
+    /// within the layout's reservation and guard, which hold nothing but the memory and inaccessible pages
+    /// (unguardedAddress; checkMemoryContained, which still compares and traps). The verifier holds such a
+    /// guard to what a layout can contain, as it holds a guard-page guard (checkFaultingGuard()).
+    WithinReservation,
+};
+
 /// The operand of an IndexSelect::Dominating guard that names the dominating guard whose index it takes.
 inline constexpr auto DominatingGuardOperand = uint8_t { 2 };
 
@@ -144,7 +169,18 @@ struct GuardRow
     FaultMode faultMode = FaultMode::CannotFault;
     /// Where its index's select is, for a guard-page guard.
     IndexSelect select = IndexSelect::None;
+    /// Whether its pointer needs a select under SpectreGuard::Enabled.
+    PointerClamp clamp = PointerClamp::Selected;
 };
+
+/// Whether @p row's pointer needs no select under SpectreGuard::Enabled: its clamp is WithinMinimum or
+/// WithinReservation, so its lowering selects nothing, and a guardAddress of it keeps nothing.
+/// @param row The guard's row.
+/// @return Whether it needs none.
+[[nodiscard]] constexpr bool needsNoSelect(GuardRow const& row) noexcept
+{
+    return row.clamp != PointerClamp::Selected;
+}
 
 /// GuardRow::baseOperand of a guard that takes no memory base.
 inline constexpr auto NoBaseOperand = uint8_t { 0xFF };
@@ -176,7 +212,8 @@ inline constexpr auto GuardTable = std::to_array<GuardRow>({
       .overflow = EndOverflow::Impossible,
       .subject = GuardSubject::None,
       .serves = Operation::CheckMemory,
-      .baseOperand = 0 },
+      .baseOperand = 0,
+      .clamp = PointerClamp::WithinMinimum },
     { .operation = Operation::CheckMemoryIndex,
       .indexOperand = 0,
       .bound = GuardBound::MemoryBytes,
@@ -202,7 +239,19 @@ inline constexpr auto GuardTable = std::to_array<GuardRow>({
       .subject = GuardSubject::None,
       .serves = Operation::CheckMemory,
       .baseOperand = 1,
-      .faultMode = FaultMode::MayFault },
+      .faultMode = FaultMode::MayFault,
+      .clamp = PointerClamp::WithinReservation },
+    // checkMemory's compare and trap without its select (runtime::BoundsStrategy::Contained): the layout's
+    // reservation and guard contain every address it can form, an i32 index plus an offset and size within
+    // the guard. It is checked whole, so its access never faults.
+    { .operation = Operation::CheckMemoryContained,
+      .indexOperand = 0,
+      .bound = GuardBound::MemoryBytes,
+      .overflow = EndOverflow::Impossible,
+      .subject = GuardSubject::None,
+      .serves = Operation::CheckMemory,
+      .baseOperand = 1,
+      .clamp = PointerClamp::WithinReservation },
     { .operation = Operation::CheckTable,
       .indexOperand = 0,
       .bound = GuardBound::TableSize,
@@ -258,6 +307,10 @@ inline constexpr auto StrategyGuardTable = std::to_array<StrategyGuardRow>({
       .operation = Operation::UnguardedAddress,
       .operands = StrategyOperands::IndexBase,
       .elimination = StrategyElimination::MinimumOnly },
+    { .strategy = runtime::BoundsStrategy::Contained,
+      .operation = Operation::CheckMemoryContained,
+      .operands = StrategyOperands::IndexBaseBound,
+      .elimination = StrategyElimination::CoveredBytes },
 });
 
 static_assert(

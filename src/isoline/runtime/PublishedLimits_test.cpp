@@ -328,11 +328,12 @@ constexpr auto StrategyRuleNames = EnumNames<runtime::LastStrategyRule> { { "Exp
                                                                             "Memory64",
                                                                             "CustomPageSize",
                                                                             "BeyondTheGuard",
+                                                                            "ContainedTearingStore",
                                                                             "TearingStore",
                                                                             "WholeIndexRange",
                                                                             "FoldedOffset" } };
 constexpr auto BoundsStrategyNames =
-    EnumNames<runtime::LastBoundsStrategy> { { "Explicit", "IndexOnly", "Elided" } };
+    EnumNames<runtime::LastBoundsStrategy> { { "Explicit", "IndexOnly", "Elided", "Contained" } };
 constexpr auto MemoryRelianceNames =
     EnumNames<runtime::LastMemoryReliance> { { "nothing", "the guard", "the guard and the reach" } };
 constexpr auto FaultKindNames =

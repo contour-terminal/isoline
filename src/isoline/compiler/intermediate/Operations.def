@@ -195,12 +195,17 @@ ISOLINE_OPERATION(CanonicalizeNan, "canonicalize_nan", Float, SameAsOperand0, Pu
 // + offset, checked nowhere: the layout's reservation and guard hold every index (Elided), or a dominating
 // checkMemoryIndex did under SpectreGuard::Disabled. An access through any of the three may fault
 // (GuardTable's FaultMode column), so no pass removes it or moves it past another effect.
+// checkMemoryContained(index, base, bound) is checkMemory without its select (runtime::BoundsStrategy::
+// Contained): it compares and traps as checkMemory does, but the layout's reservation and guard contain every
+// address it can form, so a misspeculated access through it reaches nothing outside them (GuardTable's
+// clamp column). A store that may tear takes it where the layout proves that; it never faults.
 ISOLINE_OPERATION(CheckMemory, "check_memory", CheckMemory, Pointer, MayTrap, MemoryAccess)
 ISOLINE_OPERATION(GuardAddress, "guard_address", Pointer, Pointer, Pure, Offset)
 ISOLINE_OPERATION(InBoundsAddress, "in_bounds_address", Base, Pointer, Pure, MemoryAccess)
 ISOLINE_OPERATION(CheckMemoryIndex, "check_memory_index", CheckMemory, Pointer, MayTrap, MemoryAccess)
 ISOLINE_OPERATION(ClampAddress, "clamp_address", IndexBaseGuard, Pointer, Pure, MemoryAccess)
 ISOLINE_OPERATION(UnguardedAddress, "unguarded_address", IndexBase, Pointer, Pure, MemoryAccess)
+ISOLINE_OPERATION(CheckMemoryContained, "check_memory_contained", CheckMemory, Pointer, MayTrap, MemoryAccess)
 ISOLINE_OPERATION(Load, "load", Pointer, FromImmediate, ReadsMemory, Load)
 ISOLINE_OPERATION(Store, "store", Store, None, WritesMemory, StoreAccess)
 ISOLINE_OPERATION(MemoryBase, "memory_base", None, Pointer, ReadsContext, Memory)

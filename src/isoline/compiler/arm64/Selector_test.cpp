@@ -759,6 +759,14 @@ std::vector<Example> memoryExamples()
                                                                      .guardBytes = uint64_t { 32 } << 20 };
     result.push_back({ "guard pages, the index checked", {}, capped, Dominated });
     result.push_back({ "guard pages, nothing checked", {}, whole, Dominated });
+    // A store that may tear (arm64's, runtime::StoreFaultAtomicity::MayTear) keeps its check; where the
+    // reservation contains every address it can form, the check selects nothing (checkMemoryContained).
+    auto tearing = whole;
+    tearing.translation.storeAtomicity = isoline::runtime::StoreFaultAtomicity::MayTear;
+    result.push_back({ "guard pages, a contained store check",
+                       {},
+                       tearing,
+                       R"((module (memory 1) (func (param i32) (i32.store (local.get 0) (i32.const 1)))))" });
     result.push_back({ "every access", {}, {}, EveryAccess });
     result.push_back({ "accesses at offset 0, unclamped", {}, unclamped, AtOffsetZero });
     result.push_back(

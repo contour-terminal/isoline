@@ -30,6 +30,9 @@
 // compares no end. A checkMemory proves the guard-page guard whose bytes it covered, as it proves a
 // checkMemory: where a store that may tear kept its explicit check (runtime::StoreFaultAtomicity), the
 // accesses it dominates take its pointer rather than their own, so that store forwarding sees one address.
+// Where that check is checkMemoryContained, which selects nothing, it proves only the guards that need no
+// select either (intermediate::PointerClamp): an unguardedAddress or another contained check, never a
+// checkMemory or a checkMemoryIndex, whose select it could not stand in for.
 //
 // Rule (b)'s "no motion between" is intermediate/MemoryStretches.hpp's numbering, which the verifier holds
 // every use of a guarded pointer to as well: the dominator-tree walk keeps, per index value, every check of
@@ -82,14 +85,29 @@ namespace
     {
         uint64_t memory = 0;        ///< Its memory.
         Stretch stretch = 0;        ///< The stretch it was made in.
-        ValueId address {};         ///< The address it returned, its select applied.
+        ValueId address {};         ///< The address it returned, its select applied, if it has one.
         uint64_t offset = 0;        ///< Its static offset.
         uint64_t size = 0;          ///< Its width.
         uint32_t next = Unnumbered; ///< The fact of the same index it shadows; Unnumbered if none.
-        /// The check it is: checkMemory (bytes covered), checkMemoryIndex (the index below the bound, a
-        /// proved one's clampAddress included) or unguardedAddress (no proof; only its address is shared).
+        /// The check it is: checkMemory (bytes covered; checkMemoryContained's too), checkMemoryIndex (the
+        /// index below the bound, a proved one's clampAddress included) or unguardedAddress (no proof; only
+        /// its address is shared).
         Operation check = Operation::CheckMemory;
+        /// Whether its address carries a select: a checkMemoryContained's does not, so it proves only guards
+        /// that need none (provesClampOf()).
+        intermediate::PointerClamp clamp = intermediate::PointerClamp::Selected;
     };
+
+    /// Whether a fact whose address carries @p factClamp may stand in for a guard of @p guardClamp: a fact
+    /// with a select stands in for any guard, one without only for a guard that needs none either. The
+    /// guard's address then lies within the same memory, index and end as the fact's, which the layout or
+    /// the minimum contains by the same proof (intermediate/Guards.hpp).
+    [[nodiscard]] constexpr bool provesClampOf(intermediate::PointerClamp factClamp,
+                                               intermediate::PointerClamp guardClamp) noexcept
+    {
+        return factClamp == intermediate::PointerClamp::Selected
+               || guardClamp != intermediate::PointerClamp::Selected;
+    }
 
     /// What a block's walk changed, to undo when its subtree is done.
     struct Undo
@@ -227,6 +245,8 @@ namespace
             auto const offset = immediates[1];
             auto const size = immediates[2];
             auto const address = _function.operands(instruction.results)[0];
+            // checkMemory's or checkMemoryContained's, read before a rewrite moves the instruction on.
+            auto const clamp = intermediate::guardRowOf(instruction.operation)->clamp;
             if (auto const effective = provedByMinimum(checked, memory, offset, size))
             {
                 rewrite(index,
@@ -247,7 +267,8 @@ namespace
                           .stretch = stretch,
                           .address = address,
                           .offset = offset,
-                          .size = size });
+                          .size = size,
+                          .clamp = clamp });
         }
 
         /// Rule (a), else rule (b), to the checkMemoryIndex at @p index, made in @p stretch; records it as a
@@ -314,7 +335,8 @@ namespace
         /// same offset, else moved on by guardAddress, and the check's select is the clamp. A guard-page
         /// guard is covered where a store that may tear kept its explicit check
         /// (runtime::StoreFaultAtomicity): its access then no longer faults, and one pointer for the store
-        /// and the accesses after it is what lets store forwarding see them.
+        /// and the accesses after it is what lets store forwarding see them. A check without a select
+        /// (checkMemoryContained) covers only guards that need none (provesClampOf()).
         /// @return Whether it did.
         bool takeCoveringCheck(uint32_t index, Stretch stretch)
         {
@@ -324,7 +346,8 @@ namespace
                                                  immediates[0],
                                                  stretch,
                                                  immediates[1],
-                                                 immediates[2]);
+                                                 immediates[2],
+                                                 intermediate::guardRowOf(instruction.operation)->clamp);
             if (!covering)
                 return false;
             auto const& [fact, delta] = *covering;
@@ -415,12 +438,16 @@ namespace
         }
 
         /// A checkMemory fact of @p checked for @p memory in @p stretch that covers the access of @p offset
-        /// and
-        /// @p size, the newest among the first FactsReadPerIndex, and how far into its address the access
-        /// lies; the facts of a stretch are always the newest, so the first of another stretch ends the
-        /// search.
+        /// and @p size and gives a guard of @p clamp what it needs (provesClampOf()), the newest among the
+        /// first FactsReadPerIndex, and how far into its address the access lies; the facts of a stretch are
+        /// always the newest, so the first of another stretch ends the search.
         [[nodiscard]] std::optional<std::pair<Fact, uint64_t>> coveringFactOf(
-            ValueId checked, uint64_t memory, Stretch stretch, uint64_t offset, uint64_t size) const noexcept
+            ValueId checked,
+            uint64_t memory,
+            Stretch stretch,
+            uint64_t offset,
+            uint64_t size,
+            intermediate::PointerClamp clamp) const noexcept
         {
             auto position = _heads[std::to_underlying(checked)];
             for ([[maybe_unused]] auto const read: std::views::iota(0U, FactsReadPerIndex))
@@ -428,7 +455,8 @@ namespace
                 if (position == Unnumbered || _facts[position].stretch != stretch)
                     return std::nullopt;
                 auto const& fact = _facts[position];
-                if (fact.memory == memory && fact.check == Operation::CheckMemory)
+                if (fact.memory == memory && fact.check == Operation::CheckMemory
+                    && provesClampOf(fact.clamp, clamp))
                     if (auto const delta = intermediate::guardCovers(fact.offset, fact.size, offset, size))
                         return std::pair { fact, *delta };
                 position = fact.next;
@@ -518,8 +546,9 @@ namespace
         CancellationPoll _cancellation;
     };
 
-    /// Whether an instruction keeps a window of checks open (widening, above): one that checks, or only
-    /// computes, loads or reads the context.
+    /// Whether an instruction keeps a window of checks open (widening, above): a checkMemory, or one that
+    /// only computes, loads or reads the context. A checkMemoryContained closes it: widened, its bytes
+    /// might pass what the layout contains, and its access is a store, which closes the window anyway.
     [[nodiscard]] constexpr bool keepsWindowOpen(Operation operation) noexcept
     {
         if (operation == Operation::CheckMemory)

@@ -128,6 +128,22 @@ offset a dominating guard took shares that guard's pointer, which lets store for
 (`BoundsChecks.guardPageAccessesOfOneOffsetShareTheirAddress`).
 An index check closes a window of explicit checks.
 
+**Contained store checks (arm64, P6 Task 16).** A store wider than a byte keeps its explicit check on arm64,
+whose straddling stores may tear, so that a store past the end never modifies memory. Under a layout that
+contains every address it can form (`StrategyRule::ContainedTearingStore`, decided from the layout row: it
+holds for Wasmtime parity, not for a capped reservation) the check is `checkMemoryContained`: `cmp xEnd,
+xBound; b.hi trap` and the pointer, with **no `csel` and no `csdb`** (`intermediate::PointerClamp::
+WithinReservation`; `Arm64GuardMode.aContainedStoreCheckSelectsNothing`). At offset 0 the store then reads
+`[xBase, wIndex, uxtw]` itself. Bounds-check elimination lets an unclamped check prove only guards that need
+no select either (`BoundsChecks.aCheckWithoutASelectProvesOnlyWhatNeedsNone`): a load it covers takes its
+pointer in place of its own `unguardedAddress`, same memory, same index and an end no further, so the
+reservation and its guard contain the load by the very proof that elided its guard, and a `guardAddress` of
+the pointer keeps no select either (`Arm64GuardMode.loadsServedByAContainedStoreCheckStayUnclamped`;
+`BoundsChecks.aContainedStoreCheckServesItsLoadsSafely` runs them mispredicted on every edge index). A
+capped layout keeps the store's clamp, as its loads keep their index clamp. x86-64 emits no store check
+under guard pages at all (its stores fault before they write), so the two targets agree: no clamp on a
+store the layout contains.
+
 **Fault sites.** Every access left to the guard (`FaultMode::MayFault`) records a `FaultSite` (20 bytes: the
 code offset of the instruction carrying the memory operand, the memory, the trap, and where the step
 countdown is at that instruction). **The countdown stays in a register:** translation names the live

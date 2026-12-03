@@ -235,6 +235,7 @@ ISOLINE_ARM64_SELECTION(InBoundsAddress,    InBoundsAddress,   Any,             
 ISOLINE_ARM64_SELECTION(CheckMemoryIndex,   CheckMemoryIndex,  Any,                    Baseline, 0,  special(GuardPageAddress))
 ISOLINE_ARM64_SELECTION(ClampAddress,       ClampAddress,      Any,                    Baseline, 0,  special(GuardPageAddress))
 ISOLINE_ARM64_SELECTION(UnguardedAddress,   UnguardedAddress,  Any,                    Baseline, 0,  special(GuardPageAddress))
+ISOLINE_ARM64_SELECTION(CheckMemoryContained, CheckMemoryContained, Any,               Baseline, 5,  special(CheckMemory))
 ISOLINE_ARM64_SELECTION(LoadGuardPage,      Load,              GuardPageAccess,        Baseline, 1,  access(Load, AccessAddress::GuardPage))
 ISOLINE_ARM64_SELECTION(LoadRegisterOffset, Load,              RegisterOffsetAccess,   Baseline, 1,  access(Load, AccessAddress::RegisterOffset))
 ISOLINE_ARM64_SELECTION(Load,               Load,              Any,                    Baseline, 1,  access(Load, AccessAddress::Unscaled))

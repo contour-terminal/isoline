@@ -261,6 +261,14 @@ std::vector<Example> examples()
         Example { .name = "an access under Wasmtime's layout",
                   .module = moduleOf(i32, i32, code({ localGet(2), memoryAccess(0x28, 0, 8), { 0x1A } })),
                   .options = parity });
+    // x86-64's straddling stores never tear, so its translation emits no checkMemoryContained; the row
+    // exists for the operation's sake and is reached here by translating as for a target whose stores may.
+    auto tearing = parity;
+    tearing.translation.storeAtomicity = isoline::runtime::StoreFaultAtomicity::MayTear;
+    result.push_back(
+        Example { .name = "a contained store check",
+                  .module = moduleOf(i32, i32, code({ localGet(2), i32Const(7), memoryAccess(0x36, 0, 0) })),
+                  .options = tearing });
     // A loop's back edge polls its countdown; a Deterministic f32.add is canonicalized; memory 1's base and
     // bound come through the instance's views; an imported function is called through its dispatch row; and
     // an instruction a pass removed (left in place) selects nothing.

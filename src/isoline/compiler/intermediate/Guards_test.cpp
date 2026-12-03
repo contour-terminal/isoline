@@ -240,3 +240,35 @@ TEST_CASE("Guards.onlyTheGuardPageGuardsMayFault")
         CHECK((row.faultingRoot == FaultingRoot::Admitted)
               == (row.operation == Operation::Load || row.operation == Operation::Store));
 }
+
+TEST_CASE("Guards.onlyContainedGuardsNeedNoSelect")
+{
+    // A guard needs no select only where nothing the guest chooses can take its address outside what it may
+    // read: inBoundsAddress (the declared minimum), and unguardedAddress and checkMemoryContained (the
+    // layout's reservation and guard). checkMemoryContained is checkMemory's compare and trap without the
+    // select: it never faults, and serves checkMemory's uses.
+    using isoline::compiler::FaultMode;
+    using isoline::compiler::intermediate::GuardTable;
+    using isoline::compiler::intermediate::needsNoSelect;
+    using isoline::compiler::intermediate::Operation;
+    using isoline::compiler::intermediate::PointerClamp;
+    for (auto const& row: GuardTable)
+    {
+        CAPTURE(isoline::compiler::intermediate::nameOf(row.operation));
+        auto const withinReservation =
+            row.operation == Operation::UnguardedAddress || row.operation == Operation::CheckMemoryContained;
+        CHECK((row.clamp == PointerClamp::WithinReservation) == withinReservation);
+        CHECK((row.clamp == PointerClamp::WithinMinimum) == (row.operation == Operation::InBoundsAddress));
+        CHECK(needsNoSelect(row) == (row.clamp != PointerClamp::Selected));
+    }
+    auto const contained = isoline::compiler::intermediate::guardRowOf(Operation::CheckMemoryContained);
+    auto const check = isoline::compiler::intermediate::guardRowOf(Operation::CheckMemory);
+    REQUIRE(contained.has_value());
+    REQUIRE(check.has_value());
+    CHECK(contained->bound == check->bound);
+    CHECK(contained->serves == Operation::CheckMemory);
+    CHECK(contained->faultMode == FaultMode::CannotFault);
+    CHECK(isoline::compiler::intermediate::strategyGuardRowOf(isoline::runtime::BoundsStrategy::Contained)
+              .operation
+          == Operation::CheckMemoryContained);
+}
