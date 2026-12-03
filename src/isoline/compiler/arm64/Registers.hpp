@@ -32,6 +32,7 @@
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
+#include <isoline/compiler/machine/RegisterRoles.hpp>
 #include <isoline/compiler/machine/Registers.hpp>
 
 namespace isoline::compiler::arm64
@@ -304,6 +305,20 @@ inline constexpr auto GeneralRegisterTable = std::to_array<RegisterRow>({
 /// The pinned registers, by their role's row: what generated code and P7's fault handler read them as.
 inline constexpr auto ExecutionStateRegister = registerWithRole(RegisterRole::ExecutionState);
 inline constexpr auto InstanceContextRegister = registerWithRole(RegisterRole::InstanceContext); ///< x27.
+
+/// The registers arm64's generated code pins, as the fault handler reads them (TargetRow::registerRoles):
+/// GeneralRegisterTable's ExecutionState, InstanceContext and FramePointer rows (x28, x27, x29).
+inline constexpr auto Arm64RegisterRoles = machine::RegisterRoles {
+    .executionState = std::to_underlying(ExecutionStateRegister),
+    .instanceContext = std::to_underlying(InstanceContextRegister),
+    .framePointer = std::to_underlying(registerWithRole(RegisterRole::FramePointer)),
+};
+
+static_assert(Arm64RegisterRoles
+                  == machine::RegisterRoles { .executionState = 28,
+                                              .instanceContext = 27,
+                                              .framePointer = 29 },
+              "arm64 pins x28 (ExecutionState*), x27 (InstanceContext*) and x29 (the frame pointer)");
 
 /// The scratch registers (IP0, IP1), in their rows' order: an address or value an encode-time sequence
 /// forms, live within that sequence only.

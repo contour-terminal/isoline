@@ -55,6 +55,11 @@ TEST_CASE("TargetTable.oneRowPerArchitecture")
     CHECK(rows.front().registerRoles
           == isoline::compiler::machine::RegisterRoles {
               .executionState = 15, .instanceContext = 14, .framePointer = 5 });
+    // arm64's: x28, x27, x29.
+    REQUIRE(targetRowOf(Architecture::Arm64) != nullptr);
+    CHECK(targetRowOf(Architecture::Arm64)->registerRoles
+          == isoline::compiler::machine::RegisterRoles {
+              .executionState = 28, .instanceContext = 27, .framePointer = 29 });
     for (auto const index: std::views::iota(std::size_t { 1 }, rows.size()))
         CHECK(rows[index - 1].architecture < rows[index].architecture);
     for (auto const& row: rows)

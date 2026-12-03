@@ -40,6 +40,7 @@ namespace
           // No guard-page sequences yet (P6 Task 16 adds them and flips this row).
           .guardPages = GuardPageOffer::Withheld,
           .frameRule = arm64::FrameRuleRow,
+          .registerRoles = arm64::Arm64RegisterRoles,
           .create = [](TargetDescription const& description) -> TargetOutcome {
               return arm64::Arm64Target::create(description).transform([](arm64::Arm64Target target) {
                   return std::unique_ptr<ITarget const> { std::make_unique<arm64::Arm64Target>(
