@@ -28,7 +28,7 @@ struct Lease
 /// The executor owns the countdown, the steps left (StoreLimits::maxSteps minus the steps taken): it
 /// takes it from reload() once its invocation is open, passes it to every poll(), and writes it back
 /// with commit() before anything that may poll through the store (a host call, a nested invocation,
-/// Store::addException(), whose sweep polls at PollSite::Sweep), then takes it again from reload().
+/// Store::addException(), whose collection polls at PollSite::Collection), then takes it again from reload().
 /// It commits once more before its invocation ends, on every path out: a return, a trap, and an
 /// exception that escapes, so that Store::used(Limit::Steps) counts every step the guest took.
 ///

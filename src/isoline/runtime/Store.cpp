@@ -20,7 +20,10 @@
 
 #include <isoline/binary/TypeCanon.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/garbagecollection/CollectionPoll.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/garbagecollection/Heap.hpp>
+#include <isoline/garbagecollection/Roots.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/runtime/Abrupt.hpp>
@@ -31,6 +34,7 @@
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/ValueCheck.hpp>
+#include <isoline/validate/Subtyping.hpp>
 
 namespace isoline::runtime
 {
@@ -187,6 +191,25 @@ namespace
     {
         return TableView { .data = elements.data(), .size = elements.size() };
     }
+
+    /// @p memory, which StoreServices::heapMemory must name: a store has a heap whatever its collector.
+    [[nodiscard]] garbagecollection::IHeapMemory& requireHeapMemory(
+        garbagecollection::IHeapMemory* memory) noexcept
+    {
+        ISOLINE_PRECONDITION(memory != nullptr);
+        return *memory;
+    }
+
+    /// What builds a store's collector (StoreServices::collector).
+    using CollectorFactory = std::unique_ptr<garbagecollection::ICollector> (*)();
+
+    /// @p factory, which StoreServices::collector must name: a store has a collector, if only the null one.
+    [[nodiscard]] CollectorFactory requireCollectorFactory(CollectorFactory factory) noexcept
+    {
+        ISOLINE_PRECONDITION(factory != nullptr);
+        return factory;
+    }
+
 } // namespace
 
 MemoryInstance::MemoryInstance(binary::MemoryType type, std::unique_ptr<ILinearMemory> memory):
@@ -243,13 +266,28 @@ Store::Store(StoreLimits limits, StoreServices services):
     _interrupter { std::make_shared<Interrupter>() },
     _interrupt { _interrupter.get() },
     _limits { limits },
+    _heap { requireHeapMemory(services.heapMemory), checkedGcHeapBytes() },
+    _collector { requireCollectorFactory(services.collector)() },
     _growthRecord {},
     _dispatchRows { services.dispatchRows }
 {
     Require(_roundingMode != nullptr);
-    // Both halves of the heap are addressed by u32 offsets, and a host root's slot index has 20 bits (D9).
-    Require(_limits.maxGcHeapBytes <= garbagecollection::MaxHeapBytes);
+    Require(_collector != nullptr);
+    // A host root's slot index has 20 bits (D9).
     Require(_limits.maxHostRoots <= MaxHostRoots);
+}
+
+uint64_t Store::checkedGcHeapBytes() const noexcept
+{
+    // Both halves of the heap are addressed by u32 offsets: checked here, before _heap is built of it.
+    ISOLINE_PRECONDITION(_limits.maxGcHeapBytes <= garbagecollection::MaxHeapBytes);
+    return _limits.maxGcHeapBytes;
+}
+
+garbagecollection::ObjectLayout const& Store::StoreLayouts::layoutOf(uint32_t typeId) const noexcept
+{
+    ISOLINE_PRECONDITION(typeId < _store->_layouts.size() && _store->_layouts[typeId] != nullptr);
+    return *_store->_layouts[typeId];
 }
 
 std::expected<TypeId, LimitExceeded> Store::internRecursionGroup(std::span<binary::SubType const> group)
@@ -278,6 +316,15 @@ std::expected<TypeId, LimitExceeded> Store::internRecursionGroup(std::span<binar
     // Whatever may throw runs before the store changes, or is undone: _types and _displays stay one
     // entry per TypeId, and _groups holds a group only with its types.
     auto types = binary::resolveGroupForm(group, next);
+    auto layouts = std::vector<std::optional<garbagecollection::ObjectLayout>> {};
+    layouts.reserve(types.size());
+    for (auto const& type: types)
+    {
+        if (std::holds_alternative<binary::FuncType>(type.composite))
+            layouts.emplace_back();
+        else
+            layouts.emplace_back(garbagecollection::layoutOf(type.composite));
+    }
     auto displays = std::vector<TypeDisplay> {};
     displays.reserve(types.size());
     for (auto const [position, type]: core::views::enumerate(types))
@@ -286,10 +333,14 @@ std::expected<TypeId, LimitExceeded> Store::internRecursionGroup(std::span<binar
     // copy every pointer on every intern.
     if (_types.capacity() - _types.size() < types.size())
         _types.reserve(std::max(_types.size() + types.size(), 2 * _types.capacity()));
-    auto const entry = _groups
-                           .emplace(std::vector(group.begin(), group.end()),
-                                    InternedGroup { .first = next, .types = std::move(types) })
-                           .first;
+    if (_layouts.capacity() - _layouts.size() < types.size())
+        _layouts.reserve(std::max(_layouts.size() + types.size(), 2 * _layouts.capacity()));
+    auto const entry =
+        _groups
+            .emplace(
+                std::vector(group.begin(), group.end()),
+                InternedGroup { .first = next, .types = std::move(types), .layouts = std::move(layouts) })
+            .first;
     try
     {
         for (auto& display: displays)
@@ -304,6 +355,8 @@ std::expected<TypeId, LimitExceeded> Store::internRecursionGroup(std::span<binar
     // Reserved above: these cannot fail.
     for (auto const& type: entry->second.types)
         _types.push_back(&type);
+    for (auto const& layout: entry->second.layouts)
+        _layouts.push_back(layout ? &*layout : nullptr);
     _typeUnits += units;
     return next;
 }
@@ -575,19 +628,26 @@ std::expected<TagAddr, LimitExceeded> Store::addTag(TypeId typeId)
 std::expected<ExnAddr, Trap> Store::addException(TagAddr tag, std::vector<Value> payload)
 {
     requireUnobserved();
+    // Every entry completes a paused collection first (D7): a guest's throw, or a host's, never meets one.
+    Require(!isCollectionPaused());
     Require(tag < _tags.size());
     // A host may allocate one, so its payload is checked as host results are, references included:
     // what a handler pushes is read by the tag's params, and no forged funcref or exnref may enter.
     Require(checkValues(*this, payload, type(_tags[tag].typeId).params).has_value());
     // A host's null enters as its hierarchy's bottom, as every engine stores it.
     normalizeNulls(payload, StoreKinds { this });
+    // A throw is a safepoint (D5): a stress collector collects at every one, the payload rooted.
+    if (auto const stressed = stressSafepoint(payload); !stressed)
+        return std::unexpected { stressed.error() };
     if (!exceptionFits(payload.size()))
     {
         // A host function's locals are no roots: under one, the caps hold as they are.
         if (_hostCalls == 0)
         {
-            if (auto const swept = sweepExceptions(payload); !swept)
-                return std::unexpected { swept.error() };
+            if (auto const collected =
+                    collectWith(garbagecollection::CollectionCause::ExceptionArenaFull, payload, 0);
+                !collected)
+                return std::unexpected { collected.error() };
         }
         if (!exceptionFits(payload.size()))
             return trap(TrapCode::ExceptionLimitExceeded);
@@ -613,7 +673,9 @@ void Store::markEscaped(Value const& value) noexcept
     // Bookkeeping, not storage: it flips an exception's slot, allocating and moving nothing, so a poll
     // observer's reads (api::Store::globalValue(), tableGet()) may reach it. Not through exceptionOf():
     // GCC builds its optional in memory field by field and reads it back whole, a load no store forwards
-    // to, a stall of every result of every call.
+    // to, a stall of every result of every call. A paused collection is completed first by whoever calls
+    // it (D7), so that what it escapes is a root the collection has seen settled.
+    ISOLINE_PRECONDITION(!isCollectionPaused());
     if (auto const* reference = std::get_if<Ref>(&value);
         reference && reference->kind == RefKind::Exn && isLiveException(reference->address))
         _exceptions[reference->address].slot = ExceptionSlot::Escaped;
@@ -630,138 +692,251 @@ bool Store::exceptionFits(std::size_t payloadSize) const noexcept
            && payloadSize <= _limits.maxExceptionValues - _exceptionValues;
 }
 
-std::expected<void, Trap> Store::sweepExceptions(std::span<Value const> pending)
+/// One collection's view of the store (garbagecollection::CollectionContext): the exception arena, the
+/// store's roots, the registered sources, the pending values and the poll, built on the stack for one
+/// collection or one resumed slice of it.
+class Store::Collection
+{
+  public:
+    /// The collection of @p store, with @p pending as the allocation's roots.
+    /// @param store The store; it outlives the collection.
+    /// @param pending The values being allocated, rewritten in place.
+    /// @param pendingBytes The bytes of the allocation that collects; 0 when none does.
+    Collection(Store& store, std::span<Value> pending, uint64_t pendingBytes) noexcept:
+        _exceptions { store },
+        _storeRoots { store },
+        _pending { pending },
+        _poll { store },
+        _context { .heap = store._heap,
+                   .layouts = store._objectLayouts,
+                   .exceptions = _exceptions,
+                   .roots = { .store = _storeRoots,
+                              .registrations = store._rootSources,
+                              .host = _host,
+                              .pending = _pending },
+                   .poll = _poll,
+                   .pendingBytes = pendingBytes }
+    {
+    }
+
+    Collection(Collection const&) = delete;
+    Collection(Collection&&) = delete;
+    Collection& operator=(Collection const&) = delete;
+    Collection& operator=(Collection&&) = delete;
+    ~Collection() = default;
+
+    /// What the collector works on.
+    [[nodiscard]] garbagecollection::CollectionContext& context() noexcept { return _context; }
+
+    /// What a collector's outcome means to the store: a stop is the trap of the poll that stopped it, a
+    /// refused reservation nothing (no room to copy into: nothing moved, nothing reclaimed).
+    /// @param outcome The collector's outcome.
+    /// @return Nothing, or the poll's trap.
+    [[nodiscard]] std::expected<void, Trap> outcome(
+        std::expected<void, garbagecollection::CollectionStop> const& outcome) const noexcept
+    {
+        if (outcome || outcome.error() == garbagecollection::CollectionStop::ReservationRefused)
+            return {};
+        return std::unexpected { _poll.trap() };
+    }
+
+  private:
+    /// The exception arena as a collection reaches it (D8): marks per slot, escaped exceptions as roots.
+    class ExceptionSpace final: public garbagecollection::IExceptionSpace
+    {
+      public:
+        explicit ExceptionSpace(Store& store) noexcept: _store { &store } {}
+
+        [[nodiscard]] garbagecollection::ExceptionReach reach(uint32_t address) noexcept override
+        {
+            auto& marks = _store->_exceptionMarks;
+            ISOLINE_PRECONDITION(address < marks.size()
+                                 && _store->_exceptions[address].slot != ExceptionSlot::Free);
+            if (marks[address] != 0)
+                return garbagecollection::ExceptionReach::Again;
+            marks[address] = 1;
+            return garbagecollection::ExceptionReach::First;
+        }
+
+        [[nodiscard]] garbagecollection::RootWalk reachEscaped(
+            garbagecollection::RootVisitor& visitor) override
+        {
+            for (auto const address:
+                 std::views::iota(ExnAddr { 0 }, static_cast<ExnAddr>(_store->_exceptions.size())))
+            {
+                if (_store->_exceptions[address].slot == ExceptionSlot::Escaped
+                    && visitor.visitException(address) == garbagecollection::RootWalk::Stop)
+                    return garbagecollection::RootWalk::Stop;
+            }
+            return garbagecollection::RootWalk::Continue;
+        }
+
+        [[nodiscard]] garbagecollection::RootWalk visitPayload(
+            uint32_t address, garbagecollection::RootVisitor& visitor) override
+        {
+            return visitor.visitCells(garbagecollection::RootEncoding::ValueCell,
+                                      std::span { _store->_exceptions[address].instance.payload });
+        }
+
+        void reclaimUnreached() noexcept override
+        {
+            // Lists every Free slot highest first, so that allocations reuse the lowest address first. The
+            // reservation comes first: past it, nothing may fail and lose a slot.
+            auto& store = *_store;
+            store._freeExceptions.reserve(store._exceptions.size());
+            store._freeExceptions.clear();
+            for (auto const address:
+                 std::views::iota(ExnAddr { 0 }, static_cast<ExnAddr>(store._exceptions.size()))
+                     | std::views::reverse)
+            {
+                auto& entry = store._exceptions[address];
+                if (store._exceptionMarks[address] != 0)
+                    continue;
+                if (entry.slot != ExceptionSlot::Free)
+                {
+                    store._exceptionValues -= entry.instance.payload.size();
+                    entry = ExceptionEntry { .instance = {}, .slot = ExceptionSlot::Free };
+                }
+                store._freeExceptions.push_back(address);
+            }
+            forgetReached();
+        }
+
+        void forgetReached() noexcept override { std::ranges::fill(_store->_exceptionMarks, uint8_t { 0 }); }
+
+      private:
+        Store* _store;
+    };
+
+    /// The store's own roots (garbagecollection::RootCategory::Store), escaped exceptions aside: each global,
+    /// one root each; each slot of each table whose elements can refer to a GC object or an exception (the
+    /// any, extern and exn hierarchies; func's tables are skipped whole); each item of each element segment
+    /// not dropped.
+    class StoreRoots final: public garbagecollection::IRootSource
+    {
+      public:
+        explicit StoreRoots(Store& store) noexcept: _store { &store } {}
+
+        [[nodiscard]] garbagecollection::RootWalk visitRoots(garbagecollection::RootVisitor& visitor) override
+        {
+            using garbagecollection::RootEncoding;
+            using garbagecollection::RootWalk;
+            auto& store = *_store;
+            for (auto& global: store._globals)
+            {
+                auto const walk = global.type.type.kind == binary::ValueKind::Ref
+                                      ? visitor.visit(RootEncoding::RawValueCell, &global.cell)
+                                      : visitor.visitOpaque(1);
+                if (walk == RootWalk::Stop)
+                    return RootWalk::Stop;
+            }
+            auto const context = StoreTypeContext { store };
+            for (auto& table: store._tables)
+            {
+                if (validate::topOf(table.type.element.heap, context) != binary::AbstractHeapType::Func
+                    && visitor.visitCells(RootEncoding::RefCell, table.elements()) == RootWalk::Stop)
+                    return RootWalk::Stop;
+            }
+            // A dropped segment is nullopt; the kept ones are as long as their module's bytes, whatever their
+            // type, so each is visited.
+            for (auto& module: store._moduleInstances)
+            {
+                for (auto& kept: module.elements)
+                {
+                    if (kept
+                        && visitor.visitCells(RootEncoding::RefCell, std::span { *kept }) == RootWalk::Stop)
+                        return RootWalk::Stop;
+                }
+            }
+            return RootWalk::Continue;
+        }
+
+      private:
+        Store* _store;
+    };
+
+    /// The host's handles (garbagecollection::RootCategory::Host): none until Task 13 gives hosts handles, as
+    /// no collection runs under a host function until then.
+    class NoHostRoots final: public garbagecollection::IRootSource
+    {
+      public:
+        [[nodiscard]] garbagecollection::RootWalk visitRoots(
+            garbagecollection::RootVisitor& /*visitor*/) override
+        {
+            return garbagecollection::RootWalk::Continue;
+        }
+    };
+
+    /// Polls the store at PollSite::Collection, which charges no step, and keeps the trap a stopping poll
+    /// returned. Outside an invocation there is no budget to poll against: a host's collection runs unpolled.
+    class StorePoll final: public garbagecollection::ICollectionPoll
+    {
+      public:
+        explicit StorePoll(Store& store) noexcept: _store { &store } {}
+
+        [[nodiscard]] std::expected<void, garbagecollection::CollectionStop> poll() override
+        {
+            if (_store->_invocationDepth == 0 && !_store->isInvocationHeld())
+                return {};
+            auto polled = _store->poll(PollSite::Collection);
+            if (polled)
+                return {};
+            _trap = polled.error();
+            return std::unexpected { _trap.code == TrapCode::StepLimitExceeded
+                                         ? garbagecollection::CollectionStop::StepLimitExceeded
+                                         : garbagecollection::CollectionStop::Interrupted };
+        }
+
+        /// The trap of the poll that stopped the collection.
+        [[nodiscard]] Trap trap() const noexcept { return _trap; }
+
+      private:
+        Store* _store;
+        Trap _trap { TrapCode::Interrupted };
+    };
+
+    ExceptionSpace _exceptions;
+    StoreRoots _storeRoots;
+    NoHostRoots _host;
+    garbagecollection::ValueSpanRoots _pending;
+    StorePoll _poll;
+    garbagecollection::CollectionContext _context;
+};
+
+std::expected<void, Trap> Store::collectWith(garbagecollection::CollectionCause cause,
+                                             std::span<Value> pending,
+                                             uint64_t pendingBytes)
 {
     requireUnobserved();
-    using Swept = std::expected<void, Trap>;
-    auto& worklist = _exceptionWorklist;
-    worklist.clear();
-    // Every item it visits counts, and a poll precedes every SweepPollItems of them, the first
-    // included (PollSiteTable's Sweep row): in the order the row states, which every engine follows.
-    auto visited = uint64_t { 0 };
-    auto const visit = [&]() noexcept -> Swept {
-        if (visited++ % SweepPollItems != 0)
-            return {};
-        return poll(PollSite::Sweep);
-    };
-    auto const markValue = [&worklist](Value const& value) {
-        if (auto const address = exceptionOf(value))
-            worklist.push_back(*address);
-    };
-    auto const scan = [&](auto&& items, auto const& mark) -> Swept {
-        for (auto const& item: items)
-        {
-            if (auto const polled = visit(); !polled)
-                return polled;
-            mark(item);
-        }
-        return {};
-    };
-    auto const markReference = [&markValue](Ref const& reference) {
-        markValue(reference);
-    };
-    auto const markGlobal = [&markValue](GlobalInstance const& global) {
-        markValue(global.value());
-    };
-    auto const markSlot = [&worklist, this](ExnAddr address) {
-        if (_exceptions[address].slot == ExceptionSlot::Escaped)
-            worklist.push_back(address);
-    };
-    // Only exn's hierarchy holds exnrefs, and of it only exn itself anything but null: tables of other
-    // types are skipped whole, however large they grew.
-    auto const scanExnTables = [&]() -> Swept {
-        auto scanned = Swept {};
-        for (auto const& table: _tables)
-        {
-            if (table.type.element.heap.kind == binary::AbstractHeapType::Exn)
-                scanned = scanned.and_then([&] { return scan(table.elements(), markReference); });
-        }
-        return scanned;
-    };
-    // A segment of exnrefs has items of global.get only, and is dropped once used; the passive ones a
-    // module keeps are as long as its bytes, so they are scanned whatever their type. Loops, not a
-    // join of joins: GCC 14's release build reads the inner join iterator's optional as maybe
-    // uninitialized. Past a failed scan, and_then scans nothing more.
-    auto const scanKeptSegments = [&]() -> Swept {
-        auto scanned = Swept {};
-        for (auto const& module: _moduleInstances)
-        {
-            for (auto const& kept: module.elements)
-            {
-                if (kept)
-                    scanned = scanned.and_then([&] { return scan(*kept, markReference); });
-            }
-        }
-        return scanned;
-    };
-    _sweepRoots.ranges.clear();
-    _sweepRoots.opaqueItems = 0;
-    auto const* registration = _exceptionRoots;
-    while (registration != nullptr)
-    {
-        registration->_roots->appendExceptionRoots(_sweepRoots);
-        registration = registration->_next;
-    }
-    // The items the roots count rather than hand out are visited all the same, as many polls as reading
-    // them one by one takes: one at every multiple of SweepPollItems among their visit indices. A poll's
-    // outcome depends on its index alone, so where among the roots they are visited changes nothing.
-    auto const visitOpaque = [&](uint64_t count) -> Swept {
-        auto const first = (visited + SweepPollItems - 1) / SweepPollItems;
-        auto const end = (visited + count + SweepPollItems - 1) / SweepPollItems;
-        visited += count;
-        for ([[maybe_unused]] auto const index: std::views::iota(first, end))
-        {
-            if (auto const polled = poll(PollSite::Sweep); !polled)
-                return polled;
-        }
-        return {};
-    };
-    auto arena = std::views::iota(ExnAddr { 0 }, static_cast<ExnAddr>(_exceptions.size()));
-
-    // Marks the roots, then what they reach through payloads, with no recursion.
+    Require(!_collector->isPaused());
+    auto collection = Collection { *this, pending, pendingBytes };
+    // A collection starts with no exception reached; a resumed one keeps what its earlier slices reached.
     _exceptionMarks.assign(_exceptions.size(), 0);
-    auto const trace = [&]() -> Swept {
-        while (!worklist.empty())
-        {
-            auto const address = worklist.back();
-            worklist.pop_back();
-            Require(address < _exceptions.size() && _exceptions[address].slot != ExceptionSlot::Free);
-            if (_exceptionMarks[address] != 0)
-                continue;
-            _exceptionMarks[address] = 1;
-            if (auto const scanned = scan(_exceptions[address].instance.payload, markValue); !scanned)
-                return scanned;
-        }
-        return {};
-    };
-    auto const marked = scan(pending, markValue)
-                            .and_then([&] { return scan(_globals, markGlobal); })
-                            .and_then(scanExnTables)
-                            .and_then(scanKeptSegments)
-                            .and_then([&] { return scan(_sweepRoots.ranges | std::views::join, markValue); })
-                            .and_then([&] { return visitOpaque(_sweepRoots.opaqueItems); })
-                            .and_then([&] { return scan(arena, markSlot); })
-                            .and_then(trace);
-    if (!marked)
-        return marked;
+    return collection.outcome(_collector->collect(cause, collection.context()));
+}
 
-    // Reclaims the rest, and lists every Free slot highest first, so that allocations reuse the lowest
-    // address first. The reservation comes first: past it, nothing may fail and lose a slot.
-    _freeExceptions.reserve(_exceptions.size());
-    _freeExceptions.clear();
-    for (auto const address: arena | std::views::reverse)
-    {
-        auto& entry = _exceptions[address];
-        if (_exceptionMarks[address] != 0)
-            continue;
-        if (entry.slot != ExceptionSlot::Free)
-        {
-            _exceptionValues -= entry.instance.payload.size();
-            entry = ExceptionEntry { .instance = {}, .slot = ExceptionSlot::Free };
-        }
-        _freeExceptions.push_back(address);
-    }
-    return {};
+std::expected<void, Trap> Store::completePausedCollection(garbagecollection::PollMode mode)
+{
+    if (!_collector->isPaused())
+        return {};
+    requireUnobserved();
+    auto collection = Collection { *this, {}, 0 };
+    return collection.outcome(_collector->resume(collection.context(), mode));
+}
+
+std::expected<void, Trap> Store::stressSafepoint(std::span<Value> pending)
+{
+    if (_hostCalls != 0
+        || _collector->traits().schedule != garbagecollection::CollectionSchedule::EverySafepoint)
+        return {};
+    return collectWith(garbagecollection::CollectionCause::Stress, pending, 0);
+}
+
+std::expected<void, Trap> Store::collect(garbagecollection::CollectionCause cause)
+{
+    if (_hostCalls != 0)
+        return {};
+    return collectWith(cause, {}, 0);
 }
 
 uint32_t Store::addModuleInstance(ModuleInstance instance)

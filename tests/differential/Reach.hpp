@@ -12,8 +12,8 @@ namespace isoline::differential
 {
 
 /// The hard edges a set of observations reached, counted: the traps by code, the refused grows, the polls
-/// that only the edges cause (bulk granules, unwinding, sweeps), the exceptions thrown out of a call, and
-/// what the recording host did (failures, re-entries, the nesting limit, writes). What a test asserts its
+/// that only the edges cause (bulk granules, unwinding, collections), the exceptions thrown out of a call,
+/// and what the recording host did (failures, re-entries, the nesting limit, writes). What a test asserts its
 /// inputs reach, and what the corpus replay prints.
 struct Reach
 {
@@ -24,7 +24,7 @@ struct Reach
     uint64_t hostFailures = 0;     ///< The calls a host failure ended.
     uint64_t bulkGranules = 0;     ///< The BulkGranule polls.
     uint64_t unwinds = 0;          ///< The Unwind polls.
-    uint64_t sweeps = 0;           ///< The Sweep polls.
+    uint64_t collections = 0;      ///< The Collection polls.
     uint64_t reentries = 0;        ///< The host's re-entries into the guest.
     uint64_t nestingExhausted = 0; ///< The re-entries refused at the store's nested-invocation limit.
     uint64_t hostWrites = 0;       ///< The host's writes into the caller's memory.

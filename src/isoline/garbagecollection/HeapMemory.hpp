@@ -98,4 +98,9 @@ class HostHeapMemory final: public IHeapMemory
     void release(std::span<std::byte> region) noexcept override;
 };
 
+/// The host's heap memory: one stateless HostHeapMemory, what a store reserves its heap from unless a host or
+/// a test injects another (runtime::StoreServices::heapMemory).
+/// @return It, alive as long as the program.
+[[nodiscard]] IHeapMemory& hostHeapMemory() noexcept;
+
 } // namespace isoline::garbagecollection

@@ -841,7 +841,7 @@ TEST_CASE("Contract.noSweepSeesACompiledFrame")
     auto const called = instance->call(0, {});
     CHECK(called == reference.outcome);
     CHECK(called == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(3) } });
-    CHECK(polls.count(PollSite::Sweep) == 0);
+    CHECK(polls.count(PollSite::Collection) == 0);
     CHECK(instance->store().used(Limit::Steps) == reference.steps);
     CHECK(*created == std::vector<std::optional<TrapCode>>(2, TrapCode::ExceptionLimitExceeded));
 }

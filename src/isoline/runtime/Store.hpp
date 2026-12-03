@@ -22,6 +22,11 @@
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/TypeCanon.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
+#include <isoline/garbagecollection/Heap.hpp>
+#include <isoline/garbagecollection/HeapMemory.hpp>
+#include <isoline/garbagecollection/ObjectLayout.hpp>
+#include <isoline/garbagecollection/Roots.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/Forwarders.hpp>
@@ -150,8 +155,6 @@ enum class BudgetState : uint8_t
     /// store's counts are stale, so nothing may poll or charge through it.
     Lent,
 };
-class ExceptionRootsRegistration;
-
 /// The exception @p value refers to.
 /// @param value The value.
 /// @return Its address when it is an exnref to an exception; nullopt for any other value, null included.
@@ -161,35 +164,6 @@ class ExceptionRootsRegistration;
         return reference->address;
     return std::nullopt;
 }
-
-/// What holds exnrefs the store cannot see: an executor's operand and locals stacks. A sweep of the
-/// exception arena (Store::addException()) scans every registered one's values
-/// (ExceptionRootsRegistration) and reclaims no exception they refer to.
-///
-/// The roots are a contract every engine reproduces, since what a sweep keeps decides whether a later
-/// throw traps, and how many items it visits decides its step charge (PollSite::Sweep): every operand
-/// and every local of every active frame, of every invocation in progress. None is pruned as dead,
-/// however an engine knows it to be.
-/// What the registered holders give a sweep: the values it reads, and how many more it visits without
-/// reading them. A value of a type that holds no exnref (a number, a vector) refers to no exception, so a
-/// holder may count it instead of handing it out; it is visited, and charged, all the same.
-struct ExceptionRoots
-{
-    std::vector<std::span<Value const>> ranges; ///< The ranges of values the sweep reads.
-    uint64_t opaqueItems = 0;                   ///< The items it visits without reading them: no exnref.
-};
-
-class IExceptionRoots
-{
-  public:
-    virtual ~IExceptionRoots() = default;
-
-    /// Appends the values the holder keeps: every operand and local of its active frames, as ranges, or
-    /// as a count where a value's type holds no exnref (ExceptionRoots::opaqueItems). They must stay
-    /// unchanged while the sweep runs, which no guest code does.
-    /// @param roots Receives them.
-    virtual void appendExceptionRoots(ExceptionRoots& roots) const = 0;
-};
 
 /// A function instance: a module's function, or a host function.
 struct FunctionInstance
@@ -405,6 +379,17 @@ struct StoreServices
     /// Whether the store keeps dispatch rows (Store::dispatchView()): Kept for an executor whose code
     /// calls through them; omitted otherwise, so that the interpreters' stores allocate none.
     DispatchRows dispatchRows = DispatchRows::Omitted;
+
+    /// What the GC heap reserves its halves from: the host's allocator, unless a host or a test injects
+    /// another. Referenced, so it must outlive the store; never null.
+    garbagecollection::IHeapMemory* heapMemory = &garbagecollection::hostHeapMemory();
+
+    /// Builds the store's collector, once, at construction: the Cheney copying collector by default (D4). A
+    /// factory rather than a collector, so that the services stay copyable; a test injects another, as a
+    /// StressCollector over a poisoning copying collector. Never null.
+    std::unique_ptr<garbagecollection::ICollector> (*collector)() =
+        garbagecollection::CollectorTable[std::to_underlying(garbagecollection::CollectorKind::Copying)]
+            .factory;
 };
 
 /// The store: every function, table, memory, global and module instance, addressed by index.
@@ -412,7 +397,7 @@ struct StoreServices
 /// Instances are never removed, and adding one never moves the others, so a reference to an
 /// instance stays valid as long as the store. There are two exceptions: releaseTrailing(), which drops
 /// the tables and memories of an instantiation that failed before anything referred to them; and the
-/// exceptions, which a sweep reclaims once nothing reaches them (addException()), their slots staying
+/// exceptions, which a collection reclaims once nothing reaches them (addException()), their slots staying
 /// where they are.
 ///
 /// Every resource a guest can claim is capped by the store's StoreLimits, fixed at construction: the
@@ -641,31 +626,33 @@ class Store
     /// Allocates an exception, as throw does, or as a host function may to throw one.
     ///
     /// When the arena is full (either cap below) and no host function is running
-    /// (hostCallsInProgress() is 0), it first sweeps: it marks every exception reachable from the
-    /// roots, through payloads, and reclaims the rest, whose addresses later allocations reuse, the
-    /// lowest first. The roots are the tables', globals' and element segments' references, the
-    /// registered IExceptionRoots (the executors' stacks), @p payload, and every escaped exception
-    /// (markEscaped()). An address the embedder keeps past the next allocation must be escaped. No
-    /// sweep runs under a host function, whose locals are no roots: there the caps hold as they are.
+    /// (hostCallsInProgress() is 0), it first collects (collect(), CollectionCause::ExceptionArenaFull):
+    /// every exception reachable from the roots, through payloads, is kept, and the rest reclaimed, their
+    /// addresses reused by later allocations, the lowest first. The roots are the store's (escaped
+    /// exceptions, globals, tables of the any, extern and exn hierarchies, element segments), the
+    /// registered root sources (rootSources(): the executors' stacks), and @p payload. An address the
+    /// embedder keeps past the next allocation must be escaped (markEscaped()). No collection runs under a
+    /// host function, whose locals are no roots: there the caps hold as they are.
     ///
-    /// A sweep polls at PollSite::Sweep before every SweepPollItems items it visits, each poll charging
-    /// a step, so it is metered and interruptible like guest code. A poll that traps abandons the
-    /// sweep before it reclaims anything: the store is as it was, the charged steps aside.
+    /// The collection polls at PollSite::Collection, charging no step: only an interrupt stops it, and a
+    /// stopped collection has reclaimed nothing (the copying collector pauses, the null one abandons it).
+    ///
+    /// Precondition (checked): no collection is paused (completePausedCollection()).
     /// @param tag The tag it is thrown with; must exist (checked).
     /// @param payload The values it carries, of the tag's params' types (checkValues(), checked).
     /// @return Its address; ExceptionLimitExceeded when the store holds StoreLimits::maxExceptions
     ///         live exceptions, or their payloads would exceed StoreLimits::maxExceptionValues, even
-    ///         after a sweep; or Interrupted or StepLimitExceeded when a poll ended the sweep.
+    ///         after a collection; or Interrupted when a poll stopped the collection.
     [[nodiscard]] std::expected<ExnAddr, Trap> addException(TagAddr tag, std::vector<Value> payload);
 
-    /// Escapes the exception @p value refers to, when it is an exnref of a live exception: no sweep
+    /// Escapes the exception @p value refers to, when it is an exnref of a live exception: no collection
     /// reclaims it, nor the exceptions its payload refers to, for the rest of the store's life. What
     /// reaches the embedder or a host past its frame is escaped, so its address can never dangle or
     /// name another exception later. Any other value is left alone.
     /// @param value The value.
     void markEscaped(Value const& value) noexcept;
 
-    /// How many exceptions the store holds: allocated and not reclaimed by a sweep.
+    /// How many exceptions the store holds: allocated and not reclaimed by a collection.
     /// @return Their count, which StoreLimits::maxExceptions caps.
     [[nodiscard]] std::size_t liveExceptions() const noexcept;
 
@@ -689,6 +676,45 @@ class Store
     /// The limits the store was constructed with.
     /// @return Its StoreLimits.
     [[nodiscard]] StoreLimits const& limits() const noexcept { return _limits; }
+
+    /// The traits of the store's collector (StoreServices::collector).
+    [[nodiscard]] garbagecollection::CollectorTraits collectorTraits() const noexcept
+    {
+        return _collector->traits();
+    }
+
+    /// Whether a collection is paused (D7): any heap access must complete it first.
+    [[nodiscard]] bool isCollectionPaused() const noexcept { return _collector->isPaused(); }
+
+    /// Completes a paused collection (D7), re-visiting every current root; nothing when none is paused. Every
+    /// entry into guest code calls it first with PollMode::Polls, every host accessor that touches the roots
+    /// with PollMode::None.
+    /// @param mode Whether it polls: a guest entry polls, and may pause it again; a host accessor completes
+    /// it.
+    /// @return Nothing once none is paused; Interrupted when a poll paused it again.
+    [[nodiscard]] std::expected<void, Trap> completePausedCollection(garbagecollection::PollMode mode);
+
+    /// Collects the GC heap and the exception arena (D4, D8), unless a host function is running: none runs
+    /// under one, whose locals are no roots (P3), until Task 13 gives hosts handles.
+    ///
+    /// Precondition (checked): no collection is paused (completePausedCollection()).
+    /// @param cause Why.
+    /// @return Nothing once it completed, or skipped under a host function, or found no room to copy into
+    ///         (nothing moved); Interrupted when a poll stopped it, with nothing reclaimed.
+    [[nodiscard]] std::expected<void, Trap> collect(garbagecollection::CollectionCause cause);
+
+    /// The root sources registered with the store (RootCategory::Registrations): each invocation of every
+    /// engine registers its stacks here (garbagecollection::RootSourceRegistration) for as long as it runs.
+    [[nodiscard]] garbagecollection::RootSourceList& rootSources() noexcept { return _rootSources; }
+
+    /// The object layouts of the store's struct and array types, by TypeId, as a collection reads them.
+    [[nodiscard]] garbagecollection::IObjectLayouts const& objectLayouts() const noexcept
+    {
+        return _objectLayouts;
+    }
+
+    /// The store's GC heap (D4).
+    [[nodiscard]] garbagecollection::Heap const& heap() const noexcept { return _heap; }
 
     /// How much of @p limit the store holds: what an embedder reads before adding to a budget the
     /// guests share. StackValues reads the static costs of the frames in progress (chargeFrame()),
@@ -853,8 +879,8 @@ class Store
     [[nodiscard]] std::size_t functionCount() const noexcept { return _functions.size(); }
 
     /// Whether @p address names an exception this store holds, which an exnref may refer to: one it
-    /// allocated (addException()) and no sweep reclaimed. A host's address of an exception it never
-    /// allocated is not, nor is one a sweep reclaimed until an allocation reuses it.
+    /// allocated (addException()) and no collection reclaimed. A host's address of an exception it never
+    /// allocated is not, nor is one a collection reclaimed until an allocation reuses it.
     /// @param address The exception's address.
     /// @return Whether it is below the arena's count and not on its free list.
     [[nodiscard]] bool isLiveException(ExnAddr address) const noexcept;
@@ -1047,7 +1073,6 @@ class Store
     friend class HostCallScope;
     friend class InvocationScope;
     friend class SharedInvocationScope;
-    friend class ExceptionRootsRegistration;
     friend class PollGate;
 
     /// The steps the latest outermost invocation took so far: what PollGate::reload() counts down from.
@@ -1072,7 +1097,7 @@ class Store
     /// What an exception arena slot holds.
     enum class ExceptionSlot : uint8_t
     {
-        Held,    ///< A live exception a sweep reclaims when nothing reaches it.
+        Held,    ///< A live exception a collection reclaims when nothing reaches it.
         Escaped, ///< A live exception that reached the embedder or a host: never reclaimed.
         Free,    ///< Reclaimed, on the free list until an allocation reuses it.
     };
@@ -1088,11 +1113,25 @@ class Store
     /// Whether one more exception of @p payloadSize values fits within both caps.
     [[nodiscard]] bool exceptionFits(std::size_t payloadSize) const noexcept;
 
-    /// Marks every exception reachable from the roots, @p pending included, and reclaims the rest,
-    /// polling at PollSite::Sweep before every SweepPollItems items it visits.
-    /// @param pending The payload being added, not yet in the arena.
-    /// @return Nothing once swept; the trap of the poll that abandoned it, nothing reclaimed.
-    [[nodiscard]] std::expected<void, Trap> sweepExceptions(std::span<Value const> pending);
+    class Collection;
+
+    /// A safepoint (D5): under a collector whose schedule is EverySafepoint (the stress collector), a
+    /// collection with CollectionCause::Stress, unless a host function is running (P3); nothing otherwise.
+    /// The safepoints are a throw and an allocation, both here, and a call, in the engines (Task 12).
+    /// @param pending The values being allocated, rewritten in place.
+    /// @return Nothing; or Interrupted when a poll stopped the collection.
+    [[nodiscard]] std::expected<void, Trap> stressSafepoint(std::span<Value> pending);
+
+    /// Collects, with @p pending as the roots of the allocation that collects.
+    ///
+    /// Precondition (checked): no collection is paused.
+    /// @param cause Why.
+    /// @param pending The values being allocated, not yet in the heap or the arena: rewritten in place.
+    /// @param pendingBytes The bytes of the allocation that collects; 0 when none does.
+    /// @return Nothing once it completed, or found no room to copy into; Interrupted when a poll stopped it.
+    [[nodiscard]] std::expected<void, Trap> collectWith(garbagecollection::CollectionCause cause,
+                                                        std::span<Value> pending,
+                                                        uint64_t pendingBytes);
 
     IMemoryAllocator* _allocator;
     uint64_t _requiredGuardBytes;
@@ -1101,7 +1140,16 @@ class Store
     std::shared_ptr<Interrupter> _interrupter;
     /// _interrupter's, raw: what every poll loads through, sparing the shared_ptr's indirection.
     Interrupter const* _interrupt;
+    /// The GC heap's limit (StoreLimits::maxGcHeapBytes), once checked to fit the heap's offsets: what _heap
+    /// is built of, after _limits.
+    [[nodiscard]] uint64_t checkedGcHeapBytes() const noexcept;
+
     StoreLimits _limits;
+    garbagecollection::Heap _heap; ///< The GC heap, of at most maxGcHeapBytes (D4).
+    /// The collector of _heap and the exception arena (D8); never null.
+    std::unique_ptr<garbagecollection::ICollector> _collector;
+    /// The root sources registered with the store (RootCategory::Registrations): the executors' invocations.
+    garbagecollection::RootSourceList _rootSources;
     GrowthRecord _growthRecord;         ///< The current refusal scope's first refused grow per kind.
     uint64_t _exceptionValues = 0;      ///< The payload values of every exception held.
     uint64_t _memoryBytes = 0;          ///< The bytes of every memory, charged against maxMemoryBytes.
@@ -1130,11 +1178,7 @@ class Store
     StableVector<TagInstance> _tags;
     StableVector<ExceptionEntry> _exceptions; ///< The exception arena, by ExnAddr.
     std::vector<ExnAddr> _freeExceptions;     ///< The Free slots, highest first: the lowest on top.
-    /// A sweep's executor values (IExceptionRoots), kept to reuse its ranges' capacity.
-    ExceptionRoots _sweepRoots;
-    ExceptionRootsRegistration* _exceptionRoots = nullptr; ///< The registered roots' list; non-owning.
-    std::vector<uint8_t> _exceptionMarks;    ///< A sweep's mark per slot, kept to reuse its capacity.
-    std::vector<ExnAddr> _exceptionWorklist; ///< A sweep's mark stack, kept to reuse its capacity.
+    std::vector<uint8_t> _exceptionMarks;     ///< A collection's mark per slot, kept to reuse its capacity.
     StableVector<ModuleInstance> _moduleInstances;
 
     /// An interned recursion group: where its types start, and its types resolved.
@@ -1142,6 +1186,25 @@ class Store
     {
         TypeId first;                       ///< The TypeId of its first type.
         std::vector<binary::SubType> types; ///< Its types, every reference a TypeId (resolveGroupForm()).
+        /// The layout of each of its types' objects, by position; none for a function type, which has none.
+        std::vector<std::optional<garbagecollection::ObjectLayout>> layouts;
+    };
+
+    /// The store's object layouts as a collection reads them (garbagecollection::IObjectLayouts): by TypeId,
+    /// from the interned groups, which never move.
+    class StoreLayouts final: public garbagecollection::IObjectLayouts
+    {
+      public:
+        /// The layouts of @p store's interned types.
+        /// @param store The store; it outlives the layouts.
+        explicit StoreLayouts(Store const& store) noexcept: _store { &store } {}
+
+        /// @copydoc garbagecollection::IObjectLayouts::layoutOf
+        [[nodiscard]] garbagecollection::ObjectLayout const& layoutOf(
+            uint32_t typeId) const noexcept override;
+
+      private:
+        Store const* _store; ///< The store; never null.
     };
 
     /// The display of @p type, to be interned at TypeId @p id with the group that starts at TypeId @p first.
@@ -1167,6 +1230,10 @@ class Store
         &_groupComparisons } };
     /// The interned types by TypeId, pointing into _groups' resolved types, which never move.
     std::vector<binary::SubType const*> _types;
+    /// The object layout of every interned type by TypeId, pointing into _groups' layouts, which never move;
+    /// null for a function type.
+    std::vector<garbagecollection::ObjectLayout const*> _layouts;
+    StoreLayouts _objectLayouts { *this }; ///< _layouts as a collection reads them.
     /// The supertype display of every interned type, by TypeId (D11); store-wide, and stable in place.
     StableVector<TypeDisplay> _displays;
 };
@@ -1245,49 +1312,6 @@ class RefusalScope
   private:
     Store* _store;
     GrowthRecord _outer; ///< The record of the scope this one is nested in.
-};
-
-/// Registers an IExceptionRoots with a store for as long as it lives, so that a sweep keeps what the
-/// holder refers to. An intrusive list node: registering allocates nothing. Defined after Store, inline:
-/// every invocation of every engine registers its roots on entry and unregisters them on exit.
-class ExceptionRootsRegistration
-{
-  public:
-    /// Registers @p roots with @p store.
-    /// @param store The store; must outlive the registration.
-    /// @param roots The holder; must outlive the registration.
-    ExceptionRootsRegistration(Store& store, IExceptionRoots const& roots) noexcept:
-        _store { &store }, _roots { &roots }, _next { store._exceptionRoots }
-    {
-        if (_next != nullptr)
-            _next->_previous = this;
-        store._exceptionRoots = this;
-    }
-
-    /// Unregisters it.
-    ~ExceptionRootsRegistration()
-    {
-        if (_previous != nullptr)
-            _previous->_next = _next;
-        else
-            _store->_exceptionRoots = _next;
-        if (_next != nullptr)
-            _next->_previous = _previous;
-    }
-
-    ExceptionRootsRegistration(ExceptionRootsRegistration const&) = delete;
-    ExceptionRootsRegistration(ExceptionRootsRegistration&&) = delete;
-    ExceptionRootsRegistration& operator=(ExceptionRootsRegistration const&) = delete;
-    ExceptionRootsRegistration& operator=(ExceptionRootsRegistration&&) = delete;
-
-  private:
-    friend class Store;
-
-    Store* _store;                 ///< The store it is registered with.
-    IExceptionRoots const* _roots; ///< The holder.
-    ExceptionRootsRegistration* _previous =
-        nullptr;                       ///< The registration before it in the store's list; non-owning.
-    ExceptionRootsRegistration* _next; ///< The registration after it; non-owning.
 };
 
 /// Scopes one invocation of guest code on a store, for as long as it lives: what every entry into

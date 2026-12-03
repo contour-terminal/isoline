@@ -131,8 +131,8 @@ reference does, at every `PollSiteTable` site:
   loop's (`LoopPoll::Yes`);
 - **BulkGranule**, before each granule of a bulk operation;
 - **HostReturn**, after every host call;
-- **Unwind**, at every `UnwindPollItems` items of an unwind, and **Sweep**, at every `SweepPollItems` values of an
-  exception sweep.
+- **Unwind**, at every `UnwindPollItems` items of an unwind, and **Collection**, at every `CollectionPollItems`
+  units of a collection's work.
 
 The step limit, `maxCallDepth` and the static stack cost therefore bind identically in both engines, in both
 execution modes; the differential harness compares the steps of every call.
@@ -599,11 +599,11 @@ host, from the call its caller's caller went on after. One no frame of the invoc
 `runtime::Thrown`.
 
 **The roots are the reference's values.** P3's contract is every operand and every local of every active frame,
-and a sweep charges a step per `SweepPollItems` values it visits, so the executor registers an `IExceptionRoots`
-whose `appendExceptionRoots()` hands the store as many values as the reference interpreter's operand and locals
-stacks hold at the same instruction, with the same exnrefs among them. Only the references are decoded; every
-number and vector, which holds no exnref, is counted instead (`ExceptionRoots::opaqueItems`), and the sweep visits
-and charges those all the same, so a frame of numbers costs a sweep a count, not a decode per value:
+and a collection polls once per `CollectionPollItems` units it visits, so the executor registers a root source
+(`garbagecollection::IRootSource`) whose `visitRoots()` visits as many values as the reference interpreter's operand
+and locals stacks hold at the same instruction, with the same exnrefs among them. Only the references are decoded;
+every number and vector, which holds no reference, is counted instead (`RootVisitor::visitOpaque()`), and the
+collection polls for those all the same, so a frame of numbers costs a collection a count, not a decode per value:
 
 - the locals of every frame, decoded by the module's own parameter and local declarations;
 - the operands of every frame, decoded from its site's operand tree: the throwing frame's below the payload, every
@@ -614,18 +614,18 @@ and charges those all the same, so a frame of numbers costs a sweep a count, not
 Lowering makes a node for an entry only once a site has the entry on its stack, so nodes are linear: each entry gets
 one, and a run one more per site it shrank before. What a node reads is what its entry held when the node was made,
 so a forwarded local's node reads the local even at a later site where the entry has a slot of its own and the local
-changed: the number of values is still exact, and the values differ only where no sweep looks. An exnref is never
-forwarded: lowering copies an exnref local into its slot at its `local.get`, so the exnrefs a sweep reads are always
-exact (`Exceptions.slotHeldExnrefSurvivesSweep`, whose operand outlives a call that saw it while its local still
+changed: the number of values is still exact, and the values differ only where no collection looks. An exnref is never
+forwarded: lowering copies an exnref local into its slot at its `local.get`, so the exnrefs a collection reads are always
+exact (`Exceptions.slotHeldExnrefSurvivesCollection`, whose operand outlives a call that saw it while its local still
 held it). The values are decoded into one scratch buffer reserved to their exact count, at most the frames' stack
-charge. A sweep runs only within `Store::addException()` with no host function running, so only a `throw` of the
-invocation's newest frame starts one: the countdown is committed before the allocation and reloaded after, and the
-frame's site is the throw's. `Exceptions.sweepChargesLikeReference` puts 100'000 operands of mixed types below a
-throwing call at the count where the reference's sweeps start to poll once more, and one below it, so that a single
-value too many or too few shows in the polls and the steps.
+charge. A collection runs only within `Store::addException()` with no host function running (until Task 12's
+allocations), so only a `throw` of the invocation's newest frame starts one: the countdown is committed before the allocation and reloaded after, and the
+frame's site is the throw's. `Exceptions.collectionPollsLikeReference` puts 100'000 operands of mixed types below a
+throwing call at the count where the reference's collections start to poll once more, and one below it, so that a
+single value too many or too few shows in the polls.
 
 *Rejected:* per-site runs of exnref slots and handlers (quadratic: 1.5·10¹¹ entries for 50'000 exnref locals ×
-3'000'000 calls); exnref-only roots (a sweep would charge fewer steps than the reference); a conservative scan of the
+3'000'000 calls); exnref-only roots (a collection would poll less often than the reference's); a conservative scan of the
 slots (it keeps more alive, and traps `ExceptionLimitExceeded` at a different throw); a node made eagerly at every
 push (records for entries no site ever has below it, and a reservation for them in functions with no site at all).
 

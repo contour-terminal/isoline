@@ -178,10 +178,10 @@ namespace
 
     /// One invocation's execution: the operand, locals, label and frame stacks, all on the heap.
     ///
-    /// Its operand and locals stacks are exception roots (runtime::IExceptionRoots), registered with
-    /// the store while it lives, so that a sweep of the exception arena keeps every exception they
-    /// refer to, in its frames and in those of every invocation it is nested in.
-    class Machine final: public runtime::IExceptionRoots
+    /// Its operand and locals stacks are roots (garbagecollection::IRootSource), registered with the store
+    /// while it lives, so that a collection keeps every object and exception they refer to, in its frames
+    /// and in those of every invocation it is nested in.
+    class Machine final: public garbagecollection::IRootSource
     {
       public:
         /// @param store The store to execute on.
@@ -196,7 +196,7 @@ namespace
             _executor { executor },
             _depth { depth },
             _writes { writes },
-            _rootsRegistration { store, *this }
+            _rootsRegistration { store.rootSources(), *this }
         {
         }
 
@@ -214,12 +214,16 @@ namespace
                 _store.releaseFrame(frame.cost);
         }
 
-        /// Appends its operand and locals stacks: every operand and local of its active frames.
-        /// @param roots Receives them.
-        void appendExceptionRoots(runtime::ExceptionRoots& roots) const override
+        /// Visits its operand and locals stacks: every operand and local of its active frames, in place.
+        /// @param visitor Receives them.
+        /// @return Stop once a visit answered Stop.
+        [[nodiscard]] garbagecollection::RootWalk visitRoots(garbagecollection::RootVisitor& visitor) override
         {
-            roots.ranges.emplace_back(_values);
-            roots.ranges.emplace_back(_locals);
+            using garbagecollection::RootEncoding;
+            if (visitor.visitCells(RootEncoding::ValueCell, std::span { _values })
+                == garbagecollection::RootWalk::Stop)
+                return garbagecollection::RootWalk::Stop;
+            return visitor.visitCells(RootEncoding::ValueCell, std::span { _locals });
         }
 
         /// Invokes @p function with @p args and writes its results to @p results.
@@ -1161,7 +1165,7 @@ namespace
         std::vector<Value> _locals;
         std::vector<Label> _labels;
         std::vector<Frame> _frames;
-        runtime::ExceptionRootsRegistration _rootsRegistration; ///< Last, so that it ends first.
+        garbagecollection::RootSourceRegistration _rootsRegistration; ///< Last, so that it ends first.
     };
 } // namespace
 
