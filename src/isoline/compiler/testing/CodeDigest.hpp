@@ -81,7 +81,8 @@ namespace detail
                      callTargets,
                      unwindTableOffset,
                      unwindTableBytes,
-                     branchTargets] = code;
+                     branchTargets,
+                     wideValues] = code;
         hashWord(codeHasher, bytes.size());
         codeHasher.update(bytes);
         hashWords(metadataHasher, functionOffsets);
@@ -131,6 +132,9 @@ namespace detail
         hashWord(metadataHasher, unwindTableOffset);
         hashWord(metadataHasher, unwindTableBytes);
         hashWord(metadataHasher, std::to_underlying(branchTargets));
+        // Hashed only when set, the last field: a scalar module's digests stay P5's, so its goldens do too.
+        if (wideValues == machine::WideValues::Yes)
+            hashWord(metadataHasher, std::to_underlying(wideValues));
     }
 
 } // namespace detail

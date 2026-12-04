@@ -87,6 +87,43 @@ enum class PointerReturned : uint8_t
     Yes, ///< In the first integer result register (System V and Microsoft x64's rax).
 };
 
+/// How much of each callee-saved Float register a convention preserves (P5b Decision D4): the General ones
+/// are preserved whole. A set names registers, not widths, so this decides which values may live across a
+/// call in one (calleeSavedFor()).
+enum class PreservedWidth : uint8_t
+{
+    None,  ///< No Float register is preserved (System V; x86-64's WasmInternal).
+    Low64, ///< The low 64 bits: a float or a double survives a call, a v128 does not (AAPCS64's v8–v15).
+    Full,  ///< The whole 128 bits (Microsoft x64's xmm6–15; x86-64's Safepoint, which saves with movaps).
+};
+
+/// The last PreservedWidth enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastPreservedWidth = PreservedWidth::Full;
+
+/// One PreservedWidth: the bytes of a Float register it keeps across a call.
+struct PreservedWidthRow
+{
+    PreservedWidth width; ///< The width; equal to the row's index.
+    uint32_t bytes;       ///< The bytes of each callee-saved Float register a callee keeps.
+};
+
+/// Every PreservedWidth's bytes, in enumerator order.
+inline constexpr auto PreservedWidthTable = std::to_array<PreservedWidthRow>({
+    { .width = PreservedWidth::None, .bytes = 0 },
+    { .width = PreservedWidth::Low64, .bytes = 8 },
+    { .width = PreservedWidth::Full, .bytes = 16 },
+});
+
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        for (auto const& row: PreservedWidthTable)
+            if (static_cast<std::size_t>(row.width) != index++)
+                return false;
+        return index == static_cast<std::size_t>(LastPreservedWidth) + 1;
+    }(),
+    "PreservedWidthTable must hold one row per PreservedWidth, at the index of its enumerator");
+
 /// One calling convention of a target. Every field is required: a row names each, so that no convention
 /// inherits a value meant for another.
 struct ConventionRow
@@ -97,9 +134,12 @@ struct ConventionRow
     std::span<PhysicalRegister const> integerResults;   ///< General-class result registers, in order.
     std::span<PhysicalRegister const> floatResults;     ///< Float-class result registers, in order.
     /// The registers a callee preserves; every other one a call clobbers. A set names registers, not widths:
-    /// how many bytes a save takes is the target's (Microsoft x64 preserves xmm6–15 whole, 128 bits; AAPCS64
-    /// only the low 64 bits of v8–v15, so a V128 value lives across no call in one, P5b's F9).
+    /// how much of a Float one survives is preservedWidth, and which of them keep a value of a given type is
+    /// calleeSavedFor()'s (Microsoft x64 preserves xmm6–15 whole, 128 bits; AAPCS64 only the low 64 bits of
+    /// v8–v15, so a V128 value lives across no call in one, P5b's F9).
     RegisterSet calleeSaved;
+    /// How much of each callee-saved Float register survives a call (P5b Decision D4).
+    PreservedWidth preservedWidth;
     ArgumentSlots slots;       ///< How the classes share argument registers.
     uint32_t shadowSpaceBytes; ///< Stack the caller reserves at the bottom of its frame for the callee.
     uint32_t stackSlotBytes;   ///< The bytes one stack argument or result-area value takes.
@@ -163,6 +203,25 @@ struct CallAssignment
 /// @param type The type.
 /// @return Its class.
 [[nodiscard]] RegisterClass registerClassOf(intermediate::Type type) noexcept;
+
+/// The registers of @p row that keep a value of @p registerClass, @p valueBytes wide, across a call: its
+/// callee-saved registers of that class, when the convention preserves that many bytes of them (General ones
+/// whole; Float ones as preservedWidth says), and none otherwise. So a value that must survive a call is
+/// spilled unless it fits (AAPCS64 keeps a double in d8–d15, never a v128).
+/// @param row The convention.
+/// @param registerClass The value's class.
+/// @param valueBytes The value's width (intermediate::TypeTable's bytes: a v128's is 16).
+/// @return The registers.
+[[nodiscard]] RegisterSet calleeSavedFor(ConventionRow const& row,
+                                         RegisterClass registerClass,
+                                         uint32_t valueBytes) noexcept;
+
+/// The registers of @p row that keep a value of @p type across a call: calleeSavedFor() of its class and
+/// width.
+/// @param row The convention.
+/// @param type The value's type.
+/// @return The registers.
+[[nodiscard]] RegisterSet calleeSavedFor(ConventionRow const& row, intermediate::Type type) noexcept;
 
 /// Places the arguments of @p types under @p row: registers of each value's class in the row's order, as
 /// its ArgumentSlots says, then the stack in stackSlotBytes slots above the shadow space. A Ref is

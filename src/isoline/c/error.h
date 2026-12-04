@@ -98,8 +98,11 @@ enum isoline_error_code_enum
     ISOLINE_ERROR_REENTRANT_CALL = 30,
     /** A module the compiled engine's compiler refused: a feature it defers, or past one of its caps. */
     ISOLINE_ERROR_COMPILE_REFUSED = 31,
+    /** A Deterministic engine's native stack grant below what a module's code needs: a module that involves
+     * a v128 takes the wide frame rate. Nothing was added to the store. */
+    ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED = 32,
     /** The highest code. */
-    ISOLINE_ERROR_LAST = ISOLINE_ERROR_COMPILE_REFUSED
+    ISOLINE_ERROR_LAST = ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED
 };
 
 /**

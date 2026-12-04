@@ -197,6 +197,10 @@ std::string describe(runtime::InstantiationError const& error)
                 return std::format("allocation of extern kind {} refused: {}",
                                    std::to_underlying(alternative.kind),
                                    runtime::describe(alternative.reason));
+            else if constexpr (std::is_same_v<T, runtime::NativeGrantBelowRequired>)
+                return std::format("native stack grant of {} bytes below the {} the module needs",
+                                   alternative.granted,
+                                   alternative.required);
             else
                 return describe(runtime::Abrupt { alternative });
         },

@@ -219,6 +219,10 @@ std::string describe(api::InstantiateError const& error)
             [](api::CallError const& call) {
                 return std::format("its start function failed: {}", describe(call));
             },
+            [](api::NativeGrantBelowRequired const& grant) {
+                return std::format(
+                    "it needs a native stack grant of {} bytes, not {}", grant.required, grant.granted);
+            },
         },
         error);
 }

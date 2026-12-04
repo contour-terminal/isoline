@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdint>
@@ -22,6 +23,7 @@ using isoline::compiler::intermediate::testing::FixedInterruption;
 using isoline::compiler::intermediate::testing::StoppingInterruption;
 using isoline::compiler::registerallocation::SlotLifetime;
 using isoline::compiler::registerallocation::SlotPacking;
+using isoline::compiler::registerallocation::SlotSize;
 
 namespace
 {
@@ -144,6 +146,75 @@ TEST_CASE("SpillSlots.workIsNLogN")
         CHECK(narrow.slotCount == 2);
         CHECK(narrow.steps <= bound(count));
     }
+}
+
+TEST_CASE("SpillSlots.sixteenByteSlotsDoNotOverlap")
+{
+    // A v128's slot is 16 bytes (P5b Decision D4), and never shares bytes with a word's: interleaved sizes,
+    // live together or one after another, take disjoint bytes wherever their lifetimes meet. The 16-byte
+    // slots lie first, each at a multiple of 16; the packing stays O(n log n) and gives the same answer every
+    // time.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    constexpr auto Count = 4'000U;
+    auto lifetimes = std::vector<SlotLifetime> {};
+    for (auto const index: std::views::iota(0U, Count))
+    {
+        auto const size = index % 2 == 0 ? SlotSize::Bytes16 : SlotSize::Bytes8;
+        // A third live at once to the end, the rest a staircase: some slots are reused, others not.
+        auto const end = index % 3 == 0 ? 2 * Count : (2 * index) + 3;
+        // Partners across sizes are none: a word never takes a v128's slot.
+        auto const partner = index > 0 ? index - 1 : isoline::compiler::registerallocation::NoSlotPartner;
+        lifetimes.push_back(
+            SlotLifetime { .start = 2 * index, .end = end, .partner = partner, .size = size });
+    }
+    auto const packing = packSpillSlots(lifetimes, memory);
+    CHECK(packing.steps <= bound(Count));
+    auto const bytesOf = [](SlotSize size) {
+        return size == SlotSize::Bytes16 ? 16U : 8U;
+    };
+    auto sixteens = uint64_t { 0 };
+    auto eights = uint64_t { 0 };
+    for (auto const index: std::views::iota(0U, Count))
+    {
+        auto const offset = uint64_t { packing.offsets[index] };
+        CHECK(offset % bytesOf(lifetimes[index].size) == 0);
+        CHECK(offset + bytesOf(lifetimes[index].size) <= packing.bytes);
+        if (lifetimes[index].size == SlotSize::Bytes16)
+            sixteens = std::max(sixteens, offset + 16);
+        else
+            eights = std::max(eights, offset + 8);
+    }
+    // Every 16-byte slot lies below every 8-byte one.
+    for (auto const index: std::views::iota(0U, Count))
+        if (lifetimes[index].size == SlotSize::Bytes8)
+            CHECK(packing.offsets[index] >= sixteens);
+    CHECK(packing.bytes == eights);
+    // Wherever two lifetimes meet, their bytes are disjoint; checked against the latest ones only, as the
+    // lifetimes start in order.
+    auto const meet = [&](uint32_t left, uint32_t right) {
+        return lifetimes[left].start < lifetimes[right].end && lifetimes[right].start < lifetimes[left].end;
+    };
+    auto const overlap = [&](uint32_t left, uint32_t right) {
+        auto const leftEnd = packing.offsets[left] + bytesOf(lifetimes[left].size);
+        auto const rightEnd = packing.offsets[right] + bytesOf(lifetimes[right].size);
+        return packing.offsets[left] < rightEnd && packing.offsets[right] < leftEnd;
+    };
+    auto clashes = 0U;
+    for (auto const right: std::views::iota(1U, Count))
+        for (auto const left: std::views::iota(right > 64 ? right - 64 : 0U, right))
+            if (meet(left, right) && overlap(left, right))
+                ++clashes;
+    for (auto const left: std::views::iota(0U, Count))
+        if (left % 3 == 0)
+            for (auto const right: std::views::iota(left + 1, Count))
+                if (meet(left, right) && overlap(left, right))
+                    ++clashes;
+    CHECK(clashes == 0);
+    // Deterministic: the same lifetimes pack the same way.
+    auto const again = packSpillSlots(lifetimes, memory);
+    CHECK(std::ranges::equal(again.offsets, packing.offsets));
+    CHECK(std::ranges::equal(again.slots, packing.slots));
+    CHECK(again.bytes == packing.bytes);
 }
 
 TEST_CASE("SpillSlots.stopsWhenCancelled")

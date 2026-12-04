@@ -108,6 +108,15 @@ TEST_CASE("RunFailures.instantiationsEndInATrapOrARefusal")
                        Refusal::OutOfMemory,
                        "a.wasm: error: out of memory");
     }
+    SECTION("a native stack grant below the wide figure, as the engine's refusal")
+    {
+        requireFailure(instantiateFailure(
+                           api::NativeGrantBelowRequired { .required = 65536, .granted = 4096 }, "a.wasm"),
+                       Refusal::EngineRefused,
+                       "a.wasm: error: the engine cannot run here: the module needs a native stack grant of "
+                       "65536 bytes, not "
+                       "4096");
+    }
     SECTION("an allocation the host had no memory for, as the host out of memory, no trap")
     {
         auto const refused = api::AllocationFailure { .kind = isoline::binary::ExternKind::Memory,

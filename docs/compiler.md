@@ -64,9 +64,14 @@ typed function references, widens the word to two (the type index beside the add
 ## The native stack
 
 Compiled code runs on the calling thread's stack. Every frame is bounded by the target's frame rule,
-`bytesPerStackValue × frameCost + frameOverhead`: x86-64's is `{32, 256}`, from at most 8 bytes of spill, 8 of
-outgoing argument, 8 of result area and 8 of slack per Wasm stack value, and an overhead for the saved
-registers, the alignment, the return address, `rbp` and the three context values. Host-call arguments and
+`bytesPerStackValue × frameCost + frameOverhead`: x86-64's is `{32, 64, 256}`, from at most 8 bytes of spill, 8
+of outgoing argument, 8 of result area and 8 of slack per Wasm stack value, and an overhead for the saved
+registers, the alignment, the return address, `rbp` and the three context values. A module that involves a
+`v128` anywhere (`wideValuesOf()`, recorded as `CompiledCode::wideValues`) takes the wide rate,
+`bytesPerWideStackValue`: 16 bytes of each per value. Its spill slots are 16 bytes (`SlotSize::Bytes16`),
+packed apart from the 8-byte ones and laid out first, and a convention's `PreservedWidth` says which
+callee-saved Float registers keep a value of each width across a call (`calleeSavedFor()`): AAPCS64 keeps the
+low 64 bits of v8–v15, so a v128 is spilled across a call there. Host-call arguments and
 results never sit in a frame: `CallHost` marshals them through `ExecutionState`'s heap scratch.
 
 Only the outermost entry sets the native limit, `max(entry − nativeStackBytes, lowest + StubReserve)`, the

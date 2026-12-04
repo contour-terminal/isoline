@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory_resource>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <variant>
 #include <vector>
@@ -12,6 +14,7 @@
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/machine/testing/FakeTarget.hpp>
 
 using isoline::compiler::intermediate::Type;
@@ -20,6 +23,7 @@ using isoline::compiler::machine::ArgumentSlots;
 using isoline::compiler::machine::assignArguments;
 using isoline::compiler::machine::assignCall;
 using isoline::compiler::machine::assignResults;
+using isoline::compiler::machine::calleeSavedFor;
 using isoline::compiler::machine::Convention;
 using isoline::compiler::machine::ConventionRow;
 using isoline::compiler::machine::CpuFeatures;
@@ -245,4 +249,78 @@ TEST_CASE("CallingConvention.aggregateResultsFollowTheRow")
         CHECK(call.resultPointer == g(1));
         CHECK(call.returnedPointer == std::nullopt);
     }
+}
+
+namespace
+{
+
+/// The bytes of a v128 value (P5b Decision D4).
+constexpr auto V128Bytes = uint32_t { 16 };
+
+/// The convention @p convention of the target @p architecture under @p abi (Require: there is a backend).
+ConventionRow const& conventionOf(Architecture architecture, OperatingSystemAbi abi, Convention convention)
+{
+    auto const target = isoline::compiler::machine::createTarget(
+        TargetDescription { .architecture = architecture, .abi = abi });
+    REQUIRE(target.has_value());
+    // The rows are the backend's constants, which outlive the target.
+    return (*target)->conventionRow(convention);
+}
+
+/// Whether @p saved holds any of the Float registers @p first to @p last.
+bool holdsAnyFloat(isoline::compiler::machine::RegisterSet const& saved, uint8_t first, uint8_t last)
+{
+    return std::ranges::any_of(std::views::iota(first, static_cast<uint8_t>(last + 1)), [&](uint8_t number) {
+        return saved.contains(PhysicalRegister { .registerClass = RegisterClass::Float, .number = number });
+    });
+}
+
+/// Whether @p saved holds every Float register @p first to @p last.
+bool holdsEveryFloat(isoline::compiler::machine::RegisterSet const& saved, uint8_t first, uint8_t last)
+{
+    return std::ranges::all_of(std::views::iota(first, static_cast<uint8_t>(last + 1)), [&](uint8_t number) {
+        return saved.contains(PhysicalRegister { .registerClass = RegisterClass::Float, .number = number });
+    });
+}
+
+} // namespace
+
+TEST_CASE("CallingConvention.aapcs64PreservesOnlyLowHalves")
+{
+    // AAPCS64 preserves the low 64 bits of v8–v15: a double lives across a call in them, a v128 never.
+    for (auto const abi:
+         { OperatingSystemAbi::SystemV, OperatingSystemAbi::Apple, OperatingSystemAbi::Windows })
+    {
+        auto const& row = conventionOf(Architecture::Arm64, abi, Convention::Aapcs64);
+        CHECK(row.preservedWidth == isoline::compiler::machine::PreservedWidth::Low64);
+        CHECK_FALSE(holdsAnyFloat(calleeSavedFor(row, RegisterClass::Float, V128Bytes), 8, 15));
+        CHECK(calleeSavedFor(row, RegisterClass::Float, V128Bytes).countIn(RegisterClass::Float) == 0);
+        CHECK(holdsEveryFloat(calleeSavedFor(row, Type::F64), 8, 15));
+        CHECK(holdsEveryFloat(calleeSavedFor(row, Type::F32), 8, 15));
+        // A General value keeps x19–x28, and no Float register.
+        CHECK(calleeSavedFor(row, Type::I64) == row.calleeSaved.onlyIn(RegisterClass::General));
+        CHECK(calleeSavedFor(row, Type::Ref).countIn(RegisterClass::Float) == 0);
+    }
+}
+
+TEST_CASE("CallingConvention.wasmInternalPreservesNoV128")
+{
+    // Between compiled functions no v128 survives a call in a register, on either target; arm64 still keeps
+    // F32 and F64 in d8–d15, as in P6.
+    for (auto const architecture: { Architecture::X64, Architecture::Arm64 })
+        for (auto const abi: { OperatingSystemAbi::SystemV, OperatingSystemAbi::Windows })
+        {
+            auto const& row = conventionOf(architecture, abi, Convention::WasmInternal);
+            CHECK(calleeSavedFor(row, RegisterClass::Float, V128Bytes).countIn(RegisterClass::Float) == 0);
+        }
+    auto const& arm64 =
+        conventionOf(Architecture::Arm64, OperatingSystemAbi::SystemV, Convention::WasmInternal);
+    CHECK(holdsEveryFloat(calleeSavedFor(arm64, Type::F64), 8, 15));
+    // Microsoft x64 preserves xmm6–15 whole: a v128 survives a host call there.
+    auto const& windows = conventionOf(Architecture::X64, OperatingSystemAbi::Windows, Convention::Windows64);
+    CHECK(windows.preservedWidth == isoline::compiler::machine::PreservedWidth::Full);
+    CHECK(holdsEveryFloat(calleeSavedFor(windows, RegisterClass::Float, V128Bytes), 6, 15));
+    // System V preserves no Float register at all.
+    auto const& systemV = conventionOf(Architecture::X64, OperatingSystemAbi::SystemV, Convention::SystemV);
+    CHECK(calleeSavedFor(systemV, Type::F64).countIn(RegisterClass::Float) == 0);
 }

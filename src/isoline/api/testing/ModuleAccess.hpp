@@ -2,6 +2,7 @@
 #pragma once
 
 #include <memory>
+#include <utility>
 
 #include <isoline/api/Module.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
@@ -30,6 +31,17 @@ struct ModuleAccess
         Module const& module) noexcept
     {
         return module.code();
+    }
+
+    /// @p module with @p code in place of its engine's: what a case hands a store to see how it treats code
+    /// its engine could have made but does not yet (a module marked wide before any v128 compiles).
+    /// @param module The module whose validated module and engine identity it keeps.
+    /// @param code The code it runs instead.
+    /// @return The rewrapped module; @p module is unchanged.
+    [[nodiscard]] static Module withCode(Module const& module,
+                                         std::shared_ptr<runtime::ModuleCode const> code)
+    {
+        return Module { Module::Key {}, module.validated(), module.engine(), std::move(code) };
     }
 };
 

@@ -195,6 +195,7 @@ allocation), every enumerator is range-checked, and there is no recursion.
 | 13 | AdapterAreaBytes |
 | 14 | DataRanges |
 | 15 | BranchTargets |
+| 16 | WideValues |
 <!-- /generated:payload-sections -->
 
 Each section is one member (or a pair of members) of the compiler's `CompiledCode`, named as the section is;

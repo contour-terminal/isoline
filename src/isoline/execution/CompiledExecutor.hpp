@@ -194,6 +194,16 @@ class CompiledExecutor final: public runtime::ICodeExecutor
     /// @param moduleInstance The instance's address.
     void prepareInstance(runtime::Store& store, uint32_t moduleInstance) noexcept override;
 
+    /// Admits a module of @p code: in Deterministic mode, code that involves a v128
+    /// (compiler::CompiledCode::wideValues) needs requiredNativeStack() at the wide rate of @p store's
+    /// limits, which create() did not check (P5b Decision D5); every other module is admitted, as create()
+    /// checked the narrow rate. Precondition (checked): @p code is the compiled engine's.
+    /// @param store The store the instance would be in.
+    /// @param code The module's code.
+    /// @return Nothing; or NativeGrantBelowRequired, with the grant the code needs and the executor's.
+    [[nodiscard]] std::expected<void, runtime::InstantiationError> admitModule(
+        runtime::Store const& store, runtime::ModuleCode const* code) const override;
+
     /// How it runs code.
     [[nodiscard]] CompiledExecutorConfig const& config() const noexcept { return _config; }
 

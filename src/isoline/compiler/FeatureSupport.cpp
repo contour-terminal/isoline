@@ -3,6 +3,7 @@
 
 #include <core/Assert.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -272,6 +273,49 @@ std::expected<void, CompileError> checkValueType(binary::ValueType const& type,
             return unsupported(row.feature, function);
     }
     return {};
+}
+
+machine::WideValues wideValuesOf(validate::ValidatedModule const& module)
+{
+    auto const isWide = [](binary::ValueType const& type) {
+        return type.kind == binary::ValueKind::V128;
+    };
+    auto const anyWide = [&](std::span<binary::ValueType const> types) {
+        return std::ranges::any_of(types, isWide);
+    };
+    auto const wideInstruction = [&](binary::Function const& body, binary::Instruction const& instruction) {
+        auto const required = binary::opcodeInfo(instruction.opcode).required;
+        if (required.has(Feature::Simd) || required.has(Feature::RelaxedSimd))
+            return true;
+        switch (binary::opcodeInfo(instruction.opcode).immediate)
+        {
+            case binary::ImmediateKind::BlockType:
+            case binary::ImmediateKind::TryTable:
+                return instruction.blockKind == binary::BlockType::Kind::Value && isWide(instruction.type);
+            case binary::ImmediateKind::SelectTypes: return anyWide(binary::selectTypesOf(body, instruction));
+            default: return false;
+        }
+    };
+    auto const& decoded = module.module();
+    auto const wide =
+        std::ranges::any_of(
+            decoded.types,
+            [&](binary::FuncType const& type) { return anyWide(type.params) || anyWide(type.results); })
+        || std::ranges::any_of(decoded.imports,
+                               [&](binary::Import const& import) {
+                                   return import.kind == binary::ExternKind::Global
+                                          && isWide(import.global.type);
+                               })
+        || std::ranges::any_of(decoded.globals,
+                               [&](binary::Global const& global) { return isWide(global.type.type); })
+        || std::ranges::any_of(decoded.code, [&](binary::Function const& body) {
+               return std::ranges::any_of(body.locals,
+                                          [&](binary::LocalRun const& run) { return isWide(run.type); })
+                      || std::ranges::any_of(body.body, [&](binary::Instruction const& instruction) {
+                             return wideInstruction(body, instruction);
+                         });
+           });
+    return wide ? machine::WideValues::Yes : machine::WideValues::No;
 }
 
 std::expected<void, CompileError> checkModule(validate::ValidatedModule const& module)

@@ -159,7 +159,7 @@ compiler/CodeMap.cpp | codeMapOf | 1 | allocates (std::bad_alloc reaches the P17
 compiler/Compiler.cpp | narrowed | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/Compiler.cpp | ModuleCompile::unwindTableOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/Compiler.cpp | ModuleCompile::codeOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/Compiler.cpp | Compiler::Compiler | 1 | a throwing interface
+compiler/Compiler.cpp | Compiler::Compiler | 2 | a throwing interface
 compiler/FunctionArena.cpp | FunctionArena::do_deallocate | 1 | a throwing interface
 compiler/FunctionArena.cpp | FunctionArena::bump | 1 | a throwing interface
 compiler/WindowsUnwind.cpp | appendCode | 4 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -335,6 +335,7 @@ execution/AlternateSignalStack.cpp | AlternateSignalStack::create | 2 | allocate
 execution/CodeRegistry.cpp | CodeRegistry::CodeRegistry | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CodeRegistry.cpp | CodeRegistry::add | 1 | a throwing interface
 execution/CompiledExecutor.cpp | abruptOf | 1 | a throwing interface
+execution/CompiledExecutor.cpp | CompiledExecutor::admitModule | 2 | a throwing interface
 execution/CompiledExecutor.cpp | CompiledExecutor::bindingOf | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CompiledExecutor.cpp | CompiledExecutor::enter | 6 | calls a function that may throw
 execution/CompiledModuleCode.cpp | CompiledModuleCode::create | 4 | allocates (std::bad_alloc reaches the P17 boundary)
