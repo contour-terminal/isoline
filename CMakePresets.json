@@ -467,10 +467,10 @@
             "name": "isoline-test-common",
             "hidden": true,
             "inherits": "isoline-test-base",
-            "description": "Every test but the perf label's, which asserts wall-clock latency and runs on request only, and the differential label's, which replays the generated corpus (ctest -L differential), the oracle-nightly label's, which the nightly differential run selects, and the guest label's, non-blocking while it settles (CI's linux-clang-guests job, ctest -L guest; making it blocking is deleting it from this list)",
+            "description": "Every test but the perf label's, which asserts wall-clock latency and runs on request only, the large label's, which hashes modules past the default cap and runs on request only (ctest -L large), and the differential label's, which replays the generated corpus (ctest -L differential), the oracle-nightly label's, which the nightly differential run selects, and the guest label's, non-blocking while it settles (CI's linux-clang-guests job, ctest -L guest; making it blocking is deleting it from this list)",
             "filter": {
                 "exclude": {
-                    "label": "perf|differential|oracle-nightly|guest"
+                    "label": "perf|large|differential|oracle-nightly|guest"
                 }
             }
         },
@@ -482,7 +482,7 @@
             "description": "Every test but the perf label's and the guardpages label's: sanitizer jobs do not run guard mode",
             "filter": {
                 "exclude": {
-                    "label": "perf|guardpages"
+                    "label": "perf|large|guardpages"
                 }
             }
         },

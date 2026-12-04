@@ -341,6 +341,32 @@ VerifiedObject sealObject(MacKey const& key, ObjectContents contents, ObjectLimi
     return detail::sealObject(key, std::move(contents), buildIdentity(), limits);
 }
 
+bool fitsWithin(VerifiedObject const& object, ObjectLimits const& limits) noexcept
+{
+    auto const& view = object.view();
+    auto const identityBytes =
+        object.bytes().size() - EnvelopeOverheadBytes - view.moduleBytes.size() - view.payload.size();
+    // The parts and the overhead sum to the object's size, which fitsTheLimits() holds to maxObjectBytes.
+    return fitsTheLimits(limits, identityBytes, view.moduleBytes.size(), view.payload.size());
+}
+
+bool isTorn(std::span<std::byte const> bytes) noexcept
+{
+    // Fixed-offset fields only, and only to name a refusal: nothing of variable length is decoded.
+    if (bytes.size() < EnvelopeOverheadBytes)
+        return false;
+    auto total = std::uint64_t { EnvelopeOverheadBytes };
+    for (auto const field:
+         { EnvelopeField::IdentityLength, EnvelopeField::ModuleLength, EnvelopeField::PayloadLength })
+    {
+        auto const length = readNumber(bytes, field);
+        if (length > std::numeric_limits<std::uint64_t>::max() - total)
+            return true;
+        total += length;
+    }
+    return total != bytes.size();
+}
+
 std::expected<VerifiedObject, ObjectError> verifyObject(MacKey const& key,
                                                         std::vector<std::byte> bytes,
                                                         ObjectLimits limits)

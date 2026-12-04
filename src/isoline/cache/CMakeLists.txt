@@ -12,6 +12,7 @@ target_sources(isoline_cache
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
             BuildIdentity.hpp
+            Cache.hpp
             CacheKey.hpp
             CacheStorage.hpp
             detail/ContendedErrors.hpp
@@ -33,7 +34,12 @@ target_sources(isoline_cache
             MacKey.hpp
             ObjectError.hpp
     PRIVATE
+        Cache.cpp
         CacheKey.cpp
+        # Not installed: the envelope's seams and its unauthenticated parser (P8 D11), which only the roots
+        # the lint parse-object-roots names call.
+        detail/EnvelopeSeams.hpp
+        detail/ParseObject.hpp
         CacheStorage.cpp
         detail/OwnerOnlyDirectory.cpp
         detail/PathNames.cpp
@@ -112,6 +118,11 @@ if(ISOLINE_TESTING)
     isoline_apply_target_policy(isoline_cache_test TEST)
     add_test(NAME isoline_cache_test COMMAND isoline_cache_test)
     set_tests_properties(isoline_cache_test PROPERTIES LABELS unit TIMEOUT 120)
+
+    # The hidden [.large] case hashes a module past the default cap several times, a minute under ASan: it
+    # runs on request only, as `ctest -L large` (the presets leave the label out, as they do perf's).
+    add_test(NAME isoline_cache_large COMMAND isoline_cache_test "[.large]")
+    set_tests_properties(isoline_cache_large PROPERTIES LABELS large TIMEOUT 600)
 
     # A key directory component that is no single name is a contract violation, which ends the process: each
     # hidden [.precondition] case runs on its own, its fail handler reports the precondition and exits with
