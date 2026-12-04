@@ -511,6 +511,21 @@ TEST_CASE("Arm64Target.refusesAnEntryAdapterPastTheLargestFrame")
     auto buffer = isoline::compiler::machine::CodeBuffer { arena };
     CHECK(target->emitEntryAdapter(type, buffer).has_value());
     CHECK(buffer.offset() > 0);
+
+    // Past the real rule's largest frame, emitEntryAdapter() refuses before it emits a byte: the frame is
+    // reckoned from the signature alone, so even 34'000'000 parameters (an 8-byte stack slot each, past
+    // 0xFF'FFFF * 16 in all) cost no code.
+    auto wide = isoline::binary::FuncType {};
+    wide.params.assign(34'000'000, isoline::binary::I64);
+    auto const wideFrame = Arm64Target::entryAdapterFrameBytes(wide);
+    REQUIRE(wideFrame > target->frameRule().largestFrameBytes);
+    auto wideBuffer = isoline::compiler::machine::CodeBuffer { arena };
+    auto const wideRefused = target->emitEntryAdapter(wide, wideBuffer);
+    REQUIRE_FALSE(wideRefused.has_value());
+    CHECK(wideRefused.error().code == CompileErrorCode::FrameTooLarge);
+    CHECK(wideRefused.error().requested == wideFrame);
+    CHECK(wideRefused.error().limit == target->frameRule().largestFrameBytes);
+    CHECK(wideBuffer.offset() == 0);
 }
 
 TEST_CASE("Arm64Target.adapterReachesAResultAreaPast16MiB")
