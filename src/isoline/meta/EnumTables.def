@@ -109,7 +109,6 @@ ISOLINE_KEYED_TABLE(platform::SentCodeTable, "one row per system whose sent code
 // isoline::runtime
 ISOLINE_ENUM_TABLE(runtime::BoundsStrategyTable, runtime::LastBoundsStrategy, runtime::BoundsStrategyRow::strategy)
 ISOLINE_KEYED_TABLE(runtime::NestedInvocationTable, "the interpreting engines' rows; the compiled engine bounds its nesting by its stack bounds, so it has none and nestedInvocationBytes() is 0 for it")
-ISOLINE_LAST_ENUMERATOR(runtime::LastExecutionEngine, "ExecutionEngine indexes no table: NestedInvocationTable is keyed")
 ISOLINE_ENUM_TABLE(runtime::LimitTable, runtime::LastLimit, runtime::LimitRow::limit)
 ISOLINE_ENUM_TABLE(runtime::LinkErrorTable, runtime::LastLinkErrorCode, runtime::LinkErrorRow::code)
 ISOLINE_ENUM_TABLE(runtime::MemoryLayoutTable, runtime::LastLayoutRow, runtime::MemoryLayoutRow::row)
@@ -148,6 +147,7 @@ ISOLINE_KEYED_TABLE(text::IndexImmediates, "the immediate kinds that take indice
 // template member discovery does not reach; c/detail/ErrorRows.hpp checks those rows (rowsAreComplete()).
 ISOLINE_ENUM_TABLE(api::CompileLimitTable, api::LastCompileLimit, api::CompileLimitRow::kind)
 ISOLINE_ENUM_TABLE(api::EngineUnavailableTable, api::LastEngineUnavailableReason, api::EngineUnavailableRow::reason)
+ISOLINE_ENUM_TABLE(api::engines::EngineUseTable, runtime::LastExecutionEngine, api::engines::EngineUseRow::engine)
 ISOLINE_LAST_ENUMERATOR(api::LastCallFailure, "sizes the C API's EnumErrorRows (c/detail/ErrorRows.hpp)")
 ISOLINE_LAST_ENUMERATOR(api::LastInvalidTypeReason, "sizes the C API's EnumErrorRows (c/detail/ErrorRows.hpp)")
 ISOLINE_LAST_ENUMERATOR(api::LastMemoryAccessError, "sizes the C API's EnumErrorRows (c/detail/ErrorRows.hpp)")

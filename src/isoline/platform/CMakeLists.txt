@@ -39,7 +39,6 @@ target_sources(isoline_core
             JitMemory.hpp
             Membarrier.hpp
             NativeFaultContext.hpp
-            Platform.hpp
             PlatformTable.hpp
             ShadowStackStatus.hpp
             UnwindRegistration.hpp

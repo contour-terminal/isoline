@@ -23,6 +23,7 @@
 
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/EngineIdentity.hpp>
+#include <isoline/api/EngineUse.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/api/testing/ContractLimits.hpp>
@@ -113,10 +114,10 @@ inline constexpr bool BuildRunsGuardPages = ISOLINE_TEST_RUNS_GUARD_PAGES != 0;
 {
     if (row.guardPages && !(BuildRunsGuardPages && execution::hostRunsGuardPageCode()))
         return false;
-    auto const* const engine = engines::rowOf(row.engine);
-    if (engine->compile == engines::CompileUse::Compiled)
+    auto const use = engines::engineUseOf(row.engine);
+    if (use.compile == engines::CompileUse::Compiled)
         return execution::hostRunsCompiledCode();
-    return engine->dispatch == engines::DispatchUse::None || interpreter::isAvailable(row.dispatch);
+    return use.dispatch == engines::DispatchUse::None || interpreter::isAvailable(row.dispatch);
 }
 
 /// Every explicitly checking engine row this build runs (EngineRowTable, isAvailable()), as

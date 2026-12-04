@@ -130,10 +130,10 @@ std::expected<RunOptions, std::string> parseOptions(std::span<char const* const>
         return std::unexpected { std::string { "--features is required" } };
     if (row == nullptr)
         row = api::engines::rowOf(runtime::ExecutionEngine::Reference);
-    if (row->dispatch == api::engines::DispatchUse::None && dispatch)
+    if (api::engines::engineUseOf(row->engine).dispatch == api::engines::DispatchUse::None && dispatch)
         return std::unexpected { std::string { "--dispatch names the interpreter's dispatch" } };
     auto const guardPages = bounds != nullptr ? bounds->guardPages : std::nullopt;
-    if (row->compile != api::engines::CompileUse::Compiled && guardPages)
+    if (api::engines::engineUseOf(row->engine).compile != api::engines::CompileUse::Compiled && guardPages)
         return std::unexpected { std::string {
             "--bounds names guard pages, which only the compiled engine uses" } };
     return RunOptions { .features = *features,

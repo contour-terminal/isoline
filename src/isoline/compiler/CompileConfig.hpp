@@ -8,22 +8,13 @@
 
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 
 namespace isoline::compiler
 {
-
-/// Whether generated code clamps a checked address under misspeculation (spec §10): a memory access's
-/// effective pointer becomes 0 once its bounds check fails, a table index its bound, a br_table index
-/// its default entry, each with a conditional move, so that a mispredicted check reads nothing it
-/// must not. Enabled by default, as Wasmtime's dynamic heaps are.
-enum class SpectreGuard : uint8_t
-{
-    Disabled, ///< Bounds checks branch only.
-    Enabled,  ///< Every checked address is also clamped.
-};
 
 /// Whether a compile was cancelled (CompileCancellation).
 enum class CancellationState : uint8_t

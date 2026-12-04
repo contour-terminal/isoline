@@ -762,16 +762,16 @@ endif()
 # a compiler has.
 if(NOT CMAKE_CROSSCOMPILING AND ISOLINE_CONTRACTS_PATH STREQUAL "native")
     set(isolineContractOverrides
-        "interface-option|INTERFACE_COMPILE_OPTIONS of core::base [(]fixture_core_base[)], which isoline_core links: -fcontract-evaluation-semantic=ignore"
-        "transitive-option|INTERFACE_COMPILE_OPTIONS of fixture_core_detail, which isoline_core links: -fcontract-evaluation-semantic=observe"
-        "nested-genex-link|INTERFACE_COMPILE_OPTIONS of fixture_core_nested, which isoline_core links: -fcontract-evaluation-semantic=ignore"
-        "direct-link|INTERFACE_COMPILE_OPTIONS of fixture_core_direct, which isoline_core links: -fno-contracts"
-        "config-flags|CMAKE_CXX_FLAGS_DEBUG, as isoline_core's directory sees it: -fcontract-evaluation-semantic=ignore"
+        "interface-option|INTERFACE_COMPILE_OPTIONS of core::base [(]fixture_core_base[)], which isoline_identity links: -fcontract-evaluation-semantic=ignore"
+        "transitive-option|INTERFACE_COMPILE_OPTIONS of fixture_core_detail, which isoline_identity links: -fcontract-evaluation-semantic=observe"
+        "nested-genex-link|INTERFACE_COMPILE_OPTIONS of fixture_core_nested, which isoline_identity links: -fcontract-evaluation-semantic=ignore"
+        "direct-link|INTERFACE_COMPILE_OPTIONS of fixture_core_direct, which isoline_identity links: -fno-contracts"
+        "config-flags|CMAKE_CXX_FLAGS_DEBUG, as isoline_identity's directory sees it: -fcontract-evaluation-semantic=ignore"
         "target-option|COMPILE_OPTIONS of isoline_core: -fcontracts-definition-check=off"
         "target-flags|COMPILE_FLAGS of isoline_core: -fno-contracts"
         "source-option|COMPILE_OPTIONS of api/Extern[.]cpp in isoline_core: -fcontract-evaluation-semantic=quick_enforce"
-        "parent-directory|CMAKE_CXX_FLAGS, as isoline_core's directory sees it: -fcontract-evaluation-semantic=observe"
-        "c-parent|INTERFACE_COMPILE_OPTIONS of core::base [(]fixture_core_base[)], which isoline_core links: -fcontract-evaluation-semantic=ignore"
+        "parent-directory|CMAKE_CXX_FLAGS, as isoline_identity's directory sees it: -fcontract-evaluation-semantic=observe"
+        "c-parent|INTERFACE_COMPILE_OPTIONS of core::base [(]fixture_core_base[)], which isoline_identity links: -fcontract-evaluation-semantic=ignore"
         "add-definitions|src/isoline/[A-Za-z/]+[.]cpp is compiled with -fcontract-evaluation-semantic=observe, which is refused"
         "generated-flag|src/isoline/api/Extern[.]cpp is compiled with -fcontract-evaluation-semantic=ignore, which is refused"
         "missing-response-file|missing[.]rsp, which cannot be read"

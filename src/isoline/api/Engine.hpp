@@ -171,8 +171,10 @@ struct EngineConfig
     std::shared_ptr<platform::IAlternateStack> alternateStack = nullptr;
 
     /// What a module this configuration loads depends on: the engine, the mode, the features and, for
-    /// the interpreter alone, the dispatch, for the compiled engine alone the CPU features, the Spectre
-    /// guard, the compile limits and the guard-page layout; not the limits of loading or of stores.
+    /// the interpreter alone, the dispatch, for the compiled engine alone the target (this host's
+    /// architecture and ABI, and cpuFeatures), the Spectre guard, the compile limits and the guard-page
+    /// layout; not the limits of loading or of stores. Computed by identityOf(), as an embedder computes it
+    /// without an engine.
     /// @return The identity of an engine of this configuration.
     [[nodiscard]] EngineIdentity identity() const noexcept;
 };
@@ -298,6 +300,11 @@ class Engine
     /// @return The configuration.
     [[nodiscard]] EngineConfig const& config() const noexcept { return _config; }
 
+    /// What a module this engine loads depends on: its configuration's identity (EngineConfig::identity()),
+    /// computed once, at construction. Its modules, its stores and its components read it here.
+    /// @return The identity.
+    [[nodiscard]] EngineIdentity const& identity() const noexcept { return _identity; }
+
     /// Loads a module: checks its size, then decodes and validates it with the engine's features and
     /// decode limits; the interpreter then lowers it, and the compiled engine compiles and seals it, once,
     /// for every store that instantiates it, within LoadLimits::maxCompileBytes.
@@ -370,6 +377,7 @@ class Engine
 
   private:
     EngineConfig _config;
+    EngineIdentity _identity;                                   ///< _config's identity, computed once.
     std::shared_ptr<platform::IVirtualMemory> _virtualMemory;   ///< The config's, or the system's.
     std::shared_ptr<platform::IAlternateStack> _alternateStack; ///< The config's, or the system's.
 };

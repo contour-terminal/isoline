@@ -269,8 +269,6 @@ namespace
     constexpr auto Rows = std::to_array<EngineRow>({
         { .engine = runtime::ExecutionEngine::Reference,
           .name = "reference",
-          .dispatch = DispatchUse::None,
-          .compile = CompileUse::None,
           .dispatchRows = runtime::DispatchRows::Omitted,
           .admits = [](EngineConfig const& /*config*/) { return true; },
           .code = [](validate::ValidatedModule const& /*module*/,
@@ -284,8 +282,6 @@ namespace
           .threadStack = &interpreterStack<runtime::ExecutionEngine::Reference> },
         { .engine = runtime::ExecutionEngine::Interpreter,
           .name = "interpreter",
-          .dispatch = DispatchUse::Lowered,
-          .compile = CompileUse::None,
           .dispatchRows = runtime::DispatchRows::Omitted,
           // An engine that lowers for its dispatch runs with it too, which this build must have compiled.
           .admits = [](EngineConfig const& config) { return interpreter::isAvailable(config.dispatch); },
@@ -308,8 +304,6 @@ namespace
           .threadStack = &interpreterStack<runtime::ExecutionEngine::Interpreter> },
         { .engine = runtime::ExecutionEngine::Compiled,
           .name = "compiled",
-          .dispatch = DispatchUse::None,
-          .compile = CompileUse::Compiled,
           .dispatchRows = runtime::DispatchRows::Kept,
           // Every engine refuses exactly the same modules: the compiled one decodes and validates only with
           // features it compiles (P5 Decision "Scope of the compiled language"). In Deterministic mode the

@@ -232,7 +232,7 @@ Store::Store(Engine const& engine,
              StoreOptions const& options,
              std::shared_ptr<execution::IStackBounds const> stackBounds,
              std::unique_ptr<runtime::ICodeExecutor> executor):
-    _identity { engine.config().identity() },
+    _identity { engine.identity() },
     _id { std::make_shared<StoreId>() },
     _runtime { options.limits.value_or(engine.config().store),
                runtime::StoreServices { .allocator = allocator,

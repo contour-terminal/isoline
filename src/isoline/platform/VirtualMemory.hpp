@@ -325,8 +325,8 @@ namespace detail
 class SystemVirtualMemory final: public IVirtualMemory
 {
   public:
-    /// Reads the page size and the allocation granularity from the system; decommits as this build's
-    /// platform row does (ThisPlatform.decommit).
+    /// Reads the page size (execution::HostPageSizeProbe) and the allocation granularity from the system;
+    /// decommits as this build's platform row does (ThisPlatform.decommit).
     SystemVirtualMemory() noexcept;
 
     /// As the default constructor, decommitting with @p decommit instead: a test runs another POSIX

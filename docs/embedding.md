@@ -62,9 +62,13 @@ auto const called = instance->call(*instance->function("run"), args, results);
    (`imports()`, `exports()`) and, by the interpreter, lowered once, or by the compiled engine compiled and
    sealed once (`code()`), never linked. Every store that instantiates it runs that one code. A module
    loads whatever it imports. It carries the engine's `EngineIdentity` (engine, mode, features, the
-   dispatch of an interpreter's code, and a compiled engine's CPU features, Spectre guard and compile
-   limits), and only a store of an engine of the same identity instantiates it (`EngineMismatch`
-   otherwise): two reference engines that differ only in `EngineConfig::dispatch` share their modules.
+   dispatch of an interpreter's code, and a compiled engine's target (architecture, ABI and CPU features),
+   Spectre guard, compile limits and guard-page layout), and only a store of an engine of the same identity
+   instantiates it (`EngineMismatch` otherwise): two reference engines that differ only in
+   `EngineConfig::dispatch` share their modules. `identityOf()` (`isoline/api/IdentityOf.hpp`) is the one
+   computation of it, which `EngineConfig::identity()` calls too: an embedder that never constructs an engine
+   links `isoline::identity`, a standard-library-only library, and computes the same identity from its own
+   settings, `HostCpuFeatureProbe`, `HostPageSizeProbe` and `runtime::layoutOf()`.
 3. **`Store`** is where instances live, with their memories, tables, globals, tags and host functions,
    under one `StoreLimits`: its engine's, or its own (`StoreOptions`, under *Limits*). Every limit caps
    the whole store, all its instances together.

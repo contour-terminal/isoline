@@ -12,11 +12,13 @@
 #include <span>
 #include <stdexcept>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 
 #include <isoline/HostTarget.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
+#include <isoline/api/IdentityOf.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/AlternateSignalStack.hpp>
 #include <isoline/execution/CodeMemory.hpp>
@@ -34,19 +36,51 @@
 namespace isoline::api
 {
 
+// Every IdentityInputs field is one EngineConfig::identity() sets, from the EngineConfig member of its
+// type: the arity check refuses a field added to IdentityInputs until a row below names it, and the
+// identity sets it.
+static_assert(
+    [] {
+        [[maybe_unused]] auto const [engine,
+                                     mode,
+                                     features,
+                                     spectre,
+                                     compileLimits,
+                                     target,
+                                     guardLayout,
+                                     dispatch] = IdentityInputs {};
+        return true;
+    }(),
+    "IdentityInputs has exactly the fields EngineConfig::identity() sets");
+static_assert(std::is_same_v<decltype(IdentityInputs::engine), decltype(EngineConfig::engine)>);
+static_assert(std::is_same_v<decltype(IdentityInputs::mode), decltype(EngineConfig::mode)>);
+static_assert(std::is_same_v<decltype(IdentityInputs::features), decltype(EngineConfig::features)>);
+static_assert(std::is_same_v<decltype(IdentityInputs::spectre), decltype(EngineConfig::spectre)>);
+static_assert(std::is_same_v<decltype(IdentityInputs::compileLimits), decltype(EngineConfig::compile)>);
+static_assert(std::is_same_v<decltype(IdentityInputs::target), compiler::machine::TargetDescription>,
+              "the host's architecture and ABI, and EngineConfig::cpuFeatures");
+static_assert(std::is_same_v<decltype(IdentityInputs::guardLayout),
+                             decltype(engines::guardPageLayoutOf(std::declval<EngineConfig const&>()))>);
+static_assert(std::is_same_v<decltype(IdentityInputs::dispatch), decltype(EngineConfig::dispatch)>);
+
 EngineIdentity EngineConfig::identity() const noexcept
 {
-    auto const* const row = engines::rowOf(engine);
-    auto const lowered = row != nullptr && row->dispatch == engines::DispatchUse::Lowered;
-    auto const compiled = row != nullptr && row->compile == engines::CompileUse::Compiled;
-    return EngineIdentity { .engine = engine,
-                            .mode = mode,
-                            .features = features,
-                            .dispatch = lowered ? std::optional { dispatch } : std::nullopt,
-                            .cpuFeatures = compiled ? cpuFeatures : std::nullopt,
-                            .spectre = compiled ? std::optional { spectre } : std::nullopt,
-                            .compileLimits = compiled ? std::optional { compile } : std::nullopt,
-                            .guardPageLayout = compiled ? engines::guardPageLayoutOf(*this) : std::nullopt };
+    // The engine's own inputs, as an embedder computes them without it: the host's architecture and ABI, the
+    // CPU features named (none is the empty set: such an engine loads nothing), and the layout named.
+    return identityOf(IdentityInputs {
+        .engine = engine,
+        .mode = mode,
+        .features = features,
+        .spectre = spectre,
+        .compileLimits = compile,
+        .target =
+            compiler::machine::TargetDescription {
+                .architecture = HostArchitecture.value_or(InterpretedTarget.architecture),
+                .abi = HostOperatingSystemAbi,
+                .features = cpuFeatures.value_or(compiler::machine::CpuFeatures {}) },
+        .guardLayout = engines::guardPageLayoutOf(*this),
+        .dispatch = dispatch,
+    });
 }
 
 ExecutionEngineChoice bestExecutionEngine() noexcept
@@ -152,6 +186,7 @@ namespace
 
 Engine::Engine(EngineConfig config) noexcept:
     _config { std::move(config) },
+    _identity { _config.identity() },
     _virtualMemory { _config.virtualMemory != nullptr ? _config.virtualMemory
                                                       : std::make_shared<platform::SystemVirtualMemory>() },
     _alternateStack { _config.alternateStack != nullptr ? _config.alternateStack
@@ -213,9 +248,7 @@ std::expected<Module, LoadError> Engine::load(std::span<std::byte const> bytes,
                 return engines::rowOf(_config.engine)
                     ->code(*validated, _config, cancellation)
                     .transform([&](std::shared_ptr<runtime::ModuleCode const> code) {
-                        return Module {
-                            Module::Key {}, std::move(validated), _config.identity(), std::move(code)
-                        };
+                        return Module { Module::Key {}, std::move(validated), _identity, std::move(code) };
                     });
             });
     }

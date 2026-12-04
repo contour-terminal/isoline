@@ -829,6 +829,15 @@ exclude src/isoline/api/Engine.cpp prepare-out-of-memory std::bad_alloc while pr
 # src/isoline/api/Engine.cpp's branches from 85.33 to 82.75 (72 of 87): its failing side, which only
 # Contract.Engine.faultHandlerReadsTheHostTargetsRegisters takes, in a process that writes no profile, and the
 # no-backend side of its condition, which the x86-64 coverage host never takes. No line or branch lost its coverage.
+#
+# Lowered with P8 Task 1 (one complete, engine-free EngineIdentity), by branches that moved out, none that lost
+# its coverage: src/isoline/api/Engine.cpp's branches from 82.75 to 78.26 (54 of 69), since EngineConfig::identity()'s
+# fully covered row/lowered/compiled conditions moved to api/IdentityOf.cpp (100.00), leaving the same uncovered
+# failing sides of the Requires and invariants over fewer branches; src/isoline/runtime/MemoryLayout.cpp's from 70.83
+# to 70.27 (26 of 37), since layoutOf() moved to runtime/MemoryLayoutTable.cpp, its precondition failing sides with it.
+# Lowered with P8 Task 3 (the cache keys), by lines that moved out, none that lost its coverage:
+# src/isoline/api/Engine.cpp's lines from 98.74 to 98.70 (152 of 154): EngineConfig::identity() now hands its inputs to
+# identityOf(), so the same two excluded prepare-out-of-memory lines stand over five fewer executable lines.
 exclude src/isoline/c/Error.cpp immortal-error-lifetime the immortal error's holder: constinit, so its constructor runs at compile time, and its destructor, which destroys nothing, runs at exit after the profile is written
 exclude src/isoline/cli/FileAccess.cpp non-utf8-path a path that core::pathFromUtf8 refuses: only Windows refuses one (text that is not UTF-8), and the coverage run is Linux's; SystemFileAccess.files covers it under wine
 exclude src/isoline/cli/RunFailures.cpp exhaustive-switch storeReason()'s fall-through after a switch whose every case returns; -Wswitch makes a new StoreError without a case a build error
@@ -996,12 +1005,14 @@ src/isoline/Contracts.cpp                                 100.00 -
 src/isoline/Features.hpp                                  100.00 100.00
 src/isoline/Version.hpp                                   100.00 -
 src/isoline/api/CallError.hpp                             100.00 -
-src/isoline/api/Engine.cpp                                98.52 82.75
+src/isoline/api/Engine.cpp                                98.70 78.26
 src/isoline/api/Engine.hpp                                100.00 -
 src/isoline/api/EngineIdentity.hpp                        100.00 -
+src/isoline/api/EngineUse.hpp                             100.00 100.00
 src/isoline/api/ExecutionEngines.cpp                      100.00 95.31
 src/isoline/api/Extern.cpp                                100.00 66.66
 src/isoline/api/Extern.hpp                                100.00 -
+src/isoline/api/IdentityOf.cpp                            100.00 100.00
 src/isoline/api/Imports.cpp                               100.00 90.00
 src/isoline/api/Imports.hpp                               100.00 -
 src/isoline/api/Module.cpp                                100.00 91.89
@@ -1280,7 +1291,9 @@ src/isoline/execution/FaultClassification.hpp             100.00 -
 src/isoline/execution/FaultHandler.cpp                    91.22 85.00
 src/isoline/execution/FaultHandler.hpp                    100.00 -
 src/isoline/execution/HardwareCapabilitiesNone.cpp        100.00 -
+src/isoline/execution/HostPageSizeProbePosix.cpp          100.00 -
 src/isoline/execution/InlineCells.hpp                     100.00 100.00
+src/isoline/execution/PageSizeProbe.hpp                   100.00 -
 src/isoline/execution/PlatformCodeMemory.cpp              98.31 87.61
 src/isoline/execution/PlatformCodeMemory.hpp              100.00 90.00
 src/isoline/execution/Profiler.cpp                        99.16 93.33
@@ -1387,8 +1400,10 @@ src/isoline/runtime/Interrupt.hpp                         93.75 90.00
 src/isoline/runtime/Limits.hpp                            100.00 -
 src/isoline/runtime/LinearMemory.cpp                      91.66 100.00
 src/isoline/runtime/LinearMemory.hpp                      100.00 100.00
-src/isoline/runtime/MemoryLayout.cpp                      100.00 70.83
+src/isoline/runtime/MemoryLayout.cpp                      100.00 70.27
 src/isoline/runtime/MemoryLayout.hpp                      100.00 100.00
+src/isoline/runtime/MemoryLayoutTable.cpp                 100.00 72.72
+src/isoline/runtime/MemoryLayoutTable.hpp                 100.00 100.00
 src/isoline/runtime/ModuleCode.hpp                        100.00 -
 src/isoline/runtime/PollGate.cpp                          100.00 80.00
 src/isoline/runtime/PollGate.hpp                          100.00 81.25
