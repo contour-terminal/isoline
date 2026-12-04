@@ -9,14 +9,14 @@
 #include <utility>
 
 #include <isoline/cache/detail/OwnerOnlyDirectory.hpp>
-#include <isoline/cache/testing/CacheTestSupport.hpp>
+#include <isoline/testing/FileSystemFixtures.hpp>
 
 using core::fs::DescriptorFlags;
 using core::fs::OpenFlags;
 using core::fs::SymlinkPolicy;
 using isoline::cache::detail::DirectoryRefusal;
 using isoline::cache::detail::walkOwnerOnlyDirectories;
-using isoline::cache::testing::MemoryFileSystemFixture;
+using isoline::testing::MemoryFileSystemFixture;
 
 TEST_CASE("OwnerOnlyDirectory.refusesABaseThatIsNoDirectory")
 {

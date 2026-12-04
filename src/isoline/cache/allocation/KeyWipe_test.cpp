@@ -25,14 +25,15 @@
 #include <isoline/cache/KeyCustody.hpp>
 #include <isoline/cache/MacKey.hpp>
 #include <isoline/cache/testing/CacheTestSupport.hpp>
-#include <isoline/cache/testing/FailingDescriptor.hpp>
+#include <isoline/testing/FailingDescriptor.hpp>
+#include <isoline/testing/FileSystemFixtures.hpp>
 
 using isoline::cache::KeyCustodyConfig;
 using isoline::cache::loadOrCreateKey;
 using isoline::cache::MacKey;
-using isoline::cache::testing::DescriptorFaults;
-using isoline::cache::testing::FailingDescriptor;
-using isoline::cache::testing::MemoryFileSystemFixture;
+using isoline::testing::DescriptorFaults;
+using isoline::testing::FailingDescriptor;
+using isoline::testing::MemoryFileSystemFixture;
 
 namespace
 {

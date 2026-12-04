@@ -22,6 +22,7 @@
 #include <isoline/cache/CacheKey.hpp>
 #include <isoline/cache/CacheStorage.hpp>
 #include <isoline/cache/testing/CacheTestSupport.hpp>
+#include <isoline/testing/FileSystemFixtures.hpp>
 
 namespace isoline::cache::testing
 {
@@ -76,7 +77,7 @@ class StorageFixture
     void setTime(std::int64_t seconds) noexcept;
 
     /// @return The in-memory file system, which a directory storage lies in.
-    [[nodiscard]] MemoryFileSystemFixture& fileSystem() noexcept { return _fileSystem; }
+    [[nodiscard]] isoline::testing::MemoryFileSystemFixture& fileSystem() noexcept { return _fileSystem; }
 
     /// @return The cache directory's components, as DirectoryCacheStorage::open() takes them.
     [[nodiscard]] static std::vector<std::string> cachePath();
@@ -85,11 +86,11 @@ class StorageFixture
     /// @return The storage of @p kind, over this fixture's file system and clock.
     [[nodiscard]] std::unique_ptr<ICacheStorage> makeStorage(StorageKind kind);
 
-    MemoryFileSystemFixture _fileSystem;          ///< Where a directory storage lies.
-    core::platform::ManualWallClock _clock;       ///< The storage's clock.
-    CountingRandom _random { 1 };                 ///< Where temporaries' names come from.
-    std::unique_ptr<core::fs::IDescriptor> _base; ///< The model's root, for a directory storage.
-    std::unique_ptr<ICacheStorage> _storage;      ///< The storage.
+    isoline::testing::MemoryFileSystemFixture _fileSystem; ///< Where a directory storage lies.
+    core::platform::ManualWallClock _clock;                ///< The storage's clock.
+    CountingRandom _random { 1 };                          ///< Where temporaries' names come from.
+    std::unique_ptr<core::fs::IDescriptor> _base;          ///< The model's root, for a directory storage.
+    std::unique_ptr<ICacheStorage> _storage;               ///< The storage.
 };
 
 } // namespace isoline::cache::testing

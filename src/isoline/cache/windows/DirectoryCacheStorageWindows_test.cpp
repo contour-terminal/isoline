@@ -17,6 +17,7 @@
 #include <isoline/cache/testing/CacheTestSupport.hpp>
 #include <isoline/cache/testing/PlatformFacts.hpp>
 #include <isoline/cache/testing/StorageTestSupport.hpp>
+#include <isoline/testing/FileSystemFixtures.hpp>
 
 // Last: its min and max macros would break the templates of every header after it.
 #include <windows.h>
@@ -30,7 +31,7 @@ using isoline::cache::toHex;
 using isoline::cache::testing::contentsOf;
 using isoline::cache::testing::CountingRandom;
 using isoline::cache::testing::keyNumbered;
-using isoline::cache::testing::NativeFileSystemFixture;
+using isoline::testing::NativeFileSystemFixture;
 
 TEST_CASE("DirectoryStorage.renameReplacesUnderAReader", "[.windows-native]")
 {

@@ -34,7 +34,8 @@
 #include <isoline/cache/KeyCustody.hpp>
 #include <isoline/cache/MacKey.hpp>
 #include <isoline/cache/testing/CacheTestSupport.hpp>
-#include <isoline/cache/testing/FailingDescriptor.hpp>
+#include <isoline/testing/FailingDescriptor.hpp>
+#include <isoline/testing/FileSystemFixtures.hpp>
 
 using core::async::Task;
 using core::fs::AccessScope;
@@ -47,16 +48,16 @@ using isoline::cache::KeyCustodyConfig;
 using isoline::cache::KeyError;
 using isoline::cache::loadOrCreateKey;
 using isoline::cache::MacKey;
-using isoline::cache::testing::AccessRewrite;
-using isoline::cache::testing::completedTask;
 using isoline::cache::testing::CountingRandom;
-using isoline::cache::testing::DescriptorFaults;
-using isoline::cache::testing::FailedOperation;
-using isoline::cache::testing::FailingDescriptor;
-using isoline::cache::testing::FaultMoment;
-using isoline::cache::testing::MemoryFileSystemFixture;
-using isoline::cache::testing::OperationFailure;
-using isoline::cache::testing::WriteFailure;
+using isoline::testing::AccessRewrite;
+using isoline::testing::completedTask;
+using isoline::testing::DescriptorFaults;
+using isoline::testing::FailedOperation;
+using isoline::testing::FailingDescriptor;
+using isoline::testing::FaultMoment;
+using isoline::testing::MemoryFileSystemFixture;
+using isoline::testing::OperationFailure;
+using isoline::testing::WriteFailure;
 
 namespace
 {

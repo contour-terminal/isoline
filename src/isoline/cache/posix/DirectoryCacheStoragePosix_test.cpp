@@ -28,6 +28,7 @@
 #include <isoline/cache/DirectoryCacheStorage.hpp>
 #include <isoline/cache/testing/CacheTestSupport.hpp>
 #include <isoline/cache/testing/StorageTestSupport.hpp>
+#include <isoline/testing/FileSystemFixtures.hpp>
 
 using isoline::cache::DirectoryCacheStorage;
 using isoline::cache::StorageError;
@@ -36,7 +37,7 @@ using isoline::cache::toHex;
 using isoline::cache::testing::contentsOf;
 using isoline::cache::testing::CountingRandom;
 using isoline::cache::testing::keyNumbered;
-using isoline::cache::testing::NativeFileSystemFixture;
+using isoline::testing::NativeFileSystemFixture;
 
 namespace
 {

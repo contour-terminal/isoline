@@ -54,13 +54,11 @@ isoline_apply_target_policy(isoline_cache)
 isoline_apply_language_features(isoline_cache)
 
 if(ISOLINE_TESTING)
-    # What the cache's tests share, linked into no shipped binary: the IDescriptor decorator that injects
-    # faults, a counting random source and the fixtures that drive core::fs tasks on the calling thread.
+    # What the cache's tests share, linked into no shipped binary: a counting random source, the storage
+    # fixture and the platform facts, over isoline::testing's file-system fixtures and fault injection.
     add_library(isoline_cache_testing STATIC
         testing/CacheTestSupport.cpp
         testing/CacheTestSupport.hpp
-        testing/FailingDescriptor.cpp
-        testing/FailingDescriptor.hpp
         testing/PlatformFacts.hpp
         testing/StorageTestSupport.cpp
         testing/StorageTestSupport.hpp)
@@ -70,7 +68,7 @@ if(ISOLINE_TESTING)
         target_sources(isoline_cache_testing PRIVATE testing/posix/PlatformFacts.cpp)
     endif()
     target_include_directories(isoline_cache_testing PUBLIC "${PROJECT_SOURCE_DIR}/src")
-    target_link_libraries(isoline_cache_testing PUBLIC isoline::cache core::testing)
+    target_link_libraries(isoline_cache_testing PUBLIC isoline::cache isoline_file_testing core::testing)
     isoline_apply_target_policy(isoline_cache_testing)
 
     # Every *_test.cpp in this directory is one translation unit of the cache's test binary, and those of
