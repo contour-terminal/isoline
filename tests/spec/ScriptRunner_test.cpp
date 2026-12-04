@@ -38,6 +38,7 @@ using isoline::spectest::OracleEntry;
 using isoline::spectest::parseWast;
 using isoline::spectest::ScriptOptions;
 using isoline::spectest::ScriptRunner;
+using isoline::spectest::SpecEngine;
 using isoline::spectest::Verdict;
 
 namespace
@@ -386,6 +387,7 @@ TEST_CASE("ScriptRunner.loadsUnrunnableModulesOfASkippedThreadOnly", "[threading
 {
     // A skipped thread runs none of its commands, but a module of its own the oracle records as unrunnable
     // needs no agent to be loaded only, so it is, nested threads' included; every other command is skipped.
+    // It runs on the interpreter, which refuses threads still (loadOnly() validates for the agent's engine).
     auto commands = commandsOf("(thread $T\n"
                                "  (module (memory 1 1 shared))\n"
                                "  (thread $U (module (memory 1 shared)))\n"
@@ -402,8 +404,11 @@ TEST_CASE("ScriptRunner.loadsUnrunnableModulesOfASkippedThreadOnly", "[threading
             "threads: runs from P21 Task 9";
     auto output = std::ostringstream {};
     auto observer = NoAgentObserver {};
-    auto const runner =
-        ScriptRunner { ScriptOptions { .features = FeatureSet::all(), .engine = {} }, output, observer };
+    auto const interpreter =
+        SpecEngine { .row = isoline::api::engines::rowOf(isoline::runtime::ExecutionEngine::Interpreter) };
+    auto const runner = ScriptRunner { ScriptOptions { .features = FeatureSet::all(), .engine = interpreter },
+                                       output,
+                                       observer };
     auto const verdicts = runner.run(commands, oracle, "script.wast");
     INFO(output.str());
     constexpr auto P = Verdict::Passed;
