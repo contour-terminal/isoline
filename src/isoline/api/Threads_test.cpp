@@ -309,6 +309,26 @@ using WaitResult = std::variant<uint32_t, TrapCode>;
     return true;
 }
 
+/// Interrupts a store when it goes out of scope: declared after the Worker running the store's guest, it ends
+/// a guest still waiting before the Worker joins it, so a failed REQUIRE ends the case instead of hanging it.
+class InterruptOnExit
+{
+  public:
+    /// @param interrupter The store's interrupter.
+    explicit InterruptOnExit(std::shared_ptr<isoline::api::Interrupter> interrupter) noexcept:
+        _interrupter { std::move(interrupter) }
+    {
+    }
+    InterruptOnExit(InterruptOnExit const&) = delete;
+    InterruptOnExit(InterruptOnExit&&) = delete;
+    InterruptOnExit& operator=(InterruptOnExit const&) = delete;
+    InterruptOnExit& operator=(InterruptOnExit&&) = delete;
+    ~InterruptOnExit() { _interrupter->interrupt(); }
+
+  private:
+    std::shared_ptr<isoline::api::Interrupter> _interrupter;
+};
+
 /// A wait environment that parks on a ConditionWaiter of its own and counts the records unparked through it:
 /// which store's waiter a notify woke a record through.
 class CountingWaitEnvironment final: public isoline::runtime::IWaitEnvironment
@@ -439,6 +459,7 @@ TEST_CASE("Threads.hostNotifyWakesGuestWait", "[threading][atomics]")
     auto const instance = store.instantiate(module, imports);
     REQUIRE(instance.has_value());
     auto waiting = Worker { [&] { return waitOn(*instance, 16, 0, -1); } };
+    auto const unblock = InterruptOnExit { store.interrupter() };
     REQUIRE(awaitWaiters(memory, 1));
     CHECK(memory.notify(20, 1) == 0U);
     CHECK(memory.notify(16, 1) == 1U);
@@ -769,29 +790,42 @@ TEST_CASE("Threads.interruptEndsAWaitWithinTheEnginesSlice", "[threading][atomic
 {
     // A store's own wait environment parks in slices of its engine's EngineConfig::waitInterruptSlice: a wait
     // of no timeout that its store's interrupter interrupts ends Interrupted at the end of the slice it is
-    // in, so it lasts one slice at least. The default slice (1 ms) would end it long before.
+    // in, so it lasts one slice at least. The default slice (1 ms) would end it long before. A spurious wake
+    // after the interrupt ends a wait early, rightly (a park re-checks the interrupt on every wake), so up to
+    // Attempts waits are measured and one must have lasted the slice; under the default slice none does.
     constexpr auto Slice = std::chrono::milliseconds { 500 };
+    constexpr auto Attempts = 3;
     auto config = EngineConfig { .features = FeatureSet::wasm3().with(Feature::Threads),
                                  .engine = ExecutionEngine::Reference };
     config.waitInterruptSlice = Slice;
     auto const engine = Engine { config };
     auto memory = sharedMemoryOf(engine);
     auto const imports = importsOf(memory);
-    auto allocator = HeapMemoryAllocator {};
-    auto store = Store { engine, allocator };
-    auto const instance = store.instantiate(loadText(engine, WaitingGuest), imports);
-    REQUIRE(instance.has_value());
-
-    auto const started = std::chrono::steady_clock::now();
-    auto waiting = Worker { [&] {
-        auto const waited = waitOn(*instance, 0, 0, -1);
-        return std::pair { waited, std::chrono::steady_clock::now() - started };
-    } };
-    REQUIRE(awaitWaiters(memory, 1));
-    // Past the waiter's count and into its slice: an interrupt seen before the guest sleeps ends it at once.
-    std::this_thread::sleep_for(Slice / 10);
-    store.interrupter()->interrupt();
-    auto const [waited, lasted] = waiting.result("a guest waiting forever");
-    CHECK(waited == WaitResult { TrapCode::Interrupted });
-    CHECK(lasted >= Slice);
+    auto const module = loadText(engine, WaitingGuest);
+    auto measured = 0;
+    auto lastedASlice = false;
+    while (!lastedASlice && measured < Attempts)
+    {
+        ++measured;
+        auto allocator = HeapMemoryAllocator {};
+        auto store = Store { engine, allocator };
+        auto const instance = store.instantiate(module, imports);
+        REQUIRE(instance.has_value());
+        auto const started = std::chrono::steady_clock::now();
+        auto waiting = Worker { [&] {
+            auto const waited = waitOn(*instance, 0, 0, -1);
+            return std::pair { waited, std::chrono::steady_clock::now() - started };
+        } };
+        auto const unblock = InterruptOnExit { store.interrupter() };
+        REQUIRE(awaitWaiters(memory, 1));
+        // Past the waiter's count and into its slice: an interrupt seen before the guest sleeps ends it at
+        // once.
+        std::this_thread::sleep_for(Slice / 10);
+        store.interrupter()->interrupt();
+        auto const [waited, lasted] = waiting.result("a guest waiting forever");
+        CHECK(waited == WaitResult { TrapCode::Interrupted });
+        lastedASlice = lasted >= Slice;
+    }
+    INFO("waits measured: " << measured);
+    CHECK(lastedASlice);
 }
