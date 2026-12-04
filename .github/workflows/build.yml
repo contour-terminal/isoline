@@ -815,11 +815,16 @@ jobs:
         run: scripts/arm64-cross.sh --cpu cortex-a53 -- -L unit -LE oracle --no-tests=error
 
   # Sharded as the ASan job is: an arm64 host, it runs the compiled engine's suites natively since the arm64
-  # backend, and the build and 104 minutes of tests together reached the cap (2026-12-02).
+  # backend, and the build and 104 minutes of tests together reached the cap (2026-12-02). The code is the
+  # Apple row's (compiler/arm64/Hardening.hpp): x18 untouched, no PAC and no BTI, in MAP_JIT memory (P7).
   macos-clang:
     name: macOS Apple Clang (shard ${{ matrix.shard }}/2)
     runs-on: macos-15
     timeout-minutes: 120
+    env:
+      # 516 spec.compiled.* tests are registered on 2026-12-04; a host that stopped running compiled code
+      # (src/isoline/CMakeLists.txt's ISOLINE_HOST_RUNS_COMPILED_CODE) registers none.
+      MIN_SPEC_COMPILED_TESTS: 500
     strategy:
       fail-fast: false
       matrix:
@@ -832,6 +837,16 @@ jobs:
         run: cmake --preset macos-clang
       - name: Build
         run: cmake --build --preset macos-clang
+      # The compiled suites register only where the host runs compiled code: a configure that lost the
+      # arm64 backend or the pinned float row would otherwise pass with the interpreter's alone.
+      - name: Check the selection
+        run: |
+          count=$(ctest --preset macos-clang -N -R '^spec\.compiled\.' | grep -c ' Test *#')
+          echo "spec.compiled.* tests selected: $count (at least $MIN_SPEC_COMPILED_TESTS)"
+          if [ "$count" -lt "$MIN_SPEC_COMPILED_TESTS" ]; then
+            echo "::error::the macOS selection holds $count spec.compiled.* tests, fewer than $MIN_SPEC_COMPILED_TESTS"
+            exit 1
+          fi
       - name: Test
         run: ctest --preset macos-clang -I ${{ matrix.shard }},,2 --output-on-failure
 
