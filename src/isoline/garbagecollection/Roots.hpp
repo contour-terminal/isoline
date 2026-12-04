@@ -165,9 +165,9 @@ class RootVisitor
     /// A visitor for a collection of @p heap that hands what roots reach to @p tracer and counts them at
     /// @p pacer.
     ///
-    /// Precondition (checked): @p heap is Collecting, so that to-space is known; or Allocating, for a
-    /// collection that moves nothing (the null collector's): every object is in the active half then, so none
-    /// is forwarded.
+    /// @p heap may be in either phase: Collecting, so that to-space is known, or Allocating, for a
+    /// collection that moves nothing (the null collector's): every object is in the active half then, so
+    /// none is forwarded.
     /// @param heap The heap being collected; it outlives the visitor.
     /// @param tracer The collector's side; it outlives the visitor.
     /// @param pacer The collection's pacer, which polls (D7); it outlives the visitor.

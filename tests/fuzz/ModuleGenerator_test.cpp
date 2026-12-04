@@ -225,6 +225,8 @@ class SplitMix
         sites.insert(static_cast<runtime::PollSite>(site));
     // The embedder's own poll (Store::poll()), which no module's code reaches.
     sites.erase(runtime::PollSite::HostBulk);
+    // A GC object's allocation, which the generator reaches once it generates GC modules (P20 Task 14).
+    sites.erase(runtime::PollSite::Allocation);
     return sites;
 }
 

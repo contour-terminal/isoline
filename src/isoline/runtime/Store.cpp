@@ -755,8 +755,8 @@ class Store::Collection
         [[nodiscard]] garbagecollection::ExceptionReach reach(uint32_t address) noexcept override
         {
             auto& marks = _store->_exceptionMarks;
-            ISOLINE_PRECONDITION(address < marks.size()
-                                 && _store->_exceptions[address].slot != ExceptionSlot::Free);
+            auto const& exceptions = _store->_exceptions;
+            ISOLINE_PRECONDITION(address < marks.size() && exceptions[address].slot != ExceptionSlot::Free);
             if (marks[address] != 0)
                 return garbagecollection::ExceptionReach::Again;
             marks[address] = 1;
