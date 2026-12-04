@@ -238,7 +238,8 @@ is the default on every platform, installs no signal handler and needs nothing o
 opt-in (`EngineConfig::guardPages`, a `GuardPageMode`): every linear memory is reserved with an inaccessible
 guard past it, the code leaves the checks the layout covers to the guard, and a fault in the guard becomes the
 trap the check would have raised. Interpreters always check explicitly, and an interpreter engine given a
-`GuardPageMode` is a contract failure.
+`GuardPageMode` is a contract failure. A guard-mode engine on a host whose backend generates no guard-page code
+is refused before any compile, `EngineUnavailable{GuardPagesWithheld}` (every backend offers it today).
 
 **Choosing.** Take explicit checks under sanitizers (ASan, TSan, coverage tools that intercept faults),
 where signal handlers are forbidden, in a process that cannot reserve gigabytes of address space, and

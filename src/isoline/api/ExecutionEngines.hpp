@@ -5,11 +5,13 @@
 #include <expected>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
@@ -113,14 +115,17 @@ struct EngineRow
 /// Whether the compiled engine can run code on a host of @p architecture, whose float row pins as @p pinning,
 /// with a CPU of @p cpu, under @p config: the checks a compiled load makes before it compiles, in order.
 /// @param config The engine's configuration.
+/// @param rows The backends: compiler::machine::targetRows(), or a table a test makes.
 /// @param architecture The host's architecture; none for one the compiler does not describe.
 /// @param pinning Whether the host's float row pins the control register (HostFloatEnvironmentPinning).
 /// @param cpu The running CPU's features.
-/// @return Nothing; or NoBackendForHost where the target table offers no row for @p architecture,
+/// @return Nothing; or NoBackendForHost where @p rows offer no row for @p architecture, GuardPagesWithheld
+///         for a guard-mode @p config where that row generates no guard-page code,
 ///         FloatEnvironmentUnpinned where @p pinning is Portable, CpuFeaturesNotGiven without
 ///         EngineConfig::cpuFeatures, MissingCpuFeatures where @p cpu lacks one of them.
 [[nodiscard]] std::expected<void, EngineUnavailable> checkCompiledHost(
     EngineConfig const& config,
+    std::span<compiler::machine::TargetRow const> rows,
     std::optional<compiler::machine::Architecture> architecture,
     runtime::FloatEnvironmentPinning pinning,
     compiler::machine::CpuFeatures cpu) noexcept;

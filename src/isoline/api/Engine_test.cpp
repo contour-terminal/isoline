@@ -1030,8 +1030,12 @@ TEST_CASE("Engine.refusesFeaturesTheCpuLacks")
     {
         config.cpuProbe =
             std::make_shared<FakeCpu>(CpuFeatures {}.with(CpuFeature::Lzcnt).with(CpuFeature::Popcnt));
-        auto const host = isoline::api::engines::checkCompiledHost(
-            config, isoline::compiler::machine::Architecture::X64, Pinned, config.cpuProbe->features());
+        auto const host =
+            isoline::api::engines::checkCompiledHost(config,
+                                                     isoline::compiler::machine::targetRows(),
+                                                     isoline::compiler::machine::Architecture::X64,
+                                                     Pinned,
+                                                     config.cpuProbe->features());
         CHECK(host.has_value());
     }
     SECTION("the checks' order: the backend, the float row, then the features given, then the CPU's")
@@ -1045,16 +1049,25 @@ TEST_CASE("Engine.refusesFeaturesTheCpuLacks")
             return checked.error().reason;
         };
         // A universal macOS build: no host architecture, and the portable row. The backend is asked first.
-        CHECK(unavailable(
-                  engines::checkCompiledHost(config, std::nullopt, FloatEnvironmentPinning::Portable, none))
+        CHECK(unavailable(engines::checkCompiledHost(config,
+                                                     isoline::compiler::machine::targetRows(),
+                                                     std::nullopt,
+                                                     FloatEnvironmentPinning::Portable,
+                                                     none))
               == isoline::api::EngineUnavailableReason::NoBackendForHost);
         auto unnamed = config;
         unnamed.cpuFeatures = std::nullopt;
-        CHECK(unavailable(engines::checkCompiledHost(unnamed, X64, FloatEnvironmentPinning::Portable, none))
+        CHECK(unavailable(engines::checkCompiledHost(unnamed,
+                                                     isoline::compiler::machine::targetRows(),
+                                                     X64,
+                                                     FloatEnvironmentPinning::Portable,
+                                                     none))
               == isoline::api::EngineUnavailableReason::FloatEnvironmentUnpinned);
-        CHECK(unavailable(engines::checkCompiledHost(unnamed, X64, Pinned, none))
+        CHECK(unavailable(engines::checkCompiledHost(
+                  unnamed, isoline::compiler::machine::targetRows(), X64, Pinned, none))
               == isoline::api::EngineUnavailableReason::CpuFeaturesNotGiven);
-        CHECK(unavailable(engines::checkCompiledHost(config, X64, Pinned, none))
+        CHECK(unavailable(engines::checkCompiledHost(
+                  config, isoline::compiler::machine::targetRows(), X64, Pinned, none))
               == isoline::api::EngineUnavailableReason::MissingCpuFeatures);
     }
 }
@@ -1072,11 +1085,16 @@ TEST_CASE("Engine.refusesCompiledWithAPortableFloatRow")
         auto const features = isoline::compiler::machine::featuresOf(row.architecture);
         auto rowConfig = config;
         rowConfig.cpuFeatures = features;
-        auto const portable = isoline::api::engines::checkCompiledHost(
-            rowConfig, row.architecture, FloatEnvironmentPinning::Portable, features);
+        auto const portable =
+            isoline::api::engines::checkCompiledHost(rowConfig,
+                                                     isoline::compiler::machine::targetRows(),
+                                                     row.architecture,
+                                                     FloatEnvironmentPinning::Portable,
+                                                     features);
         REQUIRE_FALSE(portable.has_value());
         CHECK(portable.error().reason == isoline::api::EngineUnavailableReason::FloatEnvironmentUnpinned);
-        CHECK(isoline::api::engines::checkCompiledHost(rowConfig, row.architecture, Pinned, features)
+        CHECK(isoline::api::engines::checkCompiledHost(
+                  rowConfig, isoline::compiler::machine::targetRows(), row.architecture, Pinned, features)
                   .has_value());
     }
     // What the build's row is, read from the row itself (never from the CMake constant the engine checks), so
@@ -1091,6 +1109,36 @@ TEST_CASE("Engine.refusesCompiledWithAPortableFloatRow")
         CHECK(loaded.has_value());
 }
 
+TEST_CASE("Engine.refusesGuardModeOnABackendWithholdingIt")
+{
+    // A guard-mode engine on a host whose backend generates no guard-page code is refused at the engine,
+    // before any compile, with the reason named: a row double that withholds it, beside the same row
+    // offering it. An explicit-checks engine runs on either.
+    using isoline::compiler::machine::GuardPageOffer;
+    auto config = compiledConfig();
+    for (auto const& row: isoline::compiler::machine::targetRows())
+    {
+        CAPTURE(row.architecture);
+        auto const features = isoline::compiler::machine::featuresOf(row.architecture);
+        config.cpuFeatures = features;
+        auto withholding = row;
+        withholding.guardPages = GuardPageOffer::Withheld;
+        auto offering = row;
+        offering.guardPages = GuardPageOffer::Offered;
+        auto const checked = [&](isoline::compiler::machine::TargetRow const& rowDouble) {
+            return isoline::api::engines::checkCompiledHost(
+                config, std::span { &rowDouble, 1 }, row.architecture, Pinned, features);
+        };
+        config.guardPages = isoline::api::GuardPageMode {};
+        auto const withheld = checked(withholding);
+        REQUIRE_FALSE(withheld.has_value());
+        CHECK(withheld.error().reason == isoline::api::EngineUnavailableReason::GuardPagesWithheld);
+        CHECK(checked(offering).has_value());
+        config.guardPages = std::nullopt;
+        CHECK(checked(withholding).has_value());
+    }
+}
+
 TEST_CASE("Engine.refusesCsscTheCpuLacks")
 {
     // arm64's one gated feature: a configuration naming FEAT_CSSC on a CPU without it is refused before any
@@ -1100,11 +1148,16 @@ TEST_CASE("Engine.refusesCsscTheCpuLacks")
     auto config = compiledConfig();
     config.cpuFeatures = CpuFeatures {}.with(CpuFeature::Cssc);
     auto const withoutCssc = CpuFeatures {};
-    auto const checked = isoline::api::engines::checkCompiledHost(
-        config, isoline::compiler::machine::Architecture::Arm64, Pinned, withoutCssc);
+    auto const checked =
+        isoline::api::engines::checkCompiledHost(config,
+                                                 isoline::compiler::machine::targetRows(),
+                                                 isoline::compiler::machine::Architecture::Arm64,
+                                                 Pinned,
+                                                 withoutCssc);
     REQUIRE_FALSE(checked.has_value());
     CHECK(checked.error().reason == isoline::api::EngineUnavailableReason::MissingCpuFeatures);
     CHECK(isoline::api::engines::checkCompiledHost(config,
+                                                   isoline::compiler::machine::targetRows(),
                                                    isoline::compiler::machine::Architecture::Arm64,
                                                    Pinned,
                                                    withoutCssc.with(CpuFeature::Cssc))

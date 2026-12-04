@@ -223,8 +223,11 @@ namespace
     {
         auto const hostProbe = execution::HostCpuFeatureProbe {};
         auto const& probe = config.cpuProbe != nullptr ? *config.cpuProbe : hostProbe;
-        if (auto const host =
-                checkCompiledHost(config, HostArchitecture, HostFloatEnvironmentPinning, probe.features());
+        if (auto const host = checkCompiledHost(config,
+                                                compiler::machine::targetRows(),
+                                                HostArchitecture,
+                                                HostFloatEnvironmentPinning,
+                                                probe.features());
             !host)
             return std::unexpected { LoadError { host.error() } };
         return compiler::machine::createTarget(
@@ -389,12 +392,16 @@ LoadError loadErrorOf(compiler::CompileError const& error) noexcept
 
 std::expected<void, EngineUnavailable> checkCompiledHost(
     EngineConfig const& config,
+    std::span<compiler::machine::TargetRow const> rows,
     std::optional<compiler::machine::Architecture> architecture,
     runtime::FloatEnvironmentPinning pinning,
     compiler::machine::CpuFeatures cpu) noexcept
 {
-    if (compiler::machine::offeredTargetRowOf(architecture) == nullptr)
+    auto const* const row = compiler::machine::offeredTargetRowOf(rows, architecture);
+    if (row == nullptr)
         return std::unexpected { EngineUnavailable { EngineUnavailableReason::NoBackendForHost } };
+    if (config.guardPages && row->guardPages != compiler::machine::GuardPageOffer::Offered)
+        return std::unexpected { EngineUnavailable { EngineUnavailableReason::GuardPagesWithheld } };
     if (pinning != runtime::FloatEnvironmentPinning::Pinned)
         return std::unexpected { EngineUnavailable { EngineUnavailableReason::FloatEnvironmentUnpinned } };
     if (!config.cpuFeatures)
@@ -411,7 +418,8 @@ ExecutionEngineChoice bestExecutionEngineFor(std::optional<compiler::machine::Ar
     auto const compiled = EngineConfig { .features = compiler::compiledFeatures(),
                                          .engine = ExecutionEngine::Compiled,
                                          .cpuFeatures = cpu };
-    auto const usable = checkCompiledHost(compiled, architecture, pinning, cpu);
+    auto const usable =
+        checkCompiledHost(compiled, compiler::machine::targetRows(), architecture, pinning, cpu);
     if (usable)
         return ExecutionEngineChoice { .engine = ExecutionEngine::Compiled,
                                        .compiledUnavailable = std::nullopt };
