@@ -19,6 +19,9 @@ enum class FaultSiteLocationKind : uint8_t
     FrameSlot, ///< In a slot of the frame, at a displacement from the frame pointer.
 };
 
+/// The last FaultSiteLocationKind enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastFaultSiteLocationKind = FaultSiteLocationKind::FrameSlot;
+
 /// A value's location at a point of generated code.
 struct FaultSiteLocation
 {
