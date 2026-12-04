@@ -21,28 +21,19 @@ constexpr auto Addend = -1.0;
 constexpr auto TwoRoundings = 0.0;
 constexpr auto OneRounding = -0x1p-60;
 
-/// Whether this host's compiler fuses a multiply and an add where contraction is allowed: GCC and Clang where
-/// the target has the instruction. MSVC's control is compiled under the policy (CMakeLists.txt), and so is
-/// not.
-#if !defined(_MSC_VER) && (defined(__aarch64__) || defined(__FMA__))
-constexpr auto ContractionFuses = true;
-#else
-constexpr auto ContractionFuses = false;
-#endif
-
 } // namespace
 
 TEST_CASE("CrossHost.floatContractionIsOff")
 {
     CHECK(isoline::testing::multiplyAddUnderThePolicy(Multiplicand, Multiplier, Addend) == TwoRoundings);
+    // The control, where contraction is allowed: fused (GCC and Clang where the target has the instruction)
+    // the expression rounds once, so the policy's TU agreeing with two roundings is the policy's doing.
+    // Whether this host's compiler fuses is measured by the control itself, not named by its macros: MSVC's
+    // control is compiled under the policy (CMakeLists.txt), and a target without the instruction never
+    // fuses.
     auto const contracted = isoline::testing::multiplyAddContracted(Multiplicand, Multiplier, Addend);
-    if (!ContractionFuses)
-    {
-        CHECK((contracted == TwoRoundings || contracted == OneRounding));
-        SKIP("this host's compiler does not fuse a multiply and an add: the control cannot show the policy "
-             "matters");
-    }
-    // The control: the expression does change when fused, so the policy's TU agreeing with two roundings is
-    // the policy's doing.
-    CHECK(contracted == OneRounding);
+    REQUIRE((contracted == TwoRoundings || contracted == OneRounding));
+    if (contracted == TwoRoundings)
+        SKIP("this host's compiler did not fuse the control's multiply and add: the control cannot show the "
+             "policy matters");
 }

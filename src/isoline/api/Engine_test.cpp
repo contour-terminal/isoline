@@ -672,10 +672,12 @@ TEST_CASE("Engine.bestExecutionEngineIsCompiledWhereCompiledCodeLoads")
         CHECK(best.engine == ExecutionEngine::Compiled);
         CHECK_FALSE(best.compiledUnavailable.has_value());
     }
-#if defined(__x86_64__) || defined(_M_X64)
-    // x86-64 has a backend: there, the compiled engine is the best.
-    CHECK(best.engine == ExecutionEngine::Compiled);
-#endif
+    // A host with an offered backend and a pinning float row, by the rows themselves: there, the compiled
+    // engine is the best.
+    if (isoline::compiler::machine::offeredTargetRowOf(isoline::HostArchitecture) != nullptr
+        && isoline::runtime::pinningOf(isoline::runtime::hostFloatControlLayout())
+               == isoline::runtime::FloatEnvironmentPinning::Pinned)
+        CHECK(best.engine == ExecutionEngine::Compiled);
 }
 
 TEST_CASE("Engine.bestExecutionEngineForAHost")
