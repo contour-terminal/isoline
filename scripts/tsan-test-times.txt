@@ -1,6 +1,8 @@
 # The seconds each ctest entry took under the tsan build, measured by CI (scripts/ctest-shards.py times
 # over the shards' logs); scripts/ctest-shards.py shard balances the tsan shards by them. Only the
 # ratios matter. Entries under a second are left out and cost the script's default, as a new one does.
+# Estimated, not measured: the spec shards balanced by measured cost on 2026-12-04 (spec-interpreters into
+# 6 parts, spec-guard and spec-arm64 into 8), each shard's total shared out evenly over its parts.
 495.97 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 488.26 isoline_fuzz_test
 452.58 isoline_hostile.eachWeightClassStaysWithinItsWeight.runtime_stub_call
@@ -34,7 +36,6 @@
 183.19 isoline_timing
 171.83 isoline_test.Arm64Target.stopsEncodingAtEveryQuestion
 170.89 isoline_test.Simd
-169.18 isoline_differential_test.spec-seeds.4
 159.23 isoline_hostile.eachWeightClassStaysWithinItsWeight.memory_access
 158.57 isoline_test.Compiler
 149.43 isoline_component_test.1
@@ -77,15 +78,24 @@
 47.79 isoline_hostile.eachWeightClassStaysWithinItsWeight.bit_count
 42.24 isoline_test.Arm64Frame
 40.90 isoline_hostile.eachWeightClassStaysWithinItsWeight.call
-40.13 isoline_differential_test.spec-seeds.3
 39.52 isoline_hostile.hostileShapesStayWithinTheBudget.locals_across_a_loop.Deterministic
 39.52 isoline_hostile.hostileShapesStayWithinTheBudget.locals_across_a_loop.Production
 39.12 isoline_hostile.arm64.specFunctionsStayWithinTheirReservation
 39.12 isoline_test.Arm64Target.stopsSelectionAtEveryQuestion
 39.07 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.bit_count
-38.33 isoline_differential_test.spec-seeds.0
-37.23 isoline_differential_test.spec-seeds.7
 33.17 isoline_hostile.specFunctionsStayWithinTheirReservation
+33.04 isoline_differential_test.spec-seeds.0
+33.04 isoline_differential_test.spec-seeds.1
+33.04 isoline_differential_test.spec-seeds.10
+33.04 isoline_differential_test.spec-seeds.11
+33.04 isoline_differential_test.spec-seeds.2
+33.04 isoline_differential_test.spec-seeds.3
+33.04 isoline_differential_test.spec-seeds.4
+33.04 isoline_differential_test.spec-seeds.5
+33.04 isoline_differential_test.spec-seeds.6
+33.04 isoline_differential_test.spec-seeds.7
+33.04 isoline_differential_test.spec-seeds.8
+33.04 isoline_differential_test.spec-seeds.9
 33.04 isoline_hostile.compilesLargeOrdinaryFunctionsUnderTheDefaultBudget
 31.82 isoline_compile_fuzzer.replay
 30.73 isoline_test.Liveness
@@ -93,10 +103,7 @@
 28.78 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.wide_merge.Deterministic
 28.78 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.wide_merge.Production
 28.18 isoline_test.CompileCancellation.stopsThePassesAtEveryQuestion
-25.81 isoline_differential_test.spec-seeds.2
-25.79 isoline_differential_test.spec-seeds.1
 25.46 isoline_hostile.Translator.branchArgumentsAreCharged
-24.95 isoline_differential_test.spec-seeds.5
 23.87 isoline_fuzz_test_memory
 22.85 isoline_test.Translator
 22.36 isoline_hostile.hostileShapesStayWithinTheBudget.nested_blocks.Deterministic
@@ -129,7 +136,6 @@
 15.80 isoline_hostile.hostileShapesStayWithinTheBudget.wide_merge.Production
 12.54 isoline_test.CompileCancellation.stopsAllocationAtEveryQuestion
 12.29 isoline_test.Arm64Selector
-12.08 isoline_differential_test.spec-seeds.6
 11.27 isoline_test.Dominators
 11.14 isoline_hostile.eachWeightClassStaysWithinItsWeight.br_table_label
 10.19 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.br_table_label
@@ -138,31 +144,29 @@
 8.37 isoline_test.Selector
 7.43 isoline_test.Arm64Lowering
 6.95 isoline_test.SpillSlots
-6.60 isoline_differential_test.spec-seeds.9
-6.50 isoline_differential_test.spec-interpreters.3
 6.31 isoline_test.Arm64Hardening
 6.08 isoline_component_test.0
 6.04 stack.Calls.deepRecursionDoesNotRecurseOnTheHostStack
-5.98 isoline_differential_test.spec-seeds.8
-5.69 isoline_differential_test.spec-interpreters.1
-5.58 isoline_differential_test.spec-seeds.11
 5.49 isoline_fuzz_tools_test
 5.37 isoline_test.Interpreter
-5.20 isoline_differential_test.spec-compiled.1
-5.12 isoline_differential_test.spec-compiled.2
-4.82 isoline_differential_test.spec-seeds.10
 4.74 isoline_test.NumericEdges
+4.57 isoline_differential_test.spec-compiled.0
+4.57 isoline_differential_test.spec-compiled.1
+4.57 isoline_differential_test.spec-compiled.2
+4.57 isoline_differential_test.spec-compiled.3
 4.47 isoline_test.Decoder
 4.44 isoline_test.TypeMatching
 4.09 isoline_component_text_fuzzer.replay
-4.01 isoline_differential_test.spec-compiled.3
-3.95 isoline_differential_test.spec-compiled.0
 3.93 isoline_test.Contract
-3.92 isoline_differential_test.spec-interpreters.2
 3.80 isoline_hostile.MemoryTranslation.wideIndirectCallsRefuseAtThePoolCap
 3.71 isoline_test.ParallelMoves
+3.17 isoline_differential_test.spec-interpreters.0
+3.17 isoline_differential_test.spec-interpreters.1
+3.17 isoline_differential_test.spec-interpreters.2
+3.17 isoline_differential_test.spec-interpreters.3
+3.17 isoline_differential_test.spec-interpreters.4
+3.17 isoline_differential_test.spec-interpreters.5
 3.04 isoline_test.TypeCanon
-2.93 isoline_differential_test.spec-interpreters.0
 2.91 isoline_test.EncodingSamples
 2.74 isoline_component_test_memory
 2.63 isoline_test.Verifier

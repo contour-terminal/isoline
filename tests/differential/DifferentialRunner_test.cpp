@@ -323,23 +323,117 @@ constexpr auto EdgeLimits = [] {
     return binaries;
 }
 
-/// One part of @p binaries: every @p parts-th of them, from the @p part-th on, so that each part draws on
-/// every directory of the suite alike (a contiguous run would put a proposal's binaries, all SIMD, say, in
-/// one part).
-/// The one split of the suite: specBinariesOfThisPart() takes its part through it, and
-/// Differential.specPartsTakeEveryBinaryOnce checks it.
-/// @param binaries Every binary, in specBinaries()'s order (paths, or what is known of each).
-/// @param part The part.
-/// @param parts How many parts the binaries are split into.
-/// @return The part's binaries, in their order.
-template <typename Binary>
-[[nodiscard]] std::vector<Binary> partOf(std::span<Binary const> binaries, uint64_t part, uint64_t parts)
+/// A spec binary that costs more to compare than most, and what one lane of it costs: the spec-interpreters,
+/// spec-compiled and spec-guard shards on it together, in milliseconds under x86-64 AddressSanitizer (their
+/// shares are alike, and so is spec-arm64's, which runs every engine at once). A part of the
+/// suite is balanced by these costs (partOf()), so that the few binaries that cost most do not pile into
+/// one part. Re-measured as the suite or the engines change: a row off by some, or a binary that has come to
+/// cost more and has no row, only unbalances the parts, never drops a binary from them.
+struct SpecCost
 {
-    auto taken = std::vector<Binary> {};
-    for (auto const [index, binary]: core::views::enumerate(binaries))
+    std::string_view module; ///< Its path under tests/spec.
+    uint64_t milliseconds;   ///< What one lane of it costs.
+};
+
+/// Every spec binary that costs more than DefaultSpecCost, costliest first.
+constexpr auto SpecCosts = std::to_array<SpecCost>({
+    { .module = "wasm3/core/call_indirect/call_indirect.0.wasm", .milliseconds = 358'162 },
+    { .module = "wasm3/core/call/call.0.wasm", .milliseconds = 349'562 },
+    { .module = "wasm3/core/return_call_ref/return_call_ref.0.wasm", .milliseconds = 66'593 },
+    { .module = "wasm3/core/stack/stack.0.wasm", .milliseconds = 66'004 },
+    { .module = "wasm3/core/multi-memory/memory_grow/memory_grow.43.wasm", .milliseconds = 52'499 },
+    { .module = "wasm3/core/return_call_indirect/return_call_indirect.0.wasm", .milliseconds = 40'198 },
+    { .module = "wasm3/core/memory64/memory_grow64/memory_grow64.37.wasm", .milliseconds = 36'084 },
+    { .module = "wasm3/core/fac/fac.0.wasm", .milliseconds = 35'564 },
+    { .module = "wasm3/core/float_exprs/float_exprs.921.wasm", .milliseconds = 35'472 },
+    { .module = "wasm3/core/nop/nop.0.wasm", .milliseconds = 29'793 },
+    { .module = "wasm3/core/return_call/return_call.0.wasm", .milliseconds = 29'740 },
+    { .module = "wasm3/core/loop/loop.0.wasm", .milliseconds = 28'906 },
+    { .module = "wasm3/core/local_tee/local_tee.0.wasm", .milliseconds = 24'012 },
+    { .module = "wasm3/core/float_exprs/float_exprs.821.wasm", .milliseconds = 23'020 },
+    { .module = "wasm3/core/memory_size/memory_size.0.wasm", .milliseconds = 14'684 },
+    { .module = "wasm3/core/global/global.0.wasm", .milliseconds = 13'128 },
+    { .module = "wasm3/core/multi-memory/memory_trap0/memory_trap0.0.wasm", .milliseconds = 6'876 },
+    { .module = "wasm3/core/names/names.4.wasm", .milliseconds = 6'088 },
+    { .module = "derived/wasm3/core/br_table/br_table.0.wasm", .milliseconds = 5'694 },
+    { .module = "wasm3/core/labels/labels.0.wasm", .milliseconds = 5'457 },
+    { .module = "wasm3/core/multi-memory/float_exprs1/float_exprs1.0.wasm", .milliseconds = 4'934 },
+    { .module = "wasm3/core/left-to-right/left-to-right.0.wasm", .milliseconds = 4'672 },
+    { .module = "wasm3/core/skip-stack-guard-page/skip-stack-guard-page.0.wasm", .milliseconds = 4'517 },
+    { .module = "wasm3/core/block/block.0.wasm", .milliseconds = 4'420 },
+    { .module = "wasm3/core/if/if.0.wasm", .milliseconds = 3'798 },
+    { .module = "wasm3/core/select/select.0.wasm", .milliseconds = 3'692 },
+    { .module = "wasm3/core/br/br.0.wasm", .milliseconds = 3'305 },
+    { .module = "wasm3/core/br_if/br_if.0.wasm", .milliseconds = 3'161 },
+    { .module = "wasm3/core/memory_grow/memory_grow.51.wasm", .milliseconds = 2'886 },
+    { .module = "wasm3/core/multi-memory/memory_grow/memory_grow.2.wasm", .milliseconds = 2'566 },
+    { .module = "wasm3/core/memory64/memory_trap64/memory_trap64.0.wasm", .milliseconds = 2'516 },
+    { .module = "wasm3/core/unreachable/unreachable.0.wasm", .milliseconds = 2'456 },
+    { .module = "wasm3/core/address/address.93.wasm", .milliseconds = 2'221 },
+    { .module = "wasm3/core/memory64/load64/load64.0.wasm", .milliseconds = 2'006 },
+});
+
+/// What one lane of every spec binary SpecCosts does not name costs: their mean, invalid and malformed ones
+/// (which cost almost nothing) included.
+constexpr auto DefaultSpecCost = uint64_t { 33 };
+
+/// The path under tests/spec of the spec binary at @p binary, as SpecCosts spells it.
+/// @param binary The binary, as specBinaries() lists it.
+/// @return Its path under tests/spec, with forward slashes.
+[[nodiscard]] std::string specModuleOf(std::filesystem::path const& binary)
+{
+    return binary.lexically_relative(sourceDirectory() / "tests" / "spec").generic_string();
+}
+
+/// What one lane of comparing the spec binary at @p binary costs (SpecCosts).
+/// @param binary The binary, as specBinaries() lists it.
+/// @return Its cost, in SpecCost::milliseconds.
+[[nodiscard]] uint64_t costOf(std::filesystem::path const& binary)
+{
+    auto const module = specModuleOf(binary);
+    auto const row = std::ranges::find(SpecCosts, std::string_view { module }, &SpecCost::module);
+    return row == SpecCosts.end() ? DefaultSpecCost : row->milliseconds;
+}
+
+/// One part of @p items, which the parts split by cost: costliest first, each item goes to the part that
+/// costs least so far (the lowest part of those that tie), so that every part costs about as much as the
+/// others, and no part holds more than its share and one item. Every item is in exactly one part, whatever
+/// the count of parts.
+/// The one split of the suite: specRunsOfThisPart() takes its part through it, and
+/// Differential.specPartsTakeEveryBinaryOnce checks it.
+/// @param items Every item, in the suite's order (paths, or what is known of each).
+/// @param part The part.
+/// @param parts How many parts the items are split into.
+/// @param costOf What an item costs.
+/// @return The part's items, in their order.
+template <typename Item, typename Cost>
+[[nodiscard]] std::vector<Item> partOf(std::span<Item const> items,
+                                       uint64_t part,
+                                       uint64_t parts,
+                                       Cost costOf)
+{
+    auto costs = std::vector<uint64_t> {};
+    costs.reserve(items.size());
+    for (auto const& item: items)
+        costs.push_back(costOf(item));
+    auto order = std::vector<std::size_t> {};
+    order.reserve(items.size());
+    for (auto const index: std::views::iota(std::size_t { 0 }, items.size()))
+        order.push_back(index);
+    std::ranges::stable_sort(order, std::ranges::greater {}, [&](std::size_t index) { return costs[index]; });
+    auto loads = std::vector<uint64_t>(parts, 0);
+    auto owners = std::vector<uint64_t>(items.size(), 0);
+    for (auto const index: order)
     {
-        if (static_cast<uint64_t>(index) % parts == part)
-            taken.push_back(binary);
+        auto const lightest = std::ranges::min_element(loads);
+        *lightest += costs[index];
+        owners[index] = static_cast<uint64_t>(std::distance(loads.begin(), lightest));
+    }
+    auto taken = std::vector<Item> {};
+    for (auto const [index, item]: core::views::enumerate(items))
+    {
+        if (owners[static_cast<std::size_t>(index)] == part)
+            taken.push_back(item);
     }
     return taken;
 }
@@ -388,12 +482,15 @@ struct EntryPart
 /// @p entry's part of @p items (partOf()), and of the part every sample-th.
 /// @param items Every item of the split, in the suite's order.
 /// @param entry The part this ctest entry runs.
+/// @param costOf What an item costs.
 /// @return The items taken, in their order.
-template <typename Item>
-[[nodiscard]] std::vector<Item> sampledPartOf(std::span<Item const> items, EntryPart const& entry)
+template <typename Item, typename Cost>
+[[nodiscard]] std::vector<Item> sampledPartOf(std::span<Item const> items,
+                                              EntryPart const& entry,
+                                              Cost costOf)
 {
     auto taken = std::vector<Item> {};
-    for (auto&& [index, item]: core::views::enumerate(partOf(items, entry.part, entry.parts)))
+    for (auto&& [index, item]: core::views::enumerate(partOf(items, entry.part, entry.parts, costOf)))
         if (isSampled(static_cast<uint64_t>(index), entry.scope))
             taken.push_back(std::move(item));
     return taken;
@@ -421,20 +518,35 @@ template <typename Item>
     return all;
 }
 
-/// This ctest entry's part of the spec binaries (thisEntrysPart()).
-struct SpecPart
+/// One run of the spec suite: a binary in one lane. The suite is split by run, not by binary, so that a
+/// binary's two lanes may land in two parts: the costliest binaries (call.0 and call_indirect.0, about a
+/// fifth of the suite each) would take a part past its budget on their own. The runs are lane by lane, so
+/// that the runs of like cost, which partOf() deals out in turn, give every part both lanes alike.
+struct SpecRun
 {
-    std::vector<SpecBinary> binaries; ///< The part's binaries, in the suite's order.
-    uint64_t stride = 1; ///< How many binaries of the suite each one taken stands for: parts × sample.
+    SpecBinary const* binary = nullptr; ///< The binary.
+    Lane lane = Lane::Deterministic;    ///< The lane it runs in.
 };
 
-/// This ctest entry's SpecPart.
-[[nodiscard]] SpecPart specBinariesOfThisPart()
+/// This ctest entry's part of the spec suite's runs (thisEntrysPart()).
+struct SpecPart
 {
-    auto const entry = thisEntrysPart();
-    auto const all = loadedSpecBinaries();
-    return SpecPart { .binaries = sampledPartOf(std::span<SpecBinary const> { all }, entry),
-                      .stride = entry.parts * std::max(entry.scope.sample, uint64_t { 1 }) };
+    std::vector<SpecRun> runs; ///< The part's runs, in the suite's order.
+    std::size_t suiteRuns = 0; ///< How many runs the whole suite has.
+};
+
+/// This ctest entry's SpecPart of @p binaries.
+/// @param binaries Every binary of the suite (loadedSpecBinaries()), which the runs point into.
+[[nodiscard]] SpecPart specRunsOfThisPart(std::span<SpecBinary const> binaries)
+{
+    auto runs = std::vector<SpecRun> {};
+    for (auto const lane: EveryLane)
+        for (auto const& binary: binaries)
+            runs.push_back(SpecRun { .binary = &binary, .lane = lane });
+    return SpecPart { .runs = sampledPartOf(std::span<SpecRun const> { runs },
+                                            thisEntrysPart(),
+                                            [](SpecRun const& run) { return costOf(run.binary->path); }),
+                      .suiteRuns = runs.size() };
 }
 
 /// How a spec binary is compared, lane by lane: its arguments, and the lanes it is left out of.
@@ -533,60 +645,72 @@ void requireNoFinding(std::expected<Verdict, Divergence> const& outcome, std::st
                          outcome.error().actual));
 }
 
-/// Runs @p module on @p engines in both lanes, and fails naming the divergence.
+/// Runs @p module on @p engines in @p lane, and fails naming the divergence.
 /// @param lanes For a spec binary: lane 2's float arguments, and the lanes the exclusion table leaves it out
 ///              of (whose verdict is reported Agree).
+/// @return The lane's verdict.
+Verdict requireLaneAgreement(std::span<std::byte const> module,
+                             std::span<std::byte const> seed,
+                             InterruptionPlan plan,
+                             std::string const& what,
+                             Lane lane,
+                             runtime::StoreLimits const& limits = FuzzLimits,
+                             Engines engines = Engines::Every,
+                             SpecLanes lanes = {})
+{
+    if (lanes.isExcluded != nullptr && lanes.isExcluded(what, lane))
+        return Verdict::Agree;
+    auto const floats = lane == Lane::Production ? lanes.productionFloats : ArgumentFloats::Any;
+    auto const runner =
+        DifferentialRunner { participantsOf(engines, lane), lane, limits, plan, EveryRunObserved, floats };
+    auto const outcome = runner.run(module, seed);
+    requireNoFinding(outcome, what);
+    return verdictOf(outcome);
+}
+
+/// Runs @p module on @p engines in both lanes, and fails naming the divergence.
 /// @return The verdict of each lane, in Lane order.
 std::array<Verdict, 2> requireAgreement(std::span<std::byte const> module,
                                         std::span<std::byte const> seed,
                                         InterruptionPlan plan,
                                         std::string const& what,
                                         runtime::StoreLimits const& limits = FuzzLimits,
-                                        Engines engines = Engines::Every,
-                                        SpecLanes lanes = {})
+                                        Engines engines = Engines::Every)
 {
     auto verdicts = std::array<Verdict, 2> {};
     for (auto const lane: EveryLane)
-    {
-        if (lanes.isExcluded != nullptr && lanes.isExcluded(what, lane))
-            continue;
-        auto const floats = lane == Lane::Production ? lanes.productionFloats : ArgumentFloats::Any;
-        auto const runner = DifferentialRunner {
-            participantsOf(engines, lane), lane, limits, plan, EveryRunObserved, floats
-        };
-        auto const outcome = runner.run(module, seed);
-        requireNoFinding(outcome, what);
-        verdicts[std::to_underlying(lane)] = verdictOf(outcome);
-    }
+        verdicts[std::to_underlying(lane)] =
+            requireLaneAgreement(module, seed, plan, what, lane, limits, engines);
     return verdicts;
 }
 
-/// Runs every compared spec binary of this entry's part (specBinariesOfThisPart()) on @p engines (Compiled or
-/// CompiledGuard) in both lanes, each with its own seed, and checks what compiledAgreesOnTheSpecSelftests
-/// pins: lane 1 exact, and most binaries compiled.
+/// Runs every compared spec binary of this entry's part (specRunsOfThisPart()) on @p engines (Compiled or
+/// CompiledGuard) in its lane, each binary with its own seed, and checks what
+/// compiledAgreesOnTheSpecSelftests pins: lane 1 exact, and most binaries compiled.
 /// @param engines The compiled participants.
 void requireCompiledAgreementOnTheSpecSelftests(Engines engines)
 {
-    auto compared = std::size_t { 0 };
+    auto compared = std::array<std::size_t, 2> {};
     auto verdicts = std::array<std::array<std::size_t, std::to_underlying(Verdict::Finding) + 1>, 2> {};
     auto const count = [&](Lane lane, Verdict verdict) {
         return verdicts[std::to_underlying(lane)][std::to_underlying(verdict)];
     };
-    for (auto const& binary: specBinariesOfThisPart().binaries)
+    auto const binaries = loadedSpecBinaries();
+    for (auto const& [binary, lane]: specRunsOfThisPart(binaries).runs)
     {
-        if (binary.comparison == SpecComparison::NotCompared)
+        if (binary->comparison == SpecComparison::NotCompared)
             continue;
-        ++compared;
-        auto const seed = seedBytes(binary.seed);
-        auto const laneVerdicts = requireAgreement(binary.bytes,
-                                                   seed,
-                                                   interruptionFor(seed),
-                                                   binary.path.string(),
-                                                   FuzzLimits,
-                                                   engines,
-                                                   SpecSelftestLanes);
-        for (auto const lane: EveryLane)
-            ++verdicts[std::to_underlying(lane)][std::to_underlying(laneVerdicts[std::to_underlying(lane)])];
+        ++compared[std::to_underlying(lane)];
+        auto const seed = seedBytes(binary->seed);
+        auto const verdict = requireLaneAgreement(binary->bytes,
+                                                  seed,
+                                                  interruptionFor(seed),
+                                                  binary->path.string(),
+                                                  lane,
+                                                  FuzzLimits,
+                                                  engines,
+                                                  SpecSelftestLanes);
+        ++verdicts[std::to_underlying(lane)][std::to_underlying(verdict)];
     }
     for (auto const lane: EveryLane)
         UNSCOPED_INFO(nameOf(lane) << ": " << count(lane, Verdict::Agree) << " agree, "
@@ -598,7 +722,8 @@ void requireCompiledAgreementOnTheSpecSelftests(Engines engines)
     for (auto const lane: EveryLane)
     {
         auto const ran = count(lane, Verdict::Agree) + count(lane, Verdict::NanPayload);
-        CHECK(ran * 2 > compared);
+        // A part may hold no compared run of a lane: one of the costliest binaries fills it on its own.
+        CHECK((compared[std::to_underlying(lane)] == 0 || ran * 2 > compared[std::to_underlying(lane)]));
     }
 }
 
@@ -607,26 +732,29 @@ void requireCompiledAgreementOnTheSpecSelftests(Engines engines)
 TEST_CASE("Differential.agreesOnTheSpecSelftests")
 {
     // R15: the corpus is every binary of the committed spec suite, whatever its fixture format, split into
-    // the ctest entries' parts (specBinariesOfThisPart()); a build whose ISOLINE_DIFFERENTIAL_SPEC_SAMPLE is
+    // the ctest entries' parts (specRunsOfThisPart()); a build whose ISOLINE_DIFFERENTIAL_SPEC_SAMPLE is
     // above 1 (ThreadSanitizer's) compares every sample-th of a part. The interpreters here;
     // compiledAgreesOnTheSpecSelftests the compiled engine.
-    auto const part = specBinariesOfThisPart();
+    auto const binaries = loadedSpecBinaries();
+    auto const part = specRunsOfThisPart(binaries);
     auto compared = std::size_t { 0 };
-    for (auto const& binary: part.binaries)
+    for (auto const& [binary, lane]: part.runs)
     {
-        if (binary.comparison == SpecComparison::Compared)
+        if (binary->comparison == SpecComparison::Compared)
             ++compared;
-        auto const seed = seedBytes(binary.seed);
-        requireAgreement(binary.bytes,
-                         seed,
-                         interruptionFor(seed),
-                         binary.path.string(),
-                         FuzzLimits,
-                         Engines::Interpreters,
-                         SpecSelftestLanes);
+        auto const seed = seedBytes(binary->seed);
+        requireLaneAgreement(binary->bytes,
+                             seed,
+                             interruptionFor(seed),
+                             binary->path.string(),
+                             lane,
+                             FuzzLimits,
+                             Engines::Interpreters,
+                             SpecSelftestLanes);
     }
-    // Most are invalid or malformed on purpose; the valid ones are compared.
-    CHECK(compared * part.stride > 1'000);
+    // Most are invalid or malformed on purpose; the valid ones are compared: over a thousand binaries of the
+    // suite, extrapolated from this part's share of its runs.
+    CHECK(compared * part.suiteRuns > 1'000 * EveryLane.size() * part.runs.size());
 }
 
 TEST_CASE("Differential.specExclusionsMatchThePlatformsPaths")
@@ -650,17 +778,54 @@ TEST_CASE("Differential.specPartsTakeEveryBinaryOnce")
 {
     // However many ctest entries the spec selftests are split into, each binary is in exactly one of them.
     auto const binaries = specBinaries();
-    for (auto const parts: { uint64_t { 1 }, uint64_t { 2 }, uint64_t { 3 }, uint64_t { 4 }, uint64_t { 7 } })
+    for (auto const parts:
+         { uint64_t { 1 }, uint64_t { 2 }, uint64_t { 3 }, uint64_t { 4 }, uint64_t { 7 }, uint64_t { 8 } })
     {
         auto taken = std::vector<std::filesystem::path> {};
         for (auto const part: std::views::iota(uint64_t { 0 }, parts))
         {
-            auto const ofPart = partOf(std::span<std::filesystem::path const> { binaries }, part, parts);
+            auto const ofPart =
+                partOf(std::span<std::filesystem::path const> { binaries }, part, parts, costOf);
             taken.insert(taken.end(), ofPart.begin(), ofPart.end());
         }
         std::ranges::sort(taken);
         CHECK(taken == binaries);
     }
+}
+
+TEST_CASE("Differential.specPartsBalanceTheirCost")
+{
+    // Every SpecCosts row names a binary of the suite, costlier than the default, the costliest first; and
+    // split into as many parts as tests/differential/CMakeLists.txt splits a spec shard into, the runs (a
+    // binary in a lane) cost alike per part: none more than a tenth above the mean.
+    auto const binaries = specBinaries();
+    for (auto const& row: SpecCosts)
+    {
+        INFO(row.module);
+        CHECK(std::ranges::any_of(binaries, [&](std::filesystem::path const& binary) {
+            return specModuleOf(binary) == row.module;
+        }));
+        CHECK(row.milliseconds > DefaultSpecCost);
+    }
+    CHECK(std::ranges::is_sorted(SpecCosts, std::ranges::greater {}, &SpecCost::milliseconds));
+    auto runs = std::vector<std::filesystem::path> {};
+    for (auto const& binary: binaries)
+        runs.insert(runs.end(), EveryLane.size(), binary);
+    auto const costOfAll = [](std::span<std::filesystem::path const> paths) {
+        auto cost = uint64_t { 0 };
+        for (auto const& path: paths)
+            cost += costOf(path);
+        return cost;
+    };
+    auto const total = costOfAll(runs);
+    for (auto const parts: { uint64_t { 4 }, uint64_t { 6 }, uint64_t { 8 } })
+        for (auto const part: std::views::iota(uint64_t { 0 }, parts))
+        {
+            INFO(part << " of " << parts);
+            CHECK(costOfAll(partOf(std::span<std::filesystem::path const> { runs }, part, parts, costOf))
+                      * parts * 10
+                  <= total * 11);
+        }
 }
 
 TEST_CASE("Differential.compiledAgreesOnTheSpecSelftests")
@@ -734,7 +899,10 @@ TEST_CASE("Differential.specLane2HoldsWhateverTheSeed")
             runs.push_back(ShiftedSeed { .binary = &binary, .shift = shift });
     }
     auto failures = std::vector<std::string> {};
-    for (auto const& [binary, shift]: sampledPartOf(std::span<ShiftedSeed const> { runs }, thisEntrysPart()))
+    for (auto const& [binary, shift]:
+         sampledPartOf(std::span<ShiftedSeed const> { runs }, thisEntrysPart(), [](ShiftedSeed const& run) {
+             return costOf(run.binary->path);
+         }))
     {
         auto const seed = seedBytes(binary->seed + shift);
         auto const runner =
