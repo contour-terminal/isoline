@@ -156,6 +156,10 @@ std::vector<std::string> nativeStackLines()
                                     architecture,
                                     rule.bytesPerStackValue));
     for (auto const& [architecture, rule]: Rules)
+        lines.push_back(std::format("- `bytesPerWideStackValue` ({}): {} bytes per Wasm stack value",
+                                    architecture,
+                                    rule.bytesPerWideStackValue));
+    for (auto const& [architecture, rule]: Rules)
         lines.push_back(
             std::format("- `frameOverhead` ({}): {} bytes per call", architecture, rule.frameOverhead));
     lines.insert(lines.end(),
@@ -168,7 +172,13 @@ std::vector<std::string> nativeStackLines()
     for (auto const& [architecture, rule]: Rules)
         lines.push_back(std::format("- `requiredNativeStack()` of the default limits ({}): {} bytes",
                                     architecture,
-                                    isoline::execution::requiredNativeStack(rule, StoreLimits {})));
+                                    isoline::execution::requiredNativeStack(
+                                        rule, StoreLimits {}, isoline::compiler::machine::WideValues::No)));
+    for (auto const& [architecture, rule]: Rules)
+        lines.push_back(std::format("- `requiredNativeStack()` of the default limits, wide ({}): {} bytes",
+                                    architecture,
+                                    isoline::execution::requiredNativeStack(
+                                        rule, StoreLimits {}, isoline::compiler::machine::WideValues::Yes)));
     return lines;
 }
 

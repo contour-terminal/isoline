@@ -369,8 +369,10 @@ TEST_CASE("Arm64Registers.frameAndStackRules")
     // P6 Decision "Frame rule {32, 256}"; the frame record x29/x30 is the frame-pointer row, below the
     // saved registers, and a bl pushes nothing.
     CHECK(FrameRuleRow
-          == isoline::compiler::machine::FrameRule {
-              .bytesPerStackValue = 32, .frameOverhead = 256, .largestFrameBytes = 268'435'440 });
+          == isoline::compiler::machine::FrameRule { .bytesPerStackValue = 32,
+                                                     .bytesPerWideStackValue = 64,
+                                                     .frameOverhead = 256,
+                                                     .largestFrameBytes = 268'435'440 });
     CHECK(StackRuleRow
           == isoline::compiler::machine::StackRule { .alignment = 16,
                                                      .returnAddressBytes = 0,

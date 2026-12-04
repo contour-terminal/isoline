@@ -18,6 +18,8 @@
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
+#include <isoline/compiler/machine/FrameRule.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 using isoline::Feature;
@@ -315,4 +317,86 @@ TEST_CASE("FeatureSupport.checkValueType")
           == std::unexpected { unsupported(Feature::ExceptionHandling, std::nullopt) });
     CHECK(checkValueType(isoline::binary::NullExnRef, 0)
           == std::unexpected { unsupported(Feature::ExceptionHandling, 0) });
+}
+
+TEST_CASE("FrameRule.wideRateCoversWideValues")
+{
+    using isoline::compiler::wideValuesOf;
+    using isoline::compiler::machine::maximumFrameBytes;
+    using isoline::compiler::machine::WideValues;
+    // Every place a v128 enters a frame makes the module wide; scalars and references alone keep it narrow.
+    struct Row
+    {
+        std::string_view what;
+        std::function<void(ModuleBuilder&)> build;
+        WideValues expected;
+    };
+    auto const rows = std::vector<Row> {
+        { .what = "a scalar function",
+          .build = [](ModuleBuilder& builder) { builder.function(0, { isoline::binary::I64 }, {}); },
+          .expected = WideValues::No },
+        { .what = "a reference-only function",
+          .build =
+              [](ModuleBuilder& builder) {
+                  builder.function(0, { isoline::binary::FuncRef, isoline::binary::ExternRef }, {});
+              },
+          .expected = WideValues::No },
+        { .what = "one v128 local",
+          .build = [](ModuleBuilder& builder) { builder.function(0, { isoline::binary::V128 }, {}); },
+          .expected = WideValues::Yes },
+        { .what = "a v128 parameter of a type no function has",
+          .build =
+              [](ModuleBuilder& builder) {
+                  builder.type(FuncType { .params = { isoline::binary::V128 }, .results = {} })
+                      .function(0, {}, {});
+              },
+          .expected = WideValues::Yes },
+        { .what = "a v128 global",
+          .build =
+              [](ModuleBuilder& builder) {
+                  // v128.const 0 (16 zero bytes)
+                  auto init = std::vector<uint8_t> { 0xFD, 0x0C };
+                  init.resize(init.size() + 16, 0);
+                  builder.global(
+                      GlobalType { .type = isoline::binary::V128, .mutability = Mutability::Const }, init);
+              },
+          .expected = WideValues::Yes },
+        { .what = "a block type",
+          .build =
+              [](ModuleBuilder& builder) {
+                  // block (result v128) unreachable end; drop
+                  builder.function(0, {}, { 0x02, 0x7B, 0x00, 0x0B, 0x1A });
+              },
+          .expected = WideValues::Yes },
+        { .what = "a typed select, in dead code",
+          .build =
+              [](ModuleBuilder& builder) {
+                  // unreachable; select (result v128); drop
+                  builder.function(0, {}, { 0x00, 0x1C, 0x01, 0x7B, 0x1A });
+              },
+          .expected = WideValues::Yes },
+        { .what = "a SIMD instruction",
+          .build =
+              [](ModuleBuilder& builder) {
+                  // i32.const 0; i8x16.splat; drop
+                  builder.function(0, {}, { 0x41, 0x00, 0xFD, 0x0F, 0x1A });
+              },
+          .expected = WideValues::Yes },
+    };
+    constexpr auto Cost = uint64_t { 1'000 };
+    for (auto const& row: rows)
+    {
+        INFO(row.what);
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType {});
+        row.build(builder);
+        auto const values = wideValuesOf(*validated(builder));
+        CHECK(values == row.expected);
+        // Every target's rule, {32, 64, 256}: the wide rate for the whole frame cost of a wide function.
+        for (auto const& target: isoline::compiler::machine::targetRows())
+        {
+            auto const perValue = uint64_t { row.expected == WideValues::Yes ? 64U : 32U };
+            CHECK(maximumFrameBytes(target.frameRule, Cost, values) == (perValue * Cost) + 256);
+        }
+    }
 }

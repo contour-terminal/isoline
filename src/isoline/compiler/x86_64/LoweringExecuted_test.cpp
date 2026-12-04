@@ -790,8 +790,8 @@ TEST_CASE("Lowering.entryTrapsAsTheReferenceDoes")
     text += "))\n";
     auto const module = moduleOf(text);
     auto const limits = isoline::runtime::StoreLimits { .maxCallDepth = 1'000, .maxStackValues = 1'000 };
-    auto const grant =
-        isoline::execution::requiredNativeStack(isoline::compiler::x86_64::X64FrameRule, limits);
+    auto const grant = isoline::execution::requiredNativeStack(
+        isoline::compiler::x86_64::X64FrameRule, limits, isoline::compiler::machine::WideValues::No);
     struct Row
     {
         std::string_view name;

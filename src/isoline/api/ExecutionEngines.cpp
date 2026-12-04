@@ -157,20 +157,26 @@ namespace
                    == EngineUnavailableReason::CodeRegistryFull,
         "one EngineUnavailableReason per CodeMemoryError, in its order");
 
-    /// How the compiled engine bounds-checks under @p config: explicitly, or by guard pages of its layout.
+    /// How the compiled engine compiles under @p config: for its features, bounds-checking explicitly or by
+    /// guard pages of its layout.
     [[nodiscard]] compiler::CompileConfig compileConfigOf(EngineConfig const& config,
                                                           compiler::machine::ITarget const& target)
     {
         if (!config.guardPages)
-            return compiler::CompileConfig {
-                target.description(), config.mode, config.spectre, config.compile
-            };
+            return compiler::CompileConfig { target.description(),
+                                             config.mode,
+                                             config.spectre,
+                                             config.compile,
+                                             compiler::BoundsMode::Explicit,
+                                             runtime::MemoryLayout {},
+                                             config.features };
         return compiler::CompileConfig { target.description(),
                                          config.mode,
                                          config.spectre,
                                          config.compile,
                                          compiler::BoundsMode::GuardPages,
-                                         config.guardPages->layout };
+                                         config.guardPages->layout,
+                                         config.features };
     }
 
     /// The compiled engine's code of @p module for @p target under @p config: compiled within
@@ -319,8 +325,8 @@ namespace
                   auto const rule = execution::hostFrameRule();
                   return compiler::compiledFeatures().includes(config.features)
                          && (config.mode != runtime::ExecutionMode::Deterministic || !rule
-                             || config.nativeStackBytes
-                                    >= execution::requiredNativeStack(*rule, config.store));
+                             || config.nativeStackBytes >= execution::requiredNativeStack(
+                                    *rule, config.store, compiler::machine::WideValues::No));
               },
           .code = &compiledCode,
           .executor = [](ExecutorRequest const& request) -> ExecutorOutcome {

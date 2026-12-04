@@ -218,8 +218,8 @@ TEST_CASE("Arm64Hostile.largestBrTable", "[.hostile]")
     REQUIRE(instance.has_value());
     // The store's grant, about 4 MiB for its 131'040 stack values, is past a Windows main thread's 1 MiB,
     // where a Deterministic call is refused before it starts: the calls run on a thread with room for it.
-    auto const grant =
-        isoline::execution::requiredNativeStack(isoline::compiler::arm64::FrameRuleRow, options.limits);
+    auto const grant = isoline::execution::requiredNativeStack(
+        isoline::compiler::arm64::FrameRuleRow, options.limits, isoline::compiler::machine::WideValues::No);
     auto outcomes = std::vector<std::expected<std::vector<Value>, isoline::runtime::Abrupt>> {};
     auto const ran = isoline::runtime::testing::runOnSmallStack(grant + (std::size_t { 4 } << 20U), [&] {
         for (auto const index: indices)

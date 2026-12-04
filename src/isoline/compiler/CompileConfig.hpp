@@ -8,6 +8,7 @@
 
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
@@ -74,7 +75,8 @@ class CompileCancellation
 };
 
 /// How a module is compiled: for which target, in which execution mode, with which guard, bounds mode and
-/// layout, and within which caps. Fixed at the Compiler's construction; equal configurations give
+/// layout, within which caps, and for which features (P5b Decision D6: what the code must support, such as
+/// the site tables exception handling needs). Fixed at the Compiler's construction; equal configurations give
 /// byte-identical code, and every field is part of an artifact's key (P8). The target and the mode have no
 /// default: every caller names both, so no compile silently targets a default host or picks a mode by
 /// omission.
@@ -88,18 +90,23 @@ struct CompileConfig
     /// @param boundsMode Explicit checks unless the caller opts into guard pages.
     /// @param layout The engine's memory layout in GuardPages mode, which the code relies on; {} in Explicit
     ///               mode (checked), and well-formed in GuardPages mode (checked: runtime::isWellFormed()).
+    /// @param features The features the modules it compiles were validated with, and the engine enables:
+    ///                 every one the compiler compiles unless the caller narrows them; the Compiler requires
+    ///                 them within compiledFeatures().
     CompileConfig(machine::TargetDescription target,
                   runtime::ExecutionMode mode,
                   SpectreGuard spectre = SpectreGuard::Enabled,
                   CompileLimits limits = {},
                   BoundsMode boundsMode = BoundsMode::Explicit,
-                  runtime::MemoryLayout layout = {}) noexcept:
+                  runtime::MemoryLayout layout = {},
+                  FeatureSet features = compiledFeatures()) noexcept:
         target { target },
         mode { mode },
         spectre { spectre },
         limits { limits },
         boundsMode { boundsMode },
-        layout { layout }
+        layout { layout },
+        features { features }
     {
         Require(boundsMode == BoundsMode::GuardPages ? runtime::isWellFormed(layout)
                                                      : layout == runtime::MemoryLayout {});
@@ -113,6 +120,9 @@ struct CompileConfig
     CompileLimits limits;         ///< The caps on the module's input.
     BoundsMode boundsMode;        ///< Whether accesses rely on guard pages where the layout covers them.
     runtime::MemoryLayout layout; ///< The memory layout the code relies on; {} in Explicit mode.
+    /// The features the engine enables (P5b Decision D6), part of the compile's identity: what decides the
+    /// code that only some features need (exception handling's site tables, among others).
+    FeatureSet features;
 
     /// Whether both configure the same compile.
     [[nodiscard]] bool operator==(CompileConfig const&) const = default;

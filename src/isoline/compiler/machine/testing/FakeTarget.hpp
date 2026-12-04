@@ -77,6 +77,7 @@ inline constexpr auto FakeConvention = ConventionRow {
     .integerResults = std::span { FakeGeneralRegisters }.first(1),
     .floatResults = std::span { FakeFloatRegisters }.first(1),
     .calleeSaved = RegisterSet {},
+    .preservedWidth = PreservedWidth::None,
     .slots = ArgumentSlots::Independent,
     .shadowSpaceBytes = 0,
     .stackSlotBytes = 8,
@@ -95,6 +96,7 @@ inline constexpr auto FakeSavingConvention = ConventionRow {
     .integerResults = std::span { FakeGeneralRegisters }.first(1),
     .floatResults = std::span { FakeFloatRegisters }.first(1),
     .calleeSaved = RegisterSet::of({ FakeGeneralRegisters[1] }),
+    .preservedWidth = PreservedWidth::None,
     .slots = ArgumentSlots::Independent,
     .shadowSpaceBytes = 0,
     .stackSlotBytes = 8,
@@ -121,6 +123,7 @@ inline constexpr auto FakeHostConvention = ConventionRow {
     .integerResults = FakeGeneralRegisters,
     .floatResults = FakeFloatRegisters,
     .calleeSaved = RegisterSet::of({ FakeGeneralRegisters[1] }),
+    .preservedWidth = PreservedWidth::None,
     .slots = ArgumentSlots::Independent,
     .shadowSpaceBytes = 0,
     .stackSlotBytes = 8,
@@ -141,7 +144,8 @@ inline constexpr auto FakeStackRule = StackRule {
 };
 
 /// FakeTarget's frame rule unless a test asks for another: x86-64's numbers.
-inline constexpr auto FakeFrameRule = FrameRule { .bytesPerStackValue = 32, .frameOverhead = 256 };
+inline constexpr auto FakeFrameRule =
+    FrameRule { .bytesPerStackValue = 32, .bytesPerWideStackValue = 64, .frameOverhead = 256 };
 
 /// A register file the fake opcodes run on: the registers the allocator assigns, per class, the internal
 /// conventions a FakeSaves picks from, the host convention and the stack rule. Its General registers 0 and 1

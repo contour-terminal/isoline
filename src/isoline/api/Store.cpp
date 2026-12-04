@@ -397,6 +397,7 @@ std::expected<Instance, InstantiateError> Store::link(
                     [](LinkError const& link) { return InstantiateError { link }; },
                     [](LimitExceeded const& exceeded) { return InstantiateError { exceeded }; },
                     [](AllocationFailure const& failure) { return InstantiateError { failure }; },
+                    [](NativeGrantBelowRequired const& grant) { return InstantiateError { grant }; },
                     [this, &refusedGrowth](auto const& abrupt) {
                         return InstantiateError { callError(Abrupt { abrupt }, refusedGrowth) };
                     },

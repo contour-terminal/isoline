@@ -869,6 +869,14 @@ namespace
                     return Failure { .stage = Stage::Instantiate,
                                      .message = std::string { runtime::specMessage(failure) } };
                 }
+                Failure operator()(runtime::NativeGrantBelowRequired const& grant) const
+                {
+                    return Failure { .stage = Stage::Instantiate,
+                                     .message = std::format("native stack grant of {} bytes below the {} "
+                                                            "the module needs",
+                                                            grant.granted,
+                                                            grant.required) };
+                }
                 Failure operator()(runtime::Trap const& trap) const
                 {
                     return trapFailure(Stage::Instantiate, trap);
@@ -1693,7 +1701,8 @@ namespace
             config.codeMemory = execution::testing::sharedSystemCodeMemory();
         if (auto const rule = execution::hostFrameRule();
             rule && options.engine.mode == runtime::ExecutionMode::Deterministic)
-            config.nativeStackBytes = execution::requiredNativeStack(*rule, runtime::StoreLimits {});
+            config.nativeStackBytes = execution::requiredNativeStack(
+                *rule, runtime::StoreLimits {}, compiler::machine::WideValues::No);
         if (options.engine.guardPages)
             config.guardPages = isoline::api::GuardPageMode { .layout = layoutOf(*options.engine.guardPages),
                                                               .faultHandler = std::move(faultHandler) };

@@ -187,6 +187,7 @@ using isoline::api::MismatchKind;
 using isoline::api::Module;
 using isoline::api::ModuleLevel;
 using isoline::api::ModuleTooLarge;
+using isoline::api::NativeGrantBelowRequired;
 using isoline::api::parseExecutionEngine;
 using isoline::api::PollSite;
 using isoline::api::PollSiteTable;
@@ -233,6 +234,7 @@ using isoline::api::Value;
 using isoline::api::ValueKind;
 using isoline::api::ValueMismatch;
 using isoline::api::ValueType;
+using isoline::api::WideValues;
 } // namespace isoline::api
 
 export namespace isoline::api::engines

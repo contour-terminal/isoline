@@ -88,6 +88,16 @@ class RegisterSet
         return static_cast<uint32_t>(std::popcount(_bits[classIndex(registerClass)]));
     }
 
+    /// The registers of @p registerClass the set holds, and none of another class.
+    /// @param registerClass The class.
+    /// @return The new set.
+    [[nodiscard]] constexpr RegisterSet onlyIn(RegisterClass registerClass) const noexcept
+    {
+        auto kept = RegisterSet {};
+        kept._bits[classIndex(registerClass)] = _bits[classIndex(registerClass)];
+        return kept;
+    }
+
     /// Whether both hold the same registers.
     [[nodiscard]] constexpr bool operator==(RegisterSet const&) const noexcept = default;
 

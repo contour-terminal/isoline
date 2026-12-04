@@ -286,15 +286,17 @@ namespace
             return demand;
         }
 
-        /// Everything before the store changes: the module's TypeIds, the imports' check, its demand
-        /// against the store's limits, and the instance to be, with its imports in its index spaces.
-        /// It changes nothing in the store, so running out of memory here (std::bad_alloc or
-        /// std::length_error, which it lets through) leaves the store as it was.
+        /// Everything before the store changes: the module's TypeIds, the imports' check, the executor's
+        /// admission of its code, its demand against the store's limits, and the instance to be, with its
+        /// imports in its index spaces. It changes nothing in the store, so running out of memory here
+        /// (std::bad_alloc or std::length_error, which it lets through) leaves the store as it was.
         [[nodiscard]] std::expected<ModuleInstance, InstantiationError> prepare()
         {
             resolveTypes();
             if (auto const linked = checkImports(); !linked)
                 return std::unexpected { linked.error() };
+            if (auto const admitted = _executor.admitModule(_store, _code.get()); !admitted)
+                return std::unexpected { admitted.error() };
             if (auto const fits = _store.checkInstanceDemand(demand()); !fits)
                 return std::unexpected { InstantiationError { fits.error() } };
             auto pending = ModuleInstance { .validated = _validated,

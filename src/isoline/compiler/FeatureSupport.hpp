@@ -12,6 +12,7 @@
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/machine/WideValues.hpp>
 
 namespace isoline::validate
 {
@@ -111,5 +112,13 @@ static_assert(
 /// @return Nothing; or the first UnsupportedFeature in that order: the types, the imports, the tables,
 ///         the tags, the globals, the element segments, the data segments, then the bodies.
 [[nodiscard]] std::expected<void, CompileError> checkModule(validate::ValidatedModule const& module);
+
+/// Whether @p module involves a v128 anywhere (P5b Decision D5): a function type's parameter or result (which
+/// every function, call, block of the type-index form and tag names), a global's type, a body's local, an
+/// instruction of SIMD or relaxed SIMD, or a block's or typed select's value type. Every v128 a frame holds
+/// comes from one of these, so a module without any keeps P5's narrow frames and native grant.
+/// @param module The validated module.
+/// @return Yes when it does.
+[[nodiscard]] machine::WideValues wideValuesOf(validate::ValidatedModule const& module);
 
 } // namespace isoline::compiler

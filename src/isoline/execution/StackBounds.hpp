@@ -138,17 +138,21 @@ namespace detail
 } // namespace detail
 
 /// The native stack an outermost invocation needs so that a store's static limits always fire before the
-/// native one (P5 Decision "Native stack limit"): bytesPerStackValue × maxStackValues + frameOverhead ×
+/// native one (P5 Decision "Native stack limit"): bytesPerValue(@p values) × maxStackValues + frameOverhead ×
 /// maxCallDepth + maxNestedInvocations × NestedInvocationBytes + StubReserve + EntryOverheadBytes, saturated
-/// at the largest uint64_t. A host function gets whatever stack is left beyond it.
+/// at the largest uint64_t. A host function gets whatever stack is left beyond it. Code that involves a v128
+/// takes the wide rate (P5b Decision D5): a store whose grant covers only the narrow figure runs scalar
+/// modules, and in Deterministic mode refuses a wide one at instantiation (NativeGrantBelowRequired).
 /// @param rule The target's frame rule.
 /// @param limits The store's limits.
+/// @param values Whether the code the invocation may reach involves a v128.
 /// @return The bytes.
 [[nodiscard]] constexpr uint64_t requiredNativeStack(compiler::machine::FrameRule rule,
-                                                     runtime::StoreLimits const& limits) noexcept
+                                                     runtime::StoreLimits const& limits,
+                                                     compiler::machine::WideValues values) noexcept
 {
     auto bytes = StubReserve + EntryOverheadBytes;
-    bytes = detail::multiplyAdd(rule.bytesPerStackValue, limits.maxStackValues, bytes);
+    bytes = detail::multiplyAdd(rule.bytesPerValue(values), limits.maxStackValues, bytes);
     bytes = detail::multiplyAdd(rule.frameOverhead, limits.maxCallDepth, bytes);
     return detail::multiplyAdd(limits.maxNestedInvocations, NestedInvocationBytes, bytes);
 }

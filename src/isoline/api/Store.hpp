@@ -77,7 +77,9 @@ struct ImportCountMismatch
 /// positional externs are not one per import; an import is bound to another store's entity; an import
 /// did not link (no definition, or one of another kind or type); the instance would exceed one of the
 /// store's limits; a memory or table could not be allocated; the host ran out of memory before anything
-/// was added to the store; or initializing it (a segment, the start function) failed as a call does.
+/// was added to the store; initializing it (a segment, the start function) failed as a call does; or, in
+/// Deterministic mode, the engine's native stack grant covers only scalar code and the module's involves a
+/// v128 (NativeGrantBelowRequired, before anything was added).
 using InstantiateError = std::variant<EngineMismatch,
                                       ImportCountMismatch,
                                       ForeignImport,
@@ -85,7 +87,8 @@ using InstantiateError = std::variant<EngineMismatch,
                                       LimitExceeded,
                                       AllocationFailure,
                                       HostMemoryExhausted,
-                                      CallError>;
+                                      CallError,
+                                      NativeGrantBelowRequired>;
 
 /// What is wrong with a type the host gave the store to define an entity of (InvalidType).
 enum class InvalidTypeReason : uint8_t

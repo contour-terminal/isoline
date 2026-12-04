@@ -1993,7 +1993,8 @@ TEST_CASE("Store.createFitChecksACompiledGrantAgainstTheWholeThread", "[api]")
     auto config = compiledStoreConfig();
     config.mode = ExecutionMode::Deterministic;
     config.store = isoline::execution::testing::HarnessLimits;
-    config.nativeStackBytes = isoline::api::requiredNativeStack(*isoline::api::hostFrameRule(), config.store);
+    config.nativeStackBytes = isoline::api::requiredNativeStack(
+        *isoline::api::hostFrameRule(), config.store, isoline::compiler::machine::WideValues::No);
     config.stackBounds = std::make_shared<ShallowStackBounds>(config.nativeStackBytes / 2);
     auto allocator = HeapMemoryAllocator {};
     auto const grant = config.nativeStackBytes + isoline::execution::StubReserve;
@@ -2116,7 +2117,8 @@ TEST_CASE("Store.createChecksTheCompiledGrant", "[api]")
     auto config = compiledStoreConfig();
     config.mode = ExecutionMode::Deterministic;
     config.store = isoline::execution::testing::HarnessLimits;
-    config.nativeStackBytes = isoline::api::requiredNativeStack(*isoline::api::hostFrameRule(), config.store);
+    config.nativeStackBytes = isoline::api::requiredNativeStack(
+        *isoline::api::hostFrameRule(), config.store, isoline::compiler::machine::WideValues::No);
     auto const engine = Engine { config };
     SECTION("its engine's limits fit its grant")
     {
@@ -2254,7 +2256,8 @@ TEST_CASE("Contract.Store.constructorNeedsAnExecutor", "[.contract]")
     config.mode = ExecutionMode::Deterministic;
     config.store = isoline::execution::testing::HarnessLimits;
     if (auto const rule = isoline::api::hostFrameRule())
-        config.nativeStackBytes = isoline::api::requiredNativeStack(*rule, config.store);
+        config.nativeStackBytes = isoline::api::requiredNativeStack(
+            *rule, config.store, isoline::compiler::machine::WideValues::No);
     auto const engine = Engine { config };
     auto options = StoreOptions { .limits = config.store };
     options.limits->maxCallDepth += 1;
