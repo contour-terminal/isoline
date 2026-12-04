@@ -155,16 +155,6 @@ enum class BudgetState : uint8_t
     /// store's counts are stale, so nothing may poll or charge through it.
     Lent,
 };
-/// The exception @p value refers to.
-/// @param value The value.
-/// @return Its address when it is an exnref to an exception; nullopt for any other value, null included.
-[[nodiscard]] inline std::optional<ExnAddr> exceptionOf(Value const& value) noexcept
-{
-    if (auto const* reference = std::get_if<Ref>(&value); reference && reference->kind == RefKind::Exn)
-        return reference->address;
-    return std::nullopt;
-}
-
 /// A function instance: a module's function, or a host function.
 struct FunctionInstance
 {
@@ -768,6 +758,14 @@ class Store
 
     /// The store's GC heap (D4).
     [[nodiscard]] garbagecollection::Heap const& heap() const noexcept { return _heap; }
+
+    /// The TypeId an object's header names, when @p offset can be one: 8-aligned, in the active half, past
+    /// its gap and before its bump offset, with a header naming an interned type. What checkValues() asks of
+    /// a struct or an array reference a host hands in: it refuses an offset no allocation could have
+    /// returned, though it cannot tell an object's start from an 8-aligned word inside one.
+    /// @param offset A heap offset, as a struct's or an array's Ref::address.
+    /// @return The TypeId, or nullopt.
+    [[nodiscard]] std::optional<TypeId> objectTypeAt(garbagecollection::HeapOffset offset) const noexcept;
 
     /// How much of @p limit the store holds: what an embedder reads before adding to a budget the
     /// guests share. StackValues reads the static costs of the frames in progress (chargeFrame()),

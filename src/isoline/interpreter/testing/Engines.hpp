@@ -181,11 +181,26 @@ class Harness
     {
     }
 
+    /// What builds a store's collector: a row's of CollectorTable, or a test collector's (the stress one).
+    using CollectorFactory = std::unique_ptr<garbagecollection::ICollector> (*)();
+
     /// Decodes, validates and instantiates @p builder's module on @p engine, in a store of @p limits whose
     /// collector is @p collector's row of CollectorTable.
     Harness(ModuleBuilder const& builder,
             EngineUnderTest engine,
             garbagecollection::CollectorKind collector,
+            runtime::StoreLimits limits = {}):
+        Harness {
+            builder, engine, garbagecollection::CollectorTable[std::to_underlying(collector)].factory, limits
+        }
+    {
+    }
+
+    /// Decodes, validates and instantiates @p builder's module on @p engine, in a store of @p limits whose
+    /// collector @p collector builds.
+    Harness(ModuleBuilder const& builder,
+            EngineUnderTest engine,
+            CollectorFactory collector,
             runtime::StoreLimits limits = {}):
         Harness { builder, engine, CodeRewrite {}, Imports {}, limits, nullptr, nullptr, collector }
     {
@@ -198,20 +213,21 @@ class Harness
     [[nodiscard]] validate::ValidatedModule const& validated() const noexcept { return *_validated; }
 
   private:
-    Harness(ModuleBuilder const& builder,
-            EngineUnderTest engine,
-            CodeRewrite const& rewrite,
-            Imports const& imports,
-            runtime::StoreLimits limits,
-            runtime::IPollObserver* observer,
-            runtime::IMemoryAllocator* allocator = nullptr,
-            garbagecollection::CollectorKind collector = garbagecollection::CollectorKind::Copying):
+    Harness(
+        ModuleBuilder const& builder,
+        EngineUnderTest engine,
+        CodeRewrite const& rewrite,
+        Imports const& imports,
+        runtime::StoreLimits limits,
+        runtime::IPollObserver* observer,
+        runtime::IMemoryAllocator* allocator = nullptr,
+        CollectorFactory collector =
+            garbagecollection::CollectorTable[std::to_underlying(garbagecollection::CollectorKind::Copying)]
+                .factory):
         _store { limits,
-                 runtime::StoreServices {
-                     .allocator = allocator != nullptr ? *allocator : _allocator,
-                     .pollObserver = observer,
-                     .collector =
-                         garbagecollection::CollectorTable[std::to_underlying(collector)].factory } },
+                 runtime::StoreServices { .allocator = allocator != nullptr ? *allocator : _allocator,
+                                          .pollObserver = observer,
+                                          .collector = collector } },
         _executor { executorOf(engine) }
     {
         auto validated =

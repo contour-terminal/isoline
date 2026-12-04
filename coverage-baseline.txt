@@ -711,6 +711,18 @@
 # pause, which only Contract.CopyingCollector.resumeBeforeTheMutator takes, unrecorded; and Heap.cpp, branches 76.19
 # to 72.97, by the failing sides of leaveGap()'s precondition (a collecting heap, nothing in to-space yet, an aligned
 # gap within bound()), which only Contract.Heap.gapFirstInToSpace takes, unrecorded as well.
+# P20 Task 11 (the store allocates and collects) lowered entries by contract failing sides and new exclusions alone,
+# every other new line and branch covered: api/Store.cpp branches 95.28 to 94.88, by completePausedCollection()'s
+# invariant that an unpolled resume completes (PollMode::None never stops); runtime/Store.hpp branches 78.84 to 76.59,
+# whose untaken branches are all Require failing sides, exceptionOf() having gone with the taken ones it had;
+# validate/ValidatedModule.cpp branches 90.32 to 85.71, its 3 untaken ones still the failing sides of frameCostsOf()'s,
+# frameShape()'s and moduleOf()'s preconditions, of fewer branches; runtime/ConstantExpression.cpp branches 81.35 to
+# 78.65, by the operand preconditions of the GC conversions and ref.i31, AllocationTable rows; runtime/HostCall.cpp lines
+# 100.00 to 97.14 and branches 82.35 to 78.94, by the host-return-unpaused exclusion; runtime/ValueCheck.cpp lines
+# 100.00 to 98.96 and branches 100.00 to 96.15, by the exists-of-null exclusion, its line and its case, and the
+# unmatched sides of two switches over every enumerator; runtime/HostFunction.cpp branches 100.00 to 97.14, by the
+# invariant that a host accessor's unpolled completion of a paused collection succeeds; and
+# garbagecollection/NullCollector.cpp lines 100.00 to 96.29, by the null-collector-forward exclusion.
 
 exclude src/isoline/c/Error.cpp immortal-error-lifetime the immortal error's holder: constinit, so its constructor runs at compile time, and its destructor, which destroys nothing, runs at exit after the profile is written
 exclude src/isoline/cli/FileAccess.cpp non-utf8-path a path that core::pathFromUtf8 refuses: only Windows refuses one (text that is not UTF-8), and the coverage run is Linux's; SystemFileAccess.files covers it under wine
@@ -812,6 +824,7 @@ exclude src/isoline/execution/RuntimeStubs.cpp host-call-out-of-memory callHost(
 exclude src/isoline/execution/StackBoundsKeyPosix.cpp stack-limit-refused answerKey() when getrlimit(RLIMIT_STACK) fails: it fails only for an invalid resource or a bad pointer (EINVAL, EFAULT), neither of which the call can pass; the answer without a key it gives then is a test double's default, which KnownStackBounds.answersWithoutAKeyAreNotKept covers
 exclude src/isoline/execution/StackBoundsPosix.cpp stack-query-refused lowestUsableAddress() of a thread whose stack glibc cannot report: only a sandbox without /proc (the main thread's query reads /proc/self/maps) refuses it, which the test process does not run in; StackBounds.unknownBoundsRefuseTheEntry covers what the caller does with Unavailable through an injected IStackBounds
 exclude src/isoline/garbagecollection/HeapMemory.cpp host-heap-null a null from HostHeapMemory's nothrow ::operator new: the host allocator fails only when the host is out of memory, which no test can bring about without exhausting it (a size past what a span addresses is refused before allocating, which HeapMemory.hostRefusesWhatItCannotAddress covers)
+exclude src/isoline/garbagecollection/NullCollector.cpp null-collector-forward the tracer's forward(): the null collector moves nothing, so traceCell() finds every object in the active half and forwards none; reaching it is an invariant violation
 exclude src/isoline/interpreter/Interpreter.cpp internal-callee-resolved resolve() of an internal callee: call() builds an internal callee itself and resolves only imports, table elements and references (resolve()'s precondition), so the case is there for the switch's exhaustiveness alone
 exclude src/isoline/interpreter/Listing.cpp unknown-kernel a generic vector operation whose kernel word is no OpcodeTable row's: lowering writes only simdKernelWordOf() of an instruction, so no code holds another
 exclude src/isoline/interpreter/Lowering.cpp code-words-past-32-bits the refusal of a function whose code bound passes 32-bit branch targets: it needs a body past a gigabyte, more than any test can decode, and a budget past 32 GiB
@@ -822,10 +835,14 @@ exclude src/isoline/reference/ReferenceInterpreter.cpp execute-default an opcode
 exclude src/isoline/reference/ReferenceInterpreter.cpp number-of numberOf a vector or reference kind: scalar loads have number kinds, and vector loads take accessVector
 exclude src/isoline/reference/ReferenceInterpreter.cpp numeric-shape-none numeric() of a non-numeric opcode: execute() dispatches only table rows here
 exclude src/isoline/reference/ReferenceInterpreter.cpp raw-bits rawBits of a vector or reference: a validated body pops a number there
+exclude src/isoline/runtime/ConstantExpression.cpp gc-constant-default applyGarbageCollection()'s default: evaluateConstantExpression() hands it the instructions of a validated constant expression that are no constant, global.get, ref.null, ref.func or arithmetic, which validation leaves to the GC ones, each a case (its precondition)
 exclude src/isoline/runtime/ConstantExpression.cpp integer-width-exhausted core::unreachable after a switch over IntegerWidth that returns in every case: no width is left to reach it
+exclude src/isoline/runtime/HostCall.cpp host-return-unpaused callHostFunction()'s stop while completing a paused collection at the host's return: no collection runs under a host function until Task 13 roots its handles (Store::collect(), stressSafepoint() and reserveObject() all skip one while hostCalls() is non-zero), and every entry completes a paused one first, so none is paused when a host returns; Task 13's Store.hostReturnCompletesPausedCollection takes it
 exclude src/isoline/runtime/Interrupt.hpp exhaustive-switch the fall-through after stepsCharged()'s switch over StepCharge, whose every case returns; -Wswitch makes a new enumerator without a case a build error
 exclude src/isoline/runtime/LinearMemory.cpp bad-alloc std::bad_alloc from HeapMemoryAllocator's std::vector or its make_unique: the heap allocator uses the standard allocator, which no test can make fail without exhausting the host (a size past max_size is refused before allocating, which HeapMemoryAllocator.refusesWhatNoVectorHolds covers)
 exclude src/isoline/runtime/Store.cpp bad-alloc std::bad_alloc from a table's std::vector<Ref>: tables use the standard allocator, which no test can make fail without exhausting the host (a size past max_size is refused before allocating, which Instantiate.tableAllocationRefused covers)
+exclude src/isoline/runtime/ValueCheck.cpp accepted-without-case isAccepted() past its switch: the switch names every Acceptance, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/runtime/ValueCheck.cpp exists-of-null exists() of a null's row, and past its switch: checkReference() settles a null before it asks, and the switch names every Referent
 exclude src/isoline/text/ModuleWriter.cpp non-indirect-kind innerLimitOf() of a name kind whose NameSubsections row is not Indirect: every kind has a case and the direct ones end in core::unreachable(), as namesAreInRange() asks it of the Indirect rows only
 exclude src/isoline/validate/Validator.cpp special-default a Special opcode without a case: every one has a case or a MemoryAccessTable row
 
@@ -843,7 +860,7 @@ src/isoline/api/Imports.cpp                               100.00 90.69
 src/isoline/api/Imports.hpp                               100.00 -
 src/isoline/api/Module.cpp                                100.00 91.42
 src/isoline/api/Module.hpp                                100.00 -
-src/isoline/api/Store.cpp                                 100.00 95.28
+src/isoline/api/Store.cpp                                 100.00 94.88
 src/isoline/api/Store.hpp                                 100.00 100.00
 src/isoline/binary/BodyUnits.hpp                          100.00 -
 src/isoline/binary/BranchHints.cpp                        100.00 100.00
@@ -1067,12 +1084,12 @@ src/isoline/garbagecollection/CopyingCollector.cpp        100.00 96.38
 src/isoline/garbagecollection/CopyingCollector.hpp        100.00 -
 src/isoline/garbagecollection/Heap.cpp                    100.00 72.97
 src/isoline/garbagecollection/Heap.hpp                    100.00 -
-src/isoline/garbagecollection/HeapMemory.cpp              92.30 75.00
+src/isoline/garbagecollection/HeapMemory.cpp              94.11 75.00
 src/isoline/garbagecollection/HeapMemory.hpp              100.00 -
-src/isoline/garbagecollection/NullCollector.cpp           100.00 -
+src/isoline/garbagecollection/NullCollector.cpp           96.29 90.00
 src/isoline/garbagecollection/ObjectLayout.cpp            100.00 88.88
-src/isoline/garbagecollection/ObjectLayout.hpp            100.00 -
-src/isoline/garbagecollection/Roots.cpp                   100.00 90.90
+src/isoline/garbagecollection/ObjectLayout.hpp            100.00 100.00
+src/isoline/garbagecollection/Roots.cpp                   100.00 92.68
 src/isoline/garbagecollection/Roots.hpp                   100.00 100.00
 src/isoline/garbagecollection/StorageTypes.hpp            100.00 85.71
 src/isoline/interpreter/Bounds.hpp                        100.00 100.00
@@ -1080,10 +1097,10 @@ src/isoline/interpreter/Code.cpp                          100.00 73.80
 src/isoline/interpreter/Code.hpp                          100.00 -
 src/isoline/interpreter/Context.hpp                       100.00 100.00
 src/isoline/interpreter/Dispatch.cpp                      100.00 100.00
-src/isoline/interpreter/Interpreter.cpp                   99.87 92.39
+src/isoline/interpreter/Interpreter.cpp                   99.87 92.50
 src/isoline/interpreter/Listing.cpp                       97.14 95.12
 src/isoline/interpreter/LittleEndian.hpp                  100.00 -
-src/isoline/interpreter/Lowering.cpp                      99.59 92.58
+src/isoline/interpreter/Lowering.cpp                      99.59 92.70
 src/isoline/interpreter/Lowering.hpp                      100.00 -
 src/isoline/interpreter/LoweringAllocator.hpp             100.00 -
 src/isoline/interpreter/LoweringTable.hpp                 100.00 100.00
@@ -1110,11 +1127,11 @@ src/isoline/numerics/SimdKernels.cpp                      100.00 100.00
 src/isoline/numerics/SimdKernels.hpp                      100.00 -
 src/isoline/numerics/SimdLanes.hpp                        100.00 86.95
 src/isoline/reference/Numerics.cpp                        100.00 75.00
-src/isoline/reference/ReferenceInterpreter.cpp            98.68 94.65
+src/isoline/reference/ReferenceInterpreter.cpp            98.68 94.68
 src/isoline/reference/ReferenceInterpreter.hpp            100.00 -
 src/isoline/reference/Simd.cpp                            100.00 72.72
 src/isoline/runtime/Abrupt.hpp                            100.00 -
-src/isoline/runtime/ConstantExpression.cpp                94.73 81.35
+src/isoline/runtime/ConstantExpression.cpp                97.43 78.65
 src/isoline/runtime/CountingArena.cpp                     100.00 88.88
 src/isoline/runtime/CountingArena.hpp                     100.00 -
 src/isoline/runtime/FloatControlX86_64.cpp                100.00 -
@@ -1122,12 +1139,12 @@ src/isoline/runtime/FloatEnvironment.cpp                  100.00 100.00
 src/isoline/runtime/FloatEnvironment.hpp                  100.00 -
 src/isoline/runtime/Forwarders.cpp                        100.00 84.84
 src/isoline/runtime/Forwarders.hpp                        100.00 -
-src/isoline/runtime/HostCall.cpp                          100.00 82.35
-src/isoline/runtime/HostFunction.cpp                      100.00 100.00
+src/isoline/runtime/HostCall.cpp                          97.14 78.94
+src/isoline/runtime/HostFunction.cpp                      100.00 97.14
 src/isoline/runtime/HostFunction.hpp                      100.00 -
-src/isoline/runtime/Instantiate.cpp                       100.00 91.25
+src/isoline/runtime/Instantiate.cpp                       100.00 91.32
 src/isoline/runtime/Instantiate.hpp                       100.00 -
-src/isoline/runtime/Interrupt.hpp                         94.11 90.00
+src/isoline/runtime/Interrupt.hpp                         94.44 91.66
 src/isoline/runtime/Limits.hpp                            100.00 -
 src/isoline/runtime/LinearMemory.cpp                      91.66 100.00
 src/isoline/runtime/LinearMemory.hpp                      100.00 100.00
@@ -1137,11 +1154,11 @@ src/isoline/runtime/PollGate.hpp                          100.00 82.75
 src/isoline/runtime/RawValue.hpp                          100.00 -
 src/isoline/runtime/Segment.hpp                           98.48 100.00
 src/isoline/runtime/StableVector.hpp                      100.00 100.00
-src/isoline/runtime/Store.cpp                             99.77 83.22
-src/isoline/runtime/Store.hpp                             100.00 78.84
+src/isoline/runtime/Store.cpp                             99.80 83.59
+src/isoline/runtime/Store.hpp                             100.00 76.59
 src/isoline/runtime/Trap.hpp                              100.00 75.00
-src/isoline/runtime/Value.hpp                             100.00 93.47
-src/isoline/runtime/ValueCheck.cpp                        100.00 100.00
+src/isoline/runtime/Value.hpp                             100.00 94.44
+src/isoline/runtime/ValueCheck.cpp                        98.96 96.15
 src/isoline/runtime/ValueWords.cpp                        100.00 92.30
 src/isoline/runtime/ValueWords.hpp                        100.00 100.00
 src/isoline/text/Annotations.cpp                          100.00 98.44
@@ -1173,7 +1190,7 @@ src/isoline/validate/Subtyping.cpp                        100.00 87.96
 src/isoline/validate/Subtyping.hpp                        100.00 57.14
 src/isoline/validate/TypeMatching.cpp                     100.00 87.83
 src/isoline/validate/TypeMatching.hpp                     100.00 -
-src/isoline/validate/ValidatedModule.cpp                  100.00 90.32
+src/isoline/validate/ValidatedModule.cpp                  100.00 85.71
 src/isoline/validate/ValidatedModule.hpp                  100.00 66.66
 src/isoline/validate/ValidationError.hpp                  100.00 94.59
 src/isoline/validate/Validator.cpp                        99.86 97.98

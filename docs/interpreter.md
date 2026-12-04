@@ -614,11 +614,13 @@ collection polls for those all the same, so a frame of numbers costs a collectio
 Lowering makes a node for an entry only once a site has the entry on its stack, so nodes are linear: each entry gets
 one, and a run one more per site it shrank before. What a node reads is what its entry held when the node was made,
 so a forwarded local's node reads the local even at a later site where the entry has a slot of its own and the local
-changed: the number of values is still exact, and the values differ only where no collection looks. An exnref is never
-forwarded: lowering copies an exnref local into its slot at its `local.get`, so the exnrefs a collection reads are always
-exact (`Exceptions.slotHeldExnrefSurvivesCollection`, whose operand outlives a call that saw it while its local still
-held it). The values are decoded into one scratch buffer reserved to their exact count, at most the frames' stack
-charge. A collection runs only within `Store::addException()` with no host function running (until Task 12's
+changed: the number of values is still exact, and the values differ only where no collection looks. A reference a
+collection traces — an exnref, a GC object's, an externalized one's; every reference outside func's hierarchy —
+is never forwarded: lowering copies such a local into its slot at its `local.get`, so the references a collection reads
+are always the operands' own (`Exceptions.slotHeldExnrefSurvivesCollection` and
+`Exceptions.objectHeldInAFrameSurvivesCollection`, whose operands outlive a call that saw them while their local still
+held them). A collection visits each reference in its slots, which a moving collector rewrites in place; every other
+value is only counted. A collection runs only within `Store::addException()` with no host function running (until Task 12's
 allocations), so only a `throw` of the invocation's newest frame starts one: the countdown is committed before the allocation and reloaded after, and the
 frame's site is the throw's. `Exceptions.collectionPollsLikeReference` puts 100'000 operands of mixed types below a
 throwing call at the count where the reference's collections start to poll once more, and one below it, so that a

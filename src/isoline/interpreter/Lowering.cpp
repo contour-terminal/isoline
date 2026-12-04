@@ -333,13 +333,17 @@ namespace
         return types;
     }
 
-    /// Whether values of @p type may be exnrefs: what lowering never forwards, so that the exception roots
-    /// read every exnref where it is.
-    [[nodiscard]] bool holdsExceptions(ValueType const& type) noexcept
+    /// Whether values of @p type may be references a collection traces (an exnref, a GC object, an
+    /// externalized one): what lowering never forwards, so that a collection reads, and updates, every such
+    /// reference where it is. Every reference outside func's hierarchy may be one.
+    /// @param type A value type, in module form.
+    /// @param types The module's type section, which names a concrete heap's composite kind.
+    [[nodiscard]] bool holdsTracedReferences(ValueType const& type,
+                                             std::span<binary::SubType const> types) noexcept
     {
         return type.kind == binary::ValueKind::Ref
-               && (type.heap.kind == binary::AbstractHeapType::Exn
-                   || type.heap.kind == binary::AbstractHeapType::NoExn);
+               && runtime::bottomOf(type.heap, runtime::SectionKinds { types }).kind
+                      != binary::AbstractHeapType::NoFunc;
     }
 
     /// Every local's chain head, by local index, NoEntry for one nobody forwards: an O(1) look-up whatever
@@ -1702,13 +1706,13 @@ namespace
             return value;
         }
 
-        /// Pushes an entry forwarding @p local; an exnref's local is copied into its slot at once instead, so
-        /// that no operand node reads an exnref from a local that may hold another by the time a sweep reads
-        /// it (OperandNode).
+        /// Pushes an entry forwarding @p local; a local of a traced reference (holdsTracedReferences()) is
+        /// copied into its slot at once instead, so that no operand node reads a reference from a local that
+        /// may hold another by the time a collection reads it (OperandNode).
         void pushLocal(uint32_t local)
         {
             auto const type = runOf(local).type;
-            if (holdsExceptions(type))
+            if (holdsTracedReferences(type, _context.module.types))
             {
                 emit(operationFor(MoveOperations, type), { _top, localSlot(local) }, {});
                 push(Entry { .type = type });

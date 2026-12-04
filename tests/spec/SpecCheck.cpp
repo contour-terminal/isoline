@@ -142,8 +142,9 @@ namespace
     /// interpreter, whose run.ml (assert_ref_pat) takes `(ref)` as a wildcard that excludes only function
     /// references (a null matches it too) and lets `(ref.extern)` match any reference: a null, or a reference
     /// of the wrong kind, where a script asserts a non-null reference of a kind is a defect here rather than
-    /// a pass, and no script in tests/spec relies on the looser match. P20 Task 11 settles both gaps with the
-    /// GC reference kinds (D2).
+    /// a pass, and no script in tests/spec relies on the looser match. A reference matches by its kind, not
+    /// its view (D2): an externalized struct does not match `(ref.extern)` yet; matching by view is P20
+    /// Task 12's, with the GC instructions that make such references.
     struct ReferencePatternKind
     {
         runtime::RefKind kind;                           ///< The reference kind; equal to the row's index.
@@ -245,11 +246,9 @@ std::string_view stageName(Stage stage)
     return StageNames.at(static_cast<std::size_t>(stage));
 }
 
-std::optional<std::string> pendingReason(std::string_view engine, PendingWork work)
+std::optional<std::string> pendingReason(std::string_view engine)
 {
-    auto const row = std::ranges::find_if(PendingRows, [&](PendingRow const& candidate) {
-        return candidate.engine == engine && candidate.work == work;
-    });
+    auto const row = std::ranges::find(PendingRows, engine, &PendingRow::engine);
     if (row == PendingRows.end())
         return std::nullopt;
     return std::format("pending: {} ({})", row->engine, row->task);

@@ -374,8 +374,9 @@ enum class OperandNodeKind : uint8_t
 ///
 /// What a node reads is what its entry held when the node was made: a forwarded local's node reads the
 /// local, even at a site after the entry took a slot of its own and the local changed. Only the number of
-/// values is the reference interpreter's there, not every value; an exnref is never forwarded (lowering
-/// copies an exnref local into a slot at its local.get), so the exnrefs among them are always exact.
+/// values is the reference interpreter's there, not every value; a reference a collection traces (an exnref,
+/// a GC object's, an externalized one's) is never forwarded (lowering copies such a local into a slot at its
+/// local.get), so the references among them a collection reads and updates are always the operands' own.
 struct OperandNode
 {
     OperandNodeKind kind = OperandNodeKind::Slot; ///< What the entry is.

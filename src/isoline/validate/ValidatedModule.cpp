@@ -60,37 +60,22 @@ namespace
         return static_cast<uint32_t>(found - instructions.begin());
     }
 
-    /// Refuses a valid module that holds a GC instruction, in a body or a constant expression, which no
-    /// engine executes yet: UnsupportedGarbageCollection at the first body instruction, or outside every
-    /// body for a constant expression. P20 Task 11 evaluates GC's constant expressions, Task 12 gives the
-    /// reference interpreter GC and Task 15 the fast interpreter; this goes once they have.
+    /// Refuses a valid module that holds a GC instruction in a function body, which no engine executes yet:
+    /// UnsupportedGarbageCollection at the first one. A constant expression's are evaluated by the runtime
+    /// (P20 Task 11). Task 12 gives the reference interpreter GC and Task 15 the fast interpreter; this goes
+    /// once they have.
     /// @param module A module validateModule() accepted.
     /// @return Nothing, or the refusal.
     [[nodiscard]] std::expected<void, ValidationError> refuseGarbageCollectionInstructions(
         binary::Module const& module)
     {
-        auto const refusal = [](uint32_t function, uint32_t instruction) {
-            return std::unexpected { ValidationError {
-                ValidationErrorCode::UnsupportedGarbageCollection, function, instruction } };
-        };
         auto const importedFunctions = static_cast<uint32_t>(
             std::ranges::count(module.imports, binary::ExternKind::Func, &binary::Import::kind));
         for (auto const [index, function]: core::views::enumerate(module.code))
             if (auto const instruction = firstGarbageCollectionInstruction(function.body))
-                return refusal(importedFunctions + static_cast<uint32_t>(index), *instruction);
-        auto const holdsOne = [](binary::ConstExpr const& expression) {
-            return firstGarbageCollectionInstruction(expression).has_value();
-        };
-        // A segment's offset is an i32 or an i64, which no GC constant instruction makes: a valid module
-        // holds them in initializers and element items only.
-        auto const itemsHoldOne = [&holdsOne](binary::ElementSegment const& segment) {
-            auto const* items = std::get_if<std::vector<binary::ConstExpr>>(&segment.items);
-            return items != nullptr && std::ranges::any_of(*items, holdsOne);
-        };
-        if (std::ranges::any_of(module.globals, holdsOne, &binary::Global::init)
-            || std::ranges::any_of(module.tables, holdsOne, &binary::Table::init)
-            || std::ranges::any_of(module.elements, itemsHoldOne))
-            return refusal(NoFunction, NoInstruction);
+                return std::unexpected { ValidationError { ValidationErrorCode::UnsupportedGarbageCollection,
+                                                           importedFunctions + static_cast<uint32_t>(index),
+                                                           *instruction } };
         return {};
     }
 } // namespace

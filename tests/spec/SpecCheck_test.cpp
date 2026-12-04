@@ -28,7 +28,6 @@ using isoline::spectest::Failure;
 using isoline::spectest::LaneShape;
 using isoline::spectest::matches;
 using isoline::spectest::pendingReason;
-using isoline::spectest::PendingWork;
 using isoline::spectest::Stage;
 using isoline::spectest::stageName;
 
@@ -228,13 +227,11 @@ TEST_CASE("SpecCheck.newStages")
 TEST_CASE("SpecCheck.pendingReasons")
 {
     CHECK(stageName(Stage::Pending) == "pending");
-    // One row per engine and work while P20 gives the engines GC.
-    CHECK(pendingReason("reference", PendingWork::Instantiation) == "pending: reference (P20 Task 11)");
-    CHECK(pendingReason("reference", PendingWork::Execution) == "pending: reference (P20 Task 12)");
-    CHECK(pendingReason("interpreter", PendingWork::Instantiation) == "pending: interpreter (P20 Task 11)");
-    CHECK(pendingReason("interpreter", PendingWork::Execution) == "pending: interpreter (P20 Task 17)");
+    // One row per engine while P20 gives the engines GC: every pending command waits for execution.
+    CHECK(pendingReason("reference") == "pending: reference (P20 Task 12)");
+    CHECK(pendingReason("interpreter") == "pending: interpreter (P20 Task 17)");
     // An engine without a row has no pending commands: a refusal fails its command there.
-    CHECK_FALSE(pendingReason("compiler", PendingWork::Execution).has_value());
+    CHECK_FALSE(pendingReason("compiler").has_value());
 }
 
 TEST_CASE("SpecCheck.malformedCustomStage")
@@ -272,9 +269,9 @@ TEST_CASE("SpecCheck.anyReferenceOfAKind")
 TEST_CASE("SpecCheck.refStructMatchesOnlyAStruct")
 {
     // A pattern of a non-null reference by its heap matches a reference of every kind below that heap, as the
-    // reference interpreter's match_ref_pat does: (ref) any but a function, (ref.struct) a struct only. No
-    // RefKind is a struct until the store holds GC objects (P20 Task 11 adds its ReferencePatternKinds row),
-    // so (ref.struct), (ref.array), (ref.eq) and (ref.i31) match none of today's kinds.
+    // reference interpreter's match_ref_pat does: (ref) any but a function, (ref.struct) a struct only. A
+    // reference matches by its kind, not its view, so (ref.struct), (ref.array), (ref.eq) and (ref.i31) match
+    // none of the non-GC kinds, an internalized host reference (kind extern, viewed as any) included.
     using isoline::binary::AbstractHeapType;
     auto const function = Ref { .kind = RefKind::Func, .heap = FuncHeap, .address = 1 };
     auto const host = Ref { .kind = RefKind::Extern, .heap = ExternHeap, .address = 2 };

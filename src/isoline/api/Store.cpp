@@ -492,6 +492,7 @@ std::expected<Memory, DefineError> Store::defineMemory(MemoryType const& type) n
 
 std::expected<Table, DefineError> Store::defineTable(TableType const& type, Ref init) noexcept
 {
+    completePausedCollection(); // it adds roots a resumed walk would pass by their count
     if (type.element.kind != ValueKind::Ref)
         return std::unexpected { DefineError {
             InvalidType { .reason = InvalidTypeReason::NonReferenceElement } } };
@@ -510,6 +511,7 @@ std::expected<Table, DefineError> Store::defineTable(TableType const& type, Ref 
 
 std::expected<Global, DefineError> Store::defineGlobal(GlobalType const& type, Value value) noexcept
 {
+    completePausedCollection(); // it adds roots a resumed walk would pass by their count
     if (auto const definable = checkDefinable(type.type); !definable)
         return std::unexpected { definable.error() };
     if (auto const checked = checkValue(value, type.type); !checked)
@@ -682,6 +684,7 @@ std::expected<uint64_t, TableGrowthError> Store::growTable(Table const& table,
                                                            uint64_t delta,
                                                            Ref init) noexcept
 {
+    completePausedCollection(); // it adds roots a resumed walk would pass by their count
     if (!table.isOf(*_id))
         return std::unexpected { TableGrowthError { ForeignHandle {} } };
     if (!checkValue(init, _runtime.table(table.address()).type.element))

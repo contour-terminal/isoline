@@ -311,6 +311,7 @@ runtime/Instantiate.cpp | Instantiation::allocateTags | 1 | calls a function tha
 runtime/Instantiate.cpp | Instantiation::fillInitializedTables | 1 | calls a function that may throw
 runtime/Instantiate.cpp | Instantiation::referencesOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Instantiate.cpp | Instantiation::resolveExports | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+runtime/Instantiate.cpp | Instantiation::evaluateOffset | 1 | calls a function that may throw
 runtime/Instantiate.cpp | instantiateReporting | 2 | a throwing interface
 runtime/Store.cpp | at | 1 | a throwing interface
 runtime/Store.cpp | append | 1 | allocates (std::bad_alloc reaches the P17 boundary)

@@ -73,16 +73,15 @@ struct InvocationStorageDeleter
 class Interpreter final: public runtime::ICodeExecutor
 {
   public:
-    /// An interpreter running code lowered for @p dispatch, its slot chunks (and its roots' scratch buffer)
-    /// from the global heap. Precondition (checked): @p dispatch is available (isAvailable()).
+    /// An interpreter running code lowered for @p dispatch, its slot chunks from the global heap.
+    /// Precondition (checked): @p dispatch is available (isAvailable()).
     /// @param dispatch The dispatch.
     explicit Interpreter(Dispatch dispatch);
 
-    /// An interpreter running code lowered for @p dispatch, its slot chunks and its roots' scratch buffer
-    /// from @p slotMemory. Precondition (checked): @p dispatch is available (isAvailable()).
+    /// An interpreter running code lowered for @p dispatch, its slot chunks from @p slotMemory. Precondition
+    /// (checked): @p dispatch is available (isAvailable()).
     /// @param dispatch The dispatch.
-    /// @param slotMemory What every invocation's slot chunks come from, and the buffer a sweep decodes their
-    ///                   exception roots into; must outlive the interpreter.
+    /// @param slotMemory What every invocation's slot chunks come from; must outlive the interpreter.
     Interpreter(Dispatch dispatch, std::pmr::memory_resource& slotMemory);
 
     /// The interpreter, whose instances hold their module's LoweredModule.

@@ -411,7 +411,8 @@ runner drives the compiler below the API, so the compiler refuses a module by it
 the feature set it was validated with: a module it refuses `UnsupportedFeature`, and every command on it or on
 a module importing from it, is skipped with the reason `compiler: <feature> deferred to <plan>`, the plan
 being the feature's `compiler::CompilerFeatureTable` row's: P5b, or P20b for garbage collection, whose modules the
-validator refuses as pending until P20 Task 11 and the compiled engine skips as deferred.
+validator refuses as pending while a function body holds a GC instruction and the compiled engine skips as
+deferred.
 `tests/spec/compiled-skips.txt` pins those skips per file beside `files.txt`'s; every other refusal, and every
 failed command, fails the file. In Deterministic mode the runner grants each outermost invocation
 `requiredNativeStack()` of the default store limits and runs the script on a thread that holds it.
@@ -484,12 +485,12 @@ of `annotations.wast`, `custom_annot.wast`, `name_annot.wast` and `branch_hint.w
 ## Pending
 
 While P20 gives the engines garbage collection, an engine refuses a valid module that holds a GC
-instruction (`ValidationErrorCode::UnsupportedGarbageCollection`). The runner reports such a module as
+instruction in a function body (`ValidationErrorCode::UnsupportedGarbageCollection`); one in a constant
+expression the runtime evaluates, allocating in the store's GC heap. The runner reports such a module as
 pending, and every command that uses it: an action on it, its registration, an instance of its
-definition, and a module or assertion importing from its registration. Each is pending for its engine and
-for what it waits for, `pending: <engine> (<task>)`, one row of `PendingRows`
-(`tests/spec/SpecCheck.hpp`) each: instantiation waits for P20 Task 11 on both engines, execution for
-Task 12 on the reference interpreter and Task 17 on the fast interpreter. A refusal never answers an
+definition, and a module or assertion importing from its registration. Each is pending for its engine,
+`pending: <engine> (<task>)`, one row of `PendingRows` (`tests/spec/SpecCheck.hpp`) each: Task 12 on the
+reference interpreter and Task 17 on the fast interpreter, the tasks that make them execute GC. A refusal never answers an
 assertion that a module is malformed or invalid: it comes after validation, so such an assertion fails.
 Each file pins its count per engine in `tests/spec/files.txt`, `pending reference:<n> interpreter:<n>`,
 which CTest passes the runner, so a pending command never appears or goes unnoticed; the task that does

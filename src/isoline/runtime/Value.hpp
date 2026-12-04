@@ -103,9 +103,11 @@ inline constexpr auto LastRefKind = RefKind::I31;
 /// A reference value.
 ///
 /// Every engine stores a null as the bottom of its hierarchy (bottomOf()): nofunc, noextern, noexn or none,
-/// with type index 0. A null's static type is erased at run time, so nothing but its hierarchy is kept of it,
-/// and a non-null reference's heap depends only on its kind: a reference is the same value whichever path
-/// made it.
+/// with type index 0. A null's static type is erased at run time, so nothing but its hierarchy is kept of it.
+/// A non-null reference's heap is the top of the hierarchy that views it (D2, runtime::ViewTable): its kind's
+/// own, or for a GC object, an i31 or a host object any or extern, which extern.convert_any and
+/// any.convert_extern rewrite without touching the referent. So two references to one object may differ by
+/// view: ref.eq compares them with referencesEqual(), never ==, which is exact identity.
 struct Ref
 {
     RefKind kind = RefKind::Null; ///< What it refers to.
@@ -114,6 +116,19 @@ struct Ref
 
     bool operator==(Ref const&) const = default;
 };
+
+/// Whether two references are ref.eq: both null, equal i31 payloads, or the same object, whatever their
+/// views (D2). Unlike ==, it ignores the heap a reference carries, so an externalized struct equals itself
+/// internalized again, and every null equals every other.
+/// @param left A reference.
+/// @param right Another.
+/// @return Whether they are ref.eq.
+[[nodiscard]] constexpr bool referencesEqual(Ref const& left, Ref const& right) noexcept
+{
+    if (left.kind == RefKind::Null || right.kind == RefKind::Null)
+        return left.kind == right.kind;
+    return left.kind == right.kind && left.address == right.address;
+}
 
 /// Looks up the composite kind of the concrete type an index names: a module's type section by type index
 /// (SectionKinds), or a store's interned types by TypeId (StoreKinds in Store.hpp). It is what the bottom of

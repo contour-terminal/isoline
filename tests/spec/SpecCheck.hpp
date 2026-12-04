@@ -147,35 +147,27 @@ struct WordingRow
 /// @copydoc describeAll(std::span<runtime::Value const>)
 [[nodiscard]] std::string describeAll(std::span<ExpectedValue const> values);
 
-/// What a command meeting a pending refusal waits for.
-enum class PendingWork : uint8_t
-{
-    Instantiation, ///< Loading, linking and instantiating its module: the module commands and assertions.
-    Execution,     ///< Running code of a module: the actions and the assertions about them.
-};
-
-/// One temporary class of pending commands: on which engine, waiting for which work, until which P20 task.
-/// A task that does the work deletes its rows, and P20 Task 19's gate refuses any pending count left.
+/// One temporary class of pending commands: on which engine, until which P20 task. Every pending refusal
+/// left is of a GC instruction in a function body, which waits for its engine to execute GC: a module
+/// command on such a module as much as an action on it (P20 Task 11 evaluates constant expressions, so no
+/// command waits for instantiation any more). A task that does the work deletes its row, and P20 Task 19's
+/// gate refuses any pending count left.
 struct PendingRow
 {
     std::string_view engine; ///< The engine, as `--engine` and tests/spec/files.txt name it.
-    PendingWork work;        ///< What its commands wait for.
-    std::string_view task;   ///< The task that does it.
+    std::string_view task;   ///< The task that makes it execute GC.
 };
 
 /// Every class of pending commands; a pending refusal of no row's fails its command.
 inline constexpr auto PendingRows = std::to_array<PendingRow>({
-    { .engine = "reference", .work = PendingWork::Instantiation, .task = "P20 Task 11" },
-    { .engine = "reference", .work = PendingWork::Execution, .task = "P20 Task 12" },
-    { .engine = "interpreter", .work = PendingWork::Instantiation, .task = "P20 Task 11" },
-    { .engine = "interpreter", .work = PendingWork::Execution, .task = "P20 Task 17" },
+    { .engine = "reference", .task = "P20 Task 12" },
+    { .engine = "interpreter", .task = "P20 Task 17" },
 });
 
-/// The reason a command waiting for @p work on @p engine is pending for, `pending: <engine> (<task>)`.
+/// The reason a command on @p engine is pending for, `pending: <engine> (<task>)`.
 /// @param engine The engine's name.
-/// @param work What the command waits for.
-/// @return The reason, or nothing when no PendingRows row covers them: the command then fails.
-[[nodiscard]] std::optional<std::string> pendingReason(std::string_view engine, PendingWork work);
+/// @return The reason, or nothing when no PendingRows row covers the engine: the command then fails.
+[[nodiscard]] std::optional<std::string> pendingReason(std::string_view engine);
 
 /// What a skip reason's form takes between its fixed texts.
 enum class SkipArgument : uint8_t

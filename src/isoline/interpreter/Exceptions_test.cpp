@@ -7,13 +7,16 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <ranges>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -24,6 +27,7 @@
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/garbagecollection/CollectionPoll.hpp>
 #include <isoline/garbagecollection/Collector.hpp>
+#include <isoline/garbagecollection/testing/StressCollector.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
 #include <isoline/interpreter/Lowering.hpp>
@@ -48,6 +52,7 @@ using isoline::binary::CatchKind;
 using isoline::binary::ExternKind;
 using isoline::binary::FuncType;
 using isoline::binary::testing::Bytes;
+using isoline::binary::testing::call;
 using isoline::binary::testing::code;
 using isoline::binary::testing::encodeU32;
 using isoline::binary::testing::i32Const;
@@ -616,6 +621,79 @@ TEST_CASE("Exceptions.arenaReclaimedUnderEveryCollector")
     CHECK(harness.store().liveExceptions() <= Arena);
 }
 
+TEST_CASE("Exceptions.objectHeldInAFrameSurvivesCollection")
+{
+    // A struct read from a global into an anyref local (function 1), or into an operand below a call
+    // (function 2), or below a call while the local it came from is cleared (function 3), across
+    // throw-and-catch rounds of a callee whose collections move it (the copying collector's full arena, the
+    // stress collector's every throw): the frame's root is updated where it is, so the global it is stored
+    // into afterwards refers to where the object is now, whose field reads 42. A frame that handed the
+    // collector a copy would keep the object's old place, stale or poisoned.
+    auto const engine = referenceAndInterpreterOfEachDispatch();
+    struct CollectorCase
+    {
+        std::string_view name;
+        Harness::CollectorFactory factory;
+    };
+    auto const collectors = std::to_array<CollectorCase>({
+        { .name = "copying",
+          .factory = CollectorTable[std::to_underlying(isoline::garbagecollection::CollectorKind::Copying)]
+                         .factory },
+        { .name = "stress", .factory = isoline::garbagecollection::testing::makeStressCollector },
+    });
+    auto const& collector = collectors.at(GENERATE(range(std::size_t { 0 }, std::size_t { 2 })));
+    auto const anyRef = binary::ValueType { .kind = binary::ValueKind::Ref,
+                                            .nullable = binary::Nullable::Yes,
+                                            .heap = { .kind = binary::AbstractHeapType::Any } };
+    auto module = ModuleBuilder {};
+    module.typeEntry({ 0x5F, 0x01, 0x7F, 0x00 }); // type 0: (struct (field i32))
+    module.type(FuncType {});
+    module.tag(1);
+    module.tag(1);
+    // global 0: struct.new 0 (i32.const 42); global 1, mutable: ref.null any.
+    module.global(binary::GlobalType { .type = binary::concreteRef(0, binary::Nullable::Yes),
+                                       .mutability = binary::Mutability::Const },
+                  code({ i32Const(42), { 0xFB, 0x00, 0x00 } }));
+    module.global(binary::GlobalType { .type = anyRef, .mutability = binary::Mutability::Var },
+                  { 0xD0, 0x6E });
+    module.function(1, { binary::I32 }, throwAndCatchRounds(20));
+    // In a local: global.get 0 local.set 0 call 0 local.get 0 global.set 1.
+    module.function(
+        1, { anyRef }, code({ { 0x23, 0x00 }, localSet(0), op(0x10, 0), localGet(0), { 0x24, 0x01 } }));
+    // In an operand: global.get 0 call 0 global.set 1.
+    module.function(1, {}, code({ { 0x23, 0x00 }, op(0x10, 0), { 0x24, 0x01 } }));
+    // In an operand taken from a local, which the frame then clears after a call found the operand there:
+    // global.get 0 local.set 0 local.get 0 call 0 ref.null any local.set 0 call 0 global.set 1.
+    module.function(1,
+                    { anyRef },
+                    code({ { 0x23, 0x00 },
+                           localSet(0),
+                           localGet(0),
+                           op(0x10, 0),
+                           { 0xD0, 0x6E },
+                           localSet(0),
+                           op(0x10, 0),
+                           { 0x24, 0x01 } }));
+    for (auto const function: { 1U, 2U, 3U })
+    {
+        INFO(collector.name << ", function " << function);
+        auto harness = Harness { module, engine, collector.factory, StoreLimits { .maxExceptions = 4 } };
+        REQUIRE(harness.outcome(function, {}).has_value());
+        auto const& store = harness.store();
+        auto const& instance = harness.instance();
+        auto const object = std::get<Ref>(store.global(instance.globals[0]).value());
+        auto const stored = std::get<Ref>(store.global(instance.globals[1]).value());
+        CHECK(stored.kind == RefKind::Struct);
+        CHECK(stored.address == object.address);
+        auto field = uint32_t { 0 };
+        std::memcpy(&field,
+                    store.heap().at(stored.address)
+                        + store.objectLayouts().layoutOf(instance.types[0]).fieldOffsets[0],
+                    sizeof(field));
+        CHECK(field == 42);
+    }
+}
+
 namespace
 {
 
@@ -709,6 +787,85 @@ TEST_CASE("Exceptions.collectionPollsLikeReference", "[memory]")
     }
 }
 
+TEST_CASE("Exceptions.interruptAmongFrameRootsStopsTheCollection", "[memory]")
+{
+    // 40'000 operands below a throwing call, 5'000 of them exnrefs, in a store of 2 exceptions: the third
+    // throw collects, and the collection's first poll, before unit 4'096, comes among the frames' roots (the
+    // reference's operand stack, the interpreter's references). An interrupt there stops the collection at
+    // once, and the invocation ends Interrupted as the reference's does.
+    auto const engine = interpreterOfEachDispatch();
+    auto const module = wideStackBelowAThrowingCall(40'000);
+    auto const interrupted = [&](EngineUnderTest under) {
+        auto counter = PollCounter { isoline::runtime::testing::PollTrigger { .site = PollSite::Collection,
+                                                                              .ordinal = 1 } };
+        auto harness = Harness { module, under, StoreLimits { .maxExceptions = 2 }, &counter };
+        counter.interruptAtTrigger(harness.store().interrupter());
+        auto const outcome = harness.outcome(1);
+        CHECK(counter.count(PollSite::Collection) == 1);
+        CHECK(harness.store().completedCollections() == 0);
+        CHECK(harness.store().chargedStackValues() == 0);
+        return outcome;
+    };
+    auto const reference = interrupted(Reference);
+    CHECK(reference == Outcome { std::unexpected { Abrupt { Trap { TrapCode::Interrupted } } } });
+    CHECK(interrupted(engine) == reference);
+}
+
+TEST_CASE("Exceptions.interruptAmongFrameLocalsStopsTheCollection", "[memory]")
+{
+    // Function 0 takes 1'000 exnrefs and holds a run of 1'501 i32s (its round counter first) and a run of
+    // 1'500 exnrefs; it throws and catches 10 times in a store of 2 exceptions, so its third throw collects.
+    // Function 1 calls it from below 500 to 4'000 i32s (below 500, the frames hold too few roots for a poll):
+    // as they grow by 500, the collection's first poll, an interrupt, moves from the throwing frame's exnref
+    // locals through its i32 run into its params, and the collection stops in each as the reference's does.
+    constexpr auto Params = uint32_t { 1'000 };
+    constexpr auto Numbers = uint32_t { 1'500 };
+    constexpr auto References = uint32_t { 1'500 };
+    auto const engine = interpreterOfEachDispatch();
+    auto const operands = GENERATE(range(uint32_t { 500 }, uint32_t { 4'001 }, uint32_t { 500 }));
+    INFO(operands << " operands below the call");
+    auto module = withTypesAndTags();
+    module.type(
+        FuncType { .params = std::vector<binary::ValueType>(Params, binary::ExnRef), .results = {} }); // 8
+    auto locals = std::vector<binary::ValueType>(Numbers + 1, binary::I32);
+    locals.insert(locals.end(), References, binary::ExnRef);
+    module.function(8,
+                    std::move(locals),
+                    code({ { 0x03, NoResult, 0x02, NoResult },
+                           tryTable(NoResult, { { .kind = CatchKind::CatchAll, .label = 0 } }),
+                           throwTag(1),
+                           end(),
+                           end(),
+                           localGet(Params),
+                           i32Const(1),
+                           { 0x6A }, // i32.add
+                           localSet(Params),
+                           localGet(Params),
+                           i32Const(10),
+                           { 0x49, 0x0D, 0x00 }, // i32.lt_u br_if 0
+                           end() }));
+    auto body = Bytes {};
+    for ([[maybe_unused]] auto const operand: std::views::iota(uint32_t { 0 }, operands))
+        std::ranges::copy(i32Const(7), std::back_inserter(body));
+    for ([[maybe_unused]] auto const param: std::views::iota(uint32_t { 0 }, Params))
+        body.insert(body.end(), { 0xD0, 0x69 }); // ref.null exn
+    std::ranges::copy(call(0), std::back_inserter(body));
+    body.insert(body.end(), operands, 0x1A); // drop
+    module.function(Nullary, {}, body);
+    auto const interrupted = [&](EngineUnderTest under) {
+        auto counter = PollCounter { isoline::runtime::testing::PollTrigger { .site = PollSite::Collection,
+                                                                              .ordinal = 1 } };
+        auto harness = Harness { module, under, StoreLimits { .maxExceptions = 2 }, &counter };
+        counter.interruptAtTrigger(harness.store().interrupter());
+        auto const outcome = harness.outcome(1);
+        CHECK(harness.store().completedCollections() == 0);
+        return outcome;
+    };
+    auto const reference = interrupted(Reference);
+    CHECK(reference == Outcome { std::unexpected { Abrupt { Trap { TrapCode::Interrupted } } } });
+    CHECK(interrupted(engine) == reference);
+}
+
 TEST_CASE("Exceptions.collectionReadsRunsOfResultsAndParams")
 {
     // f1 returns an i32 and an exnref; f2 keeps both, a run of a call's results, below a call of f0, whose
@@ -787,11 +944,11 @@ TEST_CASE("Exceptions.unwoundFramesHoldNoRoots")
     CHECK(reference.outcomes.back() == Outcome { std::vector<Value> {} });
 }
 
-TEST_CASE("Exceptions.rootsScratchComesFromTheSlotMemory")
+TEST_CASE("Exceptions.collectionsTakeNothingFromTheSlotMemory")
 {
-    // One frame throws and catches 40 times in a store of 16 exceptions: the slot memory gives the frame its
-    // one chunk, and its collections the roots' scratch buffer. With room for every exception, nothing
-    // collects, and the chunk is all it gives.
+    // One frame throws and catches 40 times, in a store of room for every exception and in one of 16: the
+    // slot memory gives the frame its one chunk, and that is all it gives, whether the throws collect or not,
+    // as a collection visits the frames' references in their slots.
     auto const engine = interpreterOfEachDispatch();
     auto module = withTypesAndTags();
     module.function(Nullary, { binary::I32 }, throwAndCatchRounds(40));
@@ -804,15 +961,14 @@ TEST_CASE("Exceptions.rootsScratchComesFromTheSlotMemory")
         return memory.allocations();
     };
     CHECK(allocationsWith(StoreLimits {}) == 1);
-    CHECK(allocationsWith(StoreLimits { .maxExceptions = 16 }) > 1);
+    CHECK(allocationsWith(StoreLimits { .maxExceptions = 16 }) == 1);
 }
 
-TEST_CASE("Exceptions.rootsBufferIsNotKeptLarge")
+TEST_CASE("Exceptions.collectionKeepsNothingLarge")
 {
-    // A collection over 2'000 operands decodes them into a buffer of the slot memory; once the invocation
-    // ends, the interpreter keeps no more of it than of a small collection's, as it keeps no chunk but its
-    // first: what it holds between invocations stays below the first chunk's bytes twice, whatever the guest
-    // swept.
+    // A collection over 2'000 operands reads them in their slots; once the invocation ends, the interpreter
+    // keeps no more than after a small collection, as it keeps no chunk but its first: what it holds between
+    // invocations stays below the first chunk's bytes twice, whatever the guest swept.
     auto const engine = interpreterOfEachDispatch();
     auto const heldAfter = [&](uint32_t operands) {
         auto memory = CountingResource {};

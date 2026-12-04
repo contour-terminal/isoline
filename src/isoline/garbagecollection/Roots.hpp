@@ -7,6 +7,7 @@
 #include <functional>
 #include <span>
 #include <string_view>
+#include <vector>
 
 #include <isoline/garbagecollection/CollectionPoll.hpp>
 #include <isoline/garbagecollection/Heap.hpp>
@@ -273,6 +274,27 @@ class ValueSpanRoots final: public IRootSource
 
   private:
     std::span<runtime::Value> _values;
+};
+
+/// A growing vector as roots, each cell of shape @p Encoding, read where it lies at each walk: a constant
+/// expression's operand stack (runtime::ValueCell) and an element segment's items while instantiation
+/// evaluates them (RefCell), which the caller owns and no other source reports. The vector may grow between
+/// collections, never during one.
+template <typename Cell, RootEncoding Encoding>
+class VectorRoots final: public IRootSource
+{
+  public:
+    /// The roots @p cells holds.
+    /// @param cells The vector; it outlives the source.
+    explicit VectorRoots(std::vector<Cell>& cells) noexcept: _cells { cells } {}
+
+    [[nodiscard]] RootWalk visitRoots(RootVisitor& visitor) override
+    {
+        return visitor.visitCells(Encoding, std::span { _cells });
+    }
+
+  private:
+    std::vector<Cell>& _cells; ///< The cells.
 };
 
 class RootSourceRegistration;

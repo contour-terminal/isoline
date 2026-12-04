@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <expected>
 #include <iostream>
 #include <limits>
@@ -41,6 +42,8 @@
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/garbagecollection/CollectionPoll.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/runtime/NestedInvocationBytes.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
@@ -2226,6 +2229,96 @@ TEST_CASE("Store.compiledStoresKeepDispatchRows", "[api]")
     REQUIRE(store.instantiate(*module, Imports {}).has_value());
     auto const rows = isoline::api::testing::runtimeOf(store).dispatchView().rows;
     CHECK((rows > 0) == (row.engine == ExecutionEngine::Compiled));
+}
+
+TEST_CASE("Store.rootChangesCompleteAPausedCollection", "[api]")
+{
+    // An interrupt pauses a collection (the copying collector's) inside the roots of a wide externref table
+    // of externalized structs (a host defines no entity of the any hierarchy), which a resumed walk passes by
+    // their count. Defining a global or a table, or growing a table, adds roots among those it would pass:
+    // each completes the collection first, so that as it returns none is paused and every root the store
+    // held reaches its object where the collection moved it.
+    enum class Change : uint8_t
+    {
+        DefineGlobal,
+        DefineTable,
+        GrowTable,
+    };
+    auto const change = GENERATE(Change::DefineGlobal, Change::DefineTable, Change::GrowTable);
+    INFO("change " << int { std::to_underlying(change) });
+    auto fixture = Fixture {};
+    auto& store = fixture.store;
+    auto& runtime = isoline::api::testing::runtimeOf(store);
+    auto const externRef = isoline::binary::ExternRef;
+    auto const nullExtern = Ref { .kind = RefKind::Null, .heap = externRef.heap, .address = 0 };
+    auto const structType =
+        runtime
+            .internRecursionGroup(std::vector { isoline::binary::SubType {
+                .composite =
+                    isoline::binary::StructType { .fields = { isoline::binary::FieldType {
+                                                      .storage = { .value = isoline::binary::I32 } } } } } })
+            .value();
+    auto const marked = [&](uint32_t mark) {
+        auto fields = std::vector<Value> { I32 { mark } };
+        auto const made = runtime.allocateStruct(structType, fields);
+        REQUIRE(made.has_value());
+        return Ref { .kind = made->kind, .heap = externRef.heap, .address = made->address };
+    };
+    auto const markOf = [&](Value const& value) {
+        auto const& reference = std::get<Ref>(value);
+        REQUIRE(reference.kind == RefKind::Struct);
+        auto mark = uint32_t { 0 };
+        std::memcpy(&mark,
+                    runtime.heap().at(reference.address)
+                        + runtime.objectLayouts().layoutOf(structType).fieldOffsets[0],
+                    sizeof(mark));
+        return mark;
+    };
+    auto const global =
+        store.defineGlobal(GlobalType { .type = externRef, .mutability = Mutability::Var }, marked(1))
+            .value();
+    constexpr auto TableSize = (4 * isoline::garbagecollection::CollectionPollItems) + 1;
+    auto const table =
+        store
+            .defineTable(TableType { .element = externRef,
+                                     .limits = Limits { .min = TableSize,
+                                                        .max = std::nullopt,
+                                                        .addressType = isoline::binary::AddressType::I32 } },
+                         marked(2))
+            .value();
+    store.interrupter()->interrupt();
+    {
+        auto const invocation = store.openInvocation();
+        REQUIRE_FALSE(runtime.collect(isoline::garbagecollection::CollectionCause::HostRequest).has_value());
+    }
+    REQUIRE(runtime.isCollectionPaused());
+
+    switch (change)
+    {
+        case Change::DefineGlobal:
+            REQUIRE(
+                store
+                    .defineGlobal(GlobalType { .type = externRef, .mutability = Mutability::Var }, nullExtern)
+                    .has_value());
+            break;
+        case Change::DefineTable:
+            REQUIRE(store
+                        .defineTable(TableType { .element = externRef,
+                                                 .limits = Limits { .min = 1,
+                                                                    .max = std::nullopt,
+                                                                    .addressType =
+                                                                        isoline::binary::AddressType::I32 } },
+                                     nullExtern)
+                        .has_value());
+            break;
+        case Change::GrowTable: REQUIRE(store.growTable(table, 1, nullExtern).has_value()); break;
+    }
+    CHECK_FALSE(runtime.isCollectionPaused());
+    CHECK(markOf(store.globalValue(global).value()) == 1);
+    auto const first = store.tableGet(table, 0).value();
+    auto const last = store.tableGet(table, TableSize - 1).value();
+    CHECK(markOf(first) == 2);
+    CHECK(first.address == last.address);
 }
 
 TEST_CASE("Contract.Store.constructorRefusesAStackFit", "[.contract]")
