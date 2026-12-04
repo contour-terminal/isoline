@@ -46,6 +46,10 @@ namespace
     /// How often a temporary's name is drawn again where another writer holds the one drawn.
     constexpr auto TemporaryNameAttempts = 4;
 
+    /// The random bytes a temporary's name spells, two hex digits each (StorageLayout's row for tmp/).
+    constexpr auto TemporaryNameRandomBytes =
+        storageDirectoryRowOf(StorageDirectory::Temporaries).hexDigits / 2;
+
     /// How a refused directory of the cache is reported: each of the walk's refusals as its storage error.
     struct DirectoryRefusalRow
     {
@@ -260,8 +264,7 @@ Task<std::expected<void, StorageError>> DirectoryCacheStorage::write(CacheKey ke
                                                                      std::vector<std::byte> bytes)
 {
     auto& temporaries = directory(StorageDirectory::Temporaries);
-    auto random =
-        std::array<std::byte, storageDirectoryRowOf(StorageDirectory::Temporaries).hexDigits / 2> {};
+    auto random = std::array<std::byte, TemporaryNameRandomBytes> {};
     for ([[maybe_unused]] auto const attempt: std::views::iota(0, TemporaryNameAttempts))
     {
         {
