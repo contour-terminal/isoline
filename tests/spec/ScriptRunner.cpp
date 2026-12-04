@@ -791,8 +791,11 @@ namespace
             auto const bytes = moduleBytesOf(command.source);
             if (!bytes)
                 return std::unexpected { describeFailure(bytes.error()) };
-            auto const loaded =
-                validate::ValidatedModule::load(*bytes, _context.options.features, binary::DecodeLimits {});
+            auto const loaded = validate::ValidatedModule::load(*bytes,
+                                                                _context.options.features,
+                                                                binary::DecodeLimits {},
+                                                                validate::BodyOrder::InSectionOrder,
+                                                                unrunnable());
             if (loaded)
                 return std::unexpected { std::string { "expected a module loaded only to be refused as an "
                                                        "unsupported proposal, but it validates" } };
@@ -827,8 +830,18 @@ namespace
                 Stage::Custom, command.text, Failure { .stage = Stage::Custom, .message = message });
         }
 
+        /// The proposals the agent's engine does not run yet: its row's (EngineRow::unrunnable), except on
+        /// the reference interpreter, which runs every one. Its row refuses threads only until the API hosts
+        /// shared memories (P21 Task 10); the runner hosts them itself (Store::importSharedMemory()).
+        /// @return The proposals a module the agent loads is refused for.
+        [[nodiscard]] FeatureSet unrunnable() const noexcept
+        {
+            auto const& row = *_context.options.engine.row;
+            return row.engine == runtime::ExecutionEngine::Reference ? FeatureSet::none() : row.unrunnable;
+        }
+
         /// Decodes and validates a module for the agent's engine, which refuses the proposals it does not run
-        /// yet (its row's unrunnable), as api::Engine::load() does.
+        /// yet (unrunnable()).
         [[nodiscard]] std::expected<std::shared_ptr<validate::ValidatedModule const>, Failure> loadModule(
             std::span<std::byte const> bytes) const
         {
@@ -836,7 +849,7 @@ namespace
                                                    _context.options.features,
                                                    binary::DecodeLimits {},
                                                    validate::BodyOrder::InSectionOrder,
-                                                   _context.options.engine.row->unrunnable)
+                                                   unrunnable())
                 .transform_error(&loadFailure);
         }
 
