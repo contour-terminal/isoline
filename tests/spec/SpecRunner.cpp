@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // isoline_spec_runner <dir> <skips> --features <set> [--engine <e>] [--dispatch <d>] [--mode <m>]
-// [--suite <s>] [--component-features <f>]:
+// [--suite <s>] [--component-features <f>] [--seeds <n>]:
 // runs one imported .wast file of a spec suite, <dir>/<name>.wast with its oracle <dir>/<name>.oracle,
 // against the text reader, the decoder, the validator and an engine (ScriptRunner, which runs each thread of
 // the script as an agent of its own), with the features of <set> on (wasm2, wasm3 or all). A component, told
@@ -9,7 +9,9 @@
 // its own, and linked against the component spectest; a component suite (<s> = component) asserts its
 // messages by substring and words core traps as Wasmtime does (D12). It fails when a command fails, when a
 // module given as text does not encode as the oracle's binary does, and when the script skips other than
-// <skips> commands: every skip is pinned in tests/spec/files.txt, so none appears unnoticed.
+// <skips> commands: every skip is pinned in tests/spec/files.txt, so none appears unnoticed. A script that
+// starts threads runs again under each of <n> seeds, its threads interleaved by the deterministic scheduler
+// (ThreadSchedule::Interleaved, D15), and fails when any of those runs does.
 
 #include <core/Assert.hpp>
 #include <core/Overloaded.hpp>
@@ -20,6 +22,7 @@
 #include <array>
 #include <charconv>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <expected>
 #include <filesystem>
@@ -28,6 +31,7 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -366,6 +370,41 @@ namespace
         return status;
     }
 
+    /// Runs @p script again under each of ScriptOptions::interleavedSeeds seeds, its threads interleaved
+    /// (ThreadSchedule::Interleaved), if it starts any: each run must fail no command and skip as many as the
+    /// concurrent run did. A failure is printed with its seed.
+    /// @param script The script, its skips marked.
+    /// @param location Its path.
+    /// @param options How it ran concurrently.
+    /// @param skipped How many commands the concurrent run skipped.
+    /// @return How many seeds' runs failed.
+    [[nodiscard]] uint32_t runInterleaved(Script const& script,
+                                          std::string const& location,
+                                          ScriptOptions const& options,
+                                          std::size_t skipped)
+    {
+        auto const startsThreads =
+            std::ranges::find(script.commands, CommandKind::Thread, &Command::kind) != script.commands.end();
+        if (!startsThreads || options.interleavedSeeds == 0)
+            return 0;
+        auto observer = NoAgentObserver {};
+        auto failed = uint32_t { 0 };
+        for (auto const seed: std::views::iota(uint32_t { 0 }, options.interleavedSeeds))
+        {
+            auto interleaved = options;
+            interleaved.schedule = ThreadSchedule::Interleaved;
+            interleaved.scheduleSeed = seed;
+            auto const runner = ScriptRunner { interleaved, std::cout, observer };
+            auto const verdicts =
+                runner.run(script.commands, script.oracle, std::format("{} (seed {})", location, seed));
+            auto const seedSkipped = static_cast<std::size_t>(std::ranges::count(verdicts, Verdict::Skipped));
+            if (std::ranges::find(verdicts, Verdict::Failed) != verdicts.end() || seedSkipped != skipped)
+                ++failed;
+        }
+        std::cout << std::format("interleaved: {} seeds, {} failed\n", options.interleavedSeeds, failed);
+        return failed;
+    }
+
     /// Runs the script in @p directory: `<name>.wast` against `<name>.oracle`.
     /// @param directory The directory of one imported .wast file.
     /// @param expectedSkips How many of its commands are skipped.
@@ -418,7 +457,11 @@ namespace
         if (skipped != expectedSkips)
             std::cout << std::format(
                 "{}: skipped {}, but {} skips are pinned\n", location, skipped, expectedSkips);
-        return counts[static_cast<std::size_t>(Verdict::Failed)] == 0 && skipped == expectedSkips ? 0 : 1;
+        auto const seedsFailed = runInterleaved(*script, location, options, skipped);
+        return counts[static_cast<std::size_t>(Verdict::Failed)] == 0 && skipped == expectedSkips
+                       && seedsFailed == 0
+                   ? 0
+                   : 1;
     }
 
     /// The skip count a command line names.
@@ -491,6 +534,15 @@ namespace
                   [&](component::ComponentFeatureSet features) { options.componentFeatures = features; });
           },
           .usage = "<none|name,name…>" },
+        { .flag = "--seeds",
+          .read = [](ScriptOptions& options, std::string_view value) -> std::expected<void, std::string> {
+              auto const count = parseCount(value);
+              if (!count || *count > std::numeric_limits<uint32_t>::max())
+                  return std::unexpected { std::format("--seeds takes a count of seeds, not '{}'", value) };
+              options.interleavedSeeds = static_cast<uint32_t>(*count);
+              return {};
+          },
+          .usage = "<count>" },
     });
 
     /// The options a command line gives after its directory and skip count, as `--flag value` pairs: the

@@ -13,6 +13,8 @@ target_link_libraries(isoline_spectest PUBLIC isoline::core isoline::text isolin
 # (ScriptRunner).
 find_package(Threads REQUIRED)
 target_link_libraries(isoline_spectest PUBLIC Threads::Threads isoline_small_stack_thread)
+# ThreadSchedule::Interleaved runs each batch of a script's threads on the interleaving scheduler (D15).
+target_link_libraries(isoline_spectest PUBLIC isoline_threads_testing)
 isoline_apply_target_policy(isoline_spectest)
 
 # The runner runs a Deterministic compiled script on a thread of the stack its grant needs
@@ -29,6 +31,7 @@ add_executable(isoline_spectest_test
                Oracle_test.cpp
                ScriptRunner_test.cpp
                SpecCheck_test.cpp
+               SpecThreads_test.cpp
                SpecEngine_test.cpp
                SpecFeatures_test.cpp
                WastReader_test.cpp)
@@ -67,6 +70,9 @@ set(specFeatures_wide-arithmetic all)
 set(specFeatures_custom-page-sizes all)
 set(specFeatures_compact-imports all)
 set(specFeatures_threads all)
+# The suite sources whose scripts that start threads run again under so many seeds, their threads interleaved
+# by the deterministic scheduler (D15): what each litmus `either` set must hold under too.
+set(specSeeds_threads 64)
 # The suite sources that run on the reference interpreter only, and why: the fast interpreter runs no atomics
 # before P21 Task 12, so the threads suite's modules would not even lower there.
 set(specReferenceOnly_threads "the fast interpreter runs atomics from P21 Task 12")
@@ -81,13 +87,18 @@ math(EXPR isolineSpecTestTimeout "120 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 ## spec.interpreter.<dispatch>.<source>.<path> (labels spec and interpreter), the compiled one in an execution mode
 ## as spec.compiled.<mode>.<source>.<path> (labels spec and compiled). Each fails unless the file's script skips
 ## exactly as many commands as files.txt pins, the same on every engine; the compiled engine skips besides
-## the commands on modules its compiler defers (compiled-skips.txt).
+## the commands on modules its compiler defers (compiled-skips.txt). A source with a count in specSeeds_<source>
+## runs each script that starts threads again under that many seeds (isoline_spec_runner --seeds).
 ## @param engine reference, interpreter or compiled.
 ## @param variant The interpreter's dispatch (switch, threaded or tailcall), the compiled engine's mode
 ##                (production or deterministic); empty for the reference.
 function(isoline_add_spec_test engine variant source path skips)
     string(REPLACE "/" "." testName "${source}.${path}")
     set(engineArguments)
+    set(seedArguments)
+    if(DEFINED specSeeds_${source})
+        set(seedArguments --seeds ${specSeeds_${source}})
+    endif()
     if(engine STREQUAL "reference")
         set(testName "spec.${testName}")
         set(labels spec)
@@ -102,7 +113,7 @@ function(isoline_add_spec_test engine variant source path skips)
     endif()
     add_test(NAME ${testName}
              COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/${source}/${path}" "${skips}"
-                     --features "${specFeatures_${source}}" ${engineArguments})
+                     --features "${specFeatures_${source}}" ${engineArguments} ${seedArguments})
     set_tests_properties(${testName} PROPERTIES LABELS "${labels}" TIMEOUT ${isolineSpecTestTimeout})
 endfunction()
 

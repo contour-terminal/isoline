@@ -25,6 +25,14 @@ is interrupted, so that its guest code traps, and fails the wait, so a script ne
 as one sequence, a thread's commands right after it, nested threads' included, so that a command's
 ordinal is its index in `wasm-tools json-from-wast`'s commands flattened in pre-order.
 
+A script that starts threads then runs again under 64 seeds (`isoline_spec_runner --seeds 64`, the threads
+suite's count), its threads interleaved by the deterministic scheduler (`tests/threads/InterleavingScheduler.hpp`):
+each run of consecutive `thread` commands is one batch of agents, serialized through one baton and switched
+only at Wasm-level schedule points (function entries, loop back-edges, atomics, waits) by a PRNG of the seed,
+with a virtual clock for wait timeouts. Every command must pass under every seed, so each litmus `either` set
+holds under those schedules too; a batch whose agents all wait where nobody notifies is a deadlock, reported
+with its seed rather than waited out.
+
 The manifest, `<name>.oracle`, is keyed by command ordinal, the index of the command in
 `wasm-tools json-from-wast`'s output, not by line: its first line counts the script's commands,
 `commands <n>`, and every other is `<ordinal> <line> <kind> <value>`, the line for diagnostics only. A

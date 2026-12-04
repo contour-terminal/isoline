@@ -136,6 +136,15 @@ inline constexpr auto Suites = std::to_array<SuiteRow>({
       .execution = Execution::ValidateOnly },
 });
 
+/// How a script's threads run.
+enum class ThreadSchedule : uint8_t
+{
+    Concurrent,  ///< Each on a std::thread of its own, as the OS schedules them.
+    Interleaved, ///< Each run of consecutive Thread commands as one batch, whose agents an
+                 ///< isoline::testing::InterleavingScheduler serializes by ScriptOptions::scheduleSeed (D10,
+                 ///< D15).
+};
+
 /// How a script runs: the features and the engine, its suite's rules, the gated component features, how
 /// long a Wait may wait, and how long an interrupted thread may take to end.
 struct ScriptOptions
@@ -162,6 +171,16 @@ struct ScriptOptions
     /// before any agent above gives up on its own thread. A script nesting N levels bounds a Wait by
     /// waitDeadline + interruptGrace + (N - 1) × this.
     std::chrono::milliseconds nestedGraceSlack = DefaultNestedGraceSlack;
+    /// How its threads run. Interleaved, an agent that starts a batch (the script's own among them) runs on
+    /// beside it and is none of its agents: a batch's agents are interleaved with each other only.
+    ThreadSchedule schedule = ThreadSchedule::Concurrent;
+    /// ThreadSchedule::Interleaved: the seed each batch's scheduler is seeded by, with the batch's first
+    /// ordinal; the same seed, the same interleavings.
+    uint64_t scheduleSeed = 0;
+    /// How many seeds a runner (isoline_spec_runner) runs a script that starts threads under after its
+    /// concurrent run: 0 to this - 1, each Interleaved. ScriptRunner itself reads only schedule and
+    /// scheduleSeed.
+    uint32_t interleavedSeeds = 0;
 };
 
 /// The engine configuration a run's code is made under: @p features, @p engine's engine, dispatch and mode,
