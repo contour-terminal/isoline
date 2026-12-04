@@ -1,0 +1,196 @@
+name: Pace compile cache
+description: >
+  The compile cache of a job (docs/ci.md, "The compile cache"): installs Pace's pace-cc and pace-kv, a release
+  pinned by its assets' SHA-256, restores the job's store from the GitHub Actions cache, and starts pace-kv on
+  it, so that the configure's cmake/portable/CompileCache.cmake finds the daemon answering and compiles
+  through pace-cc. A store is one build variant's (`store`: the matrix row's `pace`), since a variant's flags
+  are part of every key and another variant's entries never hit. Pull requests read the store the default
+  branch's nightly run saved (a pull request's run reads its base branch's caches) and never save one: the
+  nightly run alone writes, so a store holds master's objects of that night, and a pull request hits on every
+  translation unit it did not change. `step: finish` prints the statistics into the job summary and, when
+  `save` is true, stops the daemon and saves the store under a new key.
+  Used only on builds pace-cc caches as they are: no C++ modules, no coverage and no contracts (Pace 0.8.0
+  caches none of them; LASTRADA-Software/pace#1796 asks for modules and coverage).
+inputs:
+  step:
+    description: "start: install, restore and start; finish: report, and save when `save` is true."
+    required: true
+  store:
+    description: The store's name, the build variant's. Empty does nothing, for a matrix row without a cache.
+    required: true
+  save:
+    description: Whether `finish` saves the store (true only on the default branch's nightly run).
+    required: false
+    default: "false"
+  max-disk:
+    description: >
+      The store's cap on disk (zstd-compressed values; pace-kv evicts its least recently used entries to fit).
+      One build's objects are 0.5 to 0.6 GB compressed (zstd -3 of an ASan and a GCC debug tree,
+      2026-12-04), and the repository's caches share 10 GB: six stores of at most 1 GB leave room for the rest.
+    required: false
+    default: "1g"
+runs:
+  using: composite
+  steps:
+    - name: Install Pace
+      if: inputs.step == 'start' && inputs.store != ''
+      shell: bash
+      env:
+        PACE_VERSION: "0.8.0"
+        # The pin: one row per runner, its release asset, the asset's SHA-256 (as the release lists it) and
+        # the directory its binaries are in. Moving the version is changing every row. Pace ships no Windows
+        # ARM64 or Intel macOS build: those rows have no store.
+        PACE_ASSETS: |
+          Linux-X64 pace-0.8.0-Linux-x86_64.tar.gz bff7e1a2cd638d6e861b78c546698785e524277d9b7c4e8582a4714d09db2e56 pace-0.8.0-Linux-x86_64/usr/bin
+          Linux-ARM64 pace-0.8.0-Linux-aarch64.tar.gz 72ad6bf9746fa5d14ee972fe94d96eaea44c3ad937f060af39fdd46206758722 pace-0.8.0-Linux-aarch64/usr/bin
+          macOS-ARM64 pace-0.8.0-Darwin-arm64.tar.gz 170677544d7c98ee04ceb8fc970846e14378d0196c645d8205e050f44b881bba pace-0.8.0-Darwin-arm64/opt/pace/bin
+          Windows-X64 pace-0.8.0-Windows-AMD64.zip 3290ccf5fbd4eb9f14e7e8d3f791544e44511a1091e82a3d90cf8312a37d9838 pace-0.8.0-Windows-AMD64/bin
+      run: |
+        row=$(printf '%s\n' "$PACE_ASSETS" | awk -v runner="$RUNNER_OS-$RUNNER_ARCH" '$1 == runner')
+        if [ -z "$row" ]; then
+          echo "::error::Pace $PACE_VERSION has no build for $RUNNER_OS $RUNNER_ARCH: give this row no store"
+          exit 1
+        fi
+        read -r _ asset sha256 bin <<< "$row"
+        dir="$RUNNER_TEMP/pace"
+        mkdir -p "$dir"
+        url="https://github.com/LASTRADA-Software/pace/releases/download/v$PACE_VERSION/$asset"
+        for attempt in 1 2 3; do
+          curl -fsSL --max-time 60 -o "$dir/$asset" "$url" && break
+          if [ "$attempt" -eq 3 ]; then echo "::error::$url: three attempts failed"; exit 1; fi
+          echo "::warning::fetching $asset failed (attempt $attempt of 3); retrying"; sleep $((attempt * 5))
+        done
+        actual=$( (sha256sum "$dir/$asset" 2>/dev/null || shasum -a 256 "$dir/$asset") | cut -d' ' -f1)
+        if [ "$actual" != "$sha256" ]; then
+          echo "::error::$asset has SHA-256 $actual, not the pinned $sha256"
+          exit 1
+        fi
+        case "$asset" in
+          *.zip) (cd "$dir" && unzip -q "$asset") ;;
+          *) tar -xzf "$dir/$asset" -C "$dir" ;;
+        esac
+        echo "$dir/$bin" >> "$GITHUB_PATH"
+        echo "PACE_BIN=$dir/$bin" >> "$GITHUB_ENV"
+        # The daemon's address, which cmake/portable/CompileCache.cmake probes and pace-cc reads; the
+        # statistics' log, where `finish` reads it (POSIX: $XDG_STATE_HOME/pace-cc).
+        echo "PACE_ADDR=127.0.0.1:6674" >> "$GITHUB_ENV"
+        echo "PACE_TIMEOUT=30s" >> "$GITHUB_ENV"
+        echo "XDG_STATE_HOME=$RUNNER_TEMP/pace-state" >> "$GITHUB_ENV"
+        echo "PACE_STORE_DIR=$RUNNER_TEMP/pace-store" >> "$GITHUB_ENV"
+        "$dir/$bin/pace-cc" --version
+    - name: Restore the store
+      if: inputs.step == 'start' && inputs.store != ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/pace-store
+        key: pace-0.8.0-${{ inputs.store }}-${{ github.run_id }}
+        restore-keys: pace-0.8.0-${{ inputs.store }}-
+    - name: Start pace-kv
+      if: inputs.step == 'start' && inputs.store != '' && runner.os != 'Windows'
+      shell: bash
+      env:
+        STORE: ${{ inputs.store }}
+        MAX_DISK: ${{ inputs.max-disk }}
+      run: |
+        mkdir -p "$PACE_STORE_DIR" "$XDG_STATE_HOME"
+        store="$PACE_STORE_DIR/$STORE.cow"
+        start() {
+          nohup "$PACE_BIN/pace-kv" --bind=127.0.0.1 --port=6674 --storage="$store" --storage-shards=1 \
+            --storage-max-disk="$MAX_DISK" --log-level=warn > "$RUNNER_TEMP/pace-kv.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/pace-kv.pid"
+          # Ready when the port answers AND this pace-kv still runs: another daemon on the port (a runner that
+          # has one) would answer for a pace-kv that failed to bind.
+          pid=$(cat "$RUNNER_TEMP/pace-kv.pid")
+          for _ in $(seq 1 50); do
+            kill -0 "$pid" 2>/dev/null || return 1
+            if (exec 3<>/dev/tcp/127.0.0.1/6674) 2>/dev/null; then sleep 0.5; kill -0 "$pid" 2>/dev/null; return; fi
+            sleep 0.2
+          done
+          return 1
+        }
+        if [ -f "$store" ]; then echo "store $STORE: $(du -h "$store" | cut -f1) restored"; else echo "store $STORE: none restored, starting empty"; fi
+        if ! start; then
+          # A store pace-kv refuses (another format, a torn save) costs this run its hits, never the run.
+          echo "::warning::pace-kv did not start on the restored store $STORE; starting empty"
+          cat "$RUNNER_TEMP/pace-kv.log"
+          kill "$(cat "$RUNNER_TEMP/pace-kv.pid")" 2>/dev/null || true
+          rm -f "$store"
+          start || { echo "::warning::pace-kv did not start: the build compiles uncached"; cat "$RUNNER_TEMP/pace-kv.log"; echo "PACE_ADDR=" >> "$GITHUB_ENV"; }
+        fi
+    - name: Start pace-kv
+      if: inputs.step == 'start' && inputs.store != '' && runner.os == 'Windows'
+      shell: pwsh
+      env:
+        STORE: ${{ inputs.store }}
+        MAX_DISK: ${{ inputs.max-disk }}
+      run: |
+        New-Item -ItemType Directory -Force -Path $env:PACE_STORE_DIR | Out-Null
+        $store = Join-Path $env:PACE_STORE_DIR "$env:STORE.cow"
+        function Start-PaceKv {
+          # Start-Process outlives the step, as a `&` job of the step's shell does not on Windows.
+          $process = Start-Process -FilePath (Join-Path $env:PACE_BIN 'pace-kv.exe') -PassThru -NoNewWindow `
+            -RedirectStandardOutput "$env:RUNNER_TEMP\pace-kv.log" -RedirectStandardError "$env:RUNNER_TEMP\pace-kv.err" `
+            -ArgumentList '--bind=127.0.0.1', '--port=6674', "--storage=$store", '--storage-shards=1', "--storage-max-disk=$env:MAX_DISK", '--log-level=warn'
+          Set-Content -Path "$env:RUNNER_TEMP\pace-kv.pid" -Value $process.Id
+          foreach ($attempt in 1..50) {
+            if ($process.HasExited) { return $false }
+            try {
+              [Net.Sockets.TcpClient]::new('127.0.0.1', 6674).Dispose()
+              Start-Sleep -Milliseconds 500
+              return (-not $process.HasExited)
+            } catch { }
+            Start-Sleep -Milliseconds 200
+          }
+          return $false
+        }
+        if (Test-Path $store) { "store ${env:STORE}: restored" } else { "store ${env:STORE}: none restored, starting empty" }
+        if (-not (Start-PaceKv)) {
+          "::warning::pace-kv did not start on the restored store ${env:STORE}; starting empty"
+          Get-Content "$env:RUNNER_TEMP\pace-kv.err" -ErrorAction SilentlyContinue
+          Stop-Process -Id (Get-Content "$env:RUNNER_TEMP\pace-kv.pid") -ErrorAction SilentlyContinue
+          Remove-Item -Force $store -ErrorAction SilentlyContinue
+          if (-not (Start-PaceKv)) {
+            "::warning::pace-kv did not start: the build compiles uncached"
+            "PACE_ADDR=" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          }
+        }
+    - name: Report the cache's statistics
+      if: inputs.step == 'finish' && inputs.store != '' && env.PACE_BIN != ''
+      shell: bash
+      env:
+        STORE: ${{ inputs.store }}
+      run: |
+        {
+          echo "### Pace compile cache ($STORE)"
+          echo '```'
+          "$PACE_BIN/pace-cc" --show-stats 2>&1 | head -n 20 || true
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+    - name: Stop pace-kv
+      if: inputs.step == 'finish' && inputs.store != '' && inputs.save == 'true' && env.PACE_BIN != '' && runner.os != 'Windows'
+      shell: bash
+      run: |
+        # SIGTERM: pace-kv flushes the store and releases its lock before it exits.
+        pid=$(cat "$RUNNER_TEMP/pace-kv.pid")
+        kill -TERM "$pid"
+        for _ in $(seq 1 300); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+        if kill -0 "$pid" 2>/dev/null; then echo "::error::pace-kv did not stop within a minute"; exit 1; fi
+        ls -la "$PACE_STORE_DIR"
+    - name: Stop pace-kv
+      if: inputs.step == 'finish' && inputs.store != '' && inputs.save == 'true' && env.PACE_BIN != '' && runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        # No console signal reaches a process started in another step: a terminated pace-kv leaves the store as
+        # its last write batch left it (the operating system holds what it wrote; only a power loss loses a
+        # batch, docs/operations/corrupt-store.md), which is what a save needs. A store pace-kv then refuses
+        # costs the next run its hits, never the run (`start` begins empty).
+        $id = [int](Get-Content "$env:RUNNER_TEMP\pace-kv.pid")
+        Stop-Process -Id $id -Force
+        Wait-Process -Id $id -Timeout 60 -ErrorAction SilentlyContinue
+        Get-ChildItem $env:PACE_STORE_DIR
+    - name: Save the store
+      if: inputs.step == 'finish' && inputs.store != '' && inputs.save == 'true' && env.PACE_BIN != ''
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/pace-store
+        key: pace-0.8.0-${{ inputs.store }}-${{ github.run_id }}
