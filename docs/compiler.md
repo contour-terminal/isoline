@@ -653,7 +653,9 @@ BTI refuses the flag as unknown (`EINVAL`); the pages are then sealed read-execu
 **GCS.** The trampoline emits P7's `ArmGcs` row: it saves `gcspr_el0` (0 where GCS is off) into its own
 frame's lowest slot, and the trap exit pops the guarded control stack back to it with `gcspopm` before it
 returns (`ShadowStack.arm64TrampolineEmitsTheRow`). Generated code itself needs nothing: its `bl`, `blr`
-and `ret` push and check their own records.
+and `ret` push and check their own records. A C++ exception under GCS needs a GCS-aware unwinder (libgcc's
+from GCC 15 on): with an older `libgcc_s` the first exception thrown across a frame crashes the process
+([platform.md](platform.md), GCS).
 
 **arm64e is unsupported.** Apple's arm64e ABI signs more than return addresses. It would need signed
 pointers to the runtime stubs, a signed trampoline pointer handed to the host, and `blraa` (an

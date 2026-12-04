@@ -453,7 +453,13 @@ marked throughout.
   whole "require" half on arm64: `ISOLINE_SHADOW_STACK` is an x86-64 build option, so an arm64 build never
   asks for shadow stacks and its `[gcs]` cases can only run or skip, never fail on a runner that could
   enforce. Where GCS is off, `ShadowStack.gcsSaveIsAHintWithoutGcs` runs on every
-  arm64 host, qemu's `cortex-a53` included: the slot holds 0 and the unwind is skipped.
+  arm64 host, qemu's `cortex-a53` included: the slot holds 0 and the unwind is skipped. **C++ exceptions need
+  a GCS-aware unwinder:** a thrown exception's unwind returns past the frames it leaves, which the guarded
+  control stack does not hold, unless the unwinder pops it as it goes; libgcc's does from GCC 15 on. Under
+  enforcement with an older `libgcc_s` (Ubuntu 24.04's GCC 14, the hosted runners'), the first exception
+  thrown across a frame crashes the process, Catch2's own assertion and skip exceptions included. So the
+  qemu step runs its GCS cases in Fedora 44's container, whose GCC 16 `libgcc_s` is GCS-aware, and an
+  embedder that enables GCS runs against such a `libgcc_s`.
 
 ## P6 obligations (what P6 must produce against P7's seams)
 
