@@ -351,18 +351,49 @@ struct StackWrite
     return word == 0xd65f'03c0U || word == 0xd65f'0bffU || word == 0xd65f'0fffU;
 }
 
-/// Walks every function's range of @p code past its prologue, following each write of sp and x29, and at
-/// every instruction where the frame record is still in place checks that Windows' unwinder, replaying the
-/// range's codes, finds every save and the caller's sp. The tail after the frame record's reload, up to the
-/// return, is the epilogue's, which the table describes no scope for.
-/// @return How many writes of sp the bodies made (the poll slow paths').
-[[nodiscard]] int checkStackMoves(CompiledCode const& code)
+/// `mov x16, sp`: the trampoline's copy of the stack pointer it records as the entry's.
+constexpr auto MoveScratchFromStackPointer = uint32_t { 0x9100'03f0U };
+
+/// `mov sp, x16`: the trap exit's reset to the entry's stack pointer, which it loaded into x16.
+constexpr auto MoveStackPointerFromScratch = uint32_t { 0x9100'021fU };
+
+/// `ldr x<t>, [x<n>, #offset]` (unsigned scaled offset), without its offset and registers.
+constexpr auto LoadX = uint32_t { 0xf940'0000U };
+
+/// `str x<t>, [x<n>, #offset]` (unsigned scaled offset), without its offset and registers.
+constexpr auto StoreX = uint32_t { 0xf900'0000U };
+
+/// The byte offset of @p word if it is @p transfer (LoadX or StoreX) of x16 at x28: x16 to or from a field
+/// of the ExecutionState.
+[[nodiscard]] std::optional<uint32_t> stateTransferOf(uint32_t word, uint32_t transfer)
 {
-    auto moves = 0;
+    if ((word & 0xffc0'03ffU) != (transfer | (28U << 5) | 16U))
+        return std::nullopt;
+    return ((word >> 10) & 0xfffU) * 8;
+}
+
+/// What checkStackMoves() saw.
+struct StackMoves
+{
+    int bodyMoves = 0; ///< Writes of sp relative to sp in a body (the poll slow paths').
+    int resets = 0;    ///< Writes of sp from x16 holding a stack pointer recorded earlier (the trap exit's).
+};
+
+/// Walks every range of @p code past its prologue (every function's, its entry poll's slow path, each
+/// adapter's and the trampoline's), following each write of sp and x29, and at every instruction where the
+/// frame record is still in place checks that Windows' unwinder, replaying the range's codes, finds every
+/// save and the caller's sp. The tail after the frame record's reload, up to the return, is the epilogue's,
+/// which the table describes no scope for. x16 is followed through the ExecutionState fields it is stored to
+/// and loaded from, so that the trap exit's `mov sp, x16` is a write from a known source: the stack pointer
+/// the trampoline recorded as the entry's.
+/// @return What the walk saw.
+[[nodiscard]] StackMoves checkStackMoves(CompiledCode const& code)
+{
+    auto moves = StackMoves {};
     for (auto const& frame: code.frames)
     {
-        if (!std::ranges::contains(code.functionOffsets, frame.functionOffset))
-            continue;
+        auto scratch = std::optional<int64_t> {};
+        auto stateFields = std::vector<std::pair<uint32_t, std::optional<int64_t>>> {};
         auto const records = std::span { code.unwindRecords }.subspan(frame.firstRecord, frame.recordCount);
         auto const prologue = replayForward(records);
         auto state = prologue.state;
@@ -379,6 +410,32 @@ struct StackWrite
             if (!inEpilogueTail)
                 checkWindowsUnwindFrom(state, records, prologue);
             auto const instruction = wordAt(code.code, offset);
+            if (instruction == MoveScratchFromStackPointer)
+            {
+                scratch = state.sp;
+                continue;
+            }
+            if (auto const field = stateTransferOf(instruction, StoreX))
+            {
+                std::erase_if(stateFields, [&](auto const& stored) { return stored.first == *field; });
+                stateFields.emplace_back(*field, scratch);
+                continue;
+            }
+            if (auto const field = stateTransferOf(instruction, LoadX))
+            {
+                auto const stored = std::ranges::find_if(
+                    stateFields, [&](auto const& entry) { return entry.first == *field; });
+                scratch = stored != stateFields.end() ? stored->second : std::nullopt;
+                continue;
+            }
+            if (instruction == MoveStackPointerFromScratch)
+            {
+                CAPTURE(instruction);
+                REQUIRE(scratch.has_value());
+                state.sp = *scratch;
+                ++moves.resets;
+                continue;
+            }
             if (returns(instruction))
             {
                 // What follows a return is entered by a branch from the body.
@@ -400,7 +457,7 @@ struct StackWrite
             state.sp = base + write->delta;
             // The frame record's reload leaves sp at the caller's: the epilogue's tail begins.
             inEpilogueTail = state.sp == 0;
-            moves += inEpilogueTail || *write->base == StackWrite::Register::FramePointer ? 0 : 1;
+            moves.bodyMoves += inEpilogueTail || *write->base == StackWrite::Register::FramePointer ? 0 : 1;
         }
     }
     return moves;
@@ -466,15 +523,19 @@ TEST_CASE("Arm64Frame.everyStackMoveIsUnwound")
     // Windows replays a range's codes in reverse wherever it unwinds past the prologue, each against the sp
     // the ones after it left: sp may move in the body (a poll's slow path keeps registers below it, around
     // PollSlow), so the frame pointer must be set after the saves, its code undone before theirs, and set_fp
-    // repairs sp before any save is read. Every instruction of every function, both modes (Deterministic's
-    // loops poll).
+    // repairs sp before any save is read. Every instruction of every range: the functions, the entry polls'
+    // slow paths, the adapters and the trampoline, whose trap exit resets sp to the entry's; both modes
+    // (Deterministic's entries and loops poll).
     auto const text = framesModule();
-    auto moves = 0;
+    auto moves = StackMoves {};
     for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
     {
         CAPTURE(std::to_underlying(mode));
-        moves += checkStackMoves(compiled(text, mode, OperatingSystemAbi::Windows));
+        auto const seen = checkStackMoves(compiled(text, mode, OperatingSystemAbi::Windows));
+        moves.bodyMoves += seen.bodyMoves;
+        moves.resets += seen.resets;
     }
-    // The module reaches a body that moves sp.
-    CHECK(moves > 0);
+    // The module reaches a body that moves sp, and each compile's trap exit.
+    CHECK(moves.bodyMoves > 0);
+    CHECK(moves.resets == 2);
 }
