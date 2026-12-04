@@ -25,11 +25,13 @@
 #include <isoline/cache/CacheKey.hpp>
 #include <isoline/cache/CacheStorage.hpp>
 #include <isoline/cache/DirectoryCacheStorage.hpp>
+#include <isoline/cache/Envelope.hpp>
 #include <isoline/cache/IdentityEncoding.hpp>
 #include <isoline/cache/InMemoryCacheStorage.hpp>
 #include <isoline/cache/KeyCustody.hpp>
 #include <isoline/cache/KeyError.hpp>
 #include <isoline/cache/MacKey.hpp>
+#include <isoline/cache/detail/ParseObject.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/PageSizeProbe.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
@@ -65,6 +67,21 @@ int main()
     auto const keyFailure = cache::KeyFailure {}.describe();
     auto const singleName = cache::isSingleName("name", core::fs::nativePathPolicy());
 
+    // The envelope: sealed, verified, accepted over a trusted channel and parsed.
+    auto const sealingKey = cache::MacKey::generate(core::systemRandom());
+    auto const sealed =
+        cache::sealObject(sealingKey,
+                          cache::ObjectContents {
+                              .source = cache::CoreModuleSource { .moduleHash = cache::hashModule(encoded) },
+                              .identity = identity,
+                              .moduleBytes = encoded,
+                              .payload = {},
+                          });
+    auto const sealedBytes = std::vector<std::byte> { sealed.bytes().begin(), sealed.bytes().end() };
+    auto const verified = cache::verifyObject(sealingKey, sealedBytes, cache::ObjectLimits {});
+    auto const accepted = cache::acceptFromTrustedChannel(sealedBytes, cache::ObjectLimits {});
+    auto const parsedObject = cache::detail::parseObject(sealed.bytes(), cache::ObjectLimits {});
+
     // The storages: the in-memory one constructed and its tasks made (they are lazy, so none runs), the
     // directory one and the key custody referenced.
     auto const clock = core::platform::SystemWallClock {};
@@ -74,7 +91,7 @@ int main()
     auto* volatile openUserDirectory = &cache::openUserDirectory;
     auto* volatile loadOrCreateKey = &cache::loadOrCreateKey;
 
-    std::println("{} {} {} {} {} {} {} {} {} {} {} {}",
+    std::println("{} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
                  encoded.size(),
                  decoded.has_value(),
                  parsed.has_value(),
@@ -86,6 +103,9 @@ int main()
                  singleName,
                  openStorage != nullptr,
                  openUserDirectory != nullptr,
-                 loadOrCreateKey != nullptr);
+                 loadOrCreateKey != nullptr,
+                 verified.has_value(),
+                 accepted.has_value(),
+                 parsedObject.has_value());
     return 0;
 }
