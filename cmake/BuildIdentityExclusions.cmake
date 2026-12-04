@@ -56,9 +56,11 @@ set(ISOLINE_BUILD_IDENTITY_SYSTEM_HEADERS
     "standard-library|the C++ standard library's headers, which the standard-library setting names|^[a-z_]+$"
     "c-library|the C library's headers, part of the toolchain the compiler settings name|^(assert|errno|fenv|float|limits|math|signal|stddef|stdint|stdio|stdlib|string|time)[.]h$"
     "intrinsics|the compiler's intrinsics headers, which the compiler settings name|^([a-z0-9]*intrin|arm_[a-z0-9_]+|cpuid)[.]h$"
-    "posix|the POSIX system's headers, outside every tree the identity hashes|^(unistd|fcntl|pthread|dlfcn|ucontext|sys/[a-z_/]+)[.]h$"
-    "linux|the Linux kernel's and C library's own headers, outside every tree the identity hashes|^(elf|link|linux/[a-z_/]+)[.]h$"
-    "windows|the Windows SDK's headers, outside every tree the identity hashes|^(windows|winnt|memoryapi|processthreadsapi|sysinfoapi)[.]h$")
+    "posix|the POSIX system's headers, outside every tree the identity hashes|^(unistd|fcntl|pthread|dlfcn|spawn|ucontext|sys/[a-z_/]+)[.]h$"
+    "linux|the Linux kernel's and C library's own headers, outside every tree the identity hashes|^(elf|link|asm/[a-z_/]+|linux/[a-z_/]+)[.]h$"
+    "apple|macOS's own headers (Mach, libkern), outside every tree the identity hashes|^(mach/[a-z_/]+|libkern/[A-Za-z_]+)[.]h$"
+    "freebsd|FreeBSD's own headers, outside every tree the identity hashes|^(pthread_np|machine/[a-z_/]+)[.]h$"
+    "windows|the Windows SDK's headers, outside every tree the identity hashes|^(windows|winnt|io|process|memoryapi|processthreadsapi|sysinfoapi)[.]h$")
 
 ## @brief Sets @p outVar to the name of the first row of ISOLINE_BUILD_IDENTITY_SYSTEM_HEADERS whose pattern
 ## matches the angle include @p operand, or to "" if none does.
