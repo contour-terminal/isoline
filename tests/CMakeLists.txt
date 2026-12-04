@@ -515,7 +515,8 @@ add_test(NAME coverage-binaries
 set_tests_properties(coverage-binaries PROPERTIES LABELS lint)
 
 # The platform row's selection (cmake/IsolinePlatform.cmake), in script mode: an operating system without a
-# row fails the configure with a message naming the pair, and an unknown architecture maps to Other.
+# row fails the configure with a message naming the pair, an unknown architecture maps to Other, and every row
+# partitions the row files into the ones it selects and their alternatives (the build identity's excuse).
 add_test(NAME platform.unknownPlatformFailsTheConfigure
          COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/platform/UnknownPlatformConfigure.cmake")
 set_tests_properties(platform.unknownPlatformFailsTheConfigure PROPERTIES LABELS lint TIMEOUT 60)

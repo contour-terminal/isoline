@@ -11,13 +11,9 @@ isoline_platform_sources(core "${ISOLINE_PLATFORM_SYSTEM}" "${ISOLINE_PLATFORM_A
 message(STATUS "[isoline] platform sources: ${isolinePlatformSources}")
 # Every other row's file is the engine's on another platform, and hashed into the build identity there
 # (cmake/IsolineBuildIdentity.cmake).
-set(isolineOtherPlatformSources "")
-foreach(row IN LISTS ISOLINE_PLATFORM_SOURCE_ROWS)
-    if(row MATCHES "^core[|].*[|]([^|]+)$" AND NOT CMAKE_MATCH_1 IN_LIST isolinePlatformSources)
-        list(APPEND isolineOtherPlatformSources "${CMAKE_CURRENT_SOURCE_DIR}/${CMAKE_MATCH_1}")
-    endif()
-endforeach()
-list(REMOVE_DUPLICATES isolineOtherPlatformSources)
+isoline_platform_alternatives(core "${ISOLINE_PLATFORM_SYSTEM}" "${ISOLINE_PLATFORM_ARCHITECTURE}"
+                              isolineOtherPlatformSources)
+list(TRANSFORM isolineOtherPlatformSources PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 isoline_build_identity_alternatives(TARGET isoline_core FILES ${isolineOtherPlatformSources})
 target_sources(isoline_core
     PRIVATE
