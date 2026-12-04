@@ -236,7 +236,7 @@ compiler/arm64/Target.cpp | Arm64Target::constraints | 1 | a throwing interface
 compiler/arm64/Target.cpp | Arm64Target::encode | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Target.cpp | Arm64Target::select | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Target.cpp | verifyFunctionHardening | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/Trampoline.cpp | Arm64Target::emitEntryAdapter | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Trampoline.cpp | Arm64Target::emitEntryAdapter | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Trampoline.cpp | verifyFixedHardening | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Dominators.cpp | ControlFlowGraph::ControlFlowGraph | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Function.cpp | Function::removeBlocks | 3 | allocates (std::bad_alloc reaches the P17 boundary)
