@@ -453,6 +453,61 @@ TEST_CASE("ReferenceAtomics.notifyOnUnsharedReturnsZero", "[atomics]")
     CHECK(trapOf(agent.call(0, { I32 { 2 }, I32 { 1 } })) == TrapCode::UnalignedAtomic);
 }
 
+TEST_CASE("ReferenceAtomics.notifyWakesWaiters", "[threading][atomics]")
+{
+    // A notify wakes at most its count of the waiters parked on its address, and counts those it woke: none
+    // at another address or for a count of 0, then the one parked, whose wait returns 0 (ok).
+    constexpr auto Text = R"((module (memory (export "m") 1 1 shared)
+        (func (result i32) (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const -1)))
+        (func (param i32 i32) (result i32) (memory.atomic.notify (local.get 0) (local.get 1)))))";
+    auto waiter = Agent { Text };
+    auto notifier = Agent { R"((module (import "host" "m" (memory 1 1 shared))
+        (func (param i32 i32) (result i32) (memory.atomic.notify (local.get 0) (local.get 1)))))",
+                            waiter.sharedMemory() };
+    auto const memory = waiter.sharedMemory();
+    auto waiting = std::async(std::launch::async, [&waiter] { return resultOf(waiter.call(0)); });
+    while (memory->waiters().waiters() == 0)
+        std::this_thread::yield();
+    CHECK(resultOf(notifier.call(0, { I32 { 4 }, I32 { 1 } })) == 0);
+    CHECK(resultOf(notifier.call(0, { I32 { 0 }, I32 { 0 } })) == 0);
+    CHECK(memory->waiters().waiters() == 1);
+    CHECK(resultOf(notifier.call(0, { I32 { 0 }, I32 { 2 } })) == 1);
+    REQUIRE(waiting.wait_for(Deadline) == std::future_status::ready);
+    CHECK(waiting.get() == 0);
+    CHECK(memory->waiters().waiters() == 0);
+}
+
+TEST_CASE("ReferenceAtomics.wait32ComparesOnlyItsFourBytes", "[atomics]")
+{
+    // A wait32 loads and compares the 4 bytes at its address and no others: with different neighbours it
+    // times out on its own value and is not-equal on another, and it writes none of the bytes around it.
+    auto agent = Agent { R"((module (memory 1 1 shared)
+        (data (i32.const 0) "\aa\bb\cc\dd\04\03\02\01\ee\ff\11\22")
+        (func (param i32) (result i32) (memory.atomic.wait32 (i32.const 4) (local.get 0) (i64.const 0)))))" };
+    auto const before = agent.bytes(0, 12);
+    CHECK(resultOf(agent.call(0, { I32 { 0x0102'0304 } })) == 2); // timed-out
+    CHECK(resultOf(agent.call(0, { I32 { 0x0102'0305 } })) == 1); // not-equal
+    CHECK(agent.bytes(0, 12) == before);
+}
+
+TEST_CASE("ReferenceAtomics.overlappingCopyOnSharedMemory", "[atomics]")
+{
+    // memory.copy within a shared memory is a memmove in either direction.
+    constexpr auto Text = R"((module (memory 1 1 shared)
+        (data (i32.const 0) "0123456789")
+        (func (param i32 i32 i32) (memory.copy (local.get 0) (local.get 1) (local.get 2)))))";
+    auto const text = [](std::string_view bytes) {
+        auto const span = std::as_bytes(std::span { bytes });
+        return std::vector<std::byte>(span.begin(), span.end());
+    };
+    auto upwards = Agent { Text };
+    REQUIRE(upwards.call(0, { I32 { 2 }, I32 { 0 }, I32 { 8 } }).has_value());
+    CHECK(upwards.bytes(0, 10) == text("0101234567"));
+    auto downwards = Agent { Text };
+    REQUIRE(downwards.call(0, { I32 { 0 }, I32 { 2 }, I32 { 8 } }).has_value());
+    CHECK(downwards.bytes(0, 10) == text("2345678989"));
+}
+
 TEST_CASE("ReferenceAtomics.atomicPollOnlyWhenObserved", "[atomics]")
 {
     // Every threads instruction but a wait polls PollSite::Atomic when the store has a poll observer, before
@@ -607,7 +662,8 @@ TEST_CASE("SharedMemory.growPublishedByAtomicIsVisible", "[threading][atomics]")
     });
     auto watching = std::async(std::launch::async, [&observer] {
         auto inconsistencies = uint32_t { 0 };
-        for (auto seen = uint32_t { 0 }; seen != Initial + Rounds;)
+        auto seen = uint32_t { 0 };
+        while (seen != Initial + Rounds)
         {
             auto const called = observer.call(0);
             if (!called || std::get<I32>(called->front()).bits == 0xFFFF'FFFF)
@@ -697,8 +753,12 @@ TEST_CASE("ThreadsTsan.dataSegmentWhileAnotherAgentRuns", "[threading][atomics]"
     auto stop = std::atomic<bool> { false };
     auto writing = std::async(std::launch::async, [&writer, &stop] {
         auto traps = uint32_t { 0 };
-        for (auto round = uint32_t { 0 }; !stop.load(std::memory_order_acquire); ++round)
+        for (auto const round: std::views::iota(0U))
+        {
+            if (stop.load(std::memory_order_acquire))
+                break;
             traps += writer.call(0, { I32 { round } }).has_value() ? 0U : 1U;
+        }
         return traps;
     });
     for ([[maybe_unused]] auto const instance: std::views::iota(0, 50))
