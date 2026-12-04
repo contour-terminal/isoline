@@ -977,6 +977,7 @@ exclude src/isoline/interpreter/Lowering.cpp code-words-past-32-bits the refusal
 exclude src/isoline/interpreter/Lowering.cpp materialize-in-slot materialize() of an entry in its slot already: its callers pass only forwarded locals and constants, the entries of the index list and the forwarding chains
 exclude src/isoline/interpreter/SwitchDispatchCold.cpp inline-operation the out-of-line switch's cases of the operations the loop runs inline: runSwitch() never calls runOutOfLine() for them, so their case line and body run in no build
 exclude src/isoline/meta/FixedText.hpp constant-evaluation-only the body of detail::fixedTextNeedsANulTerminatedLiteral(): FixedText calls it only in constant evaluation, to end one with its name (compile-fail-fixed-text-unterminated), so it never runs
+exclude src/isoline/object/Sections.hpp code-past-u32 the code section's size past 32 bits: the payload's bytes would have to exceed 4 GiB in memory, which no test can build without exhausting the host (the limit's own refusal, maxPayloadBytes, is covered)
 exclude src/isoline/platform/AlternateStackPosix.cpp sigaltstack-disable-refused disabling fails only with EPERM while the thread runs on that stack, inside a signal handler; a token is never released there
 exclude src/isoline/platform/AlternateStackPosix.cpp sigaltstack-query-refused sigaltstack(nullptr, &old) only reads the calling thread's own setting, which POSIX gives no error for (EFAULT needs a bad pointer, which it never passes)
 exclude src/isoline/platform/FaultInterceptionPosix.cpp chain-to-default chaining a fault to SIG_DFL, or a kernel fault to SIG_IGN: the process ends of the signal, so no in-process test returns from it; Task 14's subprocess probes (expect_fault.py) assert the termination
@@ -1354,6 +1355,8 @@ src/isoline/numerics/Integer.hpp                          100.00 100.00
 src/isoline/numerics/SimdKernels.cpp                      100.00 100.00
 src/isoline/numerics/SimdKernels.hpp                      100.00 -
 src/isoline/numerics/SimdLanes.hpp                        100.00 86.95
+src/isoline/object/Payload.cpp                            100.00 97.14
+src/isoline/object/Sections.hpp                           98.63 80.00
 src/isoline/platform/AlternateStack.hpp                   100.00 -
 src/isoline/platform/AlternateStackPosix.cpp              95.65 71.42
 src/isoline/platform/AuxiliaryVector.hpp                  100.00 -

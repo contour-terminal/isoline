@@ -74,6 +74,11 @@ ISOLINE_KEYED_TABLE(interpreter::CallTable, "one row per call operation, keyed b
 ISOLINE_KEYED_TABLE(interpreter::MemoryZeroTwins, "one row per bulk operation with a memory-0 twin, a subset of OperationId")
 ISOLINE_KEYED_TABLE(interpreter::MultiplyAddTable, "one row per fused (mul, add) pair, a subset of Opcode pairs")
 
+// isoline::object
+ISOLINE_ENUM_TABLE(object::PayloadErrorTable, object::LastPayloadError, object::PayloadErrorRow::error)
+ISOLINE_KEYED_TABLE(object::PayloadSections, "one row per SectionId but Reserved, indexed by the id minus one")
+ISOLINE_LAST_ENUMERATOR(object::LastSectionId, "PayloadSections is keyed, not indexed: SectionId::Reserved, the zero no wire id uses, has no row")
+
 // isoline::platform
 ISOLINE_ENUM_TABLE(platform::ProtectionTable, platform::LastProtection, platform::ProtectionRow::protection)
 ISOLINE_ENUM_TABLE(platform::BranchTargetProtectionFlags,
@@ -217,6 +222,7 @@ ISOLINE_ENUM_TABLE(compiler::arm64::SelectionTable, compiler::arm64::LastSelecti
 ISOLINE_LAST_ENUMERATOR(compiler::arm64::LastPattern, "Pattern indexes no table: a selection row names the pattern it asks of its operands")
 
 // isoline::compiler
+ISOLINE_LAST_ENUMERATOR(compiler::machine::LastFaultSiteLocationKind, "no table is indexed by it: a FaultSiteLocation's kind is decoded by a switch over its enumerators")
 ISOLINE_ENUM_TABLE(compiler::CompileErrorTable, compiler::LastCompileErrorCode, compiler::CompileErrorRow::code)
 ISOLINE_ENUM_TABLE(compiler::ArtifactExpansionTable, compiler::machine::LastArchitecture, compiler::ArtifactExpansionRow::architecture)
 ISOLINE_ENUM_TABLE(compiler::CompilerFeatureTable, LastFeature, compiler::CompilerFeatureRow::feature)

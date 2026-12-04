@@ -356,6 +356,7 @@ target_sources(isoline_core
         binary/NameSection.cpp
         binary/Opcode.cpp
         binary/TypeCanon.cpp
+        object/Payload.cpp
         reference/Numerics.cpp
         reference/ReferenceInterpreter.cpp
         reference/Simd.cpp
@@ -407,6 +408,9 @@ target_sources(isoline_core
             binary/TypeCanon.hpp
             binary/Types.hpp
             meta/FixedText.hpp
+            object/Payload.hpp
+            object/PayloadError.hpp
+            object/Sections.hpp
             reference/Numerics.hpp
             reference/ReferenceInterpreter.hpp
             reference/Simd.hpp
@@ -453,6 +457,8 @@ target_compile_features(isoline_core PUBLIC cxx_std_23)
 # CMP0155 says (module isoline is a target of its own, isoline_core_module).
 set_target_properties(isoline_core PROPERTIES CXX_SCAN_FOR_MODULES OFF)
 target_link_libraries(isoline_core PUBLIC core::base isoline::identity)
+# The object payload names its module by the cache's digest (object/Payload.hpp).
+target_link_libraries(isoline_core PUBLIC isoline_cache)
 isoline_apply_target_policy(isoline_core)
 # After the policy: the native features' flags follow the warning set (cmake/IsolineLanguageFeatures.cmake).
 isoline_apply_language_features(isoline_core)
@@ -471,7 +477,7 @@ add_subdirectory(cache)
 
 # Module isoline: the public names of isoline_core's and isoline_identity's header sets, re-exported by the
 # generated isoline.cppm.
-# binary, runtime, validate, interpreter, reference, compiler, execution, numerics, meta and platform are internal:
+# binary, runtime, validate, interpreter, reference, compiler, execution, numerics, meta, platform, cache and object are internal:
 # isoline::api re-exports what of them is public. isoline::api::engines, the engine rows, is public.
 isoline_add_module(
     NAME isoline
@@ -481,7 +487,7 @@ isoline_add_module(
     HEADER_LIBRARIES isoline_identity
     NAMESPACES isoline isoline::api isoline::api::engines isoline::config
     INTERNAL_NAMESPACES isoline::binary isoline::runtime isoline::validate isoline::interpreter isoline::reference
-                        isoline::compiler isoline::execution isoline::numerics isoline::meta isoline::platform
+                        isoline::compiler isoline::execution isoline::numerics isoline::meta isoline::platform isoline::cache isoline::object
     # isoline/Contracts.hpp's: the declarations of the set spell their contracts through them. And
     # isoline/interpreter/DispatchAvailability.hpp's: the spelling of the tail calls the probe row passed with,
     # of the operation bodies' forced inlining where the front end has it, and of the threaded dispatch's
@@ -791,6 +797,7 @@ if(ISOLINE_TESTING)
         "Optimization|300"
         "PageSizeProbe"
         "ParallelMoves"
+        "Payload"
         "PlatformCodeMemory"
         "PlatformTable"
         "PollGate"
