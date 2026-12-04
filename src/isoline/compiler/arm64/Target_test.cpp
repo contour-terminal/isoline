@@ -304,6 +304,28 @@ TEST_CASE("Arm64Target.refusesCodeWithoutTheLandingPadsItsRowAsks")
     CHECK(encoded.error().codeOffset == uint64_t { 0 });
 }
 
+TEST_CASE("Arm64Target.branchTargetsAreTheEmittedRows")
+{
+    // What a seal enforces is what the code carries: the ABI's own row, the one encode() emits with, whatever
+    // row the code is verified against. Apple's code checked against SystemV's row has no pads to enforce.
+    auto description = isoline::compiler::arm64::testing::descriptionOf(CpuFeatures {});
+    for (auto const& [abi, verifiedAgainst]:
+         { std::pair { OperatingSystemAbi::Apple, OperatingSystemAbi::SystemV },
+           std::pair { OperatingSystemAbi::SystemV, OperatingSystemAbi::Apple } })
+    {
+        CAPTURE(abi, verifiedAgainst);
+        description.abi = abi;
+        auto const target =
+            Arm64Target::create(description, isoline::compiler::arm64::hardeningFor(verifiedAgainst));
+        REQUIRE(target.has_value());
+        CHECK(target->branchTargets()
+              == isoline::compiler::arm64::branchTargetsOf(isoline::compiler::arm64::hardeningFor(abi).pads));
+        CHECK(target->branchTargets()
+              != isoline::compiler::arm64::branchTargetsOf(
+                  isoline::compiler::arm64::hardeningFor(verifiedAgainst).pads));
+    }
+}
+
 TEST_CASE("Arm64Target.jumpTableTargetsAreEverySwitchSuccessor")
 {
     // What the lowering pads and encode() verifies as jump-table targets is every block a br_table reaches:

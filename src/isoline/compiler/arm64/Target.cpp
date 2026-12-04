@@ -58,7 +58,9 @@ uint64_t Arm64Target::codeLimit() const noexcept
 
 BranchTargetEnforcement Arm64Target::branchTargets() const noexcept
 {
-    return branchTargetsOf(_hardening.pads);
+    // The row the code is emitted with (encode()), not the one it is verified against: the pads are the
+    // code's.
+    return branchTargetsOf(hardeningFor(_description.abi).pads);
 }
 
 machine::ConventionRow const& Arm64Target::conventionRow(machine::Convention convention) const
