@@ -56,7 +56,29 @@ target_link_libraries(isoline_cache PUBLIC isoline::identity core::base core::as
 isoline_apply_target_policy(isoline_cache)
 isoline_apply_language_features(isoline_cache)
 
+# Engine-free (P8 rule 0), at configure time: the link closure of isoline_cache, and of its link probe, holds
+# no Isoline target but isoline_cache and isoline_identity, so that isoline_core, which maps executable memory
+# and installs fault handlers, cannot reach a process that only keys and checks objects.
+function(isoline_check_engine_free_closure target)
+    _isoline_build_identity_closure(${target} closure)
+    list(REMOVE_ITEM closure ${target} isoline_cache isoline_identity)
+    if(closure)
+        list(JOIN closure ", " closure)
+        message(FATAL_ERROR "engine-free: ${target} links ${closure}; isoline_cache's closure holds isoline_identity "
+                            "and core-cpp alone")
+    endif()
+endfunction()
+isoline_check_engine_free_closure(isoline_cache)
+
 if(ISOLINE_TESTING)
+    # The link probe (testing/LinkProbe.cpp): every public function of isoline_identity and isoline_cache,
+    # linked against isoline_cache alone, whose symbols the lint cache-engine-free (tests/CMakeLists.txt)
+    # reads. Tasks 4 to 7 add the functions they add.
+    add_executable(isoline_cache_link_probe testing/LinkProbe.cpp)
+    target_link_libraries(isoline_cache_link_probe PRIVATE isoline::cache)
+    isoline_apply_target_policy(isoline_cache_link_probe)
+    isoline_check_engine_free_closure(isoline_cache_link_probe)
+
     # What the cache's tests share, linked into no shipped binary: a counting random source, the storage
     # fixture and the platform facts, over isoline::testing's file-system fixtures and fault injection.
     add_library(isoline_cache_testing STATIC
