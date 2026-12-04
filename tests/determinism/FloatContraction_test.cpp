@@ -42,9 +42,9 @@ TEST_CASE("CrossHost.floatContractionIsOff")
     // The control, where contraction is allowed: fused (GCC and Clang where the target has the instruction)
     // the expression rounds once, so the policy's TU agreeing with two roundings is the policy's doing.
     // Where CMake allows contraction on arm64, whose base instruction set fuses, the control must round once
-    // (ISOLINE_CONTRACTION_MUST_FUSE); elsewhere whether this host's compiler fuses is measured by the control
-    // itself, not named by its macros: MSVC's control is compiled under the policy (CMakeLists.txt), and an
-    // x86-64 target without FMA never fuses.
+    // (ISOLINE_CONTRACTION_MUST_FUSE); elsewhere whether this host's compiler fuses is measured by the
+    // control itself, not named by its macros: MSVC's control is compiled under the policy (CMakeLists.txt),
+    // and an x86-64 target without FMA never fuses.
     auto const contracted = isoline::testing::multiplyAddContracted(Multiplicand, Multiplier, Addend);
     if constexpr (ThisBuildsControl == ContractionControl::MustFuse)
         REQUIRE(contracted == OneRounding);

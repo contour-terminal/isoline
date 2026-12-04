@@ -86,9 +86,10 @@ constexpr auto JavaScriptChecksumRows = std::to_array<JavaScriptChecksumRow>({
     { .file = "js-json.wasm", .checksum = 6685542900222376855U, .expectedOutput = "11-json-roundtrip.txt" },
 });
 
-/// Which of the [javascript] case's runs, a guest on a fast engine each, this ctest entry takes: every parts-th
-/// in guest-major order from the part-th, where CMake splits the case into entries (isolineJavaScriptParts) and
-/// sets ISOLINE_JAVASCRIPT_PART of ISOLINE_JAVASCRIPT_PARTS; every run when they are unset.
+/// Which of the [javascript] case's runs, a guest on a fast engine each, this ctest entry takes: every
+/// parts-th in guest-major order from the part-th, where CMake splits the case into entries
+/// (isolineJavaScriptParts) and sets ISOLINE_JAVASCRIPT_PART of ISOLINE_JAVASCRIPT_PARTS; every run when they
+/// are unset.
 struct JavaScriptPart
 {
     std::size_t part = 0;  ///< The part.
@@ -358,7 +359,8 @@ TEST_CASE("BenchmarkGuests.javaScriptChecksumsAreExpected", "[javascript]")
     auto const part = javaScriptPartOfThisEntry();
     for (auto const [engineIndex, row]: core::views::enumerate(fastEngines))
     {
-        if (((guestIndex * fastEngines.size()) + static_cast<std::size_t>(engineIndex)) % part.parts != part.part)
+        if (((guestIndex * fastEngines.size()) + static_cast<std::size_t>(engineIndex)) % part.parts
+            != part.part)
             continue;
         CAPTURE(row);
         auto const outcome = runGuest(configOf(row), request, clock);

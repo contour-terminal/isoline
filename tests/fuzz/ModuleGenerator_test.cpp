@@ -611,8 +611,8 @@ namespace
                                               differential::ObserverPlan { .observedOneIn = 0 } };
 }
 
-/// The seeds of [0, @p seeds) this ctest entry runs: every parts-th from the part-th, where CMake splits a case
-/// into entries (isolineFuzzTestApartCases' part counts) and sets ISOLINE_FUZZ_SEED_PART of
+/// The seeds of [0, @p seeds) this ctest entry runs: every parts-th from the part-th, where CMake splits a
+/// case into entries (isolineFuzzTestApartCases' part counts) and sets ISOLINE_FUZZ_SEED_PART of
 /// ISOLINE_FUZZ_SEED_PARTS; every seed when they are unset. The entries of a case take each seed once.
 /// @param seeds How many seeds the whole case runs.
 /// @return The entry's seeds, in their order.
