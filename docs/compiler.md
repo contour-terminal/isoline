@@ -474,7 +474,12 @@ argument, 8 of result area and 8 of slack; per frame the record x29/x30 (16), x1
 the context values (24) and alignment, at most 183 bytes. `requiredNativeStack()` publishes both rows in
 [embedding.md](embedding.md#deterministic-mode). No frame passes 256 MiB − 16 bytes, the most Windows'
 `alloc_l` describes: the rule's row bounds it (`FrameRule::largestFrameBytes`), so a larger one is refused
-`FrameTooLarge`. Every prologue has one shape, in this order: the row's entry placement (`bti c`, or
+`FrameTooLarge`. That holds for an entry adapter's frame too, whose size follows its signature rather than
+the per-value charge: its record, stack arguments, result area and two slots
+(`Arm64Target::entryAdapterFrameBytes()`), which a signature of some 33 Mi parameters under raised
+`DecodeLimits` passes; `emitEntryAdapter()` refuses it before it emits (`machine::checkLargestFrame()`). The
+adapter reaches a result area past 16 MiB through w8's halfwords (`movz`, `movk`, `add x8, sp, w8, uxtw`),
+and carries a stack argument in x17, never x16, which addresses a slot past `ldr`'s scaled reach. Every prologue has one shape, in this order: the row's entry placement (`bti c`, or
 `paciasp` where the row signs), the FunctionEntry poll, the frame charge (the call depth and the stack
 values, one `ldp`/`stp` pair), the native stack check, then `stp x29, x30, [sp, #-save]!`, the
 callee-saved stores inside that area (an odd last one alone), and only then `mov x29, sp`, then the body's

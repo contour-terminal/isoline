@@ -164,7 +164,11 @@ class ITarget
     /// its results back into the cells.
     /// @param type The functions' type: one compiledFeatures() admits.
     /// @param buffer The module's code buffer.
-    virtual void emitEntryAdapter(binary::FuncType const& type, CodeBuffer& buffer) const = 0;
+    /// @return Nothing; or FrameTooLarge for an adapter whose frame passes the target's frame rule
+    ///         (FrameRule::largestFrameBytes): a signature of enough parameters or results under raised
+    ///         DecodeLimits reaches it, so a refusal, never a Require. Nothing is emitted then.
+    [[nodiscard]] virtual std::expected<void, CompileError> emitEntryAdapter(binary::FuncType const& type,
+                                                                             CodeBuffer& buffer) const = 0;
 
     /// The stack the entry adapter of @p type takes beyond the published entry overhead
     /// (execution::EntryOverheadBytes, which covers the trampoline's saves and the adapter's fixed slots):

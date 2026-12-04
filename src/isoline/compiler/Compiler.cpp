@@ -245,7 +245,11 @@ namespace
             {
                 auto const& type = module.types[module.functions[codeIndex]];
                 adapters.push_back(buffer.offset());
-                _target.emitEntryAdapter(type, buffer);
+                if (auto emitted = _target.emitEntryAdapter(type, buffer); !emitted)
+                {
+                    emitted.error().function = codeIndex;
+                    return std::unexpected { emitted.error() };
+                }
                 adapterAreas.push_back(_target.entryAdapterAreaBytes(type));
                 if (auto const capped = checkCap(
                         buffer, functionBytes[codeIndex] + (buffer.offset() - adapters.back()), codeIndex);

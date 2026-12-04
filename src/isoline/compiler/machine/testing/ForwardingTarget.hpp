@@ -76,9 +76,10 @@ class ForwardingTarget: public ITarget
     {
         return _target->encode(function, frame, labels, buffer, interruption);
     }
-    void emitEntryAdapter(binary::FuncType const& type, CodeBuffer& buffer) const override
+    [[nodiscard]] std::expected<void, CompileError> emitEntryAdapter(binary::FuncType const& type,
+                                                                     CodeBuffer& buffer) const override
     {
-        _target->emitEntryAdapter(type, buffer);
+        return _target->emitEntryAdapter(type, buffer);
     }
     [[nodiscard]] uint64_t entryAdapterAreaBytes(binary::FuncType const& type) const override
     {

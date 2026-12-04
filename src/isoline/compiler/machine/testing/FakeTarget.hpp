@@ -481,7 +481,11 @@ class BasicFakeTarget final: public ITarget
     }
 
     /// Emits nothing.
-    void emitEntryAdapter(binary::FuncType const& /*type*/, CodeBuffer& /*buffer*/) const override {}
+    [[nodiscard]] std::expected<void, CompileError> emitEntryAdapter(binary::FuncType const& /*type*/,
+                                                                     CodeBuffer& /*buffer*/) const override
+    {
+        return {};
+    }
 
     /// No adapter, no area.
     [[nodiscard]] uint64_t entryAdapterAreaBytes(binary::FuncType const& /*type*/) const override

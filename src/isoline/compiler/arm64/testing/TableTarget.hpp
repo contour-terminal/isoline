@@ -124,9 +124,10 @@ class TableTarget final: public machine::ITarget
     {
         return _inner.encode(function, frame, labels, buffer, interruption);
     }
-    void emitEntryAdapter(binary::FuncType const& type, machine::CodeBuffer& buffer) const override
+    [[nodiscard]] std::expected<void, CompileError> emitEntryAdapter(
+        binary::FuncType const& type, machine::CodeBuffer& buffer) const override
     {
-        _inner.emitEntryAdapter(type, buffer);
+        return _inner.emitEntryAdapter(type, buffer);
     }
     [[nodiscard]] uint64_t entryAdapterAreaBytes(binary::FuncType const& type) const override
     {

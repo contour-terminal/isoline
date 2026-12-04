@@ -11,6 +11,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
@@ -419,12 +420,17 @@ void Arm64Target::emitEntryTrampoline(machine::CodeBuffer& buffer, machine::Code
         buffer, start, IndirectTarget::Trampoline, assembler.boundOffsets(), _hardening, memory);
 }
 
-void Arm64Target::emitEntryAdapter(binary::FuncType const& type, machine::CodeBuffer& buffer) const
+std::expected<void, CompileError> Arm64Target::emitEntryAdapter(binary::FuncType const& type,
+                                                                machine::CodeBuffer& buffer) const
 {
+    // The adapter's frame keeps the largest frame a function's may take (Windows' alloc_l): a wide enough
+    // signature under raised DecodeLimits passes it.
+    if (auto checked = machine::checkLargestFrame(frameRule(), entryAdapterFrameBytes(type)); !checked)
+        return checked;
     auto memory = std::pmr::unsynchronized_pool_resource {};
+    auto const layout = adapterLayoutOf(type, memory);
     auto const start = buffer.offset();
     auto assembler = BufferAssembler { buffer, {}, memory };
-    auto const layout = adapterLayoutOf(type, memory);
     auto const& assignment = layout.assignment;
     auto const hidden = assignment.arguments.locations.size() - layout.parameters.size();
     auto const& hardening = hardeningFor(_description.abi);
@@ -437,8 +443,9 @@ void Arm64Target::emitEntryAdapter(binary::FuncType const& type, machine::CodeBu
     transferSlot(assembler, physical(AdapterValues), layout.valuesSlot, SaveTransfer::Save);
     transferSlot(assembler, physical(AdapterFunction), layout.functionSlot, SaveTransfer::Save);
     moveGeneral(assembler, Cells, AdapterValues);
-    // The arguments, each from its cell: x16 (v16 for a float) carries one that goes to the stack, x17 a
-    // Ref's temporary.
+    // The arguments, each from its cell: x17 (v16 for a float) carries one that goes to the stack, x16 a
+    // Ref's temporary. Not x16 for the value: a stack slot past ldr's scaled reach is addressed through x16
+    // (transferSlot()), which would overwrite it before the store.
     auto arguments = CellCursor { Cells };
     for (auto const [index, parameter]: core::views::enumerate(layout.parameters))
     {
@@ -447,11 +454,11 @@ void Arm64Target::emitEntryAdapter(binary::FuncType const& type, machine::CodeBu
         auto const* inRegister = std::get_if<PhysicalRegister>(&location);
         auto const scratch = machine::registerClassOf(parameter) == RegisterClass::Float
                                  ? physical(FloatRegister::V16)
-                                 : physical(FirstScratch);
+                                 : physical(SecondScratch);
         auto const target = inRegister != nullptr ? *inRegister : scratch;
         if (parameter == Type::Ref)
             refWordFromCell(
-                assembler, static_cast<GeneralRegister>(target.number), Cells, cell, SecondScratch);
+                assembler, static_cast<GeneralRegister>(target.number), Cells, cell, FirstScratch);
         else
             emit(assembler, valueFormOf(parameter).load, { operandOf(target), at(Cells, cell) });
         if (inRegister == nullptr)
@@ -464,21 +471,41 @@ void Arm64Target::emitEntryAdapter(binary::FuncType const& type, machine::CodeBu
     {
         // The internal convention passes the result area's pointer in x8.
         // The area lies past the outgoing arguments, which a signature of many parameters puts beyond an
-        // add's 12 bits: the high part shifted by 12 first, then the low part.
+        // add's 12 bits: the high part shifted by 12 first, then the low part; and past 16 MiB, beyond the
+        // shifted add's reach too, the offset's halfwords in w8 (movz, movk), added to sp zero-extended. The
+        // frame check above keeps it within 32 bits.
         auto const* pointer = std::get_if<PhysicalRegister>(&*assignment.resultPointer);
+        Require(pointer != nullptr);
         auto const area = static_cast<uint64_t>(layout.resultArea);
-        Require(pointer != nullptr && area <= 0xFF'FFFF);
-        auto base = reg(GeneralRegister::StackPointer);
-        if (auto const high = area >> 12; high != 0)
+        auto const target = operandOf(*pointer);
+        auto const stackPointer = reg(GeneralRegister::StackPointer);
+        if (area > 0xFF'FFFF)
         {
+            Require(area <= UINT32_MAX);
+            emit(assembler,
+                 Mnemonic::MovzW,
+                 { target, immediate(static_cast<int64_t>(area & 0xFFFF)), immediate(0) });
+            emit(assembler,
+                 Mnemonic::MovkW,
+                 { target, immediate(static_cast<int64_t>(area >> 16)), immediate(1) });
+            emit(assembler,
+                 Mnemonic::AddExtendedX,
+                 { target, stackPointer, target, immediate(UnsignedExtendWord) });
+        }
+        else
+        {
+            auto base = stackPointer;
+            if (auto const high = area >> 12; high != 0)
+            {
+                emit(assembler,
+                     Mnemonic::AddImmediateX,
+                     { target, base, immediate(static_cast<int64_t>(high)), immediate(1) });
+                base = target;
+            }
             emit(assembler,
                  Mnemonic::AddImmediateX,
-                 { operandOf(*pointer), base, immediate(static_cast<int64_t>(high)), immediate(1) });
-            base = operandOf(*pointer);
+                 { target, base, immediate(static_cast<int64_t>(area & 0xFFF)), immediate(0) });
         }
-        emit(assembler,
-             Mnemonic::AddImmediateX,
-             { operandOf(*pointer), base, immediate(static_cast<int64_t>(area & 0xFFF)), immediate(0) });
     }
     transferSlot(assembler, physical(FirstScratch), layout.functionSlot, SaveTransfer::Restore);
     emit(assembler, Mnemonic::Blr, { reg(FirstScratch) });
@@ -527,12 +554,19 @@ void Arm64Target::emitEntryAdapter(binary::FuncType const& type, machine::CodeBu
     buffer.closeFrame();
     verifyFixedHardening(
         buffer, start, IndirectTarget::EntryAdapter, assembler.boundOffsets(), _hardening, memory);
+    return {};
 }
 
 uint64_t Arm64Target::entryAdapterAreaBytes(binary::FuncType const& type) const
 {
     auto memory = std::pmr::unsynchronized_pool_resource {};
     return static_cast<uint64_t>(adapterLayoutOf(type, memory).areaBytes());
+}
+
+uint64_t Arm64Target::entryAdapterFrameBytes(binary::FuncType const& type)
+{
+    auto memory = std::pmr::unsynchronized_pool_resource {};
+    return FrameRecordBytes + static_cast<uint64_t>(adapterLayoutOf(type, memory).frameBytes);
 }
 
 } // namespace isoline::compiler::arm64

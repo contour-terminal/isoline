@@ -15,6 +15,7 @@
 #include <fstream>
 #include <functional>
 #include <memory_resource>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
@@ -37,6 +38,7 @@
 #include <isoline/compiler/arm64/testing/Selection.hpp>
 #include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/FrameRule.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/testing/AllocationArena.hpp>
@@ -478,4 +480,76 @@ TEST_CASE("Arm64Target.relaxesBranchesPastTheShortReach")
     if (!beyond)
         FAIL(isoline::compiler::describe(beyond.error()));
     CHECK((*beyond)->compiled().code.size() > (uint64_t { 1 } << 20));
+}
+
+TEST_CASE("Arm64Target.refusesAnEntryAdapterPastTheLargestFrame")
+{
+    // An adapter's frame follows its signature, past the frame rule's per-value charge: its record, the stack
+    // arguments, the result area and its two slots. A signature wide enough under raised DecodeLimits passes
+    // the largest frame (Windows' alloc_l), which emitEntryAdapter() refuses FrameTooLarge before it emits.
+    auto type = isoline::binary::FuncType {};
+    type.params.assign(600, isoline::binary::I64);
+    auto description = isoline::compiler::arm64::testing::descriptionOf(CpuFeatures {});
+    auto const target =
+        Arm64Target::create(description, isoline::compiler::arm64::hardeningFor(description.abi));
+    REQUIRE(target.has_value());
+    auto const frame = Arm64Target::entryAdapterFrameBytes(type);
+    CHECK(frame == target->entryAdapterAreaBytes(type) + 32);
+    CHECK(frame >= uint64_t { 4'700 });
+    auto rule = target->frameRule();
+    CHECK(isoline::compiler::machine::checkLargestFrame(rule, frame).has_value());
+    rule.largestFrameBytes = frame;
+    CHECK(isoline::compiler::machine::checkLargestFrame(rule, frame).has_value());
+    rule.largestFrameBytes = frame - 16;
+    auto const refused = isoline::compiler::machine::checkLargestFrame(rule, frame);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code == CompileErrorCode::FrameTooLarge);
+    CHECK(refused.error().requested == frame);
+    CHECK(refused.error().limit == frame - 16);
+    // Within the real rule the adapter is emitted.
+    auto arena = std::pmr::monotonic_buffer_resource {};
+    auto buffer = isoline::compiler::machine::CodeBuffer { arena };
+    CHECK(target->emitEntryAdapter(type, buffer).has_value());
+    CHECK(buffer.offset() > 0);
+}
+
+TEST_CASE("Arm64Target.adapterReachesAResultAreaPast16MiB")
+{
+    // 2'100'000 i64 parameters put the result area past 16 MiB above sp, beyond `add x8, sp, #high, lsl #12`:
+    // its address comes from w8's halfwords (movz, movk) added to sp zero-extended, the frame still within
+    // the largest frame.
+    constexpr auto Count = std::size_t { 2'100'000 };
+    auto type = isoline::binary::FuncType {};
+    type.params.assign(Count, isoline::binary::I64);
+    type.results.assign(40, isoline::binary::I64);
+    auto description = isoline::compiler::arm64::testing::descriptionOf(CpuFeatures {});
+    auto const target =
+        Arm64Target::create(description, isoline::compiler::arm64::hardeningFor(description.abi));
+    REQUIRE(target.has_value());
+    auto arena = std::pmr::monotonic_buffer_resource {};
+    auto buffer = isoline::compiler::machine::CodeBuffer { arena };
+    REQUIRE(target->emitEntryAdapter(type, buffer).has_value());
+    auto const bytes = buffer.bytes();
+    auto const wordAt = [&](std::size_t index) {
+        auto word = uint32_t { 0 };
+        for (auto const byte: std::views::iota(std::size_t { 0 }, std::size_t { 4 }))
+            word |= uint32_t { bytes[(index * 4) + byte] } << (8 * byte);
+        return word;
+    };
+    // movz w8, #low; movk w8, #high, lsl #16; add x8, sp, w8, uxtw.
+    constexpr auto MovzW8 = uint32_t { 0x5280'0008 };
+    constexpr auto MovkW8High = uint32_t { 0x72A0'0008 };
+    constexpr auto ImmediateMask = uint32_t { 0xFFE0'001F };
+    constexpr auto AddX8SpW8Uxtw = uint32_t { 0x8B28'43E8 };
+    auto area = std::optional<uint64_t> {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, (bytes.size() / 4) - 2))
+        if ((wordAt(index) & ImmediateMask) == MovzW8 && (wordAt(index + 1) & ImmediateMask) == MovkW8High
+            && wordAt(index + 2) == AddX8SpW8Uxtw)
+            area = uint64_t { (wordAt(index) >> 5) & 0xFFFF }
+                   | (uint64_t { (wordAt(index + 1) >> 5) & 0xFFFF } << 16);
+    REQUIRE(area.has_value());
+    // The area begins past the stack arguments: every parameter but the few in registers.
+    CHECK(*area >= (Count - 32) * 8);
+    CHECK(*area > 0xFF'FFFF);
+    CHECK(*area < target->entryAdapterAreaBytes(type));
 }

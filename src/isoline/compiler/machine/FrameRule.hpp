@@ -150,6 +150,22 @@ struct StackRule
     return {};
 }
 
+/// Whether a frame of @p totalBytes keeps @p rule's largest frame: the bound of a frame the rule's charge per
+/// stack value does not describe, an entry adapter's, whose size follows its signature.
+/// @param rule The target's rule.
+/// @param totalBytes The frame's size.
+/// @return Nothing; or FrameTooLarge, with what the frame needs and largestFrameBytes (an implementation
+///         limit: guest input reaches it).
+[[nodiscard]] constexpr std::expected<void, CompileError> checkLargestFrame(FrameRule rule,
+                                                                            uint64_t totalBytes) noexcept
+{
+    if (totalBytes > rule.largestFrameBytes)
+        return std::unexpected { CompileError { .code = CompileErrorCode::FrameTooLarge,
+                                                .requested = totalBytes,
+                                                .limit = rule.largestFrameBytes } };
+    return {};
+}
+
 /// Whether @p frame keeps the target's rules: its size bound, and the stack at every call.
 ///
 /// Every call leaves from the frame's bottom: calls to Wasm functions, the runtime stubs and the poll's slow

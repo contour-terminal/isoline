@@ -494,6 +494,38 @@ TEST_CASE("Arm64Executed.cellsPastTheImmediateReach")
     CHECK(instance->call(1, inputs) == std::expected<std::vector<Value>, Abrupt> { echoed });
 }
 
+TEST_CASE("Arm64Executed.entryArgumentsPastTheScaledReach")
+{
+    // 4'200 i64 parameters, past raised DecodeLimits: the entry adapter's last stack arguments lie past str's
+    // scaled reach from sp, addressed through x16, so the value they carry travels in x17. Each parameter is
+    // distinct, and the function adds the last two to the one at the middle of the stack.
+    constexpr auto Count = uint64_t { 4'200 };
+    auto types = std::string {};
+    for ([[maybe_unused]] auto const index: std::views::iota(uint64_t { 0 }, Count))
+        types += " i64";
+    auto const wat = std::format("(module (func (param{}) (result i64)"
+                                 " (i64.add (i64.add (local.get {}) (local.get {})) (local.get 2000))))",
+                                 types,
+                                 Count - 1,
+                                 Count - 2);
+    auto const bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto limits = isoline::binary::DecodeLimits {};
+    limits.maxParams = 8'000;
+    auto const module = isoline::validate::ValidatedModule::load(*bytes, isoline::FeatureSet::all(), limits);
+    REQUIRE(module.has_value());
+    auto options = InstanceOptions {};
+    options.limits.maxStackValues = 16'384;
+    auto instance = compiled(*module, std::move(options));
+    auto inputs = std::vector<Value> {};
+    for (auto const index: std::views::iota(uint64_t { 0 }, Count))
+        inputs.emplace_back(I64 { (1'000'003 * index) + 7 });
+    auto const expected = I64 { (1'000'003 * (Count - 1)) + 7 + (1'000'003 * (Count - 2)) + 7
+                                + (uint64_t { 1'000'003 } * 2'000) + 7 };
+    CHECK(instance->call(0, inputs)
+          == std::expected<std::vector<Value>, Abrupt> { std::vector<Value> { expected } });
+}
+
 TEST_CASE("Arm64Executed.hostStackPastTheImmediateReach")
 {
     // A host import of 2'060 i64 parameters and as many results, past raised DecodeLimits: its last stack

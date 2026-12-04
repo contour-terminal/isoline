@@ -92,11 +92,20 @@ class Arm64Target final: public machine::ITarget
     /// function's code in x3 and the RawValue
     /// cells in x4, it keeps both in its frame, passes the arguments under the internal convention (stack
     /// arguments and a result area in its own frame, the area's pointer in x8), calls the function, and
-    /// writes the results back into the cells.
-    void emitEntryAdapter(binary::FuncType const& type, machine::CodeBuffer& buffer) const override;
+    /// writes the results back into the cells. Refused FrameTooLarge past the frame rule's largest frame,
+    /// as a function's frame is.
+    [[nodiscard]] std::expected<void, CompileError> emitEntryAdapter(
+        binary::FuncType const& type, machine::CodeBuffer& buffer) const override;
 
     /// The entry adapter's stack arguments and result area (Trampoline.cpp), rounded to 16.
     [[nodiscard]] uint64_t entryAdapterAreaBytes(binary::FuncType const& type) const override;
+
+    /// The entry adapter's whole frame (Trampoline.cpp): its frame record, the stack arguments, the result
+    /// area and its two slots, rounded to 16. What emitEntryAdapter() checks against the frame rule's largest
+    /// frame.
+    /// @param type The functions' type.
+    /// @return The bytes.
+    [[nodiscard]] static uint64_t entryAdapterFrameBytes(binary::FuncType const& type);
 
     /// The module's entry trampoline and its trap exit (Trampoline.cpp), by TrampolineEntryRows and
     /// TrapExitRows: the OS row's call-target placement (hardeningFor()), isb, the frame record, x19–x28 and

@@ -927,3 +927,45 @@ TEST_CASE("Contract.Compiler.trampolineBindsTheTrapExit", "[.contract]")
     std::ignore = Compiler { config, target, arena, cancellation }.compile(*moduleOf("(module)"));
     FAIL("SURVIVED");
 }
+
+namespace
+{
+
+/// x86-64's target whose entry adapter of a three-parameter type is refused FrameTooLarge, as arm64's is past
+/// the largest frame: what the compile reports of it.
+class AdapterRefusingTarget final: public isoline::compiler::machine::testing::ForwardingTarget
+{
+  public:
+    using ForwardingTarget::ForwardingTarget;
+
+    [[nodiscard]] std::expected<void, CompileError> emitEntryAdapter(
+        isoline::binary::FuncType const& type, isoline::compiler::machine::CodeBuffer& buffer) const override
+    {
+        if (type.params.size() == 3)
+            return std::unexpected { CompileError {
+                .code = CompileErrorCode::FrameTooLarge, .requested = 4'112, .limit = 4'096 } };
+        return ForwardingTarget::emitEntryAdapter(type, buffer);
+    }
+};
+
+} // namespace
+
+TEST_CASE("Compiler.refusesAnEntryAdapterTheTargetRefuses")
+{
+    // The refusal names the function whose adapter it is, by its index in the code section, and keeps what
+    // the target reported. Compile-only: x86-64's target on any host.
+    auto const config =
+        configFor(isoline::compiler::machine::Architecture::X64, ExecutionMode::Deterministic, {});
+    auto const x64 = isoline::compiler::x86_64::X64Target::create(config.target);
+    REQUIRE(x64.has_value());
+    auto const target = AdapterRefusingTarget { *x64 };
+    auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
+    auto const cancellation = CompileCancellation {};
+    auto const compiled = Compiler { config, target, arena, cancellation }.compile(
+        *moduleOf("(module (func) (func (param i32 i64 f64)))"));
+    REQUIRE_FALSE(compiled.has_value());
+    CHECK(compiled.error().code == CompileErrorCode::FrameTooLarge);
+    CHECK(compiled.error().function == std::optional<uint32_t> { 1 });
+    CHECK(compiled.error().requested == 4'112);
+    CHECK(compiled.error().limit == 4'096);
+}
