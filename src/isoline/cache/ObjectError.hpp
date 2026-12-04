@@ -23,4 +23,7 @@ enum class ObjectError : std::uint8_t
     ModuleHashMismatch,       ///< Its module hash is not that of the module it is loaded for.
 };
 
+/// The last ObjectError enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastObjectError = ObjectError::ModuleHashMismatch;
+
 } // namespace isoline::cache

@@ -22,6 +22,7 @@
 #include <isoline/api/EngineIdentity.hpp>
 #include <isoline/api/IdentityOf.hpp>
 #include <isoline/cache/BuildIdentity.hpp>
+#include <isoline/cache/Cache.hpp>
 #include <isoline/cache/CacheKey.hpp>
 #include <isoline/cache/CacheStorage.hpp>
 #include <isoline/cache/DirectoryCacheStorage.hpp>
@@ -90,8 +91,24 @@ int main()
     auto* volatile openStorage = &cache::DirectoryCacheStorage::open;
     auto* volatile openUserDirectory = &cache::openUserDirectory;
     auto* volatile loadOrCreateKey = &cache::loadOrCreateKey;
+    // The cache: its key derived, an object sealed and fitted to its limits, its tasks made (lazy, none
+    // runs) and its statistics read.
+    auto objectCache = cache::Cache { *memory, cache::MacKey::generate(core::systemRandom()), clock, {} };
+    auto const cacheKey =
+        objectCache.keyFor(cache::CoreModuleSource { .moduleHash = cache::hashModule(encoded) }, identity);
+    auto const cacheSealed = objectCache.seal(cache::ObjectContents {
+        .source = cache::CoreModuleSource { .moduleHash = cache::hashModule(encoded) },
+        .identity = identity,
+        .moduleBytes = encoded,
+        .payload = {},
+    });
+    [[maybe_unused]] auto const lookup = objectCache.lookup(cacheKey);
+    [[maybe_unused]] auto const store = objectCache.store(cacheSealed);
+    auto const fits = cache::fitsWithin(cacheSealed, cache::ObjectLimits {});
+    auto const torn = cache::isTorn(cacheSealed.bytes());
+    auto const statistics = objectCache.statistics();
 
-    std::println("{} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+    std::println("{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
                  encoded.size(),
                  decoded.has_value(),
                  parsed.has_value(),
@@ -106,6 +123,9 @@ int main()
                  loadOrCreateKey != nullptr,
                  verified.has_value(),
                  accepted.has_value(),
-                 parsedObject.has_value());
+                 parsedObject.has_value(),
+                 fits,
+                 torn,
+                 statistics.hits);
     return 0;
 }

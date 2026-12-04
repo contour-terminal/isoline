@@ -360,6 +360,19 @@ class TrustedChannelObject
 /// @return The object.
 [[nodiscard]] VerifiedObject sealObject(MacKey const& key, ObjectContents contents, ObjectLimits limits);
 
+/// @param object A sealed or verified object.
+/// @param limits The caps a verifier reads objects with.
+/// @return Whether verifyObject() under @p limits accepts @p object's size and lengths: what a cache
+///         configured with @p limits may store and find again.
+[[nodiscard]] bool fitsWithin(VerifiedObject const& object, ObjectLimits const& limits) noexcept;
+
+/// Whether @p bytes, an object whose MAC did not verify, is torn rather than tampered with: its header's
+/// stated lengths do not sum, with the fixed fields and the MAC, to its size. Reads fixed-offset fields
+/// only, and its answer only names the refusal (Cache's MissReason); it never admits an object.
+/// @param bytes The object, attacker-controlled.
+/// @return True where it holds at least the fixed fields and they frame another size than its own.
+[[nodiscard]] bool isTorn(std::span<std::byte const> bytes) noexcept;
+
 /// Checks @p bytes in D7's order: its size against the limit and the least an object can be, the magic,
 /// the version, the key id, the MAC in constant time, and only then anything of variable length (the
 /// reserved bytes, the lengths, the source, the identity, the module hash). Nothing is decoded before the
