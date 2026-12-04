@@ -392,6 +392,12 @@ function(isoline_build_identity)
     add_custom_target(${arg_TARGET}_build_identity DEPENDS "${stamp}")
     add_dependencies(${arg_TARGET} ${arg_TARGET}_build_identity)
     target_sources(${arg_TARGET} PRIVATE "${output}")
+    # The PIC twin (cmake/IsolinePicTwins.cmake) copied the target's sources before this one was added: it
+    # compiles the same identity, once the shared library links the target.
+    if(TARGET ${arg_TARGET}_pic)
+        add_dependencies(${arg_TARGET}_pic ${arg_TARGET}_build_identity)
+        target_sources(${arg_TARGET}_pic PRIVATE "${output}")
+    endif()
 
     set_property(GLOBAL PROPERTY ISOLINE_BUILD_IDENTITY_INPUTS "${inputsFile}")
     set_property(GLOBAL PROPERTY ISOLINE_BUILD_IDENTITY_OWNED "${ownedFile}")
