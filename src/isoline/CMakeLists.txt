@@ -612,7 +612,9 @@ if(ISOLINE_TESTING)
         target_compile_definitions(isoline_test PRIVATE ISOLINE_HARDENING_HELPER="")
     endif()
     # The text format, which the compiled-code suites build their modules from (execution/testing/CompileOne.hpp).
-    target_link_libraries(isoline_test PRIVATE isoline::core isoline::text Catch2::Catch2WithMain)
+    # isoline::cache as well: ObjectLimits_test ties the cache's module limit to the engine's, which only a binary
+    # that links both can.
+    target_link_libraries(isoline_test PRIVATE isoline::core isoline::text isoline::cache Catch2::Catch2WithMain)
     # The stack of the tests' small threads (SmallStackBytes): the host-stack row's, above.
     target_compile_definitions(isoline_test PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes}
                                                    ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES}
@@ -781,6 +783,7 @@ if(ISOLINE_TESTING)
         "NullNormalization|interpreter"
         "NumericEdges|600"
         "Numerics"
+        "ObjectLimits"
         "Observer"
         "Opcode"
         "OpcodeNames"
