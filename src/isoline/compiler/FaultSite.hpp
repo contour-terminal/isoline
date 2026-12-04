@@ -3,6 +3,7 @@
 
 #include <cstdint>
 
+#include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/machine/FaultSiteLocation.hpp>
 #include <isoline/runtime/Trap.hpp>
 
@@ -23,6 +24,7 @@ struct FaultSite
     [[nodiscard]] constexpr bool operator==(FaultSite const&) const noexcept = default;
 };
 
-static_assert(sizeof(FaultSite) == 20, "a fault site's record is the published 20 bytes (CompileLimits)");
+static_assert(sizeof(FaultSite) == FaultSiteBytes,
+              "a fault site's record is the published 20 bytes (CompileLimits)");
 
 } // namespace isoline::compiler

@@ -64,7 +64,6 @@ target_sources(isoline_core
             CompiledCode.hpp
             FaultSite.hpp
             CompileError.hpp
-            CompileLimits.hpp
             Compiler.hpp
             ContextLayout.hpp
             FeatureSupport.hpp
@@ -101,7 +100,6 @@ target_sources(isoline_core
             machine/ShadowStack.hpp
             machine/ShadowStackSamples.hpp
             machine/Target.hpp
-            machine/TargetDescription.hpp
             machine/TargetTable.hpp
             optimization/FoldingTable.hpp
             optimization/PassTable.hpp

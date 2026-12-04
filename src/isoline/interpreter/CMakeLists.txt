@@ -241,7 +241,8 @@ endfunction()
 
 if(ISOLINE_INTERPRETER_DISPATCH_THREADED STREQUAL "AUTO")
     # An edit of the file the probe compiles, or of the spelling it includes, probes again.
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ThreadedProbe.cpp Threaded.hpp Dispatch.hpp)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ThreadedProbe.cpp Threaded.hpp Dispatch.hpp
+        DispatchKind.hpp)
     isoline_probe_threaded(isolineThreadedPassed)
 elseif(ISOLINE_INTERPRETER_DISPATCH_THREADED STREQUAL "OFF")
     set(isolineThreadedPassed OFF)

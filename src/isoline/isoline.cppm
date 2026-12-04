@@ -12,8 +12,10 @@ module;
 #include <isoline/api/CallError.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/EngineIdentity.hpp>
+#include <isoline/api/EngineUse.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/api/Extern.hpp>
+#include <isoline/api/IdentityOf.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
@@ -129,6 +131,8 @@ using isoline::api::I64;
 using isoline::api::IAlternateStack;
 using isoline::api::ICodeMemory;
 using isoline::api::ICpuFeatureProbe;
+using isoline::api::IdentityInputs;
+using isoline::api::identityOf;
 using isoline::api::IFaultInterception;
 using isoline::api::IHostFunction;
 using isoline::api::ILinearMemory;
@@ -139,6 +143,7 @@ using isoline::api::Imports;
 using isoline::api::InitValueMismatch;
 using isoline::api::Instance;
 using isoline::api::InstantiateError;
+using isoline::api::InterpretedTarget;
 using isoline::api::Interrupter;
 using isoline::api::InterruptState;
 using isoline::api::InvalidType;
@@ -243,6 +248,9 @@ using isoline::api::engines::CodeOutcome;
 using isoline::api::engines::CompileUse;
 using isoline::api::engines::DispatchUse;
 using isoline::api::engines::EngineRow;
+using isoline::api::engines::engineUseOf;
+using isoline::api::engines::EngineUseRow;
+using isoline::api::engines::EngineUseTable;
 using isoline::api::engines::ExecutorOutcome;
 using isoline::api::engines::ExecutorRequest;
 using isoline::api::engines::guardPageLayoutOf;

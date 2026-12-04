@@ -162,7 +162,8 @@ std::string_view nameOf(GuestRunError error) noexcept
 api::EngineConfig configuredForEngine(api::EngineConfig config, compiler::machine::CpuFeatures cpu)
 {
     auto const* const row = api::engines::rowOf(config.engine);
-    if (row != nullptr && row->compile == api::engines::CompileUse::Compiled)
+    if (row != nullptr
+        && api::engines::engineUseOf(row->engine).compile == api::engines::CompileUse::Compiled)
     {
         config.features = api::compiledFeatures();
         config.cpuFeatures = cpu;

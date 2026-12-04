@@ -399,8 +399,8 @@ TEST_CASE("Engine.identityCoversBoundsAndLayout")
     auto explicitConfig = guardConfig(fake.handler);
     explicitConfig.guardPages = std::nullopt;
     CHECK(identity(explicitConfig) != guard);
-    CHECK_FALSE(identity(explicitConfig).guardPageLayout.has_value());
-    CHECK(guard.guardPageLayout == WholePages);
+    CHECK_FALSE(identity(explicitConfig).guardLayout.has_value());
+    CHECK(guard.guardLayout == WholePages);
     auto wider = WholePages;
     wider.reservationBytes *= 2;
     CHECK(identity(guardConfig(fake.handler, wider)) != guard);

@@ -4,10 +4,13 @@
 #include <cstdint>
 #include <limits>
 
-#include <isoline/compiler/FaultSite.hpp>
-
 namespace isoline::compiler
 {
+
+/// The bytes one guard-page fault site's record takes (FaultSite, which checks it): what
+/// CompileLimits::artifactBytesPerMemoryAccess allows each access by default. A constant here, so that the
+/// limits stay data an engine-free embedder includes without the compiler's records.
+inline constexpr uint32_t FaultSiteBytes = 20;
 
 /// The compiler's caps on one module's input: what a hostile module cannot push it past, each refused
 /// with a named CompileError rather than paid for in memory or time. Per function unless stated; fixed
@@ -69,7 +72,7 @@ struct CompileLimits
     /// either bounds mode, so a function dense in accesses that compiles with explicit checks is not refused
     /// under guard pages for its sites. An access takes at least three bytes of its module (its opcode and
     /// memarg), so the cap stays linear in its size.
-    uint32_t artifactBytesPerMemoryAccess = sizeof(FaultSite);
+    uint32_t artifactBytesPerMemoryAccess = FaultSiteBytes;
 
     /// Whether both hold the same caps.
     [[nodiscard]] bool operator==(CompileLimits const&) const = default;

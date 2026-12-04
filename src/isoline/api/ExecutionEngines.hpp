@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/EngineUse.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
@@ -42,30 +43,12 @@ struct ExecutorRequest
 /// A store's executor, or why the engine cannot make one for the store.
 using ExecutorOutcome = std::expected<std::unique_ptr<runtime::ICodeExecutor>, StoreError>;
 
-/// Whether an engine's code depends on a interpreter::Dispatch.
-enum class DispatchUse : uint8_t
-{
-    None = 0, ///< It lowers nothing, and ignores the dispatch.
-    Lowered,  ///< It lowers for the dispatch and runs with it: part of its identity, and one this build
-              ///< compiled.
-};
-
-/// Whether an engine's code depends on the compile configuration: EngineConfig::cpuFeatures, ::spectre and
-/// ::compile.
-enum class CompileUse : uint8_t
-{
-    None = 0, ///< It compiles nothing, and ignores them.
-    Compiled, ///< It compiles with them: part of its identity.
-};
-
 /// One engine: its name, what its code depends on, the precondition its configuration meets, the code it
 /// makes of a module, its executor, and what a thread running its stores needs.
 struct EngineRow
 {
     runtime::ExecutionEngine engine; ///< The engine.
     std::string_view name;           ///< How command lines name it: reference, interpreter or compiled.
-    DispatchUse dispatch;            ///< Whether its code depends on the dispatch.
-    CompileUse compile;              ///< Whether its code depends on the compile configuration.
     /// Whether its stores keep dispatch rows (runtime::StoreServices::dispatchRows): Kept for code that calls
     /// through them.
     runtime::DispatchRows dispatchRows;

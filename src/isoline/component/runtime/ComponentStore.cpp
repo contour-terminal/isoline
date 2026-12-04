@@ -612,7 +612,7 @@ ComponentStore::ComponentStore(isoline::api::Engine const& engine,
                                IHostOwnSink* hostOwns):
     _limits { limits },
     _hostOwns { hostOwns },
-    _identity { engine.config().identity() },
+    _identity { engine.identity() },
     _store { std::make_unique<isoline::api::Store>(
         engine, allocator, storeOptions(engine, limits, observer)) },
     _resources { limits },

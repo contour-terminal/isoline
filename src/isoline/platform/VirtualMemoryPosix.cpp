@@ -8,8 +8,7 @@
 #include <expected>
 #include <utility>
 
-#include <unistd.h>
-
+#include <isoline/execution/PageSizeProbe.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/platform/Platform.hpp>
 #include <isoline/platform/ThisPlatform.hpp>
@@ -83,7 +82,7 @@ SystemVirtualMemory::SystemVirtualMemory() noexcept: SystemVirtualMemory { ThisP
 }
 
 SystemVirtualMemory::SystemVirtualMemory(DecommitKind decommit) noexcept:
-    _pageSize { static_cast<uint64_t>(sysconf(_SC_PAGESIZE)) },
+    _pageSize { execution::HostPageSizeProbe {}.pageSize() },
     _allocationGranularity { _pageSize },
     _decommit { decommit }
 {
