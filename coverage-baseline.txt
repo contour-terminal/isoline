@@ -675,10 +675,12 @@
 # Raised with P21 Task 9 (the reference interpreter runs threads), now that a module with a shared memory validates:
 # runtime/Instantiate.cpp, lines 97.71 to 100.00 and branches 91.39 to 92.05, Task 7's shared-data-segment lines covered
 # by the threads spec suite; reference/ReferenceInterpreter.cpp, 98.64 to 98.89 and 94.18 to 94.61. reference/Atomics.cpp
-# and runtime/AtomicTrapOrder.hpp entered with Task 9. Atomics.cpp's uncovered line is the exhaustive-switch marker; its
-# uncovered branches are that switch's no-case side and the overflow side of the bounds check's short circuit, which
-# ReferenceAtomics.memory64EffectiveAddressWraps takes (llvm-cov shows it of isoline_test alone) but the merged report of
-# every test binary drops, as it does for 6462 functions whose instantiations differ between binaries.
+# and runtime/AtomicTrapOrder.hpp entered with Task 9. Atomics.cpp's uncovered line is the exhaustive-switch marker, and
+# its uncovered branch that switch's no-case side (isoline_test alone and the merged report agree). Its branches were
+# raised from 95.45 to 97.72 with Task 9's fix round: ReferenceAtomics.addressPastTheEndTraps takes the bounds check's
+# effective-past-the-end side, which no test reached before; the overflow side was already taken, by
+# ReferenceAtomics.memory64EffectiveAddressWraps. runtime/Segment.hpp rose to 98.97 and 100.00 with
+# Segment.copySharedBytesOverlapping; cli/Verbs.cpp's lines rose to 97.30, as the fix round's run measured.
 #
 exclude src/isoline/c/Error.cpp immortal-error-lifetime the immortal error's holder: constinit, so its constructor runs at compile time, and its destructor, which destroys nothing, runs at exit after the profile is written
 exclude src/isoline/cli/FileAccess.cpp non-utf8-path a path that core::pathFromUtf8 refuses: only Windows refuses one (text that is not UTF-8), and the coverage run is Linux's; SystemFileAccess.files covers it under wine
@@ -864,7 +866,7 @@ src/isoline/cli/HostPosix.cpp                             100.00 -
 src/isoline/cli/IsolineApp.cpp                            100.00 100.00
 src/isoline/cli/VerbArguments.cpp                         100.00 100.00
 src/isoline/cli/VerbArguments.hpp                         100.00 -
-src/isoline/cli/Verbs.cpp                                 96.91 100.00
+src/isoline/cli/Verbs.cpp                                 97.30 100.00
 src/isoline/cli/Verbs.hpp                                 100.00 -
 src/isoline/cli/main.cpp                                  100.00 100.00
 src/isoline/compiler/CancellationPoll.hpp                 100.00 100.00
@@ -1072,7 +1074,7 @@ src/isoline/numerics/Integer.hpp                          100.00 100.00
 src/isoline/numerics/SimdKernels.cpp                      100.00 100.00
 src/isoline/numerics/SimdKernels.hpp                      100.00 -
 src/isoline/numerics/SimdLanes.hpp                        100.00 86.95
-src/isoline/reference/Atomics.cpp                         98.87 95.45
+src/isoline/reference/Atomics.cpp                         98.87 97.72
 src/isoline/reference/Numerics.cpp                        100.00 75.00
 src/isoline/reference/ReferenceInterpreter.cpp            98.89 94.61
 src/isoline/reference/ReferenceInterpreter.hpp            100.00 -
@@ -1102,7 +1104,7 @@ src/isoline/runtime/ModuleCode.hpp                        100.00 -
 src/isoline/runtime/PollGate.cpp                          100.00 80.00
 src/isoline/runtime/PollGate.hpp                          100.00 81.25
 src/isoline/runtime/RawValue.hpp                          100.00 -
-src/isoline/runtime/Segment.hpp                           97.72 96.42
+src/isoline/runtime/Segment.hpp                           98.97 100.00
 src/isoline/runtime/SharedBulk.cpp                        100.00 50.00
 src/isoline/runtime/SharedBulk.hpp                        100.00 100.00
 src/isoline/runtime/SharedLinearMemory.cpp                97.87 78.00
