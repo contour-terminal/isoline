@@ -305,6 +305,7 @@ namespace
         auto const instantiated = runtime::instantiateReporting(store, *executor, validated, code, *imports);
         result.instantiated.hostTrace = host.takeTrace();
         result.instantiated.polls = observer.polls();
+        result.instantiated.collections = store.completedCollections();
         auto instance = std::optional<uint32_t> {};
         if (instantiated.instance)
             instance = *instantiated.instance;
@@ -353,9 +354,11 @@ namespace
             auto& call = result.calls.emplace_back();
             call.exportName = name;
             observer.beginCall(kind);
+            auto const collectionsBefore = store.completedCollections();
             auto const invoked = runtime::invokeChecked(store, *executor, function, args, results);
             call.hostTrace = host.takeTrace();
             call.polls = observer.polls();
+            call.collections = store.completedCollections() - collectionsBefore;
             if (invoked.outcome)
                 call.outcome = std::move(results);
             else

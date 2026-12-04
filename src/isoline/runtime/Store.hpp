@@ -392,6 +392,24 @@ struct StoreServices
             .factory;
 };
 
+/// How Store::allocateArray() fills a new array's elements.
+enum class ArrayFill : uint8_t
+{
+    Default, ///< Every element its type's default: zero, or a null of its heap (array.new_default).
+    Repeat,  ///< Every element the one pending value (array.new).
+    Each,    ///< Element i the pending value i (array.new_fixed).
+    Bytes,   ///< The elements' stored bytes, little-endian, in order, from ArrayInit::bytes (array.new_data).
+};
+
+/// What Store::allocateArray() fills a new array with.
+struct ArrayInit
+{
+    ArrayFill fill = ArrayFill::Default; ///< How.
+    /// ArrayFill::Bytes's bytes, as many as the elements take (length times their storage size); they never
+    /// lie in the GC heap, which an allocation may move.
+    std::span<std::byte const> bytes {};
+};
+
 /// The store: every function, table, memory, global and module instance, addressed by index.
 ///
 /// Instances are never removed, and adding one never moves the others, so a reference to an
@@ -702,6 +720,41 @@ class Store
     /// @return Nothing once it completed, or skipped under a host function, or found no room to copy into
     ///         (nothing moved); Interrupted when a poll stopped it, with nothing reclaimed.
     [[nodiscard]] std::expected<void, Trap> collect(garbagecollection::CollectionCause cause);
+
+    /// How many collections ran to completion in the store's life, a resumed one counted once, when it
+    /// completes: a stopped, a skipped or a refused one (no room to copy into) is not. What an embedder or a
+    /// test reads to know a collection ran, as a small one does not poll (PollSite::Collection).
+    /// @return Their count.
+    [[nodiscard]] uint64_t completedCollections() const noexcept { return _completedCollections; }
+
+    /// Allocates a struct of @p type in the GC heap (D4, D5): polls at PollSite::Allocation, charging a step
+    /// per AllocationStepBytes of its size, meets a safepoint, and collects when the trigger is due or the
+    /// heap has no room to grow into. No collection runs under a host function (P3) until Task 13.
+    ///
+    /// Precondition (checked): no collection is paused; @p type names a struct type of the store, and
+    /// @p fields holds one value per field, of its storage type's value kind.
+    /// @param type The struct type's TypeId.
+    /// @param fields Its field values, in order: a span the caller owns, rooted and rewritten in place while
+    ///               the allocation collects, never a view over a registered source's cells (D18).
+    /// @return The new struct; or AllocationLimitExceeded when the heap holds no room for it within
+    ///         maxGcHeapBytes, or the trap of a poll (Interrupted, StepLimitExceeded).
+    [[nodiscard]] std::expected<Ref, Trap> allocateStruct(TypeId type, std::span<Value> fields);
+
+    /// Allocates an array of @p type and @p length elements in the GC heap, as allocateStruct() does a
+    /// struct.
+    ///
+    /// Precondition (checked): no collection is paused; @p type names an array type of the store; @p pending
+    /// holds one value for ArrayFill::Repeat, @p length for ArrayFill::Each, none otherwise, and @p init's
+    /// bytes are the elements' exactly for ArrayFill::Bytes.
+    /// @param type The array type's TypeId.
+    /// @param length Its element count.
+    /// @param init How its elements are filled.
+    /// @param pending The values @p init reads, rooted and rewritten in place as allocateStruct()'s fields.
+    /// @return The new array; or AllocationLimitExceeded, or the trap of a poll.
+    [[nodiscard]] std::expected<Ref, Trap> allocateArray(TypeId type,
+                                                         uint32_t length,
+                                                         ArrayInit const& init,
+                                                         std::span<Value> pending);
 
     /// The root sources registered with the store (RootCategory::Registrations): each invocation of every
     /// engine registers its stacks here (garbagecollection::RootSourceRegistration) for as long as it runs.
@@ -1133,6 +1186,23 @@ class Store
                                                         std::span<Value> pending,
                                                         uint64_t pendingBytes);
 
+    /// Counts a completed collection of @p cause, and tells the trigger (D5).
+    void recordCompletedCollection(garbagecollection::CollectionCause cause) noexcept;
+
+    /// Reserves @p bytes of the GC heap for a new object (allocateStruct(), allocateArray()): polls, meets a
+    /// safepoint, then bumps; when the active half has no room, collects if the trigger is due, else grows,
+    /// and on a refused growth collects and tries once more.
+    /// @param bytes The object's size (its layout's).
+    /// @param pending The values being allocated: rooted, rewritten in place.
+    /// @return The object's offset, its bytes not yet written; or AllocationLimitExceeded, or a poll's trap.
+    [[nodiscard]] std::expected<garbagecollection::HeapOffset, Trap> reserveObject(uint64_t bytes,
+                                                                                   std::span<Value> pending);
+
+    /// Tries to place @p bytes in the active half, growing it once.
+    /// @param bytes The object's size.
+    /// @return Its offset, or nothing when the heap may not grow to hold it.
+    [[nodiscard]] std::optional<garbagecollection::HeapOffset> bumpOrGrow(uint64_t bytes);
+
     IMemoryAllocator* _allocator;
     uint64_t _requiredGuardBytes;
     IPollObserver* _pollObserver;
@@ -1150,6 +1220,11 @@ class Store
     std::unique_ptr<garbagecollection::ICollector> _collector;
     /// The root sources registered with the store (RootCategory::Registrations): the executors' invocations.
     garbagecollection::RootSourceList _rootSources;
+    uint64_t _completedCollections = 0; ///< The collections that ran to completion (completedCollections()).
+    /// When a real collection is due (D5): bytes allocated since the last, against the live bytes it left.
+    garbagecollection::CollectionTrigger _trigger { garbagecollection::GcTriggerMinimumBytes };
+    /// The cause of the collection paused, if one is: what its completion records with the trigger.
+    garbagecollection::CollectionCause _pausedCause = garbagecollection::CollectionCause::HeapFull;
     GrowthRecord _growthRecord;         ///< The current refusal scope's first refused grow per kind.
     uint64_t _exceptionValues = 0;      ///< The payload values of every exception held.
     uint64_t _memoryBytes = 0;          ///< The bytes of every memory, charged against maxMemoryBytes.

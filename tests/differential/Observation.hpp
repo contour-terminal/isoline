@@ -164,6 +164,8 @@ struct Observation
     uint64_t steps = 0;
     /// The polls of each site during the call, by PollSite; all zero in an unobserved run.
     std::array<uint64_t, std::to_underlying(runtime::LastPollSite) + 1> polls {};
+    /// The collections the call completed (Store::completedCollections()): a small one polls nowhere.
+    uint64_t collections = 0;
     /// A digest of each memory of the instance (memoryDigest()), by memory index: its bytes and size.
     std::vector<uint64_t> memoryHashes;
     /// Each global of the instance, by global index.

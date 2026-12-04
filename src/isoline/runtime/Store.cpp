@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <limits>
 #include <map>
@@ -16,6 +17,7 @@
 #include <ranges>
 #include <span>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/binary/TypeCanon.hpp>
@@ -23,7 +25,9 @@
 #include <isoline/garbagecollection/CollectionPoll.hpp>
 #include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/garbagecollection/Heap.hpp>
+#include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/garbagecollection/Roots.hpp>
+#include <isoline/garbagecollection/StorageTypes.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/runtime/Abrupt.hpp>
@@ -34,6 +38,7 @@
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/ValueCheck.hpp>
+#include <isoline/runtime/ValueWords.hpp>
 #include <isoline/validate/Subtyping.hpp>
 
 namespace isoline::runtime
@@ -912,7 +917,18 @@ std::expected<void, Trap> Store::collectWith(garbagecollection::CollectionCause 
     auto collection = Collection { *this, pending, pendingBytes };
     // A collection starts with no exception reached; a resumed one keeps what its earlier slices reached.
     _exceptionMarks.assign(_exceptions.size(), 0);
-    return collection.outcome(_collector->collect(cause, collection.context()));
+    auto const collected = _collector->collect(cause, collection.context());
+    if (collected)
+        recordCompletedCollection(cause);
+    else if (_collector->isPaused())
+        _pausedCause = cause;
+    return collection.outcome(collected);
+}
+
+void Store::recordCompletedCollection(garbagecollection::CollectionCause cause) noexcept
+{
+    ++_completedCollections;
+    _trigger.recordCollection(cause, _heap.usedBytes());
 }
 
 std::expected<void, Trap> Store::completePausedCollection(garbagecollection::PollMode mode)
@@ -921,7 +937,10 @@ std::expected<void, Trap> Store::completePausedCollection(garbagecollection::Pol
         return {};
     requireUnobserved();
     auto collection = Collection { *this, {}, 0 };
-    return collection.outcome(_collector->resume(collection.context(), mode));
+    auto const resumed = _collector->resume(collection.context(), mode);
+    if (resumed)
+        recordCompletedCollection(_pausedCause);
+    return collection.outcome(resumed);
 }
 
 std::expected<void, Trap> Store::stressSafepoint(std::span<Value> pending)
@@ -937,6 +956,152 @@ std::expected<void, Trap> Store::collect(garbagecollection::CollectionCause caus
     if (_hostCalls != 0)
         return {};
     return collectWith(cause, {}, 0);
+}
+
+namespace
+{
+    /// Writes @p value into the field or element at @p at, stored as @p kind (D3): a packed kind keeps the
+    /// i32's low bits, a reference its one-word form.
+    void writeStored(std::byte* at, garbagecollection::StorageKind kind, Value const& value) noexcept
+    {
+        using garbagecollection::StorageKind;
+        auto const write = [at](auto const bits) noexcept {
+            std::memcpy(at, &bits, sizeof(bits));
+        };
+        switch (kind)
+        {
+            case StorageKind::I8: write(static_cast<uint8_t>(std::get<I32>(value).bits)); return;
+            case StorageKind::I16: write(static_cast<uint16_t>(std::get<I32>(value).bits)); return;
+            case StorageKind::I32: write(std::get<I32>(value).bits); return;
+            case StorageKind::I64: write(std::get<I64>(value).bits); return;
+            case StorageKind::F32: write(std::get<F32>(value).bits); return;
+            case StorageKind::F64: write(std::get<F64>(value).bits); return;
+            case StorageKind::V128: write(std::get<V128>(value).lanes); return;
+            case StorageKind::Ref: write(referenceWord(std::get<Ref>(value))); return;
+        }
+    }
+} // namespace
+
+std::optional<garbagecollection::HeapOffset> Store::bumpOrGrow(uint64_t bytes)
+{
+    if (auto const offset = _heap.tryBump(bytes))
+        return offset;
+    if (!_heap.grow(bytes))
+        return std::nullopt;
+    return _heap.tryBump(bytes);
+}
+
+std::expected<garbagecollection::HeapOffset, Trap> Store::reserveObject(uint64_t bytes,
+                                                                        std::span<Value> pending)
+{
+    requireUnobserved();
+    Require(!isCollectionPaused());
+    // Outside an invocation (a host's allocation) there is no budget to poll against, as at a collection.
+    if (_invocationDepth != 0 || isInvocationHeld())
+    {
+        if (auto const polled = poll(PollSite::Allocation, bytes); !polled)
+            return std::unexpected { polled.error() };
+    }
+    if (auto const stressed = stressSafepoint(pending); !stressed)
+        return std::unexpected { stressed.error() };
+    // The trigger is read before the bump, so that a stress run, whose collections empty the heap of
+    // garbage, meets the real collections a plain run does (D5).
+    if (_trigger.isDue() && _hostCalls == 0)
+    {
+        if (auto const collected = collectWith(garbagecollection::CollectionCause::HeapFull, pending, bytes);
+            !collected)
+            return std::unexpected { collected.error() };
+    }
+    auto offset = bumpOrGrow(bytes);
+    if (!offset && _hostCalls == 0)
+    {
+        if (auto const collected = collectWith(garbagecollection::CollectionCause::HeapFull, pending, bytes);
+            !collected)
+            return std::unexpected { collected.error() };
+        offset = bumpOrGrow(bytes);
+    }
+    if (!offset)
+        return std::unexpected { Trap { TrapCode::AllocationLimitExceeded } };
+    _trigger.recordAllocation(bytes);
+    return *offset;
+}
+
+std::expected<Ref, Trap> Store::allocateStruct(TypeId type, std::span<Value> fields)
+{
+    Require(type < _types.size());
+    auto const* const structType = std::get_if<binary::StructType>(&_types[type]->composite);
+    Require(structType != nullptr && fields.size() == structType->fields.size());
+    auto const& layout = *_layouts[type];
+    auto const offset = reserveObject(layout.fixedBytes, fields);
+    if (!offset)
+        return std::unexpected { offset.error() };
+    auto* const object = _heap.at(*offset);
+    std::memset(object, 0, layout.fixedBytes);
+    std::memcpy(object + garbagecollection::ObjectTypeIdOffset, &type, sizeof(type));
+    for (auto const [index, field]: core::views::enumerate(structType->fields))
+        writeStored(object + layout.fieldOffsets[index],
+                    garbagecollection::storageKindOf(field.storage),
+                    fields[index]);
+    return Ref { .kind = RefKind::Struct,
+                 .heap = { .kind = binary::AbstractHeapType::Struct },
+                 .address = *offset };
+}
+
+std::expected<Ref, Trap> Store::allocateArray(TypeId type,
+                                              uint32_t length,
+                                              ArrayInit const& init,
+                                              std::span<Value> pending)
+{
+    Require(type < _types.size());
+    auto const* const arrayType = std::get_if<binary::ArrayType>(&_types[type]->composite);
+    Require(arrayType != nullptr);
+    auto const& layout = *_layouts[type];
+    auto const elementBytes = uint64_t { layout.elementBytes } * length;
+    switch (init.fill)
+    {
+        case ArrayFill::Default: Require(pending.empty()); break;
+        case ArrayFill::Repeat: Require(pending.size() == 1); break;
+        case ArrayFill::Each: Require(pending.size() == length); break;
+        case ArrayFill::Bytes: Require(pending.empty() && init.bytes.size() == elementBytes); break;
+    }
+    auto const bytes = garbagecollection::arrayBytes(layout, length);
+    auto const offset = reserveObject(bytes, pending);
+    if (!offset)
+        return std::unexpected { offset.error() };
+    auto* const object = _heap.at(*offset);
+    std::memset(object, 0, static_cast<std::size_t>(bytes));
+    std::memcpy(object + garbagecollection::ObjectTypeIdOffset, &type, sizeof(type));
+    std::memcpy(object + garbagecollection::ArrayLengthOffset, &length, sizeof(length));
+    auto* const elements = object + layout.fixedBytes;
+    auto const kind = layout.elementKind;
+    switch (init.fill)
+    {
+        case ArrayFill::Default: {
+            // Zero is every numeric default; a reference's null has a word of its own.
+            if (kind != garbagecollection::StorageKind::Ref)
+                break;
+            auto const null =
+                defaultValue(binary::unpackedType(arrayType->element.storage), StoreKinds { this });
+            for (auto const index: std::views::iota(uint32_t { 0 }, length))
+                writeStored(elements + (uint64_t { index } * layout.elementBytes), kind, null);
+            break;
+        }
+        case ArrayFill::Repeat:
+            for (auto const index: std::views::iota(uint32_t { 0 }, length))
+                writeStored(elements + (uint64_t { index } * layout.elementBytes), kind, pending.front());
+            break;
+        case ArrayFill::Each:
+            for (auto const index: std::views::iota(uint32_t { 0 }, length))
+                writeStored(elements + (uint64_t { index } * layout.elementBytes), kind, pending[index]);
+            break;
+        case ArrayFill::Bytes:
+            if (!init.bytes.empty())
+                std::memcpy(elements, init.bytes.data(), init.bytes.size());
+            break;
+    }
+    return Ref { .kind = RefKind::Array,
+                 .heap = { .kind = binary::AbstractHeapType::Array },
+                 .address = *offset };
 }
 
 uint32_t Store::addModuleInstance(ModuleInstance instance)

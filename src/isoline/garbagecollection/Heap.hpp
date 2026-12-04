@@ -166,7 +166,12 @@ class Heap
     /// The byte of @p offset, in either half.
     ///
     /// Precondition (checked): @p offset lies in a region its half holds.
-    [[nodiscard]] std::byte* at(HeapOffset offset) noexcept;
+    [[nodiscard]] std::byte* at(HeapOffset offset) noexcept { return locate(offset); }
+
+    /// The byte of @p offset, in either half, read only.
+    ///
+    /// Precondition (checked): @p offset lies in a region its half holds.
+    [[nodiscard]] std::byte const* at(HeapOffset offset) const noexcept { return locate(offset); }
 
     /// Whether the heap is between collections or in one.
     [[nodiscard]] HeapPhase phase() const noexcept { return _phase; }
@@ -198,6 +203,9 @@ class Heap
 
     IHeapMemory* _memory;
     uint64_t _maxBytes;
+    /// The byte of @p offset, at(): the regions' bytes are the heap's whatever its constness.
+    [[nodiscard]] std::byte* locate(HeapOffset offset) const noexcept;
+
     std::array<std::span<std::byte>, 2> _regions {}; ///< Each half's region, by HeapHalf; empty when none.
     HeapHalf _active = HeapHalf::A;
     HeapPhase _phase = HeapPhase::Allocating;

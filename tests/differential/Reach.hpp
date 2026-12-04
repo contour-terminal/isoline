@@ -24,7 +24,7 @@ struct Reach
     uint64_t hostFailures = 0;     ///< The calls a host failure ended.
     uint64_t bulkGranules = 0;     ///< The BulkGranule polls.
     uint64_t unwinds = 0;          ///< The Unwind polls.
-    uint64_t collections = 0;      ///< The Collection polls.
+    uint64_t collections = 0;      ///< The collections completed.
     uint64_t reentries = 0;        ///< The host's re-entries into the guest.
     uint64_t nestingExhausted = 0; ///< The re-entries refused at the store's nested-invocation limit.
     uint64_t hostWrites = 0;       ///< The host's writes into the caller's memory.

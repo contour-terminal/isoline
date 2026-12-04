@@ -33,7 +33,7 @@ code, the compiled engine in the lane's mode (`compiled.deterministic`, `compile
 observables exactly, in this order (`ObservationFields`, `tests/differential/README.md`):
 
 - `thrown`, the exception the call threw, and `outcome`, its results or trap (NaN bits compared);
-- `steps`, the steps charged, and `polls`, the polls of each site;
+- `steps`, the steps charged, `polls`, the polls of each site, and `collections`, the collections completed;
 - `memoryHashes`, a digest of every memory, then `globals` and `tables`;
 - `growth`, the refused grows, and then the live exceptions, dropped segments, the stack values still
   charged, and the calls into the recording host.
