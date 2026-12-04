@@ -124,7 +124,6 @@ jobs:
           TIDY: ${{ needs.linux-clang-tidy.result }}
         run: test "$SHARDS" = success && test "$TIDY" = success
 
-  # Sharded as the ASan job is: the unit label under TSan takes over an hour and a half serially.
   # Intel CET shadow stacks (P7 Task 6), probe first, then require: every target marked (clang-cet,
   # ISOLINE_SHADOW_STACK), every test run with glibc asked for the shadow stack. platform.shadowStackEnforceable
   # says whether this runner can enforce one (processor, kernel, glibc); where it can, platform.shadowStackEnforced
@@ -166,14 +165,19 @@ jobs:
       - name: Test, every process on a shadow stack where the runner enforces one
         run: ctest --preset clang-cet --output-on-failure
 
+  # The unit suite under TSan, in shards by measured cost as the ASan ones are (scripts/ctest-shards.py over
+  # scripts/tsan-test-times.txt). ctest -I's every other entry left shard 1 at 83 minutes on a quiet day and
+  # past the 120-minute cap under load (2026-12-03). The table holds 164 minutes of tests, measured on that
+  # loaded day; four shards by it take about 41 minutes of tests each, beside a build of up to 40. When one
+  # nears the cap, regenerate the table, then add a shard.
   linux-clang-tsan:
-    name: Linux Clang (TSan, shard ${{ matrix.shard }}/2)
+    name: Linux Clang (TSan, shard ${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
@@ -191,22 +195,42 @@ jobs:
           -DISOLINE_FETCH_DEPS=ON
       - name: Build
         run: cmake --build --preset clang-tsan
+      - name: Pick the shard's tests
+        # The list's path is absolute: with --preset, ctest reads a relative one against the build tree.
+        run: |
+          ctest --preset clang-tsan -L unit --show-only=json-v1 > out/clang-tsan/tests.json
+          python3 -I scripts/ctest-shards.py shard --tests out/clang-tsan/tests.json \
+            --times scripts/tsan-test-times.txt \
+            --shard ${{ matrix.shard }} --shards ${{ strategy.job-total }} > "$SHARD_TESTS"
+          test -s "$SHARD_TESTS"
+        env:
+          SHARD_TESTS: ${{ github.workspace }}/out/clang-tsan/shard-tests.txt
       - name: Test
         id: test
         # TSan's shadow mapping cannot take the runner kernel's full mmap randomisation.
         run: |
           sudo sysctl vm.mmap_rnd_bits=28
-          ctest --preset clang-tsan -L unit -I ${{ matrix.shard }},,2 --output-on-failure
+          ctest --preset clang-tsan --tests-from-file "$SHARD_TESTS" --output-on-failure --no-tests=error
+        env:
+          SHARD_TESTS: ${{ github.workspace }}/out/clang-tsan/shard-tests.txt
 
+  # gcc-debug runs the whole suite in shards by measured cost (scripts/ctest-shards.py over
+  # scripts/gcc-debug-test-times.txt, 57 minutes of tests serially in PR #47's run); unsharded, it reached the
+  # 120-minute cap under load (2026-12-03). Three shards take about 19 minutes of tests each. gcc-release runs
+  # in one job. When a shard nears the cap, regenerate the table, then add a shard.
   linux-gcc:
-    name: Linux GCC (${{ matrix.preset }})
+    name: Linux GCC (${{ matrix.preset }}${{ matrix.shards > 1 && format(', shard {0}/{1}', matrix.shard, matrix.shards) || '' }})
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         # Release too: its optimizer raises warnings, -Wmaybe-uninitialized among them, Debug does not.
-        preset: [gcc-debug, gcc-release]
+        include:
+          - { preset: gcc-debug, shard: 1, shards: 3 }
+          - { preset: gcc-debug, shard: 2, shards: 3 }
+          - { preset: gcc-debug, shard: 3, shards: 3 }
+          - { preset: gcc-release, shard: 1, shards: 1 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install GCC ${{ env.GCC_VERSION }} and Ninja
@@ -223,8 +247,21 @@ jobs:
           -DISOLINE_FETCH_DEPS=ON
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
+      - name: Pick the shard's tests
+        if: matrix.shards > 1
+        # The list's path is absolute: with --preset, ctest reads a relative one against the build tree.
+        run: |
+          ctest --preset ${{ matrix.preset }} --show-only=json-v1 > "$RUNNER_TEMP/tests.json"
+          python3 -I scripts/ctest-shards.py shard --tests "$RUNNER_TEMP/tests.json" \
+            --times scripts/${{ matrix.preset }}-test-times.txt \
+            --shard ${{ matrix.shard }} --shards ${{ matrix.shards }} > "$RUNNER_TEMP/shard-tests.txt"
+          test -s "$RUNNER_TEMP/shard-tests.txt"
       - name: Test
+        if: matrix.shards == 1
         run: ctest --preset ${{ matrix.preset }} --output-on-failure
+      - name: Test the shard
+        if: matrix.shards > 1
+        run: ctest --preset ${{ matrix.preset }} --tests-from-file "$RUNNER_TEMP/shard-tests.txt" --output-on-failure --no-tests=error
 
   linux-gcc-cxx26:
     name: Linux GCC ${{ matrix.compilerVersion }} (${{ matrix.preset }}, C++26 reflection and contracts)
