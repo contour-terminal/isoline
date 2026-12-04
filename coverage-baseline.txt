@@ -912,10 +912,12 @@ exclude src/isoline/api/Engine.cpp prepare-out-of-memory std::bad_alloc while pr
 # Raised with P21 Task 9 (the reference interpreter runs threads), now that a module with a shared memory validates:
 # runtime/Instantiate.cpp, lines 97.71 to 100.00 and branches 91.39 to 92.05, Task 7's shared-data-segment lines covered
 # by the threads spec suite; reference/ReferenceInterpreter.cpp, 98.64 to 98.89 and 94.18 to 94.61. reference/Atomics.cpp
-# and runtime/AtomicTrapOrder.hpp entered with Task 9. Atomics.cpp's uncovered line is the exhaustive-switch marker; its
-# uncovered branches are that switch's no-case side and the overflow side of the bounds check's short circuit, which
-# ReferenceAtomics.memory64EffectiveAddressWraps takes (llvm-cov shows it of isoline_test alone) but the merged report of
-# every test binary drops, as it does for 6462 functions whose instantiations differ between binaries.
+# and runtime/AtomicTrapOrder.hpp entered with Task 9. Atomics.cpp's uncovered line is the exhaustive-switch marker, and
+# its uncovered branch that switch's no-case side (isoline_test alone and the merged report agree). Its branches were
+# raised from 95.45 to 97.72 with Task 9's fix round: ReferenceAtomics.addressPastTheEndTraps takes the bounds check's
+# effective-past-the-end side, which no test reached before; the overflow side was already taken, by
+# ReferenceAtomics.memory64EffectiveAddressWraps. runtime/Segment.hpp rose to 98.97 and 100.00 with
+# Segment.copySharedBytesOverlapping; cli/Verbs.cpp's lines rose to 97.30, as the fix round's run measured.
 #
 exclude src/isoline/c/Error.cpp immortal-error-lifetime the immortal error's holder: constinit, so its constructor runs at compile time, and its destructor, which destroys nothing, runs at exit after the profile is written
 exclude src/isoline/cli/EngineChoice.cpp exhaustive-switch describe()'s fall-through after a switch whose every case returns; -Wswitch makes a new FaultHandlerError without a case a build error
