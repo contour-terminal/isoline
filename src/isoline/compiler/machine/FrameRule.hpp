@@ -76,13 +76,17 @@ struct FrameRule
 {
     uint32_t bytesPerStackValue = 0; ///< The most frame bytes per Wasm stack value a function charges.
     uint32_t frameOverhead = 0;      ///< The frame bytes every function may take beyond those.
+    /// The most bytes any frame may take, whatever its stack values: what the target's code and unwind
+    /// records can describe (arm64: Windows' alloc_l, 2^24 − 1 units of 16 bytes); unbounded by default.
+    uint64_t largestFrameBytes = std::numeric_limits<uint64_t>::max();
 
     /// Whether both rules bound frames alike.
     [[nodiscard]] constexpr bool operator==(FrameRule const&) const noexcept = default;
 };
 
 /// The most bytes a frame of @p frameCost stack values may take under @p rule:
-/// bytesPerStackValue × frameCost + frameOverhead, saturated at the largest uint64_t.
+/// bytesPerStackValue × frameCost + frameOverhead, saturated at the largest uint64_t, and at most
+/// largestFrameBytes.
 /// @param rule The target's rule.
 /// @param frameCost The Wasm stack values the function charges.
 /// @return The bound.
@@ -90,8 +94,8 @@ struct FrameRule
 {
     constexpr auto Largest = std::numeric_limits<uint64_t>::max();
     if (rule.bytesPerStackValue != 0 && frameCost > (Largest - rule.frameOverhead) / rule.bytesPerStackValue)
-        return Largest;
-    return (rule.bytesPerStackValue * frameCost) + rule.frameOverhead;
+        return rule.largestFrameBytes;
+    return std::min((rule.bytesPerStackValue * frameCost) + rule.frameOverhead, rule.largestFrameBytes);
 }
 
 /// A target's stack rule: the stack pointer's alignment every call leaves with, and what a call pushes.

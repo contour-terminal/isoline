@@ -637,8 +637,12 @@ static_assert(MaximumStubIntegerArguments == IntegerArguments.size()
 
 /// arm64's frame rule (P6 Decision "Frame rule {32, 256}"): per Wasm stack value at most 8 B of spill, 8 B
 /// of outgoing argument, 8 B of result area and 8 B of slack; 256 B for the frame record x29/x30 (16),
-/// x19–x26 (64), d8–d15 (64), the context values (24) and alignment, at most 168 + 15.
-inline constexpr auto FrameRuleRow = machine::FrameRule { .bytesPerStackValue = 32, .frameOverhead = 256 };
+/// x19–x26 (64), d8–d15 (64), the context values (24) and alignment, at most 168 + 15. No frame past
+/// 256 MiB − 16: the most Windows' alloc_l describes (2^24 − 1 units of 16 bytes), refused as FrameTooLarge
+/// rather than allocated without a record that unwinds it.
+inline constexpr auto FrameRuleRow = machine::FrameRule { .bytesPerStackValue = 32,
+                                                          .frameOverhead = 256,
+                                                          .largestFrameBytes = uint64_t { 0xFF'FFFF } * 16 };
 
 /// arm64's stack rule: sp 16-byte aligned, a bl that pushes nothing (the return address is in x30), a
 /// General register saved in 8 bytes and a Float one in 8 (AAPCS64 preserves the low 64 bits of v8–v15), and

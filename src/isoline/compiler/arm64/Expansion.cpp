@@ -50,6 +50,10 @@ namespace
     /// The largest offset a scaled 12-bit field reaches for a slot: 4095 words.
     constexpr auto ScaledReach = uint32_t { 4095 } * SlotBytes;
 
+    /// The first allocation past what subtractFromStackPointer()'s two sub immediates reach: 16 MiB, 12 bits
+    /// shifted by 12 and 12 more.
+    constexpr auto SubtractReach = uint64_t { 1 } << 24;
+
     /// One move of a slot's word, by its register's file and its direction: the row it is.
     struct SlotAccessRow
     {
@@ -70,21 +74,34 @@ namespace
         return *found;
     }
 
-    /// The memory operand of slot @p offset: [sp, #offset], or past the scaled reach [x16, #low] after
-    /// `add x16, sp, #high, lsl #12`.
+    /// The memory operand of slot @p offset: [sp, #offset]; past the scaled reach [x16, #low] after
+    /// `add x16, sp, #high, lsl #12`; and past 16 MiB, which that add's 12 bits shifted by 12 reach, [x16]
+    /// after the offset's halfwords in w16 (movz, movk) and `add x16, sp, w16, uxtw`.
     MachineOperand slotAddress(IAssembler& assembler, uint32_t offset)
     {
         Require(offset % SlotBytes == 0); // slots are whole words
         auto const stackPointer = RegisterName::of(physical(GeneralRegister::StackPointer));
         if (offset <= ScaledReach)
             return MemoryOperand { .base = stackPointer, .displacement = offset };
+        auto const address = RegisterName::of(physical(AddressScratch));
         auto const high = offset >> 12;
-        Require(high <= 0xFFF); // a frame within the frame rule is far below 16 MiB
-        auto const add = std::to_array(
-            { reg(AddressScratch), reg(GeneralRegister::StackPointer), immediate(high), immediate(1) });
-        assembler.emit(Mnemonic::AddImmediateX, add);
-        return MemoryOperand { .base = RegisterName::of(physical(AddressScratch)),
-                               .displacement = offset & 0xFFF };
+        if (high <= 0xFFF)
+        {
+            auto const add = std::to_array(
+                { reg(AddressScratch), reg(GeneralRegister::StackPointer), immediate(high), immediate(1) });
+            assembler.emit(Mnemonic::AddImmediateX, add);
+            return MemoryOperand { .base = address, .displacement = offset & 0xFFF };
+        }
+        auto const low = std::to_array({ reg(AddressScratch), immediate(offset & 0xFFFF), immediate(0) });
+        assembler.emit(Mnemonic::MovzW, low);
+        auto const upper = std::to_array({ reg(AddressScratch), immediate(offset >> 16), immediate(1) });
+        assembler.emit(Mnemonic::MovkW, upper);
+        auto const add = std::to_array({ reg(AddressScratch),
+                                         reg(GeneralRegister::StackPointer),
+                                         reg(AddressScratch),
+                                         immediate(UnsignedExtendWord) });
+        assembler.emit(Mnemonic::AddExtendedX, add);
+        return MemoryOperand { .base = address };
     }
 
     /// The register operand of register location @p location.
@@ -130,11 +147,11 @@ namespace
         assembler.emit(Mnemonic::SubImmediateX, operands);
     }
 
-    /// sp moved down by @p bytes (a multiple of 16 below 16 MiB, which a frame within the frame rule is):
-    /// the multiple of 4096, then the rest, each one sub, recorded as @p recording asks.
+    /// sp moved down by @p bytes (a multiple of 16 below SubtractReach): the multiple of 4096, then the rest,
+    /// each one sub, recorded as @p recording asks.
     void subtractFromStackPointer(IAssembler& assembler, uint64_t bytes, UnwindRecording recording)
     {
-        Require(bytes < (uint64_t { 1 } << 24));
+        Require(bytes < SubtractReach);
         for (auto const part: { bytes & ~uint64_t { 0xFFF }, bytes & uint64_t { 0xFFF } })
         {
             if (part == 0)
@@ -644,7 +661,22 @@ void allocateStack(IAssembler& assembler,
             std::to_array({ immediate(1), MachineOperand { machine::LabelOperand {} } }); // b.ne
         assembler.branchTo(Mnemonic::BCond, loop, probe);
     }
-    subtractFromStackPointer(assembler, bytes, recording);
+    if (bytes < SubtractReach)
+    {
+        subtractFromStackPointer(assembler, bytes, recording);
+        return;
+    }
+    // Past what two sub immediates reach, so probed: the loop left x16 at the last page it touched. The rest
+    // goes below it, and sp moves there at once, the one instruction the record names (alloc_l on Windows,
+    // which the frame rule's largest frame keeps within reach).
+    Require(bytes <= UINT32_MAX);
+    if (auto const rest = bytes % ProbePageBytes; rest != 0)
+        subtractImmediate(assembler, AddressScratch, AddressScratch, rest);
+    auto const move = std::to_array(
+        { reg(GeneralRegister::StackPointer), reg(AddressScratch), immediate(0), immediate(0) });
+    assembler.emit(Mnemonic::AddImmediateX, move);
+    if (recording == UnwindRecording::Recorded)
+        assembler.recordUnwind(UnwindOperation::AllocateStack, 0, static_cast<uint32_t>(bytes));
 }
 
 namespace

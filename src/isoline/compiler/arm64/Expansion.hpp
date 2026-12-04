@@ -178,6 +178,9 @@ class BufferAssembler final: public IAssembler
 /// skipped (P5's row, arm64's spelling).
 inline constexpr auto ProbePageBytes = uint64_t { 4096 };
 
+/// The option field of an extended-register operand that zero-extends a W register: uxtw.
+inline constexpr auto UnsignedExtendWord = int64_t { 0b010 };
+
 /// How a relaxable branch's inverse is formed.
 enum class Inversion : uint8_t
 {

@@ -99,7 +99,7 @@ namespace
     /// raised limits a slot is reached through its address (stackAt()).
     constexpr auto OutgoingReach = uint64_t { 4095 } * 8;
 
-    /// The furthest emitStackAddress() reaches from sp: two add immediates, the high one shifted by 12.
+    /// The furthest emitStackAddress() reaches from sp by two add immediates, the high one shifted by 12.
     constexpr auto StackAddressReach = (uint64_t { 1 } << 24) - 1;
 
     /// The operand of physical register @p reg in @p role.
@@ -1656,13 +1656,28 @@ namespace
             return _writer.at(address);
         }
 
-        /// @p reg = sp + @p offset: the high part's add shifted by 12 when there is one, then the low part's.
+        /// @p reg = sp + @p offset: the high part's add shifted by 12 when there is one, then the low part's;
+        /// past StackAddressReach, sp copied and the offset added as a constant.
         void emitStackAddress(VirtualRegister reg, uint64_t offset)
         {
-            Require(offset <= StackAddressReach);
             auto const high = offset >> 12;
             auto const stackPointer =
                 physicalOperand(physical(GeneralRegister::StackPointer), machine::OperandRole::Use);
+            if (offset > StackAddressReach)
+            // uncovered-begin(outgoing-past-16-mib)
+            {
+                auto const base = _writer.create(RegisterClass::General);
+                _writer.emit(Mnemonic::AddImmediateX,
+                             { _writer.def(base), stackPointer, immediate(0), immediate(0) });
+                auto const constant = _writer.create(RegisterClass::General);
+                _writer.emit(Pseudo::MoveConstant,
+                             { _writer.def(constant),
+                               immediate(static_cast<int64_t>(offset)),
+                               immediate(std::to_underlying(OperandWidth::X64)) });
+                _writer.emit(Mnemonic::AddX, { _writer.def(reg), _writer.use(base), _writer.use(constant) });
+                return;
+            }
+            // uncovered-end(outgoing-past-16-mib)
             if (high == 0)
             {
                 _writer.emit(Mnemonic::AddImmediateX,

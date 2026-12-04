@@ -643,9 +643,6 @@ struct CheckedTruncation
                                                        CheckedTruncation const& truncation,
                                                        machine::VirtualRegister value);
 
-/// The option field of an extended-register operand that zero-extends a W register: uxtw.
-inline constexpr auto UnsignedExtendWord = int64_t { 0b010 };
-
 /// An integer division or remainder: arm64's sdiv and udiv trap on nothing, so the sequence checks.
 struct Division
 {

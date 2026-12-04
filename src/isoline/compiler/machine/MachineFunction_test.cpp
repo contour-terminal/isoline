@@ -166,6 +166,19 @@ TEST_CASE("MachineFunction.frameRuleBoundsTheFrame")
     CHECK(checkFrameSize(Rule, Largest / 16, Largest).has_value());
     // A tight test-only rule, {1, 0}, refuses any frame beyond one byte per value.
     CHECK_FALSE(checkFrameSize(FrameRule { .bytesPerStackValue = 1, .frameOverhead = 0 }, 8, 9).has_value());
+
+    // A largest frame bounds every cost, the saturated one too: arm64's, 256 MiB − 16, what alloc_l
+    // describes.
+    constexpr auto Capped =
+        FrameRule { .bytesPerStackValue = 32, .frameOverhead = 256, .largestFrameBytes = 4096 };
+    STATIC_CHECK(maximumFrameBytes(Capped, 120) == 4096);
+    STATIC_CHECK(maximumFrameBytes(Capped, 100) == 3456);
+    STATIC_CHECK(maximumFrameBytes(Capped, Largest / 16) == 4096);
+    CHECK(checkFrameSize(Capped, Largest / 16, 4096).has_value());
+    auto const capped = checkFrameSize(Capped, Largest / 16, 4112);
+    REQUIRE_FALSE(capped.has_value());
+    CHECK(capped.error().code == CompileErrorCode::FrameTooLarge);
+    CHECK(capped.error().limit == 4096);
 }
 
 TEST_CASE("MachineFunction.framesKeepTheStackAtEveryCall")

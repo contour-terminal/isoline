@@ -83,6 +83,7 @@ struct Disassembly
 {
     std::vector<uint32_t> words;
     std::vector<std::optional<Mnemonic>> rows;
+    std::vector<isoline::compiler::UnwindRecord> unwind {}; ///< The unwind records, where the code had any.
 
     /// The positions of every word of @p mnemonic.
     [[nodiscard]] std::vector<std::size_t> positionsOf(Mnemonic mnemonic) const
@@ -814,14 +815,15 @@ namespace
 
 /// The function of `(func (param i32) (result i32) (local.get 0))` selected for @p options, allocated for
 /// a frame cost of @p cost, its frame made @p frameBytes where given, and encoded.
-[[nodiscard]] Disassembly encodedOf(isoline::compiler::arm64::testing::SelectionOptions options,
-                                    uint64_t cost,
-                                    std::optional<uint64_t> frameBytes)
+[[nodiscard]] Disassembly encodedOf(
+    isoline::compiler::arm64::testing::SelectionOptions options,
+    uint64_t cost,
+    std::optional<uint64_t> frameBytes,
+    std::string_view wat = "(module (func (param i32) (result i32) (local.get 0)))")
 {
     options.translation.mode = Deterministic;
-    auto selected = isoline::compiler::arm64::testing::selectOf(
-        isoline::compiler::arm64::testing::bytesOf("(module (func (param i32) (result i32) (local.get 0)))"),
-        options);
+    auto selected =
+        isoline::compiler::arm64::testing::selectOf(isoline::compiler::arm64::testing::bytesOf(wat), options);
     auto const target = isoline::compiler::arm64::testing::targetOf(
         isoline::compiler::arm64::testing::descriptionOf(isoline::compiler::machine::CpuFeatures {}));
     auto const allocator =
@@ -849,13 +851,18 @@ namespace
                         buffer,
                         isoline::compiler::arm64::testing::neverInterrupted)
                 .has_value());
-    return disassembled(std::as_bytes(buffer.bytes()));
+    auto encoded = disassembled(std::as_bytes(buffer.bytes()));
+    encoded.unwind.assign(buffer.unwindRecords().begin(), buffer.unwindRecords().end());
+    return encoded;
 }
 
 /// The same function encoded with its charges given @p cost after translation and its frame @p frameBytes
 /// after allocation, where given: sizes no function a test can afford to compile reaches, or whose
 /// alignment the allocator decides rather than the test.
-[[nodiscard]] Disassembly encodedWithFrame(uint64_t cost, std::optional<uint64_t> frameBytes)
+[[nodiscard]] Disassembly encodedWithFrame(
+    uint64_t cost,
+    std::optional<uint64_t> frameBytes,
+    std::string_view wat = "(module (func (param i32) (result i32) (local.get 0)))")
 {
     return encodedOf(
         isoline::compiler::arm64::testing::SelectionOptions {
@@ -873,10 +880,103 @@ namespace
                 },
         },
         cost,
-        frameBytes);
+        frameBytes,
+        wat);
 }
 
 } // namespace
+
+TEST_CASE("Arm64Frame.allocatesPastTwentyFourBits")
+{
+    // A frame's body past 16 MiB is past what two sub immediates reach (12 bits, shifted by 12, and 12 more):
+    // after the probe loop, which leaves x16 at the last page it touched, the rest goes below x16 and sp
+    // moves there at once, the instruction the one AllocateStack record names (alloc_l on Windows). The body
+    // below it still takes the two subs. A caller's stack argument past 16 MiB above sp is reached through
+    // its offset in w16: movz, movk, add x16, sp, w16, uxtw. The function takes 40 i64 parameters, so that
+    // its last ones are on the stack.
+    auto parameters = std::string {};
+    for ([[maybe_unused]] auto const index: std::views::iota(0, 40))
+        parameters += " i64";
+    auto const wat = std::format("(module (func (param{}) (result i64) (local.get 39)))", parameters);
+    auto const allocationsOf = [](Disassembly const& function) {
+        auto sizes = std::vector<uint32_t> {};
+        for (auto const& record: function.unwind)
+            if (record.operation == isoline::compiler::UnwindOperation::AllocateStack)
+                sizes.push_back(record.size);
+        return sizes;
+    };
+    auto const movesOfStackPointer = [](Disassembly const& function) {
+        auto words = std::vector<uint32_t> {};
+        for (auto const mnemonic: { Mnemonic::SubImmediateX, Mnemonic::AddImmediateX })
+            for (auto const at: function.positionsOf(mnemonic))
+                if (registerAt(function.words[at], 0) == 31 && registerAt(function.words[at], 5) != 29)
+                    words.push_back(function.words[at]);
+        return words;
+    };
+
+    SECTION("the largest body two subs reach")
+    {
+        auto const function = encodedWithFrame(1, uint64_t { 1 } << 24, wat);
+        INFO(function.text());
+        auto const allocations = allocationsOf(function);
+        REQUIRE(allocations.size() == 2);
+        CHECK(allocations[0] + allocations[1] < (uint32_t { 1 } << 24));
+        CHECK(movesOfStackPointer(function).size() == 2); // sub sp, sp, #hi, lsl #12; sub sp, sp, #lo
+    }
+
+    SECTION("a body of 16 MiB and more")
+    {
+        constexpr auto FrameBytes = (uint64_t { 1 } << 24) + 16;
+        auto const function = encodedWithFrame(1, FrameBytes, wat);
+        INFO(function.text());
+        auto const allocations = allocationsOf(function);
+        REQUIRE(allocations.size() == 1);
+        CHECK(allocations[0] >= (uint32_t { 1 } << 24));
+        CHECK(allocations[0] < FrameBytes);
+        // sp moves once, by add sp, x16, #0, after the probe loop's b.ne.
+        auto const moves = movesOfStackPointer(function);
+        REQUIRE(moves.size() == 1);
+        CHECK(registerAt(moves[0], 5) == 16);
+        CHECK(((moves[0] >> 10) & 0xFFF) == 0);
+        auto const move = std::ranges::find(function.words, moves[0]);
+        auto const loop = function.positionsOf(Mnemonic::BCond);
+        CHECK(std::ranges::any_of(loop, [&](std::size_t at) {
+            return static_cast<std::ptrdiff_t>(at) < std::distance(function.words.begin(), move);
+        }));
+        // The stack argument: movz w16, movk w16, lsl #16; add x16, sp, w16, uxtw; ldr [x16].
+        auto const reach =
+            function.find(std::to_array({ Mnemonic::MovzW, Mnemonic::MovkW, Mnemonic::AddExtendedX }));
+        REQUIRE(reach.has_value());
+        auto const offset =
+            ((function.words[*reach] >> 5) & 0xFFFF) | (((function.words[*reach + 1] >> 5) & 0xFFFF) << 16);
+        CHECK(offset >= FrameBytes); // the first stack argument lies at the frame's top
+        CHECK(registerAt(function.words[*reach + 2], 0) == 16);
+        CHECK(registerAt(function.words[*reach + 2], 5) == 31);
+        CHECK(registerAt(function.words[*reach + 2], 16) == 16);
+        CHECK(((function.words[*reach + 2] >> 13) & 7) == 0b010); // uxtw
+    }
+
+    SECTION("a body past 16 MiB that is no whole number of pages")
+    {
+        // The rest below the last probed page: sub x16, x16, #rest, then add sp, x16, #0.
+        constexpr auto FrameBytes = (uint64_t { 1 } << 24) + 16 + 32;
+        auto const function = encodedWithFrame(1, FrameBytes, wat);
+        INFO(function.text());
+        auto const allocations = allocationsOf(function);
+        REQUIRE(allocations.size() == 1);
+        CHECK(allocations[0] % isoline::compiler::arm64::ProbePageBytes != 0);
+        auto const moves = movesOfStackPointer(function);
+        REQUIRE(moves.size() == 1);
+        auto const move = static_cast<std::size_t>(
+            std::distance(function.words.begin(), std::ranges::find(function.words, moves[0])));
+        REQUIRE(move > 0);
+        auto const rest = function.words[move - 1];
+        CHECK(function.rows[move - 1] == Mnemonic::SubImmediateX);
+        CHECK(registerAt(rest, 0) == 16);
+        CHECK(registerAt(rest, 5) == 16);
+        CHECK(((rest >> 10) & 0xFFF) == allocations[0] % isoline::compiler::arm64::ProbePageBytes);
+    }
+}
 
 TEST_CASE("Arm64Lowering.entryWithoutAPollHasNoSlowPath")
 {
