@@ -1,0 +1,20 @@
+# Isoline's coverage ratchet for the files only an arm64 build compiles: per file, the line and branch
+# coverage (in %) that the linux-arm64 coverage job reaches, held by scripts/coverage-check.py as
+# coverage-baseline.txt holds x86-64's. That job checks the files of its report that coverage-baseline.txt
+# does not name, and only them: every file the x86-64 ratchet holds is held there. Raise an entry with
+# `scripts/coverage-check.py <arm64-only coverage.json> coverage-baseline-arm64.txt --update`, the JSON
+# filtered as the job filters it (.github/workflows/build.yml, linux-clang-coverage).
+#
+# The entries entered with run 47235346180 (2026-12-04, P6's final review), from its arm64 coverage report.
+# One is below 100:
+# - src/isoline/execution/CpuFeatureProbeArm64.cpp, lines 85.71 (6 of 7): the sysctl reader's lambda
+#   (readSysctlFlag), which operatingSystemFeaturesOf() calls only where the system has no hardware
+#   capability words, macOS; Linux has them, so the job never calls it. Its line is counted by the
+#   features() call that starts on it, so no exclusion marks it; macOS runs it, but reports no coverage.
+src/isoline/execution/CpuFeatureProbeArm64.cpp             85.71 -
+src/isoline/execution/CpuFeatureProbeArm64Linux.cpp        100.00 100.00
+src/isoline/execution/CpuidNone.cpp                        100.00 -
+src/isoline/platform/FaultContextLinuxArm64.cpp            100.00 -
+src/isoline/platform/HardwareCapabilitiesLinuxArm64.cpp    100.00 -
+src/isoline/platform/InstructionCacheClearCacheArm64.cpp   100.00 -
+src/isoline/runtime/FloatControlArm64.cpp                  100.00 -

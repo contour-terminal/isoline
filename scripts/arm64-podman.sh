@@ -13,7 +13,9 @@
 # kept as a local image named after both (localhost/isoline-arm64-build:<hash>); the package versions it got
 # are recorded in it and printed on every run. Later runs reuse it, so they need no network once it and the
 # build's fetched dependencies exist. The tree is mounted read-only; the build is out/gcc-arm64-podman, which
-# persists between runs. Exits with ctest's status. Environment: ISOLINE_BUILD_JOBS (default: every core).
+# persists between runs. Each test runs under scripts/arm64-cross.sh's 6 GiB data cap, which is per process,
+# and ctest runs no more tests at once than the host's MemAvailable holds such caps. Exits with ctest's
+# status. Environment: ISOLINE_BUILD_JOBS (default: every core).
 
 set -eu
 
@@ -22,7 +24,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --cpu) [ $# -ge 2 ] || { echo "arm64-podman: --cpu needs a value" >&2; exit 2; }; cpu="$2"; shift 2 ;;
         --) shift; break ;;
-        -h|--help) sed -n '4,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '4,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "arm64-podman: unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -42,6 +44,11 @@ source=$(cd "$(dirname "$0")/.." && pwd)
 build="$source/out/gcc-arm64-podman"
 mkdir -p "$build"
 jobs="${ISOLINE_BUILD_JOBS:-$(nproc)}"
+# The tests' data cap, per process (ulimit -d takes KiB), and as many tests at once as the memory holds caps.
+capGiB=6
+fitting=$(awk -v cap="$capGiB" '/^MemAvailable:/ { n = int($2 / (cap * 1024 * 1024)); print (n < 1 ? 1 : n) }' /proc/meminfo)
+testJobs=$jobs
+[ "$testJobs" -le "$fitting" ] || testJobs="$fitting"
 
 # The image scripts/make-aarch64-sysroot.sh pins, so that both routes build against the same system, and the
 # packages the build needs in it.
@@ -76,4 +83,5 @@ exec podman run --rm --platform linux/arm64 --security-opt label=disable \
     "$image" sh -c "set -eu
         cd /src && cmake --preset gcc-release -B /build -DCMAKE_CXX_COMPILER=g++-14 -DISOLINE_FETCH_DEPS=ON
         cmake --build /build -j $jobs
-        ctest --test-dir /build -j $jobs -LE 'perf|differential' --output-on-failure $quoted"
+        ulimit -d $((capGiB * 1024 * 1024))
+        ctest --test-dir /build -j $testJobs -LE 'perf|differential' --output-on-failure $quoted"

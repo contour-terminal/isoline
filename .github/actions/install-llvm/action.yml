@@ -5,6 +5,9 @@ description: >
   against its SHA-256 before it runs. The apt repository it adds is trusted through apt.llvm.org's signing
   key, which is fetched and checked against its pinned fingerprint first and installed where llvm.sh looks
   for it, so llvm.sh never fetches a key of its own.
+  Every download and the install itself are tried up to three times, each attempt bounded by `timeout`:
+  apt.llvm.org has hung a job's install for an hour and more (2026-12-04), where a normal one takes 30 to 53
+  seconds. A caller bounds the whole step too (timeout-minutes: 8, the three attempts and their backoff).
 inputs:
   version:
     description: The LLVM major version.
@@ -24,7 +27,11 @@ runs:
         LLVM_SH_URL: https://raw.githubusercontent.com/opencollab/llvm-jenkins.debian.net/076c86e05ebae0ab66edeecd2f0f438ae15de0bb/llvm.sh
         LLVM_SH_SHA256: da89c676166fd38eebc669b6355c7da27eb3971437059580e86161256d603dc5
       run: |
-        wget -q -O "$RUNNER_TEMP/llvm.sh" "$LLVM_SH_URL"
+        for attempt in 1 2 3; do
+          timeout 60 wget -q -O "$RUNNER_TEMP/llvm.sh" "$LLVM_SH_URL" && break
+          if [ "$attempt" -eq 3 ]; then echo "::error::$LLVM_SH_URL: three attempts failed"; exit 1; fi
+          echo "::warning::fetching llvm.sh failed (attempt $attempt of 3); retrying"; sleep $((attempt * 10))
+        done
         echo "$LLVM_SH_SHA256  $RUNNER_TEMP/llvm.sh" | sha256sum --check --strict -
     - name: Fetch and verify apt.llvm.org's signing key
       shell: bash
@@ -35,7 +42,11 @@ runs:
         LLVM_KEY_FINGERPRINT: 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
         LLVM_KEY_PATH: /etc/apt/trusted.gpg.d/apt.llvm.org.asc
       run: |
-        wget -q -O "$RUNNER_TEMP/apt.llvm.org.asc" "$LLVM_KEY_URL"
+        for attempt in 1 2 3; do
+          timeout 60 wget -q -O "$RUNNER_TEMP/apt.llvm.org.asc" "$LLVM_KEY_URL" && break
+          if [ "$attempt" -eq 3 ]; then echo "::error::$LLVM_KEY_URL: three attempts failed"; exit 1; fi
+          echo "::warning::fetching the signing key failed (attempt $attempt of 3); retrying"; sleep $((attempt * 10))
+        done
         fingerprints=$(gpg --show-keys --with-colons "$RUNNER_TEMP/apt.llvm.org.asc" \
           | awk -F: '$1 == "pub" { primary = 1; next } $1 == "fpr" && primary { print $10; primary = 0 }')
         if [ "$fingerprints" != "$LLVM_KEY_FINGERPRINT" ]; then
@@ -48,6 +59,17 @@ runs:
       env:
         LLVM_VERSION: ${{ inputs.version }}
         PACKAGES: ${{ inputs.packages }}
+      # Each attempt is bounded at 120 seconds, about twice the slowest normal install, and an attempt cut off
+      # mid-install leaves dpkg to finish configuring what it unpacked before the next one starts.
       run: |
-        sudo bash "$RUNNER_TEMP/llvm.sh" "$LLVM_VERSION"
-        if [ -n "$PACKAGES" ]; then sudo apt-get install -qy $PACKAGES; fi
+        installLlvm() {
+          timeout --kill-after=10 120 sudo bash "$RUNNER_TEMP/llvm.sh" "$LLVM_VERSION" || return
+          if [ -n "$PACKAGES" ]; then timeout --kill-after=10 120 sudo apt-get install -qy $PACKAGES; fi
+        }
+        for attempt in 1 2 3; do
+          installLlvm && break
+          if [ "$attempt" -eq 3 ]; then echo "::error::installing LLVM $LLVM_VERSION: three attempts failed"; exit 1; fi
+          echo "::warning::installing LLVM $LLVM_VERSION failed (attempt $attempt of 3); retrying"
+          sleep $((attempt * 10))
+          sudo dpkg --configure -a || true
+        done

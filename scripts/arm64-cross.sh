@@ -14,8 +14,9 @@
 # Prints the qemu version, QEMU_CPU, ISOLINE_EXPECT_ARM64_HARDENING and the guest's AT_HWCAP and AT_HWCAP2,
 # then exits with ctest's status.
 # Programs a test starts itself run through the kernel's binfmt registration, which honours the exported
-# QEMU_CPU and QEMU_LD_PREFIX, so the script refuses to run without it. ctest runs under a 6 GiB
-# data cap.
+# QEMU_CPU and QEMU_LD_PREFIX, so the script refuses to run without it. Each test runs under a 6 GiB
+# data cap, which is per process: ctest runs no more tests at once than MemAvailable holds 6 GiB caps, so
+# that together they stay within the host's memory too.
 #
 # Environment: ISOLINE_AARCH64_SYSROOT (the sysroot, as the toolchain file reads it), ISOLINE_CONFIGURE_ARGS
 # (added to a first configure, e.g. -DPACE_SCHEDULER=...), ISOLINE_BUILD_JOBS (default: every core),
@@ -30,7 +31,7 @@ while [ $# -gt 0 ]; do
         --cpu) [ $# -ge 2 ] || { echo "arm64-cross: --cpu needs a value" >&2; exit 2; }; cpu="$2"; shift 2 ;;
         --preset) [ $# -ge 2 ] || { echo "arm64-cross: --preset needs a value" >&2; exit 2; }; preset="$2"; shift 2 ;;
         --) shift; break ;;
-        -h|--help) sed -n '4,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '4,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "arm64-cross: unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -85,6 +86,12 @@ status=0
 # The cap is on data (private writable mappings), not on the address space: a guard-page memory reserves
 # 4 GiB + 32 MiB of inaccessible pages, which qemu maps as the guest does, and a spec script holds dozens of
 # instances at once, so that any address-space cap refuses reservations no byte of which is ever written.
-prlimit --data=$((6 * 1024 * 1024 * 1024)) -- ctest --preset "$preset" -j "${ISOLINE_BUILD_JOBS:-$(nproc)}" "$@" \
+# The cap is per process, so the tests at once are bounded by the memory available for that many caps.
+capGiB=6
+fitting=$(awk -v cap="$capGiB" '/^MemAvailable:/ { n = int($2 / (cap * 1024 * 1024)); print (n < 1 ? 1 : n) }' /proc/meminfo)
+testJobs="${ISOLINE_BUILD_JOBS:-$(nproc)}"
+[ "$testJobs" -le "$fitting" ] || testJobs="$fitting"
+echo "arm64-cross: ctest -j $testJobs, each test's data capped at $capGiB GiB"
+prlimit --data=$((capGiB * 1024 * 1024 * 1024)) -- ctest --preset "$preset" -j "$testJobs" "$@" \
     || status=$?
 exit "$status"
