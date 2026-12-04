@@ -24,6 +24,7 @@ target_sources(isoline_cache
             detail/StaleTemporaries.hpp
             detail/StorageSupport.hpp
             DirectoryCacheStorage.hpp
+            IdentityEncoding.hpp
             InMemoryCacheStorage.hpp
             KeyCustody.hpp
             KeyError.hpp
@@ -37,6 +38,7 @@ target_sources(isoline_cache
         detail/PathNames.cpp
         detail/StaleTemporaries.cpp
         DirectoryCacheStorage.cpp
+        IdentityEncoding.cpp
         InMemoryCacheStorage.cpp
         KeyCustody.cpp
         MacKey.cpp)
@@ -49,7 +51,8 @@ if(WIN32)
 else()
     target_sources(isoline_cache PRIVATE detail/ContendedErrorsPosix.cpp)
 endif()
-target_link_libraries(isoline_cache PUBLIC core::base core::async core::fs core::platform)
+# The engine identity is isoline_identity's (P8 D1), the one engine-free target of the engine's this links.
+target_link_libraries(isoline_cache PUBLIC isoline::identity core::base core::async core::fs core::platform)
 isoline_apply_target_policy(isoline_cache)
 isoline_apply_language_features(isoline_cache)
 

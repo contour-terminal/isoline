@@ -16,4 +16,7 @@ enum class SpectreGuard : uint8_t
     Enabled,  ///< Every checked address is also clamped.
 };
 
+/// The last SpectreGuard enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastSpectreGuard = SpectreGuard::Enabled;
+
 } // namespace isoline::compiler

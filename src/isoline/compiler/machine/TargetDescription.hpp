@@ -69,6 +69,9 @@ enum class OperatingSystemAbi : uint8_t
     Apple,   ///< macOS and the other Apple platforms.
 };
 
+/// The last OperatingSystemAbi enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastOperatingSystemAbi = OperatingSystemAbi::Apple;
+
 /// An optional instruction-set extension generated code may use, given by the embedder (never probed
 /// by the compiler itself). x86-64's, then arm64's.
 enum class CpuFeature : uint8_t
