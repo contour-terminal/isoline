@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -15,6 +18,8 @@
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/ValueCheck.hpp>
+#include <isoline/runtime/ValueCheckTables.hpp>
+#include <isoline/runtime/ValueWords.hpp>
 
 using isoline::binary::AbstractHeapType;
 using isoline::binary::ExnRef;
@@ -277,22 +282,265 @@ TEST_CASE("ValueCheck.hostAndExceptionReferences")
           == mismatch(MismatchKind::Heap, 0));
 }
 
-TEST_CASE("ValueCheck.garbageCollectedReferencesNotYetAdmitted")
+namespace
 {
-    // A struct, an array or an i31 belongs to any's hierarchy, and no store admits one from outside until it
-    // holds a GC heap: in any, it is foreign; elsewhere, of another hierarchy.
-    auto const fixture = CheckedStore {};
-    auto const& store = fixture.store;
-    auto const anyRef = ValueType { .kind = ValueKind::Ref,
-                                    .nullable = Nullable::Yes,
-                                    .heap = { .kind = AbstractHeapType::Any } };
-    for (auto const kind: { RefKind::Struct, RefKind::Array, RefKind::I31 })
+
+/// (ref null @p heap), or (ref @p heap) when @p nullable is No.
+ValueType refOf(AbstractHeapType heap, Nullable nullable = Nullable::Yes)
+{
+    return ValueType { .kind = ValueKind::Ref, .nullable = nullable, .heap = { .kind = heap } };
+}
+
+/// A store holding a struct of the subtype and an array: TypeIds 0 (sub (struct)), 1 (sub 0 (struct)),
+/// 2 (array i8), and a function and an exception.
+struct GcStore
+{
+    static constexpr auto SuperStruct = TypeId { 0 };
+    static constexpr auto SubStruct = TypeId { 1 };
+    static constexpr auto Bytes = TypeId { 2 };
+
+    GcStore(): store { StoreLimits {}, StoreServices { .allocator = allocator } }
     {
-        auto const reference = Ref { .kind = kind, .heap = { .kind = AbstractHeapType::Any }, .address = 8 };
-        CHECK(checkValues(store, values(reference), types(anyRef))
-              == mismatch(MismatchKind::ForeignReference, 0));
-        CHECK(checkValues(store, values(reference), types(ExternRef)) == mismatch(MismatchKind::Heap, 0));
+        auto const open = [](std::optional<TypeId> supertype, isoline::binary::CompositeType composite) {
+            return isoline::binary::SubType { .finality = isoline::binary::Finality::Open,
+                                              .supertype = supertype,
+                                              .composite = std::move(composite) };
+        };
+        REQUIRE(store.internRecursionGroup(std::array { open(std::nullopt, isoline::binary::StructType {}) })
+                == SuperStruct);
+        REQUIRE(store.internRecursionGroup(std::array { open(SuperStruct, isoline::binary::StructType {}) })
+                == SubStruct);
+        auto const bytes = isoline::binary::ArrayType {
+            .element = { .storage = { .packed = isoline::binary::PackedType::I8 } }
+        };
+        REQUIRE(store.internRecursionGroup(std::array { isoline::binary::SubType { .composite = bytes } })
+                == Bytes);
+        function = store.addHostFunction(FuncType {}, isoline::runtime::makeHostFunction(NoHost)).value();
+        exception = store.addException(store.addTag(store.internType(FuncType {})).value(), {}).value();
+        structure = store.allocateStruct(SubStruct, {}).value();
+        array = store.allocateArray(Bytes, 4, {}, {}).value();
     }
+
+    /// The referent of each kind, viewed by @p view.
+    [[nodiscard]] Ref referenceOf(RefKind kind, AbstractHeapType view) const
+    {
+        auto const address = [&]() -> uint32_t {
+            switch (kind)
+            {
+                case RefKind::Func: return function;
+                case RefKind::Exn: return exception;
+                case RefKind::Struct: return structure.address;
+                case RefKind::Array: return array.address;
+                case RefKind::I31: return 0x7FFF'FFFF;
+                case RefKind::Extern: return 42;
+                case RefKind::Null: return 0;
+            }
+            return 0;
+        }();
+        return Ref { .kind = kind, .heap = { .kind = view }, .address = address };
+    }
+
+    HeapMemoryAllocator allocator; ///< Allocates the store's memories; it has none.
+    Store store;                   ///< The store.
+    FuncAddr function = 0;         ///< A function of type [] -> [].
+    uint32_t exception = 0;        ///< A live exception.
+    Ref structure;                 ///< A struct of SubStruct.
+    Ref array;                     ///< An array of Bytes, four long.
+};
+
+} // namespace
+
+TEST_CASE("ValueCheck.garbageCollectedReferences")
+{
+    // A struct, an array or an i31 viewed by any: eq takes each, struct, array and i31 their own kind, none
+    // and every other hierarchy none of them.
+    auto const fixture = GcStore {};
+    auto const& store = fixture.store;
+    struct Row
+    {
+        RefKind kind;
+        AbstractHeapType heap;
+        bool accepted;
+    };
+    for (auto const& row: std::to_array<Row>({
+             { RefKind::Struct, AbstractHeapType::Any, true },
+             { RefKind::Struct, AbstractHeapType::Eq, true },
+             { RefKind::Struct, AbstractHeapType::Struct, true },
+             { RefKind::Struct, AbstractHeapType::Array, false },
+             { RefKind::Struct, AbstractHeapType::I31, false },
+             { RefKind::Struct, AbstractHeapType::None, false },
+             { RefKind::Array, AbstractHeapType::Eq, true },
+             { RefKind::Array, AbstractHeapType::Array, true },
+             { RefKind::Array, AbstractHeapType::Struct, false },
+             { RefKind::I31, AbstractHeapType::Eq, true },
+             { RefKind::I31, AbstractHeapType::I31, true },
+             { RefKind::I31, AbstractHeapType::Struct, false },
+             { RefKind::I31, AbstractHeapType::Func, false },
+             { RefKind::I31, AbstractHeapType::Extern, false },
+         }))
+    {
+        INFO("kind " << static_cast<int>(row.kind) << ", heap " << static_cast<int>(row.heap));
+        auto const checked = checkValues(
+            store, values(fixture.referenceOf(row.kind, AbstractHeapType::Any)), types(refOf(row.heap)));
+        if (row.accepted)
+            CHECK(checked.has_value());
+        else
+            CHECK(checked == mismatch(MismatchKind::Heap, 0));
+    }
+    // An offset no allocation returned, an array claimed as a struct, and an i31 past 31 bits are foreign.
+    auto const anyRef = refOf(AbstractHeapType::Any);
+    auto const foreign = [&](RefKind kind, uint32_t address) {
+        return checkValues(
+            store,
+            values(Ref { .kind = kind, .heap = { .kind = AbstractHeapType::Any }, .address = address }),
+            types(anyRef));
+    };
+    CHECK(foreign(RefKind::Struct, fixture.structure.address + 4)
+          == mismatch(MismatchKind::ForeignReference, 0));
+    CHECK(foreign(RefKind::Struct, store.heap().bumpOffset()) == mismatch(MismatchKind::ForeignReference, 0));
+    CHECK(foreign(RefKind::Struct, 0) == mismatch(MismatchKind::ForeignReference, 0));
+    CHECK(foreign(RefKind::Struct, fixture.array.address) == mismatch(MismatchKind::ForeignReference, 0));
+    CHECK(foreign(RefKind::Array, fixture.structure.address) == mismatch(MismatchKind::ForeignReference, 0));
+    CHECK(foreign(RefKind::I31, 0x8000'0000) == mismatch(MismatchKind::ForeignReference, 0));
+}
+
+TEST_CASE("ValueCheck.externalizedStructChecksAsExtern")
+{
+    // A struct externalized is an externref, whatever its referent; a host object internalized an anyref,
+    // but no eqref.
+    auto const fixture = GcStore {};
+    auto const& store = fixture.store;
+    auto const externalized = fixture.referenceOf(RefKind::Struct, AbstractHeapType::Extern);
+    CHECK(checkValues(store, values(externalized), types(ExternRef)).has_value());
+    CHECK(checkValues(store, values(externalized), types(refOf(AbstractHeapType::Any)))
+          == mismatch(MismatchKind::Heap, 0));
+    CHECK(checkValues(store, values(externalized), types(refOf(AbstractHeapType::Struct)))
+          == mismatch(MismatchKind::Heap, 0));
+    CHECK(checkValues(store, values(externalized), types(refOf(AbstractHeapType::NoExtern)))
+          == mismatch(MismatchKind::Heap, 0));
+    auto const internalized = fixture.referenceOf(RefKind::Extern, AbstractHeapType::Any);
+    CHECK(checkValues(store, values(internalized), types(refOf(AbstractHeapType::Any))).has_value());
+    CHECK(checkValues(store, values(internalized), types(refOf(AbstractHeapType::Eq)))
+          == mismatch(MismatchKind::Heap, 0));
+    CHECK(checkValues(store, values(internalized), types(ExternRef)) == mismatch(MismatchKind::Heap, 0));
+}
+
+TEST_CASE("ValueCheck.concreteStructFamilyIsAny")
+{
+    // A concrete struct type is any's hierarchy: its subtype's struct is one, its supertype's would not be,
+    // an array never is, and its null is none's.
+    auto const fixture = GcStore {};
+    auto const& store = fixture.store;
+    auto const structure = fixture.referenceOf(RefKind::Struct, AbstractHeapType::Any);
+    auto const array = fixture.referenceOf(RefKind::Array, AbstractHeapType::Any);
+    CHECK(checkValues(store, values(structure), types(refTo(GcStore::SuperStruct))).has_value());
+    CHECK(checkValues(store, values(structure), types(refTo(GcStore::SubStruct))).has_value());
+    CHECK(checkValues(store, values(array), types(refTo(GcStore::SuperStruct)))
+          == mismatch(MismatchKind::Heap, 0));
+    CHECK(checkValues(store, values(array), types(refTo(GcStore::Bytes))).has_value());
+    CHECK(checkValues(store,
+                      values(fixture.referenceOf(RefKind::I31, AbstractHeapType::Any)),
+                      types(refTo(GcStore::SuperStruct)))
+          == mismatch(MismatchKind::Heap, 0));
+    auto const nullable = isoline::binary::concreteRef(GcStore::SuperStruct, Nullable::Yes);
+    CHECK(checkValues(store, values(nullOf(AbstractHeapType::None)), types(nullable)).has_value());
+    CHECK(checkValues(store, values(nullOf(AbstractHeapType::NoFunc)), types(nullable))
+          == mismatch(MismatchKind::Heap, 0));
+
+    // A struct of the supertype is no (ref $sub).
+    auto mutableStore = GcStore {};
+    auto const above = mutableStore.store.allocateStruct(GcStore::SuperStruct, {}).value();
+    CHECK(checkValues(mutableStore.store, values(above), types(refTo(GcStore::SubStruct)))
+          == mismatch(MismatchKind::Heap, 0));
+    CHECK(checkValues(mutableStore.store, values(above), types(refTo(GcStore::SuperStruct))).has_value());
+}
+
+TEST_CASE("ValueCheck.everyViewRowExercised")
+{
+    // Each ViewTable row is accepted by its view's top; every other pairing of a non-null kind and a top
+    // is refused, so no row is dead and none missing.
+    auto const fixture = GcStore {};
+    auto const& store = fixture.store;
+    auto const tops = std::to_array(
+        { AbstractHeapType::Func, AbstractHeapType::Extern, AbstractHeapType::Exn, AbstractHeapType::Any });
+    auto accepted = std::size_t { 0 };
+    for (auto const kind:
+         { RefKind::Func, RefKind::Extern, RefKind::Exn, RefKind::Struct, RefKind::Array, RefKind::I31 })
+        for (auto const top: tops)
+        {
+            INFO("kind " << static_cast<int>(kind) << ", view " << static_cast<int>(top));
+            auto const isRow = std::ranges::any_of(isoline::runtime::ViewTable, [&](auto const& row) {
+                return row.kind == kind && row.view == top;
+            });
+            auto const checked =
+                checkValues(store, values(fixture.referenceOf(kind, top)), types(refOf(top)));
+            if (isRow)
+            {
+                CHECK(checked.has_value());
+                ++accepted;
+            }
+            else
+                CHECK(checked == mismatch(MismatchKind::Heap, 0));
+        }
+    CHECK(accepted == isoline::runtime::ViewTable.size());
+}
+
+TEST_CASE("ValueCheck.nullIsStoredAsBottom")
+{
+    // Every reference type's default is the null of its hierarchy's bottom, with type index 0 and address 0;
+    // it checks as that type, and its one-word form gives it back exactly.
+    auto const fixture = GcStore {};
+    auto const& store = fixture.store;
+    struct Row
+    {
+        ValueType type;
+        AbstractHeapType bottom;
+    };
+    for (auto const& row: std::to_array<Row>({
+             { FuncRef, AbstractHeapType::NoFunc },
+             { ExternRef, AbstractHeapType::NoExtern },
+             { ExnRef, AbstractHeapType::NoExn },
+             { refOf(AbstractHeapType::Any), AbstractHeapType::None },
+             { refOf(AbstractHeapType::Eq), AbstractHeapType::None },
+             { refOf(AbstractHeapType::I31), AbstractHeapType::None },
+             { refOf(AbstractHeapType::Struct), AbstractHeapType::None },
+             { refOf(AbstractHeapType::Array), AbstractHeapType::None },
+             { refOf(AbstractHeapType::None), AbstractHeapType::None },
+             { isoline::binary::concreteRef(GcStore::SubStruct, Nullable::Yes), AbstractHeapType::None },
+             { isoline::binary::concreteRef(GcStore::Bytes, Nullable::Yes), AbstractHeapType::None },
+             { isoline::binary::concreteRef(store.function(fixture.function).typeId, Nullable::Yes),
+               AbstractHeapType::NoFunc },
+         }))
+    {
+        INFO("bottom " << static_cast<int>(row.bottom));
+        auto const value = isoline::runtime::defaultValue(row.type, isoline::runtime::StoreKinds { &store });
+        auto const& null = std::get<Ref>(value);
+        CHECK(null == Ref { .kind = RefKind::Null, .heap = { .kind = row.bottom }, .address = 0 });
+        CHECK(checkValues(store, values(null), types(row.type)).has_value());
+        CHECK(isoline::runtime::referenceOfWord(isoline::runtime::referenceWord(null)) == null);
+    }
+}
+
+TEST_CASE("ValueCheck.referencesEqualIgnoresView")
+{
+    // ref.eq compares referents: a struct equals itself externalized, two objects differ, i31s by payload,
+    // and every null equals every other, whatever its hierarchy.
+    auto const fixture = GcStore {};
+    using isoline::runtime::referencesEqual;
+    auto const structure = fixture.referenceOf(RefKind::Struct, AbstractHeapType::Any);
+    auto const externalized = fixture.referenceOf(RefKind::Struct, AbstractHeapType::Extern);
+    CHECK(structure != externalized);
+    CHECK(referencesEqual(structure, externalized));
+    CHECK_FALSE(referencesEqual(structure, fixture.referenceOf(RefKind::Array, AbstractHeapType::Any)));
+    auto const i31 = [](uint32_t payload) {
+        return Ref { .kind = RefKind::I31, .heap = { .kind = AbstractHeapType::Any }, .address = payload };
+    };
+    CHECK(referencesEqual(i31(5), i31(5)));
+    CHECK_FALSE(referencesEqual(i31(5), i31(6)));
+    CHECK_FALSE(referencesEqual(i31(5), structure));
+    CHECK(referencesEqual(nullOf(AbstractHeapType::None), nullOf(AbstractHeapType::NoExtern)));
+    CHECK_FALSE(referencesEqual(nullOf(AbstractHeapType::None), structure));
+    CHECK_FALSE(referencesEqual(structure, nullOf(AbstractHeapType::None)));
 }
 
 TEST_CASE("ValueCheck.reclaimedExceptionIsForeign")

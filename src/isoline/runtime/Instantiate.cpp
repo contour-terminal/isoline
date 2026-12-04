@@ -21,6 +21,7 @@
 #include <isoline/binary/TypeCanon.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/garbagecollection/Collector.hpp>
+#include <isoline/garbagecollection/Roots.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ConstantExpression.hpp>
@@ -350,11 +351,20 @@ namespace
         /// terminates, as it does in invokeChecked().
         [[nodiscard]] std::expected<uint32_t, InstantiationError> commit(ModuleInstance pending) noexcept
         {
-            return allocate(pending)
+            return completePausedCollection()
+                .and_then([&] { return allocate(pending); })
                 .and_then([this] { return initializeTables(); })
                 .and_then([this] { return initializeMemories(); })
                 .and_then([this] { return runStart(); })
                 .transform([this] { return _address; });
+        }
+
+        /// Completes a collection an interrupt paused (D7) before the store changes: instantiation
+        /// allocates and writes roots, as a guest entry does, and polls as one.
+        [[nodiscard]] Step completePausedCollection()
+        {
+            return _store.completePausedCollection(garbagecollection::PollMode::Polls)
+                .transform_error([](Trap const& trap) { return InstantiationError { trap }; });
         }
 
         /// Allocates @p pending's tables and memories, then registers it and allocates the rest.
@@ -443,7 +453,9 @@ namespace
             for (auto const& global: module().globals)
             {
                 auto const value = evaluate(global.init);
-                instance().globals.push_back(_store.addGlobal(storeForm(global.type), value));
+                if (!value)
+                    return std::unexpected { value.error() };
+                instance().globals.push_back(_store.addGlobal(storeForm(global.type), *value));
             }
             return {};
         }
@@ -460,9 +472,11 @@ namespace
                 if (table.init.empty())
                     continue;
                 auto const value = evaluate(table.init);
-                Require(std::holds_alternative<Ref>(value));
+                if (!value)
+                    return std::unexpected { value.error() };
+                Require(std::holds_alternative<Ref>(*value));
                 auto const elements = _store.table(instance().tables.at(imported + index)).elements();
-                std::ranges::fill(elements, std::get<Ref>(value));
+                std::ranges::fill(elements, std::get<Ref>(*value));
             }
             return {};
         }
@@ -490,17 +504,23 @@ namespace
             return _store.poll(PollSite::BulkGranule);
         }
 
-        /// The references @p segment's items evaluate to.
-        [[nodiscard]] std::expected<std::vector<Ref>, Trap> referencesOf(ElementSegment const& segment)
+        /// The references @p segment's items evaluate to. The items evaluated so far are a root source
+        /// while the rest are: a later item's struct.new may collect and move an earlier one's object.
+        [[nodiscard]] std::expected<std::vector<Ref>, InstantiationError> referencesOf(
+            ElementSegment const& segment)
         {
             auto refs = std::vector<Ref> {};
+            auto roots =
+                garbagecollection::VectorRoots<Ref, garbagecollection::RootEncoding::RefCell> { refs };
+            auto const registration =
+                garbagecollection::RootSourceRegistration { _store.rootSources(), roots };
             if (auto const* indices = std::get_if<std::vector<uint32_t>>(&segment.items))
             {
                 refs.reserve(indices->size());
                 for (auto const [item, index]: core::views::enumerate(*indices))
                 {
                     if (auto const polled = pollItem(item); !polled)
-                        return std::unexpected { polled.error() };
+                        return std::unexpected { InstantiationError { polled.error() } };
                     refs.push_back(Ref { .kind = RefKind::Func,
                                          .heap = { .kind = binary::AbstractHeapType::Func },
                                          .address = instance().functions[index] });
@@ -512,10 +532,12 @@ namespace
             for (auto const [item, expression]: core::views::enumerate(expressions))
             {
                 if (auto const polled = pollItem(item); !polled)
-                    return std::unexpected { polled.error() };
+                    return std::unexpected { InstantiationError { polled.error() } };
                 auto const value = evaluate(expression);
-                Require(std::holds_alternative<Ref>(value));
-                refs.push_back(std::get<Ref>(value));
+                if (!value)
+                    return std::unexpected { value.error() };
+                Require(std::holds_alternative<Ref>(*value));
+                refs.push_back(std::get<Ref>(*value));
             }
             return refs;
         }
@@ -559,13 +581,17 @@ namespace
                 if (segment.mode == SegmentMode::Active)
                 {
                     auto const offset = evaluate(segment.offset);
+                    if (!offset)
+                        return std::unexpected { offset.error() };
+                    if (!offset)
+                        return std::unexpected { offset.error() };
                     auto const refs = std::span<Ref const> { *instance().elements[index] };
                     auto const elements = _store.table(instance().tables[segment.table]).elements();
                     if (auto const copied = copySegment(refs,
                                                         0,
                                                         refs.size(),
                                                         std::span { elements },
-                                                        addressOf(offset),
+                                                        addressOf(*offset),
                                                         TrapCode::OutOfBoundsTableAccess,
                                                         granulePoll());
                         !copied)
@@ -586,13 +612,15 @@ namespace
                 if (segment.mode != SegmentMode::Active)
                     continue;
                 auto const offset = evaluate(segment.offset);
+                if (!offset)
+                    return std::unexpected { offset.error() };
                 auto const source = std::span<std::byte const> { segment.bytes };
                 auto const bytes = _store.memory(instance().memories[segment.memory]).bytes();
                 if (auto const copied = copySegment(source,
                                                     0,
                                                     source.size(),
                                                     bytes,
-                                                    addressOf(offset),
+                                                    addressOf(*offset),
                                                     TrapCode::OutOfBoundsMemoryAccess,
                                                     granulePoll());
                     !copied)
@@ -614,10 +642,17 @@ namespace
             });
         }
 
-        /// Evaluates @p expression in the instance (runtime::evaluateConstantExpression()).
-        [[nodiscard]] Value evaluate(ConstExpr const& expression) const
+        /// Evaluates @p expression in the instance (runtime::evaluateConstantExpression()). An allocation
+        /// the GC heap has no room for is a limit refusal here, not a trap (spec §7): no guest code ran.
+        /// @return Its value; LimitExceeded of GcHeapBytes, or the trap of a poll.
+        [[nodiscard]] std::expected<Value, InstantiationError> evaluate(ConstExpr const& expression) const
         {
-            return evaluateConstantExpression(_store, _address, expression);
+            return evaluateConstantExpression(_store, _address, expression)
+                .transform_error([](Trap const& trap) {
+                    if (trap.code == TrapCode::AllocationLimitExceeded)
+                        return InstantiationError { LimitExceeded { .limit = Limit::GcHeapBytes } };
+                    return InstantiationError { trap };
+                });
         }
 
         Store& _store;

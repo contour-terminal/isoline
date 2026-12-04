@@ -7,6 +7,7 @@
 #include <optional>
 #include <span>
 
+#include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -40,6 +41,10 @@ std::expected<void, Abrupt> callHostFunction(Store& store,
         return checkHostOutcome(store, type, function.host->call(context, args, results), results);
     }();
     store.releaseFrame(cost);
+    // A guest call the host made may have left a collection paused (D7): it completes before guest code
+    // runs again, polling as a guest entry does.
+    if (auto const completed = store.completePausedCollection(garbagecollection::PollMode::Polls); !completed)
+        return std::unexpected { Abrupt { completed.error() } };
     if (auto const polled = store.poll(PollSite::HostReturn); !polled)
         return std::unexpected { Abrupt { polled.error() } };
     // A host's null result enters as its hierarchy's bottom, as every engine stores it: checked first, so

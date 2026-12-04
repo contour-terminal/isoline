@@ -125,12 +125,10 @@ TEST_CASE("ValidatedModule.frameCost")
 
 TEST_CASE("ValidatedModule.refusesGarbageCollectionInstructionsUntilEnginesRunThem")
 {
-    // A valid module holding a GC instruction loads as unsupported until the engines execute GC (P20 Tasks
-    // 11, 12, 15): in a body at the instruction, in a constant expression outside every body. GC's types
-    // alone, and a valid module without GC instructions, load. Type 0 is (struct), type 1 (func), and
+    // A valid module holding a GC instruction in a body loads as unsupported, at the instruction, until the
+    // engines execute GC (P20 Tasks 12, 15). One in a constant expression, GC's types alone, and a valid
+    // module without GC instructions, load. Type 0 is (struct), type 1 (func), and
     // function 0 is imported, so the body's function is 1.
-    using isoline::validate::NoFunction;
-    using isoline::validate::NoInstruction;
     auto const anyRef =
         isoline::binary::ValueType { .kind = isoline::binary::ValueKind::Ref,
                                      .nullable = isoline::binary::Nullable::Yes,
@@ -154,26 +152,21 @@ TEST_CASE("ValidatedModule.refusesGarbageCollectionInstructionsUntilEnginesRunTh
     body.function(1, {}, { 0x01, 0xFB, 0x01, 0x00, 0x1A });
     CHECK(refusal(body) == ValidationError { ValidationErrorCode::UnsupportedGarbageCollection, 1, 1 });
 
+    // A constant expression's GC instructions are the runtime's to evaluate (P20 Task 11): they load.
     auto constant = module();
     constant.global(
         isoline::binary::GlobalType { .type = anyRef, .mutability = isoline::binary::Mutability::Const },
         { 0xFB, 0x01, 0x00 });
-    CHECK(
-        refusal(constant)
-        == ValidationError { ValidationErrorCode::UnsupportedGarbageCollection, NoFunction, NoInstruction });
+    CHECK(load(constant).has_value());
 
     auto segment = module();
     segment.element({ 0x05, 0x6E, 0x01, 0x41, 0x00, 0xFB, 0x1C, 0x0B });
-    CHECK(
-        refusal(segment)
-        == ValidationError { ValidationErrorCode::UnsupportedGarbageCollection, NoFunction, NoInstruction });
+    CHECK(load(segment).has_value());
 
     auto table = module();
     table.table(isoline::binary::TableType { .element = anyRef, .limits = { .min = 1, .max = std::nullopt } },
                 { 0x41, 0x00, 0xFB, 0x1C });
-    CHECK(
-        refusal(table)
-        == ValidationError { ValidationErrorCode::UnsupportedGarbageCollection, NoFunction, NoInstruction });
+    CHECK(load(table).has_value());
 
     // An invalid module is refused as invalid first.
     auto invalid = module();

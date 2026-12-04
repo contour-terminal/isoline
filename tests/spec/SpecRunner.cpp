@@ -307,32 +307,6 @@ namespace
         Pending, ///< Refused for work a later P20 task does (PendingRows), and pinned like a skip.
     };
 
-    /// What a command of @p kind waits for when its module is refused as pending.
-    [[nodiscard]] constexpr PendingWork pendingWorkOf(CommandKind kind) noexcept
-    {
-        switch (kind)
-        {
-            case CommandKind::Invoke:
-            case CommandKind::AssertReturn:
-            case CommandKind::AssertTrap:
-            case CommandKind::AssertExhaustion:
-            case CommandKind::AssertException: return PendingWork::Execution;
-            case CommandKind::Module:
-            case CommandKind::ModuleDefinition:
-            case CommandKind::ModuleInstance:
-            case CommandKind::Register:
-            case CommandKind::AssertTrapModule:
-            case CommandKind::AssertUninstantiable:
-            case CommandKind::AssertInvalid:
-            case CommandKind::AssertMalformed:
-            case CommandKind::AssertMalformedCustom:
-            case CommandKind::AssertUnlinkable:
-            case CommandKind::AssertInvalidCustom:
-            case CommandKind::Skip: break;
-        }
-        return PendingWork::Instantiation;
-    }
-
     /// Whether an assertion that a command fails at @p stage expects its module to load first, so that a
     /// pending refusal of the module leaves the command pending rather than failed. An assertion that the
     /// module is malformed or invalid does not: a refusal past validation means the module validated.
@@ -617,8 +591,7 @@ namespace
                     return Verdict::Skipped;
                 }
             if (outcome.error().stage == Stage::Pending)
-                if (auto const reason =
-                        pendingReason(_options.run.engine.row->name, pendingWorkOf(command.kind)))
+                if (auto const reason = pendingReason(_options.run.engine.row->name))
                 {
                     std::cout << std::format(
                         "{}:{}: {}: {}\n", location, command.line, *reason, outcome.error().message);

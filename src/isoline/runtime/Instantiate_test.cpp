@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -22,6 +25,8 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
+#include <isoline/garbagecollection/testing/StressCollector.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/HostFunction.hpp>
@@ -33,6 +38,7 @@
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/ValueWords.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
 #include <isoline/runtime/testing/ProvidedMemory.hpp>
@@ -48,6 +54,7 @@ using isoline::binary::Limits;
 using isoline::binary::MemoryType;
 using isoline::binary::Mutability;
 using isoline::binary::TableType;
+using isoline::binary::ValueType;
 using isoline::binary::testing::i32Const;
 using isoline::binary::testing::ModuleBuilder;
 using isoline::runtime::Abrupt;
@@ -74,6 +81,7 @@ using isoline::runtime::StoreServices;
 using isoline::runtime::Thrown;
 using isoline::runtime::Trap;
 using isoline::runtime::TrapCode;
+using isoline::runtime::TypeId;
 using isoline::runtime::Value;
 using isoline::runtime::testing::GrowDecision;
 using isoline::runtime::testing::InterruptWatchdog;
@@ -1804,4 +1812,182 @@ TEST_CASE("Instantiate.importsMatchDeclaredSubtypes")
     CHECK(store.typeCount() == types);
     CHECK(instantiate(store, executor, moduleOf(structImporter, features), std::vector { none }).has_value());
     CHECK(store.typeCount() == types + 1);
+}
+
+namespace
+{
+
+/// What builds a store's collector (StoreServices::collector).
+using CollectorFactory = std::unique_ptr<isoline::garbagecollection::ICollector> (*)();
+
+/// Each collector the GC instantiation tests run under: the default copying one, and the stress collector,
+/// which collects at every allocation and poisons from-space, so that an unrooted operand reads poison.
+struct CollectorCase
+{
+    std::string_view name;    ///< The section's name.
+    CollectorFactory factory; ///< Builds it.
+};
+
+/// The default collector and the stress collector (Instantiate.stress.*).
+constexpr auto CollectorCases = std::to_array<CollectorCase>({
+    { .name = "copying",
+      .factory =
+          isoline::garbagecollection::CollectorTable[std::to_underlying(
+                                                         isoline::garbagecollection::CollectorKind::Copying)]
+              .factory },
+    { .name = "stress", .factory = isoline::garbagecollection::testing::makeStressCollector },
+});
+
+/// Type 0 $i (struct (field i32)); type 1 $o (struct (field (ref null $i)) (field (ref null $i))); type 2 $a
+/// (array i32).
+ModuleBuilder& withGcTypes(ModuleBuilder& builder)
+{
+    return builder.typeEntry({ 0x5F, 0x01, 0x7F, 0x00 })
+        .typeEntry({ 0x5F, 0x02, 0x63, 0x00, 0x00, 0x63, 0x00, 0x00 })
+        .typeEntry({ 0x5E, 0x7F, 0x00 });
+}
+
+/// (ref null $t).
+ValueType nullableRefTo(uint32_t typeIndex)
+{
+    return isoline::binary::concreteRef(typeIndex, isoline::binary::Nullable::Yes);
+}
+
+/// struct.new $i (i32.const @p value), as constant expression bytes without end.
+std::vector<uint8_t> newInner(uint8_t value)
+{
+    return { 0x41, value, 0xFB, 0x00, 0x00 };
+}
+
+/// The i32 field of the $i object @p reference refers to.
+uint32_t innerValue(Store const& store, TypeId inner, Ref const& reference)
+{
+    REQUIRE(reference.kind == RefKind::Struct);
+    auto bits = uint32_t {};
+    std::memcpy(&bits,
+                store.heap().at(reference.address) + store.objectLayouts().layoutOf(inner).fieldOffsets[0],
+                sizeof(bits));
+    return bits;
+}
+
+/// The reference in field @p field of the $o object @p reference refers to.
+Ref outerField(Store const& store, TypeId outer, Ref const& reference, std::size_t field)
+{
+    REQUIRE(reference.kind == RefKind::Struct);
+    auto word = uint64_t {};
+    std::memcpy(&word,
+                store.heap().at(reference.address)
+                    + store.objectLayouts().layoutOf(outer).fieldOffsets[field],
+                sizeof(word));
+    return isoline::runtime::referenceOfWord(word);
+}
+
+/// A store whose collector @p factory builds, its GC heap at most @p maxGcHeapBytes.
+Store gcStore(HeapMemoryAllocator& allocator,
+              CollectorFactory factory,
+              uint64_t maxGcHeapBytes = uint64_t { 1 } << 30)
+{
+    return Store { StoreLimits { .maxGcHeapBytes = maxGcHeapBytes },
+                   StoreServices { .allocator = allocator, .collector = factory } };
+}
+
+} // namespace
+
+TEST_CASE("Instantiate.globalInitializerAllocates")
+{
+    // A global's initializer allocates a struct, viewed by any, its field as the initializer wrote it.
+    for (auto const& collector: CollectorCases)
+    {
+        INFO(collector.name);
+        auto builder = ModuleBuilder {};
+        withGcTypes(builder).global(GlobalType { .type = nullableRefTo(0), .mutability = Mutability::Const },
+                                    newInner(7));
+        auto allocator = HeapMemoryAllocator {};
+        auto store = gcStore(allocator, collector.factory);
+        auto executor = StubExecutor {};
+        auto const result = instantiate(store, executor, moduleOf(builder, FeatureSet::wasm3()), {});
+        REQUIRE(result.has_value());
+        auto const& instance = store.moduleInstance(*result);
+        auto const value = std::get<Ref>(store.global(instance.globals[0]).value());
+        CHECK(value.heap.kind == isoline::binary::AbstractHeapType::Any);
+        CHECK(innerValue(store, instance.types[0], value) == 7);
+    }
+}
+
+TEST_CASE("Instantiate.nestedStructNewSurvivesCollection")
+{
+    // (struct.new $o (struct.new $i 1) (struct.new $i 2)): the second inner allocation collects while the
+    // first inner object waits on the operand stack, and so does the outer one while both do. Under the
+    // stress collector each moves, and only a rooted stack finds them again.
+    for (auto const& collector: CollectorCases)
+    {
+        INFO(collector.name);
+        auto init = newInner(1);
+        std::ranges::copy(newInner(2), std::back_inserter(init));
+        init.insert(init.end(), { 0xFB, 0x00, 0x01 });
+        auto builder = ModuleBuilder {};
+        withGcTypes(builder).global(GlobalType { .type = nullableRefTo(1), .mutability = Mutability::Const },
+                                    init);
+        auto allocator = HeapMemoryAllocator {};
+        auto store = gcStore(allocator, collector.factory);
+        auto executor = StubExecutor {};
+        auto const result = instantiate(store, executor, moduleOf(builder, FeatureSet::wasm3()), {});
+        REQUIRE(result.has_value());
+        auto const& instance = store.moduleInstance(*result);
+        auto const outer = std::get<Ref>(store.global(instance.globals[0]).value());
+        CHECK(innerValue(store, instance.types[0], outerField(store, instance.types[1], outer, 0)) == 1);
+        CHECK(innerValue(store, instance.types[0], outerField(store, instance.types[1], outer, 1)) == 2);
+        if (collector.name == "stress")
+            CHECK(store.completedCollections() >= 3);
+    }
+}
+
+TEST_CASE("Instantiate.partialSegmentIsRooted")
+{
+    // A passive segment of struct.new items: each item's allocation collects while the items before it wait
+    // in the partly built segment, which must be a root then.
+    constexpr auto Items = uint8_t { 40 };
+    for (auto const& collector: CollectorCases)
+    {
+        INFO(collector.name);
+        auto segment = std::vector<uint8_t> { 0x05, 0x63, 0x00, Items };
+        for (auto const item: std::views::iota(uint8_t { 0 }, Items))
+        {
+            std::ranges::copy(newInner(item), std::back_inserter(segment));
+            segment.push_back(0x0B);
+        }
+        auto builder = ModuleBuilder {};
+        withGcTypes(builder).element(segment);
+        auto allocator = HeapMemoryAllocator {};
+        auto store = gcStore(allocator, collector.factory);
+        auto executor = StubExecutor {};
+        auto const result = instantiate(store, executor, moduleOf(builder, FeatureSet::wasm3()), {});
+        REQUIRE(result.has_value());
+        auto const& instance = store.moduleInstance(*result);
+        REQUIRE(instance.elements[0].has_value());
+        auto const& refs = *instance.elements[0];
+        REQUIRE(refs.size() == Items);
+        for (auto const item: std::views::iota(uint8_t { 0 }, Items))
+            CHECK(innerValue(store, instance.types[0], refs[item]) == item);
+    }
+}
+
+TEST_CASE("Instantiate.allocationRefusalIsLimitRefusal")
+{
+    // An array past what the GC heap may hold is refused as maxGcHeapBytes, at instantiation, not trapped:
+    // no guest code ran.
+    for (auto const& collector: CollectorCases)
+    {
+        INFO(collector.name);
+        // array.new_default $a (i32.const 0x10000): 256 KiB of elements, in a heap of 256 KiB.
+        auto builder = ModuleBuilder {};
+        withGcTypes(builder).global(GlobalType { .type = nullableRefTo(2), .mutability = Mutability::Const },
+                                    { 0x41, 0x80, 0x80, 0x04, 0xFB, 0x07, 0x02 });
+        auto allocator = HeapMemoryAllocator {};
+        auto store = gcStore(allocator, collector.factory, uint64_t { 256 } << 10);
+        auto executor = StubExecutor {};
+        auto const result = instantiate(store, executor, moduleOf(builder, FeatureSet::wasm3()), {});
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error() == InstantiationError { LimitExceeded { .limit = Limit::GcHeapBytes } });
+    }
 }

@@ -1026,6 +1026,19 @@ std::expected<garbagecollection::HeapOffset, Trap> Store::reserveObject(uint64_t
     return *offset;
 }
 
+std::optional<TypeId> Store::objectTypeAt(garbagecollection::HeapOffset offset) const noexcept
+{
+    auto const first = uint64_t { _heap.activeHalfStart() } + _heap.gapBytes();
+    if (offset % garbagecollection::ObjectHeaderBytes != 0 || !_heap.isInToSpace(offset) || offset < first
+        || uint64_t { offset } + garbagecollection::ObjectHeaderBytes > _heap.bumpOffset())
+        return std::nullopt;
+    auto type = TypeId {};
+    std::memcpy(&type, _heap.at(offset) + garbagecollection::ObjectTypeIdOffset, sizeof(type));
+    if (type >= _types.size())
+        return std::nullopt;
+    return type;
+}
+
 std::expected<Ref, Trap> Store::allocateStruct(TypeId type, std::span<Value> fields)
 {
     Require(type < _types.size());
@@ -1043,7 +1056,7 @@ std::expected<Ref, Trap> Store::allocateStruct(TypeId type, std::span<Value> fie
                     garbagecollection::storageKindOf(field.storage),
                     fields[index]);
     return Ref { .kind = RefKind::Struct,
-                 .heap = { .kind = binary::AbstractHeapType::Struct },
+                 .heap = { .kind = binary::AbstractHeapType::Any },
                  .address = *offset };
 }
 
@@ -1100,7 +1113,7 @@ std::expected<Ref, Trap> Store::allocateArray(TypeId type,
             break;
     }
     return Ref { .kind = RefKind::Array,
-                 .heap = { .kind = binary::AbstractHeapType::Array },
+                 .heap = { .kind = binary::AbstractHeapType::Any },
                  .address = *offset };
 }
 

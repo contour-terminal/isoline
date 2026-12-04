@@ -39,21 +39,88 @@ namespace
         return validate::topOf(heap, StoreTypeContext { store });
     }
 
-    /// Whether the referent at @p address exists in @p store.
+    /// The largest payload an i31 holds.
+    constexpr auto MaxI31Payload = (uint32_t { 1 } << 31) - 1;
+
+    /// Whether the referent @p row names at @p address exists in @p store.
     /// @param store The store.
-    /// @param referent What the address names.
+    /// @param row The reference kind's row.
     /// @param address The address.
-    /// @return Whether the store holds it; a host object always is, a GC object or an i31 never yet.
-    [[nodiscard]] bool exists(Store const& store, Referent referent, uint32_t address) noexcept
+    /// @return Whether the store holds it: a host object always does, an i31 when its payload fits 31 bits,
+    ///         a struct or an array when the heap holds an object of that composite kind there.
+    [[nodiscard]] bool exists(Store const& store, ReferenceRow const& row, uint32_t address) noexcept
     {
-        if (referent == Referent::Function)
-            return address < store.functionCount();
-        if (referent == Referent::Exception)
-            return store.isLiveException(address);
-        return referent != Referent::GarbageCollected;
+        switch (row.referent)
+        {
+            case Referent::Nothing:
+            case Referent::Host: return true;
+            case Referent::Function: return address < store.functionCount();
+            case Referent::Exception: return store.isLiveException(address);
+            case Referent::Unboxed: return address <= MaxI31Payload;
+            case Referent::Object: {
+                auto const type = store.objectTypeAt(address);
+                return type && binary::compositeKindOf(store.subType(*type).composite) == row.composite;
+            }
+        }
+        return false;
     }
 
-    /// Why @p reference is not of @p type in @p store, if it is not.
+    /// The defined type of the referent @p row names at @p address: a function's, or the one an object's
+    /// header names. Precondition: the referent exists (exists()).
+    /// @param store The store.
+    /// @param row The reference kind's row.
+    /// @param address The address.
+    /// @return Its TypeId; nullopt for a referent of no defined type (a host object, an i31, an exception).
+    [[nodiscard]] std::optional<TypeId> definedTypeOf(Store const& store,
+                                                      ReferenceRow const& row,
+                                                      uint32_t address) noexcept
+    {
+        if (row.referent == Referent::Function)
+            return store.function(address).typeId;
+        if (row.referent == Referent::Object)
+            return store.objectTypeAt(address);
+        return std::nullopt;
+    }
+
+    /// Whether ViewTable lists @p reference's kind viewed by its heap's kind.
+    /// @param reference A non-null reference.
+    /// @return Whether its view is legal.
+    [[nodiscard]] bool isLegalView(Ref const& reference) noexcept
+    {
+        return std::ranges::any_of(ViewTable, [&](ViewRow const& row) {
+            return row.kind == reference.kind && row.view == reference.heap.kind;
+        });
+    }
+
+    /// Whether @p reference, whose referent exists and whose view is @p type's top, is of @p type's heap.
+    /// @param store The store.
+    /// @param row The reference kind's row.
+    /// @param reference The reference.
+    /// @param type A reference type, in store form.
+    /// @return Whether the heap accepts it (RankTable, CastTable).
+    [[nodiscard]] bool isAccepted(Store const& store,
+                                  ReferenceRow const& row,
+                                  Ref const& reference,
+                                  binary::ValueType const& type) noexcept
+    {
+        switch (RankTable[static_cast<std::size_t>(validate::heapRow(type.heap.kind).rank)].acceptance)
+        {
+            case Acceptance::None: return false;
+            case Acceptance::All: return true;
+            case Acceptance::ByCast:
+                return std::ranges::any_of(CastTable, [&](CastRow const& cast) {
+                    return cast.heap == type.heap.kind && cast.kind == reference.kind;
+                });
+            case Acceptance::ByDefinedType: {
+                auto const defined = definedTypeOf(store, row, reference.address);
+                return defined && store.isTypeSubtype(*defined, type.heap.typeIndex);
+            }
+        }
+        return false;
+    }
+
+    /// Why @p reference is not of @p type in @p store, if it is not. A non-null reference is checked in the
+    /// hierarchy its view names (D2), never by its referent alone: an externalized struct is an externref.
     /// @param store The store.
     /// @param reference The reference.
     /// @param type A reference type, in store form.
@@ -74,18 +141,13 @@ namespace
                 return std::unexpected { MismatchKind::Heap };
             return {};
         }
-        if (row.top != typeTop)
+        if (!isLegalView(reference) || reference.heap.kind != typeTop)
             return std::unexpected { MismatchKind::Heap };
-        if (!exists(store, row.referent, reference.address))
+        if (!exists(store, row, reference.address))
             return std::unexpected { MismatchKind::ForeignReference };
-        auto const acceptance =
-            RankTable[static_cast<std::size_t>(validate::heapRow(type.heap.kind).rank)].acceptance;
-        if (acceptance == Acceptance::All)
-            return {};
-        if (acceptance == Acceptance::ByFunctionType
-            && store.isTypeSubtype(store.function(reference.address).typeId, type.heap.typeIndex))
-            return {};
-        return std::unexpected { MismatchKind::Heap };
+        if (!isAccepted(store, row, reference, type))
+            return std::unexpected { MismatchKind::Heap };
+        return {};
     }
 
     /// Why @p value is not of @p type in @p store, if it is not.
