@@ -65,21 +65,19 @@ inline constexpr auto Arm64FunctionEntry =
 }
 
 /// How many RUNTIME_FUNCTION entries @p table holds: the entries come first, and the first one's unwind blob
-/// (its UnwindData, an RVA from @p code's base) follows the last, so their bytes are that blob's offset less
+/// (its UnwindData, an RVA from the code's base) follows the last, so their bytes are that blob's offset less
 /// the table's.
-/// @param code The code the table describes, its RVAs' base.
-/// @param table The table, inside @p code at a DWORD-aligned offset.
+/// @param tableOffset Where @p table lies from the code's base, its RVAs' base.
+/// @param table The table, at a DWORD-aligned offset of its code.
 /// @param layout The layout of one entry.
 /// @return The count; none for a table too short for one entry, or whose first blob lies before its end, past
 ///         the table, or not on an entry boundary.
-[[nodiscard]] inline std::optional<uint32_t> functionTableEntryCount(Region code,
+[[nodiscard]] inline std::optional<uint32_t> functionTableEntryCount(uint64_t tableOffset,
                                                                      std::span<std::byte const> table,
                                                                      FunctionEntryLayout layout) noexcept
 {
-    if (layout.unwindDataOffset + sizeof(uint32_t) > layout.bytes || table.size() < layout.bytes
-        || table.data() < code.base)
+    if (layout.unwindDataOffset + sizeof(uint32_t) > layout.bytes || table.size() < layout.bytes)
         return std::nullopt;
-    auto const tableOffset = static_cast<uint64_t>(table.data() - code.base);
     auto firstBlob = uint32_t { 0 };
     for (auto const index: { 0U, 1U, 2U, 3U })
         firstBlob |= std::to_integer<uint32_t>(table[layout.unwindDataOffset + index]) << (8 * index);
@@ -89,6 +87,21 @@ inline constexpr auto Arm64FunctionEntry =
     if (entriesBytes % layout.bytes != 0)
         return std::nullopt;
     return static_cast<uint32_t>(entriesBytes / layout.bytes);
+}
+
+/// How many RUNTIME_FUNCTION entries @p table, inside @p code, holds (the offset overload, from @p code's
+/// base).
+/// @param code The code the table describes, its RVAs' base.
+/// @param table The table, inside @p code at a DWORD-aligned offset.
+/// @param layout The layout of one entry.
+/// @return The count; none for a table before @p code, or as the offset overload refuses it.
+[[nodiscard]] inline std::optional<uint32_t> functionTableEntryCount(Region code,
+                                                                     std::span<std::byte const> table,
+                                                                     FunctionEntryLayout layout) noexcept
+{
+    if (table.data() < code.base)
+        return std::nullopt;
+    return functionTableEntryCount(static_cast<uint64_t>(table.data() - code.base), table, layout);
 }
 
 /// A platform whose unwinders need no registration (UnwindRegistrationKind::None): frame-pointer chains serve

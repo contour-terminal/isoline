@@ -25,19 +25,28 @@ enum class PayloadError : uint8_t
     LimitExceeded,        ///< The payload, or a section's row count, is past its PayloadLimits value.
     BadEnumerator,        ///< An enumerator field holds a value past its enumeration's last.
     TrailingBytes,        ///< Bytes follow the last section.
-    OffsetOutOfCode,      ///< An offset into the code lies past its end.
+    OffsetOutOfCode,      ///< An offset or a run lies outside the code: past its end, or in its pad.
     NotAscending,         ///< Rows that must ascend do not.
     CountMismatch,        ///< Two sections that hold a row per function disagree on how many.
-    TableOutsideCode,     ///< The unwind table does not lie within the code.
-    CallTargetNotAnEntry, ///< A call target is not the trampoline's entry.
+    TableOutsideCode,     ///< The unwind table does not lie within the code, or overlaps a frame's range.
+    CallTargetNotAnEntry, ///< The call targets are not the trampoline's entry alone.
     FrameMismatch,        ///< The frame descriptions do not cover the code as it is laid out.
-    RecordOutOfRange,     ///< A frame's unwind records lie past the record table.
-    RegisterOutOfRange,   ///< A register number lies past its register file.
-    UnwindEntryInvalid,   ///< An entry of the unwind table is malformed.
+    /// A frame's unwind records lie past the record table, name another frame, or lie past its prologue.
+    RecordOutOfRange,
+    RegisterOutOfRange, ///< A register number lies past its register file.
+    UnwindEntryInvalid, ///< An entry of the unwind table is malformed.
+    MemoryOutOfRange,   ///< A fault site names a memory past the module's.
+    SlotOutOfFrame,     ///< A fault site's frame slot lies outside the frame of its function.
+    SigningNotAllowed,  ///< A frame signs its return address as the target's ABI does not.
+    /// An unwind table is present where the target's ABI registers none, or absent where it registers one.
+    UnwindTableUnexpected,
+    /// A value the module or the target derives (a frame cost, host scratch, an adapter's area, the landing
+    /// pads) differs from what they derive.
+    ValueMismatch,
 };
 
 /// The last PayloadError enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastPayloadError = PayloadError::UnwindEntryInvalid;
+inline constexpr auto LastPayloadError = PayloadError::ValueMismatch;
 
 /// One row of PayloadErrorTable: an error and what it is called in diagnostics.
 struct PayloadErrorRow
@@ -67,6 +76,11 @@ inline constexpr auto PayloadErrorTable = std::to_array<PayloadErrorRow>({
     { .error = PayloadError::RecordOutOfRange, .name = "RecordOutOfRange" },
     { .error = PayloadError::RegisterOutOfRange, .name = "RegisterOutOfRange" },
     { .error = PayloadError::UnwindEntryInvalid, .name = "UnwindEntryInvalid" },
+    { .error = PayloadError::MemoryOutOfRange, .name = "MemoryOutOfRange" },
+    { .error = PayloadError::SlotOutOfFrame, .name = "SlotOutOfFrame" },
+    { .error = PayloadError::SigningNotAllowed, .name = "SigningNotAllowed" },
+    { .error = PayloadError::UnwindTableUnexpected, .name = "UnwindTableUnexpected" },
+    { .error = PayloadError::ValueMismatch, .name = "ValueMismatch" },
 });
 
 static_assert(meta::firstMisplacedRow<LastPayloadError>(PayloadErrorTable, &PayloadErrorRow::error)
