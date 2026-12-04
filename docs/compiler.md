@@ -472,9 +472,15 @@ argument, where the three ABIs differ.
 **The frame rule** is `{32, 256}`, as x86-64's: per Wasm stack value at most 8 bytes of spill, 8 of outgoing
 argument, 8 of result area and 8 of slack; per frame the record x29/x30 (16), x19–x26 (64), d8–d15 (64),
 the context values (24) and alignment, at most 183 bytes. `requiredNativeStack()` publishes both rows in
-[embedding.md](embedding.md#deterministic-mode). Every prologue has one shape: the native stack check, then
-`stp x29, x30, [sp, #-save]!`, the callee-saved stores inside that area (an odd last one alone), and only
-then `mov x29, sp`, then the body's `sub sp`. x29 is set **after** the saves because Windows' unwinder
+[embedding.md](embedding.md#deterministic-mode). No frame passes 256 MiB − 16 bytes, the most Windows'
+`alloc_l` describes: the rule's row bounds it (`FrameRule::largestFrameBytes`), so a larger one is refused
+`FrameTooLarge`. Every prologue has one shape, in this order: the row's entry placement (`bti c`, or
+`paciasp` where the row signs), the FunctionEntry poll, the frame charge (the call depth and the stack
+values, one `ldp`/`stp` pair), the native stack check, then `stp x29, x30, [sp, #-save]!`, the
+callee-saved stores inside that area (an odd last one alone), and only then `mov x29, sp`, then the body's
+allocation: one or two `sub sp` immediates below 16 MiB; past it, after the probe loop, the rest below x16
+and `mov sp, x16`, the one instruction its `AllocateStack` record names. Slots past 16 MiB above sp are
+reached through their offset in w16 (`movz`, `movk`, `add x16, sp, w16, uxtw`). x29 is set **after** the saves because Windows' unwinder
 replays the codes in reverse, each against the sp the later ones left: undoing `set_fp` first moves sp back
 to x29 before any save is read, wherever the body left sp (a poll's slow path keeps registers below the
 frame). Every function, entry-poll slow path, adapter and the trampoline records its `FrameDescription` and

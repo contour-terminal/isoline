@@ -454,10 +454,11 @@ the same steps; the totals are the explicit run's, command for command, with no 
 | `capped` | Deterministic | 39'158 | 36 | 25'486 | 0 | 627 |
 
 ThreadSanitizer's run excludes the `guardpages` label (sanitizer jobs do not run guard mode); AddressSanitizer's
-runs them with Isoline's handler allowed over its own. The guard rows run wherever the suite runs compiled
-x86-64 code (Linux, Windows, macOS Intel); FreeBSD's job runs the `[guardpages]` unit cases instead, in both of
-its protection-fault translations. arm64 guard-mode code is P6's, and its
-`spec.compiled-guard.*` rows arrive with it (`docs/platform.md`, "P6 obligations", 8).
+runs them with Isoline's handler allowed over its own. The guard rows run wherever the suite runs compiled code
+through the engine: x86-64 (Linux, Windows, macOS Intel) and, since P6, arm64 (Linux arm64 natively and under
+qemu, macOS on Apple silicon), with the same `spec.compiled-guard.*` rows and totals; Windows on arm64 withholds
+the compiled engine while its float row is portable, so it runs none. FreeBSD's job runs the `[guardpages]`
+unit cases instead, in both of its protection-fault translations.
 
 The totals are the same on both backends: the runner fails a file whose skips differ from the pinned ones, so
 arm64 passes exactly the commands x86-64 does, in each mode, under qemu's `max` CPU (PAC, BTI, FEAT_CSSC and

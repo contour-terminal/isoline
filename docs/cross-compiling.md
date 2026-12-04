@@ -133,7 +133,9 @@ How each system reports CSSC (`execution/CpuFeatureProbe.hpp`'s `Arm64FeatureTab
 Linux's `HWCAP2_CSSC` bit is checked against the auxiliary vector under qemu `max` and `cortex-a53`. macOS's
 `hw.optional.arm.FEAT_CSSC` follows Apple's `FEAT_` naming convention: the macos-15 job proves the reader through
 the `FEAT_LSE` control, but no CI Mac has CSSC, so the name itself is confirmed by convention only. FreeBSD's
-`elf_aux_info(AT_HWCAP2)` with Linux's bit is **unproven**: no CI row builds or runs FreeBSD.
+`elf_aux_info(AT_HWCAP2)` with Linux's bit runs in the FreeBSD arm64 VM job (`build.yml`'s `freebsd` row, both
+architectures), which proves the reader; that FreeBSD sets Linux's bit for CSSC is proven only by a VM whose CPU
+has it.
 
 **Label filters.** A test preset excludes the labels `perf|differential`, and a `-LE` on the command line
 **replaces** that exclusion rather than adding to it: `ctest --preset clang-aarch64-cross -LE oracle` runs the

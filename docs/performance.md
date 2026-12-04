@@ -52,10 +52,21 @@ measured again, at most three times in all. `benchmark.py gate` then reads the r
 blocking engine bar is met, 5 where one is missed, and 6 where one is **unmeasured** (no verdict, or a noisy A/A
 spread) and none missed. An unmeasured bar is never met.
 
-One arm64 guard bar is open: on the Wasmtime-parity layout the compiled engine runs at 1.026 of Wasmtime on the
-same layout (probe of 2026-12-03, geomean over the 19 shootout guests; explicit 0.980, capped 0.953). Most of the
-gap is not the guard itself: fib2 and ackermann trail by as much with explicit checks, and the rest is calls,
-the back-edge poll and ratelimit's stores. Tracked in issue #42.
+**arm64 against Wasmtime, honestly, per guest.** By geomean over the 19 shootout guests arm64 meets the explicit
+and the capped bars (0.980 and 0.953 of Wasmtime, probe of 2026-12-03) and misses guard parity (1.026 of Wasmtime
+on the same layout). The geomean hides guests that miss on their own, and `benchmark.py gate` reads guests, not
+the geomean, so it exits 5 on arm64 today:
+
+| Bar | Guests above Wasmtime (time ratio) | Probe |
+| --- | --- | --- |
+| explicit | fib2 1.21, nestedloop 1.15, sieve 1.09, matrix 1.09 | probe 8 |
+| guard parity | fib2 1.38, sieve 1.35, ratelimit 1.24, ackermann 1.22, nestedloop 1.16, base64 1.13, xchacha20 1.08, xblabla20 1.07, switch 1.03, memmove 1.03, heapsort 1.03 | probe 12, 2026-12-03 |
+| capped | fib2 1.39, ackermann 1.22, nestedloop 1.15, ratelimit 1.07, memmove 1.02, keccak 1.01, gimli 1.01 | probe 12, 2026-12-03 |
+
+Most of the gap is not the guard itself: fib2 and ackermann trail by as much with explicit checks, and the rest
+is calls, the back-edge poll and ratelimit's stores. All of it is deferred to issue #42, the owner's decision of
+2026-12-03 for the guard-parity gap; the per-guest misses of the explicit bar were deferred by the owner on
+2026-12-04 to #42 (item 4), a recorded exception: the bar is unchanged. Final numbers at the merge head are re-measured by the arm64 benchmark job.
 
 ## The guests
 
