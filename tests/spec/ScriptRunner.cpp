@@ -35,6 +35,7 @@
 #include "ComponentSpectest.hpp"
 #include "ComponentValues.hpp"
 #include "CoreTrapWording.hpp"
+#include "InterleavingScheduler.hpp"
 #include "SpecCheck.hpp"
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/EngineIdentity.hpp>
@@ -70,6 +71,7 @@
 #include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/Waiting.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/text/TextError.hpp>
 #include <isoline/text/TextLimits.hpp>
@@ -446,6 +448,32 @@ namespace
 
     class Agent;
 
+    /// The threads a run of consecutive Thread commands starts under ThreadSchedule::Interleaved: one
+    /// scheduler serializes their agents, which it runs from a host thread of the batch's own.
+    struct ScheduledBatch
+    {
+        /// A batch of @p agents agents, scheduled by @p seed.
+        ScheduledBatch(uint64_t seed, uint32_t agents):
+            scheduler { seed, isoline::testing::ScheduleChoice::Seeded, agents }
+        {
+        }
+        ScheduledBatch(ScheduledBatch const&) = delete;
+        ScheduledBatch(ScheduledBatch&&) = delete;
+        ScheduledBatch& operator=(ScheduledBatch const&) = delete;
+        ScheduledBatch& operator=(ScheduledBatch&&) = delete;
+        /// Joins the host thread, once every agent of the batch has ended: the last of its threads to be
+        /// joined drops the batch.
+        ~ScheduledBatch()
+        {
+            if (host.joinable())
+                host.join();
+        }
+
+        isoline::testing::InterleavingScheduler scheduler;    ///< What serializes the agents.
+        std::vector<isoline::testing::AgentProgram> programs; ///< One per agent, in command order.
+        std::thread host;                                     ///< Runs the scheduler.
+    };
+
     /// Why the agent that started a thread interrupted it.
     enum class Interruption : uint8_t
     {
@@ -461,8 +489,10 @@ namespace
         std::unique_ptr<Agent> agent;                      ///< The agent running its commands.
         std::shared_ptr<runtime::Interrupter> interrupter; ///< Its store's.
         std::future<void> finished;                        ///< Ready once the agent finished.
-        std::thread thread;                                ///< The thread it runs on.
-        Interruption interruption = Interruption::None;    ///< Whether, and why, it was interrupted.
+        /// The thread it runs on; none when its batch's scheduler runs it (ThreadSchedule::Interleaved).
+        std::thread thread;
+        std::shared_ptr<ScheduledBatch> batch; ///< ThreadSchedule::Interleaved: the batch it runs in.
+        Interruption interruption = Interruption::None; ///< Whether, and why, it was interrupted.
         /// How long it may take to end once interrupted: ScriptOptions::interruptGrace, and
         /// ScriptOptions::nestedGraceSlack for each level of threads nested below it (nestingBelow()).
         std::chrono::milliseconds grace {};
@@ -499,14 +529,23 @@ namespace
       public:
         /// @param context What every agent of the run shares.
         /// @param thread The ordinal of the Thread command it runs; nullopt for the script's own agent.
-        Agent(RunContext const& context, std::optional<std::size_t> thread):
+        /// @param scheduler What serializes it with the other agents of its batch, as its store's poll
+        /// observer
+        ///                  and wait environment (ThreadSchedule::Interleaved); none when it runs freely.
+        Agent(RunContext const& context,
+              std::optional<std::size_t> thread,
+              isoline::testing::InterleavingScheduler* scheduler):
             _context { context },
             _thread { thread },
             _config { engineConfigOf(context.options.features, context.options.engine) },
             _executor { makeExecutor(context.options.engine, _config, _limits, _stackBounds) },
             _store { _limits,
                      runtime::StoreServices { .allocator = _allocator,
-                                              .dispatchRows = context.options.engine.row->dispatchRows } },
+                                              .pollObserver = scheduler,
+                                              .dispatchRows = context.options.engine.row->dispatchRows,
+                                              .waitEnvironment = scheduler == nullptr
+                                                                     ? &runtime::systemWaitEnvironment()
+                                                                     : scheduler } },
             _engine { componentEngineConfig(_config) },
             _loader { _engine },
             _validator { _engine },
@@ -547,6 +586,7 @@ namespace
         /// others here. Then joins every thread it started and reports itself finished.
         void run(std::size_t first, std::size_t end)
         {
+            _end = end;
             auto ordinal = first;
             while (ordinal < end)
                 ordinal = runCommand(ordinal);
@@ -605,16 +645,24 @@ namespace
                 verdictOf(ordinal) = execute(ordinal);
                 return next;
             }
+            if (_context.options.schedule == ThreadSchedule::Interleaved)
+                return startBatch(ordinal);
             auto const outcome = startThread(ordinal);
             verdictOf(ordinal) = outcome ? Verdict::Passed : Verdict::Failed;
             if (!outcome)
-            {
-                _context.report(command, outcome.error());
-                // A thread that could not start runs none of its commands.
-                for (auto const own: body)
-                    verdictOf(own) = Verdict::Failed;
-            }
+                refuseThread(ordinal, outcome.error());
             return next;
+        }
+
+        /// Fails the Thread command at @p ordinal, which could not start, for @p why, and every command of
+        /// its own: it runs none of them.
+        void refuseThread(std::size_t ordinal, std::string const& why)
+        {
+            auto const& command = _context.commands[ordinal];
+            _context.report(command, why);
+            verdictOf(ordinal) = Verdict::Failed;
+            for (auto const own: std::views::iota(ordinal + 1, ordinal + 1 + command.thread.commands))
+                verdictOf(own) = Verdict::Failed;
         }
 
         /// The verdict of the command at @p ordinal, which a skipped thread holds: Passed or Failed for a
@@ -1506,15 +1554,21 @@ namespace
             return std::make_shared<SharedInstance const>(SharedInstance { .memories = std::move(memories) });
         }
 
-        /// Starts the thread of the Thread command at @p ordinal: an agent of its own, sharing the modules it
-        /// names, running its commands on a std::thread.
-        [[nodiscard]] Outcome startThread(std::size_t ordinal)
+        /// A module a Thread command shares, resolved: its name, its instance, and its core definition.
+        struct Share
         {
-            auto const& command = _context.commands[ordinal];
-            auto agent = std::make_unique<Agent>(_context, ordinal);
-            for (auto const& name: command.thread.sharedModules)
+            std::string name;                                            ///< As the command names it.
+            std::shared_ptr<SharedInstance const> instance;              ///< Its shared memories.
+            std::shared_ptr<validate::ValidatedModule const> definition; ///< A core module's; null else.
+        };
+
+        /// The modules the Thread command at @p ordinal shares, or why one cannot be.
+        [[nodiscard]] std::expected<std::vector<Share>, std::string> sharesOf(std::size_t ordinal)
+        {
+            auto shares = std::vector<Share> {};
+            for (auto const& name: _context.commands[ordinal].thread.sharedModules)
             {
-                auto const shared = sharedInstanceOf(name);
+                auto shared = sharedInstanceOf(name);
                 if (!shared)
                     return std::unexpected { shared.error() };
                 // Only a core module's definition is shared: a component's is of this agent's engine.
@@ -1523,53 +1577,147 @@ namespace
                     definition == _definitions.end()
                         ? nullptr
                         : std::get_if<std::shared_ptr<validate::ValidatedModule const>>(&definition->second);
-                agent->share(name, *shared, module == nullptr ? nullptr : *module);
+                shares.push_back(Share { .name = name,
+                                         .instance = std::move(*shared),
+                                         .definition = module == nullptr ? nullptr : *module });
             }
-            auto finished = std::promise<void> {};
+            return shares;
+        }
+
+        /// The agent of the Thread command at @p ordinal, sharing @p shares, and its ThreadRun, which no
+        /// thread runs yet; @p finished is set when the agent finished.
+        [[nodiscard]] ThreadRun threadRunOf(std::size_t ordinal,
+                                            std::vector<Share> const& shares,
+                                            isoline::testing::InterleavingScheduler* scheduler,
+                                            std::promise<void>& finished)
+        {
+            auto agent = std::make_unique<Agent>(_context, ordinal, scheduler);
+            for (auto const& share: shares)
+                agent->share(share.name, share.instance, share.definition);
             auto const interrupter = agent->interrupter();
-            auto run = ThreadRun { .ordinal = ordinal,
-                                   .agent = std::move(agent),
-                                   .interrupter = interrupter,
-                                   .finished = finished.get_future(),
-                                   .thread = {},
-                                   .grace = _context.options.interruptGrace
-                                            + _context.options.nestedGraceSlack
-                                                  * static_cast<std::chrono::milliseconds::rep>(
-                                                      nestingBelow(_context.commands, ordinal)) };
+            return ThreadRun { .ordinal = ordinal,
+                               .agent = std::move(agent),
+                               .interrupter = interrupter,
+                               .finished = finished.get_future(),
+                               .thread = {},
+                               .batch = nullptr,
+                               .grace = _context.options.interruptGrace
+                                        + _context.options.nestedGraceSlack
+                                              * static_cast<std::chrono::milliseconds::rep>(
+                                                  nestingBelow(_context.commands, ordinal)) };
+        }
+
+        /// Runs @p agent's commands [first, end) on a stack of the build's host-stack row, which holds as
+        /// many nested invocations as the store admits: a std::thread's size cannot be chosen, and a
+        /// platform's default (512 KiB for a macOS secondary thread) is smaller than a debug build's row.
+        /// The calling thread only waits for it.
+        /// @return The harness's exception (never the guest's: an abrupt end is a failure), which reaches
+        ///         the agent that joins the thread; null when none was thrown.
+        [[nodiscard]] static std::exception_ptr runOnAgentStack(Agent& agent,
+                                                                std::size_t first,
+                                                                std::size_t end)
+        {
+            auto thrown = std::exception_ptr {};
+            auto const ran = runtime::testing::runOnSmallStack(runtime::testing::SmallStackBytes, [&] {
+                try
+                {
+                    agent.run(first, end);
+                }
+                catch (...)
+                {
+                    thrown = std::current_exception();
+                }
+            });
+            if (!ran)
+                thrown = std::make_exception_ptr(
+                    std::runtime_error { "no thread of the host-stack row's stack size could start" });
+            return thrown;
+        }
+
+        /// Sets @p finished: to @p thrown, if anything was.
+        static void settle(std::promise<void>& finished, std::exception_ptr const& thrown)
+        {
+            if (thrown)
+                finished.set_exception(thrown);
+            else
+                finished.set_value();
+        }
+
+        /// Starts the thread of the Thread command at @p ordinal: an agent of its own, sharing the modules it
+        /// names, running its commands on a std::thread.
+        [[nodiscard]] Outcome startThread(std::size_t ordinal)
+        {
+            auto const shares = sharesOf(ordinal);
+            if (!shares)
+                return std::unexpected { shares.error() };
+            auto finished = std::promise<void> {};
+            auto run = threadRunOf(ordinal, *shares, nullptr, finished);
             auto const first = ordinal + 1;
-            auto const end = first + command.thread.commands;
+            auto const end = first + _context.commands[ordinal].thread.commands;
             run.thread = std::thread {
                 [agent = run.agent.get(), first, end, finished = std::move(finished)]() mutable {
-                    // The agent runs on a stack of the build's host-stack row, which holds as many nested
-                    // invocations as the store admits: a std::thread's size cannot be chosen, and a
-                    // platform's default (512 KiB for a macOS secondary thread) is smaller than a debug
-                    // build's row. This thread only waits for it. The harness's exceptions (never the
-                    // guest's: an abrupt end is a failure) reach the agent that joins the thread, through the
-                    // promise.
-                    auto thrown = std::exception_ptr {};
-                    auto const ran =
-                        runtime::testing::runOnSmallStack(runtime::testing::SmallStackBytes, [&] {
-                            try
-                            {
-                                agent->run(first, end);
-                            }
-                            catch (...)
-                            {
-                                thrown = std::current_exception();
-                            }
-                        });
-                    if (!ran)
-                        thrown = std::make_exception_ptr(std::runtime_error {
-                            "no thread of the host-stack row's stack size could start" });
-                    if (thrown)
-                        finished.set_exception(thrown);
-                    else
-                        finished.set_value();
+                    settle(finished, runOnAgentStack(*agent, first, end));
                 }
             };
             _threads.push_back(std::move(run));
             _latestThread = _threads.size() - 1;
             return {};
+        }
+
+        /// Under ThreadSchedule::Interleaved: starts the Thread command at @p ordinal and every one right
+        /// after it among this agent's commands as one batch, whose agents one InterleavingScheduler
+        /// serializes, seeded by ScriptOptions::scheduleSeed and the batch's first ordinal. A command that
+        /// cannot start fails alone. A batch's agents run beside this one, which is none of them.
+        /// @return The ordinal of the first command after the batch.
+        [[nodiscard]] std::size_t startBatch(std::size_t ordinal)
+        {
+            auto members = std::vector<std::pair<std::size_t, std::vector<Share>>> {};
+            auto next = ordinal;
+            while (next < _end && _context.commands[next].kind == CommandKind::Thread)
+            {
+                if (auto shares = sharesOf(next))
+                    members.emplace_back(next, std::move(*shares));
+                else
+                    refuseThread(next, shares.error());
+                next += 1 + _context.commands[next].thread.commands;
+            }
+            if (members.empty())
+                return next;
+            auto const seed = _context.options.scheduleSeed ^ (uint64_t { ordinal } * 0x9E37'79B9'7F4A'7C15);
+            auto batch = std::make_shared<ScheduledBatch>(seed, static_cast<uint32_t>(members.size()));
+            auto longestGrace = std::chrono::milliseconds {};
+            for (auto const& [member, shares]: members)
+            {
+                auto finished = std::make_shared<std::promise<void>>();
+                auto run = threadRunOf(member, shares, &batch->scheduler, *finished);
+                run.batch = batch;
+                longestGrace = std::max(longestGrace, run.grace);
+                auto const first = member + 1;
+                auto const end = first + _context.commands[member].thread.commands;
+                batch->programs.push_back(
+                    isoline::testing::AgentProgram { [agent = run.agent.get(), first, end, finished, seed](
+                                                         isoline::testing::InterleavingScheduler& scheduler) {
+                        scheduler.enlist(agent->interrupter());
+                        auto thrown = runOnAgentStack(*agent, first, end);
+                        if (auto const failure = scheduler.failure(); failure && !thrown)
+                            thrown = std::make_exception_ptr(std::runtime_error {
+                                std::format("the interleaving scheduler (seed {}) ended the run: {}",
+                                            seed,
+                                            isoline::testing::describe(*failure)) });
+                        settle(*finished, thrown);
+                        return isoline::testing::AgentObservation {};
+                    } });
+                verdictOf(member) = Verdict::Passed;
+                _threads.push_back(std::move(run));
+                _latestThread = _threads.size() - 1;
+            }
+            // The scheduler's own deadline is a backstop beside the joins' (ScriptOptions::waitDeadline): a
+            // run it ends early fails its threads' Waits too, through their promises.
+            auto const deadline = _context.options.waitDeadline + longestGrace;
+            batch->host = std::thread { [batch = batch.get(), deadline] {
+                [[maybe_unused]] auto const ran = batch->scheduler.run(batch->programs, deadline);
+            } };
+            return next;
         }
 
         /// Joins @p run by @p deadline. One that is still running then, or that this agent is interrupted
@@ -1587,7 +1735,8 @@ namespace
                                    std::chrono::steady_clock::time_point deadline,
                                    std::span<ThreadRun> stragglers)
         {
-            if (!run.thread.joinable())
+            // Joined already: its agent is gone.
+            if (!run.agent)
                 return {};
             while (run.interruption == Interruption::None
                    && run.finished.wait_for(WaitSlice) != std::future_status::ready)
@@ -1601,7 +1750,7 @@ namespace
                 // are interrupted together, at once, and share one grace.
                 for (auto& straggler: stragglers)
                 {
-                    if (!straggler.thread.joinable() || straggler.interruption != Interruption::None
+                    if (!straggler.agent || straggler.interruption != Interruption::None
                         || straggler.finished.wait_for(std::chrono::seconds { 0 })
                                == std::future_status::ready)
                         continue;
@@ -1614,8 +1763,11 @@ namespace
                 && run.finished.wait_until(run.graceEnd) != std::future_status::ready)
                 abandon(run);
             auto outcome = interruptionOutcome(run.interruption);
-            run.thread.join();
+            if (run.thread.joinable())
+                run.thread.join();
             run.agent.reset();
+            // The last of a batch's threads to be joined joins its host, every agent of it having ended.
+            run.batch.reset();
             try
             {
                 run.finished.get();
@@ -1765,6 +1917,8 @@ namespace
         std::map<std::string, Target, std::less<>> _named;
         std::map<std::string, CoreInstance, std::less<>> _registered;
         std::map<std::string, Definition, std::less<>> _definitions;
+        std::size_t _end =
+            0; ///< The end of the commands it runs: where a batch of Thread commands ends at last.
         /// The threads it started, in order; a thread named again shadows the earlier one for a Wait.
         std::vector<ThreadRun> _threads;
         std::optional<std::size_t> _latestThread; ///< The index in _threads of the latest one.
@@ -1824,7 +1978,7 @@ std::vector<Verdict> ScriptRunner::run(std::span<Command const> commands,
                                       .observer = *_observer,
                                       .verdicts = verdicts };
     {
-        auto agent = Agent { context, std::nullopt };
+        auto agent = Agent { context, std::nullopt, nullptr };
         agent.run(0, commands.size());
     }
     return verdicts;

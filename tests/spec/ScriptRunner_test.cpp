@@ -484,6 +484,78 @@ TEST_CASE("ScriptRunner.importsOnlyMemoriesFromASharedModule", "[threading]")
 
 namespace
 {
+/// Runs @p script with its threads interleaved by the deterministic scheduler, seeded by @p seed.
+Ran runInterleaved(std::string_view script, uint64_t seed)
+{
+    auto const commands = commandsOf(script);
+    auto output = std::ostringstream {};
+    auto observer = NoAgentObserver {};
+    auto const runner =
+        ScriptRunner { ScriptOptions { .features = FeatureSet::all(),
+                                       .engine = {},
+                                       .schedule = isoline::spectest::ThreadSchedule::Interleaved,
+                                       .scheduleSeed = seed },
+                       output,
+                       observer };
+    auto verdicts = runner.run(commands, Oracle { .commands = commands.size() }, "script.wast");
+    return Ran { .verdicts = std::move(verdicts), .output = output.str() };
+}
+} // namespace
+
+TEST_CASE("ScriptRunner.interleavedThreadsRunAsOneBatch", "[threading][atomics]")
+{
+    // Consecutive Thread commands are one batch of the scheduler: a thread that waits for a notify its
+    // sibling sends ends woken under every seed, and the same seed gives the same run.
+    constexpr auto Script =
+        "(module $M (memory (export \"m\") 1 1 shared))\n"
+        "(thread $A (shared (module $M))\n"
+        "  (register \"m\" $M)\n"
+        "  (module (memory (import \"m\" \"m\") 1 1 shared)\n"
+        "    (func (export \"run\") (result i32)\n"
+        "      (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const -1))))\n"
+        "  (assert_return (invoke \"run\") (i32.const 0)))\n"
+        "(thread $B (shared (module $M))\n"
+        "  (register \"m\" $M)\n"
+        "  (module (memory (import \"m\" \"m\") 1 1 shared)\n"
+        "    (func (export \"run\")\n"
+        "      (loop (br_if 0 (i32.eqz (memory.atomic.notify (i32.const 0) (i32.const 1)))))))\n"
+        "  (invoke \"run\"))\n"
+        "(wait $A)\n"
+        "(wait $B)\n";
+    for (auto const seed: { uint64_t { 0 }, uint64_t { 1 }, uint64_t { 2 } })
+    {
+        auto const ran = runInterleaved(Script, seed);
+        INFO("seed " << seed << ": " << ran.output);
+        CHECK(ran.verdicts == std::vector(ran.verdicts.size(), Verdict::Passed));
+    }
+}
+
+TEST_CASE("ScriptRunner.interleavedDeadlockFailsTheWait", "[threading][atomics]")
+{
+    // A thread waiting where nobody notifies deadlocks its batch: the scheduler interrupts it at once, its
+    // invocation traps, and its Wait fails naming the scheduler's seed, long before any Wait deadline.
+    auto const started = std::chrono::steady_clock::now();
+    auto const ran =
+        runInterleaved("(module $M (memory (export \"m\") 1 1 shared))\n"
+                       "(thread $T (shared (module $M))\n"
+                       "  (register \"m\" $M)\n"
+                       "  (module (memory (import \"m\" \"m\") 1 1 shared)\n"
+                       "    (func (export \"run\") (result i32)\n"
+                       "      (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const -1))))\n"
+                       "  (assert_return (invoke \"run\") (i32.const 0)))\n"
+                       "(wait $T)\n",
+                       3);
+    INFO(ran.output);
+    constexpr auto P = Verdict::Passed;
+    constexpr auto F = Verdict::Failed;
+    CHECK(ran.verdicts == std::vector { P, P, P, P, F, F });
+    CHECK(ran.output.contains("the interleaving scheduler (seed "));
+    CHECK(ran.output.contains("every agent left was parked with no deadline"));
+    CHECK(std::chrono::steady_clock::now() - started < isoline::spectest::DefaultWaitDeadline);
+}
+
+namespace
+{
 /// Ends the process normally on SIGABRT: CTest fails a test that dies of a signal whatever its output, so the
 /// abort the case expects becomes an exit, and its output decides (tests/spec/CMakeLists.txt).
 extern "C" void exitOnAbort(int /*signal*/)
