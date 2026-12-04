@@ -353,6 +353,22 @@ TEST_CASE("ReferenceAtomics.memory64EffectiveAddressWraps", "[atomics]")
     }
 }
 
+TEST_CASE("ReferenceAtomics.addressPastTheEndTraps", "[atomics]")
+{
+    // An aligned address beyond the memory's end, not just straddling it: the bounds check must not
+    // compute length - effective, which would wrap and let the access through.
+    for (auto const sharing: Sharings)
+    {
+        INFO(nameOf(sharing));
+        auto agent = Agent { std::format(
+            R"((module (memory 1 1{})
+                 (func (param i32) (result i32) (i32.atomic.load (local.get 0)))))",
+            sharing == Sharing::Shared ? " shared" : "") };
+        CHECK(trapOf(agent.call(0, { I32 { 65'540 } })) == TrapCode::OutOfBoundsMemoryAccess);
+        CHECK(trapOf(agent.call(0, { I32 { 0x7FFF'FFFC } })) == TrapCode::OutOfBoundsMemoryAccess);
+    }
+}
+
 TEST_CASE("ReferenceAtomics.unalignedTraps", "[atomics]")
 {
     // Every row wider than a byte traps UnalignedAtomic at an address its width does not divide, shared or
