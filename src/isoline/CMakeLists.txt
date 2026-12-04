@@ -357,6 +357,7 @@ target_sources(isoline_core
         binary/Opcode.cpp
         binary/TypeCanon.cpp
         object/Payload.cpp
+        object/Structure.cpp
         reference/Numerics.cpp
         reference/ReferenceInterpreter.cpp
         reference/Simd.cpp
@@ -410,7 +411,9 @@ target_sources(isoline_core
             meta/FixedText.hpp
             object/Payload.hpp
             object/PayloadError.hpp
+            object/RegisterFiles.hpp
             object/Sections.hpp
+            object/Structure.hpp
             reference/Numerics.hpp
             reference/ReferenceInterpreter.hpp
             reference/Simd.hpp
@@ -827,6 +830,7 @@ if(ISOLINE_TESTING)
         "StackBounds"
         "Store"
         "StoreForwarding"
+        "Structure"
         "Subtyping"
         "Tables|interpreter"
         "Target|1200"

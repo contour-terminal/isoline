@@ -23,6 +23,7 @@
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/FunctionArena.hpp>
+#include <isoline/compiler/HostScratch.hpp>
 #include <isoline/compiler/LiveInCharge.hpp>
 #include <isoline/compiler/WindowsUnwind.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
@@ -95,8 +96,7 @@ namespace
         {
             if (entry.kind != binary::ExternKind::Func)
                 continue;
-            auto const& type = module.types[entry.typeIndex];
-            values.push_back(static_cast<uint32_t>(std::max(type.params.size(), type.results.size())));
+            values.push_back(hostScratchCellsOf(module.types[entry.typeIndex]));
         }
         return values;
     }

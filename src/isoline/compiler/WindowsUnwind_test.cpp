@@ -303,8 +303,15 @@ TEST_CASE("UnwindRegistration.entryCountFromTheTable")
     CHECK_FALSE(count().has_value());
     put(0x18, 0x10 + 0x30); // past the table
     CHECK_FALSE(count().has_value());
+    put(0x18,
+        0); // 16 before the table: its bytes less the table's wrap to 2^64 − 16, a whole number of entries
+    CHECK_FALSE(count().has_value());
     CHECK_FALSE(isoline::platform::functionTableEntryCount(
                     region, table.first(8), isoline::platform::X64FunctionEntry)
+                    .has_value());
+    // A table that begins before the code's base has no offset from it.
+    auto const later = isoline::platform::Region { .base = code.data() + 0x20, .bytes = 0x20 };
+    CHECK_FALSE(isoline::platform::functionTableEntryCount(later, table, isoline::platform::X64FunctionEntry)
                     .has_value());
 }
 
