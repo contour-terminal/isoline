@@ -627,6 +627,34 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME check-encodings-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-encodings_test.py")
     set_tests_properties(check-encodings-selftest PROPERTIES LABELS lint)
+    # Engine-free (P8 rule 0): the cache's link probe holds no engine symbol and no function that maps
+    # executable memory or installs a fault handler (scripts/check-engine-free.py), read with nm, or dumpbin
+    # where there is none. The probe links core-cpp statically; on a shared build the script refuses to run,
+    # since the probe alone would hide the libraries' symbols. And the checker's own fixtures.
+    add_test(NAME check-engine-free-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-engine-free_test.py")
+    set_tests_properties(check-engine-free-selftest PROPERTIES LABELS lint)
+    if(TARGET isoline_cache_link_probe)
+        set(isolineEngineFreeTool "${CMAKE_NM}")
+        set(isolineEngineFreeFormat nm)
+        if(NOT isolineEngineFreeTool)
+            find_program(ISOLINE_DUMPBIN NAMES dumpbin)
+            set(isolineEngineFreeTool "${ISOLINE_DUMPBIN}")
+            set(isolineEngineFreeFormat dumpbin)
+        endif()
+        set(isolineEngineFreeLibraries "")
+        foreach(library IN ITEMS isoline_cache isoline_identity core::base core::async core::fs core::platform)
+            get_target_property(libraryType ${library} TYPE)
+            list(APPEND isolineEngineFreeLibraries --library "${library}=${libraryType}")
+        endforeach()
+        if(isolineEngineFreeTool)
+            add_test(NAME cache-engine-free
+                     COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-engine-free.py"
+                             --tool "${isolineEngineFreeTool}" --format ${isolineEngineFreeFormat}
+                             ${isolineEngineFreeLibraries} "$<TARGET_FILE:isoline_cache_link_probe>")
+            set_tests_properties(cache-engine-free PROPERTIES LABELS lint TIMEOUT 120 SKIP_RETURN_CODE 77)
+        endif()
+    endif()
     # A contract is spelled through the seam's macros, never as a raw contract_assert
     # (scripts/check-contract-spelling.py), and the checker's own fixtures.
     add_test(NAME contract-spelling

@@ -1117,3 +1117,9 @@ endif()
 # defined its targets and their link libraries, since the identity covers every isoline_* target linked
 # into isoline_core (D3 of the AOT cache plan), and core-cpp through its MANIFEST and generated core/Config.hpp (spec §14 rule 4).
 isoline_build_identity(TARGET isoline_cache ROOT isoline_core INPUTS ${ISOLINE_CORE_CPP_IDENTITY_INPUTS})
+
+# Engine-free (P8 rule 0): checked last, so that a link edge any directory adds to isoline_cache is seen.
+isoline_check_engine_free_closure(isoline_cache)
+if(ISOLINE_TESTING)
+    isoline_check_engine_free_closure(isoline_cache_link_probe)
+endif()
