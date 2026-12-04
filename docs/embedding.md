@@ -1313,11 +1313,14 @@ being the target's, with these constants (generated, checked by `PublishedLimits
 
 <!-- native-stack:begin -->
 - `bytesPerStackValue` (x86-64): 32 bytes per Wasm stack value
+- `bytesPerStackValue` (arm64): 32 bytes per Wasm stack value
 - `frameOverhead` (x86-64): 256 bytes per call
+- `frameOverhead` (arm64): 256 bytes per call
 - `StubReserve`: 16384 bytes
 - `NestedInvocationBytes`: 65536 bytes per nested invocation
 - `EntryOverheadBytes`: 512 bytes
 - `requiredNativeStack()` of the default limits (x86-64): 143348224 bytes
+- `requiredNativeStack()` of the default limits (arm64): 143348224 bytes
 <!-- native-stack:end -->
 
 `bytesPerStackValue` bounds the frame bytes a function spends per Wasm stack value it charges, and

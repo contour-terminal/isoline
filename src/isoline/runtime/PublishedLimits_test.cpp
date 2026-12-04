@@ -14,6 +14,7 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -25,6 +26,12 @@
 #include <isoline/api/Module.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/arm64/BranchLayout.hpp>
+#include <isoline/compiler/arm64/Encoder.hpp>
+#include <isoline/compiler/arm64/Expansion.hpp>
+#include <isoline/compiler/arm64/Immediates.hpp>
+#include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/arm64/Target.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/execution/PlatformCodeMemory.hpp>
 #include <isoline/execution/StackBounds.hpp>
@@ -134,18 +141,35 @@ std::vector<std::string> compileLimitLines()
 /// requiredNativeStack() asks of the default limits.
 std::vector<std::string> nativeStackLines()
 {
-    auto const rule = isoline::compiler::x86_64::X64FrameRule;
-    return {
-        std::format("- `bytesPerStackValue` (x86-64): {} bytes per Wasm stack value",
-                    rule.bytesPerStackValue),
-        std::format("- `frameOverhead` (x86-64): {} bytes per call", rule.frameOverhead),
-        std::format("- `StubReserve`: {} bytes", isoline::execution::StubReserve),
-        std::format("- `NestedInvocationBytes`: {} bytes per nested invocation",
-                    isoline::execution::NestedInvocationBytes),
-        std::format("- `EntryOverheadBytes`: {} bytes", isoline::execution::EntryOverheadBytes),
-        std::format("- `requiredNativeStack()` of the default limits (x86-64): {} bytes",
-                    isoline::execution::requiredNativeStack(rule, StoreLimits {})),
+    struct ArchitectureRule
+    {
+        std::string_view architecture;
+        isoline::compiler::machine::FrameRule rule;
     };
+    constexpr auto Rules = std::to_array<ArchitectureRule>({
+        { .architecture = "x86-64", .rule = isoline::compiler::x86_64::X64FrameRule },
+        { .architecture = "arm64", .rule = isoline::compiler::arm64::FrameRuleRow },
+    });
+    auto lines = std::vector<std::string> {};
+    for (auto const& [architecture, rule]: Rules)
+        lines.push_back(std::format("- `bytesPerStackValue` ({}): {} bytes per Wasm stack value",
+                                    architecture,
+                                    rule.bytesPerStackValue));
+    for (auto const& [architecture, rule]: Rules)
+        lines.push_back(
+            std::format("- `frameOverhead` ({}): {} bytes per call", architecture, rule.frameOverhead));
+    lines.insert(lines.end(),
+                 {
+                     std::format("- `StubReserve`: {} bytes", isoline::execution::StubReserve),
+                     std::format("- `NestedInvocationBytes`: {} bytes per nested invocation",
+                                 isoline::execution::NestedInvocationBytes),
+                     std::format("- `EntryOverheadBytes`: {} bytes", isoline::execution::EntryOverheadBytes),
+                 });
+    for (auto const& [architecture, rule]: Rules)
+        lines.push_back(std::format("- `requiredNativeStack()` of the default limits ({}): {} bytes",
+                                    architecture,
+                                    isoline::execution::requiredNativeStack(rule, StoreLimits {})));
+    return lines;
 }
 
 /// One published bound of the interpreter: its name, its value and its unit.
@@ -540,6 +564,131 @@ std::string joined(std::vector<std::string> const& lines)
     return text;
 }
 
+namespace arm64 = isoline::compiler::arm64;
+
+/// What generated arm64 code uses a General register of each role for, as the compiler guide words it.
+constexpr auto RegisterRoleNames = EnumNames<arm64::RegisterRole::StackPointer> { {
+    "allocatable",
+    "scratch (IP0, IP1): branch relaxation, stub calls, the bounds check's end value, far frame offsets and "
+    "the "
+    "stack probe; never allocated",
+    "reserved, the platform register: never read or written",
+    "the `ExecutionState*`, pinned",
+    "the `InstanceContext*`, pinned",
+    "the frame pointer, always a valid frame record",
+    "the link register",
+    "the stack pointer, 16-byte aligned",
+} };
+
+static_assert(RegisterRoleNames.isComplete());
+
+/// The runs of consecutive rows of @p rows that @p keep holds of, by name: `x0–x15` for three or more,
+/// each name for fewer.
+template <typename Row, std::size_t Count, typename Predicate>
+std::string registerRunsOf(std::array<Row, Count> const& rows, Predicate keep)
+{
+    auto runs = std::vector<std::string> {};
+    auto first = std::size_t { 0 };
+    while (first < rows.size())
+    {
+        if (!keep(rows[first]))
+        {
+            ++first;
+            continue;
+        }
+        auto last = first;
+        while (last + 1 < rows.size() && keep(rows[last + 1]))
+            ++last;
+        if (last - first >= 2)
+            runs.push_back(std::format("{}–{}", rows[first].name, rows[last].name));
+        else
+            for (auto const index: std::views::iota(first, last + 1))
+                runs.emplace_back(rows[index].name);
+        first = last + 1;
+    }
+    auto text = std::string {};
+    for (auto const& run: runs)
+        text += (text.empty() ? "" : ", ") + run;
+    return text;
+}
+
+/// The arm64-registers block: the General registers of each role, the ones AAPCS64 preserves, and the
+/// Float file.
+std::vector<std::string> arm64RegisterLines()
+{
+    auto lines = std::vector<std::string> {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, RegisterRoleNames.names.size()))
+    {
+        auto const role = static_cast<arm64::RegisterRole>(index);
+        lines.push_back(std::format(
+            "- {}: {}.",
+            registerRunsOf(arm64::GeneralRegisterTable, [role](auto const& row) { return row.role == role; }),
+            RegisterRoleNames[role]));
+    }
+    auto const preserved = [](auto const& row) {
+        return row.calleeSaved == arm64::CalleeSaved::Yes;
+    };
+    lines.push_back(std::format("- {}: allocatable as scalars.",
+                                registerRunsOf(arm64::FloatRegisterTable, [](auto const&) { return true; })));
+    lines.push_back(std::format("- AAPCS64 preserves {}, and the low 64 bits of {}.",
+                                registerRunsOf(arm64::GeneralRegisterTable, preserved),
+                                registerRunsOf(arm64::FloatRegisterTable, preserved)));
+    return lines;
+}
+
+/// What each rule of constant synthesis emits, as the compiler guide words it.
+constexpr auto SynthesisRuleNames = EnumNames<arm64::SynthesisRule::LogicalThenMovk> { {
+    "one `movz`: at most one halfword is not zero",
+    "one `movn`: at most one halfword is not 0xFFFF",
+    "one `orr` from the zero register with a logical immediate",
+    "`movz`, then a `movk` per further halfword that is not zero",
+    "`movn`, then a `movk` per further halfword it did not write",
+    "`orr` of the nearest logical immediate, then a `movk` per halfword it gets wrong",
+} };
+
+static_assert(SynthesisRuleNames.isComplete());
+
+/// The arm64-immediates block: the generated logical-immediate table, the arithmetic forms in the order
+/// they are tried, and the rules of constant synthesis in theirs.
+std::vector<std::string> arm64ImmediateLines()
+{
+    auto lines = std::vector<std::string> {
+        std::format(
+            "- Logical immediates (`and`, `orr`, `eor`, `ands`): {} values of a 64-bit operand and {} of a "
+            "32-bit one, each at its canonical encoding in the generated `LogicalImmediates.def`.",
+            arm64::LogicalImmediateCount64,
+            arm64::LogicalImmediateCount32),
+    };
+    for (auto const& row: arm64::ArithmeticImmediateTable)
+        lines.push_back(std::format(
+            "- Arithmetic immediate (`add`, `sub`, `cmp`): 12 bits{}, {}.",
+            row.shiftBits != 0 ? std::format(", `lsl #{}`", row.shiftBits) : "",
+            row.sign == arm64::ImmediateSign::Negated ? "negated by the opposite operation" : "as is"));
+    for (auto const& row: arm64::ConstantSynthesisTable)
+        lines.push_back(std::format("- Constant: {}.", SynthesisRuleNames[row.rule]));
+    return lines;
+}
+
+/// The arm64-relaxation block: each relaxable branch and its inverse, the passes before every one is
+/// relaxed, and the code a module may span.
+std::vector<std::string> arm64RelaxationLines()
+{
+    auto lines = std::vector<std::string> {};
+    for (auto const& row: arm64::RelaxationTable)
+        lines.push_back(std::format(
+            "- `{}`: relaxed to {} over a `b`.",
+            arm64::EncodingTable[std::to_underlying(row.branch)].name,
+            row.inversion == arm64::Inversion::Condition
+                ? std::string { "its inverted condition" }
+                : std::format("`{}`", arm64::EncodingTable[std::to_underlying(row.inverse)].name)));
+    lines.push_back(
+        std::format("- `MaximumRelaxationPasses`: {} passes, then every relaxable branch is relaxed.",
+                    arm64::MaximumRelaxationPasses));
+    lines.push_back(std::format("- `Arm64CodeLimit` (`codeLimit()`): {} bytes, what `b` and `bl` reach.",
+                                arm64::Arm64CodeLimit));
+    return lines;
+}
+
 } // namespace
 
 TEST_CASE("PublishedLimits.docsMatchTables")
@@ -580,11 +729,21 @@ TEST_CASE("PublishedLimits.compilerConstantsMatchDocs")
     auto file = std::ifstream { std::string { CompilerGuide } };
     REQUIRE(file.is_open());
     auto const lines = linesOf(file);
-    auto const expected = compilerConstantLines();
-    INFO("block compiler-constants of " << CompilerGuide << " should read:\n" << joined(expected));
-    auto const block = blockOf(lines, "compiler-constants");
-    REQUIRE(block.has_value());
-    CHECK(*block == expected);
+    struct Block
+    {
+        std::string_view name;
+        std::vector<std::string> expected;
+    };
+    for (auto const& [name, expected]: { Block { "compiler-constants", compilerConstantLines() },
+                                         Block { "arm64-registers", arm64RegisterLines() },
+                                         Block { "arm64-immediates", arm64ImmediateLines() },
+                                         Block { "arm64-relaxation", arm64RelaxationLines() } })
+    {
+        INFO("block " << name << " of " << CompilerGuide << " should read:\n" << joined(expected));
+        auto const block = blockOf(lines, name);
+        REQUIRE(block.has_value());
+        CHECK(*block == expected);
+    }
 }
 
 TEST_CASE("PublishedLimits.platformTablesMatchDocs")

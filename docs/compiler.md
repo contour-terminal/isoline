@@ -1,7 +1,7 @@
 # The compiler
 
 Isoline's optimizing compiler turns a validated module into position-independent machine code for one
-target (x86-64 in P5). This page publishes its pipeline, its tables, the contracts its code keeps with the
+target: x86-64 (P5) or arm64 (P6). This page publishes its pipeline, its tables, the contracts its code keeps with the
 runtime, its resource caps and what its compile costs were measured at. How to read the code it generates,
 and to profile it with `perf`, is [inspecting-generated-code.md](inspecting-generated-code.md).
 
@@ -442,6 +442,89 @@ ranges to the arena instead of destroying them node by node (at the cap, that wa
 120–220 ms; without it the compiler's share is 25–30 ms). A return within 100 ms at that size would take giving the memory back after the compile returns, which
 the compile does not do: what it charged is all given back before it returns.
 
+## arm64: registers, frames and code layout
+
+**The register file** (`compiler/arm64/Registers.hpp`'s `GeneralRegisterTable` and `FloatRegisterTable`;
+the allocation orders and the preserved sets derive from them):
+
+<!-- arm64-registers:begin -->
+- x0–x15, x19–x26: allocatable.
+- x16, x17: scratch (IP0, IP1): branch relaxation, stub calls, the bounds check's end value, far frame offsets and the stack probe; never allocated.
+- x18: reserved, the platform register: never read or written.
+- x28: the `ExecutionState*`, pinned.
+- x27: the `InstanceContext*`, pinned.
+- x29: the frame pointer, always a valid frame record.
+- x30: the link register.
+- sp: the stack pointer, 16-byte aligned.
+- v0–v31: allocatable as scalars.
+- AAPCS64 preserves x19–x29, and the low 64 bits of v8–v15.
+<!-- arm64-registers:end -->
+
+**The convention rows.** `ConventionRows` holds three: `WasmInternal` between compiled functions (AAPCS64's
+argument and result registers value by value, further results in the caller's area through x8, so that no
+argument shifts), `Aapcs64` for the runtime stubs and the entry trampoline (16 bytes of results in x0:x1, a
+larger aggregate through x8), and `Safepoint` for a poll's call out of line (every allocatable register
+preserved). One `Aapcs64` row serves Linux, macOS and Windows: x18 is the platform register on all three
+(Windows' TEB, Apple's reserved register, Linux's shadow call stack), so no row ever names it
+(`Arm64Registers.x18IsNeverAllocatable`), and the host-call boundary passes no stack, variadic or narrow
+argument, where the three ABIs differ.
+
+**The frame rule** is `{32, 256}`, as x86-64's: per Wasm stack value at most 8 bytes of spill, 8 of outgoing
+argument, 8 of result area and 8 of slack; per frame the record x29/x30 (16), x19–x26 (64), d8–d15 (64),
+the context values (24) and alignment, at most 183 bytes. `requiredNativeStack()` publishes both rows in
+[embedding.md](embedding.md#deterministic-mode). Every prologue has one shape: the native stack check, then
+`stp x29, x30, [sp, #-save]!`, the callee-saved stores inside that area (an odd last one alone), and only
+then `mov x29, sp`, then the body's `sub sp`. x29 is set **after** the saves because Windows' unwinder
+replays the codes in reverse, each against the sp the later ones left: undoing `set_fp` first moves sp back
+to x29 before any save is read, wherever the body left sp (a poll's slow path keeps registers below the
+frame). Every function, entry-poll slow path, adapter and the trampoline records its `FrameDescription` and
+`UnwindRecord`s in that order; `Arm64Frame.everyStackMoveIsUnwound` walks every instruction of every range,
+the trampoline's trap exit (`mov sp, x16`, the recorded entry stack pointer) included, and replays Windows'
+unwind at each.
+
+**Immediates** are tables (`compiler/arm64/Immediates.hpp`). Encoding a logical immediate is a binary
+search in a generated table, never a second bit-twiddling encoder; `ctest logical-immediates.uptodate`
+regenerates it from the ARM ARM's `DecodeBitMasks` and compares. A constant takes the cheapest synthesis
+rule that applies, ties to the earlier row, so the output is deterministic and at most four instructions; a
+float constant is `fmov`'s 8-bit immediate where it encodes, else synthesized and moved across.
+
+<!-- arm64-immediates:begin -->
+- Logical immediates (`and`, `orr`, `eor`, `ands`): 5334 values of a 64-bit operand and 1302 of a 32-bit one, each at its canonical encoding in the generated `LogicalImmediates.def`.
+- Arithmetic immediate (`add`, `sub`, `cmp`): 12 bits, as is.
+- Arithmetic immediate (`add`, `sub`, `cmp`): 12 bits, `lsl #12`, as is.
+- Arithmetic immediate (`add`, `sub`, `cmp`): 12 bits, negated by the opposite operation.
+- Arithmetic immediate (`add`, `sub`, `cmp`): 12 bits, `lsl #12`, negated by the opposite operation.
+- Constant: one `movz`: at most one halfword is not zero.
+- Constant: one `movn`: at most one halfword is not 0xFFFF.
+- Constant: one `orr` from the zero register with a logical immediate.
+- Constant: `movz`, then a `movk` per further halfword that is not zero.
+- Constant: `movn`, then a `movk` per further halfword it did not write.
+- Constant: `orr` of the nearest logical immediate, then a `movk` per halfword it gets wrong.
+<!-- arm64-immediates:end -->
+
+**No literal pool.** Every constant is synthesized in line and a `br_table`'s jump table lies right after
+its dispatch (a data range, at an `adr` displacement). Code reads no data it does not branch over, so a
+function's bytes are position-independent, its size is the layout's by construction, and nothing waits on a
+pool's range limit.
+
+**Relaxation and `codeLimit()`.** `b.cond`, `cbz` and `cbnz` reach ±1 MiB, `tbz` and `tbnz` ±32 KiB. The
+branch layout sizes every instruction by the encoder's own expansion and relaxes a short branch whose block
+is out of reach into its inverse over a `b` (±128 MiB), until a fixed point. The encoder `Require`s that it
+emitted the bytes the layout sized. A function whose end would pass `codeLimit()` is refused with
+`ArtifactTooLarge` before it is encoded, so every `b` and `bl` of a module reaches its target.
+
+<!-- arm64-relaxation:begin -->
+- `BCond`: relaxed to its inverted condition over a `b`.
+- `CbzW`: relaxed to `CbnzW` over a `b`.
+- `CbnzW`: relaxed to `CbzW` over a `b`.
+- `CbzX`: relaxed to `CbnzX` over a `b`.
+- `CbnzX`: relaxed to `CbzX` over a `b`.
+- `Tbz`: relaxed to `Tbnz` over a `b`.
+- `Tbnz`: relaxed to `Tbz` over a `b`.
+- `MaximumRelaxationPasses`: 8 passes, then every relaxable branch is relaxed.
+- `Arm64CodeLimit` (`codeLimit()`): 134217728 bytes, what `b` and `bl` reach.
+<!-- arm64-relaxation:end -->
+
 ## arm64: bounds checks and the Spectre guard
 
 On arm64 the Spectre clamp covers the final effective address, as on x86-64: the register a `csel` zeroes
@@ -499,6 +582,31 @@ numbers state this difference beside them (spec §10). Against Wasmtime on expli
 checked access costs Isoline two instructions more than Cranelift emits: the `csel` and the `csdb`. With
 `SpectreGuard::Disabled`, both emit a branch only.
 
+## arm64: guard-page mode
+
+Guard-page mode on arm64 takes the strategies of [Guard-page mode (P7)](#guard-page-mode-p7), in arm64's
+spelling (`compiler/arm64/LoweringMemory.cpp`):
+
+- **The index clamp.** `IndexOnly` compares `bound − uxtw(index)` (`subs xzr, xBound, wIndex, uxtw`; a bound
+  of 2^32 bytes included, which no W compare holds), traps on `ls`, and under the Spectre guard clamps the
+  **index**: `csel wIdx, wIndex, wzr, hi; csdb`. The W `csel` zero-extends, and the access reads
+  `[xBase, wIdx, uxtw]` (or adds its offset first): a misspeculated access reads `base + offset`, which
+  the guard holds.
+- **Dominated reuse.** `clampAddress` takes the dominating check's clamped index with its own offset and
+  emits nothing.
+- **`Elided`** emits no check: the access reads the index through `uxtw`, never as the raw X register, so
+  that an upper half the guest never wrote cannot reach past the reservation.
+- **Wide stores keep their check.** An arm64 store that straddles the end may tear, writing its in-bounds
+  bytes before the fault, so every store wider than a byte keeps an explicit check.
+- **No clamp on a contained store check (A+).** Where the layout contains every address such a store can
+  form (`StrategyRule::ContainedTearingStore`), its check is `cmp xEnd, xBound; b.hi trap` with no `csel`
+  and no `csdb`. The proof: the check exists so that a store past the end traps before it tears, not to
+  keep an address inside the sandbox. Past a mispredicted `b.hi`, the store's address `base + uxtw(index)
+  + offset` lies, for every 32-bit index, within the reservation and its guard by the layout's own row, so
+  neither a speculative write nor a load forwarded from it leaves them: the safety bar the index clamp
+  keeps. A load the check covers takes its pointer by the same proof ("Contained store checks" above). A
+  capped layout keeps the clamp.
+
 ## arm64: landing pads and return-address signing
 
 Each OS's arm64 code is hardened by the row `compiler/arm64/Hardening.hpp`'s `OsHardeningTable` gives its
@@ -530,6 +638,16 @@ Proof that the hardening executes, under qemu (`scripts/arm64-cross.sh`, which e
 - **PAC:** `isoline_hardening_helper mis-signed` replaces every `paciasp` by `paciaz`, which signs against
   0, not `sp`. It dies under `-cpu max` (`SIGILL` with FEAT_FPAC, else `SIGSEGV` at the poisoned `ret`), and
   runs to completion under `-cpu cortex-a53`, where every hint is a NOP.
+
+**Sealing.** The target reports `branchTargets()` (`ArmBti` exactly where its row emits pads), the compiled
+code carries it, and code memory seals such code `PROT_BTI | PROT_EXEC` on Linux arm64. A kernel without
+BTI refuses the flag as unknown (`EINVAL`); the pages are then sealed read-execute, the pads stay, and
+`Module::branchTargets()` reports `Unenforced`, so an embedder can tell.
+
+**GCS.** The trampoline emits P7's `ArmGcs` row: it saves `gcspr_el0` (0 where GCS is off) into its own
+frame's lowest slot, and the trap exit pops the guarded control stack back to it with `gcspopm` before it
+returns (`ShadowStack.arm64TrampolineEmitsTheRow`). Generated code itself needs nothing: its `bl`, `blr`
+and `ret` push and check their own records.
 
 **arm64e is unsupported.** Apple's arm64e ABI signs more than return addresses. It would need signed
 pointers to the runtime stubs, a signed trampoline pointer handed to the host, and `blraa` (an
