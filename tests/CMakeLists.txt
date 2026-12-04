@@ -1010,6 +1010,7 @@ set(isolineContractRows
     "Contract.Store.constructorNeedsAnExecutor|executor\\.has_value\\(\\)"
     "Contract.Engine.knownEngine|engines::rowOf\\(_config\\.engine\\) != nullptr"
     "Contract.Engine.executionEngineNameOfAnEngine|row != nullptr"
+    "Contract.Engine.waitInterruptSliceIsPositive|_config\\.waitInterruptSlice\\.count\\(\\) > 0"
     "Contract.Function.moveAssignmentStaysInItsArena|_memory == other\\._memory"
     "Contract.Registers.registerRowOfARegister|reg\\.number < RegistersPerFile"
     "Contract.Function.removeBlocksKeepsTheEntry|index != 0 && index < _blocks\\.size\\(\\) && \\(!previous \\|\\| \\*previous < index\\)"

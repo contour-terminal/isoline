@@ -243,6 +243,32 @@ struct EnumErrorRows<api::MemoryAccessError>
         { api::MemoryAccessError::StoreDeleted,
           ISOLINE_ERROR_STORE_DELETED,
           "the instance's store is deleted" },
+        { api::MemoryAccessError::SharedMemory,
+          ISOLINE_ERROR_INVALID_ARGUMENT,
+          "the memory is shared, and its bytes are no span" },
+        { api::MemoryAccessError::Unaligned,
+          ISOLINE_ERROR_INVALID_ARGUMENT,
+          "the atomic access is not aligned to its width" },
+    });
+};
+
+template <>
+struct EnumErrorRows<api::InvalidSharedMemory>
+{
+    static constexpr auto Last = api::LastInvalidSharedMemory;
+    static constexpr auto Rows = std::to_array<EnumErrorRow<api::InvalidSharedMemory>>({
+        { api::InvalidSharedMemory::ThreadsDisabled,
+          ISOLINE_ERROR_INVALID_ARGUMENT,
+          "the engine's features lack the threads proposal" },
+        { api::InvalidSharedMemory::Unshared,
+          ISOLINE_ERROR_INVALID_ARGUMENT,
+          "the memory type is not shared" },
+        { api::InvalidSharedMemory::NoMaximum,
+          ISOLINE_ERROR_INVALID_ARGUMENT,
+          "the shared memory type declares no maximum" },
+        { api::InvalidSharedMemory::PageSize,
+          ISOLINE_ERROR_INVALID_ARGUMENT,
+          "the memory type's page size is not admitted" },
     });
 };
 
@@ -382,6 +408,7 @@ template <TabledEnum Enum>
 static_assert(rowsAreComplete<api::CallFailure>());
 static_assert(rowsAreComplete<api::InvalidTypeReason>());
 static_assert(rowsAreComplete<api::MemoryAccessError>());
+static_assert(rowsAreComplete<api::InvalidSharedMemory>());
 static_assert(rowsAreComplete<api::FunctionRefError>());
 static_assert(rowsAreComplete<api::GlobalAccessError>());
 static_assert(rowsAreComplete<api::TableAccessError>());

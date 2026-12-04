@@ -34,6 +34,7 @@
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/ValueCheck.hpp>
+#include <isoline/validate/Subtyping.hpp>
 
 namespace isoline::api
 {
@@ -234,14 +235,18 @@ Store::Store(Engine const& engine,
              std::unique_ptr<runtime::ICodeExecutor> executor):
     _identity { engine.config().identity() },
     _id { std::make_shared<StoreId>() },
+    _ownWaitEnvironment { engine.config().waitInterruptSlice },
     _runtime { options.limits.value_or(engine.config().store),
                runtime::StoreServices { .allocator = allocator,
                                         // The engine's guard, never sized from an override (P8: a guard
                                         // derived from maxMemoryBytes must check the effective limits).
                                         .requiredGuardBytes = engine.requiredGuardBytes(),
                                         .pollObserver = options.observer,
-                                        .dispatchRows =
-                                            engines::rowOf(engine.config().engine)->dispatchRows } },
+                                        .dispatchRows = engines::rowOf(engine.config().engine)->dispatchRows,
+                                        .waitEnvironment = options.waitEnvironment != nullptr
+                                                               ? options.waitEnvironment
+                                                               : &_ownWaitEnvironment,
+                                        .waitPolicy = options.waitPolicy } },
     _stackBounds { std::move(stackBounds) },
     _executor { std::move(executor) },
     _alive { std::make_shared<std::monostate>() }
@@ -269,7 +274,7 @@ std::expected<Instance, InstantiateError> Store::instantiate(Module const& modul
     // host functions' entries. Running out of memory here refuses the instantiation, and the entries
     // reserved are dropped again.
     auto externs = std::vector<runtime::ExternValue> {};
-    auto pending = std::vector<std::pair<std::size_t, PendingHost>> {};
+    auto pending = PendingImports {};
     try
     {
         externs.reserve(module.imports().size());
@@ -293,6 +298,27 @@ std::expected<Instance, InstantiateError> Store::instantiate(Module const& modul
                 externs.push_back(other->value);
                 continue;
             }
+            // A shared memory belongs to no store: it is imported into this one when the instantiation links,
+            // once whatever binds it. One that cannot link is refused before any is imported, as a host
+            // function is; its current size is left to runtime::instantiate(), as a memory of the store's
+            // own.
+            if (auto const* shared = std::get_if<Imports::SharedDefinition>(definition))
+            {
+                auto const& memory = shared->memory.linearMemory();
+                auto const* const* required = std::get_if<MemoryType const*>(&import.type);
+                if (required == nullptr || !validate::memoryTypeFitsButSize(memory->type(), **required))
+                {
+                    discardReservations();
+                    return std::unexpected { InstantiateError {
+                        LinkError { LinkErrorCode::IncompatibleImportType, importIndex } } };
+                }
+                pending.shared.emplace_back(
+                    externs.size(),
+                    PendingShared { .entry = _sharedImports.try_emplace(memory.get()).first,
+                                    .memory = memory });
+                externs.push_back(runtime::ExternValue { .kind = ExternKind::Memory, .address = 0 });
+                continue;
+            }
             // A host function that cannot link is refused before any is added: it costs the store no
             // function and no type. Its type is closed, so the import's must equal it.
             auto const& host = std::get<Imports::HostDefinition>(*definition);
@@ -303,7 +329,7 @@ std::expected<Instance, InstantiateError> Store::instantiate(Module const& modul
                 return std::unexpected { InstantiateError {
                     LinkError { LinkErrorCode::IncompatibleImportType, importIndex } } };
             }
-            pending.emplace_back(externs.size(), reserveHost(host.type, host.function));
+            pending.hosts.emplace_back(externs.size(), reserveHost(host.type, host.function));
             externs.push_back(runtime::ExternValue { .kind = ExternKind::Func, .address = 0 });
         }
     }
@@ -357,12 +383,11 @@ std::expected<Instance, InstantiateError> Store::instantiateByPosition(
     return link(module, std::move(externs), {});
 }
 
-std::expected<Instance, InstantiateError> Store::link(
-    Module const& module,
-    std::vector<runtime::ExternValue> externs,
-    std::vector<std::pair<std::size_t, PendingHost>> pending) noexcept
+std::expected<Instance, InstantiateError> Store::link(Module const& module,
+                                                      std::vector<runtime::ExternValue> externs,
+                                                      PendingImports pending) noexcept
 {
-    for (auto& [index, host]: pending)
+    for (auto& [index, host]: pending.hosts)
     {
         auto const address = commitHost(host);
         if (!address)
@@ -372,8 +397,23 @@ std::expected<Instance, InstantiateError> Store::link(
         }
         externs[index].address = *address;
     }
+    auto const firstMemory = static_cast<MemAddr>(_runtime.memoryCount());
+    for (auto& [index, shared]: pending.shared)
+    {
+        auto const address = commitShared(shared);
+        if (!address)
+        {
+            releaseSharedImports(firstMemory);
+            discardReservations();
+            return std::unexpected { address.error() };
+        }
+        externs[index].address = *address;
+    }
     // runtime::instantiate() throws only from its first step, which changes nothing in the store: out of
-    // memory there is a refusal. The host functions committed above stay, as define()d ones do.
+    // memory there is a refusal, and the shared memories imported above are dropped again, as they are on
+    // every refusal that leaves no instance (a link error, a limit, an allocation failure). A trap from
+    // initializing it leaves the instance, which keeps them. The host functions committed above stay, as
+    // define()d ones do.
     auto instantiated = std::optional<runtime::InstantiationOutcome> {};
     try
     {
@@ -382,12 +422,20 @@ std::expected<Instance, InstantiateError> Store::link(
     }
     catch (std::bad_alloc const&)
     {
+        releaseSharedImports(firstMemory);
         return std::unexpected { InstantiateError { HostMemoryExhausted {} } };
     }
     catch (std::length_error const&)
     {
+        releaseSharedImports(firstMemory);
         return std::unexpected { InstantiateError { HostMemoryExhausted {} } };
     }
+    if (auto const& outcome = instantiated->instance;
+        !outcome
+        && (std::holds_alternative<LinkError>(outcome.error())
+            || std::holds_alternative<LimitExceeded>(outcome.error())
+            || std::holds_alternative<AllocationFailure>(outcome.error())))
+        releaseSharedImports(firstMemory);
     auto const refusedGrowth = instantiated->refusedGrowth;
     return std::move(instantiated->instance)
         .transform([this](uint32_t address) { return Instance { *this, address }; })
@@ -481,7 +529,7 @@ std::expected<Memory, DefineError> Store::defineMemory(MemoryType const& type) n
     // A module's own memory's path: the same charges and refusals, each before anything is allocated.
     auto add = [&] {
         return _runtime.addMemory(type)
-            .transform([this](MemAddr address) { return Memory { handleLink(), address }; })
+            .transform([this](MemAddr address) { return memoryHandle(address); })
             .transform_error(defineErrorOf);
     };
     return refusingHostMemory(add);
@@ -552,37 +600,43 @@ namespace
     }
 } // namespace
 
+std::expected<MemAddr, MemoryAccessError> Store::unsharedAddress(Memory const& memory) const noexcept
+{
+    if (!memory.isOf(*_id))
+        return std::unexpected { MemoryAccessError::ForeignHandle };
+    // A shared memory's bytes are no span: other agents' writes would race with it (D5).
+    if (memory.sharing() == binary::Sharing::Shared)
+        return std::unexpected { MemoryAccessError::SharedMemory };
+    return memory.address();
+}
+
 std::expected<std::span<std::byte>, MemoryAccessError> Store::memoryRange(Memory const& memory,
                                                                           uint64_t offset,
                                                                           uint64_t length) noexcept
 {
     // A view to write through: never from a poll observer (IPollObserver), which may take the const one.
     _runtime.requireUnobserved();
-    if (!memory.isOf(*_id))
-        return std::unexpected { MemoryAccessError::ForeignHandle };
-    return rangeOf(_runtime.memory(memory.address()).bytes(), offset, length);
+    return memoryView(memory).and_then(
+        [&](std::span<std::byte> bytes) { return rangeOf(bytes, offset, length); });
 }
 
 std::expected<std::span<std::byte const>, MemoryAccessError> Store::memoryRange(
     Memory const& memory, uint64_t offset, uint64_t length) const noexcept
 {
-    if (!memory.isOf(*_id))
-        return std::unexpected { MemoryAccessError::ForeignHandle };
-    return rangeOf(_runtime.memory(memory.address()).bytes(), offset, length);
+    return unsharedAddress(memory).and_then(
+        [&](MemAddr address) { return rangeOf(_runtime.memory(address).bytes(), offset, length); });
 }
 
 std::expected<MemoryBytes, MemoryAccessError> Store::memoryBytes(Memory const& memory) noexcept
 {
-    if (!memory.isOf(*_id))
-        return std::unexpected { MemoryAccessError::ForeignHandle };
-    return MemoryBytes { _runtime.memory(memory.address()), _alive };
+    return unsharedAddress(memory).transform(
+        [this](MemAddr address) { return MemoryBytes { _runtime.memory(address), _alive }; });
 }
 
 std::expected<std::span<std::byte>, MemoryAccessError> Store::memoryView(Memory const& memory) noexcept
 {
-    if (!memory.isOf(*_id))
-        return std::unexpected { MemoryAccessError::ForeignHandle };
-    return _runtime.memory(memory.address()).bytes();
+    return unsharedAddress(memory).transform(
+        [this](MemAddr address) { return _runtime.memory(address).bytes(); });
 }
 
 std::expected<uint64_t, MemoryGrowthError> Store::growMemory(Memory const& memory,
@@ -782,7 +836,7 @@ Extern Store::externOf(runtime::ExternValue value) const noexcept
         case ExternKind::Func:
             return Function { handleLink(), value.address, _runtime.functionType(value.address) };
         case ExternKind::Table: return Table { handleLink(), value.address };
-        case ExternKind::Memory: return Memory { handleLink(), value.address };
+        case ExternKind::Memory: return memoryHandle(value.address);
         case ExternKind::Global: return Global { handleLink(), value.address };
         case ExternKind::Tag: break; // below the switch, so that every kind is a case
     }
@@ -813,9 +867,47 @@ std::expected<FuncAddr, LimitExceeded> Store::commitHost(PendingHost& pending) n
         });
 }
 
+std::expected<MemAddr, InstantiateError> Store::commitShared(PendingShared& pending) noexcept
+{
+    if (pending.entry->second)
+        return *pending.entry->second;
+    try
+    {
+        return _runtime.importSharedMemory(pending.memory)
+            .transform([&](MemAddr address) {
+                pending.entry->second = address;
+                return address;
+            })
+            .transform_error([](runtime::AllocationError const& error) {
+                return std::visit([](auto const& refusal) { return InstantiateError { refusal }; }, error);
+            });
+    }
+    catch (std::bad_alloc const&)
+    {
+        return std::unexpected { InstantiateError { HostMemoryExhausted {} } };
+    }
+    catch (std::length_error const&)
+    {
+        return std::unexpected { InstantiateError { HostMemoryExhausted {} } };
+    }
+}
+
 void Store::discardReservations() noexcept
 {
     std::erase_if(_hostFunctions, [](auto const& entry) { return !entry.second.has_value(); });
+    std::erase_if(_sharedImports, [](auto const& entry) { return !entry.second.has_value(); });
+}
+
+void Store::releaseSharedImports(MemAddr firstMemory) noexcept
+{
+    std::erase_if(_sharedImports,
+                  [firstMemory](auto const& entry) { return entry.second && *entry.second >= firstMemory; });
+    _runtime.releaseTrailing(static_cast<TableAddr>(_runtime.tableCount()), firstMemory);
+}
+
+Memory Store::memoryHandle(MemAddr address) const noexcept
+{
+    return Memory { handleLink(), address, _runtime.memory(address).type.sharing };
 }
 
 CallError Store::callError(Abrupt const& abrupt, GrowthRecord const& refusedGrowth) noexcept
@@ -863,6 +955,14 @@ std::optional<Memory> Instance::memory(std::string_view name) const noexcept
 {
     return exported(name, ExternKind::Memory).transform([this](runtime::ExternValue value) {
         return std::get<Memory>(_store->externOf(value));
+    });
+}
+
+std::optional<SharedMemory> Instance::sharedMemory(std::string_view name) const noexcept
+{
+    return exported(name, ExternKind::Memory).and_then([this](runtime::ExternValue value) {
+        auto const& shared = _store->_runtime.memory(value.address).shared();
+        return shared != nullptr ? std::optional { SharedMemory { shared } } : std::nullopt;
     });
 }
 

@@ -34,6 +34,7 @@
 #include <isoline/api/Extern.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
+#include <isoline/api/SharedMemory.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/api/testing/EngineRows.hpp>
 #include <isoline/api/testing/RuntimeAccess.hpp>
@@ -369,6 +370,61 @@ TEST_CASE("MemoryBounds.instantiateRefusesHostMemoryBeforeTheStoreChanges", "[ho
     // With memory, the same store instantiates it: nothing refused earlier is in its way.
     CHECK(store.instantiate(*module, imports).has_value());
     CHECK(runtime.functionCount() == 2);
+}
+
+TEST_CASE("MemoryBounds.sharedImportRefusesHostMemoryLeavingTheStoreUnchanged", "[host-memory]")
+{
+    // A module that imports a shared memory and has 1'000 distinct types: importing the memory into the
+    // store comes first, and runtime::instantiate()'s preparation after it needs the TypeIds alone (4'000
+    // bytes). Every budget below that runs out before the instance is committed, in the import or after
+    // it: each is refused as HostMemoryExhausted, and leaves the store without the memory, so the next
+    // attempt imports it again.
+    using isoline::api::HostMemoryExhausted;
+    using isoline::api::InstantiateError;
+    using isoline::binary::MemoryType;
+    using isoline::binary::Sharing;
+    constexpr auto TypeCount = uint32_t { 1'000 };
+    auto const type = MemoryType { .limits = { .min = 1, .max = 1 }, .sharing = Sharing::Shared };
+    auto builder = ModuleBuilder {};
+    for (auto const arity: std::views::iota(uint32_t { 0 }, TypeCount))
+        builder.type(FuncType { .params = std::vector<ValueType>(arity, I32), .results = {} });
+    builder.importMemory("env", "mem", type);
+    auto const engine = isoline::api::Engine { isoline::api::EngineConfig {
+        .features = FeatureSet::wasm3().with(Feature::Threads),
+        .engine = isoline::api::ExecutionEngine::Reference } };
+    auto const memory = isoline::api::SharedMemory::create(engine, type);
+    REQUIRE(memory.has_value());
+    auto imports = isoline::api::Imports {};
+    imports.define("env", "mem", *memory);
+    auto const module = engine.load(builder.build());
+    REQUIRE(module.has_value());
+    auto allocator = isoline::runtime::HeapMemoryAllocator {};
+
+    // A store of its own per refusal: the first pass leaves its store's memory list grown, where the
+    // import would no longer allocate, so the second's refusals would never reach the import.
+    for (auto const refusal: { RefusalException::BadAlloc, RefusalException::LengthError })
+    {
+        auto store = isoline::api::Store { engine, allocator };
+        auto& runtime = isoline::api::testing::runtimeOf(store);
+        auto const typesBefore = runtime.typeCount();
+        for (auto budget = std::size_t { 0 }; budget < TypeCount * sizeof(uint32_t); budget += 8)
+        {
+            auto const result = [&] {
+                auto const limit = AllocationLimit { budget, refusal };
+                return store.instantiate(*module, imports);
+            }();
+            CAPTURE(budget);
+            REQUIRE_FALSE(result.has_value());
+            CHECK(result.error() == InstantiateError { HostMemoryExhausted {} });
+            CHECK(runtime.moduleInstanceCount() == 0);
+            CHECK(runtime.typeCount() == typesBefore);
+            CHECK(store.used(isoline::api::Limit::Memories) == 0);
+        }
+        // With memory, the same store imports it and links: nothing refused earlier is in its way.
+        CHECK(store.instantiate(*module, imports).has_value());
+        CHECK(store.used(isoline::api::Limit::Memories) == 1);
+        CHECK(runtime.typeCount() == typesBefore + TypeCount);
+    }
 }
 
 TEST_CASE("MemoryBounds.positionalInstantiateRefusesHostMemoryBeforeTheStoreChanges", "[host-memory]")
