@@ -60,7 +60,8 @@ runs:
           if [ "$attempt" -eq 3 ]; then echo "::error::$url: three attempts failed"; exit 1; fi
           echo "::warning::fetching $asset failed (attempt $attempt of 3); retrying"; sleep $((attempt * 5))
         done
-        actual=$( (sha256sum "$dir/$asset" 2>/dev/null || shasum -a 256 "$dir/$asset") | cut -d' ' -f1)
+        # From stdin: given a path with a backslash (Windows), sha256sum escapes its output with a leading `\`.
+        actual=$( (sha256sum < "$dir/$asset" 2>/dev/null || shasum -a 256 < "$dir/$asset") | cut -d' ' -f1)
         if [ "$actual" != "$sha256" ]; then
           echo "::error::$asset has SHA-256 $actual, not the pinned $sha256"
           exit 1
