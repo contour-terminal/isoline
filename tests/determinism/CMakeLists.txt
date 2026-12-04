@@ -70,3 +70,11 @@ set_source_files_properties(FloatContractionPolicy.cpp PROPERTIES
                             COMPILE_OPTIONS "${isolineContractionOptimized}")
 set_source_files_properties(FloatContractionContracted.cpp PROPERTIES
                             COMPILE_OPTIONS "${isolineContractionOptimized};${isolineContractionAllowed}")
+# Where the control must fuse: contraction allowed, on arm64, whose base instruction set has the fused
+# multiply-add. There the test requires the control's one rounding rather than skipping, so a control that
+# stopped fusing (a flag lost, say) fails instead of passing silently; elsewhere it measures.
+if(isolineContractionAllowed AND ISOLINE_TARGET_ARM64_GNU)
+    target_compile_definitions(isoline_crosshost_test PRIVATE ISOLINE_CONTRACTION_MUST_FUSE=1)
+else()
+    target_compile_definitions(isoline_crosshost_test PRIVATE ISOLINE_CONTRACTION_MUST_FUSE=0)
+endif()
