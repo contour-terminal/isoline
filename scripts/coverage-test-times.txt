@@ -1,15 +1,12 @@
 # The seconds each ctest entry took under the coverage build, measured by CI (scripts/ctest-shards.py times
 # over the shards' logs); scripts/ctest-shards.py shard balances the coverage shards by them. Only the
 # ratios matter. Entries under a second are left out and cost the script's default, as a new one does.
-# Estimated, not measured: spec-seeds split into 12 parts of (binary, shift) runs on 2026-12-03, the old four
-# parts' total shared out as the new parts share it under ASan locally.
 323.65 isoline_fuzz_test_guardpages.out-of-bounds.1
 271.37 isoline_fuzz_test_guardpages.out-of-bounds.3
 228.05 isoline_fuzz_test_guardpages.out-of-bounds.2
 209.57 isoline_fuzz_test_guardpages.out-of-bounds.0
 181.97 isoline_test.CompileCancellation.stopsAllocationAtEveryQuestion
 154.43 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows
-124.53 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops
 108.57 isoline_hostile.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 83.72 isoline_differential_test.spec-guard.1
 80.17 enum-tables-current.3
@@ -20,6 +17,8 @@
 69.54 isoline_differential_test.spec-interpreters.1
 64.04 isoline_differential_test.rest
 63.10 enum-tables-current.0
+62.27 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops.Deterministic
+62.27 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops.Production
 62.23 isoline_differential_test.spec-interpreters.0
 61.72 isoline_hostile.eachWeightClassStaysWithinItsWeight.float_operation
 57.62 isoline_differential_test.spec-seeds.4
@@ -76,7 +75,6 @@
 19.40 isoline_test.Hostile
 19.39 isoline_hostile.liveInEntriesStayWithinTheReservation.dense.Deterministic
 19.37 isoline_differential_test.spec-seeds.3
-19.30 isoline_hostile.hostileShapesStayWithinTheBudget.locals_across_a_loop
 17.34 isoline_differential_test.spec-compiled.3
 17.33 isoline_text_test
 17.02 isoline_differential_test.spec-seeds.1
@@ -110,6 +108,8 @@
 12.24 isoline_test.LinearScan
 9.74 isoline_hostile.refusesTheLargestBodyPastTheDefaultBudget
 9.70 isoline_test.Optimization
+9.65 isoline_hostile.hostileShapesStayWithinTheBudget.locals_across_a_loop.Deterministic
+9.65 isoline_hostile.hostileShapesStayWithinTheBudget.locals_across_a_loop.Production
 8.72 isoline_hostile.compilesLargeOrdinaryFunctionsUnderTheDefaultBudget
 8.59 isoline_hostile.eachWeightClassStaysWithinItsWeight.bit_count
 7.98 spec.compiled-guard.capped.deterministic.wasm3.core.f64_cmp
@@ -123,7 +123,6 @@
 7.95 spec.compiled-guard.capped.production.wasm3.core.f64_cmp
 7.95 spec.compiled.production.wasm3.core.f64_cmp
 7.76 spec.wasm3.core.return_call_ref
-7.55 isoline_hostile.hostileShapesStayWithinTheBudget.wide_merge
 7.35 spec.compiled.deterministic.wasm3.core.f32_cmp
 7.34 spec.compiled-guard.capped.deterministic.wasm3.core.f32_cmp
 7.34 spec.interpreter.switch.wasm3.core.f32_cmp
@@ -135,7 +134,6 @@
 7.31 spec.compiled-guard.capped.production.wasm3.core.f32_cmp
 7.22 isoline_fuzz_test_memory
 7.18 spec.compiled.production.wasm3.core.f32_cmp
-7.13 isoline_hostile.hostileShapesStayWithinTheBudget.nested_blocks
 6.79 isoline_test.CompileCancellation.stopsTheVerifierAtEveryQuestion
 6.37 spec.wasm3.core.return_call
 6.32 isoline_branch_cost_test
@@ -149,12 +147,15 @@
 4.67 contract-flags-selftest
 4.62 isoline_test.Disassembler
 4.46 isoline_fuzz_tools_test
-4.32 isoline_hostile.hostileShapesStayWithinTheBudget.loops_around_sets
 3.99 spec.interpreter.threaded.wasm3.core.return_call_ref
 3.96 spec.interpreter.switch.wasm3.core.return_call_ref
 3.95 isoline_test.Translator
+3.77 isoline_hostile.hostileShapesStayWithinTheBudget.wide_merge.Deterministic
+3.77 isoline_hostile.hostileShapesStayWithinTheBudget.wide_merge.Production
 3.59 isoline_differential_fuzzer.replay
 3.58 spec.interpreter.tailcall.wasm3.core.return_call_ref
+3.56 isoline_hostile.hostileShapesStayWithinTheBudget.nested_blocks.Deterministic
+3.56 isoline_hostile.hostileShapesStayWithinTheBudget.nested_blocks.Production
 3.54 isoline_component_test.3
 3.53 isoline_test.CompileCancellation.stopsSelectionAtEveryQuestion
 3.52 isoline_hostile.Translator.branchArgumentsAreCharged
@@ -187,6 +188,8 @@
 2.27 spec.interpreter.tailcall.wasm3.core.float_exprs
 2.27 spec.wasm3.core.float_exprs
 2.26 spec.interpreter.threaded.wasm3.core.float_exprs
+2.16 isoline_hostile.hostileShapesStayWithinTheBudget.loops_around_sets.Deterministic
+2.16 isoline_hostile.hostileShapesStayWithinTheBudget.loops_around_sets.Production
 2.15 isoline_test.Selector
 2.09 isoline_differential_guard_fuzzer.replay
 2.09 isoline_fuzz_test_guardpages

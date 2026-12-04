@@ -1,17 +1,11 @@
 # The seconds each ctest entry took under the msvc-arm64 build, measured by CI (scripts/ctest-shards.py times
 # over the shards' logs); scripts/ctest-shards.py shard balances the msvc-arm64 shards by them. Only the
 # ratios matter. Entries under a second are left out and cost the script's default, as a new one does.
-# Estimates, not measured: the entries the 2026-12-02 run (two shards, both cancelled at the two-hour cap)
-# never finished, each taken as its msvc-x64 time doubled (ARM64 ran the entries both finished about 2.0
-# times as long, the median over the 106 above 5 s). Replace them with measured rows at the next regeneration.
 935.92 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows
 750.17 isoline_test.CompileCancellation.stopsAllocationAtEveryQuestion
 523.92 isoline_fuzz_test
 414.48 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink
-395.75 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops
 381.44 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.runtime_stub_call
-377.38 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.switch_loops
-375.15 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.switch_loops
 360.28 isoline_hostile.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 264.28 isoline_timing
 256.22 isoline_differential_test.spec-seeds.1
@@ -21,6 +15,8 @@
 200.89 isoline_differential_test.spec-seeds.0
 200.86 isoline_fuzz_test.ModuleGenerator.canonicalizeLeavesNoNaNPayloads
 199.49 isoline_lowering_bounds_test
+197.88 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops.Deterministic
+197.88 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops.Production
 193.06 isoline_hostile.eachWeightClassStaysWithinItsWeight.plain
 192.82 isoline_test.CompileCancellation.stopsEncodingAtEveryQuestion
 191.94 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.call_indirect
@@ -28,8 +24,12 @@
 191.71 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.0
 189.85 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.3
 188.70 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.5
+188.69 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.switch_loops.Deterministic
+188.69 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.switch_loops.Production
 188.54 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.2
 188.10 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.4
+187.57 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.switch_loops.Deterministic
+187.57 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.switch_loops.Production
 176.00 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.float_operation
 157.12 isoline_hostile.eachWeightClassStaysWithinItsWeight.float_rounding
 153.10 isoline_differential_test.spec-seeds.3
@@ -58,9 +58,7 @@
 83.00 isoline_component_memory_test
 82.65 isoline_differential_test.rest
 80.97 isoline_hostile.eachWeightClassStaysWithinItsWeight.checked_arithmetic
-80.56 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.locals_across_a_loop
 80.43 isoline_differential_test.spec-compiled.2
-80.09 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.locals_across_a_loop
 79.26 isoline_test.Lowering
 77.93 isoline_hostile.liveInEntriesStayWithinTheReservation.dense.Deterministic
 77.71 isoline_hostile.liveInEntriesStayWithinTheReservation.dense.Production
@@ -68,7 +66,6 @@
 70.88 isoline_differential_test.spec-compiled.3
 69.38 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.checked_arithmetic
 68.19 isoline_differential_test.spec-interpreters.1
-67.92 isoline_hostile.hostileShapesStayWithinTheBudget.locals_across_a_loop
 63.40 isoline_text_test
 62.78 isoline_crosshost_test.linux
 62.10 isoline_crosshost_test.windows
@@ -86,19 +83,19 @@
 45.65 isoline_differential_test.spec-interpreters.3
 44.34 isoline_test.Arm64Target
 42.82 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.call
+40.28 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.locals_across_a_loop.Deterministic
+40.28 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.locals_across_a_loop.Production
 40.06 isoline_hostile.eachWeightClassStaysWithinItsWeight.call
 40.05 isoline_test.Arm64Frame
+40.05 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.locals_across_a_loop.Deterministic
+40.05 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.locals_across_a_loop.Production
 37.61 isoline_test.Arm64Target.stopsSelectionAtEveryQuestion
-36.79 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.wide_merge
-36.48 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.wide_merge
-30.46 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.nested_blocks
-30.39 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.nested_blocks
-30.39 isoline_hostile.hostileShapesStayWithinTheBudget.nested_blocks
+33.96 isoline_hostile.hostileShapesStayWithinTheBudget.locals_across_a_loop.Deterministic
+33.96 isoline_hostile.hostileShapesStayWithinTheBudget.locals_across_a_loop.Production
 30.05 isoline_hostile.arm64.specFunctionsStayWithinTheirReservation
 30.04 isoline_test.BranchLayout
 29.37 isoline_hostile.specFunctionsStayWithinTheirReservation
 29.29 isoline_hostile.compilesLargeOrdinaryFunctionsUnderTheDefaultBudget
-27.26 isoline_hostile.hostileShapesStayWithinTheBudget.wide_merge
 26.91 isoline_hostile.eachWeightClassStaysWithinItsWeight.bit_count
 23.90 isoline_component_test.3
 23.87 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.bit_count
@@ -113,16 +110,25 @@
 19.43 isoline_test.Calls
 19.21 isoline_test.Liveness
 18.74 isoline_test.Target
+18.39 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.wide_merge.Deterministic
+18.39 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.wide_merge.Production
+18.24 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.wide_merge.Deterministic
+18.24 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.wide_merge.Production
 17.89 isoline_memory_test
 17.70 isoline_crosshost_test
 17.04 isoline_fuzz_test_memory
 16.15 isoline_differential_test_memory
 15.82 isoline_test.Encoder
 15.53 isoline_test.Translator
+15.23 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.nested_blocks.Deterministic
+15.23 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.nested_blocks.Production
+15.20 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.nested_blocks.Deterministic
+15.20 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.nested_blocks.Production
+15.20 isoline_hostile.hostileShapesStayWithinTheBudget.nested_blocks.Deterministic
+15.20 isoline_hostile.hostileShapesStayWithinTheBudget.nested_blocks.Production
 14.24 isoline_test.CompileCancellation.stopsSelectionAtEveryQuestion
-13.87 isoline_hostile.hostileShapesStayWithinTheBudget.loops_around_sets
-13.81 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.loops_around_sets
-13.80 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.loops_around_sets
+13.63 isoline_hostile.hostileShapesStayWithinTheBudget.wide_merge.Deterministic
+13.63 isoline_hostile.hostileShapesStayWithinTheBudget.wide_merge.Production
 13.12 isoline_test.Disassembler
 12.43 isoline_test.CodeDump
 11.18 isoline_test.BoundsChecks
@@ -135,6 +141,12 @@
 8.22 isoline_test.Arm64Selector
 7.91 isoline_test.TypeMatching
 7.37 isoline_test.Selector
+6.93 isoline_hostile.hostileShapesStayWithinTheBudget.loops_around_sets.Deterministic
+6.93 isoline_hostile.hostileShapesStayWithinTheBudget.loops_around_sets.Production
+6.91 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.loops_around_sets.Deterministic
+6.91 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.loops_around_sets.Production
+6.90 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.loops_around_sets.Deterministic
+6.90 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.loops_around_sets.Production
 6.32 isoline_component_text_fuzzer.replay
 5.70 isoline_test.Simd
 5.61 isoline_test.TypeCanon

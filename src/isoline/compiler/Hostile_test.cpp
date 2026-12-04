@@ -511,51 +511,48 @@ constexpr auto HostileShapes = std::array {
 /// never past LoadLimits::maxCompileBytes. On a budget and an artifact cap it does not reach, what it
 /// allocates stays within the bound its function reserved (its units' weights, CompileWeights, and
 /// CompileFunctionOverheadBytes), which was charged before any of its work and covers all of it, the code
-/// buffer included. Both modes: Deterministic adds a countdown to every poll. Run capped
-/// (tests/CMakeLists.txt's isoline_hostile entries). Compiled for @p architecture under @p abi (the host's
-/// when none), on every host.
+/// buffer included. In @p mode: each of ShapeModes is a case of its own, Deterministic adding a countdown to
+/// every poll. Run capped (tests/CMakeLists.txt's isoline_hostile entries). Compiled for @p architecture
+/// under @p abi (the host's when none), on every host.
 void checkHostileShape(HostileShape const& shape,
                        Architecture architecture,
-                       std::optional<OperatingSystemAbi> abi)
+                       std::optional<OperatingSystemAbi> abi,
+                       ExecutionMode mode)
 {
     auto const defaultBudget = isoline::api::LoadLimits {}.maxCompileBytes;
-    for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
+    auto const module = shape.make();
+    auto const& function = module->module().code.front();
+    auto const units = isoline::binary::bodyUnits(function);
     {
-        auto const module = shape.make();
-        auto const& function = module->module().code.front();
-        auto const units = isoline::binary::bodyUnits(function);
-        INFO((mode == ExecutionMode::Production ? "Production" : "Deterministic"));
+        auto arena = MeasuringArena { defaultBudget };
+        auto const compiled =
+            compileOn(*module, hostileConfigFor(architecture, mode, {}, abi), arena, CompileCancellation {});
+        INFO(shape.name << " under the defaults: " << describe(compiled, arena, function, architecture));
+        CHECK(compiled.has_value() == !shape.defaultRefusal.has_value());
+        if (!compiled && shape.defaultRefusal)
         {
-            auto arena = MeasuringArena { defaultBudget };
-            auto const compiled = compileOn(
-                *module, hostileConfigFor(architecture, mode, {}, abi), arena, CompileCancellation {});
-            INFO(shape.name << " under the defaults: " << describe(compiled, arena, function, architecture));
-            CHECK(compiled.has_value() == !shape.defaultRefusal.has_value());
-            if (!compiled && shape.defaultRefusal)
-            {
-                CHECK(compiled.error().code == *shape.defaultRefusal);
-                CHECK(compiled.error().function == 0);
-            }
-            CHECK(arena.peak() <= defaultBudget);
-            CHECK(arena.charged() == 0);
+            CHECK(compiled.error().code == *shape.defaultRefusal);
+            CHECK(compiled.error().function == 0);
         }
-        auto arena = MeasuringArena { LargeBudget };
-        auto const compiled = compileOn(
-            *module, uncapped(hostileConfigFor(architecture, mode, {}, abi)), arena, CompileCancellation {});
-        INFO(shape.name << ": " << describe(compiled, arena, function, architecture));
-        CHECK(compiled.has_value() == !shape.refusal.has_value());
-        if (!compiled && shape.refusal)
-            CHECK(compiled.error().code == *shape.refusal);
-        std::println("{} ({}): {} units, {} bytes allocated at the peak, {} per unit",
-                     shape.name,
-                     mode == ExecutionMode::Production ? "Production" : "Deterministic",
-                     units,
-                     arena.allocationPeak(),
-                     arena.allocationPeak() / std::max(units, uint64_t { 1 }));
-        CHECK(arena.allocationPeak() <= arena.windows().front().reservation);
-        CHECK(arena.peak() >= compileReservationOf(function, architecture));
+        CHECK(arena.peak() <= defaultBudget);
         CHECK(arena.charged() == 0);
     }
+    auto arena = MeasuringArena { LargeBudget };
+    auto const compiled = compileOn(
+        *module, uncapped(hostileConfigFor(architecture, mode, {}, abi)), arena, CompileCancellation {});
+    INFO(shape.name << ": " << describe(compiled, arena, function, architecture));
+    CHECK(compiled.has_value() == !shape.refusal.has_value());
+    if (!compiled && shape.refusal)
+        CHECK(compiled.error().code == *shape.refusal);
+    std::println("{} ({}): {} units, {} bytes allocated at the peak, {} per unit",
+                 shape.name,
+                 mode == ExecutionMode::Production ? "Production" : "Deterministic",
+                 units,
+                 arena.allocationPeak(),
+                 arena.allocationPeak() / std::max(units, uint64_t { 1 }));
+    CHECK(arena.allocationPeak() <= arena.windows().front().reservation);
+    CHECK(arena.peak() >= compileReservationOf(function, architecture));
+    CHECK(arena.charged() == 0);
 }
 
 /// A suite the hostile shapes run in: its cases' name prefix, and the compile they check.
@@ -585,26 +582,47 @@ struct ShapeSuite
     return suites;
 }
 
-/// The case of the shape at @p Index of HostileShapes in the suite at @p Suite of shapeSuites().
-template <std::size_t Suite, std::size_t Index>
+/// A mode the hostile shapes compile in, and its cases' name suffix.
+struct ShapeMode
+{
+    std::string_view suffix; ///< Each case's name after its shape's entry and a dot.
+    ExecutionMode mode;      ///< What the shapes compile in.
+};
+
+/// The modes, each case one of its own: a debug build verifies the function after every pass, and the
+/// largest shape's two compiles in one case came close to its entry's limit under a sanitizer on arm64.
+constexpr auto ShapeModes = std::array {
+    ShapeMode { .suffix = "Production", .mode = ExecutionMode::Production },
+    ShapeMode { .suffix = "Deterministic", .mode = ExecutionMode::Deterministic },
+};
+
+/// The case of the row at @p Case of HostileShapes × ShapeModes (shape-major) in the suite at @p Suite of
+/// shapeSuites().
+template <std::size_t Suite, std::size_t Case>
 void hostileShapeCase()
 {
     auto const& suite = shapeSuites()[Suite];
-    checkHostileShape(HostileShapes[Index], suite.architecture, suite.abi);
+    checkHostileShape(HostileShapes[Case / ShapeModes.size()],
+                      suite.architecture,
+                      suite.abi,
+                      ShapeModes[Case % ShapeModes.size()].mode);
 }
 
-/// Registers one [.hostile] case per row of HostileShapes in the suite at @p Suite, its prefix and the
-/// shape's entry (Hostile.hostileShapesStayWithinTheBudget.<entry>), in its order; noexcept as TEST_CASE's
-/// own registration is: a failure at static initialization ends the binary.
-template <std::size_t Suite, std::size_t... Index>
-bool registerHostileShapeCases(std::index_sequence<Index...> /*rows*/) noexcept
+/// Registers one [.hostile] case per row of HostileShapes and mode of ShapeModes in the suite at @p Suite,
+/// its prefix, the shape's entry and the mode's suffix
+/// (Hostile.hostileShapesStayWithinTheBudget.<entry>.<mode>), in their order; noexcept as TEST_CASE's own
+/// registration is: a failure at static initialization ends the binary.
+template <std::size_t Suite, std::size_t... Case>
+bool registerHostileShapeCases(std::index_sequence<Case...> /*rows*/) noexcept
 {
-    static auto const names = std::array { (std::string { shapeSuites()[Suite].prefix }
-                                            + std::string { HostileShapes[Index].entry })... };
-    (Catch::AutoReg { Catch::makeTestInvoker(&hostileShapeCase<Suite, Index>),
+    static auto const names =
+        std::array { (std::string { shapeSuites()[Suite].prefix }
+                      + std::string { HostileShapes[Case / ShapeModes.size()].entry } + "."
+                      + std::string { ShapeModes[Case % ShapeModes.size()].suffix })... };
+    (Catch::AutoReg { Catch::makeTestInvoker(&hostileShapeCase<Suite, Case>),
                       CATCH_INTERNAL_LINEINFO,
                       Catch::StringRef {},
-                      Catch::NameAndTags { names[Index], "[.hostile]" } },
+                      Catch::NameAndTags { names[Case], "[.hostile]" } },
      ...);
     return true;
 }
@@ -613,11 +631,13 @@ bool registerHostileShapeCases(std::index_sequence<Index...> /*rows*/) noexcept
 template <std::size_t... Suite>
 bool registerHostileShapeSuites(std::index_sequence<Suite...> /*suites*/) noexcept
 {
-    return (registerHostileShapeCases<Suite>(std::make_index_sequence<HostileShapes.size()> {}) && ...);
+    return (registerHostileShapeCases<Suite>(
+                std::make_index_sequence<HostileShapes.size() * ShapeModes.size()> {})
+            && ...);
 }
 
-// One case per suite and shape, each its own ctest entry: together they came close to one entry's limit under
-// a sanitizer on a busy host.
+// One case per suite, shape and mode, each its own ctest entry: together they came close to one entry's limit
+// under a sanitizer on a busy host.
 [[maybe_unused]] auto const hostileShapeCasesRegistered =
     registerHostileShapeSuites(std::make_index_sequence<3> {});
 
