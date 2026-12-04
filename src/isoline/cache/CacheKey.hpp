@@ -9,6 +9,8 @@
 #include <string_view>
 #include <variant>
 
+#include <isoline/api/EngineIdentity.hpp>
+#include <isoline/cache/BuildIdentity.hpp>
 #include <isoline/cache/Digest.hpp>
 #include <isoline/cache/KeyId.hpp>
 
@@ -50,6 +52,26 @@ struct CacheKey
     /// Ordered by digest, so that entries of equal age are ordered by name.
     [[nodiscard]] auto operator<=>(CacheKey const&) const = default;
 };
+
+/// What every cache key's hash begins with: the derivation's name and version, which a change to what the key
+/// hashes, or how, bumps.
+inline constexpr auto CacheKeyDomain = std::string_view { "isoline-cache-key-v1" };
+
+/// The key of the entry holding the code of @p source, compiled by build @p build for an engine of
+/// @p identity, sealed by the key holder @p keyId (D4): SHA-256(CacheKeyDomain ‖ keyId ‖ source ‖ build ‖
+/// encodeIdentity(identity)), where a source is its alternative's index as one byte (0 a core module, 1 an
+/// embedded one), then its hash, and for an embedded module its ordinal as four bytes, little-endian. Every
+/// input that decides what the code is, or whose entry it is, is in it (spec §14 rule 4), so that two
+/// differing in any of them never share an entry.
+/// @param keyId The key holder's key id (MacKey::id()).
+/// @param source The module the code was compiled from.
+/// @param build The build that compiled it (buildIdentity()).
+/// @param identity The identity of the engine it was compiled for.
+/// @return The key.
+[[nodiscard]] CacheKey deriveKey(KeyId keyId,
+                                 ModuleSource const& source,
+                                 BuildIdentity const& build,
+                                 api::EngineIdentity const& identity);
 
 /// How many characters toHex() spells a cache key with.
 inline constexpr auto CacheKeyHexDigits = std::size_t { 2 * sizeof(Digest) };

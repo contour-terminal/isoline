@@ -5,18 +5,35 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
+#include <isoline/Features.hpp>
+#include <isoline/api/EngineIdentity.hpp>
+#include <isoline/api/IdentityOf.hpp>
+#include <isoline/cache/BuildIdentity.hpp>
 #include <isoline/cache/CacheKey.hpp>
+#include <isoline/cache/KeyId.hpp>
 #include <isoline/cache/detail/Hex.hpp>
+#include <isoline/compiler/SpectreGuard.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/interpreter/DispatchKind.hpp>
+#include <isoline/runtime/MemoryLayoutTable.hpp>
 
+using isoline::api::EngineIdentity;
+using isoline::cache::BuildIdentity;
 using isoline::cache::CacheKey;
 using isoline::cache::CacheKeyHexDigits;
+using isoline::cache::CoreModuleSource;
+using isoline::cache::deriveKey;
+using isoline::cache::EmbeddedCoreModuleSource;
 using isoline::cache::hashModule;
+using isoline::cache::KeyId;
 using isoline::cache::parseCacheKey;
 using isoline::cache::toHex;
 
@@ -37,6 +54,82 @@ namespace
 {
     return std::as_bytes(std::span { text.data(), text.size() });
 }
+
+/// A digest whose every byte is @p value.
+[[nodiscard]] isoline::cache::Digest filledDigest(uint8_t value)
+{
+    auto digest = isoline::cache::Digest {};
+    std::ranges::fill(digest, std::byte { value });
+    return digest;
+}
+
+/// The key id 01 02 … 08.
+[[nodiscard]] KeyId countingKeyId()
+{
+    auto keyId = KeyId {};
+    for (auto const [index, byte]: std::views::zip(std::views::iota(1U), keyId))
+        byte = static_cast<std::byte>(index);
+    return keyId;
+}
+
+/// The identity every field row mutates: a compiled engine whose every field holds a value, so that each
+/// row's change is a change.
+[[nodiscard]] EngineIdentity baseIdentity()
+{
+    return isoline::api::identityOf(isoline::api::IdentityInputs {
+        .engine = isoline::api::ExecutionEngine::Compiled,
+        .features = isoline::FeatureSet::wasm3(),
+        .target = { .architecture = isoline::compiler::machine::Architecture::X64,
+                    .abi = isoline::compiler::machine::OperatingSystemAbi::SystemV },
+        .guardLayout = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
+                                                        .guardBytes = uint64_t { 32 } << 20 },
+    });
+}
+
+/// The key of @p identity, all else fixed.
+[[nodiscard]] CacheKey keyOf(EngineIdentity const& identity)
+{
+    return deriveKey(countingKeyId(),
+                     CoreModuleSource { .moduleHash = filledDigest(0x11) },
+                     BuildIdentity { .value = filledDigest(0x22) },
+                     identity);
+}
+
+/// One field row: what it changes of the base identity.
+struct FieldRow
+{
+    std::string_view name;                    ///< For the report.
+    void (*mutate)(EngineIdentity& identity); ///< The change.
+};
+
+/// A row per identity field, per compile limit, per target member and per layout member (spec §14 rule 4).
+constexpr auto FieldRows = std::to_array<FieldRow>({
+    { "engine", [](EngineIdentity& i) { i.engine = isoline::api::ExecutionEngine::Interpreter; } },
+    { "mode", [](EngineIdentity& i) { i.mode = isoline::api::ExecutionMode::Deterministic; } },
+    { "features", [](EngineIdentity& i) { i.features = isoline::FeatureSet::wasm2(); } },
+    { "spectre", [](EngineIdentity& i) { i.spectre = isoline::compiler::SpectreGuard::Disabled; } },
+    { "maxFunctionBodyUnits", [](EngineIdentity& i) { ++i.compileLimits.maxFunctionBodyUnits; } },
+    { "maxFunctionInstructions", [](EngineIdentity& i) { ++i.compileLimits.maxFunctionInstructions; } },
+    { "maxBlockParameters", [](EngineIdentity& i) { ++i.compileLimits.maxBlockParameters; } },
+    { "maxTotalBlockParameters", [](EngineIdentity& i) { ++i.compileLimits.maxTotalBlockParameters; } },
+    { "maxBranchArguments", [](EngineIdentity& i) { ++i.compileLimits.maxBranchArguments; } },
+    { "maxPoolEntries", [](EngineIdentity& i) { --i.compileLimits.maxPoolEntries; } },
+    { "maxLiveInEntries", [](EngineIdentity& i) { ++i.compileLimits.maxLiveInEntries; } },
+    { "artifactBytesFloor", [](EngineIdentity& i) { ++i.compileLimits.artifactBytesFloor; } },
+    { "artifactBytesCeiling", [](EngineIdentity& i) { ++i.compileLimits.artifactBytesCeiling; } },
+    { "artifactBytesPerMemoryAccess",
+      [](EngineIdentity& i) { ++i.compileLimits.artifactBytesPerMemoryAccess; } },
+    { "architecture",
+      [](EngineIdentity& i) { i.target.architecture = isoline::compiler::machine::Architecture::Arm64; } },
+    { "abi windows",
+      [](EngineIdentity& i) { i.target.abi = isoline::compiler::machine::OperatingSystemAbi::Windows; } },
+    { "abi apple",
+      [](EngineIdentity& i) { i.target.abi = isoline::compiler::machine::OperatingSystemAbi::Apple; } },
+    { "guard layout absent", [](EngineIdentity& i) { i.guardLayout = std::nullopt; } },
+    { "reservation", [](EngineIdentity& i) { i.guardLayout->reservationBytes += 4096; } },
+    { "guard", [](EngineIdentity& i) { i.guardLayout->guardBytes += 4096; } },
+    { "dispatch", [](EngineIdentity& i) { i.dispatch = isoline::interpreter::Dispatch::Switch; } },
+});
 
 } // namespace
 
@@ -84,4 +177,91 @@ TEST_CASE("CacheKey.ordersByDigest")
 {
     CHECK(countingKey(1) < countingKey(2));
     CHECK(countingKey(3) == countingKey(3));
+}
+
+TEST_CASE("CacheKey.everyIdentityFieldChangesTheKey")
+{
+    // Spec §14 rule 4: every field the code depends on is in the key, so two identities differing in any one
+    // of them never share an entry.
+    auto const base = baseIdentity();
+    auto const baseKey = keyOf(base);
+    SECTION("each field")
+    {
+        for (auto const& row: FieldRows)
+        {
+            CAPTURE(row.name);
+            auto identity = base;
+            row.mutate(identity);
+            REQUIRE(identity != base);
+            CHECK(keyOf(identity) != baseKey);
+        }
+    }
+    SECTION("each CPU feature")
+    {
+        for (auto const index:
+             std::views::iota(std::size_t { 0 }, isoline::compiler::machine::CpuFeatureCount))
+        {
+            CAPTURE(index);
+            auto identity = base;
+            identity.target.features =
+                identity.target.features.with(static_cast<isoline::compiler::machine::CpuFeature>(index));
+            CHECK(keyOf(identity) != baseKey);
+        }
+    }
+    SECTION("each feature")
+    {
+        for (auto const index: std::views::iota(std::size_t { 0 }, isoline::FeatureCount))
+        {
+            auto const feature = static_cast<isoline::Feature>(index);
+            CAPTURE(index);
+            auto identity = base;
+            identity.features =
+                base.features.has(feature) ? base.features.without(feature) : base.features.with(feature);
+            CHECK(keyOf(identity) != baseKey);
+        }
+    }
+}
+
+TEST_CASE("CacheKey.sourceBuildKindAndKeyIdChangeTheKey")
+{
+    auto const identity = baseIdentity();
+    auto const keyId = countingKeyId();
+    auto const hash = filledDigest(0x11);
+    auto const build = BuildIdentity { .value = filledDigest(0x22) };
+    auto const base = deriveKey(keyId, CoreModuleSource { .moduleHash = hash }, build, identity);
+    auto otherKeyId = keyId;
+    otherKeyId[0] ^= std::byte { 1 };
+    auto const embeddedFirst =
+        deriveKey(keyId, EmbeddedCoreModuleSource { .componentHash = hash, .ordinal = 0 }, build, identity);
+    auto const keys = std::to_array<CacheKey>({
+        deriveKey(keyId, CoreModuleSource { .moduleHash = filledDigest(0x12) }, build, identity),
+        deriveKey(keyId,
+                  CoreModuleSource { .moduleHash = hash },
+                  BuildIdentity { .value = filledDigest(0x23) },
+                  identity),
+        embeddedFirst,
+        deriveKey(keyId, EmbeddedCoreModuleSource { .componentHash = hash, .ordinal = 1 }, build, identity),
+        deriveKey(otherKeyId, CoreModuleSource { .moduleHash = hash }, build, identity),
+        deriveKey(keyId,
+                  EmbeddedCoreModuleSource { .componentHash = filledDigest(0x13), .ordinal = 0 },
+                  build,
+                  identity),
+    });
+    for (auto const& key: keys)
+        CHECK(key != base);
+    CHECK(keys[2] != keys[3]);
+    CHECK(keys[2] != keys[5]);
+    CHECK(deriveKey(keyId, CoreModuleSource { .moduleHash = hash }, build, identity) == base);
+}
+
+TEST_CASE("CacheKey.isAKnownAnswer")
+{
+    // SHA-256("isoline-cache-key-v1" ‖ 01..08 ‖ 00 ‖ 32 × 00 ‖ 32 × 22 ‖ encodeIdentity(EngineIdentity {})),
+    // computed apart from Isoline (Python's hashlib over the hand-written encoding of
+    // IdentityEncoding.isTheWrittenFormat). It changes only with a format-version bump.
+    auto const key = deriveKey(countingKeyId(),
+                               CoreModuleSource { .moduleHash = isoline::cache::Digest {} },
+                               BuildIdentity { .value = filledDigest(0x22) },
+                               EngineIdentity {});
+    CHECK(toHex(key) == "98c5160e56e4e514853a5cc57c8995dcb107e1793eeb046d607a05b395b95e02");
 }
