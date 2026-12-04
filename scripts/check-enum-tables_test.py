@@ -5,6 +5,7 @@
 Usage: python3 -I scripts/check-enum-tables_test.py [--clang <clang++>]
 """
 
+import importlib.util
 import json
 import os
 import pathlib
@@ -16,6 +17,17 @@ import textwrap
 import unittest
 
 SCRIPT = pathlib.Path(__file__).resolve().parent / "check-enum-tables.py"
+
+
+def loadCheckEnumTables():
+    """Loads check-enum-tables.py by path: its name is not an importable module name."""
+    spec = importlib.util.spec_from_file_location("check_enum_tables", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+checkEnumTables = loadCheckEnumTables()
 CLANG = "clang++"
 
 HEADER = """\
@@ -685,6 +697,50 @@ class CheckEnumTablesTest(unittest.TestCase):
         # Another compiler behind the same path, failing: the cached result no longer stands for it.
         wrapper.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
         self.assertEqual(self.run_check("--cache", str(cache), "--clang", str(wrapper)).returncode, 2)
+
+    def test_thePartsPartitionTheUnits(self):
+        # Every unit is in exactly one part, for any number of parts, and every part computes the same split.
+        units = {}
+        for number in range(23):
+            relative = f"lib/Unit{number}.cpp"
+            self.write(f"src/isoline/{relative}", "//" + "x" * (number * 37 % 11) + "\n")
+            units[relative] = {"file": relative}
+        sources = self.root / "src/isoline"
+        for parts in (1, 2, 4, 7, 23, 30):
+            owned = [checkEnumTables.partOf(units, sources, part, parts) for part in range(parts)]
+            self.assertEqual(sum(len(members) for members in owned), len(units), parts)
+            self.assertEqual(set().union(*owned), set(units), parts)
+            self.assertEqual(owned, [checkEnumTables.partOf(units, sources, part, parts) for part in range(parts)])
+
+    def test_thePartsReportTheirUnitsAndTheWholeRunTheRest(self):
+        # Each part reports its own units' per-unit findings, and fills the cache the whole run then reads:
+        # the parts' findings together are the whole run's per-unit ones, and the whole run's table check
+        # stays its own.
+        self.write("src/isoline/lib/Check.hpp", CHECK)
+        self.addSource("lib/Try.cpp", TRY_BLOCKS)
+        self.addSource("lib/Effects.cpp", SIDE_EFFECTS)
+        self.addSource("lib/Escaped.cpp", ESCAPED.replace("Inside[0]", "isoline::lib::Inside[0]"))
+        self.addSource("lib/Forms.cpp", FORMS)
+        cache = self.root / "cache"
+        findings = set()
+        for part in range(3):
+            result = self.run_check("--cache", str(cache), "--part", str(part), "--parts", "3")
+            self.assertIn(result.returncode, (0, 1), result.stderr)
+            self.assertFalse(self.flagged(result), result.stderr)
+            findings.update(result.stderr.splitlines())
+        self.assertEqual(len(list(cache.iterdir())), len(self.sources))
+        whole = self.run_check("--cache", str(cache))
+        self.assertEqual(whole.returncode, 1, whole.stderr)
+        self.assertEqual(self.flagged(whole), FLAGGED, whole.stderr)
+        perUnit = {line for line in whole.stderr.splitlines()
+                   if line.startswith("src/isoline/") and "is an enum-indexed table" not in line}
+        self.assertTrue(perUnit)
+        self.assertEqual(findings, perUnit)
+
+    def test_aPartNeedsItsCount(self):
+        self.assertEqual(self.run_check("--part", "0").returncode, 2)
+        self.assertEqual(self.run_check("--part", "2", "--parts", "2").returncode, 2)
+        self.assertEqual(self.run_check("--part", "0", "--parts", "1", "--update").returncode, 2)
 
     def test_cachedResultIsDroppedWhenAHeaderChanges(self):
         cache = self.root / "cache"

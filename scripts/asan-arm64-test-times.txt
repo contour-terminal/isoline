@@ -37,7 +37,6 @@
 335.54 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.2
 334.56 isoline_fuzz_test_guardpages.out-of-bounds.0
 333.88 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.5
-331.74 enum-tables-current
 330.07 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.float_operation
 328.28 isoline_timing
 326.17 isoline_differential_test.spec-seeds.6
@@ -94,6 +93,7 @@
 116.66 isoline_differential_test_memory
 113.47 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Apple
 109.29 isoline_test.LinearScan
+107.15 enum-tables-current.3
 105.45 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.checked_arithmetic
 105.04 isoline_crosshost_test.windows
 104.16 isoline_hostile.liveInEntriesStayWithinTheReservation.pastAPowerOfTwo.Deterministic
@@ -106,13 +106,16 @@
 89.43 isoline_test.Arm64Encoder
 86.94 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.float_rounding
 86.54 isoline_differential_test.spec-seeds.2
+84.33 enum-tables-current.0
 83.59 isoline_test.Simd
 82.53 isoline_test.Arm64Target
 76.84 isoline_crosshost_test.linux
+73.00 enum-tables-current.2
 70.06 isoline_test.Optimization
 65.34 isoline_test.BranchLayout
 64.90 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.wide_merge
 64.58 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.wide_merge
+63.95 enum-tables-current.1
 62.49 isoline_test.Arm64EncodingSamples
 61.31 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.call
 61.13 spec.wasm3.core.return_call
@@ -264,6 +267,7 @@
 3.33 spec.compiled-guard.parity.production.wasm3.core.const
 3.32 spec.compiled.deterministic.wasm3.core.const
 3.32 spec.interpreter.switch.wasm3.core.f32_cmp
+3.32 enum-tables-current.merge
 3.27 badges-selftest
 3.24 spec.interpreter.switch.wasm3.core.simd.simd_f64x2_pmin_pmax
 3.22 spec.interpreter.tailcall.wasm3.core.simd.simd_f64x2_pmin_pmax

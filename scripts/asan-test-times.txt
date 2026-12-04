@@ -7,7 +7,6 @@
 443.40 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 419.88 isoline_differential_test.spec-interpreters.1
 419.52 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops
-406.74 enum-tables-current
 404.29 isoline_differential_test.spec-seeds.11
 402.85 isoline_differential_test.spec-guard.0
 382.50 isoline_fuzz_test
@@ -60,6 +59,7 @@
 141.60 isoline_component_test.2
 139.28 isoline_differential_test.spec-interpreters.2
 136.81 isoline_crosshost_x64_test
+131.37 enum-tables-current.3
 128.64 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Windows
 117.52 isoline_hostile.arm64.threeMebibyteFunctionRuns
 117.08 isoline_differential_test.spec-compiled.2
@@ -71,6 +71,7 @@
 112.97 isoline_benchmark_javascript_test.3
 104.15 isoline_differential_test.spec-guard.3
 103.80 isoline_test.Calls
+103.39 enum-tables-current.0
 102.34 isoline_differential_test.spec-seeds.0
 101.83 isoline_test.Lowering
 101.41 isoline_differential_test.spec-seeds.2
@@ -83,12 +84,14 @@
 92.12 isoline_crosshost_test.linux
 91.88 isoline_differential_test.spec-seeds.1
 91.69 isoline_component_test.1
+89.50 enum-tables-current.2
 88.95 isoline_hostile.eachWeightClassStaysWithinItsWeight.memory_access
 86.91 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.locals_across_a_loop
 81.48 isoline_hostile.liveInEntriesStayWithinTheReservation.pastAPowerOfTwo.Deterministic
 81.33 isoline_hostile.eachWeightClassStaysWithinItsWeight.checked_arithmetic
 80.48 isoline_hostile.liveInEntriesStayWithinTheReservation.dense.Deterministic
 79.02 isoline_differential_test.spec-seeds.3
+78.40 enum-tables-current.1
 76.24 isoline_crosshost_test.apple
 76.15 isoline_differential_test_memory
 69.80 isoline_differential_test.spec-compiled.3
@@ -190,6 +193,7 @@
 4.07 spec.compiled-guard.parity.production.wasm3.core.f64
 4.07 spec.interpreter.switch.wasm3.core.f64
 4.07 spec.interpreter.threaded.wasm3.core.f64
+4.07 enum-tables-current.merge
 4.06 spec.compiled-guard.capped.production.wasm3.core.f64
 4.06 spec.compiled-guard.parity.deterministic.wasm3.core.f64
 4.06 spec.compiled.deterministic.wasm3.core.f64

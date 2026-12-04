@@ -5,7 +5,6 @@
 # parts' total shared out as the new parts share it under ASan locally.
 323.65 isoline_fuzz_test_guardpages.out-of-bounds.1
 271.37 isoline_fuzz_test_guardpages.out-of-bounds.3
-248.21 enum-tables-current
 228.05 isoline_fuzz_test_guardpages.out-of-bounds.2
 209.57 isoline_fuzz_test_guardpages.out-of-bounds.0
 181.97 isoline_test.CompileCancellation.stopsAllocationAtEveryQuestion
@@ -13,12 +12,14 @@
 124.53 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops
 108.57 isoline_hostile.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 83.72 isoline_differential_test.spec-guard.1
+80.17 enum-tables-current.3
 74.16 isoline_differential_test.spec-guard.0
 73.87 isoline_lowering_bounds_test
 73.57 isoline_benchmark_test
 73.08 isoline_fuzz_test
 69.54 isoline_differential_test.spec-interpreters.1
 64.04 isoline_differential_test.rest
+63.10 enum-tables-current.0
 62.23 isoline_differential_test.spec-interpreters.0
 61.72 isoline_hostile.eachWeightClassStaysWithinItsWeight.float_operation
 57.62 isoline_differential_test.spec-seeds.4
@@ -29,6 +30,7 @@
 56.74 isoline_differential_test.spec-seeds.11
 56.60 isoline_hostile.eachWeightClassStaysWithinItsWeight.plain
 55.12 isoline_differential_test.spec-seeds.6
+54.62 enum-tables-current.2
 54.22 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink
 52.87 isoline_test.CompileCancellation.stopsEncodingAtEveryQuestion
 52.48 isoline_differential_test.spec-seeds.8
@@ -36,6 +38,7 @@
 49.63 isoline_differential_test.spec-seeds.9
 49.55 isoline_test_memory
 49.02 isoline_timing
+47.84 enum-tables-current.1
 47.78 isoline_differential_test.spec-seeds.5
 46.34 isoline_differential_test.spec-seeds.7
 45.34 isoline_hostile.eachWeightClassStaysWithinItsWeight.float_rounding
@@ -170,6 +173,7 @@
 2.54 spec.compiled.deterministic.wasm3.core.float_exprs
 2.51 stack.Calls.deepRecursionDoesNotRecurseOnTheHostStack
 2.50 isoline_test.Exceptions
+2.48 enum-tables-current.merge
 2.48 spec.compiled-guard.capped.production.wasm3.core.float_exprs
 2.47 spec.compiled.production.wasm3.core.float_exprs
 2.45 language-features-header-check-sealed-early

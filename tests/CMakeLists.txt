@@ -628,15 +628,27 @@ if(Python3_Interpreter_FOUND)
     # class) is a source-local row of src/isoline/meta/EnumTables.def, and docs/language-features.md
     # lists those rows. The lint reads Clang's AST of every source file of this tree, so it runs on Clang
     # trees with the GNU command line alone; the other compilers' sources are the same files, linted on
-    # CI's Clang lanes. Each translation unit's result is cached in the build tree.
+    # CI's Clang lanes. Each translation unit's result is cached in the build tree. The dumps are CPU-bound
+    # (407 s whole on CI's 4-vCPU ASan runner), so they split into isolineEnumTablesParts ctest entries
+    # enum-tables-current.<part>, each dumping its share of the units into the cache, and
+    # enum-tables-current.merge, the whole check over the cached results (a header's table is indexed in
+    # whichever unit); the fixture keeps them in order, and on one CI shard (scripts/ctest-shards.py).
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU"
        AND CMAKE_EXPORT_COMPILE_COMMANDS)
-        add_test(NAME enum-tables-current
-                 COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-enum-tables.py"
-                         --compile-commands "${PROJECT_BINARY_DIR}/compile_commands.json"
-                         --clang "${CMAKE_CXX_COMPILER}" --jobs 4
-                         --cache "${CMAKE_CURRENT_BINARY_DIR}/enum-tables-cache")
-        set_tests_properties(enum-tables-current PROPERTIES LABELS lint PROCESSORS 4 TIMEOUT 600)
+        set(isolineEnumTablesCommand "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-enum-tables.py"
+            --compile-commands "${PROJECT_BINARY_DIR}/compile_commands.json" --clang "${CMAKE_CXX_COMPILER}"
+            --jobs 4 --cache "${CMAKE_CURRENT_BINARY_DIR}/enum-tables-cache")
+        set(isolineEnumTablesParts 4)
+        math(EXPR isolineLastEnumTablesPart "${isolineEnumTablesParts} - 1")
+        foreach(part RANGE ${isolineLastEnumTablesPart})
+            add_test(NAME enum-tables-current.${part}
+                     COMMAND ${isolineEnumTablesCommand} --part ${part} --parts ${isolineEnumTablesParts})
+            set_tests_properties(enum-tables-current.${part} PROPERTIES LABELS lint PROCESSORS 4 TIMEOUT 600
+                                 FIXTURES_SETUP enum-tables-cache)
+        endforeach()
+        add_test(NAME enum-tables-current.merge COMMAND ${isolineEnumTablesCommand})
+        set_tests_properties(enum-tables-current.merge PROPERTIES LABELS lint PROCESSORS 4 TIMEOUT 600
+                             FIXTURES_REQUIRED enum-tables-cache)
         add_test(NAME check-enum-tables-selftest
                  COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-enum-tables_test.py"
                          --clang "${CMAKE_CXX_COMPILER}")
