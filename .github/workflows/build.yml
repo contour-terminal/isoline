@@ -784,7 +784,7 @@ jobs:
     with:
       runner: ${{ matrix.runner }}
       seconds: 300
-      # The build, x86-64's guard-page build and its release replay, and two waves of five-minute runs.
+      # The build, the guard-page build and its release replay, and two waves of five-minute runs.
       timeout-minutes: 60
 
   # arm64 from an x86-64 host, as a developer runs it locally (docs/cross-compiling.md): the cross toolchain

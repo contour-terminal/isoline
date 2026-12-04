@@ -178,8 +178,10 @@ minutes under `clang-fuzz-asan`, on x86-64 and on arm64, where the differential 
 arm64's code. A campaign on a CI runner dispatches the same workflow with hours per process and several
 processes per run, sharing each run's corpus: `gh workflow run fuzz.yml -f runner=ubuntu-24.04-arm -f
 runs=differential -f seconds=7200 -f processes=4` is eight CPU-hours of lane 1 on arm64's four cores, and
-`runs=differential-production` the same of lane 2. A push of a branch `fuzz/<anything>/<run>` starts the same
-campaign before the workflow reaches the default branch.
+`runs=differential-production` the same of lane 2; `differential-guard` and `differential-guard-production` are
+the guard-page target's lanes, on either architecture, without a sanitizer (spec §7). A push of a branch
+`fuzz/<anything>/<run>` starts the same campaign, on arm64, before the workflow reaches the default branch, where
+a dispatch needs it: `git push origin HEAD:fuzz/p6/differential-guard` is eight CPU-hours of that run.
 
 - **`-fork=N`, not `-jobs`.** `-fork=N` fuzzes in N child processes, shares one corpus, and stops them all on
   Ctrl+C. `-jobs=J -workers=W` runs J separate runs, W at a time, each with its own log (`fuzz-<n>.log` in the

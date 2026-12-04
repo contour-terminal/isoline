@@ -4,11 +4,16 @@ name: Fuzz
 # on x86-64 and on arm64, where the differential target's compiled participant is arm64's) and, dispatched by
 # hand, a campaign: hours per run, several processes sharing each run's corpus. With no more processes than
 # the runner has cores, each process's hours are CPU-hours: a campaign of N processes for S seconds is
-# N × S / 3600 CPU-hours of its run. A campaign of both differential lanes dispatches one run each. On x86-64
-# the guard-page lanes run too: the differential target with the compiled engine on guard pages, built without a
-# sanitizer (spec §7) in the plain clang-fuzz preset.
+# N × S / 3600 CPU-hours of its run. A campaign of both differential lanes dispatches one run each. The
+# guard-page lanes run on both architectures: the differential target with the compiled engine on guard pages,
+# built without a sanitizer (spec §7) in the plain clang-fuzz preset.
 
 on:
+  # A campaign before this workflow reaches the default branch, where a dispatch needs it: a push of a branch
+  # fuzz/<anything>/<run> fuzzes that run (a name of the table below) on arm64 with the dispatch's defaults,
+  # two hours in four processes: eight CPU-hours.
+  push:
+    branches: ["fuzz/**"]
   workflow_call:
     inputs:
       runner:
@@ -88,9 +93,7 @@ jobs:
         run: cmake --build --preset clang-fuzz-asan
       - name: Configure and build the guard-page fuzzer
         # The differential target with the compiled engine on guard pages runs without a sanitizer (spec §7;
-        # tests/fuzz/CMakeLists.txt), so it is built in the plain clang-fuzz preset. x86-64's alone: arm64's
-        # guard-page code arrives with P6 Task 16.
-        if: ${{ (inputs.runner || 'ubuntu-24.04-arm') == 'ubuntu-24.04' }}
+        # tests/fuzz/CMakeLists.txt), so it is built in the plain clang-fuzz preset.
         run: |
           cmake --preset clang-fuzz -DCMAKE_C_COMPILER="clang-$LLVM_VERSION" \
             -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION" -DISOLINE_FETCH_DEPS=ON
@@ -128,7 +131,7 @@ jobs:
         # outlived its module. At 12 frames the same replay stays flat at 70 MB (at 20 it still grows, by about
         # 7 KB per input), and at 520 MB with ASan's default quarantine.
         #
-        # The guard-page lanes (x86-64's; on arm64 they are skipped) run the plain build with -handle_segv=0
+        # The guard-page lanes run the plain build with -handle_segv=0
         # -handle_bus=0, so that libFuzzer leaves the guests' faults to Isoline's handler, which chains every
         # other to the default action: a crash libFuzzer still reports, but writes no crash file for. So each
         # differential run writes the input it is on to out/fuzz/<name>-last-input (ISOLINE_FUZZ_LAST_INPUT),
@@ -141,6 +144,8 @@ jobs:
           TIMEOUT_MINUTES: ${{ inputs.timeout-minutes || 360 }}
         run: |
           mkdir -p out/fuzz
+          # A push of fuzz/<anything>/<run> names its run last.
+          if [ -z "$RUNS" ]; then RUNS="${GITHUB_REF_NAME##*/}"; fi
           differentialAsan="malloc_context_size=12"
           table=(
             "differential|isoline_differential_fuzzer|differential|8192|deterministic|$differentialAsan|clang-fuzz-asan|"
@@ -171,8 +176,8 @@ jobs:
             IFS='|' read -r name target inputs maxLength lane asan tree flags <<< "$row"
             if [ "$RUNS" != all ] && [[ "$wanted" != *",$name,"* ]]; then continue; fi
             if [ ! -x "out/$tree/tests/fuzz/$target" ]; then
-              echo "::notice::$name skipped: no $target on this runner (guard-page code is x86-64's until P6 Task 16)"
-              continue
+              echo "::error::$name: no $target was built"
+              exit 1
             fi
             mkdir -p "out/fuzz/$name"
             for process in $(seq 1 "$PROCESSES"); do processes+=("$name.$process|$row"); done
@@ -220,7 +225,6 @@ jobs:
       - name: Replay the guard-page corpus under clang-release
         # What the guard-page lanes grew, and the committed inputs, through the optimized build's replay main
         # (FuzzReplayMain.cpp): code the release compiler optimized meets the same faults.
-        if: ${{ (inputs.runner || 'ubuntu-24.04-arm') == 'ubuntu-24.04' }}
         run: |
           cmake --preset clang-release -DCMAKE_C_COMPILER="clang-$LLVM_VERSION" \
             -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION" -DISOLINE_FETCH_DEPS=ON -DISOLINE_CLANG_TIDY=OFF
