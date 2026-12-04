@@ -8,8 +8,8 @@
 //
 //   outer(context, capture, probe): saves x19–x28 and d8–d15 in its frame, sets each to its outer sentinel
 //     (outerSentinelOf()), calls probe(context, capture), restores and returns.
-//   probe(context, capture): [paciasp or pacibsp;] stp x29, x30, [sp, #-48]!; mov x29, sp;
-//     stp x19, x20, [sp, #16]; stp d8, d9, [sp, #32]; [mov x15, #allocation / 16; bl stackProbe;]
+//   probe(context, capture): [paciasp or pacibsp;] stp x29, x30, [sp, #-48]!; stp x19, x20, [sp, #16];
+//     stp d8, d9, [sp, #32]; mov x29, sp; [mov x15, #allocation / 16; bl stackProbe;]
 //     sub sp, sp, #allocation; sets x19, x20, d8, d9 to its probe sentinels (probeSentinelOf()), calls
 //     capture(x29), and undoes it all [with autiasp or autibsp] before ret.
 //   stackProbe: touches each page of a frame of a page or more, top down (a leaf, as Windows' __chkstk).
