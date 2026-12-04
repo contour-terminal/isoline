@@ -17,6 +17,16 @@ else()
     set(isolineCliEntry EntryPosix.cpp)
 endif()
 
+# Which operating system's user directories (UserDirectories.hpp) the tool uses: every table is in the
+# header, so that each is tested on every host; this chooses the host's.
+if(WIN32)
+    set(isolineCliUserDirectoryRows UserDirectoryRowsWindows.cpp)
+elseif(APPLE)
+    set(isolineCliUserDirectoryRows UserDirectoryRowsDarwin.cpp)
+else()
+    set(isolineCliUserDirectoryRows UserDirectoryRowsPosix.cpp)
+endif()
+
 add_library(isoline_cli STATIC)
 add_library(isoline::cli ALIAS isoline_cli)
 target_sources(isoline_cli
@@ -27,6 +37,8 @@ target_sources(isoline_cli
         RunFailures.cpp
         RunVerb.cpp
         ToolRuntime.cpp
+        UserDirectories.cpp
+        ${isolineCliUserDirectoryRows}
         ValueText.cpp
         VerbArguments.cpp
         VerbSupport.cpp
@@ -40,6 +52,7 @@ target_sources(isoline_cli
             IsolineApp.hpp
             RunFailures.hpp
             ToolRuntime.hpp
+            UserDirectories.hpp
             ValueText.hpp
             VerbArguments.hpp
             VerbSupport.hpp
@@ -72,8 +85,8 @@ if(ISOLINE_TESTING)
     endif()
     add_executable(isoline_cli_test ${isolineCliTestSources} ${isolineCliHost} "${isolineCliSmallStackThread}")
     # The file-system test support drives core::fs tasks on this thread, over the native file system or the
-    # in-memory model.
-    target_link_libraries(isoline_cli_test PRIVATE isoline::cli isoline_file_testing core::testing
+    # in-memory model; the cache's key custody is what the user directories feed (openUserDirectory).
+    target_link_libraries(isoline_cli_test PRIVATE isoline::cli isoline::cache isoline_file_testing core::testing
                           Catch2::Catch2WithMain)
     # Where SystemFileAccess's tests write their files, under the build tree, and the source tree, whose
     # README.md the exit status table is checked in.

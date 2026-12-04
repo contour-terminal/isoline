@@ -1070,6 +1070,9 @@ src/isoline/cli/RunFailures.cpp                           98.93 90.00
 src/isoline/cli/RunVerb.cpp                               96.94 96.42
 src/isoline/cli/ToolRuntime.cpp                           100.00 -
 src/isoline/cli/ToolRuntime.hpp                           100.00 -
+src/isoline/cli/UserDirectories.cpp                       100.00 92.85
+src/isoline/cli/UserDirectories.hpp                       100.00 88.46
+src/isoline/cli/UserDirectoryRowsPosix.cpp                100.00 -
 src/isoline/cli/ValueText.cpp                             97.54 92.50
 src/isoline/cli/VerbArguments.cpp                         100.00 100.00
 src/isoline/cli/VerbArguments.hpp                         100.00 100.00
