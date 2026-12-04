@@ -169,7 +169,13 @@ ISOLINE_ENUM_TABLE(cli::FeatureChoices, cli::LastFeatureChoice, cli::FeatureChoi
 ISOLINE_ENUM_TABLE(cli::InputRefusals, cli::LastFileErrorKind, cli::InputRefusal::kind)
 ISOLINE_ENUM_TABLE(cli::Refusals, cli::LastRefusal, cli::RefusalRow::refusal)
 ISOLINE_ENUM_TABLE(cli::VerbOptions, cli::LastVerbOption, cli::VerbOptionRow::option)
+ISOLINE_ENUM_TABLE(cli::WindowsDirectoryBases, cli::LastDirectoryBase, cli::DirectoryBaseRow::base)
 ISOLINE_ENUM_TABLE(cli::WriteRefusals, text::LastWriteError, cli::WriteRefusal::error)
+ISOLINE_ENUM_TABLE(cli::XdgDirectoryBases, cli::LastDirectoryBase, cli::DirectoryBaseRow::base)
+ISOLINE_KEYED_TABLE(cli::PosixUserDirectoryRows, "keyed by role, in order of preference: a role's first row whose base is set is the one")
+ISOLINE_KEYED_TABLE(cli::DarwinUserDirectoryRows, "keyed by role, in order of preference: a role's first row whose base is set is the one")
+ISOLINE_KEYED_TABLE(cli::WindowsUserDirectoryRows, "keyed by role, in order of preference: a role's first row whose base is set is the one")
+ISOLINE_LAST_ENUMERATOR(cli::LastDirectoryRole, "the user directory rows are keyed by role, not indexed by it")
 
 // isoline::compiler::arm64
 ISOLINE_ENUM_TABLE(compiler::arm64::FieldTable, compiler::arm64::LastField, compiler::arm64::FieldRow::field)
