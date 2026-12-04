@@ -8,7 +8,6 @@
 #include <expected>
 #include <initializer_list>
 #include <limits>
-#include <memory_resource>
 #include <ranges>
 #include <span>
 #include <string_view>
@@ -21,25 +20,19 @@
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompiledCode.hpp>
-#include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/FaultSite.hpp>
 #include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/IndirectTargets.hpp>
 #include <isoline/compiler/machine/FaultSiteLocation.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
-#include <isoline/compiler/machine/TargetTable.hpp>
-#include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/object/Payload.hpp>
 #include <isoline/object/PayloadError.hpp>
 #include <isoline/object/Sections.hpp>
-#include <isoline/runtime/CountingArena.hpp>
-#include <isoline/runtime/ExecutionMode.hpp>
-#include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/object/testing/CompiledSamples.hpp>
 #include <isoline/runtime/Trap.hpp>
 
 using isoline::binary::Bytes;
 using isoline::cache::Digest;
-using isoline::compiler::CompileConfig;
 using isoline::compiler::CompiledCode;
 using isoline::compiler::machine::Architecture;
 using isoline::compiler::machine::OperatingSystemAbi;
@@ -49,53 +42,11 @@ using isoline::object::PayloadError;
 using isoline::object::PayloadLimits;
 using isoline::object::PayloadSections;
 using isoline::object::SectionId;
+using isoline::object::testing::compiled;
+using isoline::object::testing::configOf;
 
 namespace
 {
-
-/// Modules over what the compiler emits rows for: calls, imports (host scratch), memory accesses (fault sites
-/// in guard-page mode), tables, jump tables (data ranges) and loops.
-constexpr auto Modules = std::to_array<std::string_view>({
-    R"((module))",
-    R"((module
-  (import "host" "f" (func $host (param i32 i64) (result i32)))
-  (memory 1) (table 2 funcref) (global $g (mut i64) (i64.const 7))
-  (type $t (func (param i32) (result i32)))
-  (elem (i32.const 0) $square $square)
-  (func $square (type $t) (i32.mul (local.get 0) (local.get 0)))
-  (func $sum (param i32) (result i32) (local i32)
-    (loop $l
-      (local.set 1 (i32.add (local.get 1) (call_indirect (type $t) (local.get 0) (i32.rem_u (local.get 0) (i32.const 2)))))
-      (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
-    (i32.store (i32.const 8) (local.get 1))
-    (global.set $g (i64.extend_i32_u (local.get 1)))
-    (drop (call $host (local.get 1) (i64.const 3)))
-    (i32.load (i32.const 8)))
-  (func $switch (param i32) (result i32)
-    (block $c (block $b (block $a (br_table $a $b $c (local.get 0)))
-      (return (i32.const 10))) (return (i32.const 20))) (i32.const 30)))
-)",
-    R"((module
-  (memory 1)
-  (func (export "copy") (param i32 i32) (result f64)
-    (i64.store offset=16 (local.get 0) (i64.load8_s (local.get 1)))
-    (f64.store (local.get 1) (f64.load offset=8 (local.get 0)))
-    (f64.load (local.get 1))))
-)",
-});
-
-/// The targets a payload is written for: every operating system row of every backend.
-constexpr auto Targets = std::to_array<std::pair<Architecture, OperatingSystemAbi>>({
-    { Architecture::X64, OperatingSystemAbi::SystemV },
-    { Architecture::X64, OperatingSystemAbi::Windows },
-    { Architecture::Arm64, OperatingSystemAbi::SystemV },
-    { Architecture::Arm64, OperatingSystemAbi::Apple },
-    { Architecture::Arm64, OperatingSystemAbi::Windows },
-});
-
-/// The layout guard-page code relies on.
-constexpr auto Layout = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 1 } << 20,
-                                                         .guardBytes = uint64_t { 1 } << 16 };
 
 /// A module hash no module has: its bytes count up.
 [[nodiscard]] Digest sampleHash()
@@ -104,33 +55,6 @@ constexpr auto Layout = isoline::runtime::MemoryLayout { .reservationBytes = uin
     for (auto const index: std::views::iota(std::size_t { 0 }, hash.size()))
         hash[index] = static_cast<std::byte>(index + 1);
     return hash;
-}
-
-/// A configuration for @p architecture and @p abi in @p boundsMode.
-[[nodiscard]] CompileConfig configOf(Architecture architecture,
-                                     OperatingSystemAbi abi,
-                                     isoline::compiler::BoundsMode boundsMode)
-{
-    auto const base = isoline::execution::testing::configFor(
-        architecture, isoline::runtime::ExecutionMode::Deterministic, {});
-    auto target = base.target;
-    target.abi = abi;
-    auto const layout =
-        boundsMode == isoline::compiler::BoundsMode::GuardPages ? Layout : isoline::runtime::MemoryLayout {};
-    return CompileConfig { target, base.mode, base.spectre, base.limits, boundsMode, layout };
-}
-
-/// The code of @p wat compiled for @p config.
-[[nodiscard]] CompiledCode compiled(std::string_view wat, CompileConfig const& config)
-{
-    auto const target = isoline::compiler::machine::createTarget(config.target);
-    REQUIRE(target.has_value());
-    auto arena = isoline::runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
-    auto const cancellation = isoline::compiler::CompileCancellation {};
-    auto code = isoline::compiler::Compiler { config, **target, arena, cancellation }.compile(
-        *isoline::execution::testing::moduleOf(wat));
-    REQUIRE(code.has_value());
-    return std::move(*code);
 }
 
 /// A hand-made code with one row in every section, its values not those of any compile.
@@ -273,19 +197,69 @@ struct Section
     return bytes;
 }
 
-/// The vector sections, whose bytes start with a row count.
-constexpr auto RowSections = std::to_array<SectionId>({
-    SectionId::FunctionOffsets,
-    SectionId::AdapterOffsets,
-    SectionId::FrameCosts,
-    SectionId::HostScratchValues,
-    SectionId::FaultSites,
-    SectionId::Frames,
-    SectionId::UnwindRecords,
-    SectionId::CallTargets,
-    SectionId::AdapterAreaBytes,
-    SectionId::DataRanges,
+/// A vector section, whose bytes start with a row count, and the fewest bytes one of its rows takes.
+struct RowSection
+{
+    SectionId id {};                 ///< The section.
+    std::size_t minimumRowBytes = 0; ///< Its rows' MinimumRowBytes.
+};
+
+/// The row section @p id, of CompiledCode's vector @p Member.
+template <auto Member>
+[[nodiscard]] constexpr RowSection rowSection(SectionId id)
+{
+    using Row = isoline::object::detail::RowOf<Member>;
+    return RowSection { .id = id, .minimumRowBytes = isoline::object::detail::MinimumRowBytes<Row> };
+}
+
+/// The vector sections.
+constexpr auto RowSections = std::to_array<RowSection>({
+    rowSection<&CompiledCode::functionOffsets>(SectionId::FunctionOffsets),
+    rowSection<&CompiledCode::adapterOffsets>(SectionId::AdapterOffsets),
+    rowSection<&CompiledCode::frameCosts>(SectionId::FrameCosts),
+    rowSection<&CompiledCode::hostScratchValues>(SectionId::HostScratchValues),
+    rowSection<&CompiledCode::faultSites>(SectionId::FaultSites),
+    rowSection<&CompiledCode::frames>(SectionId::Frames),
+    rowSection<&CompiledCode::unwindRecords>(SectionId::UnwindRecords),
+    rowSection<&CompiledCode::callTargets>(SectionId::CallTargets),
+    rowSection<&CompiledCode::adapterAreaBytes>(SectionId::AdapterAreaBytes),
+    rowSection<&CompiledCode::dataRanges>(SectionId::DataRanges),
 });
+
+/// The sample with one row in every vector section, each field at its widest encoding: every integer at its
+/// extreme, so that a row takes more bytes than its MinimumRowBytes and can be cut short after each field.
+[[nodiscard]] CompiledCode widestCode()
+{
+    constexpr auto U32 = std::numeric_limits<uint32_t>::max();
+    constexpr auto U64 = std::numeric_limits<uint64_t>::max();
+    auto code = sampleCode();
+    code.functionOffsets = { U32 };
+    code.adapterOffsets = { U32 };
+    code.frameCosts = { U64 };
+    code.hostScratchValues = { U32 };
+    code.adapterAreaBytes = { U64 };
+    code.dataRanges = { { .offset = U32, .size = U32 } };
+    code.faultSites = { { .codeOffset = U32,
+                          .memory = U32,
+                          .trap = isoline::runtime::TrapCode::OutOfBoundsMemoryAccess,
+                          .stepCountdown = { .kind =
+                                                 isoline::compiler::machine::FaultSiteLocationKind::FrameSlot,
+                                             .registerNumber = 0xff,
+                                             .frameDisplacement = std::numeric_limits<int32_t>::min() } } };
+    code.frames = { { .functionOffset = U32,
+                      .functionBytes = U32,
+                      .prologueBytes = U32,
+                      .firstRecord = U32,
+                      .recordCount = U32,
+                      .signing = isoline::compiler::ReturnAddressSigning::None } };
+    code.unwindRecords = { { .function = U32,
+                             .prologueOffset = 0xff,
+                             .operation = isoline::compiler::UnwindOperation::PushNonvolatile,
+                             .registerNumber = 0xff,
+                             .size = U32 } };
+    code.callTargets = { U32 };
+    return code;
+}
 
 } // namespace
 
@@ -293,13 +267,17 @@ TEST_CASE("Payload.roundTripsCompiledSpecModules")
 {
     // Every backend's every operating system row, in both bounds modes: what P6 and P7 add to CompiledCode
     // for arm64 and Windows (pointer authentication, landing pads, unwind tables) comes back as written.
+    // Each row a compile produces is seen at least once, so that the round trip is not of empty sections.
     auto sawFaultSites = false;
     auto sawUnwindTable = false;
     auto sawSigning = false;
-    for (auto const& [architecture, abi]: Targets)
-        for (auto const boundsMode:
-             { isoline::compiler::BoundsMode::Explicit, isoline::compiler::BoundsMode::GuardPages })
-            for (auto const wat: Modules)
+    auto sawCallTargets = false;
+    auto sawDataRanges = false;
+    auto sawHostScratch = false;
+    auto sawAdapterAreas = false;
+    for (auto const& [architecture, abi]: isoline::object::testing::Targets)
+        for (auto const boundsMode: isoline::object::testing::BoundsModes)
+            for (auto const wat: isoline::object::testing::Modules)
             {
                 auto const code = compiled(wat, configOf(architecture, abi, boundsMode));
                 auto const result =
@@ -312,10 +290,18 @@ TEST_CASE("Payload.roundTripsCompiledSpecModules")
                 sawSigning = sawSigning || std::ranges::any_of(code.frames, [](auto const& frame) {
                                  return frame.signing != isoline::compiler::ReturnAddressSigning::None;
                              });
+                sawCallTargets = sawCallTargets || !code.callTargets.empty();
+                sawDataRanges = sawDataRanges || !code.dataRanges.empty();
+                sawHostScratch = sawHostScratch || !code.hostScratchValues.empty();
+                sawAdapterAreas = sawAdapterAreas || !code.adapterAreaBytes.empty();
             }
     CHECK(sawFaultSites);
     CHECK(sawUnwindTable);
     CHECK(sawSigning);
+    CHECK(sawCallTargets);
+    CHECK(sawDataRanges);
+    CHECK(sawHostScratch);
+    CHECK(sawAdapterAreas);
 
     // A row of every section, each field past one LEB128 byte or signed, comes back as written.
     auto const sample = sampleCode();
@@ -399,12 +385,11 @@ TEST_CASE("Payload.refusesLyingCounts")
     // A count of 2^32 - 1 rows over 10 bytes: refused before anything is reserved for it, even with no row
     // cap (without the check, the reservation alone is tens of GiB).
     auto const unlimited = PayloadLimits { .maxRowsPerSection = std::numeric_limits<uint32_t>::max() };
-    for (auto const id: RowSections)
+    for (auto const& section: RowSections)
     {
-        auto lying = Bytes {};
-        isoline::binary::writeUnsigned(lying, std::numeric_limits<uint32_t>::max());
-        lying.resize(lying.size() + 10, std::byte { 0 });
-        CHECK(refusalOf(sampleWith(id, lying), unlimited) == PayloadError::CountExceedsBytes);
+        CHECK(refusalOf(sampleWith(section.id, countOverZeros(std::numeric_limits<uint32_t>::max(), 10)),
+                        unlimited)
+              == PayloadError::CountExceedsBytes);
     }
 
     // The caps: rows past maxRowsPerSection, and a payload past maxPayloadBytes.
@@ -457,19 +442,39 @@ TEST_CASE("Payload.refusesCountsBeyondWholeRows")
     // A count of 10 over 10 bytes left: one byte per row would fit it, but a row of several fields takes
     // several bytes, so such a section is refused as a lying count rather than being read until its bytes
     // run out. Rows of a single field do fit, and are read.
-    auto refused = std::size_t { 0 };
-    for (auto const id: RowSections)
+    for (auto const& [id, minimumRowBytes]: RowSections)
     {
-        auto bytes = Bytes {};
-        isoline::binary::writeUnsigned(bytes, 10);
-        bytes.resize(bytes.size() + 10, std::byte { 0 });
-        auto const result = decoded(sampleWith(id, bytes), PayloadLimits {});
-        if (result.has_value())
-            continue;
-        CHECK(result.error() == PayloadError::CountExceedsBytes);
-        ++refused;
+        INFO("section " << std::to_underlying(id));
+        auto const result = decoded(sampleWith(id, countOverZeros(10, 10)), PayloadLimits {});
+        if (minimumRowBytes > 1)
+        {
+            REQUIRE_FALSE(result.has_value());
+            CHECK(result.error() == PayloadError::CountExceedsBytes);
+        }
+        else
+            CHECK(result.has_value());
     }
-    CHECK(refused > 0);
+}
+
+TEST_CASE("Payload.refusesRowsCutShort")
+{
+    // One row whose count fits its bytes (each field at its widest takes more than one), cut short after
+    // every byte of it: the field it ends inside is truncated, whichever field that is.
+    auto const sections = sectionsOf(encodePayload(widestCode(), sampleHash()));
+    for (auto const& [id, minimumRowBytes]: RowSections)
+    {
+        auto const& whole = sections[indexOf(id)].bytes;
+        REQUIRE(whole.size() > 1 + minimumRowBytes);
+        CHECK(decoded(sampleWith(id, whole)).has_value());
+        for (auto const length: std::views::iota(1 + minimumRowBytes, whole.size()))
+        {
+            INFO("section " << std::to_underlying(id) << ", " << length << " of " << whole.size()
+                            << " bytes");
+            CHECK(refusalOf(sampleWith(
+                      id, Bytes(whole.begin(), whole.begin() + static_cast<std::ptrdiff_t>(length))))
+                  == PayloadError::Truncated);
+        }
+    }
 }
 
 TEST_CASE("Payload.isDeterministic")

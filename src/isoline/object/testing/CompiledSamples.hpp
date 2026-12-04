@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+// The compiled code the object suites write, read and check: a few modules over everything the compiler
+// emits rows for, compiled for every operating system row of every backend.
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <array>
+#include <cstdint>
+#include <memory_resource>
+#include <string_view>
+#include <utility>
+
+#include <isoline/compiler/BoundsMode.hpp>
+#include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/CompiledCode.hpp>
+#include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/runtime/CountingArena.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/validate/ValidatedModule.hpp>
+
+namespace isoline::object::testing
+{
+
+/// Modules over what the compiler emits rows for: calls, imports (host scratch), memory accesses (fault sites
+/// in guard-page mode), tables, jump tables (data ranges) and loops.
+inline constexpr auto Modules = std::to_array<std::string_view>({
+    R"((module))",
+    R"((module
+  (import "host" "f" (func $host (param i32 i64) (result i32)))
+  (memory 1) (table 2 funcref) (global $g (mut i64) (i64.const 7))
+  (type $t (func (param i32) (result i32)))
+  (elem (i32.const 0) $square $square)
+  (func $square (type $t) (i32.mul (local.get 0) (local.get 0)))
+  (func $sum (param i32) (result i32) (local i32)
+    (loop $l
+      (local.set 1 (i32.add (local.get 1) (call_indirect (type $t) (local.get 0) (i32.rem_u (local.get 0) (i32.const 2)))))
+      (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
+    (i32.store (i32.const 8) (local.get 1))
+    (global.set $g (i64.extend_i32_u (local.get 1)))
+    (drop (call $host (local.get 1) (i64.const 3)))
+    (i32.load (i32.const 8)))
+  (func $switch (param i32) (result i32)
+    (block $h (block $g (block $f (block $e (block $d (block $c (block $b (block $a
+      (br_table $a $b $c $d $e $f $g $h (local.get 0)))
+      (return (i32.const 10))) (return (i32.const 20))) (return (i32.const 30))) (return (i32.const 40)))
+      (return (i32.const 50))) (return (i32.const 60))) (return (i32.const 70))) (i32.const 80)))
+)",
+    R"((module
+  (memory 1)
+  (func (export "copy") (param i32 i32) (result f64)
+    (i64.store offset=16 (local.get 0) (i64.load8_s (local.get 1)))
+    (f64.store (local.get 1) (f64.load offset=8 (local.get 0)))
+    (f64.load (local.get 1))))
+)",
+});
+
+/// The targets code is compiled for: every operating system row of every backend.
+inline constexpr auto Targets =
+    std::to_array<std::pair<compiler::machine::Architecture, compiler::machine::OperatingSystemAbi>>({
+        { compiler::machine::Architecture::X64, compiler::machine::OperatingSystemAbi::SystemV },
+        { compiler::machine::Architecture::X64, compiler::machine::OperatingSystemAbi::Windows },
+        { compiler::machine::Architecture::Arm64, compiler::machine::OperatingSystemAbi::SystemV },
+        { compiler::machine::Architecture::Arm64, compiler::machine::OperatingSystemAbi::Apple },
+        { compiler::machine::Architecture::Arm64, compiler::machine::OperatingSystemAbi::Windows },
+    });
+
+/// Both bounds modes: explicit checks, and guard pages (which add fault sites).
+inline constexpr auto BoundsModes =
+    std::to_array({ compiler::BoundsMode::Explicit, compiler::BoundsMode::GuardPages });
+
+/// The layout guard-page code relies on.
+inline constexpr auto GuardPageLayout =
+    runtime::MemoryLayout { .reservationBytes = uint64_t { 1 } << 20, .guardBytes = uint64_t { 1 } << 16 };
+
+/// A configuration for @p architecture and @p abi in @p boundsMode.
+/// @param architecture The backend.
+/// @param abi Its operating system row.
+/// @param boundsMode How memory accesses are bounded.
+/// @return The deterministic-mode configuration of the execution suites, for that target.
+[[nodiscard]] inline compiler::CompileConfig configOf(compiler::machine::Architecture architecture,
+                                                      compiler::machine::OperatingSystemAbi abi,
+                                                      compiler::BoundsMode boundsMode)
+{
+    auto const base = execution::testing::configFor(architecture, runtime::ExecutionMode::Deterministic, {});
+    auto target = base.target;
+    target.abi = abi;
+    auto const layout =
+        boundsMode == compiler::BoundsMode::GuardPages ? GuardPageLayout : runtime::MemoryLayout {};
+    return compiler::CompileConfig { target, base.mode, base.spectre, base.limits, boundsMode, layout };
+}
+
+/// The code of @p module compiled for @p config.
+/// @param module The module.
+/// @param config The configuration.
+/// @return Its code, its bytes held.
+[[nodiscard]] inline compiler::CompiledCode compiled(validate::ValidatedModule const& module,
+                                                     compiler::CompileConfig const& config)
+{
+    auto const target = compiler::machine::createTarget(config.target);
+    REQUIRE(target.has_value());
+    auto arena = runtime::CountingArena { uint64_t { 1 } << 32, *std::pmr::new_delete_resource() };
+    auto const cancellation = compiler::CompileCancellation {};
+    auto code = compiler::Compiler { config, **target, arena, cancellation }.compile(module);
+    REQUIRE(code.has_value());
+    return std::move(*code);
+}
+
+/// The code of @p wat compiled for @p config.
+/// @param wat The module's text.
+/// @param config The configuration.
+/// @return Its code, its bytes held.
+[[nodiscard]] inline compiler::CompiledCode compiled(std::string_view wat,
+                                                     compiler::CompileConfig const& config)
+{
+    return compiled(*execution::testing::moduleOf(wat), config);
+}
+
+} // namespace isoline::object::testing

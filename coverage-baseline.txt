@@ -1356,7 +1356,7 @@ src/isoline/numerics/SimdKernels.cpp                      100.00 100.00
 src/isoline/numerics/SimdKernels.hpp                      100.00 -
 src/isoline/numerics/SimdLanes.hpp                        100.00 86.95
 src/isoline/object/Payload.cpp                            100.00 97.14
-src/isoline/object/Sections.hpp                           98.63 80.00
+src/isoline/object/Sections.hpp                           98.63 90.00
 src/isoline/platform/AlternateStack.hpp                   100.00 -
 src/isoline/platform/AlternateStackPosix.cpp              95.65 71.42
 src/isoline/platform/AuxiliaryVector.hpp                  100.00 -
