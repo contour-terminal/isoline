@@ -20,7 +20,6 @@
 55.02 isoline_differential_test.spec-seeds.3
 49.99 isoline_fuzz_test
 48.39 isoline_test.CompileCancellation.stopsEncodingAtEveryQuestion
-46.13 isoline_hostile.arm64.threeMebibyteFunctionRuns
 44.66 isoline_lowering_bounds_test
 44.11 isoline_hostile.eachWeightClassStaysWithinItsWeight.float_operation
 44.01 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.plain
@@ -63,9 +62,12 @@
 18.72 isoline_text_memory_test
 18.51 isoline_hostile.eachWeightClassStaysWithinItsWeight.checked_arithmetic
 18.48 isoline_test.Compiler
+17.88 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Windows
 17.84 isoline_text_linear_time_test
 17.51 isoline_differential_test.spec-compiled.2
 17.07 isoline_component_test.1
+16.33 isoline_hostile.arm64.threeMebibyteFunctionRuns
+16.11 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Apple
 16.04 isoline_test.Lowering
 15.58 fetch-tools-selftest
 15.43 isoline_hostile.liveInEntriesStayWithinTheReservation.dense.Deterministic

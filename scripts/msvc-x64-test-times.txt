@@ -14,7 +14,6 @@
 129.54 isoline_differential_test.spec-seeds.0
 120.87 install-core-cpp
 120.49 isoline_timing
-117.50 isoline_hostile.arm64.threeMebibyteFunctionRuns
 114.76 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.plain
 103.66 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.1
 100.78 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.3
@@ -53,6 +52,7 @@
 47.07 isoline_test.Compiler
 47.05 isoline_hostile.arm64.largestBrTable
 45.81 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.locals_across_a_loop
+45.54 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Windows
 44.80 isoline_test.LinearScan
 44.78 isoline_text_linear_time_test
 42.73 isoline_text_test
@@ -61,7 +61,9 @@
 42.34 isoline_benchmark_javascript_test.1
 42.34 isoline_benchmark_javascript_test.2
 42.34 isoline_benchmark_javascript_test.3
+41.60 isoline_hostile.arm64.threeMebibyteFunctionRuns
 41.13 isoline_component_memory_test
+41.04 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Apple
 40.84 isoline_test.Arm64Target.stopsEncodingAtEveryQuestion
 39.63 isoline_differential_test.spec-compiled.2
 38.59 isoline_differential_test.spec-interpreters.0

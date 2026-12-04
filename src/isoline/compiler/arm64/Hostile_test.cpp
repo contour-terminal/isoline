@@ -9,6 +9,7 @@
 #include <expected>
 #include <format>
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -23,13 +24,16 @@
 #include <isoline/compiler/arm64/Target.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
+#include <isoline/validate/ValidatedModule.hpp>
 
 // arm64's hostile shapes past what Arm64Target_test compiles: a function past the ±1 MiB reach of its
 // conditional branches, run; the largest br_table, run; and the code limit's published block. P5's shapes and
@@ -43,7 +47,6 @@ using isoline::execution::testing::CompiledInstance;
 using isoline::execution::testing::configFor;
 using isoline::execution::testing::hostRuns;
 using isoline::execution::testing::InstanceOptions;
-using isoline::execution::testing::Interruption;
 using isoline::execution::testing::moduleOf;
 using isoline::execution::testing::runReference;
 using isoline::runtime::I32;
@@ -76,16 +79,13 @@ constexpr auto Arm64Abis =
     return trap != nullptr ? std::optional { trap->code } : std::nullopt;
 }
 
-} // namespace
-
-TEST_CASE("Arm64Hostile.threeMebibyteFunctionRuns", "[.hostile]")
+/// One function of more than 3 MiB of arm64 code (Review Focus 4): its entry poll and the countdown loop at
+/// its start branch to their slow paths, and its first division (7 by the first parameter) to its trap sites,
+/// all placed after the body, more than 1 MiB past the b.cond and cbz that reach them; its last division (100
+/// by the first parameter less 1) traps from the far end. So those branches are relaxed (the inverse over a
+/// b).
+[[nodiscard]] std::shared_ptr<isoline::validate::ValidatedModule const> threeMebibyteModule()
 {
-    // Review Focus 4, executed: one function of more than 3 MiB of code. Its entry poll and the countdown
-    // loop at its start branch to their slow paths, and its first division to its trap sites, all placed
-    // after the body, more than 1 MiB past the b.cond and cbz that reach them; its last division traps from
-    // the far end. So those branches are relaxed (the inverse over a b), and each is taken: the result equals
-    // the reference interpreter's, a divisor of 0 traps at the start, one of 1 at the far end, and an
-    // interrupted store's first poll ends the call through the entry poll's slow path.
     constexpr auto Xors = uint64_t { 170'000 };
     auto wat = std::string { "(module (func (param i32 i64) (result i64) (local i32)"
                              " (local.set 2 (i32.const 3))"
@@ -99,35 +99,71 @@ TEST_CASE("Arm64Hostile.threeMebibyteFunctionRuns", "[.hostile]")
                         static_cast<int64_t>(0x0123'4567'89AB'CDEFULL ^ (index * 0x9E37'79B9'7F4A'7C15ULL)));
     wat += " (i64.add (local.get 1) (i64.extend_i32_s"
            "   (i32.div_s (i32.const 100) (i32.sub (local.get 0) (i32.const 1)))))))";
-    auto const module = moduleOf(wat);
-    for (auto const abi: Arm64Abis)
-    {
-        INFO("ABI " << static_cast<int>(abi));
-        auto const compiled = isoline::execution::testing::compileModule(*module, arm64Config(abi));
-        if (!compiled)
-            FAIL(isoline::compiler::describe(compiled.error()));
-        auto const& code = (*compiled)->compiled();
-        CHECK(code.code.size() > (uint64_t { 3 } << 20));
-    }
+    return moduleOf(wat);
+}
+
+/// Checks that @p code is past 3 MiB, so that every branch from the start to a site after the body relaxes.
+void checkPastThreeMebibytes(isoline::execution::CompiledModuleCode const& code)
+{
+    CHECK(code.compiled().code.size() > (uint64_t { 3 } << 20));
+}
+
+/// Compiles threeMebibyteModule() under @p abi, on every host, and checks its size.
+void checkThreeMebibyteFunctionCompiles(OperatingSystemAbi abi)
+{
+    auto const module = threeMebibyteModule();
+    auto const compiled = isoline::execution::testing::compileModule(*module, arm64Config(abi));
+    if (!compiled)
+        FAIL(isoline::compiler::describe(compiled.error()));
+    checkPastThreeMebibytes(**compiled);
+}
+
+} // namespace
+
+// threeMebibyteModule() under each arm64 ABI, its hardening (and so its landing pads) differing by row: a
+// case and ctest entry each, as one compile of it takes a minute under a sanitizer. SystemV's is
+// threeMebibyteFunctionRuns, which runs what it compiles.
+TEST_CASE("Arm64Hostile.threeMebibyteFunctionCompiles.Apple", "[.hostile]")
+{
+    checkThreeMebibyteFunctionCompiles(OperatingSystemAbi::Apple);
+}
+
+TEST_CASE("Arm64Hostile.threeMebibyteFunctionCompiles.Windows", "[.hostile]")
+{
+    checkThreeMebibyteFunctionCompiles(OperatingSystemAbi::Windows);
+}
+
+TEST_CASE("Arm64Hostile.threeMebibyteFunctionRuns", "[.hostile]")
+{
+    // threeMebibyteModule() under SystemV, compiled once, and where the host runs arm64 code run, so each
+    // relaxed branch is taken: a divisor of 7 returns the reference interpreter's result, one of 0 traps at
+    // the start and one of 1 at the far end (a division by zero each, stated directly: where it traps is the
+    // compiled code's to get right, not the reference's), and an interrupted store's first poll ends the call
+    // through the entry poll's slow path.
     if (!hostRuns(Architecture::Arm64))
+    {
+        checkThreeMebibyteFunctionCompiles(OperatingSystemAbi::SystemV);
         return;
+    }
+    auto const module = threeMebibyteModule();
     auto instance = CompiledInstance::create(module, arm64Config(OperatingSystemAbi::SystemV));
     REQUIRE(instance.has_value());
-    for (auto const divisor: { 7U, 0U, 1U })
+    checkPastThreeMebibytes((*instance)->code());
+    auto const argumentsFor = [](uint32_t divisor) {
+        return std::vector<Value> { I32 { divisor }, I64 { 0x5555'AAAA'0000'FFFFULL } };
+    };
+    auto const returned = (*instance)->call(0, argumentsFor(7U));
+    REQUIRE(returned.has_value());
+    CHECK(returned == runReference(module, 0, argumentsFor(7U)).outcome);
+    for (auto const divisor: { 0U, 1U })
     {
         INFO("divisor " << divisor);
-        auto const arguments = std::vector<Value> { I32 { divisor }, I64 { 0x5555'AAAA'0000'FFFFULL } };
-        auto const outcome = (*instance)->call(0, arguments);
-        CHECK(outcome == runReference(module, 0, arguments).outcome);
-        CHECK(trapOf(outcome)
-              == (divisor == 7U ? std::nullopt : std::optional { TrapCode::IntegerDivideByZero }));
+        CHECK(trapOf((*instance)->call(0, argumentsFor(divisor))) == TrapCode::IntegerDivideByZero);
     }
-    auto interrupted = CompiledInstance::create(module,
-                                                arm64Config(OperatingSystemAbi::SystemV),
-                                                InstanceOptions { .interruption = Interruption::Pending });
-    REQUIRE(interrupted.has_value());
-    auto const arguments = std::vector<Value> { I32 { 7U }, I64 { 1U } };
-    CHECK(trapOf((*interrupted)->call(0, arguments)) == TrapCode::Interrupted);
+    // Interrupted as Interruption::Pending interrupts a store once set up: the same code, not compiled again.
+    (*instance)->store().interrupter()->interrupt();
+    CHECK(trapOf((*instance)->call(0, std::vector<Value> { I32 { 7U }, I64 { 1U } }))
+          == TrapCode::Interrupted);
 }
 
 TEST_CASE("Arm64Hostile.largestBrTable", "[.hostile]")

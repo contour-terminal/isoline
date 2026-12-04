@@ -1235,6 +1235,8 @@ set(isolineHostileCases
     "Translator.branchArgumentsAreCharged|300"
     # arm64's (P6 Task 15): compiled on every host; its executed large functions run where the host runs
     # arm64 code.
+    "Arm64Hostile.threeMebibyteFunctionCompiles.Apple|300"
+    "Arm64Hostile.threeMebibyteFunctionCompiles.Windows|300"
     "Arm64Hostile.threeMebibyteFunctionRuns|600"
     "Arm64Hostile.largestBrTable|600"
     "Arm64Hostile.specFunctionsStayWithinTheirReservation|900")

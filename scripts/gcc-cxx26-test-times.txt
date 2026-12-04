@@ -21,7 +21,6 @@
 75.38 isoline_hostile.eachWeightClassStaysWithinItsWeight.plain
 74.93 isoline_lowering_bounds_test
 72.66 isoline_differential_test.spec-compiled.1
-72.65 isoline_hostile.arm64.threeMebibyteFunctionRuns
 72.17 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.3
 71.56 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.4
 70.84 isoline_differential_test.spec-seeds.10
@@ -72,10 +71,13 @@
 30.89 isoline_differential_test.spec-seeds.1
 30.22 isoline_differential_test.guard
 29.80 isoline_text_linear_time_test
+28.16 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Windows
 28.00 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.locals_across_a_loop
 27.20 isoline_test.Lowering
 25.90 isoline_test.Arm64Target.stopsEncodingAtEveryQuestion
+25.72 isoline_hostile.arm64.threeMebibyteFunctionRuns
 25.38 isoline_hostile.liveInEntriesStayWithinTheReservation.dense.Production
+25.38 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Apple
 25.27 isoline_differential_test.spec-seeds.0
 25.12 isoline_component_test.2
 24.98 isoline_hostile.hostileShapesStayWithinTheBudget.locals_across_a_loop

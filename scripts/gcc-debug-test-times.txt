@@ -13,7 +13,6 @@
 65.27 isoline_fuzz_test
 64.05 isoline_differential_test.spec-seeds.0
 62.74 isoline_lowering_bounds_test
-61.62 isoline_hostile.arm64.threeMebibyteFunctionRuns
 60.01 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink
 59.03 isoline_test.CompileCancellation.stopsEncodingAtEveryQuestion
 58.29 isoline_hostile.eachWeightClassStaysWithinItsWeight.float_operation
@@ -55,6 +54,7 @@
 25.38 isoline_differential_test.spec-interpreters.1
 24.95 isoline_hostile.eachWeightClassStaysWithinItsWeight.memory_access
 23.93 isoline_hostile.eachWeightClassStaysWithinItsWeight.checked_arithmetic
+23.88 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Windows
 23.78 isoline_test.Compiler
 23.64 isoline_differential_test.spec-compiled.1
 23.60 isoline_component_test.1
@@ -62,6 +62,8 @@
 22.96 isoline_text_memory_test
 22.85 isoline_test.Lowering
 22.10 isoline_differential_test.spec-interpreters.0
+21.82 isoline_hostile.arm64.threeMebibyteFunctionRuns
+21.52 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Apple
 21.04 isoline_text_linear_time_test
 20.67 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.locals_across_a_loop
 20.54 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.locals_across_a_loop

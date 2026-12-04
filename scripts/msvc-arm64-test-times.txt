@@ -13,7 +13,6 @@
 377.38 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.switch_loops
 375.15 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.switch_loops
 360.28 isoline_hostile.eachWeightClassStaysWithinItsWeight.runtime_stub_call
-347.35 isoline_hostile.arm64.threeMebibyteFunctionRuns
 264.28 isoline_timing
 256.22 isoline_differential_test.spec-seeds.1
 210.74 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.plain
@@ -50,9 +49,11 @@
 96.43 isoline_text_memory_test
 93.86 isoline_component_test.1
 88.54 isoline_text_linear_time_test
+87.68 isoline_hostile.arm64.threeMebibyteFunctionRuns
 85.88 isoline_test.Compiler
 84.79 isoline_test.LinearScan
 84.32 isoline_hostile.eachWeightClassStaysWithinItsWeight.memory_access
+84.31 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Windows
 83.86 isoline_differential_test.spec-compiled.0
 83.00 isoline_component_memory_test
 82.65 isoline_differential_test.rest
@@ -63,6 +64,7 @@
 79.26 isoline_test.Lowering
 77.93 isoline_hostile.liveInEntriesStayWithinTheReservation.dense.Deterministic
 77.71 isoline_hostile.liveInEntriesStayWithinTheReservation.dense.Production
+77.56 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Apple
 70.88 isoline_differential_test.spec-compiled.3
 69.38 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.checked_arithmetic
 68.19 isoline_differential_test.spec-interpreters.1

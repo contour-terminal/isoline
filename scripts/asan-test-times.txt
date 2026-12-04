@@ -15,7 +15,6 @@
 367.94 isoline_differential_test.rest
 366.84 isoline_lowering_bounds_test
 350.56 isoline_hostile.eachWeightClassStaysWithinItsWeight.runtime_stub_call
-331.92 isoline_hostile.arm64.threeMebibyteFunctionRuns
 319.80 isoline_differential_test.spec-seeds.7
 295.21 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.0
 295.08 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.1
@@ -61,7 +60,10 @@
 141.60 isoline_component_test.2
 139.28 isoline_differential_test.spec-interpreters.2
 136.81 isoline_crosshost_x64_test
+128.64 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Windows
+117.52 isoline_hostile.arm64.threeMebibyteFunctionRuns
 117.08 isoline_differential_test.spec-compiled.2
+115.93 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Apple
 115.18 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.checked_arithmetic
 112.97 isoline_benchmark_javascript_test.0
 112.97 isoline_benchmark_javascript_test.1

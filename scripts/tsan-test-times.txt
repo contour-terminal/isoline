@@ -19,7 +19,6 @@
 286.49 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.2
 285.45 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.4
 270.14 isoline_hostile.eachWeightClassStaysWithinItsWeight.call_indirect
-267.83 isoline_hostile.arm64.threeMebibyteFunctionRuns
 261.54 isoline_hostile.eachWeightClassStaysWithinItsWeight.float_operation
 251.69 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.call_indirect
 239.59 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.memory_access
@@ -49,10 +48,13 @@
 111.64 isoline_hostile.arm64.largestBrTable
 108.06 isoline_test.Lowering
 104.32 isoline_test.Hostile
+103.80 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Windows
 102.94 isoline_hostile.eachWeightClassStaysWithinItsWeight.checked_arithmetic
 101.92 isoline_crosshost_x64_test
 101.77 isoline_text_test
 97.33 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.float_rounding
+94.83 isoline_hostile.arm64.threeMebibyteFunctionRuns
+93.55 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Apple
 90.30 isoline_test.LinearScan
 86.52 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.checked_arithmetic
 85.06 isoline_test.Arm64Encoder

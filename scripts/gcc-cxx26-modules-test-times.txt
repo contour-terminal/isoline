@@ -43,7 +43,6 @@
 47.71 isoline_differential_test.spec-seeds.4
 46.42 isoline_test.CompileCancellation.stopsThePassesAtEveryQuestion
 45.62 isoline_differential_test.spec-seeds.6
-44.77 isoline_hostile.arm64.threeMebibyteFunctionRuns
 43.45 isoline_test.Arm64Target.stopsEncodingAtEveryQuestion
 42.95 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.plain
 42.31 isoline_timing
@@ -94,10 +93,13 @@
 18.43 isoline_test.Compiler
 18.13 isoline_text_memory_test
 17.43 isoline_text_linear_time_test
+17.35 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Windows
 16.46 module-exports-isoline
+15.85 isoline_hostile.arm64.threeMebibyteFunctionRuns
 15.82 isoline_test.Lowering
 15.78 isoline_test.Optimization
 15.72 fetch-tools-selftest
+15.64 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Apple
 15.36 install-include-text-consumer
 15.14 isoline_test.Arm64Target.stopsSelectionAtEveryQuestion
 15.13 isoline_test.Arm64Encoder

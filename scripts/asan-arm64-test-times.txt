@@ -15,7 +15,6 @@
 629.39 isoline_differential_test.rest
 586.11 isoline_fuzz_test
 543.87 isoline_differential_test.spec-seeds.4
-508.13 isoline_hostile.arm64.threeMebibyteFunctionRuns
 501.85 isoline_differential_test.spec-seeds.11
 497.01 isoline_differential_test.spec-seeds.8
 484.58 isoline_differential_test.spec-seeds.10
@@ -85,12 +84,15 @@
 135.57 isoline_test.Compiler
 132.46 isoline_text_linear_time_test
 131.68 isoline_differential_test.spec-compiled.3
+128.27 isoline_hostile.arm64.threeMebibyteFunctionRuns
 124.47 isoline_hostile.eachWeightClassStaysWithinItsWeight.checked_arithmetic
+123.33 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Windows
 121.21 isoline_hostile.liveInEntriesStayWithinTheReservation.dense.Deterministic
 117.82 isoline_test.Calls
 117.02 isoline_test.Hostile
 116.88 isoline_differential_test.spec-seeds.3
 116.66 isoline_differential_test_memory
+113.47 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Apple
 109.29 isoline_test.LinearScan
 105.45 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.checked_arithmetic
 105.04 isoline_crosshost_test.windows
