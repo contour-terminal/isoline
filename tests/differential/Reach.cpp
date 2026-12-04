@@ -30,7 +30,7 @@ void Reach::add(Observation const& observation)
         ++refusedGrowth;
     bulkGranules += observation.polls[std::to_underlying(runtime::PollSite::BulkGranule)];
     unwinds += observation.polls[std::to_underlying(runtime::PollSite::Unwind)];
-    collections += observation.polls[std::to_underlying(runtime::PollSite::Collection)];
+    collections += observation.collections;
     // The recording host's trace lines (RecordingHost.hpp): a re-entry names how it ended.
     auto const exhausted =
         std::format("trap '{}'", runtime::specMessage(runtime::TrapCode::CallStackExhausted));
@@ -58,7 +58,7 @@ std::string describe(Reach const& reach)
 {
     auto text =
         std::format("calls {}, refused growth {}, thrown {}, host failures {}, bulk granules {}, "
-                    "unwinds {}, collection polls {}, re-entries {} (nesting exhausted {}), host writes {}",
+                    "unwinds {}, collections {}, re-entries {} (nesting exhausted {}), host writes {}",
                     reach.calls,
                     reach.refusedGrowth,
                     reach.thrown,

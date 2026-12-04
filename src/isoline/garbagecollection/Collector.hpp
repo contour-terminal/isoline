@@ -63,6 +63,10 @@ static_assert(meta::firstMisplacedRow<LastCollectionCause>(CollectionCauseTable,
                   == meta::NoMisplacedRow,
               "CollectionCauseTable must hold one row per CollectionCause, at the index of its enumerator");
 
+/// The fewest bytes a store allocates between two real collections (D5): its CollectionTrigger's minimum, so
+/// that a heap of few live bytes is not collected at every small growth.
+inline constexpr uint64_t GcTriggerMinimumBytes = uint64_t { 1 } << 20;
+
 /// When a real collection is due (D5): once the bytes allocated since the last real collection reach
 /// max(minimumBytes, the bytes live after it). Only a collection whose cause resets the trigger
 /// (CollectionCauseTable) restarts the count, so a stress collection at every safepoint leaves it as a plain

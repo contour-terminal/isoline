@@ -73,25 +73,31 @@ enum class PollSite : uint8_t
     Collection,    ///< Before every garbagecollection::CollectionPollItems units of a collection's work.
     HostBulk,      ///< The embedder's poll of its own bulk work (api::Store::poll()): a component
                    ///< call's copies and transcodes, at least every BulkPollBytes bytes.
+    Allocation,    ///< Every allocation of a GC object, before it bumps (D5): GC work is charged here.
 };
 
 /// The last PollSite enumerator, for checking PollSiteTable's size.
-inline constexpr auto LastPollSite = PollSite::HostBulk;
+inline constexpr auto LastPollSite = PollSite::Allocation;
 
 /// What a poll charges against the step budget (StoreLimits::maxSteps).
 enum class StepCharge : uint8_t
 {
-    None,       ///< Nothing: the poll only notifies the observer and checks the interrupt.
-    OneStep,    ///< One step.
-    PerGranule, ///< A step per BulkPollBytes of the work done since the last poll, at least one.
+    None,              ///< Nothing: the poll only notifies the observer and checks the interrupt.
+    OneStep,           ///< One step.
+    PerGranule,        ///< A step per BulkPollBytes of the work done since the last poll, at least one.
+    PerAllocationUnit, ///< A step per AllocationStepBytes of the object allocated, rounded up (D5).
 };
 
 /// The last StepCharge enumerator, for checking StepChargeTable; it must name whichever is listed last above.
-inline constexpr auto LastStepCharge = StepCharge::PerGranule;
+inline constexpr auto LastStepCharge = StepCharge::PerAllocationUnit;
 
 /// The bytes of a bulk memory operation between two polls: memory.fill, memory.copy, memory.init
 /// and instantiation's data segment copies poll before each granule of this many bytes.
 inline constexpr auto BulkPollBytes = uint64_t { 65'536 };
+
+/// The bytes of a GC object one step pays for (D5): an allocation charges a step per this many bytes of its
+/// size, rounded up, whether or not it then collects, so that a collection's work is paid for in advance.
+inline constexpr auto AllocationStepBytes = uint64_t { 64 };
 
 /// One way a poll charges: how the documentation names it.
 struct StepChargeRow
@@ -105,6 +111,7 @@ inline constexpr auto StepChargeTable = std::to_array<StepChargeRow>({
     { .charge = StepCharge::None, .name = "no step" },
     { .charge = StepCharge::OneStep, .name = "one step" },
     { .charge = StepCharge::PerGranule, .name = "a step per 65536 bytes, at least one" },
+    { .charge = StepCharge::PerAllocationUnit, .name = "a step per 64 bytes allocated, rounded up" },
 });
 
 static_assert(meta::firstMisplacedRow<LastStepCharge>(StepChargeTable, &StepChargeRow::charge)
@@ -114,8 +121,9 @@ static_assert(meta::firstMisplacedRow<LastStepCharge>(StepChargeTable, &StepChar
 /// The steps a poll charges: the published rule every engine, and every embedder's bulk work,
 /// reproduces.
 /// @param charge What its site charges (PollSiteRow::charge).
-/// @param bytes The bytes of work done since the last poll; only StepCharge::PerGranule reads them.
-/// @return 0, 1, or max(1, bytes / BulkPollBytes).
+/// @param bytes The bytes of work done since the last poll, or of the object allocated; only
+///              StepCharge::PerGranule and StepCharge::PerAllocationUnit read them.
+/// @return 0, 1, max(1, bytes / BulkPollBytes), or ceil(bytes / AllocationStepBytes).
 [[nodiscard]] constexpr uint64_t stepsCharged(StepCharge charge, uint64_t bytes) noexcept
 {
     switch (charge)
@@ -123,6 +131,7 @@ static_assert(meta::firstMisplacedRow<LastStepCharge>(StepChargeTable, &StepChar
         case StepCharge::None: return 0;
         case StepCharge::OneStep: return 1;
         case StepCharge::PerGranule: return bytes < BulkPollBytes ? 1 : bytes / BulkPollBytes;
+        case StepCharge::PerAllocationUnit: return (bytes + AllocationStepBytes - 1) / AllocationStepBytes;
     }
     return 1; // uncovered(exhaustive-switch)
 }
@@ -157,7 +166,8 @@ inline constexpr auto PollSiteTable = std::to_array<PollSiteRow>({
     { .site = PollSite::LoopBackEdge,
       .name = "loop back-edge",
       .rule = "every transfer of control to a loop label, whatever the instruction: br, br_if, "
-              "br_table, br_on_null, br_on_non_null, and a try_table catch clause",
+              "br_table, br_on_null, br_on_non_null, br_on_cast, br_on_cast_fail, and a try_table catch "
+              "clause",
       .charge = StepCharge::OneStep },
     { .site = PollSite::HostReturn,
       .name = "host return",
@@ -168,8 +178,11 @@ inline constexpr auto PollSiteTable = std::to_array<PollSiteRow>({
       .name = "bulk granule",
       .rule = "before every 65536 bytes of memory.fill, memory.copy, memory.init and instantiation's "
               "data copies, and every 4096 elements of table.fill, table.copy, "
-              "table.init and instantiation's element copies and element item evaluation; copies "
-              "visit their granules backwards when the destination is above the source",
+              "table.init and instantiation's element copies and element item evaluation; for the arrays, "
+              "before every 65536 bytes of numeric or packed elements, or 4096 reference elements, of "
+              "array.new and array.new_default past one granule, array.new_data, array.new_elem, "
+              "array.fill, array.copy, array.init_data and array.init_elem; copies visit their granules "
+              "backwards when the destination is above the source",
       .charge = StepCharge::OneStep },
     { .site = PollSite::Instantiation,
       .name = "instantiation",
@@ -200,6 +213,12 @@ inline constexpr auto PollSiteTable = std::to_array<PollSiteRow>({
               "progress, which an invocation scope (Store::openInvocation) shares between the calls made "
               "directly in it, and a charge the budget cannot take whole is refused, charging nothing",
       .charge = StepCharge::PerGranule },
+    { .site = PollSite::Allocation,
+      .name = "allocation",
+      .rule = "before every allocation of a GC object (struct.new*, array.new*, a constant expression's), "
+              "before it bumps, whether or not it then collects; it charges a step per 64 bytes of the "
+              "object's size, rounded up, the size its type's layout gives, the same in every engine",
+      .charge = StepCharge::PerAllocationUnit },
 });
 
 static_assert(meta::firstMisplacedRow<LastPollSite>(PollSiteTable, &PollSiteRow::site)

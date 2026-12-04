@@ -196,6 +196,21 @@ struct PerturbationRow
                   // Unwind charges no step: only the observer sees it.
                   [[maybe_unused]] auto const polled = store.poll(runtime::PollSite::Unwind);
               } },
+        { .field = "collections",
+          .perturbation =
+              [](runtime::Store& store,
+                 runtime::ICodeExecutor& /*inner*/,
+                 runtime::FuncAddr /*function*/,
+                 std::span<runtime::Value> /*results*/,
+                 std::expected<void, runtime::Abrupt>& outcome) {
+                  // A collection of its own, which the arena never asked for: after a return, whose i32
+                  // results hold no reference, as a thrown exception is no root until invokeChecked()
+                  // escapes it.
+                  if (!outcome)
+                      return;
+                  [[maybe_unused]] auto const collected =
+                      store.collect(garbagecollection::CollectionCause::HostRequest);
+              } },
         { .field = "memoryHashes",
           .perturbation =
               [](runtime::Store& store,

@@ -125,7 +125,7 @@ std::span<std::byte> Heap::fromSpace() noexcept
     return _regions[std::to_underlying(otherHalf(_active))];
 }
 
-std::byte* Heap::at(HeapOffset offset) noexcept
+std::byte* Heap::locate(HeapOffset offset) const noexcept
 {
     auto const half = (offset & HalfBit) == 0 ? HeapHalf::A : HeapHalf::B;
     auto const& region = _regions[std::to_underlying(half)];

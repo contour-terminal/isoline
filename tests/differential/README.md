@@ -11,7 +11,7 @@ verdict is `Agree`, `NanPayload`, `Inconclusive` (the compiled engine refused a 
 For each call it compares the following, in this order (`Comparison.hpp`'s `ObservationFields`):
 
 - the exception the call threw, and the call's outcome, with NaN bits compared;
-- the steps charged, and the polls of each site;
+- the steps charged, the polls of each site, and the collections completed;
 - a digest of every memory (a divergence names the first differing offset), then every global and every
   table element;
 - the refused grows;
