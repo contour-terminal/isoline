@@ -48,9 +48,10 @@
 #include <isoline/cache/DirectoryCacheStorage.hpp>
 #include <isoline/cache/detail/Hex.hpp>
 #include <isoline/cache/testing/CacheTestSupport.hpp>
-#include <isoline/cache/testing/FailingDescriptor.hpp>
 #include <isoline/cache/testing/PlatformFacts.hpp>
 #include <isoline/cache/testing/StorageTestSupport.hpp>
+#include <isoline/testing/FailingDescriptor.hpp>
+#include <isoline/testing/FileSystemFixtures.hpp>
 
 using core::fs::AccessFacts;
 using core::fs::AccessScope;
@@ -64,19 +65,19 @@ using isoline::cache::DirectoryCacheStorage;
 using isoline::cache::StorageError;
 using isoline::cache::StorageErrorCode;
 using isoline::cache::toHex;
-using isoline::cache::testing::AccessRewrite;
 using isoline::cache::testing::contentsOf;
 using isoline::cache::testing::CountingRandom;
-using isoline::cache::testing::DescriptorFaults;
-using isoline::cache::testing::FailedOperation;
-using isoline::cache::testing::FailingDescriptor;
 using isoline::cache::testing::fileTimeAt;
 using isoline::cache::testing::keyNumbered;
-using isoline::cache::testing::MemoryFileSystemFixture;
-using isoline::cache::testing::NativeFileSystemFixture;
-using isoline::cache::testing::OperationFailure;
 using isoline::cache::testing::StorageFixture;
-using isoline::cache::testing::WriteFailure;
+using isoline::testing::AccessRewrite;
+using isoline::testing::DescriptorFaults;
+using isoline::testing::FailedOperation;
+using isoline::testing::FailingDescriptor;
+using isoline::testing::MemoryFileSystemFixture;
+using isoline::testing::NativeFileSystemFixture;
+using isoline::testing::OperationFailure;
+using isoline::testing::WriteFailure;
 
 namespace
 {
@@ -669,9 +670,9 @@ TEST_CASE("DirectoryStorage.entryThatGrowsPastTheCapIsRefused")
     REQUIRE(fixture.run((*opened)->write(keyNumbered(4), contentsOf(10, 4))).has_value());
     auto const entry = entryPathOf(keyNumbered(4));
     auto grown = false;
-    faults->hook = [&](isoline::cache::testing::FaultMoment moment, std::string const& path) {
-        if (moment != isoline::cache::testing::FaultMoment::BeforeRead || path != entry || grown)
-            return isoline::cache::testing::completedTask();
+    faults->hook = [&](isoline::testing::FaultMoment moment, std::string const& path) {
+        if (moment != isoline::testing::FaultMoment::BeforeRead || path != entry || grown)
+            return isoline::testing::completedTask();
         grown = true;
         return appendTo(root.inner(), entry, contentsOf(100, 5));
     };
@@ -762,9 +763,9 @@ TEST_CASE("DirectoryStorage.decidedOnTheHandle")
     fixture.model().addFile(std::string { ObjectsDirectory } + "/larger", std::string(4'096, 'L'));
     auto const entry = entryPathOf(keyNumbered(7));
     auto swapped = false;
-    faults->hook = [&](isoline::cache::testing::FaultMoment moment, std::string const& path) {
-        if (moment != isoline::cache::testing::FaultMoment::AfterOpen || path != entry || swapped)
-            return isoline::cache::testing::completedTask();
+    faults->hook = [&](isoline::testing::FaultMoment moment, std::string const& path) {
+        if (moment != isoline::testing::FaultMoment::AfterOpen || path != entry || swapped)
+            return isoline::testing::completedTask();
         swapped = true;
         return renameInObjects(&fixture.model(), "larger", toHex(keyNumbered(7)) + ".isoline");
     };
@@ -961,9 +962,9 @@ TEST_CASE("DirectoryStorage.readerNeverSeesAPartialEntry")
     REQUIRE(fixture.run(storage->write(keyNumbered(6), old)).has_value());
 
     auto seen = std::vector<std::optional<std::vector<std::byte>>> {};
-    faults->hook = [&](isoline::cache::testing::FaultMoment moment, std::string const& path) {
-        if (moment != isoline::cache::testing::FaultMoment::AfterWrite)
-            return isoline::cache::testing::completedTask();
+    faults->hook = [&](isoline::testing::FaultMoment moment, std::string const& path) {
+        if (moment != isoline::testing::FaultMoment::AfterWrite)
+            return isoline::testing::completedTask();
         CAPTURE(path);
         return readInto(storage, keyNumbered(6), &seen);
     };

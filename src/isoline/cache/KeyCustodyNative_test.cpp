@@ -26,6 +26,7 @@
 #include <isoline/cache/KeyCustody.hpp>
 #include <isoline/cache/MacKey.hpp>
 #include <isoline/cache/testing/CacheTestSupport.hpp>
+#include <isoline/testing/FileSystemFixtures.hpp>
 
 using core::fs::DescriptorFlags;
 using core::fs::OpenFlags;
@@ -35,7 +36,7 @@ using isoline::cache::KeyFailure;
 using isoline::cache::loadOrCreateKey;
 using isoline::cache::MacKey;
 using isoline::cache::testing::CountingRandom;
-using isoline::cache::testing::NativeFileSystemFixture;
+using isoline::testing::NativeFileSystemFixture;
 
 namespace
 {

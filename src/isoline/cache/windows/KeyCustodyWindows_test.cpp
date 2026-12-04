@@ -16,6 +16,7 @@
 #include <isoline/cache/KeyCustody.hpp>
 #include <isoline/cache/MacKey.hpp>
 #include <isoline/cache/testing/CacheTestSupport.hpp>
+#include <isoline/testing/FileSystemFixtures.hpp>
 
 // Last: its min and max macros would break the templates of every header after it.
 #include <windows.h>
@@ -26,7 +27,7 @@ using core::fs::SymlinkPolicy;
 using isoline::cache::KeyCustodyConfig;
 using isoline::cache::loadOrCreateKey;
 using isoline::cache::testing::CountingRandom;
-using isoline::cache::testing::NativeFileSystemFixture;
+using isoline::testing::NativeFileSystemFixture;
 
 namespace
 {
