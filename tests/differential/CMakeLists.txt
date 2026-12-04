@@ -75,11 +75,13 @@ list(APPEND isolineDifferentialEnvironment ${ISOLINE_EMULATED_CHILD_ENVIRONMENT}
 # name, how many parts it is split into, whether it runs guard pages (guard or plain), and its Catch2 test spec
 # (a quoted name holds no space). The spec suite on the interpreters, on the compiled engine, on the compiled
 # engine on guard pages, on all three at once on arm64, and in lane 2 under shifted seeds are a shard each,
-# split into parts: ctest entries <shard>.<part>, each comparing every parts-th binary, or for the shifted
-# seeds every parts-th (binary, shift) run, since a single binary's four shifts take over 400 s under
-# AddressSanitizer. DifferentialRunner_test.cpp takes its part through partOf(), the one split, which
-# Differential.specPartsTakeEveryBinaryOnce checks takes each binary once for any count of parts. Each part
-# stays within about 40 % of its timeout under ASan. The last row takes every other case, so that a new case
+# split into parts: ctest entries <shard>.<part>, each comparing its share of the runs, a binary in one lane,
+# or for the shifted seeds a (binary, shift) run, since call.0's and call_indirect.0's two lanes, or four
+# shifts, take over 400 s under AddressSanitizer. DifferentialRunner_test.cpp takes its part through partOf(),
+# the one split, which balances the parts by each binary's measured cost (SpecCosts):
+# Differential.specPartsTakeEveryBinaryOnce checks that it takes each binary once for any count of parts, and
+# Differential.specPartsBalanceTheirCost that 4, 6 and 8 parts cost alike. Each part stays within about 40 %
+# of its timeout under ASan on arm64, the slowest. The last row takes every other case, so that a new case
 # lands in a shard, and isoline_differential_test.shards checks that the shards list the unit run's cases,
 # each once.
 #
@@ -90,10 +92,10 @@ list(APPEND isolineDifferentialEnvironment ${ISOLINE_EMULATED_CHILD_ENVIRONMENT}
 # Wasmtime parity, past the native memory cap (cmake/IsolineCappedTest.cmake).
 set(isolineDifferentialUnit "~[.] ~[memory] ~[differential]")
 set(isolineDifferentialShards
-    "spec-interpreters|4|plain|\"Differential.agreesOnTheSpecSelftests\""
+    "spec-interpreters|6|plain|\"Differential.agreesOnTheSpecSelftests\""
     "spec-compiled|4|plain|\"Differential.compiledAgreesOnTheSpecSelftests\""
-    "spec-guard|4|guard|\"Differential.guardAgreesOnTheSpecSelftests\""
-    "spec-arm64|4|plain|\"Differential.compiledAgreesOnTheSpecSelftestsOnArm64\""
+    "spec-guard|8|guard|\"Differential.guardAgreesOnTheSpecSelftests\""
+    "spec-arm64|8|plain|\"Differential.compiledAgreesOnTheSpecSelftestsOnArm64\""
     "spec-seeds|12|plain|\"Differential.specLane2HoldsWhateverTheSeed\""
     "guard|1|guard|${isolineDifferentialUnit} [guardpages] ~\"Differential.guardAgreesOnTheSpecSelftests\""
     "rest|1|plain|${isolineDifferentialUnit} ~[guardpages] ~\"Differential.agreesOnTheSpecSelftests\" ~\"Differential.compiledAgreesOnTheSpecSelftests\" ~\"Differential.compiledAgreesOnTheSpecSelftestsOnArm64\" ~\"Differential.specLane2HoldsWhateverTheSeed\"")
