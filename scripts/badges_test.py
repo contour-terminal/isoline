@@ -151,6 +151,7 @@ class BadgesReadmeTest(unittest.TestCase):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, target)
         self.workflow = self.directory / ".github/workflows/build.yml"
+        self.plan = self.directory / "scripts/ci-plan.py"
 
     def assertClaimFails(self, label, claim):
         result = self.run_()
@@ -184,14 +185,17 @@ class BadgesReadmeTest(unittest.TestCase):
                 self.assertClaimFails(label, claim)
 
     def test_lookalikeRunnersFail(self):
-        # An anchored runner: macos-15-intel is no arm64 lane, ubuntu-24.04-arm no x86-64 one.
-        original = self.workflow.read_text(encoding="utf-8")
-        for old, new, label, claim in (("runs-on: macos-15\n", "runs-on: macos-15-intel\n", "architectures", "arm64"),
-                                       ("- { arch: x64, runner: ubuntu-24.04, ",
-                                        "- { arch: x64, runner: ubuntu-24.04-arm, ", "architectures", "x86-64")):
+        # An anchored runner: macos-15-intel is no arm64 lane, ubuntu-24.04-arm no x86-64 one (the ASan rows are
+        # the plan's, scripts/ci-plan.py).
+        for path, old, new, label, claim in (
+                (self.workflow, "runs-on: macos-15\n", "runs-on: macos-15-intel\n", "architectures", "arm64"),
+                (self.plan, '"arch": "x64", "runner": "ubuntu-24.04", ',
+                 '"arch": "x64", "runner": "ubuntu-24.04-arm", ', "architectures", "x86-64")):
+            original = path.read_text(encoding="utf-8")
             with self.subTest(new=new):
-                self.workflow.write_text(original.replace(old, new), encoding="utf-8")
+                path.write_text(original.replace(old, new), encoding="utf-8")
                 self.assertClaimFails(label, claim)
+                path.write_text(original, encoding="utf-8")
 
     def test_compilerVersionWithoutItsLaneFails(self):
         # The top-level version env stays, but no job builds with it any more.

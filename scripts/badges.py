@@ -118,8 +118,19 @@ def workflowRuns():
 
 # The jobs that run per platform take their runner from a matrix row (runs-on: ${{ matrix.platform.runner }},
 # or ${{ matrix.runner }} where an include row per architecture adds it): the row of the platform is the evidence.
-LINUX_X64_ROW = r"^          - \{ arch: x64, runner: ubuntu-24\.04, "
-WINDOWS_X64_ROW = r"^          - \{ arch: x64, runner: windows-latest, "
+# The sharded jobs' rows are scripts/ci-plan.py's (docs/ci.md), which the job reads as its whole matrix: both
+# are the evidence, the job's reading of the plan's matrix and the plan's row.
+PLAN = "scripts/ci-plan.py"
+LINUX_X64_ROW = r'^ASAN_X64 = \{"arch": "x64", "runner": "ubuntu-24\.04", '
+WINDOWS_X64_ROW = r'^MSVC_X64 = \{"arch": "x64", "runner": "windows-latest", '
+GCC_DEBUG_ROW = r'^        "quick": shardRows\(\d+, lane="quick", preset="gcc-debug", '
+
+
+def planned(claim, job, matrix, row, *patterns):
+    """The evidence that the job builds the claim on the plan's row: the job reads the plan's @p matrix, the
+    plan holds @p row, and each pattern matches within the job."""
+    reads = rf"^      matrix: \$\{{\{{ fromJSON\(needs\.plan\.outputs\.{matrix}_matrix\) \}}\}}$"
+    return (Evidence(claim, PLAN, row), *lane(claim, job, reads, *patterns))
 
 
 BADGES = (
@@ -150,19 +161,19 @@ BADGES = (
 
     # Each platform, architecture and compiler names the job that builds on it. No FreeBSD lane runs on master.
     Badge("reach", "platforms", "platforms", "static", message="Linux | macOS | Windows", link=workflowRuns(),
-          evidence=(*lane("Linux", "linux-clang-asan", LINUX_X64_ROW, buildStep("clang-asan")),
+          evidence=(*planned("Linux", "linux-clang-asan", "asan", LINUX_X64_ROW, buildStep("clang-asan")),
                     *lane("macOS", "macos-clang", r"^    runs-on: macos-15$", buildStep("macos-clang")),
-                    *lane("Windows", "windows-msvc", WINDOWS_X64_ROW, buildStep("msvc-debug")))),
+                    *planned("Windows", "windows-msvc", "msvc", WINDOWS_X64_ROW, buildStep("msvc-debug")))),
     # ubuntu-24.04 is GitHub's x86-64 runner and macos-15 its arm64 (Apple silicon) one; no s390x lane runs.
     Badge("reach", "architectures", "architectures", "static", message="x86-64 | arm64", link=workflowRuns(),
-          evidence=(*lane("x86-64", "linux-clang-asan", LINUX_X64_ROW, buildStep("clang-asan")),
+          evidence=(*planned("x86-64", "linux-clang-asan", "asan", LINUX_X64_ROW, buildStep("clang-asan")),
                     *lane("arm64", "macos-clang", r"^    runs-on: macos-15$", buildStep("macos-clang")))),
     Badge("reach", "compilers", "compilers", "static",
           message="GCC 14 | 15 | 16, Clang 19 | 22, Apple Clang, MSVC", link=workflowRuns(),
           evidence=(Evidence("GCC 14", WORKFLOW, r'^  GCC_VERSION: "14"$'),
-                    *lane("GCC 14", "linux-gcc", r"^          - \{ preset: gcc-debug, shard: 1, shards: 3 \}$",
-                          r'^          -DCMAKE_CXX_COMPILER="g\+\+-\$GCC_VERSION"$',
-                          buildStep(r"\$\{\{ matrix\.preset \}\}")),
+                    *planned("GCC 14", "linux-gcc", "gcc", GCC_DEBUG_ROW,
+                             r'^          -DCMAKE_CXX_COMPILER="g\+\+-\$GCC_VERSION"$',
+                             buildStep(r"\$\{\{ matrix\.preset \}\}")),
                     *lane("GCC 15", "linux-gcc-modules", r"^    container: gcc:15\.\d+\.\d+@sha256:[0-9a-f]{64}$",
                           MATRIX_BUILD),
                     *lane("GCC 16", "linux-gcc-cxx26", r"^    container: gcc:16\.\d+\.\d+@sha256:[0-9a-f]{64}$",
@@ -174,7 +185,7 @@ BADGES = (
                           r'^          -DCMAKE_CXX_COMPILER="clang\+\+-\$LLVM_VERSION"$',
                           buildStep("clang-asan")),
                     *lane("Apple Clang", "macos-clang", r"^    runs-on: macos-15$", buildStep("macos-clang")),
-                    *lane("MSVC", "windows-msvc", WINDOWS_X64_ROW, buildStep("msvc-debug")))),
+                    *planned("MSVC", "windows-msvc", "msvc", WINDOWS_X64_ROW, buildStep("msvc-debug")))),
     Badge("reach", "performance", "performance", "placeholder",
           message="the fast interpreter against Wasmtime, once P4 is merged"),
 )

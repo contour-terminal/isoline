@@ -85,3 +85,8 @@ does.
   POSIX source path such as `/home/…/probe.cpp` on an MSVC-style command line for a switch. The module
   forces `/Z7` only when a launcher is in use, so these trees keep CMake's default debug format.
 - **Embedding builds**: as a subproject Isoline selects no launcher at all.
+
+## In CI
+
+The Build workflow's jobs run a Pace daemon per job, on a store GitHub's cache keeps between runs and
+the nightly run refreshes; see [ci.md](ci.md#the-compile-cache).
