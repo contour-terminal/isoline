@@ -41,6 +41,18 @@ namespace isoline::api
 
 namespace
 {
+    /// Whether @p T is one of @p Variant's alternatives: what lets a visitor take a variant's alternatives
+    /// together and still fail to compile when one it does not take is added.
+    template <typename T, typename Variant>
+    inline constexpr bool IsAlternativeOf = false;
+    template <typename T, typename... Alternatives>
+    inline constexpr bool IsAlternativeOf<T, std::variant<Alternatives...>> =
+        (std::is_same_v<T, Alternatives> || ...);
+
+    /// @p T is one of @p Variant's alternatives (IsAlternativeOf).
+    template <typename T, typename Variant>
+    concept AlternativeOf = IsAlternativeOf<T, Variant>;
+
     /// Where the stacks of a store's threads end: its engine's bounds, else the system's.
     [[nodiscard]] std::shared_ptr<execution::IStackBounds const> stackBoundsOf(EngineConfig const& config)
     {
@@ -430,24 +442,25 @@ std::expected<Instance, InstantiateError> Store::link(Module const& module,
         releaseSharedImports(firstMemory);
         return std::unexpected { InstantiateError { HostMemoryExhausted {} } };
     }
-    if (auto const& outcome = instantiated->instance;
-        !outcome
-        && (std::holds_alternative<LinkError>(outcome.error())
-            || std::holds_alternative<LimitExceeded>(outcome.error())
-            || std::holds_alternative<AllocationFailure>(outcome.error())))
-        releaseSharedImports(firstMemory);
+    // The visit sorts every alternative, and one added that no arm takes fails to compile: a refusal leaves
+    // no instance and drops the shared imports, an abrupt end of initializing leaves one, which keeps them.
     auto const refusedGrowth = instantiated->refusedGrowth;
     return std::move(instantiated->instance)
         .transform([this](uint32_t address) { return Instance { *this, address }; })
-        .transform_error([this, &refusedGrowth](runtime::InstantiationError const& error) {
-            return std::visit(
-                core::Overloaded {
-                    [](LinkError const& link) { return InstantiateError { link }; },
-                    [](LimitExceeded const& exceeded) { return InstantiateError { exceeded }; },
-                    [](AllocationFailure const& failure) { return InstantiateError { failure }; },
-                    [this, &refusedGrowth](auto const& abrupt) {
-                        return InstantiateError { callError(Abrupt { abrupt }, refusedGrowth) };
-                    },
+        .transform_error([this, firstMemory, &refusedGrowth](runtime::InstantiationError const& error) {
+            auto const refuse = [this, firstMemory](auto const& refusal) {
+                releaseSharedImports(firstMemory);
+                return InstantiateError { refusal };
+            };
+            return std::visit(core::Overloaded {
+                [&](LinkError const& link) { return refuse(link); },
+                [&](LimitExceeded const& exceeded) { return refuse(exceeded); },
+                [&](AllocationFailure const& failure) { return refuse(failure); },
+                [this, &refusedGrowth]<typename End>
+                    requires AlternativeOf<End, Abrupt>
+                (End const& abrupt) {
+                    return InstantiateError { callError(Abrupt { abrupt }, refusedGrowth) };
+                },
                 },
                 error);
         });
