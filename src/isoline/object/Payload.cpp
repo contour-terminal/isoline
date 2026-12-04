@@ -82,7 +82,8 @@ std::vector<std::byte> encodePayload(compiler::CompiledCode const& code, cache::
                  callTargets,
                  unwindTableOffset,
                  unwindTableBytes,
-                 branchTargets] = code;
+                 branchTargets,
+                 wideValues] = code;
     Require(bytes.size() == codeBytes);
 
     auto payload = std::vector<std::byte> {};
@@ -125,7 +126,8 @@ std::expected<DecodedPayload, PayloadError> decodePayload(std::span<std::byte co
                                                                              .callTargets = {},
                                                                              .unwindTableOffset = 0,
                                                                              .unwindTableBytes = 0,
-                                                                             .branchTargets = {} },
+                                                                             .branchTargets = {},
+                                                                             .wideValues = {} },
                                             .moduleHash = {} };
             for (auto const index: std::views::iota(std::size_t { 0 }, PayloadSections.size()))
             {

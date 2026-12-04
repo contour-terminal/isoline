@@ -73,6 +73,26 @@ TEST_CASE("CompileConfig.equalityCoversEveryField")
     CHECK(liveSet != base);
 }
 
+TEST_CASE("CompileConfig.featuresChangeTheIdentity")
+{
+    // The features are part of a compile's identity (P5b Decision D6): every compiled one by default, and a
+    // configuration that differs in one, TailCall here, is another compile.
+    auto const base = CompileConfig { TargetDescription {}, ExecutionMode::Production };
+    CHECK(base.features == isoline::compiler::compiledFeatures());
+    auto flipped = base;
+    flipped.features = base.features.has(isoline::Feature::TailCall)
+                           ? base.features.without(isoline::Feature::TailCall)
+                           : base.features.with(isoline::Feature::TailCall);
+    CHECK(flipped != base);
+    auto narrowed = base;
+    narrowed.features = base.features.without(isoline::Feature::Memory64);
+    CHECK(narrowed != base);
+    auto const given = CompileConfig { TargetDescription {}, ExecutionMode::Production, SpectreGuard::Enabled,
+                                       CompileLimits {},     BoundsMode::Explicit,      {},
+                                       narrowed.features };
+    CHECK(given == narrowed);
+}
+
 TEST_CASE("Contract.CompileConfig.explicitModeHasNoLayout", "[.contract]")
 {
     // Explicit code relies on no layout: one given anyway would split the artifact key of identical code.

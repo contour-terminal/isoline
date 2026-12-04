@@ -23,6 +23,7 @@
 #include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/IndirectTargets.hpp>
 #include <isoline/compiler/machine/FaultSiteLocation.hpp>
+#include <isoline/compiler/machine/WideValues.hpp>
 #include <isoline/object/PayloadError.hpp>
 #include <isoline/runtime/Trap.hpp>
 
@@ -56,10 +57,11 @@ enum class SectionId : uint8_t
     AdapterAreaBytes,  ///< CompiledCode::adapterAreaBytes.
     DataRanges,        ///< CompiledCode::dataRanges.
     BranchTargets,     ///< CompiledCode::branchTargets.
+    WideValues,        ///< CompiledCode::wideValues.
 };
 
 /// The last SectionId enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastSectionId = SectionId::BranchTargets;
+inline constexpr auto LastSectionId = SectionId::WideValues;
 
 /// Appends one section's bytes (without its id and length) for @p code compiled from the module @p moduleHash
 /// names.
@@ -111,6 +113,8 @@ namespace detail
     template <>
     inline constexpr auto LastEnumeratorOf<compiler::BranchTargetEnforcement> =
         compiler::LastBranchTargetEnforcement;
+    template <>
+    inline constexpr auto LastEnumeratorOf<compiler::machine::WideValues> = compiler::machine::LastWideValues;
 
     /// An enumeration a field may hold: one whose last enumerator is listed above.
     template <typename Enum>
@@ -434,6 +438,10 @@ inline constexpr auto PayloadSections = std::to_array<SectionRow>({
       .name = "BranchTargets",
       .encode = &detail::writeMembers<&compiler::CompiledCode::branchTargets>,
       .decode = &detail::readMembers<&compiler::CompiledCode::branchTargets> },
+    { .id = SectionId::WideValues,
+      .name = "WideValues",
+      .encode = &detail::writeMembers<&compiler::CompiledCode::wideValues>,
+      .decode = &detail::readMembers<&compiler::CompiledCode::wideValues> },
 });
 
 static_assert(detail::coversEverySectionInOrder(PayloadSections),

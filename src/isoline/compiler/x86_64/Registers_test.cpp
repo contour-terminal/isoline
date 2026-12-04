@@ -110,7 +110,8 @@ TEST_CASE("Registers.resultIndexOfNamesOnlyAResultRegister")
 TEST_CASE("Registers.frameAndStackRules")
 {
     CHECK(X64FrameRule
-          == isoline::compiler::machine::FrameRule { .bytesPerStackValue = 32, .frameOverhead = 256 });
+          == isoline::compiler::machine::FrameRule {
+              .bytesPerStackValue = 32, .bytesPerWideStackValue = 64, .frameOverhead = 256 });
     CHECK(X64StackRule.alignment == 16);
     CHECK(X64StackRule.returnAddressBytes == 8);
     CHECK(X64StackRule.framePointerBytes == 8);

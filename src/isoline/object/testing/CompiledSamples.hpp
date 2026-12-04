@@ -92,7 +92,8 @@ inline constexpr auto GuardPageLayout =
     target.abi = abi;
     auto const layout =
         boundsMode == compiler::BoundsMode::GuardPages ? GuardPageLayout : runtime::MemoryLayout {};
-    return compiler::CompileConfig { target, base.mode, base.spectre, base.limits, boundsMode, layout };
+    return compiler::CompileConfig { target,     base.mode, base.spectre, base.limits,
+                                     boundsMode, layout,    base.features };
 }
 
 /// The code of @p module compiled for @p config.

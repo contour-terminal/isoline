@@ -347,7 +347,8 @@ namespace
                 .unwindTableOffset = narrowedOffset(unwindTableOffset),
                 .unwindTableBytes = narrowedOffset(unwindTableBytes),
                 // The target's landing pads, for sealing to enforce.
-                .branchTargets = _target.branchTargets()
+                .branchTargets = _target.branchTargets(),
+                .wideValues = wideValuesOf(_module),
             };
             // Sealed from the buffer, the code is never copied: the copy would lie outside the budget.
             if (_sealer != nullptr)
@@ -664,6 +665,8 @@ Compiler::Compiler(CompileConfig config,
     _config { config }, _target { &target }, _arena { &arena }, _cancellation { &cancellation }
 {
     Require(target.description() == _config.target);
+    // A feature the compiler does not compile is refused before any compile, not module by module.
+    Require(compiledFeatures().includes(_config.features));
 }
 
 std::expected<CompiledCode, CompileError> Compiler::compile(validate::ValidatedModule const& module) const

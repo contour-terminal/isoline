@@ -36,11 +36,15 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/api/testing/EngineRows.hpp>
+#include <isoline/api/testing/ModuleAccess.hpp>
 #include <isoline/api/testing/RuntimeAccess.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/compiler/CompiledCode.hpp>
+#include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/execution/testing/SystemCodeMemory.hpp>
 #include <isoline/runtime/NestedInvocationBytes.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
@@ -2000,7 +2004,8 @@ TEST_CASE("Store.createFitChecksACompiledGrantAgainstTheWholeThread", "[api]")
     auto config = compiledStoreConfig();
     config.mode = ExecutionMode::Deterministic;
     config.store = isoline::execution::testing::HarnessLimits;
-    config.nativeStackBytes = isoline::api::requiredNativeStack(*isoline::api::hostFrameRule(), config.store);
+    config.nativeStackBytes = isoline::api::requiredNativeStack(
+        *isoline::api::hostFrameRule(), config.store, isoline::compiler::machine::WideValues::No);
     config.stackBounds = std::make_shared<ShallowStackBounds>(config.nativeStackBytes / 2);
     auto allocator = HeapMemoryAllocator {};
     auto const grant = config.nativeStackBytes + isoline::execution::StubReserve;
@@ -2123,7 +2128,8 @@ TEST_CASE("Store.createChecksTheCompiledGrant", "[api]")
     auto config = compiledStoreConfig();
     config.mode = ExecutionMode::Deterministic;
     config.store = isoline::execution::testing::HarnessLimits;
-    config.nativeStackBytes = isoline::api::requiredNativeStack(*isoline::api::hostFrameRule(), config.store);
+    config.nativeStackBytes = isoline::api::requiredNativeStack(
+        *isoline::api::hostFrameRule(), config.store, isoline::compiler::machine::WideValues::No);
     auto const engine = Engine { config };
     SECTION("its engine's limits fit its grant")
     {
@@ -2159,6 +2165,46 @@ TEST_CASE("Store.createChecksTheCompiledGrant", "[api]")
         unknown.stackBounds = std::make_shared<UnknownStackBounds>();
         CHECK(refusalOf(Store::create(Engine { unknown }, allocator)) == StoreError::StackBoundsUnavailable);
     }
+}
+
+TEST_CASE("Store.instantiateRefusesAWideModuleBelowTheWideGrant", "[api]")
+{
+    // P5b Decision D5 through the embedding API: a Deterministic store granted the narrow figure runs scalar
+    // modules and refuses one that involves a v128, naming the figure it needs. No v128 compiles before the
+    // SIMD tasks, so the wide module is a scalar one's code marked wide: the executor reads only the mark,
+    // and refuses before the code could run.
+    if (!isoline::execution::testing::hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    using isoline::compiler::machine::WideValues;
+    auto config = compiledStoreConfig();
+    config.mode = ExecutionMode::Deterministic;
+    config.store = isoline::execution::testing::HarnessLimits;
+    auto const rule = isoline::api::hostFrameRule();
+    REQUIRE(rule.has_value());
+    auto const narrow = isoline::api::requiredNativeStack(*rule, config.store, WideValues::No);
+    auto const wide = isoline::api::requiredNativeStack(*rule, config.store, WideValues::Yes);
+    REQUIRE(narrow < wide);
+    config.nativeStackBytes = narrow;
+    auto fixture = Fixture { config };
+    auto builder = ModuleBuilder {};
+    builder.memory(pages(1));
+    auto const scalar = fixture.load(builder);
+    auto const& validated = isoline::api::testing::ModuleAccess::validatedOf(scalar);
+    auto const compiled = isoline::execution::testing::compileModule(
+        *validated, isoline::execution::testing::hostConfig(ExecutionMode::Deterministic, {}));
+    REQUIRE(compiled.has_value());
+    auto marked = std::make_shared<isoline::compiler::CompiledCode>((*compiled)->compiled());
+    marked->wideValues = WideValues::Yes;
+    auto const wideCode = isoline::execution::CompiledModuleCode::create(
+        std::move(marked), isoline::execution::testing::systemCodeMemory(), nullptr);
+    REQUIRE(wideCode.has_value());
+    auto const refused = errorOf(
+        fixture.store.instantiate(isoline::api::testing::ModuleAccess::withCode(scalar, *wideCode), {}));
+    auto const* const grant = std::get_if<isoline::api::NativeGrantBelowRequired>(&refused);
+    REQUIRE(grant != nullptr);
+    CHECK(*grant == isoline::api::NativeGrantBelowRequired { .required = wide, .granted = narrow });
+    // The narrow grant still runs the module its engine compiled.
+    CHECK(fixture.store.instantiate(scalar, {}).has_value());
 }
 
 TEST_CASE("Store.compiledNestingStackCostIsPublished", "[api]")
@@ -2261,7 +2307,8 @@ TEST_CASE("Contract.Store.constructorNeedsAnExecutor", "[.contract]")
     config.mode = ExecutionMode::Deterministic;
     config.store = isoline::execution::testing::HarnessLimits;
     if (auto const rule = isoline::api::hostFrameRule())
-        config.nativeStackBytes = isoline::api::requiredNativeStack(*rule, config.store);
+        config.nativeStackBytes = isoline::api::requiredNativeStack(
+            *rule, config.store, isoline::compiler::machine::WideValues::No);
     auto const engine = Engine { config };
     auto options = StoreOptions { .limits = config.store };
     options.limits->maxCallDepth += 1;

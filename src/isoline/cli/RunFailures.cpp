@@ -89,6 +89,14 @@ Failure instantiateFailure(api::InstantiateError const& error, std::string_view 
                                      std::format("{}: trap: {}", input, api::describe(failure.reason)) };
             },
             [input](api::HostMemoryExhausted const&) { return outOfMemory(input); },
+            [input](api::NativeGrantBelowRequired const& grant) {
+                return Failure { .refusal = Refusal::EngineRefused,
+                                 .message = std::format("{}: error: the engine cannot run here: the module "
+                                                        "needs a native stack grant of {} bytes, not {}",
+                                                        input,
+                                                        grant.required,
+                                                        grant.granted) };
+            },
             [input](auto const&) {
                 return Failure { .refusal = Refusal::InternalError,
                                  .message =

@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <ranges>
+#include <utility>
 
 #include <isoline/meta/Check.hpp>
 
@@ -55,6 +56,26 @@ RegisterClass registerClassOf(intermediate::Type type) noexcept
         case intermediate::Type::Pointer: return RegisterClass::General;
     }
     return RegisterClass::General; // uncovered(type-without-register-class)
+}
+
+RegisterSet calleeSavedFor(ConventionRow const& row,
+                           RegisterClass registerClass,
+                           uint32_t valueBytes) noexcept
+{
+    // A General register is a word, preserved whole.
+    constexpr auto WordBytes = uint32_t { 8 };
+    auto const preserved = registerClass == RegisterClass::Float
+                               ? PreservedWidthTable[std::to_underlying(row.preservedWidth)].bytes
+                               : WordBytes;
+    if (valueBytes > preserved)
+        return {};
+    return row.calleeSaved.onlyIn(registerClass);
+}
+
+RegisterSet calleeSavedFor(ConventionRow const& row, intermediate::Type type) noexcept
+{
+    return calleeSavedFor(
+        row, registerClassOf(type), intermediate::TypeTable[std::to_underlying(type)].bytes);
 }
 
 Assignment assignArguments(ConventionRow const& row,

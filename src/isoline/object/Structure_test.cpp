@@ -297,6 +297,16 @@ constexpr auto Defects = std::to_array<DefectRow>({
       [](CompiledCode& code, TargetDescription&) { code.hostScratchValues[0] += 1; },
       "module-values",
       PayloadError::ValueMismatch },
+    // The frame rule's rate follows from it: a grant checked at the narrow rate for a wide module, or the
+    // wide one for a narrow module, is not the compile's. (No wide module compiles yet, v128 being deferred.)
+    { "wide values the module does not involve",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          code.wideValues = isoline::compiler::machine::WideValues::Yes;
+      },
+      "module-values",
+      PayloadError::ValueMismatch },
     // entry-offsets
     { "adapter offset == code.size()",
       X64,

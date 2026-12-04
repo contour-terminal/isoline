@@ -168,6 +168,7 @@ give every value.
 | `ISOLINE_ERROR_EMBEDDER` | 29 | The embedder's own error (isoline_error_new). | always 0 |
 | `ISOLINE_ERROR_REENTRANT_CALL` | 30 | A call not allowed from inside a callback. | always 0 |
 | `ISOLINE_ERROR_COMPILE_REFUSED` | 31 | A module the compiled engine's compiler refused: a feature it defers, or past one of its caps. | always 0 |
+| `ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED` | 32 | A Deterministic engine's native stack grant below what a module's code needs: a module that involves * a v128 takes the wide frame rate. Nothing was added to the store. | always 0 |
 
 <a id="details-invalidtypereason"></a>
 ### Details: InvalidTypeReason

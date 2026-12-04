@@ -595,6 +595,16 @@
 # LiftLower,LiftSteps,Strings,Trap,Unicode}): every line covered but the marked ones, each listed below with its reason; the untaken
 # branches are Requires' failing sides and error returns of a guest memory that cannot fail where it was just checked.
 
+# Lowered by P5b Task 2 (spill slots of two sizes, a module's wide values checked against its grant):
+# - src/isoline/compiler/registerallocation/SpillSlots.cpp, lines 100.00 to 98.32 and branches 100.00 to 98.61: the
+#   4 GiB offset check's refusal, its line the spill-offset-beyond-u32 exclusion and its branch the taken side: no
+#   test builds a function with over 2^28 values live at once.
+# - src/isoline/execution/CompiledExecutor.cpp, branches 79.61 to 79.36: the failing sides of admitModule()'s two
+#   Requires (the code is the compiled engine's; create() found the host's frame rule), which no caller can take.
+#   Every line of it is covered, the refusal of a wide module below the wide grant included.
+# - src/isoline/compiler/Compiler.cpp, lines 99.38 to 99.32 and branches 87.03 to 86.66: the failing side of the
+#   constructor's Require(compiledFeatures().includes(features)), which only Contract.Compiler.requiresCompiledFeatures
+#   takes, ending its process before the profile is written.
 # Lowered by P5b Task 1 (every null stored as its hierarchy's bottom), with no line or branch that was covered left
 # uncovered:
 # - src/isoline/runtime/ConstantExpression.cpp, lines 94.93 to 94.73 (72 of 76): nullOf() no longer maps the immediate's
@@ -1001,6 +1011,7 @@ exclude src/isoline/compiler/optimization/DeadCode.cpp value-neither-defined-nor
 exclude src/isoline/compiler/optimization/FoldingTable.hpp non-numeric-result-of-numeric-operands isFoldable() of an operation whose operands are all numeric but whose result is not: OperationTable has none (Optimization.foldingTableCoversEveryFoldableRow runs isFoldable() over every row at run time), and the cases keep the switch exhaustive
 exclude src/isoline/compiler/registerallocation/LinearScan.cpp abandonable-destroyed ~Abandonable() destroying its object: allocate() abandons each Abandonable on every way it returns (the intervals right after they are computed, the scan's holdings at its end), so the destructor destroys only when an exception unwinds past it, and the allocation throws none a test can raise (its arena's refusals are values)
 exclude src/isoline/compiler/registerallocation/LinearScan.cpp allocator-invariant a refusal of a broken invariant of the allocator or of the layout it builds on: a live value without a place, a scan past the child count bounded before it starts or moving backwards, a holder met twice or a window evicted. No function reaches one (LinearScan.randomFunctionsCheck's 400 generated functions included); each turns an allocator bug into InternalVerificationFailed rather than a miscompile
+exclude src/isoline/compiler/registerallocation/SpillSlots.cpp spill-offset-beyond-u32 a spill slot whose offset passes 4 GiB: it needs over 2^28 values live at once in one function, which no test can build, and a frame that large LinearScan's frame bound refuses anyway
 exclude src/isoline/compiler/translation/MemoryTranslation.hpp stub-indices-without-case indexCountOf() of a StubIndices without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/compiler/translation/Translator.cpp construct-kind-without-case open() and fillEdge() of a ConstructKind without a case: each switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/compiler/translation/Translator.cpp v128-refused-before irTypeOf() of a v128: checkValueType(), its first statement, refuses every v128, so the switch never reaches its V128 case
@@ -1226,7 +1237,7 @@ src/isoline/cli/FileAccess.cpp                            99.00 95.69
 src/isoline/cli/FileAccess.hpp                            100.00 -
 src/isoline/cli/HostPosix.cpp                             100.00 -
 src/isoline/cli/IsolineApp.cpp                            100.00 100.00
-src/isoline/cli/RunFailures.cpp                           98.93 90.00
+src/isoline/cli/RunFailures.cpp                           99.09 90.00
 src/isoline/cli/RunVerb.cpp                               97.90 97.00
 src/isoline/cli/ToolCache.cpp                             100.00 98.38
 src/isoline/cli/ToolCache.hpp                             100.00 100.00
@@ -1252,13 +1263,13 @@ src/isoline/compiler/CompileError.cpp                     100.00 92.85
 src/isoline/compiler/CompileError.hpp                     100.00 -
 src/isoline/compiler/CompileLimits.hpp                    100.00 -
 src/isoline/compiler/CompiledCode.hpp                     100.00 -
-src/isoline/compiler/Compiler.cpp                         99.38 87.03
+src/isoline/compiler/Compiler.cpp                         99.32 86.66
 src/isoline/compiler/Compiler.hpp                         100.00 -
 src/isoline/compiler/CompilerFeatureTable.hpp             100.00 100.00
 src/isoline/compiler/ContextLayout.hpp                    100.00 91.66
 src/isoline/compiler/CountingSort.hpp                     100.00 90.90
 src/isoline/compiler/FaultSite.hpp                        100.00 -
-src/isoline/compiler/FeatureSupport.cpp                   98.37 90.90
+src/isoline/compiler/FeatureSupport.cpp                   98.85 94.62
 src/isoline/compiler/FrameDescription.hpp                 100.00 100.00
 src/isoline/compiler/FunctionArena.cpp                    100.00 80.48
 src/isoline/compiler/FunctionArena.hpp                    100.00 -
@@ -1304,7 +1315,7 @@ src/isoline/compiler/intermediate/Printer.cpp             100.00 95.23
 src/isoline/compiler/intermediate/TruncationBounds.hpp    100.00 100.00
 src/isoline/compiler/intermediate/Verifier.cpp            99.77 96.38
 src/isoline/compiler/intermediate/Verifier.hpp            100.00 100.00
-src/isoline/compiler/machine/CallingConvention.cpp        99.23 89.47
+src/isoline/compiler/machine/CallingConvention.cpp        99.30 90.00
 src/isoline/compiler/machine/CallingConvention.hpp        100.00 -
 src/isoline/compiler/machine/CodeBuffer.cpp               100.00 78.22
 src/isoline/compiler/machine/CodeBuffer.hpp               100.00 80.95
@@ -1341,7 +1352,7 @@ src/isoline/compiler/optimization/TrivialParameters.cpp   100.00 100.00
 src/isoline/compiler/registerallocation/LinearScan.cpp    99.54 93.25
 src/isoline/compiler/registerallocation/LinearScan.hpp    100.00 -
 src/isoline/compiler/registerallocation/ParallelMoves.cpp 100.00 82.89
-src/isoline/compiler/registerallocation/SpillSlots.cpp    100.00 100.00
+src/isoline/compiler/registerallocation/SpillSlots.cpp    98.32 98.61
 src/isoline/compiler/translation/LoopAssignments.cpp      100.00 88.05
 src/isoline/compiler/translation/LoopAssignments.hpp      100.00 -
 src/isoline/compiler/translation/MemoryTranslation.cpp    100.00 100.00
@@ -1431,7 +1442,7 @@ src/isoline/execution/AlternateSignalStack.hpp            100.00 -
 src/isoline/execution/CodeMemory.hpp                      100.00 -
 src/isoline/execution/CodeRegistry.cpp                    100.00 86.66
 src/isoline/execution/CodeRegistry.hpp                    100.00 50.00
-src/isoline/execution/CompiledExecutor.cpp                99.55 80.00
+src/isoline/execution/CompiledExecutor.cpp                99.55 79.36
 src/isoline/execution/CompiledExecutor.hpp                100.00 -
 src/isoline/execution/CompiledModuleCode.cpp              100.00 67.94
 src/isoline/execution/CompiledModuleCode.hpp              100.00 -

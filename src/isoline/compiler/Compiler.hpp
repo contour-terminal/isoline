@@ -466,7 +466,8 @@ class Compiler
 {
   public:
     /// A compiler for @p config's target, which @p target generates code for.
-    /// Precondition (checked): @p target's description is @p config's.
+    /// Preconditions (checked): @p target's description is @p config's, and its features are within
+    /// compiledFeatures().
     /// @param config How every module is compiled.
     /// @param target The code generator; must outlive the compiler.
     /// @param arena What every allocation of a compile draws on; must outlive the compiler.

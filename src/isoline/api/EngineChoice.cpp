@@ -22,8 +22,9 @@ namespace
     void coverDeterministicStack(EngineConfig& config) noexcept
     {
         if (auto const rule = execution::hostFrameRule(); rule && config.mode == ExecutionMode::Deterministic)
-            config.nativeStackBytes =
-                std::max(config.nativeStackBytes, execution::requiredNativeStack(*rule, config.store));
+            config.nativeStackBytes = std::max(
+                config.nativeStackBytes,
+                execution::requiredNativeStack(*rule, config.store, compiler::machine::WideValues::No));
     }
 
     /// Gives @p config guard pages laid out as @p layout, with the process's handler.

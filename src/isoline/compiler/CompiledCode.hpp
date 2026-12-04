@@ -10,6 +10,7 @@
 #include <isoline/compiler/FaultSite.hpp>
 #include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/IndirectTargets.hpp>
+#include <isoline/compiler/machine/WideValues.hpp>
 
 namespace isoline::compiler
 {
@@ -88,6 +89,9 @@ struct CompiledCode
     /// Which landing pads the code carries at its indirect branch targets, which sealing may enforce
     /// (execution::SealRequest::branchTargets): the target's (machine::ITarget::branchTargets()).
     BranchTargetEnforcement branchTargets = BranchTargetEnforcement::None;
+    /// Whether the module involves a v128 anywhere (wideValuesOf()), so that its frames take the wide rate
+    /// and a Deterministic store must grant the wide native stack to instantiate it (P5b Decision D5).
+    machine::WideValues wideValues = machine::WideValues::No;
 
     /// Whether both are the same code with the same metadata.
     [[nodiscard]] bool operator==(CompiledCode const&) const = default;
