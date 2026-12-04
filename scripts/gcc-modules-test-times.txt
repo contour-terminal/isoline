@@ -1,9 +1,10 @@
 # The seconds each ctest entry took under the gcc-modules build, measured by CI (scripts/ctest-shards.py times
 # over the shards' logs); scripts/ctest-shards.py shard balances the gcc-modules shards by them. Only the
 # ratios matter. Entries under a second are left out and cost the script's default, as a new one does.
+# Estimated, not measured: the spec shards balanced by measured cost on 2026-12-04 (spec-interpreters into
+# 6 parts, spec-guard and spec-arm64 into 8), each shard's total shared out evenly over its parts.
 172.30 isoline_test.CompileCancellation.stopsAllocationAtEveryQuestion
 136.49 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows
-99.95 isoline_differential_test.spec-seeds.1
 83.07 isoline_benchmark_javascript_test.0
 83.07 isoline_benchmark_javascript_test.1
 83.07 isoline_benchmark_javascript_test.2
@@ -11,10 +12,7 @@
 82.91 isoline_benchmark_test
 82.51 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 78.95 isoline_hostile.eachWeightClassStaysWithinItsWeight.runtime_stub_call
-78.49 isoline_differential_test.spec-seeds.0
 68.16 install-core-cpp
-55.58 isoline_differential_test.spec-seeds.2
-55.02 isoline_differential_test.spec-seeds.3
 49.99 isoline_fuzz_test
 48.39 isoline_test.CompileCancellation.stopsEncodingAtEveryQuestion
 45.98 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops.Deterministic
@@ -42,32 +40,47 @@
 34.55 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.float_operation
 34.53 isoline_hostile.eachWeightClassStaysWithinItsWeight.call_indirect
 33.80 isoline_differential_test.rest
-32.33 isoline_differential_test.spec-interpreters.1
-32.21 isoline_differential_test.spec-interpreters.2
-29.90 isoline_differential_test.spec-interpreters.0
 28.43 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.memory_access
 28.09 isoline_fuzz_test.ModuleGenerator.canonicalizeLeavesNoNaNPayloads
 26.24 isoline_test.Arm64Target.stopsEncodingAtEveryQuestion
 25.74 isoline_component_test.2
 25.56 isoline_test.CompileCancellation.stopsThePassesAtEveryQuestion
 25.50 isoline_test.Simd
-21.63 isoline_differential_test.spec-compiled.1
+24.09 isoline_differential_test.spec-seeds.0
+24.09 isoline_differential_test.spec-seeds.1
+24.09 isoline_differential_test.spec-seeds.10
+24.09 isoline_differential_test.spec-seeds.11
+24.09 isoline_differential_test.spec-seeds.2
+24.09 isoline_differential_test.spec-seeds.3
+24.09 isoline_differential_test.spec-seeds.4
+24.09 isoline_differential_test.spec-seeds.5
+24.09 isoline_differential_test.spec-seeds.6
+24.09 isoline_differential_test.spec-seeds.7
+24.09 isoline_differential_test.spec-seeds.8
+24.09 isoline_differential_test.spec-seeds.9
 21.52 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.0
 21.52 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.1
 21.52 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.2
 21.52 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.3
-21.02 isoline_differential_test.spec-interpreters.3
 20.99 isoline_crosshost_x64_test
 20.93 isoline_hostile.arm64.largestBrTable
 19.65 isoline_component_memory_test
-19.03 isoline_differential_test.spec-compiled.0
+19.24 isoline_differential_test.spec-interpreters.0
+19.24 isoline_differential_test.spec-interpreters.1
+19.24 isoline_differential_test.spec-interpreters.2
+19.24 isoline_differential_test.spec-interpreters.3
+19.24 isoline_differential_test.spec-interpreters.4
+19.24 isoline_differential_test.spec-interpreters.5
 18.99 isoline_hostile.eachWeightClassStaysWithinItsWeight.memory_access
 18.72 isoline_text_memory_test
 18.51 isoline_hostile.eachWeightClassStaysWithinItsWeight.checked_arithmetic
 18.48 isoline_test.Compiler
+18.08 isoline_differential_test.spec-compiled.0
+18.08 isoline_differential_test.spec-compiled.1
+18.08 isoline_differential_test.spec-compiled.2
+18.08 isoline_differential_test.spec-compiled.3
 17.88 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Windows
 17.84 isoline_text_linear_time_test
-17.51 isoline_differential_test.spec-compiled.2
 17.07 isoline_component_test.1
 16.33 isoline_hostile.arm64.threeMebibyteFunctionRuns
 16.11 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Apple
@@ -80,7 +93,6 @@
 14.70 install-import-fixture-consumer
 14.64 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.checked_arithmetic
 14.22 isoline_test.LinearScan
-14.14 isoline_differential_test.spec-compiled.3
 14.07 isoline_test.Calls
 13.49 c-install-layout
 13.28 isoline_test.Hostile
