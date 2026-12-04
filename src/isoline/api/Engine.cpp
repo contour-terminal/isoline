@@ -63,6 +63,7 @@ Engine::Engine(EngineConfig config) noexcept: _config { std::move(config) }
     ISOLINE_PRECONDITION(_config.features.checkPrerequisites().has_value());
     ISOLINE_PRECONDITION(engines::rowOf(_config.engine) != nullptr);
     ISOLINE_PRECONDITION(engines::rowOf(_config.engine)->admits(_config));
+    ISOLINE_PRECONDITION(_config.waitInterruptSlice.count() > 0);
 }
 
 ThreadPreparation::ThreadPreparation(std::unique_ptr<IThreadResource> resource) noexcept:

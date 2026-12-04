@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -130,6 +131,13 @@ struct EngineConfig
     /// (EngineUnavailable{ProfilerUnavailable}). Called from every thread loading on the engine.
     std::shared_ptr<execution::IProfilerSink> profilerSink = nullptr;
 
+    /// The longest a guest's memory.atomic.wait parks, in a store that parks in slices (its own
+    /// SystemWaitEnvironment, StoreOptions::waitEnvironment null), before it re-checks whether the store was
+    /// interrupted: what bounds the time from Store::interrupt() to the wait's end where no wake seam exists
+    /// (D7). 1 ms by default, which keeps an interrupt's p99 within 10 ms. Positive (checked). No part of the
+    /// identity: it decides when a parked wait sees an interrupt, not what code runs.
+    std::chrono::nanoseconds waitInterruptSlice = DefaultWaitInterruptSlice;
+
     /// What a module this configuration loads depends on: the engine, the mode, the features and, for
     /// the interpreter alone, the dispatch, for the compiled engine alone the CPU features, the Spectre
     /// guard and the compile limits; not the limits of loading or of stores.
@@ -247,7 +255,7 @@ class Engine
     ///               features must lie within compiler::compiledFeatures() (checked: every engine refuses
     ///               the same modules), and in Deterministic mode, on a host with a compiled backend, its
     ///               nativeStackBytes must cover execution::requiredNativeStack() of config.store
-    ///               (checked).
+    ///               (checked). Its waitInterruptSlice must be positive (checked).
     explicit Engine(EngineConfig config) noexcept
         ISOLINE_PRE(config.features.checkPrerequisites().has_value());
 

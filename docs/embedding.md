@@ -133,6 +133,8 @@ hardware choices), as the compiler will; an embedder that needs bit-identical re
   store runs.
 - A host function implementation defined in an `Imports` that several stores use is called on each of
   their threads at once, so it must be thread-safe.
+- A `SharedMemory` (see *Shared memories*) belongs to no store: any thread may use it at any time, while
+  the stores that import it run.
 - A thread calls `Engine::prepareThread()` before its first call into guest code and keeps the
   `ThreadPreparation` token while it runs any. Interpreters need nothing of a thread: their token holds
   nothing and the call cannot fail. Tokens nest: a thread may hold any number at once, of one engine
@@ -242,9 +244,9 @@ without an instance:
 | `tableType(table)` | its `TableType`, its minimum the current size | `ForeignHandle` |
 | `memorySize(memory)` | its `MemorySize`, in pages and bytes | `ForeignHandle` |
 | `memoryType(memory)` | its `MemoryType`, its minimum the current size in pages | `ForeignHandle` |
-| `memoryRange(memory, offset, length)` | a view of its bytes | `ForeignHandle`, `OutOfBounds` |
-| `memoryView(memory)` | a view of all its bytes, empty for an empty memory | `ForeignHandle` |
-| `memoryBytes(memory)` | a `MemoryBytes`: where its whole view is renewed from, with no look-up | `ForeignHandle` |
+| `memoryRange(memory, offset, length)` | a view of its bytes | `ForeignHandle`, `SharedMemory`, `OutOfBounds` |
+| `memoryView(memory)` | a view of all its bytes, empty for an empty memory | `ForeignHandle`, `SharedMemory` |
+| `memoryBytes(memory)` | a `MemoryBytes`: where its whole view is renewed from, with no look-up | `ForeignHandle`, `SharedMemory` |
 | `growMemory(memory, deltaPages)` | the old size in pages | `MemoryGrowthError`: `ForeignHandle`, or a `Refusal` |
 
 A refused call changes nothing. A value is checked as a call's arguments are: of the global's type, or
@@ -315,7 +317,53 @@ own type, which no module may declare), `PageSize` for a memory whose page size 
 does not admit (1 byte and 64 KiB are the two it does). Each define adds its entity in one step that
 leaves the store unchanged when the host runs out of memory, which is then `HostMemoryExhausted`; a
 memory's bytes and a table's elements are allocated before that step, and their exhaustion is
-`AllocationFailure { …, HostMemory }`.
+`AllocationFailure { …, HostMemory }`. A shared memory belongs to no store, so `defineMemory()` requires an
+unshared type (checked): see *Shared memories*.
+
+## Shared memories
+
+With `Feature::Threads` enabled, a module may declare or import a shared memory (`(memory 1 16 shared)`) and
+use atomics, `memory.atomic.wait32`/`wait64` and `memory.atomic.notify` on it. The reference engine runs them;
+the interpreter and the compiled engine refuse such a module at load until they run atomics
+(`isUnsupported()`).
+
+A shared memory belongs to no store. `SharedMemory::create(engine, type, options)` makes one for the stores of
+an engine; `Imports::define(module, name, sharedMemory)` binds it to an import, and every store that
+instantiates with it imports the memory itself, once, on whatever thread that store runs. A module's own shared
+memory is reached with `Instance::sharedMemory(name)`, which binds into another store's imports the same way. A
+`SharedMemory` is a copyable handle that keeps the memory alive: the memory outlives every store that holds it.
+
+| Call | Returns | Refusals |
+|---|---|---|
+| `SharedMemory::create(engine, type, options)` | the memory, `type.limits.min` zeroed pages | `InvalidSharedMemory` (`ThreadsDisabled`, `Unshared`, `NoMaximum`, `PageSize`), `AllocationFailure` |
+| `sizeBytes()`, `effectiveMaximumPages()` | its size now; the most pages it may reach | none |
+| `grow(deltaPages)` | the old size in pages | `MemoryGrowthError`: a `Refusal` |
+| `read(offset, into)`, `write(offset, from)` | nothing | `OutOfBounds` |
+| `atomicLoad<T>(offset)`, `atomicStore<T>(offset, value)` | the value; nothing | `Unaligned`, then `OutOfBounds` |
+| `notify(offset, count)` | how many waiters it woke | `Unaligned`, then `OutOfBounds` |
+
+A shared memory reserves its *effective maximum* once and never moves: its declared maximum, clamped to
+`SharedMemoryOptions::maxBytes` (4 GiB by default) for one the host creates, or to what is left of the store's
+`maxMemoryBytes` for a module's own, and to the address space the host can reserve. A grow past it fails, as
+`memory.grow` may; `effectiveMaximumPages()` reports it. `SharedMemoryOptions::maxWaiters` (65,536) caps the
+agents waiting on it at once; one more traps `WaiterLimitExceeded`.
+
+Its bytes are never a span, which the agents' writes would race with: `Store::memoryRange()`, `memoryView()`
+and `memoryBytes()` refuse a shared memory with `MemoryAccessError::SharedMemory`, and `Memory::sharing()`
+tells a handle's kind before asking. `read()` and `write()` copy in relaxed steps, as a guest's plain accesses
+do; `atomicLoad()` and `atomicStore()` (1, 2, 4 or 8 bytes) are sequentially consistent, as the guest's atomics
+are. A host function reaches its caller's shared memory with `SharedMemory { context.callerSharedMemory(index) }`;
+`callerMemory()` answers `std::nullopt` for one. An unshared memory stays bound to its store: another store's
+import of it is `ForeignImport`.
+
+**Waiting.** `StoreOptions::waitPolicy` decides what a guest's wait does: `Block` (the default) parks the
+thread until a `notify`, its timeout or an interrupt; `Trap` traps `WaitNotAllowed` before it compares, for a
+thread that must never park. `StoreOptions::waitEnvironment` is what the store parks through and measures
+deadlines on: by default the store's own `SystemWaitEnvironment`, which parks in slices of
+`EngineConfig::waitInterruptSlice` (1 ms) so that `interrupt()` ends a parked wait within one slice; an
+embedder may pass one that parks on a wake seam (`SystemWaitEnvironment::create(ParkWake::Futex)` on Linux),
+which an interrupt wakes at once, or a test's clock. The host's `notify()` wakes each waiter through the
+environment of the store that parked it.
 
 ## Calls and re-entrancy
 

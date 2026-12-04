@@ -383,6 +383,32 @@ TEST_CASE("ScriptRunner.loadsUnrunnableModulesOnly")
     CHECK(ran.output.contains("script.wast:4: unexpected failure: unsupported proposal"));
 }
 
+TEST_CASE("ScriptRunner.loadOnlyFollowsTheEngineRow")
+{
+    // loadOnly() validates for the agent's engine (EngineRow::unrunnable): the reference engine runs threads,
+    // so a shared memory the oracle records as unrunnable validates there, which fails the command (the
+    // importer's row is stale); the interpreter refuses it as the unsupported proposal it still is.
+    auto oracle = Oracle { .commands = 1, .entries = {} };
+    oracle.entries.emplace(0, OracleEntry { 0, 1 }).first->second.unrunnable =
+        "threads: runs from P21 Task 12";
+    auto observer = NoAgentObserver {};
+    auto const on = [&](isoline::runtime::ExecutionEngine engine) {
+        return run("(module (memory 1 1 shared))\n",
+                   observer,
+                   isoline::spectest::DefaultWaitDeadline,
+                   oracle,
+                   isoline::spectest::SpecEngine { .row = isoline::api::engines::rowOf(engine) });
+    };
+    auto const reference = on(isoline::runtime::ExecutionEngine::Reference);
+    INFO(reference.output);
+    CHECK(reference.verdicts == std::vector { Verdict::Failed });
+    CHECK(reference.output.contains("script.wast:1: expected a module loaded only to be refused as an "
+                                    "unsupported proposal, but it validates"));
+    auto const interpreter = on(isoline::runtime::ExecutionEngine::Interpreter);
+    INFO(interpreter.output);
+    CHECK(interpreter.verdicts == std::vector { Verdict::Passed });
+}
+
 TEST_CASE("ScriptRunner.loadsUnrunnableModulesOfASkippedThreadOnly", "[threading]")
 {
     // A skipped thread runs none of its commands, but a module of its own the oracle records as unrunnable
