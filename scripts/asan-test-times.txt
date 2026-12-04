@@ -2,10 +2,8 @@
 # over the shards' logs); scripts/ctest-shards.py shard balances the asan shards by them. Only the
 # ratios matter. Entries under a second are left out and cost the script's default, as a new one does.
 666.50 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.switch_loops
-579.72 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2
 471.58 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.switch_loops
 468.02 isoline_differential_test.spec-guard.1
-451.89 isoline_benchmark_javascript_test
 443.40 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 419.88 isoline_differential_test.spec-interpreters.1
 419.52 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops
@@ -55,12 +53,20 @@
 157.77 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.memory_access
 150.50 isoline_differential_test.guard
 147.83 isoline_test.Compiler
+144.93 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.0
+144.93 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.1
+144.93 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.2
+144.93 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.3
 141.92 isoline_test.CompileCancellation.stopsThePassesAtEveryQuestion
 141.60 isoline_component_test.2
 139.28 isoline_differential_test.spec-interpreters.2
 136.81 isoline_crosshost_x64_test
 117.08 isoline_differential_test.spec-compiled.2
 115.18 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.checked_arithmetic
+112.97 isoline_benchmark_javascript_test.0
+112.97 isoline_benchmark_javascript_test.1
+112.97 isoline_benchmark_javascript_test.2
+112.97 isoline_benchmark_javascript_test.3
 104.15 isoline_differential_test.spec-guard.3
 103.80 isoline_test.Calls
 102.34 isoline_differential_test.spec-seeds.0

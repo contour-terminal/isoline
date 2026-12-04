@@ -1,11 +1,9 @@
 # The seconds each ctest entry took under the gcc-cxx26-modules build, measured by CI (scripts/ctest-shards.py times
 # over the shards' logs); scripts/ctest-shards.py shard balances the gcc-cxx26-modules shards by them. Only the
 # ratios matter. Entries under a second are left out and cost the script's default, as a new one does.
-327.46 isoline_benchmark_javascript_test
 163.59 isoline_differential_test.spec-guard.1
 160.35 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.switch_loops
 159.61 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.runtime_stub_call
-157.84 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2
 122.00 install-core-cpp
 108.60 isoline_differential_test.spec-seeds.11
 107.18 isoline_fuzz_test
@@ -17,6 +15,10 @@
 87.20 isoline_hostile.eachWeightClassStaysWithinItsWeight.float_operation
 85.97 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops
 85.57 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink
+81.86 isoline_benchmark_javascript_test.0
+81.86 isoline_benchmark_javascript_test.1
+81.86 isoline_benchmark_javascript_test.2
+81.86 isoline_benchmark_javascript_test.3
 81.42 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.call_indirect
 79.96 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.switch_loops
 78.71 isoline_hostile.eachWeightClassStaysWithinItsWeight.runtime_stub_call
@@ -49,6 +51,10 @@
 40.28 isoline_hostile.eachWeightClassStaysWithinItsWeight.plain
 40.27 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.5
 40.23 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.4
+39.46 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.0
+39.46 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.1
+39.46 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.2
+39.46 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.3
 38.92 isoline_hostile.eachWeightClassStaysWithinItsWeight.memory_access
 38.71 isoline_differential_test.spec-compiled.2
 38.40 isoline_fuzz_test_guardpages.out-of-bounds.2

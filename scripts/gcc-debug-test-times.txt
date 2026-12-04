@@ -8,8 +8,6 @@
 122.83 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.switch_loops
 111.77 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 104.89 isoline_hostile.eachWeightClassStaysWithinItsWeight.runtime_stub_call
-104.17 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2
-102.48 isoline_benchmark_javascript_test
 78.56 isoline_differential_test.spec-seeds.1
 66.65 install-core-cpp
 65.27 isoline_fuzz_test
@@ -45,6 +43,14 @@
 31.22 isoline_component_test.2
 26.73 isoline_hostile.arm64.largestBrTable
 26.65 isoline_differential_test.rest
+26.04 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.0
+26.04 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.1
+26.04 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.2
+26.04 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.3
+25.62 isoline_benchmark_javascript_test.0
+25.62 isoline_benchmark_javascript_test.1
+25.62 isoline_benchmark_javascript_test.2
+25.62 isoline_benchmark_javascript_test.3
 25.49 isoline_crosshost_x64_test
 25.38 isoline_differential_test.spec-interpreters.1
 24.95 isoline_hostile.eachWeightClassStaysWithinItsWeight.memory_access

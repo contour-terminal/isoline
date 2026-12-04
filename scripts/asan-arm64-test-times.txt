@@ -1,12 +1,10 @@
 # The seconds each ctest entry took under the asan-arm64 build, measured by CI (scripts/ctest-shards.py times
 # over the shards' logs); scripts/ctest-shards.py shard balances the asan-arm64 shards by them. Only the
 # ratios matter. Entries under a second are left out and cost the script's default, as a new one does.
-929.75 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2
 894.89 isoline_differential_test.spec-arm64.1
 840.63 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.switch_loops
 833.23 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.switch_loops
 816.82 isoline_differential_test.spec-arm64.0
-812.71 isoline_benchmark_javascript_test
 788.99 isoline_differential_test.spec-guard.1
 737.13 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 715.49 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops
@@ -54,11 +52,19 @@
 263.89 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.4
 256.40 isoline_hostile.manyTinyFunctionsStayWithinTheArtifactCap
 248.60 isoline_fuzz_test_guardpages.out-of-bounds.3
+232.44 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.0
+232.44 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.1
+232.44 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.2
+232.44 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.3
 224.85 isoline_differential_test.guard
 213.13 isoline_test_memory
 210.29 isoline_component_test.2
 208.71 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.memory_access
 205.87 isoline_differential_test.spec-interpreters.2
+203.18 isoline_benchmark_javascript_test.0
+203.18 isoline_benchmark_javascript_test.1
+203.18 isoline_benchmark_javascript_test.2
+203.18 isoline_benchmark_javascript_test.3
 200.09 isoline_differential_test.spec-guard.3
 195.74 isoline_differential_test.spec-compiled.2
 193.26 isoline_hostile.arm64.largestBrTable

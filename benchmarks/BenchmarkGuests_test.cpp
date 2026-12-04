@@ -34,6 +34,7 @@
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/testing/EnvironmentNumber.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 
@@ -84,6 +85,28 @@ constexpr auto JavaScriptChecksumRows = std::to_array<JavaScriptChecksumRow>({
     { .file = "js-richards.wasm", .checksum = 4884131829979322604U, .expectedOutput = "10-richards.txt" },
     { .file = "js-json.wasm", .checksum = 6685542900222376855U, .expectedOutput = "11-json-roundtrip.txt" },
 });
+
+/// Which of the [javascript] case's runs, a guest on a fast engine each, this ctest entry takes: every parts-th
+/// in guest-major order from the part-th, where CMake splits the case into entries (isolineJavaScriptParts) and
+/// sets ISOLINE_JAVASCRIPT_PART of ISOLINE_JAVASCRIPT_PARTS; every run when they are unset.
+struct JavaScriptPart
+{
+    std::size_t part = 0;  ///< The part.
+    std::size_t parts = 1; ///< How many parts there are.
+};
+
+/// This ctest entry's JavaScriptPart.
+[[nodiscard]] JavaScriptPart javaScriptPartOfThisEntry()
+{
+    auto const part = JavaScriptPart {
+        .part = static_cast<std::size_t>(
+            isoline::execution::testing::numberFromEnvironment("ISOLINE_JAVASCRIPT_PART", 0)),
+        .parts = static_cast<std::size_t>(
+            isoline::execution::testing::numberFromEnvironment("ISOLINE_JAVASCRIPT_PARTS", 1)),
+    };
+    REQUIRE(part.part < part.parts);
+    return part;
+}
 
 /// The hash a QuickJS guest folds its printed lines into (tests/guests/quickjs/src/runtime.c): 64-bit FNV-1a
 /// over @p text, as a non-negative i64.
@@ -329,8 +352,14 @@ TEST_CASE("BenchmarkGuests.javaScriptChecksumsAreExpected", "[javascript]")
         return row.cost == isoline::api::testing::EngineCost::Fast;
     });
     REQUIRE_FALSE(fastEngines.empty());
-    for (auto const& row: fastEngines)
+    auto const guestIndex = static_cast<std::size_t>(
+        std::ranges::find(JavaScriptChecksumRows, javaScript.file, &JavaScriptChecksumRow::file)
+        - JavaScriptChecksumRows.begin());
+    auto const part = javaScriptPartOfThisEntry();
+    for (auto const [engineIndex, row]: core::views::enumerate(fastEngines))
     {
+        if (((guestIndex * fastEngines.size()) + static_cast<std::size_t>(engineIndex)) % part.parts != part.part)
+            continue;
         CAPTURE(row);
         auto const outcome = runGuest(configOf(row), request, clock);
         REQUIRE(outcome.has_value());

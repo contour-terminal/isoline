@@ -611,6 +611,23 @@ namespace
                                               differential::ObserverPlan { .observedOneIn = 0 } };
 }
 
+/// The seeds of [0, @p seeds) this ctest entry runs: every parts-th from the part-th, where CMake splits a case
+/// into entries (isolineFuzzTestApartCases' part counts) and sets ISOLINE_FUZZ_SEED_PART of
+/// ISOLINE_FUZZ_SEED_PARTS; every seed when they are unset. The entries of a case take each seed once.
+/// @param seeds How many seeds the whole case runs.
+/// @return The entry's seeds, in their order.
+[[nodiscard]] std::vector<uint32_t> seedsOfThisEntry(uint32_t seeds)
+{
+    auto const parts = execution::testing::numberFromEnvironment("ISOLINE_FUZZ_SEED_PARTS", 1);
+    auto const part = execution::testing::numberFromEnvironment("ISOLINE_FUZZ_SEED_PART", 0);
+    REQUIRE(part < parts);
+    auto taken = std::vector<uint32_t> {};
+    for (auto const index: std::views::iota(uint32_t { 0 }, seeds))
+        if (index % parts == part)
+            taken.push_back(index);
+    return taken;
+}
+
 } // namespace
 
 TEST_CASE("ModuleGenerator.canonicalizeLeavesNoNaNPayloads")
@@ -663,7 +680,8 @@ TEST_CASE("ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2")
     // Where the host runs compiled code, the compiled engine's Production code, which leaves an operation's
     // NaN as the CPU made it, agrees exactly with the reference on every observable (results, globals,
     // memory, the host's arguments) of the modules canonicalizeLeavesNoNaNPayloads observes: lane 2's exact
-    // comparison, within the same work budget. A case of its own, as it compiles every module.
+    // comparison, within the same work budget. A case of its own, as it compiles every module, and split into
+    // ctest entries by seed (seedsOfThisEntry()), which together compare every one.
     if (!differential::hasCompiledEngine())
         return;
     auto const limits = GeneratorLimits { .nans = fuzz::NanPolicy::Canonicalize };
@@ -673,7 +691,7 @@ TEST_CASE("ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2")
         differential::compiledParticipant(runtime::ExecutionMode::Production,
                                           execution::HostCpuFeatureProbe {}.features())
     };
-    for (auto const index: std::views::iota(uint32_t { 0 }, CompiledSeeds))
+    for (auto const index: seedsOfThisEntry(CompiledSeeds))
     {
         auto const module = generateModule(entropyOf(index), limits, GeneratorMode::Compiled);
         auto const loaded = differential::loadForComparison(module);

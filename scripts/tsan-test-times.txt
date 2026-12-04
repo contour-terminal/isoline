@@ -3,7 +3,6 @@
 # ratios matter. Entries under a second are left out and cost the script's default, as a new one does.
 733.03 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.switch_loops
 712.42 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.switch_loops
-592.55 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2
 558.04 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops
 495.97 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 488.26 isoline_fuzz_test
@@ -37,6 +36,10 @@
 159.23 isoline_hostile.eachWeightClassStaysWithinItsWeight.memory_access
 158.57 isoline_test.Compiler
 149.43 isoline_component_test.1
+148.14 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.0
+148.14 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.1
+148.14 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.2
+148.14 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.3
 146.07 isoline_differential_test_memory
 138.42 isoline_text_linear_time_test
 129.81 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.locals_across_a_loop

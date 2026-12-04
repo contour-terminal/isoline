@@ -1,14 +1,16 @@
 # The seconds each ctest entry took under the gcc-modules build, measured by CI (scripts/ctest-shards.py times
 # over the shards' logs); scripts/ctest-shards.py shard balances the gcc-modules shards by them. Only the
 # ratios matter. Entries under a second are left out and cost the script's default, as a new one does.
-332.28 isoline_benchmark_javascript_test
 172.30 isoline_test.CompileCancellation.stopsAllocationAtEveryQuestion
 136.49 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows
 99.95 isoline_differential_test.spec-seeds.1
 91.97 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops
-86.08 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2
 85.78 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.switch_loops
 84.90 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.switch_loops
+83.07 isoline_benchmark_javascript_test.0
+83.07 isoline_benchmark_javascript_test.1
+83.07 isoline_benchmark_javascript_test.2
+83.07 isoline_benchmark_javascript_test.3
 82.91 isoline_benchmark_test
 82.51 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 78.95 isoline_hostile.eachWeightClassStaysWithinItsWeight.runtime_stub_call
@@ -48,6 +50,10 @@
 25.56 isoline_test.CompileCancellation.stopsThePassesAtEveryQuestion
 25.50 isoline_test.Simd
 21.63 isoline_differential_test.spec-compiled.1
+21.52 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.0
+21.52 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.1
+21.52 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.2
+21.52 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.3
 21.02 isoline_differential_test.spec-interpreters.3
 20.99 isoline_crosshost_x64_test
 20.93 isoline_hostile.arm64.largestBrTable

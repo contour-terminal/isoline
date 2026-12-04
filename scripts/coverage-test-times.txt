@@ -1,17 +1,17 @@
 # The seconds each ctest entry took under the coverage build, measured by CI (scripts/ctest-shards.py times
 # over the shards' logs); scripts/ctest-shards.py shard balances the coverage shards by them. Only the
 # ratios matter. Entries under a second are left out and cost the script's default, as a new one does.
+# Estimated, not measured: spec-seeds split into 12 parts of (binary, shift) runs on 2026-12-03, the old four
+# parts' total shared out as the new parts share it under ASan locally.
 323.65 isoline_fuzz_test_guardpages.out-of-bounds.1
 271.37 isoline_fuzz_test_guardpages.out-of-bounds.3
 248.21 enum-tables-current
 228.05 isoline_fuzz_test_guardpages.out-of-bounds.2
-227.75 isoline_benchmark_javascript_test
 209.57 isoline_fuzz_test_guardpages.out-of-bounds.0
 181.97 isoline_test.CompileCancellation.stopsAllocationAtEveryQuestion
 154.43 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows
 124.53 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops
 108.57 isoline_hostile.eachWeightClassStaysWithinItsWeight.runtime_stub_call
-99.58 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2
 83.72 isoline_differential_test.spec-guard.1
 74.16 isoline_differential_test.spec-guard.0
 73.87 isoline_lowering_bounds_test
@@ -21,11 +21,23 @@
 64.04 isoline_differential_test.rest
 62.23 isoline_differential_test.spec-interpreters.0
 61.72 isoline_hostile.eachWeightClassStaysWithinItsWeight.float_operation
+57.62 isoline_differential_test.spec-seeds.4
+56.94 isoline_benchmark_javascript_test.0
+56.94 isoline_benchmark_javascript_test.1
+56.94 isoline_benchmark_javascript_test.2
+56.94 isoline_benchmark_javascript_test.3
+56.74 isoline_differential_test.spec-seeds.11
 56.60 isoline_hostile.eachWeightClassStaysWithinItsWeight.plain
+55.12 isoline_differential_test.spec-seeds.6
 54.22 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink
 52.87 isoline_test.CompileCancellation.stopsEncodingAtEveryQuestion
+52.48 isoline_differential_test.spec-seeds.8
+51.28 isoline_differential_test.spec-seeds.10
+49.63 isoline_differential_test.spec-seeds.9
 49.55 isoline_test_memory
 49.02 isoline_timing
+47.78 isoline_differential_test.spec-seeds.5
+46.34 isoline_differential_test.spec-seeds.7
 45.34 isoline_hostile.eachWeightClassStaysWithinItsWeight.float_rounding
 45.02 isoline_hostile.manyTinyFunctionsStayWithinTheArtifactCap
 44.88 isoline_hostile.eachWeightClassStaysWithinItsWeight.call_indirect
@@ -47,17 +59,24 @@
 25.88 isoline_crosshost_x64_test
 25.74 isoline_text_linear_time_test
 25.37 isoline_hostile.eachWeightClassStaysWithinItsWeight.checked_arithmetic
+24.89 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.0
+24.89 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.1
+24.89 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.2
+24.89 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.3
 23.96 isoline_test.Simd
 23.42 isoline_differential_test.spec-compiled.2
 22.87 isoline_differential_test.spec-interpreters.3
+21.56 isoline_differential_test.spec-seeds.0
 21.16 isoline_test.Calls
 20.17 isoline_differential_test_memory
 19.45 isoline_hostile.liveInEntriesStayWithinTheReservation.dense.Production
 19.40 isoline_test.Hostile
 19.39 isoline_hostile.liveInEntriesStayWithinTheReservation.dense.Deterministic
+19.37 isoline_differential_test.spec-seeds.3
 19.30 isoline_hostile.hostileShapesStayWithinTheBudget.locals_across_a_loop
 17.34 isoline_differential_test.spec-compiled.3
 17.33 isoline_text_test
+17.02 isoline_differential_test.spec-seeds.1
 16.29 module-exports-isoline
 16.12 spec.compiled-guard.parity.production.wasm3.core.f64
 15.99 spec.compiled.deterministic.wasm3.core.f64
@@ -70,6 +89,7 @@
 15.93 spec.compiled.production.wasm3.core.f64
 15.89 spec.compiled-guard.capped.production.wasm3.core.f64
 15.63 fetch-tools-selftest
+15.26 isoline_differential_test.spec-seeds.2
 14.55 spec.interpreter.switch.wasm3.core.f32
 14.54 spec.compiled-guard.capped.deterministic.wasm3.core.f32
 14.54 spec.compiled.deterministic.wasm3.core.f32
@@ -179,17 +199,3 @@
 1.05 spec.wasm3.core.memory64.memory_grow64
 1.04 spec.wasm3.core.skip-stack-guard-page
 1.02 isoline_component_text_fuzzer.replay
-# Estimated, not measured: spec-seeds split into 12 parts of (binary, shift) runs on 2026-12-03, the old four
-# parts' total shared out as the new parts share it under ASan locally.
-57.62 isoline_differential_test.spec-seeds.4
-56.74 isoline_differential_test.spec-seeds.11
-55.12 isoline_differential_test.spec-seeds.6
-52.48 isoline_differential_test.spec-seeds.8
-51.28 isoline_differential_test.spec-seeds.10
-49.63 isoline_differential_test.spec-seeds.9
-47.78 isoline_differential_test.spec-seeds.5
-46.34 isoline_differential_test.spec-seeds.7
-21.56 isoline_differential_test.spec-seeds.0
-19.37 isoline_differential_test.spec-seeds.3
-17.02 isoline_differential_test.spec-seeds.1
-15.26 isoline_differential_test.spec-seeds.2

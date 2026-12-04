@@ -3,14 +3,12 @@
 # ratios matter. Entries under a second are left out and cost the script's default, as a new one does.
 467.96 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows
 410.30 isoline_test.CompileCancellation.stopsAllocationAtEveryQuestion
-299.00 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2
 261.96 isoline_fuzz_test
 224.34 isoline_differential_test.spec-seeds.1
 207.24 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink
 195.58 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 184.66 isoline_hostile.hostileShapesStayWithinTheBudget.switch_loops
 174.97 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.switch_loops
-169.36 isoline_benchmark_javascript_test
 151.32 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.switch_loops
 150.00 isoline_hostile.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 129.54 isoline_differential_test.spec-seeds.0
@@ -35,6 +33,10 @@
 79.91 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.2
 79.52 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.4
 78.66 isoline_differential_test.spec-compiled.1
+74.75 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.0
+74.75 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.1
+74.75 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.2
+74.75 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.3
 72.66 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.memory_access
 72.06 isoline_differential_test.spec-seeds.2
 68.96 isoline_text_memory_test
@@ -55,6 +57,10 @@
 44.78 isoline_text_linear_time_test
 42.73 isoline_text_test
 42.71 isoline_differential_test.spec-compiled.3
+42.34 isoline_benchmark_javascript_test.0
+42.34 isoline_benchmark_javascript_test.1
+42.34 isoline_benchmark_javascript_test.2
+42.34 isoline_benchmark_javascript_test.3
 41.13 isoline_component_memory_test
 40.84 isoline_test.Arm64Target.stopsEncodingAtEveryQuestion
 39.63 isoline_differential_test.spec-compiled.2
