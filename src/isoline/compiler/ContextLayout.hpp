@@ -70,6 +70,9 @@ struct ExecutionState
     uint64_t stepsLeft = 0;       ///< The steps the lease left (runtime::Lease::steps).
     uint64_t stackValuesLeft = 0; ///< The stack values the lease left (runtime::Lease::stackValues).
     uint32_t callDepthLeft = 0;   ///< The calls that may still nest, across every invocation in progress.
+    /// Padding, named so that nothing is laid here: arm64's frame charge stores the stack values and the
+    /// call depth as one pair of words (arm64::FrameCountPair), these four bytes with them.
+    uint32_t callDepthPadding = 0;
     std::uintptr_t nativeStackLimit = 0;             ///< The lowest stack address a prologue may reach.
     std::uintptr_t entryStackPointer = 0;            ///< The stack pointer the trap exit restores.
     void const* const* stubs = nullptr;              ///< The runtime stubs' entries, by their table's row.
@@ -97,6 +100,11 @@ struct ExecutionState
     /// validation admits under enforced CET (it admits a target found on the shadow stack, and pops past it).
     std::uintptr_t faultResume = 0;
 };
+
+static_assert(offsetof(ExecutionState, callDepthPadding) == offsetof(ExecutionState, callDepthLeft) + 4
+                  && offsetof(ExecutionState, nativeStackLimit)
+                         == offsetof(ExecutionState, callDepthPadding) + 4,
+              "the call depth's padding must fill the word after it, which arm64's frame charge stores");
 
 /// One instance as generated code sees it, pointed at by a pinned register (r14 on x86-64) and by its
 /// functions' dispatch rows. Every pointer leads into the store's own records, so every grow path and
@@ -221,6 +229,7 @@ enum class ExecutionStateField : uint8_t
     StepsLeft,
     StackValuesLeft,
     CallDepthLeft,
+    CallDepthPadding,
     NativeStackLimit,
     EntryStackPointer,
     Stubs,
@@ -364,6 +373,11 @@ inline constexpr auto ExecutionStateLayout = std::to_array<ContextLayoutRow<Exec
       .offset = offsetof(ExecutionState, callDepthLeft),
       .size = sizeof(decltype(ExecutionState::callDepthLeft)),
       .alignment = alignof(decltype(ExecutionState::callDepthLeft)) },
+    { .field = ExecutionStateField::CallDepthPadding,
+      .name = "callDepthPadding",
+      .offset = offsetof(ExecutionState, callDepthPadding),
+      .size = sizeof(decltype(ExecutionState::callDepthPadding)),
+      .alignment = alignof(decltype(ExecutionState::callDepthPadding)) },
     { .field = ExecutionStateField::NativeStackLimit,
       .name = "nativeStackLimit",
       .offset = offsetof(ExecutionState, nativeStackLimit),

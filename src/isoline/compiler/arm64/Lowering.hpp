@@ -221,8 +221,9 @@ void transferSlot(IAssembler& assembler,
 inline constexpr auto EntryCountdown = GeneralRegister::X15;
 
 /// The frame counts as one pair of words of the execution state, which one ldp loads and one stp stores:
-/// the stack values left, then the call depth left with the four bytes of padding after it (written back
-/// as they were read, or as zero by a 32-bit operation on the depth: padding either way).
+/// the stack values left, then the call depth left with the four bytes of padding after it
+/// (ExecutionState::callDepthPadding, written back as they were read, or as zero by a 32-bit operation on the
+/// depth: padding either way, and no field, which ContextLayout.hpp asserts).
 inline constexpr auto FrameCountPair =
     std::to_array({ ExecutionStateField::StackValuesLeft, ExecutionStateField::CallDepthLeft });
 
@@ -230,7 +231,9 @@ static_assert(layoutOf(FrameCountPair[1]).offset == layoutOf(FrameCountPair[0]).
                   && layoutOf(FrameCountPair[0]).size == 8 && layoutOf(FrameCountPair[1]).size == 4
                   && layoutOf(ExecutionStateField::NativeStackLimit).offset
                          == layoutOf(FrameCountPair[1]).offset + 8
-                  && layoutOf(FrameCountPair[0]).offset % 8 == 0,
+                  && layoutOf(FrameCountPair[0]).offset % 8 == 0
+                  && layoutOf(ExecutionStateField::CallDepthPadding).offset
+                         == layoutOf(FrameCountPair[1]).offset + 4,
               "the stack values and the call depth must be adjacent words, padding after the depth");
 
 /// The position of @p field in FrameCountPair (Require: one of it).
