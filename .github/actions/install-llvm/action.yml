@@ -5,9 +5,11 @@ description: >
   against its SHA-256 before it runs. The apt repository it adds is trusted through apt.llvm.org's signing
   key, which is fetched and checked against its pinned fingerprint first and installed where llvm.sh looks
   for it, so llvm.sh never fetches a key of its own.
-  Every download and the install itself are tried up to three times, each attempt bounded by `timeout`:
-  apt.llvm.org has hung a job's install for an hour and more (2026-12-04), where a normal one takes 30 to 53
-  seconds. A caller bounds the whole step too (timeout-minutes: 8, the three attempts and their backoff).
+  Each download is tried up to three times and the install twice, each attempt bounded by `timeout`, which
+  runs under sudo so that it can kill a hung apt or dpkg and free their locks: apt.llvm.org has hung a job's
+  install for an hour and more (2026-12-04), where a normal one takes 30 to 53 seconds. The worst case, every
+  attempt cut off, is about 7.8 minutes, within the step's bound every caller sets (timeout-minutes: 8):
+  2 × 75 s of downloads, 2 × (100 + 40) s of installs, 10 s of backoff and 25 s of dpkg's recovery.
 inputs:
   version:
     description: The LLVM major version.
@@ -28,9 +30,9 @@ runs:
         LLVM_SH_SHA256: da89c676166fd38eebc669b6355c7da27eb3971437059580e86161256d603dc5
       run: |
         for attempt in 1 2 3; do
-          timeout 60 wget -q -O "$RUNNER_TEMP/llvm.sh" "$LLVM_SH_URL" && break
+          timeout 20 wget -q -O "$RUNNER_TEMP/llvm.sh" "$LLVM_SH_URL" && break
           if [ "$attempt" -eq 3 ]; then echo "::error::$LLVM_SH_URL: three attempts failed"; exit 1; fi
-          echo "::warning::fetching llvm.sh failed (attempt $attempt of 3); retrying"; sleep $((attempt * 10))
+          echo "::warning::fetching llvm.sh failed (attempt $attempt of 3); retrying"; sleep $((attempt * 5))
         done
         echo "$LLVM_SH_SHA256  $RUNNER_TEMP/llvm.sh" | sha256sum --check --strict -
     - name: Fetch and verify apt.llvm.org's signing key
@@ -43,9 +45,9 @@ runs:
         LLVM_KEY_PATH: /etc/apt/trusted.gpg.d/apt.llvm.org.asc
       run: |
         for attempt in 1 2 3; do
-          timeout 60 wget -q -O "$RUNNER_TEMP/apt.llvm.org.asc" "$LLVM_KEY_URL" && break
+          timeout 20 wget -q -O "$RUNNER_TEMP/apt.llvm.org.asc" "$LLVM_KEY_URL" && break
           if [ "$attempt" -eq 3 ]; then echo "::error::$LLVM_KEY_URL: three attempts failed"; exit 1; fi
-          echo "::warning::fetching the signing key failed (attempt $attempt of 3); retrying"; sleep $((attempt * 10))
+          echo "::warning::fetching the signing key failed (attempt $attempt of 3); retrying"; sleep $((attempt * 5))
         done
         fingerprints=$(gpg --show-keys --with-colons "$RUNNER_TEMP/apt.llvm.org.asc" \
           | awk -F: '$1 == "pub" { primary = 1; next } $1 == "fpr" && primary { print $10; primary = 0 }')
@@ -59,17 +61,22 @@ runs:
       env:
         LLVM_VERSION: ${{ inputs.version }}
         PACKAGES: ${{ inputs.packages }}
-      # Each attempt is bounded at 120 seconds, about twice the slowest normal install, and an attempt cut off
-      # mid-install leaves dpkg to finish configuring what it unpacked before the next one starts.
+      # llvm.sh is bounded at 90 seconds, about twice the slowest normal install, and the further packages at
+      # 30; every apt-get, llvm.sh's own included, waits at most 60 seconds for dpkg's lock (apt.conf.d) rather
+      # than failing at once beside the runner's own apt. An attempt cut off mid-install leaves dpkg to finish
+      # configuring what it unpacked before the next one starts.
       run: |
+        echo 'DPkg::Lock::Timeout "60";' | sudo tee /etc/apt/apt.conf.d/90isoline-lock-timeout >/dev/null
         installLlvm() {
-          timeout --kill-after=10 120 sudo bash "$RUNNER_TEMP/llvm.sh" "$LLVM_VERSION" || return
-          if [ -n "$PACKAGES" ]; then timeout --kill-after=10 120 sudo apt-get install -qy $PACKAGES; fi
+          sudo timeout --kill-after=10 90 bash "$RUNNER_TEMP/llvm.sh" "$LLVM_VERSION" || return
+          if [ -n "$PACKAGES" ]; then
+            sudo timeout --kill-after=10 30 apt-get install -qy -o DPkg::Lock::Timeout=60 $PACKAGES
+          fi
         }
-        for attempt in 1 2 3; do
+        for attempt in 1 2; do
           installLlvm && break
-          if [ "$attempt" -eq 3 ]; then echo "::error::installing LLVM $LLVM_VERSION: three attempts failed"; exit 1; fi
-          echo "::warning::installing LLVM $LLVM_VERSION failed (attempt $attempt of 3); retrying"
-          sleep $((attempt * 10))
-          sudo dpkg --configure -a || true
+          if [ "$attempt" -eq 2 ]; then echo "::error::installing LLVM $LLVM_VERSION: two attempts failed"; exit 1; fi
+          echo "::warning::installing LLVM $LLVM_VERSION failed (attempt $attempt of 2); retrying"
+          sleep 10
+          sudo timeout --kill-after=5 20 dpkg --configure -a || true
         done

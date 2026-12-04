@@ -1009,11 +1009,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install LLVM ${{ env.LLVM_VERSION }}, Ninja and Valgrind
-        run: |
-          wget -q https://apt.llvm.org/llvm.sh
-          chmod +x llvm.sh
-          sudo ./llvm.sh "$LLVM_VERSION"
-          sudo apt-get install -qy ninja-build valgrind
+        uses: ./.github/actions/install-llvm
+        timeout-minutes: 8
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: ninja-build valgrind
       - name: Configure
         # clang-tidy runs in the ASan job already.
         run: >
@@ -1064,9 +1064,12 @@ jobs:
       # EMULATION, NOT PROOF: the GCS row run on qemu's emulated Guarded Control Stack, so that the [gcs] cases
       # execute on every run although no hosted runner has FEAT_GCS. qemu-user (10.1 or later, -cpu max)
       # emulates GCS and the kernel's prctl, and glibc 2.41 or later turns it on for an unmarked binary under
-      # glibc.cpu.aarch64_gcs=3 (override, given to the guest alone with -E). That is neither the hardware's enforcement nor the kernel's, which
-      # only the step above proves; it catches a sequence that does not balance the stack. Fedora's container
-      # supplies both versions; the binaries are this job's.
+      # glibc.cpu.aarch64_gcs=3 (override, given to the guest alone with -E). That is neither the hardware's
+      # enforcement nor the kernel's, which only the step above proves; it catches a sequence that does not
+      # balance the stack. Fedora's container supplies both versions, and GCC 16's libgcc_s, whose unwinder
+      # pops the guarded control stack, so that Catch2's exceptions survive GCS (docs/platform.md, GCS): beside
+      # the [gcs] cases, the arm64 cases that execute compiled code, enter it through the trampoline and fault
+      # in its memory run under it too. The binaries are this job's.
       - name: GCS cases under qemu's emulated GCS (emulation, not proof)
         run: |
           docker run --rm -v "$PWD:$PWD" -w "$PWD" -e QEMU_CPU=max fedora:44 sh -ec '
@@ -1074,7 +1077,8 @@ jobs:
             qemu-aarch64-static --version | head -n 1
             gcs="-E GLIBC_TUNABLES=glibc.cpu.aarch64_gcs=3"
             qemu-aarch64-static $gcs out/clang-release/tests/isoline_shadow_stack_enforcement enforced
-            qemu-aarch64-static $gcs out/clang-release/src/isoline/isoline_test "[gcs]"'
+            qemu-aarch64-static $gcs out/clang-release/src/isoline/isoline_test \
+              "[gcs],Arm64Executed*,Arm64Trampoline*,Arm64Memory*"'
 
   # FreeBSD, x86-64 and arm64, in a VM: what no hosted runner is. The native fault contexts and the fault-code
   # rows, the platform code memory (W^X sealing by its row, the instruction cache), the CPU feature probe
