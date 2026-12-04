@@ -45,22 +45,22 @@ set(ISOLINE_EXPECT_LANGUAGE_FEATURES "" CACHE STRING
     "Fail the configure unless every C++26 language feature takes this path: empty (any), native or fallback")
 set_property(CACHE ISOLINE_EXPECT_LANGUAGE_FEATURES PROPERTY STRINGS "" native fallback)
 
-option(ISOLINE_FUZZING
-       "Build the libFuzzer targets of tests/fuzz, and instrument Isoline's own targets for them (Clang)" OFF)
+isoline_option(ISOLINE_FUZZING
+               "Build the libFuzzer targets of tests/fuzz, and instrument Isoline's own targets for them (Clang)" OFF)
 if(ISOLINE_FUZZING AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     message(FATAL_ERROR "ISOLINE_FUZZING needs Clang: libFuzzer is part of its compiler runtime.")
 endif()
 
 # The benchmark runners (benchmarks/CMakeLists.txt): built in the trees scripts/benchmark.py configures with its
 # flag table, never by default. Their WAMR runners download WAMR's pinned source.
-option(ISOLINE_BENCHMARKS
-       "Build the benchmark runners of benchmarks/ (isoline-benchmark and the WAMR runners, which download WAMR)" OFF)
+isoline_option(ISOLINE_BENCHMARKS
+               "Build the benchmark runners of benchmarks/ (isoline-benchmark and the WAMR runners, which download WAMR)" OFF)
 
 # Windows' hardened build (the windows-cfg-cet CI job): every target compiled and linked with Control Flow Guard,
 # so the process enforces it and each indirect call is checked. The probes that need enforcement
 # (tests/faults: ControlFlowGuard.*) are registered only here, where they must find it (probe first, then
 # require). The same job links CET-compatible too (ISOLINE_SHADOW_STACK, below).
-option(ISOLINE_CONTROL_FLOW_GUARD "Compile and link every target with /guard:cf (MSVC, clang-cl)" OFF)
+isoline_option(ISOLINE_CONTROL_FLOW_GUARD "Compile and link every target with /guard:cf (MSVC, clang-cl)" OFF)
 if(ISOLINE_CONTROL_FLOW_GUARD)
     if(NOT MSVC)
         message(FATAL_ERROR "ISOLINE_CONTROL_FLOW_GUARD needs MSVC or clang-cl: it is Windows' Control Flow Guard.")
@@ -119,9 +119,9 @@ endif()
 # ships crti.o and crtn.o without the CET note, so the gcc:15.2.0 image does), marking is off, said so here and
 # by install-control-flow-marked's skip ("unmarked by toolchain"): the package never claims a mark the toolchain
 # cannot deliver.
-option(ISOLINE_CONTROL_FLOW_MARKING
-       "Mark every object for its architecture's control-flow protection on Linux where the toolchain delivers it"
-       ON)
+isoline_option(ISOLINE_CONTROL_FLOW_MARKING
+               "Mark every object for its architecture's control-flow protection on Linux where the toolchain delivers it"
+               ON)
 # The system by the compiler's own macro, as the platform row reads it (src/isoline/CMakeLists.txt), never by
 # CMAKE_SYSTEM_NAME; and the arm64 check src/isoline's row makes too, by the same cached name.
 check_cxx_symbol_exists(__aarch64__ "" ISOLINE_TARGET_ARM64_GNU)
@@ -187,7 +187,7 @@ endif()
 # and its [shadow-stack] cases fail rather than skip on a runner that could enforce but did not
 # (ISOLINE_TEST_REQUESTS_SHADOW_STACKS, execution/testing/ShadowStacks.hpp). x86-64 only: CET is Intel's (arm64's
 # Guarded Control Stack is probed by the arm64 job's GCS step, docs/platform.md, and needs no flag here yet).
-option(ISOLINE_SHADOW_STACK "Compile and link every target shadow-stack compatible (-fcf-protection=full, /CETCOMPAT)" OFF)
+isoline_option(ISOLINE_SHADOW_STACK "Compile and link every target shadow-stack compatible (-fcf-protection=full, /CETCOMPAT)" OFF)
 set(isolineTestRequestsShadowStacks 0)
 if(ISOLINE_SHADOW_STACK)
     if(ISOLINE_SANITIZE)
