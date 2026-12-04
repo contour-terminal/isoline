@@ -20,6 +20,7 @@ whichever shard is lightest.
           log when the suite has grown or a shard's time has drifted from its prediction.
 
 Usage: python3 -I scripts/ctest-shards.py shard --tests <tests.json> --times <times.txt> --shard K --shards N
+                                          [--lane quick]
        python3 -I scripts/ctest-shards.py times --build <build> <ctest.log>... > scripts/<build>-test-times.txt
 """
 
@@ -45,6 +46,23 @@ RESULT_LINE = re.compile(r"\d+/\d+ Test +#\d+: (\S+) .*?([0-9]+(?:\.[0-9]+)?) se
 # macos-clang the macOS job's on Apple silicon.
 BUILDS = ("coverage", "asan", "asan-arm64", "tsan", "gcc-debug", "gcc-modules", "gcc-cxx26", "gcc-cxx26-modules",
           "msvc-x64", "msvc-arm64", "macos-clang")
+
+# The quick lane's selection (`shard --lane quick`, the pull-request lane, docs/ci.md): the full lane (nightly,
+# and a pull request labelled ci:full) runs every entry; the quick lane leaves out what costs much and rarely
+# fails on a change that the rest passes. Two rules, both data:
+#  - QUICK_SKIP_EXECUTABLES: the executables, the part of an entry's name before its first dot, whose entries are
+#    stress, differential, fuzz, benchmark, timing and memory-cap runs: in run 47235346180 (2026-12-04) they
+#    were 259 of the 347 minutes the ASan suite took serially on x86-64.
+#  - QUICK_MAX_SECONDS: any other entry the build's table measured above this; the 19 such ASan entries were
+#    54 more minutes.
+# What remains took 34 minutes under ASan, 19 under GCC debug, 25 under MSVC and 31 under Apple Clang.
+# Entries sharing a fixture stay together: a group with one left-out member is left out whole, since ctest
+# would run the member's fixture setups anyway.
+QUICK_SKIP_EXECUTABLES = re.compile(
+    r"^isoline_(hostile|differential_test|fuzz_test|benchmark|component_benchmark|timing)|memory")
+QUICK_MAX_SECONDS = 90.0
+
+LANES = ("full", "quick")
 
 TIMES_HEADER = """\
 # The seconds each ctest entry took under the {build} build, measured by CI (scripts/ctest-shards.py times
@@ -126,6 +144,24 @@ def partition(names, times, shards, groups=()):
     return [(load[shard], [name for name in names if owner[name] == shard]) for shard in range(shards)]
 
 
+def isQuickSkipped(name, times):
+    """Whether the quick lane leaves out the entry @p name: by its executable, or by its measured cost."""
+    executable = name.split(".", 1)[0]
+    return QUICK_SKIP_EXECUTABLES.search(executable) is not None or times.get(name, 0.0) > QUICK_MAX_SECONDS
+
+
+def quickSelection(names, times, groups=()):
+    """The quick lane's share of @p names: those isQuickSkipped() keeps, a fixture group of @p groups kept or left
+    out whole. Returns (kept, left out), each a list in the order the names were given."""
+    selected = set(names)
+    leftOut = {name for name in names if isQuickSkipped(name, times)}
+    for group in groups:
+        members = [name for name in group if name in selected]
+        if any(name in leftOut for name in members):
+            leftOut.update(members)
+    return [name for name in names if name not in leftOut], [name for name in names if name in leftOut]
+
+
 def measuredTimes(logs):
     """{name: seconds} of every finished entry in the given ctest logs; a later log's entry wins."""
     times = {}
@@ -151,6 +187,8 @@ def main(argv=None):
     shard.add_argument("--times", required=True, help="the measured seconds (scripts/<build>-test-times.txt)")
     shard.add_argument("--shard", type=int, required=True, help="which shard, from 1")
     shard.add_argument("--shards", type=int, required=True, help="how many shards")
+    shard.add_argument("--lane", choices=LANES, default="full",
+                       help="full: every entry the preset selects; quick: the pull-request lane's share of them")
     times = commands.add_parser("times", help="print the table of measured seconds from ctest logs")
     times.add_argument("--build", required=True, choices=BUILDS, help="the build the logs ran")
     times.add_argument("logs", nargs="+", help="ctest logs")
@@ -171,7 +209,15 @@ def main(argv=None):
     if not names:
         raise SystemExit("the preset selects no tests")
     table = parseTimes(pathlib.Path(args.times).read_text(encoding="utf-8"))
-    shards = partition(names, table, args.shards, fixtureGroups(showOnly))
+    groups = fixtureGroups(showOnly)
+    if args.lane == "quick":
+        names, leftOut = quickSelection(names, table, groups)
+        print(f"quick lane: {len(leftOut)} tests left out, "
+              f"{sum(table.get(name, DEFAULT_SECONDS) for name in leftOut) / 60:.1f} min measured "
+              f"(the full lane runs them)", file=sys.stderr)
+        if not names:
+            raise SystemExit("the quick lane selects no tests")
+    shards = partition(names, table, args.shards, groups)
     unknown = sum(1 for name in names if name not in table)
     for number, (seconds, members) in enumerate(shards, 1):
         print(f"shard {number}/{args.shards}: {len(members)} tests, {seconds / 60:.1f} min measured",
