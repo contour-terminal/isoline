@@ -267,9 +267,10 @@ jobs:
           SHARD_TESTS: ${{ github.workspace }}/out/clang-tsan/shard-tests.txt
 
   # The debug build's suite took 68 minutes of tests serially after a 15-minute build (2026-12-02), and a slow
-  # runner took it past the 120-minute cap; so it runs as two shards by measured cost, as the ASan job does
-  # (scripts/gcc-debug-test-times.txt), about 34 minutes of tests each. The release build's suite runs whole: its
-  # row's one shard takes every entry.
+  # runner took it past the 120-minute cap under load (2026-12-03); so it runs as three shards by measured cost,
+  # as the ASan job does (scripts/gcc-debug-test-times.txt), about 23 minutes of tests each. The release build's
+  # suite runs whole: its row's one shard takes every entry. When a shard nears the cap, regenerate the table,
+  # then add a shard.
   linux-gcc:
     name: Linux GCC (${{ matrix.preset }}${{ matrix.shards > 1 && format(', shard {0}/{1}', matrix.shard, matrix.shards) || '' }})
     runs-on: ubuntu-24.04
@@ -278,13 +279,11 @@ jobs:
       fail-fast: false
       matrix:
         # Release too: its optimizer raises warnings, -Wmaybe-uninitialized among them, Debug does not.
-        preset: [gcc-debug, gcc-release]
-        shard: [1, 2]
-        exclude:
-          - { preset: gcc-release, shard: 2 }
         include:
-          - { preset: gcc-debug, shards: 2 }
-          - { preset: gcc-release, shards: 1 }
+          - { preset: gcc-debug, shard: 1, shards: 3 }
+          - { preset: gcc-debug, shard: 2, shards: 3 }
+          - { preset: gcc-debug, shard: 3, shards: 3 }
+          - { preset: gcc-release, shard: 1, shards: 1 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install GCC ${{ env.GCC_VERSION }} and Ninja
