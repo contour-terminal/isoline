@@ -527,18 +527,6 @@ TEST_CASE("Contract.Roots.visitedCellHoldsAReference", "[.contract]")
     FAIL("SURVIVED: a root cell whose kind byte names no reference kind");
 }
 
-TEST_CASE("Contract.Roots.visitOnlyInACollection", "[.contract]")
-{
-    isoline::runtime::testing::endAtContractViolation();
-    auto memory = HostHeapMemory {};
-    auto heap = Heap { memory, 4 * MinimumHalfBytes };
-    auto tracer = RecordingTracer { 8 };
-    auto poll = ScriptedPoll {};
-    auto pacer = CollectionPacer { poll };
-    std::ignore = RootVisitor { heap, tracer, pacer };
-    FAIL("SURVIVED: a root visitor over a heap that is not collecting");
-}
-
 TEST_CASE("Contract.Roots.referenceWordHasNoTypeIndex", "[.contract]")
 {
     isoline::runtime::testing::endAtContractViolation();

@@ -304,6 +304,9 @@ reference/Simd.cpp | bitsOf | 1 | a throwing interface
 reference/Simd.cpp | laneEvaluatorOf | 1 | a throwing interface
 runtime/ConstantExpression.cpp | bitsOf | 2 | a throwing interface
 runtime/ConstantExpression.cpp | applyArithmetic | 1 | a throwing interface
+runtime/ConstantExpression.cpp | popOperands | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+runtime/ConstantExpression.cpp | popI32 | 1 | a throwing interface
+runtime/ConstantExpression.cpp | applyGarbageCollection | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/ConstantExpression.cpp | evaluateConstantExpression | 2 | a throwing interface
 runtime/Instantiate.cpp | Instantiation::Instantiation | 1 | calls a function that may throw
 runtime/Instantiate.cpp | Instantiation::internTypes | 2 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -325,6 +328,9 @@ runtime/Store.cpp | Store::addMemory | 3 | allocates (std::bad_alloc reaches the
 runtime/Store.cpp | Store::addTag | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addException | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::collectWith | 1 | calls a function that may throw
+runtime/Store.cpp | Store::reserveObject | 1 | calls a function that may throw
+runtime/Store.cpp | Store::allocateStruct | 2 | calls a function that may throw
+runtime/Store.cpp | Store::allocateArray | 6 | calls a function that may throw
 runtime/Store.cpp | Store::addModuleInstance | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::bindForwarder | 1 | calls a function that may throw
 runtime/Store.cpp | Store::exception | 1 | a throwing interface
