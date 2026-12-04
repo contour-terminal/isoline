@@ -89,7 +89,8 @@ namespace detail
                      catches,
                      landingPads,
                      stackMaps,
-                     stackMapSlots] = code;
+                     stackMapSlots,
+                     wideValues] = code;
         hashWord(codeHasher, bytes.size());
         codeHasher.update(bytes);
         hashWords(metadataHasher, functionOffsets);
@@ -139,6 +140,10 @@ namespace detail
         hashWord(metadataHasher, unwindTableOffset);
         hashWord(metadataHasher, unwindTableBytes);
         hashWord(metadataHasher, std::to_underlying(branchTargets));
+        // Hashed only when set, ahead of the early return below: a scalar module's digests stay P5's, so its
+        // goldens do too.
+        if (wideValues == machine::WideValues::Yes)
+            hashWord(metadataHasher, std::to_underlying(wideValues));
         // Exception handling's records and the frames' spill ranges (P5b D15, D16) follow only where the code
         // has any, so that code without them keeps the digest it had before they existed (the goldens).
         auto const hasSpillRange = std::ranges::any_of(frames, [](FrameDescription const& frame) {

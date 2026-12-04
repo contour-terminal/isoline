@@ -152,6 +152,9 @@ inline constexpr auto ErrorCodeRows = std::to_array<ErrorCodeRow>({
     { .code = ISOLINE_ERROR_OBSERVER_POLLS_MISSING,
       .name = "observer_polls_missing",
       .family = DetailFamily::None },
+    { .code = ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED,
+      .name = "native_grant_below_required",
+      .family = DetailFamily::None },
 });
 
 static_assert(
@@ -660,6 +663,18 @@ struct ErrorRow<runtime::AllocationFailure>
                  .message =
                      std::format("the {} could not be allocated: {}", kind, runtime::describe(error.reason)),
                  .extra = error.reason };
+    }
+};
+
+template <>
+struct ErrorRow<runtime::NativeGrantBelowRequired>
+{
+    static auto report(runtime::NativeGrantBelowRequired const& error) -> ErrorReport
+    {
+        return { .code = ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED,
+                 .message = std::format("the module needs a native stack grant of {} bytes, not {}",
+                                        error.required,
+                                        error.granted) };
     }
 };
 

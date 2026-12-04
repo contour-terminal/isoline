@@ -134,7 +134,7 @@ std::expected<std::unique_ptr<CompiledExecutor>, ExecutorError> CompiledExecutor
     if (!rule)
         return std::unexpected { ExecutorError::NoBackendForHost }; // uncovered(no-backend-on-this-host)
     if (config.mode == runtime::ExecutionMode::Deterministic
-        && config.nativeStackBytes < requiredNativeStack(*rule, limits))
+        && config.nativeStackBytes < requiredNativeStack(*rule, limits, compiler::machine::WideValues::No))
         return std::unexpected { ExecutorError::GrantBelowRequired };
     if (!stackBounds.lowestUsableAddress())
         return std::unexpected { ExecutorError::StackBoundsUnavailable };
@@ -162,6 +162,25 @@ CompiledExecutor::StoreBinding& CompiledExecutor::bindingOf(runtime::Store& stor
     // The layout its guard-page code relies on is the one the store's memories provide.
     Require(store.guardPageLayout() == _config.guardPageLayout);
     return *_binding;
+}
+
+std::expected<void, runtime::InstantiationError> CompiledExecutor::admitModule(
+    runtime::Store const& store, runtime::ModuleCode const* code) const
+{
+    // runtime::instantiate() checked the code's engine: the compiled engine's code is CompiledModuleCode.
+    Require(code != nullptr && code->engine() == runtime::ExecutionEngine::Compiled);
+    auto const* const compiled = static_cast<CompiledModuleCode const*>(code);
+    if (_config.mode != runtime::ExecutionMode::Deterministic
+        || compiled->compiled().wideValues == compiler::machine::WideValues::No)
+        return {};
+    // create() found the host's rule, and checked the narrow rate.
+    auto const rule = hostFrameRule();
+    Require(rule.has_value());
+    auto const required = requiredNativeStack(*rule, store.limits(), compiler::machine::WideValues::Yes);
+    if (_config.nativeStackBytes < required)
+        return std::unexpected { runtime::InstantiationError { runtime::NativeGrantBelowRequired {
+            .required = required, .granted = _config.nativeStackBytes } } };
+    return {};
 }
 
 void CompiledExecutor::prepareInstance(runtime::Store& store, uint32_t moduleInstance) noexcept

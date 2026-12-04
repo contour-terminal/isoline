@@ -101,8 +101,11 @@ enum isoline_error_code_enum
     /** A module whose code lacks the observer-only poll sites it has, instantiated in a store with a poll
         observer. */
     ISOLINE_ERROR_OBSERVER_POLLS_MISSING = 32,
+    /** A Deterministic engine's native stack grant below what a module's code needs: a module that involves
+     * a v128 takes the wide frame rate. Nothing was added to the store. */
+    ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED = 33,
     /** The highest code. */
-    ISOLINE_ERROR_LAST = ISOLINE_ERROR_OBSERVER_POLLS_MISSING
+    ISOLINE_ERROR_LAST = ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED
 };
 
 /**

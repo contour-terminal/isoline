@@ -108,6 +108,7 @@ target_sources(isoline_core
             machine/ShadowStackSamples.hpp
             machine/Target.hpp
             machine/TargetTable.hpp
+            machine/WideValues.hpp
             optimization/FoldingTable.hpp
             optimization/PassTable.hpp
             optimization/Rewrite.hpp

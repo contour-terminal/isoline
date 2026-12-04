@@ -315,8 +315,8 @@ namespace
                   auto const rule = execution::hostFrameRule();
                   return compiler::compiledFeatures().includes(config.features)
                          && (config.mode != runtime::ExecutionMode::Deterministic || !rule
-                             || config.nativeStackBytes
-                                    >= execution::requiredNativeStack(*rule, config.store));
+                             || config.nativeStackBytes >= execution::requiredNativeStack(
+                                    *rule, config.store, compiler::machine::WideValues::No));
               },
           .code = &compiledCode,
           .executor = [](ExecutorRequest const& request) -> ExecutorOutcome {

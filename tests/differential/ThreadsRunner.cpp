@@ -67,7 +67,8 @@ namespace
             engineConfig.observerPolls = compiler::ObserverPolls::Emitted;
         if (auto const rule = execution::hostFrameRule();
             rule && config.mode == runtime::ExecutionMode::Deterministic)
-            engineConfig.nativeStackBytes = execution::requiredNativeStack(*rule, runtime::StoreLimits {});
+            engineConfig.nativeStackBytes = execution::requiredNativeStack(
+                *rule, runtime::StoreLimits {}, compiler::machine::WideValues::No);
         return engineConfig;
     }
 

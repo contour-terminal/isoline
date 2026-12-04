@@ -114,6 +114,7 @@ namespace
         .landingPads = { 28 },
         .stackMaps = { { .codeOffset = 24, .firstSlot = 0, .slotCount = 1, .opaqueCount = 1'000 } },
         .stackMapSlots = { -32 },
+        .wideValues = isoline::compiler::machine::WideValues::Yes,
     };
 }
 
@@ -456,6 +457,8 @@ TEST_CASE("Payload.refusesBadEnumerators")
     constexpr auto TargetsPast = uint8_t { TargetsLast + 1 };
     constexpr auto SiteKindPast = uint8_t { SiteKindLast + 1 };
     constexpr auto CatchKindPast = uint8_t { CatchKindLast + 1 };
+    constexpr auto WideLast = std::to_underlying(isoline::compiler::machine::LastWideValues);
+    constexpr auto WidePast = uint8_t { WideLast + 1 };
 
     // A fault site: codeOffset, memory, trap, location kind, register, displacement.
     CHECK(
@@ -488,6 +491,10 @@ TEST_CASE("Payload.refusesBadEnumerators")
 
     CHECK(decoded(sampleWith(SectionId::BranchTargets, Bytes { std::byte { TargetsLast } })).has_value());
     CHECK(refusalOf(sampleWith(SectionId::BranchTargets, Bytes { std::byte { TargetsPast } }))
+          == PayloadError::BadEnumerator);
+
+    CHECK(decoded(sampleWith(SectionId::WideValues, Bytes { std::byte { WideLast } })).has_value());
+    CHECK(refusalOf(sampleWith(SectionId::WideValues, Bytes { std::byte { WidePast } }))
           == PayloadError::BadEnumerator);
 }
 

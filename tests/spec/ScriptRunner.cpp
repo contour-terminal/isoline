@@ -1129,9 +1129,13 @@ namespace
         [[nodiscard]] CodeResult codeOf(CoreDefinition const& definition,
                                         compiler::CompileCancellation const& cancellation)
         {
+            // The compiled engine compiles only within the features it compiles (Compiler's precondition),
+            // and the run's wider features defer per module, by use, below.
+            auto identity = _config.identity();
+            if (_context.options.engine.row->engine == runtime::ExecutionEngine::Compiled)
+                identity.features = compiler::compiledFeatures();
             auto const direct = [&] {
-                return _context.options.engine.row
-                    ->code(*definition.module, _config, _config.identity(), cancellation)
+                return _context.options.engine.row->code(*definition.module, _config, identity, cancellation)
                     .transform_error([](api::LoadError error) { return CodeError { std::move(error) }; });
             };
             auto* const route = _context.options.objectRoute;
@@ -1209,6 +1213,14 @@ namespace
                 {
                     return Failure { .stage = Stage::Instantiate,
                                      .message = std::string { runtime::specMessage(failure) } };
+                }
+                Failure operator()(runtime::NativeGrantBelowRequired const& grant) const
+                {
+                    return Failure { .stage = Stage::Instantiate,
+                                     .message = std::format("native stack grant of {} bytes below the {} "
+                                                            "the module needs",
+                                                            grant.granted,
+                                                            grant.required) };
                 }
                 Failure operator()(runtime::Trap const& trap) const
                 {
@@ -2105,7 +2117,8 @@ isoline::api::EngineConfig engineConfigOf(FeatureSet const& features,
         config.codeMemory = execution::testing::sharedSystemCodeMemory();
     if (auto const rule = execution::hostFrameRule();
         rule && engine.mode == runtime::ExecutionMode::Deterministic)
-        config.nativeStackBytes = execution::requiredNativeStack(*rule, runtime::StoreLimits {});
+        config.nativeStackBytes =
+            execution::requiredNativeStack(*rule, runtime::StoreLimits {}, compiler::machine::WideValues::No);
     if (engine.guardPages)
         config.guardPages = isoline::api::GuardPageMode { .layout = layoutOf(*engine.guardPages),
                                                           .faultHandler = std::move(faultHandler) };

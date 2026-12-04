@@ -153,7 +153,9 @@ struct EngineConfig
     /// default. In Deterministic mode it must cover execution::requiredNativeStack() of the store's
     /// limits (checked for EngineConfig::store at the engine's construction, and for a store's own limits
     /// by Store::create()), so that a store's static limits always fire before the native one, and the
-    /// invoking thread must have as much stack left. The interpreters ignore it.
+    /// invoking thread must have as much stack left. Those checks take the narrow rate (WideValues::No); a
+    /// module whose code involves a v128 needs the wide figure, and Store::instantiate() refuses it with
+    /// NativeGrantBelowRequired when the grant falls short. The interpreters ignore it.
     uint64_t nativeStackBytes = uint64_t { 1 } << 20;
 
     /// What the compiled engine tells a profiler of each module's code once sealed (execution/Profiler.hpp):

@@ -201,6 +201,7 @@ allocation), every enumerator is range-checked, and there is no recursion.
 | 19 | LandingPads |
 | 20 | StackMaps |
 | 21 | StackMapSlots |
+| 22 | WideValues |
 <!-- /generated:payload-sections -->
 
 Each section is one member (or a pair of members) of the compiler's `CompiledCode`, named as the section is;

@@ -341,6 +341,7 @@ inline constexpr auto WasmInternalConvention = machine::ConventionRow {
     .integerResults = SystemVIntegerResults,
     .floatResults = SystemVFloatResults,
     .calleeSaved = SystemVCalleeSaved,
+    .preservedWidth = machine::PreservedWidth::None,
     .slots = machine::ArgumentSlots::Independent,
     .shadowSpaceBytes = 0,
     .stackSlotBytes = 8,
@@ -360,6 +361,7 @@ inline constexpr auto SystemVConvention = machine::ConventionRow {
     .integerResults = SystemVIntegerResults,
     .floatResults = SystemVFloatResults,
     .calleeSaved = SystemVCalleeSaved,
+    .preservedWidth = machine::PreservedWidth::None,
     .slots = machine::ArgumentSlots::Independent,
     .shadowSpaceBytes = 0,
     .stackSlotBytes = 8,
@@ -399,6 +401,7 @@ inline constexpr auto Windows64Convention = machine::ConventionRow {
         physical(Xmm::Xmm14),
         physical(Xmm::Xmm15),
     }),
+    .preservedWidth = machine::PreservedWidth::Full,
     .slots = machine::ArgumentSlots::Shared,
     .shadowSpaceBytes = 32,
     .stackSlotBytes = 8,
@@ -430,6 +433,7 @@ inline constexpr auto SafepointConvention = machine::ConventionRow {
                     saved = saved.with(row.reg);
             return saved;
         }(),
+    .preservedWidth = machine::PreservedWidth::Full,
     .slots = machine::ArgumentSlots::Independent,
     .shadowSpaceBytes = 0,
     .stackSlotBytes = 8,
@@ -481,9 +485,11 @@ static_assert(
 }
 
 /// x86-64's frame rule (P5 Decision "Native frames are bounded by a published per-target rule"): per Wasm
-/// stack value at most 8 B of spill, 8 B of outgoing argument, 8 B of result area and 8 B of slack; 256 B for
-/// the saved registers, alignment, the return address, rbp and the three context values.
-inline constexpr auto X64FrameRule = machine::FrameRule { .bytesPerStackValue = 32, .frameOverhead = 256 };
+/// stack value at most 8 B of spill, 8 B of outgoing argument, 8 B of result area and 8 B of slack, 16 B of
+/// each in a function that involves a v128 (P5b Decision D5); 256 B for the saved registers, alignment, the
+/// return address, rbp and the three context values.
+inline constexpr auto X64FrameRule =
+    machine::FrameRule { .bytesPerStackValue = 32, .bytesPerWideStackValue = 64, .frameOverhead = 256 };
 
 /// x86-64's stack rule: 16-byte alignment at every call, an 8-byte return address, a General register saved
 /// in 8 bytes and a Float one in 16 (Microsoft x64 preserves xmm6–xmm15 whole), and the prologue's

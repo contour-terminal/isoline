@@ -610,7 +610,8 @@ namespace detail
         || !machine::verifyAllocatedMachineFunction(after, target))
         return std::unexpected { AssignmentFault { .kind = AssignmentFaultKind::ConstraintBroken } };
     auto const& host = target.conventionRow(machine::hostConvention(target.description()));
-    if (!machine::checkFrame(target.frameRule(), target.stackRule(), host, frameCost, frame))
+    if (!machine::checkFrame(
+            target.frameRule(), target.stackRule(), host, frameCost, machine::WideValues::No, frame))
         return std::unexpected { AssignmentFault { .kind = AssignmentFaultKind::FrameRefused } };
     if (!machine::checkOutgoingArea(after, frame))
         return std::unexpected { AssignmentFault { .kind = AssignmentFaultKind::OutgoingTooSmall } };

@@ -351,6 +351,18 @@ TEST_CASE("Compiler.refusesDeferredFeature")
     CHECK(compiled.error().feature == isoline::Feature::Simd);
 }
 
+TEST_CASE("Contract.Compiler.requiresCompiledFeatures", "[.contract]")
+{
+    // A compiler is never configured for a feature it does not compile (P5b Decision D6): TailCall is
+    // deferred until its arm64 task flips it.
+    static_assert(!isoline::compiler::compiledFeatures().has(isoline::Feature::TailCall));
+    isoline::runtime::testing::endAtContractViolation();
+    auto config = hostConfig(ExecutionMode::Production, {});
+    config.features = config.features.with(isoline::Feature::TailCall);
+    std::ignore = compileOf("(module)", config);
+    FAIL("SURVIVED");
+}
+
 TEST_CASE("Compiler.cancels")
 {
     // A cancelled compile fails Cancelled wherever the cancellation lands: before the compile, in

@@ -489,6 +489,7 @@ std::expected<Instance, InstantiateError> Store::link(Module const& module,
                 [&](LinkError const& link) { return refuse(link); },
                 [&](LimitExceeded const& exceeded) { return refuse(exceeded); },
                 [&](AllocationFailure const& failure) { return refuse(failure); },
+                [&](NativeGrantBelowRequired const& grant) { return refuse(grant); },
                 [this, &refusedGrowth]<typename End>
                     requires AlternativeOf<End, Abrupt>
                 (End const& abrupt) {

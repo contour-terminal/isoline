@@ -664,7 +664,7 @@ uint64_t compiledNativeStackBytes() noexcept
 {
     auto const rule = execution::hostFrameRule();
     Require(rule.has_value());
-    return execution::requiredNativeStack(*rule, FuzzLimits);
+    return execution::requiredNativeStack(*rule, FuzzLimits, compiler::machine::WideValues::No);
 }
 
 std::size_t compiledThreadStackBytes() noexcept

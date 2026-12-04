@@ -1482,6 +1482,8 @@ being the target's, with these constants (generated, checked by `PublishedLimits
 <!-- native-stack:begin -->
 - `bytesPerStackValue` (x86-64): 32 bytes per Wasm stack value
 - `bytesPerStackValue` (arm64): 32 bytes per Wasm stack value
+- `bytesPerWideStackValue` (x86-64): 64 bytes per Wasm stack value
+- `bytesPerWideStackValue` (arm64): 64 bytes per Wasm stack value
 - `frameOverhead` (x86-64): 256 bytes per call
 - `frameOverhead` (arm64): 256 bytes per call
 - `StubReserve`: 16384 bytes
@@ -1489,10 +1491,16 @@ being the target's, with these constants (generated, checked by `PublishedLimits
 - `EntryOverheadBytes`: 512 bytes
 - `requiredNativeStack()` of the default limits (x86-64): 143348224 bytes
 - `requiredNativeStack()` of the default limits (arm64): 143348224 bytes
+- `requiredNativeStack()` of the default limits, wide (x86-64): 277565952 bytes
+- `requiredNativeStack()` of the default limits, wide (arm64): 277565952 bytes
 <!-- native-stack:end -->
 
 `bytesPerStackValue` bounds the frame bytes a function spends per Wasm stack value it charges, and
-`frameOverhead` what every frame may take beyond them (docs/compiler.md, "The native stack"). `StubReserve` is the stack every
+`frameOverhead` what every frame may take beyond them (docs/compiler.md, "The native stack"). A module whose
+code involves a `v128` takes `bytesPerWideStackValue` instead, for every value (`requiredNativeStack(rule,
+limits, WideValues::Yes)`): the engine and store checks above take the narrow rate, so in Deterministic mode
+`Store::instantiate` refuses such a module with `NativeGrantBelowRequired` when the grant covers only the
+narrow figure, before anything is added to the store. Scalar modules keep the narrow figure. `StubReserve` is the stack every
 prologue keeps free below its frame, for a callee's entry and the deepest runtime stub that is not a host call
 (`StackBounds.stubReserveCoversEveryStub` measures each). `NestedInvocationBytes` is what a host function that
 invokes the guest again adds below its caller (`Store.compiledNestingStackCostIsPublished` measures it, for a

@@ -834,7 +834,9 @@ TEST_CASE("Engine.deterministicCompiledNeedsAFittingGrant")
     config.store.maxCallDepth = 500;
     config.store.maxNestedInvocations = 4;
     if (auto const rule = isoline::api::hostFrameRule())
-        CHECK(isoline::api::requiredNativeStack(*rule, config.store) <= config.nativeStackBytes);
+        CHECK(
+            isoline::api::requiredNativeStack(*rule, config.store, isoline::compiler::machine::WideValues::No)
+            <= config.nativeStackBytes);
     auto const engine = Engine { config };
     CHECK(engine.config().mode == ExecutionMode::Deterministic);
     // A Production engine needs no grant of its limits: its native limit traps where it is.
@@ -868,7 +870,9 @@ TEST_CASE("Engine.compiledRowAdmitsWhatItCompiles")
         SKIP("no frame rule on this host: no Deterministic grant is checked");
     auto tooSmall = compiledConfig();
     tooSmall.mode = ExecutionMode::Deterministic;
-    tooSmall.nativeStackBytes = isoline::api::requiredNativeStack(*rule, tooSmall.store) - 1;
+    tooSmall.nativeStackBytes =
+        isoline::api::requiredNativeStack(*rule, tooSmall.store, isoline::compiler::machine::WideValues::No)
+        - 1;
     CHECK_FALSE(row.admits(tooSmall));
     tooSmall.nativeStackBytes += 1;
     CHECK(row.admits(tooSmall));

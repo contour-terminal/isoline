@@ -19,6 +19,7 @@
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/FaultSite.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/HostScratch.hpp>
 #include <isoline/compiler/IndirectTargets.hpp>
@@ -286,7 +287,8 @@ namespace
 
     /// The values the module derives, as the compile derived them: each function's frame cost
     /// (validate::ValidatedModule::frameCost(), which also bounds the frame a fault site's slot may lie in),
-    /// and each imported function's host scratch (compiler::hostScratchCellsOf()).
+    /// whether it involves wide values (compiler::wideValuesOf(), which picks the frame rule's rate), and
+    /// each imported function's host scratch (compiler::hostScratchCellsOf()).
     [[nodiscard]] Checked checkModuleValues(StructureSubject const& subject)
     {
         auto const& code = subject.code;
@@ -295,6 +297,8 @@ namespace
             std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(code.frameCosts.size()))
             | std::views::transform([&](uint32_t index) { return validated.frameCost(index); });
         if (!std::ranges::equal(code.frameCosts, derivedCosts))
+            return std::unexpected { PayloadError::ValueMismatch };
+        if (code.wideValues != compiler::wideValuesOf(validated))
             return std::unexpected { PayloadError::ValueMismatch };
         auto const& module = validated.module();
         // Not const: a filter_view caches its begin.
@@ -429,8 +433,8 @@ namespace
         if (site.codeOffset >= end || backend == nullptr)
             return false;
         auto const function = static_cast<std::size_t>(next - offsets.begin()) - 1;
-        auto const frameBytes =
-            compiler::machine::maximumFrameBytes(backend->frameRule, code.frameCosts[function]);
+        auto const frameBytes = compiler::machine::maximumFrameBytes(
+            backend->frameRule, code.frameCosts[function], code.wideValues);
         auto const displacement = int64_t { site.stepCountdown.frameDisplacement };
         return std::cmp_less_equal(-displacement, frameBytes)
                && std::cmp_less_equal(displacement + SlotBytes, frameBytes);

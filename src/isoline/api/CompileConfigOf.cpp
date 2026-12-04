@@ -18,10 +18,18 @@ compiler::CompileConfig compileConfigOf(EngineIdentity const& identity)
         identity.guardLayout ? compiler::BoundsMode::GuardPages : compiler::BoundsMode::Explicit,
         identity.guardLayout.value_or(runtime::MemoryLayout {}),
         identity.observerPolls,
+        identity.features,
     };
     // Exact arity (P8 D2): a field added to CompileConfig fails to compile here until the identity carries it
     // and the constructor call above sets it from there.
-    [[maybe_unused]] auto const& [target, mode, spectre, limits, boundsMode, layout, observerPolls] = config;
+    [[maybe_unused]] auto const& [target,
+                                  mode,
+                                  spectre,
+                                  limits,
+                                  boundsMode,
+                                  layout,
+                                  observerPolls,
+                                  features] = config;
     return config;
 }
 

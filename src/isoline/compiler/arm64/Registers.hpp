@@ -560,6 +560,7 @@ inline constexpr auto ConventionRows = std::array<machine::ConventionRow, 3> { {
         .integerResults = IntegerResults,
         .floatResults = FloatResults,
         .calleeSaved = Aapcs64CalleeSaved,
+        .preservedWidth = machine::PreservedWidth::Low64,
         .slots = machine::ArgumentSlots::Independent,
         .shadowSpaceBytes = 0,
         .stackSlotBytes = 8,
@@ -576,6 +577,7 @@ inline constexpr auto ConventionRows = std::array<machine::ConventionRow, 3> { {
         .integerResults = IntegerResults,
         .floatResults = FloatResults,
         .calleeSaved = Aapcs64CalleeSaved,
+        .preservedWidth = machine::PreservedWidth::Low64,
         .slots = machine::ArgumentSlots::Independent,
         .shadowSpaceBytes = 0,
         .stackSlotBytes = 8,
@@ -592,6 +594,7 @@ inline constexpr auto ConventionRows = std::array<machine::ConventionRow, 3> { {
         .integerResults = {},
         .floatResults = {},
         .calleeSaved = SafepointCalleeSaved,
+        .preservedWidth = machine::PreservedWidth::Low64,
         .slots = machine::ArgumentSlots::Independent,
         .shadowSpaceBytes = 0,
         .stackSlotBytes = 8,
@@ -641,11 +644,13 @@ static_assert(MaximumStubIntegerArguments == IntegerArguments.size()
               "a stub's arguments must fit the host convention's argument registers");
 
 /// arm64's frame rule (P6 Decision "Frame rule {32, 256}"): per Wasm stack value at most 8 B of spill, 8 B
-/// of outgoing argument, 8 B of result area and 8 B of slack; 256 B for the frame record x29/x30 (16),
+/// of outgoing argument, 8 B of result area and 8 B of slack, 16 B of each in a function that involves a v128
+/// (P5b Decision D5: {32, 64, 256}); 256 B for the frame record x29/x30 (16),
 /// x19–x26 (64), d8–d15 (64), the context values (24) and alignment, at most 168 + 15. No frame past
 /// 256 MiB − 16: the most Windows' alloc_l describes (2^24 − 1 units of 16 bytes), refused as FrameTooLarge
 /// rather than allocated without a record that unwinds it.
 inline constexpr auto FrameRuleRow = machine::FrameRule { .bytesPerStackValue = 32,
+                                                          .bytesPerWideStackValue = 64,
                                                           .frameOverhead = 256,
                                                           .largestFrameBytes = uint64_t { 0xFF'FFFF } * 16 };
 
@@ -662,8 +667,9 @@ inline constexpr auto StackRuleRow = machine::StackRule {
 };
 
 // The Float column saves 8 bytes because AAPCS64 preserves only the low 64 bits of v8–v15, which holds while
-// no value is wider than a double. A v128 type would need its upper halves saved around every call: this
-// row, the allocation order and the clobber sets must change before intermediate::Type gains one (F9).
+// no value is wider than a double. The rows say so (PreservedWidth::Low64), and machine::calleeSavedFor()
+// keeps a v128 out of v8–v15 across a call (P5b Decision D4); the allocator must ask it, per value, before
+// intermediate::Type gains one (F9).
 static_assert(intermediate::LastType == intermediate::Type::Pointer,
               "a vector type needs the upper halves of v8–v15 saved: revisit StackRuleRow first");
 
