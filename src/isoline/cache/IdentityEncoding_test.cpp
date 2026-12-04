@@ -18,7 +18,9 @@
 #include <isoline/Features.hpp>
 #include <isoline/api/EngineIdentity.hpp>
 #include <isoline/api/IdentityOf.hpp>
+#include <isoline/cache/Envelope.hpp>
 #include <isoline/cache/IdentityEncoding.hpp>
+#include <isoline/cache/MacKey.hpp>
 #include <isoline/cache/ObjectError.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
@@ -224,6 +226,47 @@ TEST_CASE("IdentityEncoding.roundTrips")
     REQUIRE(decoded.has_value());
     CHECK(*decoded == identity);
     CHECK(encodeIdentity(*decoded) == bytes);
+}
+
+TEST_CASE("IdentityEncoding.everyShapeSealsAndVerifies")
+{
+    // What seals must verify: a shape sealObject() takes and decodeIdentity() refuses would be stored, then
+    // refused, removed and compiled again on every run.
+    auto const& row = GENERATE(from_range(IdentityRows));
+    CAPTURE(row.name);
+    auto const identity = identityOf(row.inputs);
+    REQUIRE(isoline::cache::isCanonicalIdentity(identity));
+    auto secret = std::array<std::byte, isoline::cache::MacKey::Bytes> {};
+    secret.fill(std::byte { 0x5A });
+    auto key = isoline::cache::MacKey::fromBytes(secret);
+    REQUIRE(key.has_value());
+    auto const moduleBytes =
+        std::array<std::byte, 8> { std::byte { 0x00 }, std::byte { 0x61 }, std::byte { 0x73 },
+                                   std::byte { 0x6D }, std::byte { 0x01 }, std::byte { 0x00 },
+                                   std::byte { 0x00 }, std::byte { 0x00 } };
+    auto const contents = isoline::cache::ObjectContents {
+        .source = isoline::cache::CoreModuleSource { .moduleHash = isoline::cache::hashModule(moduleBytes) },
+        .identity = identity,
+        .moduleBytes = moduleBytes,
+        .payload = std::vector<std::byte>(5, std::byte { 0x11 }),
+    };
+    CHECK(isoline::cache::fitsWithin(contents, isoline::cache::ObjectLimits {}));
+    auto const sealed = isoline::cache::sealObject(*key, contents);
+    auto const bytes = std::vector<std::byte> { sealed.bytes().begin(), sealed.bytes().end() };
+    auto const verified = isoline::cache::verifyObject(*key, bytes, isoline::cache::ObjectLimits {});
+    REQUIRE(verified.has_value());
+    CHECK(verified->view().identity == identity);
+}
+
+TEST_CASE("IdentityEncoding.nonCanonicalIdentitiesDoNotFit")
+{
+    auto identity = EngineIdentity {};
+    identity.guardLayout = MemoryLayout {};
+    REQUIRE_FALSE(isoline::cache::isCanonicalIdentity(identity));
+    auto const contents = isoline::cache::ObjectContents {
+        .source = isoline::cache::CoreModuleSource {}, .identity = identity, .moduleBytes = {}, .payload = {}
+    };
+    CHECK_FALSE(isoline::cache::fitsWithin(contents, isoline::cache::ObjectLimits {}));
 }
 
 TEST_CASE("IdentityEncoding.isTheWrittenFormat")

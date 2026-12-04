@@ -24,6 +24,7 @@ target_sources(isoline_cache
             detail/StaleTemporaries.hpp
             detail/StorageSupport.hpp
             DirectoryCacheStorage.hpp
+            Envelope.hpp
             IdentityEncoding.hpp
             InMemoryCacheStorage.hpp
             KeyCustody.hpp
@@ -38,6 +39,7 @@ target_sources(isoline_cache
         detail/PathNames.cpp
         detail/StaleTemporaries.cpp
         DirectoryCacheStorage.cpp
+        Envelope.cpp
         IdentityEncoding.cpp
         InMemoryCacheStorage.cpp
         KeyCustody.cpp
@@ -84,6 +86,8 @@ if(ISOLINE_TESTING)
         testing/CacheTestSupport.cpp
         testing/CacheTestSupport.hpp
         testing/PlatformFacts.hpp
+        testing/SealWithBuild.cpp
+        testing/SealWithBuild.hpp
         testing/StorageTestSupport.cpp
         testing/StorageTestSupport.hpp)
     if(WIN32)
@@ -127,6 +131,27 @@ if(ISOLINE_TESTING)
         set_tests_properties(isoline_cache_precondition.storage.${preconditionCase} PROPERTIES
                              LABELS unit TIMEOUT 60 PASS_REGULAR_EXPRESSION "Precondition failed[.] (!path[.]empty[(][)]|std::ranges::all_of[(]path, detail::isNativeName[)])")
     endforeach()
+
+    # Sealing module bytes that are not the source's is a contract violation too, the same way.
+    add_test(NAME isoline_cache_precondition.envelope.sealRefusesModuleBytesOfAnotherModule
+             COMMAND isoline_cache_test "Envelope.sealRefusesModuleBytesOfAnotherModule")
+    set_tests_properties(isoline_cache_precondition.envelope.sealRefusesModuleBytesOfAnotherModule PROPERTIES
+                         LABELS unit TIMEOUT 60 PASS_REGULAR_EXPRESSION "Precondition failed[.] matchesSource[(]contents[.]source, contents[.]moduleBytes[)]")
+
+    # Sealing an object that no reader of its limits (the default ones, or those given) accepts is a contract
+    # violation too.
+    foreach(preconditionCase IN ITEMS sealRefusesAPayloadNoReaderWouldAccept sealRefusesWhatItsLimitsRefuse)
+        add_test(NAME isoline_cache_precondition.envelope.${preconditionCase}
+                 COMMAND isoline_cache_test "Envelope.${preconditionCase}")
+        set_tests_properties(isoline_cache_precondition.envelope.${preconditionCase} PROPERTIES
+                             LABELS unit TIMEOUT 60 PASS_REGULAR_EXPRESSION "Precondition failed[.] fitsTheLimits[(]limits, identity[.]size[(][)], contents[.]moduleBytes[.]size[(][)], contents[.]payload[.]size[(][)][)]")
+    endforeach()
+
+    # Sealing an identity no verifier decodes (an object every run would refuse and recompile) is one too.
+    add_test(NAME isoline_cache_precondition.envelope.sealRefusesANonCanonicalIdentity
+             COMMAND isoline_cache_test "Envelope.sealRefusesANonCanonicalIdentity")
+    set_tests_properties(isoline_cache_precondition.envelope.sealRefusesANonCanonicalIdentity PROPERTIES
+                         LABELS unit TIMEOUT 60 PASS_REGULAR_EXPRESSION "Precondition failed[.] isCanonicalIdentity[(]contents[.]identity[)]")
 
     # Native Windows only: the hidden [.windows-native] cases need an elevated token, owners and DACLs,
     # which Wine has not; under Wine they skip, which Catch2 reports with exit code 4.

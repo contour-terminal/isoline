@@ -463,6 +463,11 @@ namespace
 
 } // namespace
 
+bool isCanonicalIdentity(EngineIdentity const& identity) noexcept
+{
+    return isCanonical(identity);
+}
+
 std::vector<std::byte> encodeIdentity(EngineIdentity const& identity)
 {
     // Exact arity (P8 D2): a member added to EngineIdentity, to its compile limits, its target or its layout

@@ -22,6 +22,12 @@ namespace isoline::cache
 /// @return Its bytes.
 [[nodiscard]] std::vector<std::byte> encodeIdentity(api::EngineIdentity const& identity);
 
+/// Whether @p identity is one decodeIdentity() accepts: one an engine can have, which api::identityOf()
+/// builds from its own inputs. An object sealed over any other is refused by every verifier.
+/// @param identity The identity to test.
+/// @return Whether its encoding decodes back to it.
+[[nodiscard]] bool isCanonicalIdentity(api::EngineIdentity const& identity) noexcept;
+
 /// The inverse of encodeIdentity(), over bytes that may be anyone's: an identity is decoded only when the
 /// bytes are exactly an encoding of one an engine can have.
 /// @param bytes The bytes, all of which must be the encoding.

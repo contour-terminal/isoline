@@ -56,6 +56,7 @@ ISOLINE_LAST_ENUMERATOR(binary::LastNameShape, "its tables are source-local: Sha
 ISOLINE_ENUM_TABLE(cache::KeyErrorTable, cache::LastKeyError, cache::KeyErrorRow::error)
 ISOLINE_ENUM_TABLE(cache::StorageErrorTable, cache::LastStorageErrorCode, cache::StorageErrorRow::code)
 ISOLINE_ENUM_TABLE(cache::StorageLayout, cache::LastStorageDirectory, cache::StorageDirectoryRow::directory)
+ISOLINE_ENUM_TABLE(cache::EnvelopeFields, cache::LastEnvelopeField, cache::EnvelopeFieldRow::field)
 ISOLINE_LAST_ENUMERATOR(cache::detail::LastDirectoryRefusal, "the DirectoryRefusals tables are source-local, each static_asserting detail::coversEveryRefusal()")
 
 // isoline::interpreter
