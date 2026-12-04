@@ -830,14 +830,11 @@ namespace
                 Stage::Custom, command.text, Failure { .stage = Stage::Custom, .message = message });
         }
 
-        /// The proposals the agent's engine does not run yet: its row's (EngineRow::unrunnable), except on
-        /// the reference interpreter, which runs every one. Its row refuses threads only until the API hosts
-        /// shared memories (P21 Task 10); the runner hosts them itself (Store::importSharedMemory()).
+        /// The proposals the agent's engine does not run yet: its row's (EngineRow::unrunnable).
         /// @return The proposals a module the agent loads is refused for.
         [[nodiscard]] FeatureSet unrunnable() const noexcept
         {
-            auto const& row = *_context.options.engine.row;
-            return row.engine == runtime::ExecutionEngine::Reference ? FeatureSet::none() : row.unrunnable;
+            return _context.options.engine.row->unrunnable;
         }
 
         /// Decodes and validates a module for the agent's engine, which refuses the proposals it does not run

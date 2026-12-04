@@ -126,21 +126,31 @@ Imports& Imports::define(std::string module, std::string name, Extern const& val
     return *this;
 }
 
+Imports& Imports::define(std::string module, std::string name, SharedMemory memory)
+{
+    put(std::move(module), std::move(name), SharedDefinition { .memory = std::move(memory) });
+    return *this;
+}
+
 std::vector<Linkage> Imports::resolve(Module const& module) const
 {
     auto const fits = [](Definition const& definition, ExternType const& required) {
-        return std::visit(core::Overloaded {
-                              [&](HostDefinition const& host) {
-                                  auto const* const* type = std::get_if<FuncType const*>(&required);
-                                  return type != nullptr && functionTypeFits(host.type, **type);
-                              },
-                              [&](StoreDefinition const& other) {
-                                  if (other.value.kind != kindOf(required))
-                                      return false;
-                                  // The kinds agree, so the snapshot holds the alternative of the required
-                                  // type's kind.
-                                  return std::visit(
-                                      core::Overloaded {
+        return std::visit(
+            core::Overloaded {
+                [&](HostDefinition const& host) {
+                    auto const* const* type = std::get_if<FuncType const*>(&required);
+                    return type != nullptr && functionTypeFits(host.type, **type);
+                },
+                [&](SharedDefinition const& shared) {
+                    auto const* const* type = std::get_if<MemoryType const*>(&required);
+                    return type != nullptr && validate::memoryTypeFitsButSize(shared.memory.type(), **type);
+                },
+                [&](StoreDefinition const& other) {
+                    if (other.value.kind != kindOf(required))
+                        return false;
+                    // The kinds agree, so the snapshot holds the alternative of the required
+                    // type's kind.
+                    return std::visit(core::Overloaded {
                                           [&](FuncType const* type) {
                                               return functionTypeFits(std::get<FuncType>(other.type), *type);
                                           },
@@ -160,9 +170,9 @@ std::vector<Linkage> Imports::resolve(Module const& module) const
                                           },
                                       },
                                       required);
-                              },
-                          },
-                          definition);
+                },
+            },
+            definition);
     };
     auto linkage = std::vector<Linkage> {};
     linkage.reserve(module.imports().size());
