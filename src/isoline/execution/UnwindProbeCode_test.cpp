@@ -106,6 +106,19 @@ TEST_CASE("FrameDescription.arm64PrologueMatchesRecords")
                 unnamed.push_back(word);
         }
         CHECK(next == records.end());
+        // The arm64 backend's prologue order: the frame record, the saves, and only then x29, so that
+        // Windows' reverse replay moves sp back to x29 before it reads a save.
+        auto const framePointer =
+            std::ranges::find(records, UnwindOperation::SetFramePointer, &UnwindRecord::operation);
+        REQUIRE(framePointer != records.end());
+        CHECK(std::ranges::none_of(std::ranges::subrange(framePointer, records.end()),
+                                   [](UnwindRecord const& record) {
+                                       return record.operation == UnwindOperation::SaveFramePointerPair
+                                              || record.operation == UnwindOperation::SaveRegisterPair
+                                              || record.operation == UnwindOperation::SaveFloatPair
+                                              || record.operation == UnwindOperation::SaveRegister
+                                              || record.operation == UnwindOperation::SaveFloat;
+                                   }));
         CHECK(frame.signing
               == (records.front().operation == UnwindOperation::SignReturnAddress
                       ? row.signing
@@ -135,10 +148,12 @@ TEST_CASE("FrameDescription.arm64PrologueMatchesRecords")
         CHECK(probe.frames[index - 1].functionOffset + probe.frames[index - 1].functionBytes
               <= probe.frames[index].functionOffset);
     CHECK(probe.frames.back().functionOffset + probe.frames.back().functionBytes <= probe.unwindTableOffset);
-    // Known words: the frame record's push and the frame pointer; strip's xpaclri.
-    CHECK(wordAt(code, probe.outerOffset) == 0xa9b6'7bfd);     // stp x29, x30, [sp, #-160]!
-    CHECK(wordAt(code, probe.outerOffset + 4) == 0x9100'03fd); // mov x29, sp
-    CHECK(wordAt(code, probe.stripOffset + 8) == 0xd503'20ff); // xpaclri
+    // Known words: the frame record's push, the first save and, after outer's nine pairs, the frame pointer;
+    // strip's xpaclri.
+    CHECK(wordAt(code, probe.outerOffset) == 0xa9b6'7bfd);      // stp x29, x30, [sp, #-160]!
+    CHECK(wordAt(code, probe.outerOffset + 4) == 0xa901'53f3);  // stp x19, x20, [sp, #16]
+    CHECK(wordAt(code, probe.outerOffset + 40) == 0x9100'03fd); // mov x29, sp
+    CHECK(wordAt(code, probe.stripOffset + 8) == 0xd503'20ff);  // xpaclri
 }
 
 TEST_CASE("UnwindProbe.breakpointReplacesOnlyTheStackProbesReturn")

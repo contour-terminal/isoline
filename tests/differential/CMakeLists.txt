@@ -74,13 +74,14 @@ list(APPEND isolineDifferentialEnvironment ${ISOLINE_EMULATED_CHILD_ENVIRONMENT}
 # The unit run in shards, which ctest runs side by side, each well within its timeout: one row per shard, its
 # name, how many parts it is split into, whether it runs guard pages (guard or plain), and its Catch2 test spec
 # (a quoted name holds no space). The spec suite on the interpreters, on the compiled engine, on the compiled
-# engine on guard pages, and in lane 2 under shifted seeds are a shard each, split into parts: ctest entries
-# <shard>.<part>, each comparing every parts-th binary, or for the shifted seeds every parts-th (binary, shift)
-# run, since a single binary's four shifts take over 400 s under AddressSanitizer. DifferentialRunner_test.cpp
-# takes its part through partOf(), the one split, which Differential.specPartsTakeEveryBinaryOnce checks takes
-# each binary once for any count of parts. Each part stays within about 40 % of its timeout under ASan. The
-# last row takes every other case, so that a new case lands in a shard, and isoline_differential_test.shards
-# checks that the shards list the unit run's cases, each once.
+# engine on guard pages, on all three at once on arm64, and in lane 2 under shifted seeds are a shard each,
+# split into parts: ctest entries <shard>.<part>, each comparing every parts-th binary, or for the shifted
+# seeds every parts-th (binary, shift) run, since a single binary's four shifts take over 400 s under
+# AddressSanitizer. DifferentialRunner_test.cpp takes its part through partOf(), the one split, which
+# Differential.specPartsTakeEveryBinaryOnce checks takes each binary once for any count of parts. Each part
+# stays within about 40 % of its timeout under ASan. The last row takes every other case, so that a new case
+# lands in a shard, and isoline_differential_test.shards checks that the shards list the unit run's cases,
+# each once.
 #
 # The [guardpages] cases run the compiled engine on guard pages (spec §7) and fault on purpose: the guard
 # shards carry the guardpages label, which a ThreadSanitizer run excludes (CMakePresets.json), and under
@@ -92,9 +93,10 @@ set(isolineDifferentialShards
     "spec-interpreters|4|plain|\"Differential.agreesOnTheSpecSelftests\""
     "spec-compiled|4|plain|\"Differential.compiledAgreesOnTheSpecSelftests\""
     "spec-guard|4|guard|\"Differential.guardAgreesOnTheSpecSelftests\""
+    "spec-arm64|4|plain|\"Differential.compiledAgreesOnTheSpecSelftestsOnArm64\""
     "spec-seeds|12|plain|\"Differential.specLane2HoldsWhateverTheSeed\""
     "guard|1|guard|${isolineDifferentialUnit} [guardpages] ~\"Differential.guardAgreesOnTheSpecSelftests\""
-    "rest|1|plain|${isolineDifferentialUnit} ~[guardpages] ~\"Differential.agreesOnTheSpecSelftests\" ~\"Differential.compiledAgreesOnTheSpecSelftests\" ~\"Differential.specLane2HoldsWhateverTheSeed\"")
+    "rest|1|plain|${isolineDifferentialUnit} ~[guardpages] ~\"Differential.agreesOnTheSpecSelftests\" ~\"Differential.compiledAgreesOnTheSpecSelftests\" ~\"Differential.compiledAgreesOnTheSpecSelftestsOnArm64\" ~\"Differential.specLane2HoldsWhateverTheSeed\"")
 # One ctest entry of the unit run: @name runs the cases of @spec, with @environment, on guard pages when
 # @bounds is guard.
 function(isolineAddDifferentialUnitEntry name spec environment bounds)

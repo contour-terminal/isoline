@@ -32,6 +32,11 @@ class ForwardingTarget: public ITarget
     }
     [[nodiscard]] FrameRule frameRule() const noexcept override { return _target->frameRule(); }
     [[nodiscard]] StackRule stackRule() const noexcept override { return _target->stackRule(); }
+    [[nodiscard]] uint64_t codeLimit() const noexcept override { return _target->codeLimit(); }
+    [[nodiscard]] BranchTargetEnforcement branchTargets() const noexcept override
+    {
+        return _target->branchTargets();
+    }
     [[nodiscard]] ConventionRow const& conventionRow(Convention convention) const override
     {
         return _target->conventionRow(convention);
@@ -40,6 +45,14 @@ class ForwardingTarget: public ITarget
         RegisterClass registerClass) const noexcept override
     {
         return _target->allocatable(registerClass);
+    }
+    [[nodiscard]] RegisterSet discardedRegisters() const noexcept override
+    {
+        return _target->discardedRegisters();
+    }
+    [[nodiscard]] RegisterSet unallocatedClobbers() const noexcept override
+    {
+        return _target->unallocatedClobbers();
     }
     [[nodiscard]] std::span<OperandConstraint const> constraints(uint16_t machineOpcode) const override
     {
@@ -63,9 +76,10 @@ class ForwardingTarget: public ITarget
     {
         return _target->encode(function, frame, labels, buffer, interruption);
     }
-    void emitEntryAdapter(binary::FuncType const& type, CodeBuffer& buffer) const override
+    [[nodiscard]] std::expected<void, CompileError> emitEntryAdapter(binary::FuncType const& type,
+                                                                     CodeBuffer& buffer) const override
     {
-        _target->emitEntryAdapter(type, buffer);
+        return _target->emitEntryAdapter(type, buffer);
     }
     [[nodiscard]] uint64_t entryAdapterAreaBytes(binary::FuncType const& type) const override
     {

@@ -14,8 +14,10 @@
 #include "ModuleGenerator.hpp"
 #include <DifferentialRunner.hpp>
 #include <Observation.hpp>
+#include <WorkBudget.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/interpreter/Lowering.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
@@ -116,8 +118,11 @@ enum class LaneSelection : uint8_t
 };
 
 /// The generator limits the differential target builds its modules with: the defaults, with each lane's
-/// NanPolicy and its engine set's AccessEdges.
-inline constexpr auto DifferentialGeneratorLimits = GeneratorLimits {};
+/// NanPolicy and its engine set's AccessEdges, but the extra functions its work budget has room for
+/// (differential::budgetedFunctions()): every participant compiles or lowers each, which no step charges, so
+/// the default's 8,192 took an input past libFuzzer's timeout on the arm64 runner under ASan.
+inline constexpr auto DifferentialGeneratorLimits =
+    GeneratorLimits { .maxExtraFunctions = differential::budgetedFunctions() };
 
 /// Which engines the differential target compares: differential::EngineSets.
 using differential::EngineSet;
@@ -285,12 +290,19 @@ struct CompileInput
     CompileSource source = CompileSource::Generated; ///< Bit 0.
     runtime::ExecutionMode mode =
         runtime::ExecutionMode::Production; ///< Bit 1: Production, or Deterministic.
-    /// Bit 2: the target's CPU features, the x86-64 baseline or every CpuFeature (code that is compiled
-    /// only, never run, may use them all).
+    /// Bit 2: the target's CPU features, its architecture's baseline or every CpuFeature of it (code that is
+    /// compiled only, never run, may use them all; another architecture's its target refuses).
     compiler::machine::CpuFeatures features {};
-    NanPolicy nans = NanPolicy::Raw;        ///< Bit 3: what a generated module does with its NaNs.
+    NanPolicy nans = NanPolicy::Raw; ///< Bit 3: what a generated module does with its NaNs.
+    /// Bit 4: the architecture compiled for (CompileArchitectures), under the host's OS ABI.
+    compiler::machine::Architecture architecture = compiler::machine::Architecture::X64;
     std::span<std::byte const> moduleBytes; ///< The rest: the module, or its entropy.
 };
+
+/// The architectures the compile target compiles for, by bit 4 of its first byte: every backend's, on every
+/// host, since nothing compiled runs.
+inline constexpr auto CompileArchitectures =
+    std::to_array({ compiler::machine::Architecture::X64, compiler::machine::Architecture::Arm64 });
 
 /// Splits a compile target input (an empty one is a generated module of empty entropy).
 /// @param input The fuzzer's bytes.

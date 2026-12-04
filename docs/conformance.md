@@ -399,10 +399,12 @@ Suite paths are relative to the source's `test/` directory.
 
 ## The compiled engine
 
-The optimising compiler (`ExecutionEngine::Compiled`, x86-64) runs the whole suite too, in both execution
-modes: CTest registers `spec.compiled.production.<source>.<path>` and `spec.compiled.deterministic.<source>.<path>`
-(labels `spec` and `compiled`) for every imported file, on hosts with a compiled backend (an
-`isolineCompiledArchitectures` row of `src/isoline/CMakeLists.txt`, `compiler::machine::targetRows()`). The
+The optimising compiler (`ExecutionEngine::Compiled`, x86-64 and arm64) runs the whole suite too, in both
+execution modes: CTest registers `spec.compiled.production.<source>.<path>` and
+`spec.compiled.deterministic.<source>.<path>` (labels `spec` and `compiled`) for every imported file, on hosts
+with a compiled backend (an `isolineCompiledArchitectures` row of `src/isoline/CMakeLists.txt`,
+`compiler::machine::targetRows()`) whose build pins the floating-point control register (not MSVC on arm64,
+whose compiled engine refuses every load: `docs/embedding.md`, *Floating point*). The
 runner drives the compiler below the API, so the compiler refuses a module by its use of a feature, not by
 the feature set it was validated with: a module it refuses `UnsupportedFeature`, and every command on it or on
 a module importing from it, is skipped with the reason `compiler: <feature> deferred to P5b`.
@@ -452,10 +454,34 @@ the same steps; the totals are the explicit run's, command for command, with no 
 | `capped` | Deterministic | 39'158 | 36 | 25'486 | 0 | 627 |
 
 ThreadSanitizer's run excludes the `guardpages` label (sanitizer jobs do not run guard mode); AddressSanitizer's
-runs them with Isoline's handler allowed over its own. The guard rows run wherever the suite runs compiled
-x86-64 code (Linux, Windows, macOS Intel); FreeBSD's job runs the `[guardpages]` unit cases instead, in both of
-its protection-fault translations. arm64 guard-mode code is P6's, and its
-`spec.compiled-guard.*` rows arrive with it (`docs/platform.md`, "P6 obligations", 8).
+runs them with Isoline's handler allowed over its own. The guard rows run wherever the suite runs compiled code
+through the engine: x86-64 (Linux, Windows, macOS Intel) and, since P6, arm64 (Linux arm64 natively and under
+qemu, macOS on Apple silicon), with the same `spec.compiled-guard.*` rows and totals; Windows on arm64 withholds
+the compiled engine while its float row is portable, so it runs none. FreeBSD's job runs the `[guardpages]`
+unit cases instead, in both of its protection-fault translations.
+
+The totals are the same on both backends: the runner fails a file whose skips differ from the pinned ones, so
+arm64 passes exactly the commands x86-64 does, in each mode, under qemu's `max` CPU (PAC, BTI, FEAT_CSSC and
+FEAT_AFP) and its `cortex-a53` (ARMv8.0, none of them).
+
+**The x86-64/arm64 asymmetry.** One cap differs by target: the code one module may span
+(`ITarget::codeLimit()`), which its call and branch forms must reach from its first byte to its last. x86-64's
+`call` and `jmp rel32` reach 2 GiB − 1; arm64's `b` and `bl` reach ±128 MiB, so `compiler::arm64::Arm64CodeLimit`
+is 128 MiB. A module past its target's cap is refused `ArtifactTooLarge` before it is encoded, and no spec module
+comes near either (checked against the code by `Arm64Hostile.codeLimitIsPublished`):
+
+<!-- code-limits:begin -->
+- x86-64: 2147483647 bytes.
+- arm64: 134217728 bytes.
+<!-- code-limits:end -->
+
+Within a function, arm64's conditional branches reach ±1 MiB (`b.cond`, `cbz`, `cbnz`) and ±32 KiB (`tbz`,
+`tbnz`). A branch past its reach, to a block or to an out-of-line path or trap site after the body, is relaxed
+into the inverted branch over a `b`, selected per branch by its row's fixup range, so a function of any size
+within the code limit compiles (`Arm64Hostile.threeMebibyteFunctionRuns` runs one of more than 3 MiB). Each
+architecture reserves a function's compile memory by its own weight column (`docs/compiler.md`), measured on
+its own backend, so the refusal before a function's peak holds on both. P5's hostile-input suite runs against
+x86-64 (`Hostile.*`) and against arm64 under each of its ABI rows (`Arm64Hostile.*`).
 
 **Derived scripts.** A file whose deferred skips are a few fields of a module that is otherwise in scope runs on
 compiled code as a derivation too: `scripts/derive-spec-tests.py` strips the fields that use typed function

@@ -43,6 +43,31 @@ reference before merging), where the plan had it published with a follow-up on a
 every blocking row and every blocking engine bar it ran is; `combine` requires every one of both. The compiled
 engine compiles no SIMD before P5b, so it has no SIMD cell.
 
+On arm64 the engine bars are measured natively on GitHub's Cobalt 100 runners (`ubuntu-24.04-arm`) by the
+`Benchmark arm64` workflow (`.github/workflows/benchmark-arm64.yml`): the Clang tree with the flag table, the
+compiled engine given the host's features and on both guard-page layouts, the fast interpreter its build ships,
+Wasmtime (explicit and on each layout) and Contour's WAMR: arm64 compiles guard-page code, so its gate holds the
+guard bars as x86-64's does. A shared runner is not a quiet machine, so a run whose A/A spread is 2 % or more is
+measured again, at most three times in all. `benchmark.py gate` then reads the run: it exits 0 where every
+blocking engine bar is met, 5 where one is missed, and 6 where one is **unmeasured** (no verdict, or a noisy A/A
+spread) and none missed. An unmeasured bar is never met.
+
+**arm64 against Wasmtime, honestly, per guest.** By geomean over the 19 shootout guests arm64 meets the explicit
+and the capped bars (0.980 and 0.953 of Wasmtime, probe of 2026-12-03) and misses guard parity (1.026 of Wasmtime
+on the same layout). The geomean hides guests that miss on their own, and `benchmark.py gate` reads guests, not
+the geomean, so it exits 5 on arm64 today:
+
+| Bar | Guests above Wasmtime (time ratio) | Probe |
+| --- | --- | --- |
+| explicit | fib2 1.21, nestedloop 1.15, sieve 1.09, matrix 1.09 | probe 8 |
+| guard parity | fib2 1.38, sieve 1.35, ratelimit 1.24, ackermann 1.22, nestedloop 1.16, base64 1.13, xchacha20 1.08, xblabla20 1.07, switch 1.03, memmove 1.03, heapsort 1.03 | probe 12, 2026-12-03 |
+| capped | fib2 1.39, ackermann 1.22, nestedloop 1.15, ratelimit 1.07, memmove 1.02, keccak 1.01, gimli 1.01 | probe 12, 2026-12-03 |
+
+Most of the gap is not the guard itself: fib2 and ackermann trail by as much with explicit checks, and the rest
+is calls, the back-edge poll and ratelimit's stores. All of it is deferred to issue #42, the owner's decision of
+2026-12-03 for the guard-parity gap; the per-guest misses of the explicit bar were deferred by the owner on
+2026-12-04 to #42 (item 4), a recorded exception: the bar is unchanged. Final numbers at the merge head are re-measured by the arm64 benchmark job.
+
 ## The guests
 
 `benchmarks/guests/` holds 28 guests, each exporting `run(i32 iterations) -> i64 checksum` and importing
@@ -277,9 +302,9 @@ guard parity and 24.8 µs under guard capped, the median of 30 processes (the sl
 
 CET marking at the interpreter's dispatch targets (the ruling at Task 6: measured against the P4 bar, opted out
 per target if it costs). Every benchmark build already takes `-fcf-protection` from the flag table, which is
-what `ISOLINE_CET_MARKING` adds to an installed package, so the P4 bar above was met with `endbr64` at every
+what `ISOLINE_CONTROL_FLOW_MARKING` adds to an installed package, so the P4 bar above was met with `endbr64` at every
 dispatch target, and it is met again at this head (the tail-call row's geomean 0.556 over `wamr-contour`). An
-unmarked build (`-fcf-protection=none`, `ISOLINE_CET_MARKING=OFF`, 6 `endbr64` left of 7'054, all the C
+unmarked build (`-fcf-protection=none`, `ISOLINE_CONTROL_FLOW_MARKING=OFF`, 6 `endbr64` left of 7'054, all the C
 runtime's) runs 6.6 % fewer instructions on the tail-call dispatch (geomean over the shootout guests, keccak
 9.8 %, memmove 0.5 %), but no measurable time: its geomean over the same WAMR is 0.559 against the marked
 build's 0.556, the ratio of the two 0.995, within the run's A/A spread. The dispatch targets keep their marking.

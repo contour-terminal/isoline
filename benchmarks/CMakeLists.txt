@@ -39,12 +39,19 @@ if(ISOLINE_TESTING)
     math(EXPR isolineBenchmarkTimeout "600 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
     add_test(NAME isoline_benchmark_test COMMAND isoline_benchmark_test "~[javascript]")
     set_tests_properties(isoline_benchmark_test PROPERTIES LABELS benchmark TIMEOUT ${isolineBenchmarkTimeout})
-    # The QuickJS guests' checksums: a run of their own, as each is a JavaScript engine running an Octane
-    # benchmark, minutes on every dispatch under a sanitizer.
+    # The QuickJS guests' checksums: runs of their own, as each is a JavaScript engine running an Octane
+    # benchmark, minutes on every dispatch under a sanitizer; split into isolineJavaScriptParts ctest entries
+    # isoline_benchmark_javascript_test.<part>, each running every parts-th guest on a fast engine (813 s on
+    # arm64 under ASan whole).
     math(EXPR isolineBenchmarkJavaScriptTimeout "900 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
-    add_test(NAME isoline_benchmark_javascript_test COMMAND isoline_benchmark_test "[javascript]")
-    set_tests_properties(isoline_benchmark_javascript_test PROPERTIES LABELS benchmark
-                         TIMEOUT ${isolineBenchmarkJavaScriptTimeout})
+    set(isolineJavaScriptParts 4)
+    math(EXPR isolineLastJavaScriptPart "${isolineJavaScriptParts} - 1")
+    foreach(part RANGE ${isolineLastJavaScriptPart})
+        add_test(NAME isoline_benchmark_javascript_test.${part} COMMAND isoline_benchmark_test "[javascript]")
+        set_tests_properties(isoline_benchmark_javascript_test.${part} PROPERTIES LABELS benchmark
+                             TIMEOUT ${isolineBenchmarkJavaScriptTimeout}
+                             ENVIRONMENT "ISOLINE_JAVASCRIPT_PART=${part};ISOLINE_JAVASCRIPT_PARTS=${isolineJavaScriptParts}")
+    endforeach()
     # wamr-classic's options (wamr/ClassicOptions.cmake): Contour's with the fast interpreter off, and a
     # refusal where there is no fast interpreter row to turn off.
     add_test(NAME wamr-classic-options

@@ -29,3 +29,52 @@ target_compile_definitions(isoline_crosshost_x64_test PRIVATE ISOLINE_SOURCE_DIR
 isoline_apply_target_policy(isoline_crosshost_x64_test TEST)
 add_test(NAME isoline_crosshost_x64_test COMMAND isoline_crosshost_x64_test)
 set_tests_properties(isoline_crosshost_x64_test PROPERTIES LABELS unit TIMEOUT 900)
+
+# Cross-host determinism of arm64's code (CrossHost_test.cpp): every host that builds the compiler, natively or
+# under its emulator, compiles the spec binaries for arm64 to the goldens arm64-<row>.sha256 generated on x86-64.
+add_executable(isoline_crosshost_test
+               CrossHost_test.cpp
+               FloatContraction_test.cpp
+               FloatContractionPolicy.cpp
+               FloatContractionContracted.cpp)
+target_link_libraries(isoline_crosshost_test PRIVATE isoline::core Catch2::Catch2WithMain)
+target_compile_definitions(isoline_crosshost_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+isoline_apply_target_policy(isoline_crosshost_test TEST)
+# One entry per golden, side by side, and one for the other cases, which checks that this list names every
+# golden of the test's GoldenRows.
+set(isolineCrossHostRows linux apple windows)
+foreach(row IN LISTS isolineCrossHostRows)
+    add_test(NAME isoline_crosshost_test.${row}
+             COMMAND isoline_crosshost_test "CrossHost.arm64CodeIsIdenticalOnEveryHost")
+    set_tests_properties(isoline_crosshost_test.${row} PROPERTIES
+                         LABELS unit ENVIRONMENT "ISOLINE_CROSSHOST_ROW=arm64-${row}.sha256")
+endforeach()
+add_test(NAME isoline_crosshost_test COMMAND isoline_crosshost_test "~CrossHost.arm64CodeIsIdenticalOnEveryHost")
+string(REPLACE ";" "," isolineCrossHostRowList "${isolineCrossHostRows}")
+set_tests_properties(isoline_crosshost_test PROPERTIES
+                     LABELS unit ENVIRONMENT "ISOLINE_CROSSHOST_ENTRIES=${isolineCrossHostRowList}")
+
+# The contraction check (FloatContraction_test.cpp): a * b + c under the target policy's row and, as its control,
+# under the contraction the row forbids, both optimized, since GCC fuses only when it optimizes. One row per
+# front end: its optimizing flag, and the flags that allow contraction; MSVC and clang-cl have none, as
+# overriding their row's /fp: model is itself a warning (and so an error under /WX): their control stays under
+# the policy and the test does not count on it.
+if(NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+    set(isolineContractionOptimized -O2)
+    set(isolineContractionAllowed -ffp-contract=fast)
+else()
+    set(isolineContractionOptimized "")
+    set(isolineContractionAllowed "")
+endif()
+set_source_files_properties(FloatContractionPolicy.cpp PROPERTIES
+                            COMPILE_OPTIONS "${isolineContractionOptimized}")
+set_source_files_properties(FloatContractionContracted.cpp PROPERTIES
+                            COMPILE_OPTIONS "${isolineContractionOptimized};${isolineContractionAllowed}")
+# Where the control must fuse: contraction allowed, on arm64, whose base instruction set has the fused
+# multiply-add. There the test requires the control's one rounding rather than skipping, so a control that
+# stopped fusing (a flag lost, say) fails instead of passing silently; elsewhere it measures.
+if(isolineContractionAllowed AND ISOLINE_TARGET_ARM64_GNU)
+    target_compile_definitions(isoline_crosshost_test PRIVATE ISOLINE_CONTRACTION_MUST_FUSE=1)
+else()
+    target_compile_definitions(isoline_crosshost_test PRIVATE ISOLINE_CONTRACTION_MUST_FUSE=0)
+endif()

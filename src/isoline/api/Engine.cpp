@@ -51,7 +51,8 @@ EngineIdentity EngineConfig::identity() const noexcept
 
 ExecutionEngineChoice bestExecutionEngine() noexcept
 {
-    return engines::bestExecutionEngineFor(HostArchitecture, execution::HostCpuFeatureProbe {}.features());
+    return engines::bestExecutionEngineFor(
+        HostArchitecture, HostFloatEnvironmentPinning, execution::HostCpuFeatureProbe {}.features());
 }
 
 std::expected<ExecutionEngine, EngineNameError> parseExecutionEngine(std::string_view name) noexcept

@@ -21,7 +21,6 @@
 #include <string_view>
 #include <vector>
 
-#include <isoline/HostTarget.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/EngineIdentity.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
@@ -29,6 +28,7 @@
 #include <isoline/api/testing/ContractLimits.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/platform/FaultInterception.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
@@ -103,16 +103,19 @@ inline constexpr auto EngineRowTable = std::to_array<EngineRow>({
 inline constexpr bool BuildRunsGuardPages = ISOLINE_TEST_RUNS_GUARD_PAGES != 0;
 
 /// Whether this build runs @p row: the reference engine always, the interpreter under a dispatch it compiled,
-/// the compiled one on a host with a backend.
+/// the compiled one where it runs compiled code (execution::hostRunsCompiledCode()), and a guard-page row
+/// where the build runs guard pages and the host's backend offers guard-page code
+/// (execution::hostRunsGuardPageCode(); Contract.guardPageRowRunsWhereGuardPageCodeRuns skips with the
+/// reason where it does not).
 /// @param row The row.
 /// @return Whether the row's engine can be constructed and run code.
 [[nodiscard]] inline bool isAvailable(EngineRow const& row) noexcept
 {
-    if (row.guardPages && !BuildRunsGuardPages)
+    if (row.guardPages && !(BuildRunsGuardPages && execution::hostRunsGuardPageCode()))
         return false;
     auto const* const engine = engines::rowOf(row.engine);
     if (engine->compile == engines::CompileUse::Compiled)
-        return compiler::machine::targetRowOf(HostArchitecture) != nullptr;
+        return execution::hostRunsCompiledCode();
     return engine->dispatch == engines::DispatchUse::None || interpreter::isAvailable(row.dispatch);
 }
 

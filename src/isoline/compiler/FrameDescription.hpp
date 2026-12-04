@@ -49,10 +49,15 @@ enum class UnwindOperation : uint8_t
     /// arm64 `paciasp` or `pacibsp` (the frame's ReturnAddressSigning names the key): lr signed (pac_sign_lr,
     /// which makes Windows' unwinder strip the reloaded lr). Present exactly when the frame signs.
     SignReturnAddress,
+    /// arm64 `str x<registerNumber>, [sp, #size]`: one register no adjacent one pairs with (save_reg: x19 up,
+    /// size at most 504).
+    SaveRegister,
+    /// arm64 `str d<registerNumber>, [sp, #size]` (save_freg: d8 up, size at most 504).
+    SaveFloat,
 };
 
 /// The last UnwindOperation enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastUnwindOperation = UnwindOperation::SignReturnAddress;
+inline constexpr auto LastUnwindOperation = UnwindOperation::SaveFloat;
 
 /// The number of UnwindOperation enumerators, as LastUnwindOperation counts them.
 inline constexpr auto UnwindOperationCount = static_cast<std::size_t>(LastUnwindOperation) + 1;

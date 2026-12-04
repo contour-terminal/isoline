@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
+#include <bit>
 #include <cfenv>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <ranges>
 #include <span>
 #include <utility>
 #include <vector>
 
 #include <isoline/Features.hpp>
+#include <isoline/HostTarget.hpp>
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
@@ -60,8 +65,26 @@ constexpr auto Infinity = uint32_t { 0x7F80'0000 };
 /// The positive canonical f32 NaN.
 constexpr auto CanonicalNan = uint32_t { 0x7FC0'0000 };
 
+/// An f32 quiet NaN with a payload besides its quiet bit: DN would replace it by the canonical NaN.
+constexpr auto PayloadNan = uint32_t { 0x7FC0'0001 };
+
+/// The canonical f32 NaN with its sign set: DN would clear the sign.
+constexpr auto NegativeNan = uint32_t { 0xFFC0'0000 };
+
+/// An f32 signalling NaN (quiet bit clear, payload 1): an operation quiets it, and DN replaces it.
+constexpr auto SignalingNan = uint32_t { 0x7F80'0001 };
+
+/// An f32's sign bit.
+constexpr auto SignBit = uint32_t { 0x8000'0000 };
+
+/// An f32 NaN's quiet bit.
+constexpr auto QuietBit = uint32_t { 0x0040'0000 };
+
 /// f32 1.0.
 constexpr auto One = uint32_t { 0x3F80'0000 };
+
+/// f32 -0.0.
+constexpr auto NegativeZero = uint32_t { 0x8000'0000 };
 
 /// f32 2^-30: added to 1.0, it rounds to 1.0 to nearest and to the next float up upward.
 constexpr auto Tiny = uint32_t { 0x3080'0000 };
@@ -72,8 +95,18 @@ FloatControlWord governed(FloatControlWord word)
     return governedBits(hostFloatControlLayout(), word);
 }
 
-/// A module of f32.add (function 0), f32x4.eq (function 1) and f32.div (function 2), instantiated in a store
-/// of its own.
+/// The host's own f32 sum of @p lhs and @p rhs, as the hardware computes it under the control register it
+/// finds (volatile, so that the compiler folds nothing).
+uint32_t hostAdd(uint32_t lhs, uint32_t rhs)
+{
+    auto volatile left = std::bit_cast<float>(lhs);
+    auto volatile right = std::bit_cast<float>(rhs);
+    auto const sum = left + right;
+    return std::bit_cast<uint32_t>(sum);
+}
+
+/// A module of f32.add (function 0), f32x4.eq (function 1), f32.div (function 2), f32.min (function 3) and
+/// f32.max (function 4), instantiated in a store of its own.
 class FloatModule
 {
   public:
@@ -86,7 +119,9 @@ class FloatModule
             .type(FuncType { .params = { TypeV128, TypeV128 }, .results = { TypeV128 } })
             .function(0, {}, code({ localGet(0), localGet(1), { 0x92 } }))           // f32.add
             .function(1, {}, code({ localGet(0), localGet(1), { 0xFD }, { 0x41 } })) // f32x4.eq
-            .function(0, {}, code({ localGet(0), localGet(1), { 0x95 } }));          // f32.div
+            .function(0, {}, code({ localGet(0), localGet(1), { 0x95 } }))           // f32.div
+            .function(0, {}, code({ localGet(0), localGet(1), { 0x96 } }))           // f32.min
+            .function(0, {}, code({ localGet(0), localGet(1), { 0x97 } }));          // f32.max
         auto validated = isoline::validate::ValidatedModule::load(
             builder.build(), isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
         REQUIRE(validated.has_value());
@@ -105,6 +140,18 @@ class FloatModule
     [[nodiscard]] uint32_t divide(uint32_t lhs, uint32_t rhs)
     {
         return std::get<F32>(call(2, F32 { lhs }, F32 { rhs })).bits;
+    }
+
+    /// f32.min of @p lhs and @p rhs, as the guest computes it.
+    [[nodiscard]] uint32_t minimum(uint32_t lhs, uint32_t rhs)
+    {
+        return std::get<F32>(call(3, F32 { lhs }, F32 { rhs })).bits;
+    }
+
+    /// f32.max of @p lhs and @p rhs, as the guest computes it.
+    [[nodiscard]] uint32_t maximum(uint32_t lhs, uint32_t rhs)
+    {
+        return std::get<F32>(call(4, F32 { lhs }, F32 { rhs })).bits;
     }
 
     /// f32x4.eq of @p lhs and @p rhs, splatted to every lane, as the guest computes it: its lowest lane.
@@ -148,6 +195,65 @@ TEST_CASE("FloatEnvironment.layoutRowIsConsistent")
     CHECK((layout.traps & ~(layout.cleared | layout.set)) == 0);
     CHECK((layout.flags & (layout.cleared | layout.set)) == 0);
     CHECK((layout.rounding & ~layout.cleared) == 0);
+    CHECK((layout.alternate & ~layout.cleared) == 0);
+    CHECK((layout.defaultNan & ~layout.alternate) == 0);
+    CHECK((layout.alternate & (layout.flushes | layout.traps)) == 0);
+}
+
+TEST_CASE("FloatEnvironment.pinningNamesTheRow")
+{
+    // CMake chooses HostFloatEnvironmentPinning with the row: Portable exactly for the portable one, the row
+    // of zeros that governs no bit of a register.
+    CHECK(isoline::HostFloatEnvironmentPinning == isoline::runtime::pinningOf(hostFloatControlLayout()));
+}
+
+TEST_CASE("FloatEnvironment.pinsTheAlternateFloatingPointBits")
+{
+    // The host turns on what changes results besides rounding and flushing (arm64's DN, and FEAT_AFP's AH,
+    // FIZ and NEP), flushes, and rounds upward: inside the scope none of it is set. DN, which every arm64
+    // core holds, is checked by the hardware's own sums of NaNs whose payload or sign it would replace (the
+    // guest's are canonical whatever DN says, so they cannot show it): IEEE 754's propagation inside the
+    // scope, DN's default NaN outside it. A core without FEAT_AFP (Cortex-A53, Neoverse N2, Apple M1) reads
+    // AH and FIZ back as zero, so their cases (the guest's f32.min and f32.max of signed zeros and NaN, a sum
+    // of subnormals) skip there, counted, after DN's ran. x86-64 has none of these bits.
+    auto module = FloatModule {};
+    auto const& layout = hostFloatControlLayout();
+    if (layout.alternate == 0)
+        SKIP("this target's row has no alternate floating-point bits");
+    auto const nans = std::to_array<uint32_t>({ PayloadNan, NegativeNan, SignalingNan });
+    auto const propagated = std::to_array<uint32_t>({ PayloadNan, NegativeNan, SignalingNan | QuietBit });
+    auto const sums = [&] {
+        auto bits = nans; // one sum per NaN (MSVC takes no captured array's size as a constant)
+        for (auto& bit: bits)
+            bit = hostAdd(bit, One);
+        return bits;
+    };
+    CHECK(sums() == propagated);
+    auto const host = HostFloatEnvironment {};
+    departFromIeeeDefaults();
+    auto const departed = readFloatControl();
+    REQUIRE((departed & layout.defaultNan) == layout.defaultNan);
+    // DN's default NaN, payloads dropped (its sign is AH's: negative where FEAT_AFP's AH is set). Compared
+    // whole, not masked: a compiler may mask the sign with fabs, which AH leaves a NaN's sign alone in.
+    for (auto const sum: sums())
+        CHECK((sum == CanonicalNan || sum == (CanonicalNan | SignBit)));
+    {
+        auto const scope = FloatEnvironmentScope { libraryRoundingMode() };
+        CHECK((readFloatControl() & (layout.alternate | layout.flushes)) == 0);
+        CHECK(sums() == propagated);
+    }
+    CHECK(governed(readFloatControl()) == governed(departed));
+    auto const featureAfp = layout.alternate & ~layout.defaultNan;
+    if ((departed & featureAfp) != featureAfp)
+        SKIP("this core holds none, or not all, of FEAT_AFP's bits (AH, FIZ, NEP): DN alone was checked");
+    CHECK(module.minimum(NegativeZero, 0) == NegativeZero);
+    CHECK(module.minimum(0, NegativeZero) == NegativeZero);
+    CHECK(module.maximum(NegativeZero, 0) == 0);
+    CHECK(module.maximum(CanonicalNan, One) == CanonicalNan);
+    CHECK(module.maximum(One, CanonicalNan) == CanonicalNan);
+    CHECK(module.add(SmallestSubnormal, SmallestSubnormal) == 2 * SmallestSubnormal);
+    CHECK(module.add(One, Tiny) == One);
+    CHECK(governed(readFloatControl()) == governed(departed));
 }
 
 TEST_CASE("FloatEnvironment.scopeRestoresTheHostEnvironment")

@@ -28,6 +28,7 @@
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/execution/testing/RequireGuardPages.hpp>
 #include <isoline/platform/FaultInterception.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/platform/testing/FakeFaultInterception.hpp>
@@ -48,9 +49,9 @@ using isoline::execution::FaultHandlerConfig;
 using isoline::execution::testing::CompiledInstance;
 using isoline::execution::testing::guardConfig;
 using isoline::execution::testing::HarnessLimits;
-using isoline::execution::testing::hostRunsCompiledCode;
 using isoline::execution::testing::InstanceOptions;
 using isoline::execution::testing::moduleOf;
+using isoline::execution::testing::requireGuardPageCode;
 using isoline::execution::testing::runReference;
 using isoline::runtime::Abrupt;
 using isoline::runtime::ExecutionMode;
@@ -224,8 +225,7 @@ TEST_CASE("GuardPages.guardTrapMatchesTheReferenceExactly", "[guardpages]")
     // frame's stack given back, and the instance callable after. One past the end faults under Wasmtime
     // parity only: Capped checks the index (IndexOnly), so only the straddling and folded-offset rows fault
     // under both.
-    if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+    requireGuardPageCode();
     struct Access
     {
         char const* name = "";
@@ -265,8 +265,7 @@ TEST_CASE("GuardPages.straddlingStoreWritesNothing", "[guardpages]")
 {
     // An i64.store at bytes − 4 straddles the end: it traps before writing any byte (x86-64's stores are all
     // or nothing), so the last 4 bytes keep what was there.
-    if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+    requireGuardPageCode();
     constexpr auto Straddling = std::string_view { R"((module
   (memory 1)
   (func (i64.store (i32.const 65528) (i64.const 0x1111111122222222)))
@@ -288,8 +287,7 @@ TEST_CASE("GuardPages.wrappedIndexUsesTheLowWord", "[guardpages]")
 {
     // Wasmtime parity elides the check: the address is base + zext(index). An i32.wrap_i64 of 0x1_0000_0010
     // leaves its upper half in the register, and the access reads the byte at 16, never 4 GiB + 16.
-    if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+    requireGuardPageCode();
     constexpr auto Wrapped = std::string_view { R"((module
   (memory 1)
   (data (i32.const 16) "\5a")
@@ -309,8 +307,7 @@ TEST_CASE("GuardPages.largestFoldedOffsetStaysPositive", "[guardpages]")
 {
     // The largest guard (2 GiB) folds an offset of 2^31 − 8 into the displacement: still positive, so the
     // access lands in the reservation and traps, never below the memory's base.
-    if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+    requireGuardPageCode();
     constexpr auto Folded = std::string_view { R"((module
   (memory 1)
   (func (param i32) (result i32) (i32.load offset=2147483640 (local.get 0))))
@@ -328,8 +325,7 @@ TEST_CASE("GuardPages.nestedFaultTrapRestoresTheOuterInvocation", "[guardpages]"
     // A → host → B faults (a load straddling the end, which faults under both layouts): B's trap reaches the
     // host, which absorbs it; A then continues on its own frame and returns normally, its steps the
     // reference's.
-    if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+    requireGuardPageCode();
     constexpr auto Nesting = std::string_view { R"((module
   (import "host" "f" (func $nested))
   (memory 1)
@@ -369,8 +365,7 @@ TEST_CASE("GuardPages.growthMovesTheFaultLine", "[guardpages]")
 {
     // A grow by one page between calls: the old fault address now reads 0, and a load straddling the new end
     // faults (under both layouts: Capped checks the index, which is in bounds, so the fault is the guard's).
-    if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+    requireGuardPageCode();
     constexpr auto Growing = std::string_view { R"((module
   (memory 1 3)
   (func (param i32) (result i32) (i32.load (local.get 0)))
@@ -393,8 +388,7 @@ TEST_CASE("GuardPages.providedMemoryWithAShortGuardIsRefused", "[guardpages]")
 {
     // An embedder's memory declaring a 16 MiB guard where the layout's code relies on 32 MiB: instantiation
     // refuses it (Refusal::Guard) rather than run code that would read past the guard.
-    if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+    requireGuardPageCode();
     constexpr auto OneMemory =
         std::string_view { R"((module (memory 1) (func (result i32) (i32.load (i32.const 0)))))" };
     auto const handler = installHandler();
@@ -436,8 +430,7 @@ TEST_CASE("GuardPages.bulkOperationsTrapBeforeWriting", "[guardpages]")
     // memory.fill, memory.copy and memory.init stay checked explicitly in guard mode (the runtime's bulk
     // routines, at no fault site): one running past the end traps as the reference's does, with its steps,
     // before it writes a byte, and the memory's last word keeps what it held.
-    if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+    requireGuardPageCode();
     constexpr auto Bulk = std::string_view { R"((module
   (memory 1)
   (data (i32.const 0) "\11\11\11\11")
@@ -466,8 +459,7 @@ TEST_CASE("GuardPages.interruptStillStopsLoops", "[guardpages]")
 {
     // P5's interruptStopsCompiledLoops in guard mode, with a guarded access in each loop: an endless loop, a
     // br_table loop and a recursion in a loop each stop within one poll of an interrupt from another thread.
-    if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+    requireGuardPageCode();
     struct Row
     {
         std::string_view name;
@@ -512,8 +504,8 @@ namespace
 
 /// Instantiates guard-page code of @p codeLayout in a store of @p storeLayout, run by an executor configured
 /// with @p executorLayout: what each layout contract case breaks one of. Nothing runs, so it works on any
-/// host: the handler is on a fake interception with x86-64's pinned registers, and a host without a compiled
-/// backend gets an executor of x86-64's frame rule.
+/// host: the code is compileOnlyGuardConfig()'s backend's, the handler is on a fake interception with that
+/// backend's pinned registers, and a host without a compiled backend gets an executor of x86-64's frame rule.
 void instantiateUnder(MemoryLayout codeLayout,
                       std::optional<MemoryLayout> storeLayout,
                       std::optional<MemoryLayout> executorLayout)
@@ -521,14 +513,14 @@ void instantiateUnder(MemoryLayout codeLayout,
     constexpr auto OneMemory =
         std::string_view { "(module (memory 1) (func (result i32) (i32.load (i32.const 0))))" };
     auto interception = isoline::platform::testing::FakeFaultInterception {};
-    auto const* const row =
-        isoline::compiler::machine::targetRowOf(isoline::compiler::machine::Architecture::X64);
+    auto const compileConfig = isoline::execution::testing::compileOnlyGuardConfig(Deterministic, codeLayout);
+    auto const* const row = isoline::compiler::machine::targetRowOf(compileConfig.target.architecture);
     REQUIRE(row != nullptr);
     auto handler = FaultHandler::install(
         FaultHandlerConfig { .maxCodeRegions = 4, .roles = row->registerRoles }, interception);
     REQUIRE(handler.has_value());
-    auto const code = isoline::execution::testing::compileModule(
-        *moduleOf(OneMemory), guardConfig(Deterministic, codeLayout), *handler);
+    auto const code =
+        isoline::execution::testing::compileModule(*moduleOf(OneMemory), compileConfig, *handler);
     REQUIRE(code.has_value());
     auto virtualMemory = isoline::platform::SystemVirtualMemory {};
     auto allocator = isoline::runtime::ReservedMemoryAllocator { virtualMemory, codeLayout };

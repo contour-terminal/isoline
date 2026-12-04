@@ -74,6 +74,15 @@ namespace
 
 constexpr auto Deterministic = isoline::runtime::ExecutionMode::Deterministic;
 
+/// Whether this host runs the x86-64 code these cases build, decode and execute: CET's shadow stack and IBT's
+/// endbr64 are x86-64's (arm64's GCS and BTI are ShadowStackArm64_test's and Arm64Hardening's).
+/// @return Whether it runs compiled code, and x86-64's.
+[[nodiscard]] bool hostRunsX64Code() noexcept
+{
+    return hostRunsCompiledCode()
+           && isoline::execution::testing::hostRuns(isoline::compiler::machine::Architecture::X64);
+}
+
 /// endbr64: the landing pad of every indirect target.
 constexpr auto Endbr64 = std::to_array<std::byte>(
     { std::byte { 0xf3 }, std::byte { 0x0f }, std::byte { 0x1e }, std::byte { 0xfa } });
@@ -432,7 +441,7 @@ TEST_CASE("Trampoline.neverWritesThroughTheCallersExecutionRegister")
     }
     // Executed: the thunk's r15 sentinel is no address at all (non-canonical), so a store through it faults;
     // the trampoline runs from it, returns, and gives it back.
-    if (!hostRunsCompiledCode())
+    if (!hostRunsX64Code())
         SKIP("the code is x86-64's");
     auto const r15 = isoline::execution::testing::sentinelOf(x64::physical(x64::Gpr::R15));
     auto const upper = r15 >> 47U;
@@ -449,7 +458,7 @@ TEST_CASE("ShadowStack.offIsANoOp")
 {
     // Without shadow stacks the read gives 0, the slot holds it, and the trap exit skips the unwind: incsspq,
     // which faults where shadow stacks are off, never runs.
-    if (!hostRunsCompiledCode())
+    if (!hostRunsX64Code())
         SKIP("the code is x86-64's");
     if (isoline::platform::makeSystemShadowStackStatus()->enforcement()
         == isoline::platform::ShadowStackEnforcement::Enforced)
@@ -464,7 +473,7 @@ TEST_CASE("ShadowStack.offSinceTheSaveIsANoOp")
     // Shadow stacks on at the save and off at the trap exit: the slot holds a pointer, rdsspq is a no-op and
     // would leave rcx as the code left it (StaleRcx), so the unwind clears rcx before the read and leaves on
     // a 0 pointer: incsspq, which faults where shadow stacks are off (SIGILL), never runs.
-    if (!hostRunsCompiledCode())
+    if (!hostRunsX64Code())
         SKIP("the code is x86-64's");
     if (isoline::platform::makeSystemShadowStackStatus()->enforcement()
         == isoline::platform::ShadowStackEnforcement::Enforced)
@@ -479,7 +488,7 @@ TEST_CASE("ShadowStack.trapExitPopsToTheSavedPointer", "[shadow-stack]")
 {
     // On a shadow stack: the slot holds the pointer the trampoline read (a return address's slot, 8-aligned),
     // and a jump into the trap exit two calls deep pops both before the trampoline's ret, which matches.
-    if (!hostRunsCompiledCode())
+    if (!hostRunsX64Code())
         SKIP("the code is x86-64's");
     requireShadowStacks();
     auto const run = runSlotShim();
@@ -494,7 +503,7 @@ TEST_CASE("ShadowStack.trapUnwindsTheShadowStack", "[shadow-stack]")
     // pointer (the 300-deep run more than one incsspq's 255, so the loop pops twice; 200 with the adapter's
     // stays within one), the trampoline's ret matches, the process lives (a mismatch is #CP, SIGSEGV), and
     // the instance runs on, trapping alike again.
-    if (!hostRunsCompiledCode())
+    if (!hostRunsX64Code())
         SKIP("the code is x86-64's");
     requireShadowStacks();
     auto created = CompiledInstance::create(moduleOf(DeepTrapModule), hostConfig(Deterministic, {}));
@@ -517,7 +526,7 @@ TEST_CASE("ShadowStack.faultTrapUnwindsTheShadowStack", "[shadow-stack]")
     // sigreturn brings back the shadow stack as deep as the fault left it; Windows' NtContinue admits the
     // site because the shadow stack holds it, and pops past it. The exit pops whatever is left back to the
     // saved pointer, the trampoline's ret matches, and the instance runs on.
-    if (!hostRunsCompiledCode())
+    if (!hostRunsX64Code())
         SKIP("the code is x86-64's");
     requireShadowStacks();
     constexpr auto DeepFaultModule = std::string_view { R"((module
@@ -557,7 +566,7 @@ TEST_CASE("ShadowStack.nestedTrapRestoresTheOuterEntry", "[shadow-stack]")
     // A → host → B traps deep; the host absorbs it and returns; A then traps itself. Each trampoline frame
     // holds its own saved pointer, so the inner trap exit pops back to B's entry and the outer one to A's:
     // both balanced, twice over.
-    if (!hostRunsCompiledCode())
+    if (!hostRunsX64Code())
         SKIP("the code is x86-64's");
     requireShadowStacks();
     constexpr auto Nesting = std::string_view { R"((module
@@ -603,7 +612,7 @@ TEST_CASE("Lowering.landingPadsAtEveryIndirectTarget")
     // Every address reached indirectly starts with endbr64 (IBT's landing pad, a NOP where IBT is off): the
     // trampoline, the trap exit, each adapter and each function (a call_indirect target). A br_table jumps
     // through its table with notrack jmp, so its targets carry none. The code runs.
-    if (!hostRunsCompiledCode())
+    if (!hostRunsX64Code())
         SKIP("the code is x86-64's");
     constexpr auto Indirect = std::string_view { R"((module
   (type $t (func (param i32) (result i32)))

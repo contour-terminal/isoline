@@ -133,7 +133,11 @@ inline constexpr auto FakeHostConvention = ConventionRow {
 
 /// FakeTarget's stack rule: x86-64's.
 inline constexpr auto FakeStackRule = StackRule {
-    .alignment = 16, .returnAddressBytes = 8, .savedRegisterBytes = { 8, 16 }, .framePointerBytes = 8
+    .alignment = 16,
+    .returnAddressBytes = 8,
+    .savedRegisterBytes = { 8, 16 },
+    .framePointerBytes = 8,
+    .saveAreaAlignment = 1,
 };
 
 /// FakeTarget's frame rule unless a test asks for another: x86-64's numbers.
@@ -413,6 +417,18 @@ class BasicFakeTarget final: public ITarget
 
     [[nodiscard]] StackRule stackRule() const noexcept override { return File.stack; }
 
+    /// The fake encodes nothing, so it bounds a module's code as x86-64 does: rel32's reach.
+    [[nodiscard]] uint64_t codeLimit() const noexcept override
+    {
+        return static_cast<uint64_t>(maximumDisplacement(fixupKindRow(FixupKind::Rel32)));
+    }
+
+    /// The fake places no landing pads.
+    [[nodiscard]] BranchTargetEnforcement branchTargets() const noexcept override
+    {
+        return BranchTargetEnforcement::None;
+    }
+
     [[nodiscard]] ConventionRow const& conventionRow(Convention convention) const override
     {
         Require(convention == Convention::WasmInternal || convention == File.host->convention);
@@ -426,6 +442,12 @@ class BasicFakeTarget final: public ITarget
     {
         return registerClass == RegisterClass::General ? File.general : File.floats;
     }
+
+    /// The fake's instructions write every register they name.
+    [[nodiscard]] RegisterSet discardedRegisters() const noexcept override { return {}; }
+
+    /// The fake's calls write only the allocatable registers their convention does not preserve.
+    [[nodiscard]] RegisterSet unallocatedClobbers() const noexcept override { return {}; }
 
     [[nodiscard]] std::span<OperandConstraint const> constraints(uint16_t machineOpcode) const override
     {
@@ -459,7 +481,11 @@ class BasicFakeTarget final: public ITarget
     }
 
     /// Emits nothing.
-    void emitEntryAdapter(binary::FuncType const& /*type*/, CodeBuffer& /*buffer*/) const override {}
+    [[nodiscard]] std::expected<void, CompileError> emitEntryAdapter(binary::FuncType const& /*type*/,
+                                                                     CodeBuffer& /*buffer*/) const override
+    {
+        return {};
+    }
 
     /// No adapter, no area.
     [[nodiscard]] uint64_t entryAdapterAreaBytes(binary::FuncType const& /*type*/) const override

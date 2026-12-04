@@ -29,21 +29,35 @@ target_compile_definitions(isoline_fuzz_test PRIVATE ISOLINE_SOURCE_DIR="${PROJE
 isoline_apply_target_policy(isoline_fuzz_test TEST)
 math(EXPR isolineFuzzTestTimeout "900 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 # The cases that each take minutes under ASan, run apart so that no test nears its timeout (one row each:
-# the case and its timeout in seconds); isoline_fuzz_test runs the rest.
+# the case, its timeout in seconds, and how many ctest entries <case>.<part> its seeds are split into, which
+# the case reads as ISOLINE_FUZZ_SEED_PART of ISOLINE_FUZZ_SEED_PARTS); isoline_fuzz_test runs the rest.
+# canonicalizedModulesAgreeExactlyInLane2 compiles each of its 1'000 modules: 930 s on arm64 under ASan
+# whole, so four parts.
 set(isolineFuzzTestApartCases
-    "ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows|900"
-    "ModuleGenerator.canonicalizeLeavesNoNaNPayloads|900"
-    "ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2|900"
-    "ModuleGenerator.canonicalizesBeforeEverySink|600")
+    "ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows|900|1"
+    "ModuleGenerator.canonicalizeLeavesNoNaNPayloads|900|1"
+    "ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2|900|4"
+    "ModuleGenerator.canonicalizesBeforeEverySink|600|1")
 set(isolineFuzzTestApart)
 foreach(row IN LISTS isolineFuzzTestApartCases)
     string(REPLACE "|" ";" fields "${row}")
     list(GET fields 0 case)
     list(GET fields 1 seconds)
+    list(GET fields 2 parts)
     math(EXPR timeout "${seconds} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
     string(APPEND isolineFuzzTestApart " ~\"${case}\"")
-    add_test(NAME isoline_fuzz_test.${case} COMMAND isoline_fuzz_test "~[.] ~[memory] ~[differential] ~[guardpages] ${case}")
-    set_tests_properties(isoline_fuzz_test.${case} PROPERTIES LABELS unit TIMEOUT ${timeout})
+    set(command isoline_fuzz_test "~[.] ~[memory] ~[differential] ~[guardpages] ${case}")
+    if(parts EQUAL 1)
+        add_test(NAME isoline_fuzz_test.${case} COMMAND ${command})
+        set_tests_properties(isoline_fuzz_test.${case} PROPERTIES LABELS unit TIMEOUT ${timeout})
+    else()
+        math(EXPR lastPart "${parts} - 1")
+        foreach(part RANGE ${lastPart})
+            add_test(NAME isoline_fuzz_test.${case}.${part} COMMAND ${command})
+            set_tests_properties(isoline_fuzz_test.${case}.${part} PROPERTIES LABELS unit TIMEOUT ${timeout}
+                                 ENVIRONMENT "ISOLINE_FUZZ_SEED_PART=${part};ISOLINE_FUZZ_SEED_PARTS=${parts}")
+        endforeach()
+    endif()
 endforeach()
 add_test(NAME isoline_fuzz_test COMMAND isoline_fuzz_test "~[.] ~[memory] ~[differential] ~[guardpages]${isolineFuzzTestApart}")
 set_tests_properties(isoline_fuzz_test PROPERTIES LABELS unit TIMEOUT ${isolineFuzzTestTimeout})
@@ -123,7 +137,9 @@ foreach(row IN LISTS isolineFuzzTargets)
     else()
         add_executable(${target} ${source} FuzzReplayMain.cpp)
         add_test(NAME ${target}.replay COMMAND ${target} "${CMAKE_CURRENT_SOURCE_DIR}/regressions/${inputs}")
-        set_tests_properties(${target}.replay PROPERTIES LABELS "${labels}" TIMEOUT ${isolineFuzzTestTimeout})
+        # A target that cannot run on this host exits FuzzerEntry.hpp's ExitSkipped at initialization.
+        set_tests_properties(${target}.replay PROPERTIES LABELS "${labels}" TIMEOUT ${isolineFuzzTestTimeout}
+                                                         SKIP_RETURN_CODE 4)
     endif()
     if(bounds STREQUAL "guard")
         target_compile_definitions(${target} PRIVATE ISOLINE_FUZZ_GUARD_PAGES=1)

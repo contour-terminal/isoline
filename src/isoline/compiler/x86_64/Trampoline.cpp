@@ -355,7 +355,8 @@ void X64Target::emitEntryTrampoline(machine::CodeBuffer& buffer, machine::CodeLa
     Require(!assembler.failure().has_value());
 }
 
-void X64Target::emitEntryAdapter(binary::FuncType const& type, machine::CodeBuffer& buffer) const
+std::expected<void, CompileError> X64Target::emitEntryAdapter(binary::FuncType const& type,
+                                                              machine::CodeBuffer& buffer) const
 {
     auto memory = std::pmr::unsynchronized_pool_resource {};
     auto assembler = Assembler { buffer, {}, nullptr };
@@ -468,6 +469,7 @@ void X64Target::emitEntryAdapter(binary::FuncType const& type, machine::CodeBuff
     emit(Mnemonic::Ret, {});
     buffer.closeFrame();
     Require(!assembler.failure().has_value());
+    return {};
 }
 
 uint64_t X64Target::entryAdapterAreaBytes(binary::FuncType const& type) const

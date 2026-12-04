@@ -23,6 +23,7 @@
 #include <Corpus.hpp>
 #include <DifferentialRunner.hpp>
 #include <Observation.hpp>
+#include <WorkBudget.hpp>
 #include <isoline/Features.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
@@ -30,6 +31,7 @@
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/execution/testing/RequireGuardPages.hpp>
 #include <isoline/interpreter/Lowering.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 
@@ -299,11 +301,31 @@ TEST_CASE("DifferentialFuzzer.fuzzesBothLanes")
     CHECK(fuzz::isFindingFor(fuzz::GeneratorMode::Harness, differential::Verdict::Finding));
 }
 
+TEST_CASE("DifferentialFuzzer.boundsTheWideFunctionTail")
+{
+    // The input of 7,875 empty functions that timed out on the arm64 runner under ASan (P6's campaign): each
+    // is compiled or lowered by every participant, work no step charges, so the tail of extra functions is
+    // capped at what fits the timeout's share.
+    auto const input = fileBytes(std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "fuzz"
+                                 / "regressions" / "differential" / "timeout-wide-functions-production.bin");
+    auto const& production = fuzz::DifferentialLanes[std::to_underlying(differential::Lane::Production)];
+    auto const module = fuzz::differentialModule(fuzz::splitDifferentialInput(input), production);
+    auto const loaded = differential::loadForComparison(module);
+    REQUIRE(loaded.has_value());
+    auto const functions = (*loaded)->module().code.size();
+    auto const ownFunctions = std::size_t { fuzz::DifferentialGeneratorLimits.maxFunctions } + 2;
+    INFO(functions << " functions");
+    CHECK(functions > ownFunctions); // It still reaches the tail.
+    CHECK(functions <= ownFunctions + differential::budgetedFunctions());
+    CHECK(differential::budgetedFunctions() * differential::FunctionMicroseconds
+          <= differential::FuzzTimeoutSeconds * 1'000'000 / differential::TimeoutShare);
+}
+
 TEST_CASE("CompileFuzzer.compilesGeneratedModules")
 {
     // Every flag combination of the first byte, over entropy of a few lengths: a generated module always
-    // compiles; raw bytes are refused or compiled, never a finding.
-    constexpr auto Flags = 16;
+    // compiles, for either architecture; raw bytes are refused or compiled, never a finding.
+    constexpr auto Flags = 32;
     for (auto const flags: std::views::iota(0, Flags))
     {
         for (auto const length: { 0, 64, 600 })
@@ -325,18 +347,25 @@ TEST_CASE("CompileFuzzer.compilesGeneratedModules")
         }
     }
     // The flags, bit by bit.
-    auto const allFlags = std::to_array<std::byte>({ std::byte { 0x0F }, std::byte { 0xAB } });
+    auto const allFlags = std::to_array<std::byte>({ std::byte { 0x1F }, std::byte { 0xAB } });
     auto const all = fuzz::splitCompileInput(allFlags);
     CHECK(all.source == fuzz::CompileSource::Raw);
     CHECK(all.mode == runtime::ExecutionMode::Deterministic);
-    CHECK(all.features.contains(compiler::machine::CpuFeature::Avx2));
+    CHECK(all.architecture == compiler::machine::Architecture::Arm64);
+    CHECK(all.features == compiler::machine::featuresOf(compiler::machine::Architecture::Arm64));
+    CHECK(all.features.contains(compiler::machine::CpuFeature::Cssc));
     CHECK(all.nans == fuzz::NanPolicy::Canonicalize);
     REQUIRE(all.moduleBytes.size() == 1);
+    auto const x64Flags = std::to_array<std::byte>({ std::byte { 0x0F } });
+    auto const x64 = fuzz::splitCompileInput(x64Flags);
+    CHECK(x64.architecture == compiler::machine::Architecture::X64);
+    CHECK(x64.features.contains(compiler::machine::CpuFeature::Avx2));
     auto const none = fuzz::splitCompileInput(std::span { allFlags }.first(0));
     CHECK(none.source == fuzz::CompileSource::Generated);
     CHECK(none.mode == runtime::ExecutionMode::Production);
     CHECK_FALSE(none.features.contains(compiler::machine::CpuFeature::Sse41));
     CHECK(none.nans == fuzz::NanPolicy::Raw);
+    CHECK(none.architecture == compiler::machine::Architecture::X64);
     // Which refusals are findings: any of a generated module; of raw bytes, the compiler's bugs alone.
     // An UnsupportedFeature of raw bytes is one only when it names a feature the compiler does not defer.
     using compiler::CompileErrorCode;
@@ -433,6 +462,7 @@ TEST_CASE("FuzzRegressions.passOnGuardPages", "[guardpages]")
     // isoline_differential_guard_fuzzer's replay runs, here under every build that runs guard pages.
     if (!differential::hasCompiledEngine())
         SKIP("this host runs no compiled code");
+    execution::testing::requireGuardPageCode();
     auto const root = std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "fuzz" / "regressions";
     auto inputs = 0;
     for (auto const& entry: std::filesystem::directory_iterator { root / "differential" })

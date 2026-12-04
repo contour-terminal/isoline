@@ -197,6 +197,14 @@ enum class EngineUnavailableReason : uint8_t
     /// The guard-page fault handler holds as many modules' code as it may (execution::FaultHandlerConfig::
     /// maxCodeRegions): a guard-mode engine's code with fault sites registers there before it runs.
     CodeRegistryFull,
+    /// This build's float row does not pin the control register (HostFloatEnvironmentPinning::Portable: MSVC
+    /// on arm64 until it has a row of its own): compiled code, which never writes it, would run under
+    /// whatever the host left there. A build for several architectures at once (a universal macOS build) has
+    /// the portable row too, but names no host architecture, so it is refused NoBackendForHost first.
+    FloatEnvironmentUnpinned,
+    /// A guard-mode engine (EngineConfig::guardPages) on a host whose compiled backend generates no
+    /// guard-page code yet (compiler::machine::GuardPageOffer::Withheld): its compile would be refused.
+    GuardPagesWithheld,
 };
 
 /// One row of EngineUnavailableTable: a reason, and how messages name it.
@@ -221,11 +229,15 @@ inline constexpr auto EngineUnavailableTable = std::to_array<EngineUnavailableRo
       .text = "the profiler output asked for cannot be written on this host" },
     { .reason = EngineUnavailableReason::CodeRegistryFull,
       .text = "the fault handler holds as many modules' code as it may" },
+    { .reason = EngineUnavailableReason::FloatEnvironmentUnpinned,
+      .text = "this build cannot pin the floating-point control register" },
+    { .reason = EngineUnavailableReason::GuardPagesWithheld,
+      .text = "the host's compiled backend generates no guard-page code" },
 });
 
 /// The last EngineUnavailableReason enumerator; it must name whichever enumerator is listed last above. The C
 /// API's error rows (c/detail/ErrorRows.hpp) hold one row per enumerator up to it.
-inline constexpr auto LastEngineUnavailableReason = EngineUnavailableReason::CodeRegistryFull;
+inline constexpr auto LastEngineUnavailableReason = EngineUnavailableReason::GuardPagesWithheld;
 
 static_assert(
     meta::firstMisplacedRow<LastEngineUnavailableReason>(EngineUnavailableTable,

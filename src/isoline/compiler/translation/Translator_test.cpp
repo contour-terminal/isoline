@@ -33,6 +33,7 @@
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Printer.hpp>
+#include <isoline/compiler/intermediate/TruncationBounds.hpp>
 #include <isoline/compiler/intermediate/Verifier.hpp>
 #include <isoline/compiler/translation/NumericRules.hpp>
 #include <isoline/compiler/translation/Translator.hpp>
@@ -76,11 +77,11 @@ using isoline::compiler::intermediate::Function;
 using isoline::compiler::intermediate::Hotness;
 using isoline::compiler::intermediate::Operation;
 using isoline::compiler::intermediate::print;
+using isoline::compiler::intermediate::TruncationBoundTable;
 using isoline::compiler::translation::ModuleIndex;
 using isoline::compiler::translation::NumericRunTable;
 using isoline::compiler::translation::translate;
 using isoline::compiler::translation::TranslationInput;
-using isoline::compiler::translation::TruncationBoundTable;
 using isoline::runtime::ExecutionMode;
 using isoline::validate::ValidatedModule;
 using namespace isoline::compiler::translation::testing;
@@ -1284,7 +1285,7 @@ TEST_CASE("Translator.hintsOfDeadCodeAreSkipped")
 
 TEST_CASE("Translator.truncationBoundsOnlyForTruncations")
 {
-    using isoline::compiler::translation::truncationBoundsOf;
+    using isoline::compiler::intermediate::truncationBoundsOf;
     CHECK(truncationBoundsOf(Operation::I32TruncF32S).has_value());
     CHECK_FALSE(truncationBoundsOf(Operation::I32TruncSatF32S).has_value());
     CHECK_FALSE(truncationBoundsOf(Operation::I32Add).has_value());

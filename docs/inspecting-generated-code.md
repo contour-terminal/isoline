@@ -116,8 +116,9 @@ The disassembler decodes from the very encoding table the encoder interprets
 (`compiler/x86_64/Encodings.def`), so it reads exactly what the compiler can emit and nothing else, and a row
 added to the table is decoded with no code of its own. Every sample of every row is checked to round-trip:
 encoded, decoded and printed, it reads as `llvm-mc` reads the same bytes (`Disassembler.roundTripsEveryGoldenSample`
-offline against the cached agreement, and the `disassembler-oracle` test against the pinned `llvm-mc`). An
-arm64 disassembler arrives with arm64's backend; until then `--dump=asm` of arm64 code is refused.
+offline against the cached agreement, and the `disassembler-oracle` test against the pinned `llvm-mc`). arm64
+has no disassembler yet, so `--dump=asm` of arm64 code is refused (`inspect-refuses-asm-without-a-disassembler`
+checks it on an arm64 host).
 
 ## Profiling with perf
 

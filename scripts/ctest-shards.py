@@ -6,9 +6,12 @@ ctest's own -I Start,End,Stride takes every shard-th entry whatever it costs, so
 guard-page fuzz cases, the differential spec suites, the hostile budgets) can pile onto one shard and push
 it past the job's cap while another idles. This script assigns by cost instead: longest first, each entry to
 the shard with the least so far (the LPT heuristic), from the seconds a previous run measured
-(scripts/<build>-test-times.txt, one table per sharded build: coverage, asan, tsan, gcc-debug). Every job computes the same partition from the same inputs, so the shards
-are disjoint and together run every test the preset selects; an entry the table does not know yet (a quick
-one, or a new test) costs DEFAULT_SECONDS and still runs, on whichever shard is lightest.
+(scripts/<build>-test-times.txt, one table per sharded build: coverage, asan, asan-arm64, tsan, gcc-debug,
+gcc-modules, gcc-cxx26, gcc-cxx26-modules, msvc-x64, msvc-arm64, macos-clang). Every job computes the same
+partition from the same inputs, so the shards are disjoint and together run every test the preset selects (the
+entries sharing a fixture on one shard, since ctest runs a selected entry's fixture setups wherever it runs); an
+entry the table does not know yet (a quick one, or a new test) costs DEFAULT_SECONDS and still runs, on
+whichever shard is lightest.
 
   shard   reads `ctest --show-only=json-v1` (the preset's selection) and prints the names of shard K of N,
           one per line, for `ctest --tests-from-file`; the shards' predicted minutes go to stderr.
@@ -36,8 +39,12 @@ DEFAULT_SECONDS = 0.05
 # One finished entry in a ctest log: `  12/345 Test  #67: name ....   Passed    1.23 sec`.
 RESULT_LINE = re.compile(r"\d+/\d+ Test +#\d+: (\S+) .*?([0-9]+(?:\.[0-9]+)?) sec")
 
-# The builds whose CI shards are balanced by a table of their own, scripts/<build>-test-times.txt.
-BUILDS = ("coverage", "asan", "tsan", "gcc-debug")
+# The builds whose CI shards are balanced by a table of their own, scripts/<build>-test-times.txt: asan and
+# asan-arm64 are the ASan job's on x86-64 and on arm64 (Cobalt 100), gcc-cxx26 and gcc-cxx26-modules the GCC 16
+# C++26 job's two rows, msvc-x64 and msvc-arm64 the Windows MSVC job's debug builds on x64 and on ARM64,
+# macos-clang the macOS job's on Apple silicon.
+BUILDS = ("coverage", "asan", "asan-arm64", "tsan", "gcc-debug", "gcc-modules", "gcc-cxx26", "gcc-cxx26-modules",
+          "msvc-x64", "msvc-arm64", "macos-clang")
 
 TIMES_HEADER = """\
 # The seconds each ctest entry took under the {build} build, measured by CI (scripts/ctest-shards.py times
@@ -49,6 +56,37 @@ TIMES_HEADER = """\
 def testNames(showOnly):
     """The names of the entries in ctest's --show-only=json-v1 output, in its order."""
     return [test["name"] for test in showOnly["tests"]]
+
+
+def fixtureGroups(showOnly):
+    """The entries that share a fixture (FIXTURES_SETUP, FIXTURES_REQUIRED or FIXTURES_CLEANUP), directly or
+    through another entry, as lists of names in ctest's order; an entry without a fixture is in none.
+
+    ctest adds a selected entry's fixture setups to the run whatever the selection, so a group split across
+    shards would run its setups on each of them."""
+    parent = {}
+
+    def root(node):
+        while parent[node] != node:
+            node = parent[node]
+        return node
+
+    order = []
+    for test in showOnly["tests"]:
+        for prop in test.get("properties", []):
+            if prop["name"] not in ("FIXTURES_SETUP", "FIXTURES_REQUIRED", "FIXTURES_CLEANUP"):
+                continue
+            values = prop["value"] if isinstance(prop["value"], list) else [prop["value"]]
+            for fixture in values:
+                for node in (("test", test["name"]), ("fixture", fixture)):
+                    parent.setdefault(node, node)
+                parent[root(("test", test["name"]))] = root(("fixture", fixture))
+            if values and test["name"] not in order:
+                order.append(test["name"])
+    groups = {}
+    for name in order:
+        groups.setdefault(root(("test", name)), []).append(name)
+    return list(groups.values())
 
 
 def parseTimes(text):
@@ -65,17 +103,26 @@ def parseTimes(text):
     return times
 
 
-def partition(names, times, shards):
-    """Assigns each name to one of @p shards shards, longest first to the lightest (ties to the lowest shard).
+def partition(names, times, shards, groups=()):
+    """Assigns each name to one of @p shards shards, longest first to the lightest (ties to the lowest shard);
+    the names of each of @p groups go together, as one entry costing their sum.
 
     Returns a list of (seconds, [names]) per shard, each list in the order the names were given."""
-    cost = {name: times.get(name, DEFAULT_SECONDS) for name in names}
+    selected = set(names)
+    units = {}
+    for group in groups:
+        members = [name for name in group if name in selected]
+        if members:
+            units[members[0]] = members
+    grouped = {name for members in units.values() for name in members}
+    units.update((name, [name]) for name in names if name not in grouped)
+    cost = {key: sum(times.get(name, DEFAULT_SECONDS) for name in members) for key, members in units.items()}
     load = [0.0] * shards
     owner = {}
-    for name in sorted(cost, key=lambda name: (-cost[name], name)):
+    for key in sorted(cost, key=lambda key: (-cost[key], key)):
         lightest = min(range(shards), key=lambda shard: (load[shard], shard))
-        load[lightest] += cost[name]
-        owner[name] = lightest
+        load[lightest] += cost[key]
+        owner.update((name, lightest) for name in units[key])
     return [(load[shard], [name for name in names if owner[name] == shard]) for shard in range(shards)]
 
 
@@ -119,11 +166,12 @@ def main(argv=None):
 
     if not 1 <= args.shard <= args.shards:
         parser.error(f"--shard must be within 1..{args.shards}")
-    names = testNames(json.loads(pathlib.Path(args.tests).read_text(encoding="utf-8")))
+    showOnly = json.loads(pathlib.Path(args.tests).read_text(encoding="utf-8"))
+    names = testNames(showOnly)
     if not names:
         raise SystemExit("the preset selects no tests")
     table = parseTimes(pathlib.Path(args.times).read_text(encoding="utf-8"))
-    shards = partition(names, table, args.shards)
+    shards = partition(names, table, args.shards, fixtureGroups(showOnly))
     unknown = sum(1 for name in names if name not in table)
     for number, (seconds, members) in enumerate(shards, 1):
         print(f"shard {number}/{args.shards}: {len(members)} tests, {seconds / 60:.1f} min measured",

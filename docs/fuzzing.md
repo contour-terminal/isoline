@@ -16,7 +16,7 @@ Every tool prints its own usage with `-h` or `--help`, and exits with status 2 o
 | `isoline_differential_fuzzer` | A fuzz target: runs a generated module on every engine and compares them |
 | `isoline_load_fuzzer` | A fuzz target: decodes, validates and lowers a binary module |
 | `isoline_text_fuzzer` | A fuzz target: compiles the text format, then lowers what compiles |
-| `isoline_compile_fuzzer` | A fuzz target: compiles a generated or raw module for x86-64, running nothing |
+| `isoline_compile_fuzzer` | A fuzz target: compiles a generated or raw module for x86-64 or arm64, running nothing |
 | `isoline_disassembler_fuzzer` | A fuzz target: disassembles x86-64 machine code and dumps it as assembly |
 | `isoline-fuzz-seeds` | Writes the load and text targets' generated seeds |
 | `isoline-fuzz-module` | Turns a differential input into the module it generates: a regression |
@@ -63,7 +63,7 @@ not linear in its source shows as a timeout.
 
 **`isoline_compile_fuzzer`.** Its first byte is a set of flags: bit 0 takes the rest as a raw module, else as
 the generator's entropy (within the compiled engine's features); bit 1 compiles for Deterministic mode; bit 2
-with every CPU feature; bit 3 generates with canonicalized NaNs. It compiles through the compiler alone, so it
+with every CPU feature; bit 3 generates with canonicalized NaNs; bit 4 compiles for arm64 rather than x86-64. It compiles through the compiler alone, so it
 fuzzes on every host. A crash or an assertion is a finding, and so is a generated module the compiler refuses,
 or a raw one refused for a compiler bug (`RawCompileFindings`). A compile past the RSS limit or the timeout is
 one too.
@@ -172,6 +172,16 @@ ISOLINE_FUZZ_LANE=deterministic nice -n 19 $B/isoline_differential_fuzzer -fork=
 
 Run 2 of the 8 hours with `out/clang-fuzz-asan` in place of `out/clang-fuzz`. Note the hours and the corpus
 sizes where the change is reviewed.
+
+CI's `linux-clang-fuzz-smoke` job (`.github/workflows/fuzz.yml`) runs each target and active lane for five
+minutes under `clang-fuzz-asan`, on x86-64 and on arm64, where the differential target's compiled participant is
+arm64's code. A campaign on a CI runner dispatches the same workflow with hours per process and several
+processes per run, sharing each run's corpus: `gh workflow run fuzz.yml -f runner=ubuntu-24.04-arm -f
+runs=differential -f seconds=7200 -f processes=4` is eight CPU-hours of lane 1 on arm64's four cores, and
+`runs=differential-production` the same of lane 2; `differential-guard` and `differential-guard-production` are
+the guard-page target's lanes, on either architecture, without a sanitizer (spec §7). A push of a branch
+`fuzz/<anything>/<run>` starts the same campaign, on arm64, before the workflow reaches the default branch, where
+a dispatch needs it: `git push origin HEAD:fuzz/p6/differential-guard` is eight CPU-hours of that run.
 
 - **`-fork=N`, not `-jobs`.** `-fork=N` fuzzes in N child processes, shares one corpus, and stops them all on
   Ctrl+C. `-jobs=J -workers=W` runs J separate runs, W at a time, each with its own log (`fuzz-<n>.log` in the
@@ -388,6 +398,9 @@ A file name instead of a directory runs that input once and exits. Then decide w
   observation modes, shares a quarter of `FuzzTimeoutSeconds` (10) at the plain build's measured speed, over
   the build's `BuildCosts` factor (ASan's is 8). So a differential timeout is work that no step charges, a
   hang or a cost a poll does not account for, and a finding: fix the engine or the charge, not the budget.
+  Work no step can charge, as compiling and lowering each function the module defines, is bounded in the
+  generator instead: `budgetedFunctions()` caps the extra functions at what fits the same share on the
+  slowest runner (`timeout-wide-functions-production.bin`).
   When the input's work is legal and a factor is just wrong for a new runner or build, measure it and correct
   that row. An out-of-memory within the other limits (`FuzzLimits` in `tests/differential/Observation.hpp`: a
   million stack values, 64 MiB per memory, eight nested invocations), or one that only ASan's quarantine

@@ -17,7 +17,7 @@
 // line may start with a label, `.name: `; a branch names one as its operand, `.done` being the instruction
 // after the sequence. A fixed-width architecture's row also carries the sequences encoded, one instruction
 // word per line of text, which its backend emits verbatim (arm64: P6's obligation 5); the encoding oracle
-// holds the words to the text (tests/encoding/arm64.golden, ShadowStack.gcsRowMatchesTheOracle).
+// holds the words to the text (tests/encoding/arm64-sequences.golden, ShadowStack.gcsRowMatchesTheOracle).
 
 #include <array>
 #include <cstddef>

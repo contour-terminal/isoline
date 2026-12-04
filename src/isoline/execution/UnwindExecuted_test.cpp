@@ -34,10 +34,11 @@
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Value.hpp>
 
+using isoline::compiler::machine::Architecture;
 using isoline::compiler::machine::RegisterClass;
 using isoline::execution::testing::CompiledInstance;
 using isoline::execution::testing::hostConfig;
-using isoline::execution::testing::hostRunsCompiledCode;
+using isoline::execution::testing::hostRuns;
 using isoline::execution::testing::InstanceOptions;
 using isoline::execution::testing::moduleOf;
 using isoline::execution::testing::SentinelThunk;
@@ -225,8 +226,8 @@ TEST_CASE("UnwindExecuted.virtualUnwindRecoversTheCaller", "[windows]")
     // known.
     if (isoline::platform::testing::virtualUnwinding() == VirtualUnwinding::Unsupported)
         SKIP("this platform registers no unwind tables a test can drive");
-    if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+    if (!hostRuns(Architecture::X64))
+        SKIP("the sentinel thunk and the walk's checks are x86-64's (arm64CompiledFramesUnwind is arm64's)");
     auto capture = Capture {};
     SECTION("from a host function two calls deep")
     {
@@ -280,8 +281,8 @@ TEST_CASE("UnwindExecuted.exceptionDispatchedThroughCompiledFrames", "[windows]"
     // unwind information (without it the walk leaves the stack and the process dies), and the call returns.
     if (isoline::platform::testing::virtualUnwinding() == VirtualUnwinding::Unsupported)
         SKIP("this platform registers no unwind tables a test can drive");
-    if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+    if (!hostRuns(Architecture::X64))
+        SKIP("the sentinel thunk and the walk's checks are x86-64's (arm64CompiledFramesUnwind is arm64's)");
     auto raised = uint32_t { 0 };
     auto options = InstanceOptions {};
     options.imports = [&raised](isoline::runtime::Store& store) {
@@ -479,8 +480,8 @@ TEST_CASE("UnwindExecuted.everyPrologueAndEpilogueBoundaryUnwinds", "[windows]")
     // delivers the trap flag's exceptions by its own emulation, which is not what is under test.
     if (isoline::platform::testing::virtualUnwinding() == VirtualUnwinding::Unsupported)
         SKIP("this platform registers no unwind tables a test can drive");
-    if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+    if (!hostRuns(Architecture::X64))
+        SKIP("the sentinel thunk and the walk's checks are x86-64's (arm64CompiledFramesUnwind is arm64's)");
     if (isoline::platform::testing::hostSystem() == isoline::platform::testing::HostSystem::Wine)
         SKIP("wine's single-step delivery is its own emulation; native Windows CI runs this case");
     auto created =
@@ -555,6 +556,65 @@ ISOLINE_TEST_NOINLINE void captureFromProbe(void* /*framePointer*/)
 }
 
 } // namespace
+
+TEST_CASE("UnwindExecuted.arm64CompiledFramesUnwind", "[windows]")
+{
+    // The system's unwinder walks from a capture inside P6-compiled code's callee out through every generated
+    // frame, by the Windows arm64 tables the code registered: $inner, $outer (whose prologue saves
+    // callee-saved registers), the adapter and the trampoline, each step out of one through its function
+    // entry, and on into the host frame that called the trampoline, above every generated one. Wherever the
+    // host runs arm64 code (windows-11-arm, whose compiled engine is withheld while its float row is
+    // portable, runs the backend's own suites).
+    if (isoline::platform::testing::virtualUnwinding() == VirtualUnwinding::Unsupported)
+        SKIP("this platform registers no unwind tables a test can drive");
+    if (!hostRuns(Architecture::Arm64))
+        SKIP("the code is arm64's");
+    auto capture = Capture {};
+    auto options = InstanceOptions {};
+    options.imports = importsCapturing(capture);
+    auto created = CompiledInstance::create(
+        moduleOf(unwoundModule()),
+        isoline::execution::testing::configFor(Architecture::Arm64, ExecutionMode::Production, {}),
+        options);
+    REQUIRE(created.has_value());
+    auto const called = (*created)->call(Outer, outerArguments());
+    REQUIRE(called.has_value());
+    CHECK(*called == std::vector<Value> { isoline::runtime::I64 { .bits = OuterResult } });
+    auto const& compiled = (*created)->code().compiled();
+    auto const base = reinterpret_cast<std::uintptr_t>((*created)->code().at(0));
+    REQUIRE(capture.taken >= 1);
+    auto visited = std::vector<std::size_t> {};
+    auto left = false;
+    for (auto const [index, frame]: core::views::enumerate(capture.frames))
+    {
+        auto const at = frameAt(compiled, base, frame.instructionPointer);
+        if (!at)
+        {
+            // The first frame outside the code past a generated one: the trampoline's caller.
+            left = !visited.empty();
+            if (left)
+                break;
+            continue;
+        }
+        visited.push_back(*at);
+        auto const next = static_cast<std::size_t>(index) + 1;
+        REQUIRE(next < capture.frames.size());
+        CHECK(capture.frames[next].entry == FunctionEntry::Found);
+        CHECK(capture.frames[next].stackPointer > frame.stackPointer);
+    }
+    CHECK(left);
+    auto const frameOf = [&](uint32_t offset) {
+        return frameAt(compiled, base, base + offset).value();
+    };
+    for (auto const expected: { frameOf(compiled.functionOffsets[0]),
+                                frameOf(compiled.functionOffsets[Outer]),
+                                frameOf(compiled.adapterOffsets[Outer]),
+                                frameOf(compiled.trampolineOffset) })
+    {
+        CAPTURE(expected);
+        CHECK(std::ranges::contains(visited, expected));
+    }
+}
 
 TEST_CASE("UnwindExecuted.arm64VirtualUnwindRecoversTheCaller", "[windows]")
 {

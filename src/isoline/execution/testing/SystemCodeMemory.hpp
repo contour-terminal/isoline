@@ -12,6 +12,7 @@
 
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/PlatformCodeMemory.hpp>
+#include <isoline/platform/HardwareCapabilities.hpp>
 #include <isoline/platform/Platform.hpp>
 #include <isoline/platform/ThisPlatform.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
@@ -43,6 +44,18 @@ namespace isoline::execution::testing
 [[nodiscard]] inline ICodeMemory& systemCodeMemory()
 {
     return *sharedSystemCodeMemory();
+}
+
+/// What the system's code memory reports of code that carries @p pads: FinalProtectionTable's state for
+/// this platform's branch-target protection, @p pads and the processor's BTI (probed once).
+/// @param pads The landing pads the code carries.
+/// @return The state its sealed code reports.
+[[nodiscard]] inline BranchTargetState systemBranchTargetStateOf(BranchTargetEnforcement pads)
+{
+    static auto const hardware = platform::makeSystemHardwareCapabilities();
+    return finalProtectionRow(
+               platform::ThisPlatform.branchTargets, pads, hardware->branchTargetIdentification())
+        .state;
 }
 
 /// The system's code memory, as a platform reports landing pads it may or may not enforce: each seal records

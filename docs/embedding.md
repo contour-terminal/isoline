@@ -44,8 +44,12 @@ auto const called = instance->call(*instance->function("run"), args, results);
    `ExecutionEngine::Reference` runs the reference interpreter instead. The interpreter's code is
    allocated from `EngineConfig::loweringMemory`, a `std::shared_ptr<std::pmr::memory_resource>` (the
    global heap when null), which the code keeps alive for as long as any module or instance holds it.
-   `ExecutionEngine::Compiled` compiles modules to native code on hosts with a backend (x86-64; elsewhere
-   every load is refused `EngineUnavailable{NoBackendForHost}`). Its features must lie within
+   `ExecutionEngine::Compiled` compiles modules to native code on hosts with a backend (x86-64 and arm64;
+   elsewhere every load is refused `EngineUnavailable{NoBackendForHost}`) whose build pins the
+   floating-point control register (*Floating point*, below; a build that cannot, MSVC on arm64, is refused
+   `EngineUnavailable{FloatEnvironmentUnpinned}`). A universal macOS build, compiled for several architectures
+   at once, names no host architecture, so it is refused `NoBackendForHost` before its float row is asked
+   about. Its features must lie within
    `compiledFeatures()` (checked), and it needs `EngineConfig::cpuFeatures`, the CPU features its code may
    use, which the embedder names and a load checks against the running CPU (`cpuProbe`, CPUID by default):
    none given is `EngineUnavailable{CpuFeaturesNotGiven}`, one the CPU lacks `MissingCpuFeatures`. A load
@@ -234,7 +238,8 @@ is the default on every platform, installs no signal handler and needs nothing o
 opt-in (`EngineConfig::guardPages`, a `GuardPageMode`): every linear memory is reserved with an inaccessible
 guard past it, the code leaves the checks the layout covers to the guard, and a fault in the guard becomes the
 trap the check would have raised. Interpreters always check explicitly, and an interpreter engine given a
-`GuardPageMode` is a contract failure.
+`GuardPageMode` is a contract failure. A guard-mode engine on a host whose backend generates no guard-page code
+is refused before any compile, `EngineUnavailable{GuardPagesWithheld}` (every backend offers it today).
 
 **Choosing.** Take explicit checks under sanitizers (ASan, TSan, coverage tools that intercept faults),
 where signal handlers are forbidden, in a process that cannot reserve gigabytes of address space, and
@@ -1283,8 +1288,13 @@ subnormals there changes subnormal results.
   NaN, trap enables, and FEAT_AFP's FIZ, AH and NEP). Every other target, and a build for several architectures at once, takes the portable row,
   which pins only the rounding mode, through `<cfenv>`: flushing to zero cannot be controlled there.
 - MSVC on arm64 takes the portable row too, as MSVC has no inline assembly for FPCR, so FZ, AH, FIZ and
-  NEP are not pinned there yet, and nothing carries the FPSR flags across a flag-clearing C library. That
-  is a known follow-up, which must land before Windows arm64 runs compiled code.
+  NEP are not pinned there yet, and nothing carries the FPSR flags across a flag-clearing C library.
+  Compiled code never writes FPCR, so the compiled engine refuses every load on a build of the portable
+  row (`EngineUnavailable{FloatEnvironmentUnpinned}`, chosen by CMake with the row as
+  `HostFloatEnvironmentPinning`). A universal build, which takes the portable row too, is refused
+  `NoBackendForHost` first: it names no host architecture, and the backend is asked before the float row.
+  Windows arm64 runs the interpreters until a P3 follow-up gives MSVC an
+  `_M_ARM64` row of its own, through `_ReadStatusReg(ARM64_FPCR)` and `_WriteStatusReg`.
 - The environment belongs to a thread. An executor that resumes guest code on another thread (none does
   today) must establish the defaults there too.
 
@@ -1304,11 +1314,14 @@ being the target's, with these constants (generated, checked by `PublishedLimits
 
 <!-- native-stack:begin -->
 - `bytesPerStackValue` (x86-64): 32 bytes per Wasm stack value
+- `bytesPerStackValue` (arm64): 32 bytes per Wasm stack value
 - `frameOverhead` (x86-64): 256 bytes per call
+- `frameOverhead` (arm64): 256 bytes per call
 - `StubReserve`: 16384 bytes
 - `NestedInvocationBytes`: 65536 bytes per nested invocation
 - `EntryOverheadBytes`: 512 bytes
 - `requiredNativeStack()` of the default limits (x86-64): 143348224 bytes
+- `requiredNativeStack()` of the default limits (arm64): 143348224 bytes
 <!-- native-stack:end -->
 
 `bytesPerStackValue` bounds the frame bytes a function spends per Wasm stack value it charges, and

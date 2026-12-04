@@ -1,0 +1,254 @@
+name: Fuzz
+
+# The libFuzzer targets under ASan on one runner: the pull request's smoke run (build.yml, five minutes per run
+# on x86-64 and on arm64, where the differential target's compiled participant is arm64's) and, dispatched by
+# hand, a campaign: hours per run, several processes sharing each run's corpus. With no more processes than
+# the runner has cores, each process's hours are CPU-hours: a campaign of N processes for S seconds is
+# N × S / 3600 CPU-hours of its run. A campaign of both differential lanes dispatches one run each. The
+# guard-page lanes run on both architectures: the differential target with the compiled engine on guard pages,
+# built without a sanitizer (spec §7) in the plain clang-fuzz preset.
+
+on:
+  # A campaign before this workflow reaches the default branch, where a dispatch needs it: a push of a branch
+  # fuzz/<anything>/<run> fuzzes that run (a name of the table below) on arm64 with the dispatch's defaults,
+  # two hours in four processes: eight CPU-hours.
+  push:
+    branches: ["fuzz/**"]
+  workflow_call:
+    inputs:
+      runner:
+        description: "The runner: ubuntu-24.04 (x86-64) or ubuntu-24.04-arm (arm64)"
+        type: string
+        required: true
+      seconds:
+        description: "How long each process fuzzes"
+        type: number
+        required: true
+      processes:
+        description: "How many processes each run starts on its corpus"
+        type: number
+        default: 1
+      runs:
+        description: "The runs to fuzz, by name (the table below), separated by commas; all for every run"
+        type: string
+        default: all
+      rss-mb:
+        description: "Each process's resident-memory limit (-rss_limit_mb); a single allocation stays limited to 2048"
+        type: number
+        default: 2048
+      timeout-minutes:
+        description: "The job's limit: the build (about five minutes), then the runs in waves of one process per core"
+        type: number
+        default: 30
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "The runner: ubuntu-24.04 (x86-64) or ubuntu-24.04-arm (arm64)"
+        type: choice
+        options: [ubuntu-24.04-arm, ubuntu-24.04]
+        default: ubuntu-24.04-arm
+      seconds:
+        description: "How long each process fuzzes (at most 18000: the job ends at six hours)"
+        type: number
+        default: 7200
+      processes:
+        description: "How many processes each run starts on its corpus (the runner has four cores)"
+        type: number
+        default: 4
+      runs:
+        description: "The runs to fuzz, by name (differential, differential-production, differential-guard, differential-guard-production, compile, load, text, disassembler), separated by commas; all for every run"
+        type: string
+        default: differential
+      rss-mb:
+        description: "Each process's resident-memory limit (-rss_limit_mb); a single allocation stays limited to 2048"
+        type: number
+        default: 2048
+
+permissions:
+  contents: read
+
+env:
+  CTEST_OUTPUT_ON_FAILURE: 1
+  LLVM_VERSION: "22"
+
+jobs:
+  fuzz:
+    name: libFuzzer + ASan (${{ inputs.runner || 'ubuntu-24.04-arm' }})
+    runs-on: ${{ inputs.runner || 'ubuntu-24.04-arm' }}
+    timeout-minutes: ${{ inputs.timeout-minutes || 360 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
+        uses: ./.github/actions/install-llvm
+        # Three bounded attempts of a normally 30- to 53-second install (the action's).
+        timeout-minutes: 8
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: ninja-build
+      - name: Configure
+        run: >
+          cmake --preset clang-fuzz-asan
+          -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
+          -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
+          -DISOLINE_FETCH_DEPS=ON
+      - name: Build
+        run: cmake --build --preset clang-fuzz-asan
+      - name: Configure and build the guard-page fuzzer
+        # The differential target with the compiled engine on guard pages runs without a sanitizer (spec §7;
+        # tests/fuzz/CMakeLists.txt), so it is built in the plain clang-fuzz preset.
+        run: |
+          cmake --preset clang-fuzz -DCMAKE_C_COMPILER="clang-$LLVM_VERSION" \
+            -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION" -DISOLINE_FETCH_DEPS=ON
+          cmake --build --preset clang-fuzz --target isoline_differential_guard_fuzzer
+      - name: Test the tools
+        # The seven fuzz tools under libFuzzer: -h, an unknown option, and Ctrl+C (tests/fuzz/FuzzToolProcess_test.cpp).
+        run: ctest --test-dir out/clang-fuzz-asan -R '^isoline_fuzz_tools_test$' --output-on-failure
+      - name: Seed
+        # Each target's generated seeds within its -max_len (the table below), and the spec suite's binaries for
+        # the load target, each under its digest.
+        run: |
+          set -euo pipefail
+          out/clang-fuzz-asan/tests/fuzz/isoline-fuzz-seeds load out/fuzz/seeds/load 262144
+          out/clang-fuzz-asan/tests/fuzz/isoline-fuzz-seeds text out/fuzz/seeds/text 262144
+          find tests/spec -name '*.wasm' -size -256k -print0 | while IFS= read -r -d '' module; do
+            cp "$module" "out/fuzz/seeds/load/spec-$(sha256sum < "$module" | cut -c1-16).wasm"
+          done
+          mkdir -p out/fuzz/seeds/differential out/fuzz/seeds/compile out/fuzz/seeds/disassembler
+      - name: Fuzz
+        # From the committed inputs (tests/fuzz/regressions/<target>) and the generated seeds, every process of
+        # every run on the runner's cores, one process per core at a time: a process waits for a core, so that
+        # its seconds are CPU-seconds. One row per run: its name, its target, its inputs, its -max_len, the
+        # lane the differential target runs (empty: every active lane), its ASAN_OPTIONS, its build tree, and
+        # its own libFuzzer flags. Both lanes are
+        # active since P5 (FuzzTargets.hpp's DifferentialLanes), each with the compiled participant of the
+        # runner's architecture (x86-64's or arm64's); the compile target feeds the Compiler alone, for both
+        # architectures on every runner (bit 4 of an input's first byte).
+        #
+        # The differential runs keep ASan's allocation stacks 12 frames deep (malloc_context_size, 30 by
+        # default). ASan records each allocation's stack in its stack depot, which it never frees, and a stack
+        # through compiled code is new for every module, whose code lies elsewhere: lane 2, whose every module
+        # is compiled, grew its depot by about 40 KB per input (a replay of 2'619 corpus inputs outside
+        # libFuzzer: 395'969 stacks, 103 MB), and its processes passed 2 GB after 20 minutes and 3.5 GB after
+        # 70 on arm64. The heap did not grow: its live bytes stayed at 1 MB between inputs, and no code mapping
+        # outlived its module. At 12 frames the same replay stays flat at 70 MB (at 20 it still grows, by about
+        # 7 KB per input), and at 520 MB with ASan's default quarantine.
+        #
+        # The guard-page lanes run the plain build with -handle_segv=0
+        # -handle_bus=0, so that libFuzzer leaves the guests' faults to Isoline's handler, which chains every
+        # other to the default action: a crash libFuzzer still reports, but writes no crash file for. So each
+        # differential run writes the input it is on to out/fuzz/<name>-last-input (ISOLINE_FUZZ_LAST_INPUT),
+        # which the upload keeps with the guard lanes' corpora: the reproducer of a host crash.
+        env:
+          SECONDS_PER_PROCESS: ${{ inputs.seconds || 7200 }}
+          PROCESSES: ${{ inputs.processes || 4 }}
+          RUNS: ${{ inputs.runs }}
+          RSS_MB: ${{ inputs.rss-mb || 2048 }}
+          TIMEOUT_MINUTES: ${{ inputs.timeout-minutes || 360 }}
+        run: |
+          mkdir -p out/fuzz
+          # A push of fuzz/<anything>/<run> names its run last.
+          if [ -z "$RUNS" ]; then RUNS="${GITHUB_REF_NAME##*/}"; fi
+          differentialAsan="malloc_context_size=12"
+          table=(
+            "differential|isoline_differential_fuzzer|differential|8192|deterministic|$differentialAsan|clang-fuzz-asan|"
+            "differential-production|isoline_differential_fuzzer|differential|8192|production|$differentialAsan|clang-fuzz-asan|"
+            "differential-guard|isoline_differential_guard_fuzzer|differential|8192|deterministic||clang-fuzz|-handle_segv=0 -handle_bus=0"
+            "differential-guard-production|isoline_differential_guard_fuzzer|differential|8192|production||clang-fuzz|-handle_segv=0 -handle_bus=0"
+            "compile|isoline_compile_fuzzer|compile|262144|||clang-fuzz-asan|"
+            "load|isoline_load_fuzzer|load|262144|||clang-fuzz-asan|"
+            "text|isoline_text_fuzzer|text|262144|||clang-fuzz-asan|"
+            "disassembler|isoline_disassembler_fuzzer|disassembler|4096|||clang-fuzz-asan|"
+          )
+          # What the runner holds: no more processes at once than cores, each of which may reach RSS_MB, with
+          # a gigabyte left for the rest; and every wave of processes within the job's limit, with ten minutes
+          # for the build before them.
+          cores=$(nproc)
+          memoryMb=$(( $(awk '/^MemTotal:/ { print $2 }' /proc/meminfo) / 1024 ))
+          if (( PROCESSES > cores )); then
+            echo "::error::$PROCESSES processes per run, but the runner has $cores cores"
+            exit 1
+          fi
+          if (( cores * RSS_MB + 1024 > memoryMb )); then
+            echo "::error::$cores processes of up to $RSS_MB MB do not fit the runner's $memoryMb MB"
+            exit 1
+          fi
+          wanted=",${RUNS},"
+          processes=()
+          for row in "${table[@]}"; do
+            IFS='|' read -r name target inputs maxLength lane asan tree flags <<< "$row"
+            if [ "$RUNS" != all ] && [[ "$wanted" != *",$name,"* ]]; then continue; fi
+            if [ ! -x "out/$tree/tests/fuzz/$target" ]; then
+              echo "::error::$name: no $target was built"
+              exit 1
+            fi
+            mkdir -p "out/fuzz/$name"
+            for process in $(seq 1 "$PROCESSES"); do processes+=("$name.$process|$row"); done
+          done
+          if [ "${#processes[@]}" -eq 0 ]; then
+            echo "::error::no run is named in '$RUNS'"
+            exit 1
+          fi
+          waves=$(( (${#processes[@]} + cores - 1) / cores ))
+          if (( waves * SECONDS_PER_PROCESS > (TIMEOUT_MINUTES - 10) * 60 )); then
+            echo "::error::${#processes[@]} processes on $cores cores take $waves waves of $SECONDS_PER_PROCESS s: past the job's $TIMEOUT_MINUTES minutes"
+            exit 1
+          fi
+          declare -A nameOf=()
+          status=0
+          running=0
+          # Waits for one process to end and reports it.
+          reap() {
+            local finished
+            if ! wait -n -p finished; then
+              status=1
+              echo "::error::fuzz run ${nameOf[$finished]} found a failure"
+            fi
+            echo "== ${nameOf[$finished]}"
+            tail -n 30 "out/fuzz/${nameOf[$finished]}.log"
+            running=$(( running - 1 ))
+          }
+          for entry in "${processes[@]}"; do
+            IFS='|' read -r process name target inputs maxLength lane asan tree flags <<< "$entry"
+            while (( running == cores )); do reap; done
+            extra=()
+            if [ "$inputs" = text ]; then extra=(tests/differential/edges); fi
+            read -r -a ownFlags <<< "$flags"
+            ASAN_OPTIONS="$asan" ISOLINE_FUZZ_LANE="$lane" ISOLINE_FUZZ_LAST_INPUT="out/fuzz/$process-last-input" \
+              "out/$tree/tests/fuzz/$target" \
+              -max_total_time="$SECONDS_PER_PROCESS" -rss_limit_mb="$RSS_MB" -malloc_limit_mb=2048 -timeout=10 -max_len="$maxLength" \
+              -print_final_stats=1 -reload=60 "${ownFlags[@]}" -artifact_prefix="out/fuzz/$name-" "out/fuzz/$name" \
+              "tests/fuzz/regressions/$inputs" "out/fuzz/seeds/$inputs" "${extra[@]}" \
+              > "out/fuzz/$process.log" 2>&1 &
+            nameOf[$!]="$process"
+            running=$(( running + 1 ))
+          done
+          while (( running > 0 )); do reap; done
+          exit "$status"
+      - name: Replay the guard-page corpus under clang-release
+        # What the guard-page lanes grew, and the committed inputs, through the optimized build's replay main
+        # (FuzzReplayMain.cpp): code the release compiler optimized meets the same faults.
+        run: |
+          cmake --preset clang-release -DCMAKE_C_COMPILER="clang-$LLVM_VERSION" \
+            -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION" -DISOLINE_FETCH_DEPS=ON -DISOLINE_CLANG_TIDY=OFF
+          cmake --build --preset clang-release --target isoline_differential_guard_fuzzer
+          for row in "differential-guard|deterministic" "differential-guard-production|production"; do
+            IFS='|' read -r name lane <<< "$row"
+            if [ ! -d "out/fuzz/$name" ]; then continue; fi
+            echo "== $name"
+            ISOLINE_FUZZ_LANE="$lane" out/clang-release/tests/fuzz/isoline_differential_guard_fuzzer \
+              "out/fuzz/$name" tests/fuzz/regressions/differential
+          done
+      - name: Upload the logs and findings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-findings-${{ inputs.runner || 'ubuntu-24.04-arm' }}-${{ github.run_attempt }}
+          path: |
+            out/fuzz/*.log
+            out/fuzz/*-crash-*
+            out/fuzz/*-timeout-*
+            out/fuzz/*-oom-*
+            out/fuzz/*-leak-*
+            out/fuzz/*-last-input
+            out/fuzz/differential-guard*
+          if-no-files-found: ignore

@@ -32,6 +32,25 @@ inline constexpr auto TimeoutShare = uint64_t { 4 };
 /// (tests/fuzz/regressions/differential/timeout-global-get-tail-call-loop.bin), on a loaded workstation.
 inline constexpr auto PlainInstructionsPerSecond = uint64_t { 16'000'000 };
 
+/// What one function a generated module defines costs an input past its steps, in microseconds, on the
+/// slowest host the differential target is fuzzed on (CI's arm64 runner, under ASan): every participant
+/// compiles or lowers it in each observation mode, which no step charges. Measured on P6's campaign (run
+/// 47285783484): an input of 4,178 empty functions and 20,566 globals took 12 s there, of which the
+/// functions are 93 %, their share of its 2.1 s on an x86-64 workstation.
+inline constexpr auto FunctionMicroseconds = uint64_t { 2'700 };
+
+/// The most functions a generated module defines past its own, so that compiling and lowering them takes at
+/// most FuzzTimeoutSeconds / TimeoutShare on the slowest host (FunctionMicroseconds): what
+/// fuzz::GeneratorLimits::maxExtraFunctions is for the differential target in every build, so that an
+/// input builds the same module in each.
+/// @return The functions.
+[[nodiscard]] constexpr uint32_t budgetedFunctions() noexcept
+{
+    constexpr auto MicrosecondsPerSecond = uint64_t { 1'000'000 };
+    return static_cast<uint32_t>(FuzzTimeoutSeconds * MicrosecondsPerSecond
+                                 / (TimeoutShare * FunctionMicroseconds));
+}
+
 /// How much slower a build runs an input than the plain one, and why.
 struct BuildCostRow
 {

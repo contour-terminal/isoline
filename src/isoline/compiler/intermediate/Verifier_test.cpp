@@ -1775,6 +1775,56 @@ TEST_CASE("Verifier.guardPageGuardsServeAccessesOnly")
     }
 }
 
+TEST_CASE("Verifier.aContainedCheckReliesOnTheLayoutAsGuardPageGuardsDo")
+{
+    // checkMemoryContained selects nothing, relying on the layout's reservation and guard to contain every
+    // address it can form: the verifier holds it to what a layout can contain, as it holds a guard-page guard
+    // (a 32-bit memory of 64 KiB pages, by its I32 index, offset + size within the largest guard). It never
+    // faults, so guardAddress may move its pointer, as it moves checkMemory's.
+    auto const refusedWith = [](Function const& function, uint8_t pageSizeLog2) {
+        auto const pageSizes = std::array { pageSizeLog2 };
+        auto const verified = verify(function, {}, pageSizes);
+        return verified ? std::optional<VerifierErrorCode> {} : std::optional { verified.error().code };
+    };
+    auto const unguarded = std::optional { VerifierErrorCode::UnguardedAddress };
+    auto const containedOf = [](Fixture& fixture, Type indexType, uint64_t offset) {
+        auto const index = fixture.builder.addParameter(fixture.entry, indexType);
+        auto const base = baseOf(fixture, 0);
+        auto const bound = fixture.builder.addParameter(fixture.entry, Type::I64);
+        return fixture.builder.emit(Operation::CheckMemoryContained,
+                                    std::array { Type::Pointer },
+                                    std::array { index, base, bound },
+                                    std::array<uint64_t, 3> { 0, offset, 8 })[0];
+    };
+    auto const largest = isoline::runtime::MaximumGuardBytes - 8;
+    {
+        auto fixture = Fixture {};
+        auto const address = containedOf(fixture, Type::I32, largest);
+        auto const value = fixture.builder.emit(Operation::Load,
+                                                std::array { Type::I32 },
+                                                std::array { address },
+                                                loadOf(4, Extension::Zero, Type::I32))[0];
+        auto const moved = fixture.builder.emit(Operation::GuardAddress,
+                                                std::array { Type::Pointer },
+                                                std::array { address },
+                                                std::array<uint64_t, 1> { 4 })[0];
+        std::ignore = fixture.builder.emit(
+            Operation::Store, {}, std::array { moved, value }, std::array<uint64_t, 2> { 0, 4 });
+        fixture.builder.ret({});
+        CHECK_FALSE(refusedWith(fixture.function, isoline::binary::DefaultPageSizeLog2).has_value());
+        CHECK(refusedWith(fixture.function, 0) == unguarded);
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::UnguardedAddress);
+    }
+    auto past = Fixture {};
+    std::ignore = containedOf(past, Type::I32, largest + 1);
+    past.builder.ret({});
+    CHECK(refusedWith(past.function, isoline::binary::DefaultPageSizeLog2) == unguarded);
+    auto wide = Fixture {};
+    std::ignore = containedOf(wide, Type::I64, 0);
+    wide.builder.ret({});
+    CHECK(refusedWith(wide.function, isoline::binary::DefaultPageSizeLog2) == unguarded);
+}
+
 TEST_CASE("Verifier.clampAddressTakesTheIndexOfASelectingGuard")
 {
     // clampAddress has no compare and no select of its own: its index is the one a dominating guard of the

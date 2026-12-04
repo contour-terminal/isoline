@@ -16,6 +16,7 @@
 #include <expected>
 #include <format>
 #include <memory>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -41,6 +42,7 @@
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/FloatEnvironment.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
@@ -169,19 +171,26 @@ constexpr auto F64Edges = std::to_array<uint64_t>(
     return std::move(*loaded);
 }
 
-/// The CPU feature sets the compiled code is checked under: the baseline, and every gated feature the running
-/// CPU has (SSE4.1's rounding, POPCNT, LZCNT, BMI1's TZCNT), each row's baseline fallback and its gated row.
+/// The CPU feature sets the compiled code is checked under: the baseline, and every feature the running CPU
+/// has (x86-64's SSE4.1 rounding, POPCNT, LZCNT and BMI1's TZCNT; arm64's FEAT_CSSC), so each gated row's
+/// baseline fallback and the gated row itself.
 [[nodiscard]] std::vector<CpuFeatures> featureSetsOfThisCpu()
 {
     auto const cpu = isoline::execution::HostCpuFeatureProbe {}.features();
-    auto gated = CpuFeatures {};
-    for (auto const feature: { CpuFeature::Sse41, CpuFeature::Popcnt, CpuFeature::Lzcnt, CpuFeature::Bmi1 })
-        if (cpu.contains(feature))
-            gated = gated.with(feature);
     auto sets = std::vector<CpuFeatures> { CpuFeatures {} };
-    if (gated != CpuFeatures {})
-        sets.push_back(gated);
+    if (cpu != CpuFeatures {})
+        sets.push_back(cpu);
     return sets;
+}
+
+/// The features of @p features, by enumerator, for a failure's report.
+[[nodiscard]] std::vector<CpuFeature> featuresIn(CpuFeatures features)
+{
+    auto contained = std::vector<CpuFeature> {};
+    for (auto const& row: isoline::compiler::machine::CpuFeatureTable)
+        if (features.contains(row.feature))
+            contained.push_back(row.feature);
+    return contained;
 }
 
 /// One module instantiated on the reference interpreter, its function 0 called again and again.
@@ -268,7 +277,7 @@ class ReferenceInstance
 TEST_CASE("NumericEdges.everyNumericOpcodeMatchesOnEdgeValues")
 {
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     auto opcodes = 0;
     auto calls = 0;
     for (auto const& info: isoline::binary::OpcodeTable)
@@ -286,7 +295,7 @@ TEST_CASE("NumericEdges.everyNumericOpcodeMatchesOnEdgeValues")
         auto const combinations = combinationsOf(edges);
         for (auto const features: featureSetsOfThisCpu())
         {
-            CAPTURE(features.contains(CpuFeature::Sse41), features.contains(CpuFeature::Lzcnt));
+            CAPTURE(featuresIn(features));
             auto created =
                 CompiledInstance::create(module, hostConfig(ExecutionMode::Deterministic, features));
             REQUIRE(created.has_value());
@@ -331,7 +340,7 @@ TEST_CASE("NumericEdges.hostRoundingDoesNotLeakIntoCompiledCode")
     // the results are the reference's. Also under a C library whose fesetround() clears the sticky flags
     // (P3's stand-in for wine's ucrtbase).
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     constexpr auto Rounding = std::string_view { R"((module
   (import "host" "reenter" (func $reenter (param f64 f64 f64 f64) (result f64)))
   (func $compute (param f64 f64 f64 f64) (result f64)
@@ -339,7 +348,12 @@ TEST_CASE("NumericEdges.hostRoundingDoesNotLeakIntoCompiledCode")
   (func (param f64 f64 f64 f64) (result f64)
     (call $reenter (local.get 0) (local.get 1) (local.get 2) (local.get 3)))
   (func (param f32 f32) (result f32)
-    (f32.add (f32.div (local.get 0) (local.get 1)) (f32.demote_f64 (f64.promote_f32 (local.get 0))))))
+    (f32.add (f32.div (local.get 0) (local.get 1)) (f32.demote_f64 (f64.promote_f32 (local.get 0)))))
+  (func (param f32 f32) (result f32) (f32.min (local.get 0) (local.get 1)))
+  (func (param f32 f32) (result f32) (f32.max (local.get 0) (local.get 1)))
+  (func (param f32 f32) (result f32) (f32.add (local.get 0) (local.get 1)))
+  (func (param f64 f64) (result f64) (f64.add (local.get 0) (local.get 1)))
+  (func (unreachable)))
 )" };
     /// A C library whose fesetround() also clears the sticky exception flags.
     class FlagClearingRoundingMode final: public isoline::runtime::IRoundingMode
@@ -379,6 +393,51 @@ TEST_CASE("NumericEdges.hostRoundingDoesNotLeakIntoCompiledCode")
                                                isoline::runtime::F64 { .bits = 0x3FE0'0000'0000'0000 } };
     auto const single = std::vector<Value> { isoline::runtime::F32 { .bits = 0x3F80'0000 },
                                              isoline::runtime::F32 { .bits = 0x40E0'0000 } };
+    // What arm64's FPCR changes besides rounding (departFromIeeeDefaults() sets each bit its core holds):
+    // under AH, f32.min(-0, +0) is +0 and f32.max(NaN, 1) is 1 (the second operand either way); FIZ reads a
+    // subnormal operand as zero, FZ flushes a subnormal result; DN replaces a NaN's payload and sign.
+    auto const f32 = [](uint32_t bits) {
+        return Value { isoline::runtime::F32 { .bits = bits } };
+    };
+    auto const f64 = [](uint64_t bits) {
+        return Value { isoline::runtime::F64 { .bits = bits } };
+    };
+    struct AlternateCase
+    {
+        uint32_t function;
+        std::vector<Value> arguments;
+    };
+    auto const alternates = std::to_array<AlternateCase>({
+        { .function = 3, .arguments = { f32(0x8000'0000), f32(0x0000'0000) } },
+        { .function = 3, .arguments = { f32(0x0000'0000), f32(0x8000'0000) } },
+        { .function = 4, .arguments = { f32(0x7FC0'0000), f32(0x3F80'0000) } },
+        { .function = 4, .arguments = { f32(0x3F80'0000), f32(0x7FC0'0000) } },
+        { .function = 4, .arguments = { f32(0x8000'0000), f32(0x0000'0000) } },
+        { .function = 5, .arguments = { f32(0x0000'0001), f32(0x0000'0001) } },
+        { .function = 5, .arguments = { f32(0x0080'0000), f32(0x8000'0001) } },
+        { .function = 6, .arguments = { f64(0x0000'0000'0000'0001), f64(0x0000'0000'0000'0001) } },
+    });
+    // DN is seen only where a NaN keeps its bits: under Production, which does not canonicalize NaN results.
+    // A NaN with a payload, one with its sign set, and a signalling one, each beside a number: what the
+    // compiled code gives under the defaults is what it must give under the departed host.
+    struct NanCase
+    {
+        uint32_t function;
+        std::vector<Value> arguments;
+    };
+    auto const nans = std::to_array<NanCase>({
+        { .function = 5, .arguments = { f32(0x7FC0'0001), f32(0x3F80'0000) } },
+        { .function = 5, .arguments = { f32(0x3F80'0000), f32(0xFFC0'0000) } },
+        { .function = 5, .arguments = { f32(0x7F80'0001), f32(0x3F80'0000) } },
+        { .function = 3, .arguments = { f32(0x7FC0'0001), f32(0x3F80'0000) } },
+        { .function = 4, .arguments = { f32(0x3F80'0000), f32(0xFFC0'0000) } },
+        { .function = 6, .arguments = { f64(0x7FF8'0000'0000'0001), f64(0x3FF0'0000'0000'0000) } },
+    });
+    // The control bits the scopes govern (FZ, DN, AH, FIZ, NEP, the rounding mode): what every return to the
+    // host, and every trap exit, must leave as the host had them.
+    auto const governed = [](isoline::runtime::FloatControlWord word) {
+        return isoline::runtime::governedBits(isoline::runtime::hostFloatControlLayout(), word);
+    };
     for (auto* const rounding: std::to_array<isoline::runtime::IRoundingMode*>({ nullptr, &flagClearing }))
     {
         CAPTURE(rounding != nullptr);
@@ -394,12 +453,48 @@ TEST_CASE("NumericEdges.hostRoundingDoesNotLeakIntoCompiledCode")
             CompiledInstance::create(module, hostConfig(ExecutionMode::Deterministic, {}), options);
         REQUIRE(created.has_value());
         auto& compiled = **created;
+        auto production =
+            CompiledInstance::create(module, hostConfig(ExecutionMode::Production, {}), options);
+        REQUIRE(production.has_value());
+        auto nanResults = std::vector<decltype((*production)->call(0, {}))> {};
+        for (auto const& nan: nans)
+            nanResults.push_back((*production)->call(nan.function, nan.arguments));
+        // The payload survives under the defaults, so DN, which would replace it, is seen.
+        CHECK(nanResults[0]
+              == std::expected<std::vector<Value>, Abrupt> { std::vector { f32(0x7FC0'0001) } });
         auto const host = isoline::runtime::testing::HostFloatEnvironment {};
         isoline::runtime::testing::departFromIeeeDefaults();
+        auto const departed = isoline::runtime::readFloatControl();
         CHECK(compiled.call(0, quotient) == expectedDirect.outcome);
+        CHECK(governed(isoline::runtime::readFloatControl()) == governed(departed));
         CHECK(compiled.call(1, quotient) == expectedDirect.outcome);
+        CHECK(governed(isoline::runtime::readFloatControl()) == governed(departed));
         CHECK(compiled.call(2, single) == expectedSingle.outcome);
-        // The host's environment is its own again after each call.
+        CHECK(governed(isoline::runtime::readFloatControl()) == governed(departed));
+        for (auto const& alternate: alternates)
+        {
+            CAPTURE(alternate.function, describe(alternate.arguments));
+            auto const expected = isoline::execution::testing::runReference(
+                module, alternate.function, alternate.arguments, options);
+            REQUIRE(expected.outcome.has_value());
+            isoline::runtime::testing::departFromIeeeDefaults();
+            CHECK(compiled.call(alternate.function, alternate.arguments) == expected.outcome);
+            CHECK(governed(isoline::runtime::readFloatControl()) == governed(departed));
+        }
+        for (auto const index: std::views::iota(std::size_t { 0 }, nans.size()))
+        {
+            CAPTURE(nans[index].function, describe(nans[index].arguments));
+            REQUIRE(nanResults[index].has_value());
+            CHECK((*production)->call(nans[index].function, nans[index].arguments) == nanResults[index]);
+            CHECK(governed(isoline::runtime::readFloatControl()) == governed(departed));
+        }
+        // A trap leaves through the trap exit, not a return: the host's environment is its own again too.
+        auto const trapped = compiled.call(7, {});
+        REQUIRE_FALSE(trapped.has_value());
+        auto const* const trap = std::get_if<isoline::runtime::Trap>(&trapped.error());
+        REQUIRE(trap != nullptr);
+        CHECK(trap->code == isoline::runtime::TrapCode::Unreachable);
+        CHECK(governed(isoline::runtime::readFloatControl()) == governed(departed));
         CHECK(std::fegetround() == FE_UPWARD);
     }
 }

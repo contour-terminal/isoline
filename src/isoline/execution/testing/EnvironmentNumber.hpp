@@ -11,7 +11,7 @@
 #include <string_view>
 #include <system_error>
 
-namespace isoline::differential::testing
+namespace isoline::execution::testing
 {
 
 /// A whole number from the environment variable @p name, or @p fallback when it is unset; a value that is no
@@ -31,4 +31,4 @@ namespace isoline::differential::testing
     return value;
 }
 
-} // namespace isoline::differential::testing
+} // namespace isoline::execution::testing

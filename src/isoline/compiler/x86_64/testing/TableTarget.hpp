@@ -70,6 +70,11 @@ class TableTarget final: public machine::ITarget
     }
     [[nodiscard]] machine::FrameRule frameRule() const noexcept override { return _inner.frameRule(); }
     [[nodiscard]] machine::StackRule stackRule() const noexcept override { return _inner.stackRule(); }
+    [[nodiscard]] uint64_t codeLimit() const noexcept override { return _inner.codeLimit(); }
+    [[nodiscard]] BranchTargetEnforcement branchTargets() const noexcept override
+    {
+        return _inner.branchTargets();
+    }
     [[nodiscard]] machine::ConventionRow const& conventionRow(machine::Convention convention) const override
     {
         return _inner.conventionRow(convention);
@@ -78,6 +83,14 @@ class TableTarget final: public machine::ITarget
         machine::RegisterClass registerClass) const noexcept override
     {
         return _inner.allocatable(registerClass);
+    }
+    [[nodiscard]] machine::RegisterSet discardedRegisters() const noexcept override
+    {
+        return _inner.discardedRegisters();
+    }
+    [[nodiscard]] machine::RegisterSet unallocatedClobbers() const noexcept override
+    {
+        return _inner.unallocatedClobbers();
     }
     [[nodiscard]] std::span<machine::OperandConstraint const> constraints(
         uint16_t machineOpcode) const override
@@ -110,9 +123,10 @@ class TableTarget final: public machine::ITarget
     {
         return _inner.encode(function, frame, labels, buffer, interruption);
     }
-    void emitEntryAdapter(binary::FuncType const& type, machine::CodeBuffer& buffer) const override
+    [[nodiscard]] std::expected<void, CompileError> emitEntryAdapter(
+        binary::FuncType const& type, machine::CodeBuffer& buffer) const override
     {
-        _inner.emitEntryAdapter(type, buffer);
+        return _inner.emitEntryAdapter(type, buffer);
     }
     [[nodiscard]] uint64_t entryAdapterAreaBytes(binary::FuncType const& type) const override
     {

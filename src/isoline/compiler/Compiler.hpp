@@ -17,6 +17,8 @@
 #include <isoline/compiler/CompiledCode.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Target.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
 #include <isoline/compiler/translation/Translator.hpp>
 #include <isoline/runtime/CountingArena.hpp>
@@ -53,13 +55,27 @@ enum class CompileWeightClass : uint8_t
 /// The last CompileWeightClass enumerator.
 inline constexpr auto LastCompileWeightClass = CompileWeightClass::FloatRounding;
 
+/// One value per machine::Architecture, at its enumerator's index: x86-64's, then arm64's; each has a weight
+/// column of its own. A target's backend allocates what its own selection, allocation and encoding allocate,
+/// so each is measured on its own.
+using PerArchitecture = std::array<uint64_t, machine::ArchitectureCount>;
+
+/// Each architecture's name, as docs/compiler.md publishes its columns, at its enumerator's index.
+inline constexpr auto CompileArchitectureNames = std::to_array<std::string_view>({ "x86-64", "arm64" });
+
+static_assert(CompileArchitectureNames.size() == machine::ArchitectureCount,
+              "CompileArchitectureNames must name every architecture, at the index of its enumerator");
+
 /// One row of the weight column: the compile memory one unit of its class reserves (published).
 struct CompileWeightRow
 {
     CompileWeightClass weightClass; ///< The class; equal to the row's index.
     std::string_view name;          ///< Its name, as docs/compiler.md publishes it.
-    uint64_t bytesPerUnit;          ///< The bytes a unit of it reserves.
-    std::string_view measuredBy; ///< What it was measured on (Hostile.eachWeightClassStaysWithinItsWeight).
+    /// The bytes a unit of it reserves, per architecture: x86-64's measured by
+    /// Hostile.eachWeightClassStaysWithinItsWeight, arm64's by
+    /// Arm64Hostile.eachWeightClassStaysWithinItsWeight.
+    PerArchitecture bytesPerUnit;
+    std::string_view measuredBy; ///< What it was measured on.
 };
 
 /// The weight column, in CompileWeightClass order: each the most bytes per unit of its class any of its
@@ -70,51 +86,51 @@ struct CompileWeightRow
 inline constexpr auto CompileWeights = std::to_array<CompileWeightRow>({
     { .weightClass = CompileWeightClass::Plain,
       .name = "plain",
-      .bytesPerUnit = 992,
+      .bytesPerUnit = { 992, 1'157 },
       .measuredBy =
           "chains of arithmetic, branches, ifs, loops, selects, global accesses, memory.size, table.size and "
           "ref.func" },
     { .weightClass = CompileWeightClass::SwitchLabel,
       .name = "br_table label",
-      .bytesPerUnit = 192,
-      .measuredBy = "br_tables of 1'000 labels" },
+      .bytesPerUnit = { 309, 291 },
+      .measuredBy = "br_tables of 1'000 labels, and one of 16'384" },
     { .weightClass = CompileWeightClass::Local,
       .name = "declared local",
-      .bytesPerUnit = 24,
+      .bytesPerUnit = { 24, 24 },
       .measuredBy = "49'000 declared locals" },
     { .weightClass = CompileWeightClass::MemoryAccess,
       .name = "memory access",
-      .bytesPerUnit = 3'585,
+      .bytesPerUnit = { 3'585, 4'214 },
       .measuredBy = "loads and stores of a 32-bit, a 64-bit and another memory, and chained loads" },
     { .weightClass = CompileWeightClass::CheckedArithmetic,
       .name = "checked arithmetic",
-      .bytesPerUnit = 11'274,
+      .bytesPerUnit = { 11'274, 9'825 },
       .measuredBy = "trapping and saturating conversions, divisions and remainders" },
     { .weightClass = CompileWeightClass::StubCall,
       .name = "runtime stub call",
-      .bytesPerUnit = 7'037,
+      .bytesPerUnit = { 7'037, 8'016 },
       .measuredBy =
           "data.drop, elem.drop, memory.fill, memory.copy, memory.init, memory.grow, table.get of an import, "
           "table.set, table.fill, table.copy, table.init and table.grow" },
     { .weightClass = CompileWeightClass::Call,
       .name = "call",
-      .bytesPerUnit = 4'707,
+      .bytesPerUnit = { 4'707, 5'690 },
       .measuredBy = "calls of none, two and twenty arguments" },
     { .weightClass = CompileWeightClass::CallIndirect,
       .name = "call_indirect",
-      .bytesPerUnit = 32'391,
+      .bytesPerUnit = { 32'391, 39'975 },
       .measuredBy = "call_indirects of none and two arguments" },
     { .weightClass = CompileWeightClass::BitCount,
       .name = "bit count",
-      .bytesPerUnit = 1'640,
+      .bytesPerUnit = { 1'640, 1'157 },
       .measuredBy = "popcnt, clz and ctz without POPCNT, LZCNT and BMI1" },
     { .weightClass = CompileWeightClass::FloatOperation,
       .name = "float operation",
-      .bytesPerUnit = 3'774,
+      .bytesPerUnit = { 3'774, 2'588 },
       .measuredBy = "f32 and f64 arithmetic, minima, maxima and signs, and unsigned conversions to floats" },
     { .weightClass = CompileWeightClass::FloatRounding,
       .name = "float rounding",
-      .bytesPerUnit = 8'712,
+      .bytesPerUnit = { 8'712, 2'996 },
       .measuredBy = "f32 and f64 ceil, floor, trunc and nearest without SSE4.1" },
 });
 
@@ -287,10 +303,10 @@ inline constexpr auto CompileWeightImmediates = std::to_array<CompileWeightImmed
 [[nodiscard]] CompileWeightClass classOf(binary::Opcode opcode) noexcept;
 
 /// The compile memory a function reserves beyond its units' weights: what any function takes, however small
-/// its body, and what its arena's last chunk may hold unused (published). The most any function of the spec
-/// selftests allocated past its units' weights (125'236 bytes, call.0.wasm's function 76), with half
-/// again of headroom (docs/compiler.md).
-inline constexpr uint64_t CompileFunctionOverheadBytes = 187'854;
+/// its body, and what its arena's last chunk may hold unused (published). Per architecture, the most any
+/// function of the spec selftests allocated past its units' weights (x86-64: 125'236 bytes, call.0.wasm's
+/// function 76; arm64: 107'763 bytes), with half again of headroom (docs/compiler.md).
+inline constexpr auto CompileFunctionOverheadBytes = PerArchitecture { 187'854, 161'645 };
 
 /// The compile memory each live-in entry liveness finds reserves past its function's reservation (published):
 /// the entry, as found and as stored by block, the ranges and the edge moves it becomes, which a reservation
@@ -299,12 +315,14 @@ inline constexpr uint64_t CompileFunctionOverheadBytes = 187'854;
 /// (docs/compiler.md).
 inline constexpr uint64_t CompileLiveInEntryBytes = 21;
 
-/// The bound @p function reserves before any of its work: the sum of its units' weights (CompileWeights) and
-/// CompileFunctionOverheadBytes. Its liveness reserves more as it finds its live-in entries
-/// (CompileLiveInEntryBytes each).
+/// The bound @p function reserves before any of its work, compiled for @p architecture: the sum of its units'
+/// weights (CompileWeights) and CompileFunctionOverheadBytes, that architecture's columns. Its liveness
+/// reserves more as it finds its live-in entries (CompileLiveInEntryBytes each).
 /// @param function The function, as decoded.
+/// @param architecture What it is compiled for.
 /// @return The bytes.
-[[nodiscard]] uint64_t compileReservationOf(binary::Function const& function) noexcept;
+[[nodiscard]] uint64_t compileReservationOf(binary::Function const& function,
+                                            machine::Architecture architecture) noexcept;
 
 /// One architecture's code expansion: what derives a function's code cap from its shape (artifactCapOf()).
 struct ArtifactExpansionRow
@@ -320,8 +338,10 @@ struct ArtifactExpansionRow
 /// Every architecture's expansion. x86-64's is what was measured, by half again: 275 bytes per unit at most
 /// over the compile fuzzer's generated functions (P6 Task 14's inputs, tests/fuzz/regressions/compile) and
 /// the spec suite, and 23 bytes per value on a function of 1'000 parameters re-entering through a host
-/// import, its entry adapter included (docs/compiler.md). arm64's is P6's to measure; until then it is
-/// x86-64's, doubled for its fixed four-byte instructions.
+/// import, its entry adapter included (docs/compiler.md). arm64's is x86-64's, doubled for its fixed
+/// four-byte instructions: over the spec suite arm64's code per body unit stays below x86-64's (at most 336
+/// bytes against 532, 2026-12-02), so the doubling bounds it; the compile fuzzer's corpus, which x86-64's
+/// was measured on, is yet to be measured for arm64.
 inline constexpr auto ArtifactExpansionTable = std::to_array<ArtifactExpansionRow>({
     { .architecture = machine::Architecture::X64,
       .name = "x86-64",
@@ -389,6 +409,9 @@ struct FunctionInput
     optimization::Verification verification;      ///< When the passes verify.
     uint32_t importedFunctions = 0;               ///< The functions the module imports.
     uint32_t codeIndex = 0;                       ///< The function, by its code-section index.
+    /// The backend rows whose guard-page offer decides a GuardPages compile (machine::offersGuardPages()):
+    /// the compiled backends' own table, or one a test makes (a row withholding guard pages).
+    std::span<machine::TargetRow const> targetRows = machine::targetRows();
 };
 
 /// What selectFunction() yields for one function.

@@ -116,6 +116,12 @@ def workflowRuns():
     return f"https://github.com/{REPOSITORY}/actions/workflows/{pathlib.PurePosixPath(WORKFLOW).name}"
 
 
+# The jobs that run per platform take their runner from a matrix row (runs-on: ${{ matrix.platform.runner }},
+# or ${{ matrix.runner }} where an include row per architecture adds it): the row of the platform is the evidence.
+LINUX_X64_ROW = r"^          - \{ arch: x64, runner: ubuntu-24\.04, "
+WINDOWS_X64_ROW = r"^          - \{ arch: x64, runner: windows-latest, "
+
+
 BADGES = (
     Badge("basics", "build", "build", "workflow", link=workflowRuns()),
     Badge("basics", "license", "license", "static", message="Apache-2.0", link=repoLink("LICENSE"),
@@ -144,12 +150,12 @@ BADGES = (
 
     # Each platform, architecture and compiler names the job that builds on it. No FreeBSD lane runs on master.
     Badge("reach", "platforms", "platforms", "static", message="Linux | macOS | Windows", link=workflowRuns(),
-          evidence=(*lane("Linux", "linux-clang-asan", r"^    runs-on: ubuntu-24\.04$", buildStep("clang-asan")),
+          evidence=(*lane("Linux", "linux-clang-asan", LINUX_X64_ROW, buildStep("clang-asan")),
                     *lane("macOS", "macos-clang", r"^    runs-on: macos-15$", buildStep("macos-clang")),
-                    *lane("Windows", "windows-msvc", r"^    runs-on: windows-latest$", buildStep("msvc-debug")))),
+                    *lane("Windows", "windows-msvc", WINDOWS_X64_ROW, buildStep("msvc-debug")))),
     # ubuntu-24.04 is GitHub's x86-64 runner and macos-15 its arm64 (Apple silicon) one; no s390x lane runs.
     Badge("reach", "architectures", "architectures", "static", message="x86-64 | arm64", link=workflowRuns(),
-          evidence=(*lane("x86-64", "linux-clang-asan", r"^    runs-on: ubuntu-24\.04$", buildStep("clang-asan")),
+          evidence=(*lane("x86-64", "linux-clang-asan", LINUX_X64_ROW, buildStep("clang-asan")),
                     *lane("arm64", "macos-clang", r"^    runs-on: macos-15$", buildStep("macos-clang")))),
     Badge("reach", "compilers", "compilers", "static",
           message="GCC 14 | 15 | 16, Clang 19 | 22, Apple Clang, MSVC", link=workflowRuns(),
@@ -168,7 +174,7 @@ BADGES = (
                           r'^          -DCMAKE_CXX_COMPILER="clang\+\+-\$LLVM_VERSION"$',
                           buildStep("clang-asan")),
                     *lane("Apple Clang", "macos-clang", r"^    runs-on: macos-15$", buildStep("macos-clang")),
-                    *lane("MSVC", "windows-msvc", r"^    runs-on: windows-latest$", buildStep("msvc-debug")))),
+                    *lane("MSVC", "windows-msvc", WINDOWS_X64_ROW, buildStep("msvc-debug")))),
     Badge("reach", "performance", "performance", "placeholder",
           message="the fast interpreter against Wasmtime, once P4 is merged"),
 )

@@ -40,6 +40,7 @@
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/FaultHandlerAccess.hpp>
+#include <isoline/execution/testing/RequireGuardPages.hpp>
 #include <isoline/platform/AlternateStack.hpp>
 #include <isoline/platform/FaultInterception.hpp>
 #include <isoline/platform/ThisPlatform.hpp>
@@ -299,8 +300,7 @@ TEST_CASE("Engine.guardModeCompilesGuardPageCode")
 {
     // A guard-mode engine compiles for its layout and registers the code with its handler before the load
     // returns; the registration goes with the module.
-    if (isoline::HostArchitecture != isoline::compiler::machine::Architecture::X64)
-        SKIP("the compiled engine runs on x86-64 hosts");
+    isoline::execution::testing::requireGuardPageCode();
     auto const fake = FakeHandler {};
     auto const engine = Engine { runnableGuardConfig(fake.handler) };
     {
@@ -327,8 +327,7 @@ TEST_CASE("Engine.registryFullRefusesTheLoad")
     // A handler holding one module's code: the second module with sites is refused EngineUnavailable{
     // CodeRegistryFull}, one without sites still loads (it takes no slot), and once the first goes the slot
     // is free again.
-    if (isoline::HostArchitecture != isoline::compiler::machine::Architecture::X64)
-        SKIP("the compiled engine runs on x86-64 hosts");
+    isoline::execution::testing::requireGuardPageCode();
     auto interception = FakeFaultInterception {};
     auto handler = FaultHandler::install(FaultHandlerConfig { .maxCodeRegions = 1, .roles = pinnedRoles() },
                                          interception);
@@ -440,8 +439,7 @@ TEST_CASE("Engine.moduleOutlivesEngineAndHandler", "[guardpages]")
 {
     // The embedder lets go of its engine and its handler; the module's registration still holds the handler,
     // so a fault of an instance of it is still a trap, and the handler goes only with the last module.
-    if (!isoline::execution::testing::hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+    isoline::execution::testing::requireGuardPageCode();
     auto handler = FaultHandler::install(FaultHandlerConfig {}, isoline::platform::systemFaultInterception());
     REQUIRE(handler.has_value());
     auto const observed = std::weak_ptr<FaultHandler> { *handler };
@@ -485,8 +483,7 @@ TEST_CASE("Engine.nestedInvocationRestoresTheFaultResume", "[guardpages][shadow-
     // at a return site long popped: under enforced Windows CET, NtContinue's context-IP check refuses it
     // (windows-cfg-cet). Both trampolines' return sites run the same instructions, so where CET is not
     // enforced the fault cannot tell them apart: the host reads the resumption itself, before and after B.
-    if (!isoline::execution::testing::hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+    isoline::execution::testing::requireGuardPageCode();
     auto handler = FaultHandler::install(FaultHandlerConfig {}, isoline::platform::systemFaultInterception());
     REQUIRE(handler.has_value());
     auto const engine = Engine { runnableGuardConfig(std::move(*handler),

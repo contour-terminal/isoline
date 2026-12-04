@@ -51,6 +51,7 @@ Usage: python3 -I scripts/benchmark.py build [--jobs N] [--pace-scheduler HOST:P
        python3 -I scripts/benchmark.py instructions (--update | --compare) [--tree BUILD=DIR ...]
        python3 -I scripts/benchmark.py merge BASE.json RERUN.json... [--json out/benchmark.json]
        python3 -I scripts/benchmark.py report [--json out/benchmark.json] [--doc docs/performance.md]
+       python3 -I scripts/benchmark.py gate [--json out/benchmark.json]
 """
 
 import argparse
@@ -329,8 +330,9 @@ RUNNERS = (
 class EngineBar:
     """One bar an engine row is held to over another row, on the shootout guests: its name in reports, the row
     held and the row it is over, its rule (a key of BAR_RULES: how the guests' ratios decide it), its limit, and
-    its role (blocking: the merge gate reads it, as it reads every blocking row; published: reported only), and
-    the follow-up a published bar's miss is recorded with (never an exit status)."""
+    its role (blocking: the merge gate reads it, as it reads every blocking row; published: reported only), the
+    follow-up a published bar's miss is recorded with (never an exit status), and the machines whose runs the
+    gate holds to it, as platform.machine() names them (empty: every machine's)."""
     name: str
     runner: str
     against: str
@@ -339,7 +341,12 @@ class EngineBar:
     role: str
     title: str
     followUp: str = ""
+    machines: tuple = ()
 
+
+# The machines whose compiled engine runs guard-page code, as platform.machine() names them: x86-64's (AMD64 on
+# Windows) and arm64's (aarch64 on Linux, arm64 on macOS and Windows).
+GUARD_PAGE_MACHINES = ("x86_64", "AMD64", "aarch64", "arm64")
 
 # The engine bars. Adding a bar is adding a row. The floor (P5's plan): the compiled engine is at least as fast as
 # the fast interpreter of its build over the shootout geomean. The Wasmtime bar: the owner's ruling (Task 19) holds
@@ -352,9 +359,9 @@ ENGINE_BARS = (
     # geomean; a miss blocks. Over Wasmtime with the same layout the bars are published; P9 makes the capped one
     # Contour's gate, so a miss is recorded with that follow-up.
     EngineBar("guard-parity", "isoline-compiled-guard-parity", "isoline-compiled", "geomean", 1.00, "blocking",
-              "Guard parity over explicit"),
+              "Guard parity over explicit", machines=GUARD_PAGE_MACHINES),
     EngineBar("guard-capped", "isoline-compiled-guard-capped", "isoline-compiled", "geomean", 1.00, "blocking",
-              "Guard capped over explicit"),
+              "Guard capped over explicit", machines=GUARD_PAGE_MACHINES),
     EngineBar("wasmtime-guard-parity", "isoline-compiled-guard-parity", "wasmtime-guard-parity", "cells", 1.00,
               "published", "Wasmtime guard-parity bar"),
     EngineBar("wasmtime-guard-capped", "isoline-compiled-guard-capped", "wasmtime-guard-capped", "cells", 1.00,
@@ -387,6 +394,9 @@ CALIBRATION_SECONDS = 0.1
 EXIT_REPEAT = 3
 # The exit status of a run that wrote its benchmark.json, but with guests that failed or verdicts that raised.
 EXIT_INCOMPLETE = 4
+# The exit statuses of `gate`: a blocking engine bar missed, or one left unmeasured (and none missed).
+EXIT_MISSED = 5
+EXIT_UNMEASURED = 6
 # The guest the host→guest call round trip runs, at 0 iterations: run(0) does its setup alone.
 CALLS_GUEST = "micro-loop.wasm"
 # The iterations a guest runs under callgrind where no counter of the runners compared asks for more
@@ -1841,6 +1851,44 @@ def commandMerge(arguments):
     return 0
 
 
+def gateOf(result):
+    """Each blocking engine bar's state in @p result (a benchmark.json): met, missed, or unmeasured, where the
+    bar has no verdict (its engine or baseline did not run, or ran over too few guests) or either of its rows'
+    A/A spread says the machine was not quiet. An unmeasured bar is never met. {bar: (state, why)}."""
+    aa = result.get("aa", {})
+    engines = result.get("bar", {}).get("engines", {})
+    machine = result.get("provenance", {}).get("machine", {}).get("machine")
+    states = {}
+    for bar in (bar for bar in ENGINE_BARS
+                if bar.role == "blocking" and (not bar.machines or machine in bar.machines)):
+        noisy = [name for name in (bar.runner, bar.against) if aa.get(name, (0, AA_VERDICT_OK))[1] == AA_VERDICT_REPEAT]
+        verdict = engines.get(bar.name)
+        if verdict is None:
+            states[bar.name] = ("unmeasured", "no verdict: its engine or its baseline did not run over every "
+                                "shootout guest")
+        elif noisy:
+            states[bar.name] = ("unmeasured", f"the A/A spread of {', '.join(noisy)} is "
+                                f"{AA_SPREAD_LIMIT * 100:.0f} % or more")
+        elif verdict["met"]:
+            states[bar.name] = ("met", f"{bar.rule} {verdict['geomean']:.3f}")
+        else:
+            states[bar.name] = ("missed", f"{bar.rule}, worst cell {verdict['worst']}")
+    return states
+
+
+def commandGate(arguments):
+    """The merge gate over a benchmark.json: exits 0 where every blocking engine bar is met, EXIT_MISSED where
+    one is missed, and EXIT_UNMEASURED where one is unmeasured and none missed."""
+    states = gateOf(json.loads(pathlib.Path(arguments.json).read_text()))
+    for name, (state, why) in states.items():
+        print(f"{name}: {state} ({why})")
+    if any(state == "missed" for state, _ in states.values()):
+        return EXIT_MISSED
+    if any(state == "unmeasured" for state, _ in states.values()):
+        return EXIT_UNMEASURED
+    return 0
+
+
 def commandReport(arguments):
     result = json.loads(pathlib.Path(arguments.json).read_text())
     instructions = json.loads(INSTRUCTIONS_BASELINE.read_text()) if INSTRUCTIONS_BASELINE.is_file() else None
@@ -1949,9 +1997,12 @@ def main(argv=None):
     report.add_argument("--json", default=str(DEFAULT_JSON))
     report.add_argument("--doc", default=str(DEFAULT_DOC))
 
+    gate = commands.add_parser("gate", help="exit non-zero unless every blocking engine bar of a benchmark.json is met")
+    gate.add_argument("--json", default=str(DEFAULT_JSON))
+
     arguments = parser.parse_args(argv)
-    handlers = {"build": commandBuild, "run": commandRun, "calls": commandCalls, "faults": commandFaults,
-                "instructions": commandInstructions, "merge": commandMerge, "report": commandReport,
+    handlers = {"gate": commandGate, "build": commandBuild, "run": commandRun, "calls": commandCalls,
+                "faults": commandFaults, "instructions": commandInstructions, "merge": commandMerge, "report": commandReport,
                 "combine": commandCombine}
     try:
         return handlers[arguments.command](arguments)

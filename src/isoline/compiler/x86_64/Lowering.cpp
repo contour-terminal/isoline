@@ -17,6 +17,7 @@
 
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/compiler/intermediate/TruncationBounds.hpp>
 #include <isoline/compiler/machine/FaultSiteLocation.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/meta/Check.hpp>
@@ -573,27 +574,23 @@ VirtualRegister nearestBaseline(Writer const& writer,
 
 namespace
 {
-    /// The bound a truncation's value must stay below: 2^31, 2^63, 2^32 or 2^64.
-    [[nodiscard]] double upperBoundOf(TruncationRow const& row) noexcept
+    /// The open interval @p row's shape converts exactly (intermediate::TruncationBoundTable): the row of its
+    /// trapping twin, of the same source, result and signedness, which a saturating truncation shares.
+    [[nodiscard]] constexpr intermediate::TruncationBoundRow boundsOf(TruncationRow const& row) noexcept
     {
-        auto const bits = row.result == IntegerWidth::Bits32 ? 32 : 64;
-        auto const exponent = row.signedness == Signedness::Signed ? bits - 1 : bits;
-        return std::ldexp(1.0, exponent);
+        auto bounds = intermediate::TruncationBoundRow {};
+        for (auto const& twin: TruncationTable)
+            if (twin.saturation == Saturation::Traps && twin.source == row.source && twin.result == row.result
+                && twin.signedness == row.signedness)
+                bounds = intermediate::truncationBoundsOf(twin.operation).value_or(bounds);
+        return bounds;
     }
 
-    /// The bound a trapping truncation's value must stay above, and the condition of the trap at it: below
-    /// −2^31 (single) or at or below −2^31 − 1 (double) for a signed 32-bit result, below −2^63 for a signed
-    /// 64-bit one, at or below −1 for an unsigned one.
-    [[nodiscard]] std::pair<double, ConditionCode> lowerBoundOf(TruncationRow const& row) noexcept
-    {
-        if (row.signedness == Signedness::Unsigned)
-            return { -1.0, ConditionCode::BelowOrEqual };
-        if (row.result == IntegerWidth::Bits64)
-            return { -std::ldexp(1.0, 63), ConditionCode::Below };
-        if (row.source == FloatWidth::Double)
-            return { -std::ldexp(1.0, 31) - 1.0, ConditionCode::BelowOrEqual };
-        return { -std::ldexp(1.0, 31), ConditionCode::Below };
-    }
+    static_assert(std::ranges::all_of(TruncationTable,
+                                      [](TruncationRow const& row) {
+                                          return boundsOf(row).operation != intermediate::Operation::Removed;
+                                      }),
+                  "every truncation's shape has a trapping twin with bounds");
 
     /// cvttss2si/cvttsd2si of @p a at @p width.
     VirtualRegister convertTruncating(Writer const& writer,
@@ -636,13 +633,13 @@ VirtualRegister truncateChecked(Writer const& writer, TruncationRow const& row, 
     Require(row.saturation == Saturation::Traps);
     compareFloats(writer, row.source, a, a);
     trapIf(writer, ConditionCode::Parity, TrapCode::InvalidConversionToInteger);
-    auto const upper = materializeFloat(writer, row.source, floatBits(row.source, upperBoundOf(row)));
+    auto const bounds = boundsOf(row);
+    auto const upper = materializeFloat(writer, row.source, bounds.upper);
     compareFloats(writer, row.source, a, upper);
     trapIf(writer, ConditionCode::AboveOrEqual, TrapCode::IntegerOverflow);
-    auto const [lowerBound, below] = lowerBoundOf(row);
-    auto const lower = materializeFloat(writer, row.source, floatBits(row.source, lowerBound));
+    auto const lower = materializeFloat(writer, row.source, bounds.lower);
     compareFloats(writer, row.source, a, lower);
-    trapIf(writer, below, TrapCode::IntegerOverflow);
+    trapIf(writer, ConditionCode::BelowOrEqual, TrapCode::IntegerOverflow);
     return convertInRange(writer, row, a);
 }
 
@@ -650,7 +647,7 @@ VirtualRegister truncateSaturating(Writer const& writer, TruncationRow const& ro
 {
     Require(row.saturation == Saturation::Saturates);
     auto const result = convertInRange(writer, row, a);
-    auto const upper = materializeFloat(writer, row.source, floatBits(row.source, upperBoundOf(row)));
+    auto const upper = materializeFloat(writer, row.source, boundsOf(row).upper);
     if (row.signedness == Signedness::Signed)
     {
         // Past the top: the largest value; NaN: 0 (cvtt gave the smallest, right for the bottom).

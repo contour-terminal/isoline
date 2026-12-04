@@ -127,6 +127,7 @@ Every memory access of the compiled engine takes one bounds strategy, decided pe
 | `Memory64` | `Explicit` | nothing |
 | `CustomPageSize` | `Explicit` | nothing |
 | `BeyondTheGuard` | `Explicit` | nothing |
+| `ContainedTearingStore` | `Contained` | the guard and the reach |
 | `TearingStore` | `Explicit` | nothing |
 | `WholeIndexRange` | `Elided` | the guard and the reach |
 | `FoldedOffset` | `IndexOnly` | the guard |
@@ -140,7 +141,14 @@ misspeculation and accesses it with no displacement, the Spectre posture of Wasm
 `Elided` checks nothing: the reservation plus the guard covers every 32-bit index and offset. A memory64 or
 custom-page memory is always explicit, and so is an access whose offset ends past the guard. On arm64 a store
 wider than a byte may write its low bytes before it faults (`StoreFaultAtomicity::MayTear`), so it is
-checked explicitly (`TearingStore`). The guard is at most `MaximumGuardBytes` so that every offset folded
+checked explicitly, and a store past the end traps before it writes any byte. Where the layout contains every
+address the store can form (`ContainedTearingStore`: a 32-bit index whose `WholeIndexRange` holds, the
+offset and size within the guard; Wasmtime parity, never a capped reservation), its check is `Contained`:
+it compares and traps but does not clamp, since the clamp exists to stop a misspeculated **load** from
+reading outside the sandbox, and the reservation plus the guard already holds every address it can form.
+Elsewhere it keeps the clamp (`TearingStore`). x86-64's stores fault before they write, so they take the
+guard strategies and are never checked under guard pages at all: dropping the store's clamp keeps the two
+targets consistent, arm64 merely keeping the compare. The guard is at most `MaximumGuardBytes` so that every offset folded
 into an x86-64 address stays a positive signed 32-bit displacement.
 
 The published layouts (`runtime::MemoryLayoutTable`), generated:
@@ -360,9 +368,9 @@ Shadow stacks can also go off between the save and the trap: glibc's permissive 
 arm64's row also carries both sequences encoded (`ArmGcsSaveCode`, `ArmGcsUnwindCode`), one instruction word
 per line of text, which the arm64 backend emits as they are. The encoding oracle holds the words to the text:
 `isoline_arm64_samples` prints them with each branch's label resolved to its distance, and
-`scripts/check-encodings.py --architecture arm64` has llvm-mc (`-mattr=+gcs`) read them back
-(`encoding-oracle-arm64`, label `oracle`; `tests/encoding/arm64.golden` is the cached agreement the unit tests
-check offline). Until the backend emits them, `execution/testing/ShadowStackCode.hpp` runs them as a
+`scripts/check-encodings.py --architecture arm64-sequences` has llvm-mc (`+gcs`) read them back
+(`encoding-oracle.arm64-sequences`, label `oracle`; `tests/encoding/arm64-sequences.golden` is the cached
+agreement the unit tests check offline). Until the backend emits them, `execution/testing/ShadowStackCode.hpp` runs them as a
 trampoline and its trap exit would, 40 frames deep.
 
 **Landing pads.** Every address reached indirectly starts with `endbr64`: the trampoline (the host calls it
@@ -389,19 +397,25 @@ tests drive with any combination; the process runs on GCS where the status has `
 
 A process that runs on a shadow stack meets every requirement, whatever an observation missed.
 
-**The installed package is CET-marked.** On Linux x86-64, wherever the toolchain delivers it, every object
-Isoline builds carries IBT and SHSTK in its `.note.gnu.property` (`ISOLINE_CET_MARKING`, on by default). The
-loader runs a process on a shadow stack only where every object is marked, so an unmarked library would
-silently strip a consumer's shadow stack. A consumer that links unmarked objects loses nothing it had. The
-`install-cet-marked` test installs the package and reads every installed object's note with `readelf -n`.
+**The installed package is control-flow marked.** On Linux, wherever the toolchain delivers it, every object
+Isoline builds carries its architecture's features in its `.note.gnu.property` (`ISOLINE_CONTROL_FLOW_MARKING`,
+on by default): IBT and SHSTK on x86-64 (`-fcf-protection=full`), BTI and PAC on arm64
+(`-mbranch-protection=standard`, which also asks GCS; the note keeps GCS where every input has it, and no
+shipping glibc's `crtbeginS.o` does yet, so GCS is not required). The loader runs a process on a shadow stack
+only where every object is marked, and maps a library's code `PROT_BTI` only where it is marked, so an unmarked
+library would silently strip a consumer's shadow stack or landing pads. A consumer that links unmarked objects
+loses nothing it had. The `install-control-flow-marked` test installs the package and reads every installed
+object's note with `readelf -n`. The rows live in `cmake/IsolineControlFlowNotes.cmake`.
 
 A shared library's note is the AND of all its inputs, the toolchain's own among them (`crti.o`, `crtn.o`,
-`crtbeginS.o`, libgcc). Taking `-fcf-protection=full` is therefore not enough: configure links a one-function
+`crtbeginS.o`, libgcc). Taking the flag is therefore not enough: configure links a one-function
 shared library and reads its note. Where it comes out unmarked, marking is off, and configure says so
-(`CET marking off, unmarked by toolchain: …`, naming the inputs `-z cet-report` reports). `install-cet-marked`
+(`X86Cet marking off, unmarked by toolchain: …`, naming the inputs `-z cet-report` or `-z bti-report` reports).
+`install-control-flow-marked`
 is then a skip with the same reason, and `ISOLINE_SHADOW_STACK` refuses to configure. Debian's glibc ships
 `crti.o` and `crtn.o` without the note, so the `gcc:15.2.0` image behind the GCC modules lane is such a
-toolchain. The `cet-note-reader` test holds the note reader to a library compiled `-fcf-protection=none`,
+toolchain. The `control-flow-note-reader` test holds the note reader to a library compiled unmarked (`-fcf-protection=none`,
+`-mbranch-protection=none`),
 which it must name unmarked.
 
 A build with `ISOLINE_SHADOW_STACK` (the `clang-cet` preset: `-fcf-protection=full`, an unmarked
@@ -439,15 +453,21 @@ marked throughout.
   whole "require" half on arm64: `ISOLINE_SHADOW_STACK` is an x86-64 build option, so an arm64 build never
   asks for shadow stacks and its `[gcs]` cases can only run or skip, never fail on a runner that could
   enforce. Where GCS is off, `ShadowStack.gcsSaveIsAHintWithoutGcs` runs on every
-  arm64 host, qemu's `cortex-a53` included: the slot holds 0 and the unwind is skipped.
+  arm64 host, qemu's `cortex-a53` included: the slot holds 0 and the unwind is skipped. **C++ exceptions need
+  a GCS-aware unwinder:** a thrown exception's unwind returns past the frames it leaves, which the guarded
+  control stack does not hold, unless the unwinder pops it as it goes; libgcc's does from GCC 15 on. Under
+  enforcement with an older `libgcc_s` (Ubuntu 24.04's GCC 14, the hosted runners'), the first exception
+  thrown across a frame crashes the process, Catch2's own assertion and skip exceptions included. So the
+  qemu step runs its GCS cases in Fedora 44's container, whose GCC 16 `libgcc_s` is GCS-aware, and an
+  embedder that enables GCS runs against such a `libgcc_s`.
 
 ## P6 obligations (what P6 must produce against P7's seams)
 
 Each item names the P7 seam, the task that defines it, and the test P6 must pass. Published here, verbatim from the P7 plan.
 
 1. **Instruction cache** (Tasks 1, 2). P6 has no instruction-cache files of its own; code memory calls `platform::IInstructionCache::synchronize`, and `CompiledExecutor::prepareInstance` calls `synchronizeThisThread()` (P7's). `CodeMemoryError::InstructionCacheSyncRefused` is P7's row. P6 emits only the trampoline's `isb` (after the landing pad, before the first branch into generated code) and keeps the arm64 CPU-feature probes.
-2. **Frame description** (Tasks 4, 5). For every function, adapter and the trampoline: one `compiler::FrameDescription` and its `UnwindRecord`s in prologue order through `CodeBuffer::recordUnwind` / `recordFrame`, using the arm64 operations (`SaveFramePointerPair`, `SetFramePointer`, `SaveRegisterPair`, `SaveFloatPair`, `AllocateStack`, `SignReturnAddress`) and `ReturnAddressSigning` from its `OsHardeningRow`. P6's `FrameShape` (F6) is dropped; `CompiledCode::frames` replaces it. Epilogues canonical (`ldp`… `add sp`, `autiasp`, `ret`). Test: Task 5's `FrameDescription.arm64PrologueMatchesRecords` row run over P6's encoder output, and `UnwindExecuted.*` on `windows-11-arm`.
-3. **BTI landing pads** (Task 3). `bti c` (or `paciasp`) at every function entry, adapter and the trampoline; `bti j` at every `br_table` target; `SealRequest::branchTargets = BranchTargetEnforcement::ArmBti` on rows whose `OsHardeningRow` has `LandingPads::Bti`. P6's test-only `BtiCodeMemory` retires: `Arm64Hardening.landingPadsHoldUnderEnforcement` seals through `PlatformCodeMemory`.
+2. **Frame description** (Tasks 4, 5). For every function, adapter and the trampoline: one `compiler::FrameDescription` and its `UnwindRecord`s in prologue order through `CodeBuffer::recordUnwind` / `recordFrame`, using the arm64 operations (`SaveFramePointerPair`, `SetFramePointer`, `SaveRegisterPair`, `SaveFloatPair`, `AllocateStack`, `SignReturnAddress`) and `ReturnAddressSigning` from its `OsHardeningRow`. P6's `FrameShape` (F6) is dropped; `CompiledCode::frames` replaces it. Epilogues canonical (`ldp`… `add sp`, `autiasp`, `ret`). Test: Task 5's `FrameDescription.arm64PrologueMatchesRecords` row run over P6's encoder output, and on `windows-11-arm` `UnwindExecuted.arm64CompiledFramesUnwind`, the system's unwinder walking P6-compiled frames (`$inner`, `$outer`, the adapter, the trampoline) by their registered tables, gated on `hostRuns(Arm64)` rather than on the engine (withheld there while MSVC's arm64 float row is portable), beside the hand-assembled probe's `UnwindExecuted.arm64*` cases.
+3. **BTI landing pads** (Task 3). `bti c` (or `paciasp`) at every function entry, adapter and the trampoline; `bti j` at every `br_table` target; `SealRequest::branchTargets = BranchTargetEnforcement::ArmBti` on rows whose `OsHardeningRow` has `LandingPads::Bti`. P6's test-only `BtiCodeMemory` retires: `Arm64Hardening.landingPadsHoldUnderPlatformSealing` seals through `PlatformCodeMemory`.
 4. **PAC flags** (Task 5). Signed frames record `SignReturnAddress` and `ReturnAddressSigning::KeyASpModifier` in their `FrameDescription`. POSIX registers no DWARF (Decisions "Unwind info"), so on Linux/FreeBSD the record is data only (hashed by P8, unencoded); Windows arm64 encodes it as `pac_sign_lr` when a row asks for signing (today none does).
 5. **GCS** (Task 7). The trampoline and trap exit emit exactly `ShadowStackRow`'s arm64 sequences (save after the frame is built, into the trampoline's `SavedShadowStackPointer` slot; unwind with `gcspopm` before the restores). Test: Task 7's `ShadowStack.arm64TrampolineEmitsTheRow` run over P6's trampoline.
 6. **Guard-mode rows P6 fills** (Tasks 8, 10, 11, 12): `TargetFaultRow` for arm64 = `{ StoreFaultAtomicity::MayTear, RegisterRoles { x28, x27, x29 } }`; the `IndexOnly` lowering clamps the **index** (owner decision 2026-12-02): `mov wA, wIdx` (zero-extends); `cmp xA, xBound`; `b.hs trap`; `csel xA, xA, xzr, lo`; `csdb`; access `[xBase, xA]` plus the offset (an `add` of the offset into a scratch base where the form takes no displacement), and `clampAddress` reuses the dominating `xA`; `Elided` uses `uxtw` and never the raw X register; `recordFaultSite` at the instruction carrying the memory operand, with the countdown location taken from `MemoryOperand::countdown` through `machine::memoryAccessFault()` (a physical register: `Register` and its number in the general file, which `IFaultContext::generalRegister` reads on arm64 as x0–x30; none: `ExecutionState`), as the x86-64 `Assembler::emit` does — the translation, verifier, selector field, liveness, allocator and assignment-checker parts are target-independent and already in place; the arm64 selector sets `countdown` from its `trapsStore` name in its `accessAt`, and the entry countdown it keeps in x15 is just the named value's register there; a `FrameSlot` location (frame-pointer-relative, the encoder converting `sp`-relative spills) only if the allocator gains `AllowsMemory` for the phantom use; folding through `machine::canFoldLoadAcross` only. Tests: P7's `Lowering.indexOnlyClampsTheIndex`, `FaultSites.*` and `FaultSites.faultingLoadsFoldOnlyAcrossPure` gain arm64 `GENERATE` rows.

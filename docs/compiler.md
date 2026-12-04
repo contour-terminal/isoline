@@ -1,7 +1,7 @@
 # The compiler
 
 Isoline's optimizing compiler turns a validated module into position-independent machine code for one
-target (x86-64 in P5). This page publishes its pipeline, its tables, the contracts its code keeps with the
+target: x86-64 (P5) or arm64 (P6). This page publishes its pipeline, its tables, the contracts its code keeps with the
 runtime, its resource caps and what its compile costs were measured at. How to read the code it generates,
 and to profile it with `perf`, is [inspecting-generated-code.md](inspecting-generated-code.md).
 
@@ -44,7 +44,7 @@ an operation, a pattern or an encoding is adding a row:
 | Passes | `PassTable` |
 | Compiler feature support | `CompilerFeatureTable` |
 | Compile weights per instruction class | `CompileWeights` |
-| Calling conventions | `ConventionRow`s: `WasmInternal`, `SystemV`, `Windows64`, `Safepoint` |
+| Calling conventions | `ConventionRow`s: x86-64's `WasmInternal`, `SystemV`, `Windows64`, `Safepoint`; arm64's `WasmInternal`, `Aapcs64`, `Safepoint` |
 | Frame rule | `ITarget::frameRule()`; x86-64's `X64FrameRule` |
 | Instruction selection | `x86_64/Selector.hpp`'s selection table |
 | Encodings | `x86_64/Encodings.def` |
@@ -127,6 +127,22 @@ and index: `Verifier.clampAddressTakesTheIndexOfASelectingGuard`). A guard of th
 offset a dominating guard took shares that guard's pointer, which lets store forwarding see one address
 (`BoundsChecks.guardPageAccessesOfOneOffsetShareTheirAddress`).
 An index check closes a window of explicit checks.
+
+**Contained store checks (arm64, P6 Task 16).** A store wider than a byte keeps its explicit check on arm64,
+whose straddling stores may tear, so that a store past the end never modifies memory. Under a layout that
+contains every address it can form (`StrategyRule::ContainedTearingStore`, decided from the layout row: it
+holds for Wasmtime parity, not for a capped reservation) the check is `checkMemoryContained`: `cmp xEnd,
+xBound; b.hi trap` and the pointer, with **no `csel` and no `csdb`** (`intermediate::PointerClamp::
+WithinReservation`; `Arm64GuardMode.aContainedStoreCheckSelectsNothing`). At offset 0 the store then reads
+`[xBase, wIndex, uxtw]` itself. Bounds-check elimination lets an unclamped check prove only guards that need
+no select either (`BoundsChecks.aCheckWithoutASelectProvesOnlyWhatNeedsNone`): a load it covers takes its
+pointer in place of its own `unguardedAddress`, same memory, same index and an end no further, so the
+reservation and its guard contain the load by the very proof that elided its guard, and a `guardAddress` of
+the pointer keeps no select either (`Arm64GuardMode.loadsServedByAContainedStoreCheckStayUnclamped`;
+`BoundsChecks.aContainedStoreCheckServesItsLoadsSafely` runs them mispredicted on every edge index). A
+capped layout keeps the store's clamp, as its loads keep their index clamp. x86-64 emits no store check
+under guard pages at all (its stores fault before they write), so the two targets agree: no clamp on a
+store the layout contains.
 
 **Fault sites.** Every access left to the guard (`FaultMode::MayFault`) records a `FaultSite` (20 bytes: the
 code offset of the instruction carrying the memory operand, the memory, the trap, and where the step
@@ -227,18 +243,30 @@ chunk by chunk; once the compile is cancelled, nothing is freed one by one.
 The published constants (checked against the code by `PublishedLimits.compilerConstantsMatchDocs`):
 
 <!-- compiler-constants:begin -->
-- `CompileWeights plain`: 992 bytes per unit, the compile memory a unit of the class reserves, measured on chains of arithmetic, branches, ifs, loops, selects, global accesses, memory.size, table.size and ref.func.
-- `CompileWeights br_table label`: 192 bytes per unit, the compile memory a unit of the class reserves, measured on br_tables of 1'000 labels.
-- `CompileWeights declared local`: 24 bytes per unit, the compile memory a unit of the class reserves, measured on 49'000 declared locals.
-- `CompileWeights memory access`: 3585 bytes per unit, the compile memory a unit of the class reserves, measured on loads and stores of a 32-bit, a 64-bit and another memory, and chained loads.
-- `CompileWeights checked arithmetic`: 11274 bytes per unit, the compile memory a unit of the class reserves, measured on trapping and saturating conversions, divisions and remainders.
-- `CompileWeights runtime stub call`: 7037 bytes per unit, the compile memory a unit of the class reserves, measured on data.drop, elem.drop, memory.fill, memory.copy, memory.init, memory.grow, table.get of an import, table.set, table.fill, table.copy, table.init and table.grow.
-- `CompileWeights call`: 4707 bytes per unit, the compile memory a unit of the class reserves, measured on calls of none, two and twenty arguments.
-- `CompileWeights call_indirect`: 32391 bytes per unit, the compile memory a unit of the class reserves, measured on call_indirects of none and two arguments.
-- `CompileWeights bit count`: 1640 bytes per unit, the compile memory a unit of the class reserves, measured on popcnt, clz and ctz without POPCNT, LZCNT and BMI1.
-- `CompileWeights float operation`: 3774 bytes per unit, the compile memory a unit of the class reserves, measured on f32 and f64 arithmetic, minima, maxima and signs, and unsigned conversions to floats.
-- `CompileWeights float rounding`: 8712 bytes per unit, the compile memory a unit of the class reserves, measured on f32 and f64 ceil, floor, trunc and nearest without SSE4.1.
-- `CompileFunctionOverheadBytes`: 187854 bytes, what every function reserves besides, however small its body.
+- `CompileWeights plain (x86-64)`: 992 bytes per unit, the compile memory a unit of the class reserves, measured on chains of arithmetic, branches, ifs, loops, selects, global accesses, memory.size, table.size and ref.func.
+- `CompileWeights plain (arm64)`: 1157 bytes per unit, the compile memory a unit of the class reserves, measured on chains of arithmetic, branches, ifs, loops, selects, global accesses, memory.size, table.size and ref.func.
+- `CompileWeights br_table label (x86-64)`: 309 bytes per unit, the compile memory a unit of the class reserves, measured on br_tables of 1'000 labels, and one of 16'384.
+- `CompileWeights br_table label (arm64)`: 291 bytes per unit, the compile memory a unit of the class reserves, measured on br_tables of 1'000 labels, and one of 16'384.
+- `CompileWeights declared local (x86-64)`: 24 bytes per unit, the compile memory a unit of the class reserves, measured on 49'000 declared locals.
+- `CompileWeights declared local (arm64)`: 24 bytes per unit, the compile memory a unit of the class reserves, measured on 49'000 declared locals.
+- `CompileWeights memory access (x86-64)`: 3585 bytes per unit, the compile memory a unit of the class reserves, measured on loads and stores of a 32-bit, a 64-bit and another memory, and chained loads.
+- `CompileWeights memory access (arm64)`: 4214 bytes per unit, the compile memory a unit of the class reserves, measured on loads and stores of a 32-bit, a 64-bit and another memory, and chained loads.
+- `CompileWeights checked arithmetic (x86-64)`: 11274 bytes per unit, the compile memory a unit of the class reserves, measured on trapping and saturating conversions, divisions and remainders.
+- `CompileWeights checked arithmetic (arm64)`: 9825 bytes per unit, the compile memory a unit of the class reserves, measured on trapping and saturating conversions, divisions and remainders.
+- `CompileWeights runtime stub call (x86-64)`: 7037 bytes per unit, the compile memory a unit of the class reserves, measured on data.drop, elem.drop, memory.fill, memory.copy, memory.init, memory.grow, table.get of an import, table.set, table.fill, table.copy, table.init and table.grow.
+- `CompileWeights runtime stub call (arm64)`: 8016 bytes per unit, the compile memory a unit of the class reserves, measured on data.drop, elem.drop, memory.fill, memory.copy, memory.init, memory.grow, table.get of an import, table.set, table.fill, table.copy, table.init and table.grow.
+- `CompileWeights call (x86-64)`: 4707 bytes per unit, the compile memory a unit of the class reserves, measured on calls of none, two and twenty arguments.
+- `CompileWeights call (arm64)`: 5690 bytes per unit, the compile memory a unit of the class reserves, measured on calls of none, two and twenty arguments.
+- `CompileWeights call_indirect (x86-64)`: 32391 bytes per unit, the compile memory a unit of the class reserves, measured on call_indirects of none and two arguments.
+- `CompileWeights call_indirect (arm64)`: 39975 bytes per unit, the compile memory a unit of the class reserves, measured on call_indirects of none and two arguments.
+- `CompileWeights bit count (x86-64)`: 1640 bytes per unit, the compile memory a unit of the class reserves, measured on popcnt, clz and ctz without POPCNT, LZCNT and BMI1.
+- `CompileWeights bit count (arm64)`: 1157 bytes per unit, the compile memory a unit of the class reserves, measured on popcnt, clz and ctz without POPCNT, LZCNT and BMI1.
+- `CompileWeights float operation (x86-64)`: 3774 bytes per unit, the compile memory a unit of the class reserves, measured on f32 and f64 arithmetic, minima, maxima and signs, and unsigned conversions to floats.
+- `CompileWeights float operation (arm64)`: 2588 bytes per unit, the compile memory a unit of the class reserves, measured on f32 and f64 arithmetic, minima, maxima and signs, and unsigned conversions to floats.
+- `CompileWeights float rounding (x86-64)`: 8712 bytes per unit, the compile memory a unit of the class reserves, measured on f32 and f64 ceil, floor, trunc and nearest without SSE4.1.
+- `CompileWeights float rounding (arm64)`: 2996 bytes per unit, the compile memory a unit of the class reserves, measured on f32 and f64 ceil, floor, trunc and nearest without SSE4.1.
+- `CompileFunctionOverheadBytes (x86-64)`: 187854 bytes, what every function reserves besides, however small its body.
+- `CompileFunctionOverheadBytes (arm64)`: 161645 bytes, what every function reserves besides, however small its body.
 - `CompileLiveInEntryBytes`: 21 bytes per live-in entry, what each value live into a block reserves past its function's bound, as liveness finds it.
 - `artifactBytesFloor`: 65536 bytes, the code cap of the smallest function, its entry adapter included.
 - `artifactBytesCeiling`: 67108864 bytes, the hard ceiling on a function's code cap, whatever its shape derives.
@@ -263,7 +291,7 @@ and Deterministic alike, Spectre guard on (2026-11-29):
 | Class | Probes | Largest share (bytes per unit) | Weight |
 |---|---|---:|---:|
 | plain | arithmetic, branches, ifs, empty and countdown loops, selects, globals, `memory.size`, `table.size`, `ref.func` | 661 (`ref.func`) | 992 |
-| br_table label | `br_table`s of 1'000 labels | 128 | 192 |
+| br_table label | `br_table`s of 1'000 labels; one of 16'384 labels | 206 (the one of 16'384, 2026-12-02) | 309 |
 | declared local | 49'000 unused `i64` locals | 16 | 24 |
 | memory access | loads and stores of a 32-bit, a 64-bit and another memory; chained loads | 2'384 (chained loads; the plain loads and stores 111, re-measured 2026-11-30) | 3'585 |
 | checked arithmetic | trapping conversions and divisions; remainders and saturating conversions; signed remainders and unsigned divisions | 7'516 (trapping conversions and divisions) | 11'274 |
@@ -273,6 +301,45 @@ and Deterministic alike, Spectre guard on (2026-11-29):
 | bit count | `popcnt`, `clz` and `ctz` without POPCNT, LZCNT and BMI1 | 1'093 | 1'640 |
 | float operation | `f32` and `f64` arithmetic and square roots, minima, maxima and signs; `f32.demote_f64`, `f64.promote_f32`; unsigned conversions to floats | 2'516 (unsigned conversions, Deterministic) | 3'774 |
 | float rounding | `f32` and `f64` `ceil`, `floor`, `trunc` and `nearest` without SSE4.1 | 5'808 (`f32`, Deterministic) | 8'712 |
+
+A `br_table` label is measured on one table of 16'384 labels as well as on runs of narrow ones (2026-12-02):
+a run of narrow tables frees each table's temporaries before the next, so its share is what a label keeps,
+while one wide table holds them all at once (the target list the IR hands the selector, the edge leaders and
+labels, the switch's operand list before the machine function copies it), and its operand storage has just
+outgrown a doubling. That is 206 bytes a label against 129 for the narrow tables, so the weight is calibrated
+from the wide table: under the narrow tables' weight of 192, the wide table overran its reservation.
+
+Each architecture has a column of its own (`CompileWeights`' `bytesPerUnit`, and
+`CompileFunctionOverheadBytes`), since each backend's selection, register allocation and encoding allocate
+what they allocate. arm64's was measured the same way by `Arm64Hostile.eachWeightClassStaysWithinItsWeight` (the
+probes compiled for arm64 on an x86-64 host; the compile does not depend on the host), Production and
+Deterministic alike, Spectre guard on (re-measured 2026-12-02 on P5's merged pipeline, clang-asan: what is
+allocated does not depend on the sanitizer):
+
+| Class | Largest share on arm64 (bytes per unit) | arm64 weight |
+|---|---:|---:|
+| plain | 771 (`ref.func`) | 1'157 |
+| br_table label | 194 (the one of 16'384) | 291 |
+| declared local | 16 | 24 |
+| memory access | 2'809 (chained loads) | 4'214 |
+| checked arithmetic | 6'550 (trapping conversions and divisions) | 9'825 |
+| runtime stub call | 5'344 (`table.set`) | 8'016 |
+| call | 3'793 (none) | 5'690 |
+| call_indirect | 26'650 (none) | 39'975 |
+| bit count | none past Plain (`clz`, `rbit` and `clz`, `cnt`: no sequence of its own) | 1'157 (Plain's) |
+| float operation | 1'725 (`f32` arithmetic and conversions, Deterministic) | 2'588 |
+| float rounding | 1'997 (`f64` roundings, Deterministic: `frint*` and the canonicalization) | 2'996 |
+
+arm64's overhead is the most any spec selftest function allocated past its units' weights on arm64, 107'763
+bytes (`Arm64Hostile.specFunctionsStayWithinTheirReservation`), with half again of headroom: 161'645. Under
+x86-64's column, P5's shape of 70 `br_table`s of 65'520 labels peaked on arm64 at 940'047'260 bytes against a
+reservation of 881'311'068; under arm64's it stays within its reservation, as every other shape does under each
+of arm64's ABI rows (`Arm64Hostile.hostileShapesStayWithinTheBudget`).
+
+arm64's `br_table` label is calibrated from the wide table too: 194 bytes a label against 119 for the narrow
+tables (under its narrow tables' weight of 216 the wide table held, but only just). arm64 writes a jump table's
+entries resolved from the branch layout's block offsets, not as a fixup each (40 bytes in a list that
+doubles), which took its wide table from 197 to 184 bytes an added label.
 
 A loop measured nothing past its units' plain weights, so it is a plain unit. Every probe's result reads the
 values its pieces write, so that no chain of them is dead code the passes remove before it is measured: until
@@ -374,3 +441,228 @@ kept once the compile is cancelled, and a cancelled register allocation abandons
 ranges to the arena instead of destroying them node by node (at the cap, that walk was 76 % of the unwinding,
 120–220 ms; without it the compiler's share is 25–30 ms). A return within 100 ms at that size would take giving the memory back after the compile returns, which
 the compile does not do: what it charged is all given back before it returns.
+
+## arm64: registers, frames and code layout
+
+**The register file** (`compiler/arm64/Registers.hpp`'s `GeneralRegisterTable` and `FloatRegisterTable`;
+the allocation orders and the preserved sets derive from them):
+
+<!-- arm64-registers:begin -->
+- x0–x15, x19–x26: allocatable.
+- x16, x17: scratch (IP0, IP1): branch relaxation, stub calls, the bounds check's end value, far frame offsets and the stack probe; never allocated.
+- x18: reserved, the platform register: never read or written.
+- x28: the `ExecutionState*`, pinned.
+- x27: the `InstanceContext*`, pinned.
+- x29: the frame pointer, always a valid frame record.
+- x30: the link register.
+- sp: the stack pointer, 16-byte aligned.
+- v0–v31: allocatable as scalars.
+- AAPCS64 preserves x19–x29, and the low 64 bits of v8–v15.
+<!-- arm64-registers:end -->
+
+**The convention rows.** `ConventionRows` holds three: `WasmInternal` between compiled functions (AAPCS64's
+argument and result registers value by value, further results in the caller's area through x8, so that no
+argument shifts), `Aapcs64` for the runtime stubs and the entry trampoline (16 bytes of results in x0:x1, a
+larger aggregate through x8), and `Safepoint` for a poll's call out of line (every allocatable register
+preserved). One `Aapcs64` row serves Linux, macOS and Windows: x18 is the platform register on all three
+(Windows' TEB, Apple's reserved register, Linux's shadow call stack), so no row ever names it
+(`Arm64Registers.x18IsNeverAllocatable`), and the host-call boundary passes no stack, variadic or narrow
+argument, where the three ABIs differ.
+
+**The frame rule** is `{32, 256}`, as x86-64's: per Wasm stack value at most 8 bytes of spill, 8 of outgoing
+argument, 8 of result area and 8 of slack; per frame the record x29/x30 (16), x19–x26 (64), d8–d15 (64),
+the context values (24) and alignment, at most 183 bytes. `requiredNativeStack()` publishes both rows in
+[embedding.md](embedding.md#deterministic-mode). No frame passes 256 MiB − 16 bytes, the most Windows'
+`alloc_l` describes: the rule's row bounds it (`FrameRule::largestFrameBytes`), so a larger one is refused
+`FrameTooLarge`. That holds for an entry adapter's frame too, whose size follows its signature rather than
+the per-value charge: its record, stack arguments, result area and two slots
+(`Arm64Target::entryAdapterFrameBytes()`), which a signature of some 33 Mi parameters under raised
+`DecodeLimits` passes; `emitEntryAdapter()` refuses it before it emits (`machine::checkLargestFrame()`). The
+adapter reaches a result area past 16 MiB through w8's halfwords (`movz`, `movk`, `add x8, sp, w8, uxtw`),
+and carries a stack argument in x17, never x16, which addresses a slot past `ldr`'s scaled reach. Every prologue has one shape, in this order: the row's entry placement (`bti c`, or
+`paciasp` where the row signs), the FunctionEntry poll, the frame charge (the call depth and the stack
+values, one `ldp`/`stp` pair), the native stack check, then `stp x29, x30, [sp, #-save]!`, the
+callee-saved stores inside that area (an odd last one alone), and only then `mov x29, sp`, then the body's
+allocation: one or two `sub sp` immediates below 16 MiB; past it, after the probe loop, the rest below x16
+and `mov sp, x16`, the one instruction its `AllocateStack` record names. Slots past 16 MiB above sp are
+reached through their offset in w16 (`movz`, `movk`, `add x16, sp, w16, uxtw`). x29 is set **after** the saves because Windows' unwinder
+replays the codes in reverse, each against the sp the later ones left: undoing `set_fp` first moves sp back
+to x29 before any save is read, wherever the body left sp (a poll's slow path keeps registers below the
+frame). Every function, entry-poll slow path, adapter and the trampoline records its `FrameDescription` and
+`UnwindRecord`s in that order; `Arm64Frame.everyStackMoveIsUnwound` walks every instruction of every range,
+the trampoline's trap exit (`mov sp, x16`, the recorded entry stack pointer) included, and replays Windows'
+unwind at each.
+
+**Immediates** are tables (`compiler/arm64/Immediates.hpp`). Encoding a logical immediate is a binary
+search in a generated table, never a second bit-twiddling encoder; `ctest logical-immediates.uptodate`
+regenerates it from the ARM ARM's `DecodeBitMasks` and compares. A constant takes the cheapest synthesis
+rule that applies, ties to the earlier row, so the output is deterministic and at most four instructions; a
+float constant is `fmov`'s 8-bit immediate where it encodes, else synthesized and moved across.
+
+<!-- arm64-immediates:begin -->
+- Logical immediates (`and`, `orr`, `eor`, `ands`): 5334 values of a 64-bit operand and 1302 of a 32-bit one, each at its canonical encoding in the generated `LogicalImmediates.def`.
+- Arithmetic immediate (`add`, `sub`, `cmp`): 12 bits, as is.
+- Arithmetic immediate (`add`, `sub`, `cmp`): 12 bits, `lsl #12`, as is.
+- Arithmetic immediate (`add`, `sub`, `cmp`): 12 bits, negated by the opposite operation.
+- Arithmetic immediate (`add`, `sub`, `cmp`): 12 bits, `lsl #12`, negated by the opposite operation.
+- Constant: one `movz`: at most one halfword is not zero.
+- Constant: one `movn`: at most one halfword is not 0xFFFF.
+- Constant: one `orr` from the zero register with a logical immediate.
+- Constant: `movz`, then a `movk` per further halfword that is not zero.
+- Constant: `movn`, then a `movk` per further halfword it did not write.
+- Constant: `orr` of the nearest logical immediate, then a `movk` per halfword it gets wrong.
+<!-- arm64-immediates:end -->
+
+**No literal pool.** Every constant is synthesized in line and a `br_table`'s jump table lies right after
+its dispatch (a data range, at an `adr` displacement). Code reads no data it does not branch over, so a
+function's bytes are position-independent, its size is the layout's by construction, and nothing waits on a
+pool's range limit.
+
+**Relaxation and `codeLimit()`.** `b.cond`, `cbz` and `cbnz` reach ±1 MiB, `tbz` and `tbnz` ±32 KiB. The
+branch layout sizes every instruction by the encoder's own expansion and relaxes a short branch whose block
+is out of reach into its inverse over a `b` (±128 MiB), until a fixed point. The encoder `Require`s that it
+emitted the bytes the layout sized. A function whose end would pass `codeLimit()` is refused with
+`ArtifactTooLarge` before it is encoded, so every `b` and `bl` of a module reaches its target.
+
+<!-- arm64-relaxation:begin -->
+- `BCond`: relaxed to its inverted condition over a `b`.
+- `CbzW`: relaxed to `CbnzW` over a `b`.
+- `CbnzW`: relaxed to `CbzW` over a `b`.
+- `CbzX`: relaxed to `CbnzX` over a `b`.
+- `CbnzX`: relaxed to `CbzX` over a `b`.
+- `Tbz`: relaxed to `Tbnz` over a `b`.
+- `Tbnz`: relaxed to `Tbz` over a `b`.
+- `MaximumRelaxationPasses`: 8 passes, then every relaxable branch is relaxed.
+- `Arm64CodeLimit` (`codeLimit()`): 134217728 bytes, what `b` and `bl` reach.
+<!-- arm64-relaxation:end -->
+
+## arm64: bounds checks and the Spectre guard
+
+On arm64 the Spectre clamp covers the final effective address, as on x86-64: the register a `csel` zeroes
+is the one the access reads through, and nothing the guest chose is added to it afterwards
+(`compiler/arm64/LoweringMemory.cpp`, P6 Task 11).
+
+- **memory32:** the end constant `offset + size` is synthesized, then
+  `add xEnd, xEnd, wIndex, uxtw; cmp xEnd, xBound; b.hi trap; add xAddr, xBase, xEnd`, and under
+  `SpectreGuard::Enabled` `csel xAddr, xAddr, xzr, ls; csdb`. The access is `ldur`/`stur [xAddr, #−size]`.
+  A clamped pointer reaches `−size`, which no EL0 mapping holds. Every memory32 address reads the index
+  through `uxtw`, never as the raw X register.
+- **memory64:** `adds xSum, xIndex, xEnd` folds its carry into all ones with
+  `csinv xEnd, xSum, xzr, lo`. One compare, one `b.hi` and one clamp then cover the overflow too. A separate
+  `b.cs` would let a wrapped end pass the `ls` clamp whenever that branch is mispredicted.
+- **guardAddress** adds its offset to the dominating check's pointer, then clamps again with
+  `cmp xPointer, #0; csel …, ne; csdb`, so a clamped 0 stays 0. **inBoundsAddress** is `base + offset`:
+  no guest index reaches it.
+- **Without the guard** the sequence is the same without `csel` and `csdb`. A check of offset 0 whose one
+  access is in its block leaves the address to that access: `[xBase, wIndex, uxtw]`.
+- **Tables** clamp the element pointer, `data + index << 4`, with `csel …, lo; csdb`. **Dispatch rows**
+  clamp the function address before the chunk walk and the row after it. **br_table** clamps its index to
+  the default entry (Task 9).
+
+A memory pointer's register therefore holds the end of the access its root check covered, and each access
+reads at minus that size. `Arm64Memory.guardsHoldOnEveryEdgeRow` runs every guard on every row of
+`intermediate/testing/GuardEdges.hpp`, past its trap as a mispredicted branch would, and checks the pointer
+each clamp leaves.
+
+### Cranelift at the pinned Wasmtime (50.0.3, 9bbe3e2)
+
+Cranelift was checked at the Wasmtime version `scripts/tools.lock` pins.
+
+- **Full address before the guard:** yes.
+  - `crates/cranelift/src/bounds_checks.rs:583–627`: `explicit_check_oob_condition_and_compute_addr` computes
+    the address with `compute_addr` before `select_spectre_guard` (line 623).
+  - `compute_addr` (lines 648–681) adds the static offset first, and its comment at lines 672–675 gives the
+    reason: otherwise speculation reads "the whole first 4GiB of memory".
+- **`csel` + `csdb`:** only with an option that Wasmtime leaves off.
+  - `cranelift/codegen/src/isa/aarch64/lower.isle:2339–2350`: `select_spectre_guard` lowers to `csel`, and
+    `maybe_csdb_after_select` adds `csdb` only when the ISA flag `use_csdb` is set.
+  - `cranelift/codegen/meta/src/isa/arm64.rs:73–78`: `use_csdb` defaults to false, and nothing under
+    `crates/` sets it.
+- **Jump tables:** `cranelift/codegen/src/isa/aarch64/inst/emit.rs:3240–3282`, `JTSequence`, clamps the
+  index to the default entry with `csel …, lo` (line 3271). It adds `csdb` (lines 3278–3282) only under
+  `enable_table_access_spectre_mitigation` and `use_csdb`.
+- **Under explicit checks:** no clamp at all.
+  - `bounds_checks.rs:175–177`: the clamp needs `clif_memory_traps_enabled()`, which is
+    `signals_based_traps` (`crates/cranelift/src/func_environ.rs:6026–6028`).
+  - With `signals-based-traps=n`, the configuration Contour runs and P6's benchmark bar compares against,
+    each access is only a `trapnz` branch (`OobBehavior::ExplicitTrap`, lines 203–213).
+
+So in both cases Cranelift is weaker than P6's rows, and P6 keeps its stricter ones: `csel` and `csdb` on
+every checked access, table index and dispatch row under `SpectreGuard::Enabled`. Task 15's benchmark
+numbers state this difference beside them (spec §10). Against Wasmtime on explicit bounds checks, each
+checked access costs Isoline two instructions more than Cranelift emits: the `csel` and the `csdb`. With
+`SpectreGuard::Disabled`, both emit a branch only.
+
+## arm64: guard-page mode
+
+Guard-page mode on arm64 takes the strategies of [Guard-page mode (P7)](#guard-page-mode-p7), in arm64's
+spelling (`compiler/arm64/LoweringMemory.cpp`):
+
+- **The index clamp.** `IndexOnly` compares `bound − uxtw(index)` (`subs xzr, xBound, wIndex, uxtw`; a bound
+  of 2^32 bytes included, which no W compare holds), traps on `ls`, and under the Spectre guard clamps the
+  **index**: `csel wIdx, wIndex, wzr, hi; csdb`. The W `csel` zero-extends, and the access reads
+  `[xBase, wIdx, uxtw]` (or adds its offset first): a misspeculated access reads `base + offset`, which
+  the guard holds.
+- **Dominated reuse.** `clampAddress` takes the dominating check's clamped index with its own offset and
+  emits nothing.
+- **`Elided`** emits no check: the access reads the index through `uxtw`, never as the raw X register, so
+  that an upper half the guest never wrote cannot reach past the reservation.
+- **Wide stores keep their check.** An arm64 store that straddles the end may tear, writing its in-bounds
+  bytes before the fault, so every store wider than a byte keeps an explicit check.
+- **No clamp on a contained store check (A+).** Where the layout contains every address such a store can
+  form (`StrategyRule::ContainedTearingStore`), its check is `cmp xEnd, xBound; b.hi trap` with no `csel`
+  and no `csdb`. The proof: the check exists so that a store past the end traps before it tears, not to
+  keep an address inside the sandbox. Past a mispredicted `b.hi`, the store's address `base + uxtw(index)
+  + offset` lies, for every 32-bit index, within the reservation and its guard by the layout's own row, so
+  neither a speculative write nor a load forwarded from it leaves them: the safety bar the index clamp
+  keeps. A load the check covers takes its pointer by the same proof ("Contained store checks" above). A
+  capped layout keeps the clamp.
+
+## arm64: landing pads and return-address signing
+
+Each OS's arm64 code is hardened by the row `compiler/arm64/Hardening.hpp`'s `OsHardeningTable` gives its
+ABI (P6 Task 12):
+
+| ABI | Landing pads | Return-address signing |
+|---|---|---|
+| SystemV (Linux, FreeBSD) | `bti c` at every call target, `bti j` at every `br_table` target | `paciasp` first, `autiasp` before every `ret` |
+| Windows | none | none |
+| Apple (arm64) | none | none |
+
+SystemV's row matches distribution toolchains' `-mbranch-protection=standard`. `paciasp` is an implicit
+`bti c`, so a signed frame's first instruction is its landing pad too. Every one of these instructions is in
+HINT space: a NOP on a core without BTI or PAC, so the rows depend on the OS alone, never on the CPU.
+
+`verifyLandingPads` checks what every `encode` emitted, and the trampoline and each entry adapter as they are
+emitted. Every indirect-branch target must start with a pad that accepts its branch. Under signing, every
+frame's entry must sign, every `ret` must follow its `autiasp`, and no label may be bound at a `ret`, where a
+direct branch would return unauthenticated. A function that fails is refused with
+`InternalVerificationFailed` after the pass `landing-pads`, naming the offending word's code offset. The
+trampoline and adapters are the same for every module, so their failure is a `Require`.
+
+Proof that the hardening executes, under qemu (`scripts/arm64-cross.sh`, which exports
+`ISOLINE_EXPECT_ARM64_HARDENING` so that the `max` lane requires `HWCAP_PACA` and enforced BTI, and the
+`cortex-a53` lane their absence):
+
+- **BTI:** `isoline_hardening_helper padless` runs a `br_table` program sealed with `PROT_BTI` with its
+  `bti j` pads stripped. It dies under `-cpu max`, and runs padded.
+- **PAC:** `isoline_hardening_helper mis-signed` replaces every `paciasp` by `paciaz`, which signs against
+  0, not `sp`. It dies under `-cpu max` (`SIGILL` with FEAT_FPAC, else `SIGSEGV` at the poisoned `ret`), and
+  runs to completion under `-cpu cortex-a53`, where every hint is a NOP.
+
+**Sealing.** The target reports `branchTargets()` (`ArmBti` exactly where its row emits pads), the compiled
+code carries it, and code memory seals such code `PROT_BTI | PROT_EXEC` on Linux arm64. A kernel without
+BTI refuses the flag as unknown (`EINVAL`); the pages are then sealed read-execute, the pads stay, and
+`Module::branchTargets()` reports `Unenforced`, so an embedder can tell.
+
+**GCS.** The trampoline emits P7's `ArmGcs` row: it saves `gcspr_el0` (0 where GCS is off) into its own
+frame's lowest slot, and the trap exit pops the guarded control stack back to it with `gcspopm` before it
+returns (`ShadowStack.arm64TrampolineEmitsTheRow`). Generated code itself needs nothing: its `bl`, `blr`
+and `ret` push and check their own records. A C++ exception under GCS needs a GCS-aware unwinder (libgcc's
+from GCC 15 on): with an older `libgcc_s` the first exception thrown across a frame crashes the process
+([platform.md](platform.md), GCS).
+
+**arm64e is unsupported.** Apple's arm64e ABI signs more than return addresses. It would need signed
+pointers to the runtime stubs, a signed trampoline pointer handed to the host, and `blraa` (an
+authenticating indirect call) in place of every `blr`. None of this exists: Isoline targets Apple's plain
+arm64 ABI, whose processes neither sign nor enforce BTI.

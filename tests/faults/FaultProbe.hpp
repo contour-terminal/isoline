@@ -74,6 +74,9 @@ enum class ProbeExit : uint8_t
     /// The positive control of the Control Flow Guard scenario failed: compiled code did not run through its
     /// trampoline, the one valid call target.
     TrampolineNotCalled = 9,
+    /// The scenario needs guard-page code, which this host's backend withholds
+    /// (execution::hostRunsGuardPageCode()): it could not run here, which the test counts as skipped.
+    GuardPageCodeWithheld = 10,
 };
 
 } // namespace isoline::faults

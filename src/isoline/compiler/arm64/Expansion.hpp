@@ -1,0 +1,433 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+// What arm64 emits for a function's body, written once for both of its consumers: the branch layout, which
+// sizes it (SizingAssembler), and the encoder, which writes it (BufferAssembler). An instruction's
+// expansion is a sequence of encoding rows: an encoding row itself, a conditional branch in its form
+// (BranchForm), a pseudo-instruction (Instructions.hpp), and the register allocator's moves before it. So
+// the layout's sizes and offsets are the encoder's by construction, never a second table of sizes.
+//
+// Moves and the probe loop use the scratch registers (Registers.hpp): x16 holds a slot's address beyond the
+// scaled 12-bit offset (`add x16, sp, #hi, lsl #12`), x17 a slot-to-slot move's value and the probe loop's
+// page count.
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory_resource>
+#include <optional>
+#include <ranges>
+#include <span>
+#include <utility>
+#include <vector>
+
+#include <isoline/compiler/FrameDescription.hpp>
+#include <isoline/compiler/arm64/BranchLayout.hpp>
+#include <isoline/compiler/arm64/Encoder.hpp>
+#include <isoline/compiler/arm64/Immediates.hpp>
+#include <isoline/compiler/arm64/Instructions.hpp>
+#include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/Linearize.hpp>
+#include <isoline/compiler/machine/MachineFunction.hpp>
+
+namespace isoline::compiler::arm64
+{
+
+/// A label within an expansion (a relaxed branch's skip, the probe loop's head), not a block's.
+enum class LocalLabel : uint32_t
+{
+};
+
+/// Where an expansion goes: counted, or encoded. A LabelOperand of an emitted row names a block; a branch to
+/// a local label goes through branchTo().
+class IAssembler
+{
+  public:
+    virtual ~IAssembler() = default;
+
+    /// Emits one encoding row with its explicit @p operands (Require: the encoder takes them).
+    virtual void emit(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands) = 0;
+
+    /// Emits @p code verbatim: whole instruction words a row carries encoded (P7's shadow-stack sequences,
+    /// machine::ShadowStackRow::saveCode), which branch within themselves only.
+    virtual void emitCode(std::span<std::byte const> code) = 0;
+
+    /// Emits a branch row to @p target: @p operands are its explicit ones, a LabelOperand standing in for the
+    /// label.
+    virtual void branchTo(Mnemonic mnemonic,
+                          std::span<machine::MachineOperand const> operands,
+                          LocalLabel target) = 0;
+
+    /// Emits a relaxable branch row (RelaxationTable) to @p target, a label anywhere in the function (an
+    /// out-of-line path, a trap site) and so possibly past the row's short reach: in the form the function's
+    /// layout chose for it (FarBranchAssembler, BranchLayout::farForms). An assembler no layout drives emits
+    /// it short, as branchTo() does; the code buffer refuses one out of reach (BranchOutOfRange).
+    virtual void farBranchTo(Mnemonic mnemonic,
+                             std::span<machine::MachineOperand const> operands,
+                             LocalLabel target) = 0;
+
+    /// A new local label, not bound yet.
+    [[nodiscard]] virtual LocalLabel label() = 0;
+
+    /// Binds @p label here.
+    virtual void bind(LocalLabel label) = 0;
+
+    /// Binds @p block's label here: the block starts.
+    virtual void bindBlock(machine::BlockId block) = 0;
+
+    /// The bytes emitted so far.
+    [[nodiscard]] virtual uint64_t offset() const noexcept = 0;
+
+    /// Emits a jump table's entry: 4 bytes of data, @p block's offset from @p anchor (the table's label,
+    /// bound here or before).
+    virtual void tableEntryTo(machine::BlockId block, LocalLabel anchor) = 0;
+
+    /// Opens a frame description here (machine::CodeBuffer::recordFrame()); an assembler that writes no
+    /// buffer records nothing.
+    /// @param signing Whether the frame signs its return address.
+    virtual void recordFrame(ReturnAddressSigning signing) = 0;
+
+    /// Records the prologue instruction just emitted (machine::CodeBuffer::recordUnwind()); an assembler
+    /// that writes no buffer records nothing.
+    /// @param operation What the instruction does to the frame.
+    /// @param registerNumber The register it saves or establishes (0 for an allocation).
+    /// @param size Its bytes: the allocation, the frame pointer's offset or the save's.
+    virtual void recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size) = 0;
+
+  protected:
+    IAssembler() = default;
+    IAssembler(IAssembler const&) = default;
+    IAssembler(IAssembler&&) = default;
+    IAssembler& operator=(IAssembler const&) = default;
+    IAssembler& operator=(IAssembler&&) = default;
+};
+
+/// An assembler that only counts: one word per row.
+class SizingAssembler final: public IAssembler
+{
+  public:
+    void emit(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands) override;
+    void emitCode(std::span<std::byte const> code) override;
+    void branchTo(Mnemonic mnemonic,
+                  std::span<machine::MachineOperand const> operands,
+                  LocalLabel target) override;
+    void farBranchTo(Mnemonic mnemonic,
+                     std::span<machine::MachineOperand const> operands,
+                     LocalLabel target) override;
+    [[nodiscard]] LocalLabel label() override;
+    void bind(LocalLabel label) override;
+    void bindBlock(machine::BlockId block) override;
+    [[nodiscard]] uint64_t offset() const noexcept override { return _offset; }
+    void tableEntryTo(machine::BlockId block, LocalLabel anchor) override;
+    void recordFrame(ReturnAddressSigning signing) override;
+    void recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size) override;
+
+  private:
+    uint64_t _offset = 0;
+    uint32_t _labels = 0;
+};
+
+/// An assembler into a CodeBuffer: rows encoded, branches to labels as fixups, jump table entries resolved
+/// from the layout's block offsets.
+class BufferAssembler final: public IAssembler
+{
+  public:
+    /// An assembler into @p buffer, a block's label per BlockId in @p blockLabels, the offsets it binds
+    /// labels at kept in @p memory; for code without a jump table (tableEntryTo() Requires the offsets).
+    BufferAssembler(machine::CodeBuffer& buffer,
+                    std::span<machine::CodeLabel const> blockLabels,
+                    std::pmr::memory_resource& memory) noexcept;
+
+    /// The same, for a function laid out with @p blockOffsets (BranchLayout::blockOffsets): each block is
+    /// Required to start where they say, and a jump table's entries are written resolved from them, so that
+    /// a table costs no fixup per entry. @p blockOffsets must outlive the assembler.
+    BufferAssembler(machine::CodeBuffer& buffer,
+                    std::span<machine::CodeLabel const> blockLabels,
+                    std::span<uint32_t const> blockOffsets,
+                    std::pmr::memory_resource& memory) noexcept;
+
+    void emit(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands) override;
+    void emitCode(std::span<std::byte const> code) override;
+    void branchTo(Mnemonic mnemonic,
+                  std::span<machine::MachineOperand const> operands,
+                  LocalLabel target) override;
+    void farBranchTo(Mnemonic mnemonic,
+                     std::span<machine::MachineOperand const> operands,
+                     LocalLabel target) override;
+    [[nodiscard]] LocalLabel label() override;
+    void bind(LocalLabel label) override;
+    void bindBlock(machine::BlockId block) override;
+    [[nodiscard]] uint64_t offset() const noexcept override;
+    void tableEntryTo(machine::BlockId block, LocalLabel anchor) override;
+    void recordFrame(ReturnAddressSigning signing) override;
+    void recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size) override;
+
+    /// The buffer offset of every label this assembler bound, block and local alike, in binding order: where
+    /// a direct branch into its code may land (verifyEmittedHardening()).
+    [[nodiscard]] std::span<uint64_t const> boundOffsets() const noexcept { return _boundOffsets; }
+
+  private:
+    machine::CodeBuffer* _buffer;
+    std::span<machine::CodeLabel const> _blockLabels;
+    std::span<uint32_t const> _blockOffsets; ///< Per block, its offset from the body's start; empty for none.
+    std::optional<uint64_t> _bodyStart;      ///< The body's buffer offset, once its first block is bound.
+    std::pmr::vector<uint64_t> _boundOffsets;
+};
+
+/// The page a frame larger than one is probed by: one touch per page, top down, so that no guard page is
+/// skipped (P5's row, arm64's spelling).
+inline constexpr auto ProbePageBytes = uint64_t { 4096 };
+
+/// The option field of an extended-register operand that zero-extends a W register: uxtw.
+inline constexpr auto UnsignedExtendWord = int64_t { 0b010 };
+
+/// How a relaxable branch's inverse is formed.
+enum class Inversion : uint8_t
+{
+    Condition, ///< The same row, its condition inverted (b.cond: cond ^ 1).
+    Row,       ///< The other row: cbz ↔ cbnz, tbz ↔ tbnz.
+};
+
+/// One relaxable branch: a row whose label field is short (Branch19, Branch14), and its inverse.
+struct RelaxationRow
+{
+    Mnemonic branch;     ///< The branch.
+    Mnemonic inverse;    ///< The row of its inverse.
+    Inversion inversion; ///< How the inverse is formed.
+};
+
+/// Every relaxable branch.
+inline constexpr auto RelaxationTable = std::to_array<RelaxationRow>({
+    { .branch = Mnemonic::BCond, .inverse = Mnemonic::BCond, .inversion = Inversion::Condition },
+    { .branch = Mnemonic::CbzW, .inverse = Mnemonic::CbnzW, .inversion = Inversion::Row },
+    { .branch = Mnemonic::CbnzW, .inverse = Mnemonic::CbzW, .inversion = Inversion::Row },
+    { .branch = Mnemonic::CbzX, .inverse = Mnemonic::CbnzX, .inversion = Inversion::Row },
+    { .branch = Mnemonic::CbnzX, .inverse = Mnemonic::CbzX, .inversion = Inversion::Row },
+    { .branch = Mnemonic::Tbz, .inverse = Mnemonic::Tbnz, .inversion = Inversion::Row },
+    { .branch = Mnemonic::Tbnz, .inverse = Mnemonic::Tbz, .inversion = Inversion::Row },
+});
+
+/// The relaxation row of @p mnemonic; nullopt for a row that is no relaxable branch.
+[[nodiscard]] constexpr std::optional<RelaxationRow> relaxationOf(Mnemonic mnemonic) noexcept
+{
+    for (auto const& row: RelaxationTable)
+        if (row.branch == mnemonic)
+            return row;
+    return std::nullopt;
+}
+
+/// The label field of @p row's Label slot; nullopt for a row without one.
+[[nodiscard]] constexpr std::optional<Field> labelFieldOf(EncodingRow const& row) noexcept
+{
+    for (auto const index: std::views::iota(std::size_t { 0 }, row.slots.size()))
+        if (row.slots[index].role == OperandRole::Label)
+            return operandField(row, index);
+    return std::nullopt;
+}
+
+static_assert(
+    [] {
+        for (auto const& row: EncodingTable)
+        {
+            auto const field = labelFieldOf(row);
+            auto const isShort = field && (*field == Field::Immediate19 || *field == Field::Immediate14);
+            if (isShort != relaxationOf(row.mnemonic).has_value())
+                return false;
+        }
+        for (auto const& relaxation: RelaxationTable)
+        {
+            auto const& branch = encodingRow(relaxation.branch);
+            auto const& inverse = encodingRow(relaxation.inverse);
+            if (labelFieldOf(inverse) != labelFieldOf(branch) || inverse.width != branch.width)
+                return false;
+            // b.cond inverts in place; any other inverse is another row whose own inverse is the branch.
+            auto const isSameRow = relaxation.inverse == relaxation.branch;
+            if (isSameRow != (relaxation.inversion == Inversion::Condition))
+                return false;
+            auto const back = relaxationOf(relaxation.inverse);
+            if (!back || back->inverse != relaxation.branch || back->inversion != relaxation.inversion)
+                return false;
+        }
+        return true;
+    }(),
+    "RelaxationTable must hold exactly the rows of a short label field, each with an inverse of the same "
+    "field and operand width that inverts back to it (b.cond its own row, every other branch another)");
+
+/// Emits @p mnemonic (a relaxable branch, Require) with @p operands in @p form: as it is, or its inverse to a
+/// skip label over a b to the block.
+void expandBranch(IAssembler& assembler,
+                  Mnemonic mnemonic,
+                  std::span<machine::MachineOperand const> operands,
+                  BranchForm form);
+
+/// Emits the steps that write @p value into @p destination as a register of @p width.
+void expandConstant(IAssembler& assembler,
+                    GeneralRegister destination,
+                    uint64_t value,
+                    OperandWidth width,
+                    std::pmr::memory_resource& memory);
+
+/// Emits @p move: a register copy, a slot's load or store (through x16 past the scaled offset's reach), or a
+/// slot-to-slot copy through x17.
+void expandMove(IAssembler& assembler, machine::Move const& move);
+
+/// Whether an emitter records the prologue instructions it emits (IAssembler::recordUnwind()): a frame's
+/// prologue does, code that moves sp within a frame already described does not.
+enum class UnwindRecording : uint8_t
+{
+    Omitted,  ///< Nothing is recorded.
+    Recorded, ///< Every instruction that moves sp or saves a register is.
+};
+
+/// Moves sp down by @p bytes (Require: a multiple of 16): past ProbePageBytes the pages below sp are touched
+/// first, top down, x16 walking and x17 counting; then sp moves in at most two subs, each recorded as
+/// @p recording asks.
+void allocateStack(IAssembler& assembler,
+                   uint64_t bytes,
+                   std::pmr::memory_resource& memory,
+                   UnwindRecording recording);
+
+/// Expands the pseudo-instructions that need the frame, the module's labels or out-of-line paths: the
+/// frame's, the poll's, the calls', the traps' and the switch's (Lowering.hpp's FunctionLowering). The
+/// frame-free ones (MoveConstant, AllocateStack) emitBody() expands itself.
+class IPseudoExpander
+{
+  public:
+    virtual ~IPseudoExpander() = default;
+
+    /// Emits the function's prologue, before its body: the frame and the entry's checks, which may branch
+    /// out of line. Forgets what a previous emission deferred.
+    virtual void prologue(IAssembler& assembler) = 0;
+
+    /// Forgets what a previous emission of the body deferred: called once before each.
+    virtual void beginBody() = 0;
+
+    /// Emits what @p block starts with before its first instruction, once its label is bound: a landing pad
+    /// where an indirect branch reaches it.
+    virtual void enterBlock(IAssembler& assembler, machine::BlockId block) = 0;
+
+    /// Whether enterBlock() emits anything for @p block.
+    [[nodiscard]] virtual bool entersWithCode(machine::BlockId block) const = 0;
+
+    /// Emits pseudo-instruction @p pseudo of instruction @p instruction with @p operands.
+    virtual void expand(IAssembler& assembler,
+                        uint32_t instruction,
+                        Pseudo pseudo,
+                        std::span<machine::MachineOperand const> operands) = 0;
+
+    /// Emits what follows the body: the out-of-line paths and trap sites the prologue and the body deferred.
+    virtual void finish(IAssembler& assembler) = 0;
+
+  protected:
+    IPseudoExpander() = default;
+    IPseudoExpander(IPseudoExpander const&) = default;
+    IPseudoExpander(IPseudoExpander&&) = default;
+    IPseudoExpander& operator=(IPseudoExpander const&) = default;
+    IPseudoExpander& operator=(IPseudoExpander&&) = default;
+};
+
+/// Watches emitBody(): where each block starts and each relaxable branch stands.
+class IBodyObserver
+{
+  public:
+    virtual ~IBodyObserver() = default;
+
+    /// @p block starts at @p offset.
+    virtual void blockAt(machine::BlockId block, uint64_t offset) = 0;
+
+    /// The relaxable branch of instruction @p instruction, to @p target, stands at @p offset.
+    virtual void branchAt(uint32_t instruction, machine::BlockId target, uint64_t offset) = 0;
+
+    /// The next far branch (IAssembler::farBranchTo()), a @p mnemonic to @p target, stands at @p offset: told
+    /// in emission order, so the k-th told from the function's start is the far branch of index k.
+    virtual void farBranchAt(Mnemonic mnemonic, LocalLabel target, uint64_t offset) = 0;
+
+    /// Local label @p label is bound at @p offset.
+    virtual void labelAt(LocalLabel label, uint64_t offset) = 0;
+
+  protected:
+    IBodyObserver() = default;
+    IBodyObserver(IBodyObserver const&) = default;
+    IBodyObserver(IBodyObserver&&) = default;
+    IBodyObserver& operator=(IBodyObserver const&) = default;
+    IBodyObserver& operator=(IBodyObserver&&) = default;
+};
+
+/// Emits @p function's body in @p order: per block its label and what @p lowering enters it with, then per
+/// instruction the moves before it and its expansion, a relaxable branch in its form of @p forms. A b to the
+/// next block in @p order falls through: it emits nothing, in the layout's sizing as in the encoder.
+/// @param forms Per instruction, its form (Require: one per instruction).
+/// @param observer What watches the offsets; null for none.
+/// @param lowering What expands the frame's pseudo-instructions; null for a function with none (Require).
+void emitBody(machine::MachineFunction const& function,
+              machine::BlockOrder const& order,
+              std::span<BranchForm const> forms,
+              IAssembler& assembler,
+              IBodyObserver* observer,
+              std::pmr::memory_resource& memory,
+              IPseudoExpander* lowering = nullptr);
+
+/// An assembler that emits each far branch (IAssembler::farBranchTo()) in the form a layout chose for it
+/// and passes everything else on: the one place an out-of-line branch is relaxed, into the inverted branch
+/// over a b (±128 MiB), as a block's branch is (expandBranch()); a b.al or b.nv, which always branches, into
+/// the b alone. A far branch is known by its index in emission order, which no form changes: a relaxed one
+/// emits through the inner assembler, counted once.
+class FarBranchAssembler final: public IAssembler
+{
+  public:
+    /// Emits into @p inner, the far branch of index i in form @p forms[i] (Short past the span's end, which
+    /// only a layout's first pass reaches), each told to @p observer with every label bound; null for none.
+    FarBranchAssembler(IAssembler& inner,
+                       std::span<BranchForm const> forms,
+                       IBodyObserver* observer) noexcept;
+
+    void emit(Mnemonic mnemonic, std::span<machine::MachineOperand const> operands) override;
+    void emitCode(std::span<std::byte const> code) override;
+    void branchTo(Mnemonic mnemonic,
+                  std::span<machine::MachineOperand const> operands,
+                  LocalLabel target) override;
+    void farBranchTo(Mnemonic mnemonic,
+                     std::span<machine::MachineOperand const> operands,
+                     LocalLabel target) override;
+    [[nodiscard]] LocalLabel label() override;
+    void bind(LocalLabel label) override;
+    void bindBlock(machine::BlockId block) override;
+    [[nodiscard]] uint64_t offset() const noexcept override;
+    void tableEntryTo(machine::BlockId block, LocalLabel anchor) override;
+    void recordFrame(ReturnAddressSigning signing) override;
+    void recordUnwind(UnwindOperation operation, uint8_t registerNumber, uint32_t size) override;
+
+    /// The far branches emitted so far.
+    [[nodiscard]] uint32_t farBranches() const noexcept { return _farBranches; }
+
+  private:
+    IAssembler* _inner;
+    std::span<BranchForm const> _forms;
+    IBodyObserver* _observer;
+    uint32_t _farBranches = 0;
+};
+
+/// Where a function's body lies within its emission.
+struct BodyExtent
+{
+    uint64_t start = 0; ///< The body's offset from the function's start: the prologue's bytes.
+    uint64_t bytes = 0; ///< The body's bytes.
+};
+
+/// Emits @p function whole through a FarBranchAssembler over @p assembler: @p lowering's prologue, the body
+/// (emitBody(), each block's branch in its form of @p forms) and @p lowering's finish, each far branch in
+/// its form of @p farForms. What the layout sizes and the encoder writes, by one sequence.
+/// @param observer What watches the offsets, the far branches and the labels included; null for none.
+/// @param lowering What expands the frame's pseudo-instructions, its prologue and its out-of-line paths;
+///                 null for a function with none (only the body is emitted).
+/// @return Where the body lies.
+BodyExtent emitFunctionWith(machine::MachineFunction const& function,
+                            machine::BlockOrder const& order,
+                            std::span<BranchForm const> forms,
+                            std::span<BranchForm const> farForms,
+                            IAssembler& assembler,
+                            IBodyObserver* observer,
+                            std::pmr::memory_resource& memory,
+                            IPseudoExpander* lowering);
+
+} // namespace isoline::compiler::arm64

@@ -46,6 +46,8 @@
 #include <isoline/compiler/x86_64/Selector.hpp>
 #include <isoline/compiler/x86_64/testing/TableTarget.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/testing/EnvironmentNumber.hpp>
+#include <isoline/execution/testing/RequireGuardPages.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/Lowering.hpp>
@@ -59,7 +61,6 @@
 #include <isoline/runtime/Value.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 #include <isoline/validate/ValidationError.hpp>
-#include <testing/EnvironmentNumber.hpp>
 
 using namespace isoline;
 using isoline::fuzz::generateModule;
@@ -580,13 +581,12 @@ namespace
     return false;
 }
 
-/// The x86-64 target of this build's host ABI with every CPU feature, selecting by SelectionTable and
+/// The x86-64 target of this build's host ABI with every x86-64 CPU feature, selecting by SelectionTable and
 /// counting the rows: compile-only, so it runs on every host.
 [[nodiscard]] std::unique_ptr<compiler::x86_64::testing::TableTarget> countingTarget()
 {
-    auto features = compiler::machine::CpuFeatures {};
-    for (auto const feature: std::views::iota(std::size_t { 0 }, compiler::machine::CpuFeatureCount))
-        features = features.with(static_cast<compiler::machine::CpuFeature>(feature));
+    // Every feature of x86-64: another architecture's the x86-64 target refuses.
+    auto const features = compiler::machine::featuresOf(compiler::machine::Architecture::X64);
     auto target = compiler::x86_64::testing::TableTarget::create(
         compiler::machine::TargetDescription { .architecture = compiler::machine::Architecture::X64,
                                                .abi = HostOperatingSystemAbi,
@@ -609,6 +609,23 @@ namespace
                                               limits,
                                               {},
                                               differential::ObserverPlan { .observedOneIn = 0 } };
+}
+
+/// The seeds of [0, @p seeds) this ctest entry runs: every parts-th from the part-th, where CMake splits a
+/// case into entries (isolineFuzzTestApartCases' part counts) and sets ISOLINE_FUZZ_SEED_PART of
+/// ISOLINE_FUZZ_SEED_PARTS; every seed when they are unset. The entries of a case take each seed once.
+/// @param seeds How many seeds the whole case runs.
+/// @return The entry's seeds, in their order.
+[[nodiscard]] std::vector<uint32_t> seedsOfThisEntry(uint32_t seeds)
+{
+    auto const parts = execution::testing::numberFromEnvironment("ISOLINE_FUZZ_SEED_PARTS", 1);
+    auto const part = execution::testing::numberFromEnvironment("ISOLINE_FUZZ_SEED_PART", 0);
+    REQUIRE(part < parts);
+    auto taken = std::vector<uint32_t> {};
+    for (auto const index: std::views::iota(uint32_t { 0 }, seeds))
+        if (index % parts == part)
+            taken.push_back(index);
+    return taken;
 }
 
 } // namespace
@@ -663,7 +680,8 @@ TEST_CASE("ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2")
     // Where the host runs compiled code, the compiled engine's Production code, which leaves an operation's
     // NaN as the CPU made it, agrees exactly with the reference on every observable (results, globals,
     // memory, the host's arguments) of the modules canonicalizeLeavesNoNaNPayloads observes: lane 2's exact
-    // comparison, within the same work budget. A case of its own, as it compiles every module.
+    // comparison, within the same work budget. A case of its own, as it compiles every module, and split into
+    // ctest entries by seed (seedsOfThisEntry()), which together compare every one.
     if (!differential::hasCompiledEngine())
         return;
     auto const limits = GeneratorLimits { .nans = fuzz::NanPolicy::Canonicalize };
@@ -673,7 +691,7 @@ TEST_CASE("ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2")
         differential::compiledParticipant(runtime::ExecutionMode::Production,
                                           execution::HostCpuFeatureProbe {}.features())
     };
-    for (auto const index: std::views::iota(uint32_t { 0 }, CompiledSeeds))
+    for (auto const index: seedsOfThisEntry(CompiledSeeds))
     {
         auto const module = generateModule(entropyOf(index), limits, GeneratorMode::Compiled);
         auto const loaded = differential::loadForComparison(module);
@@ -1063,9 +1081,10 @@ TEST_CASE("Differential.guardOutOfBoundsAgrees", "[guardpages]")
     // its traps are known to come from its faults, not from explicit checks.
     if (!differential::hasCompiledEngine())
         SKIP("this host runs no compiled code");
+    execution::testing::requireGuardPageCode();
     constexpr auto Seeds = uint32_t { 1'000 };
-    auto const shards = differential::testing::numberFromEnvironment("ISOLINE_GUARD_SEED_SHARDS", 1);
-    auto const shard = differential::testing::numberFromEnvironment("ISOLINE_GUARD_SEED_SHARD", 0);
+    auto const shards = execution::testing::numberFromEnvironment("ISOLINE_GUARD_SEED_SHARDS", 1);
+    auto const shard = execution::testing::numberFromEnvironment("ISOLINE_GUARD_SEED_SHARD", 0);
     REQUIRE(shard < shards);
     auto const isInShard = [&](uint32_t index) {
         return index % shards == shard;

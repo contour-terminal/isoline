@@ -18,7 +18,7 @@
 #include <Corpus.hpp>
 #include <ProcessRunner.hpp>
 #include <WasmtimeOracle.hpp>
-#include <testing/EnvironmentNumber.hpp>
+#include <isoline/execution/testing/EnvironmentNumber.hpp>
 #include <testing/ScratchDirectory.hpp>
 
 using namespace isoline::differential;
@@ -35,7 +35,8 @@ TEST_CASE("GeneratedOracle.agreesWithWasmtime", "[differential]")
         SKIP("no ISOLINE_WASMTIME: run scripts/fetch-tools.py --tool wasmtime");
     if (wasmtime->empty() || !std::filesystem::is_regular_file(*wasmtime))
         FAIL(std::format("ISOLINE_WASMTIME={} names no file: the fetch failed", *wasmtime));
-    auto const count = testing::numberFromEnvironment("ISOLINE_FUZZ_ORACLE_MODULES", 1'000);
+    auto const count =
+        isoline::execution::testing::numberFromEnvironment("ISOLINE_FUZZ_ORACLE_MODULES", 1'000);
     auto const scratch = testing::ScratchDirectory { std::filesystem::current_path() / "generated-oracle" };
     auto runner = ProcessRunner { scratch.path() };
     auto files = DirectoryModuleFiles { scratch.path() / "modules" };

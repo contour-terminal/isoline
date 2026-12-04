@@ -309,7 +309,9 @@ that a refused commit is undone (`runtime/ReservedMemoryAllocator.cpp`);
 `shuffle()`'s lane is a check of an installed header (`numerics/SimdLanes.hpp`). The compiled engine's
 sources (`compiler/`, `execution/`, and its additions to `runtime/Store.cpp`) were migrated the same way:
 84 of their checks are contracts, 46 of them entry checks (the `Function`, `MachineFunction` and
-`DominatorTree` accessors, the pool narrowings, `Store::bindDispatch()`'s four among them). In all, 336
+`DominatorTree` accessors, the pool narrowings, `Store::bindDispatch()`'s four among them). arm64's backend (P6,
+`compiler/arm64/`) was spelled the same way: 12 of its checks are contracts, 3 of them entry checks, and its
+other 89 keep `Require()` in 68 functions, most of which emit into a buffer and so allocate. In all, 336
 checks in 225 functions keep `Require()`, as do the 41 of the installed headers. The `noexcept` accessors behind installed declarations, `Engine::Engine`, `StoreLink::owner()`,
 `Function::type()` and `Tag::type()`, also carry their entry check on the declaration ("Declaration
 contracts", above).
@@ -708,6 +710,7 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/intermediate/Verifier.cpp`: `OperandTypeTable`, indexed by OperandType; its rows hold the type masks only the verifier reads
 - `compiler/machine/TargetTable.cpp`: `TargetTable`, keyed by Architecture, in its order; read through the file's targetRowOf(), which TargetTable.hpp declares
 - `compiler/x86_64/Lowering.cpp`: `CounterFormTable`, keyed by IntegerWidth and CounterAdjustment together; its rows name the in-place forms only the file's counterStepOf() picks
+- `compiler/arm64/Lowering.hpp`: `Columns`, indexed by AccessForm; member pointers of the LoadForm or StoreForm that mnemonicOf<Form>() is instantiated for, so no namespace-scope table can hold both
 - `compiler/optimization/StoreForwarding.cpp`: `KnownBytesTable`, indexed by Effect; its rows say what an instruction does to the bytes only the file's pass knows
 - `compiler/optimization/StoreForwarding.cpp`: `KnownBytesExceptions`, keyed by Operation, a few Poll rows and a global's store; read by the file's knownBytesAfter() alone
 - `compiler/x86_64/Selector.cpp`: `UpperBoundTable`, keyed by Operation, the I32 operations a constant operand bounds; read by the selector's upperBoundOf() alone
@@ -724,6 +727,19 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/x86_64/Encoder.cpp`: `Names`, indexed by EncodeError, no row struct; local to describe(), the messages it returns
 - `compiler/x86_64/Instructions.hpp`: `table`, the working copy of a consteval spread that becomes MnemonicConstraintTable
 - `compiler/x86_64/Selector.hpp`: `ranges`, the working copy of a consteval spread that becomes RowsByOperation
+- `compiler/arm64/Encoder.cpp`: `Names`, indexed by EncodeError, no row struct; local to describe(), the messages it returns
+- `compiler/arm64/EncodingSamples.cpp`: `FieldSampleTable`, keyed by Field, a subset: the immediate fields' sampled values, which only the file's sample generator reads
+- `compiler/arm64/Expansion.cpp`: `SlotAccessTable`, keyed by RegisterClass; its rows name the spill slot's load and store, which only the file's expansions emit
+- `compiler/arm64/Lowering.cpp`: `OverflowCheckFormTable`, indexed by OperandWidth; its rows name the overflow check's forms only the file's lowering emits
+- `compiler/arm64/LoweringFrame.cpp`: `SaveFormTable`, keyed by RegisterClass; its rows name the saves and restores only the file's frame lowering emits
+- `compiler/arm64/LoweringMemory.cpp`: `SubjectTrapCodes`, a set of TrapCode, searched by it, no row struct: the traps whose subject is the guarded index
+- `compiler/arm64/Selector.cpp`: `ContextValueTable`, indexed by ContextValue; its rows say where the selector's loadContext and storeContext find each value
+- `compiler/arm64/Selector.cpp`: `CountFormTable`, indexed by OperandWidth; its rows name the bit-count forms only the selector emits
+- `compiler/arm64/Selector.cpp`: `ZeroTestFormTable`, indexed by OperandWidth; its rows name the cbz and cbnz forms only the selector emits
+- `compiler/arm64/Selector.cpp`: `SelectFormTable`, indexed by the IR Type of a select's result; its rows name the csel or fcsel only the selector emits
+- `compiler/arm64/Selector.cpp`: `ShiftedRegisterRootTable`, keyed by Operation, the roots a shifted-register operand folds into; read by the selector's RhsShiftedRegister match alone
+- `compiler/arm64/Selector.hpp`: `ranges`, the working copy of a constexpr grouping that becomes rowsByOperation()'s result
+- `compiler/arm64/Target.cpp`: `RegisterCopies`, a set of Mnemonic, not indexed by it: the forms only Arm64Target::copiesRegister() reads
 - `execution/RuntimeStubs.cpp`: `addresses`, indexed by RuntimeStub; the stubs' entry addresses, which only a run-time initializer can take
 - `interpreter/Interpreter.cpp`: `Runners`, indexed by Dispatch, no row struct; the file's own runner functions
 - `interpreter/Lowering.cpp`: `RefusalFailures`, indexed by ArenaRefusalReason, no row struct; the LoweringFailure only the file's lowering reports
@@ -1022,8 +1038,9 @@ Each has a build and a test preset. `gcc-debug` keeps `AUTO`, so on GCC 16.2 it 
 
 `linux-gcc-cxx26` is one row of a matrix in the shape of `linux-gcc-modules`: the preset, the compiler and
 the release it must report (`compilerVersion`), where CMake and Ninja come from (`pinned`: the release
-archives of `scripts/tools.lock`), and the path its features must take (`languageFeatures`). Adding a native
-lane means adding a row. The job refuses to go on unless:
+archives of `scripts/tools.lock`), the path its features must take (`languageFeatures`), and how many shards
+its suite runs as (`shards`, balanced by `scripts/<preset>-test-times.txt`). Adding a native lane means adding
+a row, its preset to the matrix's list and its measured times table. The job refuses to go on unless:
 
 - every tool reports its row's version (`scripts/fetch-tools.py --check-version`), the compiler the row's
   release and no snapshot, so a changed image cannot swap it;

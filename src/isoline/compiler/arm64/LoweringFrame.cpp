@@ -1,0 +1,1129 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <core/Assert.hpp>
+#include <core/Utils.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory_resource>
+#include <optional>
+#include <ranges>
+#include <span>
+#include <tuple>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/arm64/Immediates.hpp>
+#include <isoline/compiler/arm64/Lowering.hpp>
+#include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/compiler/machine/CallingConvention.hpp>
+#include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/RawValue.hpp>
+
+namespace isoline::compiler::arm64
+{
+
+namespace
+{
+    using intermediate::Type;
+    using machine::MachineOperand;
+    using machine::MemoryOperand;
+    using machine::PhysicalRegister;
+    using machine::RegisterClass;
+    using machine::RegisterName;
+    using machine::RegisterOperand;
+    using runtime::TrapCode;
+
+    /// Whether a jump table names a block.
+    enum class TableNaming : uint8_t
+    {
+        Unnamed, ///< No table names it.
+        Named,   ///< A table names it, once or many times.
+    };
+
+    constexpr auto Scratch = FirstScratch;      ///< x16.
+    constexpr auto SecondValue = SecondScratch; ///< x17.
+    constexpr auto WordBytes = int64_t { 8 };   ///< A slot's bytes.
+
+    [[nodiscard]] MachineOperand operandOf(PhysicalRegister reg) noexcept
+    {
+        return RegisterOperand { .name = RegisterName::of(reg) };
+    }
+
+    [[nodiscard]] MachineOperand reg(GeneralRegister general) noexcept
+    {
+        return operandOf(physical(general));
+    }
+
+    [[nodiscard]] MachineOperand immediate(int64_t value) noexcept
+    {
+        return machine::Immediate { .value = value };
+    }
+
+    [[nodiscard]] MachineOperand at(PhysicalRegister base, int64_t displacement = 0) noexcept
+    {
+        return MemoryOperand { .base = RegisterName::of(base), .displacement = displacement };
+    }
+
+    [[nodiscard]] MachineOperand at(GeneralRegister base, int64_t displacement = 0) noexcept
+    {
+        return at(physical(base), displacement);
+    }
+
+    [[nodiscard]] MachineOperand stateAt(ExecutionStateField field, int64_t past = 0) noexcept
+    {
+        return at(ExecutionStateRegister, static_cast<int64_t>(layoutOf(field).offset) + past);
+    }
+
+    [[nodiscard]] int64_t immediateOf(MachineOperand const& operand)
+    {
+        auto const* value = std::get_if<machine::Immediate>(&operand);
+        Require(value != nullptr);
+        return value->value;
+    }
+
+    [[nodiscard]] PhysicalRegister physicalOf(MachineOperand const& operand)
+    {
+        auto const* named = std::get_if<RegisterOperand>(&operand);
+        Require(named != nullptr && named->name.kind == machine::RegisterKind::Physical);
+        return named->name.physicalRegister();
+    }
+
+    /// The step countdown a trap site's trap path stores: its operand at @p position when it has one
+    /// (Writer::trapsStore()); none, the execution state holding it, when not.
+    [[nodiscard]] std::optional<PhysicalRegister> trapCountdownOf(std::span<MachineOperand const> operands,
+                                                                  std::size_t position)
+    {
+        if (operands.size() <= position)
+            return std::nullopt;
+        return physicalOf(operands[position]);
+    }
+
+    [[nodiscard]] GeneralRegister generalOf(PhysicalRegister physicalRegister)
+    {
+        Require(physicalRegister.registerClass == RegisterClass::General);
+        return static_cast<GeneralRegister>(physicalRegister.number);
+    }
+
+    void emit(IAssembler& assembler, Mnemonic mnemonic, std::initializer_list<MachineOperand> operands)
+    {
+        assembler.emit(mnemonic, std::span { operands.begin(), operands.size() });
+    }
+
+    /// A branch of @p mnemonic to @p target: a relaxable one may reach past its short range (an out-of-line
+    /// path or a trap site after the body), so it is a far branch, in the form the layout chose.
+    void branch(IAssembler& assembler,
+                Mnemonic mnemonic,
+                std::initializer_list<MachineOperand> operands,
+                LocalLabel target)
+    {
+        auto const explicitOperands = std::span { operands.begin(), operands.size() };
+        if (relaxationOf(mnemonic).has_value())
+            assembler.farBranchTo(mnemonic, explicitOperands, target);
+        else
+            assembler.branchTo(mnemonic, explicitOperands, target);
+    }
+
+    /// A Label operand standing in for a local label.
+    [[nodiscard]] MachineOperand label() noexcept
+    {
+        return machine::LabelOperand {};
+    }
+
+    [[nodiscard]] MachineOperand condition(ConditionCode code) noexcept
+    {
+        return immediate(std::to_underlying(code));
+    }
+
+    /// mov xD, xS between General registers (orr from the zero register), sp excluded.
+    void moveGeneral(IAssembler& assembler, GeneralRegister destination, GeneralRegister source)
+    {
+        emit(assembler, Mnemonic::OrrX, { reg(destination), reg(GeneralRegister::Zero), reg(source) });
+    }
+
+    /// mov between sp and a register: add #0, whose slots name sp.
+    void moveStack(IAssembler& assembler, GeneralRegister destination, GeneralRegister source)
+    {
+        emit(assembler,
+             Mnemonic::AddImmediateX,
+             { reg(destination), reg(source), immediate(0), immediate(0) });
+    }
+
+    /// The forms that save or restore a register pair, or one register, by its file.
+    struct SaveForms
+    {
+        RegisterClass registerClass; ///< The file.
+        Mnemonic pairStore;          ///< stp.
+        Mnemonic pairLoad;           ///< ldp.
+        Mnemonic store;              ///< str, scaled.
+        Mnemonic load;               ///< ldr, scaled.
+        UnwindOperation pairSaved;   ///< What a prologue's stp records.
+        UnwindOperation saved;       ///< What a prologue's str records.
+    };
+
+    constexpr auto SaveFormTable = std::to_array<SaveForms>({
+        { .registerClass = RegisterClass::General,
+          .pairStore = Mnemonic::StpX,
+          .pairLoad = Mnemonic::LdpX,
+          .store = Mnemonic::StrX,
+          .load = Mnemonic::LdrX,
+          .pairSaved = UnwindOperation::SaveRegisterPair,
+          .saved = UnwindOperation::SaveRegister },
+        { .registerClass = RegisterClass::Float,
+          .pairStore = Mnemonic::StpD,
+          .pairLoad = Mnemonic::LdpD,
+          .store = Mnemonic::StrD,
+          .load = Mnemonic::LdrD,
+          .pairSaved = UnwindOperation::SaveFloatPair,
+          .saved = UnwindOperation::SaveFloat },
+    });
+
+    [[nodiscard]] SaveForms const& saveFormsOf(RegisterClass registerClass)
+    {
+        auto const found = std::ranges::find(SaveFormTable, registerClass, &SaveForms::registerClass);
+        Require(found != SaveFormTable.end());
+        return *found;
+    }
+
+    /// The registers the entry poll's slow path keeps across PollSlow: every argument register of the
+    /// internal convention and its result area's pointer, General then Float.
+    [[nodiscard]] std::pmr::vector<PhysicalRegister> entryArgumentsOf(std::pmr::memory_resource& memory)
+    {
+        auto const& internal = pseudoRows::Internal;
+        auto registers = std::pmr::vector<PhysicalRegister> { &memory };
+        std::ranges::copy(internal.integerArguments, std::back_inserter(registers));
+        if (internal.resultAreaPointer)
+            registers.push_back(*internal.resultAreaPointer);
+        std::ranges::copy(internal.floatArguments, std::back_inserter(registers));
+        return registers;
+    }
+
+    /// How many registers the entry poll's slow path keeps (entryArgumentsOf()).
+    [[nodiscard]] consteval std::size_t entryArgumentCount() noexcept
+    {
+        auto const& internal = pseudoRows::Internal;
+        return internal.integerArguments.size() + (internal.resultAreaPointer ? 1U : 0U)
+               + internal.floatArguments.size();
+    }
+
+    /// Visits the registers a poll's slow path keeps (pollKeptRegisters()): every allocatable register the
+    /// host call clobbers that the Safepoint convention preserves, General then Float.
+    template <typename Visit>
+    constexpr void forEachPollKept(Visit const& visit)
+    {
+        machine::forEachCallerSaved(
+            pseudoRows::Host, AllocatableGeneral, AllocatableFloat, [&](PhysicalRegister reg) {
+                if (pseudoRows::Safepoint.calleeSaved.contains(reg))
+                    visit(reg);
+            });
+    }
+
+    /// A poll's slow path's save area (pollPathBytes()): a word per kept register, rounded to 16.
+    inline constexpr auto PollPathBytes = [] {
+        auto words = uint64_t { 0 };
+        forEachPollKept([&](PhysicalRegister /*reg*/) { ++words; });
+        return ((8 * words) + 15) / 16 * 16;
+    }();
+
+    /// The entry slow path's save area: the frame record and the kept registers, rounded to 16.
+    [[nodiscard]] constexpr uint64_t entrySaveBytes() noexcept
+    {
+        auto const bytes = FrameRecordBytes + (8 * uint64_t { entryArgumentCount() });
+        return (bytes + 15) / 16 * 16;
+    }
+
+} // namespace
+
+// --- The frame ------------------------------------------------------------------------------------------
+
+Type typeOf(binary::ValueType const& type) noexcept
+{
+    switch (type.kind)
+    {
+        case binary::ValueKind::I32: return Type::I32;
+        case binary::ValueKind::I64: return Type::I64;
+        case binary::ValueKind::F32: return Type::F32;
+        case binary::ValueKind::F64: return Type::F64;
+        case binary::ValueKind::Ref: return Type::Ref;
+        case binary::ValueKind::V128: break; // uncovered(v128-refused-before)
+    }
+    core::unreachable(); // uncovered(v128-refused-before)
+} // uncovered(v128-refused-before)
+
+/// Saves or restores @p saves relative to @p base: adjacent registers of one file as a pair, any other one
+/// alone.
+void transferSaves(IAssembler& assembler,
+                   std::span<SavedRegister const> saves,
+                   GeneralRegister base,
+                   SaveTransfer transfer,
+                   UnwindRecording recording)
+{
+    Require(recording == UnwindRecording::Omitted
+            || (base == GeneralRegister::StackPointer && transfer == SaveTransfer::Save));
+    auto index = std::size_t { 0 };
+    while (index < saves.size())
+    {
+        auto const& first = saves[index];
+        auto const& forms = saveFormsOf(first.reg.registerClass);
+        auto const paired = index + 1 < saves.size()
+                            && saves[index + 1].reg.registerClass == first.reg.registerClass
+                            && saves[index + 1].reg.number == first.reg.number + 1
+                            && saves[index + 1].offset == first.offset + WordBytes;
+        if (paired)
+            emit(assembler,
+                 transfer == SaveTransfer::Save ? forms.pairStore : forms.pairLoad,
+                 { operandOf(first.reg), operandOf(saves[index + 1].reg), at(base, first.offset) });
+        else
+            emit(assembler,
+                 transfer == SaveTransfer::Save ? forms.store : forms.load,
+                 { operandOf(first.reg), at(base, first.offset) });
+        if (recording == UnwindRecording::Recorded)
+            assembler.recordUnwind(paired ? forms.pairSaved : forms.saved,
+                                   first.reg.number,
+                                   static_cast<uint32_t>(first.offset));
+        index += paired ? 2 : 1;
+    }
+}
+
+FrameShape frameShapeOf(machine::FrameLayout const& frame, std::pmr::memory_resource& memory)
+{
+    auto shape = FrameShape { .saves = std::pmr::vector<SavedRegister> { &memory } };
+    for (auto const registerClass: { RegisterClass::General, RegisterClass::Float })
+        for (auto const number: std::views::iota(uint8_t { 0 }, uint8_t { RegistersPerFile }))
+            if (auto const saved = PhysicalRegister { .registerClass = registerClass, .number = number };
+                frame.calleeSaved.contains(saved))
+                shape.saves.push_back(SavedRegister { .reg = saved });
+    auto const words = static_cast<uint64_t>(shape.saves.size());
+    shape.saveAreaBytes = FrameRecordBytes + ((((8 * words) + 15) / 16) * 16);
+    for (auto const [index, save]: core::views::enumerate(shape.saves))
+        save.offset = static_cast<int64_t>(FrameRecordBytes) + (WordBytes * static_cast<int64_t>(index));
+    Require(frame.totalBytes >= shape.saveAreaBytes);
+    shape.bodyBytes = frame.totalBytes - shape.saveAreaBytes;
+    Require(shape.bodyBytes % 16 == 0 && shape.saveAreaBytes % 16 == 0
+            && shape.bodyBytes >= frame.spillOffset + frame.spillBytes);
+    return shape;
+}
+
+uint64_t entryPathBytes() noexcept
+{
+    return entrySaveBytes();
+}
+
+std::pmr::vector<PhysicalRegister> pollKeptRegisters(std::pmr::memory_resource& memory)
+{
+    auto kept = std::pmr::vector<PhysicalRegister> { &memory };
+    forEachPollKept([&](PhysicalRegister reg) { kept.push_back(reg); });
+    return kept;
+}
+
+uint64_t pollPathBytes() noexcept
+{
+    return PollPathBytes;
+}
+
+// --- Stubs and Refs -------------------------------------------------------------------------------------
+
+namespace
+{
+    /// The stub's entry through x16 (ExecutionState::stubs, then its row), called; its status's W register
+    /// tested, a failed one to @p failed.
+    void callThroughStubTable(IAssembler& assembler, RuntimeStub stub, LocalLabel failed)
+    {
+        emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::Stubs) });
+        emit(assembler,
+             Mnemonic::LdrX,
+             { reg(Scratch),
+               at(Scratch, static_cast<int64_t>(std::to_underlying(stub) * sizeof(void const*))) });
+        emit(assembler, Mnemonic::Blr, { reg(Scratch) });
+        // StubResult's status comes back in the host's first result register.
+        branch(
+            assembler, Mnemonic::CbnzW, { operandOf(pseudoRows::Host.integerResults[0]), label() }, failed);
+    }
+
+    /// x0 and x1 from the pinned registers: every stub's first two arguments.
+    void passContext(IAssembler& assembler)
+    {
+        moveGeneral(assembler, GeneralRegister::X0, ExecutionStateRegister);
+        moveGeneral(assembler, GeneralRegister::X1, InstanceContextRegister);
+    }
+} // namespace
+
+void callStubNow(IAssembler& assembler,
+                 RuntimeStub stub,
+                 std::optional<int64_t> operand,
+                 LocalLabel failed,
+                 std::pmr::memory_resource& memory)
+{
+    passContext(assembler);
+    if (operand)
+        expandConstant(
+            assembler, GeneralRegister::X2, static_cast<uint64_t>(*operand), OperandWidth::X64, memory);
+    callThroughStubTable(assembler, stub, failed);
+}
+
+void callStubWith(IAssembler& assembler, RuntimeStub stub, GeneralRegister operand, LocalLabel failed)
+{
+    Require(operand != GeneralRegister::X0 && operand != GeneralRegister::X1);
+    moveGeneral(assembler, GeneralRegister::X2, operand);
+    passContext(assembler);
+    callThroughStubTable(assembler, stub, failed);
+}
+
+int64_t CellCursor::displacementOf(IAssembler& assembler, std::size_t index)
+{
+    Require(index >= _first);
+    while (index - _first >= CellWindow)
+    {
+        emit(assembler,
+             Mnemonic::AddImmediateX,
+             { reg(_base),
+               reg(_base),
+               immediate(static_cast<int64_t>(CellWindow) * CellBytes),
+               immediate(0) });
+        _first += CellWindow;
+    }
+    return static_cast<int64_t>(index - _first) * CellBytes;
+}
+
+void refWordToCell(IAssembler& assembler,
+                   GeneralRegister word,
+                   GeneralRegister base,
+                   int64_t cell,
+                   GeneralRegister first,
+                   GeneralRegister second)
+{
+    refWordToCellOf(
+        [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) {
+            emit(assembler, mnemonic, operands);
+        },
+        [&](RefRegister which, machine::OperandRole /*role*/) {
+            return reg(std::array { word, first, second }[std::to_underlying(which)]);
+        },
+        at(base, cell),
+        at(base, cell + WordBytes));
+}
+
+void refWordFromCell(IAssembler& assembler,
+                     GeneralRegister word,
+                     GeneralRegister base,
+                     int64_t cell,
+                     GeneralRegister temporary)
+{
+    // Word 0's kinds go straight into the word's own register, which the or then completes.
+    refWordFromCellOf(
+        [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) {
+            emit(assembler, mnemonic, operands);
+        },
+        [&](RefRegister which, machine::OperandRole /*role*/) {
+            return reg(std::array { word, word, temporary }[std::to_underlying(which)]);
+        },
+        at(base, cell),
+        at(base, cell + WordBytes));
+}
+
+void transferSlot(IAssembler& assembler,
+                  machine::PhysicalRegister value,
+                  int64_t offset,
+                  SaveTransfer transfer)
+{
+    Require(offset >= 0 && offset <= int64_t { UINT32_MAX });
+    auto const slot = machine::Location::slot(value.registerClass, static_cast<uint32_t>(offset));
+    auto const inRegister = machine::Location::of(value);
+    expandMove(assembler,
+               transfer == SaveTransfer::Save ? machine::Move { .from = inRegister, .to = slot }
+                                              : machine::Move { .from = slot, .to = inRegister });
+}
+
+// --- The lowering ---------------------------------------------------------------------------------------
+
+FunctionLowering::FunctionLowering(machine::MachineFunction const& function,
+                                   machine::FrameLayout const& frame,
+                                   machine::ModuleLabels const& labels,
+                                   OsHardeningRow const& hardening,
+                                   std::pmr::memory_resource& memory):
+    _function { &function },
+    _frame { &frame },
+    _labels { &labels },
+    _hardening { hardening },
+    _memory { &memory },
+    _blockEntries(function.blockCount(), BlockEntry::Direct, &memory),
+    _shape { frameShapeOf(frame, memory) },
+    _trapSites { &memory },
+    _deferred { &memory }
+{
+    for (auto const target: jumpTableTargetsOf(function, memory))
+        _blockEntries[std::to_underlying(target)] = BlockEntry::JumpTableTarget;
+}
+
+std::pmr::vector<machine::BlockId> jumpTableTargetsOf(machine::MachineFunction const& function,
+                                                      std::pmr::memory_resource& memory)
+{
+    // Marked per block first, so that a table naming a block thousands of times lists it once: the list is
+    // bounded by the blocks, never by the labels. A switch's operands: the index, the count, the guard, then
+    // the fallback's and each target's label.
+    auto named = std::pmr::vector<TableNaming>(function.blockCount(), TableNaming::Unnamed, &memory);
+    for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        if (function.instruction(index).opcode == opcodeOf(Pseudo::Switch))
+            for (auto const& target: function.operands(index).subspan(3))
+                named[std::to_underlying(std::get<machine::LabelOperand>(target).block)] = TableNaming::Named;
+    auto targets = std::pmr::vector<machine::BlockId> { &memory };
+    targets.reserve(static_cast<std::size_t>(std::ranges::count(named, TableNaming::Named)));
+    for (auto const [block, naming]: core::views::enumerate(named))
+        if (naming == TableNaming::Named)
+            targets.push_back(machine::BlockId { static_cast<uint32_t>(block) });
+    return targets;
+}
+
+void placeHardening(IAssembler& assembler, OsHardeningRow const& row, HardeningSite site)
+{
+    if (auto const form = placementOf(row, site))
+        emit(assembler, *form, {});
+}
+
+void enterCallTarget(IAssembler& assembler, OsHardeningRow const& row)
+{
+    assembler.recordFrame(row.signing);
+    placeHardening(assembler, row, HardeningSite::CallTarget);
+    if (row.signing != ReturnAddressSigning::None)
+        assembler.recordUnwind(UnwindOperation::SignReturnAddress, 0, 0);
+}
+
+void pushFrameRecord(IAssembler& assembler, uint64_t bytes)
+{
+    Require(bytes % 16 == 0 && bytes <= 512);
+    emit(assembler,
+         Mnemonic::StpXPreIndex,
+         { reg(GeneralRegister::FramePointer),
+           reg(GeneralRegister::LinkRegister),
+           at(GeneralRegister::StackPointer, -static_cast<int64_t>(bytes)) });
+    assembler.recordUnwind(UnwindOperation::SaveFramePointerPair,
+                           std::to_underlying(GeneralRegister::FramePointer),
+                           static_cast<uint32_t>(bytes));
+}
+
+void setFramePointer(IAssembler& assembler)
+{
+    moveStack(assembler, GeneralRegister::FramePointer, GeneralRegister::StackPointer);
+    assembler.recordUnwind(
+        UnwindOperation::SetFramePointer, std::to_underlying(GeneralRegister::FramePointer), 0);
+}
+
+void FunctionLowering::enterBlock(IAssembler& assembler, machine::BlockId block)
+{
+    if (_blockEntries[std::to_underlying(block)] == BlockEntry::JumpTableTarget)
+        placeHardening(assembler, _hardening, HardeningSite::JumpTarget);
+}
+
+bool FunctionLowering::entersWithCode(machine::BlockId block) const
+{
+    return _blockEntries[std::to_underlying(block)] == BlockEntry::JumpTableTarget
+           && placementOf(_hardening, HardeningSite::JumpTarget).has_value();
+}
+
+void FunctionLowering::beginBody()
+{
+    // What the prologue deferred stays: its trap sites and the entry poll's slow path follow the body too.
+    _trapSites.resize(_prologueTrapSites);
+    _deferred.resize(_prologueDeferred);
+    _pendingExit.reset();
+}
+
+LocalLabel FunctionLowering::trapSiteOf(IAssembler& assembler,
+                                        TrapCode code,
+                                        std::optional<PhysicalRegister> countdown)
+{
+    for (auto const& site: _trapSites)
+        if (site.code == code && site.countdown == countdown)
+            return site.label;
+    _trapSites.push_back(TrapSite { .code = code, .countdown = countdown, .label = assembler.label() });
+    return _trapSites.back().label;
+}
+
+LocalLabel FunctionLowering::pendingExit(IAssembler& assembler)
+{
+    if (!_pendingExit)
+        _pendingExit = assembler.label();
+    return *_pendingExit;
+}
+
+void FunctionLowering::prologue(IAssembler& assembler)
+{
+    _trapSites.clear();
+    _deferred.clear();
+    _pendingExit.reset();
+    // The function's first instruction: the blr that reaches it lands here, and a signed frame signs its
+    // return address against the caller's sp, before anything moves it. The function's range starts here;
+    // the checks before the frame record are prologue instructions that leave the frame alone.
+    enterCallTarget(assembler, _hardening);
+    auto const instructions = _function->instructions(machine::BlockId { 0 });
+    if (!instructions.empty() && _function->instruction(instructions[0]).opcode == opcodeOf(Pseudo::Entry))
+    {
+        auto const operands = _function->operands(instructions[0]);
+        // The callee's entry in the reference's order: the FunctionEntry poll, the call depth, the stack
+        // values, and only then the native stack (P5 Decision "Native stack limit"). Until the frame is
+        // allocated they run on the StubReserveBytes every caller's native check kept free below its own.
+        if (immediateOf(operands[0]) != 0)
+            entryPoll(assembler);
+        if (immediateOf(operands[1]) != 0)
+            entryCharge(assembler, static_cast<uint64_t>(immediateOf(operands[2])));
+    }
+    nativeStackCheck(assembler);
+    buildFrame(assembler);
+    _prologueTrapSites = _trapSites.size();
+    _prologueDeferred = _deferred.size();
+}
+
+void FunctionLowering::entryPoll(IAssembler& assembler)
+{
+    // Tested before it is decremented, so that the countdown never wraps: x16 the flag, x15 the countdown,
+    // which the body takes over (EntryCountdown).
+    auto const slow = assembler.label();
+    auto const resume = assembler.label();
+    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
+    emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(Scratch) });
+    branch(assembler, Mnemonic::CbnzW, { reg(Scratch), label() }, slow);
+    emit(assembler, Mnemonic::LdrX, { reg(EntryCountdown), stateAt(ExecutionStateField::StepsLeft) });
+    branch(assembler, Mnemonic::CbzX, { reg(EntryCountdown), label() }, slow);
+    emit(assembler,
+         Mnemonic::SubImmediateX,
+         { reg(EntryCountdown), reg(EntryCountdown), immediate(1), immediate(0) });
+    emit(assembler, Mnemonic::StrX, { reg(EntryCountdown), stateAt(ExecutionStateField::StepsLeft) });
+    assembler.bind(resume);
+    _deferred.push_back(
+        OutOfLinePath { .kind = OutOfLinePath::Kind::EntryPoll, .label = slow, .resume = resume });
+}
+
+void FunctionLowering::entryCharge(IAssembler& assembler, uint64_t frameCost)
+{
+    auto const exhausted = trapSiteOf(assembler, TrapCode::CallStackExhausted, std::nullopt);
+    // The two counts are one pair of words (FrameCountPair): ldp into x16 (the stack values) and x17 (the
+    // call depth), each charged and trapping CallStackExhausted on a borrow (lo), then one stp, which stores
+    // nothing when either traps. A cost within 24 bits is one or two subs immediates.
+    static_assert(framePairSlotOf(ExecutionStateField::StackValuesLeft) == 0
+                  && framePairSlotOf(ExecutionStateField::CallDepthLeft) == 1);
+    if (frameCost < (uint64_t { 1 } << 24))
+    {
+        auto const pair = stateAt(FrameCountPair[0]);
+        emit(assembler, Mnemonic::LdpX, { reg(Scratch), reg(SecondValue), pair });
+        emit(assembler,
+             Mnemonic::SubsImmediateW,
+             { reg(SecondValue), reg(SecondValue), immediate(1), immediate(0) });
+        branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, exhausted);
+        for (auto const& [shift, part]:
+             { std::pair { 1, frameCost >> 12 }, std::pair { 0, frameCost & 0xFFF } })
+        {
+            if (part == 0)
+                continue;
+            emit(assembler,
+                 Mnemonic::SubsImmediateX,
+                 { reg(Scratch), reg(Scratch), immediate(static_cast<int64_t>(part)), immediate(shift) });
+            branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, exhausted);
+        }
+        emit(assembler, Mnemonic::StpX, { reg(Scratch), reg(SecondValue), pair });
+        return;
+    }
+    // Past 24 bits, one count at a time: the call depth, then the stack values, through x16 and, for the
+    // cost, x17 (no arithmetic immediate reaches 2^24, so the cost is always a constant there).
+    emit(assembler, Mnemonic::LdrW, { reg(Scratch), stateAt(ExecutionStateField::CallDepthLeft) });
+    emit(assembler, Mnemonic::SubsImmediateW, { reg(Scratch), reg(Scratch), immediate(1), immediate(0) });
+    branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, exhausted);
+    emit(assembler, Mnemonic::StrW, { reg(Scratch), stateAt(ExecutionStateField::CallDepthLeft) });
+    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::StackValuesLeft) });
+    expandConstant(assembler, SecondValue, frameCost, OperandWidth::X64, *_memory);
+    emit(assembler, Mnemonic::SubsX, { reg(Scratch), reg(Scratch), reg(SecondValue) });
+    branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, exhausted);
+    emit(assembler, Mnemonic::StrX, { reg(Scratch), stateAt(ExecutionStateField::StackValuesLeft) });
+}
+
+void FunctionLowering::nativeStackCheck(IAssembler& assembler)
+{
+    // sp must stay at or above limit + totalBytes + StubReserveBytes: x16 the limit plus the reserve (by one
+    // or two add immediates within 24 bits, else through x17), compared with sp in x17. The sum cannot wrap:
+    // the limit is an address of the stack below sp, and the reserve a frame's bytes.
+    auto const exhausted = trapSiteOf(assembler, TrapCode::CallStackExhausted, std::nullopt);
+    auto const reserve = _frame->totalBytes + machine::StubReserveBytes;
+    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::NativeStackLimit) });
+    if (reserve < (uint64_t { 1 } << 24))
+    {
+        for (auto const& [shift, part]: { std::pair { 1, reserve >> 12 }, std::pair { 0, reserve & 0xFFF } })
+            if (part != 0)
+                emit(assembler,
+                     Mnemonic::AddImmediateX,
+                     { reg(Scratch), reg(Scratch), immediate(static_cast<int64_t>(part)), immediate(shift) });
+    }
+    else
+    {
+        expandConstant(assembler, SecondValue, reserve, OperandWidth::X64, *_memory);
+        emit(assembler, Mnemonic::AddX, { reg(Scratch), reg(Scratch), reg(SecondValue) });
+    }
+    moveStack(assembler, SecondValue, GeneralRegister::StackPointer);
+    emit(assembler, Mnemonic::SubsX, { reg(GeneralRegister::Zero), reg(SecondValue), reg(Scratch) });
+    branch(assembler, Mnemonic::BCond, { condition(ConditionCode::CarryClear), label() }, exhausted);
+}
+
+void FunctionLowering::buildFrame(IAssembler& assembler)
+{
+    // The canonical prologue: the frame record pushed with the save area, every save inside the area (an
+    // odd last one alone), x29 at the record, then the body. x29 is set after the saves so that Windows,
+    // which undoes the codes in reverse, moves sp back to x29 (set_fp) before it reads a save: sp may stand
+    // anywhere below the body then (a poll's slow path keeps registers below it).
+    pushFrameRecord(assembler, _shape.saveAreaBytes);
+    transferSaves(assembler,
+                  _shape.saves,
+                  GeneralRegister::StackPointer,
+                  SaveTransfer::Save,
+                  UnwindRecording::Recorded);
+    setFramePointer(assembler);
+    allocateStack(assembler, _shape.bodyBytes, *_memory, UnwindRecording::Recorded);
+}
+
+void FunctionLowering::leaveFrame(IAssembler& assembler)
+{
+    moveStack(assembler, GeneralRegister::StackPointer, GeneralRegister::FramePointer);
+    transferSaves(assembler,
+                  _shape.saves,
+                  GeneralRegister::StackPointer,
+                  SaveTransfer::Restore,
+                  UnwindRecording::Omitted);
+    emit(assembler,
+         Mnemonic::LdpXPostIndex,
+         { reg(GeneralRegister::FramePointer),
+           reg(GeneralRegister::LinkRegister),
+           at(GeneralRegister::StackPointer, static_cast<int64_t>(_shape.saveAreaBytes)) });
+    // sp is the caller's again: what the entry signed against.
+    placeHardening(assembler, _hardening, HardeningSite::BeforeReturn);
+    emit(assembler, Mnemonic::Ret, {});
+}
+
+void FunctionLowering::poll(IAssembler& assembler,
+                            uint32_t instruction,
+                            std::optional<PhysicalRegister> steps)
+{
+    // ldr x16, [x28, #InterruptFlag]; ldrb w16, [x16]; cbnz w16, slow; then the countdown tested before it
+    // is decremented (P6 Decision "Interrupt flag"): cbz, sub. x16 and x17 are no allocatable register.
+    auto const slow = assembler.label();
+    auto const resume = assembler.label();
+    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
+    emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(Scratch) });
+    branch(assembler, Mnemonic::CbnzW, { reg(Scratch), label() }, slow);
+    if (steps)
+    {
+        branch(assembler, Mnemonic::CbzX, { operandOf(*steps), label() }, slow);
+        emit(assembler,
+             Mnemonic::SubImmediateX,
+             { operandOf(*steps), operandOf(*steps), immediate(1), immediate(0) });
+    }
+    // uncovered-begin(stored-poll-only-at-entry)
+    else
+    {
+        emit(assembler, Mnemonic::LdrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
+        branch(assembler, Mnemonic::CbzX, { reg(SecondValue), label() }, slow);
+        emit(assembler,
+             Mnemonic::SubImmediateX,
+             { reg(SecondValue), reg(SecondValue), immediate(1), immediate(0) });
+        emit(assembler, Mnemonic::StrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
+    }
+    // uncovered-end(stored-poll-only-at-entry)
+    assembler.bind(resume);
+    _deferred.push_back(OutOfLinePath { .kind = OutOfLinePath::Kind::PollSlow,
+                                        .label = slow,
+                                        .resume = resume,
+                                        .instruction = instruction,
+                                        .reg = steps });
+}
+
+void FunctionLowering::pollSlowPath(IAssembler& assembler, OutOfLinePath const& path)
+{
+    auto const operands = _function->operands(path.instruction);
+    auto const site = immediateOf(operands[path.reg ? 1 : 0]);
+    // The poll clobbers nothing (the Safepoint convention): every allocatable register the host call would
+    // clobber is kept below the frame around it, in pairs. A failed status leaves for the pending exit, which
+    // restores sp from the frame pointer.
+    auto const kept = pollKeptRegisters(*_memory);
+    auto saves = std::pmr::vector<SavedRegister> { _memory };
+    for (auto const [index, kept_]: core::views::enumerate(kept))
+        saves.push_back(SavedRegister { .reg = kept_, .offset = WordBytes * static_cast<int64_t>(index) });
+    auto const bytes = pollPathBytes();
+    assembler.bind(path.label);
+    if (path.reg)
+        emit(assembler, Mnemonic::StrX, { operandOf(*path.reg), stateAt(ExecutionStateField::StepsLeft) });
+    allocateStack(assembler, bytes, *_memory, UnwindRecording::Omitted);
+    transferSaves(
+        assembler, saves, GeneralRegister::StackPointer, SaveTransfer::Save, UnwindRecording::Omitted);
+    callStubNow(assembler, RuntimeStub::PollSlow, site, pendingExit(assembler), *_memory);
+    transferSaves(
+        assembler, saves, GeneralRegister::StackPointer, SaveTransfer::Restore, UnwindRecording::Omitted);
+    emit(assembler,
+         Mnemonic::AddImmediateX,
+         { reg(GeneralRegister::StackPointer),
+           reg(GeneralRegister::StackPointer),
+           immediate(static_cast<int64_t>(bytes)),
+           immediate(0) });
+    // After the restore: the countdown the stub left, not the one kept.
+    if (path.reg)
+        emit(assembler, Mnemonic::LdrX, { operandOf(*path.reg), stateAt(ExecutionStateField::StepsLeft) });
+    branch(assembler, Mnemonic::B, { label() }, path.resume);
+}
+
+void FunctionLowering::entrySlowPath(IAssembler& assembler, OutOfLinePath const& path)
+{
+    // Before the frame: the arguments are still in their registers and x30 holds the return address, all of
+    // which PollSlow's call would clobber, so they are kept on the reserve around it, under a frame record of
+    // their own.
+    auto const bytes = static_cast<int64_t>(entrySaveBytes());
+    auto const kept = entryArgumentsOf(*_memory);
+    auto saves = std::pmr::vector<SavedRegister> { _memory };
+    for (auto const [index, kept_]: core::views::enumerate(kept))
+        saves.push_back(SavedRegister { .reg = kept_,
+                                        .offset = static_cast<int64_t>(FrameRecordBytes)
+                                                  + (WordBytes * static_cast<int64_t>(index)) });
+    assembler.bind(path.label);
+    pushFrameRecord(assembler, static_cast<uint64_t>(bytes));
+    setFramePointer(assembler);
+    // The arguments are volatile: no unwinder restores them, so their saves are no prologue records.
+    transferSaves(
+        assembler, saves, GeneralRegister::StackPointer, SaveTransfer::Save, UnwindRecording::Omitted);
+    callStubNow(assembler,
+                RuntimeStub::PollSlow,
+                static_cast<int64_t>(std::to_underlying(runtime::PollSite::FunctionEntry)),
+                pendingExit(assembler),
+                *_memory);
+    transferSaves(
+        assembler, saves, GeneralRegister::StackPointer, SaveTransfer::Restore, UnwindRecording::Omitted);
+    emit(assembler,
+         Mnemonic::LdpXPostIndex,
+         { reg(GeneralRegister::FramePointer),
+           reg(GeneralRegister::LinkRegister),
+           at(GeneralRegister::StackPointer, bytes) });
+    // PollSlow took the step and stored the countdown it left: the body reads it in EntryCountdown.
+    emit(assembler, Mnemonic::LdrX, { reg(EntryCountdown), stateAt(ExecutionStateField::StepsLeft) });
+    branch(assembler, Mnemonic::B, { label() }, path.resume);
+}
+
+void FunctionLowering::trapSite(IAssembler& assembler,
+                                TrapCode code,
+                                std::optional<PhysicalRegister> subject,
+                                std::optional<PhysicalRegister> countdown)
+{
+    // kind, code and subject presence are one byte each within PendingAbrupt's first word: one store of w16.
+    // The step countdown is stored first when the site names it (the selection's TrapCountdown); otherwise
+    // the state holds it already: the IR stored it before the site, or a prologue's trap comes before the
+    // function changed it.
+    if (countdown)
+        emit(assembler, Mnemonic::StrX, { operandOf(*countdown), stateAt(ExecutionStateField::StepsLeft) });
+    constexpr auto KindAt = layoutOf(PendingAbruptField::Kind).offset;
+    constexpr auto CodeAt = layoutOf(PendingAbruptField::Code).offset;
+    constexpr auto SubjectAt = layoutOf(PendingAbruptField::Subject).offset;
+    static_assert(KindAt < 4 && CodeAt < 4 && SubjectAt < 4 && layoutOf(PendingAbruptField::Kind).size == 1
+                      && layoutOf(PendingAbruptField::Code).size == 1
+                      && layoutOf(PendingAbruptField::Subject).size == 1,
+                  "a trap site writes kind, code and subject in one 32-bit store");
+    auto const presence = subject ? SubjectPresence::Present : SubjectPresence::Absent;
+    auto const word = (uint64_t { std::to_underlying(PendingKind::Trap) } << (8 * KindAt))
+                      | (uint64_t { std::to_underlying(code) } << (8 * CodeAt))
+                      | (uint64_t { std::to_underlying(presence) } << (8 * SubjectAt));
+    expandConstant(assembler, Scratch, word, OperandWidth::W32, *_memory);
+    emit(assembler, Mnemonic::StrW, { reg(Scratch), stateAt(ExecutionStateField::Pending) });
+    if (subject)
+    {
+        emit(assembler,
+             Mnemonic::StrX,
+             { operandOf(*subject),
+               stateAt(ExecutionStateField::Pending,
+                       static_cast<int64_t>(layoutOf(PendingAbruptField::SubjectBits).offset)) });
+    }
+    branch(assembler, Mnemonic::B, { label() }, localOf(_labels->trapExit));
+}
+
+void FunctionLowering::switchTable(IAssembler& assembler, std::span<MachineOperand const> operands)
+{
+    // The index clamped to the fallback's entry, the last of count + 1, before the table is read, so that no
+    // bounds branch is left to mispredict (P6 Decision "br_table"); csdb under SpectreGuard::Enabled. x17
+    // holds the count, then the table; x16 the clamped index, then the entry.
+    auto const index = operands[0];
+    auto const count = static_cast<uint64_t>(immediateOf(operands[1]));
+    auto const spectre = static_cast<SpectreGuard>(immediateOf(operands[2]));
+    auto const targets = operands.subspan(3);
+    auto const wide = [](GeneralRegister general) {
+        return reg(general);
+    };
+    expandConstant(assembler, SecondValue, count, OperandWidth::W32, *_memory);
+    emit(assembler, Mnemonic::SubsW, { reg(GeneralRegister::Zero), index, wide(SecondValue) });
+    emit(assembler,
+         Mnemonic::CselW,
+         { reg(Scratch), index, wide(SecondValue), condition(ConditionCode::CarryClear) });
+    if (spectre == SpectreGuard::Enabled)
+        emit(assembler, Mnemonic::Csdb, {});
+    // adr, ldrsw, add, br: the table starts four words past the adr.
+    constexpr auto TableDisplacement = int64_t { 16 };
+    auto const table = assembler.label();
+    emit(assembler, Mnemonic::Adr, { reg(SecondValue), immediate(TableDisplacement) });
+    emit(assembler,
+         Mnemonic::LdrswRegister,
+         { reg(Scratch),
+           MemoryOperand { .base = RegisterName::of(physical(SecondValue)),
+                           .index = RegisterName::of(physical(Scratch)),
+                           .scale = 4,
+                           .extension = machine::IndexExtension::ZeroExtend32 } });
+    emit(assembler, Mnemonic::AddX, { reg(SecondValue), reg(SecondValue), reg(Scratch) });
+    emit(assembler, Mnemonic::Br, { reg(SecondValue) });
+    assembler.bind(table);
+    // count + 1 entries: the targets, then the fallback (the clamp's entry), each its block's offset from the
+    // table.
+    auto const blockOf = [](MachineOperand const& target) {
+        return std::get<machine::LabelOperand>(target).block;
+    };
+    for (auto const& target: targets.subspan(1))
+        assembler.tableEntryTo(blockOf(target), table);
+    assembler.tableEntryTo(blockOf(targets[0]), table);
+}
+
+void FunctionLowering::callDispatched(IAssembler& assembler, uint32_t instruction)
+{
+    // x9 holds the row and x10 the function address (the instruction's fixed operands); x16 the code.
+    auto const host = assembler.label();
+    auto const resume = assembler.label();
+    auto const row = generalOf(DispatchRowRegister);
+    emit(assembler, Mnemonic::LdrX, { reg(Scratch), at(row, layoutOf(FunctionDispatchField::Code).offset) });
+    branch(assembler, Mnemonic::CbzX, { reg(Scratch), label() }, host);
+    emit(assembler,
+         Mnemonic::LdrX,
+         { reg(InstanceContextRegister), at(row, layoutOf(FunctionDispatchField::Context).offset) });
+    emit(assembler, Mnemonic::Blr, { reg(Scratch) });
+    assembler.bind(resume);
+    _deferred.push_back(OutOfLinePath {
+        .kind = OutOfLinePath::Kind::HostCall, .label = host, .resume = resume, .instruction = instruction });
+}
+
+void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& path)
+{
+    // Every register but the pinned ones and those the internal convention preserves is free here: the call
+    // declared them clobbered. x11 holds the scratch's address, x12 a value read from the stack (v16 a
+    // float's), x13 and x14 a Ref's temporaries, x10 the function address throughout.
+    auto const operands = _function->operands(path.instruction);
+    auto const trailing = operands.subspan(pseudoRows::DispatchedLayout.size());
+    Require(!trailing.empty());
+    auto const parameterCount = static_cast<std::size_t>(immediateOf(trailing[0]));
+    auto parameters = std::pmr::vector<Type> { _memory };
+    auto results = std::pmr::vector<Type> { _memory };
+    for (auto const [index, operand]: core::views::enumerate(trailing.subspan(1)))
+        (static_cast<std::size_t>(index) < parameterCount ? parameters : results)
+            .push_back(static_cast<Type>(immediateOf(operand)));
+    auto const assignment = machine::assignCall(pseudoRows::Internal, parameters, results, *_memory);
+    auto const hidden = assignment.arguments.locations.size() - parameters.size();
+    auto const resultArea = static_cast<int64_t>(assignment.arguments.memoryBytes);
+    constexpr auto Cells = GeneralRegister::X11;
+    constexpr auto Value = GeneralRegister::X12;
+    constexpr auto First = GeneralRegister::X13;
+    constexpr auto Second = GeneralRegister::X14;
+    auto const floatValue = physical(FloatRegister::V16);
+    auto const scratchOf = [&](Type type) {
+        return machine::registerClassOf(type) == RegisterClass::Float ? floatValue : physical(Value);
+    };
+    assembler.bind(path.label);
+    emit(assembler, Mnemonic::LdrX, { reg(Cells), stateAt(ExecutionStateField::HostScratch) });
+    auto arguments = CellCursor { Cells };
+    for (auto const [index, type]: core::views::enumerate(parameters))
+    {
+        auto const cell = arguments.displacementOf(assembler, static_cast<std::size_t>(index));
+        auto const& location = assignment.arguments.locations[hidden + static_cast<std::size_t>(index)];
+        auto const* inRegister = std::get_if<PhysicalRegister>(&location);
+        auto const source = inRegister != nullptr ? *inRegister : scratchOf(type);
+        if (inRegister == nullptr)
+            transferSlot(assembler,
+                         source,
+                         static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes),
+                         SaveTransfer::Restore);
+        if (type == Type::Ref)
+        {
+            refWordToCell(assembler, generalOf(source), Cells, cell, First, Second);
+            continue;
+        }
+        // Every other value is its bits in word 0, zero-extended, and 0 in word 1.
+        emit(assembler,
+             Mnemonic::StpX,
+             { reg(GeneralRegister::Zero), reg(GeneralRegister::Zero), at(Cells, cell) });
+        emit(assembler, valueFormOf(type).store, { operandOf(source), at(Cells, cell) });
+    }
+    callStubWith(
+        assembler, RuntimeStub::CallHost, generalOf(DispatchAddressRegister), pendingExit(assembler));
+    emit(assembler, Mnemonic::LdrX, { reg(Cells), stateAt(ExecutionStateField::HostScratch) });
+    auto resultCells = CellCursor { Cells };
+    for (auto const [index, location]: core::views::enumerate(assignment.results.locations))
+    {
+        auto const type = results[static_cast<std::size_t>(index)];
+        auto const cell = resultCells.displacementOf(assembler, static_cast<std::size_t>(index));
+        auto const* inRegister = std::get_if<PhysicalRegister>(&location);
+        auto const target = inRegister != nullptr ? *inRegister : scratchOf(type);
+        if (type == Type::Ref)
+            refWordFromCell(assembler, generalOf(target), Cells, cell, First);
+        else
+            emit(assembler, valueFormOf(type).load, { operandOf(target), at(Cells, cell) });
+        if (inRegister == nullptr)
+            transferSlot(assembler,
+                         target,
+                         resultArea + static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes),
+                         SaveTransfer::Save);
+    }
+    branch(assembler, Mnemonic::B, { label() }, path.resume);
+}
+
+void FunctionLowering::loadIncoming(IAssembler& assembler,
+                                    std::span<MachineOperand const> operands,
+                                    Pseudo pseudo)
+{
+    // The caller's stack arguments lie above this frame: [sp, #totalBytes + offset], through x16 past the
+    // scaled reach.
+    auto const offset = _frame->totalBytes + static_cast<uint64_t>(immediateOf(operands[1]));
+    Require(offset <= UINT32_MAX); // a frame within the frame rule
+    auto const registerClass =
+        pseudo == Pseudo::LoadIncomingFloat ? RegisterClass::Float : RegisterClass::General;
+    expandMove(assembler,
+               machine::Move { .from = machine::Location::slot(registerClass, static_cast<uint32_t>(offset)),
+                               .to = machine::Location::of(physicalOf(operands[0])) });
+}
+
+void FunctionLowering::expand(IAssembler& assembler,
+                              uint32_t instruction,
+                              Pseudo pseudo,
+                              std::span<MachineOperand const> operands)
+{
+    switch (pseudo)
+    {
+        // uncovered-begin(frame-free-pseudo)
+        case Pseudo::MoveConstant:
+        case Pseudo::AllocateStack:
+            Require(false); // emitBody() expands the frame-free ones
+            return;
+            // uncovered-end(frame-free-pseudo)
+        case Pseudo::Entry: return; // the prologue ran it before the frame
+        case Pseudo::LoadIncomingGeneral:
+        case Pseudo::LoadIncomingFloat: loadIncoming(assembler, operands, pseudo); return;
+        case Pseudo::Poll: poll(assembler, instruction, physicalOf(operands[0])); return;
+        // uncovered-begin(stored-poll-only-at-entry)
+        case Pseudo::PollStored: poll(assembler, instruction, std::nullopt); return;
+        // uncovered-end(stored-poll-only-at-entry)
+        case Pseudo::TrapIf:
+            branch(assembler,
+                   Mnemonic::BCond,
+                   { operands[0], label() },
+                   trapSiteOf(assembler,
+                              static_cast<TrapCode>(immediateOf(operands[1])),
+                              trapCountdownOf(operands, 2)));
+            return;
+        case Pseudo::TrapIfSubject: {
+            auto const site = assembler.label();
+            _deferred.push_back(OutOfLinePath { .kind = OutOfLinePath::Kind::TrapSubject,
+                                                .label = site,
+                                                .instruction = instruction,
+                                                .code = static_cast<TrapCode>(immediateOf(operands[1])),
+                                                .reg = physicalOf(operands[2]),
+                                                .countdown = trapCountdownOf(operands, 3) });
+            branch(assembler, Mnemonic::BCond, { operands[0], label() }, site);
+        }
+            return;
+        case Pseudo::TrapIfPending:
+            // The status is a uint32_t: its whole W register, never a narrower view.
+            branch(assembler, Mnemonic::CbnzW, { operands[0], label() }, pendingExit(assembler));
+            return;
+        case Pseudo::TrapIfZero: {
+            // The register's own width: an I32's upper word is zero, but its cbz is cbz w all the same.
+            auto const width = static_cast<OperandWidth>(immediateOf(operands[2]));
+            branch(assembler,
+                   width == OperandWidth::W32 ? Mnemonic::CbzW : Mnemonic::CbzX,
+                   { operands[0], label() },
+                   trapSiteOf(assembler,
+                              static_cast<TrapCode>(immediateOf(operands[1])),
+                              trapCountdownOf(operands, 3)));
+        }
+            return;
+        case Pseudo::Trap:
+            branch(assembler,
+                   Mnemonic::B,
+                   { label() },
+                   trapSiteOf(assembler,
+                              static_cast<TrapCode>(immediateOf(operands[0])),
+                              trapCountdownOf(operands, 1)));
+            return;
+        case Pseudo::Switch: switchTable(assembler, operands); return;
+        case Pseudo::Return: leaveFrame(assembler); return;
+        case Pseudo::CallDirect: {
+            auto const codeIndex = static_cast<std::size_t>(immediateOf(operands[0]));
+            Require(codeIndex < _labels->functions.size());
+            branch(assembler, Mnemonic::Bl, { label() }, localOf(_labels->functions[codeIndex]));
+        }
+            return;
+        case Pseudo::CallDispatched: callDispatched(assembler, instruction); return;
+        case Pseudo::CallStub:
+            emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::Stubs) });
+            emit(assembler,
+                 Mnemonic::LdrX,
+                 { reg(Scratch),
+                   at(Scratch, immediateOf(operands[0]) * static_cast<int64_t>(sizeof(void const*))) });
+            emit(assembler, Mnemonic::Blr, { reg(Scratch) });
+            return;
+        case Pseudo::RestoreInstanceContext:
+            emit(assembler,
+                 Mnemonic::OrrX,
+                 { reg(InstanceContextRegister), reg(GeneralRegister::Zero), operands[0] });
+            return;
+    }
+}
+
+void FunctionLowering::finish(IAssembler& assembler)
+{
+    // Deferred paths may defer no further path, but may name a trap site or the pending exit: both after.
+    for (auto const index: std::views::iota(std::size_t { 0 }, _deferred.size()))
+    {
+        auto const path = _deferred[index];
+        switch (path.kind)
+        {
+            case OutOfLinePath::Kind::TrapSubject:
+                assembler.bind(path.label);
+                trapSite(assembler, path.code, path.reg, path.countdown);
+                break;
+            case OutOfLinePath::Kind::PollSlow: pollSlowPath(assembler, path); break;
+            case OutOfLinePath::Kind::EntryPoll: break; // last, in a range of its own
+            case OutOfLinePath::Kind::HostCall: hostCallPath(assembler, path); break;
+        }
+    }
+    for (auto const index: std::views::iota(std::size_t { 0 }, _trapSites.size()))
+    {
+        auto const site = _trapSites[index];
+        assembler.bind(site.label);
+        trapSite(assembler, site.code, std::nullopt, site.countdown);
+    }
+    auto const entryPoll = std::ranges::find(_deferred, OutOfLinePath::Kind::EntryPoll, &OutOfLinePath::kind);
+    if (entryPoll != _deferred.end())
+        std::ignore = pendingExit(assembler); // the slow path leaves through it, emitted before it
+    if (_pendingExit)
+    {
+        assembler.bind(*_pendingExit);
+        branch(assembler, Mnemonic::B, { label() }, localOf(_labels->trapExit));
+    }
+    if (entryPoll == _deferred.end())
+        return;
+    // The FunctionEntry poll's slow path runs before the function's frame is built, under a frame record of
+    // its own, which only its own description can say (the function's would restore registers not yet
+    // saved). Last, so that the function's range ends where it starts; left open, so that whatever follows
+    // before the next frame lies in a range too. It signs nothing itself: the lr it saves is the one the
+    // function's entry signed, and no OS row that signs registers a table (OsHardeningTable).
+    assembler.recordFrame(ReturnAddressSigning::None);
+    entrySlowPath(assembler, *entryPoll);
+}
+
+BodyExtent emitFunction(machine::MachineFunction const& function,
+                        machine::BlockOrder const& order,
+                        BranchLayout const& layout,
+                        IAssembler& assembler,
+                        std::pmr::memory_resource& memory,
+                        FunctionLowering& lowering)
+{
+    return emitFunctionWith(
+        function, order, layout.forms, layout.farForms, assembler, nullptr, memory, &lowering);
+}
+
+} // namespace isoline::compiler::arm64

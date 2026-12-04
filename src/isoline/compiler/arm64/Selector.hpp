@@ -1,0 +1,475 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+// arm64 instruction selection, driven by one table: Selection.def's rows, each {name, root operation,
+// pattern, requires, cost, emitter}, grouped by root operation in Operation order and tried in table order
+// (P5 Decision "Instruction selection: table-driven maximal munch", P6 Decision "Instruction selection"). A
+// row applies when the target has every CPU feature it requires and its pattern matches the instruction's
+// operands; its emitter is data: an EmitterKind and the forms, condition and parameter it is given,
+// interpreted by the selector, so that rows of one shape (every three-register operation, every comparison)
+// share one emitter. Every operation with rows has a baseline row (no feature, pattern Any) last among them,
+// which every other row falls back to.
+//
+// The table was built task by task (P6 Task 8 ruling, Tasks 8 to 11), through a table of the operations
+// still pending; Task 11 emptied it, and every operation now has its rows (isSelectionTableComplete()).
+//
+// Selection walks each block bottom-up to decide what each instruction folds: a single-use comparison into
+// its branch or select; a single-use shift by a constant into its user's shifted-register operand; a
+// single-use multiply into its user's madd or msub; a constant into an immediate. Every folded instruction is
+// Pure, so it moves to its user unchanged in meaning (P5 Decision "Effects are a column"). A load or store
+// addresses an unclamped checkMemory of offset 0 itself ([base, index], RegisterOffsetAccess): the check is
+// still emitted where it stands, with its trap, and only the address moves. It then emits each block
+// top-down, in reverse postorder so that every value is defined before it is read, splitting critical edges
+// as it goes (R6): no block is added after selection. Constants are synthesized (synthesizeConstant(),
+// Pseudo::MoveConstant), and a constant shift amount is masked to its width before it folds, as Wasm masks
+// it.
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <limits>
+#include <ranges>
+#include <span>
+#include <string_view>
+#include <type_traits>
+
+#include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/arm64/DivisionOverflow.hpp>
+#include <isoline/compiler/arm64/Encoder.hpp>
+#include <isoline/compiler/arm64/Instructions.hpp>
+#include <isoline/compiler/intermediate/Function.hpp>
+#include <isoline/compiler/intermediate/Operation.hpp>
+#include <isoline/compiler/machine/CallingConvention.hpp>
+#include <isoline/compiler/machine/MachineFunction.hpp>
+#include <isoline/compiler/machine/Target.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
+
+namespace isoline::compiler::arm64
+{
+
+/// What a row asks of its root instruction's operands beyond their types: the Pattern column.
+enum class Pattern : uint8_t
+{
+    Any,                    ///< Nothing: every operand in a register.
+    RhsArithmeticImmediate, ///< The second operand a constant add/sub takes: imm12, imm12 << 12, or negated.
+    RhsLogicalImmediate,    ///< The second operand a constant a logical instruction's bit mask encodes.
+    RhsShiftImmediate,      ///< The second operand a constant shift amount, masked to the width.
+    RhsNonZeroConstant,     ///< The second operand a nonzero constant: a divisor that cannot trap.
+    RhsShiftedRegister,     ///< An operand a single-use shift by a constant, in the block: the second, or the
+                            ///< first of a commuting root; a rotate only into and, or and xor
+                            ///< (ShiftedRegisterRootTable).
+    MultiplyAccumulate,     ///< An operand a single-use integer mul, in the block: madd or msub.
+    BitTestIntoBranch,      ///< A branch on a single-bit and, or its comparison with zero: tbz or tbnz.
+    ZeroTestIntoBranch,     ///< A branch on an integer eq or ne with zero, or an eqz: cbz or cbnz.
+    CompareIntoBranch,      ///< A branch on an integer comparison of one use, in the block: cmp and b.cond.
+    FloatCompareIntoBranch, ///< A branch on a float comparison of one use, in the block: fcmp and b.cond.
+    CompareIntoSelect,      ///< A select on a comparison of one use, in the block: cmp or fcmp, and csel.
+    /// The function's entry: the FunctionEntry poll first in the entry block, or the frame's charge first or
+    /// right after it, which the prologue runs (Pseudo::Entry).
+    FunctionEntry,
+    /// A load's or store's address a checkMemory of offset 0 and one use, in the block, leaves to it under
+    /// SpectreGuard::Disabled: [base, index], uxtw for a 32-bit memory.
+    RegisterOffsetAccess,
+    /// A load's or store's address a guard-page guard (checkMemoryIndex, clampAddress, unguardedAddress)
+    /// gives it: register-offset, unscaled or scaled by its offset.
+    GuardPageAccess,
+};
+
+/// The last Pattern enumerator.
+inline constexpr auto LastPattern = Pattern::GuardPageAccess;
+
+/// What interprets a row: the shape of the code it emits.
+enum class EmitterKind : uint8_t
+{
+    Nothing,             ///< Emits nothing: a removed instruction.
+    Constant,            ///< An integer constant: MoveConstant, synthesized at its width.
+    FloatConstant,       ///< A float constant of its type: floatConstant(), by FloatFormTable's forms.
+    CompareZero,         ///< subs of the operand and #0 (form), then cset of condition: eqz.
+    CompareImmediate,    ///< subs of an immediate (form), or adds of its negation (alternate); cset.
+    Compare,             ///< subs of two registers (form), then cset of condition.
+    FloatCompare,        ///< fcmp (form), then cset of condition.
+    Unary,               ///< One instruction of a Def and a Use (form): clz, Cssc's ctz and cnt.
+    UnaryPair,           ///< Two of them through a temporary: form, then alternate (rbit, clz).
+    PopulationCount,     ///< fmov into a vector (form), cnt v.8b, addv b, fmov back.
+    Binary,              ///< Three registers: form.
+    ArithmeticImmediate, ///< A register and an immediate: form, or alternate for the negated value.
+    LogicalImmediate,    ///< A register and a bit mask: form.
+    ShiftedRegister,     ///< A register and the folded shift's operand, shifted: form.
+    MultiplyAccumulate,  ///< The folded mul's operands and the other operand: form (madd, msub).
+    Multiply,            ///< madd (form) with the zero register as its addend.
+    ShiftImmediate,      ///< A bitfield move (form) by the masked amount, in the parameter's direction.
+    RotateLeft,          ///< The amount negated, then a rotate right (form).
+    RotateImmediate,     ///< extr (form) of the operand with itself: a rotate by the masked amount, in the
+                         ///< parameter's direction (rotl by k is ror by (width − k) mod width).
+    Move,                ///< orr (form) from the zero register: a W-register copy that clears the upper word.
+    Extend,              ///< A bitfield move (form) of bits 0 … parameter.
+    Divide,    ///< A zero divisor trapped (cbz), the parameter's overflow check, the division (form).
+    Remainder, ///< A zero divisor trapped, the division (form), the remainder by msub (alternate).
+    /// A 32-bit unsigned division by a nonzero constant as its plan multiplies
+    /// (machine/ConstantDivision.hpp): divideUnsignedByConstant(), the parameter a DivisionResult.
+    DivideByConstant,
+    TruncateChecked,  ///< NaN and the root's bounds trapped, then the truncating conversion (form).
+    CopySign,         ///< The magnitude's and the sign's bits through General registers: copySign().
+    CanonicalizeNan,  ///< A NaN replaced by the canonical NaN of its width: canonicalizeNan().
+    Select,           ///< A comparison of the condition with #0, then a conditional select by type.
+    CompareSelect,    ///< The folded comparison's flags, then a conditional select by type.
+    LoadContext,      ///< A context value: the step countdown, memory 0's base or bound.
+    StoreContext,     ///< The step countdown stored.
+    TrapCountdown,    ///< The step countdown stored for the block's trap sites after it: on arm64, before
+                      ///< them, as StoreContext does, rather than on each one's trap path as x86-64 does.
+    Poll,             ///< Pseudo::Poll on the countdown's copy, which it defines.
+    PollStored,       ///< Pseudo::PollStored.
+    EntryPoll,        ///< The FunctionEntry poll, run by the prologue: Pseudo::Entry's.
+    EnterFrame,       ///< The call depth, then the stack values, each trapping CallStackExhausted.
+    EntryCharge,      ///< The frame's charge, run by the prologue: Pseudo::Entry's.
+    LeaveFrame,       ///< The depth and the stack values given back.
+    Call,             ///< A direct call (Pseudo::CallDirect).
+    CallImport,       ///< A call of an import through its dispatch row (Pseudo::CallDispatched).
+    CallStub,         ///< A runtime stub under the host convention (Pseudo::CallStub), its status tested.
+    TrapIf,           ///< A comparison of the condition with #0, then Pseudo::TrapIf on ne.
+    TrapIfSubject,    ///< The same, its site storing the subject (Pseudo::TrapIfSubject).
+    CheckMemory,      ///< checkMemory32() or checkMemory64(), by the index's type.
+    GuardAddress,     ///< guardAddress().
+    InBoundsAddress,  ///< inBoundsAddress().
+    GuardPageAddress, ///< The guard-page addresses: never emitted, the target row withholding them.
+    Load,             ///< A load of LoadFormTable's form, addressed as the parameter (an AccessAddress) says.
+    Store,            ///< A store of StoreFormTable's form, addressed as the parameter says.
+    MemoryBase,       ///< A memory's base through the instance's views.
+    MemoryBound,      ///< A memory's size in bytes through the instance's views.
+    CheckTable,       ///< checkTable() on the table's view.
+    LoadTableElement, ///< loadRef().
+    StoreTableElement, ///< storeRef().
+    TableSize,         ///< A table's size through its view.
+    CheckDispatch,     ///< checkDispatch() on the store's dispatch view.
+    LoadDispatchType,  ///< A dispatch row's TypeId.
+    TypeId,            ///< A module type's TypeId.
+    RefNull,           ///< A null Ref's word.
+    RefFunc,           ///< A function's Ref word, from its address.
+    RefIsNull,         ///< Whether a Ref's kind is Null: tst of its kind byte, cset eq.
+    LoadGlobal,        ///< A global's cell read.
+    StoreGlobal,       ///< A global's cell written.
+    CallIndirect,      ///< A call through checkDispatch's row (Pseudo::CallDispatched).
+    // The control group, which starts here, branches; every kind before it computes a value.
+    Jump,           ///< b (form), its arguments the edge's.
+    Branch,         ///< cbnz (form) of the condition to the first target, b to the second.
+    BitTestBranch,  ///< tbnz or tbz of the folded bit, b to the second target.
+    ZeroTestBranch, ///< cbz or cbnz of the folded comparison's operand, b to the second target.
+    CompareBranch,  ///< The folded comparison's flags, b.cond to the first target, b to the second.
+    Switch,         ///< Pseudo::Switch: the clamped index through a jump table of count + 1 entries.
+    Return,         ///< The results to their registers or the result area, then Pseudo::Return.
+    Trap,           ///< Pseudo::Trap of its code.
+};
+
+/// The direction a ShiftImmediate or RotateImmediate row shifts in: its parameter.
+enum class ShiftDirection : uint8_t
+{
+    Left,  ///< lsl (the bitfield move's ubfiz form), or rotl.
+    Right, ///< lsr or asr (the bitfield move's ubfx or sbfx form), or rotr.
+};
+
+/// How a Load or Store row addresses memory: its parameter.
+enum class AccessAddress : uint8_t
+{
+    Unscaled,       ///< [pointer, #−bias]: ldur, stur.
+    RegisterOffset, ///< [base, index]: the address an unclamped checkMemory of offset 0 left to it.
+    /// A guard-page address's (IndexedAddress): the form its offset takes (indexedAccess()), which no row
+    /// can know, since a guard-page address is no value of the IR but the guard's address, its offset the
+    /// guard's.
+    GuardPage,
+};
+
+/// The Emitter column: what interprets a row, and the data it is given.
+struct Emission
+{
+    EmitterKind kind = EmitterKind::Nothing; ///< The emitter.
+    Mnemonic form = Mnemonic::Brk;           ///< Its main instruction form.
+    Mnemonic alternate = Mnemonic::Brk;      ///< A second form: the negated immediate's, the second step's.
+    ConditionCode condition = ConditionCode::Equal; ///< A comparison's condition: when its result is 1.
+    uint8_t parameter = 0; ///< A ShiftDirection, an extension's top bit, a DivisionOverflow, a
+                           ///< DivisionResult or an AccessAddress.
+
+    /// Whether both emit alike.
+    [[nodiscard]] constexpr bool operator==(Emission const&) const noexcept = default;
+};
+
+/// The spelling of Selection.def's Emitter column.
+namespace emitters
+{
+    using enum Mnemonic;
+
+    /// Nothing at all.
+    constexpr Emission nothing() noexcept
+    {
+        return Emission { .kind = EmitterKind::Nothing };
+    }
+
+    /// An emitter of @p kind with nothing but its kind.
+    constexpr Emission special(EmitterKind kind) noexcept
+    {
+        return Emission { .kind = kind };
+    }
+
+    /// An emitter of @p kind with the form @p form.
+    constexpr Emission of(EmitterKind kind, Mnemonic form) noexcept
+    {
+        return Emission { .kind = kind, .form = form };
+    }
+
+    /// An emitter of @p kind with the forms @p form and @p alternate.
+    constexpr Emission pair(EmitterKind kind, Mnemonic form, Mnemonic alternate) noexcept
+    {
+        return Emission { .kind = kind, .form = form, .alternate = alternate };
+    }
+
+    /// An emitter of comparison @p kind of @p form (and @p alternate for a negated immediate) whose result is
+    /// 1 on @p condition.
+    constexpr Emission compare(EmitterKind kind,
+                               Mnemonic form,
+                               Mnemonic alternate,
+                               ConditionCode condition) noexcept
+    {
+        return Emission { .kind = kind, .form = form, .alternate = alternate, .condition = condition };
+    }
+
+    /// A ShiftImmediate of bitfield move @p form, shifting in @p direction.
+    constexpr Emission shiftImmediate(Mnemonic form, ShiftDirection direction) noexcept
+    {
+        return Emission { .kind = EmitterKind::ShiftImmediate,
+                          .form = form,
+                          .parameter = static_cast<uint8_t>(direction) };
+    }
+
+    /// A RotateImmediate of extract @p form, rotating in @p direction.
+    constexpr Emission rotateImmediate(Mnemonic form, ShiftDirection direction) noexcept
+    {
+        return Emission { .kind = EmitterKind::RotateImmediate,
+                          .form = form,
+                          .parameter = static_cast<uint8_t>(direction) };
+    }
+
+    /// An Extend of bitfield move @p form, of bits 0 … @p topBit.
+    constexpr Emission extend(Mnemonic form, uint8_t topBit) noexcept
+    {
+        return Emission { .kind = EmitterKind::Extend, .form = form, .parameter = topBit };
+    }
+
+    /// A Divide by @p form (sdiv or udiv), checking @p overflow.
+    constexpr Emission divide(Mnemonic form, DivisionOverflow overflow) noexcept
+    {
+        return Emission { .kind = EmitterKind::Divide,
+                          .form = form,
+                          .parameter = static_cast<uint8_t>(overflow) };
+    }
+
+    /// A DivideByConstant computing @p result.
+    constexpr Emission divideByConstant(DivisionResult result) noexcept
+    {
+        return Emission { .kind = EmitterKind::DivideByConstant, .parameter = static_cast<uint8_t>(result) };
+    }
+
+    /// A memory access of @p kind (Load or Store), addressed as @p address says.
+    constexpr Emission access(EmitterKind kind, AccessAddress address) noexcept
+    {
+        return Emission { .kind = kind, .parameter = static_cast<uint8_t>(address) };
+    }
+} // namespace emitters
+
+/// The Requires column's spelling: the CPU features a row needs, Baseline for none.
+namespace requirements
+{
+    inline constexpr auto Baseline = machine::CpuFeatures {};                             ///< Every arm64.
+    inline constexpr auto Cssc = machine::CpuFeatures {}.with(machine::CpuFeature::Cssc); ///< FEAT_CSSC.
+} // namespace requirements
+
+/// How many rows Selection.def has, counted before SelectionRowId so that its underlying type can follow the
+/// row count: one byte per row (a + 1 expansion would be a macro replacement list clang-tidy refuses).
+inline constexpr auto SelectionDefinitionRows = std::to_array<bool>({
+#define ISOLINE_ARM64_SELECTION(name, root, pattern, requirement, cost, emitter) true,
+#include <isoline/compiler/arm64/Selection.def>
+#undef ISOLINE_ARM64_SELECTION
+                                                                    })
+                                                    .size();
+
+/// The smallest unsigned type with a value for each of @p Rows rows: a byte up to 256, else 16 bits.
+template <std::size_t Rows>
+using SmallestRowIndex = std::conditional_t<(Rows <= 256), uint8_t, uint16_t>;
+
+static_assert(std::is_same_v<SmallestRowIndex<256>, uint8_t>
+                  && std::is_same_v<SmallestRowIndex<257>, uint16_t>,
+              "a byte numbers 256 rows, and the 257th widens the index");
+static_assert(SelectionDefinitionRows <= 65'536, "SmallestRowIndex numbers at most 65'536 rows");
+
+/// A row of the selection table: one enumerator per row of Selection.def, in its order. Its type is the
+/// smallest that numbers every row (SmallestRowIndex), so it widens by itself at the 257th row, and
+/// clang-tidy's performance-enum-size, which refuses a type wider than the enumerators need, holds at every
+/// row count.
+enum class SelectionRowId : SmallestRowIndex<SelectionDefinitionRows>
+{
+#define ISOLINE_ARM64_SELECTION(name, root, pattern, requirement, cost, emitter) name,
+#include <isoline/compiler/arm64/Selection.def>
+#undef ISOLINE_ARM64_SELECTION
+};
+
+/// One row of the selection table.
+struct SelectionRow
+{
+    SelectionRowId row;               ///< The row; equal to its index.
+    std::string_view name;            ///< Its name.
+    intermediate::Operation root;     ///< The operation it selects.
+    Pattern pattern;                  ///< What it asks of the operands.
+    machine::CpuFeatures requirement; ///< The CPU features it needs; none for every arm64.
+    uint8_t cost;                     ///< The instructions it emits, about: the statistics'.
+    Emission emitter;                 ///< What emits it.
+};
+
+/// Every selection row, in Selection.def's order.
+inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
+#define ISOLINE_ARM64_SELECTION(rowName, rowRoot, rowPattern, rowRequires, rowCost, rowEmitter) \
+    SelectionRow { .row = SelectionRowId::rowName,                                              \
+                   .name = #rowName,                                                            \
+                   .root = intermediate::Operation::rowRoot,                                    \
+                   .pattern = Pattern::rowPattern,                                              \
+                   .requirement = requirements::rowRequires,                                    \
+                   .cost = (rowCost),                                                           \
+                   .emitter = [] {                                                              \
+                       using namespace emitters;                                                \
+                       using enum EmitterKind;                                                  \
+                       using enum ConditionCode;                                                \
+                       using enum ShiftDirection;                                               \
+                       using enum DivisionOverflow;                                             \
+                       return rowEmitter;                                                       \
+                   }() },
+#include <isoline/compiler/arm64/Selection.def>
+#undef ISOLINE_ARM64_SELECTION
+});
+
+/// How many selection rows there are.
+inline constexpr auto SelectionRowCount = SelectionTable.size();
+
+/// The last SelectionRowId enumerator, as SelectionTable counts them. C++23 cannot tell it from the enum's
+/// last enumerator, as both come from Selection.def; a reflection check compares the two.
+inline constexpr auto LastSelectionRowId = static_cast<SelectionRowId>(SelectionRowCount - 1);
+
+static_assert(SelectionRowCount == SelectionDefinitionRows
+                  && SelectionRowCount - 1
+                         <= std::numeric_limits<std::underlying_type_t<SelectionRowId>>::max(),
+              "every row has a SelectionRowId");
+
+/// Where an operation's rows lie in SelectionTable: [begin, end).
+struct RowRange
+{
+    uint16_t begin = 0; ///< Its first row.
+    uint16_t end = 0;   ///< One past its last.
+};
+
+/// Per Operation, its rows in a table of SelectionTable's shape.
+using RowRanges = std::array<RowRange, intermediate::OperationCount>;
+
+/// Per Operation, the rows of @p table whose root it is: [the first, one past the last); an empty range for
+/// an operation without rows. The one grouping of a table by operation, which the selector and the tests run.
+/// @param table The rows, grouped by root operation.
+/// @return The ranges.
+[[nodiscard]] constexpr RowRanges rowsByOperation(std::span<SelectionRow const> table) noexcept
+{
+    auto ranges = RowRanges {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, table.size()))
+    {
+        auto& range = ranges[static_cast<std::size_t>(table[index].root)];
+        if (range.begin == range.end)
+            range.begin = static_cast<uint16_t>(index);
+        range.end = static_cast<uint16_t>(index + 1);
+    }
+    return ranges;
+}
+
+/// Per Operation, its rows in SelectionTable.
+inline constexpr auto RowsByOperation = rowsByOperation(SelectionTable);
+
+/// Whether @p table is in order and complete: one row per enumerator at its index; rows grouped by root
+/// operation in Operation order; every operation with rows, its last row its baseline (needing no feature,
+/// matching Any).
+/// @param table The rows; SelectionTable by default.
+/// @param ranges Per operation, its rows in @p table; RowsByOperation by default.
+[[nodiscard]] constexpr bool isSelectionTableComplete(
+    std::span<SelectionRow const> table = SelectionTable,
+    std::span<RowRange const> ranges = RowsByOperation) noexcept
+{
+    auto index = std::size_t { 0 };
+    auto previous = std::size_t { 0 };
+    for (auto const& row: table)
+    {
+        auto const root = static_cast<std::size_t>(row.root);
+        if (static_cast<std::size_t>(row.row) != index++ || root < previous)
+            return false;
+        previous = root;
+    }
+    for (auto const& range: ranges)
+    {
+        if (range.begin == range.end)
+            return false;
+        auto const& baseline = table[range.end - 1];
+        if (baseline.requirement != machine::CpuFeatures {} || baseline.pattern != Pattern::Any)
+            return false;
+    }
+    return true;
+}
+
+static_assert(
+    isSelectionTableComplete(),
+    "SelectionTable must hold its rows in Operation order, every operation with its baseline row last");
+
+/// How often each row was selected, by one selector.
+struct SelectionStatistics
+{
+    std::array<uint64_t, SelectionRowCount> hits {}; ///< Per row, its selections.
+
+    /// How often @p row was selected.
+    [[nodiscard]] uint64_t hitsOf(SelectionRowId row) const noexcept
+    {
+        return hits[static_cast<std::size_t>(row)];
+    }
+};
+
+/// The instruction selector for one target description: selects functions one at a time, counting the rows it
+/// selects. Configured at construction; not shared between threads (its statistics are its own).
+class Selector
+{
+  public:
+    /// A selector generating code for @p features, passing arguments under @p internal, by @p table's rows.
+    /// @param features The CPU features rows may require.
+    /// @param internal The internal convention, which the function's arguments arrive under.
+    /// @param table The rows: SelectionTable, or a table of its shape a test owns. Referenced, so it must
+    ///              outlive the selector.
+    Selector(machine::CpuFeatures features,
+             machine::ConventionRow const& internal,
+             std::span<SelectionRow const> table) noexcept:
+        _features { features }, _internal { &internal }, _table { table }, _ranges { rowsByOperation(table) }
+    {
+    }
+
+    /// Selects @p function.
+    /// @param function A verified, optimized function.
+    /// @param context The compile's context: its configuration, the module, the cancellation and the arena.
+    /// @return The machine function, its critical edges split; or Cancelled.
+    [[nodiscard]] std::expected<machine::MachineFunction, CompileError> select(
+        intermediate::Function const& function, machine::SelectionContext const& context);
+
+    /// The rows selected so far.
+    [[nodiscard]] SelectionStatistics const& statistics() const noexcept { return _statistics; }
+
+  private:
+    machine::CpuFeatures _features;
+    machine::ConventionRow const* _internal;
+    std::span<SelectionRow const> _table;
+    RowRanges _ranges; ///< Per operation, its rows in _table.
+    SelectionStatistics _statistics {};
+};
+
+/// The name of @p row.
+[[nodiscard]] constexpr std::string_view nameOf(SelectionRowId row) noexcept
+{
+    return SelectionTable[static_cast<std::size_t>(row)].name;
+}
+
+} // namespace isoline::compiler::arm64

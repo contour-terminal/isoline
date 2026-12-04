@@ -7,7 +7,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <functional>
+#include <iostream>
 #include <limits>
 #include <optional>
 #include <ranges>
@@ -272,6 +274,9 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
     INFO("the deepest stub took " << deepest << " bytes, " << CalibrationLevels << " levels " << calibrated
                                   << " (" << result << ")");
     CHECK(calibrated >= std::size_t { CalibrationLevels } * CalibrationBytesPerLevel);
+    // The measurement, against the budget, for the reports (F7).
+    std::cout << std::format(
+        "stub stack: the deepest stub took {} bytes, against the budget {}\n", deepest, Budget);
     // Every stub but CallHost, the one a host function's own stack follows.
     for (auto const& row: isoline::execution::RuntimeStubTable)
         CHECK((row.stub == RuntimeStub::CallHost || std::ranges::contains(measured, row.stub)));
@@ -316,7 +321,7 @@ TEST_CASE("StackBounds.unknownBoundsRefuseTheEntry")
     SECTION("at an entry: refused before any poll, with a reason of its own")
     {
         if (!hostRunsCompiledCode())
-            SKIP("the code is x86-64's");
+            SKIP("the compiled engine runs no code on this host");
         auto const unknown = UnknownStack { 1 };
         auto created =
             CompiledInstance::create(moduleOf("(module (func))"),

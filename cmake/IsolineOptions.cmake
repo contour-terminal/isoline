@@ -81,8 +81,8 @@ if(ISOLINE_SANITIZE STREQUAL "address")
     set(ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT "ASAN_OPTIONS=string_append::allow_user_segv_handler=1")
 endif()
 
-# Intel CET is x86-64's: the flags below apply to a build for it alone. The checks are src/isoline's, cached,
-# so the platform row there reads the same answers.
+# The architecture decides the control-flow marking and whether shadow stacks are Intel CET's. The checks are
+# src/isoline's, cached, so the platform row there reads the same answers.
 include(CheckCXXSymbolExists)
 include(CheckCCompilerFlag)
 include(CheckCXXCompilerFlag)
@@ -94,51 +94,78 @@ if((ISOLINE_TARGET_X86_64_GNU OR ISOLINE_TARGET_X86_64_MSVC) AND NOT ISOLINE_TAR
     set(isolineTargetsX64 ON)
 endif()
 
-# CET marking, by default on Linux x86-64 wherever the compiler takes -fcf-protection=full: every object
-# Isoline builds (dependencies built from source too, so the C API's shared library links marked throughout)
-# carries IBT and SHSTK in its .note.gnu.property, so that a consumer's binary built for CET stays marked
-# when it links the installed package; an unmarked library would silently strip the consumer's shadow stack
-# (the loader runs a process with one only where every object is marked). A consumer that links unmarked
-# objects loses nothing: the loader leaves CET off for the process either way. install-cet-marked
-# (tests/cmake/check-cet-marked.cmake) reads every installed object's note. The build's global flags, as
-# ISOLINE_SHADOW_STACK's below, so that they reach every object.
+# Control-flow marking, by default on Linux x86-64 and arm64 wherever the compiler takes the marking's flag:
+# every object Isoline builds (dependencies built from source too, so the C API's shared library links marked
+# throughout) carries the architecture's features in its .note.gnu.property (cmake/IsolineControlFlowNotes.cmake):
+# Intel CET's IBT and SHSTK (-fcf-protection=full), arm64's BTI and PAC (-mbranch-protection=standard, GCS too
+# where the toolchain delivers it). A consumer's binary built for them stays marked when it links the installed
+# package; an unmarked library would silently strip the consumer's shadow stack (the loader runs a process with
+# one only where every object is marked) or its landing pads (glibc maps an unmarked library without PROT_BTI).
+# A consumer that links unmarked objects loses nothing: the loader leaves the protection off either way.
+# install-control-flow-marked (tests/cmake/check-control-flow-marked.cmake) reads every installed object's note.
+# The build's global flags, as ISOLINE_SHADOW_STACK's below, so that they reach every object.
 #
 # A library's note is the AND of all its inputs, the toolchain's own among them (crti.o, crtn.o, crtbeginS.o,
 # libgcc): taking the flag is not delivering the mark. So the toolchain is probed first, linking a one-function
-# shared library and reading its note (isoline_probe_cet_marking(), cmake/IsolineCetNotes.cmake). Where it comes
-# out unmarked (Debian's glibc ships crti.o and crtn.o without the note, so the gcc:15.2.0 image does), marking
-# is off, said so here and by install-cet-marked's skip ("unmarked by toolchain"): the package never claims a
-# mark the toolchain cannot deliver.
-option(ISOLINE_CET_MARKING
-       "Mark every object for Intel CET (-fcf-protection=full) on Linux x86-64 where the toolchain delivers it" ON)
-set(isolineCetMarked OFF)
-set(isolineCetUnmarkedReason "")
-if(ISOLINE_CET_MARKING AND isolineTargetsX64 AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MSVC)
-    check_c_compiler_flag(-fcf-protection=full ISOLINE_C_TAKES_CF_PROTECTION)
-    check_cxx_compiler_flag(-fcf-protection=full ISOLINE_CXX_TAKES_CF_PROTECTION)
-    if(ISOLINE_C_TAKES_CF_PROTECTION AND ISOLINE_CXX_TAKES_CF_PROTECTION)
-        include("${CMAKE_CURRENT_LIST_DIR}/IsolineCetNotes.cmake")
+# shared library and reading its note (isoline_probe_marking()). Where it comes out unmarked (Debian's glibc
+# ships crti.o and crtn.o without the CET note, so the gcc:15.2.0 image does), marking is off, said so here and
+# by install-control-flow-marked's skip ("unmarked by toolchain"): the package never claims a mark the toolchain
+# cannot deliver.
+option(ISOLINE_CONTROL_FLOW_MARKING
+       "Mark every object for its architecture's control-flow protection on Linux where the toolchain delivers it"
+       ON)
+# The system by the compiler's own macro, as the platform row reads it (src/isoline/CMakeLists.txt), never by
+# CMAKE_SYSTEM_NAME; and the arm64 check src/isoline's row makes too, by the same cached name.
+check_cxx_symbol_exists(__aarch64__ "" ISOLINE_TARGET_ARM64_GNU)
+check_cxx_symbol_exists(__linux__ "" ISOLINE_TARGET_LINUX)
+set(isolineMarking "")
+if(ISOLINE_TARGET_LINUX AND NOT MSVC)
+    if(isolineTargetsX64)
+        set(isolineMarking X86Cet)
+    elseif(ISOLINE_TARGET_ARM64_GNU)
+        set(isolineMarking Arm64BranchProtection)
+    endif()
+endif()
+set(isolineControlFlowMarked OFF)
+set(isolineControlFlowUnmarkedReason "")
+if(ISOLINE_CONTROL_FLOW_MARKING AND NOT isolineMarking STREQUAL "")
+    include("${CMAKE_CURRENT_LIST_DIR}/IsolineControlFlowNotes.cmake")
+    isoline_marking_row(${isolineMarking} isolineMarkingRow)
+    check_c_compiler_flag(${isolineMarkingRowFlag} ISOLINE_C_TAKES_${isolineMarking}_MARKING)
+    check_cxx_compiler_flag(${isolineMarkingRowFlag} ISOLINE_CXX_TAKES_${isolineMarking}_MARKING)
+    if(ISOLINE_C_TAKES_${isolineMarking}_MARKING AND ISOLINE_CXX_TAKES_${isolineMarking}_MARKING)
         set(isolineReadelf "${CMAKE_READELF}")
         if(NOT isolineReadelf)
             find_program(isolineReadelf NAMES readelf llvm-readelf)
         endif()
-        # Probed once per compiler and flags: the answer is cached with what it was probed for.
-        set(isolineCetProbeKey "${CMAKE_C_COMPILER}|${CMAKE_C_FLAGS}|${isolineReadelf}")
-        if(NOT ISOLINE_CET_PROBE_KEY STREQUAL isolineCetProbeKey)
-            isoline_probe_cet_marking("${CMAKE_C_COMPILER}" "${CMAKE_C_FLAGS}" "${isolineReadelf}"
-                                      "${CMAKE_BINARY_DIR}/CMakeFiles/isoline-cet-probe" outcome reason)
-            set(ISOLINE_CET_PROBE_KEY "${isolineCetProbeKey}" CACHE INTERNAL "What the CET probe probed")
-            set(ISOLINE_CET_PROBE_OUTCOME "${outcome}" CACHE INTERNAL "The CET probe's outcome")
-            set(ISOLINE_CET_PROBE_REASON "${reason}" CACHE INTERNAL "Why the CET probe came out unmarked")
+        # The probe links as the build does: a cross build's target, sysroot and linker are not in CMAKE_C_FLAGS.
+        set(isolineProbeFlags "${CMAKE_C_FLAGS}")
+        if(CMAKE_C_COMPILER_TARGET AND CMAKE_C_COMPILER_ID MATCHES "Clang")
+            string(APPEND isolineProbeFlags " --target=${CMAKE_C_COMPILER_TARGET}")
         endif()
-        if(ISOLINE_CET_PROBE_OUTCOME STREQUAL "Marked")
+        if(CMAKE_SYSROOT)
+            string(APPEND isolineProbeFlags " --sysroot=${CMAKE_SYSROOT}")
+        endif()
+        if(CMAKE_LINKER_TYPE STREQUAL "LLD")
+            string(APPEND isolineProbeFlags " -fuse-ld=lld")
+        endif()
+        # Probed once per compiler and flags: the answer is cached with what it was probed for.
+        set(isolineMarkingProbeKey "${isolineMarking}|${CMAKE_C_COMPILER}|${isolineProbeFlags}|${isolineReadelf}")
+        if(NOT ISOLINE_MARKING_PROBE_KEY STREQUAL isolineMarkingProbeKey)
+            isoline_probe_marking(${isolineMarking} "${CMAKE_C_COMPILER}" "${isolineProbeFlags}" "${isolineReadelf}"
+                                  "${CMAKE_BINARY_DIR}/CMakeFiles/isoline-marking-probe" outcome reason)
+            set(ISOLINE_MARKING_PROBE_KEY "${isolineMarkingProbeKey}" CACHE INTERNAL "What the marking probe probed")
+            set(ISOLINE_MARKING_PROBE_OUTCOME "${outcome}" CACHE INTERNAL "The marking probe's outcome")
+            set(ISOLINE_MARKING_PROBE_REASON "${reason}" CACHE INTERNAL "Why the marking probe came out unmarked")
+        endif()
+        if(ISOLINE_MARKING_PROBE_OUTCOME STREQUAL "Marked")
             foreach(language IN ITEMS C CXX)
-                string(APPEND CMAKE_${language}_FLAGS " -fcf-protection=full")
+                string(APPEND CMAKE_${language}_FLAGS " ${isolineMarkingRowFlag}")
             endforeach()
-            set(isolineCetMarked ON)
+            set(isolineControlFlowMarked ON)
         else()
-            set(isolineCetUnmarkedReason "unmarked by toolchain: ${ISOLINE_CET_PROBE_REASON}")
-            message(STATUS "[isoline] CET marking off, ${isolineCetUnmarkedReason}")
+            set(isolineControlFlowUnmarkedReason "unmarked by toolchain: ${ISOLINE_MARKING_PROBE_REASON}")
+            message(STATUS "[isoline] ${isolineMarking} marking off, ${isolineControlFlowUnmarkedReason}")
         endif()
     endif()
 endif()
@@ -168,16 +195,16 @@ if(ISOLINE_SHADOW_STACK)
         foreach(kind IN ITEMS EXE SHARED MODULE)
             string(APPEND CMAKE_${kind}_LINKER_FLAGS " /CETCOMPAT")
         endforeach()
-    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        if(NOT isolineCetUnmarkedReason STREQUAL "")
+    elseif(ISOLINE_TARGET_LINUX)
+        if(NOT isolineControlFlowUnmarkedReason STREQUAL "")
             message(FATAL_ERROR "ISOLINE_SHADOW_STACK needs a toolchain that marks what it links; this one is "
-                                "${isolineCetUnmarkedReason}")
+                                "${isolineControlFlowUnmarkedReason}")
         endif()
-        if(NOT isolineCetMarked)
+        if(NOT isolineControlFlowMarked)
             foreach(language IN ITEMS C CXX)
                 string(APPEND CMAKE_${language}_FLAGS " -fcf-protection=full")
             endforeach()
-            set(isolineCetMarked ON)
+            set(isolineControlFlowMarked ON)
         endif()
         foreach(kind IN ITEMS EXE SHARED MODULE)
             string(APPEND CMAKE_${kind}_LINKER_FLAGS " -Wl,-z,cet-report=error")

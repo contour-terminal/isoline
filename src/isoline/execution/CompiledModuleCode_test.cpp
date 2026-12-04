@@ -132,7 +132,8 @@ class RecordingCodeMemory final: public ICodeMemory
 {
     auto const sealed = isoline::execution::testing::compileModule(
         *isoline::execution::testing::moduleOf(OneAccess),
-        isoline::execution::testing::guardConfig(isoline::runtime::ExecutionMode::Deterministic, Layout),
+        isoline::execution::testing::compileOnlyGuardConfig(isoline::runtime::ExecutionMode::Deterministic,
+                                                            Layout),
         handler);
     REQUIRE(sealed.has_value());
     return std::make_shared<isoline::compiler::CompiledCode const>((*sealed)->compiled());
@@ -210,8 +211,8 @@ TEST_CASE("CompiledModuleCode.guardCodeWithoutSitesTakesNoSlot")
     if (isoline::platform::ThisPlatform.codeMemory == isoline::platform::CodeMemoryKind::Unavailable)
         SKIP("no code can be sealed on this platform");
     auto const fake = FakeHandler {};
-    auto const config =
-        isoline::execution::testing::guardConfig(isoline::runtime::ExecutionMode::Deterministic, Layout);
+    auto const config = isoline::execution::testing::compileOnlyGuardConfig(
+        isoline::runtime::ExecutionMode::Deterministic, Layout);
     auto const noAccess = isoline::execution::testing::compileModule(
         *isoline::execution::testing::moduleOf("(module (memory 1) (func (result i32) (i32.const 7)))"),
         config,
@@ -238,13 +239,17 @@ TEST_CASE("CompiledModuleCode.sealsTheLandingPadsItCarries")
         SKIP("no code can be sealed on this platform");
     using isoline::execution::BranchTargetEnforcement;
     using isoline::execution::BranchTargetState;
+    auto const config =
+        isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Deterministic, {});
     auto const sealed = isoline::execution::testing::compileModule(
-        *isoline::execution::testing::moduleOf(OneAccess),
-        isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Deterministic, {}),
-        nullptr);
+        *isoline::execution::testing::moduleOf(OneAccess), config, nullptr);
     REQUIRE(sealed.has_value());
-    CHECK((*sealed)->compiled().branchTargets == BranchTargetEnforcement::None);
-    CHECK((*sealed)->branchTargets() == BranchTargetState::NotRequested);
+    // The host target's pads (arm64 Linux's BTI, none elsewhere), as this system's code memory seals them.
+    auto const target = isoline::compiler::machine::createTarget(config.target);
+    REQUIRE(target.has_value());
+    auto const pads = (*target)->branchTargets();
+    CHECK((*sealed)->compiled().branchTargets == pads);
+    CHECK((*sealed)->branchTargets() == isoline::execution::testing::systemBranchTargetStateOf(pads));
     for (auto const& [carried, reported]:
          { std::pair { BranchTargetEnforcement::None, BranchTargetState::NotRequested },
            std::pair { BranchTargetEnforcement::ArmBti, BranchTargetState::Enforced },
@@ -332,7 +337,8 @@ TEST_CASE("CompiledModuleCode.registersOnlyTheHostArchitecturesUnwindTable")
     // An unwind table is in its architecture's layout and describes code only that architecture runs: sealed
     // on a host of another (x86-64 code a test compiles on Windows arm64), it is not registered.
     using isoline::compiler::machine::Architecture;
-    auto config = isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Production, {});
+    auto config = isoline::execution::testing::configFor(
+        Architecture::X64, isoline::runtime::ExecutionMode::Production, {});
     config.target.abi = isoline::compiler::machine::OperatingSystemAbi::Windows;
     auto const module = isoline::execution::testing::moduleOf("(module (func (result i32) (i32.const 7)))");
     if (isoline::platform::ThisPlatform.codeMemory == isoline::platform::CodeMemoryKind::Unavailable)

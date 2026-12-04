@@ -19,12 +19,14 @@
 
 #include <isoline/binary/BodyUnits.hpp>
 #include <isoline/binary/Module.hpp>
+#include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/FunctionArena.hpp>
 #include <isoline/compiler/LiveInCharge.hpp>
 #include <isoline/compiler/WindowsUnwind.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
@@ -243,7 +245,11 @@ namespace
             {
                 auto const& type = module.types[module.functions[codeIndex]];
                 adapters.push_back(buffer.offset());
-                _target.emitEntryAdapter(type, buffer);
+                if (auto emitted = _target.emitEntryAdapter(type, buffer); !emitted)
+                {
+                    emitted.error().function = codeIndex;
+                    return std::unexpected { emitted.error() };
+                }
                 adapterAreas.push_back(_target.entryAdapterAreaBytes(type));
                 if (auto const capped = checkCap(
                         buffer, functionBytes[codeIndex] + (buffer.offset() - adapters.back()), codeIndex);
@@ -337,7 +343,9 @@ namespace
                 // The trampoline: the one address host code calls indirectly.
                 .callTargets = { trampolineOffset },
                 .unwindTableOffset = narrowedOffset(unwindTableOffset),
-                .unwindTableBytes = narrowedOffset(unwindTableBytes)
+                .unwindTableBytes = narrowedOffset(unwindTableBytes),
+                // The target's landing pads, for sealing to enforce.
+                .branchTargets = _target.branchTargets()
             };
             // Sealed from the buffer, the code is never copied: the copy would lie outside the budget.
             if (_sealer != nullptr)
@@ -362,7 +370,7 @@ namespace
             // The function's bound, charged before any of its work: what is left of the previous one's goes
             // back first, so that a reservation never piles on another.
             _arena.release(_arena.reserved());
-            auto const reservation = compileReservationOf(source);
+            auto const reservation = compileReservationOf(source, _config.target.architecture);
             if (auto const reserved = _arena.reserve(reservation); !reserved)
                 return std::unexpected { CompileError { .code = CompileErrorCode::BudgetExceeded,
                                                         .function = codeIndex,
@@ -494,16 +502,17 @@ namespace
         return classes;
     }();
 
-    /// The bytes a unit of @p weightClass reserves.
-    [[nodiscard]] constexpr uint64_t weightOf(CompileWeightClass weightClass) noexcept
+    /// The bytes a unit of @p weightClass reserves on @p architecture.
+    [[nodiscard]] constexpr uint64_t weightOf(CompileWeightClass weightClass,
+                                              machine::Architecture architecture) noexcept
     {
-        return CompileWeights[std::to_underlying(weightClass)].bytesPerUnit;
+        return CompileWeights[std::to_underlying(weightClass)].bytesPerUnit[std::to_underlying(architecture)];
     }
 
     // A body has at most a few million units (DecodeLimits, maxFunctionBodyUnits) and a weight is a few
     // kilobytes: their products and sums stay far from uint64_t's range.
     static_assert(std::ranges::all_of(CompileWeights, [](CompileWeightRow const& row) {
-        return row.bytesPerUnit < (1U << 20);
+        return std::ranges::all_of(row.bytesPerUnit, [](uint64_t bytes) { return bytes < (1U << 20); });
     }));
 } // namespace
 
@@ -512,15 +521,17 @@ CompileWeightClass classOf(binary::Opcode opcode) noexcept
     return WeightClassOfOpcode[std::to_underlying(opcode)];
 }
 
-uint64_t compileReservationOf(binary::Function const& function) noexcept
+uint64_t compileReservationOf(binary::Function const& function, machine::Architecture architecture) noexcept
 {
-    auto bytes = CompileFunctionOverheadBytes;
+    auto const weight = [architecture](CompileWeightClass weightClass) {
+        return weightOf(weightClass, architecture);
+    };
+    auto bytes = CompileFunctionOverheadBytes[std::to_underlying(architecture)];
     for (auto const& instruction: function.body)
-        bytes += weightOf(WeightClassOfOpcode[std::to_underlying(instruction.opcode)]);
-    bytes += weightOf(CompileWeightClass::SwitchLabel) * function.brTableLabels.size();
-    bytes +=
-        weightOf(CompileWeightClass::Plain) * (function.catchClauses.size() + function.selectTypes.size());
-    bytes += weightOf(CompileWeightClass::Local) * uint64_t { function.localCount };
+        bytes += weight(WeightClassOfOpcode[std::to_underlying(instruction.opcode)]);
+    bytes += weight(CompileWeightClass::SwitchLabel) * function.brTableLabels.size();
+    bytes += weight(CompileWeightClass::Plain) * (function.catchClauses.size() + function.selectTypes.size());
+    bytes += weight(CompileWeightClass::Local) * uint64_t { function.localCount };
     return bytes;
 }
 
@@ -551,6 +562,11 @@ uint64_t artifactCapOf(CompileLimits const& limits,
 std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const& input,
                                                              std::pmr::memory_resource& memory)
 {
+    // Guard-page code is the target row's to offer (machine::offersGuardPages()): a backend without its
+    // sequences refuses it here, never miscompiles it.
+    if (input.config.boundsMode == BoundsMode::GuardPages
+        && !machine::offersGuardPages(input.targetRows, input.config.target.architecture))
+        return std::unexpected { CompileError { .code = CompileErrorCode::UnsupportedTarget } };
     auto translated = translation::translate(
         translation::TranslationInput {
             .module = input.module,

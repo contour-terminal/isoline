@@ -23,6 +23,7 @@
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/BodyUnits.hpp>
+#include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
@@ -31,6 +32,7 @@
 #include <isoline/compiler/WindowsUnwind.hpp>
 #include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/machine/testing/ForwardingTarget.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
 #include <isoline/compiler/testing/CodeDigest.hpp>
@@ -39,6 +41,7 @@
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/runtime/testing/FloatEnvironment.hpp>
 
@@ -49,6 +52,7 @@ using isoline::compiler::CompileError;
 using isoline::compiler::CompileErrorCode;
 using isoline::compiler::Compiler;
 using isoline::compiler::machine::OperatingSystemAbi;
+using isoline::execution::testing::configFor;
 using isoline::execution::testing::hostConfig;
 using isoline::execution::testing::moduleOf;
 using isoline::runtime::CountingArena;
@@ -89,9 +93,9 @@ constexpr auto Mixed = std::string_view { R"((module
                                                                   isoline::runtime::ICountingArena& arena,
                                                                   CompileCancellation const& cancellation)
 {
-    auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
+    auto const target = isoline::compiler::machine::createTarget(config.target);
     REQUIRE(target.has_value());
-    return Compiler { config, *target, arena, cancellation }.compile(*moduleOf(wat));
+    return Compiler { config, **target, arena, cancellation }.compile(*moduleOf(wat));
 }
 
 /// A compile of @p wat for @p config on a large budget.
@@ -345,7 +349,8 @@ TEST_CASE("Compiler.refusesPastTheBudgetAtTheFirstOverrun")
         body.append(" (drop (local.get ").append(std::to_string(index)).append("))");
     auto const wat =
         "(module (func $small) (func (param i32) (local" + repeated(" i64", 50'000) + ")" + body + "))";
-    auto const reservation = isoline::compiler::compileReservationOf(moduleOf(wat)->module().code[1]);
+    auto const reservation =
+        isoline::compiler::compileReservationOf(moduleOf(wat)->module().code[1], config.target.architecture);
     auto const compiled = compileOf(wat, config, arena, CompileCancellation {});
     REQUIRE_FALSE(compiled.has_value());
     CHECK(compiled.error().code == CompileErrorCode::BudgetExceeded);
@@ -366,7 +371,8 @@ TEST_CASE("Compiler.refusesLivenessPastTheBudget")
     auto const wat = std::string { "(module (func (param i32) (result i32) (local i32) (local.set 1 (i32.add "
                                    "(local.get 0) (i32.const 1)))"
                                    " (block (loop (br_if 1 (local.get 0)) (br 0))) (local.get 1)))" };
-    auto const reservation = isoline::compiler::compileReservationOf(moduleOf(wat)->module().code[0]);
+    auto const reservation =
+        isoline::compiler::compileReservationOf(moduleOf(wat)->module().code[0], config.target.architecture);
     auto const charge = isoline::compiler::LiveInChargeBatch * isoline::compiler::CompileLiveInEntryBytes;
     auto refusedInLiveness = false;
     for (auto const pages: std::views::iota(uint64_t { 0 }, (charge / 4'096) + 64))
@@ -415,7 +421,9 @@ TEST_CASE("Compiler.sealsStraightFromTheCodeBuffer")
 {
     // Given a sealer, the compile hands it the code while the code buffer still holds it, within the budget,
     // and keeps no copy of its own (D3): the code is the same bytes a compile without one holds.
-    auto const config = hostConfig(ExecutionMode::Production, {});
+    // x86-64's code on every host: the sealer is handed what the x86-64 target encodes.
+    auto const config =
+        configFor(isoline::compiler::machine::Architecture::X64, ExecutionMode::Production, {});
     auto const held = compileOf(Mixed, config);
     REQUIRE(held.has_value());
     CHECK(held->codeBytes == held->code.size());
@@ -623,10 +631,10 @@ TEST_CASE("Compiler.refusesAFunctionTooLarge")
     // Before its bound is reserved: a body over the cap is refused for its size, never for a budget its
     // reservation would exceed.
     auto const tightWat = std::string_view { "(module (func (drop (i32.add (i32.const 1) (i32.const 2)))))" };
-    auto arena =
-        CountingArena { isoline::compiler::compileReservationOf(moduleOf(tightWat)->module().code.front())
-                            - 1,
-                        *std::pmr::new_delete_resource() };
+    auto arena = CountingArena { isoline::compiler::compileReservationOf(
+                                     moduleOf(tightWat)->module().code.front(), config.target.architecture)
+                                     - 1,
+                                 *std::pmr::new_delete_resource() };
     auto const tight = compileOf(tightWat, config, arena, CompileCancellation {});
     REQUIRE_FALSE(tight.has_value());
     CHECK(tight.error().code == CompileErrorCode::FunctionTooLarge);
@@ -636,18 +644,17 @@ TEST_CASE("Compiler.reservationSumsItsUnitsWeights")
 {
     // A function's reservation is the weight of each of its units, by class (CompileWeights), plus the
     // overhead: here a call, a call_indirect, a memory.fill, a load, a division, a br_table of 3 labels and 5
-    // declared locals in two runs, beside its plain instructions.
+    // declared locals in two runs, beside its plain instructions. Each architecture's reservation sums its
+    // own column.
     using isoline::compiler::CompileWeightClass;
     using isoline::compiler::CompileWeights;
-    auto const weight = [](CompileWeightClass weightClass) {
-        return CompileWeights[static_cast<std::size_t>(weightClass)].bytesPerUnit;
-    };
+    using isoline::compiler::machine::Architecture;
     auto const config = hostConfig(ExecutionMode::Production, {});
-    auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
+    auto const target = isoline::compiler::machine::createTarget(config.target);
     REQUIRE(target.has_value());
     auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
     auto const cancellation = CompileCancellation {};
-    CHECK(Compiler { config, *target, arena, cancellation }.config() == config);
+    CHECK(Compiler { config, **target, arena, cancellation }.config() == config);
     auto const module = moduleOf(R"((module
         (type $t (func))
         (memory 1)
@@ -661,16 +668,24 @@ TEST_CASE("Compiler.reservationSumsItsUnitsWeights")
             (block (block (br_table 0 1 0 (local.get 0)))))))");
     auto const& function = module->module().code.front();
     auto const plain = function.body.size() - 5;
-    CHECK(isoline::compiler::compileReservationOf(function)
-          == isoline::compiler::CompileFunctionOverheadBytes + weight(CompileWeightClass::MemoryAccess)
-                 + weight(CompileWeightClass::CheckedArithmetic) + weight(CompileWeightClass::Call)
-                 + weight(CompileWeightClass::CallIndirect) + weight(CompileWeightClass::StubCall)
-                 + (3 * weight(CompileWeightClass::SwitchLabel)) + (5 * weight(CompileWeightClass::Local))
-                 + (plain * weight(CompileWeightClass::Plain)));
-    // An empty body (its end alone) reserves the overhead and one plain unit.
     auto const empty = moduleOf("(module (func))");
-    CHECK(isoline::compiler::compileReservationOf(empty->module().code.front())
-          == isoline::compiler::CompileFunctionOverheadBytes + weight(CompileWeightClass::Plain));
+    for (auto const architecture: { Architecture::X64, Architecture::Arm64 })
+    {
+        auto const column = static_cast<std::size_t>(architecture);
+        auto const weight = [column](CompileWeightClass weightClass) {
+            return CompileWeights[static_cast<std::size_t>(weightClass)].bytesPerUnit[column];
+        };
+        auto const overhead = isoline::compiler::CompileFunctionOverheadBytes[column];
+        CHECK(isoline::compiler::compileReservationOf(function, architecture)
+              == overhead + weight(CompileWeightClass::MemoryAccess)
+                     + weight(CompileWeightClass::CheckedArithmetic) + weight(CompileWeightClass::Call)
+                     + weight(CompileWeightClass::CallIndirect) + weight(CompileWeightClass::StubCall)
+                     + (3 * weight(CompileWeightClass::SwitchLabel)) + (5 * weight(CompileWeightClass::Local))
+                     + (plain * weight(CompileWeightClass::Plain)));
+        // An empty body (its end alone) reserves the overhead and one plain unit.
+        CHECK(isoline::compiler::compileReservationOf(empty->module().code.front(), architecture)
+              == overhead + weight(CompileWeightClass::Plain));
+    }
 }
 
 TEST_CASE("Compiler.compilesABrTableOfOnlyItsDefault")
@@ -756,7 +771,8 @@ TEST_CASE("Compiler.selectionStopsInTheReleaseOfTheIr")
             wat += " (local.set 0 (i32.add (local.get 0) (local.get 0)))";
         wat += " (local.get 0)))"; // the sum returned, so that no pass removes the additions
         auto const module = moduleOf(wat);
-        auto const config = hostConfig(ExecutionMode::Production, {});
+        auto const config =
+            configFor(isoline::compiler::machine::Architecture::X64, ExecutionMode::Production, {});
         auto const x64 = isoline::compiler::x86_64::X64Target::create(config.target);
         REQUIRE(x64.has_value());
         auto cancellation = CompileCancellation {};
@@ -785,6 +801,57 @@ TEST_CASE("Compiler.selectionStopsInTheReleaseOfTheIr")
             CHECK(selected.error().code == *row.expected);
         }
     }
+}
+
+TEST_CASE("Compiler.guardPagesWithheldByTheRowAreRefused")
+{
+    // A GuardPages compile asks the target rows it is given (FunctionInput::targetRows) whether its backend
+    // generates guard-page code: under a row withholding it the function is refused UnsupportedTarget before
+    // anything is translated, never miscompiled; under the compiled backends' own table it is selected.
+    auto const module =
+        moduleOf("(module (memory 1) (func (param i32) (result i32) (i32.load (local.get 0))))");
+    auto const host = configFor(isoline::compiler::machine::Architecture::X64, ExecutionMode::Production, {});
+    auto const config =
+        CompileConfig { host.target,
+                        host.mode,
+                        host.spectre,
+                        host.limits,
+                        isoline::compiler::BoundsMode::GuardPages,
+                        isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
+                                                         .guardBytes = uint64_t { 32 } << 20 } };
+    auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
+    REQUIRE(target.has_value());
+    // The compiled backends' rows, x86-64's withholding guard pages.
+    auto withheld = std::vector<isoline::compiler::machine::TargetRow>(
+        isoline::compiler::machine::targetRows().begin(), isoline::compiler::machine::targetRows().end());
+    for (auto& row: withheld)
+        if (row.architecture == isoline::compiler::machine::Architecture::X64)
+            row.guardPages = isoline::compiler::machine::GuardPageOffer::Withheld;
+    REQUIRE_FALSE(isoline::compiler::machine::offersGuardPages(withheld, config.target.architecture));
+    auto const cancellation = CompileCancellation {};
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto const index = isoline::compiler::translation::ModuleIndex { module->module(), memory };
+    auto const minimums = isoline::compiler::optimization::memoryMinimumBytesOf(*module, memory);
+    auto const pageSizes = isoline::compiler::optimization::memoryPageSizeLog2sOf(*module, memory);
+    auto const inputUnder = [&](std::span<isoline::compiler::machine::TargetRow const> rows) {
+        return isoline::compiler::FunctionInput { .module = *module,
+                                                  .index = index,
+                                                  .config = config,
+                                                  .target = *target,
+                                                  .cancellation = cancellation,
+                                                  .memoryMinimumBytes = minimums,
+                                                  .memoryPageSizeLog2s = pageSizes,
+                                                  .verification =
+                                                      isoline::compiler::optimization::Verification::AtEnd,
+                                                  .importedFunctions = 0,
+                                                  .codeIndex = 0,
+                                                  .targetRows = rows };
+    };
+    auto const refused = isoline::compiler::selectFunction(inputUnder(withheld), memory);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code == CompileErrorCode::UnsupportedTarget);
+    CHECK(isoline::compiler::selectFunction(inputUnder(isoline::compiler::machine::targetRows()), memory)
+              .has_value());
 }
 
 TEST_CASE("CompileCancellation.growAheadStopsInWhicheverPoolAsks")
@@ -847,8 +914,10 @@ class TrapExitUnboundTarget final: public isoline::compiler::machine::testing::F
 TEST_CASE("Contract.Compiler.trampolineBindsTheTrapExit", "[.contract]")
 {
     // A target whose trampoline binds no trap exit: a fault at a site would resume at offset 0 of the code.
-    // The module has no function, so nothing jumps to the label and the code resolves.
-    auto const config = hostConfig(ExecutionMode::Deterministic, {});
+    // The module has no function, so nothing jumps to the label and the code resolves. Compile-only: x86-64's
+    // target on any host.
+    auto const config =
+        configFor(isoline::compiler::machine::Architecture::X64, ExecutionMode::Deterministic, {});
     auto const x64 = isoline::compiler::x86_64::X64Target::create(config.target);
     REQUIRE(x64.has_value());
     auto const target = TrapExitUnboundTarget { *x64 };
@@ -857,4 +926,46 @@ TEST_CASE("Contract.Compiler.trampolineBindsTheTrapExit", "[.contract]")
     isoline::runtime::testing::endAtContractViolation();
     std::ignore = Compiler { config, target, arena, cancellation }.compile(*moduleOf("(module)"));
     FAIL("SURVIVED");
+}
+
+namespace
+{
+
+/// x86-64's target whose entry adapter of a three-parameter type is refused FrameTooLarge, as arm64's is past
+/// the largest frame: what the compile reports of it.
+class AdapterRefusingTarget final: public isoline::compiler::machine::testing::ForwardingTarget
+{
+  public:
+    using ForwardingTarget::ForwardingTarget;
+
+    [[nodiscard]] std::expected<void, CompileError> emitEntryAdapter(
+        isoline::binary::FuncType const& type, isoline::compiler::machine::CodeBuffer& buffer) const override
+    {
+        if (type.params.size() == 3)
+            return std::unexpected { CompileError {
+                .code = CompileErrorCode::FrameTooLarge, .requested = 4'112, .limit = 4'096 } };
+        return ForwardingTarget::emitEntryAdapter(type, buffer);
+    }
+};
+
+} // namespace
+
+TEST_CASE("Compiler.refusesAnEntryAdapterTheTargetRefuses")
+{
+    // The refusal names the function whose adapter it is, by its index in the code section, and keeps what
+    // the target reported. Compile-only: x86-64's target on any host.
+    auto const config =
+        configFor(isoline::compiler::machine::Architecture::X64, ExecutionMode::Deterministic, {});
+    auto const x64 = isoline::compiler::x86_64::X64Target::create(config.target);
+    REQUIRE(x64.has_value());
+    auto const target = AdapterRefusingTarget { *x64 };
+    auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
+    auto const cancellation = CompileCancellation {};
+    auto const compiled = Compiler { config, target, arena, cancellation }.compile(
+        *moduleOf("(module (func) (func (param i32 i64 f64)))"));
+    REQUIRE_FALSE(compiled.has_value());
+    CHECK(compiled.error().code == CompileErrorCode::FrameTooLarge);
+    CHECK(compiled.error().function == std::optional<uint32_t> { 1 });
+    CHECK(compiled.error().requested == 4'112);
+    CHECK(compiled.error().limit == 4'096);
 }

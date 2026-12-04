@@ -247,6 +247,8 @@ TEST_CASE("ErrorDetails.EngineUnavailableReasonIsPinned", "[c-api]")
                     { 5, api::EngineUnavailableReason::TargetRefused },
                     { 6, api::EngineUnavailableReason::ProfilerUnavailable },
                     { 7, api::EngineUnavailableReason::CodeRegistryFull },
+                    { 8, api::EngineUnavailableReason::FloatEnvironmentUnpinned },
+                    { 9, api::EngineUnavailableReason::GuardPagesWithheld },
                 }));
     checkPinned(ISOLINE_ERROR_CPU_FEATURES_MISSING,
                 api::LastEngineUnavailableReason,
@@ -258,6 +260,8 @@ TEST_CASE("ErrorDetails.EngineUnavailableReasonIsPinned", "[c-api]")
                     { 5, api::EngineUnavailableReason::TargetRefused },
                     { 6, api::EngineUnavailableReason::ProfilerUnavailable },
                     { 7, api::EngineUnavailableReason::CodeRegistryFull },
+                    { 8, api::EngineUnavailableReason::FloatEnvironmentUnpinned },
+                    { 9, api::EngineUnavailableReason::GuardPagesWithheld },
                 }));
 }
 

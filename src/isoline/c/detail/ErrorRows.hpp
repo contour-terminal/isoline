@@ -361,6 +361,12 @@ struct EnumErrorRows<api::EngineUnavailableReason>
         { api::EngineUnavailableReason::CodeRegistryFull,
           ISOLINE_ERROR_ENGINE_UNAVAILABLE,
           api::engineUnavailableRow(api::EngineUnavailableReason::CodeRegistryFull).text },
+        { api::EngineUnavailableReason::FloatEnvironmentUnpinned,
+          ISOLINE_ERROR_ENGINE_UNAVAILABLE,
+          api::engineUnavailableRow(api::EngineUnavailableReason::FloatEnvironmentUnpinned).text },
+        { api::EngineUnavailableReason::GuardPagesWithheld,
+          ISOLINE_ERROR_ENGINE_UNAVAILABLE,
+          api::engineUnavailableRow(api::EngineUnavailableReason::GuardPagesWithheld).text },
     });
 };
 

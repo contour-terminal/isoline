@@ -4,9 +4,9 @@
 // The encoding oracle's samples of the shadow-stack rows that carry their sequences encoded (arm64's,
 // compiler/machine/ShadowStack.hpp): one `hex<TAB>text<TAB>row` line per instruction word, its text the
 // row's line with the label dropped and a branch's label resolved to its distance (`#12`), as llvm-mc prints
-// it. isoline_arm64_samples prints them for scripts/check-encodings.py --architecture arm64, and
-// tests/encoding/arm64.golden caches llvm-mc's agreement, which ShadowStack.gcsRowMatchesTheOracle checks
-// offline.
+// it. isoline_arm64_samples prints them for scripts/check-encodings.py --architecture arm64-sequences,
+// and tests/encoding/arm64-sequences.golden caches llvm-mc's agreement, which
+// ShadowStack.gcsRowMatchesTheOracle checks offline.
 
 #include <expected>
 #include <span>

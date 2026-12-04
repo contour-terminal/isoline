@@ -242,7 +242,8 @@ set(isolineMainBuildTreeLock isoline-main-build-tree)
 # The api's preconditions, which end the process, one case of the canary each: Engine's constructor
 # refuses a feature set not closed over its prerequisites, the accessors of a handle whose store is gone
 # that return a reference into the store refuse to read it, and Imports refuses a host function of a type
-# no store could define. Each case is judged by its check's own text (PASS_REGULAR_EXPRESSION, which
+# no store could define; and x86-64's convention table refuses another architecture's convention rather
+# than read past its end. Each case is judged by its check's own text (PASS_REGULAR_EXPRESSION, which
 # ignores the exit status), so that an abort elsewhere does not pass for it; the line the canary prints
 # when the check let the call through fails it. The text around the check is the report row of the
 # case's spelling (cmake/IsolineLanguageFeatures.cmake): a Require() reports through core-cpp's fail
@@ -611,7 +612,7 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME ctest-shards-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/ctest-shards_test.py")
     set_tests_properties(ctest-shards-selftest PROPERTIES LABELS lint)
-    # The x86-64 encoding oracle's checker, against a fake llvm-mc: every way a disassembly must fail it.
+    # The encoding oracles' checker, against a fake llvm-mc: every way a disassembly must fail it, per triple.
     add_test(NAME check-encodings-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-encodings_test.py")
     set_tests_properties(check-encodings-selftest PROPERTIES LABELS lint)
@@ -627,15 +628,27 @@ if(Python3_Interpreter_FOUND)
     # class) is a source-local row of src/isoline/meta/EnumTables.def, and docs/language-features.md
     # lists those rows. The lint reads Clang's AST of every source file of this tree, so it runs on Clang
     # trees with the GNU command line alone; the other compilers' sources are the same files, linted on
-    # CI's Clang lanes. Each translation unit's result is cached in the build tree.
+    # CI's Clang lanes. Each translation unit's result is cached in the build tree. The dumps are CPU-bound
+    # (407 s whole on CI's 4-vCPU ASan runner), so they split into isolineEnumTablesParts ctest entries
+    # enum-tables-current.<part>, each dumping its share of the units into the cache, and
+    # enum-tables-current.merge, the whole check over the cached results (a header's table is indexed in
+    # whichever unit); the fixture keeps them in order, and on one CI shard (scripts/ctest-shards.py).
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU"
        AND CMAKE_EXPORT_COMPILE_COMMANDS)
-        add_test(NAME enum-tables-current
-                 COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-enum-tables.py"
-                         --compile-commands "${PROJECT_BINARY_DIR}/compile_commands.json"
-                         --clang "${CMAKE_CXX_COMPILER}" --jobs 4
-                         --cache "${CMAKE_CURRENT_BINARY_DIR}/enum-tables-cache")
-        set_tests_properties(enum-tables-current PROPERTIES LABELS lint PROCESSORS 4 TIMEOUT 600)
+        set(isolineEnumTablesCommand "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-enum-tables.py"
+            --compile-commands "${PROJECT_BINARY_DIR}/compile_commands.json" --clang "${CMAKE_CXX_COMPILER}"
+            --jobs 4 --cache "${CMAKE_CURRENT_BINARY_DIR}/enum-tables-cache")
+        set(isolineEnumTablesParts 4)
+        math(EXPR isolineLastEnumTablesPart "${isolineEnumTablesParts} - 1")
+        foreach(part RANGE ${isolineLastEnumTablesPart})
+            add_test(NAME enum-tables-current.${part}
+                     COMMAND ${isolineEnumTablesCommand} --part ${part} --parts ${isolineEnumTablesParts})
+            set_tests_properties(enum-tables-current.${part} PROPERTIES LABELS lint PROCESSORS 4 TIMEOUT 600
+                                 FIXTURES_SETUP enum-tables-cache)
+        endforeach()
+        add_test(NAME enum-tables-current.merge COMMAND ${isolineEnumTablesCommand})
+        set_tests_properties(enum-tables-current.merge PROPERTIES LABELS lint PROCESSORS 4 TIMEOUT 600
+                             FIXTURES_REQUIRED enum-tables-cache)
         add_test(NAME check-enum-tables-selftest
                  COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-enum-tables_test.py"
                          --clang "${CMAKE_CXX_COMPILER}")
@@ -799,6 +812,23 @@ if(NOT CMAKE_CROSSCOMPILING AND ISOLINE_CONTRACTS_PATH STREQUAL "native")
     set_tests_properties(make-compile-time-module-selftest PROPERTIES LABELS lint)
 endif()
 
+# The arm64 cross scripts' checks, offline on fixtures: the sysroot's completeness (each file the cross build
+# needs, by name) and scripts/arm64-cross.sh's refusals (no binfmt registration, an unknown CPU). POSIX sh,
+# run on the host by path in every tree but Windows'.
+if(NOT CMAKE_HOST_WIN32)
+    add_test(NAME make-aarch64-sysroot-selftest
+             COMMAND sh "${PROJECT_SOURCE_DIR}/scripts/make-aarch64-sysroot_test.sh")
+    add_test(NAME arm64-cross-selftest COMMAND sh "${PROJECT_SOURCE_DIR}/scripts/arm64-cross_test.sh")
+    set_tests_properties(make-aarch64-sysroot-selftest arm64-cross-selftest PROPERTIES LABELS lint)
+endif()
+
+# The CPU feature probe's selection (cmake/IsolineCpuFeatureProbe.cmake): every build selects its files, and
+# an arm64 build on an operating system without a row fails its configure by name.
+add_test(NAME CpuFeatureProbe.selectionCoversEveryPair
+         COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckCpuFeatureProbeSelection.cmake")
+set_tests_properties(CpuFeatureProbe.selectionCoversEveryPair PROPERTIES LABELS unit)
+
 # The compiler's translation handles every instruction of the features it compiles: no core::todo is
 # left under it (MemoryTranslation.everyCompiledOpcodeTranslates runs each of them).
 add_test(NAME compiler-translation-no-todo
@@ -932,14 +962,18 @@ add_test(NAME cli-disassemble
 set_tests_properties(cli-disassemble PROPERTIES LABELS unit
                      PASS_REGULAR_EXPRESSION "\\(export \"hello\" \\(func 0\\)\\)")
 # `run` calls an export of a text module on every engine and prints its result; the default engine too; a trap
-# fails the run.
-foreach(isolineRunEngine IN ITEMS reference interpreter compiled)
+# fails the run. The compiled engine only where it loads: a backend generates code for the host and its float
+# row pins the control register (src/isoline/CMakeLists.txt; not MSVC on arm64, which refuses it).
+set(isolineRunEngines reference interpreter)
+get_property(isolineHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
+if(isolineHostRunsCompiledCode)
+    list(APPEND isolineRunEngines compiled)
+endif()
+foreach(isolineRunEngine IN LISTS isolineRunEngines)
     add_test(NAME cli-run-${isolineRunEngine}
              COMMAND isoline run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --engine ${isolineRunEngine}
                      --invoke fib 10)
-    # A host with no compiled backend (arm64, until it gets one) skips the compiled row, as the engine says.
-    set_tests_properties(cli-run-${isolineRunEngine} PROPERTIES LABELS unit PASS_REGULAR_EXPRESSION "^55\n$"
-                         SKIP_REGULAR_EXPRESSION "no compiled backend generates code for this host")
+    set_tests_properties(cli-run-${isolineRunEngine} PROPERTIES LABELS unit PASS_REGULAR_EXPRESSION "^55\n$")
 endforeach()
 add_test(NAME cli-run-default COMMAND isoline run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --invoke fib 90)
 set_tests_properties(cli-run-default PROPERTIES LABELS unit PASS_REGULAR_EXPRESSION "^2880067194370816120\n$")
@@ -961,6 +995,18 @@ function(isoline_cli_expect_run name)
                      -P "${PROJECT_SOURCE_DIR}/examples/hello/ExpectRun.cmake")
     set_tests_properties(${name} PROPERTIES LABELS unit)
 endfunction()
+# Where the compiled engine does not load, `run` refuses it with the reason (exit 126, EngineRefused), each
+# reason's text as api/Module.hpp's EngineUnavailableTable words it.
+get_property(isolineHostCompiledUnavailable GLOBAL PROPERTY ISOLINE_HOST_COMPILED_UNAVAILABLE)
+set(isolineUnavailableText_FloatEnvironmentUnpinned "this build cannot pin the floating-point control register")
+set(isolineUnavailableText_NoBackendForHost "no compiled backend generates code for this host")
+if(isolineHostCompiledUnavailable)
+    set(isolineUnavailableText "${isolineUnavailableText_${isolineHostCompiledUnavailable}}")
+    isoline_cli_expect_run(cli-run-compiled EXIT 126 STDOUT "^$"
+                           STDERR "fib\\.wat: error: the engine cannot run here: ${isolineUnavailableText}\n$"
+                           COMMAND $<TARGET_FILE:isoline> run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --engine compiled
+                                   --invoke fib 10)
+endif()
 # A trap exits 3 (ExitCode::Trapped), its message on standard error.
 isoline_cli_expect_run(cli-run-trap EXIT 3 STDOUT "^$" STDERR "fib\\.wat: trap: unreachable\n$"
                        COMMAND $<TARGET_FILE:isoline> run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --invoke crash)
@@ -1083,6 +1129,15 @@ set(isolineContractRows
     "Contract.Engine.executionEngineNameOfAnEngine|row != nullptr"
     "Contract.Function.moveAssignmentStaysInItsArena|_memory == other\\._memory"
     "Contract.Registers.registerRowOfARegister|reg\\.number < RegistersPerFile"
+    "Contract.Arm64Conventions.conventionRowOfAnotherArchitecture|found != ConventionRows\\.end\\(\\)"
+    "Contract.Immediates.synthesisOfAValuePastTheWidth|\\(value & ~maskOf\\(width\\)\\) == 0"
+    "Contract.Arm64Encoder.faultingAccessWithAVirtualCountdown|address->countdown\\.kind != RegisterKind::Virtual"
+    "Contract.BranchLayout.branchToABlockLeftOut|order\\.position\\(site\\.target\\)\\.has_value\\(\\)"
+    "Contract.BranchLayout.conditionIsAnImmediate|condition != nullptr"
+    "Contract.BranchLayout.farBranchToALabelNeverBound|index < labelOffsets\\.size\\(\\) && labelOffsets\\[index\\] != Unbound"
+    "Contract.BranchLayout.farBranchesCountTheSameEveryPass|farForms\\.empty\\(\\) \\|\\| farForms\\.size\\(\\) == observer\\.farBranches\\.size\\(\\)"
+    "Contract.BranchLayout.farBranchWithoutAForm|_observer != nullptr \\|\\| site < _forms\\.size\\(\\)"
+    "Contract.BranchLayout.farFormWithoutABranch|observer != nullptr \\|\\| far\\.farBranches\\(\\) == farForms\\.size\\(\\)"
     "Contract.Function.removeBlocksKeepsTheEntry|index != 0 && index < _blocks\\.size\\(\\) && \\(!previous \\|\\| \\*previous < index\\)"
     "Contract.Function.removeBlocksLeavesNoEdgeIntoThem|target != Unnumbered"
     "Contract.Rewrite.substitutionRefusesACycle|resolve\\(to\\) != from"
@@ -1189,10 +1244,18 @@ set(isolineHostileCases
     "Hostile.specFunctionsStayWithinTheirReservation|900"
     "LoopAssignments.refusesPastTheTotalCap|300"
     "MemoryTranslation.wideIndirectCallsRefuseAtThePoolCap|300"
-    "Translator.branchArgumentsAreCharged|300")
-# Hostile.eachWeightClassStaysWithinItsWeight, one case per weight class (Hostile_test.cpp registers one per
-# row of CompileWeights), named after the row's name, read from the table itself: from its opening line to the
-# first line that closes a table, since the header holds other tables with names of their own.
+    "Translator.branchArgumentsAreCharged|300"
+    # arm64's (P6 Task 15): compiled on every host; its executed large functions run where the host runs
+    # arm64 code.
+    "Arm64Hostile.threeMebibyteFunctionCompiles.Apple|300"
+    "Arm64Hostile.threeMebibyteFunctionCompiles.Windows|300"
+    "Arm64Hostile.threeMebibyteFunctionRuns|600"
+    "Arm64Hostile.largestBrTable|600"
+    "Arm64Hostile.specFunctionsStayWithinTheirReservation|900")
+# Hostile.eachWeightClassStaysWithinItsWeight, one case per weight class and column (Hostile_test.cpp registers
+# one per row of CompileWeights for x86-64 and, as Arm64Hostile.…, for arm64), named after the row's name, read
+# from the table itself: from its opening line to the first line that closes a table, since the header holds
+# other tables with names of their own.
 set(isolineWeightTable "${PROJECT_SOURCE_DIR}/src/isoline/compiler/Compiler.hpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${isolineWeightTable}")
 file(READ "${isolineWeightTable}" isolineWeightText)
@@ -1207,16 +1270,20 @@ string(REGEX MATCHALL "\n *\\.name = \"[^\"]+\",\n" isolineWeightRows "${isoline
 foreach(row IN LISTS isolineWeightRows)
     string(REGEX REPLACE "^\n *\\.name = \"([^\"]+)\",\n$" "\\1" weightClass "${row}")
     string(REPLACE " " "_" weightClass "${weightClass}")
-    list(APPEND isolineHostileCases "Hostile.eachWeightClassStaysWithinItsWeight.${weightClass}|1200")
+    list(APPEND isolineHostileCases "Hostile.eachWeightClassStaysWithinItsWeight.${weightClass}|1200"
+                                    "Arm64Hostile.eachWeightClassStaysWithinItsWeight.${weightClass}|1200")
 endforeach()
-# Hostile.hostileShapesStayWithinTheBudget, one case per hostile shape (Hostile_test.cpp registers one per row
-# of HostileShapes), named after the row's entry, read from the table itself.
+# Hostile.hostileShapesStayWithinTheBudget, one case per suite and hostile shape (Hostile_test.cpp registers one
+# per row of HostileShapes in each of its shapeSuites(): x86-64's, and arm64's with and without pads), named
+# after the row's entry, read from the table itself.
 set(isolineHostileShapeTable "${PROJECT_SOURCE_DIR}/src/isoline/compiler/Hostile_test.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${isolineHostileShapeTable}")
 file(STRINGS "${isolineHostileShapeTable}" isolineHostileShapeRows REGEX "\\.entry = \"[a-z_]+\"")
 foreach(row IN LISTS isolineHostileShapeRows)
     string(REGEX MATCH "\\.entry = \"([a-z_]+)\"" match "${row}")
-    list(APPEND isolineHostileCases "Hostile.hostileShapesStayWithinTheBudget.${CMAKE_MATCH_1}|900")
+    list(APPEND isolineHostileCases "Hostile.hostileShapesStayWithinTheBudget.${CMAKE_MATCH_1}|900"
+                                    "Arm64Hostile.hostileShapesStayWithinTheBudget.${CMAKE_MATCH_1}|900"
+                                    "Arm64Hostile.hostileShapesStayWithinTheBudgetUnpadded.${CMAKE_MATCH_1}|900")
 endforeach()
 set(isolineHostileNames "")
 foreach(row IN LISTS isolineHostileCases)
@@ -1225,6 +1292,7 @@ foreach(row IN LISTS isolineHostileCases)
     list(GET fields 1 seconds)
     list(APPEND isolineHostileNames "${case}")
     string(REGEX REPLACE "^Hostile\\." "" entry "${case}")
+    string(REGEX REPLACE "^Arm64Hostile\\." "arm64." entry "${entry}")
     isolineAddHostileTest(isoline_hostile.${entry} "${case}" ${seconds})
 endforeach()
 # Every [.hostile] case has its entry, and every entry a case: a case without one would never run.

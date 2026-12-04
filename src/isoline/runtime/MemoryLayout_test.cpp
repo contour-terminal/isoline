@@ -133,7 +133,12 @@ TEST_CASE("MemoryLayout.strategyTable")
           memory32(1, 1),
           load(32 * MiB, 1),
           StoreFaultAtomicity::AllOrNothing },
-        { StrategyRule::TearingStore, Parity, memory32(1, 1), store(0, 2), StoreFaultAtomicity::MayTear },
+        { StrategyRule::ContainedTearingStore,
+          Parity,
+          memory32(1, 1),
+          store(0, 2),
+          StoreFaultAtomicity::MayTear },
+        { StrategyRule::TearingStore, Capped, memory32(1, 1), store(0, 2), StoreFaultAtomicity::MayTear },
         { StrategyRule::WholeIndexRange,
           Parity,
           memory32(1, 1),
@@ -151,7 +156,11 @@ TEST_CASE("MemoryLayout.strategyTable")
               == StrategyTable[index].strategy);
     }
 
-    // The table's strategies are the Decisions' rows: only the last two rows relax a check.
+    // The table's strategies are the Decisions' rows: only the last two rows relax a check, and a contained
+    // tearing store keeps its check, relaxing only its clamp.
+    CHECK(StrategyTable[std::to_underlying(StrategyRule::ContainedTearingStore)].strategy
+          == BoundsStrategy::Contained);
+    CHECK(StrategyTable[std::to_underlying(StrategyRule::TearingStore)].strategy == BoundsStrategy::Explicit);
     CHECK(StrategyTable[std::to_underlying(StrategyRule::WholeIndexRange)].strategy
           == BoundsStrategy::Elided);
     CHECK(StrategyTable[std::to_underlying(StrategyRule::FoldedOffset)].strategy
@@ -161,6 +170,9 @@ TEST_CASE("MemoryLayout.strategyTable")
     CHECK(BoundsStrategyTable[std::to_underlying(BoundsStrategy::IndexOnly)].reliance
           == MemoryReliance::Guard);
     CHECK(BoundsStrategyTable[std::to_underlying(BoundsStrategy::Elided)].reliance
+          == MemoryReliance::GuardAndReach);
+    // A contained check needs no clamp only because the reservation and its guard hold every address.
+    CHECK(BoundsStrategyTable[std::to_underlying(BoundsStrategy::Contained)].reliance
           == MemoryReliance::GuardAndReach);
 }
 
@@ -181,9 +193,29 @@ TEST_CASE("MemoryLayout.tearingStoresStayExplicit")
         CHECK(boundsStrategyFor(Capped, memory, store(4, size), StoreFaultAtomicity::AllOrNothing)
               == BoundsStrategy::IndexOnly);
     }
-    // The same under the parity layout, whose guard strategy is Elided.
+    // Under the parity layout, whose guard strategy is Elided, the reservation contains every address a
+    // store can form: it keeps its check, without the clamp (Contained). Capped never contains them, so its
+    // stores above keep the clamp; nor does an offset past the guard.
     CHECK(boundsStrategyFor(Parity, memory, store(0, 2), StoreFaultAtomicity::MayTear)
+          == BoundsStrategy::Contained);
+    CHECK(boundsStrategyFor(Parity, memory, store((32 * MiB) - 8, 8), StoreFaultAtomicity::MayTear)
+          == BoundsStrategy::Contained);
+    CHECK(boundsStrategyFor(Parity, memory, store((32 * MiB) - 4, 8), StoreFaultAtomicity::MayTear)
           == BoundsStrategy::Explicit);
+    // Every i32 index, the memory's maximum undeclared, is contained by exactly 4 GiB, and not by a
+    // reservation one page short; nor is a 64-bit index.
+    CHECK(boundsStrategyFor(Parity, memory32(1, std::nullopt), store(0, 4), StoreFaultAtomicity::MayTear)
+          == BoundsStrategy::Contained);
+    CHECK(
+        boundsStrategyFor(MemoryLayout { .reservationBytes = (4 * GiB) - (64 * KiB), .guardBytes = 32 * MiB },
+                          memory32(1, std::nullopt),
+                          store(0, 4),
+                          StoreFaultAtomicity::MayTear)
+        == BoundsStrategy::Explicit);
+    CHECK(boundsStrategyFor(Parity, memory64(1, 1), store(0, 4), StoreFaultAtomicity::MayTear)
+          == BoundsStrategy::Explicit);
+    CHECK(boundsStrategyFor(Parity, memory, store(0, 2), StoreFaultAtomicity::AllOrNothing)
+          == BoundsStrategy::Elided);
     CHECK(boundsStrategyFor(Parity, memory, store(0, 1), StoreFaultAtomicity::MayTear)
           == BoundsStrategy::Elided);
     CHECK(boundsStrategyFor(Parity, memory, load(0, 8), StoreFaultAtomicity::MayTear)

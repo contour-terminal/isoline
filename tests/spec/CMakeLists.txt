@@ -63,6 +63,9 @@ math(EXPR isolineSpecTestTimeout "120 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 # folded). Their faults need Isoline's handler over AddressSanitizer's (ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT).
 set(specGuardLayouts parity capped)
 set(specGuardEnvironment "${ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT}")
+# A guard-page run on a host whose backend withholds guard-page code exits with this status (SpecRunner.cpp's
+# GuardPageCodeWithheldStatus), which its test counts as skipped.
+set(specGuardWithheldStatus 4)
 
 ## @brief Registers the test of one imported .wast file on one engine: the reference interpreter as
 ## spec.<source>.<path with / as .> (label spec), the interpreter under a dispatch as
@@ -102,8 +105,11 @@ function(isoline_add_spec_test engine variant source path skips)
              COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/${source}/${path}" "${skips}"
                      --features "${specFeatures_${source}}" ${engineArguments})
     set_tests_properties(${testName} PROPERTIES LABELS "${labels}" TIMEOUT ${isolineSpecTestTimeout})
-    if(engine STREQUAL "compiled-guard" AND specGuardEnvironment)
-        set_tests_properties(${testName} PROPERTIES ENVIRONMENT_MODIFICATION "${specGuardEnvironment}")
+    if(engine STREQUAL "compiled-guard")
+        set_tests_properties(${testName} PROPERTIES SKIP_RETURN_CODE ${specGuardWithheldStatus})
+        if(specGuardEnvironment)
+            set_tests_properties(${testName} PROPERTIES ENVIRONMENT_MODIFICATION "${specGuardEnvironment}")
+        endif()
     endif()
 endfunction()
 
@@ -125,7 +131,8 @@ foreach(entry IN LISTS specCompiledSkipRows)
     set("specCompiledSkips_${CMAKE_MATCH_1}/${CMAKE_MATCH_2}" "${CMAKE_MATCH_3}")
     list(APPEND specCompiledSkipFiles "${CMAKE_MATCH_1}/${CMAKE_MATCH_2}")
 endforeach()
-# The compiled engine's tests run where a backend generates code for the host (src/isoline/CMakeLists.txt).
+# The compiled engine's tests run where a backend generates code for the host and its float row pins the
+# control register (src/isoline/CMakeLists.txt).
 get_property(specHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
 set(specCompiledModes production deterministic)
 
@@ -199,7 +206,8 @@ foreach(entry IN LISTS specDerivedFiles)
                 add_test(NAME ${guardName}
                          COMMAND isoline_spec_runner ${derivedArguments} --engine compiled --mode ${mode}
                                  --bounds guard-${layout})
-                set_tests_properties(${guardName} PROPERTIES LABELS "spec;compiled;guardpages")
+                set_tests_properties(${guardName} PROPERTIES LABELS "spec;compiled;guardpages"
+                                     SKIP_RETURN_CODE ${specGuardWithheldStatus})
                 if(specGuardEnvironment)
                     set_tests_properties(${guardName} PROPERTIES ENVIRONMENT_MODIFICATION "${specGuardEnvironment}")
                 endif()

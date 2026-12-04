@@ -26,7 +26,8 @@ class X64Target final: public machine::ITarget
   public:
     /// The target for @p description.
     /// @param description What to generate code for: x86-64, an ABI with a host convention row, any features.
-    /// @return The target; or UnsupportedTarget for another architecture or an ABI without a host convention.
+    /// @return The target; or UnsupportedTarget for another architecture, an ABI without a host convention,
+    ///         or a feature of another architecture (arm64's Cssc).
     [[nodiscard]] static std::expected<X64Target, CompileError> create(
         machine::TargetDescription description);
 
@@ -39,10 +40,17 @@ class X64Target final: public machine::ITarget
 
     [[nodiscard]] machine::StackRule stackRule() const noexcept override;
 
+    [[nodiscard]] uint64_t codeLimit() const noexcept override;
+    [[nodiscard]] BranchTargetEnforcement branchTargets() const noexcept override;
+
     [[nodiscard]] machine::ConventionRow const& conventionRow(machine::Convention convention) const override;
 
     [[nodiscard]] std::span<machine::PhysicalRegister const> allocatable(
         machine::RegisterClass registerClass) const noexcept override;
+
+    [[nodiscard]] machine::RegisterSet discardedRegisters() const noexcept override;
+
+    [[nodiscard]] machine::RegisterSet unallocatedClobbers() const noexcept override;
 
     [[nodiscard]] std::span<machine::OperandConstraint const> constraints(
         uint16_t machineOpcode) const override;
@@ -63,8 +71,9 @@ class X64Target final: public machine::ITarget
     /// The entry adapter of @p type (Trampoline.cpp): called with the function's code in r11 and the
     /// RawValue cells in r10, it keeps the cells' address in its frame, passes the arguments under the
     /// internal convention (stack arguments and a result area in its own frame), calls r11, and writes the
-    /// results back into the cells.
-    void emitEntryAdapter(binary::FuncType const& type, machine::CodeBuffer& buffer) const override;
+    /// results back into the cells. Never refused: the x86-64 frame rule bounds no frame's size.
+    [[nodiscard]] std::expected<void, CompileError> emitEntryAdapter(
+        binary::FuncType const& type, machine::CodeBuffer& buffer) const override;
 
     /// The entry adapter's stack arguments and result area (Trampoline.cpp), as emitEntryAdapter() lays them
     /// out below its two slots, rounded to the stack's alignment.

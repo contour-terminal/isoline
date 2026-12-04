@@ -221,7 +221,8 @@ struct VerifierError
                                                         std::span<uint64_t const> memoryMinimumBytes);
 
 /// verify(), knowing each memory's declared minimum and its page size: a guard-page guard
-/// (GuardRow::faultMode MayFault) serves a memory of 64 KiB pages only, as runtime::boundsStrategyFor()
+/// (GuardRow::faultMode MayFault) or a check the reservation contains (PointerClamp::WithinReservation:
+/// checkMemoryContained) serves a memory of 64 KiB pages only, as runtime::boundsStrategyFor()
 /// decides (spec §7). Without the page sizes every such guard is refused (UnguardedAddress), as every
 /// inBoundsAddress is without minimums.
 /// @param function The function, however it was built.

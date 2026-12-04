@@ -70,10 +70,11 @@ enum class PassStatistic : uint8_t
 {
     /// checkMemory of a constant index within its memory's declared minimum, become inBoundsAddress.
     ChecksProvedByMinimum,
-    /// checkMemory a dominating check covered at the same offset, its uses now the dominating check's
-    /// address.
+    /// checkMemory or guard-page guard a dominating check covered at the same offset, its uses now the
+    /// dominating check's address.
     ChecksSharingDominatingAddress,
-    /// checkMemory a dominating check covered further on, become guardAddress of the dominating address.
+    /// checkMemory or guard-page guard a dominating checkMemory covered further on, become guardAddress of
+    /// the dominating address.
     ChecksMovedFromDominatingAddress,
     /// load replaced by the value a store or load before it in its block wrote or read at its address.
     LoadsForwarded,

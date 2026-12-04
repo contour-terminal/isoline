@@ -33,13 +33,15 @@ class HostFloatEnvironment
     std::fenv_t _environment {};
 };
 
-/// Departs from the IEEE defaults on the calling thread as an embedder might: rounds upward, and
-/// flushes subnormals to zero where the target can (FloatControlLayout::flushes). Hold a
-/// HostFloatEnvironment first, to have the environment back.
+/// Departs from the IEEE defaults on the calling thread as an embedder might: rounds upward, flushes
+/// subnormals to zero where the target can (FloatControlLayout::flushes), and turns on its alternate
+/// behaviours (FloatControlLayout::alternate: arm64's default NaN, and FEAT_AFP's AH, FIZ and NEP where
+/// the core has it). Hold a HostFloatEnvironment first, to have the environment back.
 inline void departFromIeeeDefaults() noexcept
 {
     std::fesetround(FE_UPWARD);
-    writeFloatControl(readFloatControl() | hostFloatControlLayout().flushes);
+    auto const& layout = hostFloatControlLayout();
+    writeFloatControl(readFloatControl() | layout.flushes | layout.alternate);
 }
 
 } // namespace isoline::runtime::testing

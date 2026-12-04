@@ -65,6 +65,23 @@ class CtestShardsTest(unittest.TestCase):
         for _, members in ctestShards.partition(names, {"a": 3.0, "b": 2.0, "c": 2.0, "d": 1.0}, 2):
             self.assertEqual(members, [name for name in names if name in members])
 
+    def test_entriesSharingAFixtureShareAShard(self):
+        # ctest runs a selected entry's fixture setups wherever it runs: a split group would run them twice.
+        showOnly = {"tests": [
+            {"name": "part.0", "properties": [{"name": "FIXTURES_SETUP", "value": ["cache"]}]},
+            {"name": "other", "properties": [{"name": "LABELS", "value": ["lint"]}]},
+            {"name": "part.1", "properties": [{"name": "FIXTURES_SETUP", "value": ["cache"]}]},
+            {"name": "merge", "properties": [{"name": "FIXTURES_REQUIRED", "value": ["cache", "more"]}]},
+            {"name": "more.setup", "properties": [{"name": "FIXTURES_SETUP", "value": ["more"]}]},
+            {"name": "lone", "properties": [{"name": "FIXTURES_SETUP", "value": ["alone"]}]}]}
+        groups = ctestShards.fixtureGroups(showOnly)
+        self.assertEqual(groups, [["part.0", "part.1", "merge", "more.setup"], ["lone"]])
+        names = ctestShards.testNames(showOnly)
+        times = {"part.0": 50.0, "part.1": 50.0, "merge": 1.0, "other": 60.0, "lone": 40.0}
+        parts = ctestShards.partition(names, times, 3, groups)
+        self.assertEqual(parts, [(101.05, ["part.0", "part.1", "merge", "more.setup"]), (60.0, ["other"]),
+                                 (40.0, ["lone"])])
+
     def test_theLogBecomesTheTable(self):
         table = ctestShards.formatTimes(ctestShards.measuredTimes([LOG]), "asan")
         self.assertIn("under the asan build", table)

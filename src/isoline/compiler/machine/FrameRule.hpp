@@ -56,7 +56,7 @@ static_assert(
         for (auto const& row: StubStackBudgetTable)
             if (static_cast<std::size_t>(row.architecture) != index++ || row.bytes >= StubReserveBytes)
                 return false;
-        return index == static_cast<std::size_t>(Architecture::Arm64) + 1;
+        return index == ArchitectureCount;
     }(),
     "StubStackBudgetTable must hold one row per Architecture, at the index of its enumerator, each within "
     "StubReserveBytes");
@@ -76,13 +76,17 @@ struct FrameRule
 {
     uint32_t bytesPerStackValue = 0; ///< The most frame bytes per Wasm stack value a function charges.
     uint32_t frameOverhead = 0;      ///< The frame bytes every function may take beyond those.
+    /// The most bytes any frame may take, whatever its stack values: what the target's code and unwind
+    /// records can describe (arm64: Windows' alloc_l, 2^24 − 1 units of 16 bytes); unbounded by default.
+    uint64_t largestFrameBytes = std::numeric_limits<uint64_t>::max();
 
     /// Whether both rules bound frames alike.
     [[nodiscard]] constexpr bool operator==(FrameRule const&) const noexcept = default;
 };
 
 /// The most bytes a frame of @p frameCost stack values may take under @p rule:
-/// bytesPerStackValue × frameCost + frameOverhead, saturated at the largest uint64_t.
+/// bytesPerStackValue × frameCost + frameOverhead, saturated at the largest uint64_t, and at most
+/// largestFrameBytes.
 /// @param rule The target's rule.
 /// @param frameCost The Wasm stack values the function charges.
 /// @return The bound.
@@ -90,8 +94,8 @@ struct FrameRule
 {
     constexpr auto Largest = std::numeric_limits<uint64_t>::max();
     if (rule.bytesPerStackValue != 0 && frameCost > (Largest - rule.frameOverhead) / rule.bytesPerStackValue)
-        return Largest;
-    return (rule.bytesPerStackValue * frameCost) + rule.frameOverhead;
+        return rule.largestFrameBytes;
+    return std::min((rule.bytesPerStackValue * frameCost) + rule.frameOverhead, rule.largestFrameBytes);
 }
 
 /// A target's stack rule: the stack pointer's alignment every call leaves with, and what a call pushes.
@@ -109,15 +113,20 @@ struct StackRule
     /// AAPCS64 preserves x29, and the link register x30 is the return address a `bl` does not push). Counted
     /// before the frame is aligned, so every call still leaves aligned.
     uint32_t framePointerBytes;
+    /// What the save area rounds up to (x86-64: 1, its pushes; arm64: 16, as the prologue pushes the record
+    /// and the saves with one stp pre-index, which keeps sp 16-aligned: an odd register's word is padded).
+    uint32_t saveAreaAlignment;
 
-    /// The bytes a prologue saves for @p saved: each register at its class's width.
+    /// The bytes a prologue saves for @p saved: each register at its class's width, rounded up to the save
+    /// area's alignment.
     [[nodiscard]] constexpr uint64_t savedBytes(RegisterSet const& saved) const noexcept
     {
         auto bytes = uint64_t { 0 };
         for (auto const registerClass: { RegisterClass::General, RegisterClass::Float })
             bytes += uint64_t { saved.countIn(registerClass) }
                      * savedRegisterBytes[static_cast<std::size_t>(registerClass)];
-        return bytes;
+        auto const unit = uint64_t { std::max(saveAreaAlignment, uint32_t { 1 }) };
+        return ((bytes + unit - 1) / unit) * unit;
     }
 
     /// Whether both rules are alike.
@@ -138,6 +147,22 @@ struct StackRule
     if (totalBytes > limit)
         return std::unexpected { CompileError {
             .code = CompileErrorCode::FrameTooLarge, .requested = totalBytes, .limit = limit } };
+    return {};
+}
+
+/// Whether a frame of @p totalBytes keeps @p rule's largest frame: the bound of a frame the rule's charge per
+/// stack value does not describe, an entry adapter's, whose size follows its signature.
+/// @param rule The target's rule.
+/// @param totalBytes The frame's size.
+/// @return Nothing; or FrameTooLarge, with what the frame needs and largestFrameBytes (an implementation
+///         limit: guest input reaches it).
+[[nodiscard]] constexpr std::expected<void, CompileError> checkLargestFrame(FrameRule rule,
+                                                                            uint64_t totalBytes) noexcept
+{
+    if (totalBytes > rule.largestFrameBytes)
+        return std::unexpected { CompileError { .code = CompileErrorCode::FrameTooLarge,
+                                                .requested = totalBytes,
+                                                .limit = rule.largestFrameBytes } };
     return {};
 }
 

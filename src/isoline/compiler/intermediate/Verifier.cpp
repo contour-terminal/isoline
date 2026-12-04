@@ -383,7 +383,8 @@ namespace
         [[nodiscard]] std::expected<void, VerifierErrorCode> checkGuard(Instruction const& instruction) const
         {
             auto const row = guardRowOf(instruction.operation);
-            if (row && row->faultMode == FaultMode::MayFault)
+            if (row
+                && (row->faultMode == FaultMode::MayFault || row->clamp == PointerClamp::WithinReservation))
                 return checkFaultingGuard(instruction, *row);
             if (!row || row->bound != GuardBound::MemoryMinimum)
                 return {};
@@ -396,7 +397,8 @@ namespace
             return {};
         }
 
-        /// A guard whose access faults in the guard pages (GuardRow::faultMode MayFault) guards a 32-bit
+        /// A guard whose access faults in the guard pages (GuardRow::faultMode MayFault), or whose pointer
+        /// the layout's reservation contains (PointerClamp::WithinReservation), guards a 32-bit
         /// memory of 64 KiB pages by its I32 index (a memory whose page size the verifier was not given
         /// admits none), and its offset + span lies within the largest guard a layout has
         /// (runtime::MaximumGuardBytes), so every folded offset fits a signed 32-bit displacement. One whose

@@ -101,7 +101,8 @@ inline constexpr auto Arm64UnwindNop = std::byte { 0xe3 };
 /// Every UnwindOperation, at its enumerator's index. x64 opcodes: UWOP_PUSH_NONVOL 0, UWOP_ALLOC_LARGE 1,
 /// UWOP_ALLOC_SMALL 2, UWOP_SET_FPREG 3, UWOP_SAVE_XMM128 8, UWOP_SAVE_XMM128_FAR 9. arm64 codes: save_fplr_x
 /// 10zzzzzz, set_fp 11100001, add_fp 11100010'xxxxxxxx, save_regp 110010xx'xxzzzzzz, save_fregp
-/// 1101100x'xxzzzzzz, alloc_s 000xxxxx, alloc_m 11000xxx'xxxxxxxx, alloc_l 11100000'x·24, pac_sign_lr
+/// 1101100x'xxzzzzzz, save_reg 110100xx'xxzzzzzz, save_freg
+/// 1101110x'xxzzzzzz, alloc_s 000xxxxx, alloc_m 11000xxx'xxxxxxxx, alloc_l 11100000'x·24, pac_sign_lr
 /// 11111100.
 inline constexpr auto UnwindOperationTable = std::to_array<UnwindOperationRow>({
     { .operation = UnwindOperation::PushNonvolatile,
@@ -184,6 +185,28 @@ inline constexpr auto UnwindOperationTable = std::to_array<UnwindOperationRow>({
     { .operation = UnwindOperation::SignReturnAddress,
       .name = "sign-return-address",
       .windowsArm64 = WindowsArm64UnwindCode { .forms = { Arm64UnwindForm { .pattern = 0xfc } } } },
+    { .operation = UnwindOperation::SaveRegister,
+      .name = "save-register",
+      .windowsArm64 =
+          WindowsArm64UnwindCode { .forms = { Arm64UnwindForm { .pattern = 0xd000,
+                                                                .bytes = 2,
+                                                                .registerUse = Arm64RegisterUse::Field,
+                                                                .registerBase = 19,
+                                                                .registerBits = 4,
+                                                                .registerShift = 6,
+                                                                .sizeBits = 6,
+                                                                .scale = 8 } } } },
+    { .operation = UnwindOperation::SaveFloat,
+      .name = "save-float",
+      .windowsArm64 =
+          WindowsArm64UnwindCode { .forms = { Arm64UnwindForm { .pattern = 0xdc00,
+                                                                .bytes = 2,
+                                                                .registerUse = Arm64RegisterUse::Field,
+                                                                .registerBase = 8,
+                                                                .registerBits = 3,
+                                                                .registerShift = 6,
+                                                                .sizeBits = 6,
+                                                                .scale = 8 } } } },
 });
 
 static_assert(

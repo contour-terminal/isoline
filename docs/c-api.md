@@ -195,6 +195,8 @@ Reported with `ISOLINE_ERROR_ENGINE_UNAVAILABLE`, `ISOLINE_ERROR_CPU_FEATURES_MI
 | 5 | `TargetRefused` |
 | 6 | `ProfilerUnavailable` |
 | 7 | `CodeRegistryFull` |
+| 8 | `FloatEnvironmentUnpinned` |
+| 9 | `GuardPagesWithheld` |
 
 <a id="details-decodeerrorcode"></a>
 ### Details: DecodeErrorCode

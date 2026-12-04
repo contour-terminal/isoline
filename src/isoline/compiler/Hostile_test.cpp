@@ -40,6 +40,7 @@
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/FunctionArena.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/translation/Translator.hpp>
@@ -67,13 +68,41 @@ using isoline::compiler::CompileError;
 using isoline::compiler::CompileErrorCode;
 using isoline::compiler::Compiler;
 using isoline::compiler::compileReservationOf;
-using isoline::execution::testing::hostConfig;
+using isoline::execution::testing::configFor;
 using isoline::runtime::CountingArena;
 using isoline::runtime::ExecutionMode;
 using isoline::validate::ValidatedModule;
 
 namespace
 {
+
+using isoline::compiler::machine::Architecture;
+using isoline::compiler::machine::OperatingSystemAbi;
+
+/// The architecture P5's hostile caps (Hostile.*) are compiled for, on every host; arm64's are
+/// Arm64Hostile.*, which share the checks below (P6 Task 15).
+constexpr auto P5Architecture = Architecture::X64;
+
+/// A compile for @p architecture on every host, in @p mode, with @p features, under @p abi; the host's ABI
+/// when none.
+[[nodiscard]] isoline::compiler::CompileConfig hostileConfigFor(
+    Architecture architecture,
+    isoline::runtime::ExecutionMode mode,
+    isoline::compiler::machine::CpuFeatures features,
+    std::optional<OperatingSystemAbi> abi = {})
+{
+    auto config = configFor(architecture, mode, features);
+    if (abi)
+        config.target.abi = *abi;
+    return config;
+}
+
+/// The compile P5's caps are for: x86-64's, on every host.
+[[nodiscard]] isoline::compiler::CompileConfig hostileConfig(isoline::runtime::ExecutionMode mode,
+                                                             isoline::compiler::machine::CpuFeatures features)
+{
+    return hostileConfigFor(P5Architecture, mode, features);
+}
 
 /// A budget no hostile shape reaches: what bounds the shapes here is the compiler's own accounting, which
 /// the tests read off the arena, while the memory cap of the [.hostile] run bounds what is really allocated.
@@ -254,9 +283,9 @@ class MeasuringArena final: public isoline::runtime::ICountingArena
                                                                   isoline::runtime::ICountingArena& arena,
                                                                   CompileCancellation const& cancellation)
 {
-    auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
+    auto const target = isoline::compiler::machine::createTarget(config.target);
     REQUIRE(target.has_value());
-    return Compiler { config, *target, arena, cancellation }.compile(module);
+    return Compiler { config, **target, arena, cancellation }.compile(module);
 }
 
 /// @p count copies of @p piece.
@@ -449,25 +478,31 @@ constexpr auto HostileShapes = std::array {
 };
 
 /// Limits whose artifact cap no shape reaches: what a measurement of the compile memory compiles under.
-[[nodiscard]] CompileConfig uncappedConfig(ExecutionMode mode = ExecutionMode::Production)
+[[nodiscard]] CompileConfig uncapped(CompileConfig config)
 {
-    auto config = hostConfig(mode, {});
     config.limits.artifactBytesFloor = isoline::compiler::MaxModuleCodeBytes;
     config.limits.artifactBytesCeiling = isoline::compiler::MaxModuleCodeBytes;
     return config;
 }
 
+/// uncapped() of P5's compile.
+[[nodiscard]] CompileConfig uncappedConfig(ExecutionMode mode = ExecutionMode::Production)
+{
+    return uncapped(hostileConfig(mode, {}));
+}
+
 /// What a compile of @p module on @p arena has measured, for a failure's message.
 [[nodiscard]] std::string describe(std::expected<CompiledCode, CompileError> const& compiled,
                                    MeasuringArena const& arena,
-                                   isoline::binary::Function const& function)
+                                   isoline::binary::Function const& function,
+                                   Architecture architecture = P5Architecture)
 {
     auto const outcome = compiled ? std::format("{} bytes of code", compiled->code.size())
                                   : isoline::compiler::describe(compiled.error());
     return std::format("{}; {} units, reservation {}, allocation peak {}, arena peak {}",
                        outcome,
                        isoline::binary::bodyUnits(function),
-                       compileReservationOf(function),
+                       compileReservationOf(function, architecture),
                        arena.allocationPeak(),
                        arena.peak());
 }
@@ -477,8 +512,11 @@ constexpr auto HostileShapes = std::array {
 /// allocates stays within the bound its function reserved (its units' weights, CompileWeights, and
 /// CompileFunctionOverheadBytes), which was charged before any of its work and covers all of it, the code
 /// buffer included. Both modes: Deterministic adds a countdown to every poll. Run capped
-/// (tests/CMakeLists.txt's isoline_hostile entries).
-void checkHostileShape(HostileShape const& shape)
+/// (tests/CMakeLists.txt's isoline_hostile entries). Compiled for @p architecture under @p abi (the host's
+/// when none), on every host.
+void checkHostileShape(HostileShape const& shape,
+                       Architecture architecture,
+                       std::optional<OperatingSystemAbi> abi)
 {
     auto const defaultBudget = isoline::api::LoadLimits {}.maxCompileBytes;
     for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
@@ -489,8 +527,9 @@ void checkHostileShape(HostileShape const& shape)
         INFO((mode == ExecutionMode::Production ? "Production" : "Deterministic"));
         {
             auto arena = MeasuringArena { defaultBudget };
-            auto const compiled = compileOn(*module, hostConfig(mode, {}), arena, CompileCancellation {});
-            INFO(shape.name << " under the defaults: " << describe(compiled, arena, function));
+            auto const compiled = compileOn(
+                *module, hostileConfigFor(architecture, mode, {}, abi), arena, CompileCancellation {});
+            INFO(shape.name << " under the defaults: " << describe(compiled, arena, function, architecture));
             CHECK(compiled.has_value() == !shape.defaultRefusal.has_value());
             if (!compiled && shape.defaultRefusal)
             {
@@ -501,8 +540,9 @@ void checkHostileShape(HostileShape const& shape)
             CHECK(arena.charged() == 0);
         }
         auto arena = MeasuringArena { LargeBudget };
-        auto const compiled = compileOn(*module, uncappedConfig(mode), arena, CompileCancellation {});
-        INFO(shape.name << ": " << describe(compiled, arena, function));
+        auto const compiled = compileOn(
+            *module, uncapped(hostileConfigFor(architecture, mode, {}, abi)), arena, CompileCancellation {});
+        INFO(shape.name << ": " << describe(compiled, arena, function, architecture));
         CHECK(compiled.has_value() == !shape.refusal.has_value());
         if (!compiled && shape.refusal)
             CHECK(compiled.error().code == *shape.refusal);
@@ -513,27 +553,55 @@ void checkHostileShape(HostileShape const& shape)
                      arena.allocationPeak(),
                      arena.allocationPeak() / std::max(units, uint64_t { 1 }));
         CHECK(arena.allocationPeak() <= arena.windows().front().reservation);
-        CHECK(arena.peak() >= compileReservationOf(function));
+        CHECK(arena.peak() >= compileReservationOf(function, architecture));
         CHECK(arena.charged() == 0);
     }
 }
 
-/// The case of the shape at @p Index of HostileShapes.
-template <std::size_t Index>
-void hostileShapeCase()
+/// A suite the hostile shapes run in: its cases' name prefix, and the compile they check.
+struct ShapeSuite
 {
-    checkHostileShape(HostileShapes[Index]);
+    std::string_view prefix;               ///< Each case's name before its shape's entry.
+    Architecture architecture;             ///< What the shapes compile for, on every host.
+    std::optional<OperatingSystemAbi> abi; ///< Under which ABI; the host's when none.
+};
+
+/// The suites: P5's caps, x86-64's under the host's ABI; and arm64's (P6 Task 15) under a row with BTI pads
+/// (SystemV) and one without (Apple, standing for Windows: the same code, CrossHost.abiRowsDiffer), within
+/// the budget arm64's weights reserve or refused with their named error.
+[[nodiscard]] std::span<ShapeSuite const> shapeSuites()
+{
+    static auto const suites = std::to_array<ShapeSuite>({
+        { .prefix = "Hostile.hostileShapesStayWithinTheBudget.",
+          .architecture = P5Architecture,
+          .abi = std::nullopt },
+        { .prefix = "Arm64Hostile.hostileShapesStayWithinTheBudget.",
+          .architecture = Architecture::Arm64,
+          .abi = OperatingSystemAbi::SystemV },
+        { .prefix = "Arm64Hostile.hostileShapesStayWithinTheBudgetUnpadded.",
+          .architecture = Architecture::Arm64,
+          .abi = OperatingSystemAbi::Apple },
+    });
+    return suites;
 }
 
-/// Registers one [.hostile] case per row of HostileShapes, Hostile.hostileShapesStayWithinTheBudget.<entry>,
-/// in its order; noexcept as TEST_CASE's own registration is: a failure at static initialization ends the
-/// binary.
-template <std::size_t... Index>
+/// The case of the shape at @p Index of HostileShapes in the suite at @p Suite of shapeSuites().
+template <std::size_t Suite, std::size_t Index>
+void hostileShapeCase()
+{
+    auto const& suite = shapeSuites()[Suite];
+    checkHostileShape(HostileShapes[Index], suite.architecture, suite.abi);
+}
+
+/// Registers one [.hostile] case per row of HostileShapes in the suite at @p Suite, its prefix and the
+/// shape's entry (Hostile.hostileShapesStayWithinTheBudget.<entry>), in its order; noexcept as TEST_CASE's
+/// own registration is: a failure at static initialization ends the binary.
+template <std::size_t Suite, std::size_t... Index>
 bool registerHostileShapeCases(std::index_sequence<Index...> /*rows*/) noexcept
 {
-    static auto const names = std::array { (std::string { "Hostile.hostileShapesStayWithinTheBudget." }
+    static auto const names = std::array { (std::string { shapeSuites()[Suite].prefix }
                                             + std::string { HostileShapes[Index].entry })... };
-    (Catch::AutoReg { Catch::makeTestInvoker(&hostileShapeCase<Index>),
+    (Catch::AutoReg { Catch::makeTestInvoker(&hostileShapeCase<Suite, Index>),
                       CATCH_INTERNAL_LINEINFO,
                       Catch::StringRef {},
                       Catch::NameAndTags { names[Index], "[.hostile]" } },
@@ -541,10 +609,17 @@ bool registerHostileShapeCases(std::index_sequence<Index...> /*rows*/) noexcept
     return true;
 }
 
-// One case per shape, each its own ctest entry: together they came close to one entry's limit under a
-// sanitizer on a busy host.
+/// Registers every suite's cases.
+template <std::size_t... Suite>
+bool registerHostileShapeSuites(std::index_sequence<Suite...> /*suites*/) noexcept
+{
+    return (registerHostileShapeCases<Suite>(std::make_index_sequence<HostileShapes.size()> {}) && ...);
+}
+
+// One case per suite and shape, each its own ctest entry: together they came close to one entry's limit under
+// a sanitizer on a busy host.
 [[maybe_unused]] auto const hostileShapeCasesRegistered =
-    registerHostileShapeCases(std::make_index_sequence<HostileShapes.size()> {});
+    registerHostileShapeSuites(std::make_index_sequence<3> {});
 
 } // namespace
 
@@ -620,7 +695,7 @@ void checkLiveInEntries(LiveInRow const& row, ExecutionMode mode)
     {
         auto const defaultBudget = isoline::api::LoadLimits {}.maxCompileBytes;
         auto arena = MeasuringArena { defaultBudget };
-        auto const compiled = compileOn(*module, hostConfig(mode, {}), arena, CompileCancellation {});
+        auto const compiled = compileOn(*module, hostileConfig(mode, {}), arena, CompileCancellation {});
         INFO("under the defaults: " << describe(compiled, arena, function));
         if (!compiled)
             CHECK(compiled.error().code == CompileErrorCode::BudgetExceeded);
@@ -633,7 +708,7 @@ void checkLiveInEntries(LiveInRow const& row, ExecutionMode mode)
     REQUIRE(compiled.has_value());
     auto const& window = arena.windows().front();
     auto const allocated = window.peak - window.baseline;
-    auto const bound = compileReservationOf(function);
+    auto const bound = compileReservationOf(function, P5Architecture);
     auto const charged = (window.reservation - bound) / isoline::compiler::CompileLiveInEntryBytes;
     INFO("reservation " << window.reservation << ", " << charged << " live-in entries charged");
     CHECK(allocated <= window.reservation);
@@ -736,11 +811,11 @@ constexpr auto WideCall = "local.get 2 local.get 2 local.get 2 local.get 2 local
                           "3 local.get 3 local.get 3 "
                           "local.get 3 local.get 3 call $wide local.set 2";
 
-/// A br_table of 1'000 labels, alternating between two blocks.
-[[nodiscard]] std::string wideSwitch()
+/// A br_table of @p count labels (1'000 by default), alternating between two blocks.
+[[nodiscard]] std::string wideSwitch(int count = 1'000)
 {
     auto labels = std::string {};
-    for (auto const label: std::views::iota(0, 1'000))
+    for (auto const label: std::views::iota(0, count))
         labels += label % 2 == 0 ? " 0" : " 1";
     return "block block local.get 0 br_table" + labels + " 0 end end";
 }
@@ -750,6 +825,9 @@ std::vector<WeightProbe> const& weightProbes()
 {
     using isoline::compiler::CompileWeightClass;
     static auto const wideSwitchPiece = wideSwitch();
+    // One table as wide as a power of two: its labels' temporaries are alive at once, where a run of narrow
+    // tables frees each before the next, and its operand list has just outgrown a doubling.
+    static auto const widestSwitchPiece = wideSwitch(16'384);
     static auto const probes = std::vector<WeightProbe> {
         { CompileWeightClass::Plain,
           "arithmetic",
@@ -833,6 +911,7 @@ std::vector<WeightProbe> const& weightProbes()
           "global.get $global i32.const 1 i32.add global.set $global",
           20'000 },
         { CompileWeightClass::SwitchLabel, "br_tables of 1'000 labels", wideSwitchPiece, 100 },
+        { CompileWeightClass::SwitchLabel, "one br_table of 16'384 labels", widestSwitchPiece, 1 },
         { CompileWeightClass::Local, "49'000 unused i64 locals", "", 0, 49'000 },
         { CompileWeightClass::Plain, "empty loops", "loop end", 20'000, 0, ProbeReach::Blocks },
         { CompileWeightClass::Plain,
@@ -1037,7 +1116,7 @@ static_assert(
     auto hits = std::array<uint64_t, isoline::compiler::x86_64::SelectionRowCount> {};
     for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
     {
-        auto const config = hostConfig(mode, {});
+        auto const config = hostileConfig(mode, {});
         auto const target = isoline::compiler::x86_64::testing::TableTarget::create(
             config.target, std::vector(SelectionTable.begin(), SelectionTable.end()));
         REQUIRE(target.has_value());
@@ -1179,9 +1258,11 @@ namespace
 /// allocates, from its reservation on and its code included, no more than the class's weight per unit of
 /// the class, the whole allocation counted against those units alone; and so within its reservation. It
 /// prints what it measured, which docs/compiler.md's table records; a weight is the most of its class's
-/// probes with half again of headroom. Both modes: Deterministic adds a countdown to every poll.
-void checkWeightClass(isoline::compiler::CompileWeightClass weightClass)
+/// probes with half again of headroom. Both modes: Deterministic adds a countdown to every poll. Measured
+/// for @p architecture's column, compiled for it on every host.
+void checkWeightClass(isoline::compiler::CompileWeightClass weightClass, Architecture architecture)
 {
+    auto const column = static_cast<std::size_t>(architecture);
     REQUIRE(std::ranges::any_of(weightProbes(),
                                 [&](WeightProbe const& probe) { return probe.weightClass == weightClass; }));
     for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
@@ -1192,7 +1273,8 @@ void checkWeightClass(isoline::compiler::CompileWeightClass weightClass)
             auto const module = moduleOf(probe);
             auto const& function = module->module().code.front();
             auto arena = MeasuringArena { LargeBudget };
-            auto const compiled = compileOn(*module, uncappedConfig(mode), arena, CompileCancellation {});
+            auto const compiled = compileOn(
+                *module, uncapped(hostileConfigFor(architecture, mode, {})), arena, CompileCancellation {});
             INFO(probe.name << (mode == ExecutionMode::Production ? " (Production)" : " (Deterministic)")
                             << ": "
                             << (compiled ? std::string { "compiled" }
@@ -1206,46 +1288,52 @@ void checkWeightClass(isoline::compiler::CompileWeightClass weightClass)
             auto const weight =
                 isoline::compiler::CompileWeights[static_cast<std::size_t>(probe.weightClass)];
             // The class's share: the allocation less the weights of the function's other units.
-            auto const reservation = isoline::compiler::compileReservationOf(function);
-            auto const others =
-                reservation - isoline::compiler::CompileFunctionOverheadBytes - (units * weight.bytesPerUnit);
+            auto const reservation = isoline::compiler::compileReservationOf(function, architecture);
+            auto const others = reservation - isoline::compiler::CompileFunctionOverheadBytes[column]
+                                - (units * weight.bytesPerUnit[column]);
             auto const perUnit = (allocated > others ? allocated - others : 0) / units;
-            std::println("weight probe {} ({}): {} units of {}, {} bytes allocated, {} per unit (weight {})",
-                         probe.name,
-                         mode == ExecutionMode::Production ? "Production" : "Deterministic",
-                         units,
-                         weight.name,
-                         allocated,
-                         perUnit,
-                         weight.bytesPerUnit);
-            CHECK(perUnit <= weight.bytesPerUnit);
+            std::println(
+                "{} weight probe {} ({}): {} units of {}, {} bytes allocated, {} per unit (weight {})",
+                isoline::compiler::CompileArchitectureNames[column],
+                probe.name,
+                mode == ExecutionMode::Production ? "Production" : "Deterministic",
+                units,
+                weight.name,
+                allocated,
+                perUnit,
+                weight.bytesPerUnit[column]);
+            CHECK(perUnit <= weight.bytesPerUnit[column]);
             CHECK(allocated <= reservation);
         }
 }
 
-/// The case of the weight class at @p Index of CompileWeights.
-template <std::size_t Index>
+/// The case of the weight class at @p Index of CompileWeights, for @p Target's column.
+template <Architecture Target, std::size_t Index>
 void weightClassCase()
 {
-    checkWeightClass(isoline::compiler::CompileWeights[Index].weightClass);
+    checkWeightClass(isoline::compiler::CompileWeights[Index].weightClass, Target);
 }
 
-/// The case name of weight class @p row: Hostile.eachWeightClassStaysWithinItsWeight.<its name>, spaces as
-/// underscores (tests/CMakeLists.txt registers each as its own ctest entry, so that they run side by side).
-[[nodiscard]] std::string weightClassCaseName(isoline::compiler::CompileWeightRow const& row)
+/// The case name of weight class @p row for @p architecture: Hostile.eachWeightClassStaysWithinItsWeight.<its
+/// name> for x86-64's column, Arm64Hostile.… for arm64's, spaces as underscores (tests/CMakeLists.txt
+/// registers each as its own ctest entry, so that they run side by side).
+[[nodiscard]] std::string weightClassCaseName(isoline::compiler::CompileWeightRow const& row,
+                                              Architecture architecture)
 {
-    auto name = std::string { "Hostile.eachWeightClassStaysWithinItsWeight." } + std::string { row.name };
+    auto name = std::string { architecture == Architecture::Arm64 ? "Arm64Hostile" : "Hostile" }
+                + ".eachWeightClassStaysWithinItsWeight." + std::string { row.name };
     std::ranges::replace(name, ' ', '_');
     return name;
 }
 
-/// Registers one [.hostile] case per row of CompileWeights, in its order; noexcept as TEST_CASE's own
-/// registration is: a failure at static initialization ends the binary.
-template <std::size_t... Index>
+/// Registers one [.hostile] case per row of CompileWeights for @p Target's column, in its order; noexcept as
+/// TEST_CASE's own registration is: a failure at static initialization ends the binary.
+template <Architecture Target, std::size_t... Index>
 bool registerWeightClassCases(std::index_sequence<Index...> /*rows*/) noexcept
 {
-    static auto const names = std::array { weightClassCaseName(isoline::compiler::CompileWeights[Index])... };
-    (Catch::AutoReg { Catch::makeTestInvoker(&weightClassCase<Index>),
+    static auto const names =
+        std::array { weightClassCaseName(isoline::compiler::CompileWeights[Index], Target)... };
+    (Catch::AutoReg { Catch::makeTestInvoker(&weightClassCase<Target, Index>),
                       CATCH_INTERNAL_LINEINFO,
                       Catch::StringRef {},
                       Catch::NameAndTags { names[Index], "[.hostile]" } },
@@ -1253,11 +1341,63 @@ bool registerWeightClassCases(std::index_sequence<Index...> /*rows*/) noexcept
     return true;
 }
 
-// One case per weight class, each its own ctest entry: together they took longer than one entry's limit
-// under a sanitizer on a busy host.
+// One case per column and weight class, each its own ctest entry: together they took longer than one
+// entry's limit under a sanitizer on a busy host. arm64's column is measured as x86-64's is: its own
+// selection, register allocation, branch layout and encoding allocate what they allocate (docs/compiler.md,
+// "How the weights were measured").
 [[maybe_unused]] auto const weightClassCasesRegistered =
-    registerWeightClassCases(std::make_index_sequence<isoline::compiler::CompileWeights.size()> {});
+    registerWeightClassCases<P5Architecture>(
+        std::make_index_sequence<isoline::compiler::CompileWeights.size()> {})
+    && registerWeightClassCases<Architecture::Arm64>(
+        std::make_index_sequence<isoline::compiler::CompileWeights.size()> {});
 } // namespace
+
+TEST_CASE("Arm64Hostile.brTableLabelsStayWithinTheirWeight")
+{
+    // wasm3's br_table.0.wasm function 15, sized: one br_table naming two blocks over and over. Its arm64
+    // compile allocates from the function's arena alone, which is sized alike with every standard library, so
+    // its labels cost what the weight column says on each: the labels the larger table adds take no more than
+    // the label's weight each, and each function stays within its reservation. Over a std::pmr pool, libc++
+    // took 2.9 times the reservation (16 blocks a chunk: 8 MiB for a 512 KiB list of the table's targets).
+    using isoline::compiler::CompileWeightClass;
+    constexpr auto Column = static_cast<std::size_t>(Architecture::Arm64);
+    constexpr auto Counts = std::to_array({ 1'000, 16'384 });
+    auto allocations = std::array<uint64_t, Counts.size()> {};
+    for (auto const [index, count]: core::views::enumerate(Counts))
+    {
+        auto const piece = wideSwitch(count);
+        auto const module = moduleOf(WeightProbe { .weightClass = CompileWeightClass::SwitchLabel,
+                                                   .name = "one wide br_table",
+                                                   .piece = piece,
+                                                   .repetitions = 1 });
+        auto arena = MeasuringArena { LargeBudget };
+        auto const compiled =
+            compileOn(*module,
+                      uncapped(hostileConfigFor(Architecture::Arm64, ExecutionMode::Production, {})),
+                      arena,
+                      CompileCancellation {});
+        REQUIRE(compiled.has_value());
+        auto const& window = arena.windows().front();
+        allocations[static_cast<std::size_t>(index)] = window.peak - window.baseline;
+        auto const reservation = compileReservationOf(module->module().code.front(), Architecture::Arm64);
+        INFO(count << " labels: " << allocations[static_cast<std::size_t>(index)] << " bytes allocated, "
+                   << reservation << " reserved");
+        CHECK(allocations[static_cast<std::size_t>(index)] <= reservation);
+    }
+    auto const added = static_cast<uint64_t>(Counts[1] - Counts[0]);
+    auto const perLabel = (allocations[1] > allocations[0] ? allocations[1] - allocations[0] : 0) / added;
+    auto const weight =
+        isoline::compiler::CompileWeights[static_cast<std::size_t>(CompileWeightClass::SwitchLabel)];
+    // Printed, so that each standard library's figure is on record (docs/compiler.md).
+    std::println("arm64 wide br_table: {} and {} bytes for {} and {} labels, {} per added label (weight {})",
+                 allocations[0],
+                 allocations[1],
+                 Counts[0],
+                 Counts[1],
+                 perLabel,
+                 weight.bytesPerUnit[Column]);
+    CHECK(perLabel <= weight.bytesPerUnit[Column]);
+}
 
 TEST_CASE("Hostile.compilesLargeOrdinaryFunctionsUnderTheDefaultBudget", "[.hostile]")
 {
@@ -1292,17 +1432,17 @@ TEST_CASE("Hostile.compilesLargeOrdinaryFunctionsUnderTheDefaultBudget", "[.host
         auto const& function = module->module().code.front();
         auto arena = MeasuringArena { budget };
         auto const compiled =
-            compileOn(*module, hostConfig(ExecutionMode::Production, {}), arena, CompileCancellation {});
+            compileOn(*module, hostileConfig(ExecutionMode::Production, {}), arena, CompileCancellation {});
         INFO(name << ": " << describe(compiled, arena, function));
         CHECK(isoline::binary::bodyUnits(function) >= units);
-        CHECK(compileReservationOf(function) <= budget);
+        CHECK(compileReservationOf(function, P5Architecture) <= budget);
         CHECK(compiled.has_value());
         CHECK(arena.windows().front().peak - arena.windows().front().baseline
               <= arena.windows().front().reservation);
         std::println("{}: {} units, reservation {} of a {}-byte budget, arena peak {}",
                      name,
                      isoline::binary::bodyUnits(function),
-                     compileReservationOf(function),
+                     compileReservationOf(function, P5Architecture),
                      budget,
                      arena.peak());
     }
@@ -1313,7 +1453,7 @@ TEST_CASE("Hostile.manyTinyFunctionsStayWithinTheArtifactCap", "[.hostile]")
     // Task 16's carry: the functions of a module that adds almost nothing per function, and whose entry
     // adapters move the most a signature can, compile under the default caps: each function's cap is its
     // own, and its parameters' allowance pays for its adapter (E5).
-    auto const config = hostConfig(ExecutionMode::Production, {});
+    auto const config = hostileConfig(ExecutionMode::Production, {});
     struct Shape
     {
         std::string_view name;
@@ -1343,7 +1483,7 @@ TEST_CASE("Hostile.refusesPastTheMemoryBudget", "[.hostile]")
     auto const module = localsAcrossALoop();
     auto arena = MeasuringArena { budget };
     auto const compiled =
-        compileOn(*module, hostConfig(ExecutionMode::Production, {}), arena, CompileCancellation {});
+        compileOn(*module, hostileConfig(ExecutionMode::Production, {}), arena, CompileCancellation {});
     REQUIRE_FALSE(compiled.has_value());
     CHECK(compiled.error().code == CompileErrorCode::BudgetExceeded);
     CHECK(compiled.error().function == 0);
@@ -1357,7 +1497,7 @@ TEST_CASE("Hostile.refusesPastTheArtifactCap")
     // A function whose code and adapter outgrow its cap is refused ArtifactTooLarge at that function, before
     // the next one is compiled, and the cap it names is its own: here the ceiling, under what its shape
     // derives, and under what an adapter moving 1'000 parameters takes.
-    auto config = hostConfig(ExecutionMode::Production, {});
+    auto config = hostileConfig(ExecutionMode::Production, {});
     config.limits.artifactBytesFloor = 0;
     config.limits.artifactBytesCeiling = 4'096;
     auto const module = manyTinyFunctions(2'000, std::vector(1'000, I64));
@@ -1378,7 +1518,7 @@ TEST_CASE("Hostile.refusesAnOversizedBody")
 {
     // maxFunctionBodyUnits of 1'000: the second function's 1'001 units are refused FunctionTooLarge, naming
     // it, before its bound is reserved.
-    auto config = hostConfig(ExecutionMode::Production, {});
+    auto config = hostileConfig(ExecutionMode::Production, {});
     config.limits.maxFunctionBodyUnits = 1'000;
     auto builder = ModuleBuilder {};
     builder.type(FuncType {})
@@ -1409,10 +1549,10 @@ TEST_CASE("Hostile.refusesTheLargestBodyPastTheDefaultBudget", "[.hostile]")
     auto const budget = isoline::api::LoadLimits {}.maxCompileBytes;
     auto arena = MeasuringArena { budget };
     auto const compiled =
-        compileOn(*module, hostConfig(ExecutionMode::Production, {}), arena, CompileCancellation {});
+        compileOn(*module, hostileConfig(ExecutionMode::Production, {}), arena, CompileCancellation {});
     REQUIRE_FALSE(compiled.has_value());
     CHECK(compiled.error().code == CompileErrorCode::BudgetExceeded);
-    CHECK(compiled.error().requested == compileReservationOf(module->module().code.front()));
+    CHECK(compiled.error().requested == compileReservationOf(module->module().code.front(), P5Architecture));
     CHECK(arena.allocationPeak() < uint64_t { 1 } << 20);
     CHECK(arena.charged() == 0);
 }
@@ -1516,7 +1656,7 @@ TEST_CASE("Hostile.cancelsFromAnotherThread", "[threading]")
     // A function of 200'000 IR instructions, cancelled from another thread at a quarter, half and three
     // quarters of its compile's allocations: each fails Cancelled with nothing left charged.
     auto const module = additionChain(100'000);
-    auto const config = hostConfig(ExecutionMode::Production, {});
+    auto const config = hostileConfig(ExecutionMode::Production, {});
     auto const allocations = allocationsOf(*module, config);
     auto cancelledRuns = 0;
     for (auto const quarter: std::views::iota(uint64_t { 1 }, uint64_t { 4 }))
@@ -1870,13 +2010,17 @@ TEST_CASE("Hostile.cancelsAfterTheScanPromptly", "[.perf]")
     }
 }
 
-TEST_CASE("Hostile.specFunctionsStayWithinTheirReservation", "[.hostile]")
+namespace
+{
+
+/// Hostile.specFunctionsStayWithinTheirReservation's checks, for @p architecture's columns.
+void checkSpecFunctions(Architecture architecture)
 {
     // Every function of every committed spec binary the compiler compiles: what it allocates from its
     // reservation on stays within the bound it reserved, besides the artifact built so far (the Decision's
     // "one function's temporaries plus the artifact"): the code buffer, which doubles, may hold twice the
     // code built through the function at the moment it grows.
-    auto const config = hostConfig(ExecutionMode::Production, {});
+    auto const config = hostileConfigFor(architecture, ExecutionMode::Production, {});
     auto binaries = std::vector<std::filesystem::path> {};
     for (auto const& entry: std::filesystem::recursive_directory_iterator {
              std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "spec" })
@@ -1888,6 +2032,8 @@ TEST_CASE("Hostile.specFunctionsStayWithinTheirReservation", "[.hostile]")
     auto functions = std::size_t { 0 };
     auto worstPerUnit = uint64_t { 0 };
     auto worstTemporaries = uint64_t { 0 };
+    auto worstPastWeights = uint64_t { 0 };
+    auto worstCodePerUnit = uint64_t { 0 };
     for (auto const& path: binaries)
     {
         auto stream = std::ifstream { path, std::ios::binary };
@@ -1917,18 +2063,50 @@ TEST_CASE("Hostile.specFunctionsStayWithinTheirReservation", "[.hostile]")
             CHECK(allocated <= window.reservation + artifact);
             auto const& source = (*loaded)->module().code[static_cast<std::size_t>(function)];
             auto const temporaries = allocated > artifact ? allocated - artifact : 0;
-            auto const overhead = isoline::compiler::CompileFunctionOverheadBytes;
+            auto const overhead =
+                isoline::compiler::CompileFunctionOverheadBytes[std::to_underlying(architecture)];
             if (next < windows.size() && temporaries > overhead)
                 worstPerUnit = std::max(worstPerUnit,
                                         (temporaries - overhead)
                                             / std::max(isoline::binary::bodyUnits(source), uint64_t { 1 }));
             worstTemporaries = std::max(worstTemporaries, next < windows.size() ? temporaries : 0);
+            // Its code per body unit (functions but the module's last, whose code the adapters follow): what
+            // the per-architecture artifact expansion is measured by.
+            if (next < windows.size())
+                worstCodePerUnit =
+                    std::max(worstCodePerUnit,
+                             (offsets[next] - offsets[static_cast<std::size_t>(function)])
+                                 / std::max(isoline::binary::bodyUnits(source), uint64_t { 1 }));
+            // What it took past its units' weights: the overhead's measure (docs/compiler.md).
+            auto const weights = window.reservation - overhead;
+            if (next < windows.size() && temporaries > weights)
+                worstPastWeights = std::max(worstPastWeights, temporaries - weights);
             ++functions;
         }
     }
-    UNSCOPED_INFO(functions << " functions; the most any took per body unit past the overhead: "
-                            << worstPerUnit << " bytes; the most temporaries of any: " << worstTemporaries);
+    std::println(
+        "{}: {} functions; the most any took per body unit past the overhead: {} bytes; the most "
+        "temporaries of any: {}; the most past its units' weights: {}; the most code per body unit: {}",
+        isoline::compiler::CompileArchitectureNames[std::to_underlying(architecture)],
+        functions,
+        worstPerUnit,
+        worstTemporaries,
+        worstPastWeights,
+        worstCodePerUnit);
     CHECK(functions > 5'000);
+}
+
+} // namespace
+
+TEST_CASE("Hostile.specFunctionsStayWithinTheirReservation", "[.hostile]")
+{
+    checkSpecFunctions(P5Architecture);
+}
+
+TEST_CASE("Arm64Hostile.specFunctionsStayWithinTheirReservation", "[.hostile]")
+{
+    // The same for arm64, whose overhead column is measured here as x86-64's is.
+    checkSpecFunctions(Architecture::Arm64);
 }
 
 TEST_CASE("Hostile.compileTimeOf16MiBModule", "[.perf]")
@@ -1951,7 +2129,7 @@ TEST_CASE("Hostile.compileTimeOf16MiBModule", "[.perf]")
     auto arena = MeasuringArena { budget };
     auto const started = std::chrono::steady_clock::now();
     auto const compiled =
-        compileOn(**loaded, hostConfig(ExecutionMode::Production, {}), arena, CompileCancellation {});
+        compileOn(**loaded, hostileConfig(ExecutionMode::Production, {}), arena, CompileCancellation {});
     auto const elapsed =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
     INFO((compiled ? std::string {} : isoline::compiler::describe(compiled.error())));

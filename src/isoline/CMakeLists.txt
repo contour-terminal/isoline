@@ -53,6 +53,14 @@ else()
         set(isolineFloatControl runtime/FloatControlPortable.cpp)
     endif()
 endif()
+# Whether the float row pins the control register (runtime::FloatEnvironmentPinning): every row but the
+# portable one. The compiled engine refuses a host whose row is portable (EngineUnavailable's
+# FloatEnvironmentUnpinned), because its code would run under a control register the host chose.
+if(isolineFloatControl STREQUAL "runtime/FloatControlPortable.cpp")
+    set(isolineFloatEnvironmentPinning Portable)
+else()
+    set(isolineFloatEnvironmentPinning Pinned)
+endif()
 # __APPLE__ before __linux__/__FreeBSD__, none of which an Apple target defines.
 check_cxx_symbol_exists(_WIN32 "" ISOLINE_TARGET_WINDOWS)
 check_cxx_symbol_exists(__APPLE__ "" ISOLINE_TARGET_APPLE)
@@ -71,16 +79,28 @@ else()
     set(ISOLINE_HOST_ARCHITECTURE "std::nullopt")
 endif()
 set(ISOLINE_HOST_OPERATING_SYSTEM_ABI "compiler::machine::OperatingSystemAbi::${isolineHostAbi}")
+set(ISOLINE_HOST_FLOAT_ENVIRONMENT_PINNING "runtime::FloatEnvironmentPinning::${isolineFloatEnvironmentPinning}")
 configure_file(HostTarget.hpp.in "${PROJECT_BINARY_DIR}/include/isoline/HostTarget.hpp" @ONLY)
 # The architectures a compiled backend generates code for: compiler/machine/TargetTable.cpp's rows, which
-# TargetTable.rowsAreTheBuildsBackends checks this list against (P6 appends Arm64). The other directories
-# register the compiled engine's tests (tests/spec's spec.compiled.*) only where the host is among them.
-set(isolineCompiledArchitectures X64)
+# TargetTable.rowsAreTheBuildsBackends checks this list against. The other directories register the
+# compiled engine's tests (tests/spec's spec.compiled.*) only where the host is among them and its float
+# row is pinned, which is where the compiled engine loads (execution::hostRunsCompiledCode()).
+set(isolineCompiledArchitectures X64 Arm64)
 set_property(GLOBAL PROPERTY ISOLINE_COMPILED_ARCHITECTURES ${isolineCompiledArchitectures})
-if(isolineHostArchitecture IN_LIST isolineCompiledArchitectures)
+# The host's architecture (a machine::Architecture enumerator's name, empty where none is the host's), for the
+# tests whose expectation depends on it, such as tests/inspect's assembly dump.
+set_property(GLOBAL PROPERTY ISOLINE_HOST_ARCHITECTURE "${isolineHostArchitecture}")
+# Where it does not, why: the EngineUnavailableReason a compiled load is refused with (api/Module.hpp).
+if(isolineHostArchitecture IN_LIST isolineCompiledArchitectures AND isolineFloatEnvironmentPinning STREQUAL "Pinned")
     set_property(GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE ON)
+    set_property(GLOBAL PROPERTY ISOLINE_HOST_COMPILED_UNAVAILABLE "")
 else()
     set_property(GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE OFF)
+    if(isolineHostArchitecture IN_LIST isolineCompiledArchitectures)
+        set_property(GLOBAL PROPERTY ISOLINE_HOST_COMPILED_UNAVAILABLE FloatEnvironmentUnpinned)
+    else()
+        set_property(GLOBAL PROPERTY ISOLINE_HOST_COMPILED_UNAVAILABLE NoBackendForHost)
+    endif()
 endif()
 # The platform row: a system none of the macros names selects with a name no row has, and fails the
 # configure: no row falls back silently. CMake's name for the system only goes into the message, never
@@ -108,7 +128,7 @@ endif()
 message(STATUS "[isoline] platform row: ${ISOLINE_PLATFORM_SYSTEM}, ${ISOLINE_PLATFORM_ARCHITECTURE}")
 # For the directories that register tests by platform row (tests/faults: the branch-target probe's rows).
 set_property(GLOBAL PROPERTY ISOLINE_PLATFORM_ROW "${ISOLINE_PLATFORM_SYSTEM}|${ISOLINE_PLATFORM_ARCHITECTURE}")
-message(STATUS "[isoline] float control row: ${isolineFloatControl}")
+message(STATUS "[isoline] float control row: ${isolineFloatControl} (${isolineFloatEnvironmentPinning})")
 message(STATUS "[isoline] host target: ${ISOLINE_HOST_ARCHITECTURE}, ${ISOLINE_HOST_OPERATING_SYSTEM_ABI}")
 add_library(isoline::core ALIAS isoline_core)
 
@@ -479,15 +499,43 @@ if(ISOLINE_TESTING)
     else()
         list(APPEND isolineTestSources execution/testing/PageProtectionLinux.cpp)
     endif()
-    # The encoding oracle's samples (compiler/x86_64/EncodingSamples.hpp, compiler/machine/ShadowStackSamples.hpp):
-    # test support, built into the unit tests and tests/encoding's samples programs, never into the library.
-    list(APPEND isolineTestSources compiler/x86_64/EncodingSamples.cpp compiler/machine/ShadowStackSamples.cpp)
+    # The hardening helper's runner of the arm64 hardening tests (execution/testing/HardeningHelper.hpp): arm64
+    # Linux spawns the helper; every other target runs none.
+    if(isolineHostArchitecture STREQUAL "Arm64" AND ISOLINE_TARGET_LINUX)
+        set(isolineHardeningHelperRunner execution/testing/HardeningHelperRunner.cpp)
+    else()
+        set(isolineHardeningHelperRunner execution/testing/HardeningHelperRunnerNone.cpp)
+    endif()
+    list(APPEND isolineTestSources ${isolineHardeningHelperRunner})
+    # The encoding oracles' samples (compiler/x86_64/EncodingSamples.hpp, compiler/arm64/EncodingSamples.hpp,
+    # compiler/machine/ShadowStackSamples.hpp): test support, built into the unit tests and tests/encoding's
+    # samples programs, never into the library.
+    list(APPEND isolineTestSources compiler/x86_64/EncodingSamples.cpp compiler/arm64/EncodingSamples.cpp
+                compiler/machine/ShadowStackSamples.cpp)
     # The platform row's test helpers (platform/testing/), one file per seam (cmake/IsolinePlatform.cmake).
     isoline_platform_sources(test "${ISOLINE_PLATFORM_SYSTEM}" "${ISOLINE_PLATFORM_ARCHITECTURE}"
                              isolinePlatformTestSources)
     list(TRANSFORM isolinePlatformTestSources PREPEND platform/)
     list(APPEND isolineTestSources ${isolinePlatformTestSources})
     add_executable(isoline_test ${isolineTestSources})
+    # The hardening helper, a process of its own that must die by a signal where its code breaks what the
+    # hardening enforces (HardeningHelper.cpp): built where it runs (arm64 Linux), and named to the tests by
+    # ISOLINE_HARDENING_HELPER, empty elsewhere.
+    if(isolineHardeningHelperRunner STREQUAL "execution/testing/HardeningHelperRunner.cpp")
+        add_executable(isoline_hardening_helper
+            execution/testing/HardeningHelper.cpp execution/testing/CompileOne.cpp)
+        target_link_libraries(isoline_hardening_helper PRIVATE isoline::core isoline::text)
+        if(NOT WIN32)
+            find_package(Threads REQUIRED)
+            target_link_libraries(isoline_hardening_helper PRIVATE Threads::Threads)
+        endif()
+        isoline_apply_target_policy(isoline_hardening_helper TEST)
+        add_dependencies(isoline_test isoline_hardening_helper)
+        target_compile_definitions(isoline_test
+                                   PRIVATE ISOLINE_HARDENING_HELPER="$<TARGET_FILE:isoline_hardening_helper>")
+    else()
+        target_compile_definitions(isoline_test PRIVATE ISOLINE_HARDENING_HELPER="")
+    endif()
     # The text format, which the compiled-code suites build their modules from (execution/testing/CompileOne.hpp).
     target_link_libraries(isoline_test PRIVATE isoline::core isoline::text Catch2::Catch2WithMain)
     # The stack of the tests' small threads (SmallStackBytes): the host-stack row's, above.
@@ -550,8 +598,24 @@ if(ISOLINE_TESTING)
     set(isolineTestAreas
         "AlternateSignalStack"
         "AlternateStack"
+        "Arm64Conventions"
+        "Arm64Encoder|300"
+        "Arm64EncodingSamples"
+        "Arm64Executed|600"
+        "Arm64Frame|300"
+        "Arm64GuardMode|300"
+        "Arm64Hardening"
+        "Arm64Hostile"
+        "Arm64Instructions"
+        "Arm64Lowering"
+        "Arm64Memory|300"
+        "Arm64Registers"
+        "Arm64Selector"
+        "Arm64Target|300"
+        "Arm64Trampoline|300"
         "BodyUnits"
         "BoundsChecks|300"
+        "BranchLayout|300"
         "BranchHints"
         "Bulk|interpreter"
         "ByteReader"
@@ -610,6 +674,7 @@ if(ISOLINE_TESTING)
         "HostFunction"
         "HostTarget"
         "Hostile|600"
+        "Immediates"
         "Imports"
         "Instantiate"
         "InstructionCache"
@@ -701,32 +766,53 @@ if(ISOLINE_TESTING)
         "Views"
         "WindowsUnwind")
     # The cases of an area that run an entry each, side by side, as the compiler's hostile cases do: a row is
-    # the area, the case's name past the area's dot, and the entry's TIMEOUT in seconds. Each runs as
-    # isoline_test.<area>.<case>; the area's own entry runs its other cases. The cancellation sweeps, one per
+    # the area, the case's name past the area's dot, the entry's TIMEOUT in seconds, and, for a case that
+    # splits its own work, how many parts it runs in. Each runs as isoline_test.<area>.<case>, a split one as
+    # isoline_test.<area>.<case>.<part> with ISOLINE_TEST_PART and ISOLINE_TEST_PARTS set (the case reads
+    # them, execution/testing/EnvironmentNumber.hpp); the area's own entry runs its other cases. The cancellation sweeps, one per
     # phase, the passes' included, each compile a shape again for every question it stops at: under ASan on a
     # loaded 32-core host the verifier's took 30 s, selection's 15 s and encoding's 200 s; allocation's, which
-    # divides its large shapes (AllocationDivisor), 38 s.
+    # divides its large shapes (AllocationDivisor), 38 s. The arm64 compiles of the benchmark guests, every guest
+    # under two ABIs and two modes, sum to some 900 s under ASan, almost all of it the twelve of the three 1 MiB
+    # JavaScript engines: in six parts, two of those twelve each, every part took about 150 s beside the others.
+    # arm64's own sweeps took 80 s (encoding's) and 26 s (selection's) under ASan beside the asan suite, and
+    # twice that on an arm64 runner, which left their area at its 300 s bound.
     set(isolineTestAreaCases
+        "Arm64Target|compilesEveryGuestUnderEveryAbiAndMode|600|6"
+        "Arm64Target|stopsEncodingAtEveryQuestion|300"
+        "Arm64Target|stopsSelectionAtEveryQuestion|300"
         "CompileCancellation|stopsThePassesAtEveryQuestion|600"
         "CompileCancellation|stopsTheVerifierAtEveryQuestion|300"
         "CompileCancellation|stopsSelectionAtEveryQuestion|300"
         "CompileCancellation|stopsAllocationAtEveryQuestion|300"
         "CompileCancellation|stopsEncodingAtEveryQuestion|600")
     foreach(row IN LISTS isolineTestAreaCases)
-        if(row MATCHES "^([A-Za-z]+)\\|([A-Za-z]+)\\|([0-9]+)$")
+        if(row MATCHES "^([A-Za-z0-9]+)\\|([A-Za-z0-9]+)\\|([0-9]+)(\\|([1-9][0-9]*))?$")
             set(area "${CMAKE_MATCH_1}")
             set(case "${CMAKE_MATCH_2}")
             math(EXPR timeout "${CMAKE_MATCH_3} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
+            set(parts "${CMAKE_MATCH_5}")
         else()
-            message(FATAL_ERROR "isolineTestAreaCases: expected '<area>|<case>|<seconds>', got '${row}'")
+            message(FATAL_ERROR "isolineTestAreaCases: expected '<area>|<case>|<seconds>[|<parts>]', got '${row}'")
         endif()
         string(APPEND isolineTestAreaApart_${area} " ~\"${area}.${case}\"")
-        add_test(NAME isoline_test.${area}.${case} COMMAND isoline_test "~[.] ~[memory] ${area}.${case}")
-        set_tests_properties(isoline_test.${area}.${case} PROPERTIES LABELS unit TIMEOUT ${timeout})
+        if(NOT parts)
+            add_test(NAME isoline_test.${area}.${case} COMMAND isoline_test "~[.] ~[memory] ${area}.${case}")
+            set_tests_properties(isoline_test.${area}.${case} PROPERTIES LABELS unit TIMEOUT ${timeout})
+            continue()
+        endif()
+        math(EXPR lastPart "${parts} - 1")
+        foreach(part RANGE ${lastPart})
+            add_test(NAME isoline_test.${area}.${case}.${part}
+                     COMMAND isoline_test "~[.] ~[memory] ${area}.${case}")
+            set_tests_properties(isoline_test.${area}.${case}.${part} PROPERTIES
+                                 LABELS unit TIMEOUT ${timeout}
+                                 ENVIRONMENT "ISOLINE_TEST_PART=${part};ISOLINE_TEST_PARTS=${parts}")
+        endforeach()
     endforeach()
     set(isolineTestAreaNames)
     foreach(row IN LISTS isolineTestAreas)
-        if(row MATCHES "^([A-Za-z]+)(\\|([0-9]+))?(\\|(interpreter))?$")
+        if(row MATCHES "^([A-Za-z][A-Za-z0-9]*)(\\|([0-9]+))?(\\|(interpreter))?$")
             set(area "${CMAKE_MATCH_1}")
             set(timeout "${CMAKE_MATCH_3}")
             set(labels unit ${CMAKE_MATCH_5})
@@ -741,7 +827,8 @@ if(ISOLINE_TESTING)
         # The tags and the cases run apart first: Catch2 reads a name pattern to the end of the argument. A name
         # pattern selects hidden cases too, which ~[.] leaves to their own tests.
         add_test(NAME isoline_test.${area} COMMAND isoline_test "~[.] ~[memory] ~[guardpages] ~[shadow-stack]${isolineTestAreaApart_${area}} ${area}.*")
-        # An area whose every case skips on this host (no backend to seal code for) exits 4: skipped.
+        # An area whose every case skips on this host (no backend to seal code for, or Arm64Executed on a host
+        # that runs no arm64 code) exits 4: skipped.
         set_tests_properties(isoline_test.${area} PROPERTIES LABELS "${labels}" TIMEOUT ${timeout}
                                                              SKIP_RETURN_CODE 4)
         # The contract and latency cases run a guard-page engine row too (api/testing/EngineRows.hpp).
@@ -764,6 +851,9 @@ if(ISOLINE_TESTING)
     # excludes (CMakePresets.json): sanitizer jobs do not run guard mode.
     isoline_add_capped_test(NAME isoline_test_guardpages TARGET isoline_test LABELS unit guardpages
                             ARGS "[guardpages]")
+    # Where the host's backend withholds guard-page code, its cases skip with the reason
+    # (execution/testing/RequireGuardPages.hpp): a run whose every case skipped exits 4, a visible skip.
+    set_tests_properties(isoline_test_guardpages PROPERTIES SKIP_RETURN_CODE 4)
     # The [shadow-stack] cases run apart, with the shadow-stack label the clang-cet job selects. Each runs where
     # the process runs on a shadow stack, fails where the build asks for one and the runner could give it but
     # the process has none, and skips with its reason elsewhere (execution/testing/ShadowStacks.hpp): a run

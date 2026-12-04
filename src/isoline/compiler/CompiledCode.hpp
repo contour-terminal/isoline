@@ -86,7 +86,7 @@ struct CompiledCode
     uint32_t unwindTableOffset = 0;
     uint32_t unwindTableBytes = 0; ///< The unwind table's bytes; 0 for none.
     /// Which landing pads the code carries at its indirect branch targets, which sealing may enforce
-    /// (execution::SealRequest::branchTargets): none until P6's arm64 rows emit BTI pads.
+    /// (execution::SealRequest::branchTargets): the target's (machine::ITarget::branchTargets()).
     BranchTargetEnforcement branchTargets = BranchTargetEnforcement::None;
 
     /// Whether both are the same code with the same metadata.

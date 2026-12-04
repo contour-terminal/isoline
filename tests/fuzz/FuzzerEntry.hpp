@@ -33,4 +33,8 @@ extern FuzzerEntry const thisFuzzer;
 /// The status a fuzz target's replay main exits with at the first finding.
 inline constexpr auto ExitFinding = 1;
 
+/// The status a fuzz target exits with at initialization when it cannot run on this host (the guard-page
+/// target where the host's backend withholds guard-page code): its replay test's SKIP_RETURN_CODE.
+inline constexpr auto ExitSkipped = 4;
+
 } // namespace isoline::fuzz

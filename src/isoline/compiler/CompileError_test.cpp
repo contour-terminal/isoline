@@ -70,6 +70,12 @@ TEST_CASE("CompileError.describe")
           == "internal compiler error: ill-formed intermediate code in function 2 after pass fold-constants: "
              "block "
              "does not end with a terminator");
+    CHECK(describe(CompileError { .code = CompileErrorCode::InternalVerificationFailed,
+                                  .function = 1,
+                                  .pass = "landing-pads",
+                                  .codeOffset = 12 })
+          == "internal compiler error: ill-formed intermediate code in function 1 after pass landing-pads at "
+             "code offset 12");
 }
 
 TEST_CASE("CompileError.everyCodeHasItsExactText")

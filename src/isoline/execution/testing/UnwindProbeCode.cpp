@@ -228,16 +228,19 @@ namespace
                                                        : UnwindOperation::SaveFloatPair;
     }
 
-    /// Appends the frame-chained prologue of @p pairs below a @p saveBytes record push, the records with it.
+    /// Appends the frame-chained prologue of @p pairs below a @p saveBytes record push, then the frame
+    /// pointer, the records with it.
     void emitPrologue(Function& function, uint32_t saveBytes, std::span<SavedPair const> pairs)
     {
         function.prologue(a64::pair(a64::StpPreIndex, Fp, Lr, -static_cast<int32_t>(saveBytes)),
                           UnwindOperation::SaveFramePointerPair,
                           Fp,
                           saveBytes);
-        function.prologue(a64::MovX29Sp, UnwindOperation::SetFramePointer, Fp, 0);
         for (auto const& pair: pairs)
             function.prologue(storeOf(pair), saveOf(pair), pair.first, pair.offset);
+        // x29 after the saves, as the arm64 backend's prologues set it: Windows undoes the codes in reverse,
+        // so set_fp moves sp back to x29 before it reads a save.
+        function.prologue(a64::MovX29Sp, UnwindOperation::SetFramePointer, Fp, 0);
     }
 
     /// Appends the epilogue that undoes emitPrologue().

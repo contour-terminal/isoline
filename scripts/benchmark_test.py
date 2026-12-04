@@ -893,6 +893,92 @@ class BenchmarkTest(unittest.TestCase):
         kernels["k1"]["runners"]["isoline-compiled"]["per_iteration"] = -1e-6
         self.assertFalse(benchmark.barVerdict(kernels, engineRunners(), minimum=3)["engines"]["floor"]["met"])
 
+    def gateRun(self, overInterpreter, overWasmtime, machine="aarch64", aa=None, guardOverExplicit=0.95):
+        """A benchmark.json of the compiled engine's bars on @p machine, as `run` writes it, with both guard
+        layouts at guardOverExplicit times the explicit engine (None: no guard rows), and gate's exit status and
+        output over it."""
+        kernels = compiledKernels(overInterpreter, overWasmtime)
+        runners = engineRunners()
+        if guardOverExplicit is not None:
+            kernels = withGuardRows(kernels, guardOverExplicit)
+            runners += allGuardRunners()
+        result = {"bar": benchmark.barVerdict(kernels, runners, minimum=3),
+                  "aa": aa or {}, "provenance": {"machine": {"machine": machine}}}
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "benchmark.json"
+            path.write_text(json.dumps(result))
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                status = benchmark.main(["gate", "--json", str(path)])
+        return status, output.getvalue()
+
+    def test_arm64_floor_blocks(self):
+        # On arm64 as on x86-64, the floor is blocking: a compiled geomean over the fast interpreter past 1.00
+        # fails the gate, and one at or below it passes where the Wasmtime bar is met too.
+        status, output = self.gateRun([1.1, 1.2, 0.9], [0.5, 0.5, 0.5])
+        self.assertEqual(status, benchmark.EXIT_MISSED)
+        self.assertIn("floor: missed", output)
+        status, output = self.gateRun([0.4, 0.6, 0.9], [0.5, 0.5, 0.5])
+        self.assertEqual(status, 0)
+        self.assertIn("floor: met", output)
+
+    def test_guard_bars_bind_only_where_guard_pages_compile(self):
+        # The guard bars are blocking on the machines that compile guard-page code (GUARD_PAGE_MACHINES): an
+        # x86-64 or arm64 run without the guard rows is unmeasured; a machine with no guard-page code (riscv64) is
+        # gated on its other bars alone.
+        self.assertEqual(benchmark.GUARD_PAGE_MACHINES, ("x86_64", "AMD64", "aarch64", "arm64"))
+        for machine in benchmark.GUARD_PAGE_MACHINES:
+            status, output = self.gateRun([0.4, 0.6, 0.9], [0.5, 0.5, 0.5], machine=machine, guardOverExplicit=None)
+            self.assertEqual(status, benchmark.EXIT_UNMEASURED, machine)
+            self.assertIn("guard-parity: unmeasured", output)
+            self.assertIn("guard-capped: unmeasured", output)
+            status, output = self.gateRun([0.4, 0.6, 0.9], [0.5, 0.5, 0.5], machine=machine)
+            self.assertEqual(status, 0, machine)
+            self.assertIn("guard-parity: met", output)
+            self.assertIn("guard-capped: met", output)
+        status, output = self.gateRun([0.4, 0.6, 0.9], [0.5, 0.5, 0.5], machine="riscv64", guardOverExplicit=None)
+        self.assertEqual(status, 0)
+        self.assertNotIn("guard-", output)
+
+    def test_arm64_guard_bars_block(self):
+        # arm64 compiles guard-page code (P6's Task 16), so its guard rows are held to P7's bars: a guard layout
+        # slower than explicit checks over the shootout geomean fails the gate.
+        status, output = self.gateRun([0.4, 0.6, 0.9], [0.5, 0.5, 0.5], guardOverExplicit=1.05)
+        self.assertEqual(status, benchmark.EXIT_MISSED)
+        self.assertIn("guard-parity: missed", output)
+        self.assertIn("guard-capped: missed", output)
+
+    def test_arm64_wasmtime_bar_blocks(self):
+        # The owner's ruling (match or beat the reference before merging): a cell past Wasmtime fails the gate.
+        status, output = self.gateRun([0.2, 0.2, 0.2], [0.8, 0.9, 1.05])
+        self.assertEqual(status, benchmark.EXIT_MISSED)
+        self.assertIn("wasmtime: missed", output)
+
+    def test_unmeasured_after_three_noisy_runs(self):
+        # A run whose A/A spread says the machine was not quiet is unmeasured, never met, however its ratios read.
+        noisy = {"isoline-compiled": [0.03, benchmark.AA_VERDICT_REPEAT]}
+        status, output = self.gateRun([0.4, 0.6, 0.9], [0.5, 0.5, 0.5], aa=noisy)
+        self.assertEqual(status, benchmark.EXIT_UNMEASURED)
+        self.assertIn("floor: unmeasured", output)
+        self.assertNotIn(": met", output)
+
+    def test_unmeasured_floor_exits_non_zero(self):
+        # A floor without a verdict (the fast interpreter did not run) exits non-zero; a missed bar outranks it.
+        result = {"bar": benchmark.barVerdict(compiledKernels([0.4], [0.5]), engineRunners(), minimum=3), "aa": {}}
+        self.assertEqual(benchmark.gateOf(result)["floor"][0], "unmeasured")
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "benchmark.json"
+            path.write_text(json.dumps(result))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(benchmark.main(["gate", "--json", str(path)]), benchmark.EXIT_UNMEASURED)
+
+    def test_wasmtime_runs_with_explicit_bounds_checks(self):
+        # Wasmtime checks every access explicitly, as the compiled engine does: no virtual reservation and no
+        # guard pages.
+        arguments = benchmark.runnerNamed("wasmtime").arguments
+        self.assertIn("memory-reservation=0", arguments)
+        self.assertIn("memory-guard-size=0", arguments)
+
     def test_wasmtime_bar_blocks(self):
         # The owner's ruling (Task 19) overrides the plan's published bar: compiled / wasmtime is held to P4's rule,
         # every shootout cell's ratio plus its A/A spread below 1.00, and a miss blocks the merge.

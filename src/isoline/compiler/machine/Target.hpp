@@ -18,6 +18,7 @@
 
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/IndirectTargets.hpp>
 #include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
@@ -88,6 +89,15 @@ class ITarget
     /// The target's stack rule: the alignment every call leaves with, and what a call pushes.
     [[nodiscard]] virtual StackRule stackRule() const noexcept = 0;
 
+    /// The most bytes of code one module may span: the reach of the target's call and branch forms, which a
+    /// module's code buffer must keep from its first byte to its last (x86-64's rel32: 2 GiB − 1; arm64's
+    /// b and bl: 128 MiB). A module past it is refused with ArtifactTooLarge, never encoded.
+    [[nodiscard]] virtual uint64_t codeLimit() const noexcept = 0;
+
+    /// The landing pads the target's code carries at every indirect-branch target, which sealing may enforce
+    /// (CompiledCode::branchTargets): arm64's where its OS row places them, none on x86-64.
+    [[nodiscard]] virtual BranchTargetEnforcement branchTargets() const noexcept = 0;
+
     /// The target's row of @p convention: its internal convention's, its polls' (Safepoint), or its host's
     /// (hostConvention(description())), which the stubs and the entry trampoline use.
     /// @param convention WasmInternal, Safepoint or the host convention (Require).
@@ -96,6 +106,19 @@ class ITarget
     /// The registers of @p registerClass the allocator may assign, in its order of preference.
     [[nodiscard]] virtual std::span<PhysicalRegister const> allocatable(
         RegisterClass registerClass) const noexcept = 0;
+
+    /// The registers whose writes the target discards: what an instruction writes to one is never read back,
+    /// so it holds the same value before and after (arm64's zero register, which a flag-setting compare
+    /// names as its destination). None on x86-64. A write to any other register, allocatable or not, changes
+    /// what it holds.
+    [[nodiscard]] virtual RegisterSet discardedRegisters() const noexcept = 0;
+
+    /// The registers the allocator never assigns that a call, under either of the target's conventions, may
+    /// write: arm64's x16 and x17 (IP0 and IP1, which a veneer or the callee may use) and x30 (the link
+    /// register its bl writes). None on x86-64, whose unallocated registers (rsp, rbp, r14, r15) every call
+    /// preserves. A ClobberOperand's set (forEachClobbered()) names the allocatable registers only; these are
+    /// the rest of what the call writes, which no value of the allocator's may live in across it.
+    [[nodiscard]] virtual RegisterSet unallocatedClobbers() const noexcept = 0;
 
     /// What @p machineOpcode asks of each of its operands, by position: their roles, classes, fixed
     /// registers and whether a memory operand will do. An instruction with more operands than rows (a
@@ -141,7 +164,11 @@ class ITarget
     /// its results back into the cells.
     /// @param type The functions' type: one compiledFeatures() admits.
     /// @param buffer The module's code buffer.
-    virtual void emitEntryAdapter(binary::FuncType const& type, CodeBuffer& buffer) const = 0;
+    /// @return Nothing; or FrameTooLarge for an adapter whose frame passes the target's frame rule
+    ///         (FrameRule::largestFrameBytes): a signature of enough parameters or results under raised
+    ///         DecodeLimits reaches it, so a refusal, never a Require. Nothing is emitted then.
+    [[nodiscard]] virtual std::expected<void, CompileError> emitEntryAdapter(binary::FuncType const& type,
+                                                                             CodeBuffer& buffer) const = 0;
 
     /// The stack the entry adapter of @p type takes beyond the published entry overhead
     /// (execution::EntryOverheadBytes, which covers the trampoline's saves and the adapter's fixed slots):

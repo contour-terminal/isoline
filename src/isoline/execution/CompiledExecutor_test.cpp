@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -18,16 +20,20 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/arm64/Instructions.hpp>
+#include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/registerallocation/testing/AssignmentChecker.hpp>
 #include <isoline/compiler/testing/AllocationArena.hpp>
+#include <isoline/compiler/x86_64/Instructions.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
-#include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/PlatformCodeMemory.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/execution/testing/RequireGuardPages.hpp>
 #include <isoline/platform/ControlFlowGuard.hpp>
 #include <isoline/platform/FaultInterception.hpp>
 #include <isoline/platform/HardwareCapabilities.hpp>
@@ -313,7 +319,7 @@ TEST_CASE("Contract.pollsMatchTheReference")
     // With an observer every poll goes through the store: the compiled code's sequence of sites is the
     // reference's, as are its results and steps.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     for (auto const& program: contractPrograms())
     {
         INFO(program.name);
@@ -337,8 +343,7 @@ TEST_CASE("GuardPages.explicitAndGuardAgreeOnSelftests", "[guardpages]")
     // The contract corpus, compiled as explicit code and as guard-page code under each published layout:
     // identical results, traps, poll sites, steps and stack, their memory accesses checked by a guard page
     // where the explicit code compares.
-    if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+    isoline::execution::testing::requireGuardPageCode();
     auto limits = HarnessLimits;
     limits.maxMemoryBytes = uint64_t { 16 } << 16;
     auto handler = isoline::execution::FaultHandler::install(isoline::execution::FaultHandlerConfig {},
@@ -373,7 +378,7 @@ TEST_CASE("Contract.exhaustsAtTheSamePointAsTheReference")
     // Review Focus 1: every limit cuts off where the reference's does, ties included: a call refused for its
     // stack or its depth in the same poll that spends the last step.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     struct Row
     {
         std::string_view name;
@@ -408,7 +413,7 @@ TEST_CASE("Contract.depthSpansNestedInvocations")
     // maxCallDepth counts the Wasm frames of every invocation in progress: a recursion through a host import
     // that invokes the guest again ends at the reference's depth and step, not once per invocation.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     constexpr auto Reentering = std::string_view { R"((module
   (import "host" "f" (func $reenter (param i32)))
   (func $f (param i32 i32)
@@ -454,7 +459,7 @@ TEST_CASE("Contract.outerTrapAfterNestedTrap")
     // A → host → B traps deep in its frames; the host absorbs it and returns; A then traps itself. The outer
     // trap exit resets to A's own entry, and the depth and stack B's dropped frames held are given back.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     constexpr auto Nesting = std::string_view { R"((module
   (import "host" "f" (func $nested))
   (func $a (call $nested) unreachable)
@@ -492,19 +497,29 @@ TEST_CASE("Contract.outerTrapAfterNestedTrap")
     CHECK(instance->call(3, {}) == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(7) } });
 }
 
+namespace
+{
+
+/// The frame rule of the host's backend, x86-64's where it has none: what a grant is computed from.
+[[nodiscard]] isoline::compiler::machine::FrameRule hostRule() noexcept
+{
+    return isoline::execution::hostFrameRule().value_or(isoline::compiler::x86_64::X64FrameRule);
+}
+
+} // namespace
+
 TEST_CASE("Contract.nativeStackBoundHolds")
 {
     // Under a grant of requiredNativeStack() the static limits always fire first; under a small Production
     // grant the native limit does, and traps rather than crashes.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     SECTION("Deterministic, grant = requiredNativeStack: the reference's limit, at its step")
     {
         auto limits = HarnessLimits;
         limits.maxCallDepth = 3'000;
         limits.maxStackValues = uint64_t { 1 } << 16;
-        auto const grant =
-            isoline::execution::requiredNativeStack(isoline::compiler::x86_64::X64FrameRule, limits);
+        auto const grant = isoline::execution::requiredNativeStack(hostRule(), limits);
         auto const options = InstanceOptions { .limits = limits, .nativeStackBytes = grant };
         auto const ran = isoline::runtime::testing::runOnSmallStack(
             static_cast<std::size_t>(grant) + (std::size_t { 2 } << 20),
@@ -530,8 +545,7 @@ TEST_CASE("Contract.nativeStackBoundHolds")
 TEST_CASE("Contract.deterministicRefusesASmallGrant")
 {
     auto const bounds = isoline::execution::ThreadStackBounds {};
-    auto const required =
-        isoline::execution::requiredNativeStack(isoline::compiler::x86_64::X64FrameRule, HarnessLimits);
+    auto const required = isoline::execution::requiredNativeStack(hostRule(), HarnessLimits);
     if (!isoline::execution::hostFrameRule())
     {
         auto const created = CompiledExecutor::create(
@@ -556,9 +570,8 @@ TEST_CASE("Contract.deterministicRefusesAThreadWithoutTheGrant")
     // An outermost Deterministic invocation on a thread with less than its grant left is refused before any
     // poll: otherwise the native limit could fire before a static one.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
-    auto const grant =
-        isoline::execution::requiredNativeStack(isoline::compiler::x86_64::X64FrameRule, HarnessLimits);
+        SKIP("the compiled engine runs no code on this host");
+    auto const grant = isoline::execution::requiredNativeStack(hostRule(), HarnessLimits);
     auto const tooLittle = BoundsBelowHere { grant / 2 };
     auto polls = PollCounter {};
     auto instance = compiled("(module (func))", InstanceOptions { .observer = &polls, .bounds = &tooLittle });
@@ -575,12 +588,13 @@ TEST_CASE("Contract.entryChecksTheNativeLimit")
     // reserve fit above the native limit: a wide signature's adapter would otherwise run past it before the
     // first prologue checks. Refused before any poll.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     constexpr auto Values = std::size_t { 1'000 };
     auto const wide = "(module (func (param" + repeated("i64", Values) + ") (result" + repeated("i64", Values)
                       + ")" + repeated("(local.get 0)", Values) + ") (func))";
-    auto const area = isoline::compiler::x86_64::X64Target::create(hostConfig(Production, {}).target)
-                          ->entryAdapterAreaBytes(moduleOf(wide)->module().types[0]);
+    auto const target = isoline::compiler::machine::createTarget(hostConfig(Production, {}).target);
+    REQUIRE(target.has_value());
+    auto const area = (*target)->entryAdapterAreaBytes(moduleOf(wide)->module().types[0]);
     REQUIRE(area >= Values * 8);
     // Room for a narrow entry and the stub reserve twice over, not for the wide adapter's area.
     auto const room =
@@ -605,7 +619,7 @@ TEST_CASE("Contract.interruptStopsCompiledLoops", "[threading]")
     // Review Focus 4: an endless loop, a br_table loop and a recursion in a loop each stop within one poll of
     // an interrupt from another thread.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     struct Row
     {
         std::string_view name;
@@ -647,7 +661,7 @@ TEST_CASE("Contract.growthOutsideTheExecutorIsSeen")
     // Review Focus 3: a memory grown by Store::growMemory between two compiled calls, or by another instance,
     // is seen by the next access: the new page reads, one past it traps.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     constexpr auto Reader = std::string_view { R"((module (memory (export "m") 1)
   (func (param i32) (result i32) (i32.load (local.get 0))))
 )" };
@@ -698,7 +712,7 @@ TEST_CASE("Contract.hostInstantiatesMidCall")
     // A host function instantiates a module while compiled code waits on it and puts its function into the
     // caller's table: the caller's call_indirect reaches it through the store's dispatch rows.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     constexpr auto Caller = std::string_view { R"((module
   (import "host" "f" (func $make))
   (type $t (func (result i32)))
@@ -735,7 +749,7 @@ TEST_CASE("Contract.hostCallsReachAWiderHostFunction")
     // before generated code marshals the next call, and a call of more values than the stub keeps inline
     // takes its own buffer.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     constexpr auto Values = std::size_t { 24 };
     auto const wat =
         R"((module (import "host" "f" (func $add)) (type $wide (func (param)" + repeated("i32", Values)
@@ -775,7 +789,7 @@ TEST_CASE("Contract.indirectCallsHostAndGuest")
     // call_indirect reaches a guest function and a host function alike, and traps as the reference does on a
     // type mismatch, a null element and an index past the table.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     constexpr auto Indirect = std::string_view { R"((module
   (import "host" "f" (func $host (param i32) (result i32)))
   (type $t (func (param i32) (result i32)))
@@ -806,7 +820,7 @@ TEST_CASE("Contract.invokesAHostFunctionDirectly")
     // The embedder invokes an imported host function through the compiled executor: the callee's
     // FunctionEntry poll first, then the host frame, as every engine does.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     auto calls = std::make_shared<int>(0);
     auto const host = [calls](HostContext&, std::span<Value const>, std::span<Value> results) -> HostOutcome {
         ++*calls;
@@ -846,7 +860,7 @@ TEST_CASE("Contract.noSweepSeesACompiledFrame")
     // A host function creates exceptions up to the store's cap while a compiled frame is active: no sweep
     // runs under a host call, so none charges a step or visits a frame the compiler keeps no roots of.
     if (!hostRunsCompiledCode())
-        SKIP("the code is x86-64's");
+        SKIP("the compiled engine runs no code on this host");
     constexpr auto Calling = std::string_view { R"((module
   (import "host" "f" (func $make))
   (func (result i32) (local i32) (call $make) (local.set 0 (i32.const 3)) (call $make) (local.get 0)))
@@ -897,11 +911,13 @@ TEST_CASE("Contract.noSweepSeesACompiledFrame")
 
 TEST_CASE("Contract.assignmentsCheckOnWholeModules")
 {
-    // Every function of the contract corpus, as Compiler::compile() selects and allocates it, is a correct
-    // allocation of the function as selected (AssignmentChecker), with the module's other functions around
-    // it.
-    auto const config = hostConfig(Deterministic, {});
-    auto const target = isoline::compiler::x86_64::X64Target::create(config.target);
+    // Every function of the contract corpus, as Compiler::compile() selects and allocates it for every
+    // backend, is a correct allocation of the function as selected (AssignmentChecker), with the module's
+    // other functions around it. No code runs, so every host checks every backend.
+    auto const& row = GENERATE(from_range(isoline::compiler::machine::targetRows()));
+    CAPTURE(row.architecture);
+    auto const config = isoline::execution::testing::configFor(row.architecture, Deterministic, {});
+    auto const target = isoline::compiler::machine::createTarget(config.target);
     REQUIRE(target.has_value());
     auto const cancellation = isoline::compiler::CompileCancellation {};
     auto const allocator = isoline::compiler::registerallocation::LinearScanAllocator { config.limits };
@@ -921,7 +937,7 @@ TEST_CASE("Contract.assignmentsCheckOnWholeModules")
                 .module = *validated,
                 .index = index,
                 .config = config,
-                .target = *target,
+                .target = **target,
                 .cancellation = cancellation,
                 .memoryMinimumBytes = minimums,
                 .memoryPageSizeLog2s = pageSizes,
@@ -937,18 +953,189 @@ TEST_CASE("Contract.assignmentsCheckOnWholeModules")
             auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
             auto const frame =
                 allocator.allocate(after->function,
-                                   *target,
+                                   **target,
                                    frameCost,
                                    isoline::compiler::CancellationInterruption { cancellation },
                                    *allocationArena);
             REQUIRE(frame.has_value());
             auto const assignment = isoline::compiler::registerallocation::testing::checkAssignment(
-                before->function, after->function, *target, *frame, frameCost, memory);
+                before->function, after->function, **target, *frame, frameCost, memory);
+            if (!assignment)
+                UNSCOPED_INFO("fault " << static_cast<int>(assignment.error().kind) << " at instruction "
+                                       << assignment.error().instruction.value_or(~0U) << ", operand "
+                                       << assignment.error().operand.value_or(~0U));
             CHECK(assignment.has_value());
             ++checked;
         }
     }
     CHECK(checked > 10);
+}
+
+namespace
+{
+
+namespace machine = isoline::compiler::machine;
+
+/// One backend's instructions and registers for the checker's cases on registers the allocator never assigns:
+/// a General definition that reads nothing (LoadIncomingGeneral), a General read that writes nothing
+/// (RestoreInstanceContext), and the stub call that clobbers the host convention's registers.
+struct UnallocatedRegisterRow
+{
+    machine::Architecture architecture; ///< The backend.
+    uint16_t define;                    ///< Its LoadIncomingGeneral.
+    uint16_t read;                      ///< Its RestoreInstanceContext.
+    uint16_t hostCall;                  ///< Its CallStub.
+    machine::PhysicalRegister pinned;   ///< Its ExecutionState register (x28, r15).
+    /// A register the allocator never assigns that a host call clobbers: arm64's x16; none on x86-64.
+    std::optional<machine::PhysicalRegister> hostScratch;
+    /// A register whose writes the target discards: arm64's zero register; none on x86-64.
+    std::optional<machine::PhysicalRegister> discarded;
+};
+
+/// Every backend's row.
+constexpr auto UnallocatedRegisterTable = std::to_array<UnallocatedRegisterRow>({
+    { .architecture = machine::Architecture::X64,
+      .define = isoline::compiler::x86_64::opcodeOf(isoline::compiler::x86_64::Pseudo::LoadIncomingGeneral),
+      .read = isoline::compiler::x86_64::opcodeOf(isoline::compiler::x86_64::Pseudo::RestoreInstanceContext),
+      .hostCall = isoline::compiler::x86_64::opcodeOf(isoline::compiler::x86_64::Pseudo::CallStub),
+      .pinned = isoline::compiler::x86_64::physical(isoline::compiler::x86_64::Gpr::R15),
+      .hostScratch = std::nullopt,
+      .discarded = std::nullopt },
+    { .architecture = machine::Architecture::Arm64,
+      .define = isoline::compiler::arm64::opcodeOf(isoline::compiler::arm64::Pseudo::LoadIncomingGeneral),
+      .read = isoline::compiler::arm64::opcodeOf(isoline::compiler::arm64::Pseudo::RestoreInstanceContext),
+      .hostCall = isoline::compiler::arm64::opcodeOf(isoline::compiler::arm64::Pseudo::CallStub),
+      .pinned = isoline::compiler::arm64::physical(isoline::compiler::arm64::GeneralRegister::X28),
+      .hostScratch = isoline::compiler::arm64::physical(isoline::compiler::arm64::GeneralRegister::X16),
+      .discarded = isoline::compiler::arm64::physical(isoline::compiler::arm64::GeneralRegister::Zero) },
+});
+
+/// @p reg as an operand of @p role.
+machine::MachineOperand registerOperand(machine::RegisterName reg, machine::OperandRole role)
+{
+    return machine::RegisterOperand { .name = reg, .role = role };
+}
+
+/// The function one of the checker's cases builds: its blocks and instructions, every register named by the
+/// case (physical in the allocation, virtual or physical as selected).
+using CheckerCase = std::function<void(machine::MachineFunction&, machine::ITarget const&)>;
+
+/// A stub call's operands on @p target: the stub (an Immediate), then by its rows the host's argument and
+/// result registers, all fixed, and its clobber set.
+std::vector<machine::MachineOperand> hostCallOperands(machine::ITarget const& target, uint16_t opcode)
+{
+    auto operands = std::vector<machine::MachineOperand> { machine::Immediate {} };
+    for (auto const& row: target.constraints(opcode).subspan(1))
+    {
+        if (row.role == machine::OperandRole::Clobber)
+        {
+            operands.emplace_back(machine::ClobberOperand { machine::hostConvention(target.description()) });
+            continue;
+        }
+        REQUIRE(row.fixed.has_value());
+        operands.push_back(registerOperand(machine::RegisterName::of(machine::PhysicalRegister {
+                                               .registerClass = row.registerClass, .number = *row.fixed }),
+                                           row.role));
+    }
+    return operands;
+}
+
+/// The checker's verdict on @p allocated as an allocation of @p selected on @p target, with the frame the
+/// allocator lays out for @p selected.
+std::expected<void, isoline::compiler::registerallocation::testing::AssignmentFault> checkCase(
+    machine::ITarget const& target, CheckerCase const& selected, CheckerCase const& allocated)
+{
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto before = machine::MachineFunction { memory };
+    auto framed = machine::MachineFunction { memory };
+    auto after = machine::MachineFunction { memory };
+    selected(before, target);
+    selected(framed, target);
+    allocated(after, target);
+    auto const cancellation = isoline::compiler::CompileCancellation {};
+    auto const allocator =
+        isoline::compiler::registerallocation::LinearScanAllocator { isoline::compiler::CompileLimits {} };
+    auto arena = isoline::compiler::testing::AllocationArena { memory };
+    auto const frame = allocator.allocate(
+        framed, target, 0, isoline::compiler::CancellationInterruption { cancellation }, *arena);
+    REQUIRE(frame.has_value());
+    return isoline::compiler::registerallocation::testing::checkAssignment(
+        before, after, target, *frame, 0, memory);
+}
+
+} // namespace
+
+TEST_CASE("Contract.checkerSeesWritesToRegistersItNeverAllocates")
+{
+    // A register the allocator never assigns holds its entry value only until something writes it: a write
+    // to the pinned ExecutionState register in one block is what a read in the next finds, and a host call's
+    // clobber of a scratch register is what a read after it finds. Only a register whose writes the target
+    // discards (arm64's zero register) keeps its value across a write.
+    using isoline::compiler::intermediate::Hotness;
+    using isoline::compiler::registerallocation::testing::AssignmentFaultKind;
+    auto const& row = GENERATE(from_range(UnallocatedRegisterTable));
+    CAPTURE(row.architecture);
+    auto const target = machine::createTarget(
+        isoline::execution::testing::configFor(row.architecture, Deterministic, {}).target);
+    REQUIRE(target.has_value());
+    // Block 0 writes the register, block 1 reads it; both name it physically.
+    auto const writtenThenReadAcross = [&row](machine::PhysicalRegister reg) {
+        return CheckerCase { [&row, reg](machine::MachineFunction& f, machine::ITarget const&) {
+            auto const name = machine::RegisterName::of(reg);
+            auto const entry = f.createBlock(Hotness::Normal);
+            auto const next = f.createBlock(Hotness::Normal);
+            auto const define = std::to_array({ registerOperand(name, machine::OperandRole::Def),
+                                                machine::MachineOperand { machine::Immediate {} } });
+            f.append(entry, row.define, define);
+            auto const edges = std::to_array({ machine::EdgeTo { .target = next } });
+            f.setEdges(entry, edges);
+            auto const read = std::to_array({ registerOperand(name, machine::OperandRole::Use) });
+            f.append(next, row.read, read);
+        } };
+    };
+
+    SECTION("the pinned register written in one block, read in another")
+    {
+        auto const written = writtenThenReadAcross(row.pinned);
+        auto const checked = checkCase(**target, written, written);
+        REQUIRE_FALSE(checked.has_value());
+        CHECK(checked.error().kind == AssignmentFaultKind::WrongValue);
+    }
+
+    // A backend without the register has nothing to check in its section (x86-64: every call preserves its
+    // unallocated registers, and it discards no write); a SKIP would mark the whole case skipped.
+    SECTION("a host call clobbers a scratch register between a write and a read")
+    {
+        if (!row.hostScratch)
+            return;
+        // A value defined, a host call, the value read: allocated in the scratch register, the read finds
+        // the call's clobber instead.
+        auto const carried = [&row](std::optional<machine::PhysicalRegister> in) {
+            return CheckerCase { [&row, in](machine::MachineFunction& f, machine::ITarget const& isa) {
+                auto const virtualRegister = f.createVirtualRegister(machine::RegisterClass::General);
+                auto const name = in ? machine::RegisterName::of(*in) : f.name(virtualRegister);
+                auto const entry = f.createBlock(Hotness::Normal);
+                auto const define = std::to_array({ registerOperand(name, machine::OperandRole::Def),
+                                                    machine::MachineOperand { machine::Immediate {} } });
+                f.append(entry, row.define, define);
+                auto const call = hostCallOperands(isa, row.hostCall);
+                f.append(entry, row.hostCall, call);
+                auto const read = std::to_array({ registerOperand(name, machine::OperandRole::Use) });
+                f.append(entry, row.read, read);
+            } };
+        };
+        auto const checked = checkCase(**target, carried(std::nullopt), carried(row.hostScratch));
+        REQUIRE_FALSE(checked.has_value());
+        CHECK(checked.error().kind == AssignmentFaultKind::WrongValue);
+    }
+
+    SECTION("a register whose writes the target discards keeps its value")
+    {
+        if (!row.discarded)
+            return;
+        auto const written = writtenThenReadAcross(*row.discarded);
+        CHECK(checkCase(**target, written, written).has_value());
+    }
 }
 
 TEST_CASE("Contract.executorDescribesItself")
@@ -969,8 +1156,10 @@ TEST_CASE("Contract.executorDescribesItself")
     REQUIRE(rule.has_value());
     CHECK(rule->bytesPerStackValue == isoline::compiler::x86_64::X64FrameRule.bytesPerStackValue);
     CHECK(rule->frameOverhead == isoline::compiler::x86_64::X64FrameRule.frameOverhead);
-    // An architecture without a backend's row has none (Arm64's, until P6 adds it).
-    CHECK_FALSE(isoline::execution::frameRuleOf(isoline::compiler::machine::Architecture::Arm64).has_value());
+    // Arm64's backend is offered too, with its own row.
+    auto const arm64 = isoline::execution::frameRuleOf(isoline::compiler::machine::Architecture::Arm64);
+    REQUIRE(arm64.has_value());
+    CHECK(*arm64 == isoline::compiler::arm64::FrameRuleRow);
     class RefusingCodeMemory final: public isoline::execution::ICodeMemory
     {
       public:

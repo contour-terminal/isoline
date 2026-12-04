@@ -31,9 +31,13 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
+#include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/SystemCodeMemory.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/validate/ValidationError.hpp>
 
@@ -539,11 +543,18 @@ TEST_CASE("Engine.referenceIgnoresTheDispatch")
 namespace
 {
 
-/// Whether a compiled backend generates code for this host (compiler::machine::targetRows()): where the
-/// compiled engine's code runs, rather than being refused NoBackendForHost.
-[[nodiscard]] bool hostRunsCompiledCode() noexcept
+using isoline::execution::hostRunsCompiledCode;
+
+/// A float row that pins the control register, as every host's but the portable one's.
+constexpr auto Pinned = isoline::runtime::FloatEnvironmentPinning::Pinned;
+
+/// Why the compiled engine refuses every load on this host where it does not run compiled code
+/// (hostRunsCompiledCode()): no backend for its architecture, or a float row that does not pin.
+[[nodiscard]] isoline::api::EngineUnavailableReason hostUnavailability() noexcept
 {
-    return isoline::compiler::machine::targetRowOf(isoline::HostArchitecture) != nullptr;
+    return isoline::compiler::machine::offeredTargetRowOf(isoline::HostArchitecture) == nullptr
+               ? isoline::api::EngineUnavailableReason::NoBackendForHost
+               : isoline::api::EngineUnavailableReason::FloatEnvironmentUnpinned;
 }
 
 /// A compiled engine's configuration: the features it compiles and the running CPU's own.
@@ -618,21 +629,41 @@ class CountingCodeMemory final: public isoline::api::ICodeMemory
     std::atomic<uint32_t> _seals { 0 };
 };
 
+/// add(2, 3) on @p engine's compiled @p module (addModuleBytes()), instantiated in a store of its own.
+[[nodiscard]] uint32_t addsTwoAndThree(Engine const& engine, isoline::api::Module const& module)
+{
+    REQUIRE(module.code() != nullptr);
+    CHECK(module.code()->engine() == ExecutionEngine::Compiled);
+    auto allocator = isoline::api::HeapMemoryAllocator {};
+    auto store = isoline::api::Store { engine, allocator };
+    auto const instance = store.instantiate(module, isoline::api::Imports {});
+    REQUIRE(instance.has_value());
+    auto const add = instance->function("add");
+    REQUIRE(add.has_value());
+    auto results = std::array<isoline::api::Value, 1> {};
+    auto const arguments =
+        std::array<isoline::api::Value, 2> { isoline::api::I32 { 2 }, isoline::api::I32 { 3 } };
+    REQUIRE(instance->call(*add, arguments, results).has_value());
+    return std::get<isoline::api::I32>(results[0]).bits;
+}
+
 } // namespace
 
 TEST_CASE("Engine.bestExecutionEngineIsCompiledWhereCompiledCodeLoads")
 {
     // The oracle is what the compiled engine does, not the predicate bestExecutionEngine() decides by: a
-    // compiled engine of this CPU's features loads a module here, or is refused for want of a backend.
+    // compiled engine of this CPU's features loads a module here, or is refused for want of a backend or of a
+    // pinned float row (MSVC on arm64), which bestExecutionEngine() names too.
     auto const loaded = Engine { compiledConfig() }.load(addModuleBytes());
     auto const best = isoline::api::bestExecutionEngine();
     auto const* const unavailable =
         loaded ? nullptr : std::get_if<isoline::api::EngineUnavailable>(&loaded.error());
     if (unavailable != nullptr
-        && unavailable->reason == isoline::api::EngineUnavailableReason::NoBackendForHost)
+        && (unavailable->reason == isoline::api::EngineUnavailableReason::NoBackendForHost
+            || unavailable->reason == isoline::api::EngineUnavailableReason::FloatEnvironmentUnpinned))
     {
         CHECK(best.engine == ExecutionEngine::Interpreter);
-        CHECK(best.compiledUnavailable == isoline::api::EngineUnavailableReason::NoBackendForHost);
+        CHECK(best.compiledUnavailable == unavailable->reason);
     }
     else
     {
@@ -641,32 +672,41 @@ TEST_CASE("Engine.bestExecutionEngineIsCompiledWhereCompiledCodeLoads")
         CHECK(best.engine == ExecutionEngine::Compiled);
         CHECK_FALSE(best.compiledUnavailable.has_value());
     }
-#if defined(__x86_64__) || defined(_M_X64)
-    // x86-64 has a backend: there, the compiled engine is the best.
-    CHECK(best.engine == ExecutionEngine::Compiled);
-#endif
+    // A host with an offered backend and a pinning float row, by the rows themselves: there, the compiled
+    // engine is the best.
+    if (isoline::compiler::machine::offeredTargetRowOf(isoline::HostArchitecture) != nullptr
+        && isoline::runtime::pinningOf(isoline::runtime::hostFloatControlLayout())
+               == isoline::runtime::FloatEnvironmentPinning::Pinned)
+        CHECK(best.engine == ExecutionEngine::Compiled);
 }
 
 TEST_CASE("Engine.bestExecutionEngineForAHost")
 {
-    // The decision, of a host given rather than probed: a host with a backend gets the compiled engine, one
-    // without the interpreter and NoBackendForHost. Its CPU never lacks a feature the compiled engine is
-    // configured with, as they are the CPU's own.
+    // The decision, of a host given rather than probed: a host with a backend and a pinning float row gets
+    // the compiled engine, one without a backend the interpreter and NoBackendForHost, one whose float row is
+    // portable the interpreter and FloatEnvironmentUnpinned. Its CPU never lacks a feature the compiled
+    // engine is configured with, as they are the CPU's own.
     using isoline::api::CpuFeature;
     using isoline::api::CpuFeatures;
     using isoline::api::ExecutionEngineChoice;
     using isoline::api::engines::bestExecutionEngineFor;
+    using isoline::runtime::FloatEnvironmentPinning;
+    auto const x64 = isoline::compiler::machine::Architecture::X64;
     auto const cpu = CpuFeatures {}.with(CpuFeature::Lzcnt).with(CpuFeature::Popcnt);
-    CHECK(bestExecutionEngineFor(isoline::compiler::machine::Architecture::X64, cpu)
+    CHECK(bestExecutionEngineFor(x64, FloatEnvironmentPinning::Pinned, cpu)
           == ExecutionEngineChoice { .engine = ExecutionEngine::Compiled,
                                      .compiledUnavailable = std::nullopt });
-    CHECK(bestExecutionEngineFor(isoline::compiler::machine::Architecture::X64, CpuFeatures {})
+    CHECK(bestExecutionEngineFor(x64, FloatEnvironmentPinning::Pinned, CpuFeatures {})
           == ExecutionEngineChoice { .engine = ExecutionEngine::Compiled,
                                      .compiledUnavailable = std::nullopt });
-    CHECK(bestExecutionEngineFor(std::nullopt, cpu)
+    CHECK(bestExecutionEngineFor(std::nullopt, FloatEnvironmentPinning::Pinned, cpu)
           == ExecutionEngineChoice { .engine = ExecutionEngine::Interpreter,
                                      .compiledUnavailable =
                                          isoline::api::EngineUnavailableReason::NoBackendForHost });
+    CHECK(bestExecutionEngineFor(x64, FloatEnvironmentPinning::Portable, cpu)
+          == ExecutionEngineChoice { .engine = ExecutionEngine::Interpreter,
+                                     .compiledUnavailable =
+                                         isoline::api::EngineUnavailableReason::FloatEnvironmentUnpinned });
 }
 
 TEST_CASE("Engine.describeWordsEveryLoadError")
@@ -742,29 +782,39 @@ TEST_CASE("Engine.compiledLoadsAndRuns")
     auto const loaded = engine.load(addModuleBytes());
     if (!hostRunsCompiledCode())
     {
-        CHECK(unavailableOf(loaded) == isoline::api::EngineUnavailableReason::NoBackendForHost);
+        CHECK(unavailableOf(loaded) == hostUnavailability());
         return;
     }
     REQUIRE(loaded.has_value());
-    REQUIRE(loaded->code() != nullptr);
-    CHECK(loaded->code()->engine() == ExecutionEngine::Compiled);
     CHECK(loaded->engine() == compiledConfig().identity());
     // Sealed straight from the compile's code buffer: the module keeps the metadata, not a copy of the code.
     auto const& compiled =
         std::static_pointer_cast<isoline::execution::CompiledModuleCode const>(loaded->code())->compiled();
     CHECK(compiled.code.empty());
     CHECK(compiled.codeBytes > 0);
-    auto allocator = isoline::api::HeapMemoryAllocator {};
-    auto store = isoline::api::Store { engine, allocator };
-    auto const instance = store.instantiate(*loaded, isoline::api::Imports {});
-    REQUIRE(instance.has_value());
-    auto const add = instance->function("add");
-    REQUIRE(add.has_value());
-    auto results = std::array<isoline::api::Value, 1> {};
-    auto const arguments =
-        std::array<isoline::api::Value, 2> { isoline::api::I32 { 2 }, isoline::api::I32 { 3 } };
-    REQUIRE(instance->call(*add, arguments, results).has_value());
-    CHECK(std::get<isoline::api::I32>(results[0]).bits == 5);
+    CHECK(addsTwoAndThree(engine, *loaded) == 5);
+}
+
+TEST_CASE("Engine.compiledLoadsAndRunsOnArm64")
+{
+    // The arm64 backend is offered: an engine given the probe's features compiles add and runs it, unless
+    // this build's float row cannot pin FPCR (MSVC on arm64), where every load is refused.
+    if (isoline::HostArchitecture != isoline::compiler::machine::Architecture::Arm64)
+        SKIP("not an arm64 host");
+    auto const config = compiledConfig();
+    REQUIRE(config.cpuFeatures.has_value());
+    CHECK(isoline::compiler::machine::extendsOnly(*config.cpuFeatures,
+                                                  isoline::compiler::machine::Architecture::Arm64));
+    auto const engine = Engine { config };
+    auto const loaded = engine.load(addModuleBytes());
+    if constexpr (isoline::HostFloatEnvironmentPinning == isoline::runtime::FloatEnvironmentPinning::Portable)
+    {
+        CHECK(unavailableOf(loaded) == isoline::api::EngineUnavailableReason::FloatEnvironmentUnpinned);
+        return;
+    }
+    REQUIRE(hostRunsCompiledCode());
+    REQUIRE(loaded.has_value());
+    CHECK(addsTwoAndThree(engine, *loaded) == 5);
 }
 
 TEST_CASE("Engine.compiledRefusesDeferredFeatureSets")
@@ -931,10 +981,14 @@ TEST_CASE("Engine.codeMemoryFromItsFactory")
         auto const enforced = Engine { config }.load(addModuleBytes());
         REQUIRE(enforced.has_value());
         CHECK(enforced->branchTargets() == isoline::api::BranchTargetState::Enforced);
-        // The system's: this host's code carries no pads.
+        // The system's: what it makes of this host's pads (arm64 Linux's BTI, none elsewhere).
         auto const system = Engine { compiledConfig() }.load(addModuleBytes());
         REQUIRE(system.has_value());
-        CHECK(system->branchTargets() == isoline::api::BranchTargetState::NotRequested);
+        auto const target = isoline::compiler::machine::createTarget(
+            isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Production, {}).target);
+        REQUIRE(target.has_value());
+        CHECK(system->branchTargets()
+              == isoline::execution::testing::systemBranchTargetStateOf((*target)->branchTargets()));
         // The interpreters' code carries none either.
         for (auto const engine: { ExecutionEngine::Reference, ExecutionEngine::Interpreter })
         {
@@ -955,7 +1009,7 @@ TEST_CASE("Engine.compiledNeedsCpuFeatures")
     auto const loaded = Engine { config }.load(addModuleBytes());
     CHECK(unavailableOf(loaded)
           == (hostRunsCompiledCode() ? isoline::api::EngineUnavailableReason::CpuFeaturesNotGiven
-                                     : isoline::api::EngineUnavailableReason::NoBackendForHost));
+                                     : hostUnavailability()));
     CHECK_FALSE(isoline::api::isImplementationLimit(loaded.error()));
     CHECK_FALSE(isoline::api::requiredFeature(loaded.error()).has_value());
 }
@@ -972,41 +1026,158 @@ TEST_CASE("Engine.refusesFeaturesTheCpuLacks")
         auto const loaded = Engine { config }.load(addModuleBytes());
         CHECK(unavailableOf(loaded)
               == (hostRunsCompiledCode() ? isoline::api::EngineUnavailableReason::MissingCpuFeatures
-                                         : isoline::api::EngineUnavailableReason::NoBackendForHost));
+                                         : hostUnavailability()));
     }
     SECTION("a CPU of more than the configuration names")
     {
         config.cpuProbe =
             std::make_shared<FakeCpu>(CpuFeatures {}.with(CpuFeature::Lzcnt).with(CpuFeature::Popcnt));
-        auto const host = isoline::api::engines::checkCompiledHost(
-            config, isoline::compiler::machine::Architecture::X64, config.cpuProbe->features());
+        auto const host =
+            isoline::api::engines::checkCompiledHost(config,
+                                                     isoline::compiler::machine::targetRows(),
+                                                     isoline::compiler::machine::Architecture::X64,
+                                                     Pinned,
+                                                     config.cpuProbe->features());
         CHECK(host.has_value());
     }
-    SECTION("the checks' order: the backend, then the features given, then the CPU's")
+    SECTION("the checks' order: the backend, the float row, then the features given, then the CPU's")
     {
         namespace engines = isoline::api::engines;
+        using isoline::runtime::FloatEnvironmentPinning;
+        constexpr auto X64 = isoline::compiler::machine::Architecture::X64;
         auto const none = CpuFeatures {};
         auto const unavailable = [](std::expected<void, isoline::api::EngineUnavailable> const& checked) {
             REQUIRE_FALSE(checked.has_value());
             return checked.error().reason;
         };
-        CHECK(unavailable(engines::checkCompiledHost(config, std::nullopt, none))
+        // A universal macOS build: no host architecture, and the portable row. The backend is asked first.
+        CHECK(unavailable(engines::checkCompiledHost(config,
+                                                     isoline::compiler::machine::targetRows(),
+                                                     std::nullopt,
+                                                     FloatEnvironmentPinning::Portable,
+                                                     none))
               == isoline::api::EngineUnavailableReason::NoBackendForHost);
         auto unnamed = config;
         unnamed.cpuFeatures = std::nullopt;
-        CHECK(unavailable(
-                  engines::checkCompiledHost(unnamed, isoline::compiler::machine::Architecture::X64, none))
+        CHECK(unavailable(engines::checkCompiledHost(unnamed,
+                                                     isoline::compiler::machine::targetRows(),
+                                                     X64,
+                                                     FloatEnvironmentPinning::Portable,
+                                                     none))
+              == isoline::api::EngineUnavailableReason::FloatEnvironmentUnpinned);
+        CHECK(unavailable(engines::checkCompiledHost(
+                  unnamed, isoline::compiler::machine::targetRows(), X64, Pinned, none))
               == isoline::api::EngineUnavailableReason::CpuFeaturesNotGiven);
-        CHECK(unavailable(
-                  engines::checkCompiledHost(config, isoline::compiler::machine::Architecture::X64, none))
+        CHECK(unavailable(engines::checkCompiledHost(
+                  config, isoline::compiler::machine::targetRows(), X64, Pinned, none))
               == isoline::api::EngineUnavailableReason::MissingCpuFeatures);
     }
+}
+
+TEST_CASE("Engine.refusesCompiledWithAPortableFloatRow")
+{
+    // A host whose float row does not pin the control register (MSVC on arm64) runs no compiled code: its
+    // code would run under whatever FPCR the host left. A fake portable row on every host, then this build's
+    // own row.
+    using isoline::runtime::FloatEnvironmentPinning;
+    auto const config = compiledConfig();
+    for (auto const& row: isoline::compiler::machine::targetRows())
+    {
+        CAPTURE(row.architecture);
+        auto const features = isoline::compiler::machine::featuresOf(row.architecture);
+        auto rowConfig = config;
+        rowConfig.cpuFeatures = features;
+        auto const portable =
+            isoline::api::engines::checkCompiledHost(rowConfig,
+                                                     isoline::compiler::machine::targetRows(),
+                                                     row.architecture,
+                                                     FloatEnvironmentPinning::Portable,
+                                                     features);
+        REQUIRE_FALSE(portable.has_value());
+        CHECK(portable.error().reason == isoline::api::EngineUnavailableReason::FloatEnvironmentUnpinned);
+        CHECK(isoline::api::engines::checkCompiledHost(
+                  rowConfig, isoline::compiler::machine::targetRows(), row.architecture, Pinned, features)
+                  .has_value());
+    }
+    // What the build's row is, read from the row itself (never from the CMake constant the engine checks), so
+    // that a portable row compiled under a Pinned constant is caught.
+    auto const loaded = Engine { config }.load(addModuleBytes());
+    if (isoline::compiler::machine::offeredTargetRowOf(isoline::HostArchitecture) == nullptr)
+        CHECK(unavailableOf(loaded) == isoline::api::EngineUnavailableReason::NoBackendForHost);
+    else if (isoline::runtime::pinningOf(isoline::runtime::hostFloatControlLayout())
+             == FloatEnvironmentPinning::Portable)
+        CHECK(unavailableOf(loaded) == isoline::api::EngineUnavailableReason::FloatEnvironmentUnpinned);
+    else
+        CHECK(loaded.has_value());
+}
+
+TEST_CASE("Engine.refusesGuardModeOnABackendWithholdingIt")
+{
+    // A guard-mode engine on a host whose backend generates no guard-page code is refused at the engine,
+    // before any compile, with the reason named: a row double that withholds it, beside the same row
+    // offering it. An explicit-checks engine runs on either.
+    using isoline::compiler::machine::GuardPageOffer;
+    auto config = compiledConfig();
+    for (auto const& row: isoline::compiler::machine::targetRows())
+    {
+        CAPTURE(row.architecture);
+        auto const features = isoline::compiler::machine::featuresOf(row.architecture);
+        config.cpuFeatures = features;
+        auto withholding = row;
+        withholding.guardPages = GuardPageOffer::Withheld;
+        auto offering = row;
+        offering.guardPages = GuardPageOffer::Offered;
+        auto const checked = [&](isoline::compiler::machine::TargetRow const& rowDouble) {
+            return isoline::api::engines::checkCompiledHost(
+                config, std::span { &rowDouble, 1 }, row.architecture, Pinned, features);
+        };
+        config.guardPages = isoline::api::GuardPageMode {};
+        auto const withheld = checked(withholding);
+        REQUIRE_FALSE(withheld.has_value());
+        CHECK(withheld.error().reason == isoline::api::EngineUnavailableReason::GuardPagesWithheld);
+        CHECK(checked(offering).has_value());
+        config.guardPages = std::nullopt;
+        CHECK(checked(withholding).has_value());
+    }
+}
+
+TEST_CASE("Engine.refusesCsscTheCpuLacks")
+{
+    // arm64's one gated feature: a configuration naming FEAT_CSSC on a CPU without it is refused before any
+    // code is compiled, on every host's checks and through the engine, with the reason named.
+    using isoline::api::CpuFeature;
+    using isoline::api::CpuFeatures;
+    auto config = compiledConfig();
+    config.cpuFeatures = CpuFeatures {}.with(CpuFeature::Cssc);
+    auto const withoutCssc = CpuFeatures {};
+    auto const checked =
+        isoline::api::engines::checkCompiledHost(config,
+                                                 isoline::compiler::machine::targetRows(),
+                                                 isoline::compiler::machine::Architecture::Arm64,
+                                                 Pinned,
+                                                 withoutCssc);
+    REQUIRE_FALSE(checked.has_value());
+    CHECK(checked.error().reason == isoline::api::EngineUnavailableReason::MissingCpuFeatures);
+    CHECK(isoline::api::engines::checkCompiledHost(config,
+                                                   isoline::compiler::machine::targetRows(),
+                                                   isoline::compiler::machine::Architecture::Arm64,
+                                                   Pinned,
+                                                   withoutCssc.with(CpuFeature::Cssc))
+              .has_value());
+    config.cpuProbe = std::make_shared<FakeCpu>(withoutCssc);
+    auto const loaded = Engine { config }.load(addModuleBytes());
+    // The probe lacks CSSC on every host, so a host that runs compiled code refuses it as missing (an x86-64
+    // host too: the check is of the features named, before any target is made); any other is refused for
+    // what it lacks first.
+    CHECK(unavailableOf(loaded)
+          == (hostRunsCompiledCode() ? isoline::api::EngineUnavailableReason::MissingCpuFeatures
+                                     : hostUnavailability()));
 }
 
 TEST_CASE("Engine.compiledRefusalsAreValues")
 {
     if (!hostRunsCompiledCode())
-        SKIP("no compiled backend on this host: every load is NoBackendForHost");
+        SKIP("the compiled engine runs no code on this host: every load is refused");
     SECTION("executable memory refused")
     {
         auto config = compiledConfig();

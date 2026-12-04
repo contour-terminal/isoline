@@ -19,6 +19,7 @@
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/InlineCells.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/ValueCheck.hpp>
@@ -67,18 +68,41 @@ namespace
     }
 } // namespace
 
-std::optional<compiler::machine::FrameRule> frameRuleOf(compiler::machine::Architecture architecture) noexcept
+std::optional<compiler::machine::FrameRule> frameRuleOf(std::span<compiler::machine::TargetRow const> rows,
+                                                        compiler::machine::Architecture architecture) noexcept
 {
-    auto const* const row = compiler::machine::targetRowOf(architecture);
+    auto const* const row = compiler::machine::offeredTargetRowOf(rows, architecture);
     if (row == nullptr)
         return std::nullopt;
     return row->frameRule;
 }
 
+std::optional<compiler::machine::FrameRule> frameRuleOf(compiler::machine::Architecture architecture) noexcept
+{
+    return frameRuleOf(compiler::machine::targetRows(), architecture);
+}
+
 std::optional<compiler::machine::FrameRule> hostFrameRule() noexcept
 {
     // A host of an architecture the compiler does not describe has no backend either.
-    return HostArchitecture.and_then(frameRuleOf);
+    return HostArchitecture.and_then(
+        [](compiler::machine::Architecture architecture) { return frameRuleOf(architecture); });
+}
+
+bool runsCompiledCode(std::optional<compiler::machine::FrameRule> rule,
+                      runtime::FloatEnvironmentPinning pinning) noexcept
+{
+    return rule.has_value() && pinning == runtime::FloatEnvironmentPinning::Pinned;
+}
+
+bool hostRunsCompiledCode() noexcept
+{
+    return runsCompiledCode(hostFrameRule(), HostFloatEnvironmentPinning);
+}
+
+bool hostRunsGuardPageCode() noexcept
+{
+    return hostRunsCompiledCode() && compiler::machine::offersGuardPages(HostArchitecture);
 }
 
 CompiledExecutor::StoreBinding::StoreBinding(runtime::Store& store, CompiledExecutor& executor):

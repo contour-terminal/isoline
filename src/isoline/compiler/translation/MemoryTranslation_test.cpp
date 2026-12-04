@@ -748,7 +748,11 @@ TEST_CASE("MemoryTranslation.tearingStoresStayExplicit")
     };
     using isoline::runtime::StoreFaultAtomicity;
     auto const tearing = underLayout(ParityLayout, StoreFaultAtomicity::MayTear);
-    CHECK(guardedTextOf(store(Opcode::I64Store), tearing).contains("check_memory v"));
+    // Parity's reservation contains every address the store can form: its check selects nothing
+    // (checkMemoryContained). A capped one does not, and keeps checkMemory's select.
+    CHECK(guardedTextOf(store(Opcode::I64Store), tearing).contains("check_memory_contained v"));
+    CHECK(guardedTextOf(store(Opcode::I64Store), underLayout(CappedLayout, StoreFaultAtomicity::MayTear))
+              .contains("check_memory v"));
     CHECK(guardedTextOf(store(Opcode::I64Store8), tearing).contains("unguarded_address"));
     CHECK(guardedTextOf(code({ localGet(0), access(Opcode::I64Load, 0, 8), drop() }), tearing)
               .contains("unguarded_address"));

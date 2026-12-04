@@ -9,11 +9,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
+#include <memory_resource>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include <isoline/compiler/arm64/Target.hpp>
+#include <isoline/compiler/arm64/testing/Selection.hpp>
+#include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/ShadowStack.hpp>
 #include <isoline/compiler/machine/ShadowStackSamples.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -67,9 +71,9 @@ void requireArm64()
 TEST_CASE("ShadowStack.gcsRowMatchesTheOracle")
 {
     // The row's words are what llvm-mc -mattr=+gcs reads as the row's text, a branch's label resolved to its
-    // distance: the cached agreement (tests/encoding/arm64.golden, which the oracle ctest
-    // encoding-oracle-arm64 checks against llvm-mc and rewrites only on agreement).
-    auto stream = std::ifstream { ISOLINE_SOURCE_DIR "/tests/encoding/arm64.golden" };
+    // distance: the cached agreement (tests/encoding/arm64-sequences.golden, which the oracle
+    // ctest encoding-oracle.arm64-sequences checks against llvm-mc and rewrites only on agreement).
+    auto stream = std::ifstream { ISOLINE_SOURCE_DIR "/tests/encoding/arm64-sequences.golden" };
     REQUIRE(stream.good());
     auto golden = std::vector<std::string> {};
     for (auto line = std::string {}; std::getline(stream, line);)
@@ -116,14 +120,24 @@ TEST_CASE("ShadowStack.fixedWidthSamplesRefuseAMalformedSequence")
 TEST_CASE("ShadowStack.arm64TrampolineEmitsTheRow")
 {
     // Shape over the code that runs arm64 trampolines and trap exits: each emits the row's save once, and its
-    // unwind once after it. Today the hand-encoded stand-in; P6 adds the Arm64Target row.
+    // unwind once after it: the hand-encoded stand-in, and Arm64Target's entry trampoline with its trap exit.
     struct Row
     {
         std::string_view name;
         std::vector<std::byte> code;
     };
+    auto memory = std::pmr::unsynchronized_pool_resource {};
+    auto buffer = isoline::compiler::machine::CodeBuffer { memory };
+    auto const trapExit = buffer.createLabel();
+    isoline::compiler::arm64::testing::targetOf(
+        isoline::compiler::arm64::testing::descriptionOf(isoline::compiler::machine::CpuFeatures {}))
+        .emitEntryTrampoline(buffer, trapExit);
+    auto trampoline = std::vector<std::byte> {};
+    for (auto const byte: buffer.bytes())
+        trampoline.push_back(std::byte { byte });
     auto const rows = std::to_array<Row>(
-        { { .name = "testing::ShadowStackCode", .code = shadowStackCodeOf(SlotAtExit::AsSaved).code } });
+        { { .name = "testing::ShadowStackCode", .code = shadowStackCodeOf(SlotAtExit::AsSaved).code },
+          { .name = "Arm64Target::emitEntryTrampoline", .code = std::move(trampoline) } });
     for (auto const& row: rows)
     {
         CAPTURE(row.name);

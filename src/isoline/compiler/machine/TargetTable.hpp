@@ -24,11 +24,31 @@ namespace isoline::compiler::machine
 /// What a backend's factory makes of a description: its target, or why it cannot serve the description.
 using TargetOutcome = std::expected<std::unique_ptr<ITarget const>, CompileError>;
 
-/// One compiled backend: the architecture it generates code for, its published frame rule, the registers its
-/// code pins, and the factory of its target.
+/// Whether the compiled engine offers a backend: a backend whose operations are not all selected yet
+/// compiles, and its own suites execute its code, but an engine on its host reports no backend.
+enum class EngineOffer : uint8_t
+{
+    Withheld, ///< Not offered yet: a backend still selecting its last operations.
+    Offered,  ///< The compiled engine uses it on its host.
+};
+
+/// Whether a backend generates guard-page code (BoundsMode::GuardPages): a backend without its guard-page
+/// sequences yet refuses such a compile (CompileErrorCode::UnsupportedTarget), and the suites that need
+/// guard-page code skip on its host (offersGuardPages()).
+enum class GuardPageOffer : uint8_t
+{
+    Withheld, ///< Not offered yet: the backend has no guard-page sequences.
+    Offered,  ///< The backend compiles guard-page code.
+};
+
+/// One compiled backend: the architecture it generates code for, its published frame rule, whether the
+/// engine offers it, whether it generates guard-page code, the registers its code pins, and the factory of
+/// its target.
 struct TargetRow
 {
-    Architecture architecture = Architecture::X64; ///< The architecture.
+    Architecture architecture = Architecture::X64;        ///< The architecture.
+    EngineOffer engine = EngineOffer::Withheld;           ///< Whether the compiled engine uses it.
+    GuardPageOffer guardPages = GuardPageOffer::Withheld; ///< Whether it generates guard-page code.
     FrameRule frameRule {}; ///< Its backend's bound on a native frame (ITarget::frameRule()).
     /// The registers its generated code pins, which the fault handler reads from a native context.
     RegisterRoles registerRoles {};
@@ -36,19 +56,51 @@ struct TargetRow
     TargetOutcome (*create)(TargetDescription const& description) = nullptr;
 };
 
-/// Every compiled backend, in Architecture order: x86-64's (P5); P6 appends arm64's.
+/// Every compiled backend, in Architecture order: x86-64's (P5) and arm64's (P6), both offered.
 /// @return The rows.
 [[nodiscard]] std::span<TargetRow const> targetRows() noexcept;
 
-/// The backend of @p architecture.
+/// The row of @p architecture among @p rows.
+/// @param rows The rows: targetRows(), or a table a test makes (a row withheld, an architecture left out).
+/// @param architecture The architecture; none for one the compiler does not describe.
+/// @return Its row; null where none of @p rows is its.
+[[nodiscard]] TargetRow const* targetRowOf(std::span<TargetRow const> rows,
+                                           std::optional<Architecture> architecture) noexcept;
+
+/// The backend of @p architecture: targetRowOf() among targetRows().
 /// @param architecture The architecture; none for one the compiler does not describe.
 /// @return Its row; null where no backend generates code for it.
 [[nodiscard]] TargetRow const* targetRowOf(std::optional<Architecture> architecture) noexcept;
 
+/// The row of @p rows the compiled engine runs on @p architecture: targetRowOf()'s, where it is Offered.
+/// @param rows The rows: targetRows(), or a table a test makes.
+/// @param architecture The architecture; none for one the compiler does not describe.
+/// @return Its row; null where none of @p rows is its, or its row is Withheld.
+[[nodiscard]] TargetRow const* offeredTargetRowOf(std::span<TargetRow const> rows,
+                                                  std::optional<Architecture> architecture) noexcept;
+
+/// The backend the compiled engine runs on @p architecture: offeredTargetRowOf() among targetRows().
+/// @param architecture The architecture; none for one the compiler does not describe.
+/// @return Its row; null where no backend is offered for it.
+[[nodiscard]] TargetRow const* offeredTargetRowOf(std::optional<Architecture> architecture) noexcept;
+
+/// Whether the row of @p architecture among @p rows generates guard-page code: the one question both the
+/// compiler (refusing such a compile) and the suites that need guard-page code (skipping) ask.
+/// @param rows The rows: targetRows(), or a table a test makes.
+/// @param architecture The architecture; none for one the compiler does not describe.
+/// @return Whether it has a row and the row offers guard-page code.
+[[nodiscard]] bool offersGuardPages(std::span<TargetRow const> rows,
+                                    std::optional<Architecture> architecture) noexcept;
+
+/// Whether the backend of @p architecture generates guard-page code: offersGuardPages() among targetRows().
+/// @param architecture The architecture; none for one the compiler does not describe.
+/// @return Whether it has a backend and the backend offers guard-page code.
+[[nodiscard]] bool offersGuardPages(std::optional<Architecture> architecture) noexcept;
+
 /// The target for @p description, from its architecture's row.
 /// @param description What to generate code for.
-/// @return The target; UnsupportedTarget for an architecture without a row, or the row's own refusal (an ABI
-///         its backend has no host convention for).
+/// @return The target; or the row's own refusal (an ABI its backend has no host convention for). Every
+///         Architecture has a row (Require).
 [[nodiscard]] TargetOutcome createTarget(TargetDescription const& description);
 
 } // namespace isoline::compiler::machine

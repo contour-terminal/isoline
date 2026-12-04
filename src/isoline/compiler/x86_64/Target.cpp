@@ -84,7 +84,8 @@ std::string_view nameOf(Pseudo pseudo) noexcept
 
 std::expected<X64Target, CompileError> X64Target::create(machine::TargetDescription description)
 {
-    if (description.architecture != machine::Architecture::X64 || !machine::hasHostConvention(description))
+    if (description.architecture != machine::Architecture::X64 || !machine::hasHostConvention(description)
+        || !machine::extendsOnly(description.features, machine::Architecture::X64))
         return std::unexpected { CompileError { .code = CompileErrorCode::UnsupportedTarget } };
     return X64Target { description, machine::hostConvention(description) };
 }
@@ -97,6 +98,16 @@ machine::FrameRule X64Target::frameRule() const noexcept
 machine::StackRule X64Target::stackRule() const noexcept
 {
     return X64StackRule;
+}
+
+uint64_t X64Target::codeLimit() const noexcept
+{
+    return X64CodeLimit;
+}
+
+BranchTargetEnforcement X64Target::branchTargets() const noexcept
+{
+    return BranchTargetEnforcement::None;
 }
 
 machine::ConventionRow const& X64Target::conventionRow(machine::Convention convention) const
@@ -125,6 +136,15 @@ namespace
     /// encoded. Mov32RR is not one: it clears the upper half, which a 32-bit value may rely on.
     constexpr auto WholeRegisterCopies = std::to_array<Mnemonic>({ Mnemonic::Mov64RR, Mnemonic::MovapsRR });
 } // namespace
+machine::RegisterSet X64Target::discardedRegisters() const noexcept
+{
+    return {};
+}
+
+machine::RegisterSet X64Target::unallocatedClobbers() const noexcept
+{
+    return {};
+}
 
 std::span<machine::OperandConstraint const> X64Target::constraints(uint16_t machineOpcode) const
 {
