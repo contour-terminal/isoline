@@ -23,6 +23,7 @@
 #include <Corpus.hpp>
 #include <DifferentialRunner.hpp>
 #include <Observation.hpp>
+#include <WorkBudget.hpp>
 #include <isoline/Features.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
@@ -298,6 +299,26 @@ TEST_CASE("DifferentialFuzzer.fuzzesBothLanes")
     CHECK_FALSE(fuzz::isFindingFor(fuzz::GeneratorMode::Harness, differential::Verdict::Inconclusive));
     CHECK_FALSE(fuzz::isFindingFor(fuzz::GeneratorMode::Compiled, differential::Verdict::NanPayload));
     CHECK(fuzz::isFindingFor(fuzz::GeneratorMode::Harness, differential::Verdict::Finding));
+}
+
+TEST_CASE("DifferentialFuzzer.boundsTheWideFunctionTail")
+{
+    // The input of 7,875 empty functions that timed out on the arm64 runner under ASan (P6's campaign): each
+    // is compiled or lowered by every participant, work no step charges, so the tail of extra functions is
+    // capped at what fits the timeout's share.
+    auto const input = fileBytes(std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "fuzz"
+                                 / "regressions" / "differential" / "timeout-wide-functions-production.bin");
+    auto const& production = fuzz::DifferentialLanes[std::to_underlying(differential::Lane::Production)];
+    auto const module = fuzz::differentialModule(fuzz::splitDifferentialInput(input), production);
+    auto const loaded = differential::loadForComparison(module);
+    REQUIRE(loaded.has_value());
+    auto const functions = (*loaded)->module().code.size();
+    auto const ownFunctions = std::size_t { fuzz::DifferentialGeneratorLimits.maxFunctions } + 2;
+    INFO(functions << " functions");
+    CHECK(functions > ownFunctions); // It still reaches the tail.
+    CHECK(functions <= ownFunctions + differential::budgetedFunctions());
+    CHECK(differential::budgetedFunctions() * differential::FunctionMicroseconds
+          <= differential::FuzzTimeoutSeconds * 1'000'000 / differential::TimeoutShare);
 }
 
 TEST_CASE("CompileFuzzer.compilesGeneratedModules")

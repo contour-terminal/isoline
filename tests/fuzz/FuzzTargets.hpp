@@ -14,6 +14,7 @@
 #include "ModuleGenerator.hpp"
 #include <DifferentialRunner.hpp>
 #include <Observation.hpp>
+#include <WorkBudget.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -117,8 +118,11 @@ enum class LaneSelection : uint8_t
 };
 
 /// The generator limits the differential target builds its modules with: the defaults, with each lane's
-/// NanPolicy and its engine set's AccessEdges.
-inline constexpr auto DifferentialGeneratorLimits = GeneratorLimits {};
+/// NanPolicy and its engine set's AccessEdges, but the extra functions its work budget has room for
+/// (differential::budgetedFunctions()): every participant compiles or lowers each, which no step charges, so
+/// the default's 8,192 took an input past libFuzzer's timeout on the arm64 runner under ASan.
+inline constexpr auto DifferentialGeneratorLimits =
+    GeneratorLimits { .maxExtraFunctions = differential::budgetedFunctions() };
 
 /// Which engines the differential target compares: differential::EngineSets.
 using differential::EngineSet;
