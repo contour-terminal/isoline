@@ -32,10 +32,12 @@ add_library(isoline::cli ALIAS isoline_cli)
 target_sources(isoline_cli
     PRIVATE
         EngineChoice.cpp
+        FaultHandlerProvider.cpp
         FileAccess.cpp
         IsolineApp.cpp
         RunFailures.cpp
         RunVerb.cpp
+        ToolCache.cpp
         ToolRuntime.cpp
         UserDirectories.cpp
         ${isolineCliUserDirectoryRows}
@@ -47,18 +49,22 @@ target_sources(isoline_cli
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
             EngineChoice.hpp
+            FaultHandlerProvider.hpp
             FeatureChoices.hpp
             FileAccess.hpp
             IsolineApp.hpp
             RunFailures.hpp
+            ToolCache.hpp
+            ToolEnvironment.hpp
             ToolRuntime.hpp
             UserDirectories.hpp
             ValueText.hpp
             VerbArguments.hpp
             VerbSupport.hpp
             Verbs.hpp)
-# The verbs are coroutines (D13): they read through core::fs, and the tool runs them on a core::net loop.
-target_link_libraries(isoline_cli PUBLIC isoline::text isoline::component_text core::cli core::platform core::async core::fs core::net)
+# The verbs are coroutines (D13): they read through core::fs, and the tool runs them on a core::net loop; the
+# per-user key and cache they open are isoline::cache's (ToolCache.hpp).
+target_link_libraries(isoline_cli PUBLIC isoline::text isoline::component_text isoline::cache core::cli core::platform core::async core::fs core::net)
 isoline_apply_target_policy(isoline_cli)
 
 add_executable(isoline main.cpp ${isolineCliEntry} ${isolineCliHost})
@@ -86,7 +92,7 @@ if(ISOLINE_TESTING)
     add_executable(isoline_cli_test ${isolineCliTestSources} ${isolineCliHost} "${isolineCliSmallStackThread}")
     # The file-system test support drives core::fs tasks on this thread, over the native file system or the
     # in-memory model; the cache's key custody is what the user directories feed (openUserDirectory).
-    target_link_libraries(isoline_cli_test PRIVATE isoline::cli isoline::cache isoline_file_testing core::testing
+    target_link_libraries(isoline_cli_test PRIVATE isoline::cli isoline_cache_testing isoline_file_testing core::testing
                           Catch2::Catch2WithMain)
     # Where SystemFileAccess's tests write their files, under the build tree, and the source tree, whose
     # README.md the exit status table is checked in.

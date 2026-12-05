@@ -10,9 +10,9 @@
 #include <string_view>
 
 #include <isoline/cli/FileAccess.hpp>
+#include <isoline/cli/ToolEnvironment.hpp>
 #include <isoline/cli/ToolRuntime.hpp>
 #include <isoline/cli/Verbs.hpp>
-#include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/text/TextLimits.hpp>
 
 namespace isoline::cli
@@ -42,14 +42,15 @@ class IsolineApp final: public ::core::cli::App
     /// @param files Where verbs read and write; it must outlive the app.
     /// @param streams Where the help and the diagnostics go; they must outlive the app.
     /// @param runtime What verbs' tasks run on; it must outlive the app.
-    /// @param cpuProbe The CPU features compiled code may use; it must outlive the app.
+    /// @param tool The host's collaborators every verb runs with (VerbContext::environment); it must outlive
+    ///        the app.
     /// @param limits The limits of text every verb runs with.
     /// @param verbs The verbs: Verbs in the tool. It must outlive the app.
     IsolineApp(::core::Environment const& environment,
                IFileAccess& files,
                Streams streams,
                ToolRuntime& runtime,
-               execution::ICpuFeatureProbe const& cpuProbe,
+               ToolEnvironment& tool,
                text::TextLimits limits,
                std::span<VerbRow const> verbs);
 
@@ -85,13 +86,13 @@ class IsolineApp final: public ::core::cli::App
     /// @return Refusal::CommandLine's exit code's value.
     [[nodiscard]] int refuseCommandLine(std::string_view message) const;
 
-    IFileAccess& _files;                          ///< Where verbs read and write.
-    std::ostream& _output;                        ///< Where the help goes.
-    std::ostream& _diagnostics;                   ///< Where failures go.
-    ToolRuntime& _runtime;                        ///< What verbs run on.
-    execution::ICpuFeatureProbe const& _cpuProbe; ///< The CPU features compiled code may use.
-    text::TextLimits _limits;                     ///< The limits of text.
-    std::span<VerbRow const> _verbs;              ///< The verbs.
+    IFileAccess& _files;             ///< Where verbs read and write.
+    std::ostream& _output;           ///< Where the help goes.
+    std::ostream& _diagnostics;      ///< Where failures go.
+    ToolRuntime& _runtime;           ///< What verbs run on.
+    ToolEnvironment& _tool;          ///< The host's collaborators, for every verb.
+    text::TextLimits _limits;        ///< The limits of text.
+    std::span<VerbRow const> _verbs; ///< The verbs.
 };
 
 } // namespace isoline::cli

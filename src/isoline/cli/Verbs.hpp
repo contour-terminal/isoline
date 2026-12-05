@@ -16,8 +16,8 @@
 #include <isoline/api/Module.hpp>
 #include <isoline/cli/FeatureChoices.hpp>
 #include <isoline/cli/FileAccess.hpp>
+#include <isoline/cli/ToolEnvironment.hpp>
 #include <isoline/cli/VerbArguments.hpp>
-#include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/text/TextLimits.hpp>
 
@@ -173,10 +173,12 @@ struct Failure
 /// verb's task.
 struct VerbContext
 {
-    IFileAccess& files;                          ///< Where it reads and writes.
-    std::ostream& output;                        ///< Where it prints what it answers: `run`'s results.
-    std::ostream& diagnostics;                   ///< Where it reports a failure, one line each.
-    execution::ICpuFeatureProbe const& cpuProbe; ///< The CPU features compiled code may use: the host's.
+    IFileAccess& files;        ///< Where it reads and writes.
+    std::ostream& output;      ///< Where it prints what it answers: `run`'s results.
+    std::ostream& diagnostics; ///< Where it reports a failure, one line each.
+    /// The host's collaborators: the CPU features compiled code may use, the page size, the fault handler,
+    /// and the file system, randomness, clock and user directories the key and the cache are opened with.
+    ToolEnvironment& environment;
     FeatureChoice features = FeatureChoice::All; ///< The proposals the input may use.
     /// The limits of text: the largest source compile reads and the largest text disassemble writes
     /// (maxSourceBytes), and the largest module either reads or produces (maxModuleBytes).
