@@ -312,10 +312,21 @@
 # 303 of 324 to 305 of 327, and the one more uncovered branch is that precondition failing, which the canary case
 # normalize-anchor-out-of-range takes in a process of its own. No branch lost its coverage.
 #
-# src/isoline/cli/main.cpp is at 82.14 lines (23 of 28) and 66.66 branches (4 of 6): its uncovered lines are the
-# no-native-file-system exclusion's and working-directory-gone's, and its uncovered branches the ones into them (a Windows
+# src/isoline/cli/main.cpp's row is 82.14 lines and 66.66 branches (it measures 83.05 / 66.66 since the world-construction guard came in): its uncovered lines are the
+# no-native-file-system exclusion's, working-directory-gone's and world-construction-throws', and its uncovered branches the ones into them (a Windows
 # process token that cannot be read; a working directory that was removed, tried by hand with `--help`, exit 0), which an
 # exclusion, marking lines, does not name.
+#
+# P8 integration round 2 (measured by `ctest --preset clang-coverage`, then the check): five rows were lowered, each by lines and
+# branches that exist now and that no test reaches. api/EngineChoice.cpp's branches went from 97.61 to 89.65 and cache/Envelope.cpp's
+# from 96.80 to 96.03 because their Require() guards (the identity must be a runnable row; the identity must be canonical)
+# add one uncovered branch each, the failing side, which is a programmer error that runs only in a process of its own
+# (`_Exit`); api/Engine.cpp's Require on the code-memory precondition did the same, and the file still measures above its row.
+# cli/RunVerb.cpp is at 97.90 / 97.00 (from 98.26 / 98.00) by the load-refused-after-compile exclusion below and its branch;
+# object/Sections.hpp's branches went from 90.00 to 88.88 (8 of 9) because readFields() became a recursion over and_then, one
+# branch fewer, so the one branch left uncovered (code-past-u32, below) weighs more. cli/ToolCache.cpp's key-separation branches are
+# covered (ToolCache.refusesACacheWhenTheKeyDirectoryCannotBeOpenedAgain, ...CannotKeepApartFromTheKey). compiler/FeatureSupport.hpp
+# left the report (its table moved to CompilerFeatureTable.hpp, which has its own row) and cache/detail/EnvelopeSeams.hpp entered.
 #
 # src/isoline/cli/FileAccess.cpp entered at 95.94 (71 of 74 branches) and is at 95.69 (89 of 93) since its inputs are read
 # through core::fs's openHostFile: its 4 uncovered branches are all core::pathFromUtf8 refusing text that is not UTF-8, which
@@ -606,8 +617,9 @@ exclude src/isoline/api/Engine.cpp prepare-out-of-memory std::bad_alloc while pr
 # cli/Verbs.cpp's lines 96.73 to 96.61: `isoline aot` moved the verbs' shared helpers out
 # of it, leaving the same marked lines (component-load-after-validation) among fewer.
 
-# `isoline run`'s files entered below 100 by their marked lines alone: cli/RunVerb.cpp at 95.00 / 96.00
-# (store-create, then also prepare-thread, a test since fix round 1: the failing sides of fitting the loop's store),
+# `isoline run`'s files entered below 100 by their marked lines alone: cli/RunVerb.cpp entered at 95.00 / 96.00
+# (store-create, then also prepare-thread, a test since fix round 1: the failing sides of fitting the loop's store;
+# the ratchet is the 98.26 / 98.00 of the rows below, which only oversize-object and store-create hold back),
 # cli/RunFailures.cpp at 98.91 / 87.50 and cli/ValueText.cpp at 97.54 / 92.50 (exhaustive-switch: the
 # fall-through after a switch whose every case returns, and the branch into it).
 
@@ -866,9 +878,11 @@ exclude src/isoline/cli/FileAccess.cpp non-utf8-path a path that core::pathFromU
 exclude src/isoline/cli/RunFailures.cpp exhaustive-switch storeReason()'s fall-through after a switch whose every case returns; -Wswitch makes a new StoreError without a case a build error
 exclude src/isoline/cli/RunVerb.cpp oversize-object a payload past every reader's limit (the default's 256 MiB, ObjectLimits::maxObjectBytes, which widestOf() keeps whatever a test configures) compiled again for this run alone: it needs a module whose object exceeds 256 MiB, which no test can build in reasonable time; the double compile is isoline#59; Cache.canSealWhatSomeReaderWouldAccept covers the decision itself
 exclude src/isoline/cli/RunVerb.cpp store-create Store::create() refused a store fitted to the loop thread: the loop thread's stack is the process's main or a default-sized one, which the tool's limits fit, and the engine was chosen for this host; RunFailures_test covers the wording of every StoreError
+exclude src/isoline/cli/RunVerb.cpp load-refused-after-compile the engine refused the object it had just sealed from its own payload: the key binds build, identity and module, so only the environment can refuse it now (code memory that cannot be made at load, address space gone), and `run` builds the engine's configuration itself, with no code-memory seam a test could refuse through; the failure is returned as the module's own and nothing is stored (Run.aHitTheEngineRefusesIsReplaced covers the hit side, where the same refusal is a miss)
 exclude src/isoline/cli/ValueText.cpp exhaustive-switch the fall-through after a switch whose every case returns (literalRefusal()'s literal errors, referenceText()'s reference kinds, parseArgument()'s value kinds); -Wswitch makes a new enumerator without a case a build error
 exclude src/isoline/cli/Verbs.cpp component-load-after-validation componentLoadFailure()'s one branch for what is neither a validation nor a decode error: the component's core modules validated in the engine that loads them, so only the host's memory or another engine's modules, which the tool never makes, could refuse it
 exclude src/isoline/cli/main.cpp no-native-file-system core::fs::makeNativeDescriptorFileSystem() refused: on Windows when the process token cannot be read (OpenProcessToken, GetTokenInformation), which no test can make the host refuse; elsewhere only options of a maxReadChunk of 0, which the defaults are not
+exclude src/isoline/cli/main.cpp world-construction-throws the construction of the tool's world threw (the event loop's descriptors under a descriptor limit, the blocking executor's thread, an allocation): the composition root cannot be driven through in-process, and no test can make the host refuse; the guard maps it to the exit band's internal error, as IsolineApp::run does for an exception of its own (IsolineApp.exceptionsAreReported covers failureOfCurrentException's mapping); by hand, the asan binary under `ulimit -n 4` ended with the internal error and exit 125, no SIGABRT (`ulimit -n 3` does not start: the dynamic loader fails before main, exit 127)
 exclude src/isoline/cli/main.cpp working-directory-gone std::filesystem::current_path() refused: only a process whose working directory was removed, which the composition root cannot be driven through in-process; ToolCache.honoursCacheDirectory covers the none it yields, and the asan binary was run from a removed directory by hand
 exclude src/isoline/component/api/ComponentStore.cpp exhaustive-switch hostFailureText()'s fall-through after a switch over every HostFailureKind
 exclude src/isoline/component/api/ComponentStore.cpp host-memory std::bad_alloc or std::length_error while resolving or instantiating: the host out of memory, which no test injects into the linker's or the store's containers
@@ -1035,7 +1049,7 @@ src/isoline/api/CallError.hpp                             100.00 -
 src/isoline/api/CompileConfigOf.cpp                       100.00 100.00
 src/isoline/api/Engine.cpp                                98.70 78.26
 src/isoline/api/Engine.hpp                                100.00 -
-src/isoline/api/EngineChoice.cpp                          100.00 97.61
+src/isoline/api/EngineChoice.cpp                          100.00 89.65
 src/isoline/api/EngineIdentity.hpp                        100.00 -
 src/isoline/api/EngineUse.hpp                             100.00 100.00
 src/isoline/api/ExecutionEngines.cpp                      100.00 94.29
@@ -1092,7 +1106,7 @@ src/isoline/cache/CacheKey.hpp                            100.00 -
 src/isoline/cache/CacheStorage.cpp                        100.00 91.66
 src/isoline/cache/CacheStorage.hpp                        100.00 -
 src/isoline/cache/DirectoryCacheStorage.cpp               100.00 95.83
-src/isoline/cache/Envelope.cpp                            100.00 96.80
+src/isoline/cache/Envelope.cpp                            100.00 96.03
 src/isoline/cache/Envelope.hpp                            100.00 -
 src/isoline/cache/IdentityEncoding.cpp                    100.00 100.00
 src/isoline/cache/InMemoryCacheStorage.cpp                100.00 100.00
@@ -1100,6 +1114,7 @@ src/isoline/cache/KeyCustody.cpp                          100.00 90.21
 src/isoline/cache/KeyError.hpp                            100.00 -
 src/isoline/cache/MacKey.cpp                              100.00 75.00
 src/isoline/cache/detail/ContendedErrorsPosix.cpp         100.00 -
+src/isoline/cache/detail/EnvelopeSeams.hpp                100.00 -
 src/isoline/cache/detail/FileTime.hpp                     100.00 -
 src/isoline/cache/detail/Hex.hpp                          100.00 100.00
 src/isoline/cache/detail/OwnerOnlyDirectory.cpp           100.00 100.00
@@ -1117,7 +1132,7 @@ src/isoline/cli/FileAccess.hpp                            100.00 -
 src/isoline/cli/HostPosix.cpp                             100.00 -
 src/isoline/cli/IsolineApp.cpp                            100.00 100.00
 src/isoline/cli/RunFailures.cpp                           98.93 90.00
-src/isoline/cli/RunVerb.cpp                               98.26 98.00
+src/isoline/cli/RunVerb.cpp                               97.90 97.00
 src/isoline/cli/ToolCache.cpp                             100.00 97.05
 src/isoline/cli/ToolCache.hpp                             100.00 100.00
 src/isoline/cli/ToolRuntime.cpp                           100.00 -
@@ -1137,6 +1152,7 @@ src/isoline/compiler/CodeDump.cpp                         100.00 96.61
 src/isoline/compiler/CodeDump.hpp                         100.00 -
 src/isoline/compiler/CodeMap.cpp                          100.00 88.05
 src/isoline/compiler/CodeMap.hpp                          100.00 -
+src/isoline/compiler/CompilerFeatureTable.hpp             100.00 100.00
 src/isoline/compiler/CompileConfig.hpp                    100.00 85.71
 src/isoline/compiler/CompileError.cpp                     100.00 91.66
 src/isoline/compiler/CompileError.hpp                     100.00 -
@@ -1148,7 +1164,6 @@ src/isoline/compiler/ContextLayout.hpp                    100.00 91.66
 src/isoline/compiler/CountingSort.hpp                     100.00 90.90
 src/isoline/compiler/FaultSite.hpp                        100.00 -
 src/isoline/compiler/FeatureSupport.cpp                   98.37 90.90
-src/isoline/compiler/FeatureSupport.hpp                   100.00 100.00
 src/isoline/compiler/FrameDescription.hpp                 100.00 100.00
 src/isoline/compiler/FunctionArena.cpp                    100.00 80.48
 src/isoline/compiler/FunctionArena.hpp                    100.00 -
@@ -1387,7 +1402,7 @@ src/isoline/numerics/SimdKernels.hpp                      100.00 -
 src/isoline/numerics/SimdLanes.hpp                        100.00 86.95
 src/isoline/object/Payload.cpp                            100.00 97.14
 src/isoline/object/RegisterFiles.hpp                      100.00 -
-src/isoline/object/Sections.hpp                           98.63 90.00
+src/isoline/object/Sections.hpp                           98.63 88.88
 src/isoline/object/Structure.cpp                          99.41 96.03
 src/isoline/platform/AlternateStack.hpp                   100.00 -
 src/isoline/platform/AlternateStackPosix.cpp              95.65 71.42
