@@ -26,30 +26,6 @@ namespace isoline::cli
 
 namespace
 {
-    /// Whether @p bytes begin with an object's magic number.
-    /// @param bytes What was read.
-    /// @return Whether it is an object, which `aot` already made.
-    bool isObject(std::span<std::byte const> bytes) noexcept
-    {
-        return bytes.size() >= cache::ObjectMagic.size()
-               && std::ranges::equal(bytes.first(cache::ObjectMagic.size()), cache::ObjectMagic);
-    }
-
-    /// The failure of a key that cannot be had.
-    /// @param failure Why the tool has none.
-    /// @param input The input's path.
-    /// @return KeyUnavailable, naming the path and the reason the cache gave.
-    Failure keyFailure(ToolCacheFailure const& failure, std::string_view input)
-    {
-        return Failure { .refusal = Refusal::KeyUnavailable,
-                         .message = std::format("{}: error: {}",
-                                                input,
-                                                failure.detail.empty() ? std::string { "no per-user "
-                                                                                       "directory is known, "
-                                                                                       "so there is no key" }
-                                                                       : failure.detail) };
-    }
-
     /// Compiles @p arguments' input to an object at its output.
     /// @param context The files, the environment, the features and the limits.
     /// @param arguments The input, the output and the engine's options.
@@ -114,7 +90,7 @@ namespace
         // The key is opened only for a module that compiled, so that a refused input leaves no key behind.
         auto const key = co_await openToolKey(context.environment);
         if (!key)
-            co_return std::unexpected { keyFailure(key.error(), input) };
+            co_return std::unexpected { keyUnavailable(key.error(), input) };
         auto const object = cache::sealObject(*key, std::move(contents), context.objects);
         co_return writeOutput(context, output, object.bytes());
     }

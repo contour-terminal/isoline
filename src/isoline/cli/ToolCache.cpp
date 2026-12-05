@@ -247,13 +247,13 @@ namespace
         if (!storage)
             co_return fail(
                 ToolCacheError::StorageUnavailable,
-                std::format("{}: {}", core::pathToUtf8(location->baseDirectory), storage.error().describe()));
+                std::format("{}: {}", displayPath(location->baseDirectory), storage.error().describe()));
         auto opened = ToolCache { .storage = std::move(*storage), .cache = nullptr };
-        opened.cache =
-            std::make_unique<cache::Cache>(*opened.storage,
-                                           std::move(*key),
-                                           environment->clock,
-                                           cache::CacheConfig { .maxTotalBytes = options.maxTotalBytes });
+        opened.cache = std::make_unique<cache::Cache>(
+            *opened.storage,
+            std::move(key->key),
+            environment->clock,
+            cache::CacheConfig { .maxTotalBytes = options.maxTotalBytes, .object = options.object });
         co_return std::move(opened);
     }
 } // namespace

@@ -173,4 +173,9 @@ TEST_CASE("VerbArguments.refusesANumberBelowItsRowsMinimum")
     CHECK(parsed.error().contains("cache-max-bytes"));
     auto const one = std::to_array<std::string_view>({ "a.wasm", "--cache-max-bytes", "1" });
     CHECK(isoline::cli::parseVerbArguments(syntax, one).has_value());
+    // What is no number, or has text after it, is the verb's to refuse: the generic check leaves it be.
+    auto const word = std::to_array<std::string_view>({ "a.wasm", "--cache-max-bytes", "lots" });
+    CHECK(isoline::cli::parseVerbArguments(syntax, word).has_value());
+    auto const trailing = std::to_array<std::string_view>({ "a.wasm", "--cache-max-bytes", "0x" });
+    CHECK(isoline::cli::parseVerbArguments(syntax, trailing).has_value());
 }

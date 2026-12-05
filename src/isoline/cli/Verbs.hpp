@@ -67,7 +67,7 @@ enum class Refusal : uint8_t
     InputNotFound,       ///< The input does not exist.
     Trapped,             ///< The guest trapped or exhausted a limit (`run`, P8 Task 15).
     ObjectInput,         ///< `aot`: the input is an object, which is already compiled.
-    KeyUnavailable,      ///< `aot`: the per-user key cannot be opened or created, or is exposed.
+    KeyUnavailable,      ///< `aot`, `run`: the per-user key cannot be opened or created, or is exposed.
     ObjectTooLarge,      ///< `aot`: the module compiles to an object larger than an object may be.
 };
 
@@ -229,15 +229,25 @@ struct VerbContext
 /// @return Success, or the exit code of the refusal reported.
 [[nodiscard]] core::async::Task<ExitCode> disassembleVerb(VerbContext context, VerbArguments arguments);
 
-/// Runs a core module: reads it, as a binary or as text, which it compiles; refuses one that imports
-/// anything before compiling it; loads it into the engine `--engine` names (engineConfigFrom()); and calls
-/// the export `--invoke` names (`_start` by default) with the trailing arguments (parseArgument()) in a
-/// store fitted to this thread, printing its results one per line (formatResult()).
+/// Runs a core module or an object: reads it, as a binary, as text, which it compiles, or as an object `aot`
+/// made; refuses a module that imports anything before compiling it; loads it into the engine `--engine`
+/// names (engineConfigFrom()) and calls the export `--invoke` names (`_start` by default) with the trailing
+/// arguments (parseArgument()) in a store fitted to this thread, printing its results one per line
+/// (formatResult()).
+///
+/// A module on the compiled engine is loaded through the per-user cache (`--no-cache`, `--cache-dir`,
+/// `--cache-max-bytes`): a verified entry loads without compiling; otherwise the module is compiled, sealed,
+/// stored and loaded from the sealed object; an entry the engine refuses counts as a miss and is replaced.
+/// A cache that cannot be opened or written is one `<input>: warning: …` line, never a failure. An object
+/// is verified under the per-user key, checked to run
+/// on this host before any engine exists, and loaded on the engine its identity names; an option that
+/// disagrees with that engine is CommandLine; one made by another build of isoline is InputRefused.
 ///
 /// A trap, an exhausted limit and an exception nothing caught end the run with Trapped, reported as
 /// `<input>: trap: <message>`; any other failure as `compile`'s are.
 /// @param context The files, the output for the results, the diagnostics, the CPU probe, the features and
-///        the limits: a binary of at most limits.maxModuleBytes or a text of at most limits.maxSourceBytes.
+///        the limits: a binary of at most limits.maxModuleBytes, a text of at most limits.maxSourceBytes, or
+///        an object of at most objects.maxObjectBytes.
 /// @param arguments The module's path, the input (StandardStreamPath: standard input), the engine, the
 ///        export and its arguments (TrailingArguments::Allowed).
 /// @return Success, or the exit code of the refusal reported.
@@ -270,7 +280,10 @@ inline constexpr auto RunOptions = std::to_array<VerbOption>({ VerbOption::Engin
                                                                VerbOption::Mode,
                                                                VerbOption::CpuFeatures,
                                                                VerbOption::Features,
-                                                               VerbOption::Invoke });
+                                                               VerbOption::Invoke,
+                                                               VerbOption::NoCache,
+                                                               VerbOption::CacheDirectory,
+                                                               VerbOption::CacheMaxBytes });
 
 /// The options `aot` takes: where its object goes, and the engine it is compiled for, which `run` must
 /// choose alike to find the object again.
@@ -307,7 +320,8 @@ inline constexpr auto Verbs = std::to_array<VerbRow>({
       .trailing = TrailingArguments::Refused,
       .run = &disassembleVerb },
     { .name = "run",
-      .help = "Runs a module (.wasm or .wat): calls its _start, or the export --invoke names.",
+      .help = "Runs a module (.wasm, .wat) or an object (.isoline): calls its _start, or the export "
+              "--invoke names.",
       .options = RunOptions,
       .output = OutputRule::None,
       .trailing = TrailingArguments::Allowed,

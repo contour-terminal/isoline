@@ -1023,10 +1023,10 @@ endif()
 foreach(isolineRunEngine IN LISTS isolineRunEngines)
     add_test(NAME cli-run-${isolineRunEngine}
              COMMAND isoline run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --engine ${isolineRunEngine}
-                     --invoke fib 10)
+                     --no-cache --invoke fib 10)
     set_tests_properties(cli-run-${isolineRunEngine} PROPERTIES LABELS unit PASS_REGULAR_EXPRESSION "^55\n$")
 endforeach()
-add_test(NAME cli-run-default COMMAND isoline run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --invoke fib 90)
+add_test(NAME cli-run-default COMMAND isoline run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --no-cache --invoke fib 90)
 set_tests_properties(cli-run-default PROPERTIES LABELS unit PASS_REGULAR_EXPRESSION "^2880067194370816120\n$")
 # A run's exit status and streams, by examples/hello's ExpectRun.cmake: PASS_REGULAR_EXPRESSION ignores the
 # status and joins the streams. Under a cross build's emulator, which CTest puts before isoline itself but not
@@ -1056,18 +1056,29 @@ if(isolineHostCompiledUnavailable)
     isoline_cli_expect_run(cli-run-compiled EXIT 126 STDOUT "^$"
                            STDERR "fib\\.wat: error: the engine cannot run here: ${isolineUnavailableText}\n$"
                            COMMAND $<TARGET_FILE:isoline> run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --engine compiled
-                                   --invoke fib 10)
+                                   --no-cache --invoke fib 10)
 endif()
 # A trap exits 3 (ExitCode::Trapped), its message on standard error.
 isoline_cli_expect_run(cli-run-trap EXIT 3 STDOUT "^$" STDERR "fib\\.wat: trap: unreachable\n$"
-                       COMMAND $<TARGET_FILE:isoline> run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --invoke crash)
+                       COMMAND $<TARGET_FILE:isoline> run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --no-cache --invoke crash)
 # Results that cannot be written fail the run: /dev/full refuses every write (Linux and FreeBSD have it). The
 # shell redirects standard output, so the host's alone, not a cross build's.
 if(EXISTS /dev/full AND NOT CMAKE_CROSSCOMPILING)
     isoline_cli_expect_run(cli-run-full EXIT 125
                            STDERR "fib\\.wat: error: cannot write its results to standard output\n$"
-                           COMMAND sh -c "\"$1\" run \"$2\" --invoke fib 10 >/dev/full" sh $<TARGET_FILE:isoline>
+                           COMMAND sh -c "\"$1\" run \"$2\" --no-cache --invoke fib 10 >/dev/full" sh $<TARGET_FILE:isoline>
                                    "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat")
+endif()
+# A relative `--cache-dir` is taken below the process's working directory: the first run makes the cache
+# there, the second run finds it usable. A process test, as main.cpp's reading of the working directory is reached
+# through the executable alone; the compiled engine only where the host runs it and no emulator stands between.
+if(isolineHostRunsCompiledCode AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME cli-run-relative-cache-dir
+             COMMAND "${CMAKE_COMMAND}" "-DISOLINE=$<TARGET_FILE:isoline>"
+                     "-DMODULE=${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat"
+                     "-DSCRATCH=${CMAKE_CURRENT_BINARY_DIR}/cli-run-relative-cache-dir"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/cli/ExpectRelativeCache.cmake")
+    set_tests_properties(cli-run-relative-cache-dir PROPERTIES LABELS unit)
 endif()
 add_test(NAME cli-usage COMMAND isoline)
 set_tests_properties(cli-usage PROPERTIES LABELS unit

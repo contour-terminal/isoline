@@ -12,6 +12,7 @@
 #include <vector>
 
 #include <isoline/cli/FileAccess.hpp>
+#include <isoline/cli/ToolCache.hpp>
 #include <isoline/cli/Verbs.hpp>
 
 // What every verb's work is made of (cli/Verbs.cpp, cli/RunVerb.cpp): a failure as a value, the reading
@@ -60,6 +61,17 @@ namespace isoline::cli
 [[nodiscard]] std::expected<std::vector<std::byte>, Failure> compiledText(std::string_view source,
                                                                           VerbContext const& context,
                                                                           std::string_view input);
+
+/// Whether @p bytes begin with an object's magic number.
+/// @param bytes What was read.
+/// @return Whether it is an object, which `aot` made.
+[[nodiscard]] bool isObject(std::span<std::byte const> bytes) noexcept;
+
+/// The failure of a key that cannot be had.
+/// @param failure Why the tool has none.
+/// @param input The input's path.
+/// @return KeyUnavailable, naming the path and the reason the cache gave.
+[[nodiscard]] Failure keyUnavailable(ToolCacheFailure const& failure, std::string_view input);
 
 /// What a verb writes.
 enum class OutputContent : uint8_t

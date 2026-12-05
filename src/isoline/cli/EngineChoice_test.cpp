@@ -2,11 +2,15 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <tuple>
 
+#include <isoline/Features.hpp>
+#include <isoline/HostTarget.hpp>
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/FaultHandlers.hpp>
 #include <isoline/api/IdentityOf.hpp>
 #include <isoline/cli/EngineChoice.hpp>
 #include <isoline/cli/FaultHandlerProvider.hpp>
@@ -16,9 +20,12 @@
 #include <isoline/cli/testing/ToolEnvironmentFixture.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/FaultHandler.hpp>
+#include <isoline/execution/PageSizeProbe.hpp>
 #include <isoline/platform/testing/FakeFaultInterception.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/text/TextLimits.hpp>
 
 using isoline::cli::EngineChoiceNames;
@@ -52,11 +59,64 @@ isoline::compiler::machine::CpuFeatures fakeCpu()
         .with(isoline::compiler::machine::CpuFeature::Popcnt);
 }
 
+/// A fault-handler provider that answers every request with one refusal.
+class RefusingProvider final: public api::IFaultHandlerProvider
+{
+  public:
+    /// @param error What every request is refused with.
+    explicit RefusingProvider(isoline::execution::FaultHandlerError error) noexcept: _error { error } {}
+
+    [[nodiscard]] api::FaultHandlerResult handler() override { return std::unexpected { _error }; }
+
+  private:
+    isoline::execution::FaultHandlerError _error; ///< The refusal.
+};
+
+/// A page size given.
+class FixedPageSizeProbe final: public isoline::execution::IPageSizeProbe
+{
+  public:
+    /// @param bytes What the probe reports.
+    explicit FixedPageSizeProbe(std::uint64_t bytes) noexcept: _bytes { bytes } {}
+
+    [[nodiscard]] std::uint64_t pageSize() const noexcept override { return _bytes; }
+
+  private:
+    std::uint64_t _bytes; ///< What it reports.
+};
+
+/// @p fixture's environment, with the provider and the page-size probe given.
+/// @param fixture The fixture.
+/// @param provider The fault-handler provider.
+/// @param pages The page-size probe.
+/// @return The environment, borrowing all three.
+isoline::cli::ToolEnvironment environmentOf(isoline::cli::testing::ToolEnvironmentFixture& fixture,
+                                            api::IFaultHandlerProvider& provider,
+                                            isoline::execution::IPageSizeProbe const& pages)
+{
+    return isoline::cli::ToolEnvironment { .fileSystem = fixture.environment.fileSystem,
+                                           .random = fixture.environment.random,
+                                           .clock = fixture.environment.clock,
+                                           .cpuProbe = fixture.cpuProbe,
+                                           .pageSizeProbe = pages,
+                                           .faultHandlers = provider,
+                                           .alternateStack = fixture.alternateStack,
+                                           .directories = std::nullopt,
+                                           .workingDirectory = std::nullopt };
+}
+
 /// @p arguments with @p option set to @p value.
 VerbArguments with(VerbArguments arguments, VerbOption option, std::string_view value)
 {
     arguments.options[static_cast<std::size_t>(option)] = std::string { value };
     return arguments;
+}
+
+/// Whether a backend generates code for this host: where none does, the fault handler guard pages need
+/// cannot be installed (execution::FaultHandlerError::NoHostTarget), so the compiled engine is refused them.
+bool hostGeneratesCode()
+{
+    return isoline::compiler::machine::targetRowOf(isoline::HostArchitecture) != nullptr;
 }
 
 } // namespace
@@ -140,7 +200,14 @@ TEST_CASE("EngineChoice.identityMatchesTheEngine")
                         CHECK(choice.error().refusal == isoline::cli::Refusal::CommandLine);
                         continue;
                     }
-                    // The fixture's handler installs; only guard pages on a non-compiled engine are refused.
+                    if (bounds == "guard-pages" && !hostGeneratesCode())
+                    {
+                        REQUIRE_FALSE(choice.has_value());
+                        CHECK(choice.error().refusal == isoline::cli::Refusal::EngineRefused);
+                        continue;
+                    }
+                    // The fixture's handler installs where a backend generates code for the host; only guard
+                    // pages on a non-compiled engine are refused.
                     REQUIRE(choice.has_value());
                     CHECK(api::identityOf(choice->inputs) == choice->config.identity());
                     CHECK(choice->config.mode
@@ -168,6 +235,8 @@ TEST_CASE("EngineChoice.guardPagesUseTheHostRowAndOneHandler")
     }
     SECTION("guard pages lay memories out by the host row, with the process's one handler")
     {
+        if (!hostGeneratesCode())
+            SKIP("no backend generates code for this host, so it has no fault handler and no host row");
         auto const first = engineConfigFrom(guard, FeatureChoice::All, TextLimits {}, fixture.environment);
         auto const second = engineConfigFrom(guard, FeatureChoice::All, TextLimits {}, fixture.environment);
         REQUIRE(first.has_value());
@@ -196,6 +265,8 @@ TEST_CASE("EngineChoice.guardPagesUseTheHostRowAndOneHandler")
 
 TEST_CASE("EngineChoice.anObjectsIdentityBuildsItsEngine")
 {
+    if (!hostGeneratesCode())
+        SKIP("no backend generates code for this host, so no guard-page object is made here");
     auto fixture = isoline::cli::testing::ToolEnvironmentFixture { fakeCpu() };
     auto made = with(withEngine("compiled"), VerbOption::Mode, "deterministic");
     made = with(std::move(made), VerbOption::CpuFeatures, "baseline");
@@ -270,6 +341,33 @@ TEST_CASE("EngineChoice.anObjectsIdentityBuildsItsEngine")
         CHECK(choice.error().refusal == isoline::cli::Refusal::EngineRefused);
         CHECK_THAT(choice.error().message, Catch::Matchers::ContainsSubstring("another architecture or ABI"));
     }
+    SECTION("an identity of proposals this build does not compile")
+    {
+        auto wider = identity;
+        wider.features = isoline::FeatureSet::all().withPrerequisites();
+        REQUIRE_FALSE(isoline::compiler::compiledFeatures().includes(wider.features));
+        auto const choice =
+            engineConfigFrom(wider, FeatureChoice::All, bare, TextLimits {}, fixture.environment);
+        REQUIRE_FALSE(choice.has_value());
+        CHECK(choice.error().refusal == isoline::cli::Refusal::EngineRefused);
+        CHECK_THAT(choice.error().message,
+                   Catch::Matchers::ContainsSubstring("needs proposals this build does not compile"));
+    }
+    SECTION("a guard layout the host's pages cannot honour")
+    {
+        auto odd = identity;
+        odd.guardLayout =
+            isoline::runtime::MemoryLayout { .reservationBytes = std::uint64_t { 1 } << 32U,
+                                             .guardBytes = (std::uint64_t { 32 } << 20U) + 4096 };
+        auto const pages = FixedPageSizeProbe { std::uint64_t { 64 } << 10U };
+        auto environment = environmentOf(fixture, fixture.faultHandlers, pages);
+        auto const choice = engineConfigFrom(odd, FeatureChoice::All, bare, TextLimits {}, environment);
+        REQUIRE_FALSE(choice.has_value());
+        CHECK(choice.error().refusal == isoline::cli::Refusal::EngineRefused);
+        CHECK_THAT(
+            choice.error().message,
+            Catch::Matchers::ContainsSubstring("guard-page layout does not fit this host's page size"));
+    }
     SECTION("an identity that is no compiled engine's")
     {
         auto interpreted = identity;
@@ -284,25 +382,28 @@ TEST_CASE("EngineChoice.anObjectsIdentityBuildsItsEngine")
 
 TEST_CASE("EngineChoice.aRefusedHandlerSaysWhy")
 {
-    // A fault handler the system refuses: the refusal carries the handler's own reason.
+    // A fault handler that cannot be had: the refusal carries the handler's own reason.
     auto fixture = isoline::cli::testing::ToolEnvironmentFixture {};
-    auto refusing = isoline::platform::testing::FakeFaultInterception {
-        isoline::platform::InterceptionError::AlreadyIntercepting
-    };
-    auto provider =
-        isoline::cli::FaultHandlerProvider { isoline::execution::FaultHandlerConfig {}, refusing };
-    auto environment = isoline::cli::ToolEnvironment { .fileSystem = fixture.environment.fileSystem,
-                                                       .random = fixture.environment.random,
-                                                       .clock = fixture.environment.clock,
-                                                       .cpuProbe = fixture.cpuProbe,
-                                                       .pageSizeProbe = fixture.pageSizeProbe,
-                                                       .faultHandlers = provider,
-                                                       .directories = std::nullopt,
-                                                       .workingDirectory = std::nullopt };
+    auto error = isoline::execution::FaultHandlerError::AlreadyInstalled;
+    auto words = std::string_view { "another handler is installed already" };
+    SECTION("another handler is installed")
+    {
+    }
+    SECTION("the system refuses the interception")
+    {
+        error = isoline::execution::FaultHandlerError::InstallRefused;
+        words = "the system refused the interception";
+    }
+    SECTION("no backend generates code for this host")
+    {
+        error = isoline::execution::FaultHandlerError::NoHostTarget;
+        words = "no backend generates code for this host";
+    }
+    auto provider = RefusingProvider { error };
+    auto environment = environmentOf(fixture, provider, fixture.pageSizeProbe);
     auto const guard = with(withEngine("compiled"), VerbOption::Bounds, "guard-pages");
     auto const choice = engineConfigFrom(guard, FeatureChoice::All, TextLimits {}, environment);
     REQUIRE_FALSE(choice.has_value());
     CHECK(choice.error().refusal == isoline::cli::Refusal::EngineRefused);
-    CHECK_THAT(choice.error().message,
-               Catch::Matchers::ContainsSubstring("another handler is installed already"));
+    CHECK_THAT(choice.error().message, Catch::Matchers::ContainsSubstring(std::string { words }));
 }

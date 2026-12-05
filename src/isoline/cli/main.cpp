@@ -24,6 +24,7 @@
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/PageSizeProbe.hpp>
+#include <isoline/platform/AlternateStack.hpp>
 #include <isoline/platform/FaultInterception.hpp>
 #include <isoline/text/TextLimits.hpp>
 
@@ -60,47 +61,71 @@ namespace
         // uncovered-end(working-directory-gone)
         return directory;
     }
+
+    /// Builds the tool's world and runs the command line in it.
+    /// @param argc The argument count.
+    /// @param argv The arguments.
+    /// @return The process's exit status.
+    int runToolIn(int argc, char const* argv[])
+    {
+        useBinaryStandardStreams();
+        auto const environment = core::LiveEnvironment {};
+        // Declared first, so destroyed last: the descriptor file system's closes are queued on its blocking
+        // executor, which is drained before its loop goes.
+        auto runtime = ToolRuntime {};
+        auto const clock = core::platform::SystemWallClock {};
+        auto descriptors = core::fs::makeNativeDescriptorFileSystem(
+            runtime.home(), runtime.blocking(), clock, core::systemRandom());
+        if (!descriptors)
+            return noNativeFileSystem(descriptors.error()); // uncovered(no-native-file-system)
+        auto const fileSystem = core::platform::NativeFileSystem {};
+        auto const streams = StandardStreams {
+            .input = std::cin,
+            .output = std::cout,
+            .outputDevice = core::log::isStdOutTerminal() ? OutputDevice::Terminal : OutputDevice::Other,
+        };
+        auto const cpuProbe = execution::HostCpuFeatureProbe {};
+        auto const pageSizeProbe = execution::HostPageSizeProbe {};
+        // Installs nothing until a verb asks for the handler: `compile` and `disassemble` leave the process's
+        // signal dispositions alone.
+        auto faultHandlers =
+            FaultHandlerProvider { execution::FaultHandlerConfig {}, platform::systemFaultInterception() };
+        auto tool = ToolEnvironment { .fileSystem = **descriptors,
+                                      .random = core::systemRandom(),
+                                      .clock = clock,
+                                      .cpuProbe = cpuProbe,
+                                      .pageSizeProbe = pageSizeProbe,
+                                      .faultHandlers = faultHandlers,
+                                      .alternateStack = platform::makeSystemAlternateStack(),
+                                      .directories = userDirectories(environment),
+                                      .workingDirectory = workingDirectoryOf() };
+        auto files = SystemFileAccess { fileSystem, **descriptors, streams, defaultNewFileMode() };
+        auto app = IsolineApp {
+            environment, files, IsolineApp::Streams { .output = std::cout, .diagnostics = std::cerr },
+            runtime,     tool,  isoline::text::TextLimits {},
+            Verbs
+        };
+        return app.run(argc, argv);
+    }
 } // namespace
 
 int runTool(int argc, char const* argv[])
 {
-    useBinaryStandardStreams();
-    auto const environment = core::LiveEnvironment {};
-    // Declared first, so destroyed last: the descriptor file system's closes are queued on its blocking
-    // executor, which is drained before its loop goes.
-    auto runtime = ToolRuntime {};
-    auto const clock = core::platform::SystemWallClock {};
-    auto descriptors = core::fs::makeNativeDescriptorFileSystem(
-        runtime.home(), runtime.blocking(), clock, core::systemRandom());
-    if (!descriptors)
-        return noNativeFileSystem(descriptors.error()); // uncovered(no-native-file-system)
-    auto const fileSystem = core::platform::NativeFileSystem {};
-    auto const streams = StandardStreams {
-        .input = std::cin,
-        .output = std::cout,
-        .outputDevice = core::log::isStdOutTerminal() ? OutputDevice::Terminal : OutputDevice::Other,
-    };
-    auto const cpuProbe = execution::HostCpuFeatureProbe {};
-    auto const pageSizeProbe = execution::HostPageSizeProbe {};
-    // Installs nothing until a verb asks for the handler: `compile` and `disassemble` leave the process's
-    // signal dispositions alone.
-    auto faultHandlers =
-        FaultHandlerProvider { execution::FaultHandlerConfig {}, platform::systemFaultInterception() };
-    auto tool = ToolEnvironment { .fileSystem = **descriptors,
-                                  .random = core::systemRandom(),
-                                  .clock = clock,
-                                  .cpuProbe = cpuProbe,
-                                  .pageSizeProbe = pageSizeProbe,
-                                  .faultHandlers = faultHandlers,
-                                  .directories = userDirectories(environment),
-                                  .workingDirectory = workingDirectoryOf() };
-    auto files = SystemFileAccess { fileSystem, **descriptors, streams, defaultNewFileMode() };
-    auto app = IsolineApp {
-        environment, files, IsolineApp::Streams { .output = std::cout, .diagnostics = std::cerr },
-        runtime,     tool,  isoline::text::TextLimits {},
-        Verbs
-    };
-    return app.run(argc, argv);
+    // What the world's construction throws (the event loop's descriptors, the blocking executor's thread, an
+    // allocation) is an internal error of the exit band, not std::terminate's SIGABRT, which is 134: the
+    // status a trapped guest will have (P14a).
+    try
+    {
+        return runToolIn(argc, argv);
+    }
+    catch (...)
+    {
+        // uncovered-begin(world-construction-throws)
+        auto const failure = failureOfCurrentException("isoline");
+        std::cerr << failure.message << '\n';
+        return static_cast<int>(exitCodeOf(failure.refusal));
+    }
+    // uncovered-end(world-construction-throws)
 }
 
 } // namespace isoline::cli

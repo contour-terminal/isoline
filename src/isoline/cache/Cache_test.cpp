@@ -667,6 +667,40 @@ TEST_CASE("Cache.storeSkipsWhatEachObjectLimitRefuses")
     }
 }
 
+TEST_CASE("Cache.canSealWhatSomeReaderWouldAccept")
+{
+    // Sealing what no reader accepts is a contract violation, so a caller with outside contents asks first:
+    // the default limits or the configured ones, whichever is wider, decide.
+    auto const small = contentsOf(1, 16);
+    auto const tooLarge = ObjectContents {
+        .source = small.source,
+        .identity = small.identity,
+        .moduleBytes = small.moduleBytes,
+        .payload = std::vector<std::byte>(isoline::cache::ObjectLimits {}.maxObjectBytes, std::byte { 0x5A }),
+    };
+    auto narrow = CacheConfig {};
+    narrow.object.maxObjectBytes = 1'024;
+    auto wide = CacheConfig {};
+    wide.object.maxObjectBytes = isoline::cache::ObjectLimits {}.maxObjectBytes + 4'096;
+    SECTION("the default limits")
+    {
+        auto const test = CacheCase { StorageKind::InMemory, CacheConfig {} };
+        CHECK(test.cache.canSeal(small));
+        CHECK_FALSE(test.cache.canSeal(tooLarge));
+    }
+    SECTION("narrower configured limits leave the default ones in force")
+    {
+        auto const test = CacheCase { StorageKind::InMemory, narrow };
+        CHECK(test.cache.canSeal(contentsOf(1, 2'048)));
+        CHECK_FALSE(test.cache.canSeal(tooLarge));
+    }
+    SECTION("wider configured limits widen it")
+    {
+        auto const test = CacheCase { StorageKind::InMemory, wide };
+        CHECK(test.cache.canSeal(tooLarge));
+    }
+}
+
 TEST_CASE("Cache.sealsAndFindsWhatOnlyItsWiderLimitsAccept", "[.large]")
 {
     // Hidden: hashing 64 MiB five times takes a minute under ASan; run it by its tag.

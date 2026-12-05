@@ -65,7 +65,7 @@ namespace
             case execution::FaultHandlerError::InstallRefused: return "the system refused the interception";
             case execution::FaultHandlerError::NoHostTarget: return "no backend generates code for this host";
         }
-        return "unknown reason";
+        return "unknown reason"; // uncovered(exhaustive-switch)
     }
 
     /// The failure of a refused choice.
@@ -108,8 +108,10 @@ namespace
                                                         "fit this host's page size",
                                                         input) };
         }
-        std::unreachable(); // uncovered(unreachable)
+        // uncovered-begin(unreachable)
+        std::unreachable();
     }
+    // uncovered-end(unreachable)
 
     /// The failure of an option that says otherwise than an object's identity.
     /// @param option The option's name.
@@ -122,6 +124,22 @@ namespace
                                                 "for",
                                                 input,
                                                 option) };
+    }
+
+    /// @param chosen What api::chooseEngine() made.
+    /// @param environment The tool's environment.
+    /// @param input The input's path.
+    /// @return The choice, its engine to prepare threads with the environment's alternate signal stack; or
+    ///         the refusal as the tool words it.
+    std::expected<api::EngineChoice, Failure> finishedChoice(
+        std::expected<api::EngineChoice, api::EngineChoiceFailure> chosen,
+        ToolEnvironment const& environment,
+        std::string_view input)
+    {
+        if (!chosen)
+            return std::unexpected { failureOf(chosen.error(), input) };
+        chosen->config.alternateStack = environment.alternateStack;
+        return std::move(*chosen);
     }
 } // namespace
 
@@ -147,9 +165,8 @@ std::expected<api::EngineChoice, Failure> engineConfigFrom(VerbArguments const& 
                                    .bounds = boundsOf(arguments),
                                    .cpuFeatures = cpuFeaturesOf(arguments),
                                    .load = api::LoadLimits { .maxModuleBytes = limits.maxModuleBytes } };
-    return api::chooseEngine(request, choiceEnvironmentOf(environment))
-        .transform_error(
-            [&](api::EngineChoiceFailure const& error) { return failureOf(error, arguments.input); });
+    return finishedChoice(
+        api::chooseEngine(request, choiceEnvironmentOf(environment)), environment, arguments.input);
 }
 
 std::expected<api::EngineChoice, Failure> engineConfigFrom(api::EngineIdentity const& identity,
@@ -175,10 +192,11 @@ std::expected<api::EngineChoice, Failure> engineConfigFrom(api::EngineIdentity c
                        ? compiler::machine::CpuFeatures {}
                        : environment.cpuProbe.features()))
         return std::unexpected { conflict("--cpu-features", input) };
-    return api::chooseEngine(identity,
-                             api::LoadLimits { .maxModuleBytes = limits.maxModuleBytes },
-                             choiceEnvironmentOf(environment))
-        .transform_error([&](api::EngineChoiceFailure const& error) { return failureOf(error, input); });
+    return finishedChoice(api::chooseEngine(identity,
+                                            api::LoadLimits { .maxModuleBytes = limits.maxModuleBytes },
+                                            choiceEnvironmentOf(environment)),
+                          environment,
+                          input);
 }
 
 } // namespace isoline::cli

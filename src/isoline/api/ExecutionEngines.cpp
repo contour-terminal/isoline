@@ -209,7 +209,7 @@ namespace
     [[nodiscard]] std::expected<std::unique_ptr<compiler::machine::ITarget const>, LoadError> hostTargetOf(
         EngineConfig const& config)
     {
-        return checkCompiledHere(config).and_then([&] {
+        return engines::checkCompiledHere(config).and_then([&] {
             return compiler::machine::createTarget(
                        compiler::machine::TargetDescription { .architecture = *HostArchitecture,
                                                               .abi = HostOperatingSystemAbi,

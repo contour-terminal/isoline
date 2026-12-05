@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/cache/Envelope.hpp>
 #include <isoline/cli/FileAccess.hpp>
 #include <isoline/cli/Verbs.hpp>
 #include <isoline/cli/VerbsTables.hpp>
@@ -57,6 +58,18 @@ BinaryFormat const& formatOf(std::span<std::byte const> bytes)
                && std::ranges::equal(bytes.first(row.preamble.size()), row.preamble);
     });
     return format == BinaryFormats.end() ? BinaryFormats.front() : *format;
+}
+
+bool isObject(std::span<std::byte const> bytes) noexcept
+{
+    return bytes.size() >= cache::ObjectMagic.size()
+           && std::ranges::equal(bytes.first(cache::ObjectMagic.size()), cache::ObjectMagic);
+}
+
+Failure keyUnavailable(ToolCacheFailure const& failure, std::string_view input)
+{
+    return Failure { .refusal = Refusal::KeyUnavailable,
+                     .message = std::format("{}: error: {}", input, failure.detail) };
 }
 
 bool isBinary(std::span<std::byte const> bytes) noexcept

@@ -215,6 +215,17 @@ struct ExecutionEngineChoice
 /// @return The engine, with the reason the compiled one was passed over.
 [[nodiscard]] ExecutionEngineChoice bestExecutionEngine() noexcept;
 
+/// Whether the compiled engine can run on this host under @p config, asked before any engine, key or cache
+/// exists: exactly what a compiled load, a precompile and a load of precompiled code check first. That the
+/// target table has a backend for this host's architecture (NoBackendForHost), the host's float
+/// environment, and that the CPU, as EngineConfig::cpuProbe reports it (the running CPU's where it names
+/// none), has the features EngineConfig::cpuFeatures names (MissingCpuFeatures). Unlike
+/// bestExecutionEngine() it answers for @p config's own probe and features. It checks nothing that depends
+/// on a module, which a load reports instead.
+/// @param config The engine's configuration.
+/// @return Nothing where a compiled engine of @p config runs here; otherwise why not.
+[[nodiscard]] std::expected<void, LoadError> checkCompiledHere(EngineConfig const& config) noexcept;
+
 /// Why parseExecutionEngine() refused a name.
 enum class EngineNameError : uint8_t
 {

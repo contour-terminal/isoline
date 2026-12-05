@@ -984,6 +984,40 @@ TEST_CASE("Engine.compiledNeedsCpuFeatures")
     CHECK_FALSE(isoline::api::requiredFeature(loaded.error()).has_value());
 }
 
+TEST_CASE("Engine.checkCompiledHereAnswersForTheConfigsOwnProbe")
+{
+    // The public check the tool asks before it opens a key or a cache: it answers for the configuration's own
+    // probe, as a compiled load of it does.
+    using isoline::api::CpuFeature;
+    using isoline::api::CpuFeatures;
+    auto config = compiledConfig();
+    SECTION("the host's own CPU")
+    {
+        auto const checked = isoline::api::checkCompiledHere(config);
+        if (hostRunsCompiledCode())
+            CHECK(checked.has_value());
+        else
+        {
+            REQUIRE_FALSE(checked.has_value());
+            auto const* const unavailable = std::get_if<isoline::api::EngineUnavailable>(&checked.error());
+            REQUIRE(unavailable != nullptr);
+            CHECK(unavailable->reason == hostUnavailability());
+        }
+    }
+    SECTION("a CPU without a feature the configuration names")
+    {
+        config.cpuFeatures = CpuFeatures {}.with(CpuFeature::Lzcnt);
+        config.cpuProbe = std::make_shared<FakeCpu>(CpuFeatures {}.with(CpuFeature::Popcnt));
+        auto const checked = isoline::api::checkCompiledHere(config);
+        REQUIRE_FALSE(checked.has_value());
+        auto const* const unavailable = std::get_if<isoline::api::EngineUnavailable>(&checked.error());
+        REQUIRE(unavailable != nullptr);
+        CHECK(unavailable->reason
+              == (hostRunsCompiledCode() ? isoline::api::EngineUnavailableReason::MissingCpuFeatures
+                                         : hostUnavailability()));
+    }
+}
+
 TEST_CASE("Engine.refusesFeaturesTheCpuLacks")
 {
     using isoline::api::CpuFeature;

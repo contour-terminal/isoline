@@ -93,6 +93,11 @@ EngineIdentity EngineConfig::identity() const noexcept
     return identityOf(identityInputs());
 }
 
+std::expected<void, LoadError> checkCompiledHere(EngineConfig const& config) noexcept
+{
+    return engines::checkCompiledHere(config);
+}
+
 ExecutionEngineChoice bestExecutionEngine() noexcept
 {
     return engines::bestExecutionEngineFor(

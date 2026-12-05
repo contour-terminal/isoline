@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <format>
 #include <initializer_list>
 #include <optional>
 #include <span>
@@ -67,6 +68,7 @@ struct Harness
     std::ostringstream diagnostics;
     ToolEnvironmentFixture tool;
     isoline::cache::ObjectLimits objects {}; ///< What the largest object `aot` seals is held to.
+    TextLimits limits {};                    ///< The text and module limits of the run.
 
     /// @param cpu The CPU features the tool's probe reports; the host's by default.
     explicit Harness(
@@ -96,7 +98,7 @@ struct Harness
                                            .diagnostics = diagnostics,
                                            .environment = tool.environment,
                                            .features = FeatureChoice::All,
-                                           .limits = TextLimits {},
+                                           .limits = limits,
                                            .objects = objects };
         return tool.files.run(isoline::cli::aotVerb(context, std::move(arguments)));
     }
@@ -419,6 +421,73 @@ TEST_CASE("Aot.refusesAnObjectPastTheLimitWithoutSealingIt")
         CHECK_THAT(harness.diagnostics.str(),
                    Catch::Matchers::StartsWith("add.wasm: error: the module compiles to an object larger "
                                                "than "));
+        CHECK_FALSE(harness.files.files.contains("app.isoline"));
+        CHECK_FALSE(harness.exists("home/user/.config/isoline"));
+    }
+}
+
+TEST_CASE("Aot.readsTextAndRefusesWhatItCannotRead")
+{
+    if (!hostCompiles())
+        SKIP("no compiled engine on this host");
+    auto harness = Harness {};
+    auto const bytesOf = [](std::string_view text) {
+        auto const* const first = reinterpret_cast<std::byte const*>(text.data());
+        return std::vector<std::byte>(first, first + text.size());
+    };
+    SECTION("a text module is compiled to an object")
+    {
+        harness.files.files["add.wat"] = bytesOf(Adder);
+        CHECK(harness.aot("add.wat") == ExitCode::Success);
+        CHECK(harness.files.files.contains("app.isoline"));
+    }
+    SECTION("a text module that does not compile is refused, writing nothing")
+    {
+        harness.files.files["bad.wat"] = bytesOf("(module (func");
+        CHECK(harness.aot("bad.wat") != ExitCode::Success);
+        CHECK_THAT(harness.diagnostics.str(),
+                   Catch::Matchers::StartsWith("bad.wat:") && Catch::Matchers::ContainsSubstring(": error:"));
+        CHECK_FALSE(harness.files.files.contains("app.isoline"));
+    }
+    SECTION("a .wasm is read no further than the module limit")
+    {
+        // The text limit is far above the module limit: the binary is refused at its read, as `run` refuses
+        // it.
+        harness.limits = TextLimits { .maxSourceBytes = std::size_t { 1 } << 20, .maxModuleBytes = 16 };
+        REQUIRE(harness.files.files.at("add.wasm").size() > 16);
+        CHECK(harness.aot("add.wasm") == isoline::cli::exitCodeOf(isoline::cli::Refusal::InputTooLarge));
+        CHECK(harness.diagnostics.str() == "add.wasm: error: larger than the limit of 16 bytes\n");
+        CHECK_FALSE(harness.files.files.contains("app.isoline"));
+    }
+    SECTION("an input that cannot be read is refused")
+    {
+        CHECK(harness.aot("missing.wasm") != ExitCode::Success);
+        CHECK_THAT(harness.diagnostics.str(), Catch::Matchers::ContainsSubstring("missing.wasm"));
+        CHECK_FALSE(harness.files.files.contains("app.isoline"));
+    }
+    SECTION("an output that names the input is refused before anything is read")
+    {
+        CHECK(harness.aot("add.wasm", { { VerbOption::Output, "add.wasm" } })
+              == isoline::cli::exitCodeOf(isoline::cli::Refusal::OutputIsInput));
+        CHECK_FALSE(harness.exists("home/user/.config/isoline"));
+    }
+    SECTION("options that contradict each other are a command-line error, before the key")
+    {
+        CHECK(harness.aot("add.wasm",
+                          { { VerbOption::Bounds, "guard-pages" }, { VerbOption::Engine, "interpreter" } })
+              == isoline::cli::exitCodeOf(isoline::cli::Refusal::CommandLine));
+        CHECK_FALSE(harness.exists("home/user/.config/isoline"));
+    }
+    SECTION("a binary under another name, read as possible text, is held to the engine's limit once read")
+    {
+        harness.limits = TextLimits { .maxSourceBytes = std::size_t { 1 } << 20, .maxModuleBytes = 16 };
+        auto const bytes = harness.files.files.at("add.wasm");
+        REQUIRE(bytes.size() > 16);
+        harness.files.files["add.bin"] = bytes;
+        CHECK(harness.aot("add.bin") == ExitCode::InputRefused);
+        CHECK(harness.diagnostics.str()
+              == std::format("add.bin: error: its module of {} bytes is larger than the limit of 16 bytes\n",
+                             bytes.size()));
         CHECK_FALSE(harness.files.files.contains("app.isoline"));
         CHECK_FALSE(harness.exists("home/user/.config/isoline"));
     }

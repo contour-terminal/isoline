@@ -239,7 +239,17 @@ VerifiedObject Cache::seal(ObjectContents contents) const
 {
     // Sealing is refused only for what no reader could accept; what the configured limits alone refuse,
     // store() skips as too large rather than end the process.
-    return sealObject(_key, std::move(contents), widestOf(ObjectLimits {}, _config.object));
+    return sealObject(_key, std::move(contents), sealLimits());
+}
+
+bool Cache::canSeal(ObjectContents const& contents) const
+{
+    return fitsWithin(contents, sealLimits());
+}
+
+ObjectLimits Cache::sealLimits() const noexcept
+{
+    return widestOf(ObjectLimits {}, _config.object);
 }
 
 bool Cache::isReadable(VerifiedObject const& object) const

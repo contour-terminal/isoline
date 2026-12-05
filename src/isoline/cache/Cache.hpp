@@ -141,6 +141,15 @@ class Cache
     /// @return The object.
     [[nodiscard]] VerifiedObject seal(ObjectContents contents) const;
 
+    /// Whether seal() accepts @p contents: some reader, the default limits' or the configured ones', would
+    /// accept the object. A caller whose contents come from outside asks first, since sealing what no
+    /// reader accepts is a contract violation. Pure. It judges sizes alone: that @p contents' source matches
+    /// its module bytes is a separate precondition of seal(), which the caller keeps by deriving the source
+    /// from those bytes.
+    /// @param contents What would be sealed.
+    /// @return Whether seal() may be called with it.
+    [[nodiscard]] bool canSeal(ObjectContents const& contents) const;
+
     /// Stores @p object under its key, unless it is larger than the cache reads (SkippedTooLarge), then
     /// removes stale temporaries and evicts (D12). Eviction's own failures leave the store stored.
     /// StorageErrorCode::Contended (another program holds the entry open) is not stored, and the present
@@ -165,6 +174,10 @@ class Cache
     [[nodiscard]] CacheStatistics statistics() const noexcept;
 
   private:
+    /// @return The limits seal() and canSeal() both apply: the larger of the defaults and the configured ones
+    ///         in every field, which is what some reader would accept.
+    [[nodiscard]] ObjectLimits sealLimits() const noexcept;
+
     /// @param object An object about to be stored.
     /// @return Whether it is within the entry cap and the configured object limits: what lookup() reads.
     [[nodiscard]] bool isReadable(VerifiedObject const& object) const;

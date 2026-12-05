@@ -43,7 +43,7 @@ enum class ToolCacheError : uint8_t
 struct ToolCacheFailure
 {
     ToolCacheError error; ///< What is wrong; no default, a failure names its cause.
-    std::string detail;   ///< The path concerned and why, from the cache's own failure; empty for none.
+    std::string detail;   ///< The path concerned and why, from the cache's own failure; never empty.
 };
 
 /// The number of bytes @p text spells: decimal digits and nothing else, as `--cache-max-bytes` takes it.
@@ -69,6 +69,8 @@ struct ToolCacheOptions
     std::optional<std::filesystem::path> cacheDirectory;
     /// The entries' total past which the cache evicts: the cache's own default.
     std::uint64_t maxTotalBytes = cache::CacheConfig {}.maxTotalBytes;
+    /// The caps an entry is verified, and so sealed, under: those of every reader of objects.
+    cache::ObjectLimits object = cache::CacheConfig {}.object;
 };
 
 static_assert(byteCountOf(rowOf(VerbOption::CacheMaxBytes).defaultValue) == ToolCacheOptions {}.maxTotalBytes,

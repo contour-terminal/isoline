@@ -232,6 +232,19 @@ the thread that runs it: where the thread's stack holds fewer nested calls betwe
 than the store's default limit (a debug build on Windows' 1 MiB main thread), the store takes the lower
 limit rather than being refused.
 
+On the compiled engine `run` keeps the code it compiles in a per-user cache, so that the next run of the same
+module loads it without compiling: the entries lie in the user's cache directory (`--cache-dir` names another;
+a relative one is taken below the working directory), sealed under the per-user key, and the cache holds
+256 MiB (`--cache-max-bytes`, at least 1) before it evicts the least recently used. `--no-cache` neither
+reads nor writes it, and the interpreters never touch it. A cache that cannot be opened or written costs one
+`warning:` line, never the run: the module runs uncached. An entry that fails its checks (damaged, tampered
+with, made by another build) is replaced by a fresh compile. `run` also takes an object: `isoline run
+app.isoline --invoke add 2 3` loads the code `aot` sealed, on the engine the object records, without
+compiling; an object made under another key or by another build of isoline, or damaged, or made for a CPU,
+architecture or page size this host lacks, is refused (exit 126) and names why, and an option that
+disagrees with the object's engine (`--bounds explicit` for an object made with guard pages) is a
+command-line error (exit 125).
+
 `aot` compiles a module, as a binary or as text, to an object a cache can load: `isoline aot app.wasm -o
 app.isoline`. It compiles on the compiled engine, which is its only engine, and `--engine interpreter` or
 `reference` is refused (exit 125): the interpreters have no objects. `--mode deterministic`, `--bounds

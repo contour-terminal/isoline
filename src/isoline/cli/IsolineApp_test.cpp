@@ -297,6 +297,21 @@ constexpr auto RecordingVerbs = std::to_array<VerbRow>({
 
 } // namespace
 
+TEST_CASE("IsolineApp.runRefusesACacheLimitBelowItsMinimum")
+{
+    // Through the real verb table: `--cache-max-bytes 0` is a command-line error, 125, and nothing runs.
+    auto tool = Tool {};
+    tool.files.add("a.wat", "(module (func (export \"_start\")))");
+    CHECK(tool.run({ "run", "a.wat", "--cache-max-bytes", "0" }) == ExitCode::ToolFailure);
+    CHECK(tool.diagnostics.str().contains("--cache-max-bytes"));
+    tool.diagnostics.str({});
+    CHECK(tool.run({ "run", "a.wat", "--cache-max-bytes=0" }) == ExitCode::ToolFailure);
+    CHECK(tool.diagnostics.str().contains("--cache-max-bytes"));
+    tool.diagnostics.str({});
+    CHECK(tool.run({ "run", "a.wat", "--no-cache", "--cache-max-bytes", "1" }) == ExitCode::Success);
+    CHECK(tool.diagnostics.str().empty());
+}
+
 TEST_CASE("Verbs.optionChoicesAreValidated")
 {
     auto tool = Tool {};
@@ -429,7 +444,7 @@ TEST_CASE("IsolineApp.helpListsExitCodes")
         CHECK(help.contains("isoline compile"));
         CHECK(help.contains("isoline run [engine ENGINE] [bounds BOUNDS] [mode MODE]"));
         CHECK(help.contains("isoline aot [output FILE]"));
-        CHECK(help.contains("Runs a module (.wasm or .wat)"));
+        CHECK(help.contains("Runs a module (.wasm, .wat) or an object (.isoline)"));
         CHECK(help.contains("Exit status:"));
         CHECK(help.contains(std::format("      0  {}\n", SuccessMeaning)));
         for (auto const& row: Refusals)
