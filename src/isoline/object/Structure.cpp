@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/object/Structure.hpp>
 
+#include <core/Utils.hpp>
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -640,7 +642,7 @@ namespace
             return Mismatch;
         auto const& module = subject.module.module();
         auto areas = std::vector<std::optional<uint64_t>>(module.types.size());
-        for (auto const [function, typeIndex]: std::views::enumerate(module.functions))
+        for (auto const [function, typeIndex]: core::views::enumerate(module.functions))
         {
             auto& area = areas[typeIndex];
             if (!area)
