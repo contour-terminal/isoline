@@ -16,6 +16,8 @@
 #include <isoline/api/EngineIdentity.hpp>
 #include <isoline/api/IdentityOf.hpp>
 #include <isoline/api/Module.hpp>
+#include <isoline/api/RunnableHere.hpp>
+#include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -389,4 +391,32 @@ TEST_CASE("PageSizeProbe.hostAgreesWithTheVirtualMemory")
     auto const pageSize = isoline::execution::HostPageSizeProbe {}.pageSize();
     CHECK(std::has_single_bit(pageSize));
     CHECK(pageSize == isoline::platform::SystemVirtualMemory {}.pageSize());
+}
+
+TEST_CASE("CompileConfigOf.roundTrips")
+{
+    // P8 D2: the configuration a payload is decoded under is derived from the identity alone, and it names
+    // exactly the engine that identity came from: an engine configured from it has that identity again.
+    auto const cpu = FullCpu {};
+    auto const pages = SixteenKiBPages {};
+    for (auto const& row: SettingRows)
+    {
+        if (row.engine != ExecutionEngine::Compiled)
+            continue;
+        CAPTURE(row.name);
+        auto const expected = expectedIdentityOf(row, cpu);
+        auto const config = isoline::api::compileConfigOf(expected);
+        auto engine = EngineConfig { .features = expected.features,
+                                     .engine = ExecutionEngine::Compiled,
+                                     .mode = config.mode,
+                                     .cpuFeatures = config.target.features,
+                                     .compile = config.limits,
+                                     .spectre = config.spectre };
+        CHECK(config.target == expected.target);
+        if (config.boundsMode == isoline::compiler::BoundsMode::GuardPages)
+            engine.guardPages = isoline::api::GuardPageMode { .layout = config.layout };
+        CHECK(engine.identity() == expected);
+        CHECK(layoutOf(row, pages).has_value()
+              == (config.boundsMode == isoline::compiler::BoundsMode::GuardPages));
+    }
 }

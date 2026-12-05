@@ -60,6 +60,7 @@ enum class Alternative : std::uint8_t
     CompileLimitExceeded,
     CompileRefused,
     EngineUnavailable,
+    PrecompiledRefused,
     HostMemoryExhausted,
     DecodeError,
     ValidationError,
@@ -89,6 +90,10 @@ struct AlternativeOf
     }
     Alternative operator()(CompileRefused const&) const noexcept { return Alternative::CompileRefused; }
     Alternative operator()(EngineUnavailable const&) const noexcept { return Alternative::EngineUnavailable; }
+    Alternative operator()(PrecompiledRefused const&) const noexcept
+    {
+        return Alternative::PrecompiledRefused;
+    }
     Alternative operator()(HostMemoryExhausted const&) const noexcept
     {
         return Alternative::HostMemoryExhausted;

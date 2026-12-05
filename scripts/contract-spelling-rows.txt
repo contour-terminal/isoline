@@ -8,6 +8,7 @@
 # noexcept, a lambda or a virtual override among them, though what it calls may not throw). A check in a
 # lambda is its enclosing function's. The rows were made by spelling every check as a contract and
 # building the native lane: its static_assert named each function below.
+api/Engine.cpp | Engine::loadObject | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 api/ExecutionEngines.cpp | compileFor | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 api/Imports.cpp | Imports::define | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 api/Module.cpp | Module::describe | 1 | allocates (std::bad_alloc reaches the P17 boundary)

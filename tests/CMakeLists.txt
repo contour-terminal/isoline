@@ -627,6 +627,18 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME check-encodings-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-encodings_test.py")
     set_tests_properties(check-encodings-selftest PROPERTIES LABELS lint)
+    # Only verifyObject and acceptFromTrustedChannel parse an object's envelope (P8 D11): no other caller of
+    # cache::detail::parseObject hands unverified bytes to the loader. The other seams of the trust boundary
+    # have their roots too: detail::sealObject, detail::verifyObject, and the public acceptFromTrustedChannel,
+    # whose in-tree callers are named (scripts/check-parse-object-roots.py, over src/ and tests/). And the
+    # checker's own fixtures.
+    add_test(NAME parse-object-roots
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-parse-object-roots.py"
+                     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests")
+    set_tests_properties(parse-object-roots PROPERTIES LABELS lint)
+    add_test(NAME check-parse-object-roots-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-parse-object-roots_test.py")
+    set_tests_properties(check-parse-object-roots-selftest PROPERTIES LABELS lint)
     # Engine-free (P8 rule 0): the cache's link probe holds no engine symbol and no function that maps
     # executable memory or installs a fault handler (scripts/check-engine-free.py), read with nm, or dumpbin
     # where there is none. The probe links core-cpp statically; on a shared build the script refuses to run,

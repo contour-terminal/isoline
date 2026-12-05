@@ -14,6 +14,8 @@
 #include <utility>
 
 #include <isoline/HostTarget.hpp>
+#include <isoline/api/RunnableHere.hpp>
+#include <isoline/api/detail/PrecompiledCode.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CodeMap.hpp>
 #include <isoline/compiler/CompiledCode.hpp>
@@ -82,18 +84,6 @@ namespace
         return LoadError { EngineUnavailable { EngineUnavailableReason::ProfilerUnavailable } };
     }
 
-    /// Where @p config's profiler output goes: nowhere without output, its sink, else the host's; refused
-    /// (ProfilerUnavailable) on a host without profiler files.
-    [[nodiscard]] std::expected<std::shared_ptr<execution::IProfilerSink>, LoadError> profilerSinkOf(
-        EngineConfig const& config)
-    {
-        if (config.profilerOutput == execution::ProfilerOutput::None)
-            return nullptr;
-        if (config.profilerSink != nullptr)
-            return config.profilerSink;
-        return execution::hostProfilerSink().transform_error(&profilerRefusalOf);
-    }
-
     /// Tells @p sink of @p code, sealed from @p module's compile, as @p config's profiler output asks.
     [[nodiscard]] std::expected<void, LoadError> recordProfile(validate::ValidatedModule const& module,
                                                                EngineConfig const& config,
@@ -157,89 +147,90 @@ namespace
                    == EngineUnavailableReason::CodeRegistryFull,
         "one EngineUnavailableReason per CodeMemoryError, in its order");
 
-    /// How the compiled engine bounds-checks under @p config: explicitly, or by guard pages of its layout.
-    [[nodiscard]] compiler::CompileConfig compileConfigOf(EngineConfig const& config,
-                                                          compiler::machine::ITarget const& target)
+    /// The refusal of a load whose code @p error kept from being sealed or registered.
+    [[nodiscard]] LoadError unavailableOf(execution::CodeMemoryError error) noexcept
     {
-        if (!config.guardPages)
-            return compiler::CompileConfig {
-                target.description(), config.mode, config.spectre, config.compile
-            };
-        return compiler::CompileConfig { target.description(),
-                                         config.mode,
-                                         config.spectre,
-                                         config.compile,
-                                         compiler::BoundsMode::GuardPages,
-                                         config.guardPages->layout };
+        return LoadError { EngineUnavailable { UnavailableOfCodeMemoryError[std::to_underlying(error)] } };
+    }
+
+    /// A compiler of the code for @p target: under the configuration of the engine's @p identity
+    /// (compileConfigOf()), the one a load of precompiled code decodes under, within @p arena.
+    [[nodiscard]] compiler::Compiler compilerOf(EngineIdentity const& identity,
+                                                compiler::machine::ITarget const& target,
+                                                runtime::CountingArena& arena,
+                                                compiler::CompileCancellation const& cancellation)
+    {
+        return compiler::Compiler { compileConfigOf(identity), target, arena, cancellation };
+    }
+
+    /// The arena a compile under @p config allocates from: LoadLimits::maxCompileBytes of its lowering
+    /// memory.
+    [[nodiscard]] runtime::CountingArena compileArenaOf(EngineConfig const& config)
+    {
+        return config.loweringMemory != nullptr
+                   ? runtime::CountingArena { config.load.maxCompileBytes, config.loweringMemory }
+                   : runtime::CountingArena { config.load.maxCompileBytes, *std::pmr::new_delete_resource() };
     }
 
     /// The compiled engine's code of @p module for @p target under @p config: compiled within
-    /// LoadLimits::maxCompileBytes for its bounds mode, then sealed through the engine's code memory and, in
-    /// guard mode, registered with its fault handler, then told to the profiler sink @p profiler, if any.
+    /// LoadLimits::maxCompileBytes for its bounds mode and sealed through the engine's code memory straight
+    /// from the code buffer, then sealedCodeOf().
     [[nodiscard]] CodeOutcome compileFor(validate::ValidatedModule const& module,
                                          EngineConfig const& config,
+                                         EngineIdentity const& identity,
                                          compiler::machine::ITarget const& target,
                                          std::shared_ptr<execution::IProfilerSink> const& profiler,
                                          compiler::CompileCancellation const& cancellation)
     {
-        auto arena =
-            config.loweringMemory != nullptr
-                ? runtime::CountingArena { config.load.maxCompileBytes, config.loweringMemory }
-                : runtime::CountingArena { config.load.maxCompileBytes, *std::pmr::new_delete_resource() };
-        auto const compiler =
-            compiler::Compiler { compileConfigOf(config, target), target, arena, cancellation };
+        auto arena = compileArenaOf(config);
+        auto const compiler = compilerOf(identity, target, arena, cancellation);
         // Engine's constructor gives every compiled engine one.
         Require(config.codeMemory != nullptr);
         auto sealer = CodeMemorySealer { *config.codeMemory };
         auto compiled = compiler.compile(module, sealer);
         if (!compiled)
             return std::unexpected { loadErrorOf(compiled.error()) };
-        // The handler registers guard-page code; explicit code ignores it.
         return sealer.take()
+            .transform_error(&unavailableOf)
             .and_then([&](std::unique_ptr<execution::ISealedCode>&& sealed) {
-                return execution::CompiledModuleCode::create(
-                    std::make_shared<compiler::CompiledCode const>(std::move(*compiled)),
-                    std::move(sealed),
-                    config.guardPages ? config.guardPages->faultHandler : nullptr);
-            })
-            .transform_error([](execution::CodeMemoryError error) {
-                return LoadError { EngineUnavailable {
-                    UnavailableOfCodeMemoryError[std::to_underlying(error)] } };
-            })
-            .and_then([&](std::shared_ptr<execution::CompiledModuleCode const> code) -> CodeOutcome {
-                if (profiler != nullptr)
-                    if (auto const recorded = recordProfile(module, config, *profiler, *code); !recorded)
-                        return std::unexpected { recorded.error() };
-                return std::shared_ptr<runtime::ModuleCode const> { std::move(code) };
+                return sealedCodeOf(SealedCodeInput {
+                    .module = module,
+                    .config = config,
+                    .code = std::make_shared<compiler::CompiledCode>(std::move(*compiled)),
+                    .memory = *config.codeMemory,
+                    .sealed = std::move(sealed),
+                    .profiler = profiler,
+                });
             });
     }
 
-    /// The compiled engine's code of @p module under @p config: the host checked (checkCompiledHost()), this
-    /// host's target made from its row (TargetRefused where the backend refuses the description), then
-    /// compileFor().
+    /// This host's target for @p config's code, the host checked first (checkCompiledHere()); TargetRefused
+    /// where the backend refuses the description.
+    [[nodiscard]] std::expected<std::unique_ptr<compiler::machine::ITarget const>, LoadError> hostTargetOf(
+        EngineConfig const& config)
+    {
+        return checkCompiledHere(config).and_then([&] {
+            return compiler::machine::createTarget(
+                       compiler::machine::TargetDescription { .architecture = *HostArchitecture,
+                                                              .abi = HostOperatingSystemAbi,
+                                                              .features = *config.cpuFeatures })
+                .transform_error(&targetRefusalOf);
+        });
+    }
+
+    /// The compiled engine's code of @p module under @p config: this host's target (hostTargetOf()), the
+    /// profiler's sink, then compileFor().
     [[nodiscard]] CodeOutcome compiledCode(validate::ValidatedModule const& module,
                                            EngineConfig const& config,
+                                           EngineIdentity const& identity,
                                            compiler::CompileCancellation const& cancellation)
     {
-        auto const hostProbe = execution::HostCpuFeatureProbe {};
-        auto const& probe = config.cpuProbe != nullptr ? *config.cpuProbe : hostProbe;
-        if (auto const host = checkCompiledHost(config,
-                                                compiler::machine::targetRows(),
-                                                HostArchitecture,
-                                                HostFloatEnvironmentPinning,
-                                                probe.features());
-            !host)
-            return std::unexpected { LoadError { host.error() } };
-        return compiler::machine::createTarget(
-                   compiler::machine::TargetDescription { .architecture = *HostArchitecture,
-                                                          .abi = HostOperatingSystemAbi,
-                                                          .features = *config.cpuFeatures })
-            .transform_error(&targetRefusalOf)
-            .and_then([&](std::unique_ptr<compiler::machine::ITarget const> const& target) {
+        return hostTargetOf(config).and_then(
+            [&](std::unique_ptr<compiler::machine::ITarget const> const& target) {
                 // The profiler's sink first: a host without one refuses before the compile, not after it.
                 return profilerSinkOf(config).and_then(
                     [&](std::shared_ptr<execution::IProfilerSink> const& profiler) {
-                        return compileFor(module, config, *target, profiler, cancellation);
+                        return compileFor(module, config, identity, *target, profiler, cancellation);
                     });
             });
     }
@@ -273,6 +264,7 @@ namespace
           .admits = [](EngineConfig const& /*config*/) { return true; },
           .code = [](validate::ValidatedModule const& /*module*/,
                      EngineConfig const& /*config*/,
+                     EngineIdentity const& /*identity*/,
                      compiler::CompileCancellation const& /*cancellation*/) -> CodeOutcome {
               return nullptr;
           },
@@ -287,6 +279,7 @@ namespace
           .admits = [](EngineConfig const& config) { return interpreter::isAvailable(config.dispatch); },
           .code = [](validate::ValidatedModule const& module,
                      EngineConfig const& config,
+                     EngineIdentity const& /*identity*/,
                      compiler::CompileCancellation const& /*cancellation*/) -> CodeOutcome {
               return interpreter::lower(
                          module,
@@ -403,6 +396,70 @@ std::expected<void, EngineUnavailable> checkCompiledHost(
     if (!cpu.containsAll(*config.cpuFeatures))
         return std::unexpected { EngineUnavailable { EngineUnavailableReason::MissingCpuFeatures } };
     return {};
+}
+
+std::expected<void, LoadError> checkCompiledHere(EngineConfig const& config) noexcept
+{
+    auto const hostProbe = execution::HostCpuFeatureProbe {};
+    auto const& probe = config.cpuProbe != nullptr ? *config.cpuProbe : hostProbe;
+    return checkCompiledHost(config,
+                             compiler::machine::targetRows(),
+                             HostArchitecture,
+                             HostFloatEnvironmentPinning,
+                             probe.features())
+        .transform_error([](EngineUnavailable unavailable) { return LoadError { unavailable }; });
+}
+
+std::expected<std::shared_ptr<execution::IProfilerSink>, LoadError> profilerSinkOf(EngineConfig const& config)
+{
+    if (config.profilerOutput == execution::ProfilerOutput::None)
+        return nullptr;
+    if (config.profilerSink != nullptr)
+        return config.profilerSink;
+    return execution::hostProfilerSink().transform_error(&profilerRefusalOf);
+}
+
+CodeOutcome sealedCodeOf(SealedCodeInput input)
+{
+    auto const& config = input.config;
+    auto const guarded = input.code->config.boundsMode == compiler::BoundsMode::GuardPages;
+    auto handler = config.guardPages ? config.guardPages->faultHandler : nullptr;
+    // CompiledModuleCode requires a handler for guard-page code: refused here, as a value, before any seal.
+    if (guarded && handler == nullptr)
+        return std::unexpected { LoadError {
+            PrecompiledRefused { .reason = PrecompiledRefusal::FaultHandlerMissing } } };
+    if (input.sealed == nullptr)
+    {
+        // The code held in bytes: sealed, and then dropped, as only the sealed copy runs.
+        auto sealed = input.memory.seal(execution::sealRequestOf(*input.code, input.code->code));
+        if (!sealed)
+            return std::unexpected { unavailableOf(sealed.error()) };
+        input.sealed = std::move(*sealed);
+        std::vector<std::byte> {}.swap(input.code->code);
+    }
+    return execution::CompiledModuleCode::create(std::move(input.code), std::move(input.sealed), handler)
+        .transform_error(&unavailableOf)
+        .and_then([&](std::shared_ptr<execution::CompiledModuleCode const> code) -> CodeOutcome {
+            if (input.profiler != nullptr)
+                if (auto const recorded = recordProfile(input.module, config, *input.profiler, *code);
+                    !recorded)
+                    return std::unexpected { recorded.error() };
+            return std::shared_ptr<runtime::ModuleCode const> { std::move(code) };
+        });
+}
+
+std::expected<compiler::CompiledCode, LoadError> precompiledCodeOf(validate::ValidatedModule const& module,
+                                                                   EngineConfig const& config,
+                                                                   EngineIdentity const& identity)
+{
+    return hostTargetOf(config).and_then([&](std::unique_ptr<compiler::machine::ITarget const> const& target)
+                                             -> std::expected<compiler::CompiledCode, LoadError> {
+        auto arena = compileArenaOf(config);
+        auto const cancellation = compiler::CompileCancellation {};
+        return compilerOf(identity, *target, arena, cancellation)
+            .compile(module)
+            .transform_error([](compiler::CompileError const& error) { return loadErrorOf(error); });
+    });
 }
 
 ExecutionEngineChoice bestExecutionEngineFor(std::optional<compiler::machine::Architecture> architecture,

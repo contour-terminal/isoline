@@ -57,6 +57,8 @@ AllowedOwners = (
     ("isoline::execution::operatingSystemFeaturesOf", "the CPU feature probe's arm64 reader"),
     ("isoline::execution::readHardwareCapabilityWord", "the CPU feature probe's arm64 seam (auxiliary vector)"),
     ("isoline::execution::readSysctlFlag", "the CPU feature probe's arm64 seam (sysctl)"),
+    ("isoline::execution::@anonymous::auxiliaryVectorTypeOf",
+     "the CPU feature probe's arm64 seam (auxiliary vector), a constexpr helper a debug build emits"),
     ("isoline::execution::IPageSizeProbe", "isoline_identity's page-size probe (P8 D1)"),
     ("isoline::execution::HostPageSizeProbe", "isoline_identity's page-size probe (P8 D1)"),
     ("isoline::runtime::layoutOf", "isoline_identity's published layouts (P8 D1)"),
@@ -87,12 +89,25 @@ SymbolPrefixes = (
     "reference temporary #0 for ",
 )
 
-# Exit code of a run that found nothing but could not look at the C functions (a sanitizer's interceptors hide
-# their calls); registered as the ctest's SKIP_RETURN_CODE, so the blind spot shows as skipped, not passed.
-BlindExitCode = 77
+# The exit code the ctest registers as its SKIP_RETURN_CODE (tests/CMakeLists.txt): the run could not look at
+# everything, so it shows as skipped, never as passed.
+SkipExitCode = 77
+
+# A run that found nothing but could not look at the C functions (a sanitizer's interceptors hide their
+# calls) is skipped alike.
+BlindExitCode = SkipExitCode
 
 # The library types the check runs over; a shared one is refused.
 SharedLibraryTypes = ("SHARED_LIBRARY", "MODULE_LIBRARY")
+
+
+def isLinkedPortableExecutable(path):
+    """Whether the file at path is a PE image (starts with the DOS header's MZ)."""
+    try:
+        with open(path, "rb") as file:
+            return file.read(2) == b"MZ"
+    except OSError:
+        return False
 
 
 def namesOfNm(text):
@@ -206,6 +221,15 @@ def main(arguments):
         print("check-engine-free: refuses to run on a shared build: " + ", ".join(shared)
               + " would keep its symbols from the probe", file=sys.stderr)
         return 2
+
+    if options.program and isLinkedPortableExecutable(options.program):
+        # A linked PE image carries no COFF symbol table (its symbols live in the PDB), so neither nm nor
+        # dumpbin /symbols reads anything from it, on any host. The property checked is source-level (the link
+        # closure of the cache holds no engine code) and is proven on the ELF and Mach-O hosts; here the run is
+        # skipped, never passed (CTest's SKIP_RETURN_CODE).
+        print("check-engine-free: skipped: a linked PE image carries no symbol table; the link-closure property is "
+              "proven on the ELF and Mach-O hosts", file=sys.stderr)
+        return SkipExitCode
 
     if options.symbols:
         with open(options.symbols, encoding="utf-8") as file:

@@ -528,6 +528,13 @@ TEST_CASE("Verbs.loadFailure")
     CHECK(unavailable.refusal == Refusal::EngineRefused);
     CHECK(unavailable.message
           == "a.wat: error: the engine cannot run here: the CPU lacks a feature the engine was given");
+    auto const precompiled = loadFailure(
+        isoline::api::PrecompiledRefused { .reason = isoline::api::PrecompiledRefusal::WrongBuild }, "a.wat");
+    CHECK(precompiled.refusal == Refusal::EngineRefused);
+    CHECK(precompiled.message
+          == std::format("a.wat: error: {}",
+                         isoline::api::describe(isoline::api::LoadError { isoline::api::PrecompiledRefused {
+                             .reason = isoline::api::PrecompiledRefusal::WrongBuild } })));
 }
 
 TEST_CASE("Verbs.readmeListsEveryRefusal")

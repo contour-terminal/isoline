@@ -18,6 +18,7 @@ module;
 #include <isoline/api/IdentityOf.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
+#include <isoline/api/RunnableHere.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
 
@@ -54,10 +55,13 @@ using isoline::api::BranchTargetEnforcement;
 using isoline::api::BranchTargetState;
 using isoline::api::BulkGranule;
 using isoline::api::BulkPollBytes;
+using isoline::api::CallerModuleBytes;
 using isoline::api::CallError;
 using isoline::api::CallFailure;
+using isoline::api::checkIdentityRunnableHere;
 using isoline::api::CodeMemoryError;
 using isoline::api::CodeMemoryFactory;
+using isoline::api::compileConfigOf;
 using isoline::api::compiledFeatures;
 using isoline::api::CompileError;
 using isoline::api::CompileErrorCode;
@@ -122,6 +126,7 @@ using isoline::api::GuardPageMode;
 using isoline::api::HeapMemoryAllocator;
 using isoline::api::HostContext;
 using isoline::api::HostCpuFeatureProbe;
+using isoline::api::HostFacts;
 using isoline::api::HostFailure;
 using isoline::api::HostFailureKind;
 using isoline::api::hostFrameRule;
@@ -164,6 +169,7 @@ using isoline::api::LastFunctionRefError;
 using isoline::api::LastGlobalAccessError;
 using isoline::api::LastInvalidTypeReason;
 using isoline::api::LastMemoryAccessError;
+using isoline::api::LastPrecompiledRefusal;
 using isoline::api::LastPrepareError;
 using isoline::api::LastTableAccessError;
 using isoline::api::layoutOf;
@@ -195,6 +201,11 @@ using isoline::api::ModuleTooLarge;
 using isoline::api::parseExecutionEngine;
 using isoline::api::PollSite;
 using isoline::api::PollSiteTable;
+using isoline::api::PrecompiledRefusal;
+using isoline::api::PrecompiledRefusalRow;
+using isoline::api::precompiledRefusalRow;
+using isoline::api::PrecompiledRefusalTable;
+using isoline::api::PrecompiledRefused;
 using isoline::api::PrepareError;
 using isoline::api::Ref;
 using isoline::api::RefKind;
@@ -243,6 +254,7 @@ using isoline::api::ValueType;
 export namespace isoline::api::engines
 {
 using isoline::api::engines::bestExecutionEngineFor;
+using isoline::api::engines::checkCompiledHere;
 using isoline::api::engines::checkCompiledHost;
 using isoline::api::engines::CodeOutcome;
 using isoline::api::engines::CompileUse;
@@ -255,6 +267,7 @@ using isoline::api::engines::ExecutorOutcome;
 using isoline::api::engines::ExecutorRequest;
 using isoline::api::engines::guardPageLayoutOf;
 using isoline::api::engines::loadErrorOf;
+using isoline::api::engines::profilerSinkOf;
 using isoline::api::engines::rowNamed;
 using isoline::api::engines::rowOf;
 using isoline::api::engines::targetRefusalOf;
