@@ -162,6 +162,13 @@ jobs:
           --output-junit ctest-junit-${{ matrix.shard }}.xml
         env:
           SHARD_TESTS: ${{ github.workspace }}/out/clang-asan/shard-tests.txt
+      - name: Large cache cases
+        # The hidden [.large] case (isoline_cache_large, label large: hashing a module past the default cap) is
+        # left out of every preset's selection, so no shard runs it; one x86-64 shard does, by --test-dir (a
+        # --preset's exclusion of the label would leave -L large nothing). The full lane only, as every
+        # large case.
+        if: ${{ needs.plan.outputs.lane == 'full' && matrix.arch == 'x64' && matrix.shard == 1 }}
+        run: ctest --test-dir out/clang-asan -L '^large$' --output-on-failure --no-tests=error
       - name: Report and save the compile cache
         if: ${{ !cancelled() }}
         uses: ./.github/actions/pace
