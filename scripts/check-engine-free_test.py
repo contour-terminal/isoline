@@ -142,6 +142,36 @@ class Verdicts(unittest.TestCase):
                                   capture_output=True, text=True, check=False)
 
     @unittest.skipIf(sys.platform == "win32", "the fake tool is a shell script")
+    def test_aLinkedPeImageWithNoSymbolsIsSkippedNeverPassed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name, content, expected in (("probe.exe", b"MZ\x90\x00", checkEngineFree.SkipExitCode), ("probe", b"\x7fELF", 2)):
+                program = pathlib.Path(directory) / name
+                program.write_bytes(content)
+                tool = pathlib.Path(directory) / "fake-tool"
+                tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                tool.chmod(0o755)
+                result = subprocess.run([sys.executable, "-I", str(SCRIPT), "--tool", str(tool), str(program)],
+                                        capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode, expected, result.stderr)
+
+    @unittest.skipIf(sys.platform == "win32", "the fake tool is a shell script")
+    def test_aPeImageSkipsWithEitherToolFormat(self):
+        # A linked PE image carries no COFF symbol table, so dumpbin /symbols reads nothing from it either:
+        # the run skips for both formats and never reaches the tool. An ELF with no symbols still fails.
+        with tempfile.TemporaryDirectory() as directory:
+            tool = pathlib.Path(directory) / "fake-tool"
+            tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            tool.chmod(0o755)
+            for name, content, format, expected in (("probe.exe", b"MZ\x90\x00", "dumpbin", checkEngineFree.SkipExitCode),
+                                                    ("probe.exe", b"MZ\x90\x00", "nm", checkEngineFree.SkipExitCode),
+                                                    ("probe", b"\x7fELF", "dumpbin", 2)):
+                program = pathlib.Path(directory) / name
+                program.write_bytes(content)
+                result = subprocess.run([sys.executable, "-I", str(SCRIPT), "--tool", str(tool), "--format", format,
+                                         str(program)], capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode, expected, result.stderr)
+
+    @unittest.skipIf(sys.platform == "win32", "the fake tool is a shell script")
     def test_aFailingToolIsRefused(self):
         result = self.run_tool("echo broken >&2\nexit 1\n")
         self.assertEqual(result.returncode, 2)

@@ -120,6 +120,11 @@ Failure loadFailure(api::LoadError const& error, std::string_view input)
                                                         input,
                                                         api::engineUnavailableRow(unavailable.reason).text) };
             },
+            [input](api::PrecompiledRefused const& refused) {
+                return Failure { .refusal = Refusal::EngineRefused,
+                                 .message = std::format(
+                                     "{}: error: {}", input, api::describe(api::LoadError { refused })) };
+            },
             [input](binary::DecodeError const& decode) {
                 return Failure { .refusal = Refusal::ModuleMalformed,
                                  .message =

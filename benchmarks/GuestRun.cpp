@@ -62,7 +62,8 @@ namespace
                                                                       "the module is invalid",
                                                                       "lowering it is past a compile limit",
                                                                       "the compiler refused it",
-                                                                      "the engine cannot run on this host" });
+                                                                      "the engine cannot run on this host",
+                                                                      "the precompiled code was refused" });
     static_assert(LoadErrorNames.size() == std::variant_size_v<api::LoadError>);
 
     /// What each way a call can fail is, in api::CallFailure's order.

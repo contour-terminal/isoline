@@ -24,6 +24,7 @@
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/FunctionArena.hpp>
 #include <isoline/compiler/HostScratch.hpp>
+#include <isoline/compiler/IndirectTargets.hpp>
 #include <isoline/compiler/LiveInCharge.hpp>
 #include <isoline/compiler/WindowsUnwind.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
@@ -557,6 +558,45 @@ uint64_t artifactCapOf(CompileLimits const& limits,
     // as far from uint64_t's range.
     return std::min(limits.artifactBytesCeiling, std::max(limits.artifactBytesFloor, derived))
            + (uint64_t { limits.artifactBytesPerMemoryAccess } * shape.memoryAccesses);
+}
+
+std::expected<void, CompileError> checkArtifactCaps(CompiledCode const& code,
+                                                    binary::Module const& module) noexcept
+{
+    auto const& limits = code.config.limits;
+    auto const architecture = code.config.target.architecture;
+    auto const functions = code.functionOffsets.size();
+    ISOLINE_PRECONDITION(functions == module.code.size() && code.adapterOffsets.size() == functions);
+    auto const padding = uint64_t { 2 } * CallTargetAlignment;
+    auto const tail = code.unwindTableBytes == 0 ? uint64_t { code.codeBytes } : code.unwindTableOffset;
+    auto const over = [](std::optional<uint32_t> function, uint64_t bytes, uint64_t cap) {
+        return std::unexpected { CompileError { .code = CompileErrorCode::ArtifactTooLarge,
+                                                .function = function,
+                                                .requested = bytes,
+                                                .limit = cap } };
+    };
+    for (auto const codeIndex: std::views::iota(std::size_t { 0 }, functions))
+    {
+        auto const next = codeIndex + 1;
+        auto const functionEnd = next < functions ? code.functionOffsets[next] : code.trampolineOffset;
+        auto const adapterEnd = next < functions ? code.adapterOffsets[next] : tail;
+        auto const sites = std::ranges::count_if(code.faultSites, [&](FaultSite const& site) {
+            return site.codeOffset >= code.functionOffsets[codeIndex] && site.codeOffset < functionEnd;
+        });
+        auto const bytes = uint64_t { functionEnd - code.functionOffsets[codeIndex] }
+                           + (adapterEnd - code.adapterOffsets[codeIndex])
+                           + (static_cast<uint64_t>(sites) * sizeof(FaultSite));
+        auto shape = artifactShapeOf(module, static_cast<uint32_t>(codeIndex));
+        shape.memoryAccesses = shape.bodyUnits;
+        auto const cap = artifactCapOf(limits, architecture, shape) + padding;
+        if (bytes > cap)
+            return over(static_cast<uint32_t>(codeIndex), bytes, cap);
+    }
+    auto const trampolineEnd = functions == 0 ? tail : code.adapterOffsets.front();
+    auto const trampolineCap = artifactCapOf(limits, architecture, ArtifactShape {}) + padding;
+    if (auto const bytes = uint64_t { trampolineEnd } - code.trampolineOffset; bytes > trampolineCap)
+        return over(std::nullopt, bytes, trampolineCap);
+    return {};
 }
 
 std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const& input,

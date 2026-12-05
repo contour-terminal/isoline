@@ -158,6 +158,7 @@ ISOLINE_KEYED_TABLE(text::IndexImmediates, "the immediate kinds that take indice
 // template member discovery does not reach; c/detail/ErrorRows.hpp checks those rows (rowsAreComplete()).
 ISOLINE_ENUM_TABLE(api::CompileLimitTable, api::LastCompileLimit, api::CompileLimitRow::kind)
 ISOLINE_ENUM_TABLE(api::EngineUnavailableTable, api::LastEngineUnavailableReason, api::EngineUnavailableRow::reason)
+ISOLINE_ENUM_TABLE(api::PrecompiledRefusalTable, api::LastPrecompiledRefusal, api::PrecompiledRefusalRow::reason)
 ISOLINE_ENUM_TABLE(api::engines::EngineUseTable, runtime::LastExecutionEngine, api::engines::EngineUseRow::engine)
 ISOLINE_LAST_ENUMERATOR(api::LastCallFailure, "sizes the C API's EnumErrorRows (c/detail/ErrorRows.hpp)")
 ISOLINE_LAST_ENUMERATOR(api::LastInvalidTypeReason, "sizes the C API's EnumErrorRows (c/detail/ErrorRows.hpp)")

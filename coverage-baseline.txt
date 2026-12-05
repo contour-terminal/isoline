@@ -383,6 +383,13 @@
 # to 99.18 when BMI1's andn and the masked inline copy arrived (P5 Task 19): the one new uncovered line in the
 # disassembler is the vex-unnamed exclusion's, and the selector's uncovered lines are the exclusions' it had, a larger
 # share of fewer lines once copySpanOf() read an unknown minimum as 0. No line lost its coverage.
+# P8 Task 10 added src/isoline/api/CompileConfigOf.cpp and api/RunnableHere.cpp (both 100.00 / 100.00) and lowered
+# api/ExecutionEngines.cpp's branches from 95.31 to 94.29: the failing side of sealed-code creation's Require that
+# Engine's constructor gave the engine a code memory, a programmer error that ends the process before it writes a
+# profile. compiler/Compiler.cpp's branches went from 86.41 to 85.71 with checkArtifactCaps(), the per-function cap of a
+# load of precompiled code: the side of its code-end choice that reads a Windows target's unwind table offset is run
+# only by the Windows hosts. No line lost its coverage.
+#
 
 exclude src/isoline/api/Engine.cpp prepare-out-of-memory std::bad_alloc while prepareThread() allocates the token or the registry's entry: no test makes the heap refuse those few bytes
 #
@@ -1010,11 +1017,12 @@ src/isoline/Contracts.cpp                                 100.00 -
 src/isoline/Features.hpp                                  100.00 100.00
 src/isoline/Version.hpp                                   100.00 -
 src/isoline/api/CallError.hpp                             100.00 -
+src/isoline/api/CompileConfigOf.cpp                       100.00 100.00
 src/isoline/api/Engine.cpp                                98.70 78.26
 src/isoline/api/Engine.hpp                                100.00 -
 src/isoline/api/EngineIdentity.hpp                        100.00 -
 src/isoline/api/EngineUse.hpp                             100.00 100.00
-src/isoline/api/ExecutionEngines.cpp                      100.00 95.31
+src/isoline/api/ExecutionEngines.cpp                      100.00 94.29
 src/isoline/api/Extern.cpp                                100.00 66.66
 src/isoline/api/Extern.hpp                                100.00 -
 src/isoline/api/IdentityOf.cpp                            100.00 100.00
@@ -1022,6 +1030,7 @@ src/isoline/api/Imports.cpp                               100.00 90.00
 src/isoline/api/Imports.hpp                               100.00 -
 src/isoline/api/Module.cpp                                100.00 91.89
 src/isoline/api/Module.hpp                                100.00 -
+src/isoline/api/RunnableHere.cpp                          100.00 100.00
 src/isoline/api/Store.cpp                                 100.00 95.23
 src/isoline/api/Store.hpp                                 100.00 100.00
 src/isoline/binary/BodyUnits.hpp                          100.00 -
@@ -1115,7 +1124,7 @@ src/isoline/compiler/CompileError.cpp                     100.00 91.66
 src/isoline/compiler/CompileError.hpp                     100.00 -
 src/isoline/compiler/CompileLimits.hpp                    100.00 -
 src/isoline/compiler/CompiledCode.hpp                     100.00 -
-src/isoline/compiler/Compiler.cpp                         99.30 86.41
+src/isoline/compiler/Compiler.cpp                         99.38 85.71
 src/isoline/compiler/Compiler.hpp                         100.00 -
 src/isoline/compiler/ContextLayout.hpp                    100.00 91.66
 src/isoline/compiler/CountingSort.hpp                     100.00 90.90

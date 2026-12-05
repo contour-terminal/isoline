@@ -12,7 +12,10 @@
 #include <isoline/api/EngineUse.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
+#include <isoline/compiler/CompiledCode.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/execution/CodeMemory.hpp>
+#include <isoline/execution/Profiler.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
@@ -55,10 +58,12 @@ struct EngineRow
     /// Whether an Engine may be constructed of @p config, whose engine is the row's: what Engine's
     /// constructor checks of it beyond the feature set's closure.
     bool (*admits)(EngineConfig const& config);
-    /// The code the engine runs @p module with, made under @p config, a compile polling @p cancellation;
-    /// null for an engine that runs the validated module itself.
+    /// The code the engine runs @p module with, made under @p config (whose identity is @p identity, which a
+    /// compile is configured by), a compile polling @p cancellation; null for an engine that runs the
+    /// validated module itself.
     CodeOutcome (*code)(validate::ValidatedModule const& module,
                         EngineConfig const& config,
+                        EngineIdentity const& identity,
                         compiler::CompileCancellation const& cancellation);
     /// An executor of the engine for one store.
     ExecutorOutcome (*executor)(ExecutorRequest const& request);
@@ -94,6 +99,57 @@ struct EngineRow
 /// @param error The backend's refusal.
 /// @return The load error.
 [[nodiscard]] LoadError targetRefusalOf(compiler::CompileError const& error) noexcept;
+
+/// checkCompiledHost() on this host: its architecture, its float row and @p config's CPU probe (the host's
+/// CPUID where it names none). What a compiled load, a precompile and a load of precompiled code check first,
+/// before any compile or seal.
+/// @param config The engine's configuration.
+/// @return Nothing; or checkCompiledHost()'s refusal.
+[[nodiscard]] std::expected<void, LoadError> checkCompiledHere(EngineConfig const& config) noexcept;
+
+/// What sealedCodeOf() makes a module's code of.
+struct SealedCodeInput
+{
+    validate::ValidatedModule const& module; ///< The module the code was compiled from.
+    EngineConfig const& config;              ///< The engine's configuration.
+    /// The code's metadata (not null). Where it holds its bytes (@p sealed is null), they are released once
+    /// sealed: the sealed copy is the module's code, a second one would only stay alive beside it.
+    std::shared_ptr<compiler::CompiledCode> code;
+    /// What seals @p code's bytes when @p sealed is null; the engine's (Engine's constructor gives every
+    /// compiled engine one).
+    execution::ICodeMemory& memory;
+    /// The code, sealed straight from a compile's code buffer; null where @p code holds its bytes, which
+    /// @p memory then seals.
+    std::unique_ptr<execution::ISealedCode> sealed;
+    /// Where the sealed code is told of; null for none (EngineConfig::profilerOutput None).
+    std::shared_ptr<execution::IProfilerSink> profiler;
+};
+
+/// The one route from compiled code to the code a Module holds, shared by a fresh compile and a load of
+/// precompiled code, so that both run the same: the code sealed (unless it is, and then its bytes released),
+/// registered with the engine's fault handler in guard mode (CompiledModuleCode::create()), then told to the
+/// profiler.
+/// @param input The code and what it is sealed for.
+/// @return The code; or PrecompiledRefused{FaultHandlerMissing} for guard-page code on an engine without a
+///         fault handler (before any seal), EngineUnavailable where sealing or registering it was refused, or
+///         the profiler's refusal.
+[[nodiscard]] CodeOutcome sealedCodeOf(SealedCodeInput input);
+
+/// The profiler sink @p config's output goes to: none for ProfilerOutput::None, else its sink or the host's.
+/// @param config The engine's configuration.
+/// @return The sink, null for none; or ProfilerUnavailable where the host has none.
+[[nodiscard]] std::expected<std::shared_ptr<execution::IProfilerSink>, LoadError> profilerSinkOf(
+    EngineConfig const& config);
+
+/// The compiled engine's code of @p module under @p config, its bytes held and nothing sealed: what
+/// Engine::precompile() writes into a payload. The host is checked first, as for a load
+/// (checkCompiledHere()).
+/// @param module The module.
+/// @param config A compiled engine's configuration.
+/// @param identity @p config's identity (EngineConfig::identity()), which the compile is configured by.
+/// @return The code; or why the host or the compiler refused it.
+[[nodiscard]] std::expected<compiler::CompiledCode, LoadError> precompiledCodeOf(
+    validate::ValidatedModule const& module, EngineConfig const& config, EngineIdentity const& identity);
 
 /// Whether the compiled engine can run code on a host of @p architecture, whose float row pins as @p pinning,
 /// with a CPU of @p cpu, under @p config: the checks a compiled load makes before it compiles, in order.

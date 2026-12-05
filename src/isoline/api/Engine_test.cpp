@@ -26,6 +26,7 @@
 #include <isoline/api/IdentityOf.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
+#include <isoline/api/testing/CompiledEngineDoubles.hpp>
 #include <isoline/api/testing/Contract.hpp>
 #include <isoline/api/testing/RuntimeAccess.hpp>
 #include <isoline/binary/DecodeError.hpp>
@@ -36,6 +37,7 @@
 #include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/SystemCodeMemory.hpp>
+#include <isoline/object/PayloadError.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
@@ -54,6 +56,8 @@ using isoline::api::FeatureSet;
 using isoline::api::LoadError;
 using isoline::api::ModuleTooLarge;
 using isoline::api::ThreadPreparation;
+using isoline::api::testing::CountingCodeMemory;
+using isoline::api::testing::FakeCpu;
 using isoline::binary::DecodeError;
 using isoline::binary::DecodeErrorCode;
 using isoline::binary::FuncType;
@@ -588,48 +592,6 @@ std::vector<std::byte> addModuleBytes()
     return unavailable->reason;
 }
 
-/// A CPU of the given features only, standing in for the running one.
-class FakeCpu final: public isoline::api::ICpuFeatureProbe
-{
-  public:
-    explicit FakeCpu(isoline::api::CpuFeatures features) noexcept: _features { features } {}
-
-    [[nodiscard]] isoline::api::CpuFeatures features() const noexcept override { return _features; }
-
-  private:
-    isoline::api::CpuFeatures _features;
-};
-
-/// Code memory that counts its seals, sealing through the system's, or refusing every seal.
-class CountingCodeMemory final: public isoline::api::ICodeMemory
-{
-  public:
-    /// Whether it seals.
-    enum class Sealing : uint8_t
-    {
-        Refused,
-        Granted,
-    };
-
-    explicit CountingCodeMemory(Sealing sealing) noexcept: _sealing { sealing } {}
-
-    [[nodiscard]] std::expected<std::unique_ptr<isoline::api::ISealedCode>, isoline::api::CodeMemoryError>
-    seal(isoline::api::SealRequest const& request) override
-    {
-        _seals.fetch_add(1, std::memory_order_relaxed);
-        if (_sealing == Sealing::Refused)
-            return std::unexpected { isoline::api::CodeMemoryError::MapRefused };
-        return isoline::execution::testing::systemCodeMemory().seal(request);
-    }
-
-    /// The seals asked for so far.
-    [[nodiscard]] uint32_t seals() const noexcept { return _seals.load(std::memory_order_relaxed); }
-
-  private:
-    Sealing _sealing;
-    std::atomic<uint32_t> _seals { 0 };
-};
-
 /// add(2, 3) on @p engine's compiled @p module (addModuleBytes()), instantiated in a store of its own.
 [[nodiscard]] uint32_t addsTwoAndThree(Engine const& engine, isoline::api::Module const& module)
 {
@@ -733,6 +695,13 @@ TEST_CASE("Engine.describeWordsEveryLoadError")
     CHECK(describe(LoadError { isoline::api::EngineUnavailable {
               .reason = isoline::api::EngineUnavailableReason::NoBackendForHost } })
           == "the engine cannot run here: no compiled backend generates code for this host");
+    CHECK(describe(LoadError { isoline::api::PrecompiledRefused {
+              .reason = isoline::api::PrecompiledRefusal::IdentityMismatch } })
+          == "precompiled code refused: the object was compiled for an engine of another identity");
+    CHECK(describe(LoadError { isoline::api::PrecompiledRefused {
+              .reason = isoline::api::PrecompiledRefusal::StructureInvalid,
+              .payload = isoline::object::PayloadError::OffsetOutOfCode } })
+          == "precompiled code refused: the object's code fails its structure checks (OffsetOutOfCode)");
 }
 
 TEST_CASE("Engine.executionEngineNamesRoundTrip")

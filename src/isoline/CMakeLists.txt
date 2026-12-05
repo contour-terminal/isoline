@@ -343,11 +343,13 @@ target_sources(isoline_core
     PRIVATE
         Contracts.cpp
         Version.cpp
+        api/CompileConfigOf.cpp
         api/Engine.cpp
         api/ExecutionEngines.cpp
         api/Extern.cpp
         api/Imports.cpp
         api/Module.cpp
+        api/RunnableHere.cpp
         api/Store.cpp
         binary/BranchHints.cpp
         binary/ByteReader.cpp
@@ -389,6 +391,7 @@ target_sources(isoline_core
             api/Extern.hpp
             api/Imports.hpp
             api/Module.hpp
+            api/RunnableHere.hpp
             api/Store.hpp
             api/Types.hpp
             binary/BodyUnits.hpp
@@ -623,7 +626,8 @@ if(ISOLINE_TESTING)
     # The text format, which the compiled-code suites build their modules from (execution/testing/CompileOne.hpp).
     # isoline::cache as well: ObjectLimits_test ties the cache's module limit to the engine's, which only a binary
     # that links both can.
-    target_link_libraries(isoline_test PRIVATE isoline::core isoline::text isoline::cache Catch2::Catch2WithMain)
+    target_link_libraries(isoline_test PRIVATE isoline::core isoline::text isoline::cache isoline_cache_testing
+                                           Catch2::Catch2WithMain)
     # The stack of the tests' small threads (SmallStackBytes): the host-stack row's, above.
     target_compile_definitions(isoline_test PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes}
                                                    ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES}
@@ -715,6 +719,7 @@ if(ISOLINE_TESTING)
         "CodeRegistry"
         "CompileCancellation"
         "CompileConfig"
+        "CompileConfigOf"
         "CompileError"
         "CompiledModuleCode"
         "Compiler|300"
@@ -805,6 +810,7 @@ if(ISOLINE_TESTING)
         "PlatformTable"
         "PollGate"
         "PolledGrowth"
+        "Precompiled"
         "Profiler"
         "ProvidedMemoryAllocator"
         "PublishedLimits"
@@ -815,6 +821,7 @@ if(ISOLINE_TESTING)
         "Registers"
         "Relaxed"
         "Rewrite"
+        "RunnableHere"
         "RuntimeStubs"
         "Segment"
         "Selector|600"

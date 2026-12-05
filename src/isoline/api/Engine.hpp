@@ -9,6 +9,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <vector>
 
 #include <isoline/Contracts.hpp>
 #include <isoline/Features.hpp>
@@ -17,6 +18,7 @@
 #include <isoline/api/Types.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/cache/Envelope.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -273,6 +275,13 @@ class ThreadPreparation
     std::unique_ptr<IThreadResource> _resource; ///< What the engine set up; null for an interpreter's.
 };
 
+/// The core module's bytes for an object of an embedded core module (P11's ICoreModuleLoader::load has
+/// them); empty for an object of a core module, which carries its own.
+struct CallerModuleBytes
+{
+    std::span<std::byte const> bytes; ///< The bytes; not referenced after the call they are passed to.
+};
+
 /// The entry point of the embedding API: it loads modules, under a configuration fixed at construction.
 ///
 /// An engine holds no state but its configuration, so loading is const and may run on any number of
@@ -334,6 +343,38 @@ class Engine
     [[nodiscard]] std::expected<Module, LoadError> load(std::span<std::byte const> bytes,
                                                         LoadCancellation const& cancellation) const noexcept;
 
+    /// Compiles @p moduleBytes into an object payload (object::encodePayload()): checks, decodes, validates
+    /// and compiles it as load() does, for the engine's identity, and holds the code; nothing is sealed or
+    /// run. The key holder seals the payload with its own key, source, module bytes and identity (P8 D11).
+    /// @param moduleBytes The core module's bytes; not referenced after the call.
+    /// @return The payload; PrecompiledRefused{NotCompiledEngine} on an engine other than the compiled one;
+    ///         otherwise what load() refuses the module with.
+    [[nodiscard]] std::expected<std::vector<std::byte>, LoadError> precompile(
+        std::span<std::byte const> moduleBytes) const noexcept;
+
+    /// Loads the code of @p object, which the key holder verified (D11), re-checking every assumption the
+    /// code rests on (rule 5, D10) in order: the compiled engine (NotCompiledEngine), this build
+    /// (WrongBuild), the engine's identity (IdentityMismatch), the host and the CPU (EngineUnavailable, as
+    /// load()), the module's bytes (UnexpectedModuleBytes, ModuleTooLarge), the payload (PayloadMalformed),
+    /// the module's hash (ModuleBytesMismatch), the module's validity (the validator's error), the
+    /// code's structure (StructureInvalid), the artifact caps on its functions' code
+    /// (CompileRefused{ArtifactTooLarge}, which rely on the structure's offsets) and a fault handler for
+    /// guard-page code (FaultHandlerMissing); only then is the code sealed, through the
+    /// route load() seals compiled code by, so that it runs as a fresh load's would.
+    /// @param object The verified object.
+    /// @param caller For an object of an embedded core module, that module's bytes; empty otherwise.
+    /// @return The module, or why the object was refused.
+    [[nodiscard]] std::expected<Module, LoadError> loadPrecompiled(cache::VerifiedObject const& object,
+                                                                   CallerModuleBytes caller) const noexcept;
+
+    /// loadPrecompiled() for a process that received the object's bytes over the embedder's verified channel
+    /// (spec §14 rule 7, D11), holding no key.
+    /// @param object The object, structure-checked by cache::acceptFromTrustedChannel().
+    /// @param caller As the other overload's.
+    /// @return As the other overload's.
+    [[nodiscard]] std::expected<Module, LoadError> loadPrecompiled(cache::TrustedChannelObject const& object,
+                                                                   CallerModuleBytes caller) const noexcept;
+
     /// Makes the calling thread ready to run guest code of this engine. A thread calls it before its
     /// first call into guest code and keeps the token while it runs any.
     ///
@@ -376,6 +417,21 @@ class Engine
     [[nodiscard]] std::unique_ptr<IMemoryAllocator> defaultMemoryAllocator() const;
 
   private:
+    /// The module of @p bytes: its size checked, then decoded and validated with the engine's features and
+    /// decode limits. What load(), precompile() and loadPrecompiled() share.
+    /// @param bytes The module's bytes.
+    /// @return The module; or ModuleTooLarge, or the first decode or validation error.
+    /// @throws std::bad_alloc When the host has no memory for it.
+    [[nodiscard]] std::expected<std::shared_ptr<validate::ValidatedModule const>, LoadError> validated(
+        std::span<std::byte const> bytes) const;
+
+    /// What both loadPrecompiled() overloads forward to.
+    /// @param object The object's fields.
+    /// @param caller The caller's module bytes.
+    /// @return As loadPrecompiled().
+    [[nodiscard]] std::expected<Module, LoadError> loadObject(cache::ObjectView const& object,
+                                                              CallerModuleBytes caller) const noexcept;
+
     EngineConfig _config;
     EngineIdentity _identity;                                   ///< _config's identity, computed once.
     std::shared_ptr<platform::IVirtualMemory> _virtualMemory;   ///< The config's, or the system's.

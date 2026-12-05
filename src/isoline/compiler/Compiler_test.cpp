@@ -23,6 +23,7 @@
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/BodyUnits.hpp>
+#include <isoline/binary/Module.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
@@ -968,4 +969,31 @@ TEST_CASE("Compiler.refusesAnEntryAdapterTheTargetRefuses")
     CHECK(compiled.error().function == std::optional<uint32_t> { 1 });
     CHECK(compiled.error().requested == 4'112);
     CHECK(compiled.error().limit == 4'096);
+}
+
+TEST_CASE("Compiler.checkArtifactCapsHoldsTheTrampolineToTheEmptyShape")
+{
+    // A module with no function, whose code is one trampoline far past what an empty shape may take: the cap
+    // names no function and the empty shape's bound.
+    auto const host = configFor(isoline::compiler::machine::Architecture::X64, ExecutionMode::Production, {});
+    auto const x64 = isoline::compiler::x86_64::X64Target::create(host.target);
+    REQUIRE(x64.has_value());
+    auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
+    auto const cancellation = CompileCancellation {};
+    auto const empty = moduleOf("(module)");
+    auto compiled = Compiler { host, *x64, arena, cancellation }.compile(*empty);
+    REQUIRE(compiled.has_value());
+    auto code = std::move(*compiled);
+    code.codeBytes = 1'048'576;
+    auto const checked = checkArtifactCaps(code, empty->module());
+    REQUIRE_FALSE(checked.has_value());
+    CHECK(checked.error().code == CompileErrorCode::ArtifactTooLarge);
+    CHECK_FALSE(checked.error().function.has_value());
+    CHECK(checked.error().requested == code.codeBytes - code.trampolineOffset);
+    CHECK(checked.error().limit
+          == artifactCapOf(
+                 code.config.limits, code.config.target.architecture, isoline::compiler::ArtifactShape {})
+                 + (uint64_t { 2 } * isoline::compiler::CallTargetAlignment));
+    code.codeBytes = 16;
+    CHECK(checkArtifactCaps(code, empty->module()).has_value());
 }
