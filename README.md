@@ -232,6 +232,17 @@ the thread that runs it: where the thread's stack holds fewer nested calls betwe
 than the store's default limit (a debug build on Windows' 1 MiB main thread), the store takes the lower
 limit rather than being refused.
 
+`aot` compiles a module, as a binary or as text, to an object a cache can load: `isoline aot app.wasm -o
+app.isoline`. It compiles on the compiled engine, which is its only engine, and `--engine interpreter` or
+`reference` is refused (exit 125): the interpreters have no objects. `--mode deterministic`, `--bounds
+guard-pages` and `--cpu-features baseline` choose the engine the object is made for, which the object
+records, and `run` takes the same three. An object holds the code of that one engine, so `baseline` is the
+object that runs on any CPU of its architecture, and `native`, the default, the one that uses this CPU's
+features. The object is sealed under the per-user key, created owner-only on first use (a key that others
+can read is refused, naming its path), and only a module that compiled leaves a key behind. A component, an
+object, and a module whose object would pass 256 MiB are refused (exit 126). The output is written
+atomically, like `compile`'s, and `aot` refuses a terminal as its output.
+
 `-` names standard input as the input and standard output as the output; `compile` refuses to
 write a binary to a terminal, and both verbs refuse an output that names their input. Options may
 come before or after the input. `--features wasm3` accepts WebAssembly 3.0 alone; the default,
@@ -284,10 +295,13 @@ commands; a trap exits with 3 until then:
 | 126 | the module's text would be too large |
 | 126 | a page size the text format cannot say |
 | 126 | the engine cannot run the module |
-| 126 | the input is a component, which run does not take yet |
+| 126 | the input is a component, which run and aot do not take yet |
 | 126 | the module imports what run does not provide |
 | 127 | the input does not exist |
 | 3 | the guest trapped |
+| 126 | the input is an object, which aot does not take |
+| 125 | the per-user key cannot be opened or is exposed |
+| 126 | the module compiles to an object larger than an object may be |
 
 ### Inspecting the generated code
 

@@ -12,7 +12,7 @@ FaultHandlerProvider::FaultHandlerProvider(execution::FaultHandlerConfig config,
 {
 }
 
-FaultHandlerResult FaultHandlerProvider::handler()
+api::FaultHandlerResult FaultHandlerProvider::handler()
 {
     auto const guard = std::scoped_lock { _lock };
     if (!_installed)

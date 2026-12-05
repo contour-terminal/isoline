@@ -72,24 +72,25 @@ static_assert(std::is_same_v<decltype(IdentityInputs::guardLayout),
                              decltype(engines::guardPageLayoutOf(std::declval<EngineConfig const&>()))>);
 static_assert(std::is_same_v<decltype(IdentityInputs::dispatch), decltype(EngineConfig::dispatch)>);
 
-EngineIdentity EngineConfig::identity() const noexcept
+IdentityInputs EngineConfig::identityInputs() const noexcept
 {
     // The engine's own inputs, as an embedder computes them without it: the host's architecture and ABI, the
     // CPU features named (none is the empty set: such an engine loads nothing), and the layout named.
-    return identityOf(IdentityInputs {
+    return IdentityInputs {
         .engine = engine,
         .mode = mode,
         .features = features,
         .spectre = spectre,
         .compileLimits = compile,
-        .target =
-            compiler::machine::TargetDescription {
-                .architecture = HostArchitecture.value_or(InterpretedTarget.architecture),
-                .abi = HostOperatingSystemAbi,
-                .features = cpuFeatures.value_or(compiler::machine::CpuFeatures {}) },
+        .target = hostTarget(cpuFeatures.value_or(compiler::machine::CpuFeatures {})),
         .guardLayout = engines::guardPageLayoutOf(*this),
         .dispatch = dispatch,
-    });
+    };
+}
+
+EngineIdentity EngineConfig::identity() const noexcept
+{
+    return identityOf(identityInputs());
 }
 
 ExecutionEngineChoice bestExecutionEngine() noexcept

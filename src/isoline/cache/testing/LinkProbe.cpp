@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include <isoline/Features.hpp>
 #include <isoline/api/EngineIdentity.hpp>
 #include <isoline/api/IdentityOf.hpp>
 #include <isoline/cache/BuildIdentity.hpp>
@@ -45,10 +46,11 @@ int main()
     auto const cpuFeatures = isoline::execution::HostCpuFeatureProbe {}.features();
     auto const pageSize = isoline::execution::HostPageSizeProbe {}.pageSize();
     auto const layout =
-        isoline::runtime::layoutOf(isoline::runtime::LayoutRow::Capped, uint64_t { 1 } << 20, pageSize);
+        isoline::runtime::layoutOf(isoline::api::hostLayoutRow(), uint64_t { 1 } << 20, pageSize);
     auto const identity = isoline::api::identityOf(isoline::api::IdentityInputs {
         .engine = isoline::api::ExecutionEngine::Compiled,
-        .target = { .features = cpuFeatures },
+        .features = isoline::api::compiledPart(isoline::FeatureSet::wasm3()),
+        .target = isoline::api::hostTarget(cpuFeatures),
         .guardLayout = layout,
     });
 

@@ -81,6 +81,10 @@ endif()
 set(ISOLINE_HOST_OPERATING_SYSTEM_ABI "compiler::machine::OperatingSystemAbi::${isolineHostAbi}")
 set(ISOLINE_HOST_FLOAT_ENVIRONMENT_PINNING "runtime::FloatEnvironmentPinning::${isolineFloatEnvironmentPinning}")
 configure_file(HostTarget.hpp.in "${PROJECT_BINARY_DIR}/include/isoline/HostTarget.hpp" @ONLY)
+# The architecture and ABI alone, standard-library only, for isoline_identity: a directory of its own, so that
+# the identity's include path reaches none of isoline_core's generated headers (HostTarget.hpp names the runtime).
+set(isolineIdentityGeneratedRoot "${PROJECT_BINARY_DIR}/identity-include")
+configure_file(HostArchitecture.hpp.in "${isolineIdentityGeneratedRoot}/isoline/HostArchitecture.hpp" @ONLY)
 # The architectures a compiled backend generates code for: compiler/machine/TargetTable.cpp's rows, which
 # TargetTable.rowsAreTheBuildsBackends checks this list against. The other directories register the
 # compiled engine's tests (tests/spec's spec.compiled.*) only where the host is among them and its float
@@ -169,22 +173,32 @@ isoline_cpu_feature_probe_sources(
 include(IsolinePageSizeProbe)
 isoline_page_size_probe_sources(${isolineTargetOperatingSystem} isolinePageSizeProbe isolineOtherPageSizeProbes)
 list(TRANSFORM isolineCpuFeatureProbe PREPEND "execution/" OUTPUT_VARIABLE isolineIdentityCpuProbe)
+# The memory layout guard pages use on this host (api/IdentityOf.hpp: hostLayoutRow()), by the target operating system.
+if(isolineTargetOperatingSystem STREQUAL "FreeBSD")
+    set(isolineHostLayoutRow api/HostLayoutRowFreeBsd.cpp)
+    set(isolineOtherHostLayoutRow api/HostLayoutRowDefault.cpp)
+else()
+    set(isolineHostLayoutRow api/HostLayoutRowDefault.cpp)
+    set(isolineOtherHostLayoutRow api/HostLayoutRowFreeBsd.cpp)
+endif()
 add_library(isoline_identity STATIC)
 add_library(isoline::identity ALIAS isoline_identity)
 target_sources(isoline_identity
     PRIVATE
         api/IdentityOf.cpp
+        ${isolineHostLayoutRow}
         ${isolineIdentityCpuProbe}
         execution/${isolinePageSizeProbe}
         runtime/MemoryLayoutTable.cpp
     PUBLIC FILE_SET HEADERS
-        BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
+        BASE_DIRS "${PROJECT_SOURCE_DIR}/src" "${isolineIdentityGeneratedRoot}"
         FILES
             Features.hpp
             api/EngineIdentity.hpp
             api/EngineUse.hpp
             api/IdentityOf.hpp
             compiler/CompileLimits.hpp
+            compiler/CompilerFeatureTable.hpp
             compiler/SpectreGuard.hpp
             compiler/machine/TargetDescription.hpp
             execution/CpuFeatureProbe.hpp
@@ -194,9 +208,11 @@ target_sources(isoline_identity
             platform/Platform.hpp
             runtime/ExecutionEngine.hpp
             runtime/ExecutionMode.hpp
-            runtime/MemoryLayoutTable.hpp)
+            runtime/MemoryLayoutTable.hpp
+            "${isolineIdentityGeneratedRoot}/isoline/HostArchitecture.hpp")
 list(TRANSFORM isolineOtherPageSizeProbes PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/execution/")
-isoline_build_identity_alternatives(TARGET isoline_identity FILES ${isolineOtherPageSizeProbes})
+isoline_build_identity_alternatives(TARGET isoline_identity
+    FILES ${isolineOtherPageSizeProbes} "${CMAKE_CURRENT_SOURCE_DIR}/${isolineOtherHostLayoutRow}")
 target_compile_features(isoline_identity PUBLIC cxx_std_23)
 set_target_properties(isoline_identity PROPERTIES CXX_SCAN_FOR_MODULES OFF)
 target_link_libraries(isoline_identity PUBLIC core::base)
@@ -344,7 +360,10 @@ target_sources(isoline_core
         Contracts.cpp
         Version.cpp
         api/CompileConfigOf.cpp
+        # Not installed and not exported: the sealing seams (P8 D11), which only the engine and its tests call.
+        api/detail/PrecompiledCode.hpp
         api/Engine.cpp
+        api/EngineChoice.cpp
         api/ExecutionEngines.cpp
         api/Extern.cpp
         api/Imports.cpp
@@ -387,6 +406,8 @@ target_sources(isoline_core
         FILES
             api/CallError.hpp
             api/Engine.hpp
+            api/EngineChoice.hpp
+            api/FaultHandlers.hpp
             api/ExecutionEngines.hpp
             api/Extern.hpp
             api/Imports.hpp
@@ -631,7 +652,8 @@ if(ISOLINE_TESTING)
     # The stack of the tests' small threads (SmallStackBytes): the host-stack row's, above.
     target_compile_definitions(isoline_test PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes}
                                                    ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES}
-                                                   ISOLINE_TEST_REQUESTS_SHADOW_STACKS=${isolineTestRequestsShadowStacks})
+                                                   ISOLINE_TEST_REQUESTS_SHADOW_STACKS=${isolineTestRequestsShadowStacks}
+                                                   "ISOLINE_HOST_LAYOUT_ROW_FILE=\"${isolineHostLayoutRow}\"")
     # A function the tests need called, never inlined (the stack painting's calibration): the attribute each
     # compiler frontend spells it with, MSVC's (and clang-cl's) or GCC's and Clang's.
     if(MSVC)
@@ -712,6 +734,7 @@ if(ISOLINE_TESTING)
         "CallingConvention"
         "Calls|300|interpreter"
         "ChainAction"
+        "ChooseEngine"
         "Code|interpreter"
         "CodeBuffer"
         "CodeDump"
@@ -944,8 +967,9 @@ if(ISOLINE_TESTING)
                      "-DTEST_EMULATOR=${isolineAreaEmulator}" "-DSELECTION=~[memory]~[guardpages]~[shadow-stack]"
                      "-DAREAS=${isolineTestAreaList}" -P "${PROJECT_SOURCE_DIR}/tests/CheckTestAreas.cmake")
     set_tests_properties(isoline_test.areas PROPERTIES LABELS unit)
-    # isoline_identity's headers are standard-library only, and their closure is its header set
-    # (IdentityHeaders_test.cmake): every header of the set compiled alone. Two fixtures prove each refusal.
+    # isoline_identity's headers are standard-library only, and the closure of its headers and its sources is its
+    # header set (IdentityHeaders_test.cmake): every header of the set and every source compiled alone, with only
+    # src/ and the identity's generated directory on the include path. A fixture proves each refusal.
     get_target_property(isolineIdentityHeaderSet isoline_identity HEADER_SET)
     set(isolineIdentityHeaders "")
     foreach(header IN LISTS isolineIdentityHeaderSet)
@@ -954,6 +978,30 @@ if(ISOLINE_TESTING)
     endforeach()
     list(JOIN isolineIdentityHeaders "\n" isolineIdentityHeaderLines)
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/identity-headers.txt" "${isolineIdentityHeaderLines}\n")
+    get_target_property(isolineIdentitySourceList isoline_identity SOURCES)
+    set(isolineIdentitySources "")
+    foreach(source IN LISTS isolineIdentitySourceList)
+        if(source MATCHES "[.]cpp$")
+            cmake_path(ABSOLUTE_PATH source BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" NORMALIZE)
+            list(APPEND isolineIdentitySources "${source}")
+        endif()
+    endforeach()
+    list(JOIN isolineIdentitySources "\n" isolineIdentitySourceLines)
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/identity-sources.txt" "${isolineIdentitySourceLines}\n")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/identity-include-roots.txt"
+         "${PROJECT_SOURCE_DIR}/src\n${isolineIdentityGeneratedRoot}\n")
+    # What a source is compiled with besides the roots: the contracts seam's forwarder and core-cpp's headers; the
+    # seam's own headers are the one thing a source may read that the header set does not hold.
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/identity-source-includes.txt"
+         "${ISOLINE_PRIVATE_INCLUDE_DIR}\n${PROJECT_SOURCE_DIR}/vendor/core-cpp/src\n"
+         "${PROJECT_BINARY_DIR}/vendor/core-cpp/include\n")
+    isoline_language_feature_compile(isolineIdentityStandard isolineIdentityFeatureOptions)
+    list(JOIN isolineIdentityFeatureOptions "\n" isolineIdentityFeatureLines)
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/identity-source-flags.txt"
+         "-std=c++${isolineIdentityStandard}\n${isolineIdentityFeatureLines}\n")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/identity-source-seams.txt"
+         "${PROJECT_SOURCE_DIR}/src/isoline/meta/contracts/Check.hpp\n"
+         "${PROJECT_SOURCE_DIR}/src/isoline/meta/fallback/contracts/Check.hpp\n")
     if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC" OR MSVC)
         set(isolineIdentityHeadersFrontend MSVC)
     else()
@@ -961,7 +1009,12 @@ if(ISOLINE_TESTING)
     endif()
     set(isolineIdentityHeadersCommand
         ${CMAKE_COMMAND} "-DCOMPILER=${CMAKE_CXX_COMPILER}" "-DFRONTEND=${isolineIdentityHeadersFrontend}"
-        "-DSOURCE_ROOT=${PROJECT_SOURCE_DIR}" "-DHEADER_SET=${CMAKE_CURRENT_BINARY_DIR}/identity-headers.txt")
+        "-DSOURCE_ROOT=${PROJECT_SOURCE_DIR}" "-DHEADER_SET=${CMAKE_CURRENT_BINARY_DIR}/identity-headers.txt"
+        "-DSOURCE_SET=${CMAKE_CURRENT_BINARY_DIR}/identity-sources.txt"
+        "-DSOURCE_INCLUDES=${CMAKE_CURRENT_BINARY_DIR}/identity-source-includes.txt"
+        "-DSOURCE_FLAGS=${CMAKE_CURRENT_BINARY_DIR}/identity-source-flags.txt"
+        "-DSOURCE_SEAMS=${CMAKE_CURRENT_BINARY_DIR}/identity-source-seams.txt"
+        "-DINCLUDE_ROOTS=${CMAKE_CURRENT_BINARY_DIR}/identity-include-roots.txt")
     add_test(NAME identity-headers-std-only
              COMMAND ${isolineIdentityHeadersCommand} -P "${CMAKE_CURRENT_SOURCE_DIR}/IdentityHeaders_test.cmake")
     # A fixture is a member of the set, so that only what it includes is refused.
@@ -970,7 +1023,8 @@ if(ISOLINE_TESTING)
          "${PROJECT_SOURCE_DIR}/tests/identity-headers/NamesACHeader.hpp\n")
     set(isolineIdentityHeadersFixtureCommand
         ${CMAKE_COMMAND} "-DCOMPILER=${CMAKE_CXX_COMPILER}" "-DFRONTEND=${isolineIdentityHeadersFrontend}"
-        "-DSOURCE_ROOT=${PROJECT_SOURCE_DIR}" "-DHEADER_SET=${CMAKE_CURRENT_BINARY_DIR}/identity-headers-fixtures.txt")
+        "-DSOURCE_ROOT=${PROJECT_SOURCE_DIR}" "-DHEADER_SET=${CMAKE_CURRENT_BINARY_DIR}/identity-headers-fixtures.txt"
+        "-DINCLUDE_ROOTS=${CMAKE_CURRENT_BINARY_DIR}/identity-include-roots.txt")
     add_test(NAME identity-headers-std-only.refusesTheEngine
              COMMAND ${isolineIdentityHeadersFixtureCommand}
                      "-DROOTS=${PROJECT_SOURCE_DIR}/tests/identity-headers/ReachesTheEngine.hpp"
@@ -983,8 +1037,20 @@ if(ISOLINE_TESTING)
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/IdentityHeaders_test.cmake")
     set_tests_properties(identity-headers-std-only.refusesACHeader PROPERTIES
                          PASS_REGULAR_EXPRESSION "NamesACHeader[.]hpp: '#include <stdint[.]h>' names a non-standard header")
+    # A source is not a member: what it reads is refused, as an identity source reaching the runtime is.
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/identity-sources-fixtures.txt"
+         "${PROJECT_SOURCE_DIR}/tests/identity-headers/SourceReachesTheRuntime.cpp\n")
+    add_test(NAME identity-headers-std-only.refusesASourceReachingTheRuntime
+             COMMAND ${isolineIdentityHeadersFixtureCommand}
+                     "-DSOURCE_SET=${CMAKE_CURRENT_BINARY_DIR}/identity-sources-fixtures.txt"
+                     "-DROOTS=${PROJECT_SOURCE_DIR}/tests/identity-headers/SourceReachesTheRuntime.cpp"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/IdentityHeaders_test.cmake")
+    set_tests_properties(identity-headers-std-only.refusesASourceReachingTheRuntime PROPERTIES
+                         PASS_REGULAR_EXPRESSION
+                         "runtime/FloatEnvironment[.]hpp is read, and is not in isoline_identity's header set")
     set_tests_properties(identity-headers-std-only identity-headers-std-only.refusesTheEngine
-                         identity-headers-std-only.refusesACHeader PROPERTIES LABELS lint)
+                         identity-headers-std-only.refusesACHeader
+                         identity-headers-std-only.refusesASourceReachingTheRuntime PROPERTIES LABELS lint)
     isoline_add_capped_test(NAME isoline_test_memory TARGET isoline_test LABELS unit ARGS "[memory]")
     # The [guardpages] cases reserve guard-page memories (Wasmtime parity: 4 GiB + 32 MiB of address space
     # each) and run apart, under the same cap and with the guardpages label, which a ThreadSanitizer run

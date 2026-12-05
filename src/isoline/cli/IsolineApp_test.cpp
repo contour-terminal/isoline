@@ -427,7 +427,8 @@ TEST_CASE("IsolineApp.helpListsExitCodes")
         auto const help = tool.output.str();
         INFO(help);
         CHECK(help.contains("isoline compile"));
-        CHECK(help.contains("isoline run [engine ENGINE] [features SET] [invoke EXPORT] [INPUT]"));
+        CHECK(help.contains("isoline run [engine ENGINE] [bounds BOUNDS] [mode MODE]"));
+        CHECK(help.contains("isoline aot [output FILE]"));
         CHECK(help.contains("Runs a module (.wasm or .wat)"));
         CHECK(help.contains("Exit status:"));
         CHECK(help.contains(std::format("      0  {}\n", SuccessMeaning)));

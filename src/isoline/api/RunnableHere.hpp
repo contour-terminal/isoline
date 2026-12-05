@@ -9,6 +9,7 @@
 #include <isoline/api/Module.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/runtime/MemoryLayoutTable.hpp>
 
 namespace isoline::api
 {
@@ -23,12 +24,22 @@ struct HostFacts
     FeatureSet compiledFeatures; ///< What the compiled engine compiles (compiler::compiledFeatures()).
 };
 
+/// Whether an engine is constructed with guard pages laid out as @p layout on pages of @p pageSize: the
+/// layout is well-formed (runtime::isWellFormed()), its guard a non-zero whole number of pages, its
+/// reservation a whole number of them. The one rule checkIdentityRunnableHere() and chooseEngine() both
+/// apply.
+/// @param layout The layout.
+/// @param pageSize The host's page size.
+/// @return Whether the Engine's constructor accepts it.
+[[nodiscard]] bool layoutFitsPages(runtime::MemoryLayout const& layout, uint64_t pageSize) noexcept;
+
 /// D10: what an Engine constructed from @p identity would Require, or a load of its code would refuse,
 /// refused as a value before an engine exists (an `.isoline` names its own identity, and a home directory
 /// shared between machines makes another machine's real input). In order: an identity of an interpreter
 /// (NotCompiledEngine), another architecture or ABI (WrongTarget), features the compiled engine does not
-/// compile (UnsupportedFeatures), a guard layout that is malformed or no whole number of pages
-/// (UnalignedGuard), CPU features the host lacks (MissingCpuFeatures, naming them).
+/// compile or that are not closed over their prerequisites (UnsupportedFeatures), a guard layout that is
+/// malformed or no whole number of pages (UnalignedGuard), CPU features the host lacks (MissingCpuFeatures,
+/// naming them).
 /// @param identity The identity an object names.
 /// @param host This host.
 /// @return Nothing where an engine of @p identity runs here; otherwise why not.

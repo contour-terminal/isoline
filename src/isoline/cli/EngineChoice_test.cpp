@@ -1,16 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <string>
 #include <string_view>
+#include <tuple>
 
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/IdentityOf.hpp>
 #include <isoline/cli/EngineChoice.hpp>
+#include <isoline/cli/FaultHandlerProvider.hpp>
 #include <isoline/cli/FeatureChoices.hpp>
+#include <isoline/cli/ToolEnvironment.hpp>
 #include <isoline/cli/VerbArguments.hpp>
+#include <isoline/cli/testing/ToolEnvironmentFixture.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/FaultHandler.hpp>
+#include <isoline/platform/testing/FakeFaultInterception.hpp>
 #include <isoline/text/TextLimits.hpp>
 
 using isoline::cli::EngineChoiceNames;
@@ -27,27 +35,27 @@ namespace api = isoline::api;
 namespace
 {
 
-/// A probe that names one CPU feature set, whatever the host has.
-class FixedProbe final: public isoline::execution::ICpuFeatureProbe
-{
-  public:
-    explicit FixedProbe(isoline::compiler::machine::CpuFeatures features) noexcept: _features { features } {}
-
-    [[nodiscard]] isoline::compiler::machine::CpuFeatures features() const noexcept override
-    {
-        return _features;
-    }
-
-  private:
-    isoline::compiler::machine::CpuFeatures _features; ///< What it names.
-};
-
 /// The arguments of a verb given `--engine @p engine`, or no `--engine` for an empty one.
 VerbArguments withEngine(std::string_view engine)
 {
     auto arguments = VerbArguments { .input = "a.wasm", .options = {}, .trailing = {} };
     if (!engine.empty())
         arguments.options[static_cast<std::size_t>(VerbOption::Engine)] = std::string { engine };
+    return arguments;
+}
+
+/// A CPU with exactly SSE4.1 and POPCNT, standing in for the running one.
+isoline::compiler::machine::CpuFeatures fakeCpu()
+{
+    return isoline::compiler::machine::CpuFeatures {}
+        .with(isoline::compiler::machine::CpuFeature::Sse41)
+        .with(isoline::compiler::machine::CpuFeature::Popcnt);
+}
+
+/// @p arguments with @p option set to @p value.
+VerbArguments with(VerbArguments arguments, VerbOption option, std::string_view value)
+{
+    arguments.options[static_cast<std::size_t>(option)] = std::string { value };
     return arguments;
 }
 
@@ -73,11 +81,15 @@ TEST_CASE("EngineChoice.defaultsToTheBestEngine")
 
 TEST_CASE("EngineChoice.configuresTheEngine")
 {
-    auto const probe = FixedProbe { isoline::compiler::machine::CpuFeatures {} };
+    auto fixture = isoline::cli::testing::ToolEnvironmentFixture {};
+    auto const& probe = fixture.cpuProbe;
     auto const limits = TextLimits { .maxSourceBytes = 1024, .maxModuleBytes = 512 };
     SECTION("an interpreter takes the features as chosen, and no CPU features")
     {
-        auto const config = engineConfigFrom(withEngine("interpreter"), FeatureChoice::All, limits, probe);
+        auto const choice =
+            engineConfigFrom(withEngine("interpreter"), FeatureChoice::All, limits, fixture.environment);
+        REQUIRE(choice.has_value());
+        auto const& config = choice->config;
         CHECK(config.engine == api::ExecutionEngine::Interpreter);
         CHECK(config.features == featuresOf(FeatureChoice::All));
         CHECK_FALSE(config.cpuFeatures.has_value());
@@ -85,7 +97,10 @@ TEST_CASE("EngineChoice.configuresTheEngine")
     }
     SECTION("the compiled engine takes the compiled part of the features, and the probe's CPU features")
     {
-        auto const config = engineConfigFrom(withEngine("compiled"), FeatureChoice::All, limits, probe);
+        auto const choice =
+            engineConfigFrom(withEngine("compiled"), FeatureChoice::All, limits, fixture.environment);
+        REQUIRE(choice.has_value());
+        auto const& config = choice->config;
         CHECK(config.engine == api::ExecutionEngine::Compiled);
         CHECK(isoline::compiler::compiledFeatures().includes(config.features));
         CHECK(featuresOf(FeatureChoice::All).includes(config.features));
@@ -94,8 +109,200 @@ TEST_CASE("EngineChoice.configuresTheEngine")
     }
     SECTION("the compiled part of WebAssembly 3.0 lies within it")
     {
-        auto const config = engineConfigFrom(withEngine("compiled"), FeatureChoice::Wasm3, limits, probe);
+        auto const choice =
+            engineConfigFrom(withEngine("compiled"), FeatureChoice::Wasm3, limits, fixture.environment);
+        REQUIRE(choice.has_value());
+        auto const& config = choice->config;
         CHECK(featuresOf(FeatureChoice::Wasm3).includes(config.features));
         CHECK(isoline::compiler::compiledFeatures().includes(config.features));
     }
+}
+
+TEST_CASE("EngineChoice.identityMatchesTheEngine")
+{
+    // Every option combination: the identity of the inputs is the identity of the engine built from the
+    // config. The CPU is a fixed one, so that native and baseline differ on every host.
+    auto fixture = isoline::cli::testing::ToolEnvironmentFixture { fakeCpu() };
+    for (auto const engine: EngineChoiceNames)
+        for (auto const mode: isoline::cli::ModeChoiceNames)
+            for (auto const cpu: isoline::cli::CpuFeatureChoiceNames)
+                for (auto const bounds: isoline::cli::BoundsChoiceNames)
+                {
+                    INFO(engine << ' ' << mode << ' ' << cpu << ' ' << bounds);
+                    auto arguments = with(withEngine(engine), VerbOption::Mode, mode);
+                    arguments = with(std::move(arguments), VerbOption::CpuFeatures, cpu);
+                    arguments = with(std::move(arguments), VerbOption::Bounds, bounds);
+                    auto const choice =
+                        engineConfigFrom(arguments, FeatureChoice::All, TextLimits {}, fixture.environment);
+                    if (bounds == "guard-pages" && engine != "compiled")
+                    {
+                        REQUIRE_FALSE(choice.has_value());
+                        CHECK(choice.error().refusal == isoline::cli::Refusal::CommandLine);
+                        continue;
+                    }
+                    // The fixture's handler installs; only guard pages on a non-compiled engine are refused.
+                    REQUIRE(choice.has_value());
+                    CHECK(api::identityOf(choice->inputs) == choice->config.identity());
+                    CHECK(choice->config.mode
+                          == (mode == "deterministic" ? api::ExecutionMode::Deterministic
+                                                      : api::ExecutionMode::Production));
+                    if (engine == "compiled")
+                        CHECK(choice->inputs.target.features
+                              == (cpu == "baseline" ? isoline::compiler::machine::CpuFeatures {}
+                                                    : fixture.cpuProbe.features()));
+                }
+}
+
+TEST_CASE("EngineChoice.guardPagesUseTheHostRowAndOneHandler")
+{
+    auto fixture = isoline::cli::testing::ToolEnvironmentFixture {};
+    auto const guard = with(withEngine("compiled"), VerbOption::Bounds, "guard-pages");
+    SECTION("explicit bounds never ask for the handler")
+    {
+        auto const choice =
+            engineConfigFrom(withEngine("compiled"), FeatureChoice::All, TextLimits {}, fixture.environment);
+        REQUIRE(choice.has_value());
+        CHECK_FALSE(choice->config.guardPages.has_value());
+        CHECK_FALSE(choice->inputs.guardLayout.has_value());
+        CHECK(fixture.interception.installs() == 0);
+    }
+    SECTION("guard pages lay memories out by the host row, with the process's one handler")
+    {
+        auto const first = engineConfigFrom(guard, FeatureChoice::All, TextLimits {}, fixture.environment);
+        auto const second = engineConfigFrom(guard, FeatureChoice::All, TextLimits {}, fixture.environment);
+        REQUIRE(first.has_value());
+        REQUIRE(second.has_value());
+        auto const expected = isoline::runtime::layoutOf(isoline::api::hostLayoutRow(),
+                                                         first->config.store.maxMemoryBytes,
+                                                         fixture.pageSizeProbe.pageSize());
+        REQUIRE(first->config.guardPages.has_value());
+        CHECK(first->config.guardPages->layout == expected);
+        CHECK(first->inputs.guardLayout == expected);
+        CHECK(first->config.guardPages->faultHandler == second->config.guardPages->faultHandler);
+        CHECK(fixture.interception.installs() == 1);
+    }
+    SECTION("an interpreter has no guard pages")
+    {
+        auto const choice =
+            engineConfigFrom(with(withEngine("interpreter"), VerbOption::Bounds, "guard-pages"),
+                             FeatureChoice::All,
+                             TextLimits {},
+                             fixture.environment);
+        REQUIRE_FALSE(choice.has_value());
+        CHECK(choice.error().refusal == isoline::cli::Refusal::CommandLine);
+        CHECK(fixture.interception.installs() == 0);
+    }
+}
+
+TEST_CASE("EngineChoice.anObjectsIdentityBuildsItsEngine")
+{
+    auto fixture = isoline::cli::testing::ToolEnvironmentFixture { fakeCpu() };
+    auto made = with(withEngine("compiled"), VerbOption::Mode, "deterministic");
+    made = with(std::move(made), VerbOption::CpuFeatures, "baseline");
+    made = with(std::move(made), VerbOption::Bounds, "guard-pages");
+    auto const original = engineConfigFrom(made, FeatureChoice::All, TextLimits {}, fixture.environment);
+    REQUIRE(original.has_value());
+    auto const identity = api::identityOf(original->inputs);
+    auto const bare = VerbArguments { .input = "app.isoline", .options = {}, .trailing = {} };
+    SECTION("no option given: the identity's own engine")
+    {
+        auto const choice =
+            engineConfigFrom(identity, FeatureChoice::All, bare, TextLimits {}, fixture.environment);
+        REQUIRE(choice.has_value());
+        CHECK(api::identityOf(choice->inputs) == identity);
+        CHECK(choice->config.identity() == identity);
+        CHECK(choice->config.guardPages->layout == identity.guardLayout);
+    }
+    SECTION("options that agree with it are accepted")
+    {
+        auto const choice =
+            engineConfigFrom(identity, FeatureChoice::All, made, TextLimits {}, fixture.environment);
+        REQUIRE(choice.has_value());
+        CHECK(choice->config.identity() == identity);
+    }
+    SECTION("each option that disagrees is a conflict naming it")
+    {
+        for (auto const& [option, value, name]:
+             { std::tuple { VerbOption::Mode, "production", "--mode" },
+               std::tuple { VerbOption::Bounds, "explicit", "--bounds" },
+               std::tuple { VerbOption::CpuFeatures, "native", "--cpu-features" },
+               std::tuple { VerbOption::Engine, "interpreter", "--engine" } })
+        {
+            INFO(name);
+            auto const choice = engineConfigFrom(
+                identity, FeatureChoice::All, with(bare, option, value), TextLimits {}, fixture.environment);
+            REQUIRE_FALSE(choice.has_value());
+            CHECK(choice.error().refusal == isoline::cli::Refusal::CommandLine);
+            CHECK(choice.error().message.contains(name));
+        }
+    }
+    SECTION("a --features that disagrees with the identity's proposals is a conflict naming it")
+    {
+        auto narrow = identity;
+        narrow.features = isoline::FeatureSet::none();
+        auto const choice = engineConfigFrom(narrow,
+                                             FeatureChoice::All,
+                                             with(bare, VerbOption::Features, "all"),
+                                             TextLimits {},
+                                             fixture.environment);
+        REQUIRE_FALSE(choice.has_value());
+        CHECK(choice.error().refusal == isoline::cli::Refusal::CommandLine);
+        CHECK_THAT(choice.error().message, Catch::Matchers::ContainsSubstring("--features"));
+    }
+    SECTION("a --features that names the identity's own proposals is accepted")
+    {
+        auto const choice = engineConfigFrom(identity,
+                                             FeatureChoice::All,
+                                             with(bare, VerbOption::Features, "all"),
+                                             TextLimits {},
+                                             fixture.environment);
+        REQUIRE(choice.has_value());
+    }
+    SECTION("an identity this host or build cannot honour is an EngineRefused value, never an abort")
+    {
+        auto foreign = identity;
+        foreign.target.abi = identity.target.abi == isoline::compiler::machine::OperatingSystemAbi::Windows
+                                 ? isoline::compiler::machine::OperatingSystemAbi::Apple
+                                 : isoline::compiler::machine::OperatingSystemAbi::Windows;
+        auto const choice =
+            engineConfigFrom(foreign, FeatureChoice::All, bare, TextLimits {}, fixture.environment);
+        REQUIRE_FALSE(choice.has_value());
+        CHECK(choice.error().refusal == isoline::cli::Refusal::EngineRefused);
+        CHECK_THAT(choice.error().message, Catch::Matchers::ContainsSubstring("another architecture or ABI"));
+    }
+    SECTION("an identity that is no compiled engine's")
+    {
+        auto interpreted = identity;
+        interpreted.engine = api::ExecutionEngine::Interpreter;
+        auto const choice =
+            engineConfigFrom(interpreted, FeatureChoice::All, bare, TextLimits {}, fixture.environment);
+        REQUIRE_FALSE(choice.has_value());
+        CHECK(choice.error().refusal == isoline::cli::Refusal::EngineRefused);
+        CHECK_THAT(choice.error().message, Catch::Matchers::ContainsSubstring("is not the compiled one"));
+    }
+}
+
+TEST_CASE("EngineChoice.aRefusedHandlerSaysWhy")
+{
+    // A fault handler the system refuses: the refusal carries the handler's own reason.
+    auto fixture = isoline::cli::testing::ToolEnvironmentFixture {};
+    auto refusing = isoline::platform::testing::FakeFaultInterception {
+        isoline::platform::InterceptionError::AlreadyIntercepting
+    };
+    auto provider =
+        isoline::cli::FaultHandlerProvider { isoline::execution::FaultHandlerConfig {}, refusing };
+    auto environment = isoline::cli::ToolEnvironment { .fileSystem = fixture.environment.fileSystem,
+                                                       .random = fixture.environment.random,
+                                                       .clock = fixture.environment.clock,
+                                                       .cpuProbe = fixture.cpuProbe,
+                                                       .pageSizeProbe = fixture.pageSizeProbe,
+                                                       .faultHandlers = provider,
+                                                       .directories = std::nullopt,
+                                                       .workingDirectory = std::nullopt };
+    auto const guard = with(withEngine("compiled"), VerbOption::Bounds, "guard-pages");
+    auto const choice = engineConfigFrom(guard, FeatureChoice::All, TextLimits {}, environment);
+    REQUIRE_FALSE(choice.has_value());
+    CHECK(choice.error().refusal == isoline::cli::Refusal::EngineRefused);
+    CHECK_THAT(choice.error().message,
+               Catch::Matchers::ContainsSubstring("another handler is installed already"));
 }

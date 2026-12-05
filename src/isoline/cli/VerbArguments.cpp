@@ -4,13 +4,16 @@
 #include <core/cli/CLI.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <format>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 namespace isoline::cli
@@ -126,6 +129,30 @@ namespace
         }
         return {};
     }
+
+    /// Refuses a number below its option's least (VerbOptionRow::minimum), where the value is one: the verb
+    /// that reads the number refuses any other text, so every verb that takes the option refuses a
+    /// number the row does not accept the same way, before it runs.
+    /// @param syntax The verb.
+    /// @param arguments Its arguments.
+    /// @return Nothing, or a sentence naming the option and its least.
+    std::expected<void, std::string> checkMinimums(VerbSyntax const& syntax, VerbArguments const& arguments)
+    {
+        for (auto const option: syntax.options)
+        {
+            auto const& row = rowOf(option);
+            auto const& text = arguments.option(option);
+            if (!text || row.minimum == 0)
+                continue;
+            auto number = std::uint64_t { 0 };
+            auto const* const end = text->data() + text->size();
+            auto const [stop, error] = std::from_chars(text->data(), end, number);
+            if (error == std::errc {} && stop == end && number < row.minimum)
+                return std::unexpected { std::format(
+                    "'{}' is below the least value of --{}, {}", *text, row.name, row.minimum) };
+        }
+        return {};
+    }
 } // namespace
 
 namespace detail
@@ -233,6 +260,8 @@ std::expected<VerbArguments, std::string> parseVerbArguments(VerbSyntax const& s
         return std::unexpected { std::format("Unexpected argument \"{}\" after the input.",
                                              arguments.trailing.front()) };
     if (auto const checked = checkChoices(syntax, arguments); !checked)
+        return std::unexpected { checked.error() };
+    if (auto const checked = checkMinimums(syntax, arguments); !checked)
         return std::unexpected { checked.error() };
     return arguments;
 }

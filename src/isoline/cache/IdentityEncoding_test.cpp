@@ -23,6 +23,7 @@
 #include <isoline/cache/MacKey.hpp>
 #include <isoline/cache/ObjectError.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/interpreter/DispatchKind.hpp>
@@ -269,6 +270,24 @@ TEST_CASE("IdentityEncoding.nonCanonicalIdentitiesDoNotFit")
     CHECK_FALSE(isoline::cache::fitsWithin(contents, isoline::cache::ObjectLimits {}));
 }
 
+namespace
+{
+
+/// The features field of a compiled engine's wasm3 identity, from the compiler's rows: each feature of wasm3
+/// whose row is Compiled sets its bit (identityOf() drops the ones the compiler defers).
+/// @return The field's value.
+[[nodiscard]] uint64_t compiledWasm3Bits() noexcept
+{
+    auto bits = uint64_t {};
+    for (auto const& row: isoline::compiler::CompilerFeatureTable)
+        if (FeatureSet::wasm3().has(row.feature)
+            && row.support == isoline::compiler::CompilerSupport::Compiled)
+            bits |= uint64_t { 1 } << static_cast<unsigned>(row.feature);
+    return bits;
+}
+
+} // namespace
+
 TEST_CASE("IdentityEncoding.isTheWrittenFormat")
 {
     // The format pinned byte for byte by the test's own encoder: every field id, in order, then its LEB128.
@@ -277,7 +296,7 @@ TEST_CASE("IdentityEncoding.isTheWrittenFormat")
     auto const guarded = identityOf(IdentityRows[5].inputs);
     auto fields = defaultFields();
     fields[0].values = { 2 };                                                          // Compiled
-    fields[2].values = { (uint64_t { 1 } << 15) - 1 };                                 // wasm3: bits 0..14
+    fields[2].values = { compiledWasm3Bits() };                                        // wasm3, compiled part
     fields[15].values = { 1 };                                                         // Windows
     fields[16].values = { 1 };                                                         // Sse41
     fields[17].values = { 1, ParityLayout.reservationBytes, ParityLayout.guardBytes }; // present

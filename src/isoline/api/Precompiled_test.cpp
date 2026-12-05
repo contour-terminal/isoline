@@ -739,6 +739,14 @@ TEST_CASE("RunnableHere.rows")
                       [](EngineIdentity& identity) { identity.features = isoline::api::FeatureSet::all(); }),
               host,
               PrecompiledRefused { .reason = PrecompiledRefusal::UnsupportedFeatures } },
+        Row { "features not closed over their prerequisites",
+              changed(good,
+                      [](EngineIdentity& identity) {
+                          identity.features =
+                              isoline::api::FeatureSet::none().with(isoline::Feature::ReferenceTypes);
+                      }),
+              host,
+              PrecompiledRefused { .reason = PrecompiledRefusal::UnsupportedFeatures } },
         Row { "a guard of 32 MiB and 4 KiB on 16 KiB pages",
               changed(good,
                       [](EngineIdentity& identity) {

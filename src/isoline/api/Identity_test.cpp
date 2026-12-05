@@ -11,9 +11,12 @@
 #include <string_view>
 #include <utility>
 
+#include <isoline/Features.hpp>
 #include <isoline/HostTarget.hpp>
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/EngineChoice.hpp>
 #include <isoline/api/EngineIdentity.hpp>
+#include <isoline/api/FaultHandlers.hpp>
 #include <isoline/api/IdentityOf.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/RunnableHere.hpp>
@@ -27,7 +30,11 @@
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
 
+using isoline::api::BoundsChoice;
+using isoline::api::CpuFeatureChoice;
 using isoline::api::Engine;
+using isoline::api::EngineChoiceEnvironment;
+using isoline::api::EngineChoiceRequest;
 using isoline::api::EngineConfig;
 using isoline::api::EngineIdentity;
 using isoline::api::ExecutionEngine;
@@ -62,6 +69,14 @@ class SixteenKiBPages final: public isoline::execution::IPageSizeProbe
 {
   public:
     [[nodiscard]] uint64_t pageSize() const noexcept override { return uint64_t { 16 } << 10; }
+};
+
+/// A fault-handler provider that answers with no handler: the configurations of guard rows are read, never
+/// constructed into an engine.
+class NoHandlerProvider final: public isoline::api::IFaultHandlerProvider
+{
+  public:
+    [[nodiscard]] isoline::api::FaultHandlerResult handler() override { return nullptr; }
 };
 
 /// How an engine bounds-checks.
@@ -243,6 +258,19 @@ constexpr auto SettingRows = std::to_array<SettingRow>({
     return isoline::runtime::layoutOf(row.layout, MaxMemoryBytes, pages.pageSize());
 }
 
+/// The proposals of Wasm 3.0 the compiler compiles, written out: Wasm 3.0 without those it defers to P5b.
+[[nodiscard]] isoline::FeatureSet compiledWasm3() noexcept
+{
+    using isoline::Feature;
+    return isoline::FeatureSet::wasm3()
+        .without(Feature::Simd)
+        .without(Feature::RelaxedSimd)
+        .without(Feature::TailCall)
+        .without(Feature::TypedFunctionReferences)
+        .without(Feature::ExceptionHandling)
+        .without(Feature::WideArithmetic);
+}
+
 /// The smallest module: the magic and the version, nothing else.
 constexpr auto EmptyModule = std::to_array<std::byte>({ std::byte { 0x00 },
                                                         std::byte { 0x61 },
@@ -253,8 +281,9 @@ constexpr auto EmptyModule = std::to_array<std::byte>({ std::byte { 0x00 },
                                                         std::byte { 0x00 },
                                                         std::byte { 0x00 } });
 
-/// The identity @p row must give, from its written-out columns: the features and the guard and limits every
-/// row leaves at their defaults, @p cpu's features for a native CPU.
+/// The identity @p row must give, from its written-out columns: the proposals of Wasm 3.0 as the engine runs
+/// them (the compiled engine those its compiler compiles), the guard and limits every row leaves at their
+/// defaults, @p cpu's features for a native CPU.
 [[nodiscard]] EngineIdentity expectedIdentityOf(SettingRow const& row,
                                                 isoline::execution::ICpuFeatureProbe const& cpu)
 {
@@ -268,7 +297,7 @@ constexpr auto EmptyModule = std::to_array<std::byte>({ std::byte { 0x00 },
     return EngineIdentity {
         .engine = row.engine,
         .mode = row.mode,
-        .features = isoline::api::compiledFeatures(),
+        .features = row.engine == ExecutionEngine::Compiled ? compiledWasm3() : isoline::FeatureSet::wasm3(),
         .spectre = isoline::compiler::SpectreGuard::Enabled,
         .compileLimits = isoline::compiler::CompileLimits {},
         .target = row.expectedTarget == Target::Host ? host : interpreted,
@@ -282,58 +311,92 @@ constexpr auto EmptyModule = std::to_array<std::byte>({ std::byte { 0x00 },
 TEST_CASE("Identity.engineAndEmbedderAgree")
 {
     // P8 D1: an embedder that never constructs an engine (Contour's main process) builds IdentityInputs from
-    // its own settings, probes and layoutOf(), and identityOf() gives exactly the identity the row writes
-    // out; so does the configuration of the engine those settings configure, and the engine built from it,
-    // whose loaded module carries it where its engine runs code here. Guard mode's rows are checked on the
-    // configuration only: an engine of them needs a fault handler, which EngineGuardPages_test builds.
+    // its raw settings (the proposals it asks for, its probes, the host's target and layout row, as
+    // isoline_identity gives them) and identityOf() gives exactly the identity the row writes out. The engine
+    // those settings configure (chooseEngine(), which narrows the proposals and lays guard pages out by the
+    // host's row) has the identity the embedder computes from the same raw settings, and so does its loaded
+    // module, where its engine runs code here. Guard mode's rows are checked on the configuration only: an
+    // engine of them needs a fault handler, which EngineGuardPages_test builds.
     auto const cpu = std::make_shared<FullCpu const>();
     auto const pages = SixteenKiBPages {};
+    auto provider = NoHandlerProvider {};
+    auto const environment =
+        EngineChoiceEnvironment { .cpuProbe = *cpu, .pageSizeProbe = pages, .faultHandlers = provider };
     auto const compiledRuns = isoline::api::bestExecutionEngine().engine == ExecutionEngine::Compiled;
     for (auto const& row: SettingRows)
     {
         CAPTURE(row.name);
-        auto const expected = expectedIdentityOf(row, *cpu);
-        auto const layout = layoutOf(row, pages);
-        auto const embedder = identityOf(IdentityInputs {
+        auto const embedderInputs = IdentityInputs {
             .engine = row.engine,
             .mode = row.mode,
-            .features = isoline::api::compiledFeatures(),
-            .target =
-                TargetDescription {
-                    .architecture = isoline::HostArchitecture.value_or(InterpretedTarget.architecture),
-                    .abi = isoline::HostOperatingSystemAbi,
-                    .features = cpuFeaturesOf(row, *cpu),
-                },
-            .guardLayout = layout,
+            .features = isoline::FeatureSet::wasm3(),
+            .target = isoline::api::hostTarget(cpuFeaturesOf(row, *cpu)),
+            .guardLayout = layoutOf(row, pages),
             .dispatch = Dispatch::Switch,
-        });
-        auto config = EngineConfig { .features = isoline::api::compiledFeatures(),
-                                     .engine = row.engine,
-                                     .dispatch = Dispatch::Switch,
-                                     .mode = row.mode,
-                                     .cpuFeatures = cpuFeaturesOf(row, *cpu),
-                                     .cpuProbe = cpu };
-        config.store.maxMemoryBytes = MaxMemoryBytes;
-        CHECK(embedder == expected);
-        if (layout)
-        {
-            config.guardPages = isoline::api::GuardPageMode { .layout = *layout };
-            CHECK(config.identity() == expected);
+        };
+        CHECK(identityOf(embedderInputs) == expectedIdentityOf(row, *cpu));
+        // The engine lays guard pages out by the host's row, for the default store's memory cap.
+        auto const guardPages = row.engine == ExecutionEngine::Compiled && row.bounds == Bounds::Guard;
+        auto ofEngine = embedderInputs;
+        ofEngine.guardLayout =
+            guardPages
+                ? std::optional { isoline::runtime::layoutOf(isoline::api::hostLayoutRow(),
+                                                             isoline::api::StoreLimits {}.maxMemoryBytes,
+                                                             pages.pageSize()) }
+                : std::nullopt;
+        auto const embedder = identityOf(ofEngine);
+        auto chosen = isoline::api::chooseEngine(
+            EngineChoiceRequest {
+                .features = isoline::FeatureSet::wasm3(),
+                .engine = row.engine,
+                .mode = row.mode,
+                .bounds = guardPages ? BoundsChoice::GuardPages : BoundsChoice::Explicit,
+                .cpuFeatures = row.cpu == Cpu::Native ? CpuFeatureChoice::Native : CpuFeatureChoice::Baseline,
+                .dispatch = Dispatch::Switch,
+            },
+            environment);
+        REQUIRE(chosen.has_value());
+        CHECK(identityOf(chosen->inputs) == embedder);
+        CHECK(chosen->config.identity() == embedder);
+        if (guardPages)
             continue;
-        }
-        CHECK(config.identity() == expected);
-        // A deterministic compiled engine's native stack covers its stores' frames (Engine's precondition).
-        if (auto const rule = isoline::api::hostFrameRule())
-            config.nativeStackBytes =
-                std::max(config.nativeStackBytes, isoline::api::requiredNativeStack(*rule, config.store));
+        auto config = std::move(chosen->config);
+        config.cpuProbe = cpu;
         auto const engine = Engine { std::move(config) };
-        CHECK(engine.identity() == expected);
+        CHECK(engine.identity() == embedder);
         if (row.engine == ExecutionEngine::Compiled && !compiledRuns)
             continue;
         auto const module = engine.load(EmptyModule);
         REQUIRE(module.has_value());
-        CHECK(module->engine() == expected);
+        CHECK(module->engine() == embedder);
     }
+}
+
+TEST_CASE("Identity.aCompiledEnginesProposalsAreItsCompilersPart")
+{
+    // identityOf() narrows a compiled engine's proposals to those its compiler compiles, as the engine's own
+    // are: asked with Wasm 3.0 or with its compiled part, the identity is one. An interpreter keeps them all.
+    auto inputs =
+        IdentityInputs { .engine = ExecutionEngine::Compiled, .features = isoline::FeatureSet::wasm3() };
+    auto const asked = identityOf(inputs);
+    CHECK(asked.features == compiledWasm3());
+    CHECK(asked.features != isoline::FeatureSet::wasm3());
+    inputs.features = isoline::api::compiledPart(isoline::FeatureSet::wasm3());
+    CHECK(identityOf(inputs) == asked);
+    inputs.engine = ExecutionEngine::Interpreter;
+    inputs.features = isoline::FeatureSet::wasm3();
+    CHECK(identityOf(inputs).features == isoline::FeatureSet::wasm3());
+}
+
+TEST_CASE("Identity.hostTargetIsTheBuildsHost")
+{
+    // isoline_identity names this build's architecture and ABI, as the generated HostTarget.hpp does.
+    auto const features =
+        isoline::compiler::machine::featuresOf(isoline::HostArchitecture.value_or(Architecture::X64));
+    auto const target = isoline::api::hostTarget(features);
+    CHECK(target.architecture == isoline::HostArchitecture.value_or(InterpretedTarget.architecture));
+    CHECK(target.abi == isoline::HostOperatingSystemAbi);
+    CHECK(target.features == features);
 }
 
 TEST_CASE("Identity.interpretersAreCanonical")

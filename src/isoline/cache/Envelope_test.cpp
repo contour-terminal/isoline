@@ -695,3 +695,30 @@ TEST_CASE("Envelope.sealRefusesWhatItsLimitsRefuse", "[.precondition]")
     [[maybe_unused]] auto const sealed = isoline::cache::sealObject(keyOf(20), std::move(contents), limits);
     FAIL("the seal went on past its precondition");
 }
+
+TEST_CASE("Envelope.contentsFitTheLimitsExactlyWhenTheirSealedObjectDoes")
+{
+    // fitsWithin(contents) is the check to make before sealObject(): it agrees with the sealed object's
+    // own, at the boundary of each limit.
+    auto const key = keyOf(4);
+    for (auto const& contents: { coreContents(), embeddedContents() })
+    {
+        auto const sealed = isoline::cache::sealObject(key, contents);
+        auto const identityBytes = sealed.bytes().size() - isoline::cache::EnvelopeOverheadBytes
+                                   - sealed.view().moduleBytes.size() - sealed.view().payload.size();
+        for (auto const delta: { -1, 0, 1 })
+        {
+            auto objectLimit = ObjectLimits {};
+            objectLimit.maxObjectBytes =
+                static_cast<std::uint64_t>(static_cast<std::int64_t>(sealed.bytes().size()) + delta);
+            auto identityLimit = ObjectLimits {};
+            identityLimit.maxIdentityBytes =
+                static_cast<std::uint32_t>(static_cast<std::int64_t>(identityBytes) + delta);
+            for (auto const& limits: { objectLimit, identityLimit })
+            {
+                CHECK(isoline::cache::fitsWithin(contents, limits) == (delta >= 0));
+                CHECK(isoline::cache::fitsWithin(sealed, limits) == (delta >= 0));
+            }
+        }
+    }
+}

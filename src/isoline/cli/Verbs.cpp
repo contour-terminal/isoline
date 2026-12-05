@@ -55,21 +55,6 @@ namespace
         return arguments.option(VerbOption::Output).value();
     }
 
-    /// Writes a verb's output.
-    /// @param context Where to write it.
-    /// @param output Its path.
-    /// @param bytes What to write.
-    /// @return Nothing, or Unwritable.
-    std::expected<void, Failure> writeOutput(VerbContext const& context,
-                                             std::string_view output,
-                                             std::span<std::byte const> bytes)
-    {
-        return context.files.write(output, bytes).transform_error([output](FileError const& error) {
-            return Failure { .refusal = Refusal::Unwritable,
-                             .message = std::format("{}: error: cannot write: {}", output, error.reason) };
-        });
-    }
-
 } // namespace
 
 Failure loadFailure(api::LoadError const& error, std::string_view input)
@@ -232,38 +217,6 @@ namespace
         if (auto const loaded = engine.load(*bytes); !loaded)
             return std::unexpected { loadFailure(loaded.error(), input) };
         return std::move(*bytes);
-    }
-
-    /// What a verb writes.
-    enum class OutputContent : uint8_t
-    {
-        Text,   ///< Text, which a terminal shows.
-        Binary, ///< A binary, which a terminal would show as noise.
-    };
-
-    /// Refuses an output that would destroy the input, or show a binary on a terminal, before the input
-    /// is read.
-    /// @param context Where the files are.
-    /// @param input The input's path.
-    /// @param output The output's path.
-    /// @param content What the verb writes.
-    /// @return Nothing, or OutputIsInput, or BinaryToTerminal.
-    std::expected<void, Failure> checkOutput(VerbContext const& context,
-                                             std::string_view input,
-                                             std::string_view output,
-                                             OutputContent content)
-    {
-        if (context.files.isSameFile(input, output))
-            return fail(
-                Refusal::OutputIsInput,
-                std::format("{}: error: the output names the input, which it would overwrite", output));
-        if (content == OutputContent::Binary && context.files.isTerminal(output))
-            return fail(
-                Refusal::BinaryToTerminal,
-                std::format("{}: error: a binary is not written to a terminal; redirect it, or name a "
-                            "file with -o",
-                            output));
-        return {};
     }
 } // namespace
 

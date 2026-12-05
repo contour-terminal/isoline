@@ -82,9 +82,7 @@ namespace
     ///        below @p workingDirectory.
     /// @param workingDirectory What a relative @p directory is resolved against; none if unknown.
     /// @return The place; or StorageUnavailable for a relative path without a working directory, or a path
-    /// whose
-    ///         last component is no
-    ///         single name (the root, `..`).
+    ///         whose last component is no single name (the root, `..`).
     [[nodiscard]] std::expected<CachePlace, ToolCacheFailure> placeOfCacheDirectory(
         std::filesystem::path const& directory, std::optional<std::filesystem::path> const& workingDirectory)
     {

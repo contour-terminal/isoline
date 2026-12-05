@@ -3,11 +3,29 @@
 
 #include <optional>
 
+#include <isoline/HostArchitecture.hpp>
 #include <isoline/api/EngineIdentity.hpp>
 #include <isoline/api/EngineUse.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 
 namespace isoline::api
 {
+
+FeatureSet compiledPart(FeatureSet chosen) noexcept
+{
+    for (auto const& row: compiler::CompilerFeatureTable)
+        if (row.support != compiler::CompilerSupport::Compiled)
+            chosen = chosen.without(row.feature);
+    return chosen;
+}
+
+compiler::machine::TargetDescription hostTarget(compiler::machine::CpuFeatures features) noexcept
+{
+    return compiler::machine::TargetDescription { .architecture = HostArchitecture.value_or(
+                                                      InterpretedTarget.architecture),
+                                                  .abi = HostOperatingSystemAbi,
+                                                  .features = features };
+}
 
 EngineIdentity identityOf(IdentityInputs const& inputs) noexcept
 {
@@ -19,7 +37,7 @@ EngineIdentity identityOf(IdentityInputs const& inputs) noexcept
     return EngineIdentity {
         .engine = engine,
         .mode = mode,
-        .features = features,
+        .features = isCompiled ? compiledPart(features) : features,
         .spectre = isCompiled ? spectre : canonical.spectre,
         .compileLimits = isCompiled ? compileLimits : canonical.compileLimits,
         .target = isCompiled ? target : InterpretedTarget,
