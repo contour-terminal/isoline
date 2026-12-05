@@ -1,0 +1,7 @@
+# The modules `--via-object` leaves outside the object route, per file the object route runs (`<source> <path> <count>`;
+# a derived file has the source `derived/<source>`; a file without a row has none). See tests/spec/CMakeLists.txt.
+wasm3 core/elem 16
+wasm3 core/local_init 2
+wasm3 core/table 3
+derived/wasm3 core/instance 3
+derived/wasm3 core/table 4

@@ -91,6 +91,8 @@ if(ISOLINE_TESTING)
     add_library(isoline_cache_testing STATIC
         testing/CacheTestSupport.cpp
         testing/CacheTestSupport.hpp
+        testing/FixedKey.cpp
+        testing/FixedKey.hpp
         testing/PlatformFacts.hpp
         testing/SealWithBuild.cpp
         testing/SealWithBuild.hpp

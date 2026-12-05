@@ -834,6 +834,7 @@ if(ISOLINE_TESTING)
         "PollGate"
         "PolledGrowth"
         "Precompiled"
+        "PrecompiledPlacement"
         "Profiler"
         "ProvidedMemoryAllocator"
         "PublishedLimits"
