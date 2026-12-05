@@ -404,4 +404,57 @@ stores it before any guest code runs.
 
 ## Measured
 
-<!-- numbers: pending -->
+`isoline_cache_benchmark` (`benchmarks/CacheBenchmark.cpp`, built with the tests; the perf-labelled CTest entry of
+a release build is a smoke run that proves it works and asserts no time) measures two things. *Throughput* of
+`cache::hashModule()` and `cache::verifyObject()` at 64 KiB, 1 MiB and 16 MiB. And, per module, the time from
+nothing to a module that has run, each as the median and the 90th percentile of 30 samples:
+
+- **fresh compile**: `Engine::load()`, then instantiation and the first call;
+- **from the cache**: every step of one `isoline run app.wasm` start that hits, in the tool's order, all inside
+  the timed region of each sample: open the key and the cache (`openToolCache()`), `hashModule()` of the input
+  and the cache key derived from it (`RunVerb.cpp`'s `loadThroughCache()` does both on every start),
+  `lookup()` (read the entry, `verifyObject()`), `loadPrecompiled()`, instantiation and the first call.
+
+Take the real numbers on a quiet machine, pinned:
+
+```sh
+cmake --preset clang-release && cmake --build --preset clang-release --target isoline_cache_benchmark
+python3 -I scripts/make-compile-time-module.py        # the pinned 16 MiB smith module, out/corpus/compile-time/
+taskset -c <cores> out/clang-release/benchmarks/isoline_cache_benchmark --samples 30 \
+    --module richards=benchmarks/guests/js-richards.wasm \
+    --load-only smith16=out/corpus/compile-time/smith-16mib.wasm
+```
+
+Taken 2026-12-05 at commit `6e3f28a46` (the commit of the benchmark as it is now: the cache start includes the
+tool's per-start hash), clang 22 release build, AMD Ryzen 9 9950X3D (16 cores), Linux, pinned with
+`taskset -c 0-5,7-21,23-31` (30 of the machine's 32 hardware threads), 30 samples each. The machine's one-minute
+load average was 2.42 when the run began and 2.52 when it ended (an earlier run at 3.7, rising to about 7 during it, was
+discarded for that reason).
+
+| Throughput (MB/s, median / p90) | `hashModule` | `verifyObject` |
+| --- | --- | --- |
+| 64 KiB | 441.9 / 437.9 | 211.8 / 211.3 |
+| 1 MiB | 438.8 / 437.9 | 217.2 / 215.9 |
+| 16 MiB | 438.6 / 435.8 | 216.1 / 215.1 |
+
+`verifyObject` runs at half the rate of the hash because it hashes the module's bytes twice: once inside the
+MAC, once for the check of the module against the source hash. Both are software SHA-256: about 0.44 GB/s on a
+CPU that has SHA extensions. A start from the cache by `isoline run` therefore hashes the module three times:
+the tool's own `hashModule()` (which the cache key needs) and the two inside `verifyObject()`.
+
+| Start (ms, median / p90) | Module | Object | Fresh compile | From the cache | Speed-up |
+| --- | --- | --- | --- | --- | --- |
+| `js-richards.wasm`, to its first call | 1.01 MiB | 4.98 MiB | 535.9 / 540.8 | 34.1 / 34.4 | 15.7x |
+| pinned 16 MiB smith module, to the loaded module | 16.30 MiB | 29.74 MiB | 1271.9 / 1291.4 | 424.0 / 426.3 | 3.0x |
+
+The stages of a start from the cache (medians): for `richards`, opening 0.17, hashing the input and deriving the
+key 2.50, lookup 15.4, `loadPrecompiled()` 14.9, instantiation and first call 0.9; for the smith module, opening
+0.18, hashing and the key 39.7, lookup 121.7, `loadPrecompiled()` 258.3. The lookup is the file read and
+`verifyObject()`: alone, `verifyObject()` takes 14.3 ms for `richards` (42 % of the start) and 111.5 ms for the
+smith module (26 %). `loadPrecompiled()` is dominated by decoding and validating the module bytes again (the
+payload does not carry the validated form, see [The payload](#the-payload)).
+
+Two notes on the modules: the smith module is the one `scripts/make-compile-time-module.py` generates (P5's pinned
+generator: wasm-tools 1.263.0, seed 1, the digest checked); and the largest module the compiled engine takes in
+the spec suites is a SIMD script it does not compile, so the "largest" row is the largest checked-in module the compiled engine runs, a 1 MiB QuickJS guest. The smith module
+is loaded and not run: it exports thousands of functions and no `run`.
