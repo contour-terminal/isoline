@@ -491,6 +491,23 @@ constexpr auto Defects = std::to_array<DefectRow>({
       },
       "frames",
       PayloadError::FrameMismatch },
+    { "a frame before the first entry that starts no entry",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          // The first entry moves up a byte and frame 0 splits there: its first byte is a frame of no entry.
+          auto const first = code.frames[0];
+          REQUIRE(first.functionBytes > first.prologueBytes + 1);
+          auto const entry = std::ranges::find(code.functionOffsets, first.functionOffset);
+          REQUIRE(entry != code.functionOffsets.end());
+          *entry += 1;
+          code.frames[0].functionOffset += 1;
+          code.frames[0].functionBytes -= 1;
+          code.frames.insert(code.frames.begin(),
+                             FrameDescription { .functionOffset = first.functionOffset, .functionBytes = 1 });
+      },
+      "frames",
+      PayloadError::FrameMismatch },
     { "a signing frame after a function's that starts no entry",
       Arm64,
       SystemV,
