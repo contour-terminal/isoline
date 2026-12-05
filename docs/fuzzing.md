@@ -73,6 +73,35 @@ as one function's assembly: the disassembler meets truncated and hostile bytes i
 past the bytes is AddressSanitizer's finding; an instruction longer than its bytes or 15, or one without a text,
 is the target's.
 
+### The object loader's target
+
+**`isoline_object_fuzzer`** is not among the seven tools: it has the component targets' mains and no row in
+`FuzzTools`. It fuzzes the loader of a precompiled object (spec D5, D7), in modes picked by an input's first
+byte; the rest of the input is that mode's. Each mode is a row of `objectModes()` in
+`tests/fuzz/ObjectFuzzTargets.cpp`, so adding one is adding a row.
+
+| Byte | Mode | What it does with the rest |
+|---|---|---|
+| 0 | `verify-object` | `verifyObject()` under a fixed key: the path before the MAC, which reads fixed offsets only. A mutated seed fails the MAC, so this mode finds the reads that come before it; an object that does verify must not be torn and must fit its limits |
+| 1 | `load-precompiled` | A stub until Task 12 part B: the rest as an envelope whose identity and build identity are spliced to the engine's own, its module hash fixed up and re-sealed with the fixed key, then loaded on a counting, non-executing code memory |
+| 2 | `decode-payload` | `decodePayload()` as a payload alone, then `checkStructure()` of what decodes, against a fixed validated module (the first of `Modules`) |
+
+The seeds are not committed. `tests/fuzz/make-object-corpus.py` writes them into `out/corpus/object/`: the sealed
+objects (mode 0) and bare payloads (mode 2) of three sample modules, compiled for x86-64 System V in
+Deterministic mode, until Task 11's runner (`--write-objects`) writes the spec selftest modules' own objects.
+
+```sh
+cmake --build --preset clang-fuzz --target isoline_object_fuzzer isoline-object-seeds
+tests/fuzz/make-object-corpus.py out/clang-fuzz out/corpus/object
+mkdir -p out/fuzz/object
+out/clang-fuzz/tests/fuzz/isoline_object_fuzzer -max_total_time=60 -rss_limit_mb=4096 -max_len=1048576 \
+    -timeout=10 -print_final_stats=1 out/fuzz/object tests/fuzz/regressions/object out/corpus/object
+```
+
+The CTest `object-fuzzer-smoke` (label `fuzz`, `clang-fuzz` preset) is that run, and must exit 0. In every other
+preset `isoline_object_fuzzer.replay` replays `tests/fuzz/regressions/object/`, which is empty until a finding
+lands there; a finding is committed there and becomes a unit test in the file of the task that owns the code.
+
 ## Building
 
 The fuzz targets fuzz only in the two fuzz presets, which build with Clang:
@@ -122,6 +151,7 @@ reads the others.
 |---|---|
 | `out/fuzz/<target>/` | The run's corpus, which grows as it finds coverage; keep it between runs to resume |
 | `out/fuzz/seeds/<target>/` | Generated seeds |
+| `out/corpus/object/` | The object target's seeds (`tests/fuzz/make-object-corpus.py`) |
 | `out/fuzz/<target>-findings/` | `-artifact_prefix`: where libFuzzer writes `crash-`, `timeout-`, `oom-` and `slow-unit-` files |
 
 ## A smoke run
