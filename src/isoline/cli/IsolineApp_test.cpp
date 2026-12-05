@@ -23,7 +23,7 @@
 #include <isoline/cli/VerbArguments.hpp>
 #include <isoline/cli/Verbs.hpp>
 #include <isoline/cli/testing/MemoryFiles.hpp>
-#include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/cli/testing/ToolEnvironmentFixture.hpp>
 #include <isoline/text/TextLimits.hpp>
 
 using isoline::cli::ExitCode;
@@ -60,18 +60,20 @@ struct Tool
     std::ostringstream output;
     std::ostringstream diagnostics;
     ToolRuntime runtime;
-    isoline::execution::HostCpuFeatureProbe cpuProbe;
+    isoline::cli::testing::ToolEnvironmentFixture tool {};
 
     /// Runs `isoline` with @p arguments.
     /// @return Its exit code.
     [[nodiscard]] ExitCode run(std::vector<char const*> arguments, std::span<VerbRow const> verbs = Verbs)
     {
         arguments.insert(arguments.begin(), "isoline");
-        auto app = IsolineApp {
-            environment, files,    IsolineApp::Streams { .output = output, .diagnostics = diagnostics },
-            runtime,     cpuProbe, TextLimits {},
-            verbs
-        };
+        auto app = IsolineApp { environment,
+                                files,
+                                IsolineApp::Streams { .output = output, .diagnostics = diagnostics },
+                                runtime,
+                                tool.environment,
+                                TextLimits {},
+                                verbs };
         return static_cast<ExitCode>(app.run(static_cast<int>(arguments.size()), arguments.data()));
     }
 };

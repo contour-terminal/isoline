@@ -7,19 +7,28 @@
 #include <core/platform/Clock.hpp>
 #include <core/platform/NativeFileSystem.hpp>
 
+#include <filesystem>
 #include <iostream>
+#include <optional>
+#include <system_error>
 
 #include <isoline/cli/Entry.hpp>
+#include <isoline/cli/FaultHandlerProvider.hpp>
 #include <isoline/cli/FileAccess.hpp>
 #include <isoline/cli/Host.hpp>
 #include <isoline/cli/IsolineApp.hpp>
+#include <isoline/cli/ToolEnvironment.hpp>
 #include <isoline/cli/ToolRuntime.hpp>
+#include <isoline/cli/UserDirectories.hpp>
 #include <isoline/cli/Verbs.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/FaultHandler.hpp>
+#include <isoline/execution/PageSizeProbe.hpp>
+#include <isoline/platform/FaultInterception.hpp>
 #include <isoline/text/TextLimits.hpp>
 
-// The isoline tool's composition root: the process's environment, executors, file systems and standard
-// streams.
+// The isoline tool's composition root: the process's environment, executors, file systems, standard
+// streams, and the collaborators every verb reaches the host through (ToolEnvironment).
 // The platform's entry point (EntryPosix.cpp, EntryWindows.cpp) hands it the command line in UTF-8.
 namespace isoline::cli
 {
@@ -37,6 +46,20 @@ namespace
         return static_cast<int>(ExitCode::ToolFailure);
     }
     // uncovered-end(no-native-file-system)
+
+    /// The process's working directory, read without throwing: a removed one is no reason for any command to
+    /// fail, only for a relative `--cache-dir` to be refused.
+    /// @return The directory; none if it cannot be read.
+    std::optional<std::filesystem::path> workingDirectoryOf()
+    {
+        auto error = std::error_code {};
+        auto directory = std::filesystem::current_path(error);
+        if (error)
+            // uncovered-begin(working-directory-gone)
+            return std::nullopt;
+        // uncovered-end(working-directory-gone)
+        return directory;
+    }
 } // namespace
 
 int runTool(int argc, char const* argv[])
@@ -58,10 +81,23 @@ int runTool(int argc, char const* argv[])
         .outputDevice = core::log::isStdOutTerminal() ? OutputDevice::Terminal : OutputDevice::Other,
     };
     auto const cpuProbe = execution::HostCpuFeatureProbe {};
+    auto const pageSizeProbe = execution::HostPageSizeProbe {};
+    // Installs nothing until a verb asks for the handler: `compile` and `disassemble` leave the process's
+    // signal dispositions alone.
+    auto faultHandlers =
+        FaultHandlerProvider { execution::FaultHandlerConfig {}, platform::systemFaultInterception() };
+    auto tool = ToolEnvironment { .fileSystem = **descriptors,
+                                  .random = core::systemRandom(),
+                                  .clock = clock,
+                                  .cpuProbe = cpuProbe,
+                                  .pageSizeProbe = pageSizeProbe,
+                                  .faultHandlers = faultHandlers,
+                                  .directories = userDirectories(environment),
+                                  .workingDirectory = workingDirectoryOf() };
     auto files = SystemFileAccess { fileSystem, **descriptors, streams, defaultNewFileMode() };
     auto app = IsolineApp {
-        environment, files,    IsolineApp::Streams { .output = std::cout, .diagnostics = std::cerr },
-        runtime,     cpuProbe, isoline::text::TextLimits {},
+        environment, files, IsolineApp::Streams { .output = std::cout, .diagnostics = std::cerr },
+        runtime,     tool,  isoline::text::TextLimits {},
         Verbs
     };
     return app.run(argc, argv);

@@ -222,7 +222,8 @@ namespace
         auto const bytes = moduleOf(std::move(*read), context, input);
         if (!bytes)
             co_return std::unexpected { bytes.error() };
-        auto const config = engineConfigFrom(arguments, context.features, context.limits, context.cpuProbe);
+        auto const config =
+            engineConfigFrom(arguments, context.features, context.limits, context.environment.cpuProbe);
         // The engine's limit, before anything decodes it: a binary read as possible text may be larger.
         if (bytes->size() > config.load.maxModuleBytes)
             co_return std::unexpected { loadFailure(

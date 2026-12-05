@@ -69,16 +69,38 @@ class DecoratedFileSystem final: public core::fs::IDescriptorFileSystem
     [[nodiscard]] core::async::Task<core::fs::FsResult<core::fs::Relation>> relation(
         core::fs::IDescriptor const& first, core::fs::IDescriptor const& second) override
     {
-        return _inner.relation(first, second);
+        if (relationFailure)
+            return refusedRelation(*relationFailure);
+        return _inner.relation(*undecorated(first), *undecorated(second));
     }
 
     std::size_t reads = 0; ///< How many reads any descriptor opened through it was asked for.
     /// What the next openHostFile answers without reaching the inner file system; empty for nothing.
     std::optional<core::fs::FsErrorCode> hostOpenFailure;
+    /// What every relation() answers instead of the inner file system's, while set: a file system that
+    /// cannot tell how two directories relate.
+    std::optional<core::fs::FsErrorCode> relationFailure;
     /// What runs before each read, where a case changes the file under it; empty for nothing.
     std::function<core::async::Task<void>()> beforeRead;
 
   private:
+    /// @param code What the answer is.
+    /// @return A relation() that fails with @p code.
+    [[nodiscard]] static core::async::Task<core::fs::FsResult<core::fs::Relation>> refusedRelation(
+        core::fs::FsErrorCode code)
+    {
+        co_return std::unexpected { core::fs::FsError { .code = code, .systemCode = 0, .context = {} } };
+    }
+
+    /// @param descriptor A descriptor this file system opened, or one of the inner file system's.
+    /// @return The inner file system's own descriptor: the inner one answers CrossDevice for a decorated one.
+    [[nodiscard]] static core::fs::IDescriptor const* undecorated(
+        core::fs::IDescriptor const& descriptor) noexcept
+    {
+        auto const* const decorated = dynamic_cast<isoline::testing::FailingDescriptor const*>(&descriptor);
+        return decorated != nullptr ? decorated->inner() : &descriptor;
+    }
+
     core::fs::IDescriptorFileSystem& _inner;                     ///< Where every call goes.
     std::shared_ptr<isoline::testing::DescriptorFaults> _faults; ///< What every root injects.
 };

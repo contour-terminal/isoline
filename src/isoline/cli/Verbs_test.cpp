@@ -21,7 +21,7 @@
 #include <isoline/cli/VerbArguments.hpp>
 #include <isoline/cli/Verbs.hpp>
 #include <isoline/cli/testing/MemoryFiles.hpp>
-#include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/cli/testing/ToolEnvironmentFixture.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -44,7 +44,6 @@ using isoline::cli::VerbArguments;
 using isoline::cli::VerbContext;
 using isoline::cli::VerbOption;
 using isoline::cli::testing::MemoryFiles;
-using isoline::execution::HostCpuFeatureProbe;
 using isoline::text::compileText;
 using isoline::text::CoreForms;
 using isoline::text::TextLimits;
@@ -66,7 +65,7 @@ struct Harness
     MemoryFiles files;
     std::ostringstream printed;
     std::ostringstream diagnostics;
-    HostCpuFeatureProbe cpuProbe;
+    isoline::cli::testing::ToolEnvironmentFixture tool {};
     FeatureChoice features = FeatureChoice::All;
     TextLimits limits {};
 
@@ -76,7 +75,7 @@ struct Harness
         return VerbContext { .files = files,
                              .output = printed,
                              .diagnostics = diagnostics,
-                             .cpuProbe = cpuProbe,
+                             .environment = tool.environment,
                              .features = features,
                              .limits = limits };
     }

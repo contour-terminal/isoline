@@ -71,6 +71,9 @@ struct VerbOptionRow
     std::span<std::string_view const> choices; ///< The values it accepts; empty for any.
     std::string_view choiceName; ///< What a value is called where one outside @c choices is refused.
     std::string_view help;       ///< Its line in the usage text.
+    /// For a value that spells a number: the least it accepts (0 accepts every number); a verb that parses
+    /// the number refuses a smaller one.
+    std::uint64_t minimum = 0;
 };
 
 /// Every option a verb may take. Adding one is adding a row, and naming it in the verbs that take it.
@@ -167,7 +170,9 @@ inline constexpr auto VerbOptions = std::to_array<VerbOptionRow>({
       .defaultValue = "268435456",
       .choices = {},
       .choiceName = {},
-      .help = "The most bytes the cache holds: 268435456 (256 MiB) by default." },
+      .help = "The most bytes the cache holds: 268435456 (256 MiB) by default; at least 1, --no-cache "
+              "turns the cache off.",
+      .minimum = 1 },
 });
 
 static_assert(meta::firstMisplacedRow<LastVerbOption>(VerbOptions, &VerbOptionRow::option)

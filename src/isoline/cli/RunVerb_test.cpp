@@ -18,7 +18,7 @@
 #include <isoline/cli/VerbArguments.hpp>
 #include <isoline/cli/Verbs.hpp>
 #include <isoline/cli/testing/MemoryFiles.hpp>
-#include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/cli/testing/ToolEnvironmentFixture.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/text/TextLimits.hpp>
@@ -32,7 +32,6 @@ using isoline::cli::VerbArguments;
 using isoline::cli::VerbContext;
 using isoline::cli::VerbOption;
 using isoline::cli::testing::MemoryFiles;
-using isoline::execution::HostCpuFeatureProbe;
 using isoline::text::TextLimits;
 
 namespace
@@ -67,7 +66,7 @@ struct Harness
     MemoryFiles files;
     std::ostringstream output;
     std::ostringstream diagnostics;
-    HostCpuFeatureProbe cpuProbe;
+    isoline::cli::testing::ToolEnvironmentFixture tool {};
     TextLimits limits {};
 
     /// Runs `isoline run @p input`, `--engine @p engine` where it is not empty, `--invoke @p invoke`
@@ -87,7 +86,7 @@ struct Harness
         auto const context = VerbContext { .files = files,
                                            .output = output,
                                            .diagnostics = diagnostics,
-                                           .cpuProbe = cpuProbe,
+                                           .environment = tool.environment,
                                            .features = FeatureChoice::All,
                                            .limits = limits };
         return core::async::syncRun(runVerb(context, std::move(arguments)));

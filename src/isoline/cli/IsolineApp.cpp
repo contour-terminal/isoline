@@ -23,7 +23,6 @@
 #include <isoline/cli/ToolRuntime.hpp>
 #include <isoline/cli/VerbArguments.hpp>
 #include <isoline/cli/Verbs.hpp>
-#include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/text/TextLimits.hpp>
 
 namespace isoline::cli
@@ -77,7 +76,7 @@ IsolineApp::IsolineApp(::core::Environment const& environment,
                        IFileAccess& files,
                        Streams streams,
                        ToolRuntime& runtime,
-                       execution::ICpuFeatureProbe const& cpuProbe,
+                       ToolEnvironment& tool,
                        text::TextLimits limits,
                        std::span<VerbRow const> verbs):
     App { environment, std::string { AppName }, "Isoline", versionText(), "Apache-2.0" },
@@ -85,7 +84,7 @@ IsolineApp::IsolineApp(::core::Environment const& environment,
     _output { streams.output },
     _diagnostics { streams.diagnostics },
     _runtime { runtime },
-    _cpuProbe { cpuProbe },
+    _tool { tool },
     _limits { limits },
     _verbs { verbs }
 {
@@ -176,7 +175,7 @@ int IsolineApp::runVerb(VerbRow const& verb, std::span<std::string_view const> t
     auto const context = VerbContext { .files = _files,
                                        .output = _output,
                                        .diagnostics = _diagnostics,
-                                       .cpuProbe = _cpuProbe,
+                                       .environment = _tool,
                                        .features = featureChoiceNamed(arguments->value(VerbOption::Features)),
                                        .limits = _limits };
     return static_cast<int>(_runtime.run(verb.run(context, std::move(*arguments))));
