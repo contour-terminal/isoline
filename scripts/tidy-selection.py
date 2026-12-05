@@ -19,6 +19,7 @@ Usage: python3 -I scripts/tidy-selection.py --compile-commands <build>/compile_c
 import argparse
 import json
 import pathlib
+import posixpath
 import re
 import sys
 
@@ -61,6 +62,11 @@ def affected(changed, graph):
     return seen
 
 
+def slashes(path):
+    """@p path with forward slashes, as compile_commands.json spells it on every platform but Windows."""
+    return path.replace("\\", "/")
+
+
 def selection(changed, files, entries, sourceDir):
     """`ALL`, or the sorted objects of @p entries (compile_commands.json's) whose source @p changed affects."""
     if any(rule.search(path) for path in changed for rule in ALL_TRIGGERS):
@@ -68,18 +74,22 @@ def selection(changed, files, entries, sourceDir):
     touched = affected({path for path in changed if path in files}, includeGraph(files))
     objects = set()
     for entry in entries:
-        source = pathlib.Path(entry["directory"], entry["file"]).resolve()
-        try:
-            relative = source.relative_to(sourceDir).as_posix()
-        except ValueError:
+        # Lexically, in forward slashes: the entries are the build's own, absolute and normalized but for
+        # `..`, and resolving them against this file system would make them another platform's paths.
+        file = slashes(entry["file"])
+        if not (file.startswith("/") or re.match(r"^[A-Za-z]:/", file)):
+            file = posixpath.join(slashes(entry["directory"]), file)
+        source = posixpath.normpath(file)
+        prefix = slashes(str(sourceDir)).rstrip("/") + "/"
+        if not source.startswith(prefix):
             continue
+        relative = source[len(prefix):]
         if relative in touched and "output" in entry:
             # Ninja names its outputs relative to the build tree, the entry's directory; CMake writes some
             # versions' `output` absolute.
-            output = pathlib.PurePosixPath(entry["output"])
-            if output.is_absolute():
-                output = output.relative_to(entry["directory"])
-            objects.add(output.as_posix())
+            output = slashes(entry["output"])
+            directory = slashes(entry["directory"]).rstrip("/") + "/"
+            objects.add(output[len(directory):] if output.startswith(directory) else output)
     return sorted(objects)
 
 

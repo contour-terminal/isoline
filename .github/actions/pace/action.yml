@@ -128,17 +128,30 @@ runs:
         New-Item -ItemType Directory -Force -Path $env:PACE_STORE_DIR | Out-Null
         $store = Join-Path $env:PACE_STORE_DIR "$env:STORE.cow"
         function Start-PaceKv {
-          # Start-Process outlives the step, as a `&` job of the step's shell does not on Windows.
-          $process = Start-Process -FilePath (Join-Path $env:PACE_BIN 'pace-kv.exe') -PassThru -NoNewWindow `
-            -RedirectStandardOutput "$env:RUNNER_TEMP\pace-kv.log" -RedirectStandardError "$env:RUNNER_TEMP\pace-kv.err" `
-            -ArgumentList '--bind=127.0.0.1', '--port=6674', "--storage=$store", '--storage-shards=1', "--storage-max-disk=$env:MAX_DISK", '--log-level=warn'
-          Set-Content -Path "$env:RUNNER_TEMP\pace-kv.pid" -Value $process.Id
+          # Created by WMI, so that pace-kv belongs to neither the step's console nor its process tree: one
+          # Start-Process -NoNewWindow starts shares the step's console and ends with it (measured, run
+          # 47449081872: the daemon answered at the step's end and nothing answered at the configure's).
+          # cmd.exe holds the redirection; pace-kv is its child.
+          $exe = Join-Path $env:PACE_BIN 'pace-kv.exe'
+          $line = "cmd.exe /d /s /c `"`"$exe`" --bind=127.0.0.1 --port=6674 `"--storage=$store`" --storage-shards=1 " +
+                  "--storage-max-disk=$env:MAX_DISK --log-level=warn > `"$env:RUNNER_TEMP\pace-kv.log`" 2>&1`""
+          $created = Invoke-CimMethod -ClassName Win32_Process -MethodName Create `
+            -Arguments @{ CommandLine = $line; CurrentDirectory = $env:RUNNER_TEMP }
+          if ($created.ReturnValue -ne 0) { "Win32_Process.Create answered $($created.ReturnValue)"; return $false }
+          $id = $null
           foreach ($attempt in 1..50) {
-            if ($process.HasExited) { return $false }
+            $child = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($created.ProcessId) AND Name='pace-kv.exe'"
+            if ($child) { $id = $child.ProcessId; break }
+            Start-Sleep -Milliseconds 100
+          }
+          if (-not $id) { return $false }
+          Set-Content -Path "$env:RUNNER_TEMP\pace-kv.pid" -Value $id
+          foreach ($attempt in 1..50) {
+            if (-not (Get-Process -Id $id -ErrorAction SilentlyContinue)) { return $false }
             try {
               [Net.Sockets.TcpClient]::new('127.0.0.1', 6674).Dispose()
               Start-Sleep -Milliseconds 500
-              return (-not $process.HasExited)
+              return [bool](Get-Process -Id $id -ErrorAction SilentlyContinue)
             } catch { }
             Start-Sleep -Milliseconds 200
           }
@@ -147,14 +160,28 @@ runs:
         if (Test-Path $store) { "store ${env:STORE}: restored" } else { "store ${env:STORE}: none restored, starting empty" }
         if (-not (Start-PaceKv)) {
           "::warning::pace-kv did not start on the restored store ${env:STORE}; starting empty"
-          Get-Content "$env:RUNNER_TEMP\pace-kv.err" -ErrorAction SilentlyContinue
-          Stop-Process -Id (Get-Content "$env:RUNNER_TEMP\pace-kv.pid") -ErrorAction SilentlyContinue
+          Get-Content "$env:RUNNER_TEMP\pace-kv.log" -ErrorAction SilentlyContinue
+          Stop-Process -Id (Get-Content "$env:RUNNER_TEMP\pace-kv.pid" -ErrorAction SilentlyContinue) -ErrorAction SilentlyContinue
           Remove-Item -Force $store -ErrorAction SilentlyContinue
           if (-not (Start-PaceKv)) {
             "::warning::pace-kv did not start: the build compiles uncached"
             "PACE_ADDR=" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           }
         }
+    - name: Check that pace-kv outlived its step
+      # A step of its own: a daemon tied to the starting step's console or process tree ends with that step,
+      # and the configure's probe would then find no cache and fall back without saying why.
+      if: inputs.step == 'start' && inputs.store != '' && env.PACE_ADDR != ''
+      shell: pwsh
+      run: |
+        $id = [int](Get-Content (Join-Path $env:RUNNER_TEMP 'pace-kv.pid'))
+        $alive = [bool](Get-Process -Id $id -ErrorAction SilentlyContinue)
+        $answers = $false
+        try { [Net.Sockets.TcpClient]::new('127.0.0.1', 6674).Dispose(); $answers = $true } catch { }
+        if ($alive -and $answers) { "pace-kv $id answers at 127.0.0.1:6674"; exit 0 }
+        "::warning::pace-kv $id did not outlive its step (running: $alive, answering: $answers): the build compiles uncached"
+        Get-Content (Join-Path $env:RUNNER_TEMP 'pace-kv.log') -ErrorAction SilentlyContinue
+        "PACE_ADDR=" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
     - name: Report the cache's statistics
       if: inputs.step == 'finish' && inputs.store != '' && env.PACE_BIN != ''
       shell: bash

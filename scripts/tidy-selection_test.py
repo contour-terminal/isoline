@@ -34,6 +34,11 @@ ENTRIES = [
     {"directory": "/src/out", "file": "/src/tests/a/UserTest.cpp", "output": "/src/out/tests/a/UserTest.cpp.o"},
     {"directory": "/src/out", "file": "/src/out/_deps/catch2/catch.cpp", "output": "_deps/catch.cpp.o"},
 ]
+WINDOWS_SOURCE = "D:\\a\\isoline"
+WINDOWS_ENTRIES = [
+    {"directory": "D:/a/isoline/out", "file": "D:\\a\\isoline\\src\\isoline\\b\\Other.cpp",
+     "output": "src\\isoline\\b\\Other.cpp.obj"},
+]
 
 
 class TidySelectionTest(unittest.TestCase):
@@ -52,6 +57,10 @@ class TidySelectionTest(unittest.TestCase):
         for path in (".clang-tidy", "CMakePresets.json", "cmake/IsolinePedantic.cmake"):
             with self.subTest(path=path):
                 self.assertEqual(tidySelection.selection({path}, FILES, ENTRIES, SOURCE), "ALL")
+
+    def test_windowsPathsSelectAsPosixOnes(self):
+        self.assertEqual(tidySelection.selection({"src/isoline/b/Other.cpp"}, FILES, WINDOWS_ENTRIES, WINDOWS_SOURCE),
+                         ["src/isoline/b/Other.cpp.obj"])
 
     def test_aSystemIncludeOfTheSameTailIsNotAFirstPartyFile(self):
         graph = tidySelection.includeGraph(FILES)
