@@ -1080,6 +1080,56 @@ if(isolineHostRunsCompiledCode AND NOT CMAKE_CROSSCOMPILING)
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/cli/ExpectRelativeCache.cmake")
     set_tests_properties(cli-run-relative-cache-dir PROPERTIES LABELS unit)
 endif()
+# Spec section 14's cache invariants, end to end in real processes (cli/cache_invariants.py): each case runs
+# the real tool in a home of its own. The guests are compiled by `isoline compile` at build time. The cache
+# is the compiled engine's, so only where the host runs compiled code; the cases that need mode bits or FIFOs
+# skip themselves (exit 77) on Windows and as root.
+if(isolineHostRunsCompiledCode AND Python3_Interpreter_FOUND)
+    set(isolineCacheGuests "")
+    foreach(isolineCacheGuest IN ITEMS add start)
+        set(isolineCacheGuestOutput "${CMAKE_CURRENT_BINARY_DIR}/cli-cache/${isolineCacheGuest}.wasm")
+        add_custom_command(OUTPUT "${isolineCacheGuestOutput}"
+                           COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/cli-cache"
+                           COMMAND isoline compile "${CMAKE_CURRENT_SOURCE_DIR}/cli/${isolineCacheGuest}.wat"
+                                   -o "${isolineCacheGuestOutput}"
+                           DEPENDS isoline "${CMAKE_CURRENT_SOURCE_DIR}/cli/${isolineCacheGuest}.wat"
+                           COMMENT "isoline compile ${isolineCacheGuest}.wat" VERBATIM)
+        list(APPEND isolineCacheGuests "${isolineCacheGuestOutput}")
+    endforeach()
+    add_custom_target(isoline_cache_guests ALL DEPENDS ${isolineCacheGuests})
+    add_test(NAME cache.helpers
+             COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/cli/cache_invariants_test.py")
+    set_tests_properties(cache.helpers PROPERTIES LABELS "cli;cache" TIMEOUT 60)
+    # The script is the one list of cases: configure asks it, and re-runs when it changes.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cli/cache_invariants.py")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/cli/cache_invariants.py"
+                            --list-cases
+                    OUTPUT_VARIABLE isolineCacheCaseNames RESULT_VARIABLE isolineCacheCasesStatus)
+    if(NOT isolineCacheCasesStatus EQUAL 0)
+        message(FATAL_ERROR "cache_invariants.py --list-cases failed (${isolineCacheCasesStatus})")
+    endif()
+    string(REGEX REPLACE "\n+$" "" isolineCacheCaseNames "${isolineCacheCaseNames}")
+    string(REPLACE "\n" ";" isolineCacheCases "${isolineCacheCaseNames}")
+    # A Windows tool under an emulator on a host that is not Windows is given Windows-spelled paths (Z:\...).
+    set(isolineCacheWindowsPaths "")
+    if(WIN32 AND NOT CMAKE_HOST_WIN32)
+        set(isolineCacheWindowsPaths "--windows-paths")
+    endif()
+    foreach(isolineCacheCase IN LISTS isolineCacheCases)
+        add_test(NAME cache.${isolineCacheCase}
+                 COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/cli/cache_invariants.py"
+                         "--isoline" "$<TARGET_FILE:isoline>"
+                         "--emulator" "$<JOIN:$<TARGET_PROPERTY:isoline,CROSSCOMPILING_EMULATOR>,|>"
+                         ${isolineCacheWindowsPaths}
+                         "--add" "${CMAKE_CURRENT_BINARY_DIR}/cli-cache/add.wasm"
+                         "--start" "${CMAKE_CURRENT_BINARY_DIR}/cli-cache/start.wasm"
+                         "--scratch" "${CMAKE_CURRENT_BINARY_DIR}/cli-cache/${isolineCacheCase}"
+                         ${isolineCacheCase})
+        # TIMEOUT: each case is one CTest; a process is bounded by 60 s inside the script, and eviction runs twenty.
+        set_tests_properties(cache.${isolineCacheCase} PROPERTIES LABELS "cli;cache" TIMEOUT 600
+                             SKIP_RETURN_CODE 77)
+    endforeach()
+endif()
 add_test(NAME cli-usage COMMAND isoline)
 set_tests_properties(cli-usage PROPERTIES LABELS unit
                      PASS_REGULAR_EXPRESSION "isoline: no verb given.*compile.*disassemble")
