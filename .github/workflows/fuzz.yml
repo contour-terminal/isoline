@@ -56,7 +56,7 @@ on:
         type: number
         default: 4
       runs:
-        description: "The runs to fuzz, by name (differential, differential-production, differential-guard, differential-guard-production, compile, load, text, disassembler), separated by commas; all for every run"
+        description: "The runs to fuzz, by name (differential, differential-production, differential-guard, differential-guard-production, compile, load, text, disassembler, object), separated by commas; all for every run"
         type: string
         default: differential
       rss-mb:
@@ -103,6 +103,10 @@ jobs:
       - name: Test the tools
         # The seven fuzz tools under libFuzzer: -h, an unknown option, and Ctrl+C (tests/fuzz/FuzzToolProcess_test.cpp).
         run: ctest --test-dir out/clang-fuzz-asan -R '^isoline_fuzz_tools_test$' --output-on-failure
+      - name: Smoke the object fuzzer
+        # object-fuzzer-{seeds,work,smoke} (label fuzz): the object loader's target for a minute from its seeds
+        # and committed findings, which ends with exit status 0 (tests/fuzz/ObjectFuzzers.cmake).
+        run: ctest --test-dir out/clang-fuzz-asan -L '^fuzz$' --output-on-failure --no-tests=error
       - name: Seed
         # Each target's generated seeds within its -max_len (the table below), and the spec suite's binaries for
         # the load target, each under its digest.
@@ -114,6 +118,8 @@ jobs:
             cp "$module" "out/fuzz/seeds/load/spec-$(sha256sum < "$module" | cut -c1-16).wasm"
           done
           mkdir -p out/fuzz/seeds/differential out/fuzz/seeds/compile out/fuzz/seeds/disassembler
+          # The object target's seeds: the seed writer's and the spec suite's objects (mode 0 and mode 1).
+          tests/fuzz/make-object-corpus.py out/clang-fuzz-asan out/fuzz/seeds/object
       - name: Fuzz
         # From the committed inputs (tests/fuzz/regressions/<target>) and the generated seeds, every process of
         # every run on the runner's cores, one process per core at a time: a process waits for a core, so that
@@ -158,6 +164,7 @@ jobs:
             "load|isoline_load_fuzzer|load|262144|||clang-fuzz-asan|"
             "text|isoline_text_fuzzer|text|262144|||clang-fuzz-asan|"
             "disassembler|isoline_disassembler_fuzzer|disassembler|4096|||clang-fuzz-asan|"
+            "object|isoline_object_fuzzer|object|1048576|||clang-fuzz-asan|"
           )
           # What the runner holds: no more processes at once than cores, each of which may reach RSS_MB, with
           # a gigabyte left for the rest; and every wave of processes within the job's limit, with ten minutes
