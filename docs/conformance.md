@@ -513,6 +513,15 @@ except two, which no stripping keeps meaningful: `wasm3 core/type-equivalence` (
 references and recursive types throughout) and `compact-imports core/compact-import-section/imports-compact`
 (a compact import group's items are named by position, so dropping its tags renumbers every later import).
 
+### Through objects
+
+The compiled engine's code also runs through the ahead-of-time cache's object format (`spec.compiled-object.*`
+and, on guard pages, `spec.compiled-object-guard.*`, label `object`): each module is precompiled, sealed into
+an object under a fixed test key, then verified, or accepted from the trusted channel, and loaded back from
+the object's bytes, with the same skips and the same assertions as a fresh compile. The object format is
+version 1 (`cache::ObjectFormatVersion`; [cache.md](cache.md)): a change to the format bumps it, an object of
+another version is a miss, and nothing is migrated.
+
 ## The GC cut
 
 Isoline has typed function references but no garbage collection. The language it accepts is exactly

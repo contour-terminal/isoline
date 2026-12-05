@@ -316,6 +316,11 @@ commands; a trap exits with 3 until then:
 | 125 | the per-user key cannot be opened or is exposed |
 | 126 | the module compiles to an object larger than an object may be |
 
+`aot` and `run`'s options, their exit statuses and where the key and the cache live are in
+[docs/cli.md](docs/cli.md); what an object is, what an attacker who can write one cannot do, and what the cache
+costs and saves are in [docs/cache.md](docs/cache.md). The cache is also the API: `Engine::precompile()` and
+`Engine::loadPrecompiled()` ([docs/embedding.md](docs/embedding.md#precompiled-code-and-the-cache)).
+
 ### Inspecting the generated code
 
 What the compiled engine emits for each function can be read as a code map, as hex and as disassembled

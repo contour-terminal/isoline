@@ -1,0 +1,407 @@
+# The ahead-of-time cache
+
+Isoline's compiled engine can keep the code it compiles. `isoline aot` writes it into an *object*, and `isoline
+run` keeps it in a per-user cache, so that the next load of the same module takes the code from a file instead
+of compiling it again. This page is the contract of that mechanism: what an object is made of, what an
+attacker who can write one can and cannot do, how the key that vouches for it is kept, how a load decides to
+trust it, and what the cache costs and saves. [cli.md](cli.md) is the tool's side; [embedding.md](embedding.md)
+is the API's. (The compiler cache that speeds up *building* Isoline is a different thing, in
+[compile-cache.md](compile-cache.md).)
+
+Everything here is binding on an embedder that wants the same guarantees, and tables that code also reads are
+generated from that code: the lint `cache-doc-current` (label `lint`) regenerates each table marked
+`generated:` from the rows the code holds and fails on any difference, so a row added to the code is a lint
+failure until this page says it.
+
+## Contents
+
+- [Threat model](#threat-model)
+- [Key custody](#key-custody)
+- [The object](#the-object)
+- [The payload](#the-payload)
+- [What a load re-checks](#what-a-load-re-checks)
+- [The build identity](#the-build-identity)
+- [The cache key](#the-cache-key)
+- [The cache directory](#the-cache-directory)
+- [Engine-free, and the hand-off contract](#engine-free-and-the-hand-off-contract)
+- [Measured](#measured)
+
+## Threat model
+
+Compiled code is native code: whatever the cache returns is executed. The cache is therefore a trust boundary
+and is built as one. The rules it keeps (specification section 14, rules 0 to 10) reduce to three claims:
+
+1. **Nothing a writer of the cache can store runs unless the key holder sealed it.** Every object is
+   authenticated by an HMAC-SHA256 under a per-user key; a file that does not verify is a miss, never code.
+2. **Nothing a compiler reports is trusted for what the object claims to be.** The key holder computes the
+   engine identity, the module hash and the cache key from its own inputs; the compiler returns code and
+   nothing else.
+3. **Nothing of variable length is decoded before the MAC verifies.** What a reader looks at before then is a
+   handful of fixed-offset reads.
+
+Two adversaries are in scope.
+
+**Adversary (a): a writer of the cache directory or of an `.isoline` file who cannot read the key.** Examples:
+a sandboxed application with access to the cache directory but not to the key directory (a Flatpak with
+`xdg-cache` but not `xdg-config`), a guest handed a directory grant, a shared `--cache-dir`, a synced or
+NFS-mounted home. *Defeated:* tampering, truncation, swapping one entry for another (the cache key lies inside
+the authenticated header, so an entry renamed to another key's name does not verify under it), an object made
+with another key (`ForeignKey`), and a planted FIFO, device, directory or symbolic link in place of an entry
+(every file is decided on its open handle, below). **Out of scope:** an unsandboxed process of the same user.
+It can read the key, and so can do anything the user can.
+
+**Adversary (b): a compromised compiler.** The damage depends on who holds the key.
+
+- *In a split embedder*, where the process that compiles never holds the key (Contour: a compile helper
+  returns code to the main process, which seals from its own bytes and identity): a compromised helper can
+  poison exactly one entry, the one for that module, that build and that identity. It persists for every
+  later load of that module until it is evicted or the build changes, and it runs only in that module's
+  sandboxed helper. This is the residual risk of rules 1, 2 and 7 of the specification.
+- *In the command-line tool*, which is one process holding the key in memory before it compiles: a compromised
+  compiler owns the user's whole cache and can mint any `.isoline` the user will later run. Rule 8 limits the
+  tool's guarantee accordingly: it authenticates objects against *other writers*, not against the compiler
+  that runs inside the process that signs them. The tool compiles one module per process, before any guest
+  code runs, so a guest cannot reach the compiler.
+
+Replaying an older valid entry for the same key is harmless: the same key means the same module, build,
+configuration and key holder, and code generation is deterministic.
+
+Not claimed: confidentiality (an object holds the module's bytes and its code), protection of a key that
+another process of the same user can read, or protection against a compiler bug that makes wrong code from
+right input (that is the conformance suite's business, which also runs through objects).
+
+## Key custody
+
+The tool's key is `cache.key`: 32 raw random bytes drawn from the operating system's random source. Two
+subkeys are derived from it and the raw key is never used directly: the MAC key,
+`HMAC(key, "isoline-object-mac-v1")`, and the key id, the first eight bytes of
+`HMAC(key, "isoline-key-id-v1")`. The MAC is compared in constant time, and the key's bytes are wiped when the
+key goes out of scope.
+
+| OS | Key directory | Cache directory |
+| --- | --- | --- |
+| Linux, FreeBSD | `$XDG_CONFIG_HOME/isoline`, else `~/.config/isoline` | `$XDG_CACHE_HOME/isoline`, else `~/.cache/isoline` |
+| macOS | as Linux | `~/Library/Caches/isoline` (`$XDG_CACHE_HOME/isoline` if set) |
+| Windows | `%LOCALAPPDATA%\isoline\key` | `%LOCALAPPDATA%\isoline\cache` |
+
+On Windows the two are siblings, never one inside the other, and never below the roaming `%APPDATA%`. An unset or empty
+`$XDG_*` variable falls through to the default below home; one set to a relative path is refused rather than
+skipped, as a key below the working directory is no key custody at all. Missing parents (a fresh account without
+`~/.config`) are created owner-only.
+
+- **Creation is race-free.** The key is written to a random-named owner-only temporary file, linked to
+  `cache.key` (an atomic link that never replaces), and the temporary is removed; where another process won,
+  its key is read. The link needs a file system with hard links: on one without (exFAT or FAT homes, some
+  SMB, NFS or FUSE mounts) the key cannot be created, and every run warns and runs uncached until the
+  configuration directory moves. Temporaries `cache.key.*.partial` older than an hour are swept on every load. Only a verb
+  that has something to seal creates a key: `aot` of a module that fails to compile leaves none behind.
+- **Every open is decided on the handle**, never on the name: opened without following links, `stat()` of the
+  open handle, a regular file of exactly 32 bytes, and its access scope, for the key file *and* its
+  directory. A refused key is never repaired, because repairing it would legitimise a key others may already
+  have read. The refusals are rows: wrong size, not a regular file, **exposed** ("readable or writable by
+  others"), **foreign owner** ("owned by another user", e.g. a root-owned key after `sudo isoline aot`) and
+  **access unknown** (the file system cannot say; it fails closed).
+- **Rotation is deleting the key file.** The next use creates a new key. The key id is part of every cache key,
+  so a new key holder never looks up the old entries' names: they are neither refused as `ForeignKey` nor
+  replaced, but orphaned, still counted toward the size limit, until LRU eviction reclaims them. Old `.isoline` files are refused with the message "made
+  with another key" and exit status 126, and must be made again from the `.wasm`.
+- An embedder keeps its own key and passes it to `cache::MacKey::fromBytes()`. The key should live where only
+  the key holder can read it, and the key holder must not hand it to a process that runs a compiler (rule 2).
+
+## The object
+
+One format serves cache entries and standalone `.isoline` files: a fixed envelope, the module's own bytes,
+and the payload the compiler produced. Numbers are little-endian; nothing requires alignment, because the
+loader decodes field by field and copies code into its own pages (it never maps the file as code).
+
+The envelope's fixed fields are `cache::EnvelopeFields`; the table below is generated from it.
+
+<!-- generated:envelope -->
+| Offset | Bytes | Field | Holds |
+| --- | --- | --- | --- |
+| 0 | 8 | magic | a value |
+| 8 | 4 | format version | a value |
+| 12 | 4 | reserved | zero |
+| 16 | 8 | key id | a value |
+| 24 | 32 | cache key | a value |
+| 56 | 1 | source kind | a value |
+| 57 | 3 | reserved | zero |
+| 60 | 4 | ordinal | a value |
+| 64 | 32 | source hash | a value |
+| 96 | 32 | build identity | a value |
+| 128 | 4 | identity length I | a value |
+| 132 | 4 | reserved | zero |
+| 136 | 8 | module length M | a value |
+| 144 | 8 | payload length P | a value |
+<!-- /generated:envelope -->
+
+After the fixed fields come four variable-length parts, whose sizes the fixed fields give:
+
+| Offset | Bytes | Part |
+| --- | --- | --- |
+| 152 | *I* | the encoded engine identity |
+| 152 + *I* | *M* | the module's bytes (a core module; *M* = 0 for a component's embedded core module) |
+| 152 + *I* + *M* | *P* | the payload, opaque to `isoline::cache` |
+| 152 + *I* + *M* + *P* | 32 | HMAC-SHA256 over every byte before it |
+
+The object's size is exactly 184 + *I* + *M* + *P*, and every reserved byte is zero; either failing refuses
+the object.
+
+**The module's bytes are inside the authenticated envelope**, written by the key holder from bytes it holds;
+the compiler returns code only. Sealing and verifying both check, for a core module, that *M* > 0 and that
+`SHA-256(module bytes)` equals the source hash; for an embedded core module, that *M* = 0, and the caller
+supplies the bytes at load (checked against the hash the payload carries).
+
+**Verification order** (`cache::verifyObject()`), which is the order the checks are made in, so that nothing
+of variable length is decoded before the MAC:
+
+1. the size, against the largest an object may have and the least it can;
+2. the magic;
+3. the format version;
+4. the key id (a different one is `ForeignKey`);
+5. the MAC over bytes [0, size - 32), in constant time (`MacMismatch`);
+6. only then: the reserved bytes, the lengths (each within its cap, their sum equal to the size, no
+   overflow), the source kind, the identity (`decodeIdentity`, which refuses a non-canonical one) and the
+   module hash.
+
+**Versioning.** There is no migration and no forward compatibility: any change to the envelope bumps the
+format version (now `1`), the build identity already separates builds, and an object of an unknown version is
+a miss.
+
+## The payload
+
+The payload is a strict section table: a LEB128 section count, then for each section its id (one byte), a
+LEB128 length and that many bytes. Ids ascend; every section of the table below is present exactly once (an
+empty one is allowed); an unknown id, a missing section, a section whose decoder does not consume exactly its
+length, or any byte after the last section refuses the payload. Integers inside are LEB128, every count is
+checked against the bytes that remain *before* anything is reserved (so a lying count cannot make an
+allocation), every enumerator is range-checked, and there is no recursion.
+
+<!-- generated:payload-sections -->
+| Id | Section |
+| --- | --- |
+| 1 | ModuleHash |
+| 2 | Code |
+| 3 | FunctionOffsets |
+| 4 | AdapterOffsets |
+| 5 | Trampoline |
+| 6 | FrameCosts |
+| 7 | HostScratchValues |
+| 8 | FaultSites |
+| 9 | Frames |
+| 10 | UnwindRecords |
+| 11 | UnwindTable |
+| 12 | CallTargets |
+| 13 | AdapterAreaBytes |
+| 14 | DataRanges |
+| 15 | BranchTargets |
+<!-- /generated:payload-sections -->
+
+Each section is one member (or a pair of members) of the compiler's `CompiledCode`, named as the section is;
+`ModuleHash` is the SHA-256 of the core module the code was compiled from. The code is position-independent
+(module-internal branches are relative, jump tables are PC-relative, runtime addresses come through pinned
+context registers, and the Windows unwind table holds offsets from the code's start), so **an object has no
+relocations**: one object loads at any address, and `PrecompiledPlacement.runsAtTwoAddresses`
+runs a table of programs from objects loaded at two different addresses (the spec suite runs through objects
+both ways the engine takes them, verified and over the trusted channel). Adding relocations would be a format-version bump.
+
+The payload does not carry the module's validated form. The loader decodes and validates the module bytes
+again at load (linear and bounded); serializing the validated form is a later version bump, if a measurement
+asks for it (see [Measured](#measured)).
+
+After decoding, the *structure* of the code is checked against itself, the module and the target before any
+byte is sealed executable: function and frame ranges and their agreement, record ranges, fault-site registers
+against the register file, `RUNTIME_FUNCTION` entries sorted and in range with their unwind data inside the
+table, and, on a Windows target, the table ending exactly where the code does (no byte follows it). A payload that decodes but lies about itself is `StructureInvalid`.
+
+## What a load re-checks
+
+`Engine::loadPrecompiled()` refuses, as values and never by crashing, unless all of these hold (rule 5). They
+are checked in this order, cheapest first, and only after the last is the code sealed. A refusal is a
+`LoadError`: a `PrecompiledRefused` (its `PrecompiledRefusal` is named below), or one of the errors a fresh
+`load()` has too (`EngineUnavailable`, `ModuleTooLarge`, the validator's error, `CompileRefused`).
+
+1. the engine is the compiled one (`PrecompiledRefused{NotCompiledEngine}`);
+2. the object's build identity equals this build's (`PrecompiledRefused{WrongBuild}`). The **format version
+   is not checked here**: `verifyObject()` and `acceptFromTrustedChannel()` check it before an object can
+   reach the engine, and `PrecompiledRefusal::WrongFormat` is never the result of a load;
+3. the object's engine identity equals the engine's `identity()` exactly (`PrecompiledRefused{IdentityMismatch}`):
+   features, mode, Spectre clamping, compile limits, guard layout, architecture, operating-system ABI (and so
+   the branch-target and pointer-authentication rows of an arm64 target) and the CPU feature set;
+4. the host and CPU can run it (`EngineUnavailable`, as a fresh load: the engine's CPU features must be a
+   subset of the running CPU's);
+5. the module's bytes: a core-module object brings its own and the caller passes none
+   (`PrecompiledRefused{UnexpectedModuleBytes}`); and they are within the engine's size limit
+   (`ModuleTooLarge`);
+6. the payload decodes (`PrecompiledRefused{PayloadMalformed}`);
+7. the module's hash equals the one the payload carries (`PrecompiledRefused{ModuleBytesMismatch}`): for a
+   core module the envelope's hash, which verification already checked against the bytes, for an embedded
+   core module the hash of the caller's bytes. This comes after the decode, because the hash it compares
+   against is in the payload;
+8. the module validates (the validator's error);
+9. the structure of the code holds (`PrecompiledRefused{StructureInvalid}`);
+10. the artifact caps on the functions' code still hold (`CompileRefused{ArtifactTooLarge}`; they rely on the
+    offsets the structure check has placed);
+11. guard-page code has a fault handler to go with it (`PrecompiledRefused{FaultHandlerMissing}`), the last
+    check, made as the code is about to be sealed. It is a refusal of its own and not an
+    `EngineUnavailable`.
+
+Imports and exports therefore always come from bytes the key holder or the caller holds, never from the
+compiler.
+
+**Before an engine exists.** An `.isoline` names its own identity, and a home directory shared between
+machines makes another machine's object a real input. `api::checkIdentityRunnableHere(identity, hostFacts)`
+refuses, as values, what constructing an engine for that identity would otherwise abort on: an identity of an
+interpreter (`NotCompiledEngine`), another architecture or ABI (`WrongTarget`), features the compiled engine
+does not compile (`UnsupportedFeatures`), a guard layout that is malformed or not a whole number of this
+host's pages (`UnalignedGuard`), and CPU features the host lacks (`MissingCpuFeatures`, naming them). The
+tool calls it before constructing the engine, so a foreign object ends the run with exit status 126 and a
+reason, never a crash. `HostFacts` is read by the embedder from its own probes
+(`execution::ICpuFeatureProbe`, `execution::IPageSizeProbe`).
+
+## The build identity
+
+An object is valid for the build of Isoline that compiled it and no other. The **build identity** is a
+SHA-256, computed at build time over everything the engine is made of: each file of every `isoline_*` target
+in `isoline_core`'s link closure (sources and every header of the targets' header sets, `.def` and `.inc`
+files included), each by its path and content in sorted order; generated files by a `binary:`-prefixed path
+relative to the build tree; core-cpp, as one input, through its manifest of per-file digests; the compiler's
+id and version; the build configuration; and the value of every `ISOLINE_*` option. It does not depend on
+where the tree lies, needs no network, and is reproducible. A tree with uncommitted edits has a new identity
+on every edit, as rule 4 requires.
+
+Two things are deliberately **not** in it: the compiler *flags* and link-time optimization (the compiler's
+output is a function of its input and its tables, not of how the compiler itself was optimized), and the files
+in the rows below. The exclusions are data, `ISOLINE_BUILD_IDENTITY_EXCLUSIONS` in
+`cmake/BuildIdentityExclusions.cmake`; the hashing script and the completeness lint read the same rows, so
+they cannot disagree, and a row that matches no file is itself a lint failure. A file that another target
+owns (the text format, the tool, the C API, the test binaries) needs no row.
+
+<!-- generated:build-identity-exclusions -->
+| Name | Why it is left out | Pattern |
+| --- | --- | --- |
+| tests | a test exercises the engine, and is never linked into it | `_test[.](cpp\|cmake)$` |
+| test-support | test helpers are linked into test binaries alone | `(^\|/)testing/` |
+| build-description | the build's flags are excluded on purpose (I9), and what a CMakeLists.txt lists is hashed through its targets | `(^\|/)CMakeLists[.]txt$` |
+| configure-template | a template is hashed through what it generates, which the identity lists with its target | `[.]in$` |
+| module-interface | a module interface unit re-exports a header set whose files are hashed, and compiles none of the engine's code | `[.]cppm$` |
+| reflection-checks | the reflection checks, built where reflection is native, read the libraries' headers and are linked into nothing | `^src/isoline/meta/reflection/` |
+| configure-probe | a configure-time probe is compiled by try_compile alone, and decides which of the engine's files compile, each hashed where it does | `^src/isoline/interpreter/ThreadedProbe[.]cpp$` |
+| enum-tables | the table of enum-first tables is read by the reflection checks alone | `^src/isoline/meta/EnumTables[.]def$` |
+<!-- /generated:build-identity-exclusions -->
+
+The lint `build-identity-complete` checks that every file under `src/isoline/` is hashed, owned by a target
+outside the engine, or covered by one of those rows, and that every header a hashed file includes is hashed
+too. A header the engine includes that resolves in none of its include directories must be one of the
+toolchain's own, which the compiler settings stand for; these are rows as well:
+
+<!-- generated:build-identity-headers -->
+| Name | Why it is left out | Pattern |
+| --- | --- | --- |
+| standard-library | the C++ standard library's headers, which the standard-library setting names | `^[a-z_]+$` |
+| c-library | the C library's headers, part of the toolchain the compiler settings name | `^(assert\|errno\|fenv\|float\|limits\|math\|signal\|stddef\|stdint\|stdio\|stdlib\|string\|time)[.]h$` |
+| intrinsics | the compiler's intrinsics headers, which the compiler settings name | `^([a-z0-9]*intrin\|arm_[a-z0-9_]+\|cpuid)[.]h$` |
+| posix | the POSIX system's headers, outside every tree the identity hashes | `^(unistd\|fcntl\|pthread\|dlfcn\|spawn\|ucontext\|sys/[a-z_/]+)[.]h$` |
+| linux | the Linux kernel's and C library's own headers, outside every tree the identity hashes | `^(elf\|link\|asm/[a-z_/]+\|linux/[a-z_/]+)[.]h$` |
+| apple | macOS's own headers (Mach, libkern), outside every tree the identity hashes | `^(mach/[a-z_/]+\|libkern/[A-Za-z_]+)[.]h$` |
+| freebsd | FreeBSD's own headers, outside every tree the identity hashes | `^(pthread_np\|machine/[a-z_/]+)[.]h$` |
+| windows | the Windows SDK's headers, outside every tree the identity hashes | `^(windows\|winnt\|io\|process\|memoryapi\|processthreadsapi\|sysinfoapi)[.]h$` |
+<!-- /generated:build-identity-headers -->
+
+## The cache key
+
+```
+key = SHA-256("isoline-cache-key-v1" || key id || source || build identity || encoded engine identity)
+```
+
+`source` is `0x00 || module hash` for a core module, or `0x01 || component hash || ordinal (u32, little-endian)`
+for the core module embedded in a component. The module hash is `cache::hashModule()` of the module's bytes,
+computed by the embedder. The key id is in the key so that two key holders who share a directory never
+collide on a name and never delete each other's entries as foreign. The key names the entry; it is an index,
+not an integrity mechanism (the MAC is).
+
+## The cache directory
+
+The directory lies where the table under [Key custody](#key-custody) says, or where `--cache-dir` names. It
+holds two directories, both created owner-only:
+
+- `objects/<64 lowercase hex digits of the key>.isoline`, the entries;
+- `tmp/<32 hex random digits>.partial`, entries being written.
+
+**Atomicity.** A store writes the entry to a new temporary (created exclusively, owner-only), writes it, sets
+its times from the injected clock, flushes it to the disk, and renames it onto the final name. A reader never
+sees a part of an entry. Two processes that compile the same module both compile and both rename; the last
+rename wins and both entries are identical, because code generation is deterministic. There are **no lock
+files**: a lock needs stale-lock recovery and a per-OS meaning, and a hung process would block the others. On
+file systems without POSIX rename semantics (FAT, exFAT, SMB on Windows), a rename over a file a reader holds
+fails; that is a failed store, which the tool turns into one warning, not into a failed run.
+
+A lookup that refuses an entry removes it by name. Another process may have renamed a good entry onto that
+name between the read and the removal, and the removal then deletes it: the cost is one more compile on the
+next run, never an accepted bad object. The cache directory must also not be, or contain, the key directory
+(`XDG_CACHE_HOME` equal to `XDG_CONFIG_HOME`, or `--cache-dir` naming the key directory), or a grant of the
+cache directory to a sandbox would include the key. The tool refuses such a directory, before the storage
+creates anything in it. It decides on the open handles of both directories, so a link or a `..` changes
+nothing, and where the file system cannot say how they relate it refuses too (it fails closed). `run` then
+warns "running without the cache: ... the cache directory is the key directory" (or "contains the key
+directory") and runs uncached. A cache directory *below* the key directory is allowed. An embedder that opens
+its own `DirectoryCacheStorage` keeps the two apart itself: `cache::Cache` knows no path.
+
+**Reads decide on the handle.** An entry is opened without following links, `stat()`ed on that handle, and
+read only if it is a regular file no larger than the cap, so a planted FIFO, device or directory is a miss and
+never a hang. Every operation goes through the one directory descriptor the cache holds open; no path is
+resolved twice.
+
+**Eviction.** After each store, one scan counts every entry's name and size and keeps the least recently used
+in a bounded heap; entries are removed oldest first until the total is at most 90 % of the limit (256 MiB by
+default, `--cache-max-bytes`), with at most eight scans per store; ties go by name. A hit sets the entry's
+time from the injected clock. Temporaries older than an hour are removed. Removing an entry that is already
+gone is success.
+
+**Corruption** (torn, truncated, tampered with, another key's, another build's, the wrong key) is a miss with
+a reason, and the entry is removed so that the next store replaces it; nothing crashes. An entry larger than
+the entry cap (64 MiB by default) is not stored and the module still runs.
+
+## Engine-free, and the hand-off contract
+
+`isoline_identity` and `isoline_cache` link nothing but core-cpp and each other, and their include closure
+reaches no header of the compiler, the execution, platform, reference, interpreter or runtime layers (a lint
+checks the closure of the headers and of `isoline_identity`'s sources alike, and another a statically linked
+probe's symbols). The host's architecture and ABI come from the generated, standard-library-only
+`isoline/HostArchitecture.hpp`, which is in `isoline_identity`'s header set. A process that only *holds the key* can
+therefore hash modules, derive keys, look entries up, verify and seal objects without containing a compiler
+(rule 0): the embedder computes the engine identity itself, from its own settings and its own probes, with the
+one function both sides call, `api::identityOf()`, and the two host facts `isoline_identity` holds for it,
+`api::hostTarget()` and `api::hostLayoutRow()`. That a process holds no compiler is the point: it is what
+makes adversary (b)'s damage in a split embedder one entry.
+
+An embedder that **splits the key holder from the process that runs the guest** (Contour's main process and
+its helpers) must hand verified bytes across as follows (rule 7):
+
+1. **Read the entry into private memory** (a buffer no one else can write), and **verify that buffer**
+   (`cache::verifyObject()`), never the file.
+2. **Send that same buffer**: copy it into the message, or pass it as a sealed memfd
+   (`F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW`). **Never send a path or a file descriptor of the cache
+   entry**: adversary (a) can rewrite the file between the verification and the receiver's read.
+3. **The receiver copies the bytes into its own vector before parsing**, so no byte is fetched twice from
+   memory the sender can still write.
+4. The receiver, which holds no key, wraps them with `cache::acceptFromTrustedChannel()`, which checks the
+   structure only (the MAC was the sender's), and loads them with the `TrustedChannelObject` overload of
+   `Engine::loadPrecompiled()`.
+
+The types enforce the split: only `verifyObject()` and `sealObject()` make a `cache::VerifiedObject`, only
+`acceptFromTrustedChannel()` makes a `cache::TrustedChannelObject`, both are move-only, and no API takes
+unverified file bytes to code memory. The object parser and the sealing and verifying seams
+(`cache/detail/ParseObject.hpp`, `cache/detail/EnvelopeSeams.hpp`) are not installed, and the lint
+`parse-object-roots` checks, over `src/` and `tests/`, that `parseObject()`, `detail::sealObject()`,
+`detail::verifyObject()` and `acceptFromTrustedChannel()` are called only by the functions that decide what
+crosses the boundary (the in-tree callers of `acceptFromTrustedChannel()` are the spec runner and the object
+fuzzer).
+
+On a miss the embedder starts a fresh compile helper, which returns `Engine::precompile()`'s payload. The key
+holder builds the `ObjectContents` from **its own** key, source, module bytes and identity, seals it and
+stores it before any guest code runs.
+
+## Measured
+
+<!-- numbers: pending -->
