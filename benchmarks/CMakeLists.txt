@@ -4,9 +4,11 @@
 # pinned in guests.lock), the runners scripts/benchmark.py times, and the tests that keep the guests honest.
 #
 # The guests' tests are part of every testing build: they run the committed guests on every engine of the
-# build. The runners are built only with ISOLINE_BENCHMARKS, in the trees scripts/benchmark.py configures with
-# its flag table: isoline-benchmark (every Isoline engine and dispatch), isoline-benchmark-simd-lanes (the
-# SIMD lane kernels under callgrind) and the WAMR runners (wamr/), which download WAMR's pinned source.
+# build. The runners are built only with ISOLINE_BENCHMARKS (the one exception, isoline_cache_benchmark below,
+# is part of every testing build, so it must compile with every supported compiler, MSVC's included), in the
+# trees scripts/benchmark.py configures with its flag table: isoline-benchmark (every Isoline engine and
+# dispatch), isoline-benchmark-simd-lanes (the SIMD lane kernels under callgrind) and the WAMR runners
+# (wamr/), which download WAMR's pinned source.
 
 add_library(isoline_benchmarks STATIC GuestRun.cpp)
 target_include_directories(isoline_benchmarks PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -29,6 +31,21 @@ if(ISOLINE_BENCHMARKS)
 endif()
 
 if(ISOLINE_TESTING)
+    # The cache's measurement (docs/cache.md, "Measured"): the throughput of the module hash and of object
+    # verification, and a fresh compile against a start from the cache, per module. Built with the tests; the
+    # perf entry is a smoke run that proves it works, as it asserts no time, and only a release build runs it
+    # (the numbers are taken by hand on a quiet machine, docs/cache.md says how). The 16 MiB smith module is
+    # out/corpus/compile-time/smith-16mib.wasm (scripts/make-compile-time-module.py), the one compile time is
+    # measured on, and is left out of the smoke run.
+    add_executable(isoline_cache_benchmark CacheBenchmark.cpp)
+    target_link_libraries(isoline_cache_benchmark PRIVATE isoline_benchmarks isoline::cache isoline::cli)
+    isoline_apply_target_policy(isoline_cache_benchmark)
+    if(CMAKE_BUILD_TYPE STREQUAL "Release")
+        add_test(NAME isoline_cache_benchmark_smoke
+                 COMMAND isoline_cache_benchmark --smoke
+                         --module "richards=${CMAKE_CURRENT_SOURCE_DIR}/guests/js-richards.wasm")
+        set_tests_properties(isoline_cache_benchmark_smoke PROPERTIES LABELS perf TIMEOUT 300)
+    endif()
     add_executable(isoline_benchmark_test BenchmarkGuests_test.cpp)
     target_link_libraries(isoline_benchmark_test PRIVATE isoline_benchmarks Catch2::Catch2WithMain)
     # The committed guests and their lock, read from the source tree.
