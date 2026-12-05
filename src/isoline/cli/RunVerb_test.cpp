@@ -15,10 +15,15 @@
 
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
+#include <isoline/cli/FaultHandlerProvider.hpp>
+#include <isoline/cli/ToolEnvironment.hpp>
 #include <isoline/cli/VerbArguments.hpp>
 #include <isoline/cli/Verbs.hpp>
 #include <isoline/cli/testing/MemoryFiles.hpp>
 #include <isoline/cli/testing/ToolEnvironmentFixture.hpp>
+#include <isoline/execution/FaultHandler.hpp>
+#include <isoline/execution/testing/RequireGuardPages.hpp>
+#include <isoline/platform/FaultInterception.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/text/TextLimits.hpp>
@@ -351,4 +356,36 @@ TEST_CASE("Run.fitsTheStoreToASmallThread")
     CHECK(harness.diagnostics.str().empty());
     CHECK(exit == ExitCode::Success);
     CHECK(harness.output.str() == "55\n");
+}
+
+TEST_CASE("Run.guardPagesTrapsOutOfBounds", "[guardpages]")
+{
+    isoline::execution::testing::requireGuardPageCode();
+    // The system's own fault interception: a stray load faults on a guard page and ends as a trap. The memory
+    // is the engine's own, reserved with the layout the code relies on.
+    auto harness = Harness {};
+    auto provider = isoline::cli::FaultHandlerProvider { isoline::execution::FaultHandlerConfig {},
+                                                         isoline::platform::systemFaultInterception() };
+    auto environment = isoline::cli::ToolEnvironment { .fileSystem = harness.tool.environment.fileSystem,
+                                                       .random = harness.tool.environment.random,
+                                                       .clock = harness.tool.environment.clock,
+                                                       .cpuProbe = harness.tool.cpuProbe,
+                                                       .pageSizeProbe = harness.tool.pageSizeProbe,
+                                                       .faultHandlers = provider,
+                                                       .directories = std::nullopt,
+                                                       .workingDirectory = std::nullopt };
+    harness.files.add("a.wat", Arithmetic);
+    auto arguments = VerbArguments { .input = "a.wat", .options = {}, .trailing = { "65536" } };
+    arguments.options[static_cast<std::size_t>(VerbOption::Engine)] = "compiled";
+    arguments.options[static_cast<std::size_t>(VerbOption::Bounds)] = "guard-pages";
+    arguments.options[static_cast<std::size_t>(VerbOption::Invoke)] = "load";
+    auto const context = VerbContext { .files = harness.files,
+                                       .output = harness.output,
+                                       .diagnostics = harness.diagnostics,
+                                       .environment = environment,
+                                       .features = FeatureChoice::All,
+                                       .limits = harness.limits };
+    auto const exit = core::async::syncRun(runVerb(context, std::move(arguments)));
+    CHECK(exit == ExitCode::Trapped);
+    CHECK(harness.diagnostics.str() == "a.wat: trap: out of bounds memory access\n");
 }

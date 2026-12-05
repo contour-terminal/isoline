@@ -173,10 +173,12 @@ namespace
                 Refusal::EngineRefused,
                 std::format("{}: error: the engine cannot run here: this thread cannot be prepared", input));
         // uncovered-end(prepare-thread)
-        auto allocator = api::HeapMemoryAllocator {};
+        // The engine's own allocator: the heap's, or in guard mode the memories reserved with the layout its
+        // code relies on, which the heap's cannot give.
+        auto const allocator = engine.defaultMemoryAllocator();
         auto options = api::StoreOptions {};
         options.stackFit = api::StackFit::FitToThisThread;
-        auto const store = api::Store::create(engine, allocator, options);
+        auto const store = api::Store::create(engine, *allocator, options);
         if (!store)
             return std::unexpected { storeFailure(store.error(), input) }; // uncovered(store-create)
         auto const instance = (*store)->instantiate(module, api::Imports {});
