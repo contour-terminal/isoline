@@ -1,19 +1,46 @@
 name: Build
 
+# Two lanes (docs/ci.md, scripts/ci-plan.py decides): a pull request and a master push run the quick lane, the five
+# jobs the ruleset requires on fewer shards and the quick share of each suite; the nightly run, a dispatch, and a
+# pull request labelled ci:full run the full lane, every job (ci-full.yml calls this workflow when the label is
+# added). The nightly run also publishes the badges, refreshes the compile caches and reports a failure as an
+# issue.
 on:
   push:
     branches: [master]
   pull_request:
+  # 01:23 UTC, before differential-nightly.yml (02:17): the full lane on master, the compile caches' refresh.
+  schedule:
+    - cron: "23 1 * * *"
   workflow_dispatch:
     inputs:
+      lane:
+        description: "quick or full (full on master also publishes and refreshes the compile caches)"
+        required: false
+        default: "full"
+        type: choice
+        options: [full, quick]
       differential-sample:
         description: "Lane 2 and the oracle replay the corpus seeds divisible by this (1: everything, as nightly)"
         required: false
         default: "8"
+  workflow_call:
+    inputs:
+      lane:
+        description: "quick or full; a pull request's lane follows its labels"
+        required: false
+        default: "full"
+        type: string
+      differential-sample:
+        description: "Lane 2 and the oracle replay the corpus seeds divisible by this"
+        required: false
+        default: "8"
+        type: string
 
 concurrency:
-  # A dispatch measuring the nightly differential sample does not cancel the pull request's run.
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.differential-sample || '8' }}
+  # A dispatch measuring the nightly differential sample does not cancel the pull request's run, and a master
+  # push does not cancel the nightly run (nor a dispatch): only a newer run of the same kind cancels one.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.differential-sample || '8' }}${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && format('-{0}', github.event_name) || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -26,6 +53,29 @@ env:
   GCC_VERSION: "14"
 
 jobs:
+  # The run's lane and the sharded jobs' matrices (scripts/ci-plan.py): every job of the full lane alone
+  # waits on `lane == 'full'`, and the four sharded jobs take their rows from here.
+  plan:
+    name: Plan the lane
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      lane: ${{ steps.plan.outputs.lane }}
+      publish: ${{ steps.plan.outputs.publish }}
+      asan_matrix: ${{ steps.plan.outputs.asan_matrix }}
+      gcc_matrix: ${{ steps.plan.outputs.gcc_matrix }}
+      msvc_matrix: ${{ steps.plan.outputs.msvc_matrix }}
+      macos_matrix: ${{ steps.plan.outputs.macos_matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts
+      - name: Plan
+        id: plan
+        env:
+          ISOLINE_CI_LANE: ${{ inputs.lane }}
+        run: python3 -I scripts/ci-plan.py >> "$GITHUB_OUTPUT"
+
   # The suite under ASan takes hours serially, past any job's cap, so it runs as shards: each builds the tree and
   # runs its share of the ctest entries, by measured cost as the coverage shards are (scripts/ctest-shards.py
   # over a table per architecture, scripts/asan-test-times.txt and scripts/asan-arm64-test-times.txt, from the
@@ -37,31 +87,17 @@ jobs:
   # doubled its shard's build. When a shard nears its share, regenerate the table, then add a shard; a test's
   # TIMEOUT is never raised to fit a runner.
   # One row per Linux architecture and shard: x86-64, and arm64 natively on GitHub's Cobalt 100 runners (PAC;
-  # weak memory ordering and instruction-cache rules that qemu cannot show). Each architecture's row names its
-  # shard count (`shards`) and table (`times`): the matrix's shard list runs to the largest, and the exclusions
-  # drop the shards past an architecture's own.
+  # weak memory ordering and instruction-cache rules that qemu cannot show). The rows are scripts/ci-plan.py's
+  # (MATRICES["asan"]): the full lane's as above, the quick lane's four x86-64 shards of the quick share
+  # (scripts/ctest-shards.py --lane quick), about 34 minutes of tests in all.
   linux-clang-asan:
     name: Linux Clang (ASan + UBSan, shard ${{ matrix.shard }}/${{ matrix.shards }})${{ matrix.suffix }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
+    needs: plan
     strategy:
       fail-fast: false
-      matrix:
-        arch: [x64, arm64]
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
-        exclude:
-          - { arch: x64, shard: 11 }
-          - { arch: x64, shard: 12 }
-          - { arch: x64, shard: 13 }
-          - { arch: x64, shard: 14 }
-          - { arch: x64, shard: 15 }
-          - { arch: x64, shard: 16 }
-          - { arch: x64, shard: 17 }
-        include:
-          - { arch: x64, runner: ubuntu-24.04, suffix: "", times: asan, hardening: "", features: "", shards: 10 }
-          # Cobalt 100 (Neoverse N2): the runner VM's kernel reports PAC (paca) but not BTI, so the
-          # Arm64Hardening cases must prove PAC on silicon here; BTI's proof is qemu max's (arm64-cross.sh).
-          - { arch: arm64, runner: ubuntu-24.04-arm, suffix: " arm64", times: asan-arm64, hardening: "pac", features: "paca", shards: 17 }
+      matrix: ${{ fromJSON(needs.plan.outputs.asan_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Require the hardening the row promises (Arm64Hardening proves it on real hardware)
@@ -88,6 +124,11 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
           packages: ninja-build
+      - name: Start the compile cache
+        uses: ./.github/actions/pace
+        with:
+          step: start
+          store: ${{ matrix.pace }}
       - name: Configure
         run: >
           cmake --preset clang-asan
@@ -108,7 +149,7 @@ jobs:
         run: |
           ctest --preset clang-asan --show-only=json-v1 > out/clang-asan/tests.json
           python3 -I scripts/ctest-shards.py shard --tests out/clang-asan/tests.json \
-            --times scripts/${{ matrix.times }}-test-times.txt \
+            --times scripts/${{ matrix.times }}-test-times.txt --lane ${{ matrix.lane }} \
             --shard ${{ matrix.shard }} --shards ${{ matrix.shards }} > "$SHARD_TESTS"
           test -s "$SHARD_TESTS"
         env:
@@ -121,9 +162,17 @@ jobs:
           --output-junit ctest-junit-${{ matrix.shard }}.xml
         env:
           SHARD_TESTS: ${{ github.workspace }}/out/clang-asan/shard-tests.txt
+      - name: Report and save the compile cache
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/pace
+        with:
+          step: finish
+          store: ${{ matrix.pace }}
+          # The nightly run's first shard of each variant saves it: one save per store and night.
+          save: ${{ needs.plan.outputs.publish == 'true' && matrix.shard == 1 }}
       - name: Upload the test report
-        # x86-64's rows alone: the badge counts one architecture's entries.
-        if: ${{ !cancelled() && matrix.suffix == '' && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+        # x86-64's rows alone, of the nightly run: the badge counts one architecture's entries, all of them.
+        if: ${{ !cancelled() && matrix.suffix == '' && needs.plan.outputs.publish == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: asan-ctest-junit-${{ matrix.shard }}
@@ -132,13 +181,20 @@ jobs:
 
   # The clang-tidy gate: the ASan build with every first-party source checked as it compiles, and the entries
   # that exist only with clang-tidy (the C headers'). It took a test shard's build from 20 minutes to 47 or 75
-  # (2026-12-02), so it runs beside the shards instead.
+  # (2026-12-02), so it runs beside the shards instead. The full lane checks every translation unit; the quick
+  # lane, through the same build rules (a target's lifted checks included), only those the change can give a
+  # finding (scripts/tidy-selection.py: a changed source, or one including a changed file at any depth; every
+  # unit when the check set or the flags changed). Its compiles come from the ASan store: the same commands.
   linux-clang-tidy:
     name: Linux Clang (clang-tidy)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    needs: plan
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The quick lane diffs the merge commit against its first parent: the base the change is made on.
+          fetch-depth: 2
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
         uses: ./.github/actions/install-llvm
         # Three bounded attempts of a normally 30- to 53-second install (the action's).
@@ -146,6 +202,11 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
           packages: clang-tidy-${{ env.LLVM_VERSION }} ninja-build
+      - name: Start the compile cache
+        uses: ./.github/actions/pace
+        with:
+          step: start
+          store: clang-asan-x64
       - name: Configure
         run: >
           cmake --preset clang-asan
@@ -154,16 +215,41 @@ jobs:
           -DISOLINE_CLANG_TIDY=ON
           -DISOLINE_CLANG_TIDY_EXE="/usr/bin/clang-tidy-$LLVM_VERSION"
           -DISOLINE_FETCH_DEPS=ON
+      - name: Select the translation units
+        id: select
+        run: |
+          if [ "${{ needs.plan.outputs.lane }}" = full ]; then echo "targets=ALL" >> "$GITHUB_OUTPUT"; exit 0; fi
+          git diff --name-only HEAD^1 HEAD > out/clang-asan/changed-files.txt
+          python3 -I scripts/tidy-selection.py --compile-commands out/clang-asan/compile_commands.json \
+            --source-dir . --changed out/clang-asan/changed-files.txt > out/clang-asan/tidy-targets.txt
+          if [ "$(head -n 1 out/clang-asan/tidy-targets.txt)" = ALL ]; then
+            echo "targets=ALL" >> "$GITHUB_OUTPUT"
+          else
+            echo "targets=SOME" >> "$GITHUB_OUTPUT"
+            echo "clang-tidy checks $(wc -l < out/clang-asan/tidy-targets.txt) translation units" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Build
+        if: steps.select.outputs.targets == 'ALL'
         run: cmake --build --preset clang-asan
+      - name: Build the selected translation units
+        if: steps.select.outputs.targets == 'SOME'
+        run: |
+          if [ ! -s out/clang-asan/tidy-targets.txt ]; then echo "no translation unit changed"; exit 0; fi
+          xargs cmake --build --preset clang-asan --target < out/clang-asan/tidy-targets.txt
       - name: Test the C headers under clang-tidy
         run: ctest --preset clang-asan -R '^clang-tidy-' --output-on-failure --no-tests=error
+      - name: Report the compile cache
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/pace
+        with:
+          step: finish
+          store: clang-asan-x64
 
   # The ASan shards' and clang-tidy's verdict under the one name the ruleset requires: every one passed.
   linux-clang-asan-result:
     name: Linux Clang (ASan + UBSan, clang-tidy)
     if: ${{ !cancelled() }}
-    needs: [linux-clang-asan, linux-clang-tidy]
+    needs: [plan, linux-clang-asan, linux-clang-tidy]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -180,6 +266,8 @@ jobs:
   # the visible skip, in the log and the job summary, never a silent pass.
   linux-shadow-stack:
     name: Linux Clang (CET shadow stacks)
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -222,6 +310,8 @@ jobs:
   # again a shard's tests within 45 % of the cap): eight shards, about 33 minutes of tests each.
   linux-clang-tsan:
     name: Linux Clang (TSan, shard ${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
@@ -275,21 +365,23 @@ jobs:
     name: Linux GCC (${{ matrix.preset }}${{ matrix.shards > 1 && format(', shard {0}/{1}', matrix.shard, matrix.shards) || '' }})
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    needs: plan
     strategy:
       fail-fast: false
-      matrix:
-        # Release too: its optimizer raises warnings, -Wmaybe-uninitialized among them, Debug does not.
-        include:
-          - { preset: gcc-debug, shard: 1, shards: 3 }
-          - { preset: gcc-debug, shard: 2, shards: 3 }
-          - { preset: gcc-debug, shard: 3, shards: 3 }
-          - { preset: gcc-release, shard: 1, shards: 1 }
+      # scripts/ci-plan.py's rows (MATRICES["gcc"]): the full lane's gcc-debug in three shards and gcc-release
+      # in one, the quick lane's gcc-debug in two shards of the quick share.
+      matrix: ${{ fromJSON(needs.plan.outputs.gcc_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install GCC ${{ env.GCC_VERSION }} and Ninja
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy "g++-$GCC_VERSION" ninja-build
+      - name: Start the compile cache
+        uses: ./.github/actions/pace
+        with:
+          step: start
+          store: ${{ matrix.pace }}
       - name: Configure
         # GCC 14 is below every C++26 feature row: the lane builds the fallback, and fails should it not.
         run: >
@@ -305,7 +397,7 @@ jobs:
         run: |
           ctest --preset ${{ matrix.preset }} --show-only=json-v1 > "out/${{ matrix.preset }}/tests.json"
           python3 -I scripts/ctest-shards.py shard --tests "out/${{ matrix.preset }}/tests.json" \
-            --times scripts/gcc-debug-test-times.txt \
+            --times scripts/gcc-debug-test-times.txt --lane ${{ matrix.lane }} \
             --shard ${{ matrix.shard }} --shards ${{ matrix.shards }} > "$SHARD_TESTS"
           test -s "$SHARD_TESTS"
         env:
@@ -314,13 +406,21 @@ jobs:
         run: ctest --preset ${{ matrix.preset }} --tests-from-file "$SHARD_TESTS" --output-on-failure --no-tests=error
         env:
           SHARD_TESTS: ${{ github.workspace }}/out/${{ matrix.preset }}/shard-tests.txt
+      - name: Report and save the compile cache
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/pace
+        with:
+          step: finish
+          store: ${{ matrix.pace }}
+          # The nightly run's first shard of each variant saves it: one save per store and night.
+          save: ${{ needs.plan.outputs.publish == 'true' && matrix.shard == 1 }}
 
   # The GCC rows' verdict under the one name the ruleset requires (the debug build's, from before it was
   # sharded): every shard of both builds passed.
   linux-gcc-result:
     name: Linux GCC (gcc-debug)
     if: ${{ !cancelled() }}
-    needs: [linux-gcc]
+    needs: [plan, linux-gcc]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -336,6 +436,8 @@ jobs:
   # each, about 33 minutes of tests apiece.
   linux-gcc-cxx26:
     name: Linux GCC ${{ matrix.compilerVersion }} (${{ matrix.preset }}, C++26 reflection and contracts, shard ${{ matrix.shard }}/${{ matrix.shards }})
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     # The tag's index digest, Debian trixie; GCC 16.2 is the first release with -freflection and -fcontracts.
@@ -451,6 +553,8 @@ jobs:
   # runs the same locally.
   linux-gcc-s390x-qemu:
     name: Linux GCC (s390x big-endian, qemu)
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -500,6 +604,8 @@ jobs:
   # builds (its CPU feature probes), which coverage-baseline-arm64.txt ratchets, and is uploaded for merging.
   linux-clang-coverage-shard:
     name: Linux Clang (coverage, shard ${{ matrix.shard }}/4)${{ matrix.platform.suffix }}
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ${{ matrix.platform.runner }}
     timeout-minutes: 120
     strategy:
@@ -571,7 +677,8 @@ jobs:
 
   linux-clang-coverage:
     name: Linux Clang (coverage)${{ matrix.platform.suffix }}
-    needs: [linux-clang-coverage-shard]
+    needs: [plan, linux-clang-coverage-shard]
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ${{ matrix.platform.runner }}
     timeout-minutes: 30
     strategy:
@@ -637,7 +744,7 @@ jobs:
             out/clang-coverage/coverage-html
       - name: Upload the coverage totals
         # The coverage badge's input alone, so that the badges job need not download the whole report.
-        if: ${{ !cancelled() && matrix.platform.key == '' && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+        if: ${{ !cancelled() && matrix.platform.key == '' && needs.plan.outputs.publish == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-totals
@@ -649,6 +756,8 @@ jobs:
     # longer than PTRDIFF_MAX, which neither libstdc++ nor ASan reports: the C layer's bounds on host input
     # (a message length, a vector size) are held to it. The hardened-stdlib label names the tests it runs.
     name: Linux Clang (hardened libc++)
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -677,6 +786,8 @@ jobs:
   # cancellation among them, compile x86-64 on every host. So this job runs Latency.interruptToReturnP99 alone.
   linux-clang-release-perf-arm64:
     name: Linux Clang (release, interrupt latency) arm64
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
@@ -706,6 +817,8 @@ jobs:
   # ctest runs it, and this job is removed (docs/javascript-guests.md).
   linux-clang-guests:
     name: Linux Clang (guest suites, ASan + UBSan, non-blocking)
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     continue-on-error: true
@@ -736,6 +849,8 @@ jobs:
   # arm64's row replays it on a Cobalt 100 runner, with arm64's compiled code as the compiled participant.
   linux-clang-differential:
     name: Linux Clang (differential corpus, Wasmtime oracle)${{ matrix.suffix }}
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     strategy:
       fail-fast: false
       matrix:
@@ -757,6 +872,8 @@ jobs:
   # The label is matched whole: ctest -L takes a regular expression, and oracle-nightly (tests/fuzz) is another.
   linux-encoding-oracle:
     name: Linux x86-64 encodings (llvm-mc oracle)
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -802,6 +919,8 @@ jobs:
   # arm64's compiled code. A campaign dispatches fuzz.yml itself, for hours.
   linux-clang-fuzz-smoke:
     name: Linux Clang (fuzz smoke, libFuzzer + ASan)${{ matrix.suffix }}
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     strategy:
       fail-fast: false
       matrix:
@@ -820,6 +939,8 @@ jobs:
   # sysroot is cached by the script that pins its image; the oracle is target-independent and runs above.
   linux-arm64-qemu-smoke:
     name: Linux arm64 cross (qemu, cortex-a53)
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -851,21 +972,27 @@ jobs:
   # about 34 minutes of tests each. The code is the Apple row's (compiler/arm64/Hardening.hpp): x18
   # untouched, no PAC and no BTI, in MAP_JIT memory (P7).
   macos-clang:
-    name: macOS Apple Clang (shard ${{ matrix.shard }}/${{ strategy.job-total }})
+    name: macOS Apple Clang (shard ${{ matrix.shard }}/${{ matrix.shards }})
     runs-on: macos-15
     timeout-minutes: 120
     env:
       # 516 spec.compiled.* tests are registered on 2026-12-04; a host that stopped running compiled code
       # (src/isoline/CMakeLists.txt's ISOLINE_HOST_RUNS_COMPILED_CODE) registers none.
       MIN_SPEC_COMPILED_TESTS: 500
+    needs: plan
     strategy:
       fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
+      # scripts/ci-plan.py's rows (MATRICES["macos"]): four shards in the full lane, three of the quick share.
+      matrix: ${{ fromJSON(needs.plan.outputs.macos_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Ninja
         run: brew install ninja
+      - name: Start the compile cache
+        uses: ./.github/actions/pace
+        with:
+          step: start
+          store: ${{ matrix.pace }}
       - name: Configure
         run: cmake --preset macos-clang
       - name: Build
@@ -885,8 +1012,8 @@ jobs:
         run: |
           ctest --preset macos-clang --show-only=json-v1 > out/macos-clang/tests.json
           python3 -I scripts/ctest-shards.py shard --tests out/macos-clang/tests.json \
-            --times scripts/macos-clang-test-times.txt \
-            --shard ${{ matrix.shard }} --shards ${{ strategy.job-total }} > "$SHARD_TESTS"
+            --times scripts/macos-clang-test-times.txt --lane ${{ matrix.lane }} \
+            --shard ${{ matrix.shard }} --shards ${{ matrix.shards }} > "$SHARD_TESTS"
           test -s "$SHARD_TESTS"
         env:
           SHARD_TESTS: ${{ github.workspace }}/out/macos-clang/shard-tests.txt
@@ -894,12 +1021,20 @@ jobs:
         run: ctest --preset macos-clang --tests-from-file "$SHARD_TESTS" --output-on-failure --no-tests=error
         env:
           SHARD_TESTS: ${{ github.workspace }}/out/macos-clang/shard-tests.txt
+      - name: Report and save the compile cache
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/pace
+        with:
+          step: finish
+          store: ${{ matrix.pace }}
+          # The nightly run's first shard of each variant saves it: one save per store and night.
+          save: ${{ needs.plan.outputs.publish == 'true' && matrix.shard == 1 }}
 
   # The macOS shards' verdict under the one name the ruleset requires: every shard passed.
   macos-clang-result:
     name: macOS Apple Clang
     if: ${{ !cancelled() }}
-    needs: [macos-clang]
+    needs: [plan, macos-clang]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -916,6 +1051,8 @@ jobs:
   # and every guardpages-labelled test, the guard-page spec rows among them.
   macos-hardened-jit:
     name: macOS hardened runtime, allow-jit (${{ matrix.architecture }})
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     strategy:
@@ -986,6 +1123,8 @@ jobs:
   # makes of an x86-64 embedder (P7 Task 13). Compile only; macos-hardened-jit's Intel leg runs it natively.
   macos-x86_64-compile:
     name: macOS x86-64 Apple Clang (compile)
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: macos-15
     timeout-minutes: 120
     steps:
@@ -1004,6 +1143,8 @@ jobs:
   # code, and a refusal must surface as one, never as success.
   linux-arm64-clang:
     name: Linux arm64 Clang
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
@@ -1087,6 +1228,8 @@ jobs:
   # write to sealed code).
   freebsd:
     name: FreeBSD ${{ matrix.architecture }} Clang
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     strategy:
@@ -1133,19 +1276,20 @@ jobs:
     name: Windows MSVC (shard ${{ matrix.shard }}/${{ matrix.shards }})${{ matrix.suffix }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
+    needs: plan
     strategy:
       fail-fast: false
-      matrix:
-        arch: [x64, arm64]
-        shard: [1, 2, 3, 4, 5, 6]
-        exclude:
-          - { arch: x64, shard: 5 }
-          - { arch: x64, shard: 6 }
-        include:
-          - { arch: x64, runner: windows-latest, suffix: "", tests: "", shards: 4 }
-          - { arch: arm64, runner: windows-11-arm, suffix: " ARM64", tests: "-L unit", shards: 6 }
+      # scripts/ci-plan.py's rows (MATRICES["msvc"]): x64 in four shards and ARM64 in six in the full lane, x64
+      # in two shards of the quick share in the quick lane. The ARM64 rows have no compile cache (`pace` empty):
+      # Pace ships no Windows ARM64 build.
+      matrix: ${{ fromJSON(needs.plan.outputs.msvc_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Start the compile cache
+        uses: ./.github/actions/pace
+        with:
+          step: start
+          store: ${{ matrix.pace }}
       - name: Enter the MSVC developer environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
@@ -1161,7 +1305,7 @@ jobs:
           ctest --preset msvc-debug --show-only=json-v1 ${{ matrix.tests }} > out/msvc-debug/tests.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -I scripts/ctest-shards.py shard --tests out/msvc-debug/tests.json `
-            --times scripts/msvc-${{ matrix.arch }}-test-times.txt `
+            --times scripts/msvc-${{ matrix.arch }}-test-times.txt --lane ${{ matrix.lane }} `
             --shard ${{ matrix.shard }} --shards ${{ matrix.shards }} > $env:SHARD_TESTS
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ((Get-Item $env:SHARD_TESTS).Length -eq 0) { exit 1 }
@@ -1172,12 +1316,20 @@ jobs:
         run: ctest --preset msvc-debug --tests-from-file "$env:SHARD_TESTS" --output-on-failure --no-tests=error
         env:
           SHARD_TESTS: ${{ github.workspace }}/out/msvc-debug/shard-tests.txt
+      - name: Report and save the compile cache
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/pace
+        with:
+          step: finish
+          store: ${{ matrix.pace }}
+          # The nightly run's first shard of each variant saves it: one save per store and night.
+          save: ${{ needs.plan.outputs.publish == 'true' && matrix.shard == 1 }}
 
   # The MSVC shards' verdict under the one name the ruleset requires: every shard passed.
   windows-msvc-result:
     name: Windows MSVC
     if: ${{ !cancelled() }}
-    needs: [windows-msvc]
+    needs: [plan, windows-msvc]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -1196,6 +1348,8 @@ jobs:
   # (CMAKE_MAKE_PROGRAM): the runner's /usr/local/bin/ninja (1.13.2) would shadow apt's.
   linux-clang-modules:
     name: Linux Clang (C++ modules, ${{ matrix.row }})
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
@@ -1350,6 +1504,8 @@ jobs:
   # (scripts/gcc-modules-test-times.txt), about 32 minutes of tests each.
   linux-gcc-modules:
     name: Linux GCC (C++ modules, ${{ matrix.preset }}, shard ${{ matrix.shard }}/${{ matrix.shards }})
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     # The GCC modules floor, 15.2, which no ubuntu-24.04 package provides. Pinned by the digest of the
@@ -1411,6 +1567,8 @@ jobs:
 
   windows-msvc-modules:
     name: Windows MSVC (C++ modules, ${{ matrix.preset }})
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     # Visual Studio 2026, which also carries the v143 toolset of the MSVC modules floor (19.44, VS 17.14).
     # The Visual Studio generator is a column, so a runner image that moves on is a row change.
     runs-on: windows-latest
@@ -1539,6 +1697,8 @@ jobs:
   # RtlVirtualUnwind is a reimplementation, this is the system's own.
   windows-cfg-cet:
     name: Windows MSVC /guard:cf /CETCOMPAT
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: windows-latest
     timeout-minutes: 120
     steps:
@@ -1617,6 +1777,8 @@ jobs:
   # windows-msvc ARM64 shards, which run the unit label, the guest code the arm64 backend (P6) compiles among it.
   windows-arm64-compile:
     name: Windows arm64 MSVC (compile, unwind)
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
     runs-on: windows-11-arm
     timeout-minutes: 120
     steps:
@@ -1670,14 +1832,14 @@ jobs:
       - name: Check vendor/wasm-c-api
         run: cmake -DMODE=check -DDEST=vendor/wasm-c-api -P cmake/WasmCApiVendor.cmake
 
-  # The README's endpoint badges (scripts/badges.py): measured from this run's results on master and
+  # The README's endpoint badges (scripts/badges.py): measured from the nightly run's results on master and
   # force-pushed, as a single commit, to the orphan branch `badges`, whose raw files shields.io reads.
   # GitHub Pages is left to the website. A job that failed or left no report gives "unknown", never the
   # number of an earlier run.
   badges:
     name: Badges
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
-    needs: [linux-clang-asan-result, linux-clang-tsan, linux-clang-coverage]
+    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' }}
+    needs: [plan, linux-clang-asan-result, linux-clang-tsan, linux-clang-coverage]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -1773,3 +1935,66 @@ jobs:
           CARGO_REGISTRY_CACHE="$GITHUB_WORKSPACE/$CRATES_CACHE"
           export WASM_TOOLS RUST_INSTALLER RUST_STD_INSTALLER WASI_ADAPTER CARGO_REGISTRY_CACHE
           tests/component/contour-clock/build-clock.sh --check
+
+  # The nightly run's verdict as an issue, the one place a failure of the full lane is seen: no pull request
+  # waits on that lane, so a break it alone catches (TSan, the modules, C++26, FreeBSD, s390x, arm64) lands on
+  # master and is fixed forward (docs/ci.md). A failed night opens the issue, or comments on the open one; the
+  # next green night comments and closes it.
+  nightly-report:
+    name: Report the nightly run
+    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && github.event_name == 'schedule' }}
+    needs: [plan, linux-clang-asan-result, linux-shadow-stack, linux-clang-tsan, linux-gcc-result, linux-gcc-cxx26,
+            linux-gcc-s390x-qemu, linux-clang-coverage, linux-clang-libcxx-hardened, linux-clang-release-perf-arm64,
+            linux-clang-differential, linux-encoding-oracle, linux-clang-fuzz-smoke, linux-arm64-qemu-smoke,
+            macos-clang-result, macos-hardened-jit, macos-x86_64-compile, linux-arm64-clang, freebsd,
+            windows-msvc-result, linux-clang-modules, linux-gcc-modules, windows-msvc-modules, windows-cfg-cet,
+            windows-arm64-compile, clang-format, vendor-check, extension-guests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NEEDS: ${{ toJSON(needs) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TITLE: "Nightly full CI fails on master"
+        run: |
+          failed=$(jq -r 'to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | "- `\(.key)`: \(.value.result)"' <<< "$NEEDS")
+          issue=$(gh issue list --state open --search "in:title \"$TITLE\"" --json number,title \
+            --jq ".[] | select(.title == \"$TITLE\") | .number" | head -n 1)
+          if [ -n "$failed" ]; then
+            body=$(printf 'The nightly full lane failed at %s (%s):\n\n%s\n' "$GITHUB_SHA" "$RUN_URL" "$failed")
+            if [ -n "$issue" ]; then gh issue comment "$issue" --body "$body"; else gh issue create --title "$TITLE" --body "$body"; fi
+          elif [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "The nightly full lane passed at $GITHUB_SHA ($RUN_URL)."
+            gh issue close "$issue"
+          fi
+
+  # The compile caches' store entries of earlier nights, deleted once this night's are saved: each night saves a
+  # store per variant under a new key (.github/actions/pace), and the repository's caches share 10 GB, of which
+  # GitHub evicts the least recently used. A variant whose save this night did not land keeps its last one.
+  pace-prune:
+    name: Prune the compile caches
+    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' }}
+    needs: [plan, linux-clang-asan, linux-gcc, macos-clang, windows-msvc]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete the superseded store entries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh cache list --key pace- --limit 200 --json id,key > caches.json
+          # A store's name is its key without the run id; this run's keys end in it.
+          fresh=$(jq -r --arg run "-$GITHUB_RUN_ID" '.[] | select(.key | endswith($run)) | .key | rtrimstr($run)' caches.json)
+          for store in $fresh; do
+            jq -r --arg store "$store-" --arg run "-$GITHUB_RUN_ID" \
+              '.[] | select((.key | startswith($store)) and (.key | endswith($run) | not)) | .id' caches.json \
+              | while read -r id; do echo "deleting $id ($store)"; gh cache delete "$id"; done
+          done

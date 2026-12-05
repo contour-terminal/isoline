@@ -3,10 +3,11 @@
 # Results go to the repository's code scanning alerts.
 name: CodeQL
 
+# Not on pull requests (docs/ci.md): a full GCC build and analysis per push is the longest job a pull request
+# would wait beside; master's pushes and the weekly run keep the code scanning alerts current.
 on:
   push:
     branches: [master]
-  pull_request:
   schedule:
     - cron: "41 3 * * 2"
   workflow_dispatch:

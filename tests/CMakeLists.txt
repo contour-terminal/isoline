@@ -612,6 +612,14 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME ctest-shards-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/ctest-shards_test.py")
     set_tests_properties(ctest-shards-selftest PROPERTIES LABELS lint)
+    # The Build workflow's lanes (docs/ci.md): which events run which, and each lane's matrices.
+    add_test(NAME ci-plan-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/ci-plan_test.py")
+    set_tests_properties(ci-plan-selftest PROPERTIES LABELS lint)
+    # The quick lane's clang-tidy selection: a change selects every unit that includes it, at any depth.
+    add_test(NAME tidy-selection-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/tidy-selection_test.py")
+    set_tests_properties(tidy-selection-selftest PROPERTIES LABELS lint)
     # The encoding oracles' checker, against a fake llvm-mc: every way a disassembly must fail it, per triple.
     add_test(NAME check-encodings-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-encodings_test.py")

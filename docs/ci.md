@@ -1,0 +1,95 @@
+# Continuous integration
+
+The Build workflow (`.github/workflows/build.yml`) runs in one of two lanes. `scripts/ci-plan.py`
+decides the lane from the event, and holds the sharded jobs' matrices as data.
+
+| Lane | Runs on | What it runs |
+| --- | --- | --- |
+| **quick** | every pull request push, every master push | the five checks the ruleset requires, on fewer shards, each running the quick share of its suite; clang-format, the vendor and guest checks |
+| **full** | nightly (01:23 UTC), a dispatch, a pull request labelled `ci:full` | every job, every test, every architecture |
+
+The quick lane aims for a verdict in about 20 minutes. That keeps a fleet of agents landing changes
+on master at the rate they make them. Each agent waits only for the checks that catch most breaks,
+and the runners stay free for the other pull requests' runs.
+
+## What the quick lane leaves out
+
+- **Tests.** `scripts/ctest-shards.py shard --lane quick` leaves out two kinds of entries:
+  - The stress, differential, fuzz, benchmark, timing and memory-cap executables
+    (`QUICK_SKIP_EXECUTABLES`).
+  - Any other entry its build's table measured above 90 seconds (`QUICK_MAX_SECONDS`).
+
+  What remains takes about a tenth of the ASan suite's serial time: 34 minutes of 347.
+- **clang-tidy on unchanged code.** The quick lane builds, with clang-tidy, only the translation units
+  the change can give a finding (`scripts/tidy-selection.py`): a changed source, or one including a
+  changed file at any depth. A change to `.clang-tidy`, the presets or the warning flags checks every
+  unit.
+- **Jobs.** The quick lane skips these jobs entirely:
+  - arm64 ASan, TSan, GCC release, MSVC ARM64
+  - the C++26 and C++ modules lanes, coverage
+  - CET shadow stacks, hardened libc++, the macOS hardened runtime and x86-64 builds
+  - Linux arm64, the arm64 qemu smoke test, s390x, FreeBSD
+  - the guest suites, the differential corpus, the fuzz smoke runs, the encoding oracles
+  - Windows CFG/CET and arm64
+
+CodeQL runs on master pushes and weekly, not on pull requests. The arm64 benchmark keeps its own
+trigger: it is a merge bar for changes to the compiler (docs/performance.md).
+
+## The full lane
+
+A break that only the full lane catches lands on master and is fixed forward. The nightly run's
+`nightly-report` job opens the issue **"Nightly full CI fails on master"** listing the failed jobs. On a
+later failed night it comments on that issue, and the next green night closes it.
+
+A pull request that may break what the quick lane does not run should carry the **`ci:full`** label:
+- a change to a platform layer, the memory model, threading, the modules build, or contracts
+- a toolchain or CMake change
+
+Adding the label starts the full lane at once (`.github/workflows/ci-full.yml`; its checks are named
+`CI full / …`), and every later push runs it in Build itself. Before merging such a pull request, wait for
+the full lane, rather than auto-merging on the quick lane's checks.
+
+A dispatch of Build chooses its lane. On master, the full lane also publishes, as the nightly run does:
+the badges, the cache refresh, the report.
+
+## Merging
+
+There is no merge queue, and the ruleset does not require a branch to be up to date with master. With
+many agents merging in parallel, either one would make every pull request wait for, or rerun, the
+checks of the ones merged before it. A semantic conflict between two pull requests that pass alone
+shows on the master push's quick run, or on the nightly run.
+
+## The compile cache
+
+The jobs of the quick lane, and their full-lane rows, compile through
+[Pace](https://github.com/LASTRADA-Software/pace) 0.8.0 (`.github/actions/pace`).
+
+**How a run uses it.** The action works in three steps:
+1. It installs `pace-cc` and `pace-kv`, each archive checked against its pinned SHA-256.
+2. It restores the job's store from the GitHub Actions cache.
+3. It starts `pace-kv` on that store.
+
+The configure's `cmake/portable/CompileCache.cmake` then finds the daemon answering and compiles
+through `pace-cc` (docs/compile-cache.md).
+
+**Which run writes a store.** There is one store per build variant: the matrix row's `pace` column,
+for example `clang-asan-x64` or `gcc-debug`.
+- **The nightly run** saves each store once, from the variant's first shard, under a new key. The
+  `pace-prune` job then deletes the earlier nights' entries.
+- **A pull request's run** reads the store its base branch's nightly run saved. It never writes one.
+
+So a pull request's compiles hit on every translation unit it shares with master as of that night.
+Hits need the same checkout path, which GitHub's runners give every run of the repository.
+
+**Size.** A store is capped at 1 GB on disk, after compression. One build's objects compress to about
+0.5 to 0.6 GB. The six stores fit the repository's 10 GB of caches beside the others.
+
+**Builds without a cache.**
+- The C++ modules, coverage and C++26 contracts lanes: Pace 0.8.0 caches none of them.
+  [LASTRADA-Software/pace#1796](https://github.com/LASTRADA-Software/pace/issues/1796) asks for modules
+  and coverage.
+- Windows ARM64: Pace ships no build for it.
+
+**Failure handling.** A store `pace-kv` will not open is dropped, and the run starts with an empty
+store. A daemon that does not start leaves the build compiling uncached. Neither fails the run. Each
+job's summary shows the cache's statistics.

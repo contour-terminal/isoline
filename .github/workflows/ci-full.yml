@@ -1,0 +1,28 @@
+name: CI full
+
+# The full lane on a pull request the moment the ci:full label is added (docs/ci.md): the Build workflow's run of
+# the push before has the quick lane, and the next push runs the full lane in Build itself, since the label is
+# on the pull request then. A workflow of its own rather than a `labeled` trigger of Build's: a run Build starts
+# for any other label would report the ruleset's required checks as skipped, which GitHub counts as passed, over
+# the real run's result. The jobs here report as "CI full / ...", never under a required name.
+on:
+  pull_request:
+    types: [labeled]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# The most any of Build's jobs asks for (a called workflow may not exceed its caller); the jobs that write (the
+# badges, the nightly issue, the cache pruning) run only on the default branch's nightly run, never here.
+permissions:
+  contents: write
+  issues: write
+  actions: write
+
+jobs:
+  build:
+    if: github.event.label.name == 'ci:full'
+    uses: ./.github/workflows/build.yml
+    with:
+      lane: full
