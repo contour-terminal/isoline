@@ -83,24 +83,42 @@ byte; the rest of the input is that mode's. Each mode is a row of `objectModes()
 | Byte | Mode | What it does with the rest |
 |---|---|---|
 | 0 | `verify-object` | `verifyObject()` under a fixed key: the path before the MAC, which reads fixed offsets only. A mutated seed fails the MAC, so this mode finds the reads that come before it; an object that does verify must not be torn and must fit its limits |
-| 1 | `load-precompiled` | A stub until Task 12 part B: the rest as an envelope whose identity and build identity are spliced to the engine's own, its module hash fixed up and re-sealed with the fixed key, then loaded on a counting, non-executing code memory |
+| 1 | `load-precompiled` | The rest as an envelope (`acceptFromTrustedChannel()`, no MAC) whose identity is spliced to the compiled engine's own (the build identity is the running build's by sealing), re-sealed with the fixed key and loaded through the `loadPrecompiled()` overloads on a recording, non-executing code memory (a MAC-valid object's instructions are trusted, D5; the fuzzer copies them and never runs them). The object is loaded through one of the two overloads (alternating with a bit of the input), after the sealed view and the parsed view of the re-sealed object are compared field by field. An input whose re-sealing would exceed the object limits is no object here. A host that runs no compiled code does nothing here. Oracles: the two views agree, a refusal seals nothing, a load seals |
 | 2 | `decode-payload` | `decodePayload()` as a payload alone, then `checkStructure()` of what decodes, against a fixed validated module (the first of `Modules`) |
 
-The seeds are not committed. `tests/fuzz/make-object-corpus.py` writes them into `out/corpus/object/`: the sealed
-objects (mode 0) and bare payloads (mode 2) of three sample modules, compiled for x86-64 System V in
-Deterministic mode, until Task 11's runner (`--write-objects`) writes the spec selftest modules' own objects.
+The seeds are not committed. `tests/fuzz/make-object-corpus.py` writes them into `out/corpus/object/`, from two
+sources, both sealed under `cache::testing::fixedSealingKey()`, which is the fuzzer's key:
+
+- `isoline-object-seeds`: the sealed objects (mode 0) and bare payloads (mode 2) of three sample modules, for
+  x86-64 **and** arm64 System V in Deterministic mode (the compiler cross-compiles either on any host, so the
+  arm64 seeds need no cross tree), and, on a host that runs compiled code, the engine's own envelopes (mode 1).
+  Mode 2 decodes every payload under both architectures' configurations.
+- `isoline_spec_runner --write-objects`: the objects of thirteen spec files' modules, each written as a mode-0 and
+  a mode-1 input. (Built by `clang-fuzz`; left out with a notice when the runner is absent.)
+
+`isoline-object-seeds stats <path>...` runs mode 1 on the mode-1 files of a corpus and prints how far they got:
+refused as no object, refused by `loadPrecompiled()`, loaded, and how many reached `checkStructure()`, with the refusals counted by reason (named by `PrecompiledRefusalTable`).
+
+The target ships libFuzzer's custom mutator (`ObjectFuzzerMutator.cpp`, `mutateObjectInput()`): a mode-1 input that is
+an envelope keeps its envelope and has one payload section's body mutated (the size is never larger unless the
+mutation is one of the growing ones, and mostly unchanged, so counts and offsets still agree), or, one mutation in
+four, the core module's bytes mutated with the source's and the payload's module hash recomputed, so that the loader
+checks code against a module other than the one it was compiled from. It is sealed again under the fixed key, so the
+mutant is still an object; a mutant that would seal beyond the object limits or the caller's size is mutated plainly
+instead. One mutation in 16 is
+a plain byte mutation of the whole input, which keeps the envelope parser covered; other modes are mutated as before.
 
 ```sh
-cmake --build --preset clang-fuzz --target isoline_object_fuzzer isoline-object-seeds
+cmake --build --preset clang-fuzz --target isoline_object_fuzzer isoline-object-seeds isoline_spec_runner
 tests/fuzz/make-object-corpus.py out/clang-fuzz out/corpus/object
 mkdir -p out/fuzz/object
 out/clang-fuzz/tests/fuzz/isoline_object_fuzzer -max_total_time=60 -rss_limit_mb=4096 -max_len=1048576 \
     -timeout=10 -print_final_stats=1 out/fuzz/object tests/fuzz/regressions/object out/corpus/object
 ```
 
-The CTest `object-fuzzer-smoke` (label `fuzz`, `clang-fuzz` preset) is that run, and must exit 0. In every other
-preset `isoline_object_fuzzer.replay` replays `tests/fuzz/regressions/object/`, which is empty until a finding
-lands there; a finding is committed there and becomes a unit test in the file of the task that owns the code.
+The CTest `object-fuzzer-smoke` (label `fuzz`, every `ISOLINE_FUZZING` preset: `clang-fuzz` and `clang-fuzz-asan`) is that run (in its own `fuzz/object-smoke` under the build tree, emptied before each run, so it starts from the seeds alone), and must exit 0. In every other
+preset `isoline_object_fuzzer.replay` replays `tests/fuzz/regressions/object/` (empty until a finding
+lands there) and the seed writer's objects (`isoline_object_fuzzer.seeds`), and fails if it replays nothing; a finding is committed there and becomes a unit test in the file of the task that owns the code.
 
 ## Building
 
