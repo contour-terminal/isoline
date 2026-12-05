@@ -346,6 +346,14 @@ bool fitsWithin(VerifiedObject const& object, ObjectLimits const& limits) noexce
     return fitsTheLimits(limits, identityBytes, view.moduleBytes.size(), view.payload.size());
 }
 
+bool fitsWithin(ObjectContents const& contents, ObjectLimits const& limits)
+{
+    return fitsTheLimits(limits,
+                         encodeIdentity(contents.identity).size(),
+                         contents.moduleBytes.size(),
+                         contents.payload.size());
+}
+
 bool isTorn(std::span<std::byte const> bytes) noexcept
 {
     // Fixed-offset fields only, and only to name a refusal: nothing of variable length is decoded.

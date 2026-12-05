@@ -11,10 +11,12 @@ module;
 #include <isoline/VersionConfig.hpp>
 #include <isoline/api/CallError.hpp>
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/EngineChoice.hpp>
 #include <isoline/api/EngineIdentity.hpp>
 #include <isoline/api/EngineUse.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/api/Extern.hpp>
+#include <isoline/api/FaultHandlers.hpp>
 #include <isoline/api/IdentityOf.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
@@ -51,6 +53,7 @@ using isoline::api::bestDispatch;
 using isoline::api::bestExecutionEngine;
 using isoline::api::BoundInvocationKey;
 using isoline::api::BoundInvocationScope;
+using isoline::api::BoundsChoice;
 using isoline::api::BranchTargetEnforcement;
 using isoline::api::BranchTargetState;
 using isoline::api::BulkGranule;
@@ -59,10 +62,12 @@ using isoline::api::CallerModuleBytes;
 using isoline::api::CallError;
 using isoline::api::CallFailure;
 using isoline::api::checkIdentityRunnableHere;
+using isoline::api::chooseEngine;
 using isoline::api::CodeMemoryError;
 using isoline::api::CodeMemoryFactory;
 using isoline::api::compileConfigOf;
 using isoline::api::compiledFeatures;
+using isoline::api::compiledPart;
 using isoline::api::CompileError;
 using isoline::api::CompileErrorCode;
 using isoline::api::CompileLimit;
@@ -74,6 +79,7 @@ using isoline::api::CompileLimitTable;
 using isoline::api::CompileRefused;
 using isoline::api::ComponentRuntimeAccess;
 using isoline::api::CpuFeature;
+using isoline::api::CpuFeatureChoice;
 using isoline::api::CpuFeatures;
 using isoline::api::DecodeError;
 using isoline::api::DecodeLimits;
@@ -82,6 +88,11 @@ using isoline::api::DefineError;
 using isoline::api::describe;
 using isoline::api::Dispatch;
 using isoline::api::Engine;
+using isoline::api::EngineChoice;
+using isoline::api::EngineChoiceEnvironment;
+using isoline::api::EngineChoiceError;
+using isoline::api::EngineChoiceFailure;
+using isoline::api::EngineChoiceRequest;
 using isoline::api::EngineConfig;
 using isoline::api::EngineIdentity;
 using isoline::api::EngineMismatch;
@@ -107,6 +118,7 @@ using isoline::api::F64;
 using isoline::api::FaultHandler;
 using isoline::api::FaultHandlerConfig;
 using isoline::api::FaultHandlerError;
+using isoline::api::FaultHandlerResult;
 using isoline::api::Feature;
 using isoline::api::FeatureSet;
 using isoline::api::ForeignHandle;
@@ -130,6 +142,7 @@ using isoline::api::HostFacts;
 using isoline::api::HostFailure;
 using isoline::api::HostFailureKind;
 using isoline::api::hostFrameRule;
+using isoline::api::hostLayoutRow;
 using isoline::api::HostMemoryExhausted;
 using isoline::api::I32;
 using isoline::api::I64;
@@ -138,6 +151,7 @@ using isoline::api::ICodeMemory;
 using isoline::api::ICpuFeatureProbe;
 using isoline::api::IdentityInputs;
 using isoline::api::identityOf;
+using isoline::api::IFaultHandlerProvider;
 using isoline::api::IFaultInterception;
 using isoline::api::IHostFunction;
 using isoline::api::ILinearMemory;
@@ -172,6 +186,7 @@ using isoline::api::LastMemoryAccessError;
 using isoline::api::LastPrecompiledRefusal;
 using isoline::api::LastPrepareError;
 using isoline::api::LastTableAccessError;
+using isoline::api::layoutFitsPages;
 using isoline::api::layoutOf;
 using isoline::api::LayoutRow;
 using isoline::api::Limit;

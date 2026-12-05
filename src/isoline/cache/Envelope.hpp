@@ -366,6 +366,14 @@ class TrustedChannelObject
 ///         configured with @p limits may store and find again.
 [[nodiscard]] bool fitsWithin(VerifiedObject const& object, ObjectLimits const& limits) noexcept;
 
+/// Whether sealObject() accepts @p contents under @p limits, which refuses an object that @p limits would
+/// not read back: the size check to make, and to answer with a value, before sealing what a user's input
+/// decided the size of (a payload compiled from a module).
+/// @param contents What would be sealed.
+/// @param limits What the object's verifier reads it with.
+/// @return Whether the sealed object's size and lengths are within @p limits.
+[[nodiscard]] bool fitsWithin(ObjectContents const& contents, ObjectLimits const& limits);
+
 /// Whether @p bytes, an object whose MAC did not verify, is torn rather than tampered with: its header's
 /// stated lengths do not sum, with the fixed fields and the MAC, to its size. Reads fixed-offset fields
 /// only, and its answer only names the refusal (Cache's MissReason); it never admits an object.

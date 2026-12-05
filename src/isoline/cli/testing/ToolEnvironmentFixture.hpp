@@ -16,13 +16,36 @@
 namespace isoline::cli::testing
 {
 
-/// A ToolEnvironment over the in-memory file system, a counting random source, the model's clock, the
-/// host's probes, and a fault-handler provider whose interception intercepts nothing.
+/// A CPU probe that reports one fixed set of features.
+class FixedCpuFeatureProbe final: public execution::ICpuFeatureProbe
+{
+  public:
+    /// @param features What the probe reports.
+    explicit FixedCpuFeatureProbe(compiler::machine::CpuFeatures features) noexcept: _features { features } {}
+
+    /// @return The features it was made with.
+    [[nodiscard]] compiler::machine::CpuFeatures features() const noexcept override { return _features; }
+
+  private:
+    compiler::machine::CpuFeatures _features; ///< What it reports.
+};
+
+/// A ToolEnvironment over the in-memory file system, a counting random source, the model's clock, a CPU
+/// probe that reports fixed features (the host's unless a case gives some), the host's page size, and a
+/// fault-handler provider whose interception intercepts nothing.
 struct ToolEnvironmentFixture
 {
+    /// A fixture whose CPU probe reports @p cpuFeatures.
+    /// @param cpuFeatures The features compiled code may use; the host's by default.
+    explicit ToolEnvironmentFixture(
+        compiler::machine::CpuFeatures cpuFeatures = execution::HostCpuFeatureProbe {}.features()) noexcept:
+        cpuProbe { cpuFeatures }
+    {
+    }
+
     isoline::testing::MemoryFileSystemFixture files {};       ///< The file system and its executors.
     cache::testing::CountingRandom random { 1 };              ///< What keys and temporaries draw.
-    execution::HostCpuFeatureProbe cpuProbe {};               ///< The host's CPU features.
+    FixedCpuFeatureProbe cpuProbe;                            ///< The CPU features compiled code may use.
     execution::HostPageSizeProbe pageSizeProbe {};            ///< The host's page size.
     platform::testing::FakeFaultInterception interception {}; ///< Counts installs; intercepts nothing.
     FaultHandlerProvider faultHandlers { execution::FaultHandlerConfig {}, interception }; ///< Never asked.

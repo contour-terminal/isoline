@@ -337,14 +337,25 @@ configure_file(runtime/OptimizationBarrier.hpp.in
                "${PROJECT_BINARY_DIR}/include/isoline/runtime/OptimizationBarrier.hpp" @ONLY)
 # The rows this build does not select are the engine's on another target, and hashed into the build
 # identity there (cmake/IsolineBuildIdentity.cmake).
+# The memory layout guard pages use on this host (api/EngineChoice.hpp), by the target operating system.
+if(isolineTargetOperatingSystem STREQUAL "FreeBSD")
+    set(isolineHostLayoutRow api/HostLayoutRowFreeBsd.cpp)
+    set(isolineOtherHostLayoutRow api/HostLayoutRowDefault.cpp)
+else()
+    set(isolineHostLayoutRow api/HostLayoutRowDefault.cpp)
+    set(isolineOtherHostLayoutRow api/HostLayoutRowFreeBsd.cpp)
+endif()
 isoline_build_identity_alternatives(TARGET isoline_core
-    FILES runtime/FloatControlArm64.cpp runtime/FloatControlPortable.cpp runtime/FloatControlX86_64.cpp)
+    FILES runtime/FloatControlArm64.cpp runtime/FloatControlPortable.cpp runtime/FloatControlX86_64.cpp
+          ${isolineOtherHostLayoutRow})
 target_sources(isoline_core
     PRIVATE
         Contracts.cpp
         Version.cpp
         api/CompileConfigOf.cpp
         api/Engine.cpp
+        api/EngineChoice.cpp
+        ${isolineHostLayoutRow}
         api/ExecutionEngines.cpp
         api/Extern.cpp
         api/Imports.cpp
@@ -387,6 +398,8 @@ target_sources(isoline_core
         FILES
             api/CallError.hpp
             api/Engine.hpp
+            api/EngineChoice.hpp
+            api/FaultHandlers.hpp
             api/ExecutionEngines.hpp
             api/Extern.hpp
             api/Imports.hpp
@@ -631,7 +644,8 @@ if(ISOLINE_TESTING)
     # The stack of the tests' small threads (SmallStackBytes): the host-stack row's, above.
     target_compile_definitions(isoline_test PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes}
                                                    ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES}
-                                                   ISOLINE_TEST_REQUESTS_SHADOW_STACKS=${isolineTestRequestsShadowStacks})
+                                                   ISOLINE_TEST_REQUESTS_SHADOW_STACKS=${isolineTestRequestsShadowStacks}
+                                                   "ISOLINE_HOST_LAYOUT_ROW_FILE=\"${isolineHostLayoutRow}\"")
     # A function the tests need called, never inlined (the stack painting's calibration): the attribute each
     # compiler frontend spells it with, MSVC's (and clang-cl's) or GCC's and Clang's.
     if(MSVC)
@@ -712,6 +726,7 @@ if(ISOLINE_TESTING)
         "CallingConvention"
         "Calls|300|interpreter"
         "ChainAction"
+        "ChooseEngine"
         "Code|interpreter"
         "CodeBuffer"
         "CodeDump"

@@ -31,6 +31,7 @@ add_library(isoline_cli STATIC)
 add_library(isoline::cli ALIAS isoline_cli)
 target_sources(isoline_cli
     PRIVATE
+        AotVerb.cpp
         EngineChoice.cpp
         FaultHandlerProvider.cpp
         FileAccess.cpp

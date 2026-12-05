@@ -14,6 +14,7 @@
 #include <isoline/Contracts.hpp>
 #include <isoline/Features.hpp>
 #include <isoline/api/EngineIdentity.hpp>
+#include <isoline/api/IdentityOf.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
@@ -179,6 +180,11 @@ struct EngineConfig
     /// without an engine.
     /// @return The identity of an engine of this configuration.
     [[nodiscard]] EngineIdentity identity() const noexcept;
+
+    /// The inputs identity() turns into the identity: the one place an EngineConfig becomes them, which
+    /// chooseEngine() shares.
+    /// @return The identity's inputs, as this configuration sets them.
+    [[nodiscard]] IdentityInputs identityInputs() const noexcept;
 };
 
 /// The engine bestExecutionEngine() chose, and why.

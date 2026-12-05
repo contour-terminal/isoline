@@ -28,7 +28,7 @@ struct ToolEnvironment
     core::platform::IWallClock const& clock;        ///< What files' times are set and judged by.
     execution::ICpuFeatureProbe const& cpuProbe;    ///< The CPU features compiled code may use.
     execution::IPageSizeProbe const& pageSizeProbe; ///< The page size guard pages are laid out in.
-    IFaultHandlerProvider& faultHandlers;           ///< The process's guest-fault handler.
+    api::IFaultHandlerProvider& faultHandlers;      ///< The process's guest-fault handler.
     std::optional<UserDirectories> directories;     ///< Where the key and cache lie; none if unknown.
     /// What a relative `--cache-dir` is resolved against: the process's working directory, read once by the
     /// composition root without throwing. None (it was removed, or is unreadable): a relative `--cache-dir`

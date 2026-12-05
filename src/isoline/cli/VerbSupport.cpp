@@ -72,6 +72,32 @@ std::expected<std::vector<std::byte>, Failure> compiledText(std::string_view sou
     return std::move(*bytes);
 }
 
+std::expected<void, Failure> checkOutput(VerbContext const& context,
+                                         std::string_view input,
+                                         std::string_view output,
+                                         OutputContent content)
+{
+    if (context.files.isSameFile(input, output))
+        return fail(Refusal::OutputIsInput,
+                    std::format("{}: error: the output names the input, which it would overwrite", output));
+    if (content == OutputContent::Binary && context.files.isTerminal(output))
+        return fail(Refusal::BinaryToTerminal,
+                    std::format("{}: error: a binary is not written to a terminal; redirect it, or name a "
+                                "file with -o",
+                                output));
+    return {};
+}
+
+std::expected<void, Failure> writeOutput(VerbContext const& context,
+                                         std::string_view output,
+                                         std::span<std::byte const> bytes)
+{
+    return context.files.write(output, bytes).transform_error([output](FileError const& error) {
+        return Failure { .refusal = Refusal::Unwritable,
+                         .message = std::format("{}: error: cannot write: {}", output, error.reason) };
+    });
+}
+
 Work guarded(Work work, std::string subject)
 {
     try

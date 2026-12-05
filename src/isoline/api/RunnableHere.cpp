@@ -8,16 +8,11 @@
 namespace isoline::api
 {
 
-namespace
+bool layoutFitsPages(runtime::MemoryLayout const& layout, uint64_t pageSize) noexcept
 {
-    /// Whether @p layout is one an engine is constructed with on pages of @p pageSize: well-formed, its guard
-    /// a non-zero whole number of pages, its reservation a whole number of them.
-    [[nodiscard]] bool fitsPages(runtime::MemoryLayout const& layout, uint64_t pageSize) noexcept
-    {
-        return pageSize != 0 && runtime::isWellFormed(layout) && layout.guardBytes != 0
-               && layout.guardBytes % pageSize == 0 && layout.reservationBytes % pageSize == 0;
-    }
-} // namespace
+    return pageSize != 0 && runtime::isWellFormed(layout) && layout.guardBytes != 0
+           && layout.guardBytes % pageSize == 0 && layout.reservationBytes % pageSize == 0;
+}
 
 std::expected<void, PrecompiledRefused> checkIdentityRunnableHere(EngineIdentity const& identity,
                                                                   HostFacts const& host) noexcept
@@ -31,7 +26,7 @@ std::expected<void, PrecompiledRefused> checkIdentityRunnableHere(EngineIdentity
         return refused(PrecompiledRefusal::WrongTarget);
     if (!host.compiledFeatures.includes(identity.features))
         return refused(PrecompiledRefusal::UnsupportedFeatures);
-    if (identity.guardLayout && !fitsPages(*identity.guardLayout, host.pageSize))
+    if (identity.guardLayout && !layoutFitsPages(*identity.guardLayout, host.pageSize))
         return refused(PrecompiledRefusal::UnalignedGuard);
     if (auto const missing = identity.target.features.without(host.host.features);
         missing != compiler::machine::CpuFeatures {})

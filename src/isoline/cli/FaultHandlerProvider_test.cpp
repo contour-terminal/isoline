@@ -12,8 +12,8 @@
 #include <isoline/platform/FaultInterception.hpp>
 #include <isoline/platform/testing/FakeFaultInterception.hpp>
 
+using isoline::api::FaultHandlerResult;
 using isoline::cli::FaultHandlerProvider;
-using isoline::cli::FaultHandlerResult;
 using isoline::execution::FaultHandlerConfig;
 using isoline::execution::FaultHandlerError;
 using isoline::platform::InterceptionError;
