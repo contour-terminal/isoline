@@ -6,6 +6,8 @@
 #        -DEXPECTED=<case,case,...> -P CheckContractRows.cmake
 # TEST_EMULATOR is a cross build's emulator (qemu, wine), its items separated by |; empty for a native build.
 
+cmake_minimum_required(VERSION 3.25)
+
 string(REPLACE "|" ";" emulator "${TEST_EMULATOR}")
 if(NOT DEFINED SPEC)
     set(SPEC "[.contract]")
