@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/runtime/AtomicExecution.hpp>
 
-#include <core/Assert.hpp>
-
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +10,7 @@
 #include <type_traits>
 #include <utility>
 
+#include <isoline/meta/Check.hpp>
 #include <isoline/runtime/AtomicAccess.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -180,7 +179,7 @@ uint64_t executeAtomicAccess(binary::AtomicAccessRow const& row,
 {
     auto const index = static_cast<std::size_t>(&row - binary::AtomicAccessTable.data());
     auto const& kernels = memory.sharing == binary::Sharing::Shared ? SharedKernels : PlainKernels;
-    Require(index < kernels.size());
+    ISOLINE_PRECONDITION(index < kernels.size());
     return kernels[index](memory.base + effective, operands);
 }
 
@@ -195,7 +194,7 @@ void readSharedBytes(std::byte const* address, std::span<std::byte> bytes) noexc
         default: break;
     }
     // A v128: two 8-byte accesses where aligned (sharedVectorLoad()).
-    Require(bytes.size() == 16);
+    ISOLINE_PRECONDITION(bytes.size() == 16);
     std::ranges::copy(v128ToBytes(sharedVectorLoad(address)), bytes.begin());
 }
 
@@ -210,7 +209,7 @@ void writeSharedBytes(std::byte* address, std::span<std::byte const> bytes) noex
         default: break;
     }
     // A v128.
-    Require(bytes.size() == 16);
+    ISOLINE_PRECONDITION(bytes.size() == 16);
     sharedVectorStore(address, v128FromBytes(bytes.first<16>()));
 }
 

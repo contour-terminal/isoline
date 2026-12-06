@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/reference/Atomics.hpp>
 
-#include <core/Assert.hpp>
-
 #include <atomic>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <ranges>
 
+#include <isoline/meta/Check.hpp>
 #include <isoline/runtime/AtomicAccess.hpp>
 
 namespace isoline::reference
@@ -103,7 +102,7 @@ uint64_t atomicNextValue(binary::AtomicOperation operation,
                          uint64_t old,
                          runtime::AtomicOperands const& operands) noexcept
 {
-    Require(isAtomicWidth(widthBytes));
+    ISOLINE_PRECONDITION(isAtomicWidth(widthBytes));
     auto const mask = widthMask(widthBytes);
     auto const operand = operands[0] & mask;
     using enum binary::AtomicOperation;
@@ -127,7 +126,7 @@ AtomicStep executeAtomicStep(binary::AtomicAccessRow const& row,
                              uint64_t effective,
                              runtime::AtomicOperands const& operands) noexcept
 {
-    Require(isAtomicWidth(row.widthBytes));
+    ISOLINE_PRECONDITION(isAtomicWidth(row.widthBytes));
     auto* const address = memory.base + effective;
     if (memory.sharing == binary::Sharing::Shared)
     {
