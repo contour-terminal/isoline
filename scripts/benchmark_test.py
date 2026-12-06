@@ -1306,12 +1306,24 @@ class ThreadsGroupTest(unittest.TestCase):
             self.assertIn(row.metric, ("instructions", "wall-clock"))
             self.assertEqual(row.metric == "instructions", row.agents == 1, row.name)
 
-    def test_contended_and_multi_agent_rows_are_published_only_without_wamr(self):
+    def test_contended_rows_are_published_only_and_two_agent_rows_block_with_wamr(self):
         standings = {row.name: benchmark.threadsStanding(row) for row in benchmark.THREADS_ROWS}
         self.assertEqual(standings["contended-counter"], "published-only")
         self.assertEqual(standings["spinlock-handoff"], "published-only")
-        self.assertEqual(standings["wait-notify-pingpong"], "published-only")
+        self.assertEqual(standings["wait-notify-pingpong"], "blocking")
+        self.assertEqual(standings["spsc-ring"], "blocking")
         self.assertEqual(standings["atomic-counter"], "blocking")
+
+    def test_wamr_kernels_define_their_memory_and_carry_an_auxiliary_stack(self):
+        for row in benchmark.THREADS_ROWS:
+            text = benchmark.wamrThreadsText((benchmark.THREADS_SOURCES / f"{row.name}.wat").read_text())
+            self.assertNotIn('(import "env" "mem"', text, row.name)
+            self.assertIn("$__stack_pointer", text, row.name)
+            self.assertIn('(export "__heap_base"', text, row.name)
+        self.assertIn(benchmark.WAMR_THREADS_MEMORY,
+                      benchmark.wamrThreadsText((benchmark.THREADS_SOURCES / "atomic-counter.wat").read_text()))
+        with self.assertRaises(benchmark.Refused):
+            benchmark.wamrThreadsText("(module (global i32 (i32.const 0)))")
 
     def test_plan_skips_with_a_reason_and_forms_the_protocol(self):
         with tempfile.TemporaryDirectory() as tree:
