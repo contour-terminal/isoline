@@ -5,7 +5,6 @@
 #include <chrono>
 #include <cstdint>
 #include <expected>
-#include <format>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -54,8 +53,7 @@ namespace
         return std::unexpected { differential::Divergence {
             .participant = "wasmtime",
             .field = "agent 0 outcome",
-            .expected = expected.trap ? std::format("trap {}", std::to_underlying(*expected.trap))
-                                      : std::format("results {}", expected.results),
+            .expected = differential::describe(outcome),
             .actual = differential::describe(*answer) } };
     }
 
