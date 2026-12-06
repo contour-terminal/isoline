@@ -9,7 +9,13 @@
 87.95 isoline_benchmark_test
 87.80 isoline_lowering_bounds_test
 87.20 isoline_hostile.eachWeightClassStaysWithinItsWeight.float_operation
-85.57 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink
+# Estimated, not measured: ModuleGenerator.canonicalizesBeforeEverySink split into 5 parts by seed on
+# 2026-12-06, its whole time shared out evenly.
+17.11 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.0
+17.11 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.1
+17.11 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.2
+17.11 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.3
+17.11 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.4
 81.86 isoline_benchmark_javascript_test.0
 81.86 isoline_benchmark_javascript_test.1
 81.86 isoline_benchmark_javascript_test.2

@@ -9,7 +9,13 @@
 935.92 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows
 750.17 isoline_test.CompileCancellation.stopsAllocationAtEveryQuestion
 523.92 isoline_fuzz_test
-414.48 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink
+# Estimated, not measured: ModuleGenerator.canonicalizesBeforeEverySink split into 5 parts by seed on
+# 2026-12-06, its whole time shared out evenly.
+82.90 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.0
+82.90 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.1
+82.90 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.2
+82.90 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.3
+82.90 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.4
 381.44 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 360.28 isoline_hostile.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 264.28 isoline_timing

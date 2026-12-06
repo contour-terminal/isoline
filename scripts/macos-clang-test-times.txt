@@ -8,7 +8,13 @@
 141.87 isoline_differential_test.rest
 126.31 isoline_fuzz_test
 110.88 isoline_hostile.eachWeightClassStaysWithinItsWeight.runtime_stub_call
-105.65 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink
+# Estimated, not measured: ModuleGenerator.canonicalizesBeforeEverySink split into 5 parts by seed on
+# 2026-12-06, its whole time shared out evenly.
+21.13 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.0
+21.13 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.1
+21.13 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.2
+21.13 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.3
+21.13 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.4
 105.41 isoline_timing
 90.95 enum-tables-current.3
 84.42 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.1

@@ -17,7 +17,13 @@
 74.93 isoline_lowering_bounds_test
 72.17 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.3
 71.56 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.4
-69.55 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink
+# Estimated, not measured: ModuleGenerator.canonicalizesBeforeEverySink split into 5 parts by seed on
+# 2026-12-06, its whole time shared out evenly.
+13.91 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.0
+13.91 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.1
+13.91 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.2
+13.91 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.3
+13.91 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.4
 68.34 isoline_hostile.eachWeightClassStaysWithinItsWeight.float_rounding
 65.64 isoline_test_memory
 63.15 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.1

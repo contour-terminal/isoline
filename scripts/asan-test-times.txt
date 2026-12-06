@@ -12,7 +12,13 @@
 333.25 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.switch_loops.Production
 295.21 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.0
 295.08 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.1
-267.31 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink
+# Estimated, not measured: ModuleGenerator.canonicalizesBeforeEverySink split into 5 parts by seed on
+# 2026-12-06, its whole time shared out evenly.
+53.46 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.0
+53.46 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.1
+53.46 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.2
+53.46 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.3
+53.46 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.4
 263.58 isoline_hostile.eachWeightClassStaysWithinItsWeight.float_operation
 245.87 isoline_benchmark_test
 236.80 isoline_hostile.eachWeightClassStaysWithinItsWeight.plain

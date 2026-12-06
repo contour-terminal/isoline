@@ -20,7 +20,13 @@
 44.66 isoline_lowering_bounds_test
 44.11 isoline_hostile.eachWeightClassStaysWithinItsWeight.float_operation
 44.01 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.plain
-43.88 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink
+# Estimated, not measured: ModuleGenerator.canonicalizesBeforeEverySink split into 5 parts by seed on
+# 2026-12-06, its whole time shared out evenly.
+8.78 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.0
+8.78 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.1
+8.78 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.2
+8.78 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.3
+8.78 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.4
 42.89 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.switch_loops.Deterministic
 42.89 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.switch_loops.Production
 42.62 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.1

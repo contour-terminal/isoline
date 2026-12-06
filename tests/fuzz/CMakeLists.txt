@@ -32,12 +32,13 @@ math(EXPR isolineFuzzTestTimeout "900 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 # the case, its timeout in seconds, and how many ctest entries <case>.<part> its seeds are split into, which
 # the case reads as ISOLINE_FUZZ_SEED_PART of ISOLINE_FUZZ_SEED_PARTS); isoline_fuzz_test runs the rest.
 # canonicalizedModulesAgreeExactlyInLane2 compiles each of its 1'000 modules: 930 s on arm64 under ASan
-# whole, so four parts.
+# whole, so four parts. canonicalizesBeforeEverySink generates and validates its 10'000 modules: 471 s on arm64
+# under ASan whole (2026-12-04), and once past its 600-second timeout, so five parts.
 set(isolineFuzzTestApartCases
     "ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows|900|1"
     "ModuleGenerator.canonicalizeLeavesNoNaNPayloads|900|1"
     "ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2|900|4"
-    "ModuleGenerator.canonicalizesBeforeEverySink|600|1")
+    "ModuleGenerator.canonicalizesBeforeEverySink|600|5")
 set(isolineFuzzTestApart)
 foreach(row IN LISTS isolineFuzzTestApartCases)
     string(REPLACE "|" ";" fields "${row}")

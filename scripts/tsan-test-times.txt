@@ -7,7 +7,13 @@
 488.26 isoline_fuzz_test
 452.58 isoline_hostile.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 421.71 isoline_differential_test.rest
-397.58 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink
+# Estimated, not measured: ModuleGenerator.canonicalizesBeforeEverySink split into 5 parts by seed on
+# 2026-12-06, its whole time shared out evenly.
+79.52 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.0
+79.52 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.1
+79.52 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.2
+79.52 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.3
+79.52 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.4
 366.51 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.switch_loops.Deterministic
 366.51 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.switch_loops.Production
 356.21 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.switch_loops.Deterministic

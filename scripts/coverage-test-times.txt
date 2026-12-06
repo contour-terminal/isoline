@@ -27,7 +27,13 @@
 56.94 isoline_benchmark_javascript_test.3
 56.60 isoline_hostile.eachWeightClassStaysWithinItsWeight.plain
 54.62 enum-tables-current.2
-54.22 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink
+# Estimated, not measured: ModuleGenerator.canonicalizesBeforeEverySink split into 5 parts by seed on
+# 2026-12-06, its whole time shared out evenly.
+10.84 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.0
+10.84 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.1
+10.84 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.2
+10.84 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.3
+10.84 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.4
 52.87 isoline_test.CompileCancellation.stopsEncodingAtEveryQuestion
 49.55 isoline_test_memory
 49.02 isoline_timing
