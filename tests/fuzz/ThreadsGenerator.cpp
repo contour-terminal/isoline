@@ -107,6 +107,10 @@ namespace
         ValueFlow scheduleDependent; ///< What an RMW's old value, a notify's count and a grow's result reach.
         AccessDiscipline access;     ///< Where its accesses land.
         uint32_t maxStatements;      ///< The most statements of the agent's body, nested ones counted.
+        /// One program in this many declares its memory unshared, so that its atomics run the unshared
+        /// kernels and its waits trap; 0, never. Only a Defined memory may be: no other store imports an
+        /// unshared one.
+        uint32_t unsharedOneIn;
         std::array<uint8_t, StatementCount> weights; ///< By Statement.
     };
 
@@ -115,16 +119,16 @@ namespace
         //                                                                    PS  PL  RMW CX  AL  AS  W   N   G   Sz  F   Loop
         { .shape = ThreadsShape::Interleaved, .minAgents = 2, .maxAgents = 4, .memory = MemoryOrigin::Imported,
           .scheduleDependent = ValueFlow::Anywhere, .access = AccessDiscipline::Unrestricted, .maxStatements = 64,
-          .weights = { 4, 4, 6, 3, 3, 3, 3, 3, 1, 1, 1, 3 } },
+          .unsharedOneIn = 0, .weights = { 4, 4, 6, 3, 3, 3, 3, 3, 1, 1, 1, 3 } },
         { .shape = ThreadsShape::RaceFree, .minAgents = 2, .maxAgents = 3, .memory = MemoryOrigin::Imported,
           .scheduleDependent = ValueFlow::Dropped, .access = AccessDiscipline::Partitioned, .maxStatements = 64,
-          .weights = { 4, 4, 6, 0, 3, 3, 0, 0, 0, 0, 1, 3 } },
+          .unsharedOneIn = 0, .weights = { 4, 4, 6, 0, 3, 3, 0, 0, 0, 0, 1, 3 } },
         { .shape = ThreadsShape::SingleAgent, .minAgents = 1, .maxAgents = 1, .memory = MemoryOrigin::Defined,
           .scheduleDependent = ValueFlow::Anywhere, .access = AccessDiscipline::Unrestricted, .maxStatements = 64,
-          .weights = { 4, 4, 6, 3, 3, 3, 2, 2, 1, 1, 1, 3 } },
+          .unsharedOneIn = 4, .weights = { 4, 4, 6, 3, 3, 3, 2, 2, 1, 1, 1, 3 } },
         { .shape = ThreadsShape::GrowWhileParked, .minAgents = 2, .maxAgents = 3, .memory = MemoryOrigin::Imported,
           .scheduleDependent = ValueFlow::Anywhere, .access = AccessDiscipline::Unrestricted, .maxStatements = 64,
-          .weights = { 4, 6, 3, 1, 2, 2, 1, 1, 4, 2, 0, 6 } },
+          .unsharedOneIn = 0, .weights = { 4, 6, 3, 1, 2, 2, 1, 1, 4, 2, 0, 6 } },
     });
     // clang-format on
 
@@ -146,6 +150,13 @@ namespace
                             }),
         "a Partitioned shape drops its schedule-dependent values: what lands in an agent's own region "
         "is race-free only while no such value reaches it");
+
+    static_assert(std::ranges::all_of(ShapeRows,
+                                      [](ShapeRow const& row) {
+                                          return row.memory == MemoryOrigin::Defined
+                                                 || row.unsharedOneIn == 0;
+                                      }),
+                  "only a Defined memory may be unshared: no other store imports an unshared one");
 
     /// The operations a read-modify-write takes. Under RaceFree a cell's index picks its class, and only the
     /// operations of that class touch it: each class commutes with itself.
@@ -225,6 +236,13 @@ namespace
     // ---------------------------------------------------------------------------------------------------------------
     // The writer
 
+    /// What ProgramWriter::write() makes.
+    struct WrittenProgram
+    {
+        std::string text;        ///< The module's text.
+        binary::Sharing sharing; ///< Whether its memory is declared shared.
+    };
+
     /// Writes one agent body, one instruction a line, each statement leaving the stack as it found it.
     class ProgramWriter
     {
@@ -234,19 +252,28 @@ namespace
         {
         }
 
-        /// The module's text.
-        [[nodiscard]] std::string write()
+        /// The module's text, and whether its memory is shared.
+        [[nodiscard]] WrittenProgram write()
         {
             body();
+            // Drawn after the body, so that a saved input still builds the body it always built. An exhausted
+            // entropy reads zeros, which would make every short input unshared: it keeps the memory shared.
+            auto const memorySharing =
+                _row.unsharedOneIn != 0 && !_entropy.isExhausted() && _entropy.isOneIn(_row.unsharedOneIn)
+                    ? binary::Sharing::Unshared
+                    : binary::Sharing::Shared;
+            auto const sharing = memorySharing == binary::Sharing::Shared ? std::string_view { " shared" }
+                                                                          : std::string_view {};
             auto text = std::string { "(module\n" };
             if (_row.memory == MemoryOrigin::Imported)
-                text += std::format("  (import \"{}\" \"{}\" (memory 1 {} shared))\n",
+                text += std::format("  (import \"{}\" \"{}\" (memory 1 {}{}))\n",
                                     ThreadsMemoryModule,
                                     ThreadsMemoryName,
-                                    ThreadsMaximumPages);
+                                    ThreadsMaximumPages,
+                                    sharing);
             else
                 text += std::format(
-                    "  (memory (export \"{}\") 1 {} shared)\n", ThreadsMemoryName, ThreadsMaximumPages);
+                    "  (memory (export \"{}\") 1 {}{})\n", ThreadsMemoryName, ThreadsMaximumPages, sharing);
             text += std::format("  (func (export \"{}\") (param $id i32) (result", ThreadsAgentExport);
             for ([[maybe_unused]] auto const& local: ResultLocals)
                 text += " i64";
@@ -260,7 +287,7 @@ namespace
             for (auto const& local: ResultLocals)
                 text += std::format("    local.get {}\n", local);
             text += "  )\n)\n";
-            return text;
+            return WrittenProgram { .text = std::move(text), .sharing = memorySharing };
         }
 
       private:
@@ -651,11 +678,13 @@ ThreadsModule generateThreadsModule(std::span<std::byte const> entropy, ThreadsS
     auto const& row = ShapeRows[std::to_underlying(shape)];
     auto reader = Entropy { entropy };
     auto const agents = row.minAgents + reader.below(row.maxAgents - row.minAgents + 1);
-    auto text = ProgramWriter { reader, row, agents }.write();
-    auto bytes = compileThreadsText(text);
-    return ThreadsModule {
-        .shape = shape, .agents = agents, .text = std::move(text), .bytes = std::move(bytes)
-    };
+    auto written = ProgramWriter { reader, row, agents }.write();
+    auto bytes = compileThreadsText(written.text);
+    return ThreadsModule { .shape = shape,
+                           .agents = agents,
+                           .text = std::move(written.text),
+                           .bytes = std::move(bytes),
+                           .sharing = written.sharing };
 }
 
 std::vector<std::byte> compileThreadsText(std::string_view text)

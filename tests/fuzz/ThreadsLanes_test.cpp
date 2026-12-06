@@ -262,6 +262,44 @@ constexpr auto GrowWhileParkedRows = std::to_array<std::string_view>({
 )",
 });
 
+/// A single agent whose wait, on an unshared memory, lies out of bounds: Isoline checks sharing first and
+/// traps ExpectedSharedMemory, Wasmtime checks bounds first and traps out of bounds.
+[[nodiscard]] isoline::fuzz::ThreadsModule unsharedWaitOutOfBounds()
+{
+    auto const text = std::string_view { R"((module
+  (memory (export "mem") 1 4)
+  (func (export "agent") (param $id i32) (result i64 i64 i64 i64 i64)
+    i32.const 65536
+    i32.const 0
+    i64.const 0
+    memory.atomic.wait32
+    drop
+    i64.const 0
+    i64.const 0
+    i64.const 0
+    i64.const 0
+    i64.const 0))
+)" };
+    return isoline::fuzz::ThreadsModule { .shape = ThreadsShape::SingleAgent,
+                                          .agents = 1,
+                                          .text = std::string { text },
+                                          .bytes = compileThreadsText(text),
+                                          .sharing = isoline::binary::Sharing::Unshared };
+}
+
+/// What Wasmtime's command line prints for a call that trapped with @p message.
+[[nodiscard]] isoline::differential::ProcessResult wasmtimeTrapped(std::string_view message)
+{
+    return isoline::differential::ProcessResult {
+        .exitCode = 134,
+        .standardOutput = {},
+        .standardError =
+            std::format("Error: failed to run main module `module.wasm`\n\nCaused by:\n    0: failed to "
+                        "invoke `agent`\n    1: wasm trap: {}\n",
+                        message)
+    };
+}
+
 } // namespace
 
 TEST_CASE("Differential.threadsT1ReferenceVsInterpreter", "[threading]")
@@ -531,11 +569,8 @@ TEST_CASE("Differential.threadsT2sDivergenceShowsWasmtimesAnswer", "[threading]"
                                                   .agents = 1,
                                                   .text = std::string { text },
                                                   .bytes = compileThreadsText(text) };
-    auto processes = isoline::differential::testing::RecordedRunner { isoline::differential::ProcessResult {
-        .exitCode = 134,
-        .standardOutput = {},
-        .standardError = "Error: failed to run main module `module.wasm`\n\nCaused by:\n    0: failed to "
-                         "invoke `agent`\n    1: wasm trap: integer divide by zero\n" } };
+    auto processes =
+        isoline::differential::testing::RecordedRunner { wasmtimeTrapped("integer divide by zero") };
     auto files = isoline::differential::testing::NamedModuleFiles {};
     auto const oracle = WasmtimeOracle { "/tools/wasmtime", processes, files };
     auto const participants = threadsParticipants();
@@ -547,6 +582,58 @@ TEST_CASE("Differential.threadsT2sDivergenceShowsWasmtimesAnswer", "[threading]"
     REQUIRE_FALSE(outcome.has_value());
     CHECK(outcome.error().participant == "wasmtime");
     CHECK(outcome.error().actual == "trap 'integer divide by zero'");
+}
+
+TEST_CASE("Differential.threadsT2sToleratesWasmtimesWaitTrapOrder", "[threading]")
+{
+    // Out of bounds on an unshared memory, a wait traps ExpectedSharedMemory in Isoline and out of bounds in
+    // Wasmtime (AtomicTrapOrder.hpp): T2s lets exactly that pair by, and still finds any other trap.
+    auto const program = unsharedWaitOutOfBounds();
+    auto const participants = threadsParticipants();
+    auto const run = [&](std::string_view message) {
+        auto processes = isoline::differential::testing::RecordedRunner { wasmtimeTrapped(message) };
+        auto files = isoline::differential::testing::NamedModuleFiles {};
+        auto const oracle = WasmtimeOracle { "/tools/wasmtime", processes, files };
+        return runThreadsProgram(
+            laneOf(ThreadsLane::T2s), program, 0, participants, ThreadsOracles { .singleAgent = &oracle });
+    };
+    CHECK(run("out of bounds memory access").has_value());
+    auto const other = run("integer divide by zero");
+    REQUIRE_FALSE(other.has_value());
+    CHECK(other.error().participant == "wasmtime");
+
+    // The same pair on a memory recorded as shared is not the documented order: it is a finding.
+    auto shared = program;
+    shared.sharing = isoline::binary::Sharing::Shared;
+    auto processes =
+        isoline::differential::testing::RecordedRunner { wasmtimeTrapped("out of bounds memory access") };
+    auto files = isoline::differential::testing::NamedModuleFiles {};
+    auto const oracle = WasmtimeOracle { "/tools/wasmtime", processes, files };
+    CHECK_FALSE(
+        runThreadsProgram(
+            laneOf(ThreadsLane::T2s), shared, 0, participants, ThreadsOracles { .singleAgent = &oracle })
+            .has_value());
+}
+
+TEST_CASE("Differential.threadsT2sUnsharedWaitOutOfBoundsMatchesWasmtime", "[threading]")
+{
+    // The same program on the Wasmtime ISOLINE_WASMTIME names: it really does check bounds first.
+    auto const wasmtime = core::LiveEnvironment {}.get("ISOLINE_WASMTIME");
+    if (!wasmtime || wasmtime->empty())
+        SKIP("ISOLINE_WASMTIME is not set");
+    auto const scratch = isoline::differential::testing::ScratchDirectory { std::filesystem::current_path()
+                                                                            / "threads-t2s-wait-order" };
+    auto processes = ProcessRunner { scratch.path() };
+    auto files = DirectoryModuleFiles { scratch.path() / "modules" };
+    auto const oracle = WasmtimeOracle { *wasmtime, processes, files };
+    auto const participants = threadsParticipants();
+    auto const outcome = runThreadsProgram(laneOf(ThreadsLane::T2s),
+                                           unsharedWaitOutOfBounds(),
+                                           0,
+                                           participants,
+                                           ThreadsOracles { .singleAgent = &oracle });
+    INFO((outcome ? std::string {} : outcome.error().actual));
+    CHECK(outcome.has_value());
 }
 
 TEST_CASE("Differential.threadsRunMeetsTheCallersDeadline", "[threading]")
