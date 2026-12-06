@@ -6,6 +6,7 @@
 // context values. One pass over the decoded body, with explicit stacks and no recursion; every cap of
 // CompileLimits a hostile body could push past is refused with its CompileError.
 
+#include <algorithm>
 #include <cstdint>
 #include <expected>
 #include <memory_resource>
@@ -98,13 +99,26 @@ struct TranslationInput
     runtime::MemoryLayout const& layout;
     /// What the target's stores do when they straddle the end: whether the guard may catch a wide store.
     runtime::StoreFaultAtomicity storeAtomicity;
-    /// The features whose instructions translation lowers (checkOpcodeWithin()): compiledFeatures() for a
+    /// The features whose instructions translation lowers (checkOpcodeWithin()): translatedFeatures() for a
     /// compile; a translation test of a feature no target selects yet adds it.
     FeatureSet const& features;
     /// Whether the observer-only poll sites are emitted (CompileConfig::observerPolls), and so whether every
     /// schedule-point poll reloads the shared memories' bounds (translation/Atomics.hpp).
     ObserverPolls observerPolls;
 };
+
+/// The most entries translate() lets a function's operand pool, or its immediate pool, hold: the
+/// CompileLimits::maxPoolEntries of @p limits, never more than half of what a pool index addresses
+/// (intermediate::MaxPoolEntries / 2). The other half is headroom for the translation's backstop, which
+/// refuses a pool past the cap at the instruction after the append that passed it: one instruction's
+/// emission, which every other cap bounds far below 2^31 entries, then never reaches the pool index's own
+/// limit, whatever cap an embedder sets.
+/// @param limits The compile's caps.
+/// @return The cap translation holds each pool to.
+[[nodiscard]] constexpr uint64_t translationPoolCap(CompileLimits const& limits) noexcept
+{
+    return std::min(limits.maxPoolEntries, intermediate::MaxPoolEntries / 2);
+}
 
 /// Translates one function into SSA.
 ///

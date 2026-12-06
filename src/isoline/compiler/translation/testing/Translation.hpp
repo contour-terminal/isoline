@@ -69,8 +69,9 @@ struct Options
     std::optional<runtime::MemoryLayout> guardLayout = std::nullopt;
     /// What the target's straddling stores do: x86-64's, unless a test asks for arm64's.
     runtime::StoreFaultAtomicity storeAtomicity = runtime::StoreFaultAtomicity::AllOrNothing;
-    /// The features translation lowers: the compiled ones, unless a test lowers one no target selects yet.
-    isoline::FeatureSet features = compiledFeatures();
+    /// The features translation lowers: a compile's (translatedFeatures()), unless a test lowers one no
+    /// target selects yet.
+    isoline::FeatureSet features = translatedFeatures();
     /// Whether the observer-only poll sites are emitted.
     ObserverPolls observerPolls = ObserverPolls::Omitted;
 };

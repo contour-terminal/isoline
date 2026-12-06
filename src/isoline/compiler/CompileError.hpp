@@ -128,6 +128,18 @@ static_assert(
     return CompileErrorTable[static_cast<std::size_t>(code)];
 }
 
+/// Which check refused a function's pool past CompileLimits::maxPoolEntries (CompileErrorCode::PoolTooLarge).
+enum class PoolCheck : uint8_t
+{
+    /// The translation's reservation, ahead of what an instruction emits: the refusal of every input whose
+    /// function would pass the cap.
+    Reservation,
+    /// The translation's backstop, which checks the pools as built at the instruction after an append that
+    /// outran its reservation: a translation defect, refused rather than ended on, which tests require never
+    /// to happen.
+    Backstop,
+};
+
 /// Why a compile failed, and where.
 struct CompileError
 {
@@ -146,13 +158,17 @@ struct CompileError
     /// InternalVerificationFailed by a check of the generated code (a backend's "landing-pads"): the
     /// offending word's offset from the function's first byte; none otherwise.
     std::optional<uint64_t> codeOffset {};
+    /// PoolTooLarge: the check that refused, the translation's reservation or its backstop; none
+    /// otherwise.
+    std::optional<PoolCheck> poolCheck {};
 
     /// Whether both describe the same failure.
     [[nodiscard]] bool operator==(CompileError const&) const = default;
 };
 
 /// A one-line description of @p error: its row's text, then the feature, the function, what was requested of
-/// which limit, the pass, the verifier's rule and the code offset, each where the error names it.
+/// which limit, the pass, the verifier's rule, the code offset and the translation's backstop, each where the
+/// error names it.
 /// @param error The error.
 /// @return The description.
 [[nodiscard]] std::string describe(CompileError const& error);

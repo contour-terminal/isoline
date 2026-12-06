@@ -234,7 +234,7 @@ ISOLINE_OPERATION(SharedMemorySize, "shared_memory_size", None, I64, Atomic, Mem
 // the index as its subject. A table's element is read and written field by field at its immediates'
 // offsets (runtime::RefLayout), never as one 16-byte copy: loadTableElement packs kind, heap.kind and
 // address into the Ref's word, storeTableElement unpacks them and writes a heap type index of 0, which
-// every compiled Ref has (typed function references are not compiled).
+// every compiled Ref has (D3: a non-null head depends only on its kind, a null's on its hierarchy).
 // tableSize is the table's size as an I64; a 32-bit table's is narrowed by i32.wrap_i64.
 ISOLINE_OPERATION(CheckTable, "check_table", Integer, Pointer, MayTrap, TableCheck)
 ISOLINE_OPERATION(LoadTableElement, "load_table_element", Pointer, Ref, ReadsMemory, TableElement)
@@ -248,6 +248,12 @@ ISOLINE_OPERATION(TableSize, "table_size", None, I64, ReadsContext, Table)
 ISOLINE_OPERATION(CheckDispatch, "check_dispatch", RefIndex, Pointer, MayTrap, Trap)
 ISOLINE_OPERATION(LoadDispatchType, "load_dispatch_type", Pointer, I32, ReadsMemory, None)
 ISOLINE_OPERATION(TypeId, "type_id", None, I32, ReadsContext, TypeIndex)
+// call_ref's callee. checkFunctionReference(reference) traps with its `trap` code (NullFunctionReference)
+// when the reference is null, and returns the guarded address of its function's dispatch row. A non-null
+// function reference's address is one the store issued, always below its dispatch rows, so the address is
+// clamped (SpectreGuard::Enabled) but never compared to trap; the validator typed the reference, so no
+// TypeId is compared either (P5b Decision D8).
+ISOLINE_OPERATION(CheckFunctionReference, "check_function_reference", Ref, Pointer, MayTrap, Trap)
 
 // References: a Ref is one 64-bit word, kind | heap.kind << 8 | address << 32.
 ISOLINE_OPERATION(RefNull, "ref.null", None, Ref, Pure, Heap)
@@ -279,9 +285,11 @@ ISOLINE_OPERATION(EnterFrame, "enter_frame", None, None, Poll, FrameCost)
 ISOLINE_OPERATION(LeaveFrame, "leave_frame", None, None, Poll, FrameCost)
 
 // Calls: their operands are the arguments (call_indirect's first is the callee's dispatch row, which
-// checkDispatch returned), their results the callee's. A stub's operands are its RuntimeStub row's.
+// checkDispatch returned; call_reference's is checkFunctionReference's), their results the callee's. A
+// stub's operands are its RuntimeStub row's.
 ISOLINE_OPERATION(Call, "call", Variadic, Multiple, Call, Function)
 ISOLINE_OPERATION(CallIndirect, "call_indirect", PointerVariadic, Multiple, Call, CallIndirect)
+ISOLINE_OPERATION(CallReference, "call_reference", PointerVariadic, Multiple, Call, TypeIndex)
 ISOLINE_OPERATION(CallImport, "call_import", Variadic, Multiple, Call, Function)
 ISOLINE_OPERATION(CallStub, "call_stub", Variadic, Multiple, Call, Stub)
 

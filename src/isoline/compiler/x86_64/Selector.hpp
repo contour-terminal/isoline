@@ -138,34 +138,35 @@ enum class EmitterKind : uint8_t
     StoredReadModifyWrite,
     /// readModifyWriteInMemoryImmediate() without the lock: the same of an imm8.
     StoredReadModifyWriteImmediate,
-    AtomicCompareExchange, ///< atomicCompareExchange(): lock cmpxchg.
-    Fence,                 ///< Its form alone: mfence.
-    CheckTable,            ///< checkTable() on the table's view.
-    LoadTableElement,      ///< loadRef().
-    StoreTableElement,     ///< storeRef().
-    TableSize,             ///< A table's size through its view.
-    CheckDispatch,         ///< checkDispatch() on the store's dispatch view.
-    LoadDispatchType,      ///< A dispatch row's TypeId.
-    TypeId,                ///< A module type's TypeId.
-    RefNull,               ///< A null Ref's word.
-    RefFunc,               ///< A function's Ref word, from its address.
-    RefIsNull,             ///< Whether a Ref's kind is Null.
-    LoadGlobal,            ///< A global's cell read.
-    StoreGlobal,           ///< A global's cell written.
-    LoadContext,           ///< A context value: the step countdown, memory 0's base or bound.
-    TrapCountdown,         ///< The step countdown named to the trap sites after it (Writer::trapsStore()).
-    InterruptFlagAddress,  ///< The interrupt flag's address, loaded from the execution state.
-    StoreContext,          ///< The step countdown stored.
-    Poll,                  ///< The Poll pseudo-instruction on a copy of the countdown and the flag's address.
-    PollStored,            ///< The PollStored pseudo-instruction.
-    EnterFrame,            ///< chargeFrame().
-    LeaveFrame,            ///< releaseFrame().
-    Call,                  ///< callDirect().
-    CallIndirect,          ///< callIndirect().
-    CallImport,            ///< callImport().
-    CallStub,              ///< callStub().
-    CopyMemory,            ///< Pseudo::CopyMemory: memory.copy's checks inline, its stub out of line.
-    SharedCopyMemory,      ///< Pseudo::SharedCopyMemory: a shared memory.copy's checks and rep movsb inline.
+    AtomicCompareExchange,  ///< atomicCompareExchange(): lock cmpxchg.
+    Fence,                  ///< Its form alone: mfence.
+    CheckTable,             ///< checkTable() on the table's view.
+    LoadTableElement,       ///< loadRef().
+    StoreTableElement,      ///< storeRef().
+    TableSize,              ///< A table's size through its view.
+    CheckDispatch,          ///< checkDispatch() on the store's dispatch view.
+    LoadDispatchType,       ///< A dispatch row's TypeId.
+    CheckFunctionReference, ///< checkFunctionReference() on the store's dispatch view.
+    TypeId,                 ///< A module type's TypeId.
+    RefNull,                ///< A null Ref's word.
+    RefFunc,                ///< A function's Ref word, from its address.
+    RefIsNull,              ///< Whether a Ref's kind is Null.
+    LoadGlobal,             ///< A global's cell read.
+    StoreGlobal,            ///< A global's cell written.
+    LoadContext,            ///< A context value: the step countdown, memory 0's base or bound.
+    TrapCountdown,          ///< The step countdown named to the trap sites after it (Writer::trapsStore()).
+    InterruptFlagAddress,   ///< The interrupt flag's address, loaded from the execution state.
+    StoreContext,           ///< The step countdown stored.
+    Poll,             ///< The Poll pseudo-instruction on a copy of the countdown and the flag's address.
+    PollStored,       ///< The PollStored pseudo-instruction.
+    EnterFrame,       ///< chargeFrame().
+    LeaveFrame,       ///< releaseFrame().
+    Call,             ///< callDirect().
+    CallIndirect,     ///< callIndirect(): call_indirect's and call_reference's.
+    CallImport,       ///< callImport().
+    CallStub,         ///< callStub().
+    CopyMemory,       ///< Pseudo::CopyMemory: memory.copy's checks inline, its stub out of line.
+    SharedCopyMemory, ///< Pseudo::SharedCopyMemory: a shared memory.copy's checks and rep movsb inline.
     FillMemory, ///< Pseudo::FillMemory: memory.fill's checks and fill call inline, its stub out of line.
     SharedFillMemory, ///< Pseudo::SharedFillMemory: a shared memory.fill's, through the fill kernel.
     TrapIf,           ///< test, a trap on non-zero.

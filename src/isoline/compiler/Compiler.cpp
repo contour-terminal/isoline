@@ -479,7 +479,7 @@ namespace
     static_assert(
         std::ranges::all_of(binary::OpcodeTable,
                             [](binary::OpcodeInfo const& info) {
-                                return !compiledFeatures().includes(info.required)
+                                return !moduleFeatures().includes(info.required)
                                        || CompileWeightImmediates[std::to_underlying(info.immediate)].weight
                                               != ImmediateWeight::NeedsRow
                                        || std::ranges::any_of(CompileWeightOpcodes,
@@ -612,7 +612,7 @@ std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const
     if (input.config.boundsMode == BoundsMode::GuardPages
         && !machine::offersGuardPages(input.targetRows, input.config.target.architecture))
         return std::unexpected { CompileError { .code = CompileErrorCode::UnsupportedTarget } };
-    auto const lowered = compiledFeatures();
+    auto const lowered = translatedFeatures();
     auto translated = translation::translate(
         translation::TranslationInput {
             .module = input.module,

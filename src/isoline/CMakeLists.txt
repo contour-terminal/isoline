@@ -1042,6 +1042,7 @@ if(ISOLINE_TESTING)
         "UnwindItems"
         "UnwindProbe"
         "UnwindRegistration"
+        "TypedReferences"
         "Types"
         "ValidatedModule"
         "Validator"

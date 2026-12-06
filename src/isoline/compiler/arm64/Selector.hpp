@@ -147,20 +147,22 @@ enum class EmitterKind : uint8_t
     MemoryBound,      ///< A memory's size in bytes through the instance's views.
     CheckTable,       ///< checkTable() on the table's view.
     LoadTableElement, ///< loadRef().
-    StoreTableElement, ///< storeRef().
-    TableSize,         ///< A table's size through its view.
-    CheckDispatch,     ///< checkDispatch() on the store's dispatch view.
-    LoadDispatchType,  ///< A dispatch row's TypeId.
-    TypeId,            ///< A module type's TypeId.
-    RefNull,           ///< A null Ref's word.
-    RefFunc,           ///< A function's Ref word, from its address.
-    RefIsNull,         ///< Whether a Ref's kind is Null: tst of its kind byte, cset eq.
-    LoadGlobal,        ///< A global's cell read.
-    StoreGlobal,       ///< A global's cell written.
-    CallIndirect,      ///< A call through checkDispatch's row (Pseudo::CallDispatched).
-    CheckAlignment,    ///< checkAlignment(): tst of the address's low bits, UnalignedAtomic on ne.
-    AtomicLoad,        ///< atomicLoad(): ldar.
-    AtomicStore,       ///< atomicStore(): stlr.
+    StoreTableElement,      ///< storeRef().
+    TableSize,              ///< A table's size through its view.
+    CheckDispatch,          ///< checkDispatch() on the store's dispatch view.
+    LoadDispatchType,       ///< A dispatch row's TypeId.
+    CheckFunctionReference, ///< checkFunctionReference() on the store's dispatch view.
+    TypeId,                 ///< A module type's TypeId.
+    RefNull,                ///< A null Ref's word.
+    RefFunc,                ///< A function's Ref word, from its address.
+    RefIsNull,              ///< Whether a Ref's kind is Null: tst of its kind byte, cset eq.
+    LoadGlobal,             ///< A global's cell read.
+    StoreGlobal,            ///< A global's cell written.
+    CallIndirect,           ///< A call through checkDispatch's or checkFunctionReference's row
+                            ///< (Pseudo::CallDispatched).
+    CheckAlignment,         ///< checkAlignment(): tst of the address's low bits, UnalignedAtomic on ne.
+    AtomicLoad,             ///< atomicLoad(): ldar.
+    AtomicStore,            ///< atomicStore(): stlr.
     /// atomicReadModifyWrite() by the parameter's AtomicInstructions: an LSE form, or the LL/SC loop.
     AtomicReadModifyWrite,
     /// atomicCompareExchange() by the parameter's AtomicInstructions: casal, or the LL/SC loop.

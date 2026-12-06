@@ -1760,7 +1760,7 @@ TEST_CASE("Optimization.everyCompiledOpcodeSurvivesThePasses")
                 CHECK(countOf(function, Operation::EnterFrame) == 1);
                 ++samples;
             }
-    CHECK(samples == 4 * 268);
+    CHECK(samples == 4 * 272);
 }
 
 TEST_CASE("Optimization.verifiesAfterEveryPass")

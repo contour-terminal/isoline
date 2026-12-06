@@ -1068,6 +1068,10 @@ std::vector<WeightProbe> const& weightProbes()
           "call_indirects of no argument",
           "i32.const 0 call_indirect (type $none)",
           10'000 },
+        { CompileWeightClass::CallIndirect,
+          "call_refs of two arguments",
+          "local.get 0 local.get 1 ref.func $callee call_ref $two local.set 0",
+          10'000 },
     };
     return probes;
 }

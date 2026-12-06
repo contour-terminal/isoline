@@ -389,6 +389,28 @@ VirtualRegister dispatchRowOf(Writer const& writer, VirtualRegister view, Virtua
     return pointer;
 }
 
+namespace
+{
+    /// The dispatch row of @p address under SpectreGuard::Enabled: the flags hold the compare of @p address
+    /// with @p rows, and an address at or past the rows selects row 0 of chunk 0 and returns 0 for its
+    /// pointer (checkDispatch's and checkFunctionReference's selects).
+    /// @param writer Where the instructions go.
+    /// @param view The dispatch view.
+    /// @param address The reference's address.
+    /// @param rows The view's row count.
+    /// @return The row's pointer, or 0.
+    [[nodiscard]] VirtualRegister clampedDispatchRowOf(Writer const& writer,
+                                                       VirtualRegister view,
+                                                       VirtualRegister address,
+                                                       VirtualRegister rows)
+    {
+        auto const pointer = dispatchRowOf(writer, view, clamped(writer, address, ConditionCode::CarryClear));
+        // The compare is repeated for the second select rather than trusted across the chunk walk.
+        compare(writer, address, rows);
+        return clamped(writer, pointer, ConditionCode::CarryClear);
+    }
+} // namespace
+
 VirtualRegister checkDispatch(Writer const& writer, DispatchCheck const& check)
 {
     auto const rows = loadField(
@@ -404,12 +426,30 @@ VirtualRegister checkDispatch(Writer const& writer, DispatchCheck const& check)
     trapNaming(writer, ConditionCode::CarrySet, check.code, subject);
     if (check.spectre == SpectreGuard::Disabled)
         return dispatchRowOf(writer, check.view, address);
-    // Misspeculated past the trap, the chunk is loaded for address 0, and the row's address is 0. The compare
-    // is repeated for the second select rather than trusted across the chunk walk.
-    auto const pointer =
-        dispatchRowOf(writer, check.view, clamped(writer, address, ConditionCode::CarryClear));
+    // Misspeculated past the trap, the chunk is loaded for address 0, and the row's address is 0.
+    return clampedDispatchRowOf(writer, check.view, address, rows);
+}
+
+VirtualRegister checkFunctionReference(Writer const& writer, FunctionReferenceCheck const& check)
+{
+    static_assert(std::to_underlying(runtime::RefKind::Null) == 0, "a null Ref's kind byte is 0");
+    writer.emit(Mnemonic::AndsImmediateX,
+                { zeroRegister(machine::OperandRole::Def), writer.use(check.reference), immediate(0xFF) });
+    trapIf(writer, ConditionCode::Equal, check.code);
+    auto const address = writer.create(RegisterClass::General);
+    writer.emit(Mnemonic::UbfmX,
+                { writer.def(address),
+                  writer.use(check.reference),
+                  immediate(intermediate::RefWordAddressShift),
+                  immediate(63) });
+    if (check.spectre == SpectreGuard::Disabled)
+        return dispatchRowOf(writer, check.view, address);
+    // checkDispatch's selects without its trap: an address past the rows loads the chunk of address 0, and
+    // its row's address is 0.
+    auto const rows = loadField(
+        writer, check.view, layoutOf(DispatchViewField::Rows).offset, layoutOf(DispatchViewField::Rows).size);
     compare(writer, address, rows);
-    return clamped(writer, pointer, ConditionCode::CarryClear);
+    return clampedDispatchRowOf(writer, check.view, address, rows);
 }
 
 VirtualRegister dispatchAddressOf(Writer const& writer,

@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -44,6 +45,8 @@
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/text/TextLimits.hpp>
+#include <isoline/text/TopLevel.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 using isoline::FeatureSet;
@@ -72,6 +75,7 @@ using isoline::compiler::CompileCancellation;
 using isoline::compiler::CompileError;
 using isoline::compiler::CompileErrorCode;
 using isoline::compiler::CompileLimits;
+using isoline::compiler::PoolCheck;
 using isoline::compiler::intermediate::BlockId;
 using isoline::compiler::intermediate::Function;
 using isoline::compiler::intermediate::Hotness;
@@ -82,6 +86,7 @@ using isoline::compiler::translation::ModuleIndex;
 using isoline::compiler::translation::NumericRunTable;
 using isoline::compiler::translation::translate;
 using isoline::compiler::translation::TranslationInput;
+using isoline::compiler::translation::translationPoolCap;
 using isoline::runtime::ExecutionMode;
 using isoline::validate::ValidatedModule;
 using namespace isoline::compiler::translation::testing;
@@ -1146,20 +1151,48 @@ TEST_CASE("Translator.refusesAtEveryCapItReaches")
             }
             INFO("cap " << value);
             CHECK(result->error->code == sweep.code);
+            if (sweep.code == CompileErrorCode::PoolTooLarge)
+                CHECK(result->error->poolCheck == PoolCheck::Reservation);
         }
         // The largest values translate.
         CHECK(translated > 0);
     }
 }
 
+TEST_CASE("Translator.callRefChecksNullOnly")
+{
+    // call_ref (P5b Decision D8): checkFunctionReference traps NullFunctionReference on a null reference and
+    // gives the row callReference calls through; the validator typed the reference, so no TypeId is
+    // compared, and the store issued its address, so no bound traps either.
+    constexpr auto Wat = std::string_view { R"((module
+  (type $unary (func (param i32) (result i32)))
+  (func (param $f (ref null $unary)) (param $x i32) (result i32)
+    (call_ref $unary (local.get $x) (local.get $f))))
+)" };
+    auto const bytes = isoline::text::compileText(Wat, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto const translated = translateOf(*bytes);
+    REQUIRE(translated->function.has_value());
+    auto const text = translated->text();
+    INFO(text);
+    CHECK(countOf(text, "check_function_reference") == 1);
+    CHECK(countOf(
+              text,
+              std::format("[trap={}]", std::to_underlying(isoline::runtime::TrapCode::NullFunctionReference)))
+          == 1);
+    CHECK(countOf(text, "call_reference") == 1);
+    CHECK(countOf(text, "type_id") == 0);
+    CHECK(countOf(text, "load_dispatch_type") == 0);
+    CHECK(countOf(text, "check_dispatch") == 0);
+    CHECK(countOf(text, "trap_if") == 0);
+}
+
 TEST_CASE("Translator.deferredTypesAreRefusedWhereTheyAppear")
 {
-    // A v128 or a reference to a concrete type at each position translation meets one: refused
-    // UnsupportedFeature, never translated as a word it cannot represent.
-    auto const typed =
-        ValueType { .kind = isoline::binary::ValueKind::Ref,
-                    .nullable = isoline::binary::Nullable::Yes,
-                    .heap = { .kind = isoline::binary::AbstractHeapType::Concrete, .typeIndex = 0 } };
+    // A v128 or an exception reference at each position translation meets one: refused UnsupportedFeature,
+    // never translated as a word it cannot represent. (A typed function reference is staged now,
+    // P5b Decision D2, and translated.)
+    auto const exceptionReference = isoline::binary::ExnRef;
     struct Case
     {
         std::string_view name;
@@ -1184,18 +1217,17 @@ TEST_CASE("Translator.deferredTypesAreRefusedWhereTheyAppear")
                              code({ { 0xFD, 0x0C }, Bytes(16, 0x00) }));
               return builder;
           } },
-        { "global.set of a typed global",
+        { "global.set of an exnref global",
           [&] {
               auto builder =
-                  oneFunction(FuncType { .params = {}, .results = {} }, {}, { 0xD2, 0x00, 0x24, 0x00 });
-              builder.global(isoline::binary::GlobalType { .type = typed,
+                  oneFunction(FuncType { .params = {}, .results = {} }, {}, { 0xD0, 0x69, 0x24, 0x00 });
+              builder.global(isoline::binary::GlobalType { .type = exceptionReference,
                                                            .mutability = isoline::binary::Mutability::Var },
-                             { 0xD0, 0x00 });
-              builder.element({ 0x03, 0x00, 0x01, 0x00 });
+                             { 0xD0, 0x69 });
               return builder;
           } },
-        { "ref.null of a concrete type",
-          [&] { return oneFunction(FuncType { .params = {}, .results = {} }, {}, { 0xD0, 0x00, 0x1A }); } },
+        { "ref.null of the exception heap",
+          [&] { return oneFunction(FuncType { .params = {}, .results = {} }, {}, { 0xD0, 0x69, 0x1A }); } },
         { "a call of a v128 result",
           [&] {
               auto builder = ModuleBuilder {};
@@ -1204,13 +1236,12 @@ TEST_CASE("Translator.deferredTypesAreRefusedWhereTheyAppear")
               builder.function(0, {}, { 0x10, 0x01, 0x1A }).function(1, {}, { 0x00 });
               return builder;
           } },
-        { "a call of a typed parameter",
+        { "a call of an exnref parameter",
           [&] {
               auto builder = ModuleBuilder {};
               builder.type(FuncType { .params = {}, .results = {} });
-              builder.type(FuncType { .params = { typed }, .results = {} });
-              builder.function(0, {}, { 0xD2, 0x00, 0x10, 0x01 }).function(1, {}, {});
-              builder.element({ 0x03, 0x00, 0x01, 0x00 });
+              builder.type(FuncType { .params = { exceptionReference }, .results = {} });
+              builder.function(0, {}, { 0xD0, 0x69, 0x10, 0x01 }).function(1, {}, {});
               return builder;
           } },
         { "a call_indirect of a v128 result",
@@ -1223,15 +1254,23 @@ TEST_CASE("Translator.deferredTypesAreRefusedWhereTheyAppear")
                   isoline::binary::TableType { .limits = Limits { .min = 1, .max = std::nullopt } });
               return builder;
           } },
-        { "a call_indirect of a typed parameter",
+        { "a call_indirect of an exnref parameter",
           [&] {
               auto builder = ModuleBuilder {};
               builder.type(FuncType { .params = {}, .results = {} });
-              builder.type(FuncType { .params = { typed }, .results = {} });
-              builder.function(0, {}, { 0xD2, 0x00, 0x41, 0x00, 0x11, 0x01, 0x00 });
+              builder.type(FuncType { .params = { exceptionReference }, .results = {} });
+              builder.function(0, {}, { 0xD0, 0x69, 0x41, 0x00, 0x11, 0x01, 0x00 });
               builder.table(
                   isoline::binary::TableType { .limits = Limits { .min = 1, .max = std::nullopt } });
-              builder.element({ 0x03, 0x00, 0x01, 0x00 });
+              return builder;
+          } },
+        { "a call_ref of a v128 result",
+          [&] {
+              auto builder = ModuleBuilder {};
+              builder.type(FuncType { .params = {}, .results = {} });
+              builder.type(FuncType { .params = {}, .results = { isoline::binary::V128 } });
+              builder.function(0, {}, { 0xD2, 0x01, 0x14, 0x01, 0x1A }).function(1, {}, { 0x00 });
+              builder.element({ 0x03, 0x00, 0x01, 0x01 });
               return builder;
           } },
         { "a block of a v128 result",
@@ -1239,13 +1278,12 @@ TEST_CASE("Translator.deferredTypesAreRefusedWhereTheyAppear")
               return oneFunction(
                   FuncType { .params = {}, .results = {} }, {}, { 0x02, 0x7B, 0x00, 0x0B, 0x1A });
           } },
-        { "a block of a typed parameter",
+        { "a block of an exnref parameter",
           [&] {
               auto builder = ModuleBuilder {};
               builder.type(FuncType { .params = {}, .results = {} });
-              builder.type(FuncType { .params = { typed }, .results = {} });
-              builder.function(0, {}, { 0xD2, 0x00, 0x02, 0x01, 0x1A, 0x0B });
-              builder.element({ 0x03, 0x00, 0x01, 0x00 });
+              builder.type(FuncType { .params = { exceptionReference }, .results = {} });
+              builder.function(0, {}, { 0xD0, 0x69, 0x02, 0x01, 0x1A, 0x0B });
               return builder;
           } },
     };
@@ -1299,13 +1337,44 @@ TEST_CASE("Translator.truncationBoundsOnlyForTruncations")
     CHECK_FALSE(truncationBoundsOf(Operation::I32Add).has_value());
 }
 
+TEST_CASE("Translator.poolCapLeavesHeadroom")
+{
+    // The cap translation holds each pool to: the configured one up to half of what a pool index
+    // addresses, never more, so that the backstop's refusal, one instruction past the cap, comes long
+    // before the pool index's own limit. The default cap, what a pool index addresses, is halved.
+    using isoline::compiler::intermediate::MaxPoolEntries;
+    auto const capOf = [](uint64_t maxPoolEntries) {
+        auto limits = CompileLimits {};
+        limits.maxPoolEntries = maxPoolEntries;
+        return translationPoolCap(limits);
+    };
+    CHECK(translationPoolCap(CompileLimits {}) == MaxPoolEntries / 2);
+    CHECK(capOf(0) == 0);
+    CHECK(capOf(2'500) == 2'500);
+    CHECK(capOf(MaxPoolEntries / 2) == MaxPoolEntries / 2);
+    CHECK(capOf((MaxPoolEntries / 2) + 1) == MaxPoolEntries / 2);
+    CHECK(capOf(MaxPoolEntries) == MaxPoolEntries / 2);
+    CHECK(capOf(std::numeric_limits<uint64_t>::max()) == MaxPoolEntries / 2);
+}
+
 TEST_CASE("Translator.wideConstructsReserveBeforeTheyEmit")
 {
     // Constructs whose emission is wide where nothing before them emits much: the end of an if without an
     // else and a br out of a block, each of 1'000 values (pushed by local.get, which emits nothing), a
-    // function's end of 1'000 results, and a call of 1'000 arguments after which nothing reserves (an
-    // unreachable follows). Each reserves its own width, so a pool cap swept by one up to what the function
-    // needs refuses at that construct first, just below the smallest cap that translates.
+    // function's end of 1'000 results, and a call and a call_ref of 1'000 arguments and 1'000 results after
+    // which nothing reserves (an unreachable follows). Each reserves its own width, so a pool cap swept by
+    // one up to what the function needs refuses at that construct first, just below the smallest cap that
+    // translates. A call's arguments and results pass the room every instruction reserves for its fixed
+    // part (FixedEmission, 1'024): one that emitted without its own reservation would pass the cap,
+    // which the next check of the pools refuses. So do a loop of 2'049 header parameters (its body
+    // sets as many locals) and the end of an if without an else whose then arm sets 1'025 locals: their
+    // blocks' parameter runs, grown by doubling from 4, would take up to twice the count reserved for them,
+    // past that room; each run is sized once instead (Builder::reserveParameters). So do the entry's 1'000
+    // parameters (enter()), and a br_table to each of 2'048 nested loops, whose edge blocks each poll before
+    // their jump: four operand pool entries per loop beyond its arguments, 8'192 in all.
+    //
+    // A cap an emitter passes by outrunning its reservation is refused too, by the translation's backstop
+    // (PoolCheck::Backstop), never ended on; the sweep requires every refusal to be the reservation's.
     constexpr auto Width = uint32_t { 1'000 };
     auto pushEvery = Bytes {};
     for ([[maybe_unused]] auto const value: std::views::iota(uint32_t { 0 }, Width))
@@ -1327,23 +1396,94 @@ TEST_CASE("Translator.wideConstructsReserveBeforeTheyEmit")
     };
     auto callee = ModuleBuilder {};
     callee.type(FuncType { .params = { I32 }, .results = {} });
-    callee.type(FuncType { .params = std::vector(Width, I32), .results = {} });
+    callee.type(FuncType { .params = std::vector(Width, I32), .results = std::vector(Width, I32) });
     callee.function(0, {}, code({ pushEvery, call(1), unreachable() }));
-    callee.function(1, {}, {});
-    auto const builders = std::to_array<ModuleBuilder>({
-        wide(code({ pushEvery, localGet(0), { 0x04, 0x01 }, setSome, { 0x0B }, dropEvery })),
-        wide(code({ pushEvery, { 0x02, 0x01 }, br(0), { 0x0B }, dropEvery })),
-        wide(pushEvery, std::vector(Width, I32)),
-        callee,
+    callee.function(1, {}, pushEvery);
+    // The same call through a reference: ref.func, then call_ref of Width arguments.
+    auto referenceCallee = ModuleBuilder {};
+    referenceCallee.type(FuncType { .params = { I32 }, .results = {} });
+    referenceCallee.type(FuncType { .params = std::vector(Width, I32), .results = std::vector(Width, I32) });
+    referenceCallee.function(0, {}, code({ pushEvery, { 0xD2, 0x01, 0x14, 0x01 }, unreachable() }));
+    referenceCallee.function(1, {}, pushEvery);
+    referenceCallee.element({ 0x03, 0x00, 0x01, 0x01 });
+    // A construct whose block takes Count locals as parameters: each set within it from the i32 parameter.
+    auto const settingLocals = [](uint32_t count, Bytes const& opening) {
+        auto setEvery = Bytes {};
+        for (auto const local: std::views::iota(uint32_t { 1 }, count + 1))
+            setEvery = code({ setEvery, localGet(0), localSet(local) });
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType { .params = { I32 }, .results = {} });
+        builder.function(0, std::vector(count, I32), code({ opening, setEvery, { 0x0B } }));
+        return builder;
+    };
+    // Loops nested that deep, the innermost a br_table of the constant 0 to every one of them, after ten
+    // calls of Width arguments and results: their 20'000 operands, which take no immediates, make the operand
+    // pool the one the table's reservation is held to (its immediates, 8 per target, would dominate
+    // otherwise). The table reserves 10 immediates per loop target and appends 5 (its switch's 2, the edge
+    // block's 3), so the operand pool must lead the immediate pool by more than 5 per loop for the operands
+    // to bind, and by FixedEmission and a sampling step more for a cap the edge polls' operands
+    // (LoopEdgePoll, 4 per loop) would pass beyond a short reservation to be sampled: its minimumLead.
+    constexpr auto TableLoops = uint32_t { 2'048 };
+    constexpr auto TableStep = uint64_t { 61 };
+    constexpr auto TableLead = (uint64_t { 5 } * TableLoops) + 1'024 + TableStep;
+    auto const loopTable = [&](uint32_t loops) {
+        auto body = Bytes {};
+        for ([[maybe_unused]] auto const repetition: std::views::iota(0, 10))
+            body = code({ body, pushEvery, call(1), dropEvery });
+        for ([[maybe_unused]] auto const level: std::views::iota(uint32_t { 0 }, loops))
+            body.insert(body.end(), { 0x03, 0x40 });
+        body = code({ body, i32Const(0), { 0x0E }, encodeU32(loops - 1) });
+        for (auto const label: std::views::iota(uint32_t { 0 }, loops))
+            body = code({ body, encodeU32(label) });
+        body = code({ body, Bytes(loops, 0x0B) });
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType { .params = { I32 }, .results = {} });
+        builder.type(FuncType { .params = std::vector(Width, I32), .results = std::vector(Width, I32) });
+        builder.function(0, {}, body);
+        builder.function(1, {}, pushEvery);
+        return builder;
+    };
+    // The entry's parameters, as many as a function type may take (DecodeLimits::maxParams), and no body.
+    auto parameters = ModuleBuilder {};
+    parameters.type(FuncType { .params = std::vector(Width, I32), .results = {} });
+    parameters.function(0, {}, {});
+    // Each builder with the step of the caps sampled below its smallest: one a construct outrunning its
+    // reservation passes lies within its excess past FixedEmission of where the reservation would refuse.
+    // A row whose construct is seen only while its operand pool binds names the lead over the immediate pool
+    // it needs at the smallest cap that translates (minimumLead): it fails, rather than passing without
+    // testing anything, once the immediate pool binds instead.
+    // The entry's run, grown by doubling from 4, would take 2'044 entries for its 1'000: 21 past what it
+    // and FixedEmission reserve, too few for every 61st cap, so every cap is swept.
+    struct Row
+    {
+        ModuleBuilder builder;
+        uint64_t step;
+        uint64_t minimumLead = 0; ///< The operand pool's lead it needs; 0 for none.
+    };
+    auto const rows = std::to_array<Row>({
+        { .builder = wide(code({ pushEvery, localGet(0), { 0x04, 0x01 }, setSome, { 0x0B }, dropEvery })),
+          .step = 61 },
+        { .builder = wide(code({ pushEvery, { 0x02, 0x01 }, br(0), { 0x0B }, dropEvery })), .step = 61 },
+        { .builder = wide(pushEvery, std::vector(Width, I32)), .step = 61 },
+        { .builder = callee, .step = 61 },
+        { .builder = referenceCallee, .step = 61 },
+        { .builder = settingLocals(2'049, { 0x03, 0x40 }), .step = 61 },
+        { .builder = settingLocals(1'025, code({ localGet(0), { 0x04, 0x40 } })), .step = 61 },
+        { .builder = loopTable(TableLoops), .step = TableStep, .minimumLead = TableLead },
+        { .builder = parameters, .step = 1 },
     });
-    for (auto const& builder: builders)
+    for (auto const& [builder, step, minimumLead]: rows)
     {
         auto const translatesAt = [&builder](uint64_t cap) {
             auto limits = CompileLimits {};
             limits.maxPoolEntries = cap;
             auto const result = translateOf(builder, Options { .limits = limits });
             if (!result->function)
+            {
+                INFO("cap " << cap);
                 CHECK(result->error->code == CompileErrorCode::PoolTooLarge);
+                CHECK(result->error->poolCheck == PoolCheck::Reservation);
+            }
             return result->function.has_value();
         };
         // The smallest cap that translates, by bisection, then every cap of the 64 below it refuses.
@@ -1356,7 +1496,22 @@ TEST_CASE("Translator.wideConstructsReserveBeforeTheyEmit")
             (translatesAt(middle) ? high : low) = middle;
         }
         CHECK(high > Width);
+        if (minimumLead > 0)
+        {
+            auto limits = CompileLimits {};
+            limits.maxPoolEntries = high;
+            auto const result = translateOf(builder, Options { .limits = limits });
+            REQUIRE(result->function);
+            auto const operands = result->function->operandPoolSize();
+            auto const immediates = result->function->immediatePoolSize();
+            INFO("operand pool " << operands << ", immediate pool " << immediates);
+            CHECK(operands > immediates + minimumLead);
+        }
         for (auto const cap: std::views::iota(high - 64, high))
+            CHECK_FALSE(translatesAt(cap));
+        // And every step-th cap below, each refused by the reservation, never by the backstop.
+        for (auto const cap: std::views::iota(uint64_t { 0 }, high / step)
+                                 | std::views::transform([step](uint64_t index) { return index * step; }))
             CHECK_FALSE(translatesAt(cap));
     }
 }

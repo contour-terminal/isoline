@@ -21,7 +21,7 @@ namespace isoline::compiler
 {
 
 /// Whether the compiler compiles @p opcode: whether every feature it needs to decode
-/// (binary::OpcodeInfo::required) is compiled.
+/// (binary::OpcodeInfo::required) is compiled or staged.
 /// @param opcode The instruction.
 /// @param function The code index of the function it is in, for the error.
 /// @return Nothing; or UnsupportedFeature naming the first deferred feature it needs, in Feature order.
@@ -29,7 +29,7 @@ namespace isoline::compiler
                                                             uint32_t function) noexcept;
 
 /// Whether translation lowers @p opcode: whether every feature it needs to decode is in @p lowered.
-/// checkOpcode() is this with compiledFeatures(); a translation test of a feature no target selects yet
+/// checkOpcode() is this with translatedFeatures(); a translation test of a feature no target selects yet
 /// passes a wider set.
 /// @param opcode The instruction.
 /// @param function The code index of the function it is in, for the error.
@@ -41,8 +41,9 @@ namespace isoline::compiler
                                                                   FeatureSet lowered) noexcept;
 
 /// Whether the compiler compiles values of @p type: a v128 needs Simd; a reference to a concrete type
-/// needs typed function references (a Ref travels as one word, exact only while the heap's type
-/// index is always 0); a reference into the exception hierarchy needs exception handling.
+/// needs typed function references (a Ref travels as one word, which stays exact for them: a reference's
+/// head depends only on its kind, or a null's on its hierarchy, so its heap's type index is always 0; P5b
+/// Decision D3); a reference into the exception hierarchy needs exception handling.
 /// @param type The value type, at any position: a parameter, a result, a local, a global, a table's
 /// element, a segment's, a block's, a typed select's, ref.null's heap.
 /// @param function The code index of the function it is in, for the error; none outside a body.
