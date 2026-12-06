@@ -175,10 +175,11 @@ struct EngineConfig
     std::shared_ptr<platform::IAlternateStack> alternateStack = nullptr;
 
     /// The longest a guest's memory.atomic.wait parks, in a store that parks in slices (its own
-    /// SystemWaitEnvironment, StoreOptions::waitEnvironment null), before it re-checks whether the store was
-    /// interrupted: what bounds the time from Store::interrupt() to the wait's end where no wake seam exists
-    /// (D7). 1 ms by default, which keeps an interrupt's p99 within 10 ms. Positive (checked). No part of the
-    /// identity: it decides when a parked wait sees an interrupt, not what code runs.
+    /// SystemWaitEnvironment, StoreOptions::waitEnvironment null, on a host without the futex row, which a
+    /// store's own parks on elsewhere), before it re-checks whether the store was interrupted: what bounds
+    /// the time from Store::interrupt() to the wait's end where no wake seam exists (D7). 1 ms by default,
+    /// which keeps an interrupt's p99 within 10 ms. Positive (checked). No part of the identity: it decides
+    /// when a parked wait sees an interrupt, not what code runs.
     std::chrono::nanoseconds waitInterruptSlice = DefaultWaitInterruptSlice;
 
     /// What a module this configuration loads depends on: the engine, the mode, the features and, for

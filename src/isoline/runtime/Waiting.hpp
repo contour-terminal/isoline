@@ -311,13 +311,15 @@ enum class ParkWakeError : uint8_t
 /// record's waiter and the interrupt's wake are one object: an interrupt ends a parked wait at once.
 ///
 /// One thread parks on it at a time, as one store runs on one thread at a time: an environment that parks on
-/// a seam serves one store. Its wake() and unpark() may be called from any thread at once, and wake() from a
-/// signal handler.
-class ParkWakeWaiter: public IAtomicWaiter, public api::IInterruptWake
+/// a seam serves one store, and park() checks it. A second parker would lose wakes on a descriptor row,
+/// whose arm() drains the byte a wake wrote for the other. Its wake() and unpark() may be called from any
+/// thread at once, and wake() from a signal handler.
+class ParkWakeWaiter: public IAtomicWaiter, public IInterruptWake
 {
   public:
     /// Parks until the record leaves Queued, the interrupt, or @p until; it re-arms before every check, so a
-    /// wake between a check and the block is never lost.
+    /// wake between a check and the block is never lost. Requires that no other thread parks on it meanwhile
+    /// (checked).
     void park(WaitRecord& record, MonotonicTime until, Interrupter const& interrupter) noexcept final;
 
     /// Signals the seam.
@@ -346,6 +348,7 @@ class ParkWakeWaiter: public IAtomicWaiter, public api::IInterruptWake
 
   private:
     IMonotonicClock const* _clock;
+    std::atomic<bool> _isParked { false }; ///< A thread parks on it now: what park() refuses a second one on.
 };
 
 /// How a host makes one of its park-wake rows.
@@ -382,12 +385,22 @@ class SystemWaitEnvironment final: public IWaitEnvironment
     /// @param waitInterruptSlice The slice (ConditionWaiter); positive (checked).
     explicit SystemWaitEnvironment(std::chrono::nanoseconds waitInterruptSlice) noexcept;
 
-    /// An environment parking on @p wake's seam: one store's, as one thread parks on it at a time.
+    /// An environment parking on @p wake's seam: one store's, as one thread parks on it at a time (checked:
+    /// ParkWakeWaiter::park()).
     /// @param wake The row.
     /// @param factories The rows to make its waiter from: this host's, unless a test names others.
     /// @return The environment; or why its waiter could not be made (makeParkWakeWaiter()).
     [[nodiscard]] static std::expected<std::unique_ptr<SystemWaitEnvironment>, ParkWakeError> create(
         ParkWake wake, std::span<ParkWakeFactory const> factories = hostParkWakeFactories()) noexcept;
+
+    /// The futex environment of one store that names none and may wait (D7): its wake ends a parked wait at
+    /// the store's interrupt at once. The futex costs no descriptor; the other seams would, per store, so a
+    /// store parks in slices on a condition variable where the host lacks the futex row.
+    /// @param factories The rows to look for the futex row in: this host's, unless a test names others.
+    /// @return The environment, which serves the one store: one thread parks on it at a time; or null where
+    /// @p factories lack the futex row or the system refused it.
+    [[nodiscard]] static std::unique_ptr<SystemWaitEnvironment> futexForOneStore(
+        std::span<ParkWakeFactory const> factories = hostParkWakeFactories()) noexcept;
 
     SystemWaitEnvironment(SystemWaitEnvironment const&) = delete;
     SystemWaitEnvironment(SystemWaitEnvironment&&) = delete;

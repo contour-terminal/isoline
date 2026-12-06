@@ -470,10 +470,12 @@ import of it is `ForeignImport`.
 **Waiting.** `StoreOptions::waitPolicy` decides what a guest's wait does: `Block` (the default) parks the
 thread until a `notify`, its timeout or an interrupt; `Trap` traps `WaitNotAllowed` before it compares, for a
 thread that must never park. `StoreOptions::waitEnvironment` is what the store parks through and measures
-deadlines on: by default the store's own `SystemWaitEnvironment`, which parks in slices of
-`EngineConfig::waitInterruptSlice` (1 ms) so that `interrupt()` ends a parked wait within one slice; an
-embedder may pass one that parks on a wake seam (`SystemWaitEnvironment::create(ParkWake::Futex)` on Linux),
-which an interrupt wakes at once, or a test's clock. The host's `notify()` wakes each waiter through the
+deadlines on: by default the store's own `SystemWaitEnvironment`, which parks on the futex where the host has
+it (Linux), so that `interrupt()` ends a parked wait at once, and elsewhere in slices of
+`EngineConfig::waitInterruptSlice` (1 ms), so that it ends within one slice; an embedder may pass one that
+parks on another wake seam (`SystemWaitEnvironment::create(ParkWake::Pipe)`), or a test's clock. An
+environment parking on a seam serves one store at a time: a second thread parking on it is a contract
+violation. The host's `notify()` wakes each waiter through the
 environment of the store that parked it. *Interrupts and poll sites* has how an interrupt ends a parked wait,
 and what each environment's latency is.
 
@@ -1330,8 +1332,9 @@ wait parks through with the clock its timeout is measured on):
   flag is raised. The seams (`ParkWakeTable`) are the futex and the eventfd on Linux and the pipe on every
   POSIX system; Windows has none yet. One store parks on such an environment.
 
-An `api::Store` parks in slices of its engine's `EngineConfig::waitInterruptSlice` (1 ms by default, positive,
-checked) unless `StoreOptions::waitEnvironment` names another environment. Either way, the time from
+An `api::Store` parks on a futex seam of its own where the host has the row, and elsewhere in slices of its
+engine's `EngineConfig::waitInterruptSlice` (1 ms by default, positive, checked), unless
+`StoreOptions::waitEnvironment` names another environment. Either way, the time from
 `interrupt()` to the end of the parked wait is held to p99 ≤ 10 ms (spec §7), on each wake seam and on the
 slices: `Wait.interruptLatencyP99` in [performance.md](performance.md#threads).
 
