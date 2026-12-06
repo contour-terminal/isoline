@@ -1226,7 +1226,6 @@ set(isolineContractRows
     "Contract.HostCall.resultsAsWideAsTheResults|results\\.size\\(\\) == type\\.results\\.size\\(\\)"
     "Contract.RawValue.globalAssignsItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
     "Contract.Store.sharedMemoryHasNoSpan|_memory != nullptr"
-    "Contract.Store.defineMemoryRefusesShared|type\\.sharing == binary::Sharing::Unshared"
     "Contract.Store.addGlobalOfItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
     "Contract.Store.grownMemoryKeepsItsTail|keepsItsTail\\(memory\\)"
     "Contract.Store.guardPageLayoutIsWellFormed|!services\\.guardPageLayout\\.has_value\\(\\) .. isWellFormed\\(\\*services\\.guardPageLayout\\)"

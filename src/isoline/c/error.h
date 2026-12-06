@@ -116,6 +116,8 @@ enum isoline_invalid_type_detail_enum
     ISOLINE_INVALID_TYPE_BOTTOM_HEAP = 3,
     /** A table's element type is not a reference type. */
     ISOLINE_INVALID_TYPE_NON_REFERENCE_ELEMENT = 4,
+    /** A memory is shared, which a store defines none of: a shared memory is made on its own. */
+    ISOLINE_INVALID_TYPE_SHARED = 5,
 };
 
 #if defined(__cplusplus)

@@ -415,8 +415,8 @@ own type, which no module may declare), `PageSize` for a memory whose page size 
 does not admit (1 byte and 64 KiB are the two it does). Each define adds its entity in one step that
 leaves the store unchanged when the host runs out of memory, which is then `HostMemoryExhausted`; a
 memory's bytes and a table's elements are allocated before that step, and their exhaustion is
-`AllocationFailure { …, HostMemory }`. A shared memory belongs to no store, so `defineMemory()` requires an
-unshared type (checked): see *Shared memories*.
+`AllocationFailure { …, HostMemory }`. A shared memory belongs to no store, so `defineMemory()` refuses a
+shared type as `InvalidType { Shared }`: see *Shared memories*.
 
 ## Shared memories
 
