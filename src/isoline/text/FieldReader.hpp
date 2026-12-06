@@ -361,6 +361,9 @@ class FieldReader
     [[nodiscard]] std::expected<uint8_t, TextError> readPageSize(NodeId list) const;
     [[nodiscard]] std::expected<binary::TableType, TextError> readTableType(Cursor& cursor) const;
     [[nodiscard]] std::expected<binary::MemoryType, TextError> readMemoryType(Cursor& cursor) const;
+    /// Reads the rest of a memory type after its address type: `limits shared? (pagesize n)?`.
+    [[nodiscard]] std::expected<binary::MemoryType, TextError> readMemoryType(
+        Cursor& cursor, binary::AddressType addressType) const;
     [[nodiscard]] Outcome readParams(NodeId list, TypeUse& use, ParamNames names) const;
     [[nodiscard]] Outcome readSignature(Cursor& cursor, TypeUse& use, ParamNames names) const;
     [[nodiscard]] std::expected<uint32_t, TextError> paramCountOf(TypeUse const& use) const;
