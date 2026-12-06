@@ -244,7 +244,7 @@ struct EnumErrorRows<api::MemoryAccessError>
         { api::MemoryAccessError::StoreDeleted,
           ISOLINE_ERROR_STORE_DELETED,
           "the instance's store is deleted" },
-        { api::MemoryAccessError::SharedMemory,
+        { api::MemoryAccessError::Shared,
           ISOLINE_ERROR_INVALID_ARGUMENT,
           "the memory is shared, and its bytes are no span" },
         { api::MemoryAccessError::Unaligned,

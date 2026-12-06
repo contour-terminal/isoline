@@ -138,7 +138,7 @@ class Memory
     [[nodiscard]] MemAddr address() const noexcept { return _address; }
 
     /// Whether it is shared (the threads proposal): a shared memory's bytes are no span, so the store's
-    /// memoryRange(), memoryView() and memoryBytes() refuse it (MemoryAccessError::SharedMemory), and
+    /// memoryRange(), memoryView() and memoryBytes() refuse it (MemoryAccessError::Shared), and
     /// Instance::sharedMemory() reaches them instead. Fixed for its life, so it may be asked of a handle
     /// whose store is gone.
     /// @return Its sharing.

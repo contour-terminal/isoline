@@ -124,11 +124,13 @@ using runtime::LinkError;
 using runtime::LinkErrorCode;
 
 // --- Types ---
+using binary::AddressType;
 using binary::ExternKind;
 using binary::FuncType;
 using binary::GlobalType;
 using binary::Limits;
 using binary::MemoryType;
+using binary::Sharing;
 using binary::TableType;
 using binary::ValueKind;
 using binary::ValueType;

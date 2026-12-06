@@ -107,7 +107,7 @@ enum class MemoryAccessError : uint8_t
     /// The memory is shared, and its bytes are no span, which other agents' writes would race with (D5):
     /// Store::memoryRange(), memoryView() and memoryBytes(). SharedMemory reaches them
     /// (Instance::sharedMemory()).
-    SharedMemory,
+    Shared,
     /// An atomic access's offset is not a multiple of its width: SharedMemory::atomicLoad(), atomicStore()
     /// and notify(), as the guest's atomic would trap UnalignedAtomic.
     Unaligned,
