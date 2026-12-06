@@ -306,10 +306,10 @@ TEST_CASE("ReferenceAtomics.stepWritesOnlyWhereItWrites", "[atomics]")
                 for (auto const [index, byte]: core::views::enumerate(bytes))
                     byte = static_cast<std::byte>(0xA0 + index);
                 auto const old = initialValue(Address, row.widthBytes);
+                auto const expected = matches == CompareMatch::Yes ? old : old ^ 1U;
                 auto const operands = row.operation != AtomicOperation::CompareExchange
                                           ? AtomicOperands { 0x0123'4567'89AB'CDEF, 0 }
-                                      : matches == CompareMatch::Yes ? AtomicOperands { old, 0x55 }
-                                                                     : AtomicOperands { old ^ 1U, 0x55 };
+                                          : AtomicOperands { expected, 0x55 };
                 auto const memory =
                     AtomicMemory { .base = bytes.data(), .length = bytes.size(), .sharing = sharing };
                 auto const step = executeAtomicStep(row, memory, Address, operands);
