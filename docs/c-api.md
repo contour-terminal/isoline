@@ -180,6 +180,7 @@ Reported with `ISOLINE_ERROR_INVALID_ARGUMENT`.
 | 2 | `PageSize` |
 | 3 | `BottomHeap` |
 | 4 | `NonReferenceElement` |
+| 5 | `Shared` |
 
 <a id="details-engineunavailablereason"></a>
 ### Details: EngineUnavailableReason

@@ -95,11 +95,12 @@ enum class InvalidTypeReason : uint8_t
     PageSize,            ///< A memory's page size is not one custom-page-sizes admits (1 byte, 64 KiB).
     BottomHeap,          ///< It names the bot heap: the validator's own type, which no module may declare.
     NonReferenceElement, ///< A table's element type is not a reference type.
+    Shared, ///< A memory is shared: SharedMemory::create() makes one, as a store holds no span of it.
 };
 
 /// The last InvalidTypeReason enumerator; it must name whichever enumerator is listed last above. The C API's
 /// error rows (c/detail/ErrorRows.hpp) hold one row per enumerator up to it.
-inline constexpr auto LastInvalidTypeReason = InvalidTypeReason::NonReferenceElement;
+inline constexpr auto LastInvalidTypeReason = InvalidTypeReason::Shared;
 
 /// A type no entity the host defines may have (Store::define(), defineMemory(), defineTable(),
 /// defineGlobal()): nothing was added to the store.
@@ -631,15 +632,12 @@ class Store
     /// memory is: against StoreLimits::maxMemories and maxMemoryBytes, allocated by the store's
     /// IMemoryAllocator, every size checked before a byte is allocated.
     /// @param type Its type.
-    /// @return The memory; InvalidType (PageSize) for a page size custom-page-sizes does not admit;
-    ///         LimitExceeded of Memories or MemoryBytes; AllocationFailure of Memory with TypeMaximum for a
-    ///         minimum above its maximum or past its type's reach, or with the allocator's refusal
-    ///         (Embedder, HostMemory, Guard); HostMemoryExhausted when the host ran out of memory
-    ///         recording it, the store unchanged.
-    /// @pre type.sharing is Sharing::Unshared (checked): a shared memory belongs to no store, so the host
-    /// makes
-    ///      one with SharedMemory::create() and binds it to an import with Imports::define(); asking this
-    ///      store for one is a contract violation that ends the process.
+    /// @return The memory; InvalidType (Shared) for a shared type, which belongs to no store: the host makes
+    ///         one with SharedMemory::create() and binds it to an import with Imports::define(); InvalidType
+    ///         (PageSize) for a page size custom-page-sizes does not admit; LimitExceeded of Memories or
+    ///         MemoryBytes; AllocationFailure of Memory with TypeMaximum for a minimum above its maximum or
+    ///         past its type's reach, or with the allocator's refusal (Embedder, HostMemory, Guard);
+    ///         HostMemoryExhausted when the host ran out of memory recording it, the store unchanged.
     [[nodiscard]] std::expected<Memory, DefineError> defineMemory(MemoryType const& type) noexcept;
 
     /// Adds a table of type.limits.min elements, each holding @p init, to the store, outside any

@@ -556,7 +556,8 @@ namespace
 std::expected<Memory, DefineError> Store::defineMemory(MemoryType const& type) noexcept
 {
     // The memory functions below reach a memory's bytes as a span, which a shared memory has none of (D5).
-    ISOLINE_PRECONDITION(type.sharing == binary::Sharing::Unshared);
+    if (type.sharing == binary::Sharing::Shared)
+        return std::unexpected { DefineError { InvalidType { .reason = InvalidTypeReason::Shared } } };
     if (!hasValidPageSize(type))
         return std::unexpected { DefineError { InvalidType { .reason = InvalidTypeReason::PageSize } } };
     // A module's own memory's path: the same charges and refusals, each before anything is allocated.

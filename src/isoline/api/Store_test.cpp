@@ -2270,13 +2270,16 @@ TEST_CASE("Contract.Store.constructorNeedsAnExecutor", "[.contract]")
     FAIL("SURVIVED: a store whose executor cannot be made");
 }
 
-TEST_CASE("Contract.Store.defineMemoryRefusesShared", "[.contract]")
+TEST_CASE("Store.defineMemoryRefusesShared")
 {
     // A shared memory belongs to no store: the host makes one with SharedMemory::create() and binds it with
-    // Imports::define(), so asking a store to define one is a contract violation.
-    isoline::runtime::testing::endAtContractViolation();
+    // Imports::define(), so a store refuses to define one, as an invalid type, and adds nothing.
     auto fixture = Fixture {};
-    std::ignore = fixture.store.defineMemory(isoline::api::MemoryType {
+    auto const memories = fixture.store.used(Limit::Memories);
+    auto const refused = fixture.store.defineMemory(isoline::api::MemoryType {
         .limits = { .min = 1, .max = 1 }, .sharing = isoline::binary::Sharing::Shared });
-    FAIL("SURVIVED: the API defined a shared memory");
+    CHECK(refused
+          == std::unexpected { isoline::api::DefineError {
+              isoline::api::InvalidType { .reason = isoline::api::InvalidTypeReason::Shared } } });
+    CHECK(fixture.store.used(Limit::Memories) == memories);
 }

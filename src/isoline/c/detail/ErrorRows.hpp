@@ -226,6 +226,7 @@ struct EnumErrorRows<api::InvalidTypeReason>
         { api::InvalidTypeReason::NonReferenceElement,
           ISOLINE_ERROR_INVALID_ARGUMENT,
           "the table's element type is not a reference type" },
+        { api::InvalidTypeReason::Shared, ISOLINE_ERROR_INVALID_ARGUMENT, "the memory is shared" },
     });
 };
 
