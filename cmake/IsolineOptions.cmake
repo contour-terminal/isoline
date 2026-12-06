@@ -65,7 +65,7 @@ if(ISOLINE_CONTROL_FLOW_GUARD)
     if(NOT MSVC)
         message(FATAL_ERROR "ISOLINE_CONTROL_FLOW_GUARD needs MSVC or clang-cl: it is Windows' Control Flow Guard.")
     endif()
-    add_compile_options(/guard:cf)
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/guard:cf>)
     add_link_options(/guard:cf)
 endif()
 
