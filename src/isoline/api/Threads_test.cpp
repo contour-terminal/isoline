@@ -752,6 +752,32 @@ TEST_CASE("Threads.sharedMemoryImportedOnceIntoAStore", "[atomics]")
     CHECK(memory.atomicLoad<uint32_t>(0) == 6U);
 }
 
+TEST_CASE("Threads.ownSharedMemoryBoundAgainIsNotImportedAgain", "[atomics]")
+{
+    // A shared memory an instance of the store defined and exported, bound to another of its instances, is
+    // that memory: one address, charged once against the memory count.
+    auto const engine = threadsEngine();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { engine, allocator };
+    auto const owner = store.instantiate(loadText(engine, R"((module (memory (export "m") 1 2 shared)
+            (func (export "put") (param i32) (i32.atomic.store (i32.const 8) (local.get 0)))))"),
+                                         Imports {});
+    REQUIRE(owner.has_value());
+    auto const shared = owner->sharedMemory("m");
+    REQUIRE(shared.has_value());
+    auto imports = Imports {};
+    imports.define("env", "m", *shared);
+    auto const user = store.instantiate(loadText(engine, R"((module (import "env" "m" (memory 1 2 shared))
+            (func (export "get") (result i32) (i32.atomic.load (i32.const 8)))))"),
+                                        imports);
+    REQUIRE(user.has_value());
+    CHECK(store.used(Limit::Memories) == 1);
+    auto const put = owner->function("put");
+    REQUIRE(put.has_value());
+    REQUIRE(owner->call(*put, std::array<Value, 1> { I32 { 7 } }, std::span<Value> {}).has_value());
+    CHECK(callI32(*user, "get") == std::vector { 7U });
+}
+
 TEST_CASE("Threads.sharedImportPastTheMemoryLimitIsRefused", "[atomics]")
 {
     // Importing a shared memory adds one to the store's memories, so a store at its limit refuses the

@@ -849,7 +849,8 @@ class Store
         std::shared_ptr<runtime::SharedLinearMemory> memory; ///< The memory; never null.
     };
 
-    /// Imports @p pending's memory (runtime::Store::importSharedMemory()), unless its entry holds it already.
+    /// Imports @p pending's memory (runtime::Store::importSharedMemory()), unless its entry holds it already
+    /// or the store holds it as one of its own instances' memories, whose address it then records.
     /// @return Its address; LimitExceeded of Memories, AllocationFailure of Guard, or HostMemoryExhausted.
     [[nodiscard]] std::expected<MemAddr, InstantiateError> commitShared(PendingShared& pending) noexcept;
 
