@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <array>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "ProcessRunner.hpp"
@@ -35,6 +40,8 @@ struct ThreadsRunnerAnswer
 {
     ThreadsObservation observation;                                ///< Its steps zero.
     std::vector<std::span<runtime::TrapCode const>> agreeingTraps; ///< By agent; empty for one that returned.
+    /// The wall clock from releasing the first agent to the last one's return, where the runner gave it.
+    std::optional<std::chrono::nanoseconds> wallClock;
 
     /// The observation, each agent's trap replaced by @p expected's where that is one of the codes that
     /// agree with it, as agreesWithOracle() accepts any of them.
@@ -42,6 +49,67 @@ struct ThreadsRunnerAnswer
     /// @return The observation to compare.
     [[nodiscard]] ThreadsObservation reconciledWith(ThreadsObservation const& expected) const;
 };
+
+/// Why the runner has no answer.
+enum class ThreadsRunnerErrorKind : uint8_t
+{
+    ModuleFile, ///< The module's file could not be written.
+    Process,    ///< The runner could not be run: it did not start, or it crashed.
+    Overran, ///< It ran past its deadline and the grace, and was killed: a start or a compile slower than the
+             ///< grace on a loaded machine, as nothing in it should outlive its own deadline otherwise.
+    Deadline, ///< Its own deadline interrupted the agents (ThreadsRunnerDeadlineExit): no answer to compare.
+    Failed,   ///< It exited with another status: the module or a call failed outside a trap.
+    Unparsed, ///< It answered, but not in the protocol.
+};
+
+/// The last ThreadsRunnerErrorKind, for checking ThreadsRunnerErrorRows' size.
+inline constexpr auto LastThreadsRunnerErrorKind = ThreadsRunnerErrorKind::Unparsed;
+
+/// One ThreadsRunnerErrorKind: its name, and whose fault it is.
+struct ThreadsRunnerErrorRow
+{
+    ThreadsRunnerErrorKind kind; ///< The kind.
+    std::string_view name;       ///< Its name.
+    OracleFault fault;           ///< Tolerated: the program is not compared; a harness fault: a finding.
+};
+
+/// Every ThreadsRunnerErrorKind, in order. Wasmtime's own deadline, and a kill on a loaded machine, are
+/// tolerated as the single-agent oracle's timeout is (OracleErrorKind::Exhausted).
+inline constexpr auto ThreadsRunnerErrorRows = std::to_array<ThreadsRunnerErrorRow>({
+    { .kind = ThreadsRunnerErrorKind::ModuleFile, .name = "module file", .fault = OracleFault::HarnessFault },
+    { .kind = ThreadsRunnerErrorKind::Process, .name = "process", .fault = OracleFault::HarnessFault },
+    { .kind = ThreadsRunnerErrorKind::Overran, .name = "overran", .fault = OracleFault::Tolerated },
+    { .kind = ThreadsRunnerErrorKind::Deadline, .name = "deadline", .fault = OracleFault::Tolerated },
+    { .kind = ThreadsRunnerErrorKind::Failed, .name = "failed", .fault = OracleFault::HarnessFault },
+    { .kind = ThreadsRunnerErrorKind::Unparsed, .name = "unparsed", .fault = OracleFault::HarnessFault },
+});
+
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        for (auto const& row: ThreadsRunnerErrorRows)
+            if (static_cast<std::size_t>(row.kind) != index++)
+                return false;
+        return index == std::to_underlying(LastThreadsRunnerErrorKind) + 1;
+    }(),
+    "ThreadsRunnerErrorRows holds one row per ThreadsRunnerErrorKind, at the index of its enumerator");
+
+/// Why the runner has no answer, and what it saw.
+struct ThreadsRunnerError
+{
+    ThreadsRunnerErrorKind kind = ThreadsRunnerErrorKind::Process; ///< Why.
+    std::string detail;                                            ///< What it saw.
+
+    /// Whose fault it is (ThreadsRunnerErrorRows).
+    /// @return The fault.
+    [[nodiscard]] OracleFault fault() const noexcept
+    {
+        return ThreadsRunnerErrorRows[std::to_underlying(kind)].fault;
+    }
+};
+
+/// The status the runner exits with when its own deadline interrupted the agents.
+inline constexpr auto ThreadsRunnerDeadlineExit = 3;
 
 /// Parses the runner's standard output (the protocol of WasmtimeThreadsRunner) into an answer of @p agents
 /// agents.
@@ -53,43 +121,50 @@ struct ThreadsRunnerAnswer
 
 /// Runs a threads program through the runner process. The line protocol, one run per process:
 ///
-///   wasmtime-threads-runner <module> <agents> <seed>
+///   wasmtime-threads-runner <module> <agents> <seed> <deadline-ms>
 ///
 /// runs export ThreadsAgentExport of the module once per agent, each with its index, on threads of its own,
 /// against one shared memory of one page and ThreadsMaximumPages at most, imported as
 /// ThreadsMemoryModule.ThreadsMemoryName (or the module's own, exported as ThreadsMemoryName). It prints, by
 /// agent index, `agent <index> ok <r0> <r1> <r2> <r3> <r4>` (the AgentResult digests, in decimal) or
 /// `agent <index> trap <Wasmtime's message>`, then `memory <pages> <FNV-1a 64 of every byte, in decimal>`,
-/// and exits 0. Any other exit is the runner's failure. The seed is the run's, for a runner that varies its
-/// start order by it.
+/// optionally `time <nanoseconds>` (the agents' wall clock, which benchmark.py reads), and exits 0. Past the
+/// deadline it interrupts every agent and exits with ThreadsRunnerDeadlineExit; any other exit is the
+/// runner's failure. The seed is the run's, for a runner that varies its start order by it.
 class WasmtimeThreadsRunner
 {
   public:
-    /// How long one run may take.
-    static constexpr auto DefaultTimeout = std::chrono::seconds { 60 };
+    /// How long the agents of one run may take, by default.
+    static constexpr auto DefaultDeadline = std::chrono::seconds { 60 };
+    /// How much longer than its deadline the process may run before it is killed, by default: its start, and
+    /// Cranelift's compile of the module, which the deadline does not count.
+    static constexpr auto DefaultGrace = std::chrono::seconds { 10 };
 
     /// A client of @p runner, started through @p processes on files @p files writes.
     /// @param runner The wasmtime-threads-runner executable (or a stand-in that speaks its protocol).
     /// @param processes Runs it; must outlive the client.
     /// @param files Writes the modules it reads; must outlive the client.
-    /// @param timeout How long it may take one run.
+    /// @param deadline How long the agents of one run may take; the runner interrupts them past it.
+    /// @param grace How much longer the process may run before it is killed.
     WasmtimeThreadsRunner(std::filesystem::path runner,
                           IProcessRunner& processes,
                           IModuleFiles& files,
-                          std::chrono::milliseconds timeout = DefaultTimeout);
+                          std::chrono::milliseconds deadline = DefaultDeadline,
+                          std::chrono::milliseconds grace = DefaultGrace);
 
     /// Runs @p program, the seed @p seed.
     /// @param program The program.
     /// @param seed The run's seed.
     /// @return What the runner answered; or why it has no answer.
-    [[nodiscard]] std::expected<ThreadsRunnerAnswer, std::string> run(ThreadsProgram const& program,
-                                                                      uint64_t seed) const;
+    [[nodiscard]] std::expected<ThreadsRunnerAnswer, ThreadsRunnerError> run(ThreadsProgram const& program,
+                                                                             uint64_t seed) const;
 
   private:
     std::filesystem::path _runner;
     IProcessRunner* _processes;
     IModuleFiles* _files;
-    std::chrono::milliseconds _timeout;
+    std::chrono::milliseconds _deadline;
+    std::chrono::milliseconds _grace;
 };
 
 } // namespace isoline::differential

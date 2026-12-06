@@ -89,6 +89,14 @@ std::expected<ThreadsRunnerAnswer, std::string> parseThreadsRunnerOutput(std::st
         if (line.empty())
             continue;
         auto const words = wordsOf(line, 4);
+        if (words.size() == 2 && words[0] == "time")
+        {
+            auto const nanoseconds = numberOf(words[1]);
+            if (!nanoseconds)
+                return std::unexpected { std::format("unparsed time line: {}", line) };
+            answer.wallClock = std::chrono::nanoseconds { *nanoseconds };
+            continue;
+        }
         if (words.size() == 3 && words[0] == "memory")
         {
             auto const pages = numberOf(words[1]);
@@ -138,26 +146,45 @@ std::expected<ThreadsRunnerAnswer, std::string> parseThreadsRunnerOutput(std::st
 WasmtimeThreadsRunner::WasmtimeThreadsRunner(std::filesystem::path runner,
                                              IProcessRunner& processes,
                                              IModuleFiles& files,
-                                             std::chrono::milliseconds timeout):
-    _runner { std::move(runner) }, _processes { &processes }, _files { &files }, _timeout { timeout }
+                                             std::chrono::milliseconds deadline,
+                                             std::chrono::milliseconds grace):
+    _runner { std::move(runner) },
+    _processes { &processes },
+    _files { &files },
+    _deadline { deadline },
+    _grace { grace }
 {
 }
 
-std::expected<ThreadsRunnerAnswer, std::string> WasmtimeThreadsRunner::run(ThreadsProgram const& program,
-                                                                           uint64_t seed) const
+std::expected<ThreadsRunnerAnswer, ThreadsRunnerError> WasmtimeThreadsRunner::run(
+    ThreadsProgram const& program, uint64_t seed) const
 {
     auto const path = _files->write(program.bytes);
     if (!path)
-        return std::unexpected { path.error() };
-    auto const arguments =
-        std::to_array<std::string>({ path->string(), std::to_string(program.agents), std::to_string(seed) });
-    auto const ended = _processes->run(_runner, arguments, _timeout);
+        return std::unexpected { ThreadsRunnerError { .kind = ThreadsRunnerErrorKind::ModuleFile,
+                                                      .detail = path.error() } };
+    auto const arguments = std::to_array<std::string>({ path->string(),
+                                                        std::to_string(program.agents),
+                                                        std::to_string(seed),
+                                                        std::to_string(_deadline.count()) });
+    auto const ended = _processes->run(_runner, arguments, _deadline + _grace);
     if (!ended)
-        return std::unexpected { std::format("the runner gave no result: {}", ended.error().detail) };
+        return std::unexpected { ThreadsRunnerError {
+            .kind = ended.error().kind == ProcessErrorKind::TimedOut ? ThreadsRunnerErrorKind::Overran
+                                                                     : ThreadsRunnerErrorKind::Process,
+            .detail = std::format("the runner gave no result: {}", ended.error().detail) } };
+    if (ended->exitCode == ThreadsRunnerDeadlineExit)
+        return std::unexpected { ThreadsRunnerError { .kind = ThreadsRunnerErrorKind::Deadline,
+                                                      .detail = ended->standardError } };
     if (ended->exitCode != 0)
-        return std::unexpected { std::format(
-            "the runner exited with {}: {}", ended->exitCode, ended->standardError) };
-    return parseThreadsRunnerOutput(ended->standardOutput, program.agents);
+        return std::unexpected { ThreadsRunnerError {
+            .kind = ThreadsRunnerErrorKind::Failed,
+            .detail = std::format("the runner exited with {}: {}", ended->exitCode, ended->standardError) } };
+    return parseThreadsRunnerOutput(ended->standardOutput, program.agents)
+        .transform_error([](std::string detail) {
+            return ThreadsRunnerError { .kind = ThreadsRunnerErrorKind::Unparsed,
+                                        .detail = std::move(detail) };
+        });
 }
 
 } // namespace isoline::differential

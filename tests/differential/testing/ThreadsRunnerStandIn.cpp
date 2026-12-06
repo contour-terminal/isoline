@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// isoline_threads_runner_standin <module> <agents> <seed>: speaks wasmtime-threads-runner's protocol
-// (WasmtimeThreadsRunner.hpp) with Isoline's reference engine on real threads, so that the client, the
-// protocol and the T2 comparison are tested in every build, the ones without the real runner too.
+// isoline_threads_runner_standin <module> <agents> <seed> <deadline-ms>: speaks wasmtime-threads-runner's
+// protocol (WasmtimeThreadsRunner.hpp) with Isoline's reference engine on real threads, so that the client,
+// the protocol and the T2 comparison are tested in every build, the ones without the real runner too.
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <print>
@@ -17,6 +18,7 @@
 #include <ThreadsObservation.hpp>
 #include <ThreadsRunner.hpp>
 #include <TrapMapping.hpp>
+#include <WasmtimeThreadsRunner.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 
 namespace
@@ -44,9 +46,9 @@ int main(int argc, char** argv)
 {
     using namespace isoline::differential;
     auto const arguments = std::span { argv, static_cast<std::size_t>(argc) };
-    if (arguments.size() != 4)
+    if (arguments.size() != 5)
     {
-        std::println(stderr, "usage: isoline_threads_runner_standin <module> <agents> <seed>");
+        std::println(stderr, "usage: isoline_threads_runner_standin <module> <agents> <seed> <deadline-ms>");
         return 2;
     }
     auto const module = readWholeFile(arguments[1]);
@@ -64,7 +66,13 @@ int main(int argc, char** argv)
                        program,
                        ThreadsRunConfig { .execution = ThreadsExecution::RealThreads,
                                           .mode = isoline::runtime::ExecutionMode::Production,
-                                          .seed = numberOf(arguments[3]) });
+                                          .seed = numberOf(arguments[3]),
+                                          .deadline = std::chrono::milliseconds { numberOf(arguments[4]) } });
+    if (observation.failure == RunFailure::Deadline)
+    {
+        std::println(stderr, "past the deadline of {} ms", numberOf(arguments[4]));
+        return ThreadsRunnerDeadlineExit;
+    }
     if (observation.failure != RunFailure::None)
     {
         std::println(stderr, "the run failed: {}", static_cast<int>(observation.failure));

@@ -372,8 +372,13 @@ bool agreesWithOracle(OracleResult const& oracle, CallOutcome const& outcome) no
 WasmtimeOracle::WasmtimeOracle(std::filesystem::path wasmtime,
                                IProcessRunner& runner,
                                IModuleFiles& files,
-                               std::chrono::seconds timeout):
-    _wasmtime { std::move(wasmtime) }, _runner { &runner }, _files { &files }, _timeout { timeout }
+                               std::chrono::seconds timeout,
+                               std::chrono::seconds grace):
+    _wasmtime { std::move(wasmtime) },
+    _runner { &runner },
+    _files { &files },
+    _timeout { timeout },
+    _grace { grace }
 {
 }
 
@@ -415,7 +420,7 @@ std::expected<OracleResult, OracleError> WasmtimeOracle::call(std::span<std::byt
         arguments.push_back(std::move(*text));
     }
 
-    auto const ran = _runner->run(_wasmtime, arguments, _timeout + ProcessGrace);
+    auto const ran = _runner->run(_wasmtime, arguments, _timeout + _grace);
     if (!ran)
         return std::unexpected { OracleError { .kind = OracleErrorKind::Process,
                                                .detail = ran.error().detail } };

@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -257,6 +258,11 @@ static_assert(meta::firstMisplacedRow<LastFuzzTool>(FuzzTools, &FuzzToolRow::too
               "FuzzTools must hold one row per FuzzTool, at the index of its enumerator");
 static_assert(meta::firstRepeatedKey(FuzzTools, &FuzzToolRow::name) == meta::NoRepeatedKey,
               "FuzzTools must name each executable once");
+
+/// The -timeout every documented command line gives libFuzzer: the usage text's, and CI's (fuzz.yml). A
+/// target that runs an engine or a process under a deadline of its own keeps that deadline below this one, so
+/// that a hang is a divergence naming what hung, not libFuzzer's anonymous timeout.
+inline constexpr auto DocumentedLibFuzzerTimeout = std::chrono::seconds { 10 };
 
 /// One libFuzzer flag a person running a campaign wants, for a fuzz target's usage text.
 struct LibFuzzerFlagRow

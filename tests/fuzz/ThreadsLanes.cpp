@@ -50,11 +50,10 @@ namespace
         }
         if (differential::agreesWithOracle(*answer, outcome))
             return {};
-        return std::unexpected { differential::Divergence {
-            .participant = "wasmtime",
-            .field = "agent 0 outcome",
-            .expected = differential::describe(outcome),
-            .actual = differential::describe(*answer) } };
+        return std::unexpected { differential::Divergence { .participant = "wasmtime",
+                                                            .field = "agent 0 outcome",
+                                                            .expected = differential::describe(outcome),
+                                                            .actual = differential::describe(*answer) } };
     }
 
 } // namespace
@@ -107,10 +106,15 @@ std::expected<void, differential::Divergence> runThreadsProgram(
     {
         auto const answer = oracles.agents->run(threadsProgram, seed);
         if (!answer)
+        {
+            // Its own deadline, and a kill on a loaded machine, are tolerated as T2s tolerates Wasmtime's.
+            if (answer.error().fault() == differential::OracleFault::Tolerated)
+                return {};
             return std::unexpected { differential::Divergence { .participant = "wasmtime-threads-runner",
                                                                 .field = "runner",
                                                                 .expected = "an answer",
-                                                                .actual = answer.error() } };
+                                                                .actual = answer.error().detail } };
+        }
         if (auto divergence = differential::compareThreads(expected,
                                                            answer->reconciledWith(expected),
                                                            differential::wasmtimeThreadsFields(),

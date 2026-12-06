@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <format>
 #include <optional>
@@ -457,9 +458,10 @@ TEST_CASE("Differential.threadsRunnerProtocol", "[threading]")
     requireLaneAgrees(ThreadsLane::T2, 0, 20, ThreadsOracles { .agents = &client });
 
     using isoline::differential::parseThreadsRunnerOutput;
-    auto const parsed =
-        parseThreadsRunnerOutput("agent 0 ok 1 2 3 4 5\nagent 1 trap unaligned atomic\nmemory 2 99\n", 2);
+    auto const parsed = parseThreadsRunnerOutput(
+        "agent 0 ok 1 2 3 4 5\nagent 1 trap unaligned atomic\nmemory 2 99\ntime 1234\n", 2);
     REQUIRE(parsed.has_value());
+    CHECK(parsed->wallClock == std::chrono::nanoseconds { 1234 });
     CHECK(parsed->observation.agents[0].results[4] == 5);
     CHECK(parsed->observation.agents[1].trap == isoline::runtime::TrapCode::UnalignedAtomic);
     CHECK(parsed->observation.memoryPages == 2);
@@ -469,7 +471,8 @@ TEST_CASE("Differential.threadsRunnerProtocol", "[threading]")
                               "agent 0 trap no such trap\nmemory 1 1\n",
                               "agent 0 ok 1 2 3 4 5\n",
                               "agent 0 ok 1 2 3 4 5\nmemory one 1\n",
-                              "agent 0 sleeps\nmemory 1 1\n" })
+                              "agent 0 sleeps\nmemory 1 1\n",
+                              "agent 0 ok 1 2 3 4 5\nmemory 1 1\ntime soon\n" })
     {
         INFO(output);
         CHECK_FALSE(parseThreadsRunnerOutput(output, 1).has_value());
@@ -477,8 +480,10 @@ TEST_CASE("Differential.threadsRunnerProtocol", "[threading]")
     // A runner that fails is the runner's failure, not an observation.
     auto const failing = WasmtimeThreadsRunner { scratch.path() / "no-such-runner", processes, files };
     auto const program = isoline::fuzz::generateThreadsModule({}, ThreadsShape::RaceFree);
-    CHECK_FALSE(failing.run({ .text = program.text, .bytes = program.bytes, .agents = program.agents }, 0)
-                    .has_value());
+    auto const failed =
+        failing.run({ .text = program.text, .bytes = program.bytes, .agents = program.agents }, 0);
+    REQUIRE_FALSE(failed.has_value());
+    CHECK(failed.error().fault() == isoline::differential::OracleFault::HarnessFault);
 }
 
 TEST_CASE("Differential.threadsRunnerTrapKeepsItsAgreeingCodes", "[threading]")
@@ -580,4 +585,117 @@ TEST_CASE("Differential.threadsRunMeetsTheCallersDeadline", "[threading]")
     CHECK(outcome.error().participant == "waits-forever");
     CHECK(outcome.error().field.ends_with("failure"));
     CHECK(elapsed < std::chrono::seconds { 5 });
+}
+
+TEST_CASE("Differential.wasmtimeIsKilledBelowTheFuzzerTimeout", "[threading]")
+{
+    // Both Wasmtime participants are killed at their deadline plus the grace they are given, so that a fuzzer
+    // passing a short grace kills a hung wasmtime before libFuzzer's -timeout fires; the threads runner is
+    // told its deadline, which it enforces itself.
+    using namespace std::chrono_literals;
+    using isoline::differential::testing::NamedModuleFiles;
+    using isoline::differential::testing::RecordedRunner;
+    auto files = NamedModuleFiles {};
+    auto processes = RecordedRunner { isoline::differential::ProcessResult {
+        .exitCode = 1, .standardOutput = {}, .standardError = {} } };
+    auto const oracle = WasmtimeOracle { "wasmtime", processes, files, 2s, 3s };
+    auto const arguments = std::to_array<isoline::runtime::Value>({ isoline::runtime::I32 { 0 } });
+    auto const singleAgent = isoline::fuzz::generateThreadsModule({}, ThreadsShape::SingleAgent);
+    [[maybe_unused]] auto const called = oracle.call(singleAgent.bytes, "agent", arguments);
+    CHECK(processes.program() == "wasmtime");
+    CHECK(processes.timeout() == 5s);
+
+    auto const client = WasmtimeThreadsRunner { "wasmtime-threads-runner", processes, files, 2s, 3s };
+    auto const program = isoline::fuzz::generateThreadsModule({}, ThreadsShape::RaceFree);
+    [[maybe_unused]] auto const ran =
+        client.run({ .text = program.text, .bytes = program.bytes, .agents = program.agents }, 7);
+    CHECK(processes.timeout() == 5s);
+    REQUIRE(processes.arguments().size() == 4);
+    CHECK(processes.arguments()[2] == "7");
+    CHECK(processes.arguments()[3] == "2000");
+}
+
+TEST_CASE("Differential.threadsRunnerDeadlineAndOverrunAreTolerated", "[threading]")
+{
+    // The runner's own deadline, and a kill past its grace, leave the program uncompared, as T2s tolerates
+    // Wasmtime's timeout; a crash, a failure and malformed output are findings.
+    using isoline::differential::OracleFault;
+    using isoline::differential::ProcessError;
+    using isoline::differential::ProcessErrorKind;
+    using isoline::differential::ProcessResult;
+    using isoline::differential::ThreadsRunnerErrorKind;
+    using isoline::differential::testing::NamedModuleFiles;
+    using isoline::differential::testing::RecordedRunner;
+    struct Case
+    {
+        std::expected<ProcessResult, ProcessError> recorded;
+        ThreadsRunnerErrorKind kind;
+        OracleFault fault;
+    };
+    auto const cases = std::to_array<Case>({
+        { ProcessResult { .exitCode = isoline::differential::ThreadsRunnerDeadlineExit,
+                          .standardOutput = {},
+                          .standardError = {} },
+          ThreadsRunnerErrorKind::Deadline,
+          OracleFault::Tolerated },
+        { std::unexpected { ProcessError { .kind = ProcessErrorKind::TimedOut, .detail = "killed" } },
+          ThreadsRunnerErrorKind::Overran,
+          OracleFault::Tolerated },
+        { std::unexpected { ProcessError { .kind = ProcessErrorKind::Killed, .detail = "SIGSEGV" } },
+          ThreadsRunnerErrorKind::Process,
+          OracleFault::HarnessFault },
+        { ProcessResult { .exitCode = 1, .standardOutput = {}, .standardError = {} },
+          ThreadsRunnerErrorKind::Failed,
+          OracleFault::HarnessFault },
+        { ProcessResult { .exitCode = 0, .standardOutput = "agent 0 sleeps\n", .standardError = {} },
+          ThreadsRunnerErrorKind::Unparsed,
+          OracleFault::HarnessFault },
+    });
+    auto const program = isoline::fuzz::generateThreadsModule({}, ThreadsShape::RaceFree);
+    auto const reference = threadsParticipants();
+    auto const& lane = ThreadsLanes[std::to_underlying(ThreadsLane::T2)];
+    for (auto const& testCase: cases)
+    {
+        INFO(std::to_underlying(testCase.kind));
+        auto files = NamedModuleFiles {};
+        auto processes = RecordedRunner { testCase.recorded };
+        auto const client = WasmtimeThreadsRunner { "wasmtime-threads-runner", processes, files };
+        auto const answer =
+            client.run({ .text = program.text, .bytes = program.bytes, .agents = program.agents }, 0);
+        REQUIRE_FALSE(answer.has_value());
+        CHECK(answer.error().kind == testCase.kind);
+        CHECK(answer.error().fault() == testCase.fault);
+        auto const outcome = runThreadsProgram(
+            lane, program, 0, std::span { reference }.first(1), ThreadsOracles { .agents = &client });
+        CHECK(outcome.has_value() == (testCase.fault == OracleFault::Tolerated));
+        if (!outcome)
+            CHECK(outcome.error().field == "runner");
+    }
+}
+
+TEST_CASE("Differential.threadsRunnerEnforcesItsDeadline", "[threading]")
+{
+    // A program that never ends, run by the stand-in with a short deadline: the runner interrupts it itself
+    // and says so, well before the process is killed.
+    auto const standIn = core::LiveEnvironment {}.get("ISOLINE_THREADS_RUNNER_STANDIN");
+    if (!standIn || standIn->empty())
+        SKIP("ISOLINE_THREADS_RUNNER_STANDIN is not set (ctest sets it)");
+    using namespace std::chrono_literals;
+    auto const scratch = isoline::differential::testing::ScratchDirectory { std::filesystem::current_path()
+                                                                            / "threads-runner-deadline" };
+    auto processes = ProcessRunner { scratch.path() };
+    auto files = DirectoryModuleFiles { scratch.path() / "modules" };
+    auto const client = WasmtimeThreadsRunner { *standIn, processes, files, 200ms, 60s };
+    auto const text = std::string_view { R"((module
+  (import "env" "mem" (memory 1 4 shared))
+  (func (export "agent") (param $id i32) (result i64 i64 i64 i64 i64)
+    loop $forever
+      br $forever
+    end
+    unreachable))
+)" };
+    auto const bytes = compileThreadsText(text);
+    auto const answer = client.run({ .text = text, .bytes = bytes, .agents = 2 }, 0);
+    REQUIRE_FALSE(answer.has_value());
+    CHECK(answer.error().kind == isoline::differential::ThreadsRunnerErrorKind::Deadline);
 }

@@ -206,8 +206,8 @@ class WasmtimeOracle
   public:
     /// How long Wasmtime may run one call, by default.
     static constexpr auto DefaultTimeout = std::chrono::seconds { 10 };
-    /// How much longer than its own timeout the process may run before the runner kills it: start-up, and a
-    /// slow machine.
+    /// How much longer than its own timeout the process may run before the runner kills it, by default:
+    /// start-up, and a slow machine. A fuzzer passes a grace that keeps the sum below libFuzzer's -timeout.
     static constexpr auto ProcessGrace = std::chrono::seconds { 50 };
 
     /// An oracle running @p wasmtime through @p runner, on files @p files writes.
@@ -215,10 +215,12 @@ class WasmtimeOracle
     /// @param runner Runs it; must outlive the oracle.
     /// @param files Writes the modules it reads; must outlive the oracle.
     /// @param timeout How long it may run one call.
+    /// @param grace How much longer than @p timeout its process may run before it is killed.
     WasmtimeOracle(std::filesystem::path wasmtime,
                    IProcessRunner& runner,
                    IModuleFiles& files,
-                   std::chrono::seconds timeout = DefaultTimeout);
+                   std::chrono::seconds timeout = DefaultTimeout,
+                   std::chrono::seconds grace = ProcessGrace);
 
     /// Calls export @p name of @p module with @p args in a fresh instance.
     /// @param module The module's bytes.
@@ -234,6 +236,7 @@ class WasmtimeOracle
     IProcessRunner* _runner;
     IModuleFiles* _files;
     std::chrono::seconds _timeout;
+    std::chrono::seconds _grace;
 };
 
 } // namespace isoline::differential

@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "FuzzTargets.hpp"
+#include "FuzzTools.hpp"
 #include "FuzzerEntry.hpp"
 #include "ThreadsLanes.hpp"
 #include <ProcessRunner.hpp>
@@ -30,9 +31,16 @@
 namespace
 {
 
-/// How long one engine's run of an input may take: below the -timeout=10 every documented command line
-/// gives libFuzzer (FuzzTools.cpp), with room for the engines that ran before the one that hangs.
+/// How long one engine's run of an input may take: below the -timeout every documented command line gives
+/// libFuzzer (DocumentedLibFuzzerTimeout), with room for the engines that ran before the one that hangs.
 constexpr auto RunDeadline = std::chrono::seconds { 2 };
+/// How much longer than RunDeadline a Wasmtime process may run before it is killed: its start and
+/// Cranelift's compile. Without it a hung wasmtime outlived libFuzzer's -timeout by the oracle's default
+/// grace, and a slow start became a hard divergence.
+constexpr auto WasmtimeGrace = std::chrono::seconds { 3 };
+
+static_assert(RunDeadline + WasmtimeGrace < isoline::fuzz::DocumentedLibFuzzerTimeout,
+              "a Wasmtime process must be killed before libFuzzer's -timeout names the input a timeout");
 
 /// What every input runs with: set once, at initialization.
 struct Configuration
@@ -68,9 +76,10 @@ std::expected<void, std::string> initialize()
     }
     if (wasmtime && !wasmtime->empty())
         configuration.singleAgent.emplace(
-            *wasmtime, *configuration.processes, *configuration.files, RunDeadline);
+            *wasmtime, *configuration.processes, *configuration.files, RunDeadline, WasmtimeGrace);
     if (runner && !runner->empty())
-        configuration.agents.emplace(*runner, *configuration.processes, *configuration.files, RunDeadline);
+        configuration.agents.emplace(
+            *runner, *configuration.processes, *configuration.files, RunDeadline, WasmtimeGrace);
     for (auto const* const row: configuration.lanes)
         std::println(stderr, "isoline_threads_fuzzer: lane {}: {}", row->name, row->reason);
     std::println(stderr,
