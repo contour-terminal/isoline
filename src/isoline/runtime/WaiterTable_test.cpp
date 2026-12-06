@@ -464,6 +464,51 @@ TEST_CASE("WaiterTable.limitTraps", "[threading]")
     CHECK(memory.table.waiters() == 0);
 }
 
+TEST_CASE("WaiterTable.refusedWaitCountsNoWaiter", "[threading]")
+{
+    // One waiter is queued. An agent whose store allows one is refused, again and again; one whose store
+    // allows two is admitted every time, as the queued record leaves it room: a refused wait never counts,
+    // not even for a moment, so it never refuses another.
+    // The refused and the admitted agent wait on words of different stripes, so their admissions are not
+    // serialized by one stripe's lock and a refused agent's transient count could be seen.
+    auto memory = Memory {};
+    atomicStore<uint32_t>(memory.bytes.data() + Address + 8, Held);
+    atomicStore<uint32_t>(memory.bytes.data() + Address + 12, Held);
+    REQUIRE(WaiterTable::stripeOf(Address + 12) != WaiterTable::stripeOf(Address + 8));
+    auto& environment = isoline::runtime::systemWaitEnvironment();
+    auto queued = Agent { environment.waiter(), environment.clock(), 1 };
+    auto parked = waitAsync(memory, queued, -1);
+    REQUIRE(eventually([&] { return memory.table.waiters() == 1; }));
+    auto stop = std::atomic<bool> { false };
+    auto refusing = Agent { environment.waiter(), environment.clock(), 1 };
+    auto refusals = std::async(std::launch::async, [&] {
+        auto count = 0;
+        while (!stop.load(std::memory_order_acquire))
+        {
+            auto const result = memory.table.wait(
+                Address + 12, ExpectedValue { .value = Held, .widthBytes = 4 }, -1, refusing.context);
+            count += result == std::unexpected { Trap { TrapCode::WaiterLimitExceeded } } ? 1 : 0;
+        }
+        return count;
+    });
+    auto admitted = Agent { environment.waiter(), environment.clock(), 2 };
+    auto spurious = 0;
+    for (auto const round: std::views::iota(0, 5'000))
+    {
+        static_cast<void>(round);
+        auto const result = memory.table.wait(
+            Address + 8, ExpectedValue { .value = Held, .widthBytes = 4 }, 1'000, admitted.context);
+        spurious += result.has_value() ? 0 : 1;
+    }
+    stop.store(true, std::memory_order_release);
+    REQUIRE(refusals.wait_for(Deadline) == std::future_status::ready);
+    CHECK(refusals.get() > 0);
+    CHECK(spurious == 0);
+    CHECK(memory.table.notify(Address, 1) == 1);
+    CHECK(endsWith(parked, WaitOutcome::Woken));
+    CHECK(memory.table.waiters() == 0);
+}
+
 TEST_CASE("WaiterTable.timeoutLeavesTheOthersQueued", "[threading]")
 {
     // The record between two others times out: it leaves the list, and the two around it stay in their order.

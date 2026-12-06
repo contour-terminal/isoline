@@ -86,10 +86,16 @@ std::expected<WaitOutcome, Trap> WaiterTable::wait(uint64_t address,
     // no waiter for the limit to refuse.
     if (deadline <= now)
         return WaitOutcome::TimedOut;
-    if (_waiters.fetch_add(1, std::memory_order_acq_rel) >= context.maxWaiters)
+    // Admitted by a compare-exchange, never by an increment taken back: a refused agent's transient count
+    // would refuse another agent, of a store with a higher limit, that the queued records leave room for.
+    auto queued = _waiters.load(std::memory_order_acquire);
+    while (true)
     {
-        _waiters.fetch_sub(1, std::memory_order_acq_rel);
-        return trap(TrapCode::WaiterLimitExceeded);
+        if (queued >= context.maxWaiters)
+            return trap(TrapCode::WaiterLimitExceeded);
+        if (_waiters.compare_exchange_weak(
+                queued, queued + 1, std::memory_order_acq_rel, std::memory_order_acquire))
+            break;
     }
     enqueue(stripe, record);
     lock.unlock();
