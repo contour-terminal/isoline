@@ -62,13 +62,15 @@ enum class ValidationErrorCode : uint8_t
 /// The last ValidationErrorCode enumerator; it must name whichever enumerator is listed last above.
 inline constexpr auto LastValidationErrorCode = ValidationErrorCode::AtomicAlignmentMustBeNatural;
 
-/// The proposals the decoder reads and the validator types in full, but no engine can run yet. A module
-/// that is valid and uses one (an instruction or a type of the proposal) is refused once it has been typed
-/// in full, with ValidationErrorCode::UnsupportedProposal naming the proposal, so that it fails as an
+/// The proposals the decoder reads and the validator types in full, but not every engine can run yet. A
+/// module that is valid and uses one (an instruction or a type of the proposal) is refused once it has been
+/// typed in full, with ValidationErrorCode::UnsupportedProposal naming the proposal, so that it fails as an
 /// error and never reaches an engine or a store and ends the process; an invalid one reports its own
-/// error first.
+/// error first. It is what validateModule() refuses by default; an engine that runs some of them validates
+/// with its own subset (api's engine rows, validateModule()'s unrunnable).
 ///
-/// Threads: removed once the engines run atomics and stores hold shared memories (P21 Tasks 7, 9, 12).
+/// Threads: the reference interpreter runs it (P21 Task 9); removed once the interpreter does (Task 12) and
+/// the compiler does (P21b).
 inline constexpr auto UnrunnableProposals = FeatureSet::none().with(Feature::Threads);
 
 /// What the reference interpreter appends to an error's message.

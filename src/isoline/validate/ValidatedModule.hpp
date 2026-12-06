@@ -67,6 +67,22 @@ class ValidatedModule
         binary::DecodeLimits const& limits,
         BodyOrder order);
 
+    /// load(), checking the bodies where @p order says and refusing the proposals of @p unrunnable once the
+    /// module is typed in full, instead of UnrunnableProposals: how an engine that runs some of them loads
+    /// (validateModule()).
+    /// @param bytes The module's bytes, from the magic number on.
+    /// @param features The proposals it is decoded and validated with.
+    /// @param limits The implementation limits decoding enforces.
+    /// @param order Where the bodies are checked among the module's rules.
+    /// @param unrunnable The proposals the engine does not run.
+    /// @return The validated module, or the first decode or validation error.
+    [[nodiscard]] static std::expected<std::shared_ptr<ValidatedModule const>, ModuleError> load(
+        std::span<std::byte const> bytes,
+        FeatureSet features,
+        binary::DecodeLimits const& limits,
+        BodyOrder order,
+        FeatureSet unrunnable);
+
     /// The decoded module.
     [[nodiscard]] binary::Module const& module() const noexcept { return _module; }
 
