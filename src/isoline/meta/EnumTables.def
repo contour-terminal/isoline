@@ -123,6 +123,8 @@ ISOLINE_KEYED_TABLE(platform::SentCodeTable, "one row per system whose sent code
 // isoline::runtime
 ISOLINE_ENUM_TABLE(runtime::BoundsStrategyTable, runtime::LastBoundsStrategy, runtime::BoundsStrategyRow::strategy)
 ISOLINE_KEYED_TABLE(runtime::NestedInvocationTable, "the interpreting engines' rows; the compiled engine bounds its nesting by its stack bounds, so it has none and nestedInvocationBytes() is 0 for it")
+ISOLINE_ENUM_TABLE(runtime::AtomicCheckTable, runtime::LastAtomicCheck, runtime::AtomicCheckRow::check)
+ISOLINE_ENUM_TABLE(runtime::AtomicTrapOrderTable, runtime::LastAtomicAddressUse, runtime::AtomicTrapOrderRow::use)
 ISOLINE_ENUM_TABLE(runtime::LimitTable, runtime::LastLimit, runtime::LimitRow::limit)
 ISOLINE_ENUM_TABLE(runtime::LinkErrorTable, runtime::LastLinkErrorCode, runtime::LinkErrorRow::code)
 ISOLINE_ENUM_TABLE(runtime::MaximumClampTable, runtime::LastMaximumClamp, runtime::MaximumClampRow::clamp)

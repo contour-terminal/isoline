@@ -909,6 +909,15 @@ exclude src/isoline/api/Engine.cpp prepare-out-of-memory std::bad_alloc while pr
 # runtime/Waiting.cpp, Waiting.hpp, WaiterTable.cpp, WaiterTable.hpp, WaitingLinux.cpp, WaitingPosix.cpp and
 # api/InterruptWake.hpp entered with Task 8; their uncovered lines are the bad-alloc and host-refusal markers below, their
 # uncovered branches the failing sides of their preconditions, the host refusals, and the fcntl() calls' short circuits.
+# Raised with P21 Task 9 (the reference interpreter runs threads), now that a module with a shared memory validates:
+# runtime/Instantiate.cpp, lines 97.71 to 100.00 and branches 91.39 to 92.05, Task 7's shared-data-segment lines covered
+# by the threads spec suite; reference/ReferenceInterpreter.cpp, 98.64 to 98.89 and 94.18 to 94.61. reference/Atomics.cpp
+# and runtime/AtomicTrapOrder.hpp entered with Task 9. Atomics.cpp's uncovered line is the exhaustive-switch marker, and
+# its uncovered branch that switch's no-case side (isoline_test alone and the merged report agree). Its branches were
+# raised from 95.45 to 97.72 with Task 9's fix round: ReferenceAtomics.addressPastTheEndTraps takes the bounds check's
+# effective-past-the-end side, which no test reached before; the overflow side was already taken, by
+# ReferenceAtomics.memory64EffectiveAddressWraps. runtime/Segment.hpp rose to 98.97 and 100.00 with
+# Segment.copySharedBytesOverlapping; cli/Verbs.cpp's lines rose to 97.30, as the fix round's run measured.
 #
 exclude src/isoline/c/Error.cpp immortal-error-lifetime the immortal error's holder: constinit, so its constructor runs at compile time, and its destructor, which destroys nothing, runs at exit after the profile is written
 exclude src/isoline/cli/EngineChoice.cpp exhaustive-switch describe()'s fall-through after a switch whose every case returns; -Wswitch makes a new FaultHandlerError without a case a build error
@@ -1069,13 +1078,13 @@ exclude src/isoline/platform/ShadowStackStatusLinux.cpp proc-cpuinfo-read-interr
 exclude src/isoline/platform/ShadowStackStatusLinux.cpp shadow-stack-evidence-no-case the no-case side of a switch over every ShadowStackEvidence enumerator
 exclude src/isoline/compiler/machine/ShadowStackSamples.cpp shadow-stack-row-malformed a ShadowStackTable row whose encoding does not match its text: the row's static_asserts and ShadowStack.gcsRowMatchesTheOracle exclude it
 exclude src/isoline/platform/VirtualMemoryPosix.cpp posix-madvise-refused madvise(MADV_DONTNEED) refusing a range mprotect has just accepted: both take the same page-aligned range of one private anonymous mapping, and MADV_DONTNEED fails only for a range that is not mapped, locked or not aligned
+exclude src/isoline/reference/Atomics.cpp exhaustive-switch the fall-through after checkAtomicAddress()'s switch over every AtomicCheck, whose every case returns; -Wswitch makes a new check without a case a build error
 exclude src/isoline/reference/ReferenceInterpreter.cpp execute-default an opcode without a case or table row: Opcode.everyRowDecodes runs a module of every row of the opcode table, so an instruction without one aborts that test
 exclude src/isoline/reference/ReferenceInterpreter.cpp number-of numberOf a vector or reference kind: scalar loads have number kinds, and vector loads take accessVector
 exclude src/isoline/reference/ReferenceInterpreter.cpp numeric-shape-none numeric() of a non-numeric opcode: execute() dispatches only table rows here
 exclude src/isoline/reference/ReferenceInterpreter.cpp raw-bits rawBits of a vector or reference: a validated body pops a number there
 exclude src/isoline/runtime/ConstantExpression.cpp integer-width-exhausted core::unreachable after a switch over IntegerWidth that returns in every case: no width is left to reach it
 exclude src/isoline/runtime/Interrupt.hpp exhaustive-switch the fall-through after stepsCharged()'s switch over StepCharge, whose every case returns; -Wswitch makes a new enumerator without a case a build error
-exclude src/isoline/runtime/Instantiate.cpp shared-data-segment an active data segment into a shared memory: no module with a shared memory validates until the engines run one (validate::UnrunnableProposals, lifted by P21 Task 9, which covers it end to end); copySegmentToShared() itself is covered by Instantiate.sharedDataSegmentUsesSharedWrite
 exclude src/isoline/runtime/LinearMemory.cpp bad-alloc std::bad_alloc from HeapMemoryAllocator's std::vector or its make_unique: the heap allocator uses the standard allocator, which no test can make fail without exhausting the host (a size past max_size is refused before allocating, which HeapMemoryAllocator.refusesWhatNoVectorHolds covers)
 exclude src/isoline/runtime/ReservedMemoryAllocator.cpp bad-alloc std::bad_alloc from the make_unique of a reserved memory's object: it uses the standard allocator, which no test can make fail without exhausting the host (a refused reservation and a refused commit are covered by ReservedMemory.refusalsAreHostMemory)
 exclude src/isoline/runtime/SharedLinearMemory.cpp bad-alloc std::bad_alloc from make_shared of the memory's control block: the standard allocator, which no test can make fail without exhausting the host
@@ -1489,13 +1498,15 @@ src/isoline/platform/UnwindRegistrationNone.cpp           100.00 -
 src/isoline/platform/VirtualMemory.cpp                    100.00 66.66
 src/isoline/platform/VirtualMemory.hpp                    100.00 90.47
 src/isoline/platform/VirtualMemoryPosix.cpp               99.07 77.77
+src/isoline/reference/Atomics.cpp                         98.87 95.45
 src/isoline/reference/Numerics.cpp                        100.00 75.00
-src/isoline/reference/ReferenceInterpreter.cpp            98.64 94.18
+src/isoline/reference/ReferenceInterpreter.cpp            98.89 94.61
 src/isoline/reference/ReferenceInterpreter.hpp            100.00 -
 src/isoline/reference/Simd.cpp                            100.00 72.72
 src/isoline/runtime/Abrupt.hpp                            100.00 -
 src/isoline/runtime/AtomicAccess.cpp                      100.00 -
 src/isoline/runtime/AtomicAccess.hpp                      100.00 100.00
+src/isoline/runtime/AtomicTrapOrder.hpp                   100.00 100.00
 src/isoline/runtime/ConstantExpression.cpp                94.73 81.35
 src/isoline/runtime/CountingArena.cpp                     100.00 88.88
 src/isoline/runtime/CountingArena.hpp                     100.00 -
@@ -1507,7 +1518,7 @@ src/isoline/runtime/Forwarders.hpp                        100.00 -
 src/isoline/runtime/HostCall.cpp                          100.00 80.00
 src/isoline/runtime/HostFunction.cpp                      100.00 100.00
 src/isoline/runtime/HostFunction.hpp                      100.00 -
-src/isoline/runtime/Instantiate.cpp                       97.71 91.39
+src/isoline/runtime/Instantiate.cpp                       100.00 92.05
 src/isoline/runtime/Instantiate.hpp                       100.00 -
 src/isoline/runtime/Interrupt.hpp                         93.75 90.00
 src/isoline/runtime/Limits.hpp                            100.00 -

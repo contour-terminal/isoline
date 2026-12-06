@@ -480,6 +480,7 @@ target_sources(isoline_core
         binary/TypeCanon.cpp
         object/Payload.cpp
         object/Structure.cpp
+        reference/Atomics.cpp
         reference/Numerics.cpp
         reference/ReferenceInterpreter.cpp
         reference/Simd.cpp
@@ -548,11 +549,13 @@ target_sources(isoline_core
             object/RegisterFiles.hpp
             object/Sections.hpp
             object/Structure.hpp
+            reference/Atomics.hpp
             reference/Numerics.hpp
             reference/ReferenceInterpreter.hpp
             reference/Simd.hpp
             runtime/Abrupt.hpp
             runtime/AtomicAccess.hpp
+            runtime/AtomicTrapOrder.hpp
             runtime/ConstantExpression.hpp
             runtime/CountingArena.hpp
             runtime/FloatEnvironment.hpp
@@ -846,6 +849,7 @@ if(ISOLINE_TESTING)
         "Arm64Target|300"
         "Arm64Trampoline|300"
         "AtomicAccess"
+        "AtomicTrapOrder"
         "BodyUnits"
         "BoundsChecks|300"
         "BranchLayout|300"
@@ -964,6 +968,7 @@ if(ISOLINE_TESTING)
         "RawValue"
         "Readme"
         "ReallocatingMemoryAllocator"
+        "ReferenceAtomics"
         "ReferenceInterpreter|300"
         "Registers"
         "Relaxed"
@@ -976,6 +981,7 @@ if(ISOLINE_TESTING)
         "ShadowStackStatus"
         "SharedBulk"
         "SharedLinearMemory"
+        "SharedMemory"
         "SharedMemoryLimitTable"
         "Simd|300|interpreter"
         "SimdKernels"
