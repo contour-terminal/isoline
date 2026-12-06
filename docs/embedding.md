@@ -421,9 +421,14 @@ unshared type (checked): see *Shared memories*.
 ## Shared memories
 
 With `Feature::Threads` enabled, a module may declare or import a shared memory (`(memory 1 16 shared)`) and
-use atomics, `memory.atomic.wait32`/`wait64` and `memory.atomic.notify` on it. The reference engine runs them;
-the interpreter and the compiled engine refuse such a module at load until they run atomics
-(`isUnsupported()`).
+use atomics, `memory.atomic.wait32`/`wait64` and `memory.atomic.notify` on it. The reference interpreter and the
+fast interpreter, under every dispatch, run them; the compiled engine refuses such a module at load until it
+runs atomics (`isUnsupported()`, P21b). [threads.md](threads.md) has the memory model, the determinism lanes
+and what is left.
+
+**One store per thread.** A store stays one unit used by one thread at a time (see *Threads*); what several
+threads share is a memory, never a store. Each agent is a store of its own on its own thread, instantiating its
+module there, and every store that binds one shared memory holds that memory itself.
 
 A shared memory belongs to no store. `SharedMemory::create(engine, type, options)` makes one for the stores of
 an engine; `Imports::define(module, name, sharedMemory)` binds it to an import, and every store that
@@ -443,8 +448,16 @@ memory is reached with `Instance::sharedMemory(name)`, which binds into another 
 A shared memory reserves its *effective maximum* once and never moves: its declared maximum, clamped to
 `SharedMemoryOptions::maxBytes` (4 GiB by default) for one the host creates, or to what is left of the store's
 `maxMemoryBytes` for a module's own, and to the address space the host can reserve. A grow past it fails, as
-`memory.grow` may; `effectiveMaximumPages()` reports it. `SharedMemoryOptions::maxWaiters` (65,536) caps the
-agents waiting on it at once; one more traps `WaiterLimitExceeded`.
+`memory.grow` may; `effectiveMaximumPages()` reports it, and a module's own memory notes the clamp in its
+defining store's `GrowthRecord` (`sharedMaximum`). `SharedMemoryOptions::maxWaiters` (65,536) caps the agents
+waiting on it at once; one more traps `WaiterLimitExceeded`.
+
+**Accounting** happens once, when the memory is created. The store whose module defines it charges one memory
+against `maxMemories` and its effective maximum's bytes against `maxMemoryBytes`; a store that imports it
+charges one memory and no bytes; one the host creates is charged to no store, `SharedMemoryOptions::maxBytes`
+capping it instead. A grow, by any agent or by `SharedMemory::grow()`, charges nothing more: grows arrive from
+many stores' threads, and charging one would change a store's counters from another store's thread. A refused
+grow is recorded in the growing store's `GrowthRecord`.
 
 Its bytes are never a span, which the agents' writes would race with: `Store::memoryRange()`, `memoryView()`
 and `memoryBytes()` refuse a shared memory with `MemoryAccessError::SharedMemory`, and `Memory::sharing()`
@@ -461,7 +474,8 @@ deadlines on: by default the store's own `SystemWaitEnvironment`, which parks in
 `EngineConfig::waitInterruptSlice` (1 ms) so that `interrupt()` ends a parked wait within one slice; an
 embedder may pass one that parks on a wake seam (`SystemWaitEnvironment::create(ParkWake::Futex)` on Linux),
 which an interrupt wakes at once, or a test's clock. The host's `notify()` wakes each waiter through the
-environment of the store that parked it.
+environment of the store that parked it. *Interrupts and poll sites* has how an interrupt ends a parked wait,
+and what each environment's latency is.
 
 ## Calls and re-entrancy
 
@@ -1315,6 +1329,11 @@ wait parks through with the clock its timeout is measured on):
   the store's `Interrupter` shares the waiter's ownership as its `api::IInterruptWake`, called after the
   flag is raised. The seams (`ParkWakeTable`) are the futex and the eventfd on Linux and the pipe on every
   POSIX system; Windows has none yet. One store parks on such an environment.
+
+An `api::Store` parks in slices of its engine's `EngineConfig::waitInterruptSlice` (1 ms by default, positive,
+checked) unless `StoreOptions::waitEnvironment` names another environment. Either way, the time from
+`interrupt()` to the end of the parked wait is held to p99 ≤ 10 ms (spec §7), on each wake seam and on the
+slices: `Wait.interruptLatencyP99` in [performance.md](performance.md#threads).
 
 A wake is wait-free, allocates nothing, takes no lock and calls only async-signal-safe functions, so
 `interrupt()` keeps all its guarantees with one. `runtime::StoreServices::waitPolicy` decides what a wait

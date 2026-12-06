@@ -160,7 +160,8 @@ interpreter and on the interpreter under each dispatch, in each of three lanes (
 - `t2s` runs one agent with the unrestricted generator on production code, and compares everything exactly;
   where `ISOLINE_WASMTIME` names Wasmtime, its results and traps too.
 
-`ISOLINE_FUZZ_LANE=t1`, `t2` or `t2s` runs that one lane; unset, every lane runs.
+`ISOLINE_FUZZ_LANE=t1`, `t2` or `t2s` runs that one lane; unset, every lane runs. Why the lanes compare what
+they do, and the memory model they hold the engines to, is in [threads.md](threads.md#determinism-and-the-lanes).
 
 ## Seeds and committed inputs
 
@@ -253,16 +254,19 @@ ISOLINE_FUZZ_LANE=deterministic nice -n 19 $B/isoline_differential_fuzzer -fork=
 Run 2 of the 8 hours with `out/clang-fuzz-asan` in place of `out/clang-fuzz`. Note the hours and the corpus
 sizes where the change is reviewed.
 
-CI's `linux-clang-fuzz-smoke` job (`.github/workflows/fuzz.yml`) runs each target and active lane for five
-minutes under `clang-fuzz-asan`, on x86-64 and on arm64, where the differential target's compiled participant is
-arm64's code. A campaign on a CI runner dispatches the same workflow with hours per process and several
-processes per run, sharing each run's corpus: `gh workflow run fuzz.yml -f runner=ubuntu-24.04-arm -f
-runs=differential -f seconds=7200 -f processes=4` is eight CPU-hours of lane 1 on arm64's four cores, and
+CI's `linux-clang-fuzz-smoke` job (`.github/workflows/fuzz.yml`) runs each target and active lane for five minutes
+under `clang-fuzz-asan`, on x86-64 and on arm64, where the differential target's compiled participant is arm64's
+code. A campaign on a CI runner dispatches the same workflow with hours per process and several processes per run,
+sharing each run's corpus: `gh workflow run fuzz.yml -f runner=ubuntu-24.04-arm -f runs=differential -f
+seconds=7200 -f processes=4` is eight CPU-hours of lane 1 on arm64's four cores, and
 `runs=differential-production` the same of lane 2; `differential-guard` and `differential-guard-production` are
-the guard-page target's lanes, on either architecture, without a sanitizer (spec §7); `threads-t1`,
-`threads-t2` and `threads-t2s` the threads target's, with the pinned Wasmtime as `t2s`'s oracle. A push of a branch
-`fuzz/<anything>/<run>` starts the same campaign, on arm64, before the workflow reaches the default branch, where
-a dispatch needs it: `git push origin HEAD:fuzz/p6/differential-guard` is eight CPU-hours of that run.
+the guard-page target's lanes, on either architecture, without a sanitizer (spec §7); `threads-t1`, `threads-t2`
+and `threads-t2s` the threads target's, with the pinned Wasmtime as `t2s`'s oracle: one row each of the workflow's
+run table, under `clang-fuzz-asan`, `-max_len=4096`, the row's lane passed as `ISOLINE_FUZZ_LANE`, each with a
+corpus of its own and the `threads` seeds and regressions. The 25 CPU-hours of `t2` under ThreadSanitizer that
+P21a's campaign asks for are no row of it. A push of a branch `fuzz/<anything>/<run>` starts the same campaign, on
+arm64, before the workflow reaches the default branch, where a dispatch needs it: `git push origin
+HEAD:fuzz/p6/differential-guard` is eight CPU-hours of that run.
 
 - **`-fork=N`, not `-jobs`.** `-fork=N` fuzzes in N child processes, shares one corpus, and stops them all on
   Ctrl+C. `-jobs=J -workers=W` runs J separate runs, W at a time, each with its own log (`fuzz-<n>.log` in the

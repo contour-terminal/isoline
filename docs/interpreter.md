@@ -576,6 +576,11 @@ does, in the same order, and an interrupt at any `Atomic` poll stops both at the
 (`InterpreterThreads.atomicPollParity`). The observed bodies count towards the code bounds
 (`codeBoundWords()`), and lowering reserves them with the module's own.
 
+**Waiting is the runtime's, not the interpreter's.** `memory.atomic.wait` takes its `AtomicWait` poll and hands
+the rest to `runtime/AtomicExecution.hpp`, as the reference does: the store's wait policy, its waiter table, its
+wait environment and the interrupt. [threads.md](threads.md) has the memory model, the waits and the lanes that
+compare the interpreter with the reference.
+
 ## Vector instructions, relaxed SIMD and wide arithmetic
 
 **One kernel per instruction, resolved once.** A v128 takes two slots, lane 0's bits first. Every vector operator
@@ -679,6 +684,8 @@ row, each of the 19 shootout guests on its own and the host-to-guest round trip,
 spread together. The shipped rows are the dispatch each compiler gets by default: `tailcall` under Clang and under
 GCC 15 and later, `threaded` under GCC 14, and `switch` under MSVC, against WAMR built by the same MSVC (timed
 under Wine). How it is measured, and why each guest costs what it does, is [performance.md](performance.md).
+The threads rows (shared memories, atomics, waits) have a bar of their own against WAMR, in
+[performance.md, Threads](performance.md#threads).
 
 <!-- interpreter-performance:begin -->
 **Wall time: the bar is met in all 80 cells** (ratio over wamr-contour, the MSVC row over wamr-contour-msvc, ±
