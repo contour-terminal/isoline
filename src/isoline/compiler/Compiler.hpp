@@ -42,7 +42,7 @@ enum class CompileWeightClass : uint8_t
     StubCall,       ///< An instruction a runtime stub carries out: memory.grow/fill/copy/init, data.drop and
                     ///< the table instructions.
     Call,           ///< call: the internal convention's argument and result positions, a call site.
-    CallIndirect,   ///< call_indirect: the bounds and signature checks, the dispatch row, the host-call path.
+    CallIndirect,   ///< call_indirect and call_ref: the checks, the dispatch row, the host-call path.
     BitCount,       ///< popcnt, clz or ctz: its baseline lowering, a sequence of its own on a CPU without
                     ///< POPCNT, LZCNT or BMI1.
     FloatOperation, ///< A float operation that may produce a NaN, or a sign operation: min and max, abs, neg
@@ -204,6 +204,7 @@ inline constexpr auto CompileWeightOpcodes = std::to_array<CompileWeightOpcode>(
     { .opcode = binary::Opcode::RefFunc, .weightClass = CompileWeightClass::Plain },
     { .opcode = binary::Opcode::Call, .weightClass = CompileWeightClass::Call },
     { .opcode = binary::Opcode::CallIndirect, .weightClass = CompileWeightClass::CallIndirect },
+    { .opcode = binary::Opcode::CallRef, .weightClass = CompileWeightClass::CallIndirect },
     { .opcode = binary::Opcode::I32Popcnt, .weightClass = CompileWeightClass::BitCount },
     { .opcode = binary::Opcode::I64Popcnt, .weightClass = CompileWeightClass::BitCount },
     { .opcode = binary::Opcode::I32Clz, .weightClass = CompileWeightClass::BitCount },

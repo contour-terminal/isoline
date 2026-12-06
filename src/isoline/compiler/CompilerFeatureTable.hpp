@@ -18,6 +18,9 @@ namespace isoline::compiler
 enum class CompilerSupport : uint8_t
 {
     Deferred, ///< Not yet: a module that uses it is refused UnsupportedFeature.
+    /// Compiled on both targets, but not yet offered (P5b Decision D2): its modules compile, while
+    /// compiledFeatures() leaves it out until its row flips, with the features its spec files still need.
+    Staged,
     Compiled, ///< Compiled.
 };
 
@@ -42,7 +45,7 @@ inline constexpr auto CompilerFeatureTable = std::to_array<CompilerFeatureRow>({
     { .feature = Feature::RelaxedSimd, .support = CompilerSupport::Deferred, .plan = "P5b" },
     { .feature = Feature::TailCall, .support = CompilerSupport::Deferred, .plan = "P5b" },
     { .feature = Feature::ExtendedConst, .support = CompilerSupport::Compiled, .plan = "P5" },
-    { .feature = Feature::TypedFunctionReferences, .support = CompilerSupport::Deferred, .plan = "P5b" },
+    { .feature = Feature::TypedFunctionReferences, .support = CompilerSupport::Staged, .plan = "P5b" },
     { .feature = Feature::MultiMemory, .support = CompilerSupport::Compiled, .plan = "P5" },
     { .feature = Feature::ExceptionHandling, .support = CompilerSupport::Deferred, .plan = "P5b" },
     { .feature = Feature::Memory64, .support = CompilerSupport::Compiled, .plan = "P5" },
@@ -77,6 +80,18 @@ static_assert(
         if (row.support == CompilerSupport::Compiled)
             compiled = compiled.with(row.feature);
     return compiled;
+}
+
+/// The features whose modules the compiler compiles: compiledFeatures() and the Staged rows of
+/// CompilerFeatureTable. What checkModule() admits; compiledFeatures() is what an engine may enable.
+/// @return The set.
+[[nodiscard]] constexpr FeatureSet translatedFeatures() noexcept
+{
+    auto translated = FeatureSet::none();
+    for (auto const& row: CompilerFeatureTable)
+        if (row.support != CompilerSupport::Deferred)
+            translated = translated.with(row.feature);
+    return translated;
 }
 
 } // namespace isoline::compiler

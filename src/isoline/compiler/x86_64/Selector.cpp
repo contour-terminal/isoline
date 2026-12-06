@@ -1829,6 +1829,19 @@ namespace
                 define(index, checkDispatch(_writer, check));
             }
                 return;
+            case EmitterKind::CheckFunctionReference: {
+                auto const view = _writer.general();
+                _writer.emit(
+                    Mnemonic::Mov64RM,
+                    { _writer.def(view), at(Gpr::R15, layoutOf(ExecutionStateField::Dispatch).offset) });
+                auto const check =
+                    FunctionReferenceCheck { .reference = registerOf(operands[0]),
+                                             .view = view,
+                                             .code = static_cast<runtime::TrapCode>(immediates[0]),
+                                             .spectre = spectre };
+                define(index, checkFunctionReference(_writer, check));
+            }
+                return;
             case EmitterKind::LoadDispatchType:
                 define(index,
                        fieldOf(registerOf(operands[0]),
@@ -2001,7 +2014,8 @@ namespace
                 return;
             case EmitterKind::CallIndirect: {
                 auto const check = definitionOf(operands[0]);
-                Require(check.has_value()); // its first operand is checkDispatch's row (GuardedUseTable)
+                Require(
+                    check.has_value()); // checkDispatch's or checkFunctionReference's row (GuardedUseTable)
                 auto const reference = registerOf(operandsOf(*check)[0]);
                 defineAll(index,
                           callIndirect(_writer,

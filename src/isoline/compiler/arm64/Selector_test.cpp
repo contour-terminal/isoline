@@ -499,6 +499,12 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
             return {
                 { "UbfmX" }, { "SubsX" }, { "TrapIf", "TrapIfSubject" }, { "LdrXRegister" }, { "MaddX" }
             };
+        case EmitterKind::CheckFunctionReference:
+            return { { "AndsImmediateX" },
+                     { "TrapIf", "TrapIfSubject" },
+                     { "UbfmX" },
+                     { "LdrXRegister" },
+                     { "MaddX" } };
         case EmitterKind::LoadDispatchType:
         case EmitterKind::TypeId: return { { "LdrW", "LdrWRegister" } };
         case EmitterKind::RefNull: return { { "MoveConstant" } };
@@ -803,6 +809,12 @@ std::vector<Example> memoryExamples()
                        {},
                        R"((module (type $t (func)) (table 1 funcref)
   (func (param i32) (call_indirect (type $t) (local.get 0)))))" });
+    // call_ref of a nullable typed reference: CheckFunctionReference, then CallReference.
+    result.push_back({ "call_ref",
+                       {},
+                       {},
+                       R"((module (type $t (func (param i32) (result i32)))
+  (func (param (ref null $t)) (param i32) (result i32) (call_ref $t (local.get 1) (local.get 0)))))" });
     return result;
 }
 

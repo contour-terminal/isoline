@@ -1027,6 +1027,7 @@ if(ISOLINE_TESTING)
         "UnwindExecuted"
         "UnwindProbe"
         "UnwindRegistration"
+        "TypedReferences"
         "Types"
         "ValidatedModule"
         "Validator"

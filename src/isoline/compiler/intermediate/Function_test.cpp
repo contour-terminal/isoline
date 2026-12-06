@@ -507,6 +507,31 @@ TEST_CASE("Function.parameterGrowthDoublesTheRoom")
     CHECK(growths == std::vector<uint64_t> { 4, 0, 0, 0, 8, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 32 });
 }
 
+TEST_CASE("Function.reserveParametersSizesTheRunOnce")
+{
+    // A block's run sized by reserveParameters() takes exactly the count reserved, and the parameters
+    // added within it append nothing more; one past it grows the run by doubling again. Reserving none
+    // appends nothing.
+    auto arena = Arena {};
+    auto function = Function { arena.memory };
+    auto builder = Builder { function };
+    auto const block = builder.createBlock();
+    auto const empty = builder.createBlock();
+    builder.reserveParameters(empty, 0);
+    CHECK(function.operandPoolSize() == 0);
+    constexpr auto Count = uint64_t { 1'025 };
+    builder.reserveParameters(block, Count);
+    CHECK(function.operandPoolSize() == Count);
+    for ([[maybe_unused]] auto const index: std::views::iota(uint64_t { 0 }, Count))
+    {
+        CHECK(function.parameterGrowth(block) == 0);
+        std::ignore = builder.addParameter(block, Type::I32);
+    }
+    CHECK(function.operandPoolSize() == Count);
+    CHECK(function.block(block).parameters.count == Count);
+    CHECK(function.parameterGrowth(block) == 2 * Count);
+}
+
 TEST_CASE("Function.moveAssignmentWithinItsArena")
 {
     auto arena = Arena {};
@@ -680,6 +705,20 @@ TEST_CASE("Contract.Function.removeBlocksLeavesNoEdgeIntoThem", "[.contract]")
     auto blocks = TwoBlocks {};
     blocks.function.removeBlocks(std::array { blocks.other });
     FAIL("SURVIVED: a removed block a kept one branches to");
+}
+
+TEST_CASE("Contract.Builder.reserveParametersOnce", "[.contract]")
+{
+    // A block's parameter run is sized once, before its first parameter: a second reservation would
+    // leave the first's room unused.
+    isoline::runtime::testing::endAtContractViolation();
+    std::pmr::monotonic_buffer_resource memory;
+    auto function = Function { memory };
+    auto builder = Builder { function };
+    auto const block = builder.createBlock();
+    builder.reserveParameters(block, 2);
+    builder.reserveParameters(block, 2);
+    FAIL("SURVIVED: a parameter run reserved twice");
 }
 
 TEST_CASE("Function.removeBlocksKeepsAnUnterminatedBlock")

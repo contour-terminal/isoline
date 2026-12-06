@@ -56,10 +56,16 @@ an operation, a pattern or an encoding is adding a row:
 
 A `Ref` travels through compiled code as one 64-bit word, `kind | heap.kind << 8 | address << 32`
 (`RefWordHeapKindShift`, `RefWordAddressShift`): in a register, a spill slot, a block parameter or an argument
-like an `I64`. It is exact while typed function references are deferred, as `heap.typeIndex` is then always 0.
-Table elements are read and written field by field through the published `RefLayout`. P5b, which compiles
-typed function references, widens the word to two (the type index beside the address), as the value codec's
-`RawValue` already carries it.
+like an `I64`. It is exact with typed function references too (P5b Decision D3): a non-null reference's head
+depends only on its kind and a null's only on its hierarchy (its bottom), so `heap.typeIndex` is always 0.
+Table elements are read and written field by field through the published `RefLayout`.
+
+`call_ref` (P5b Decision D8) is `checkFunctionReference`, which traps `NullFunctionReference` on a null
+reference and returns its dispatch row's guarded address, then `callReference` through that row, as
+`call_indirect`'s call. No `TypeId` is compared, as the validator typed the reference, and the address is never
+compared to trap, as the store issued it; under `SpectreGuard::Enabled` it is clamped all the same.
+`ref.as_non_null` traps `NullReference`, and `br_on_null` and `br_on_non_null` test the kind byte. A
+non-defaultable local starts as its hierarchy's null, which validation guarantees is never read.
 
 ## The native stack
 
@@ -216,8 +222,9 @@ ends the compile, and the load is refused `CompileRefused` with `CompileErrorCod
 ## P5b
 
 Deferred to roadmap row P5b, each a `Deferred` row of `CompilerFeatureTable` refused `UnsupportedFeature`:
-SIMD, relaxed SIMD, tail calls, typed function references (with the two-word `Ref`), exception handling (with
-the exception roots above) and wide arithmetic.
+SIMD, relaxed SIMD, tail calls, exception handling (with the exception roots above) and wide arithmetic.
+Typed function references are `Staged`: compiled on both targets, but left out of `compiledFeatures()` until
+their row flips with tail calls' (Decision D2), as `return_call_ref` needs both.
 
 ## Compile memory and the artifact cap
 

@@ -42,8 +42,10 @@ struct CompileLimits
     /// instruction, so maxFunctionInstructions bounds them.
     uint64_t maxBranchArguments = 16'000'000;
     /// The most entries a function's IR operand pool, or its immediate pool, may hold (a call's
-    /// arguments, a branch's, a br_table's targets), refused PoolTooLarge. The default is what a 32-bit
-    /// pool index addresses (intermediate::MaxPoolEntries), and nothing larger is honoured.
+    /// arguments, a branch's, a br_table's targets), refused PoolTooLarge. Translation honours at most half
+    /// of what a 32-bit pool index addresses (translation::translationPoolCap(): intermediate::MaxPoolEntries
+    /// / 2), the default included: the other half is headroom, so that its backstop, one instruction past
+    /// the cap, refuses guest input long before the pool index's own limit would end the process.
     uint64_t maxPoolEntries = std::numeric_limits<uint32_t>::max();
 
     /// The most live-in entries register allocation's liveness may find for a function, refused

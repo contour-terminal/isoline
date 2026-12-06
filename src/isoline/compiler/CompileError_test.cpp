@@ -76,6 +76,21 @@ TEST_CASE("CompileError.describe")
                                   .codeOffset = 12 })
           == "internal compiler error: ill-formed intermediate code in function 1 after pass landing-pads at "
              "code offset 12");
+    // A pool refused by the translation's reservation reads as any cap; one refused by its backstop
+    // says so, being a translation defect.
+    CHECK(describe(CompileError { .code = CompileErrorCode::PoolTooLarge,
+                                  .function = 4,
+                                  .requested = 9,
+                                  .limit = 8,
+                                  .poolCheck = isoline::compiler::PoolCheck::Reservation })
+          == "operand pool too large in function 4 (9 requested, limit 8)");
+    CHECK(
+        describe(CompileError { .code = CompileErrorCode::PoolTooLarge,
+                                .function = 4,
+                                .requested = 9,
+                                .limit = 8,
+                                .poolCheck = isoline::compiler::PoolCheck::Backstop })
+        == "operand pool too large in function 4 (9 requested, limit 8) past the translation's reservation");
 }
 
 TEST_CASE("CompileError.everyCodeHasItsExactText")

@@ -266,6 +266,15 @@ inline constexpr auto GuardTable = std::to_array<GuardRow>({
       .subject = GuardSubject::SecondOperand,
       .serves = Operation::CheckDispatch,
       .baseOperand = NoBaseOperand },
+    // call_ref's: it traps on a null reference, never on its address, which the store issued and so lies
+    // below its dispatch rows; its select clamps the address all the same (P5b Decision D8).
+    { .operation = Operation::CheckFunctionReference,
+      .indexOperand = 0,
+      .bound = GuardBound::DispatchRows,
+      .overflow = EndOverflow::Impossible,
+      .subject = GuardSubject::None,
+      .serves = Operation::CheckDispatch,
+      .baseOperand = NoBaseOperand },
 });
 
 /// Which operands a bounds strategy's guard takes.
@@ -462,6 +471,11 @@ inline constexpr auto GuardedUseTable = std::to_array<GuardedUseRow>({
       .scope = GuardScope::None,
       .extent = UseExtent::Element },
     { .operation = Operation::CallIndirect,
+      .operand = 0,
+      .guard = Operation::CheckDispatch,
+      .scope = GuardScope::None,
+      .extent = UseExtent::Element },
+    { .operation = Operation::CallReference,
       .operand = 0,
       .guard = Operation::CheckDispatch,
       .scope = GuardScope::None,

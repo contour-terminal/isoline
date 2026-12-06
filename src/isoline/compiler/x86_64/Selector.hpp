@@ -110,34 +110,35 @@ enum class EmitterKind : uint8_t
     TableSize,         ///< A table's size through its view.
     CheckDispatch,     ///< checkDispatch() on the store's dispatch view.
     LoadDispatchType,  ///< A dispatch row's TypeId.
-    TypeId,            ///< A module type's TypeId.
-    RefNull,           ///< A null Ref's word.
-    RefFunc,           ///< A function's Ref word, from its address.
-    RefIsNull,         ///< Whether a Ref's kind is Null.
-    LoadGlobal,        ///< A global's cell read.
-    StoreGlobal,       ///< A global's cell written.
-    LoadContext,       ///< A context value: the step countdown, memory 0's base or bound.
-    TrapCountdown,     ///< The step countdown named to the trap sites after it (Writer::trapsStore()).
-    StoreContext,      ///< The step countdown stored.
-    Poll,              ///< The Poll pseudo-instruction on a copy of the countdown.
-    PollStored,        ///< The PollStored pseudo-instruction.
-    EnterFrame,        ///< chargeFrame().
-    LeaveFrame,        ///< releaseFrame().
-    Call,              ///< callDirect().
-    CallIndirect,      ///< callIndirect().
-    CallImport,        ///< callImport().
-    CallStub,          ///< callStub().
-    CopyMemory,        ///< Pseudo::CopyMemory: memory.copy's checks inline, its stub out of line.
-    TrapIf,            ///< test, a trap on non-zero.
-    TrapIfSubject,     ///< test, a trap on non-zero naming the element index.
-    Jump,              ///< jmp, its arguments the edge's.
-    Branch,            ///< The Branch pseudo-instruction.
-    CompareBranch,     ///< The CompareBranch pseudo-instruction on the folded comparison.
-    Switch,            ///< The Switch pseudo-instruction.
-    Return,            ///< The results to their registers or the result area; the Return pseudo-instruction.
-    Trap,              ///< The Trap pseudo-instruction.
-    EntryPoll,         ///< The FunctionEntry poll, run by the prologue: the Entry pseudo-instruction's.
-    EntryCharge,       ///< The frame's charge, run by the prologue: the Entry pseudo-instruction's.
+    CheckFunctionReference, ///< checkFunctionReference() on the store's dispatch view.
+    TypeId,                 ///< A module type's TypeId.
+    RefNull,                ///< A null Ref's word.
+    RefFunc,                ///< A function's Ref word, from its address.
+    RefIsNull,              ///< Whether a Ref's kind is Null.
+    LoadGlobal,             ///< A global's cell read.
+    StoreGlobal,            ///< A global's cell written.
+    LoadContext,            ///< A context value: the step countdown, memory 0's base or bound.
+    TrapCountdown,          ///< The step countdown named to the trap sites after it (Writer::trapsStore()).
+    StoreContext,           ///< The step countdown stored.
+    Poll,                   ///< The Poll pseudo-instruction on a copy of the countdown.
+    PollStored,             ///< The PollStored pseudo-instruction.
+    EnterFrame,             ///< chargeFrame().
+    LeaveFrame,             ///< releaseFrame().
+    Call,                   ///< callDirect().
+    CallIndirect,           ///< callIndirect(): call_indirect's and call_reference's.
+    CallImport,             ///< callImport().
+    CallStub,               ///< callStub().
+    CopyMemory,             ///< Pseudo::CopyMemory: memory.copy's checks inline, its stub out of line.
+    TrapIf,                 ///< test, a trap on non-zero.
+    TrapIfSubject,          ///< test, a trap on non-zero naming the element index.
+    Jump,                   ///< jmp, its arguments the edge's.
+    Branch,                 ///< The Branch pseudo-instruction.
+    CompareBranch,          ///< The CompareBranch pseudo-instruction on the folded comparison.
+    Switch,                 ///< The Switch pseudo-instruction.
+    Return,      ///< The results to their registers or the result area; the Return pseudo-instruction.
+    Trap,        ///< The Trap pseudo-instruction.
+    EntryPoll,   ///< The FunctionEntry poll, run by the prologue: the Entry pseudo-instruction's.
+    EntryCharge, ///< The frame's charge, run by the prologue: the Entry pseudo-instruction's.
 };
 
 /// The lowering sequences a Sequence row emits.
