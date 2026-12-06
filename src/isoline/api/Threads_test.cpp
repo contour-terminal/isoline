@@ -487,18 +487,22 @@ TEST_CASE("Threads.hostNotifyReachesEachRecordsWaiter", "[threading][atomics]")
     auto const module = loadText(engine, WaitingGuest);
     auto const imports = importsOf(memory);
     auto environments = std::array<CountingWaitEnvironment, 2> {};
-    auto const waitIn = [&](CountingWaitEnvironment& environment) {
-        auto allocator = HeapMemoryAllocator {};
+    auto allocator = HeapMemoryAllocator {};
+    auto const storeIn = [&](CountingWaitEnvironment& environment) {
         auto options = StoreOptions {};
         options.waitEnvironment = &environment;
-        auto store = Store { engine, allocator, options };
-        auto const instance = store.instantiate(module, imports);
-        if (!instance)
-            return std::optional<WaitResult> {};
-        return waitOn(*instance, 0, 0, -1);
+        return Store { engine, allocator, options };
     };
-    auto first = Worker { [&] { return waitIn(environments[0]); } };
-    auto second = Worker { [&] { return waitIn(environments[1]); } };
+    auto firstStore = storeIn(environments[0]);
+    auto secondStore = storeIn(environments[1]);
+    auto const firstInstance = firstStore.instantiate(module, imports);
+    REQUIRE(firstInstance.has_value());
+    auto const secondInstance = secondStore.instantiate(module, imports);
+    REQUIRE(secondInstance.has_value());
+    auto first = Worker { [&] { return waitOn(*firstInstance, 0, 0, -1); } };
+    auto const unblockFirst = InterruptOnExit { firstStore.interrupter() };
+    auto second = Worker { [&] { return waitOn(*secondInstance, 0, 0, -1); } };
+    auto const unblockSecond = InterruptOnExit { secondStore.interrupter() };
     REQUIRE(awaitWaiters(memory, 2));
     CHECK(memory.notify(0, 2) == 2U);
     CHECK(first.result("the first store's guest") == WaitResult { 0U });
