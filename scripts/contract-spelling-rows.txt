@@ -451,3 +451,4 @@ validate/ValidatedModule.cpp | ValidatedModule::frameShape | 1 | a throwing inte
 validate/ValidatedModule.cpp | ValidatedModule::moduleOf | 1 | a throwing interface
 validate/Validator.cpp | BodyValidator::validate | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 validate/Validator.cpp | validateWatched | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+validate/Validator.cpp | validateModule | 1 | allocates (std::bad_alloc reaches the P17 boundary)

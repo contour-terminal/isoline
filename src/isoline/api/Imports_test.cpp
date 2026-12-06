@@ -257,8 +257,8 @@ TEST_CASE("Imports.sharedDoesNotMatchUnshared")
 {
     // Threads: a memory's sharing must match exactly, at link time (Imports::resolve()) and at
     // instantiation alike, which both decide by validate::memoryTypeFitsButSize(): a shared memory never
-    // stands for an unshared one, nor the reverse. No store holds a shared memory yet, so the decision is
-    // checked on the types.
+    // stands for an unshared one, nor the reverse. The decision is checked here on the types; the stores'
+    // own links are Threads.* and Instantiate.unsharedImportRefusesASharedMemory.
     using isoline::binary::MemoryType;
     using isoline::binary::Sharing;
     using isoline::validate::memoryTypeFitsButSize;

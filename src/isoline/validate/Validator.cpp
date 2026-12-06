@@ -1885,6 +1885,7 @@ std::expected<ModuleShape, ValidationError> validateModule(binary::Module const&
                                                            BodyOrder order,
                                                            FeatureSet unrunnable)
 {
+    Require(UnrunnableProposals.includes(unrunnable));
     return validateWatched(module, features, limits, nullptr, order, unrunnable);
 }
 

@@ -84,7 +84,7 @@ enum class BodyOrder : uint8_t
 /// @param features The proposals whose typing rules apply; those decodeModule accepted.
 /// @param limits The implementation limits; the validator enforces maxOperandsPerInstruction.
 /// @param order Where the bodies are checked.
-/// @param unrunnable The proposals the engine does not run; a subset of UnrunnableProposals.
+/// @param unrunnable The proposals the engine does not run; a subset of UnrunnableProposals (checked).
 /// @return As validateModule.
 [[nodiscard]] std::expected<ModuleShape, ValidationError> validateModule(binary::Module const& module,
                                                                          FeatureSet const& features,

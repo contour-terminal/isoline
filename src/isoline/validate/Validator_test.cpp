@@ -13,18 +13,21 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/DecodeError.hpp>
+#include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/binary/testing/OpcodeRowModules.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/validate/ValidationError.hpp>
 #include <isoline/validate/Validator.hpp>
 #include <isoline/validate/testing/BranchBodies.hpp>
@@ -2851,4 +2854,17 @@ TEST_CASE("Validator.unsupportedIsReportedAfterTyping")
     CHECK(errorOf(atomicModuleOf({ sharedMemoryOf() }, Opcode::I32AtomicLoad, { I32 }, { I32 }, memArgOf(2)),
                   all)
           == ValidButUnsupported);
+}
+
+TEST_CASE("Contract.Validator.unrunnableWithinTheDefault", "[.contract]")
+{
+    // An engine's unrunnable proposals are a subset of UnrunnableProposals: none may refuse a proposal every
+    // engine runs, which its spec tests would then never reach.
+    isoline::runtime::testing::endAtContractViolation();
+    std::ignore = isoline::validate::validateModule(isoline::binary::Module {},
+                                                    FeatureSet::all(),
+                                                    isoline::binary::DecodeLimits {},
+                                                    isoline::validate::BodyOrder::InSectionOrder,
+                                                    FeatureSet::none().with(Feature::RelaxedSimd));
+    FAIL("SURVIVED: an unrunnable proposal outside UnrunnableProposals");
 }

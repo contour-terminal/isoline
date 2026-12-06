@@ -34,6 +34,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/binary/testing/OpcodeRowModules.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
@@ -1416,42 +1417,33 @@ TEST_CASE("Engine.identityIgnoresLoadLimits")
 
 TEST_CASE("Engine.threadsInstructionsFollowTheEngineRow")
 {
-    // Through the public API, on every engine: a module using any threads instruction, the fence included,
-    // loads on an engine that runs threads, and an engine whose row lists threads unrunnable refuses it at
-    // load with a validation error, never handing it to code that cannot run it.
+    // Through the public API: a module using any threads instruction, the fence included, loads on both
+    // interpreters, whose rows leave nothing unrunnable. The compiled engine never enables threads
+    // (compiler::compiledFeatures(), until P21b), so it refuses such a module at decode, as a disabled
+    // feature, and no engine refuses one as unsupported at load.
     using isoline::binary::OpcodeTable;
     using isoline::binary::testing::fixtureOf;
     using isoline::binary::testing::isThreadsRow;
     using isoline::binary::testing::moduleOf;
+    CHECK_FALSE(isoline::compiler::compiledFeatures().has(isoline::Feature::Threads));
     for (auto const engineKind: { ExecutionEngine::Reference, ExecutionEngine::Interpreter })
     {
         auto const engine = Engine { EngineConfig { .features = FeatureSet::all(), .engine = engineKind } };
-        auto const runs =
-            !isoline::api::engines::rowOf(engineKind)->unrunnable.has(isoline::Feature::Threads);
+        CHECK(isoline::api::engines::rowOf(engineKind)->unrunnable == FeatureSet::none());
         for (auto const& row: OpcodeTable)
         {
             if (!isThreadsRow(row.opcode))
                 continue;
             INFO(row.text);
-            auto const loaded = engine.load(moduleOf(fixtureOf(row)).build());
-            REQUIRE(loaded.has_value() == runs);
-            if (runs)
-                continue;
-            auto const* invalid = std::get_if<isoline::validate::ValidationError>(&loaded.error());
-            REQUIRE(invalid != nullptr);
-            CHECK(invalid->code == isoline::validate::ValidationErrorCode::UnsupportedProposal);
-            CHECK(isoline::api::isUnsupported(loaded.error()));
-            // No feature switch admits it: threads is on already, and the engines cannot run it.
-            CHECK_FALSE(isoline::api::requiredFeature(loaded.error()).has_value());
+            CHECK(engine.load(moduleOf(fixtureOf(row)).build()).has_value());
         }
     }
 }
 
 TEST_CASE("Engine.sharedMemoryFollowsTheEngineRow")
 {
-    // (memory 1 1 shared), defined or imported, decodes under all(); it loads on an engine that runs threads,
-    // and an engine whose row lists threads unrunnable refuses it with a validation error naming threads, so
-    // it never reaches a store that cannot run it.
+    // (memory 1 1 shared), defined or imported, decodes under all() and loads on both interpreters, which run
+    // threads.
     using isoline::binary::MemoryType;
     using isoline::binary::Sharing;
     using isoline::binary::testing::ModuleBuilder;
@@ -1465,18 +1457,7 @@ TEST_CASE("Engine.sharedMemoryFollowsTheEngineRow")
         {
             auto const engine =
                 Engine { EngineConfig { .features = FeatureSet::all(), .engine = engineKind } };
-            auto const runs =
-                !isoline::api::engines::rowOf(engineKind)->unrunnable.has(isoline::Feature::Threads);
-            auto const loaded = engine.load(builder->build());
-            REQUIRE(loaded.has_value() == runs);
-            if (runs)
-                continue;
-            auto const* invalid = std::get_if<isoline::validate::ValidationError>(&loaded.error());
-            REQUIRE(invalid != nullptr);
-            CHECK(invalid->code == isoline::validate::ValidationErrorCode::UnsupportedProposal);
-            CHECK(isoline::api::isUnsupported(loaded.error()));
-            CHECK_FALSE(isoline::api::isImplementationLimit(loaded.error()));
-            CHECK_FALSE(isoline::api::requiredFeature(loaded.error()).has_value());
+            CHECK(engine.load(builder->build()).has_value());
         }
     // An invalid module, a malformed one and one past a limit are not unsupported.
     auto const engine = Engine { EngineConfig { .features = FeatureSet::all() } };
