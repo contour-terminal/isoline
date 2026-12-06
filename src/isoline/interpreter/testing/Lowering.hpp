@@ -12,6 +12,7 @@
 #include <span>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/Features.hpp>
@@ -100,6 +101,26 @@ inline constexpr auto DefaultBudget = uint64_t { 256 } * 1024 * 1024;
     return *result;
 }
 
+/// @p builder's module, decoded and validated with every feature and refusing none as unrunnable: a module of
+/// a proposal its engine row does not run yet (validate::UnrunnableProposals), lowered on its own.
+[[nodiscard]] inline std::shared_ptr<validate::ValidatedModule const> validatedRunnable(
+    ModuleBuilder const& builder)
+{
+    auto result = validate::ValidatedModule::load(builder.build(),
+                                                  isoline::FeatureSet::all(),
+                                                  binary::DecodeLimits {},
+                                                  validate::BodyOrder::InSectionOrder,
+                                                  isoline::FeatureSet::none());
+    if (!result)
+    {
+        // The rejection's code names what to look at; a decode error has none.
+        auto const* const invalid = std::get_if<validate::ValidationError>(&result.error());
+        FAIL("module rejected, validation code "
+             << (invalid != nullptr ? static_cast<int>(std::to_underlying(invalid->code)) : -1));
+    }
+    return *result;
+}
+
 /// A counting arena of @p budget bytes over the global heap.
 [[nodiscard]] inline std::shared_ptr<runtime::CountingArena> arenaOf(uint64_t budget = DefaultBudget)
 {
@@ -151,7 +172,8 @@ inline constexpr auto DefaultBudget = uint64_t { 256 } * 1024 * 1024;
                                                                       std::initializer_list<Word> code)
 {
     auto arena = std::make_shared<std::pmr::monotonic_buffer_resource>();
-    auto functions = LoweringVector<LoweredFunction>(arena.get());
+    auto bodies = LoweredBodies(arena.get());
+    auto& functions = bodies.functions;
     auto const& first = model.functions().front();
     auto& function = functions.emplace_back(arena.get());
     function.codeIndex = first.codeIndex;
@@ -174,8 +196,9 @@ inline constexpr auto DefaultBudget = uint64_t { 256 } * 1024 * 1024;
         copy.code.assign(other.code.begin(), other.code.end());
         copy.localInit.assign(other.localInit.begin(), other.localInit.end());
     }
+    indexBodies(bodies);
     return std::make_shared<LoweredModule const>(
-        std::move(arena), std::move(functions), model.dispatch(), model.mode(), 0, LoweringStats {});
+        std::move(arena), std::move(bodies), model.dispatch(), model.mode(), 0, LoweringStats {});
 }
 
 /// A load or store of @p opcode at natural alignment, of @p offset, naming @p memory where it is not memory 0
@@ -231,7 +254,8 @@ inline constexpr auto DefaultBudget = uint64_t { 256 } * 1024 * 1024;
     CHECK(codeWords
           <= (stats.bodyUnits * MaxWordsPerBodyUnit) + (source.code.size() * FunctionOverheadWords));
     CHECK(lowered.loweredBytes() <= reservations);
-    CHECK(stats.work <= WorkPerBodyUnit * stats.bodyUnits);
+    CHECK(stats.observedBodyUnits <= stats.bodyUnits);
+    CHECK(stats.work <= WorkPerBodyUnit * (stats.bodyUnits + stats.observedBodyUnits));
     CHECK(arena->peak() <= arena->budget());
     return *result;
 }

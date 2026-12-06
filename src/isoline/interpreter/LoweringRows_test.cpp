@@ -32,6 +32,7 @@ using isoline::binary::ValueType;
 using isoline::binary::testing::Bytes;
 using isoline::binary::testing::code;
 using isoline::binary::testing::i32Const;
+using isoline::binary::testing::i64Const;
 using isoline::binary::testing::localGet;
 using isoline::binary::testing::ModuleBuilder;
 using isoline::interpreter::FusionRow;
@@ -536,4 +537,115 @@ TEST_CASE("LoweringRows.lookupsRefuseWhatNoRowLowers")
     CHECK(isoline::interpreter::conditionalBranchOf(Opcode::BrIf) != nullptr);
     CHECK(isoline::interpreter::callOf(Opcode::I32Add, CalleeKind::Internal) == nullptr);
     CHECK(isoline::interpreter::callOf(Opcode::Call, CalleeKind::Internal) != nullptr);
+}
+
+TEST_CASE("InterpreterThreads.unsharedKeepsPlainAccess")
+{
+    // D5, decided per memory at lowering: a load or store of an unshared memory 0 lowers to its own row, an
+    // add before a load fuses, and memory.fill takes the memory-0 twin; of a shared memory 0, every access
+    // lowers to LoadShared or StoreShared (through the relaxed primitives), nothing fuses, and the bulk
+    // operation is the generic one, which takes the shared primitives' path.
+    struct Case
+    {
+        Bytes body;
+        std::vector<isoline::binary::ValueType> results;
+        std::string_view unshared; ///< What an unshared memory's listing names.
+        std::string_view shared;   ///< What a shared memory's names instead.
+    };
+    auto const cases = std::vector<Case> {
+        { .body = code({ i32Const(0), memoryInstruction(Opcode::I32Load, 4) }),
+          .results = { isoline::binary::I32 },
+          .unshared = "i32.load ",
+          .shared = "load.shared" },
+        { .body = code({ i32Const(0), i64Const(1), memoryInstruction(Opcode::I64Store8, 0) }),
+          .results = {},
+          .unshared = "i64.store8 ",
+          .shared = "store.shared" },
+        { .body = code({ i32Const(0), memoryInstruction(Opcode::V128Load, 0) }),
+          .results = { isoline::binary::V128 },
+          .unshared = "v128.load ",
+          .shared = "load.shared" },
+        { .body = code({ localGet(0),
+                         localGet(0),
+                         encodingOf(Opcode::I32Add),
+                         memoryInstruction(Opcode::I32Load, 0) }),
+          .results = { isoline::binary::I32 },
+          .unshared = "i32.load.added",
+          .shared = "load.shared" },
+        { .body = code({ i32Const(0), i32Const(0), i32Const(0), prefixed(11, { 0 }) }),
+          .results = {},
+          .unshared = "memory.fill.memory0",
+          .shared = "memory.fill " },
+    };
+    for (auto const& [body, results, unshared, shared]: cases)
+    {
+        auto const listingWith = [&](isoline::binary::Sharing sharing) {
+            auto builder = functionOf({ isoline::binary::I32 }, results, {}, body);
+            builder.memory(isoline::binary::MemoryType {
+                .limits = Limits { .min = 1, .max = 1, .addressType = AddressType::I32 },
+                .sharing = sharing });
+            return isoline::interpreter::describe(
+                isoline::interpreter::testing::lowered(
+                    isoline::interpreter::testing::validatedRunnable(builder))
+                    ->functions()
+                    .front());
+        };
+        auto const plain = listingWith(isoline::binary::Sharing::Unshared);
+        auto const atomic = listingWith(isoline::binary::Sharing::Shared);
+        INFO(plain << "\n" << atomic);
+        CHECK(plain.contains(unshared));
+        CHECK_FALSE(plain.contains(".shared"));
+        CHECK(atomic.contains(shared));
+        CHECK_FALSE(atomic.contains(unshared));
+    }
+}
+
+TEST_CASE("InterpreterThreads.observedBodyOnlyForAtomicFunctions")
+{
+    // D10: a function with a threads instruction other than a wait gets an observed body, an AtomicPoll
+    // before each such instruction, which its own body has none of; a function without one has its own body
+    // alone, which both body sets name.
+    auto builder = functionOf({ isoline::binary::I32 },
+                              { isoline::binary::I32 },
+                              {},
+                              code({ localGet(0),
+                                     localGet(0),
+                                     encodingOf(Opcode::I32AtomicReadModifyWriteAdd),
+                                     Bytes { 0x02, 0x00 },
+                                     encodingOf(Opcode::AtomicFence),
+                                     Bytes { 0x00 } }));
+    builder.function(0, {}, code({ localGet(0) }));
+    builder.memory(isoline::binary::MemoryType {
+        .limits = Limits { .min = 1, .max = 1, .addressType = AddressType::I32 },
+        .sharing = isoline::binary::Sharing::Shared });
+    auto const module =
+        isoline::interpreter::testing::lowered(isoline::interpreter::testing::validatedRunnable(builder));
+    using isoline::interpreter::BodySet;
+    REQUIRE(module->functions().size() == 2);
+    REQUIRE(module->observedBodies().size() == 1);
+    auto const& atomic = module->functions()[0];
+    auto const& plain = module->functions()[1];
+    auto const& observed = module->observedBodies().front();
+    CHECK(atomic.observedBody == &observed);
+    CHECK(plain.observedBody == nullptr);
+    CHECK(observed.codeIndex == 0);
+    CHECK(module->bodies(BodySet::Production)[0] == &atomic);
+    CHECK(module->bodies(BodySet::Production)[1] == &plain);
+    CHECK(module->bodies(BodySet::Observed)[0] == &observed);
+    CHECK(module->bodies(BodySet::Observed)[1] == &plain);
+    auto const operations = [](isoline::interpreter::LoweredFunction const& function) {
+        auto const listing = isoline::interpreter::describe(function);
+        auto count = std::size_t { 0 };
+        for (auto at = listing.find("atomic.poll"); at != std::string::npos;
+             at = listing.find("atomic.poll", at + 1))
+            ++count;
+        return std::pair { count, listing };
+    };
+    auto const [ownPolls, ownListing] = operations(atomic);
+    auto const [observedPolls, observedListing] = operations(observed);
+    INFO(ownListing << "\n" << observedListing);
+    CHECK(ownPolls == 0);
+    CHECK(observedPolls == 2);
+    CHECK(observedListing.contains("atomic.access"));
+    CHECK(observedListing.contains("atomic.fence"));
 }

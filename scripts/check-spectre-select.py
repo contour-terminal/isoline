@@ -30,6 +30,9 @@ A branch by relocation against a function symbol is a tail call; one against a s
 the same object with every taint (ObjectCode), as a direct branch past the disassembled function is; a branch or call
 whose code is not found is a finding.
 
+The atomic rows access the memory out of line, in runtime functions no trace enters (ACCESS_CALLS): a call to
+one proves the row where the address it is given is tainted, and is an unmasked access where it is not.
+
 A handler or trace that calls the access out of line (the lane accesses, the switch's cold operations) proves it
 in the callee: the isoline functions it calls directly, in any of the objects, are traced the same way, from
 their own entries, to any depth. x86-64 and AArch64 objects are read (Isa); the loops' tables on x86-64 only.
@@ -51,9 +54,11 @@ OPERATIONS = ROOT / "src" / "isoline" / "interpreter" / "Operations.def"
 # The (form, family) of the rows whose handlers mask a memory or table access: memory 0's loads and stores, and
 # the bulk operations (the memory-0 twins behind runtime::checkedRanges()'s barrier among them).
 CHECKED_ROWS = {("Load", "Memory"), ("Store", "Memory"), ("LoadAdded", "Memory"), ("Bulk", "Variable")}
-# The rows checked by name: the table element accesses (elementChecked()), and the indirect calls, whose callee
-# resolution reads the table element at the masked index.
-CHECKED_NAMES = {"TableGet", "TableSet", "CallIndirect", "ReturnCallIndirect"}
+# The rows checked by name: the table element accesses (elementChecked()), the indirect calls, whose callee
+# resolution reads the table element at the masked index, and the atomic rows, whose address reaches an access
+# function of ACCESS_CALLS.
+CHECKED_NAMES = {"TableGet", "TableSet", "CallIndirect", "ReturnCallIndirect", "AtomicAccess", "AtomicWait",
+                 "AtomicNotify"}
 # The functions checked by their symbols, every instantiation in the objects, and the argument that holds the
 # guest memory's base: accessMemory<Id>(state, base, size, offset, lane), the access of a memory other than
 # memory 0 (load.indexed, store.indexed), which those rows reach through a table of function pointers no trace
@@ -66,6 +71,15 @@ ROW = re.compile(r'ISOLINE_INTERPRETER_OPERATION\((\w+), "([^"]*)", (\w+), \d+, 
 # destination and source) and the count, by argument position: a call proves its mask only where every one of them
 # is tainted, the count too, which bounds how far past the masked address it writes or reads.
 BULK_CALLS = {"memset": ((0,), 2), "memmove": ((0, 1), 2), "memcpy": ((0, 1), 2)}
+# The runtime functions that access a guest memory at an effective address their caller checked, by a fragment of
+# their mangled name, and that address's argument position: the atomic rows run their access out of line,
+# runtime::executeAtomicAccess() through a table of kernels no trace follows, Store::atomicWait() reading the value
+# it expects, WaiterTable::notify() finding the queue by the address. A call proves its row's mask where that
+# argument is tainted, and is an unmasked access where it is not. The position counts from the first argument
+# register, past a pointer to a result returned in memory where the ISA passes it there (Isa.RESULT_POINTER), as
+# the std::expected Store::atomicWait() returns is (the third field).
+ACCESS_CALLS = (("7runtime19executeAtomicAccessE", 2, False), ("5Store10atomicWaitE", 2, True),
+                ("11WaiterTable6notifyE", 1, False))
 # The paths a trace follows from one entry, at most: (instruction, taint) states visited. GCC's indirect calls
 # need about 4 times the 6000 it was once, their path through Invocation::call() longer since the entry is
 # inlined.
@@ -153,6 +167,8 @@ class X86:
     # Registers by their 64-bit name: each alias of rax..r15.
     ALIASES = x86Aliases()
     ARGUMENTS = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
+    # Arguments a result returned in memory takes before the first: its pointer is the first argument (rdi).
+    RESULT_POINTER = 1
     # Where a branch's PC-relative relocation goes, from its addend: the rel32 field is the instruction's last 4
     # bytes, and the processor adds it to the next instruction's address (S + A - P + 4).
     BRANCH_ADDEND = 4
@@ -289,6 +305,8 @@ class AArch64:
 
     name = "aarch64"
     ARGUMENTS = tuple(f"x{number}" for number in range(8))
+    # Arguments a result returned in memory takes before the first: none, its pointer is x8.
+    RESULT_POINTER = 0
     # A branch's relocation (JUMP26, CONDBR19, CALL26) is relative to the branch itself: its addend is the target.
     BRANCH_ADDEND = 0
     CLOBBERED = {f"x{number}" for number in range(19)}
@@ -456,6 +474,15 @@ def calleeOf(instruction):
     none. An address taken is a call too: GCC's switch hands runOutOfLine<Id>() to the runStep() it jumps to."""
     symbol = calledSymbol(instruction)
     return symbol if symbol and symbol.startswith("_ZN7isoline") else None
+
+
+def accessCall(symbol, isa):
+    """The argument register of the effective address a call to @p symbol accesses the guest memory at, where
+    @p symbol is a function of ACCESS_CALLS; None otherwise."""
+    for fragment, position, resultInMemory in ACCESS_CALLS:
+        if symbol and fragment in symbol:
+            return isa.ARGUMENTS[position + (isa.RESULT_POINTER if resultInMemory else 0)]
+    return None
 
 
 def isIsolineFunction(name):
@@ -640,6 +667,11 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, tainted=frozenset()
                 elif tainted.intersection(addressArguments) or based.intersection(addressArguments):
                     # Guarded in part: an unmasked address or count reaches past the masked range.
                     verdict.unmasked.append(f"{address:x}: {symbol} without every address and its count masked")
+            elif (accessed := accessCall(symbol, isa)) is not None:
+                if accessed in tainted:
+                    verdict.fed = True
+                else:
+                    verdict.unmasked.append(f"{address:x}: {symbol} at an unmasked address")
             elif callee:
                 verdict.merge(asVerdict(calleeCheck(callee, arguments, baseArguments)))
             elif symbol is not None and isEdgeSymbol(symbol):

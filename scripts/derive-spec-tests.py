@@ -253,13 +253,13 @@ GUARD_LAYOUTS = {"parity", "capped"}
 MODES = {"Production", "Deterministic"}
 
 
-REFERENCE_ONLY = re.compile(r"^set\(specReferenceOnly_([^ )]+) ", re.MULTILINE)
+UNCOMPILED = re.compile(r"^set\(specUncompiled_([^ )]+) ", re.MULTILINE)
 
 
-def referenceOnlySources(spec):
-    """The suite sources tests/spec/CMakeLists.txt runs on the reference interpreter only
-    (`specReferenceOnly_<source>`): the compiled engine runs none of their files."""
-    return set(REFERENCE_ONLY.findall((spec / "CMakeLists.txt").read_text(encoding="utf-8")))
+def uncompiledSources(spec):
+    """The suite sources tests/spec/CMakeLists.txt does not run on the compiled engine
+    (`specUncompiled_<source>`): it runs none of their files."""
+    return set(UNCOMPILED.findall((spec / "CMakeLists.txt").read_text(encoding="utf-8")))
 
 
 def checkPinnedTotals(spec, doc):
@@ -277,7 +277,7 @@ def checkPinnedTotals(spec, doc):
         return int(text.replace("'", ""))
 
     deferred = total(spec / "compiled-skips.txt", 2)
-    cut = total(spec / "files.txt", 2, referenceOnlySources(spec))
+    cut = total(spec / "files.txt", 2, uncompiledSources(spec))
     rows = [TOTALS_ROW.match(line) for line in doc.read_text(encoding="utf-8").splitlines()]
     rows = [row for row in rows if row]
     keys = [(row["layout"], row["mode"]) for row in rows]
