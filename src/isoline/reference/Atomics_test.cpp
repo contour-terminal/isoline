@@ -20,7 +20,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -39,6 +38,7 @@
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/testing/AgentGuards.hpp>
 #include <isoline/runtime/testing/AtomicModules.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
 #include <isoline/text/TextLimits.hpp>
@@ -71,6 +71,7 @@ using isoline::runtime::TrapCode;
 using isoline::runtime::Value;
 using isoline::runtime::testing::InitialBytes;
 using isoline::runtime::testing::initialValue;
+using isoline::runtime::testing::InterruptOnExit;
 using isoline::runtime::testing::memoryOf;
 using isoline::runtime::testing::moduleOfRow;
 using isoline::runtime::testing::nameOf;
@@ -79,6 +80,7 @@ using isoline::runtime::testing::PollTrigger;
 using isoline::runtime::testing::Sharings;
 using isoline::runtime::testing::valueOf;
 using isoline::runtime::testing::WrittenBy;
+using isoline::runtime::testing::yieldUntil;
 
 namespace
 {
@@ -456,8 +458,8 @@ TEST_CASE("ReferenceAtomics.notifyWakesWaiters", "[threading][atomics]")
                             waiter.sharedMemory() };
     auto const memory = waiter.sharedMemory();
     auto waiting = std::async(std::launch::async, [&waiter] { return resultOf(waiter.call(0)); });
-    while (memory->waiters().waiters() == 0)
-        std::this_thread::yield();
+    auto const interruptOnExit = InterruptOnExit { { waiter.store().interrupter() } };
+    REQUIRE(yieldUntil([&memory] { return memory->waiters().waiters() != 0; }, Deadline));
     CHECK(resultOf(notifier.call(0, { I32 { 4 }, I32 { 1 } })) == 0);
     CHECK(resultOf(notifier.call(0, { I32 { 0 }, I32 { 0 } })) == 0);
     CHECK(memory->waiters().waiters() == 1);
@@ -578,8 +580,8 @@ TEST_CASE("ReferenceAtomics.waitEndsOnAnInterrupt", "[threading][atomics]")
     auto const memory = parked.sharedMemory();
     auto const interrupter = parked.store().interrupter();
     auto waiting = std::async(std::launch::async, [&parked] { return trapOf(parked.call(0)); });
-    while (memory->waiters().waiters() == 0)
-        std::this_thread::yield();
+    auto const interruptOnExit = InterruptOnExit { { interrupter } };
+    REQUIRE(yieldUntil([&memory] { return memory->waiters().waiters() != 0; }, Deadline));
     interrupter->interrupt();
     CHECK(waiting.get() == TrapCode::Interrupted);
 }
