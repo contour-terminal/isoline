@@ -1220,6 +1220,8 @@ set(isolineContractRows
     "Contract.Code.everyContainerUsesTheArena|allocateFrom\\(_arena\\.get\\(\\), _bodies\\)"
     "Contract.CountingArena.releaseOnlyWhatIsReserved|bytes <= _reserved"
     "Contract.HostCall.onlyHostFunctions|function\\.host != nullptr"
+    "Contract.Wait.oneParkerPerSeam|!anotherParks"
+    "Contract.Validator.unrunnableWithinTheDefault|UnrunnableProposals\\.includes\\(unrunnable\\)"
     "Contract.HostCall.argumentsAsWideAsTheParams|args\\.size\\(\\) == type\\.params\\.size\\(\\)"
     "Contract.HostCall.resultsAsWideAsTheResults|results\\.size\\(\\) == type\\.results\\.size\\(\\)"
     "Contract.RawValue.globalAssignsItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"

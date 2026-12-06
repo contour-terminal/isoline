@@ -198,6 +198,23 @@ namespace
         static auto counter = std::atomic<uint64_t> { 1 };
         return counter.fetch_add(1, std::memory_order_relaxed);
     }
+
+    /// What a store's waits park through: the environment @p options names, else its futex one, else its
+    /// sliced one.
+    /// @param options The store's options.
+    /// @param futex The store's futex environment; null where it has none.
+    /// @param sliced The store's sliced environment.
+    /// @return The environment.
+    [[nodiscard]] runtime::IWaitEnvironment* waitEnvironmentOf(StoreOptions const& options,
+                                                               runtime::IWaitEnvironment* futex,
+                                                               runtime::IWaitEnvironment& sliced) noexcept
+    {
+        if (options.waitEnvironment != nullptr)
+            return options.waitEnvironment;
+        if (futex != nullptr)
+            return futex;
+        return &sliced;
+    }
 } // namespace
 
 StoreId::StoreId() noexcept: _serial { nextStoreSerial() }
@@ -247,7 +264,11 @@ Store::Store(Engine const& engine,
              std::unique_ptr<runtime::ICodeExecutor> executor):
     _identity { engine.identity() },
     _id { std::make_shared<StoreId>() },
-    _ownWaitEnvironment { engine.config().waitInterruptSlice },
+    _slicedWaitEnvironment { engine.config().waitInterruptSlice },
+    _futexWaitEnvironment { options.waitEnvironment == nullptr
+                                    && engine.config().features.has(Feature::Threads)
+                                ? runtime::SystemWaitEnvironment::futexForOneStore()
+                                : nullptr },
     _runtime { options.limits.value_or(engine.config().store),
                runtime::StoreServices { .allocator = allocator,
                                         // The engine's, never sized from an override: every memory is
@@ -255,9 +276,8 @@ Store::Store(Engine const& engine,
                                         .guardPageLayout = engines::guardPageLayoutOf(engine.config()),
                                         .pollObserver = options.observer,
                                         .dispatchRows = engines::rowOf(engine.config().engine)->dispatchRows,
-                                        .waitEnvironment = options.waitEnvironment != nullptr
-                                                               ? options.waitEnvironment
-                                                               : &_ownWaitEnvironment,
+                                        .waitEnvironment = waitEnvironmentOf(
+                                            options, _futexWaitEnvironment.get(), _slicedWaitEnvironment),
                                         .waitPolicy = options.waitPolicy } },
     _stackBounds { std::move(stackBounds) },
     _executor { std::move(executor) },

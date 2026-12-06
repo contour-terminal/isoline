@@ -118,14 +118,19 @@ concurrent notify: a record the notify dequeued still counts in its result, and 
 since the interrupted store is done for good anyway. How soon a parked wait sees the interrupt depends on what
 it parks on:
 
-- **Slices** (the default): a `ConditionWaiter` parks on a condition variable for at most
-  `EngineConfig::waitInterruptSlice` at a time (1 ms by default, `DefaultWaitInterruptSlice`; positive,
-  checked), then re-checks its record, the interrupt and its deadline, and parks again. An interrupt is seen
-  when the slice it falls in ends. Windows has no wake seam yet, so this is its only form.
+- **Slices** (the default where the host has no futex): a `ConditionWaiter` parks on a condition variable for
+  at most `EngineConfig::waitInterruptSlice` at a time (1 ms by default, `DefaultWaitInterruptSlice`;
+  positive, checked), then re-checks its record, the interrupt and its deadline, and parks again. An interrupt
+  is seen when the slice it falls in ends. Windows has no wake seam yet, so this is its only form.
 - **A wake seam**: `SystemWaitEnvironment::create(ParkWake)` parks on one of `ParkWakeTable`'s rows, the
   futex and the eventfd on Linux and a pipe on every POSIX system. The waiter is also the store's interrupt
   wake (`api::IInterruptWake`), which `interrupt()` calls after it raises the flag, so the wait ends at once.
-  Such an environment serves one store.
+  Such an environment serves one store: a second thread parking on it while one is parked is a contract
+  violation, as the descriptor rows would lose its wakes. An `api::Store` of no `StoreOptions::waitEnvironment`
+  whose engine's features include Threads parks on its own futex seam where the host has it
+  (`SystemWaitEnvironment::futexForOneStore()`): the futex costs no descriptor, which the eventfd and the pipe
+  would per store, so the other hosts keep the slices. A store without Threads, which no guest can make wait,
+  keeps its slices inline: it allocates nothing for them, and its `interrupt()` calls no system.
 
 A wake is wait-free, allocates nothing, takes no lock and calls only async-signal-safe functions, so
 `interrupt()` keeps every guarantee it had: it may be called from any thread, and from a signal handler.

@@ -14,6 +14,7 @@
 #include <mutex>
 #include <ranges>
 #include <thread>
+#include <vector>
 
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
@@ -24,6 +25,7 @@
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Waiting.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/runtime/testing/ManualWaitEnvironment.hpp>
 
 using isoline::binary::AddressType;
@@ -42,6 +44,8 @@ using isoline::runtime::Interrupter;
 using isoline::runtime::IWaitEnvironment;
 using isoline::runtime::MonotonicForever;
 using isoline::runtime::MonotonicTime;
+using isoline::runtime::ParkWake;
+using isoline::runtime::ParkWakeFactory;
 using isoline::runtime::ParkWakeTable;
 using isoline::runtime::PollSite;
 using isoline::runtime::reservedSharedMemoryAllocator;
@@ -52,6 +56,7 @@ using isoline::runtime::steadyClock;
 using isoline::runtime::Store;
 using isoline::runtime::StoreLimits;
 using isoline::runtime::StoreServices;
+using isoline::runtime::SystemWaitEnvironment;
 using isoline::runtime::Trap;
 using isoline::runtime::TrapCode;
 using isoline::runtime::waitDeadline;
@@ -453,4 +458,66 @@ TEST_CASE("Wait.missingRowIsUnavailable")
         CHECK(isoline::runtime::SystemWaitEnvironment::create(row.wake, {}).error()
               == isoline::runtime::ParkWakeError::Unavailable);
     }
+}
+
+TEST_CASE("Wait.seamServesStoresParkingInTurn", "[threading]")
+{
+    // Two stores on one Pipe environment, parking one after the other: each wait is woken and times out.
+    auto environment = SystemWaitEnvironment::create(ParkWake::Pipe);
+    if (!environment)
+        SKIP("this host has no pipe row");
+    auto const first = Agent { **environment };
+    auto const second = Agent { **environment };
+    for (auto const* agent: { &first, &second })
+    {
+        auto result = agent->waitAsync(-1);
+        REQUIRE(eventually([&] { return agent->memory->waiters().waiters() == 1; }));
+        std::this_thread::sleep_for(std::chrono::milliseconds { 10 });
+        CHECK(agent->memory->waiters().notify(Address, 1) == 1);
+        REQUIRE(result.wait_for(Deadline) == std::future_status::ready);
+        CHECK(result.get() == WaitOutcome::Woken);
+        auto timed = agent->waitAsync(2'000'000);
+        CHECK(timesOut(*agent, timed));
+    }
+}
+
+// The contract test below ends the process at a failed check, so it is hidden from the unit run:
+// tests/CMakeLists.txt runs it in a process of its own and expects the check's text.
+
+TEST_CASE("Contract.Wait.oneParkerPerSeam", "[.contract]")
+{
+    // Two stores on one Pipe environment, parking at once: the second park would drain the byte a wake wrote
+    // for the first, and leave it parked, so it is refused.
+    isoline::runtime::testing::endAtContractViolation();
+    auto environment = SystemWaitEnvironment::create(ParkWake::Pipe);
+    if (!environment)
+        SKIP("this host has no pipe row");
+    auto const first = Agent { **environment };
+    auto const second = Agent { **environment };
+    auto parked = first.waitAsync(-1);
+    REQUIRE(eventually([&] { return first.memory->waiters().waiters() == 1; }));
+    // Five seconds: the two parks overlap whichever comes first, even when the first agent is descheduled
+    // between its count and its park.
+    auto const result = second.wait(5'000'000'000);
+    static_cast<void>(result);
+    CHECK(first.memory->waiters().notify(Address, 1) == 1);
+    CHECK(parked.wait_for(Deadline) == std::future_status::ready);
+    FAIL("SURVIVED: a second store parked on one seam");
+}
+
+TEST_CASE("Wait.storesOwnEnvironmentPrefersTheFutex", "[threading]")
+{
+    // A store's own futex environment exists where the factories have the futex row, its waiter the
+    // interrupt wake; without the row, the pipe's included, there is none, and the store parks in slices.
+    auto const factories = isoline::runtime::hostParkWakeFactories();
+    auto const futex = std::ranges::find(factories, ParkWake::Futex, &ParkWakeFactory::wake);
+    auto const own = SystemWaitEnvironment::futexForOneStore();
+    REQUIRE((own != nullptr) == (futex != factories.end()));
+    if (own != nullptr)
+        CHECK(own->interruptWake() != nullptr);
+    auto withoutFutex = std::vector<ParkWakeFactory> {};
+    for (auto const& row: factories)
+        if (row.wake != ParkWake::Futex)
+            withoutFutex.push_back(row);
+    CHECK(SystemWaitEnvironment::futexForOneStore(withoutFutex) == nullptr);
 }

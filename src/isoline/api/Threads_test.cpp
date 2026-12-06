@@ -35,6 +35,7 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/api/testing/Contract.hpp>
+#include <isoline/api/testing/RuntimeAccess.hpp>
 #include <isoline/runtime/Waiting.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
@@ -69,6 +70,7 @@ using isoline::api::SharedMemoryOptions;
 using isoline::api::Store;
 using isoline::api::StoreLimits;
 using isoline::api::StoreOptions;
+using isoline::api::SystemWaitEnvironment;
 using isoline::api::Trap;
 using isoline::api::TrapCode;
 using isoline::api::Value;
@@ -293,6 +295,15 @@ using WaitResult = std::variant<uint32_t, TrapCode>;
         return WaitResult { trap->code };
     }
     return WaitResult { std::get<I32>(results[0]).bits };
+}
+
+/// Whether this host has the futex row, which a store's own wait environment parks on.
+[[nodiscard]] bool hostParksOnTheFutex()
+{
+    auto const factories = isoline::runtime::hostParkWakeFactories();
+    return std::ranges::find(
+               factories, isoline::runtime::ParkWake::Futex, &isoline::runtime::ParkWakeFactory::wake)
+           != factories.end();
 }
 
 /// Spins until @p memory has @p count waiters, or the deadline passes.
@@ -793,6 +804,8 @@ TEST_CASE("Threads.interruptEndsAWaitWithinTheEnginesSlice", "[threading][atomic
     // in, so it lasts one slice at least. The default slice (1 ms) would end it long before. A spurious wake
     // after the interrupt ends a wait early, rightly (a park re-checks the interrupt on every wake), so up to
     // Attempts waits are measured and one must have lasted the slice; under the default slice none does.
+    // Where the host has the futex row, the store's own environment parks on it instead (the next case), so
+    // there the store is given a sliced environment of the same slice explicitly.
     constexpr auto Slice = std::chrono::milliseconds { 500 };
     constexpr auto Attempts = 3;
     auto config = EngineConfig { .features = FeatureSet::wasm3().with(Feature::Threads),
@@ -808,7 +821,10 @@ TEST_CASE("Threads.interruptEndsAWaitWithinTheEnginesSlice", "[threading][atomic
     {
         ++measured;
         auto allocator = HeapMemoryAllocator {};
-        auto store = Store { engine, allocator };
+        auto sliced = SystemWaitEnvironment { Slice };
+        auto options = StoreOptions {};
+        options.waitEnvironment = hostParksOnTheFutex() ? &sliced : nullptr;
+        auto store = Store { engine, allocator, options };
         auto const instance = store.instantiate(module, imports);
         REQUIRE(instance.has_value());
         auto const started = std::chrono::steady_clock::now();
@@ -828,4 +844,48 @@ TEST_CASE("Threads.interruptEndsAWaitWithinTheEnginesSlice", "[threading][atomic
     }
     INFO("waits measured: " << measured);
     CHECK(lastedASlice);
+}
+
+TEST_CASE("Threads.onlyAStoreWithThreadsMakesAFutex")
+{
+    // A store of an engine without Threads, whose guests cannot wait, keeps its slices inline: no futex
+    // environment is allocated for it, and its interrupt() calls no system. One with Threads makes its own
+    // futex where the host has the row, and none when it is given an environment.
+    auto allocator = HeapMemoryAllocator {};
+    auto const plain =
+        Engine { EngineConfig { .features = FeatureSet::wasm3(), .engine = ExecutionEngine::Reference } };
+    auto const plainStore = Store { plain, allocator };
+    CHECK(isoline::api::testing::RuntimeAccess::futexWaitEnvironmentOf(plainStore) == nullptr);
+    auto const threads = Engine { EngineConfig { .features = FeatureSet::wasm3().with(Feature::Threads),
+                                                 .engine = ExecutionEngine::Reference } };
+    auto const threadsStore = Store { threads, allocator };
+    CHECK((isoline::api::testing::RuntimeAccess::futexWaitEnvironmentOf(threadsStore) != nullptr)
+          == hostParksOnTheFutex());
+    auto given = SystemWaitEnvironment { std::chrono::milliseconds { 1 } };
+    auto options = StoreOptions {};
+    options.waitEnvironment = &given;
+    auto const givenStore = Store { threads, allocator, options };
+    CHECK(isoline::api::testing::RuntimeAccess::futexWaitEnvironmentOf(givenStore) == nullptr);
+}
+
+TEST_CASE("Threads.interruptEndsAWaitOnTheStoresFutexAtOnce", "[threading][atomics]")
+{
+    // Where the host has the futex row, a store's own wait environment parks on it (A1-M8): an interrupt ends
+    // a wait of no timeout at once, under a slice no test outlasts.
+    if (!hostParksOnTheFutex())
+        SKIP("this host has no futex row: a store's own environment parks in slices");
+    auto config = EngineConfig { .features = FeatureSet::wasm3().with(Feature::Threads),
+                                 .engine = ExecutionEngine::Reference };
+    config.waitInterruptSlice = std::chrono::hours { 1 };
+    auto const engine = Engine { config };
+    auto memory = sharedMemoryOf(engine);
+    auto const module = loadText(engine, WaitingGuest);
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { engine, allocator };
+    auto const instance = store.instantiate(module, importsOf(memory));
+    REQUIRE(instance.has_value());
+    auto waiting = Worker { [&] { return waitOn(*instance, 0, 0, -1); } };
+    REQUIRE(awaitWaiters(memory, 1));
+    store.interrupter()->interrupt();
+    CHECK(waiting.result("a guest waiting forever") == WaitResult { TrapCode::Interrupted });
 }

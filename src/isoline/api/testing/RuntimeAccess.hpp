@@ -39,6 +39,14 @@ struct RuntimeAccess
     /// A key to Store::bindForwarder(), which only the component runtime makes otherwise.
     /// @return The key.
     [[nodiscard]] static ForwarderKey forwarderKey() noexcept { return {}; }
+    /// The futex wait environment @p store made for itself.
+    /// @param store The store.
+    /// @return It; null where the store made none.
+    [[nodiscard]] static runtime::SystemWaitEnvironment const* futexWaitEnvironmentOf(
+        Store const& store) noexcept
+    {
+        return store._futexWaitEnvironment.get();
+    }
 };
 
 /// The runtime store @p store wraps (RuntimeAccess::runtimeOf()).

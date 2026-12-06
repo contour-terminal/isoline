@@ -101,19 +101,22 @@ ParkWakeWaiter::ParkWakeWaiter(IMonotonicClock const& clock) noexcept: _clock { 
 
 void ParkWakeWaiter::park(WaitRecord& record, MonotonicTime until, Interrupter const& interrupter) noexcept
 {
+    auto const anotherParks = _isParked.exchange(true, std::memory_order_acquire);
+    ISOLINE_INVARIANT(!anotherParks);
     while (true)
     {
         // Armed before the check: a signal after it changes what block() compares against, so it returns.
         auto const ticket = arm();
         auto const now = _clock->now();
         if (parkDone(record, until, interrupter, now))
-            return;
+            break;
         auto timeout = std::optional<std::chrono::nanoseconds> {};
         if (until != MonotonicForever)
             timeout = std::chrono::nanoseconds { static_cast<int64_t>(std::min<uint64_t>(
                 until.nanoseconds - now.nanoseconds, std::numeric_limits<int64_t>::max())) };
         block(ticket, timeout);
     }
+    _isParked.store(false, std::memory_order_release);
 }
 
 void ParkWakeWaiter::unpark(WaitRecord& /*record*/) noexcept
@@ -155,6 +158,12 @@ std::expected<std::unique_ptr<SystemWaitEnvironment>, ParkWakeError> SystemWaitE
     if (environment == nullptr)
         return std::unexpected { ParkWakeError::HostResources }; // uncovered(bad-alloc)
     return std::unique_ptr<SystemWaitEnvironment> { environment };
+}
+
+std::unique_ptr<SystemWaitEnvironment> SystemWaitEnvironment::futexForOneStore(
+    std::span<ParkWakeFactory const> factories) noexcept
+{
+    return create(ParkWake::Futex, factories).value_or(nullptr);
 }
 
 IAtomicWaiter& SystemWaitEnvironment::waiter() noexcept

@@ -255,10 +255,14 @@ struct StoreOptions
     /// WaitNotAllowed instead, for a thread that must never park.
     WaitPolicy waitPolicy = WaitPolicy::Block;
 
-    /// What the store's waits park through and measure their deadlines on (D7): a SystemWaitEnvironment of
-    /// its engine's EngineConfig::waitInterruptSlice, the store's own, when null; or one an embedder stands
-    /// in, such as one parking on a wake seam (SystemWaitEnvironment::create()), or a test's virtual clock.
-    /// Its interrupt wake, if any, is the store's Interrupter's. Must outlive the store.
+    /// What the store's waits park through and measure their deadlines on (D7): the store's own when null,
+    /// which, where its engine's features include Threads, parks on the futex row where the host has it, so
+    /// that an interrupt ends a parked wait at once (SystemWaitEnvironment::futexForOneStore()), and
+    /// elsewhere in slices of its engine's EngineConfig::waitInterruptSlice; or one an embedder stands in,
+    /// such as one parking on a wake seam (SystemWaitEnvironment::create()), or a test's virtual clock. Its
+    /// interrupt wake, if any, is the store's Interrupter's. Must outlive the store. One that parks on a wake
+    /// seam serves one store, or stores that never park at once: a second thread parking on it while one is
+    /// parked is a contract violation (runtime::ParkWakeWaiter::park()).
     IWaitEnvironment* waitEnvironment = nullptr;
 };
 
@@ -931,9 +935,14 @@ class Store
 
     EngineIdentity _identity;           ///< The identity of the engine it was made for.
     std::shared_ptr<StoreId const> _id; ///< Its identity; shared with the Imports that name it.
-    /// What its waits park through unless StoreOptions::waitEnvironment names another: its own, in slices of
-    /// its engine's EngineConfig::waitInterruptSlice. Declared before _runtime, which refers to it.
-    runtime::SystemWaitEnvironment _ownWaitEnvironment;
+    /// What its waits park through when neither StoreOptions::waitEnvironment nor _futexWaitEnvironment is
+    /// set: slices of its engine's EngineConfig::waitInterruptSlice, held inline, so a store that never waits
+    /// allocates nothing and calls no system for it. Declared before _runtime, which refers to it.
+    runtime::SystemWaitEnvironment _slicedWaitEnvironment;
+    /// What its waits park through unless StoreOptions::waitEnvironment names another, where its engine's
+    /// features include Threads and the host has the futex row (runtime::SystemWaitEnvironment::
+    /// futexForOneStore()); null otherwise. Declared before _runtime, which refers to it.
+    std::unique_ptr<runtime::SystemWaitEnvironment> _futexWaitEnvironment;
     runtime::Store _runtime; ///< The store proper.
     /// Where its threads' stacks end, which its executor refers to: its engine's, else the system's.
     std::shared_ptr<execution::IStackBounds const> _stackBounds;
