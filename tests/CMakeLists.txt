@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Suites that are not unit tests of one module.
+# The interleaving scheduler first: the spec harness runs a script's threads on it too.
+add_subdirectory(threads)
 add_subdirectory(spec)
 # Contour's clock extension, componentized with the preview-1 adapter, on a test double of WASI 0.2.
 add_subdirectory(component/contour-clock)
