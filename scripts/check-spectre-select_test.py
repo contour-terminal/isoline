@@ -85,18 +85,34 @@ class SpectreSelectTest(unittest.TestCase):
         self.assertEqual(check.TRACE_BUDGET, 24000)
 
     def test_every_access_function_instantiation_is_checked(self):
-        # accessMemory<Id>(state, base, size, offset, lane): the base is its second argument, rsi.
-        masked = ".text._ZN7isoline11interpreter12accessMemoryILNS0_11OperationIdE5EEENS0_4FlowE"
-        unmasked = ".text._ZN7isoline11interpreter12accessMemoryILNS0_11OperationIdE6EEENS0_4FlowE"
-        sections = {masked: "  10:\tcmovns %r10,%r14\n  14:\tmov    (%rsi,%r14,1),%eax\n  18:\tret\n",
-                    unmasked: "  10:\tcmovns %r10,%r14\n  14:\tmov    (%rsi,%rdx,1),%eax\n  18:\tret\n"}
+        # accessMemory<Id, Bytes>(state, base, size, offset, lane): the base is its second argument, rsi.
+        prefix = ".text._ZN7isoline11interpreter12accessMemoryILNS0_11OperationIdE"
+        masked = prefix + "5ENS0_10PlainBytesEEENS0_4FlowE"
+        unmasked = prefix + "6ENS0_10PlainBytesEEENS0_4FlowE"
+        shared = prefix + "5ENS0_11SharedBytesEEENS0_4FlowE"
+        maskedCode = "  10:\tcmovns %r10,%r14\n  14:\tmov    (%rsi,%r14,1),%eax\n  18:\tret\n"
+        unmaskedCode = "  10:\tcmovns %r10,%r14\n  14:\tmov    (%rsi,%rdx,1),%eax\n  18:\tret\n"
+        sections = {masked: maskedCode, unmasked: unmaskedCode, shared: maskedCode}
         problems, checked = check.functionFindings(lambda section: sections.get(section, ""), set(sections))
-        self.assertEqual(checked, 2)
+        self.assertEqual(checked, 3)
         self.assertEqual(len(problems), 2)
         self.assertTrue(all(problem.startswith(unmasked[len(".text."):]) for problem in problems))
-        # None at all is a finding: the rows would go unchecked.
+        # A shared memory's access unmasked is a finding like an unshared one's.
+        sections[shared] = unmaskedCode
+        problems, checked = check.functionFindings(lambda section: sections.get(section, ""), set(sections))
+        self.assertEqual(len([problem for problem in problems if problem.startswith(shared[len(".text."):])]), 2)
+        # A kind with no instantiation is a finding: its table's rows would go unchecked.
+        sections = {masked: maskedCode}
+        problems, checked = check.functionFindings(lambda section: sections.get(section, ""), set(sections))
+        self.assertEqual((problems, checked), (["accessMemory<SharedBytes>: no instantiation in the objects"], 1))
+        # So is an instantiation of a kind not listed, and none at all is a finding of every kind.
+        other = prefix + "5ENS0_10OtherBytesEEENS0_4FlowE"
+        sections = {masked: maskedCode, shared: maskedCode, other: maskedCode}
+        problems, checked = check.functionFindings(lambda section: sections.get(section, ""), set(sections))
+        self.assertEqual(problems, [f"{other[len('.text.'):]}: an instantiation of no kind CHECKED_FUNCTIONS lists"])
         problems, checked = check.functionFindings(lambda section: "", set())
-        self.assertEqual((problems, checked), (["accessMemory: no instantiation in the objects"], 0))
+        self.assertEqual((problems, checked), (["accessMemory<PlainBytes>: no instantiation in the objects",
+                                                "accessMemory<SharedBytes>: no instantiation in the objects"], 0))
 
     def test_a_missing_handler_is_refused(self):
         self.assertEqual(check.findings(lambda section: "", [(1, "I32Load")]), ["I32Load: no handler in the object"])

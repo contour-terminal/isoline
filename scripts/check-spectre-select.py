@@ -59,11 +59,15 @@ CHECKED_ROWS = {("Load", "Memory"), ("Store", "Memory"), ("LoadAdded", "Memory")
 # function of ACCESS_CALLS.
 CHECKED_NAMES = {"TableGet", "TableSet", "CallIndirect", "ReturnCallIndirect", "AtomicAccess", "AtomicWait",
                  "AtomicNotify"}
-# The functions checked by their symbols, every instantiation in the objects, and the argument that holds the
-# guest memory's base: accessMemory<Id>(state, base, size, offset, lane), the access of a memory other than
-# memory 0 (load.indexed, store.indexed), which those rows reach through a table of function pointers no trace
-# follows.
-CHECKED_FUNCTIONS = (("accessMemory", 1),)
+# The functions checked by their symbols, every instantiation in the objects, the argument that holds the
+# guest memory's base, and the kinds of instantiation each must have, by the mangled fragment of the template
+# argument that tells them apart: accessMemory<Id, Bytes>(state, base, size, offset, lane), the access of a
+# memory other than memory 0, which its rows reach through a table of function pointers no trace follows, so
+# that each table's instantiations are the trace's roots: PlainBytes, an unshared memory's (load.indexed and
+# store.indexed, detail::IndexedAccessFunctions), and SharedBytes, a shared memory's relaxed accesses
+# (load.shared and store.shared, detail::SharedAccessFunctions). A kind with no instantiation, and an
+# instantiation of no kind listed here, are findings: neither table's accesses go unchecked unseen.
+CHECKED_FUNCTIONS = (("accessMemory", 1, (("PlainBytes", "10PlainBytesE"), ("SharedBytes", "11SharedBytesE"))),)
 # The handler argument that holds memory 0's base (Handler: pc, fp, context, memory0, memory0Size, stepsLeft).
 HANDLER_BASE_ARGUMENT = 3
 ROW = re.compile(r'ISOLINE_INTERPRETER_OPERATION\((\w+), "([^"]*)", (\w+), \d+, \d+, (\w+)')
@@ -808,11 +812,15 @@ def functionFindings(disassembleSection, sections, isa=X86):
     code = codeOf(disassembleSection, isa)
     problems = []
     checked = 0
-    for function, baseArgument in CHECKED_FUNCTIONS:
+    for function, baseArgument, kinds in CHECKED_FUNCTIONS:
         marker = f"{len(function)}{function}I"
         instances = sorted(section for section in sections if section.startswith(f".text._ZN7isoline11interpreter{marker}"))
-        if not instances:
-            problems.append(f"{function}: no instantiation in the objects")
+        for kind, fragment in kinds:
+            if not any(fragment in section for section in instances):
+                problems.append(f"{function}<{kind}>: no instantiation in the objects")
+        for section in instances:
+            if not any(fragment in section for _, fragment in kinds):
+                problems.append(f"{section[len('.text.'):]}: an instantiation of no kind CHECKED_FUNCTIONS lists")
         base = frozenset({isa.ARGUMENTS[baseArgument]})
         for section in instances:
             checked += 1
