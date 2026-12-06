@@ -433,14 +433,14 @@ std::expected<TableAddr, AllocationError> Store::addTable(binary::TableType type
         });
 }
 
-std::expected<MemAddr, AllocationError> Store::addMemory(binary::MemoryType type)
+std::expected<MemAddr, AllocationError> Store::addMemory(binary::MemoryType type, uint64_t reservedBytes)
 {
     requireUnobserved();
     Require(type.pageSizeLog2 < binary::PageSizeLog2Limit);
     if (_memories.size() >= _limits.maxMemories)
         return std::unexpected { LimitExceeded { .limit = Limit::Memories } };
     if (type.sharing == binary::Sharing::Shared)
-        return addSharedMemory(type);
+        return addSharedMemory(type, reservedBytes);
     auto const pageBytes = binary::pageSize(type);
     auto const pages = pageLimit(type);
     auto const initialBytes =
@@ -485,10 +485,13 @@ std::expected<MemAddr, AllocationError> Store::addMemory(binary::MemoryType type
         });
 }
 
-std::expected<MemAddr, AllocationError> Store::addSharedMemory(binary::MemoryType const& type)
+std::expected<MemAddr, AllocationError> Store::addSharedMemory(binary::MemoryType const& type,
+                                                               uint64_t reservedBytes)
 {
+    // What is left of the budget, less what the caller's later memories need, which the clamp leaves them.
+    auto const left = _limits.maxMemoryBytes - _memoryBytes;
     return SharedLinearMemory::create(type,
-                                      _limits.maxMemoryBytes - _memoryBytes,
+                                      left - std::min(left, reservedBytes),
                                       sharedBoundsStrategyFor(memoryRequirementsFor(_guardPageLayout, type)),
                                       _sharedMemoryOptions,
                                       *_sharedAllocator)
