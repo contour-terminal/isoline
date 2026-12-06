@@ -625,6 +625,8 @@ class Store
     ///         minimum above its maximum or past its type's reach, or with the allocator's refusal
     ///         (Embedder, HostMemory, Guard); HostMemoryExhausted when the host ran out of memory
     ///         recording it, the store unchanged.
+    /// @pre type.sharing is Sharing::Unshared: no store holds a shared memory yet (threads), and asking for
+    ///      one is a contract violation that ends the process.
     [[nodiscard]] std::expected<Memory, DefineError> defineMemory(MemoryType const& type) noexcept;
 
     /// Adds a table of type.limits.min elements, each holding @p init, to the store, outside any

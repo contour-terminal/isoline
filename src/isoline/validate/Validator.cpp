@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -20,6 +21,7 @@
 #include <vector>
 
 #include <isoline/Features.hpp>
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/binary/Module.hpp>
@@ -279,15 +281,21 @@ namespace
                 // valid.ml checks the limits first, then that a shared memory declares a maximum.
                 return check(memory.sharing == binary::Sharing::Unshared || memory.limits.max.has_value(),
                              ValidationErrorCode::SharedMemoryMustHaveMaximum);
-            })
-            .and_then([&]() -> Check {
-                // A valid shared memory no store holds yet is refused here, so that it never reaches
-                // runtime::Store::addMemory, whose precondition it is (UnvalidatedProposals).
-                if (memory.sharing == binary::Sharing::Shared && UnvalidatedProposals.has(Feature::Threads))
-                    return failNaming(ValidationErrorCode::UnsupportedSharedMemory,
-                                      static_cast<uint32_t>(Feature::Threads));
-                return {};
             });
+    }
+
+    /// The proposal a memory of @p type belongs to, if any: threads for a shared one.
+    [[nodiscard]] constexpr std::optional<Feature> proposalOf(MemoryType const& type) noexcept
+    {
+        if (type.sharing == binary::Sharing::Shared)
+            return Feature::Threads;
+        return std::nullopt;
+    }
+
+    /// Whether @p proposal is one no engine of this build runs yet (UnrunnableProposals).
+    [[nodiscard]] constexpr bool isUnrunnable(std::optional<Feature> proposal) noexcept
+    {
+        return proposal && UnrunnableProposals.has(*proposal);
     }
 
     /// The largest memarg offset a memory of i32 addresses admits.
@@ -888,6 +896,35 @@ namespace
             });
         }
 
+        /// Types an atomic access, wait or notify as valid.ml's check_memop in its Atomic mode: the memory,
+        /// an alignment of exactly the access's width, the offset, then its operands after the address.
+        /// Any memory admits one, shared or not.
+        [[nodiscard]] Check atomicMemoryAccess(binary::AtomicMemoryOperands const& row,
+                                               Instruction const& instruction)
+        {
+            // MemArg::memory is in b, its alignment exponent in a, its offset in c.
+            return _context.memory(instruction.b).and_then([&](MemoryType const* memory) {
+                auto const addressType = memory->limits.addressType;
+                auto const natural = static_cast<uint32_t>(std::countr_zero(row.widthBytes));
+                return check(instruction.a == natural, ValidationErrorCode::AtomicAlignmentMustBeNatural)
+                    .and_then([&] {
+                        return check(addressType == AddressType::I64 || instruction.c <= MaxI32Offset,
+                                     ValidationErrorCode::OffsetOutOfRange);
+                    })
+                    .and_then([&]() -> Check {
+                        auto const operands = std::span { row.operands }.first(row.operandCount);
+                        for (auto const kind: operands | std::views::reverse)
+                            if (auto const popped = pop(ValueType { .kind = kind }); !popped)
+                                return fail(popped.error());
+                        if (auto const popped = pop(binary::addressValueType(addressType)); !popped)
+                            return fail(popped.error());
+                        if (row.result)
+                            push(ValueType { .kind = *row.result });
+                        return {};
+                    });
+            });
+        }
+
         /// Pops the operands of a bulk instruction, @p types from the bottom of the stack up.
         [[nodiscard]] Check popOperands(std::initializer_list<ValueType> types)
         {
@@ -942,17 +979,14 @@ namespace
         [[nodiscard]] Check step(Body const& body, Instruction const& instruction)
         {
             auto const& info = binary::opcodeInfo(instruction.opcode);
-            // An instruction of a proposal no engine runs yet is refused before it is typed, so that it
-            // never reaches one (UnvalidatedProposals).
-            if (info.proposal && UnvalidatedProposals.has(*info.proposal))
-                return failNaming(ValidationErrorCode::UnsupportedInstruction,
-                                  static_cast<uint32_t>(*info.proposal));
             if (info.signature != OpcodeSignature::Special)
                 return checkLanes(instruction).and_then([&] {
                     return applySignature(binary::signatureInfo(info.signature));
                 });
             if (auto const* access = binary::memoryAccessOf(instruction.opcode))
                 return memoryAccess(*access, instruction);
+            if (auto const atomic = binary::atomicMemoryOperandsOf(instruction.opcode))
+                return atomicMemoryAccess(*atomic, instruction);
             return special(body, instruction);
         }
 
@@ -1226,7 +1260,8 @@ namespace
                 default: break; // uncovered(special-default)
             }
             // uncovered-begin(special-default)
-            // Every Special opcode has a case above or a row in MemoryAccessTable.
+            // Every Special opcode has a case above, a row in MemoryAccessTable, or atomic operands
+            // (atomicMemoryOperandsOf: AtomicAccessTable or AtomicSynchronizationTable).
             core::todo(binary::opcodeInfo(instruction.opcode).text);
         }
         // uncovered-end(special-default)
@@ -1442,6 +1477,7 @@ namespace
                 .and_then([this] { return checkExports(); })
                 .and_then(bodies(BodyOrder::Last))
                 .and_then([this] { return checkCounts(); })
+                .and_then([this] { return checkSupported(); })
                 .transform([this] { return std::move(_shape); });
         }
 
@@ -1690,6 +1726,38 @@ namespace
                         shape.error().fault, functionIndex, shape.error().instruction) };
                 _shape.functions.push_back(*shape);
             }
+            return {};
+        }
+
+        /// Refuses a module, valid in full, that uses a memory or an instruction of a proposal no engine
+        /// runs yet (UnrunnableProposals): its first such memory, imported ones first, else its first
+        /// such instruction. Running after every other check, it never hides why an invalid module is
+        /// invalid.
+        [[nodiscard]] std::expected<void, ValidationError> checkSupported() const
+        {
+            // The decoder admits no memory and no instruction of a proposal whose feature is off, and a
+            // module is validated under the features it was decoded under (ValidatedModule::load).
+            if (!_context.features.intersects(UnrunnableProposals))
+                return {};
+            if (auto const memory = std::ranges::find_if(
+                    _context.memories, [](MemoryType const& type) { return isUnrunnable(proposalOf(type)); });
+                memory != _context.memories.end())
+                return moduleError(Fault { .code = ValidationErrorCode::UnsupportedProposal,
+                                           .subject = static_cast<uint32_t>(*proposalOf(*memory)),
+                                           .mismatch = std::nullopt,
+                                           .disabled = std::nullopt });
+            auto const importedFunctions = _context.functionTypes.size() - module().functions.size();
+            for (auto const [index, function]: core::views::enumerate(module().code))
+                for (auto const [position, instruction]: core::views::enumerate(function.body))
+                    if (auto const proposal = binary::opcodeInfo(instruction.opcode).proposal;
+                        isUnrunnable(proposal))
+                        return std::unexpected { errorAt(
+                            Fault { .code = ValidationErrorCode::UnsupportedProposal,
+                                    .subject = static_cast<uint32_t>(*proposal),
+                                    .mismatch = std::nullopt,
+                                    .disabled = std::nullopt },
+                            static_cast<uint32_t>(importedFunctions + index),
+                            static_cast<uint32_t>(position)) };
             return {};
         }
 

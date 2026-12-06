@@ -72,14 +72,15 @@ namespace
     }
 
     /// Whether @p memory matches the memory type @p required by its current size in pages: the rule
-    /// validation applies (validate::memoryTypeMatches()).
+    /// validation applies (validate::memoryTypeMatches(), its sharing exactly).
     [[nodiscard]] bool memoryMatches(MemoryInstance const& memory,
                                      binary::MemoryType const& required) noexcept
     {
         auto const current = binary::MemoryType { .limits = currentLimits(memory.bytes().size()
                                                                               / binary::pageSize(memory.type),
                                                                           memory.type.limits),
-                                                  .pageSizeLog2 = memory.type.pageSizeLog2 };
+                                                  .pageSizeLog2 = memory.type.pageSizeLog2,
+                                                  .sharing = memory.type.sharing };
         return validate::memoryTypeMatches(current, required);
     }
 

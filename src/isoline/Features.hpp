@@ -125,6 +125,14 @@ class FeatureSet
         return (_bits & other._bits) == other._bits;
     }
 
+    /// Whether any feature of @p other is on.
+    /// @param other The features to query.
+    /// @return true when this set and @p other share a feature; never for the empty set.
+    [[nodiscard]] constexpr bool intersects(FeatureSet other) const noexcept
+    {
+        return (_bits & other._bits) != 0;
+    }
+
     /// This set with every prerequisite of its features on, transitively.
     /// @return The smallest closed set (see checkPrerequisites()) holding this one.
     [[nodiscard]] constexpr FeatureSet withPrerequisites() const noexcept;

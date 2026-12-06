@@ -2047,6 +2047,53 @@ TEST_CASE("Decoder.everyAtomicOpcodeDecodes")
     CHECK(rows == 67);
 }
 
+TEST_CASE("Decoder.atomicMemArgOfAnotherMemoryAndU64Offset")
+{
+    // An atomic access's memory argument is a plain one's: bit 6 of the alignment names a memory index
+    // (multi-memory), and a memory of i64 addresses takes a u64 offset (memory64), which the decoder reads
+    // whatever the memory and the validator bounds.
+    using isoline::binary::AddressType;
+    using isoline::binary::Sharing;
+    constexpr auto Offset = uint64_t { 1 } << 40U;
+    auto const offset = isoline::binary::testing::encodeU64(Offset);
+    // i64.atomic.rmw.add, alignment 3 with bit 6 set, memory 1, then the offset.
+    auto body = std::vector<uint8_t> { 0x42, 0x00, 0x42, 0x01, 0xFE, 0x1F, 0x43, 0x01 };
+    body.insert(body.end(), offset.begin(), offset.end());
+    body.push_back(0x1A); // drop
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {})
+        .function(0, {}, body)
+        .memory(Limits { .min = 1, .max = std::nullopt, .addressType = AddressType::I32 })
+        .memory(isoline::binary::MemoryType {
+            .limits = Limits { .min = 1, .max = 2, .addressType = AddressType::I64 },
+            .sharing = Sharing::Shared });
+    auto const module = decoded(builder.build(), FeatureSet::all());
+    auto const& instructions = module.code.at(0).body;
+    auto const instruction =
+        std::ranges::find(instructions, Opcode::I64AtomicReadModifyWriteAdd, &Instruction::opcode);
+    REQUIRE(instruction != instructions.end());
+    CHECK(instruction->a == 3); // the alignment, bit 6 cleared
+    CHECK(instruction->b == 1); // memory 1
+    CHECK(instruction->c == Offset);
+}
+
+TEST_CASE("Decoder.threadsAloneKeepsU32Bounds")
+{
+    // Threads alone reads the limits flags as a byte, but its interpreter's bounds are u32s: a bound of
+    // 2^32 is too large for limits there, while 3.0's grammar (memory64 on) reads u64 bounds and leaves
+    // the bound to the validator.
+    auto const tooLargeMinimum = oneMemoryOf({ 0x00, 0x80, 0x80, 0x80, 0x80, 0x10 });
+    auto const tooLargeMaximum = oneMemoryOf({ 0x03, 0x01, 0x80, 0x80, 0x80, 0x80, 0x10 });
+    auto const threadsAlone = FeatureSet::none().with(Feature::Threads);
+    CHECK(errorOf(tooLargeMinimum, threadsAlone) == DecodeErrorCode::IntegerTooLargeForLimits);
+    CHECK(errorOf(tooLargeMaximum, threadsAlone) == DecodeErrorCode::IntegerTooLargeForLimits);
+    auto const wide = FeatureSet::wasm3().with(Feature::Threads);
+    CHECK(onlyMemoryOf(tooLargeMinimum, wide).limits.min == uint64_t { 1 } << 32U);
+    CHECK(onlyMemoryOf(tooLargeMaximum, wide).limits.max == uint64_t { 1 } << 32U);
+    // The flag byte stays: 0x03 decodes under threads alone, a bound within u32 reads the same.
+    CHECK(onlyMemoryOf(oneMemoryOf({ 0x03, 0x01, 0xFF, 0xFF, 0x03 }), threadsAlone).limits.max == 0xFFFFU);
+}
+
 TEST_CASE("Decoder.atomicSubOpcodeIsAU32")
 {
     // The 0xFE prefix's sub-opcode is a u32 LEB128, as 0xFC's and 0xFD's are: a padded encoding within

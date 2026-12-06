@@ -95,6 +95,18 @@ TEST_CASE("Features.includes")
     CHECK_FALSE(FeatureSet::none().with(Feature::CustomPageSizes).includes(both));
 }
 
+TEST_CASE("Features.intersects")
+{
+    using isoline::Feature;
+    using isoline::FeatureSet;
+    auto const both = FeatureSet::none().with(Feature::Memory64).with(Feature::CustomPageSizes);
+    CHECK(both.intersects(FeatureSet::none().with(Feature::Memory64)));
+    CHECK(FeatureSet::none().with(Feature::CustomPageSizes).intersects(both));
+    CHECK_FALSE(both.intersects(FeatureSet::none().with(Feature::Threads)));
+    CHECK_FALSE(both.intersects(FeatureSet::none()));
+    CHECK_FALSE(FeatureSet::all().intersects(FeatureSet::none()));
+}
+
 TEST_CASE("Features.isConstexpr")
 {
     constexpr auto WithTailCall = isoline::FeatureSet::wasm2().with(isoline::Feature::TailCall);
