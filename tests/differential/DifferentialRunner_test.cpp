@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -395,10 +396,27 @@ constexpr auto DefaultSpecCost = uint64_t { 33 };
     return row == SpecCosts.end() ? DefaultSpecCost : row->milliseconds;
 }
 
-/// One part of @p items, which the parts split by cost: costliest first, each item goes to the part that
-/// costs least so far (the lowest part of those that tie), so that every part costs about as much as the
-/// others, and no part holds more than its share and one item. Every item is in exactly one part, whatever
-/// the count of parts.
+/// The key that spreads the items of like cost over the suite: @p index with its @p width low bits reversed.
+/// Taken in its order, every stretch of the items, the last ones the parts take included, is a sample of
+/// the whole suite rather than one stretch of it.
+/// @param index The item's index in the suite's order.
+/// @param width How many bits an index of the suite takes.
+/// @return The key.
+[[nodiscard]] constexpr std::size_t spreadKeyOf(std::size_t index, int width)
+{
+    auto key = std::size_t { 0 };
+    for (auto const bit: std::views::iota(0, width))
+        key = (key << 1U) | ((index >> static_cast<unsigned>(bit)) & 1U);
+    return key;
+}
+
+/// One part of @p items, which the parts split by cost: costliest first, and of like cost spread over the
+/// suite (spreadKeyOf()), each item goes to the part that costs least so far (the lowest part of those that
+/// tie), so that every part costs about as much as the others, and no part holds more than its share and one
+/// item. The parts a costliest item fills first take only the last items of the default cost, which the
+/// spread makes a sample of the whole suite (Differential.specPartsSampleTheWholeSuite):
+/// compiledAgreesOnTheSpecSelftests judges each part by what it compiles. Every item is in exactly one part,
+/// whatever the count of parts.
 /// The one split of the suite: specRunsOfThisPart() takes its part through it, and
 /// Differential.specPartsTakeEveryBinaryOnce checks it.
 /// @param items Every item, in the suite's order (paths, or what is known of each).
@@ -420,7 +438,11 @@ template <typename Item, typename Cost>
     order.reserve(items.size());
     for (auto const index: std::views::iota(std::size_t { 0 }, items.size()))
         order.push_back(index);
-    std::ranges::stable_sort(order, std::ranges::greater {}, [&](std::size_t index) { return costs[index]; });
+    auto const width = std::bit_width(items.size());
+    // The costliest first; of like cost, the lowest key first.
+    std::ranges::sort(order, std::ranges::greater {}, [&](std::size_t index) {
+        return std::tuple { costs[index], ~spreadKeyOf(index, width) };
+    });
     auto loads = std::vector<uint64_t>(parts, 0);
     auto owners = std::vector<uint64_t>(items.size(), 0);
     for (auto const index: order)
@@ -825,6 +847,34 @@ TEST_CASE("Differential.specPartsBalanceTheirCost")
             CHECK(costOfAll(partOf(std::span<std::filesystem::path const> { runs }, part, parts, costOf))
                       * parts * 10
                   <= total * 11);
+        }
+}
+
+TEST_CASE("Differential.specPartsSampleTheWholeSuite")
+{
+    // compiledAgreesOnTheSpecSelftests judges each part by what it compiles, so a part's binaries of the
+    // default cost are a sample of the whole suite, not one stretch of it: the parts a costliest binary fills
+    // first, which take only the last of them, take them from its first quarter and its last alike. The runs
+    // are lane by lane, as specRunsOfThisPart() makes them.
+    auto const binaries = specBinaries();
+    auto runs = std::vector<std::filesystem::path> {};
+    for ([[maybe_unused]] auto const lane: EveryLane)
+        runs.insert(runs.end(), binaries.begin(), binaries.end());
+    auto indices = std::vector<std::size_t> {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, runs.size()))
+        indices.push_back(index);
+    auto const costOfRun = [&](std::size_t index) {
+        return costOf(runs[index]);
+    };
+    for (auto const parts: { uint64_t { 4 }, uint64_t { 6 }, uint64_t { 8 } })
+        for (auto const part: std::views::iota(uint64_t { 0 }, parts))
+        {
+            INFO(part << " of " << parts);
+            auto cheap = partOf(std::span<std::size_t const> { indices }, part, parts, costOfRun);
+            std::erase_if(cheap, [&](std::size_t index) { return costOfRun(index) != DefaultSpecCost; });
+            REQUIRE(!cheap.empty());
+            CHECK(cheap.front() * 4 < runs.size());
+            CHECK(cheap.back() * 4 >= runs.size() * 3);
         }
 }
 
