@@ -54,21 +54,22 @@ enum class ValidationErrorCode : uint8_t
     UninitializedLocal,
     NonEmptyTagResultType,
     OperandStackLimitExceeded,
-    UnsupportedInstruction,
+    UnsupportedProposal,
     SharedMemoryMustHaveMaximum,
-    UnsupportedSharedMemory,
+    AtomicAlignmentMustBeNatural,
 };
 
 /// The last ValidationErrorCode enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastValidationErrorCode = ValidationErrorCode::UnsupportedSharedMemory;
+inline constexpr auto LastValidationErrorCode = ValidationErrorCode::AtomicAlignmentMustBeNatural;
 
-/// The proposals whose instructions and types the decoder reads but validation refuses, with
-/// ValidationErrorCode::UnsupportedInstruction or UnsupportedSharedMemory naming the proposal: no engine
-/// can run them yet, so a module using one must fail as an error, never reach an engine or a store and end
-/// the process.
+/// The proposals the decoder reads and the validator types in full, but no engine can run yet. A module
+/// that is valid and uses one (an instruction or a type of the proposal) is refused once it has been typed
+/// in full, with ValidationErrorCode::UnsupportedProposal naming the proposal, so that it fails as an
+/// error and never reaches an engine or a store and ends the process; an invalid one reports its own
+/// error first.
 ///
-/// Threads: narrowed by P21 Task 3 to a fallible lowering/instantiation refusal, removed by Tasks 9/12.
-inline constexpr auto UnvalidatedProposals = FeatureSet::none().with(Feature::Threads);
+/// Threads: removed once the engines run atomics and stores hold shared memories (P21 Tasks 7, 9, 12).
+inline constexpr auto UnrunnableProposals = FeatureSet::none().with(Feature::Threads);
 
 /// What the reference interpreter appends to an error's message.
 enum class MessageDetail : uint8_t
@@ -143,7 +144,8 @@ static_assert(
     }(),
     "memoryBoundRow() finds every MemoryBoundTable row at its own index");
 
-/// What a validation error says of the module: that it is invalid, or only that it is past a limit.
+/// What a validation error says of the module: that it is invalid, that it is past a limit, or that it is
+/// valid but uses a proposal no engine of this build runs yet.
 enum class ValidationErrorKind : uint8_t
 {
     Invalid,             ///< Invalid under any limits: the spec's validation refuses it.
@@ -158,7 +160,7 @@ struct ValidationErrorRow
     std::string_view
         specMessage; ///< The reference interpreter's message, which spec tests match as a prefix.
     MessageDetail detail = MessageDetail::None;              ///< What the interpreter appends to it.
-    ValidationErrorKind kind = ValidationErrorKind::Invalid; ///< Invalid, or past an implementation limit.
+    ValidationErrorKind kind = ValidationErrorKind::Invalid; ///< Invalid, past a limit, or unsupported.
 };
 
 /// Every validation error, one row per ValidationErrorCode enumerator, in enumerator order.
@@ -242,21 +244,20 @@ inline constexpr auto ValidationErrorTable = std::to_array<ValidationErrorRow>({
     { .code = ValidationErrorCode::OperandStackLimitExceeded,
       .specMessage = "operand stack limit exceeded",
       .kind = ValidationErrorKind::ImplementationLimit },
-    // Isoline's own: an instruction of a proposal it decodes but does not run yet (validate::
-    // UnvalidatedProposals); the spec suite has no such error.
-    { .code = ValidationErrorCode::UnsupportedInstruction,
-      .specMessage = "unsupported instruction of proposal",
+    // Isoline's own: a valid module that uses an instruction or a type of a proposal no engine runs yet
+    // (validate::UnrunnableProposals), reported once the module has been typed in full; the spec suite
+    // has no such error.
+    { .code = ValidationErrorCode::UnsupportedProposal,
+      .specMessage = "unsupported proposal",
       .detail = MessageDetail::Proposal,
       .kind = ValidationErrorKind::Unsupported },
     // Threads: a shared memory must declare its maximum; valid.ml's text.
     { .code = ValidationErrorCode::SharedMemoryMustHaveMaximum,
       .specMessage = "shared memory must have maximum" },
-    // Isoline's own: a shared memory, which no store holds yet (UnvalidatedProposals); the spec suite has
-    // no such error.
-    { .code = ValidationErrorCode::UnsupportedSharedMemory,
-      .specMessage = "unsupported shared memory of proposal",
-      .detail = MessageDetail::Proposal,
-      .kind = ValidationErrorKind::Unsupported },
+    // Threads: an atomic access, wait or notify declares exactly its natural alignment, neither less nor
+    // more; valid.ml's text.
+    { .code = ValidationErrorCode::AtomicAlignmentMustBeNatural,
+      .specMessage = "atomic alignment must be natural" },
 });
 
 static_assert(
@@ -414,7 +415,7 @@ struct ValidationError
 }
 
 /// Whether @p code refuses a valid module because no engine of this build runs its proposal yet
-/// (UnvalidatedProposals), not an invalid one and not one past a limit.
+/// (UnrunnableProposals), not an invalid one and not one past a limit.
 /// @param code The error.
 /// @return Whether its row's kind is Unsupported.
 [[nodiscard]] constexpr bool isUnsupported(ValidationErrorCode code) noexcept

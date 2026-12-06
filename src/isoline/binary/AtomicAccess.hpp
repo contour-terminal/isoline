@@ -65,6 +65,11 @@ struct AtomicOperationRow
     /// Its name in the instruction's text: a load or store's after "atomic.", a read-modify-write's
     /// after "rmw<width>." (i32.atomic.rmw8.cmpxchg_u).
     std::string_view textStem;
+    /// The operands of the access's value type it pops after the address: none for a load, two for a
+    /// compare-exchange (expected, then replacement), else one.
+    uint8_t valueOperands;
+    /// The values of the access's value type it pushes: none for a store, else one (what it read).
+    uint8_t valueResults;
 };
 
 /// Every atomic operation, one row per AtomicOperation enumerator, in enumerator order.
@@ -72,25 +77,51 @@ struct AtomicOperationRow
 /// Loads, stores, the bitwise operations and both exchanges commute with a byte swap; add and sub do
 /// not, as a carry runs from the least significant byte up.
 inline constexpr auto AtomicOperationTable = std::to_array<AtomicOperationRow>({
-    { .operation = AtomicOperation::Load, .byteOrder = ByteOrderRule::CommutesWithSwap, .textStem = "load" },
+    { .operation = AtomicOperation::Load,
+      .byteOrder = ByteOrderRule::CommutesWithSwap,
+      .textStem = "load",
+      .valueOperands = 0,
+      .valueResults = 1 },
     { .operation = AtomicOperation::Store,
       .byteOrder = ByteOrderRule::CommutesWithSwap,
-      .textStem = "store" },
+      .textStem = "store",
+      .valueOperands = 1,
+      .valueResults = 0 },
     { .operation = AtomicOperation::Add,
       .byteOrder = ByteOrderRule::NeedsCompareExchangeLoop,
-      .textStem = "add" },
+      .textStem = "add",
+      .valueOperands = 1,
+      .valueResults = 1 },
     { .operation = AtomicOperation::Sub,
       .byteOrder = ByteOrderRule::NeedsCompareExchangeLoop,
-      .textStem = "sub" },
-    { .operation = AtomicOperation::And, .byteOrder = ByteOrderRule::CommutesWithSwap, .textStem = "and" },
-    { .operation = AtomicOperation::Or, .byteOrder = ByteOrderRule::CommutesWithSwap, .textStem = "or" },
-    { .operation = AtomicOperation::Xor, .byteOrder = ByteOrderRule::CommutesWithSwap, .textStem = "xor" },
+      .textStem = "sub",
+      .valueOperands = 1,
+      .valueResults = 1 },
+    { .operation = AtomicOperation::And,
+      .byteOrder = ByteOrderRule::CommutesWithSwap,
+      .textStem = "and",
+      .valueOperands = 1,
+      .valueResults = 1 },
+    { .operation = AtomicOperation::Or,
+      .byteOrder = ByteOrderRule::CommutesWithSwap,
+      .textStem = "or",
+      .valueOperands = 1,
+      .valueResults = 1 },
+    { .operation = AtomicOperation::Xor,
+      .byteOrder = ByteOrderRule::CommutesWithSwap,
+      .textStem = "xor",
+      .valueOperands = 1,
+      .valueResults = 1 },
     { .operation = AtomicOperation::Exchange,
       .byteOrder = ByteOrderRule::CommutesWithSwap,
-      .textStem = "xchg" },
+      .textStem = "xchg",
+      .valueOperands = 1,
+      .valueResults = 1 },
     { .operation = AtomicOperation::CompareExchange,
       .byteOrder = ByteOrderRule::CommutesWithSwap,
-      .textStem = "cmpxchg" },
+      .textStem = "cmpxchg",
+      .valueOperands = 2,
+      .valueResults = 1 },
 });
 
 static_assert(meta::firstMisplacedRow<LastAtomicOperation>(AtomicOperationTable,
@@ -225,14 +256,32 @@ struct AtomicSynchronizationRow
     /// The bytes at its address it reads (4 or 8), naturally aligned; none for the fence, which takes no
     /// address.
     std::optional<uint8_t> widthBytes;
+    /// The operands it pops after its address, bottom first: notify's count; wait's expected value and
+    /// timeout in nanoseconds. The fence's operands are its OpcodeSignature's.
+    std::array<ValueKind, 2> operands {};
+    uint8_t operandCount = 0; ///< How many of operands it pops.
+    /// What it pushes: notify's count of woken waiters, wait's outcome; nothing for the fence.
+    std::optional<ValueKind> result = std::nullopt;
 };
 
 /// The threads instructions that have no AtomicAccessTable row, one row each: wait and notify, which
 /// validation and execution type by code, and the fence, which accesses no memory.
 inline constexpr auto AtomicSynchronizationTable = std::to_array<AtomicSynchronizationRow>({
-    { .opcode = Opcode::MemoryAtomicNotify, .widthBytes = 4 },
-    { .opcode = Opcode::MemoryAtomicWait32, .widthBytes = 4 },
-    { .opcode = Opcode::MemoryAtomicWait64, .widthBytes = 8 },
+    { .opcode = Opcode::MemoryAtomicNotify,
+      .widthBytes = 4,
+      .operands = { ValueKind::I32 },
+      .operandCount = 1,
+      .result = ValueKind::I32 },
+    { .opcode = Opcode::MemoryAtomicWait32,
+      .widthBytes = 4,
+      .operands = { ValueKind::I32, ValueKind::I64 },
+      .operandCount = 2,
+      .result = ValueKind::I32 },
+    { .opcode = Opcode::MemoryAtomicWait64,
+      .widthBytes = 8,
+      .operands = { ValueKind::I64, ValueKind::I64 },
+      .operandCount = 2,
+      .result = ValueKind::I32 },
     { .opcode = Opcode::AtomicFence, .widthBytes = std::nullopt },
 });
 
@@ -319,6 +368,44 @@ namespace detail
         return std::nullopt;
     return synchronization->widthBytes.transform(
         [](uint8_t width) { return static_cast<uint32_t>(std::countr_zero(width)); });
+}
+
+/// How a threads instruction that takes a memory argument types: what validation checks of an atomic
+/// access, wait or notify alike.
+struct AtomicMemoryOperands
+{
+    uint8_t widthBytes;                ///< The bytes it accesses; its alignment must be exactly theirs.
+    std::array<ValueKind, 2> operands; ///< What it pops after its address, bottom first.
+    uint8_t operandCount;              ///< How many of operands it pops.
+    std::optional<ValueKind> result;   ///< What it pushes, if anything.
+};
+
+/// The operands of @p opcode, from its AtomicAccessTable row (its operation's valueOperands and
+/// valueResults of its value type) or its AtomicSynchronizationTable row.
+/// @param opcode The instruction.
+/// @return Its operands, or nullopt when it takes no memory argument of the threads proposal (the fence,
+///         and every other instruction).
+[[nodiscard]] constexpr std::optional<AtomicMemoryOperands> atomicMemoryOperandsOf(Opcode opcode) noexcept
+{
+    if (auto const* atomic = atomicAccessOf(opcode))
+    {
+        auto const& operation = atomicOperationRow(atomic->operation);
+        auto const value = atomic->value.kind;
+        return AtomicMemoryOperands {
+            .widthBytes = atomic->widthBytes,
+            .operands = { value, value },
+            .operandCount = operation.valueOperands,
+            .result = operation.valueResults == 0 ? std::nullopt : std::optional { value },
+        };
+    }
+    auto const synchronization =
+        std::ranges::find(AtomicSynchronizationTable, opcode, &AtomicSynchronizationRow::opcode);
+    if (synchronization == AtomicSynchronizationTable.end() || !synchronization->widthBytes)
+        return std::nullopt;
+    return AtomicMemoryOperands { .widthBytes = *synchronization->widthBytes,
+                                  .operands = synchronization->operands,
+                                  .operandCount = synchronization->operandCount,
+                                  .result = synchronization->result };
 }
 
 } // namespace isoline::binary

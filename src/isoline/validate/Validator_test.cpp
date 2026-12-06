@@ -2,10 +2,12 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <initializer_list>
+#include <iterator>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -15,9 +17,11 @@
 #include <vector>
 
 #include <isoline/Features.hpp>
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/DecodeError.hpp>
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/Module.hpp>
+#include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/binary/testing/OpcodeRowModules.hpp>
@@ -530,8 +534,7 @@ TEST_CASE("Validator.implementationLimitsAreDistinguishable")
         CHECK(isImplementationLimit(row.code)
               == (row.code == ValidationErrorCode::OperandStackLimitExceeded));
         // A valid module of a proposal no engine runs yet is neither invalid nor past a limit.
-        auto const unsupported = row.code == ValidationErrorCode::UnsupportedInstruction
-                                 || row.code == ValidationErrorCode::UnsupportedSharedMemory;
+        auto const unsupported = row.code == ValidationErrorCode::UnsupportedProposal;
         CHECK(isoline::validate::isUnsupported(row.code) == unsupported);
         CHECK((row.kind == isoline::validate::ValidationErrorKind::Invalid)
               == (!unsupported && row.code != ValidationErrorCode::OperandStackLimitExceeded));
@@ -2438,8 +2441,9 @@ TEST_CASE("Validator.branchCostIsLinear")
 
 TEST_CASE("Validator.threadsInstructionsAreUnsupported")
 {
-    // Every threads instruction decodes under all(), and validation refuses it, the fence included, as
-    // an error naming the proposal: no engine runs them yet, so none may reach one and end the process.
+    // Every threads instruction decodes under all(), and validation refuses it once the module is typed,
+    // the fence included, as an error naming the proposal: no engine runs them yet, so none may reach one
+    // and end the process.
     using isoline::binary::OpcodeTable;
     using isoline::binary::testing::fixtureOf;
     using isoline::binary::testing::isThreadsRow;
@@ -2455,13 +2459,44 @@ TEST_CASE("Validator.threadsInstructionsAreUnsupported")
         REQUIRE(module.has_value());
         auto const result = validateModule(*module, FeatureSet::all());
         REQUIRE_FALSE(result.has_value());
-        CHECK(result.error().code == ValidationErrorCode::UnsupportedInstruction);
+        CHECK(result.error().code == ValidationErrorCode::UnsupportedProposal);
         CHECK(result.error().subject == static_cast<uint32_t>(Feature::Threads));
-        CHECK(specMessage(result.error()) == "unsupported instruction of proposal threads");
+        CHECK(specMessage(result.error()) == "unsupported proposal threads");
+        // Typed in full first, the error names the instruction: function 1's, after its operands.
+        CHECK(result.error().function == 1U);
+        auto const& body = module->code.at(1).body;
+        auto const position = std::ranges::find(body, row.opcode, &isoline::binary::Instruction::opcode);
+        REQUIRE(position != body.end());
+        auto const expected = static_cast<uint32_t>(std::ranges::distance(body.begin(), position));
+        CHECK(result.error().instruction == expected);
         ++refused;
     }
     CHECK(refused == 67);
-    CHECK(isoline::validate::UnvalidatedProposals == FeatureSet::none().with(Feature::Threads));
+    CHECK(isoline::validate::UnrunnableProposals == FeatureSet::none().with(Feature::Threads));
+}
+
+TEST_CASE("Validator.unsupportedInstructionNamesItsFunctionAfterImports")
+{
+    // The refusal names the function in the function index space, imports first: two imported functions,
+    // then a defined function without atomics, then the one with an atomic store, function 3.
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {})
+        .type(FuncType { .params = { I32 }, .results = {} })
+        .importFunction("m", "a", 0)
+        .importFunction("m", "b", 0)
+        .function(0, {}, { 0x01 })
+        .function(1, {}, { 0x20, 0x00, 0x20, 0x00, 0xFE, 0x17, 0x02, 0x00 })
+        .memory(MemoryType { .limits = { .min = 1, .max = 1 } });
+    auto const bytes = builder.build();
+    auto const module = decodeModule(bytes, FeatureSet::all());
+    REQUIRE(module.has_value());
+    auto const result = validateModule(*module, FeatureSet::all());
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().code == ValidationErrorCode::UnsupportedProposal);
+    CHECK(result.error().function == 3U);
+    // After its two operands: local.get 0, local.get 0, i32.atomic.store.
+    CHECK(result.error().instruction == 2U);
+    CHECK(module->code.at(1).body.at(2).opcode == isoline::binary::Opcode::I32AtomicStore);
 }
 
 TEST_CASE("Validator.sharedMemoryNeedsMaximum")
@@ -2495,7 +2530,7 @@ TEST_CASE("Validator.sharedMemoryNeedsMaximum")
 TEST_CASE("Validator.sharedMemoryIsUnsupported")
 {
     // A valid shared memory, defined or imported, of every address type and page size, is refused with an
-    // error naming threads until a store can hold one (UnvalidatedProposals), so that guest input never
+    // error naming threads until a store can hold one (UnrunnableProposals), so that guest input never
     // reaches runtime::Store::addMemory's precondition.
     auto const threads = FeatureSet::all();
     for (auto const addressType: { isoline::binary::AddressType::I32, isoline::binary::AddressType::I64 })
@@ -2508,16 +2543,312 @@ TEST_CASE("Validator.sharedMemoryIsUnsupported")
             defined.memory(type);
             auto const result = validated(defined, threads);
             REQUIRE_FALSE(result.has_value());
-            CHECK(result.error().code == ValidationErrorCode::UnsupportedSharedMemory);
+            CHECK(result.error().code == ValidationErrorCode::UnsupportedProposal);
             CHECK(result.error().subject == static_cast<uint32_t>(Feature::Threads));
-            CHECK(specMessage(result.error()) == "unsupported shared memory of proposal threads");
+            CHECK(result.error().function == NoFunction);
+            CHECK(specMessage(result.error()) == "unsupported proposal threads");
             CHECK(isoline::validate::isUnsupported(result.error().code));
             auto imported = ModuleBuilder {};
             imported.importMemory("m", "mem", type);
-            CHECK(errorOf(imported, threads) == ValidationErrorCode::UnsupportedSharedMemory);
+            CHECK(errorOf(imported, threads) == ValidationErrorCode::UnsupportedProposal);
         }
     // The same memory unshared is valid.
     auto unshared = ModuleBuilder {};
     unshared.memory(between(1, 2));
     CHECK_FALSE(errorOf(unshared, threads).has_value());
+}
+
+namespace
+{
+/// The validation of a module that is valid but uses threads, which no engine runs yet: the refusal that
+/// comes only once the module has been typed in full.
+constexpr auto ValidButUnsupported = std::optional { ValidationErrorCode::UnsupportedProposal };
+
+/// The bytes of a memory argument: alignment exponent @p alignment, of memory @p memory (named, with
+/// multi-memory's bit 6, only when not 0), at @p offset.
+std::vector<uint8_t> memArgOf(uint32_t alignment, uint32_t memory = 0, uint64_t offset = 0)
+{
+    constexpr auto MemoryIndexFollows = uint32_t { 0x40 };
+    auto bytes = encodeU32(memory == 0 ? alignment : alignment | MemoryIndexFollows);
+    if (memory != 0)
+        std::ranges::copy(encodeU32(memory), std::back_inserter(bytes));
+    std::ranges::copy(isoline::binary::testing::encodeU64(offset), std::back_inserter(bytes));
+    return bytes;
+}
+
+/// A module of @p memories and one function of @p params to @p results: local.get of each parameter in
+/// turn, then @p opcode with the memory argument @p memArg.
+ModuleBuilder atomicModuleOf(std::vector<MemoryType> const& memories,
+                             isoline::binary::Opcode opcode,
+                             std::vector<isoline::binary::ValueType> params,
+                             std::vector<isoline::binary::ValueType> results,
+                             std::vector<uint8_t> const& memArg)
+{
+    auto body = std::vector<uint8_t> {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, params.size()))
+        body.insert(body.end(), { 0x20, static_cast<uint8_t>(index) });
+    std::ranges::copy(isoline::binary::testing::opcodeBytes(isoline::binary::opcodeInfo(opcode)),
+                      std::back_inserter(body));
+    body.insert(body.end(), memArg.begin(), memArg.end());
+    auto builder =
+        functionOf(FuncType { .params = std::move(params), .results = std::move(results) }, std::move(body));
+    for (auto const& memory: memories)
+        builder.memory(memory);
+    return builder;
+}
+
+/// A shared memory of 1 to 2 pages of @p addressType addresses.
+MemoryType sharedMemoryOf(isoline::binary::AddressType addressType = isoline::binary::AddressType::I32)
+{
+    return MemoryType { .limits = { .min = 1, .max = 2, .addressType = addressType },
+                        .sharing = isoline::binary::Sharing::Shared };
+}
+
+/// An unshared memory of 1 to 2 pages of @p addressType addresses.
+MemoryType unsharedMemoryOf(isoline::binary::AddressType addressType = isoline::binary::AddressType::I32)
+{
+    return MemoryType { .limits = { .min = 1, .max = 2, .addressType = addressType } };
+}
+
+/// The value types of @p kinds.
+std::vector<isoline::binary::ValueType> typesOf(std::span<isoline::binary::ValueKind const> kinds)
+{
+    auto types = std::vector<isoline::binary::ValueType> {};
+    for (auto const kind: kinds)
+        types.push_back(isoline::binary::ValueType { .kind = kind });
+    return types;
+}
+
+/// The module of atomic @p row's instruction on @p memory at alignment @p alignment: an address of the
+/// memory's type and the operands the row pops, then the instruction, whose result the function returns.
+ModuleBuilder atomicRowModuleOf(isoline::binary::OpcodeInfo const& row,
+                                isoline::binary::AtomicMemoryOperands const& operands,
+                                MemoryType const& memory,
+                                uint32_t alignment)
+{
+    auto params = typesOf(std::span { operands.operands }.first(operands.operandCount));
+    params.insert(params.begin(), isoline::binary::addressValueType(memory.limits.addressType));
+    auto results = std::vector<isoline::binary::ValueType> {};
+    if (operands.result)
+        results.push_back(isoline::binary::ValueType { .kind = *operands.result });
+    return atomicModuleOf({ memory }, row.opcode, std::move(params), std::move(results), memArgOf(alignment));
+}
+} // namespace
+
+TEST_CASE("Validator.atomicAlignmentMustBeNatural")
+{
+    // valid.ml's check_memop in Atomic mode: an atomic access, wait or notify declares exactly its natural
+    // alignment. One less and one more are both refused, unlike a plain access, which may declare less.
+    auto rows = 0U;
+    for (auto const& row: isoline::binary::OpcodeTable)
+    {
+        auto const operands = isoline::binary::atomicMemoryOperandsOf(row.opcode);
+        if (!operands)
+            continue;
+        ++rows;
+        INFO(row.text);
+        auto const natural = static_cast<uint32_t>(std::countr_zero(operands->widthBytes));
+        for (auto const& memory: { sharedMemoryOf(), unsharedMemoryOf() })
+        {
+            CHECK(errorOf(atomicRowModuleOf(row, *operands, memory, natural), FeatureSet::all())
+                  == ValidButUnsupported);
+            auto const larger =
+                validated(atomicRowModuleOf(row, *operands, memory, natural + 1), FeatureSet::all());
+            REQUIRE_FALSE(larger.has_value());
+            CHECK(larger.error().code == ValidationErrorCode::AtomicAlignmentMustBeNatural);
+            CHECK(specMessage(larger.error()) == "atomic alignment must be natural");
+            if (natural > 0)
+                CHECK(errorOf(atomicRowModuleOf(row, *operands, memory, natural - 1), FeatureSet::all())
+                      == ValidationErrorCode::AtomicAlignmentMustBeNatural);
+        }
+    }
+    CHECK(rows == 66U); // every threads instruction but the fence
+    // A plain load may declare less than its natural alignment.
+    CHECK_FALSE(
+        errorOf(atomicModuleOf(
+                    { unsharedMemoryOf() }, isoline::binary::Opcode::I32Load, { I32 }, { I32 }, memArgOf(0)),
+                FeatureSet::all())
+            .has_value());
+}
+
+TEST_CASE("Validator.waitTypes")
+{
+    // wait32: [address i32 i64] -> [i32]; wait64: [address i64 i64] -> [i32]; notify: [address i32] ->
+    // [i32]. The expected value is the wait's width, the timeout always an i64, the result an i32.
+    using isoline::binary::Opcode;
+    auto const all = FeatureSet::all();
+    auto const waitOf = [](Opcode opcode,
+                           std::vector<isoline::binary::ValueType> params,
+                           std::vector<isoline::binary::ValueType> results,
+                           uint32_t alignment) {
+        return atomicModuleOf(
+            { sharedMemoryOf() }, opcode, std::move(params), std::move(results), memArgOf(alignment));
+    };
+    CHECK(errorOf(waitOf(Opcode::MemoryAtomicWait32, { I32, I32, I64 }, { I32 }, 2), all)
+          == ValidButUnsupported);
+    CHECK(errorOf(waitOf(Opcode::MemoryAtomicWait32, { I32, I64, I64 }, { I32 }, 2), all)
+          == ValidationErrorCode::TypeMismatch);
+    CHECK(errorOf(waitOf(Opcode::MemoryAtomicWait32, { I32, I32, I32 }, { I32 }, 2), all)
+          == ValidationErrorCode::TypeMismatch);
+    CHECK(errorOf(waitOf(Opcode::MemoryAtomicWait32, { I32, I32, I64 }, { I64 }, 2), all)
+          == ValidationErrorCode::TypeMismatch);
+    CHECK(errorOf(waitOf(Opcode::MemoryAtomicWait64, { I32, I64, I64 }, { I32 }, 3), all)
+          == ValidButUnsupported);
+    CHECK(errorOf(waitOf(Opcode::MemoryAtomicWait64, { I32, I32, I64 }, { I32 }, 3), all)
+          == ValidationErrorCode::TypeMismatch);
+    CHECK(errorOf(waitOf(Opcode::MemoryAtomicWait64, { I32, I64, I64 }, { I64 }, 3), all)
+          == ValidationErrorCode::TypeMismatch);
+    CHECK(errorOf(waitOf(Opcode::MemoryAtomicNotify, { I32, I32 }, { I32 }, 2), all) == ValidButUnsupported);
+    CHECK(errorOf(waitOf(Opcode::MemoryAtomicNotify, { I32, I64 }, { I32 }, 2), all)
+          == ValidationErrorCode::TypeMismatch);
+    CHECK(errorOf(waitOf(Opcode::MemoryAtomicNotify, { I64, I32 }, { I32 }, 2), all)
+          == ValidationErrorCode::TypeMismatch);
+    // Too few operands: the timeout missing.
+    CHECK(errorOf(waitOf(Opcode::MemoryAtomicWait32, { I32, I32 }, { I32 }, 2), all)
+          == ValidationErrorCode::TypeMismatch);
+}
+
+TEST_CASE("Validator.atomicsOnMemory64TakeI64Addresses")
+{
+    // On a memory of i64 addresses every atomic takes an i64 address, and its offset is a u64; on one of
+    // i32 addresses an offset of 2^32 or more is out of range.
+    using isoline::binary::AddressType;
+    using isoline::binary::Opcode;
+    auto const all = FeatureSet::all();
+    for (auto const& memory: { sharedMemoryOf(AddressType::I64), unsharedMemoryOf(AddressType::I64) })
+    {
+        CHECK(errorOf(atomicModuleOf({ memory }, Opcode::I32AtomicLoad, { I64 }, { I32 }, memArgOf(2)), all)
+              == ValidButUnsupported);
+        CHECK(errorOf(atomicModuleOf({ memory }, Opcode::I32AtomicLoad, { I32 }, { I32 }, memArgOf(2)), all)
+              == ValidationErrorCode::TypeMismatch);
+        CHECK(errorOf(atomicModuleOf({ memory },
+                                     Opcode::I64AtomicReadModifyWriteCompareExchange,
+                                     { I64, I64, I64 },
+                                     { I64 },
+                                     memArgOf(3)),
+                      all)
+              == ValidButUnsupported);
+        CHECK(errorOf(atomicModuleOf(
+                          { memory }, Opcode::MemoryAtomicWait64, { I64, I64, I64 }, { I32 }, memArgOf(3)),
+                      all)
+              == ValidButUnsupported);
+        CHECK(errorOf(
+                  atomicModuleOf({ memory }, Opcode::MemoryAtomicNotify, { I32, I32 }, { I32 }, memArgOf(2)),
+                  all)
+              == ValidationErrorCode::TypeMismatch);
+        for (auto const offset: { uint64_t { 1 } << 32U, uint64_t { 1 } << 63U })
+            CHECK(errorOf(atomicModuleOf(
+                              { memory }, Opcode::I32AtomicStore, { I64, I32 }, {}, memArgOf(2, 0, offset)),
+                          all)
+                  == ValidButUnsupported);
+    }
+    auto const narrow = sharedMemoryOf();
+    CHECK(errorOf(atomicModuleOf(
+                      { narrow }, Opcode::I32AtomicStore, { I32, I32 }, {}, memArgOf(2, 0, 0xFFFF'FFFF)),
+                  all)
+          == ValidButUnsupported);
+    CHECK(
+        errorOf(
+            atomicModuleOf(
+                { narrow }, Opcode::I32AtomicStore, { I32, I32 }, {}, memArgOf(2, 0, uint64_t { 1 } << 32U)),
+            all)
+        == ValidationErrorCode::OffsetOutOfRange);
+}
+
+TEST_CASE("Validator.atomicsAllowedOnUnsharedMemory")
+{
+    // An atomic access on an unshared memory is valid (it lowers as a plain one, D3), so it is typed in
+    // full and refused only as unsupported, at the instruction; the module has no shared memory to name.
+    using isoline::binary::Opcode;
+    for (auto const opcode: { Opcode::I32AtomicLoad,
+                              Opcode::I64AtomicStore,
+                              Opcode::I32AtomicReadModifyWrite8AddU,
+                              Opcode::I64AtomicReadModifyWrite32CompareExchangeU,
+                              Opcode::MemoryAtomicNotify,
+                              Opcode::MemoryAtomicWait32 })
+    {
+        auto const& row = isoline::binary::opcodeInfo(opcode);
+        INFO(row.text);
+        auto const operands = isoline::binary::atomicMemoryOperandsOf(opcode);
+        REQUIRE(operands.has_value());
+        auto const natural = static_cast<uint32_t>(std::countr_zero(operands->widthBytes));
+        auto const result =
+            validated(atomicRowModuleOf(row, *operands, unsharedMemoryOf(), natural), FeatureSet::all());
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error().code == ValidationErrorCode::UnsupportedProposal);
+        CHECK(result.error().function == 0U);
+        CHECK(result.error().instruction == 1U + operands->operandCount); // after the local.gets
+    }
+}
+
+TEST_CASE("Validator.multiMemoryAtomicIndex")
+{
+    // An atomic's memory argument names any memory: its address type is that memory's, and an index past
+    // the memories is unknown, naming it.
+    using isoline::binary::AddressType;
+    using isoline::binary::Opcode;
+    auto const all = FeatureSet::all();
+    auto const memories = std::vector { unsharedMemoryOf(), sharedMemoryOf(AddressType::I64) };
+    auto const addOn = [&](uint32_t memory, isoline::binary::ValueType address) {
+        return atomicModuleOf(
+            memories, Opcode::I32AtomicReadModifyWriteAdd, { address, I32 }, { I32 }, memArgOf(2, memory));
+    };
+    CHECK(errorOf(addOn(0, I32), all) == ValidButUnsupported);
+    CHECK(errorOf(addOn(0, I64), all) == ValidationErrorCode::TypeMismatch);
+    CHECK(errorOf(addOn(1, I64), all) == ValidButUnsupported);
+    CHECK(errorOf(addOn(1, I32), all) == ValidationErrorCode::TypeMismatch);
+    auto const unknown = validated(addOn(2, I32), all);
+    REQUIRE_FALSE(unknown.has_value());
+    CHECK(unknown.error().code == ValidationErrorCode::UnknownMemory);
+    CHECK(unknown.error().subject == 2U);
+    // The memory is checked before the alignment, as check_memop does.
+    CHECK(errorOf(atomicModuleOf(memories, Opcode::I32AtomicLoad, { I32 }, { I32 }, memArgOf(0, 2)), all)
+          == ValidationErrorCode::UnknownMemory);
+    // wait64 on memory 1 at an offset past 2^32.
+    CHECK(errorOf(atomicModuleOf(memories,
+                                 Opcode::MemoryAtomicWait64,
+                                 { I64, I64, I64 },
+                                 { I32 },
+                                 memArgOf(3, 1, uint64_t { 1 } << 40U)),
+                  all)
+          == ValidButUnsupported);
+}
+
+TEST_CASE("Validator.unsupportedIsReportedAfterTyping")
+{
+    // UnsupportedProposal means "valid, not yet runnable": an invalid module that uses threads reports
+    // why it is invalid, wherever the invalid part is, before or after the threads parts.
+    using isoline::binary::Opcode;
+    auto const all = FeatureSet::all();
+    // A type error after an atomic in the same function.
+    auto sameFunction =
+        functionOf(FuncType { .params = { I32 }, .results = {} },
+                   { 0x20, 0x00, 0xFE, 0x10, 0x02, 0x00, 0x1A, 0x42, 0x00, 0x20, 0x00, 0x6A, 0x1A });
+    sameFunction.memory(unsharedMemoryOf());
+    CHECK(errorOf(sameFunction, all) == ValidationErrorCode::TypeMismatch);
+    // An atomic in function 0, a type error in function 1.
+    auto laterFunction = ModuleBuilder {};
+    laterFunction.type(FuncType { .params = { I32 }, .results = {} })
+        .function(0, {}, { 0x20, 0x00, 0xFE, 0x10, 0x02, 0x00, 0x1A })
+        .function(0, {}, { 0x42, 0x00, 0x1A, 0x20, 0x00, 0x50, 0x1A })
+        .memory(unsharedMemoryOf());
+    CHECK(errorOf(laterFunction, all) == ValidationErrorCode::TypeMismatch);
+    // A shared memory, and a type error in a body.
+    auto sharedAndMistyped = functionOf(FuncType {}, { 0x42, 0x00, 0x45, 0x1A });
+    sharedAndMistyped.memory(sharedMemoryOf());
+    CHECK(errorOf(sharedAndMistyped, all) == ValidationErrorCode::TypeMismatch);
+    // A shared memory, and an export after it that is invalid.
+    auto sharedAndDuplicate = voidFunctionOf({});
+    sharedAndDuplicate.memory(sharedMemoryOf())
+        .exportEntity("x", ExternKind::Func, 0)
+        .exportEntity("x", ExternKind::Memory, 0);
+    CHECK(errorOf(sharedAndDuplicate, all) == ValidationErrorCode::DuplicateExportName);
+    // An atomic whose alignment is wrong reports that, not the refusal.
+    CHECK(errorOf(atomicModuleOf({ sharedMemoryOf() }, Opcode::I32AtomicLoad, { I32 }, { I32 }, memArgOf(1)),
+                  all)
+          == ValidationErrorCode::AtomicAlignmentMustBeNatural);
+    // The same module, valid, is refused only as unsupported.
+    CHECK(errorOf(atomicModuleOf({ sharedMemoryOf() }, Opcode::I32AtomicLoad, { I32 }, { I32 }, memArgOf(2)),
+                  all)
+          == ValidButUnsupported);
 }
