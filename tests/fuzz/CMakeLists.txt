@@ -162,6 +162,13 @@ add_test(NAME isoline_threads_lanes_test COMMAND isoline_threads_lanes_test)
 set_tests_properties(isoline_threads_lanes_test PROPERTIES
                      LABELS "unit;threading" TIMEOUT ${isolineFuzzTestTimeout}
                      ENVIRONMENT "ISOLINE_THREADS_RUNNER_STANDIN=$<TARGET_FILE:isoline_threads_runner_standin>;${ISOLINE_EMULATED_CHILD_ENVIRONMENT}")
+# Lane T2 against Wasmtime (Differential.threadsT2RaceFreeMatchesWasmtime), where the build has the runner
+# (cmake/IsolineWasmtimeThreadsRunner.cmake); the case skips, naming why, everywhere else.
+if(TARGET wasmtime-threads-runner)
+    add_dependencies(isoline_threads_lanes_test wasmtime-threads-runner)
+    set_property(TEST isoline_threads_lanes_test APPEND PROPERTY ENVIRONMENT
+                 "ISOLINE_WASMTIME_THREADS_RUNNER=$<TARGET_FILE:wasmtime-threads-runner>")
+endif()
 # A smoke run of each threads lane under libFuzzer, as CI's fuzz smoke job runs it: label fuzz-smoke, which
 # no test preset selects; `ctest --test-dir out/clang-fuzz-asan -L fuzz-smoke` runs them. ISOLINE_FUZZ_SMOKE_SECONDS
 # is each run's length.

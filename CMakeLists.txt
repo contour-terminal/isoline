@@ -72,6 +72,11 @@ if(ISOLINE_TESTING)
     isoline_add_public_header_check(isoline_public_headers_cxx23 CONSUMER_CHECK isoline_public_headers_cxx26)
 endif()
 
+# Wasmtime's threads runner, where the build can link it: before tests/ and benchmarks/, which drive it.
+if(ISOLINE_TESTING OR ISOLINE_BENCHMARKS)
+    include(IsolineWasmtimeThreadsRunner)
+endif()
+
 if(ISOLINE_TESTING)
     add_subdirectory(tests)
     # The extension benchmark: its runner, and the tests that keep its call paths in agreement.
