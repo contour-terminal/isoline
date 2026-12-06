@@ -838,6 +838,22 @@ struct DispatchCheck
 /// the chunk is loaded, and the row's address replaced by 0 where it traps.
 [[nodiscard]] machine::VirtualRegister checkDispatch(Writer const& writer, DispatchCheck const& check);
 
+/// One checkFunctionReference's operands.
+struct FunctionReferenceCheck
+{
+    machine::VirtualRegister reference {};                   ///< The Ref's word, null or not.
+    machine::VirtualRegister view {};                        ///< The store's DispatchView.
+    runtime::TrapCode code = runtime::TrapCode::Unreachable; ///< The trap of a null reference.
+    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the address and the pointer are clamped.
+};
+
+/// checkFunctionReference: a null reference's kind byte traps (`test; je trap`), then its row's address
+/// through its chunk. The address is never compared to trap, as the store issued it (P5b Decision D8); under
+/// SpectreGuard::Enabled checkDispatch's selects clamp it all the same: where it is not below the view's
+/// rows, the chunk is loaded for address 0, and the row's address is 0.
+[[nodiscard]] machine::VirtualRegister checkFunctionReference(Writer const& writer,
+                                                              FunctionReferenceCheck const& check);
+
 /// The dispatch row of function address @p address (a valid one) in @p view: its chunk, then the row in it.
 [[nodiscard]] machine::VirtualRegister dispatchRowOf(Writer const& writer,
                                                      machine::VirtualRegister view,
@@ -941,7 +957,8 @@ std::pmr::vector<machine::VirtualRegister> callDirect(Writer const& writer,
                                                       std::span<CallValue const> arguments,
                                                       std::span<intermediate::Type const> results);
 
-/// callIndirect: a call through the dispatch row @p row (checkDispatch's), of function address
+/// callIndirect: a call through the dispatch row @p row (checkDispatch's or checkFunctionReference's), of
+/// function address
 /// @p reference >> 32; then r14 restored.
 std::pmr::vector<machine::VirtualRegister> callIndirect(Writer const& writer,
                                                         CallConventions const& conventions,

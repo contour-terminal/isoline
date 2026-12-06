@@ -453,9 +453,9 @@ TEST_CASE("MemoryTranslation.otherMemoriesReloadPerBlockAndAfterCalls")
 
 TEST_CASE("MemoryTranslation.everyCompiledOpcodeTranslates")
 {
-    // Every instruction of every feature compiledFeatures() holds translates: none reaches a refusal it
-    // should not, or the end of the translator's routes. A row of a compiled feature added without a
-    // sample (testing/OpcodeSamples.hpp) fails, as does one whose route is missing.
+    // Every instruction of every feature moduleFeatures() holds translates: none reaches a refusal it
+    // should not, or the end of the translator's routes. A row of a compiled or staged feature added without
+    // a sample (testing/OpcodeSamples.hpp) fails, as does one whose route is missing.
     auto translatedCount = 0;
     for (auto const& sample: everyCompiledOpcode())
     {
@@ -464,8 +464,9 @@ TEST_CASE("MemoryTranslation.everyCompiledOpcodeTranslates")
         CHECK(translated->function.has_value());
         ++translatedCount;
     }
-    // Every row of a compiled feature: 172 of the MVP, 5 + 8 + 9 + 7 of four proposals.
-    CHECK(translatedCount == 201);
+    // Every row of a compiled feature: 172 of the MVP, 5 + 8 + 9 + 7 of four proposals; and 4 of a staged
+    // one, typed function references.
+    CHECK(translatedCount == 205);
 }
 
 TEST_CASE("MemoryTranslation.wideIndirectCallsRefuseAtThePoolCap", "[.hostile]")
@@ -494,6 +495,7 @@ TEST_CASE("MemoryTranslation.wideIndirectCallsRefuseAtThePoolCap", "[.hostile]")
     auto const error = refusalOf(*refused);
     CHECK(error.code == isoline::compiler::CompileErrorCode::PoolTooLarge);
     CHECK(error.limit == 100'000);
+    CHECK(error.poolCheck == isoline::compiler::PoolCheck::Reservation);
     CHECK(error.requested - error.limit <= Parameters + 1'100);
     auto const taken = translateOf(builder);
     CHECK(instructionsOf(*taken->function, Operation::CallIndirect).size() == Calls);
@@ -509,8 +511,9 @@ TEST_CASE("MemoryTranslation.wideIndirectCallsRefuseAtThePoolCap", "[.hostile]")
     lone.function(0, {}, single);
     lone.table(tableOf(AddressType::I32));
     limits.maxPoolEntries = 1'500;
-    CHECK(refusalOf(*translateOf(lone, Options { .limits = limits })).code
-          == isoline::compiler::CompileErrorCode::PoolTooLarge);
+    auto const loneError = refusalOf(*translateOf(lone, Options { .limits = limits }));
+    CHECK(loneError.code == isoline::compiler::CompileErrorCode::PoolTooLarge);
+    CHECK(loneError.poolCheck == isoline::compiler::PoolCheck::Reservation);
 }
 
 TEST_CASE("MemoryTranslation.lookupsMissOutsideTheirTables")
@@ -561,19 +564,15 @@ TEST_CASE("MemoryTranslation.importedEntitiesComeFirst")
 
 TEST_CASE("MemoryTranslation.tablesOfDeferredTypesAreRefused")
 {
-    // A table of references to a concrete type, met by each instruction that names one, in either of its
-    // table positions: refused, as its elements need more than one word.
-    auto const typed =
-        isoline::binary::ValueType { .kind = isoline::binary::ValueKind::Ref,
-                                     .nullable = isoline::binary::Nullable::Yes,
-                                     .heap = { .kind = isoline::binary::AbstractHeapType::Concrete,
-                                               .typeIndex = 0 } };
+    // A table of exception references, met by each instruction that names one, in either of its table
+    // positions: refused, as exceptions are not compiled. (A table of typed function references is staged
+    // now, P5b Decision D2, and translated; call_indirect cannot name a table of exnref.)
+    auto const exceptionReference = isoline::binary::ExnRef;
     auto const bodies = std::to_array<Bytes>({
         code({ i32Const(0), withIndices(Opcode::TableGet, { 1 }), drop() }),
         code({ withIndices(Opcode::TableSize, { 1 }), drop() }),
-        code({ i32Const(0), i32Const(0), i32Const(0), withIndices(Opcode::TableInit, { 1, 1 }) }),
-        code({ i32Const(0), i32Const(0), i32Const(0), withIndices(Opcode::TableCopy, { 0, 1 }) }),
-        code({ i32Const(0), { 0x11, 0x00, 0x01 } }),
+        code({ i32Const(0), i32Const(0), i32Const(0), withIndices(Opcode::TableInit, { 0, 1 }) }),
+        code({ i32Const(0), i32Const(0), i32Const(0), withIndices(Opcode::TableCopy, { 1, 1 }) }),
     });
     for (auto const& body: bodies)
     {
@@ -581,9 +580,9 @@ TEST_CASE("MemoryTranslation.tablesOfDeferredTypesAreRefused")
         builder.type(FuncType { .params = {}, .results = {} });
         builder.function(0, {}, body);
         builder.table(tableOf(AddressType::I32));
-        builder.table(TableType { .element = typed, .limits = Limits { .min = 1, .max = std::nullopt } });
-        builder.element({ 0x01, 0x00, 0x00 });
-        builder.element({ 0x05, 0x63, 0x00, 0x00 }); // passive, of (ref null 0), empty
+        builder.table(
+            TableType { .element = exceptionReference, .limits = Limits { .min = 1, .max = std::nullopt } });
+        builder.element({ 0x05, 0x69, 0x00 }); // passive, of exnref, empty
         auto const translated = translateOf(builder);
         CHECK(refusalOf(*translated).code == isoline::compiler::CompileErrorCode::UnsupportedFeature);
     }
@@ -593,12 +592,14 @@ TEST_CASE("MemoryTranslation.trapSitesStoreTheCountdown")
 {
     // In a loop the countdown is the header's parameter, not the stored one: a load's checkMemory and a
     // table.get's checkTable each follow a trapCountdown naming it to their trap paths; a call_indirect's
-    // checkTable follows the store its call needs.
+    // checkTable and a call_ref's checkFunctionReference follow the store their call needs.
     auto const firstIn = [](Bytes const& access) {
         auto builder = oneFunction(FuncType { .params = { I32 }, .results = {} },
                                    {},
                                    code({ { 0x03, 0x40 }, access, localGet(0), { 0x0D, 0x00, 0x0B } }));
         builder.type(FuncType { .params = {}, .results = {} });
+        builder.function(1, {}, {});
+        builder.element({ 0x03, 0x00, 0x01, 0x01 });
         builder.memory(memoryOf(AddressType::I32));
         builder.table(tableOf(AddressType::I32));
         return translateOf(builder);
@@ -618,6 +619,8 @@ TEST_CASE("MemoryTranslation.trapSitesStoreTheCountdown")
                Operation::TrapCountdown },
              // call_indirect stores it for its call before its first trap site.
              { code({ localGet(0), { 0x11, 0x01, 0x00 } }), Operation::CheckTable, Operation::StoreContext },
+             // call_ref of ref.func 1 alike, before its null check.
+             { Bytes { 0xD2, 0x01, 0x14, 0x01 }, Operation::CheckFunctionReference, Operation::StoreContext },
          }))
     {
         auto const translated = firstIn(row.access);

@@ -235,6 +235,13 @@ class Evaluator
                          ~(valueOf(operands[2]) << (12U * valueOf(operands[3]))),
                          1);
                 return;
+            case Mnemonic::AndsImmediateX: {
+                // The immediate as the bit mask it encodes; C and V cleared.
+                auto const result = valueOf(operands[1]) & valueOf(operands[2]);
+                write(operands[0], result);
+                _flags = EvaluatedFlags { .isNegative = (result >> 63U) != 0, .isZero = result == 0 };
+            }
+                return;
             case Mnemonic::OrrW:
                 write(operands[0], (valueOf(operands[1]) | valueOf(operands[2])) & 0xFFFF'FFFFU);
                 return;

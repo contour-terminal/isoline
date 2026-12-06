@@ -479,7 +479,7 @@ namespace
     static_assert(
         std::ranges::all_of(binary::OpcodeTable,
                             [](binary::OpcodeInfo const& info) {
-                                return !compiledFeatures().includes(info.required)
+                                return !moduleFeatures().includes(info.required)
                                        || CompileWeightImmediates[std::to_underlying(info.immediate)].weight
                                               != ImmediateWeight::NeedsRow
                                        || std::ranges::any_of(CompileWeightOpcodes,

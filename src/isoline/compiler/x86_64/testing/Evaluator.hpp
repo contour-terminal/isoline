@@ -170,6 +170,10 @@ inline Evaluation evaluate(machine::MachineFunction const& function,
                 sign = ((a - b) >> 63U) != 0;
                 break;
             }
+            case Mnemonic::Movzx32R8: registers[nameOf(operands[0])] = valueOf(operands[1]) & 0xFFU; break;
+            case Mnemonic::Test32RR:
+                setLogical(valueOf(operands[0]) & valueOf(operands[1]) & 0xFFFF'FFFFU);
+                break;
             case Mnemonic::Test64RR: setLogical(valueOf(operands[0]) & valueOf(operands[1])); break;
             case Mnemonic::And64RI: {
                 auto const result = valueOf(operands[0]) & valueOf(operands[1]);

@@ -2,9 +2,9 @@
 #pragma once
 
 // One function per instruction the compiler compiles: a sample body for each OpcodeTable row of a feature
-// compiledFeatures() holds, in a module that gives it what it names (a global, a table, a memory, an element
-// and a data segment, a callee). The translation and optimization suites share them, so that a row added
-// without a sample fails both.
+// moduleFeatures() holds (the compiled features and the staged ones), in a module that gives it what it
+// names (a global, a table, a memory, an element and a data segment, a callee). The translation and
+// optimization suites share them, so that a row added without a sample fails both.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -99,7 +99,7 @@ enum class Placement : uint8_t
     InLoop, ///< In a loop, after a br_if back to it: on a path where a poll changed the countdown.
 };
 
-/// A sample of every instruction of every feature compiledFeatures() holds, in OpcodeTable order. Fails the
+/// A sample of every instruction of every feature moduleFeatures() holds, in OpcodeTable order. Fails the
 /// test when a compiled numeric row has no operation (numericOperationOf()).
 /// @param placement Where the instruction runs.
 inline std::vector<OpcodeSample> everyCompiledOpcode(Placement placement = Placement::Body)
@@ -123,6 +123,7 @@ inline std::vector<OpcodeSample> everyCompiledOpcode(Placement placement = Place
         { Opcode::Return, { 0x0F } },
         { Opcode::Call, code({ i32Const(0), binary::testing::call(1), drop() }) },
         { Opcode::CallIndirect, code({ i32Const(0), i32Const(0), { 0x11, 0x01, 0x00 }, drop() }) },
+        { Opcode::CallRef, code({ i32Const(0), { 0xD2, 0x01, 0x14, 0x01 }, drop() }) },
         { Opcode::Drop, code({ i32Const(0), drop() }) },
         { Opcode::Select, code({ i32Const(1), i32Const(2), i32Const(0), { 0x1B }, drop() }) },
         { Opcode::SelectTyped,
@@ -143,6 +144,12 @@ inline std::vector<OpcodeSample> everyCompiledOpcode(Placement placement = Place
         { Opcode::RefNull, code({ refNullFunc(), drop() }) },
         { Opcode::RefIsNull, code({ refNullFunc(), { 0xD1 }, drop() }) },
         { Opcode::RefFunc, code({ { 0xD2, 0x01 }, drop() }) },
+        { Opcode::RefAsNonNull, code({ { 0xD2, 0x01, 0xD4 }, drop() }) },
+        // block { ref.func 1; br_on_null 0; drop }, and block (result funcref) { ref.func 1; br_on_non_null
+        // 0; ref.null func }, drop.
+        { Opcode::BrOnNull, { 0x02, 0x40, 0xD2, 0x01, 0xD5, 0x00, 0x1A, 0x0B } },
+        { Opcode::BrOnNonNull,
+          code({ { 0x02, 0x70, 0xD2, 0x01, 0xD6, 0x00 }, refNullFunc(), { 0x0B }, drop() }) },
         { Opcode::MemoryInit,
           code({ i32Const(0), i32Const(0), i32Const(0), withIndices(Opcode::MemoryInit, { 0, 0 }) }) },
         { Opcode::DataDrop, withIndices(Opcode::DataDrop, { 0 }) },
@@ -191,7 +198,7 @@ inline std::vector<OpcodeSample> everyCompiledOpcode(Placement placement = Place
     auto result = std::vector<OpcodeSample> {};
     for (auto const& info: binary::OpcodeTable)
     {
-        if (!compiledFeatures().includes(info.required))
+        if (!moduleFeatures().includes(info.required))
             continue;
         INFO(info.text);
         auto body = Bytes {};

@@ -1340,6 +1340,7 @@ namespace
                 case EmitterKind::TableSize:
                 case EmitterKind::CheckDispatch:
                 case EmitterKind::LoadDispatchType:
+                case EmitterKind::CheckFunctionReference:
                 case EmitterKind::TypeId:
                 case EmitterKind::RefNull:
                 case EmitterKind::RefFunc:
@@ -2416,6 +2417,15 @@ namespace
                                            .code = static_cast<runtime::TrapCode>(immediatesOf(index)[0]),
                                            .spectre = _context.config.spectre }));
                 return;
+            case EmitterKind::CheckFunctionReference:
+                define(index,
+                       checkFunctionReference(_writer,
+                                              FunctionReferenceCheck { .reference = registerOf(operands[0]),
+                                                                       .view = dispatchView(),
+                                                                       .code = static_cast<runtime::TrapCode>(
+                                                                           immediatesOf(index)[0]),
+                                                                       .spectre = _context.config.spectre }));
+                return;
             case EmitterKind::LoadDispatchType:
                 define(index,
                        loadField(_writer,
@@ -2475,11 +2485,12 @@ namespace
             case EmitterKind::LoadGlobal:
             case EmitterKind::StoreGlobal: emitGlobal(emitter.kind, index); return;
             case EmitterKind::CallIndirect: {
-                // Its first operand is checkDispatch's row (GuardedUseTable), and the function address is the
-                // reference's that checkDispatch checked, clamped with the row.
+                // Its first operand is checkDispatch's or checkFunctionReference's row (GuardedUseTable), and
+                // the function address is the reference's that the check checked, clamped with the row.
                 auto const check = definitionOf(operands[0]);
                 Require(check.has_value()
-                        && _function.instruction(*check).operation == Operation::CheckDispatch);
+                        && intermediate::rootGuardOf(_function.instruction(*check).operation)
+                               == Operation::CheckDispatch);
                 auto const address = dispatchAddressOf(_writer,
                                                        registerOf(operands[0]),
                                                        registerOf(operandsOf(*check)[0]),

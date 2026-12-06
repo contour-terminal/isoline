@@ -1536,15 +1536,16 @@ TEST_CASE("Verifier.memoryGuardsTakeTheirMemorysBase")
 
 TEST_CASE("Verifier.everyMemoryMotionRowIsPinned")
 {
-    // MemoryMotionTable as it must read, hard-coded: every call (direct, indirect, import, stub) and every
-    // poll may run code that grows or moves a memory; nothing else does, storeContext, trapCountdown and the
-    // frame's charge and release included (they run no code). A wrong row in the shared table fails here,
-    // where the pass and the verifier, which both read it, would agree with it.
+    // MemoryMotionTable as it must read, hard-coded: every call (direct, indirect, by reference, import,
+    // stub) and every poll may run code that grows or moves a memory; nothing else does, storeContext,
+    // trapCountdown and the frame's charge and release included (they run no code). A wrong row in the shared
+    // table fails here, where the pass and the verifier, which both read it, would agree with it.
     using isoline::compiler::intermediate::MemoryMotion;
     using isoline::compiler::intermediate::memoryMotionOf;
     auto const moves =
-        std::set<Operation> { Operation::Call,     Operation::CallIndirect, Operation::CallImport,
-                              Operation::CallStub, Operation::Poll,         Operation::PollStored };
+        std::set<Operation> { Operation::Call,       Operation::CallIndirect, Operation::CallReference,
+                              Operation::CallImport, Operation::CallStub,     Operation::Poll,
+                              Operation::PollStored };
     for (auto const& row: isoline::compiler::intermediate::OperationTable)
     {
         INFO(isoline::compiler::intermediate::nameOf(row.operation));
