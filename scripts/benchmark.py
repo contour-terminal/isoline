@@ -52,6 +52,12 @@ Usage: python3 -I scripts/benchmark.py build [--jobs N] [--pace-scheduler HOST:P
        python3 -I scripts/benchmark.py merge BASE.json RERUN.json... [--json out/benchmark.json]
        python3 -I scripts/benchmark.py report [--json out/benchmark.json] [--doc docs/performance.md]
        python3 -I scripts/benchmark.py gate [--json out/benchmark.json]
+       python3 -I scripts/benchmark.py threads [--rows a,b,...] [--runs 10] [--core N] [--tree out/clang-release] [--dry-run]
+                                               [--json out/benchmark-threads.json]
+
+`threads` runs the threads kernels (THREADS_ROWS, benchmarks/sources/threads) through each column's runner, a
+subprocess speaking the threads protocol (tests/differential/WasmtimeThreadsRunner.hpp); a column without one is
+skipped with its reason (THREADS_COLUMNS).
 """
 
 import argparse
@@ -68,6 +74,7 @@ import shlex
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
@@ -1928,6 +1935,179 @@ def commandBuild(arguments):
     return 0
 
 
+# ---- threads (P21 D13, D14) -----------------------------------------------------------------------------
+
+THREADS_SOURCES = BENCHMARKS / "sources" / "threads"
+# The threads protocol's deadline for one benchmark run (tests/differential/WasmtimeThreadsRunner.hpp): far
+# beyond any kernel, so that only a hang reaches it.
+THREADS_DEADLINE_MS = 600_000
+THREADS_DEFAULT_TREE = ROOT / "out" / "clang-release"
+THREADS_COMPILER = "src/isoline/cli/isoline"
+
+
+@dataclasses.dataclass(frozen=True)
+class ThreadsRow:
+    """One threads kernel (benchmarks/sources/threads/<name>.wat): its agents, its metric (instructions for one
+    agent, P4's methodology; wall-clock for several, the median of the runs, since instruction counts across
+    threads say nothing about latency or contention), and its standing: blocking, or published-only where its
+    time measures the cache-coherence fabric more than the engine."""
+    name: str
+    agents: int
+    metric: str
+    standing: str
+    what: str
+
+
+# The threads rows (D14). Adding a kernel is adding a row and its .wat.
+THREADS_ROWS = (
+    ThreadsRow("atomic-counter", 1, "instructions", "blocking", "an uncontended i32.atomic.rmw.add loop"),
+    ThreadsRow("atomic-cas-loop", 1, "instructions", "blocking", "an increment by compare-and-exchange"),
+    ThreadsRow("atomic-load-acquire-loop", 1, "instructions", "blocking", "atomic loads summed"),
+    ThreadsRow("shared-array-sum", 1, "instructions", "blocking", "plain loads on a shared memory (D4, D9)"),
+    ThreadsRow("shared-memory-copy", 1, "instructions", "blocking", "memory.copy forward on a shared memory (D5)"),
+    ThreadsRow("shared-memory-copy-backward", 1, "instructions", "blocking",
+               "an overlapping memory.copy copied from the end down (D5)"),
+    ThreadsRow("unshared-atomics", 1, "instructions", "blocking", "atomics on an unshared memory, lowered plain (D3)"),
+    ThreadsRow("wait-notify-pingpong", 2, "wall-clock", "blocking", "wait/notify round trips"),
+    ThreadsRow("contended-counter", 4, "wall-clock", "published-only", "four agents on one counter"),
+    ThreadsRow("spinlock-handoff", 4, "wall-clock", "published-only", "a spinlock passed among four agents"),
+    ThreadsRow("spsc-ring", 2, "wall-clock", "blocking", "a single-producer single-consumer ring"),
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class ThreadsColumn:
+    """One engine of the threads table: the tree-relative path of its runner, which speaks the threads protocol
+    and is driven as a subprocess; or, where it has none, why, which the result records instead of a figure."""
+    name: str
+    binary: str
+    skipped: str = ""
+
+
+# The threads columns. A column without a runner is skipped with its reason, never silently.
+THREADS_COLUMNS = (
+    ThreadsColumn("isoline", "", "no Isoline runner speaks the threads protocol yet (P21 Task 14, Step 1)"),
+    ThreadsColumn("wasmtime", "wasmtime-threads-runner"),
+    ThreadsColumn("wamr", "", "no WAMR threads runner: WAMR shares a memory only between instances spawned from one "
+                              "parent with an auxiliary stack (Task 0, D13; benchmarks/sources/threads/PROVENANCE.md)"),
+)
+
+
+def threadsColumnNamed(name):
+    column = next((column for column in THREADS_COLUMNS if column.name == name), None)
+    if column is None:
+        raise Refused(f"no threads column is named {name}")
+    return column
+
+
+def threadsStanding(row):
+    """The row's standing: its own, except that a multi-agent row is published only while the WAMR column, its
+    bar's denominator, has no runner (D13)."""
+    if row.agents > 1 and not threadsColumnNamed("wamr").binary:
+        return "published-only"
+    return row.standing
+
+
+def threadsRunnerOf(column, tree):
+    """The column's runner in @p tree, or why it has none: (path, None) or (None, reason)."""
+    if not column.binary:
+        return None, column.skipped
+    path = pathlib.Path(tree) / column.binary
+    if not path.exists():
+        return None, (f"{path} is not built: it is built only in Release trees without a sanitizer, where the "
+                      "Wasmtime C API is fetched (cmake/IsolineWasmtimeThreadsRunner.cmake)")
+    return path, None
+
+
+def threadsCommand(runner, row, module, seed, out=None, core=None):
+    """The protocol's command line for one run of @p row's @p module; under callgrind (writing @p out) for a row
+    counted by instructions, pinned to @p core where one is given (a wall-clock row's agents need cores of
+    their own, so it is never pinned to one)."""
+    command = [str(runner), str(module), str(row.agents), str(seed), str(THREADS_DEADLINE_MS)]
+    if row.metric == "instructions":
+        counter = INSTRUCTION_COUNTERS["callgrind"]
+        command = [part.format(out=out) for part in counter.command] + command
+        if core is not None:
+            command = [part.format(core=core) for part in PIN_COMMAND] + command
+    return command
+
+
+def threadsTime(output):
+    """The `time <nanoseconds>` line of a runner's answer, in seconds."""
+    for line in output.splitlines():
+        words = line.split()
+        if len(words) == 2 and words[0] == "time":
+            return int(words[1]) / 1e9
+    raise Refused("the threads runner printed no time line")
+
+
+def threadsPlan(rows, columns, tree, core=None):
+    """Every (row, column) of a run: its standing and metric, and the command, or why the column is skipped."""
+    plan = []
+    for row in rows:
+        for column in columns:
+            runner, reason = threadsRunnerOf(column, tree)
+            module = pathlib.Path(tree) / "threads-guests" / f"{row.name}.wasm"
+            plan.append({"row": row.name, "column": column.name, "agents": row.agents, "metric": row.metric,
+                         "standing": threadsStanding(row), "skipped": reason,
+                         "command": None if runner is None else threadsCommand(runner, row, module, 0, "{out}", core)})
+    return plan
+
+
+def compileThreadsGuests(rows, tree, execute):
+    """Compiles each row's .wat with Isoline's own text format into <tree>/threads-guests."""
+    compiler = pathlib.Path(tree) / THREADS_COMPILER
+    if not compiler.exists():
+        raise Refused(f"{compiler} is not built: the threads guests are compiled with Isoline's text format")
+    directory = pathlib.Path(tree) / "threads-guests"
+    directory.mkdir(parents=True, exist_ok=True)
+    for row in rows:
+        execute([str(compiler), "compile", "features", "all", "output", str(directory / f"{row.name}.wasm"),
+                 str(THREADS_SOURCES / f"{row.name}.wat")])
+
+
+def measureThreads(plan, runs, execute, readFile):
+    """Measures every planned cell: the median wall clock of @p runs runs, or one run's instruction count. A
+    skipped cell keeps its reason. @p execute runs a command and returns its standard output; @p readFile reads
+    callgrind's out file."""
+    for cell in plan:
+        if cell["skipped"]:
+            continue
+        if cell["metric"] == "instructions":
+            with tempfile.TemporaryDirectory() as scratch:
+                out = str(pathlib.Path(scratch) / "callgrind.out")
+                execute([part.replace("{out}", out) for part in cell["command"]])
+                cell["value"] = callgrindInstructions(readFile(out))
+        else:
+            cell["value"] = statistics.median(threadsTime(execute(cell["command"])) for _ in range(runs))
+    return plan
+
+
+def commandThreads(arguments):
+    rows = THREADS_ROWS
+    if arguments.rows:
+        wanted = arguments.rows.split(",")
+        unknown = sorted(set(wanted) - {row.name for row in THREADS_ROWS})
+        if unknown:
+            raise Refused(f"no threads row is named {', '.join(unknown)}")
+        rows = tuple(row for row in THREADS_ROWS if row.name in wanted)
+    plan = threadsPlan(rows, THREADS_COLUMNS, arguments.tree, arguments.core)
+    if arguments.dry_run:
+        for cell in plan:
+            what = cell["skipped"] and f"skipped: {cell['skipped']}" or shlex.join(cell["command"])
+            print(f"{cell['row']} | {cell['column']} | {cell['metric']} | {cell['standing']} | {what}")
+        return 0
+
+    def execute(command):
+        return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+
+    compileThreadsGuests(rows, arguments.tree, execute)
+    measured = measureThreads(plan, arguments.runs, execute, lambda path: pathlib.Path(path).read_text())
+    pathlib.Path(arguments.json).parent.mkdir(parents=True, exist_ok=True)
+    pathlib.Path(arguments.json).write_text(json.dumps({"threads": measured}, indent=2) + "\n")
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -2000,10 +2180,18 @@ def main(argv=None):
     gate = commands.add_parser("gate", help="exit non-zero unless every blocking engine bar of a benchmark.json is met")
     gate.add_argument("--json", default=str(DEFAULT_JSON))
 
+    threads = commands.add_parser("threads", help="the threads kernels (D14) through their protocol runners")
+    threads.add_argument("--rows", default="", help="the rows by name (default: every one)")
+    threads.add_argument("--runs", type=int, default=10, help="runs per wall-clock cell, whose median is taken")
+    threads.add_argument("--tree", default=str(THREADS_DEFAULT_TREE), help="the Release tree with the runners")
+    threads.add_argument("--core", type=int, default=None, help="the core callgrind's runs are pinned to")
+    threads.add_argument("--dry-run", action="store_true", help="print every cell's command or skip, run nothing")
+    threads.add_argument("--json", default=str(ROOT / "out" / "benchmark-threads.json"))
+
     arguments = parser.parse_args(argv)
     handlers = {"gate": commandGate, "build": commandBuild, "run": commandRun, "calls": commandCalls,
                 "faults": commandFaults, "instructions": commandInstructions, "merge": commandMerge, "report": commandReport,
-                "combine": commandCombine}
+                "combine": commandCombine, "threads": commandThreads}
     try:
         return handlers[arguments.command](arguments)
     except Refused as refusal:
