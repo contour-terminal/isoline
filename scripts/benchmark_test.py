@@ -1296,6 +1296,69 @@ class BenchmarkTest(unittest.TestCase):
                          {"isoline-reference": [benchmark.INSTRUCTION_ITERATIONS, 0], "isoline-compiled": [sized, 0]})
 
 
+
+class ThreadsGroupTest(unittest.TestCase):
+    """The threads group (D14): its rows, standings, commands and measurement, run as a dry run."""
+
+    def test_every_row_has_its_kernel(self):
+        for row in benchmark.THREADS_ROWS:
+            self.assertTrue((benchmark.THREADS_SOURCES / f"{row.name}.wat").exists(), row.name)
+            self.assertIn(row.metric, ("instructions", "wall-clock"))
+            self.assertEqual(row.metric == "instructions", row.agents == 1, row.name)
+
+    def test_contended_and_multi_agent_rows_are_published_only_without_wamr(self):
+        standings = {row.name: benchmark.threadsStanding(row) for row in benchmark.THREADS_ROWS}
+        self.assertEqual(standings["contended-counter"], "published-only")
+        self.assertEqual(standings["spinlock-handoff"], "published-only")
+        self.assertEqual(standings["wait-notify-pingpong"], "published-only")
+        self.assertEqual(standings["atomic-counter"], "blocking")
+
+    def test_plan_skips_with_a_reason_and_forms_the_protocol(self):
+        with tempfile.TemporaryDirectory() as tree:
+            plan = benchmark.threadsPlan(benchmark.THREADS_ROWS, benchmark.THREADS_COLUMNS, tree)
+            self.assertEqual(len(plan), len(benchmark.THREADS_ROWS) * len(benchmark.THREADS_COLUMNS))
+            for cell in plan:
+                self.assertTrue(cell["skipped"], cell)  # nothing is built in an empty tree
+                self.assertIsNone(cell["command"])
+            (pathlib.Path(tree) / "wasmtime-threads-runner").write_text("")
+            plan = benchmark.threadsPlan(benchmark.THREADS_ROWS, benchmark.THREADS_COLUMNS, tree)
+            cells = {(cell["row"], cell["column"]): cell for cell in plan}
+            ring = cells[("spsc-ring", "wasmtime")]
+            self.assertIsNone(ring["skipped"])
+            self.assertEqual(ring["command"][-3:], ["2", "0", str(benchmark.THREADS_DEADLINE_MS)])
+            counter = cells[("atomic-counter", "wasmtime")]
+            self.assertEqual(counter["command"][0], "valgrind")
+            self.assertTrue(cells[("atomic-counter", "wamr")]["skipped"])
+
+    def test_measurement_takes_the_median_time_and_callgrind_count(self):
+        plan = [
+            {"row": "spsc-ring", "column": "wasmtime", "metric": "wall-clock", "skipped": None,
+             "command": ["runner", "m.wasm", "2", "0", "600000"]},
+            {"row": "atomic-counter", "column": "wasmtime", "metric": "instructions", "skipped": None,
+             "command": ["valgrind", "--callgrind-out-file={out}", "runner"]},
+            {"row": "atomic-counter", "column": "wamr", "metric": "instructions", "skipped": "no runner",
+             "command": None},
+        ]
+        times = iter([3_000, 1_000, 2_000])
+        commands = []
+
+        def execute(command):
+            commands.append(command)
+            return f"agent 0 ok 1 2 3 4 5\nmemory 1 9\ntime {next(times, 0)}\n"
+
+        measured = benchmark.measureThreads(plan, 3, execute, lambda path: "summary: 12345\n")
+        self.assertAlmostEqual(measured[0]["value"], 2e-6)
+        self.assertEqual(measured[1]["value"], 12345)
+        self.assertNotIn("value", measured[2])
+        self.assertNotIn("{out}", " ".join(commands[-1]))
+
+    def test_dry_run_runs_nothing(self):
+        with tempfile.TemporaryDirectory() as tree, contextlib.redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(benchmark.main(["threads", "--dry-run", "--tree", tree, "--rows", "spsc-ring"]), 0)
+        self.assertEqual(len(printed.getvalue().splitlines()), len(benchmark.THREADS_COLUMNS))
+        self.assertIn("skipped", printed.getvalue())
+
+
 def aaOf(first, second):
     """The A/A spread of two medians."""
     return abs(first - second) / ((first + second) / 2)
