@@ -23,6 +23,18 @@ def loadChecker():
 
 
 checker = loadChecker()
+loadRealImporter = checker.loadImporter
+
+
+def loadFixtureImporter():
+    """The importer with an UNRUNNABLE row of the fixture's own, so the pending block stays exercised: the real
+    table is empty since P21 Task 9, when the reference interpreter began to run threads."""
+    importer = loadRealImporter()
+    importer.UNRUNNABLE = (importer.Unrunnable("threads", "P21 Task 9"),)
+    return importer
+
+
+checker.loadImporter = loadFixtureImporter
 
 
 def skipEntry(ordinal, line, reason):
@@ -30,6 +42,7 @@ def skipEntry(ordinal, line, reason):
 
 
 GC_MESSAGE = "rec group usage requires `gc` proposal to be enabled"
+PENDING_REASON = "threads: runs from P21 Task 9: threads must be enabled for shared memories"
 
 FILES = ("wasm3 core/tag 2\n"
          "wasm3 core/native 0\n"
@@ -58,11 +71,22 @@ NO_COMPONENT_BLOCKS = {checker.COMPONENT_EXCLUSIONS: "", checker.COMPONENT_SKIPS
                        checker.COMPONENT_DIVERGENCES: ""}
 
 
-def document(lines, divergenceLines=DIVERGENCE_BLOCK, parityLines=PARITY_BLOCK, components=NO_COMPONENT_BLOCKS):
+# The commands of the imported files that wait for a proposal Isoline does not run yet, counted per file: the
+# skips of those that use a module loaded only, and those modules.
+PENDING_BLOCK = "wasm3 core/native: 2 skipped, 1 loaded only, threads: runs from P21 Task 9\n"
+
+# The files imported in part.
+SELECTION_BLOCK = "wasm3 core/native: lines 3 7 12\n"
+
+
+def document(lines, divergenceLines=DIVERGENCE_BLOCK, parityLines=PARITY_BLOCK, pendingLines=PENDING_BLOCK,
+             selectionLines=SELECTION_BLOCK, components=NO_COMPONENT_BLOCKS):
     def block(name, content):
         return f"{checker.begin(name)}\n```text\n{content}```\n{checker.end(name)}\n"
 
     return (f"# Conformance\n\nIntro.\n\n{block(checker.EXCLUSIONS, lines)}\nMiddle.\n\n"
+            f"{block(checker.PENDING, pendingLines)}\nThen.\n\n"
+            f"{block(checker.SELECTIONS, selectionLines)}\nNext.\n\n"
             f"{block(checker.DIVERGENCES, divergenceLines)}\nAnd.\n\n"
             f"{block(checker.PARITY_DIVERGENCES, parityLines)}\nAfter.\n"
             + "".join(f"\n{block(name, content)}" for name, content in components.items()))
@@ -83,14 +107,18 @@ class CheckTest(unittest.TestCase):
             encoding="utf-8")
         (spec / "wasm3" / "core" / "native").mkdir(parents=True)
         (spec / "wasm3" / "core" / "native" / "native.oracle").write_text(
-            "commands 9\n"
+            "commands 11\n"
             f"5 12 message {'unknown operator nan:1'.encode().hex()}\n"
             "1 3 wasm native.0.wasm\n"
             f"1 3 parity {'0x1b sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef one type, as the reference'.encode().hex()}\n"
             f"4 7 message {'unknown local $x'.encode().hex()}\n"
             f"6 14 skip {f'gc: {GC_MESSAGE} (wast line 14)'.encode().hex()}\n"
-            f"7 15 skip {f'gc: {GC_MESSAGE} (root wast line 14; wast line 15)'.encode().hex()}\n",
+            f"7 15 skip {f'gc: {GC_MESSAGE} (root wast line 14; wast line 15)'.encode().hex()}\n"
+            + f"8 16 unrunnable {f'{PENDING_REASON} (wast line 16)'.encode().hex()}\n"
+            + skipEntry(9, 17, f"{PENDING_REASON} (root wast line 16; wast line 17)")
+            + skipEntry(10, 18, f"{PENDING_REASON} (root wast line 16; wast line 18)"),
             encoding="utf-8")
+        (spec / "selections.txt").write_text("wasm3 core/native 12 3 7\n", encoding="utf-8")
         (self.root / "docs").mkdir()
         self.doc = self.root / "docs" / "conformance.md"
 
@@ -106,6 +134,8 @@ class CheckTest(unittest.TestCase):
     def test_theBlocksListExactlyTheExclusionsAndDivergences(self):
         self.assertEqual(checker.generated(self.root / "tests" / "spec"),
                          {checker.EXCLUSIONS: BLOCK.splitlines(),
+                          checker.PENDING: PENDING_BLOCK.splitlines(),
+                          checker.SELECTIONS: SELECTION_BLOCK.splitlines(),
                           checker.DIVERGENCES: DIVERGENCE_BLOCK.splitlines(),
                           checker.PARITY_DIVERGENCES: PARITY_BLOCK.splitlines(),
                           **{name: [] for name in NO_COMPONENT_BLOCKS}})
@@ -153,6 +183,18 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("+wasm3 core/native:3: 0x1b sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef one type, as the reference", output)
 
+    def test_aDocumentMissingAPendingCountFails(self):
+        self.doc.write_text(document(BLOCK, pendingLines=""), encoding="utf-8")
+        status, output = self.check()
+        self.assertEqual(status, 1)
+        self.assertIn("+wasm3 core/native: 2 skipped, 1 loaded only, threads: runs from P21 Task 9", output)
+
+    def test_aDocumentMissingASelectionFails(self):
+        self.doc.write_text(document(BLOCK, selectionLines=""), encoding="utf-8")
+        status, output = self.check()
+        self.assertEqual(status, 1)
+        self.assertIn("+wasm3 core/native: lines 3 7 12", output)
+
     def test_aNativeSkipWithoutItsLineFails(self):
         oracle = self.root / "tests" / "spec" / "wasm3" / "core" / "native" / "native.oracle"
         oracle.write_text(f"commands 1\n0 1 skip {'gc: x'.encode().hex()}\n", encoding="utf-8")
@@ -166,7 +208,7 @@ class CheckTest(unittest.TestCase):
         self.assertIn("-wasm3 core/gone: GC", output)
 
     def test_updateRewritesOnlyTheBlock(self):
-        self.doc.write_text(document("", "", ""), encoding="utf-8")
+        self.doc.write_text(document("", "", "", "", ""), encoding="utf-8")
         self.assertEqual(self.check("--update")[0], 0)
         self.assertEqual(self.doc.read_text(encoding="utf-8"), document(BLOCK))
         self.assertEqual(self.check()[0], 0)
@@ -177,6 +219,14 @@ class CheckTest(unittest.TestCase):
                 self.doc.write_text(text, encoding="utf-8")
                 with self.assertRaises(SystemExit):
                     self.check()
+
+    def test_aModuleLoadedOnlyForNoPendingProposalFails(self):
+        oracle = self.root / "tests" / "spec" / "wasm3" / "core" / "tag" / "tag.oracle"
+        oracle.write_text(f"commands 1\n0 40 unrunnable {f'gc: {GC_MESSAGE} (wast line 40)'.encode().hex()}\n",
+                          encoding="utf-8")
+        with self.assertRaises(SystemExit) as failure:
+            checker.generated(self.root / "tests" / "spec")
+        self.assertIn("a module loaded only for no pending proposal", str(failure.exception.code))
 
     def test_aSkipThatIsNotTheCutsFails(self):
         # The importer writes no other skip: one that names a module given as text, as the retired .isotest

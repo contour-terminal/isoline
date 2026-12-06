@@ -88,6 +88,22 @@ add_test(NAME spec-native-stages
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/stages" 0 --features wasm3)
 set_tests_properties(spec-native-stages PROPERTIES LABELS unit
                      PASS_REGULAR_EXPRESSION "expected malformed custom failure 'unknown operator', got decode failure 'unknown operator x at 1:18 of its quoted text'.*stages.wast:6: unexpected failure: unknown operator x at 8:22.*passed 1, failed 2, skipped 0")
+# The threads proposal's script commands: a thread runs its commands as an agent of its own, the assert_return
+# that fails in it is reported at its line, and its module is not the script's; a thread sees no module it
+# does not share; the script's current module is untouched by both; a Wait of no thread fails.
+add_test(NAME spec-native-threads
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/threads" 0 --features all)
+set_tests_properties(spec-native-threads PROPERTIES LABELS "unit;threading"
+                     PASS_REGULAR_EXPRESSION "threads.wast:5: 'eight': expected i32:9, got i32:8.*threads.wast:8: no module named Counter.*threads.wast:11: no thread named Nobody.*passed 8, failed 3, skipped 0")
+# Modules loaded only (`unrunnable` entries): one refused as an unsupported proposal passes; one whose
+# oracle binary is another module's fails its parity check; one that validates, and one that is invalid,
+# fail; the command using a module loaded only is a skip. It runs on the compiled engine, which still refuses
+# threads (until P21b): the reference engine and the interpreter run them, so their shared memories validate.
+add_test(NAME spec-native-unrunnable
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/unrunnable" 1 --features all
+                 --engine compiled)
+set_tests_properties(spec-native-unrunnable PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "unrunnable.wast:6: encoding differs from the oracle: 0x.*unrunnable.wast:7: expected a module loaded only to be refused as an unsupported proposal, but it validates.*unrunnable.wast:8: expected a module loaded only to be refused as an unsupported proposal, got validate failure 'shared memory must have maximum'.*passed 1, failed 3, skipped 1")
 # An oracle whose entries sit on the wrong commands fails the script as a harness failure: here the
 # module's binary is moved onto the assert_return after it.
 add_test(NAME spec-native-shifted

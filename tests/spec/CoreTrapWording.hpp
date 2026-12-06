@@ -50,6 +50,12 @@ inline constexpr auto CoreTrapWording = std::to_array<CoreTrapWordingRow>({
     { .code = isoline::api::TrapCode::StepLimitExceeded, .text = "all fuel consumed by WebAssembly" },
     // Isoline's own: an entry into compiled code on a thread whose stack bounds the system does not report.
     { .code = isoline::api::TrapCode::StackBoundsUnavailable, .text = "stack bounds unavailable" },
+    { .code = isoline::api::TrapCode::UnalignedAtomic, .text = "unaligned atomic" },
+    // Wasmtime's AtomicWaitNonSharedMemory.
+    { .code = isoline::api::TrapCode::ExpectedSharedMemory, .text = "atomic wait on non-shared memory" },
+    // Isoline's own: Wasmtime bounds a memory's waiters by nothing, and has no policy that refuses a wait.
+    { .code = isoline::api::TrapCode::WaiterLimitExceeded, .text = "waiter limit exceeded" },
+    { .code = isoline::api::TrapCode::WaitNotAllowed, .text = "wait not allowed" },
 });
 
 static_assert(

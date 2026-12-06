@@ -263,9 +263,10 @@ source.threads.commit = cc535ada1aa21cfaa3cabf3ac73b89acef78a0a0
 # The GC cut: the language Isoline accepts is what the pinned wasm-tools validates with these
 # features, the 3.0 release without GC plus the proposals above. scripts/import-spec-tests.py skips
 # every module it rejects for GC, and the commands that use one, in the files of every source.
-# wasm-tools' wasm3 group includes threads, which Isoline does not run yet, so the cut names -threads
-# until the threads files are imported (P21 Task 5).
-cut.features = wasm3,-gc,-threads,wide-arithmetic,compact-imports,custom-page-sizes
+# wasm-tools' wasm3 group includes threads, and the cut names it explicitly: the threads files are imported
+# (P21 Task 5), and a module that needs threads to run is skipped until the engines run atomics (the
+# importer's UNRUNNABLE rows).
+cut.features = wasm3,-gc,threads,wide-arithmetic,compact-imports,custom-page-sizes
 
 # The component model's suites (D12), imported by `scripts/import-spec-tests.py --suite component` under
 # the rows of tests/component-files.txt: `source.<name>.tests` is the directory of the source's .wast files,
