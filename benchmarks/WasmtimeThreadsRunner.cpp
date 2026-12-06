@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -168,6 +169,7 @@ using MemoryType = std::unique_ptr<wasm_memorytype_t, Deleter<&wasm_memorytype_d
 /// How one agent's call ended.
 enum class AgentEnd : uint8_t
 {
+    NotRun,      ///< No thread called it: the runner's own fault, never an answer.
     Returned,    ///< It returned its digests.
     Trapped,     ///< It trapped: the detail is Wasmtime's message.
     Interrupted, ///< The deadline's epoch tick ended it.
@@ -177,7 +179,7 @@ enum class AgentEnd : uint8_t
 /// One agent's call: how it ended, and what it left.
 struct AgentOutcome
 {
-    AgentEnd end = AgentEnd::Returned;
+    AgentEnd end = AgentEnd::NotRun;
     std::array<uint64_t, AgentResults> results {}; ///< Its digests, where it returned.
     std::string detail;                            ///< The trap's message, or the failure's.
 };
@@ -218,6 +220,7 @@ struct Agent
             wasmtime_trap_code(trap.get(), &code) && code == WASMTIME_TRAP_CODE_INTERRUPT;
         return { .end = isInterrupt ? AgentEnd::Interrupted : AgentEnd::Trapped, .detail = messageOf(trap) };
     }
+    outcome.end = AgentEnd::Returned;
     for (auto const result: std::views::iota(std::size_t { 0 }, AgentResults))
         outcome.results[result] = static_cast<uint64_t>(results[result].of.i64);
     return outcome;
@@ -231,7 +234,9 @@ struct Run
 };
 
 /// Runs every agent on a thread of its own, started in an order the seed rotates, all released at once;
-/// past @p deadline the engine's epoch ticks, which interrupts every one.
+/// past @p deadline the engine's epoch ticks, which interrupts every one. Each agent's store is entered by
+/// its one thread only: a store is not Sync, and two threads in one store corrupt its activation records
+/// (the unwinder then panics on a null entry frame pointer, stackwalk.rs's assert_ne!(trampoline_fp, 0)).
 [[nodiscard]] Run runAgents(wasm_engine_t* engine,
                             std::span<Agent> agents,
                             uint64_t seed,
@@ -245,9 +250,11 @@ struct Run
     auto finished = std::size_t { 0 };
     auto threads = std::vector<std::thread> {};
     threads.reserve(agents.size());
+    // Reduced first: (turn + seed) wraps for a seed near 2^64 and would start one agent twice, another never.
+    auto const rotation = static_cast<std::size_t>(seed % agents.size());
     for (auto const turn: std::views::iota(std::size_t { 0 }, agents.size()))
     {
-        auto const index = (turn + seed) % agents.size();
+        auto const index = (turn + rotation) % agents.size();
         threads.emplace_back([&, index] {
             {
                 auto lock = std::unique_lock { mutex };
@@ -361,9 +368,14 @@ int main(int argc, char** argv)
         std::println(stderr, "wasmtime-threads-runner: past the deadline of {} ms", *deadline);
         return exitWith(ThreadsRunnerExit::Deadline);
     }
-    for (auto const& outcome: run.outcomes)
+    for (auto const index: std::views::iota(std::size_t { 0 }, run.outcomes.size()))
+    {
+        auto const& outcome = run.outcomes[index];
+        if (outcome.end == AgentEnd::NotRun)
+            return fail(std::format("agent {} was never started", index));
         if (outcome.end == AgentEnd::Failed)
             return fail(outcome.detail);
+    }
 
     // The program's own memory, where it defines one and exports it; the imported one otherwise.
     auto* const firstContext = wasmtime_store_context(agents.front().store.get());

@@ -11,6 +11,7 @@
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <set>
@@ -479,6 +480,57 @@ TEST_CASE("Differential.threadsT2RaceFreeMatchesWasmtime", "[threading]")
     auto files = DirectoryModuleFiles { scratch.path() / "modules" };
     auto const client = WasmtimeThreadsRunner { *runner, processes, files };
     requireLaneAgrees(ThreadsLane::T2, 0, 100, ThreadsOracles { .agents = &client });
+}
+
+TEST_CASE("Differential.threadsRunnerStartsEveryAgentOnceUnderAnySeed", "[threading]")
+{
+    // The t2 smoke's finding (P21a Task 14a): the runner rotated its start order by (turn + seed) % agents,
+    // which wraps for a seed near 2^64 — under 2^64 - 1 three agents started as 0, 0, 1, so agent 0's store
+    // ran on two threads at once (Wasmtime's unwinder then panicked, stackwalk.rs:147) and agent 2 never
+    // ran yet answered. Each agent grows the memory and returns its index: every one is started exactly
+    // once, under the seeds that wrap and those that do not, repeated as the smoke did.
+    auto const runner = core::LiveEnvironment {}.get(isoline::differential::WasmtimeThreadsRunnerVariable);
+    if (!runner || runner->empty())
+        SKIP("ISOLINE_WASMTIME_THREADS_RUNNER is not set: wasmtime-threads-runner is built only in Release "
+             "configurations without a sanitizer");
+    constexpr auto Text = std::string_view { R"((module
+  (import "env" "mem" (memory 1 4 shared))
+  (func (export "agent") (param $id i32) (result i64 i64 i64 i64 i64)
+    i32.const 1
+    memory.grow
+    drop
+    local.get $id
+    i64.extend_i32_u
+    i64.const 0
+    i64.const 0
+    i64.const 0
+    i64.const 0))
+)" };
+    constexpr auto Agents = uint32_t { 3 };
+    constexpr auto Repetitions = 100;
+    auto const bytes = compileThreadsText(Text);
+    auto const program = ThreadsProgram { .text = Text, .bytes = bytes, .agents = Agents };
+    auto const scratch = isoline::differential::testing::ScratchDirectory { std::filesystem::current_path()
+                                                                            / "threads-runner-start-order" };
+    auto processes = ProcessRunner { scratch.path() };
+    auto files = DirectoryModuleFiles { scratch.path() / "modules" };
+    auto const client = WasmtimeThreadsRunner { *runner, processes, files };
+    constexpr auto Max = std::numeric_limits<uint64_t>::max();
+    for (auto const seed: { uint64_t { 0 }, uint64_t { 1 }, Max - 2, Max - 1, Max })
+    {
+        for ([[maybe_unused]] auto const repetition: std::views::iota(0, Repetitions))
+        {
+            INFO("seed " << seed << ", repetition " << repetition);
+            auto const answer = client.run(program, seed);
+            REQUIRE(answer.has_value());
+            CHECK(answer->observation.memoryPages == 1 + Agents);
+            for (auto const agent: std::views::iota(uint32_t { 0 }, Agents))
+            {
+                REQUIRE_FALSE(answer->observation.agents[agent].trap.has_value());
+                CHECK(answer->observation.agents[agent].results[0] == agent);
+            }
+        }
+    }
 }
 
 TEST_CASE("Differential.threadsRunnerProtocol", "[threading]")
