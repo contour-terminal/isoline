@@ -61,7 +61,7 @@ using AtomicOperands = std::array<uint64_t, 2>;
 /// Executes the atomic access @p row at the checked effective address @p effective of @p memory: on a shared
 /// memory through the sequentially consistent primitives, on an unshared one plainly, in little-endian bytes.
 /// Operands wrap to the access's width, and what it reads is zero-extended to its value type.
-/// @param row The access.
+/// @param row The access, a row of binary::AtomicAccessTable (checked).
 /// @param memory The memory; @p effective is aligned to the row's width and within its length.
 /// @param effective The effective address.
 /// @param operands Its operands (AtomicOperands).
@@ -74,12 +74,12 @@ using AtomicOperands = std::array<uint64_t, 2>;
 /// The @p bytes.size() bytes of a shared memory at @p address, read in relaxed steps (D5): one access of that
 /// width where it is 1, 2, 4 or 8 bytes, two 8-byte ones for a v128.
 /// @param address The first byte; any alignment.
-/// @param bytes Where the bytes go; 1, 2, 4, 8 or 16 of them.
+/// @param bytes Where the bytes go; 1, 2, 4, 8 or 16 of them (checked).
 void readSharedBytes(std::byte const* address, std::span<std::byte> bytes) noexcept;
 
 /// Writes @p bytes to a shared memory at @p address in relaxed steps, as readSharedBytes() reads them.
 /// @param address The first byte; any alignment.
-/// @param bytes The bytes; 1, 2, 4, 8 or 16 of them.
+/// @param bytes The bytes; 1, 2, 4, 8 or 16 of them (checked).
 void writeSharedBytes(std::byte* address, std::span<std::byte const> bytes) noexcept;
 
 } // namespace isoline::runtime

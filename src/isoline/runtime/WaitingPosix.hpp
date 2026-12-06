@@ -54,6 +54,9 @@ class DescriptorParkWake final: public ParkWakeWaiter
     WakeDescriptors _descriptors;
     uint8_t _signalBytes;
     std::atomic<bool> _latched { false }; ///< A wake wrote since the last arm(): the next wake need not.
+
+    static_assert(std::atomic<bool>::is_always_lock_free,
+                  "signal() exchanges the latch on an interrupt's wake, which must be async-signal-safe");
 };
 
 /// Makes a ParkWake::Pipe waiter: a pipe, both ends non-blocking and close-on-exec.
