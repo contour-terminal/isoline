@@ -2,7 +2,9 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 
+#include <isoline/api/SharedMemory.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -46,6 +48,14 @@ struct RuntimeAccess
         Store const& store) noexcept
     {
         return store._futexWaitEnvironment.get();
+    }
+    /// The runtime memory @p memory is a handle of.
+    /// @param memory The handle.
+    /// @return Its memory; never null.
+    [[nodiscard]] static std::shared_ptr<runtime::SharedLinearMemory> const& linearMemoryOf(
+        SharedMemory const& memory) noexcept
+    {
+        return memory.linearMemory();
     }
 };
 
