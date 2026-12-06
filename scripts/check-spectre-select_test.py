@@ -178,6 +178,30 @@ class SpectreSelectTest(unittest.TestCase):
         self.assertIn("MemoryFill: an access through the memory's base no sign select masks, at "
                       "1b: memset without every address and its count masked", problems)
 
+    def test_an_access_call_proves_its_row_by_its_address_argument(self):
+        call = "  1b:\tcall   20 <x>\n\t\t\t1c: R_X86_64_PLT32\t{}-0x4\n  20:\tjmp    *%rax\n"
+        execute = "_ZN7isoline7runtime19executeAtomicAccessERKNS_6binary15AtomicAccessRowERKNS0_12AtomicMemoryEmRKSt5arrayImLm3EE"
+        wait = "_ZNK7isoline7runtime5Store10atomicWaitERKNS0_18SharedLinearMemoryEmNS0_13ExpectedValueEl"
+        notify = "_ZN7isoline7runtime11WaiterTable6notifyEmj"
+        # The access's effective address (the third argument, rdx), masked, proves the row.
+        self.assertTrue(feeds("  10:\tcmovs  %r11,%rdx\n" + call.format(execute)))
+        # Masked into another argument, it does not: the access reads at the unmasked address.
+        unmasked = "  10:\tcmovs  %r11,%rsi\n" + call.format(execute)
+        code = check.parseInstructions(unmasked)
+        verdict = check.traceAccesses(code, min(code), lambda *arguments: False)
+        self.assertEqual(verdict.unmasked, [f"1b: {execute} at an unmasked address"])
+        self.assertFalse(verdict.proves())
+        # A wait's result is returned in memory: its address is the fourth argument on x86-64 (rcx), past the
+        # result's pointer.
+        self.assertTrue(feeds("  10:\tcmovs  %r11,%rcx\n" + call.format(wait)))
+        self.assertFalse(feeds("  10:\tcmovs  %r11,%rdx\n" + call.format(wait)))
+        # A notify's is the second, past the table (rsi).
+        self.assertTrue(feeds("  10:\tcmovs  %r11,%rsi\n" + call.format(notify)))
+        # On AArch64 the result's pointer is x8: a wait's address is the third argument (x2).
+        self.assertEqual(check.accessCall(wait, check.AArch64), "x2")
+        self.assertEqual(check.accessCall(wait, check.X86), "rcx")
+        self.assertIsNone(check.accessCall("_ZN7isoline7runtime5Store6memoryEm", check.X86))
+
     def test_the_select_of_a_callee_counts(self):
         sections = {check.handlerSection(1): CALLING, CALLEE: SELECTING}
         self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]), [])

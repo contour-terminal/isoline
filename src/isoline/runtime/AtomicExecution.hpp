@@ -12,13 +12,13 @@
 #include <isoline/runtime/AtomicTrapOrder.hpp>
 #include <isoline/runtime/Trap.hpp>
 
-// The reference interpreter's threads instructions and its accesses to a shared memory's bytes, the spec's
+// The threads instructions and the accesses to a shared memory's bytes every engine executes, the spec's
 // semantics executed plainly: an atomic access on a shared memory through the sequentially consistent
 // primitives (runtime/AtomicAccess.hpp), on an unshared one as a plain access of the same width
 // (binary::UnsharedLowering::Plain), since no other agent can observe it; a plain access to a shared memory
 // through the relaxed primitives (D5).
 
-namespace isoline::reference
+namespace isoline::runtime
 {
 
 /// A memory's bytes as a threads instruction sees them at that instruction: where they start, how many
@@ -31,6 +31,14 @@ struct AtomicMemory
     binary::Sharing sharing; ///< Whether other agents reach them.
 };
 
+class MemoryInstance;
+
+/// The bytes of @p memory as a threads instruction sees them at that instruction (AtomicMemory): a shared
+/// memory's length is read sequentially consistently and afresh at every call (D4).
+/// @param memory The memory the instruction accesses.
+/// @return Its bytes now.
+[[nodiscard]] AtomicMemory atomicMemoryOf(MemoryInstance& memory) noexcept;
+
 /// The effective address of a threads instruction of @p width bytes at @p address + @p offset in @p memory,
 /// checked in @p use's AtomicTrapOrderTable order: alignment on the effective address (base plus offset, as
 /// the spec text and Wasmtime check it), sharing where @p use checks it, and bounds.
@@ -40,11 +48,11 @@ struct AtomicMemory
 /// @param offset The memory argument's offset.
 /// @param width The bytes it accesses, a power of two.
 /// @return The effective address, or the trap of the first check that fails.
-[[nodiscard]] std::expected<uint64_t, runtime::Trap> checkAtomicAddress(runtime::AtomicAddressUse use,
-                                                                        AtomicMemory const& memory,
-                                                                        uint64_t address,
-                                                                        uint64_t offset,
-                                                                        uint32_t width) noexcept;
+[[nodiscard]] std::expected<uint64_t, Trap> checkAtomicAddress(AtomicAddressUse use,
+                                                               AtomicMemory const& memory,
+                                                               uint64_t address,
+                                                               uint64_t offset,
+                                                               uint32_t width) noexcept;
 
 /// The operands of an atomic access after its address, bottom first, as raw bits of its value type: none for
 /// a load, the value for a store or a read-modify-write, expected then replacement for a compare-exchange.
@@ -74,4 +82,4 @@ void readSharedBytes(std::byte const* address, std::span<std::byte> bytes) noexc
 /// @param bytes The bytes; 1, 2, 4, 8 or 16 of them.
 void writeSharedBytes(std::byte* address, std::span<std::byte const> bytes) noexcept;
 
-} // namespace isoline::reference
+} // namespace isoline::runtime

@@ -279,8 +279,7 @@ namespace
         { .engine = runtime::ExecutionEngine::Interpreter,
           .name = "interpreter",
           .dispatchRows = runtime::DispatchRows::Omitted,
-          // Threads until P21 Task 12 lowers atomics.
-          .unrunnable = validate::UnrunnableProposals,
+          .unrunnable = FeatureSet::none(),
           // An engine that lowers for its dispatch runs with it too, which this build must have compiled.
           .admits = [](EngineConfig const& config) { return interpreter::isAvailable(config.dispatch); },
           .code = [](validate::ValidatedModule const& module,

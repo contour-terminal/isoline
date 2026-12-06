@@ -23,10 +23,10 @@
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/meta/Check.hpp>
-#include <isoline/reference/Atomics.hpp>
 #include <isoline/reference/Numerics.hpp>
 #include <isoline/reference/Simd.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/AtomicExecution.hpp>
 #include <isoline/runtime/AtomicTrapOrder.hpp>
 #include <isoline/runtime/ConstantExpression.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
@@ -56,7 +56,12 @@ namespace
     using binary::ValueKind;
     using binary::VectorShape;
     using runtime::Abrupt;
+    using runtime::AtomicMemory;
+    using runtime::atomicMemoryOf;
+    using runtime::AtomicOperands;
+    using runtime::checkAtomicAddress;
     using runtime::constantOf;
+    using runtime::executeAtomicAccess;
     using runtime::ExnAddr;
     using runtime::F32;
     using runtime::F64;
@@ -69,6 +74,7 @@ namespace
     using runtime::ModuleInstance;
     using runtime::nullOf;
     using runtime::PollSite;
+    using runtime::readSharedBytes;
     using runtime::Ref;
     using runtime::RefKind;
     using runtime::Store;
@@ -78,6 +84,7 @@ namespace
     using runtime::TrapCode;
     using runtime::V128;
     using runtime::Value;
+    using runtime::writeSharedBytes;
 
     /// The outcome of executing one instruction: nothing, or how execution ends abruptly: the trap,
     /// or the exception no handler of the invocation caught.
@@ -657,20 +664,6 @@ namespace
             return address + offset;
         }
 
-        /// The bytes of @p target as an instruction sees them at that instruction (AtomicMemory): a shared
-        /// memory's length is read sequentially consistently and afresh at every access (D4).
-        [[nodiscard]] static AtomicMemory bytesOf(runtime::MemoryInstance& target) noexcept
-        {
-            if (auto const& shared = target.shared())
-                return AtomicMemory { .base = shared->base(),
-                                      .length = shared->sizeBytes(),
-                                      .sharing = binary::Sharing::Shared };
-            auto const bytes = target.bytes();
-            return AtomicMemory { .base = bytes.data(),
-                                  .length = bytes.size(),
-                                  .sharing = binary::Sharing::Unshared };
-        }
-
         /// Reads the bytes of @p memory at @p effective into @p bytes: in relaxed steps on a shared memory
         /// (readSharedBytes()), plainly on an unshared one.
         static void loadBytes(AtomicMemory const& memory,
@@ -704,7 +697,7 @@ namespace
             auto const raw = row.access == MemoryAccessKind::Store ? rawBits(pop()) : uint64_t { 0 };
             auto& target = memory(instruction.b);
             auto const address = popAddress(target.type.limits.addressType);
-            auto const view = bytesOf(target);
+            auto const view = atomicMemoryOf(target);
             auto const effective = effectiveAddress(address, instruction.c, width, view.length);
             if (!effective)
                 return trap(TrapCode::OutOfBoundsMemoryAccess);
@@ -743,7 +736,7 @@ namespace
                               : std::array<std::byte, 16> {};
             auto& target = memory(instruction.b);
             auto const address = popAddress(target.type.limits.addressType);
-            auto const view = bytesOf(target);
+            auto const view = atomicMemoryOf(target);
             auto const effective = effectiveAddress(address, instruction.c, width, view.length);
             if (!effective)
                 return trap(TrapCode::OutOfBoundsMemoryAccess);
@@ -810,7 +803,7 @@ namespace
         {
             auto& target = memory(instruction.a);
             pushAddress(target.type.limits.addressType,
-                        bytesOf(target).length / binary::pageSize(target.type));
+                        atomicMemoryOf(target).length / binary::pageSize(target.type));
         }
 
         [[nodiscard]] Step memoryFill(Instruction const& instruction)
@@ -821,7 +814,7 @@ namespace
             auto const value = static_cast<std::byte>(popI32());
             auto const destination = popAddress(type);
             auto poll = granulePoll();
-            auto const view = bytesOf(target);
+            auto const view = atomicMemoryOf(target);
             auto filled =
                 view.sharing == binary::Sharing::Shared
                     ? runtime::fillSharedBytes(view.base,
@@ -849,8 +842,8 @@ namespace
             auto const source = popAddress(sourceType);
             auto const destination = popAddress(destinationType);
             auto poll = granulePoll();
-            auto const from = bytesOf(sourceMemory);
-            auto const to = bytesOf(destinationMemory);
+            auto const from = atomicMemoryOf(sourceMemory);
+            auto const to = atomicMemoryOf(destinationMemory);
             auto copied = from.sharing == binary::Sharing::Shared || to.sharing == binary::Sharing::Shared
                               ? runtime::copySharedBytes(from.base,
                                                          from.length,
@@ -883,7 +876,7 @@ namespace
             auto const count = popI32();
             auto const source = popI32();
             auto const destination = popAddress(target.type.limits.addressType);
-            auto const view = bytesOf(target);
+            auto const view = atomicMemoryOf(target);
             auto initialized = view.sharing == binary::Sharing::Shared
                                    ? runtime::copySegmentToShared(segment,
                                                                   source,
@@ -933,7 +926,7 @@ namespace
             auto const address = popAddress(target.type.limits.addressType);
             if (auto const polled = pollWhereEmitted(PollSite::Atomic); !polled)
                 return polled;
-            auto const view = bytesOf(target);
+            auto const view = atomicMemoryOf(target);
             auto const effective = checkAtomicAddress(
                 runtime::AtomicAddressUse::Access, view, address, instruction.c, row.widthBytes);
             if (!effective)
@@ -963,7 +956,7 @@ namespace
             auto& target = memory(instruction.b);
             auto const address = popAddress(target.type.limits.addressType);
             auto const effective = checkAtomicAddress(
-                runtime::AtomicAddressUse::Wait, bytesOf(target), address, instruction.c, width);
+                runtime::AtomicAddressUse::Wait, atomicMemoryOf(target), address, instruction.c, width);
             if (!effective)
                 return std::unexpected { effective.error() };
             if (auto const polled = poll(PollSite::AtomicWait); !polled)
@@ -989,7 +982,7 @@ namespace
             auto const address = popAddress(target.type.limits.addressType);
             if (auto const polled = pollWhereEmitted(PollSite::Atomic); !polled)
                 return polled;
-            auto const view = bytesOf(target);
+            auto const view = atomicMemoryOf(target);
             auto const effective =
                 checkAtomicAddress(runtime::AtomicAddressUse::Notify, view, address, instruction.c, width);
             if (!effective)
