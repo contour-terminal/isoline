@@ -17,7 +17,6 @@ api/Store.cpp | Store::bindForwarder | 1 | calls a function that may throw
 api/Store.cpp | Store::Store | 2 | calls a function that may throw
 binary/Encoder.cpp | writeHeapType | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/Encoder.cpp | writeValueType | 2 | allocates (std::bad_alloc reaches the P17 boundary)
-binary/Encoder.cpp | writeLimits | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/Encoder.cpp | ModuleEncoder::encodeCode | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/Encoder.cpp | ModuleEncoder::writeFunction | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/Encoder.cpp | ModuleEncoder::branchHintsOnly | 1 | allocates (std::bad_alloc reaches the P17 boundary)

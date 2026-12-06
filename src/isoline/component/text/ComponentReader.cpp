@@ -2117,6 +2117,12 @@ namespace
         if (!limited)
             return std::unexpected { limited.error() };
         type.memory = isoline::binary::MemoryType { .limits = *limited };
+        // The threads proposal's `shared` follows the limits, before the page size, as the core text has it.
+        if (isKeyword(body.peek(), "shared"))
+        {
+            body.take();
+            type.memory.sharing = isoline::binary::Sharing::Shared;
+        }
         if (!isListOf(body.peek(), "pagesize"))
             return {};
         auto page = bodyOf(body.take());

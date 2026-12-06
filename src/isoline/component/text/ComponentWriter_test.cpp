@@ -118,6 +118,25 @@ TEST_CASE("ComponentWriter.coreNameSectionThatDoesNotDecode")
     CHECK(compiled(text) == bytes);
 }
 
+TEST_CASE("ComponentWriter.sharedMemoryTypeRoundTrips")
+{
+    // A core module type's shared memory (threads) is read, encoded with the shared flag, and written back as
+    // shared, before its page size: none of the three drops it.
+    auto const bytes = compiled(R"wat((component (core type (module
+        (import "a" "m" (memory 1 2 shared))
+        (import "a" "p" (memory i64 1 4 shared (pagesize 1)))))))wat");
+    auto const text = textOf(bytes);
+    INFO(text);
+    CHECK(text.contains("(memory 1 2 shared)"));
+    CHECK(text.contains("(memory i64 1 4 shared (pagesize 1))"));
+    CHECK(compiled(text) == bytes);
+    // The flag bytes are the core module's: 0x03 (a maximum, shared), 0x0F (also i64 and a page size).
+    auto const flags = std::ranges::search(bytes, std::array { std::byte { 0x02 }, std::byte { 0x03 } });
+    CHECK_FALSE(flags.empty());
+    auto const paged = std::ranges::search(bytes, std::array { std::byte { 0x02 }, std::byte { 0x0F } });
+    CHECK_FALSE(paged.empty());
+}
+
 TEST_CASE("ComponentWriter.layout")
 {
     auto const text = textOf(compiled(R"wat((component
