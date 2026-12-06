@@ -83,7 +83,9 @@ struct StoreLimits
     /// component-model call crossing N core instances through host adapters nests N + 1.
     uint32_t maxNestedInvocations = 100;
 
-    /// The bytes all memories of the store may hold together.
+    /// The bytes all memories of the store may hold together. A shared memory counts its effective maximum,
+    /// charged once: its declared maximum clamped to what is left, less the minimum bytes of the memories its
+    /// instance defines after it (D4), so that an instance whose demand fits never fails on a later memory.
     uint64_t maxMemoryBytes = uint64_t { 1 } << 32;
 
     /// The elements all tables of the store may hold together.

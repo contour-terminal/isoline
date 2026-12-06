@@ -117,6 +117,12 @@ namespace
         return a > std::numeric_limits<uint64_t>::max() / b ? std::numeric_limits<uint64_t>::max() : a * b;
     }
 
+    /// The bytes of @p memory's minimum, saturated at 2^64 - 1.
+    [[nodiscard]] uint64_t minimumBytes(binary::MemoryType const& memory) noexcept
+    {
+        return saturatingMultiply(memory.limits.min, binary::pageSize(memory));
+    }
+
     /// A store's refusal to allocate, as the instantiation error it is.
     [[nodiscard]] InstantiationError instantiationError(AllocationError const& error) noexcept
     {
@@ -280,8 +286,7 @@ namespace
                                            .typeUnits = _newTypeUnits,
                                            .tags = module().tags.size() };
             for (auto const& memory: module().memories)
-                demand.memoryBytes = saturatingAdd(
-                    demand.memoryBytes, saturatingMultiply(memory.limits.min, binary::pageSize(memory)));
+                demand.memoryBytes = saturatingAdd(demand.memoryBytes, minimumBytes(memory));
             for (auto const& table: module().tables)
                 demand.tableElements = saturatingAdd(demand.tableElements, table.type.limits.min);
             return demand;
@@ -398,9 +403,13 @@ namespace
 
         [[nodiscard]] Step allocateMemories(ModuleInstance& pending)
         {
+            // A shared memory's clamp leaves the later memories their minimum bytes, which the demand counted
+            // (checkInstanceDemand()), so that it does not take them in its stead.
+            auto laterBytes = demand().memoryBytes;
             for (auto const& type: module().memories)
             {
-                auto const address = _store.addMemory(type);
+                laterBytes -= std::min(laterBytes, minimumBytes(type));
+                auto const address = _store.addMemory(type, laterBytes);
                 if (!address)
                     return std::unexpected { instantiationError(address.error()) };
                 pending.memories.push_back(*address);

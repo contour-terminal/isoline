@@ -598,7 +598,8 @@ class Store
     ///
     /// A shared type (binary::Sharing::Shared) makes a SharedLinearMemory instead, through
     /// StoreServices::sharedAllocator, reserved for the store's bounds strategy (sharedBoundsStrategyFor())
-    /// at its effective maximum: its declared maximum clamped to what is left of maxMemoryBytes (not to
+    /// at its effective maximum: its declared maximum clamped to what is left of maxMemoryBytes less
+    /// @p reservedBytes (not to
     /// SharedMemoryOptions::maxBytes, an embedder-created memory's cap) and to the reservable address space.
     /// The store charges that effective maximum once, now, and nothing for its grows (D4); a clamp is noted
     /// in growthRecord().sharedMaximum.
@@ -614,7 +615,20 @@ class Store
     ///         StoreServices::guardPageLayout (memoryRequirementsFor()), or its tail and guard together less
     ///         than its MemoryRequest::requiredTailBytes. A shared memory's minimum past
     ///         its clamped maximum is refused as its clamp's grow refusal (MaximumClampTable).
-    [[nodiscard]] std::expected<MemAddr, AllocationError> addMemory(binary::MemoryType type);
+    /// @param reservedBytes The bytes of maxMemoryBytes a shared memory's clamp leaves to the memories its
+    ///        caller adds after it: the minimum bytes of an instance's later memories, so that the
+    ///        instance's checkInstanceDemand() holds; ignored for an unshared memory, which takes only its
+    ///        minimum.
+    [[nodiscard]] std::expected<MemAddr, AllocationError> addMemory(binary::MemoryType type,
+                                                                    uint64_t reservedBytes);
+
+    /// addMemory() leaving no bytes to later memories: one added on its own, as an embedder defines one.
+    /// @param type Its type.
+    /// @return As addMemory(type, 0).
+    [[nodiscard]] std::expected<MemAddr, AllocationError> addMemory(binary::MemoryType type)
+    {
+        return addMemory(type, 0);
+    }
 
     /// Adds a shared memory another store made, as an import of it does (D4): the memory itself, not a
     /// copy, so a grow in either store is seen by both. It charges one memory against
@@ -1122,8 +1136,10 @@ class Store
     /// @return Its address.
     [[nodiscard]] FuncAddr addFunction(FunctionInstance function);
 
-    /// addMemory() of a shared type: a SharedLinearMemory reserved and charged at its effective maximum.
-    [[nodiscard]] std::expected<MemAddr, AllocationError> addSharedMemory(binary::MemoryType const& type);
+    /// addMemory() of a shared type: a SharedLinearMemory reserved and charged at its effective maximum,
+    /// which leaves @p reservedBytes of the budget to the memories added after it.
+    [[nodiscard]] std::expected<MemAddr, AllocationError> addSharedMemory(binary::MemoryType const& type,
+                                                                          uint64_t reservedBytes);
 
     /// What an exception arena slot holds.
     enum class ExceptionSlot : uint8_t
