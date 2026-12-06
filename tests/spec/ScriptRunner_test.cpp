@@ -484,8 +484,11 @@ TEST_CASE("ScriptRunner.importsOnlyMemoriesFromASharedModule", "[threading]")
 
 namespace
 {
-/// Runs @p script with its threads interleaved by the deterministic scheduler, seeded by @p seed.
-Ran runInterleaved(std::string_view script, uint64_t seed)
+/// Runs @p script with its threads interleaved by the deterministic scheduler, seeded by @p seed, each Wait
+/// failing past @p waitDeadline.
+Ran runInterleaved(std::string_view script,
+                   uint64_t seed,
+                   std::chrono::milliseconds waitDeadline = isoline::spectest::DefaultWaitDeadline)
 {
     auto const commands = commandsOf(script);
     auto output = std::ostringstream {};
@@ -493,6 +496,7 @@ Ran runInterleaved(std::string_view script, uint64_t seed)
     auto const runner =
         ScriptRunner { ScriptOptions { .features = FeatureSet::all(),
                                        .engine = {},
+                                       .waitDeadline = waitDeadline,
                                        .schedule = isoline::spectest::ThreadSchedule::Interleaved,
                                        .scheduleSeed = seed },
                        output,
@@ -530,10 +534,12 @@ TEST_CASE("ScriptRunner.interleavedThreadsRunAsOneBatch", "[threading][atomics]"
     }
 }
 
-TEST_CASE("ScriptRunner.interleavedDeadlockFailsTheWait", "[threading][atomics]")
+TEST_CASE("ScriptRunner.interleavedWaitNobodyNotifiesFailsAtTheDeadline", "[threading][atomics]")
 {
-    // A thread waiting where nobody notifies deadlocks its batch: the scheduler interrupts it at once, its
-    // invocation traps, and its Wait fails naming the scheduler's seed, long before any Wait deadline.
+    // A thread waiting where nobody notifies is no deadlock of its batch, as the script's own agent could
+    // still notify: it waits until its Wait's deadline interrupts it, then its invocation traps and its Wait
+    // fails.
+    constexpr auto Deadline = std::chrono::milliseconds { 200 };
     auto const started = std::chrono::steady_clock::now();
     auto const ran =
         runInterleaved("(module $M (memory (export \"m\") 1 1 shared))\n"
@@ -544,14 +550,41 @@ TEST_CASE("ScriptRunner.interleavedDeadlockFailsTheWait", "[threading][atomics]"
                        "      (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const -1))))\n"
                        "  (assert_return (invoke \"run\") (i32.const 0)))\n"
                        "(wait $T)\n",
-                       3);
+                       3,
+                       Deadline);
     INFO(ran.output);
     constexpr auto P = Verdict::Passed;
     constexpr auto F = Verdict::Failed;
     CHECK(ran.verdicts == std::vector { P, P, P, P, F, F });
-    CHECK(ran.output.contains("the interleaving scheduler (seed "));
-    CHECK(ran.output.contains("every agent left was parked with no deadline"));
-    CHECK(std::chrono::steady_clock::now() - started < isoline::spectest::DefaultWaitDeadline);
+    CHECK_FALSE(ran.output.contains("every agent left was parked with no deadline"));
+    CHECK(std::chrono::steady_clock::now() - started >= Deadline);
+}
+
+TEST_CASE("ScriptRunner.interleavedThreadWokenByTheScript", "[threading][atomics]")
+{
+    // The script's own agent runs beside a batch, so it may wake a thread every agent of whose batch is
+    // parked: a thread waiting forever ends woken by the script's notify, under every seed.
+    constexpr auto Script =
+        "(module $M (memory (export \"m\") 1 1 shared))\n"
+        "(thread $T (shared (module $M))\n"
+        "  (register \"m\" $M)\n"
+        "  (module (memory (import \"m\" \"m\") 1 1 shared)\n"
+        "    (func (export \"run\") (result i32)\n"
+        "      (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const -1))))\n"
+        "  (assert_return (invoke \"run\") (i32.const 0)))\n"
+        "(register \"m\" $M)\n"
+        "(module $N (memory (import \"m\" \"m\") 1 1 shared)\n"
+        "  (func (export \"notify\") (result i32)\n"
+        "    (loop (br_if 0 (i32.eqz (memory.atomic.notify (i32.const 0) (i32.const 1)))))\n"
+        "    (i32.const 1)))\n"
+        "(assert_return (invoke $N \"notify\") (i32.const 1))\n"
+        "(wait $T)\n";
+    for (auto const seed: { uint64_t { 0 }, uint64_t { 1 }, uint64_t { 2 } })
+    {
+        auto const ran = runInterleaved(Script, seed);
+        INFO("seed " << seed << ": " << ran.output);
+        CHECK(ran.verdicts == std::vector(ran.verdicts.size(), Verdict::Passed));
+    }
 }
 
 namespace

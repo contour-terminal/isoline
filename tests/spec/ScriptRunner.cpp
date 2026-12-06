@@ -452,9 +452,13 @@ namespace
     /// scheduler serializes their agents, which it runs from a host thread of the batch's own.
     struct ScheduledBatch
     {
-        /// A batch of @p agents agents, scheduled by @p seed.
+        /// A batch of @p agents agents, scheduled by @p seed. The script's own agent, or another batch, may
+        /// wake one of its agents: a batch whose agents are all parked waits for that until a deadline.
         ScheduledBatch(uint64_t seed, uint32_t agents):
-            scheduler { seed, isoline::testing::ScheduleChoice::Seeded, agents }
+            scheduler { seed,
+                        isoline::testing::ScheduleChoice::Seeded,
+                        agents,
+                        isoline::testing::OutsideWakes::Possible }
         {
         }
         ScheduledBatch(ScheduledBatch const&) = delete;
@@ -1917,8 +1921,8 @@ namespace
         std::map<std::string, Target, std::less<>> _named;
         std::map<std::string, CoreInstance, std::less<>> _registered;
         std::map<std::string, Definition, std::less<>> _definitions;
-        std::size_t _end =
-            0; ///< The end of the commands it runs: where a batch of Thread commands ends at last.
+        /// The end of the commands it runs: where a batch of Thread commands ends at last.
+        std::size_t _end = 0;
         /// The threads it started, in order; a thread named again shadows the earlier one for a Wait.
         std::vector<ThreadRun> _threads;
         std::optional<std::size_t> _latestThread; ///< The index in _threads of the latest one.

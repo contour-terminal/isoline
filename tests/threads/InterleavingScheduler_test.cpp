@@ -5,10 +5,12 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <expected>
 #include <optional>
 #include <ranges>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "InterleavingScheduler.hpp"
@@ -32,6 +34,7 @@ using isoline::testing::AgentProgram;
 using isoline::testing::Handover;
 using isoline::testing::InterleavingScheduler;
 using isoline::testing::NoAgent;
+using isoline::testing::OutsideWakes;
 using isoline::testing::ScheduleChoice;
 using isoline::testing::SchedulerError;
 using isoline::testing::ScheduleStep;
@@ -326,4 +329,101 @@ TEST_CASE("Scheduler.throwingProgramIsReported", "[threading]")
     REQUIRE_FALSE(observed.has_value());
     CHECK(observed.error() == SchedulerError::AgentThrew);
     CHECK(scheduler.failure() == std::optional { SchedulerError::AgentThrew });
+}
+
+TEST_CASE("Scheduler.recordsTheStart", "[threading][atomics]")
+{
+    // Every run's trace begins with the start: no agent held the baton, and the first agent holds it.
+    auto const engine = threadsEngine();
+    auto const module = loadText(engine, Guest);
+    auto memory = sharedMemoryOf(engine);
+    auto const imports = importsOf(memory);
+    auto scheduler = InterleavingScheduler { 13, ScheduleChoice::Seeded, 2 };
+    auto const programs =
+        std::vector { callsOf(engine, module, imports, { Call { .name = "add", .args = {} } }),
+                      callsOf(engine, module, imports, { Call { .name = "add", .args = {} } }) };
+    for ([[maybe_unused]] auto const run: std::views::iota(0, 2))
+    {
+        REQUIRE(scheduler.run(programs, RunDeadline).has_value());
+        REQUIRE_FALSE(scheduler.trace().empty());
+        CHECK(scheduler.trace().front()
+              == ScheduleStep { .from = NoAgent,
+                                .cause = Handover::Start,
+                                .site = PollSite::FunctionEntry,
+                                .to = 0,
+                                .virtualNanoseconds = 0 });
+        CHECK(std::ranges::count(scheduler.trace(), Handover::Start, &ScheduleStep::cause) == 1);
+    }
+}
+
+TEST_CASE("Scheduler.outsideNotifyWakesAParkedRun", "[threading][atomics]")
+{
+    // Where something outside the run may wake its agents, every agent left parked forever is no deadlock:
+    // the run waits, and a notify from outside (here the host's, through the shared memory) wakes the agent,
+    // which ends woken.
+    auto const engine = threadsEngine();
+    auto const module = loadText(engine, Guest);
+    auto memory = sharedMemoryOf(engine);
+    auto const imports = importsOf(memory);
+    auto scheduler = InterleavingScheduler { 15, ScheduleChoice::Seeded, 1, OutsideWakes::Possible };
+    auto notifier = std::thread { [&memory] {
+        // The agent's wait is queued once a notify counts it.
+        while (memory.notify(0, 1) != std::expected<uint32_t, isoline::api::MemoryAccessError> { 1 })
+            std::this_thread::sleep_for(std::chrono::milliseconds { 1 });
+    } };
+    auto const observed =
+        scheduler.run(std::vector { callsOf(engine, module, imports, { waitCall(0, -1) }) }, RunDeadline);
+    notifier.join();
+    REQUIRE(observed.has_value());
+    CHECK((*observed)[0].values == std::vector<uint64_t> { 0 });
+    CHECK(std::ranges::count(scheduler.trace(), Handover::Wake, &ScheduleStep::cause) == 1);
+}
+
+TEST_CASE("Scheduler.outsideWakesLetVirtualTimeFollowTheWallClock", "[threading][atomics]")
+{
+    // Where something outside may wake the agents, virtual time must not outrun it: a wait of 20 virtual
+    // milliseconds that nobody notifies times out once 20 ms passed on the wall clock, not at once.
+    auto const engine = threadsEngine();
+    auto const module = loadText(engine, Guest);
+    auto memory = sharedMemoryOf(engine);
+    auto const imports = importsOf(memory);
+    constexpr auto Timeout = std::chrono::milliseconds { 20 };
+    auto scheduler = InterleavingScheduler { 17, ScheduleChoice::Seeded, 1, OutsideWakes::Possible };
+    auto const started = std::chrono::steady_clock::now();
+    auto const observed = scheduler.run(
+        std::vector {
+            callsOf(engine,
+                    module,
+                    imports,
+                    { waitCall(0, std::chrono::duration_cast<std::chrono::nanoseconds>(Timeout).count()) }) },
+        RunDeadline);
+    REQUIRE(observed.has_value());
+    CHECK((*observed)[0].values == std::vector<uint64_t> { 2 });
+    CHECK(std::chrono::steady_clock::now() - started >= Timeout);
+    CHECK(scheduler.clock().now().nanoseconds
+          >= static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Timeout).count()));
+    CHECK(std::ranges::count(scheduler.trace(), Handover::Wake, &ScheduleStep::cause) == 1);
+}
+
+TEST_CASE("Scheduler.outsideWakesEndAtTheDeadline", "[threading][atomics]")
+{
+    // Where something outside may wake the agents but nothing does, the run waits until its deadline, then
+    // interrupts: the deadline, never a deadlock, as an outside interrupt is seen while the run waits.
+    auto const engine = threadsEngine();
+    auto const module = loadText(engine, Guest);
+    auto memory = sharedMemoryOf(engine);
+    auto const imports = importsOf(memory);
+    constexpr auto Deadline = std::chrono::milliseconds { 50 };
+    auto scheduler = InterleavingScheduler { 19, ScheduleChoice::Seeded, 1, OutsideWakes::Possible };
+    auto waited = AgentObservation {};
+    auto const programs = std::vector { AgentProgram { [&](InterleavingScheduler& running) {
+        waited = callsOf(engine, module, imports, { waitCall(0, -1) }).body(running);
+        return waited;
+    } } };
+    auto const started = std::chrono::steady_clock::now();
+    auto const observed = scheduler.run(programs, Deadline);
+    REQUIRE_FALSE(observed.has_value());
+    CHECK(observed.error() == SchedulerError::DeadlineExceeded);
+    CHECK(std::chrono::steady_clock::now() - started >= Deadline);
+    CHECK(waited.values == std::vector { trapped(TrapCode::Interrupted) });
 }
