@@ -53,6 +53,11 @@ if(ISOLINE_TESTING)
                          --module "richards=${CMAKE_CURRENT_SOURCE_DIR}/guests/js-richards.wasm")
         set_tests_properties(isoline_cache_benchmark_smoke PROPERTIES LABELS perf TIMEOUT 300)
     endif()
+    # Isoline's column of the threads benchmarks (benchmark.py threads): the threads lanes' harness on real
+    # threads, behind wasmtime-threads-runner's protocol. Built with the tests, whose harness it is.
+    add_executable(isoline-threads-runner IsolineThreadsRunner.cpp)
+    target_link_libraries(isoline-threads-runner PRIVATE isoline_differential)
+    isoline_apply_target_policy(isoline-threads-runner)
     add_executable(isoline_benchmark_test BenchmarkGuests_test.cpp)
     target_link_libraries(isoline_benchmark_test PRIVATE isoline_benchmarks Catch2::Catch2WithMain)
     # The committed guests and their lock, read from the source tree.

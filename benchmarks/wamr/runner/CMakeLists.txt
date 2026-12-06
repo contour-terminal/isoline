@@ -60,3 +60,10 @@ target_compile_definitions(isoline-benchmark-wamr PRIVATE ISOLINE_WAMR_VARIANT="
 if(MSVC)
     target_compile_definitions(isoline-benchmark-wamr PRIVATE WASM_RUNTIME_API_EXTERN=)
 endif()
+
+# The threads benchmarks' runner (P21 D13), in the variant built with shared memories (wamr-threads).
+if(WAMR_BUILD_SHARED_MEMORY)
+    find_package(Threads REQUIRED)
+    add_executable(isoline-threads-wamr WamrThreadsRunner.cpp)
+    target_link_libraries(isoline-threads-wamr PRIVATE vmlib Threads::Threads)
+endif()
