@@ -207,3 +207,10 @@
 1.09 spec.wasm3.core.memory64.memory_grow64
 1.09 spec.wasm3.core.memory_grow
 1.05 isoline_test.Contract
+# Estimated, not measured: the threads entries (P21), x86-64 ASan's local times on 2026-12-06 scaled by
+# this table's median ratio to asan-test-times.txt (0.24).
+18.26 isoline_test.threading
+5.47 isoline_threads_lanes_test
+3.98 isoline_spectest_test.threading
+1.85 isoline_threads_test.litmus
+1.56 isoline_test.InterpreterThreads
