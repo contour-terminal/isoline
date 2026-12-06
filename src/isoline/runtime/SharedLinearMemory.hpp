@@ -43,14 +43,16 @@ struct SharedBoundsStrategy
 /// The bytes a memory32 index reaches: what a GuardPages reservation covers before its guard.
 inline constexpr auto Memory32IndexBytes = uint64_t { 1 } << 32;
 
-/// The strategy a shared memory is reserved for where it must provide @p requirements (memoryRequirementsFor()
-/// of its store's layout and its type): GuardPages where they ask for a guard or a reach, with the guard that
-/// covers both past the memory32 index range, Explicit otherwise (memory64, custom page sizes and explicit
-/// mode require nothing, spec §7). A GuardPages reservation holds the whole index range, so it meets an
-/// IndexOnly layout's guard as well as an Elided one's reach, whatever the memory's length.
+/// The strategy a shared memory is reserved for where it must provide @p requirements
+/// (memoryRequirementsFor() of its store's layout and its type): GuardPages where they ask for a guard or a
+/// reach, with the guard that covers both past the memory32 index range, Explicit otherwise (memory64, custom
+/// page sizes and explicit mode require nothing, spec §7). A GuardPages reservation holds the whole index
+/// range, so it meets an IndexOnly layout's guard as well as an Elided one's reach, whatever the memory's
+/// length.
 /// @param requirements What the memory must provide.
 /// @return The strategy.
-[[nodiscard]] constexpr SharedBoundsStrategy sharedBoundsStrategyFor(MemoryRequirements const& requirements) noexcept
+[[nodiscard]] constexpr SharedBoundsStrategy sharedBoundsStrategyFor(
+    MemoryRequirements const& requirements) noexcept
 {
     if (requirements.guardBytes == 0 && requirements.reachBytes == 0)
         return SharedBoundsStrategy {};

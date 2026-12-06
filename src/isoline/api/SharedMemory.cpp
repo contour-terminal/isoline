@@ -69,11 +69,12 @@ std::expected<SharedMemory, SharedMemoryError> SharedMemory::create(
         return std::unexpected { SharedMemoryError { checked.error() } };
     // An embedder-created memory is capped by its own options (D4), and reserved for the strategy every
     // store of the engine accesses it with.
-    return runtime::SharedLinearMemory::create(type,
-                                               options.maxBytes,
-                                               runtime::sharedBoundsStrategyFor(engine.memoryRequirements(type)),
-                                               options,
-                                               allocator)
+    return runtime::SharedLinearMemory::create(
+               type,
+               options.maxBytes,
+               runtime::sharedBoundsStrategyFor(engine.memoryRequirements(type)),
+               options,
+               allocator)
         .transform([](std::shared_ptr<runtime::SharedLinearMemory> memory) {
             return SharedMemory { std::move(memory) };
         })

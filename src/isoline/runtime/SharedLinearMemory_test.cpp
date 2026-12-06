@@ -29,8 +29,6 @@ using isoline::binary::AddressType;
 using isoline::binary::MemoryType;
 using isoline::binary::Sharing;
 using isoline::runtime::BoundsCheck;
-using isoline::runtime::SharedBoundsStrategy;
-using isoline::runtime::sharedBoundsStrategyFor;
 using isoline::runtime::HeapMemoryAllocator;
 using isoline::runtime::Limit;
 using isoline::runtime::limitValue;
@@ -39,6 +37,8 @@ using isoline::runtime::Memory32IndexBytes;
 using isoline::runtime::Refusal;
 using isoline::runtime::reservationBytes;
 using isoline::runtime::reservedSharedMemoryAllocator;
+using isoline::runtime::SharedBoundsStrategy;
+using isoline::runtime::sharedBoundsStrategyFor;
 using isoline::runtime::SharedLinearMemory;
 using isoline::runtime::SharedMemoryLimit;
 using isoline::runtime::SharedMemoryLimitTable;
@@ -71,8 +71,11 @@ MemoryType sharedType(uint64_t min, uint64_t max)
 std::shared_ptr<SharedLinearMemory> makeShared(MemoryType const& type,
                                                isoline::runtime::ISharedMemoryAllocator& allocator)
 {
-    auto memory = SharedLinearMemory::create(
-        type, std::numeric_limits<uint64_t>::max(), SharedBoundsStrategy {}, SharedMemoryOptions {}, allocator);
+    auto memory = SharedLinearMemory::create(type,
+                                             std::numeric_limits<uint64_t>::max(),
+                                             SharedBoundsStrategy {},
+                                             SharedMemoryOptions {},
+                                             allocator);
     REQUIRE(memory.has_value());
     return *memory;
 }
@@ -336,13 +339,14 @@ TEST_CASE("SharedLinearMemory.guardModeReservesTheIndexRange")
 
     // Which strategy a store picks: guard pages where its layout asks for a guard or a reach, covering both.
     using isoline::runtime::MemoryRequirements;
-    CHECK(sharedBoundsStrategyFor(MemoryRequirements { .guardBytes = 2 * PageBytes, .reachBytes = 0 }) == guard);
+    CHECK(sharedBoundsStrategyFor(MemoryRequirements { .guardBytes = 2 * PageBytes, .reachBytes = 0 })
+          == guard);
     CHECK(sharedBoundsStrategyFor(MemoryRequirements {}) == SharedBoundsStrategy {});
     CHECK(sharedBoundsStrategyFor(MemoryRequirements { .guardBytes = PageBytes,
                                                        .reachBytes = Memory32IndexBytes + (2 * PageBytes) })
           == guard);
     CHECK(reservationBytes(SharedBoundsStrategy { .check = BoundsCheck::GuardPages,
-                                            .guardBytes = std::numeric_limits<uint64_t>::max() },
+                                                  .guardBytes = std::numeric_limits<uint64_t>::max() },
                            0)
           == std::numeric_limits<uint64_t>::max());
 }

@@ -597,8 +597,8 @@ class Store
     /// unchanged: nothing recorded, nothing charged, the memory freed.
     ///
     /// A shared type (binary::Sharing::Shared) makes a SharedLinearMemory instead, through
-    /// StoreServices::sharedAllocator, reserved for the store's bounds strategy (sharedBoundsStrategyFor()) at its
-    /// effective maximum: its declared maximum clamped to what is left of maxMemoryBytes (not to
+    /// StoreServices::sharedAllocator, reserved for the store's bounds strategy (sharedBoundsStrategyFor())
+    /// at its effective maximum: its declared maximum clamped to what is left of maxMemoryBytes (not to
     /// SharedMemoryOptions::maxBytes, an embedder-created memory's cap) and to the reservable address space.
     /// The store charges that effective maximum once, now, and nothing for its grows (D4); a clamp is noted
     /// in growthRecord().sharedMaximum.
