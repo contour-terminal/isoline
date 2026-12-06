@@ -45,3 +45,11 @@ set(ISOLINE_WAMR_CONTOUR_OPTIONS
 # interpreter the reference interpreter's design resembles (a stack machine over the decoded bytecode).
 include("${CMAKE_CURRENT_LIST_DIR}/ClassicOptions.cmake")
 isoline_wamr_classic_options(ISOLINE_WAMR_CLASSIC_OPTIONS ${ISOLINE_WAMR_CONTOUR_OPTIONS})
+
+# The threads benchmarks' WAMR (P21 D13): Contour's, with shared memories on, the one row it differs by. Its
+# runner is isoline-threads-wamr (runner/WamrThreadsRunner.c); Contour itself ships no shared memory.
+list(TRANSFORM ISOLINE_WAMR_CONTOUR_OPTIONS REPLACE "^WAMR_BUILD_SHARED_MEMORY 0$" "WAMR_BUILD_SHARED_MEMORY 1"
+     OUTPUT_VARIABLE ISOLINE_WAMR_THREADS_OPTIONS)
+if(ISOLINE_WAMR_THREADS_OPTIONS STREQUAL ISOLINE_WAMR_CONTOUR_OPTIONS)
+    message(FATAL_ERROR "wamr-threads: Contour's WAMR options have no \"WAMR_BUILD_SHARED_MEMORY 0\" row to turn on")
+endif()

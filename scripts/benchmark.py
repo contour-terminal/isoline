@@ -76,6 +76,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import typing
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
@@ -1975,22 +1976,57 @@ THREADS_ROWS = (
 )
 
 
+# WAMR shares a memory only between instances of one module spawned from one parent, and only when the module
+# carries an auxiliary stack (Task 0, benchmarks/sources/threads/PROVENANCE.md): its guests define the memory the
+# others import, and the stack pointer global and the two exports WAMR looks for.
+WAMR_THREADS_IMPORT = '(import "env" "mem" (memory 1 4 shared))'
+WAMR_THREADS_MEMORY = '(memory (export "mem") 1 4 shared)'
+WAMR_THREADS_AUX_STACK = ('(global $__stack_pointer (mut i32) (i32.const 65536)) '
+                          '(global $__data_end i32 (i32.const 1024)) (global $__heap_base i32 (i32.const 65536)) '
+                          '(export "__data_end" (global $__data_end)) (export "__heap_base" (global $__heap_base))')
+
+
+def wamrThreadsText(text):
+    """A threads kernel as the WAMR column runs it: its imported memory defined and exported instead, and the
+    auxiliary stack's globals added first (no kernel has globals of its own, whose indices they would move)."""
+    if "(global" in text:
+        raise Refused("a threads kernel with globals of its own cannot take WAMR's auxiliary stack first")
+    head, separator, tail = text.replace(WAMR_THREADS_IMPORT, WAMR_THREADS_MEMORY).partition("(module")
+    if not separator:
+        raise Refused("a threads kernel without a module")
+    return f"{head}(module\n  {WAMR_THREADS_AUX_STACK}{tail}"
+
+
 @dataclasses.dataclass(frozen=True)
 class ThreadsColumn:
     """One engine of the threads table: the tree-relative path of its runner, which speaks the threads protocol
-    and is driven as a subprocess; or, where it has none, why, which the result records instead of a figure."""
+    and is driven as a subprocess; or, where it has none, why, which the result records instead of a figure. A
+    column whose engine needs the kernels in another shape names the rewrite of their text."""
     name: str
     binary: str
     skipped: str = ""
+    built: str = ""
+    rewrite: typing.Optional[typing.Callable[[str], str]] = None
 
 
-# The threads columns. A column without a runner is skipped with its reason, never silently.
+# The threads columns. A column without a runner is skipped with its reason, never silently. The Isoline column
+# is the fast interpreter under the build's best dispatch (isoline-threads-runner's default).
 THREADS_COLUMNS = (
-    ThreadsColumn("isoline", "", "no Isoline runner speaks the threads protocol yet (P21 Task 14, Step 1)"),
-    ThreadsColumn("wasmtime", "wasmtime-threads-runner"),
-    ThreadsColumn("wamr", "", "no WAMR threads runner: WAMR shares a memory only between instances spawned from one "
-                              "parent with an auxiliary stack (Task 0, D13; benchmarks/sources/threads/PROVENANCE.md)"),
+    ThreadsColumn("isoline", "benchmarks/isoline-threads-runner", built="it is built with the tests"),
+    ThreadsColumn("wasmtime", "wasmtime-threads-runner",
+                  built="it is built only in Release trees without a sanitizer, where the Wasmtime C API is fetched "
+                        "(cmake/IsolineWasmtimeThreadsRunner.cmake)"),
+    ThreadsColumn("wamr", "benchmarks/wamr/wamr-threads/isoline-threads-wamr",
+                  built="it is built with ISOLINE_BENCHMARKS=ON (benchmarks/wamr, the wamr-threads variant)",
+                  rewrite=wamrThreadsText),
 )
+
+
+def threadsGuestDirectory(tree, column):
+    """Where @p column's compiled kernels are: threads-guests, or a directory of their own where it rewrites
+    them."""
+    directory = pathlib.Path(tree) / "threads-guests"
+    return directory / column.name if column.rewrite else directory
 
 
 def threadsColumnNamed(name):
@@ -2014,8 +2050,7 @@ def threadsRunnerOf(column, tree):
         return None, column.skipped
     path = pathlib.Path(tree) / column.binary
     if not path.exists():
-        return None, (f"{path} is not built: it is built only in Release trees without a sanitizer, where the "
-                      "Wasmtime C API is fetched (cmake/IsolineWasmtimeThreadsRunner.cmake)")
+        return None, f"{path} is not built: {column.built}"
     return path, None
 
 
@@ -2047,23 +2082,30 @@ def threadsPlan(rows, columns, tree, core=None):
     for row in rows:
         for column in columns:
             runner, reason = threadsRunnerOf(column, tree)
-            module = pathlib.Path(tree) / "threads-guests" / f"{row.name}.wasm"
+            module = threadsGuestDirectory(tree, column) / f"{row.name}.wasm"
             plan.append({"row": row.name, "column": column.name, "agents": row.agents, "metric": row.metric,
                          "standing": threadsStanding(row), "skipped": reason,
                          "command": None if runner is None else threadsCommand(runner, row, module, 0, "{out}", core)})
     return plan
 
 
-def compileThreadsGuests(rows, tree, execute):
-    """Compiles each row's .wat with Isoline's own text format into <tree>/threads-guests."""
+def compileThreadsGuests(rows, columns, tree, execute):
+    """Compiles each row's .wat with Isoline's own text format into <tree>/threads-guests, and into a directory
+    of its own for each column that rewrites the kernels."""
     compiler = pathlib.Path(tree) / THREADS_COMPILER
     if not compiler.exists():
         raise Refused(f"{compiler} is not built: the threads guests are compiled with Isoline's text format")
-    directory = pathlib.Path(tree) / "threads-guests"
-    directory.mkdir(parents=True, exist_ok=True)
-    for row in rows:
-        execute([str(compiler), "compile", "features", "all", "output", str(directory / f"{row.name}.wasm"),
-                 str(THREADS_SOURCES / f"{row.name}.wat")])
+    for column in (None, *(column for column in columns if column.rewrite)):
+        directory = threadsGuestDirectory(tree, column) if column else pathlib.Path(tree) / "threads-guests"
+        directory.mkdir(parents=True, exist_ok=True)
+        for row in rows:
+            source = THREADS_SOURCES / f"{row.name}.wat"
+            if column:
+                rewritten = directory / f"{row.name}.wat"
+                rewritten.write_text(column.rewrite(source.read_text()))
+                source = rewritten
+            execute([str(compiler), "compile", "features", "all", "output", str(directory / f"{row.name}.wasm"),
+                     str(source)])
 
 
 def measureThreads(plan, runs, execute, readFile):
@@ -2101,7 +2143,7 @@ def commandThreads(arguments):
     def execute(command):
         return subprocess.run(command, check=True, capture_output=True, text=True).stdout
 
-    compileThreadsGuests(rows, arguments.tree, execute)
+    compileThreadsGuests(rows, THREADS_COLUMNS, arguments.tree, execute)
     measured = measureThreads(plan, arguments.runs, execute, lambda path: pathlib.Path(path).read_text())
     pathlib.Path(arguments.json).parent.mkdir(parents=True, exist_ok=True)
     pathlib.Path(arguments.json).write_text(json.dumps({"threads": measured}, indent=2) + "\n")
