@@ -17,6 +17,8 @@
 
 include_guard(GLOBAL)
 
+include("${CMAKE_CURRENT_LIST_DIR}/IsolineLinkedTargets.cmake")
+
 # An empty keyword value (no row's minimum, no diagnostic) is an empty string, not an unset variable.
 # CMake before 3.31 has no such policy and unsets it: every comparison below quotes its expansion, so
 # both read the same.
@@ -772,6 +774,7 @@ function(_isoline_apply_target_language_features target)
         set_target_properties(${target} PROPERTIES CXX_STANDARD ${standard} CXX_STANDARD_REQUIRED ON)
     endif()
     target_include_directories(${target} PRIVATE "${ISOLINE_PRIVATE_INCLUDE_DIR}")
+    target_sources(${target} PRIVATE ${ISOLINE_CONTRACTS_SEAM_FILES})
     if(NOT ISOLINE_CONTRACTS_PATH STREQUAL "native")
         return()
     endif()
@@ -876,33 +879,6 @@ function(isoline_apply_language_features target)
     target_compile_features(${target} INTERFACE
         "$<BUILD_INTERFACE:$<$<NOT:$<BOOL:$<TARGET_PROPERTY:ISOLINE_HEADERS_AS_CXX23>>>:cxx_std_${consumerStandard}>>"
         "$<INSTALL_INTERFACE:cxx_std_${consumerStandard}>")
-endfunction()
-
-## @brief Appends to @p outVar the targets @p item names: an item of LINK_LIBRARIES,
-## INTERFACE_LINK_LIBRARIES or INTERFACE_LINK_LIBRARIES_DIRECT. Its generator expressions, nested to any
-## depth, are read as text, conservatively: every word of it that names a target counts, under any
-## condition. Aliases resolve to the target they alias.
-function(_isoline_linked_targets item outVar)
-    set(targets "${${outVar}}")
-    # Every `$<NAME:`, every other `$<`, `>` and `,` separates words; a `:` that ends a condition
-    # (`$<$<CONFIG:Debug>:name>`) is left at the front of the next one, and `::` inside a name is kept.
-    string(REGEX REPLACE "\\$<[A-Za-z_]+:" ";" names "${item}")
-    string(REPLACE "$<" ";" names "${names}")
-    string(REGEX REPLACE "[>,]" ";" names "${names}")
-    foreach(name IN LISTS names)
-        string(REGEX REPLACE "^:" "" name "${name}")
-        if(name STREQUAL "" OR NOT TARGET "${name}")
-            continue()
-        endif()
-        get_target_property(aliased "${name}" ALIASED_TARGET)
-        if(aliased)
-            set(name "${aliased}")
-        endif()
-        if(NOT name IN_LIST targets)
-            list(APPEND targets "${name}")
-        endif()
-    endforeach()
-    set(${outVar} "${targets}" PARENT_SCOPE)
 endfunction()
 
 ## @brief The configure scan (D6 of the plan; docs/language-features.md): refuses any flag that would
@@ -1288,6 +1264,12 @@ if(NOT CMAKE_SCRIPT_MODE_FILE)
     ## The PRIVATE include directory of the generated contracts seam (_isoline_write_check_forwarder()).
     set(ISOLINE_PRIVATE_INCLUDE_DIR "${PROJECT_BINARY_DIR}/private")
     _isoline_write_check_forwarder("${ISOLINE_PRIVATE_INCLUDE_DIR}")
+    ## The seam's headers, which every target compiled through it lists as sources: the forwarder and both
+    ## paths' headers, so that the build identity (cmake/IsolineBuildIdentity.cmake) hashes what the
+    ## engine includes through it, although none of them is in a header set.
+    set(ISOLINE_CONTRACTS_SEAM_FILES "${ISOLINE_PRIVATE_INCLUDE_DIR}/isoline/meta/Check.hpp"
+        "${ISOLINE_LANGUAGE_FEATURES_ROOT}/src/isoline/meta/contracts/Check.hpp"
+        "${ISOLINE_LANGUAGE_FEATURES_ROOT}/src/isoline/meta/fallback/contracts/Check.hpp")
     ## Where a native build writes the proving expansion of isoline/Contracts.hpp, for the reflection
     ## check of the noexcept rule, and its fallback copy, for the export lint
     ## (_isoline_write_declaration_contracts()).

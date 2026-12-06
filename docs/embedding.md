@@ -62,9 +62,14 @@ auto const called = instance->call(*instance->function("run"), args, results);
    (`imports()`, `exports()`) and, by the interpreter, lowered once, or by the compiled engine compiled and
    sealed once (`code()`), never linked. Every store that instantiates it runs that one code. A module
    loads whatever it imports. It carries the engine's `EngineIdentity` (engine, mode, features, the
-   dispatch of an interpreter's code, and a compiled engine's CPU features, Spectre guard and compile
-   limits), and only a store of an engine of the same identity instantiates it (`EngineMismatch`
-   otherwise): two reference engines that differ only in `EngineConfig::dispatch` share their modules.
+   dispatch of an interpreter's code, and a compiled engine's target (architecture, ABI and CPU features),
+   Spectre guard, compile limits and guard-page layout), and only a store of an engine of the same identity
+   instantiates it (`EngineMismatch` otherwise): two reference engines that differ only in
+   `EngineConfig::dispatch` share their modules. `identityOf()` (`isoline/api/IdentityOf.hpp`) is the one
+   computation of it, which `EngineConfig::identity()` calls too: an embedder that never constructs an engine
+   links `isoline::identity`, a standard-library-only library, and computes the same identity from its own
+   settings, `hostTarget()` (the host's architecture and ABI, with the CPU features of its
+   `HostCpuFeatureProbe`) and `runtime::layoutOf(hostLayoutRow(), ...)`, sized by its `HostPageSizeProbe`.
 3. **`Store`** is where instances live, with their memories, tables, globals, tags and host functions,
    under one `StoreLimits`: its engine's, or its own (`StoreOptions`, under *Limits*). Every limit caps
    the whole store, all its instances together.
@@ -907,6 +912,76 @@ resources)` checks that an `Own<R>` or `Borrow<R>` of an `R` bound in `resources
 resource type; a resource the guest defines, which no `HostResourceType` stands for, matches by kind. `HostResourceTable<T>` keeps the host's objects behind their reps: a rep carries its slot
 and the slot's generation, so an erased object's rep finds nothing however the slot is reused, and a slot
 whose generations run out is retired; a full table is a `Handles` trap.
+
+## Precompiled code and the cache
+
+The compiled engine can hand its code out and take it back, so that a module is compiled once. The contract
+of the object, the key and the threat model is [cache.md](cache.md); this is the API's side. Everything here
+is in `isoline::api` and `isoline::cache` (`#include <isoline/api/Engine.hpp>`,
+`#include <isoline/cache/Cache.hpp>`).
+
+```cpp
+// The key holder: look up, or compile and store.
+auto const identity = engine.identity();                      // or api::identityOf(inputs), below
+auto const source = cache::CoreModuleSource { .moduleHash = cache::hashModule(bytes) };
+auto found = co_await cache.lookup(cache.keyFor(source, identity));   // VerifiedObject or Miss
+if (auto const* const hit = std::get_if<cache::VerifiedObject>(&found))
+    if (auto module = engine.loadPrecompiled(*hit, {}); module)
+        co_return std::move(*module);                         // no compile
+auto payload = engine.precompile(bytes);                      // code only: std::expected<vector<byte>, LoadError>
+auto contents = cache::ObjectContents { .source = source, .identity = identity,
+                                        .moduleBytes = bytes, .payload = std::move(*payload) };
+auto sealed = cache.seal(std::move(contents));                // the key holder's key, identity and module bytes
+auto module = engine.loadPrecompiled(sealed, {});             // load first: a refused object is never stored
+if (module)
+    co_await cache.store(std::move(sealed));                  // atomic; a failure is a value, not an exception
+```
+
+Load first and store only an object the engine accepted: a refused object would otherwise be stored, refused
+and rewritten by every later run. A loaded `Module` owns its decoded copy, so `store(VerifiedObject&&)` can
+take the object's buffer without copying it.
+
+- **`Engine::precompile(bytes)`** compiles as `load()` does, for the engine's identity, and returns the
+  *payload*: the code and what describes it, nothing sealed and nothing run. Only the compiled engine has
+  one (`PrecompiledRefused{NotCompiledEngine}` otherwise). The payload is not an object: it says nothing
+  about who made it, so the key holder builds the object itself from its own key, module bytes and identity.
+- **`Engine::loadPrecompiled(object, CallerModuleBytes)`** takes the code of an object back, re-checking
+  every assumption it rests on ([cache.md](cache.md#what-a-load-re-checks)), in a fixed order, and fails with
+  a `LoadError`: a `PrecompiledRefused` naming which assumption failed (`NotCompiledEngine`, `WrongBuild`,
+  `IdentityMismatch`, `UnexpectedModuleBytes`, `PayloadMalformed`, `ModuleBytesMismatch`, `StructureInvalid`,
+  and last `FaultHandlerMissing`), or what `load()` fails with too (`EngineUnavailable`, `ModuleTooLarge`, a
+  validation error, `CompileRefused`). It does not check the object's format version: `verifyObject()` and
+  `acceptFromTrustedChannel()` do, before an object exists. There are two overloads, one per way an object reaches the engine: a
+  `cache::VerifiedObject`, which only `verifyObject()` and `sealObject()` make (the key holder's), and a
+  `cache::TrustedChannelObject`, which only `cache::acceptFromTrustedChannel()` makes, for a process that
+  received the bytes over the embedder's own verified channel and holds no key. There is no overload for
+  bytes read from a file: verification comes first, by construction. The seams that turn a payload into
+  sealed code pages (`sealedCodeOf`, `precompiledCodeOf`) are internal (`api/detail/PrecompiledCode.hpp`)
+  and not exported by module `isoline`.
+- **`CallerModuleBytes`** is the core module's bytes for an object of a component's *embedded* core module
+  (the component loader has them); empty (`{}`) for the object of a core module, which carries its own.
+  Bytes given for an object that carries its own are refused (`UnexpectedModuleBytes`); bytes whose hash is
+  not the payload's are `ModuleBytesMismatch`.
+- **`identityOf(IdentityInputs)`** is the one function that builds an `EngineIdentity`; `EngineConfig::identity()`
+  calls it. A process that holds the key but no compiler builds `IdentityInputs` from its own settings:
+  `target = hostTarget(features)` with the features of its own `HostCpuFeatureProbe`, and
+  `guardLayout = runtime::layoutOf(hostLayoutRow(), maxMemoryBytes, pageSize)` with its own
+  `HostPageSizeProbe`. `hostTarget()` and `hostLayoutRow()` live in `isoline_identity` (engine-free) and are
+  what the engine itself uses, so the two sides cannot disagree about the host. The proposals may be the
+  ones requested: `identityOf()` narrows a compiled engine's to what its compiler compiles (`compiledPart()`),
+  as `chooseEngine()` narrows the engine's own. It gets the identity the engine in another process will
+  compute. Nothing the compiler reports enters the key (rule 2).
+  `api::checkIdentityRunnableHere(identity, HostFacts)` answers, as values and before any engine exists,
+  whether an engine of an identity that arrived from outside (an `.isoline` file) can run on this host.
+- **`isoline::cache`** is engine-free: `Cache` over an `ICacheStorage` (`DirectoryCacheStorage` for a
+  directory, `InMemoryCacheStorage` for tests), a `MacKey`, an injected wall clock and a `CacheConfig`; all of
+  it complete at construction. File access goes through `core::fs` descriptors, time through
+  `core::platform::IWallClock`, randomness through `core::IRandom`. `lookup()`, `store()` and the storage
+  calls are coroutines (`core::async::Task`); Isoline's libraries create no threads, the embedder's executors
+  run them. A lookup that finds nothing usable is a `Miss` with a `MissReason`, never an error.
+- **A split embedder** (key holder and guest runner in different processes) must follow
+  [the hand-off contract](cache.md#engine-free-and-the-hand-off-contract): verify a private buffer, send that
+  buffer by copy or sealed memfd, never a path or a descriptor.
 
 ## Components
 

@@ -12,17 +12,28 @@
 #include <span>
 #include <stdexcept>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 
 #include <isoline/HostTarget.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
+#include <isoline/api/IdentityOf.hpp>
+#include <isoline/api/RunnableHere.hpp>
+#include <isoline/api/detail/PrecompiledCode.hpp>
+#include <isoline/cache/BuildIdentity.hpp>
+#include <isoline/cache/CacheKey.hpp>
+#include <isoline/cache/Envelope.hpp>
+#include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/AlternateSignalStack.hpp>
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/PlatformCodeMemory.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/object/Payload.hpp>
+#include <isoline/object/Structure.hpp>
 #include <isoline/platform/AlternateStack.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
@@ -34,19 +45,57 @@
 namespace isoline::api
 {
 
+// Every IdentityInputs field is one EngineConfig::identity() sets, from the EngineConfig member of its
+// type: the arity check refuses a field added to IdentityInputs until a row below names it, and the
+// identity sets it.
+static_assert(
+    [] {
+        [[maybe_unused]] auto const [engine,
+                                     mode,
+                                     features,
+                                     spectre,
+                                     compileLimits,
+                                     target,
+                                     guardLayout,
+                                     dispatch] = IdentityInputs {};
+        return true;
+    }(),
+    "IdentityInputs has exactly the fields EngineConfig::identity() sets");
+static_assert(std::is_same_v<decltype(IdentityInputs::engine), decltype(EngineConfig::engine)>);
+static_assert(std::is_same_v<decltype(IdentityInputs::mode), decltype(EngineConfig::mode)>);
+static_assert(std::is_same_v<decltype(IdentityInputs::features), decltype(EngineConfig::features)>);
+static_assert(std::is_same_v<decltype(IdentityInputs::spectre), decltype(EngineConfig::spectre)>);
+static_assert(std::is_same_v<decltype(IdentityInputs::compileLimits), decltype(EngineConfig::compile)>);
+static_assert(std::is_same_v<decltype(IdentityInputs::target), compiler::machine::TargetDescription>,
+              "the host's architecture and ABI, and EngineConfig::cpuFeatures");
+static_assert(std::is_same_v<decltype(IdentityInputs::guardLayout),
+                             decltype(engines::guardPageLayoutOf(std::declval<EngineConfig const&>()))>);
+static_assert(std::is_same_v<decltype(IdentityInputs::dispatch), decltype(EngineConfig::dispatch)>);
+
+IdentityInputs EngineConfig::identityInputs() const noexcept
+{
+    // The engine's own inputs, as an embedder computes them without it: the host's architecture and ABI, the
+    // CPU features named (none is the empty set: such an engine loads nothing), and the layout named.
+    return IdentityInputs {
+        .engine = engine,
+        .mode = mode,
+        .features = features,
+        .spectre = spectre,
+        .compileLimits = compile,
+        .target = hostTarget(cpuFeatures.value_or(compiler::machine::CpuFeatures {})),
+        .guardLayout = engines::guardPageLayoutOf(*this),
+        .dispatch = dispatch,
+    };
+}
+
 EngineIdentity EngineConfig::identity() const noexcept
 {
-    auto const* const row = engines::rowOf(engine);
-    auto const lowered = row != nullptr && row->dispatch == engines::DispatchUse::Lowered;
-    auto const compiled = row != nullptr && row->compile == engines::CompileUse::Compiled;
-    return EngineIdentity { .engine = engine,
-                            .mode = mode,
-                            .features = features,
-                            .dispatch = lowered ? std::optional { dispatch } : std::nullopt,
-                            .cpuFeatures = compiled ? cpuFeatures : std::nullopt,
-                            .spectre = compiled ? std::optional { spectre } : std::nullopt,
-                            .compileLimits = compiled ? std::optional { compile } : std::nullopt,
-                            .guardPageLayout = compiled ? engines::guardPageLayoutOf(*this) : std::nullopt };
+    return identityOf(identityInputs());
+}
+
+std::expected<void, LoadError> checkCompiledHere(EngineConfig const& config) noexcept
+{
+    return engines::checkCompiledHere(config);
 }
 
 ExecutionEngineChoice bestExecutionEngine() noexcept
@@ -152,6 +201,7 @@ namespace
 
 Engine::Engine(EngineConfig config) noexcept:
     _config { std::move(config) },
+    _identity { _config.identity() },
     _virtualMemory { _config.virtualMemory != nullptr ? _config.virtualMemory
                                                       : std::make_shared<platform::SystemVirtualMemory>() },
     _alternateStack { _config.alternateStack != nullptr ? _config.alternateStack
@@ -193,41 +243,156 @@ std::expected<Module, LoadError> Engine::load(std::span<std::byte const> bytes) 
     return load(bytes, cancellation);
 }
 
+namespace
+{
+    /// A refusal of precompiled code for @p reason.
+    [[nodiscard]] std::unexpected<LoadError> refusedFor(
+        PrecompiledRefusal reason, std::optional<object::PayloadError> payload = std::nullopt)
+    {
+        return std::unexpected { LoadError { PrecompiledRefused { .reason = reason, .payload = payload } } };
+    }
+
+    /// Runs @p load at the API boundary: the host running out of memory is a refusal, never an exception in
+    /// the embedder's lap.
+    template <typename Load>
+    [[nodiscard]] auto atTheBoundary(Load const& load) noexcept -> decltype(load())
+    {
+        try
+        {
+            return load();
+        }
+        catch (std::bad_alloc const&)
+        {
+            return std::unexpected { LoadError { HostMemoryExhausted {} } };
+        }
+        catch (std::length_error const&)
+        {
+            // A container asked for more than its max_size(): a memory refusal, as std::bad_alloc is.
+            return std::unexpected { LoadError { HostMemoryExhausted {} } };
+        }
+    }
+
+    /// Nothing while a module of @p bytes is within @p limits' maxModuleBytes; ModuleTooLarge otherwise.
+    [[nodiscard]] std::expected<void, LoadError> checkModuleSize(uint64_t bytes, LoadLimits const& limits)
+    {
+        if (bytes <= limits.maxModuleBytes)
+            return {};
+        return std::unexpected { LoadError {
+            ModuleTooLarge { .bytes = bytes, .limit = limits.maxModuleBytes } } };
+    }
+} // namespace
+
+std::expected<std::shared_ptr<validate::ValidatedModule const>, LoadError> Engine::validated(
+    std::span<std::byte const> bytes) const
+{
+    if (auto const fits = checkModuleSize(bytes.size(), _config.load); !fits)
+        return std::unexpected { fits.error() };
+    return validate::ValidatedModule::load(bytes, _config.features, _config.load.decode)
+        .transform_error([](validate::ModuleError error) {
+            return std::visit([](auto alternative) { return LoadError { std::move(alternative) }; },
+                              std::move(error));
+        });
+}
+
 std::expected<Module, LoadError> Engine::load(std::span<std::byte const> bytes,
                                               LoadCancellation const& cancellation) const noexcept
 {
-    if (bytes.size() > _config.load.maxModuleBytes)
-        return std::unexpected { LoadError {
-            ModuleTooLarge { .bytes = bytes.size(), .limit = _config.load.maxModuleBytes } } };
+    return atTheBoundary([&] {
+        return validated(bytes).and_then([&](std::shared_ptr<validate::ValidatedModule const> module) {
+            return engines::rowOf(_config.engine)
+                ->code(*module, _config, _identity, cancellation)
+                .transform([&](std::shared_ptr<runtime::ModuleCode const> code) {
+                    return Module { Module::Key {}, std::move(module), _identity, std::move(code) };
+                });
+        });
+    });
+}
 
-    // The API boundary: decoding, validating, lowering and describing allocate, and the host running out
-    // of memory is a refusal, never an exception in the embedder's lap.
-    try
-    {
-        return validate::ValidatedModule::load(bytes, _config.features, _config.load.decode)
-            .transform_error([](validate::ModuleError error) {
-                return std::visit([](auto alternative) { return LoadError { std::move(alternative) }; },
-                                  std::move(error));
-            })
-            .and_then([&](std::shared_ptr<validate::ValidatedModule const> validated) {
-                return engines::rowOf(_config.engine)
-                    ->code(*validated, _config, cancellation)
-                    .transform([&](std::shared_ptr<runtime::ModuleCode const> code) {
-                        return Module {
-                            Module::Key {}, std::move(validated), _config.identity(), std::move(code)
-                        };
+std::expected<std::vector<std::byte>, LoadError> Engine::precompile(
+    std::span<std::byte const> moduleBytes) const noexcept
+{
+    if (_config.engine != ExecutionEngine::Compiled)
+        return refusedFor(PrecompiledRefusal::NotCompiledEngine);
+    return atTheBoundary([&] {
+        return validated(moduleBytes)
+            .and_then([&](std::shared_ptr<validate::ValidatedModule const> const& module) {
+                return engines::precompiledCodeOf(*module, _config, _identity)
+                    .transform([&](compiler::CompiledCode const& code) {
+                        return object::encodePayload(code, cache::hashModule(moduleBytes));
                     });
             });
-    }
-    catch (std::bad_alloc const&)
-    {
-        return std::unexpected { LoadError { HostMemoryExhausted {} } };
-    }
-    catch (std::length_error const&)
-    {
-        // A container asked for more than its max_size(): a memory refusal, as std::bad_alloc is.
-        return std::unexpected { LoadError { HostMemoryExhausted {} } };
-    }
+    });
+}
+
+std::expected<Module, LoadError> Engine::loadPrecompiled(cache::VerifiedObject const& object,
+                                                         CallerModuleBytes caller) const noexcept
+{
+    return loadObject(object.view(), caller);
+}
+
+std::expected<Module, LoadError> Engine::loadPrecompiled(cache::TrustedChannelObject const& object,
+                                                         CallerModuleBytes caller) const noexcept
+{
+    return loadObject(object.view(), caller);
+}
+
+std::expected<Module, LoadError> Engine::loadObject(cache::ObjectView const& object,
+                                                    CallerModuleBytes caller) const noexcept
+{
+    // Rule 5 (D10), cheapest first, and nothing sealed until every check has passed.
+    if (_config.engine != ExecutionEngine::Compiled)
+        return refusedFor(PrecompiledRefusal::NotCompiledEngine);
+    if (object.build != cache::buildIdentity())
+        return refusedFor(PrecompiledRefusal::WrongBuild);
+    // The identity before anything is decoded: the payload is decoded under the configuration it names.
+    if (object.identity != _identity)
+        return refusedFor(PrecompiledRefusal::IdentityMismatch);
+    if (auto const host = engines::checkCompiledHere(_config); !host)
+        return std::unexpected { host.error() };
+    // A core module's object carries its bytes; an embedded one's caller holds them (D10).
+    auto const* const core = std::get_if<cache::CoreModuleSource>(&object.source);
+    if (core != nullptr && !caller.bytes.empty())
+        return refusedFor(PrecompiledRefusal::UnexpectedModuleBytes);
+    auto const moduleBytes = core != nullptr ? object.moduleBytes : caller.bytes;
+    if (auto const fits = checkModuleSize(moduleBytes.size(), _config.load); !fits)
+        return std::unexpected { fits.error() };
+    return atTheBoundary([&]() -> std::expected<Module, LoadError> {
+        auto decoded =
+            object::decodePayload(object.payload, compileConfigOf(_identity), object::PayloadLimits {});
+        if (!decoded)
+            return refusedFor(PrecompiledRefusal::PayloadMalformed, decoded.error());
+        // The code's module: for a core module the envelope's, whose hash the envelope's verification
+        // checked; for an embedded one the caller's, hashed here. Either way the payload's must match.
+        auto const moduleHash = core != nullptr ? core->moduleHash : cache::hashModule(moduleBytes);
+        if (decoded->moduleHash != moduleHash)
+            return refusedFor(PrecompiledRefusal::ModuleBytesMismatch);
+        auto module = validated(moduleBytes);
+        if (!module)
+            return std::unexpected { std::move(module.error()) };
+        if (auto const structure = object::checkStructure(decoded->code, **module, _identity.target);
+            !structure)
+            return refusedFor(PrecompiledRefusal::StructureInvalid, structure.error());
+        // The compile's artifact caps (P5), one per function: checked once the structure check has placed
+        // the offsets, the unwind table included.
+        if (auto const capped = compiler::checkArtifactCaps(decoded->code, (*module)->module()); !capped)
+            return std::unexpected { LoadError { CompileRefused { capped.error() } } };
+        // Engine's constructor gives every compiled engine a code memory; the one loaded code is sealed in.
+        Require(_config.codeMemory != nullptr);
+        return engines::profilerSinkOf(_config)
+            .and_then([&](std::shared_ptr<execution::IProfilerSink> profiler) {
+                return engines::sealedCodeOf(engines::SealedCodeInput {
+                    .module = **module,
+                    .config = _config,
+                    .code = std::make_shared<compiler::CompiledCode>(std::move(decoded->code)),
+                    .memory = *_config.codeMemory,
+                    .sealed = nullptr,
+                    .profiler = std::move(profiler),
+                });
+            })
+            .transform([&](std::shared_ptr<runtime::ModuleCode const> code) {
+                return Module { Module::Key {}, std::move(*module), _identity, std::move(code) };
+            });
+    });
 }
 
 std::expected<ThreadPreparation, PrepareError> Engine::prepareThread() const noexcept

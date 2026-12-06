@@ -6,53 +6,61 @@
 
 include_guard(GLOBAL)
 
-option(ISOLINE_TESTING "Build Isoline's tests and register them with CTest" ${PROJECT_IS_TOP_LEVEL})
-option(ISOLINE_WERROR "Treat compiler warnings in Isoline's own targets as errors" OFF)
-option(ISOLINE_CLANG_TIDY "Run clang-tidy on Isoline's own targets as part of the build" OFF)
-option(ISOLINE_COVERAGE "Instrument Isoline's own targets for source-based coverage (Clang)" OFF)
-option(ISOLINE_INSTALL
-       "Install Isoline's libraries and headers as the CMake package isoline (cmake/IsolineInstall.cmake)"
-       ${PROJECT_IS_TOP_LEVEL})
-option(ISOLINE_MODULES
-       "Build the C++ module isoline too; the configure fails on a toolchain that cannot (IsolineModules.cmake)"
-       OFF)
-option(ISOLINE_EXPECT_IMPORT_STD
-       "Fail, rather than skip, the install test of import std; where the toolchain provides no std module"
-       OFF)
-option(ISOLINE_EXPECT_MODULE_SURFACE
-       "Fail the configure, rather than leave it out, where the reflected module surface's test cannot run \
+include("${CMAKE_CURRENT_LIST_DIR}/IsolineOptionNames.cmake")
+
+isoline_option(ISOLINE_TESTING "Build Isoline's tests and register them with CTest" ${PROJECT_IS_TOP_LEVEL})
+isoline_option(ISOLINE_WERROR "Treat compiler warnings in Isoline's own targets as errors" OFF)
+isoline_option(ISOLINE_CLANG_TIDY "Run clang-tidy on Isoline's own targets as part of the build" OFF)
+isoline_option(ISOLINE_COVERAGE "Instrument Isoline's own targets for source-based coverage (Clang)" OFF)
+isoline_option(ISOLINE_INSTALL
+               "Install Isoline's libraries and headers as the CMake package isoline (cmake/IsolineInstall.cmake)"
+               ${PROJECT_IS_TOP_LEVEL})
+isoline_option(ISOLINE_MODULES
+               "Build the C++ module isoline too; the configure fails on a toolchain that cannot (IsolineModules.cmake)"
+               OFF)
+isoline_option(ISOLINE_EXPECT_IMPORT_STD
+               "Fail, rather than skip, the install test of import std; where the toolchain provides no std module"
+               OFF)
+isoline_option(ISOLINE_EXPECT_MODULE_SURFACE
+               "Fail the configure, rather than leave it out, where the reflected module surface's test cannot run \
 (cmake/IsolineModuleSurface.cmake); the native CI rows set it"
-       OFF)
-option(ISOLINE_FETCH_DEPS
-       "Fetch a dependency (Catch2) with CPM when neither the parent project nor find_package() provides it"
-       OFF)
+               OFF)
+isoline_option(ISOLINE_FETCH_DEPS
+               "Fetch a dependency (Catch2) with CPM when neither the parent project nor find_package() provides it"
+               OFF)
 
-option(ISOLINE_C_API "Build the C API (wasm.h + isoline.h): the isoline_c shared and static libraries"
-       ${PROJECT_IS_TOP_LEVEL})
+isoline_option(ISOLINE_BUILD_IDENTITY_WITHOUT_CORE_CPP
+               "Leave core-cpp out of the build identity (cmake/IsolineBuildIdentity.cmake): only for a parent project \
+whose core-cpp has no MANIFEST and no core/Config.hpp, whose objects then survive a change of core-cpp (spec §14 rule 4)"
+               OFF)
 
-option(ISOLINE_BUILD_EXAMPLES "Build the embedding examples of examples/ and register their runs with CTest"
-       ${PROJECT_IS_TOP_LEVEL})
+isoline_option(ISOLINE_C_API "Build the C API (wasm.h + isoline.h): the isoline_c shared and static libraries"
+               ${PROJECT_IS_TOP_LEVEL})
 
+isoline_option(ISOLINE_BUILD_EXAMPLES "Build the embedding examples of examples/ and register their runs with CTest"
+               ${PROJECT_IS_TOP_LEVEL})
+
+set_property(GLOBAL APPEND PROPERTY ISOLINE_OPTION_NAMES ISOLINE_EXPECT_LANGUAGE_FEATURES ISOLINE_SANITIZE)
 set(ISOLINE_EXPECT_LANGUAGE_FEATURES "" CACHE STRING
     "Fail the configure unless every C++26 language feature takes this path: empty (any), native or fallback")
 set_property(CACHE ISOLINE_EXPECT_LANGUAGE_FEATURES PROPERTY STRINGS "" native fallback)
 
-option(ISOLINE_FUZZING
-       "Build the libFuzzer targets of tests/fuzz, and instrument Isoline's own targets for them (Clang)" OFF)
+isoline_option(ISOLINE_FUZZING
+               "Build the libFuzzer targets of tests/fuzz, and instrument Isoline's own targets for them (Clang)" OFF)
 if(ISOLINE_FUZZING AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     message(FATAL_ERROR "ISOLINE_FUZZING needs Clang: libFuzzer is part of its compiler runtime.")
 endif()
 
 # The benchmark runners (benchmarks/CMakeLists.txt): built in the trees scripts/benchmark.py configures with its
 # flag table, never by default. Their WAMR runners download WAMR's pinned source.
-option(ISOLINE_BENCHMARKS
-       "Build the benchmark runners of benchmarks/ (isoline-benchmark and the WAMR runners, which download WAMR)" OFF)
+isoline_option(ISOLINE_BENCHMARKS
+               "Build the benchmark runners of benchmarks/ (isoline-benchmark and the WAMR runners, which download WAMR)" OFF)
 
 # Windows' hardened build (the windows-cfg-cet CI job): every target compiled and linked with Control Flow Guard,
 # so the process enforces it and each indirect call is checked. The probes that need enforcement
 # (tests/faults: ControlFlowGuard.*) are registered only here, where they must find it (probe first, then
 # require). The same job links CET-compatible too (ISOLINE_SHADOW_STACK, below).
-option(ISOLINE_CONTROL_FLOW_GUARD "Compile and link every target with /guard:cf (MSVC, clang-cl)" OFF)
+isoline_option(ISOLINE_CONTROL_FLOW_GUARD "Compile and link every target with /guard:cf (MSVC, clang-cl)" OFF)
 if(ISOLINE_CONTROL_FLOW_GUARD)
     if(NOT MSVC)
         message(FATAL_ERROR "ISOLINE_CONTROL_FLOW_GUARD needs MSVC or clang-cl: it is Windows' Control Flow Guard.")
@@ -111,9 +119,9 @@ endif()
 # ships crti.o and crtn.o without the CET note, so the gcc:15.2.0 image does), marking is off, said so here and
 # by install-control-flow-marked's skip ("unmarked by toolchain"): the package never claims a mark the toolchain
 # cannot deliver.
-option(ISOLINE_CONTROL_FLOW_MARKING
-       "Mark every object for its architecture's control-flow protection on Linux where the toolchain delivers it"
-       ON)
+isoline_option(ISOLINE_CONTROL_FLOW_MARKING
+               "Mark every object for its architecture's control-flow protection on Linux where the toolchain delivers it"
+               ON)
 # The system by the compiler's own macro, as the platform row reads it (src/isoline/CMakeLists.txt), never by
 # CMAKE_SYSTEM_NAME; and the arm64 check src/isoline's row makes too, by the same cached name.
 check_cxx_symbol_exists(__aarch64__ "" ISOLINE_TARGET_ARM64_GNU)
@@ -179,7 +187,7 @@ endif()
 # and its [shadow-stack] cases fail rather than skip on a runner that could enforce but did not
 # (ISOLINE_TEST_REQUESTS_SHADOW_STACKS, execution/testing/ShadowStacks.hpp). x86-64 only: CET is Intel's (arm64's
 # Guarded Control Stack is probed by the arm64 job's GCS step, docs/platform.md, and needs no flag here yet).
-option(ISOLINE_SHADOW_STACK "Compile and link every target shadow-stack compatible (-fcf-protection=full, /CETCOMPAT)" OFF)
+isoline_option(ISOLINE_SHADOW_STACK "Compile and link every target shadow-stack compatible (-fcf-protection=full, /CETCOMPAT)" OFF)
 set(isolineTestRequestsShadowStacks 0)
 if(ISOLINE_SHADOW_STACK)
     if(ISOLINE_SANITIZE)

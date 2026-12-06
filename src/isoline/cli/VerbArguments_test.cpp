@@ -160,3 +160,22 @@ TEST_CASE("VerbArguments.unknownOptionLeavesTheNextToken")
     CHECK(known.options == std::vector<std::string_view> { "-o", "b.wat" });
     CHECK(known.trailing.empty());
 }
+
+TEST_CASE("VerbArguments.refusesANumberBelowItsRowsMinimum")
+{
+    // --cache-max-bytes 0 is refused by the generic validation, whichever verb takes the option.
+    static constexpr auto Options =
+        std::to_array<isoline::cli::VerbOption>({ isoline::cli::VerbOption::CacheMaxBytes });
+    auto const syntax = isoline::cli::VerbSyntax { .verb = "x", .options = Options };
+    auto const zero = std::to_array<std::string_view>({ "a.wasm", "--cache-max-bytes", "0" });
+    auto const parsed = isoline::cli::parseVerbArguments(syntax, zero);
+    REQUIRE_FALSE(parsed.has_value());
+    CHECK(parsed.error().contains("cache-max-bytes"));
+    auto const one = std::to_array<std::string_view>({ "a.wasm", "--cache-max-bytes", "1" });
+    CHECK(isoline::cli::parseVerbArguments(syntax, one).has_value());
+    // What is no number, or has text after it, is the verb's to refuse: the generic check leaves it be.
+    auto const word = std::to_array<std::string_view>({ "a.wasm", "--cache-max-bytes", "lots" });
+    CHECK(isoline::cli::parseVerbArguments(syntax, word).has_value());
+    auto const trailing = std::to_array<std::string_view>({ "a.wasm", "--cache-max-bytes", "0x" });
+    CHECK(isoline::cli::parseVerbArguments(syntax, trailing).has_value());
+}

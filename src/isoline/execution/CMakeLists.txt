@@ -2,30 +2,17 @@
 
 # isoline::execution: what runs compiled code. Sealed executable memory (ICodeMemory, PlatformCodeMemory,
 # whose platform half is platform/'s seams), the calling thread's stack bounds and the native-stack
-# arithmetic (IStackBounds), the running CPU's features (ICpuFeatureProbe), the runtime stubs generated code
-# calls, and the guard-page code registry and fault classification. Each platform's half is one file, chosen
-# here from the compiler's target (as runtime/'s FloatControl rows are), so that no source selects with
-# #ifdef: the stack bounds by operating system, and the CPU probe by architecture, operating system and, on
-# x86-64, the compiler's frontend for CPUID's intrinsic.
-# The target operating system, once, from the compiler's predefined macros; every chain below is keyed off it.
-check_cxx_symbol_exists(__FreeBSD__ "" ISOLINE_TARGET_FREEBSD)
+# arithmetic (IStackBounds), the runtime stubs generated code calls, and the guard-page code registry and fault
+# classification. Each platform's half is one file, chosen here from the compiler's target (as runtime/'s
+# FloatControl rows are), so that no source selects with #ifdef: the stack bounds by operating system. The
+# running CPU's features (ICpuFeatureProbe) and the page size (IPageSizeProbe) are isoline_identity's, whose
+# rows the parent directory chooses, with the target operating system every chain below is keyed off
+# (isolineTargetOperatingSystem).
 # perf's profiler files (Profiler.hpp) are Linux's: every other host's sink refuses profiler output.
-check_cxx_symbol_exists(__linux__ "" ISOLINE_TARGET_LINUX)
 if(ISOLINE_TARGET_LINUX)
     set(isolineProfilerSink ProfilerSinkLinux.cpp)
 else()
     set(isolineProfilerSink ProfilerSinkPortable.cpp)
-endif()
-if(ISOLINE_TARGET_WINDOWS)
-    set(isolineTargetOperatingSystem Windows)
-elseif(ISOLINE_TARGET_APPLE)
-    set(isolineTargetOperatingSystem Apple)
-elseif(ISOLINE_TARGET_FREEBSD)
-    set(isolineTargetOperatingSystem FreeBSD)
-elseif(ISOLINE_TARGET_LINUX)
-    set(isolineTargetOperatingSystem Linux)
-else()
-    set(isolineTargetOperatingSystem Unknown)
 endif()
 # FreeBSD's thread stack query is another function in another header than Linux's (pthread_np.h).
 if(isolineTargetOperatingSystem STREQUAL "Windows")
@@ -40,21 +27,6 @@ elseif(isolineTargetOperatingSystem STREQUAL "FreeBSD")
 else()
     set(isolineStackBounds StackBoundsPosix.cpp StackBoundsKeyPosix.cpp)
 endif()
-# The CPU probe's row (cmake/IsolineCpuFeatureProbe.cmake), by the compiler's target architecture, operating
-# system and frontend; a build of a compiled architecture on an operating system without a row fails here.
-if(isolineHostArchitecture)
-    set(isolineProbeArchitecture ${isolineHostArchitecture})
-else()
-    set(isolineProbeArchitecture None)
-endif()
-if(MSVC)
-    set(isolineCompilerFrontend Msvc)
-else()
-    set(isolineCompilerFrontend Gnu)
-endif()
-include(IsolineCpuFeatureProbe)
-isoline_cpu_feature_probe_sources(
-    ${isolineProbeArchitecture} ${isolineTargetOperatingSystem} ${isolineCompilerFrontend} isolineCpuFeatureProbe)
 # Where the stack is now: GCC and Clang's frame-address builtin, or MSVC's (and clang-cl's) return-address
 # intrinsic.
 if(MSVC)
@@ -63,10 +35,28 @@ else()
     set(isolineStackAddress StackAddressGnu.cpp)
 endif()
 message(STATUS "[isoline] execution rows: ${isolineStackBounds}, ${isolineCpuFeatureProbe}, ${isolineProfilerSink}")
+# The files the chains above and the CPU probe's other rows pick on another platform are the engine's there,
+# and hashed into the build identity there (cmake/IsolineBuildIdentity.cmake).
+set(isolineExecutionChoices
+    StackBoundsFreeBsd.cpp StackBoundsKeyPosix.cpp StackBoundsMacOS.cpp StackBoundsPosix.cpp StackBoundsWindows.cpp
+    StackAddressGnu.cpp StackAddressMsvc.cpp ProfilerSinkLinux.cpp ProfilerSinkPortable.cpp)
+foreach(row IN LISTS ISOLINE_CPU_FEATURE_PROBE_ROWS)
+    string(REGEX REPLACE "^.*[|]" "" rowSources "${row}")
+    string(REPLACE "," ";" rowSources "${rowSources}")
+    list(APPEND isolineExecutionChoices ${rowSources})
+endforeach()
+list(REMOVE_DUPLICATES isolineExecutionChoices)
+set(isolineOtherExecutionSources "")
+foreach(source IN LISTS isolineExecutionChoices)
+    if(NOT source IN_LIST isolineStackBounds AND NOT source IN_LIST isolineCpuFeatureProbe
+       AND NOT source STREQUAL isolineStackAddress AND NOT source STREQUAL isolineProfilerSink)
+        list(APPEND isolineOtherExecutionSources "${CMAKE_CURRENT_SOURCE_DIR}/${source}")
+    endif()
+endforeach()
+isoline_build_identity_alternatives(TARGET isoline_core FILES ${isolineOtherExecutionSources})
 target_sources(isoline_core
     PRIVATE
         ${isolineStackBounds}
-        ${isolineCpuFeatureProbe}
         ${isolineStackAddress}
         ${isolineProfilerSink}
         AlternateSignalStack.cpp
@@ -88,7 +78,6 @@ target_sources(isoline_core
             CodeRegistry.hpp
             CompiledExecutor.hpp
             CompiledModuleCode.hpp
-            CpuFeatureProbe.hpp
             FaultClassification.hpp
             FaultHandler.hpp
             InlineCells.hpp

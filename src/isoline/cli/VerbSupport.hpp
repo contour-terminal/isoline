@@ -4,6 +4,7 @@
 #include <core/async/Task.hpp>
 
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <span>
 #include <string>
@@ -11,6 +12,7 @@
 #include <vector>
 
 #include <isoline/cli/FileAccess.hpp>
+#include <isoline/cli/ToolCache.hpp>
 #include <isoline/cli/Verbs.hpp>
 
 // What every verb's work is made of (cli/Verbs.cpp, cli/RunVerb.cpp): a failure as a value, the reading
@@ -32,6 +34,14 @@ namespace isoline::cli
 [[nodiscard]] std::expected<std::vector<std::byte>, Failure> inputOf(
     std::expected<std::vector<std::byte>, FileError> bytes, std::string_view input, std::size_t maxBytes);
 
+/// The most bytes a verb reads of @p input: a `.wasm` is a binary, held to the engine's module limit; an
+/// `.isoline` is an object, held to the object limit; any other may be text, held to the larger of the
+/// text and module limits, and a binary read so is held to the module limit once it is read.
+/// @param input The input's path.
+/// @param context The limits.
+/// @return The bytes.
+[[nodiscard]] std::size_t readLimitOf(std::string_view input, VerbContext const& context);
+
 /// The BinaryFormats row of a binary, by its preamble: the core module's when none matches.
 /// @param bytes The binary.
 /// @return Its row.
@@ -51,6 +61,44 @@ namespace isoline::cli
 [[nodiscard]] std::expected<std::vector<std::byte>, Failure> compiledText(std::string_view source,
                                                                           VerbContext const& context,
                                                                           std::string_view input);
+
+/// Whether @p bytes begin with an object's magic number.
+/// @param bytes What was read.
+/// @return Whether it is an object, which `aot` made.
+[[nodiscard]] bool isObject(std::span<std::byte const> bytes) noexcept;
+
+/// The failure of a key that cannot be had.
+/// @param failure Why the tool has none.
+/// @param input The input's path.
+/// @return KeyUnavailable, naming the path and the reason the cache gave.
+[[nodiscard]] Failure keyUnavailable(ToolCacheFailure const& failure, std::string_view input);
+
+/// What a verb writes.
+enum class OutputContent : uint8_t
+{
+    Text,   ///< Text, which a terminal shows.
+    Binary, ///< A binary, which a terminal would show as noise.
+};
+
+/// Refuses an output that would destroy the input, or show a binary on a terminal, before the input is read.
+/// @param context Where the files are.
+/// @param input The input's path.
+/// @param output The output's path.
+/// @param content What the verb writes.
+/// @return Nothing, or OutputIsInput, or BinaryToTerminal.
+[[nodiscard]] std::expected<void, Failure> checkOutput(VerbContext const& context,
+                                                       std::string_view input,
+                                                       std::string_view output,
+                                                       OutputContent content);
+
+/// Writes a verb's output.
+/// @param context Where to write it.
+/// @param output Its path.
+/// @param bytes What to write.
+/// @return Nothing, or Unwritable.
+[[nodiscard]] std::expected<void, Failure> writeOutput(VerbContext const& context,
+                                                       std::string_view output,
+                                                       std::span<std::byte const> bytes);
 
 /// A verb's work, as a task: nothing, or its failure.
 using Work = core::async::Task<std::expected<void, Failure>>;

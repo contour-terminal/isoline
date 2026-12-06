@@ -651,6 +651,16 @@ and one that deletes a registered table's row, which must fail.
 <!-- source-local-tables:begin -->
 - `c/detail/ErrorRows.hpp`: `Rows`, EnumErrorRows<Enum>'s member, one per error enumeration the C API reports; rowsAreComplete() checks each
 - `c/detail/Convert.cpp`: `TypeRefusalRows`, indexed by TypeRefusal (c/detail/Convert.hpp); its rows hold the messages only the file's typeRefusalError() reads
+- `cache/Cache.cpp`: `MissReasons`, indexed by MissReason; whether a miss removes the entry, read by the file's lookup() alone
+- `cache/Cache.cpp`: `ObjectErrorMisses`, indexed by ObjectError; the miss each verification refusal is, and what becomes of its entry, read by the file's lookup() alone
+- `cache/Cache.cpp`: `StorageErrorMisses`, indexed by StorageErrorCode; the miss each failed read is, and what becomes of its entry, read by the file's lookup() alone
+- `cache/DirectoryCacheStorage.cpp`: `directories`, openBeneath()'s local, indexed by StorageDirectory as StorageLayout's rows open; it becomes the storage's Directories, read through directory()
+- `cache/DirectoryCacheStorage.cpp`: `DirectoryRefusals`, indexed by detail::DirectoryRefusal; maps the shared walk's refusals to the storage's errors, read by the file alone
+- `cache/IdentityEncoding.cpp`: `IdentityFields`, indexed by FieldId, the encoding's own field ids; each row writes and reads one field, read by the file's encodeIdentity() and decodeIdentity() alone
+- `cache/KeyCustody.cpp`: `DirectoryRefusals`, indexed by detail::DirectoryRefusal; maps the shared walk's refusals to key errors, read by the file alone
+- `object/Structure.cpp`: `ArchitectureRows`, indexed by compiler::machine::Architecture; the signing and unwind-blob reading only the structure checks ask of an architecture
+- `object/Structure.cpp`: `OperationRegisters`, indexed by compiler::UnwindOperation; the registers a record names, which only the structure checks read
+- `object/Structure.cpp`: `CountdownRows`, indexed by compiler::machine::FaultSiteLocationKind; where the fault handler may read a step countdown, which only the structure checks ask
 - `cli/FileAccess.cpp`: `OpenErrors`, keyed by core::fs::FsErrorCode, a subset; what opening an input failed with, read by SystemFileAccess::read alone
 - `component/runtime/Forwarding.cpp`: `SortsOfKinds`, the two core kinds a forwarded import follows (its function, its table), read only by the file's followed()
 - `runtime/Forwarders.cpp`: `TableWrites`, the table instructions that change a table and where they name it, read only by the file's writtenTable()
@@ -692,6 +702,7 @@ and one that deletes a registered table's row, which must fail.
 - `reference/Numerics.cpp`: `table`, the lambda's working copy that becomes NumericByOpcode
 - `reference/Simd.cpp`: `LaneTable`, keyed by Opcode, a subset: the splat, extract and replace lane operations, whose evaluators only the file runs
 - `numerics/SimdKernels.cpp`: `SimdTable`, keyed by Opcode, a subset; its rows hold the kernels the file's getters hand out
+- `api/EngineChoice.cpp`: `IdentityRefusalRows`, keyed by PrecompiledRefusal, a subset: each refusal of checkIdentityRunnableHere() but the CPU features' with the EngineChoiceError only the file's chooseEngine(identity) reports
 - `api/ExecutionEngines.cpp`: `FailureLimits`, keyed by LoweringFailure, a subset: the failures but the host's memory, each with the CompileLimit only the file's loweringErrorOf() reports
 - `api/ExecutionEngines.cpp`: `Rows`, indexed by ExecutionEngine, read through engines::rowOf(), which checks the index; its rows name each engine's executor factory
 - `interpreter/Lowering.cpp`: `operands`, not a table: lowerSimdKernel()'s buffer of up to three popped operand entries, whose first member is their kind

@@ -78,3 +78,16 @@ if(isolineContractionAllowed AND ISOLINE_TARGET_ARM64_GNU)
 else()
     target_compile_definitions(isoline_crosshost_test PRIVATE ISOLINE_CONTRACTION_MUST_FUSE=0)
 endif()
+
+# Objects are deterministic (CompareObjects.cmake): two processes seal the same bytes of the same spec modules
+# under the fixed test key. Only where a backend generates code for the host, as the spec runs through objects.
+get_property(isolineObjectHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
+if(isolineObjectHostRunsCompiledCode)
+    add_test(NAME object-bytes-deterministic
+             COMMAND ${CMAKE_COMMAND} "-DRUNNER=$<TARGET_FILE:isoline_spec_runner>"
+                     "-DEMULATOR=${CMAKE_CROSSCOMPILING_EMULATOR}"
+                     "-DSCRIPT_DIRECTORIES=${PROJECT_SOURCE_DIR}/tests/spec/wasm3/core/address;${PROJECT_SOURCE_DIR}/tests/spec/wasm3/core/call_indirect;${PROJECT_SOURCE_DIR}/tests/spec/wasm3/core/f64"
+                     -DFEATURES=wasm3 "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/objects"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/CompareObjects.cmake")
+    set_tests_properties(object-bytes-deterministic PROPERTIES LABELS "unit;object" TIMEOUT 600)
+endif()

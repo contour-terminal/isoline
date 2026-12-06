@@ -62,7 +62,8 @@ namespace
                                                                       "the module is invalid",
                                                                       "lowering it is past a compile limit",
                                                                       "the compiler refused it",
-                                                                      "the engine cannot run on this host" });
+                                                                      "the engine cannot run on this host",
+                                                                      "the precompiled code was refused" });
     static_assert(LoadErrorNames.size() == std::variant_size_v<api::LoadError>);
 
     /// What each way a call can fail is, in api::CallFailure's order.
@@ -162,7 +163,8 @@ std::string_view nameOf(GuestRunError error) noexcept
 api::EngineConfig configuredForEngine(api::EngineConfig config, compiler::machine::CpuFeatures cpu)
 {
     auto const* const row = api::engines::rowOf(config.engine);
-    if (row != nullptr && row->compile == api::engines::CompileUse::Compiled)
+    if (row != nullptr
+        && api::engines::engineUseOf(row->engine).compile == api::engines::CompileUse::Compiled)
     {
         config.features = api::compiledFeatures();
         config.cpuFeatures = cpu;

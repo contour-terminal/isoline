@@ -66,6 +66,10 @@
 #include <isoline/binary/Encoder.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/cache/CacheKey.hpp>
+#include <isoline/cache/Envelope.hpp>
+#include <isoline/cache/MacKey.hpp>
+#include <isoline/cache/testing/FixedKey.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/component/Features.hpp>
@@ -373,6 +377,29 @@ namespace
           .execution = Execution::ValidateOnly },
     });
 
+    /// How a module's compiled code reaches the store (P8 D11): `--via-object`'s value.
+    enum class ObjectRoute : uint8_t
+    {
+        None,      ///< The engine compiles and seals it itself.
+        Alternate, ///< Every second module through the key holder's path, the others through the channel's.
+        Sealed,    ///< Every module precompiled, sealed, verified with the key, then loaded.
+        Channel,   ///< Every module precompiled, sealed, then accepted from the trusted channel and loaded.
+    };
+
+    /// One `--via-object` value and the route it names.
+    struct ObjectRouteRow
+    {
+        std::string_view name; ///< The value.
+        ObjectRoute route;     ///< The route.
+    };
+
+    /// The routes `--via-object` names. Adding a route is adding a row.
+    constexpr auto ObjectRoutes = std::to_array<ObjectRouteRow>({
+        { .name = "alternate", .route = ObjectRoute::Alternate },
+        { .name = "sealed", .route = ObjectRoute::Sealed },
+        { .name = "channel", .route = ObjectRoute::Channel },
+    });
+
     /// What a file runs with: the core options (features, engine and dispatch) and its suite's rules.
     struct ScriptOptions
     {
@@ -382,6 +409,14 @@ namespace
         /// `--component-features` names others (the importer maps them per file).
         component::ComponentFeatureSet componentFeatures =
             component::ComponentFeatureSet::defaults().with(component::ComponentFeature::Implements);
+        /// How the compiled engine's code reaches the store: made by the engine (None), or through a sealed
+        /// object (`--via-object`).
+        ObjectRoute objectRoute = ObjectRoute::None;
+        /// Where `--write-objects` writes each module's sealed object; none writes nothing.
+        std::optional<std::filesystem::path> objectDirectory;
+        /// How many modules the object route may leave outside it (`--expect-outside`, pinned per file in
+        /// tests/spec/object-outside.txt): the run fails on any other number, so the fallback cannot widen.
+        std::size_t expectedOutside = 0;
     };
 
     /// One row of CallFailureStages: the stage a component call's failure is reported at, and the
@@ -495,9 +530,31 @@ namespace
     /// What a command acts on: a core module instance of the runner's store, or a component instance.
     using Target = std::variant<uint32_t, std::shared_ptr<ComponentRun>>;
 
+    /// A validated core module with the bytes it was decoded from. The bytes are kept only on a
+    /// `--via-object` run, where the object route precompiles them again: the definition owns them (moved in
+    /// from the command's decoding, never copied), so they live exactly as long as every copy of the
+    /// definition, which is as long as anything can instantiate the module.
+    struct CoreDefinition
+    {
+        std::shared_ptr<validate::ValidatedModule const> module; ///< The validated module.
+        std::shared_ptr<std::vector<std::byte> const> bytes;     ///< Its bytes; null off the object route.
+    };
+
     /// What a definition names: a validated core module, or a loaded component.
-    using Definition =
-        std::variant<std::shared_ptr<validate::ValidatedModule const>, component::api::Component>;
+    using Definition = std::variant<CoreDefinition, component::api::Component>;
+
+    /// Why a module's object did not come back: the object route's refusal of what it sealed, or of writing
+    /// it. Not a refusal of the module (api::LoadError), which the runner treats as it does the engine's own.
+    struct ObjectFailure
+    {
+        std::string message; ///< What failed.
+    };
+
+    /// Why a module has no code: the engine refused it, or the object route failed.
+    using CodeError = std::variant<api::LoadError, ObjectFailure>;
+
+    /// The code of a module, or why it has none.
+    using CodeResult = std::expected<std::shared_ptr<runtime::ModuleCode const>, CodeError>;
 
     /// A component function's results, with the function that returned them.
     struct ComponentResults
@@ -522,6 +579,142 @@ namespace
                                             .engine = runtime::ExecutionEngine::Reference };
     }
 
+    /// The sealed-object round trip a `--via-object` run sends every module's code through (P8 D11): the
+    /// engine precompiles the module, the fixed test key seals the payload, and the object is loaded back,
+    /// verified with the key or accepted from the trusted channel as the route says.
+    class ObjectRoundTrip
+    {
+      public:
+        /// @param config The run's engine configuration; its features narrowed to what the compiler compiles,
+        ///        which an api::Engine admits (a module using more is the runner's deferral, not this
+        ///        class's).
+        /// @param route How each object is loaded back; not None.
+        /// @param directory Where each object is written, if anywhere.
+        /// @param stem What its files' names start with.
+        ObjectRoundTrip(isoline::api::EngineConfig config,
+                        ObjectRoute route,
+                        std::optional<std::filesystem::path> directory,
+                        std::string stem):
+            _engine { narrowed(std::move(config)) },
+            _key { cache::testing::fixedSealingKey() },
+            _route { route },
+            _directory { std::move(directory) },
+            _stem { std::move(stem) }
+        {
+        }
+
+        /// The code of the module @p bytes, made by precompiling, sealing and loading it back.
+        /// @param bytes The module's bytes.
+        /// @return The module's code; or why the engine refused to precompile or load it, or the route
+        ///         rejected or could not write the object.
+        [[nodiscard]] CodeResult codeOf(std::span<std::byte const> bytes)
+        {
+            return _engine.precompile(bytes)
+                .transform_error([](api::LoadError error) { return CodeError { std::move(error) }; })
+                .and_then(
+                    [&](std::vector<std::byte> payload) { return loadSealed(bytes, std::move(payload)); });
+        }
+
+        /// @return How many objects were sealed.
+        [[nodiscard]] std::size_t sealedCount() const noexcept { return _ordinal; }
+
+        /// @return How many of the objects were loaded without the key, from the trusted channel.
+        [[nodiscard]] std::size_t acceptedCount() const noexcept { return _accepted; }
+
+      private:
+        /// @p config under the features the compiler compiles.
+        [[nodiscard]] static isoline::api::EngineConfig narrowed(isoline::api::EngineConfig config)
+        {
+            config.features = compiler::compiledFeatures();
+            return config;
+        }
+
+        /// Seals @p payload of the module @p bytes, writes the object where asked, and loads it back.
+        [[nodiscard]] CodeResult loadSealed(std::span<std::byte const> bytes, std::vector<std::byte> payload)
+        {
+            auto const sealed = cache::sealObject(
+                _key,
+                cache::ObjectContents {
+                    .source = cache::CoreModuleSource { .moduleHash = cache::hashModule(bytes) },
+                    .identity = _engine.identity(),
+                    .moduleBytes = bytes,
+                    .payload = std::move(payload) });
+            auto const ordinal = _ordinal++;
+            if (auto const written = write(ordinal, sealed.bytes()); !written)
+                return std::unexpected { CodeError { ObjectFailure { .message = written.error() } } };
+            // A copy, as a channel or a cache hands bytes over: the receiver owns its own.
+            auto copy = std::vector<std::byte> { sealed.bytes().begin(), sealed.bytes().end() };
+            auto const usesKey =
+                _route == ObjectRoute::Sealed || (_route == ObjectRoute::Alternate && ordinal % 2 == 0);
+            _accepted += usesKey ? 0 : 1;
+            return (usesKey ? loadVerified(std::move(copy)) : loadAccepted(std::move(copy)))
+                .transform([](api::Module const& module) { return module.code(); });
+        }
+
+        /// @p bytes verified with the key, then loaded.
+        [[nodiscard]] std::expected<api::Module, CodeError> loadVerified(std::vector<std::byte> bytes) const
+        {
+            auto const verified = cache::verifyObject(_key, std::move(bytes), cache::ObjectLimits {});
+            if (!verified)
+                return std::unexpected { rejected("the key rejected", verified.error()) };
+            return _engine.loadPrecompiled(*verified, api::CallerModuleBytes {})
+                .transform_error([](api::LoadError error) { return CodeError { std::move(error) }; });
+        }
+
+        /// @p bytes accepted from the trusted channel, then loaded.
+        [[nodiscard]] std::expected<api::Module, CodeError> loadAccepted(std::vector<std::byte> bytes) const
+        {
+            auto const accepted = cache::acceptFromTrustedChannel(std::move(bytes), cache::ObjectLimits {});
+            if (!accepted)
+                return std::unexpected { rejected("the trusted channel rejected", accepted.error()) };
+            return _engine.loadPrecompiled(*accepted, api::CallerModuleBytes {})
+                .transform_error([](api::LoadError error) { return CodeError { std::move(error) }; });
+        }
+
+        /// @return The failure of an object a verification refused.
+        [[nodiscard]] static CodeError rejected(std::string_view who, cache::ObjectError error)
+        {
+            return ObjectFailure { .message = std::format("{} the object it sealed (ObjectError {})",
+                                                          who,
+                                                          std::to_underlying(error)) };
+        }
+
+        /// Writes object @p ordinal to the directory, if one was asked for, and prints its digest.
+        /// @return Nothing; or why the directory or the file could not be written.
+        [[nodiscard]] std::expected<void, std::string> write(std::size_t ordinal,
+                                                             std::span<std::byte const> object) const
+        {
+            if (!_directory)
+                return {};
+            auto const name = std::format("{}.{}.isoline", _stem, ordinal);
+            auto const path = *_directory / name;
+            auto error = std::error_code {};
+            std::filesystem::create_directories(*_directory, error);
+            if (error)
+                return std::unexpected { std::format(
+                    "cannot create {}: {}", _directory->string(), error.message()) };
+            auto file = std::ofstream { path, std::ios::binary };
+            file.write(reinterpret_cast<char const*>(object.data()),
+                       static_cast<std::streamsize>(object.size()));
+            file.close();
+            if (file.fail())
+                return std::unexpected { std::format("cannot write {}", path.string()) };
+            auto digest = std::string {};
+            for (auto const byte: core::Sha256::hash(object))
+                digest += std::format("{:02x}", static_cast<unsigned>(byte));
+            std::cout << std::format("object\t{}\t{}\n", name, digest);
+            return {};
+        }
+
+        isoline::api::Engine _engine;                    ///< The engine that precompiles and loads.
+        cache::MacKey _key;                              ///< Seals and verifies.
+        ObjectRoute _route;                              ///< How objects are loaded back.
+        std::optional<std::filesystem::path> _directory; ///< Where objects are written.
+        std::string _stem;                               ///< What their names start with.
+        std::size_t _ordinal = 0;                        ///< The next object's number.
+        std::size_t _accepted = 0;                       ///< The objects loaded from the trusted channel.
+    };
+
     class Runner
     {
       public:
@@ -533,7 +726,8 @@ namespace
                isoline::api::EngineConfig config,
                runtime::StoreLimits const& limits,
                std::unique_ptr<runtime::ICodeExecutor> executor,
-               std::unique_ptr<runtime::IMemoryAllocator> allocator):
+               std::unique_ptr<runtime::IMemoryAllocator> allocator,
+               std::string const& objectStem):
             _options { options },
             _config { std::move(config) },
             _executor { std::move(executor) },
@@ -544,12 +738,26 @@ namespace
                                                   isoline::api::engines::guardPageLayoutOf(_config),
                                               .dispatchRows = options.run.engine.row->dispatchRows } },
             _engine { componentEngineConfig(_config) },
+            _objects { options.objectRoute == ObjectRoute::None
+                           ? nullptr
+                           : std::make_unique<ObjectRoundTrip>(
+                                 _config, options.objectRoute, options.objectDirectory, objectStem) },
             _loader { _engine },
             _validator { _engine },
             _componentConfig { .features = options.componentFeatures, .limits = {} },
             _linker { linkSpectest(_engine, _componentConfig) }
         {
             _registered.emplace("spectest", _store.addModuleInstance(makeSpectest(_store)));
+        }
+
+        /// @return How many modules went through a sealed object, how many of those were accepted from the
+        ///         trusted channel rather than verified, and how many could not go through one (codeOf());
+        ///         none of these without `--via-object`.
+        [[nodiscard]] std::array<std::size_t, 3> objectCounts() const noexcept
+        {
+            return { _objects ? _objects->sealedCount() : 0,
+                     _objects ? _objects->acceptedCount() : 0,
+                     _outsideObjects };
         }
 
         /// Runs @p command; prints why it failed, prefixed with @p location, when it does.
@@ -784,14 +992,17 @@ namespace
         /// Loads a command's module or component, by the layer of its bytes.
         [[nodiscard]] std::expected<Definition, Failure> loadDefinition(Command const& command)
         {
-            auto const bytes = moduleBytes(command);
+            auto bytes = moduleBytes(command);
             if (!bytes)
                 return std::unexpected { bytes.error() };
             if (isComponent(command.source, *bytes))
                 return loadComponent(*bytes).transform(
                     [](component::api::Component component) { return Definition { std::move(component) }; });
-            return loadModule(*bytes).transform([](std::shared_ptr<validate::ValidatedModule const> module) {
-                return Definition { std::move(module) };
+            return loadModule(*bytes).transform([&](std::shared_ptr<validate::ValidatedModule const> module) {
+                return Definition { CoreDefinition {
+                    .module = std::move(module),
+                    .bytes = _objects ? std::make_shared<std::vector<std::byte> const>(std::move(*bytes))
+                                      : nullptr } };
             });
         }
 
@@ -823,19 +1034,56 @@ namespace
             return std::nullopt;
         }
 
-        [[nodiscard]] std::expected<uint32_t, Failure> instantiateModule(
-            std::shared_ptr<validate::ValidatedModule const> module)
+        /// The code of @p module: the engine's own, or on the object route what a precompile, seal and load
+        /// of it gives. A module the engine's compile refuses (a deferral) is refused as it would be; one the
+        /// compile accepts but the route refuses keeps the route's refusal, which fails the run, except one
+        /// the route's engine decodes or validates differently: the run's features are wider than those a
+        /// compiled api::Engine admits (typed references the compiler compiles where no value of a concrete
+        /// type occurs), so its API cannot load that module, and its code is the engine's own.
+        [[nodiscard]] CodeResult codeOf(CoreDefinition const& definition,
+                                        compiler::CompileCancellation const& cancellation)
         {
+            auto const& row = *_options.run.engine.row;
+            auto const direct = [&] {
+                return row.code(*definition.module, _config, _config.identity(), cancellation)
+                    .transform_error([](api::LoadError error) { return CodeError { std::move(error) }; });
+            };
+            if (!_objects)
+                return direct();
+            Require(definition.bytes != nullptr);
+            auto viaObject = _objects->codeOf(*definition.bytes);
+            if (viaObject)
+                return viaObject;
+            // A module the engine's own compile refuses is refused as it would be.
+            auto code = direct();
+            if (!code)
+                return code;
+            auto const* const loadError = std::get_if<api::LoadError>(&viaObject.error());
+            if (loadError == nullptr
+                || !(std::holds_alternative<binary::DecodeError>(*loadError)
+                     || std::holds_alternative<validate::ValidationError>(*loadError)))
+                return viaObject;
+            ++_outsideObjects;
+            return code;
+        }
+
+        [[nodiscard]] std::expected<uint32_t, Failure> instantiateModule(CoreDefinition const& definition)
+        {
+            auto module = definition.module;
             auto const imports = resolveImports(module->module());
             if (!imports)
                 return std::unexpected { imports.error() };
             auto const cancellation = compiler::CompileCancellation {};
-            auto code = _options.run.engine.row->code(*module, _config, cancellation);
+            auto code = codeOf(definition, cancellation);
             if (!code)
             {
+                if (auto const* const failed = std::get_if<ObjectFailure>(&code.error()))
+                    return std::unexpected { harnessFailure(
+                        std::format("object route: {}", failed->message)) };
+                auto const& loadError = std::get<api::LoadError>(code.error());
                 // The compiler refuses a feature it defers by use (P5 Decision "Scope of the compiled
                 // language"): the module, and every command on it, skips.
-                if (auto const* const refused = std::get_if<api::CompileRefused>(&code.error());
+                if (auto const* const refused = std::get_if<api::CompileRefused>(&loadError);
                     refused != nullptr
                     && refused->error.code == compiler::CompileErrorCode::UnsupportedFeature
                     && refused->error.feature)
@@ -847,7 +1095,7 @@ namespace
                                                                featureRow(*refused->error.feature).name)) };
                 }
                 return std::unexpected { harnessFailure(
-                    std::format("the engine refused the module: {}", describeRefusal(code.error()))) };
+                    std::format("the engine refused the module: {}", describeRefusal(loadError))) };
             }
             auto const instance =
                 runtime::instantiate(_store, *_executor, std::move(module), std::move(*code), *imports);
@@ -927,8 +1175,9 @@ namespace
                 return instantiateComponent(*component).transform([](std::shared_ptr<ComponentRun> run) {
                     return Target { std::move(run) };
                 });
-            return instantiateModule(std::get<std::shared_ptr<validate::ValidatedModule const>>(definition))
-                .transform([](uint32_t instance) { return Target { instance }; });
+            return instantiateModule(std::get<CoreDefinition>(definition)).transform([](uint32_t instance) {
+                return Target { instance };
+            });
         }
 
         [[nodiscard]] std::expected<Target, Failure> instantiateCommandModule(Command const& command)
@@ -1334,6 +1583,10 @@ namespace
         std::unique_ptr<runtime::IMemoryAllocator> _allocator; ///< The store's memories' allocator.
         runtime::Store _store;
         isoline::api::Engine _engine;
+        /// Where a `--via-object` run's code comes from; null when the engine makes it itself.
+        std::unique_ptr<ObjectRoundTrip> _objects;
+        /// The bytes of each core module loaded, for the object route (it seals from them); empty otherwise.
+        std::size_t _outsideObjects = 0; ///< The modules the object route's engine could not load (codeOf()).
         component::api::EngineCoreModuleLoader _loader;
         component::api::EngineCoreModuleValidator _validator;
         isoline::api::HeapMemoryAllocator _componentAllocator;
@@ -1760,6 +2013,34 @@ namespace
     /// SKIP_RETURN_CODE (tests/spec/CMakeLists.txt).
     constexpr auto GuardPageCodeWithheldStatus = 4;
 
+    /// Removes the objects an earlier run left in @p directory, so that none but this run's can be found
+    /// there. Only `.isoline` files go; the directory is made if it does not exist.
+    /// @param directory The `--write-objects` directory.
+    /// @return Nothing; or why the directory could not be made or cleared.
+    [[nodiscard]] std::expected<void, std::string> clearObjects(std::filesystem::path const& directory)
+    {
+        auto error = std::error_code {};
+        std::filesystem::create_directories(directory, error);
+        if (error)
+            return std::unexpected { std::format(
+                "cannot create {}: {}", directory.string(), error.message()) };
+        // Not a range-for: its ++ is the throwing one, and a directory that fails mid-listing is a value
+        // here.
+        auto entries = std::filesystem::directory_iterator { directory, error };
+        for (; !error && entries != std::filesystem::directory_iterator {}; entries.increment(error))
+            if (entries->path().extension() == ".isoline")
+            {
+                auto removal = std::error_code {};
+                std::filesystem::remove(entries->path(), removal);
+                if (removal)
+                    return std::unexpected { std::format(
+                        "cannot remove {}: {}", entries->path().string(), removal.message()) };
+            }
+        if (error)
+            return std::unexpected { std::format("cannot list {}: {}", directory.string(), error.message()) };
+        return {};
+    }
+
     /// Runs the script in @p directory: `<name>.wast` against `<name>.oracle`.
     /// @param directory The directory of one imported .wast file.
     /// @param expectedSkips How many of its commands are skipped.
@@ -1793,6 +2074,12 @@ namespace
             std::cerr << std::format("isoline_spec_runner: {}\n", resources.error());
             return 2;
         }
+        if (options.objectDirectory)
+            if (auto const cleared = clearObjects(*options.objectDirectory); !cleared)
+            {
+                std::cerr << std::format("isoline_spec_runner: {}\n", cleared.error());
+                return 2;
+            }
         auto config = configOf(options.run, resources->faultHandler);
         auto const limits = runtime::StoreLimits {};
         auto const bounds = execution::ThreadStackBounds {};
@@ -1804,9 +2091,12 @@ namespace
                                      std::to_underlying(executor.error()));
             return 2;
         }
-        auto runner = Runner {
-            options, std::move(config), limits, std::move(*executor), std::move(resources->allocator)
-        };
+        auto runner = Runner { options,
+                               std::move(config),
+                               limits,
+                               std::move(*executor),
+                               std::move(resources->allocator),
+                               scriptPath.stem().string() };
         auto counts = std::array<std::size_t, 3> {};
         auto const location = scriptPath.string();
         for (auto const [ordinal, command]: core::views::enumerate(script->commands))
@@ -1835,6 +2125,17 @@ namespace
                 verdict = runner.run(command, location);
             ++counts.at(static_cast<std::size_t>(parity ? verdict : Verdict::Failed));
         }
+        if (options.objectRoute != ObjectRoute::None)
+        {
+            auto const [sealed, accepted, outside] = runner.objectCounts();
+            std::cout << std::format("objects: {} modules through sealed objects, {} verified, {} accepted "
+                                     "from the channel, {} outside "
+                                     "them\n",
+                                     sealed,
+                                     sealed - accepted,
+                                     accepted,
+                                     outside);
+        }
         std::cout << std::format("passed {}, failed {}, skipped {}\n",
                                  counts[static_cast<std::size_t>(Verdict::Passed)],
                                  counts[static_cast<std::size_t>(Verdict::Failed)],
@@ -1843,7 +2144,19 @@ namespace
         if (skipped != expectedSkips)
             std::cout << std::format(
                 "{}: skipped {}, but {} skips are pinned\n", location, skipped, expectedSkips);
-        return counts[static_cast<std::size_t>(Verdict::Failed)] == 0 && skipped == expectedSkips ? 0 : 1;
+        auto const outside = std::get<2>(runner.objectCounts());
+        auto const outsidePinned =
+            options.objectRoute == ObjectRoute::None || outside == options.expectedOutside;
+        if (!outsidePinned)
+            std::cout << std::format("{}: {} modules outside the object route, but {} are pinned "
+                                     "(tests/spec/object-outside.txt)\n",
+                                     location,
+                                     outside,
+                                     options.expectedOutside);
+        return counts[static_cast<std::size_t>(Verdict::Failed)] == 0 && skipped == expectedSkips
+                       && outsidePinned
+                   ? 0
+                   : 1;
     }
 
     /// The skip count a command line names.
@@ -1916,6 +2229,30 @@ namespace
                   [&](component::ComponentFeatureSet features) { options.componentFeatures = features; });
           },
           .usage = "<none|name,name…>" },
+        { .flag = "--via-object",
+          .read = [](ScriptOptions& options, std::string_view value) -> std::expected<void, std::string> {
+              auto const row = std::ranges::find(ObjectRoutes, value, &ObjectRouteRow::name);
+              if (row == ObjectRoutes.end())
+                  return std::unexpected { std::format("no object route named '{}'", value) };
+              options.objectRoute = row->route;
+              return {};
+          },
+          .usage = "<alternate|sealed|channel>" },
+        { .flag = "--expect-outside",
+          .read = [](ScriptOptions& options, std::string_view value) -> std::expected<void, std::string> {
+              auto const count = parseCount(value);
+              if (!count)
+                  return std::unexpected { std::format("'{}' is no count", value) };
+              options.expectedOutside = *count;
+              return {};
+          },
+          .usage = "<count>" },
+        { .flag = "--write-objects",
+          .read = [](ScriptOptions& options, std::string_view value) -> std::expected<void, std::string> {
+              options.objectDirectory = std::filesystem::path { value };
+              return {};
+          },
+          .usage = "<directory>" },
     });
 
     /// The options a command line gives after its directory and skip count, as `--flag value` pairs: the
@@ -1949,6 +2286,13 @@ namespace
         if (!run)
             return std::unexpected { run.error() };
         options.run = *run;
+        if (options.objectRoute == ObjectRoute::None && options.objectDirectory)
+            return std::unexpected { std::string { "--write-objects needs --via-object" } };
+        if (options.objectRoute != ObjectRoute::None
+            && options.run.engine.row->engine != runtime::ExecutionEngine::Compiled)
+            return std::unexpected { std::string { "--via-object needs --engine compiled" } };
+        if (options.objectRoute == ObjectRoute::None && options.expectedOutside != 0)
+            return std::unexpected { std::string { "--expect-outside needs --via-object" } };
         return options;
     }
 

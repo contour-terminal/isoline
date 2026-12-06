@@ -6,6 +6,8 @@
 #   cmake -DBINARY=<test binary> -DEMULATOR=<emulator, or empty> -DFULL=<the unit run's test spec>
 #         -P CheckShards.cmake -- <shard spec>...
 
+cmake_minimum_required(VERSION 3.25)
+
 function(listCases spec outputVariable)
     execute_process(COMMAND ${EMULATOR} "${BINARY}" "${spec}" --list-tests --verbosity quiet
                     OUTPUT_VARIABLE listing RESULT_VARIABLE status)

@@ -1,0 +1,811 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <core/Random.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <format>
+#include <limits>
+#include <map>
+#include <memory>
+#include <optional>
+#include <ranges>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <isoline/HostTarget.hpp>
+#include <isoline/api/Engine.hpp>
+#include <isoline/api/ExecutionEngines.hpp>
+#include <isoline/api/IdentityOf.hpp>
+#include <isoline/api/Module.hpp>
+#include <isoline/api/RunnableHere.hpp>
+#include <isoline/api/Store.hpp>
+#include <isoline/api/detail/PrecompiledCode.hpp>
+#include <isoline/api/testing/CompiledEngineDoubles.hpp>
+#include <isoline/cache/BuildIdentity.hpp>
+#include <isoline/cache/CacheKey.hpp>
+#include <isoline/cache/Envelope.hpp>
+#include <isoline/cache/MacKey.hpp>
+#include <isoline/cache/testing/SealWithBuild.hpp>
+#include <isoline/compiler/BoundsMode.hpp>
+#include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/execution/testing/RequireGuardPages.hpp>
+#include <isoline/object/Payload.hpp>
+#include <isoline/object/PayloadError.hpp>
+#include <isoline/object/testing/CompiledSamples.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/MemoryLayoutTable.hpp>
+#include <isoline/runtime/Trap.hpp>
+#include <isoline/text/TextLimits.hpp>
+#include <isoline/text/TopLevel.hpp>
+
+using isoline::api::CallerModuleBytes;
+using isoline::api::Engine;
+using isoline::api::EngineConfig;
+using isoline::api::EngineIdentity;
+using isoline::api::ExecutionEngine;
+using isoline::api::LoadError;
+using isoline::api::PrecompiledRefusal;
+using isoline::api::PrecompiledRefused;
+using isoline::api::testing::CountingCodeMemory;
+using isoline::api::testing::FakeCpu;
+using isoline::compiler::machine::CpuFeature;
+using isoline::compiler::machine::CpuFeatures;
+
+namespace
+{
+
+/// The bytes of the module @p wat.
+[[nodiscard]] std::vector<std::byte> wasmOf(std::string_view wat)
+{
+    auto bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    return std::move(*bytes);
+}
+
+/// A module exporting add: [i32 i32] -> [i32].
+constexpr auto AddModule = std::string_view {
+    R"((module (func (export "add") (param i32 i32) (result i32) (i32.add (local.get 0) (local.get 1)))))"
+};
+
+/// Whether this host runs compiled code; a test of precompiled code skips where it does not.
+void requireCompiledHost()
+{
+    if (isoline::api::bestExecutionEngine().engine != ExecutionEngine::Compiled)
+        SKIP("this host runs no compiled code");
+}
+
+/// A compiled engine's configuration for the running CPU, sealing through @p memory.
+[[nodiscard]] EngineConfig compiledConfig(std::shared_ptr<isoline::api::ICodeMemory> memory = nullptr)
+{
+    return EngineConfig { .features = isoline::api::compiledFeatures(),
+                          .engine = ExecutionEngine::Compiled,
+                          .cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features(),
+                          .codeMemory = std::move(memory) };
+}
+
+/// The key the tests seal with.
+[[nodiscard]] isoline::cache::MacKey const& sealingKey()
+{
+    static auto const key = isoline::cache::MacKey::generate(core::systemRandom());
+    return key;
+}
+
+/// @p payload of @p identity, compiled from the core module @p moduleBytes, sealed.
+[[nodiscard]] isoline::cache::VerifiedObject sealCore(EngineIdentity const& identity,
+                                                      std::span<std::byte const> moduleBytes,
+                                                      std::vector<std::byte> payload)
+{
+    return isoline::cache::sealObject(
+        sealingKey(),
+        isoline::cache::ObjectContents {
+            .source =
+                isoline::cache::CoreModuleSource { .moduleHash = isoline::cache::hashModule(moduleBytes) },
+            .identity = identity,
+            .moduleBytes = moduleBytes,
+            .payload = std::move(payload) });
+}
+
+/// @p payload of @p identity, compiled from a component's first embedded core module, sealed.
+[[nodiscard]] isoline::cache::VerifiedObject sealEmbedded(EngineIdentity const& identity,
+                                                          std::vector<std::byte> payload)
+{
+    return isoline::cache::sealObject(
+        sealingKey(),
+        isoline::cache::ObjectContents {
+            .source = isoline::cache::EmbeddedCoreModuleSource { .componentHash = {}, .ordinal = 0 },
+            .identity = identity,
+            .moduleBytes = {},
+            .payload = std::move(payload) });
+}
+
+/// @p engine's payload of @p moduleBytes (REQUIRE: precompiled).
+[[nodiscard]] std::vector<std::byte> precompiled(Engine const& engine, std::span<std::byte const> moduleBytes)
+{
+    auto payload = engine.precompile(moduleBytes);
+    REQUIRE(payload.has_value());
+    return std::move(*payload);
+}
+
+/// The precompiled refusal @p loaded failed with (REQUIRE: it failed so).
+[[nodiscard]] PrecompiledRefused refusalOf(std::expected<isoline::api::Module, LoadError> const& loaded)
+{
+    REQUIRE_FALSE(loaded.has_value());
+    auto const* const refused = std::get_if<PrecompiledRefused>(&loaded.error());
+    REQUIRE(refused != nullptr);
+    return *refused;
+}
+
+/// The result of @p function, a nullary export of @p instance, or the call's error: its trap included.
+[[nodiscard]] std::expected<std::vector<isoline::api::Value>, isoline::api::CallError> resultsOf(
+    isoline::api::Instance& instance, std::string_view function, std::size_t resultCount)
+{
+    auto const callee = instance.function(function);
+    REQUIRE(callee.has_value());
+    auto results = std::vector<isoline::api::Value>(resultCount);
+    auto const called = instance.call(*callee, {}, results);
+    if (!called)
+        return std::unexpected { called.error() };
+    return results;
+}
+
+/// add(2, 3) on @p engine's @p module.
+[[nodiscard]] uint32_t addsTwoAndThree(Engine const& engine, isoline::api::Module const& module)
+{
+    auto allocator = isoline::api::HeapMemoryAllocator {};
+    auto store = isoline::api::Store { engine, allocator };
+    auto instance = store.instantiate(module, isoline::api::Imports {});
+    REQUIRE(instance.has_value());
+    auto const add = instance->function("add");
+    REQUIRE(add.has_value());
+    auto results = std::array<isoline::api::Value, 1> {};
+    auto const arguments =
+        std::array<isoline::api::Value, 2> { isoline::api::I32 { 2 }, isoline::api::I32 { 3 } };
+    REQUIRE(instance->call(*add, arguments, results).has_value());
+    return std::get<isoline::api::I32>(results[0]).bits;
+}
+
+/// A CPU feature of this host's architecture that is no baseline one.
+[[nodiscard]] CpuFeature optionalFeature() noexcept
+{
+    return isoline::HostArchitecture == isoline::compiler::machine::Architecture::Arm64 ? CpuFeature::Cssc
+                                                                                        : CpuFeature::Lzcnt;
+}
+
+/// @p identity with @p change applied.
+template <typename Change>
+[[nodiscard]] EngineIdentity changed(EngineIdentity identity, Change const& change)
+{
+    change(identity);
+    return identity;
+}
+
+/// The code of @p payload, decoded for @p identity (REQUIRE: it decodes).
+[[nodiscard]] isoline::object::DecodedPayload decoded(std::span<std::byte const> payload,
+                                                      EngineIdentity const& identity)
+{
+    auto code = isoline::object::decodePayload(
+        payload, isoline::api::compileConfigOf(identity), isoline::object::PayloadLimits {});
+    REQUIRE(code.has_value());
+    return std::move(*code);
+}
+
+} // namespace
+
+TEST_CASE("Precompiled.roundTripRuns")
+{
+    requireCompiledHost();
+    auto const memory = std::make_shared<CountingCodeMemory>(CountingCodeMemory::Sealing::Granted);
+    auto const engine = Engine { compiledConfig(memory) };
+    auto const module = wasmOf(AddModule);
+    auto const payload = precompiled(engine, module);
+    CHECK(memory->seals() == 0); // Compiled, never sealed.
+    auto const sealed = sealCore(engine.identity(), module, payload);
+    auto const verified = isoline::cache::verifyObject(
+        sealingKey(), std::vector<std::byte> { sealed.bytes().begin(), sealed.bytes().end() }, {});
+    REQUIRE(verified.has_value());
+    auto const loaded = engine.loadPrecompiled(*verified, CallerModuleBytes {});
+    REQUIRE(loaded.has_value());
+    CHECK(memory->seals() == 1);
+    CHECK(loaded->engine() == engine.identity());
+    CHECK(addsTwoAndThree(engine, *loaded) == 5);
+}
+
+TEST_CASE("Precompiled.trustedChannelRuns")
+{
+    requireCompiledHost();
+    auto const engine = Engine { compiledConfig() };
+    auto const module = wasmOf(AddModule);
+    auto const sealed = sealCore(engine.identity(), module, precompiled(engine, module));
+    // The bytes as the channel delivers them: a copy, in the receiver's own vector.
+    auto accepted = isoline::cache::acceptFromTrustedChannel(
+        std::vector<std::byte> { sealed.bytes().begin(), sealed.bytes().end() }, {});
+    REQUIRE(accepted.has_value());
+    auto const loaded = engine.loadPrecompiled(*accepted, CallerModuleBytes {});
+    REQUIRE(loaded.has_value());
+    CHECK(addsTwoAndThree(engine, *loaded) == 5);
+}
+
+TEST_CASE("Precompiled.matchesAFreshLoad")
+{
+    requireCompiledHost();
+    static constexpr auto Modules = std::to_array<std::string_view>({
+        R"((module (func (export "answer") (result i32) (i32.const 42))))",
+        R"((module (func (export "wide") (result i64) (i64.mul (i64.const 4294967296) (i64.const 3)))))",
+        R"((module (func (export "half") (result f64) (f64.div (f64.const 1) (f64.const 2)))))",
+        R"((module (memory 1) (data (i32.const 8) "\2a")
+             (func (export "load") (result i32) (i32.load8_u (i32.const 8)))
+             (func (export "outside") (result i32) (i32.load (i32.const 65535)))))",
+        R"((module (global $g (mut i32) (i32.const 1))
+             (func (export "bump") (result i32) (global.set $g (i32.add (global.get $g) (i32.const 1))) (global.get $g))))",
+        R"((module (func $fib (param i32) (result i32)
+               (if (result i32) (i32.lt_u (local.get 0) (i32.const 2)) (then (local.get 0))
+                 (else (i32.add (call $fib (i32.sub (local.get 0) (i32.const 1)))
+                                (call $fib (i32.sub (local.get 0) (i32.const 2)))))))
+             (func (export "fib10") (result i32) (call $fib (i32.const 10)))))",
+        R"((module (table 2 funcref) (type $t (func (result i32)))
+             (func $one (result i32) (i32.const 1)) (func $two (result i32) (i32.const 2))
+             (elem (i32.const 0) $one $two)
+             (func (export "indirect") (result i32) (call_indirect (type $t) (i32.const 1)))))",
+        R"((module (func (export "loop") (result i32) (local i32 i32)
+             (loop $l (local.set 1 (i32.add (local.get 1) (local.get 0)))
+               (br_if $l (i32.lt_u (local.tee 0 (i32.add (local.get 0) (i32.const 1))) (i32.const 100))))
+             (local.get 1))))",
+        R"((module (func (export "trap") (result i32) (unreachable))
+             (func (export "divide") (result i32) (i32.div_s (i32.const 7) (i32.const 0)))))",
+        R"((module (func (export "switch") (result i32)
+             (block $b (block $a (br_table $a $b (i32.const 1))) (return (i32.const 10))) (i32.const 20))))",
+    });
+    // The exports that trap, and how: the spec's own modules are run by the spec suite (tests/spec), not
+    // reachable from this target, so the traps these hand-written modules end in are named here.
+    auto const expectedTraps = std::map<std::string_view, isoline::runtime::TrapCode> {
+        { "trap", isoline::runtime::TrapCode::Unreachable },
+        { "divide", isoline::runtime::TrapCode::IntegerDivideByZero },
+        { "outside", isoline::runtime::TrapCode::OutOfBoundsMemoryAccess },
+    };
+    auto const engine = Engine { compiledConfig() };
+    // Every expected trap is checked: a module edit that renames an export must not drop its assertion.
+    auto trapsChecked = std::size_t { 0 };
+    for (auto const wat: Modules)
+    {
+        CAPTURE(wat);
+        auto const bytes = wasmOf(wat);
+        auto const fresh = engine.load(bytes);
+        REQUIRE(fresh.has_value());
+        auto const sealed = sealCore(engine.identity(), bytes, precompiled(engine, bytes));
+        auto const loaded = engine.loadPrecompiled(sealed, CallerModuleBytes {});
+        REQUIRE(loaded.has_value());
+        REQUIRE(loaded->imports().size() == fresh->imports().size());
+        REQUIRE(loaded->exports().size() == fresh->exports().size());
+        auto allocator = isoline::api::HeapMemoryAllocator {};
+        auto store = isoline::api::Store { engine, allocator };
+        auto freshInstance = store.instantiate(*fresh, isoline::api::Imports {});
+        auto loadedInstance = store.instantiate(*loaded, isoline::api::Imports {});
+        REQUIRE(freshInstance.has_value());
+        REQUIRE(loadedInstance.has_value());
+        for (auto const index: std::views::iota(std::size_t { 0 }, fresh->exports().size()))
+        {
+            auto const& freshExport = fresh->exports()[index];
+            auto const& loadedExport = loaded->exports()[index];
+            CAPTURE(freshExport.name);
+            CHECK(loadedExport.name == freshExport.name);
+            CHECK(loadedExport.type.index() == freshExport.type.index());
+            auto const* const type = std::get_if<isoline::api::FuncType const*>(&freshExport.type);
+            if (type == nullptr || !(*type)->params.empty())
+                continue;
+            auto const results = (*type)->results.size();
+            auto const fromLoaded = resultsOf(*loadedInstance, loadedExport.name, results);
+            auto const fromFresh = resultsOf(*freshInstance, freshExport.name, results);
+            // A trap is compared by its kind: two different traps are not the same outcome.
+            CHECK(fromLoaded == fromFresh);
+            if (auto const expectedTrap = expectedTraps.find(freshExport.name);
+                expectedTrap != expectedTraps.end())
+            {
+                REQUIRE_FALSE(fromLoaded.has_value());
+                auto const* const trap = std::get_if<isoline::runtime::Trap>(&fromLoaded.error().detail);
+                REQUIRE(trap != nullptr);
+                CHECK(trap->code == expectedTrap->second);
+                ++trapsChecked;
+            }
+        }
+    }
+    CHECK(trapsChecked == expectedTraps.size());
+}
+
+TEST_CASE("Precompiled.refusesAnotherIdentity")
+{
+    requireCompiledHost();
+    auto const module = wasmOf(AddModule);
+    SECTION("an object of another engine's Spectre guard")
+    {
+        auto const enabled = Engine { compiledConfig() };
+        auto disabledConfig = compiledConfig();
+        disabledConfig.spectre = isoline::compiler::SpectreGuard::Disabled;
+        auto const disabled = Engine { disabledConfig };
+        auto const sealed = sealCore(enabled.identity(), module, precompiled(enabled, module));
+        CHECK(refusalOf(disabled.loadPrecompiled(sealed, {})).reason == PrecompiledRefusal::IdentityMismatch);
+        CHECK(enabled.loadPrecompiled(sealed, {}).has_value());
+    }
+    SECTION("an identity of another mode, guard layout or ABI, refused before its payload is decoded")
+    {
+        // The payload is no payload at all: decoded under the identity's configuration, it would be
+        // PayloadMalformed. The identity is refused first, so nothing is decoded under a configuration not
+        // the engine's.
+        auto const engine = Engine { compiledConfig() };
+        auto const other = GENERATE(
+            changed(EngineIdentity {}, [](EngineIdentity&) {}),
+            changed(
+                Engine { compiledConfig() }.identity(),
+                [](EngineIdentity& identity) { identity.mode = isoline::api::ExecutionMode::Deterministic; }),
+            changed(Engine { compiledConfig() }.identity(),
+                    [](EngineIdentity& identity) {
+                        identity.guardLayout =
+                            isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 1 } << 32,
+                                                             .guardBytes = uint64_t { 32 } << 20 };
+                    }),
+            changed(Engine { compiledConfig() }.identity(), [](EngineIdentity& identity) {
+                identity.target.abi =
+                    identity.target.abi == isoline::compiler::machine::OperatingSystemAbi::Windows
+                        ? isoline::compiler::machine::OperatingSystemAbi::SystemV
+                        : isoline::compiler::machine::OperatingSystemAbi::Windows;
+            }));
+        auto const sealed = sealCore(other, module, std::vector { std::byte { 0xFF } });
+        CHECK(refusalOf(engine.loadPrecompiled(sealed, {})).reason == PrecompiledRefusal::IdentityMismatch);
+    }
+}
+
+TEST_CASE("Precompiled.refusesFeaturesTheCpuLacks")
+{
+    requireCompiledHost();
+    // The object and the engine name a feature; the CPU the engine runs on lacks it.
+    auto const feature = CpuFeatures {}.with(optionalFeature());
+    auto config = compiledConfig();
+    config.cpuFeatures = feature;
+    config.cpuProbe = std::make_shared<FakeCpu const>(feature);
+    auto const compiling = Engine { config };
+    auto const module = wasmOf(AddModule);
+    auto const sealed = sealCore(compiling.identity(), module, precompiled(compiling, module));
+    auto const memory = std::make_shared<CountingCodeMemory>(CountingCodeMemory::Sealing::Granted);
+    config.cpuProbe = std::make_shared<FakeCpu const>(CpuFeatures {});
+    config.codeMemory = memory;
+    auto const loading = Engine { config };
+    REQUIRE(loading.identity() == compiling.identity());
+    auto const loaded = loading.loadPrecompiled(sealed, {});
+    REQUIRE_FALSE(loaded.has_value());
+    CHECK(loaded.error()
+          == LoadError { isoline::api::EngineUnavailable {
+              isoline::api::EngineUnavailableReason::MissingCpuFeatures } });
+    CHECK(memory->seals() == 0);
+}
+
+TEST_CASE("Precompiled.refusesAnotherBuild")
+{
+    requireCompiledHost();
+    auto const engine = Engine { compiledConfig() };
+    auto const module = wasmOf(AddModule);
+    auto otherBuild = isoline::cache::buildIdentity();
+    otherBuild.value[0] ^= std::byte { 1 };
+    auto const sealed = isoline::cache::testing::sealObjectWithBuild(
+        sealingKey(),
+        isoline::cache::ObjectContents {
+            .source = isoline::cache::CoreModuleSource { .moduleHash = isoline::cache::hashModule(module) },
+            .identity = engine.identity(),
+            .moduleBytes = module,
+            .payload = precompiled(engine, module) },
+        otherBuild);
+    CHECK(refusalOf(engine.loadPrecompiled(sealed, {})).reason == PrecompiledRefusal::WrongBuild);
+}
+
+TEST_CASE("Precompiled.refusesModulesPastTheLoadLimit")
+{
+    requireCompiledHost();
+    // The module limit is the loading engine's own, not part of the identity: the object seals as it is.
+    auto const compiling = Engine { compiledConfig() };
+    auto const module = wasmOf(AddModule);
+    auto const sealed = sealCore(compiling.identity(), module, precompiled(compiling, module));
+    auto config = compiledConfig();
+    config.load.maxModuleBytes = module.size() - 1;
+    auto const loading = Engine { config };
+    auto const loaded = loading.loadPrecompiled(sealed, {});
+    REQUIRE_FALSE(loaded.has_value());
+    auto const* const tooLarge = std::get_if<isoline::api::ModuleTooLarge>(&loaded.error());
+    REQUIRE(tooLarge != nullptr);
+    CHECK(tooLarge->bytes == module.size());
+    CHECK(tooLarge->limit == module.size() - 1);
+}
+
+TEST_CASE("Precompiled.refusesMalformedPayloads")
+{
+    requireCompiledHost();
+    auto const memory = std::make_shared<CountingCodeMemory>(CountingCodeMemory::Sealing::Granted);
+    auto const engine = Engine { compiledConfig(memory) };
+    auto const module = wasmOf(AddModule);
+    auto const payload = precompiled(engine, module);
+    SECTION("a truncated payload")
+    {
+        auto truncated = payload;
+        truncated.pop_back();
+        auto const refused =
+            refusalOf(engine.loadPrecompiled(sealCore(engine.identity(), module, truncated), {}));
+        CHECK(refused.reason == PrecompiledRefusal::PayloadMalformed);
+        CHECK(refused.payload == isoline::object::PayloadError::Truncated);
+    }
+    SECTION("an offset outside the code")
+    {
+        auto code = decoded(payload, engine.identity());
+        code.code.functionOffsets.front() = code.code.codeBytes + 64;
+        auto const defective = isoline::object::encodePayload(code.code, code.moduleHash);
+        auto const refused =
+            refusalOf(engine.loadPrecompiled(sealCore(engine.identity(), module, defective), {}));
+        CHECK(refused.reason == PrecompiledRefusal::StructureInvalid);
+        CHECK(refused.payload == isoline::object::PayloadError::OffsetOutOfCode);
+    }
+    SECTION("a payload compiled from another module than the envelope's")
+    {
+        auto code = decoded(payload, engine.identity());
+        code.moduleHash[0] ^= std::byte { 1 };
+        auto const other = isoline::object::encodePayload(code.code, code.moduleHash);
+        CHECK(refusalOf(engine.loadPrecompiled(sealCore(engine.identity(), module, other), {})).reason
+              == PrecompiledRefusal::ModuleBytesMismatch);
+    }
+    SECTION("code past the artifact cap of the engine's compile limits")
+    {
+        // Well-formed code, compiled under the default caps, sealed for an engine whose caps are far
+        // smaller: the identity is that engine's, so only the cap on the code's size can refuse it.
+        auto config = compiledConfig(memory);
+        config.compile.artifactBytesFloor = 1;
+        config.compile.artifactBytesCeiling = 1;
+        config.compile.artifactBytesPerMemoryAccess = 0;
+        auto const narrow = Engine { config };
+        auto const loaded = narrow.loadPrecompiled(sealCore(narrow.identity(), module, payload), {});
+        REQUIRE_FALSE(loaded.has_value());
+        CAPTURE(isoline::api::describe(loaded.error()));
+        auto const* const refused = std::get_if<isoline::api::CompileRefused>(&loaded.error());
+        REQUIRE(refused != nullptr);
+        CHECK(refused->error.code == isoline::compiler::CompileErrorCode::ArtifactTooLarge);
+        CHECK(refused->error.requested > refused->error.limit);
+    }
+    CHECK(memory->seals() == 0);
+}
+
+TEST_CASE("Precompiled.capsEachFunctionOnItsOwn")
+{
+    // One function past its own cap, while the module's code stays far under the sum of every function's cap:
+    // a module-wide bound would let it through, the compile would not have.
+    requireCompiledHost();
+    auto wat = std::string { R"((module (func (export "big") (param i32) (result i32))" };
+    for (auto const step: std::views::iota(0, 400))
+        wat += std::format(" (local.set 0 (i32.mul (i32.add (local.get 0) (i32.const {})) (local.get 0)))",
+                           step);
+    wat += R"( (local.get 0)) (func (export "small") (result i32) (i32.const 1))))";
+    auto const memory = std::make_shared<CountingCodeMemory>(CountingCodeMemory::Sealing::Granted);
+    auto const engine = Engine { compiledConfig(memory) };
+    auto const module = wasmOf(wat);
+    auto const payload = precompiled(engine, module);
+    auto const code = decoded(payload, engine.identity()).code;
+    REQUIRE(code.functionOffsets.size() == 2);
+    auto const bytesOf = [&](std::size_t function) {
+        auto const functionEnd = function + 1 < code.functionOffsets.size()
+                                     ? code.functionOffsets[function + 1]
+                                     : code.trampolineOffset;
+        auto const adapterEnd =
+            function + 1 < code.adapterOffsets.size() ? code.adapterOffsets[function + 1] : code.codeBytes;
+        return uint64_t { functionEnd - code.functionOffsets[function] }
+               + (adapterEnd - code.adapterOffsets[function]);
+    };
+    auto const padding = uint64_t { 2 } * isoline::compiler::CallTargetAlignment;
+    // Every function and the trampoline fit the narrowed cap but the big one, which exceeds it by a byte.
+    auto const cap = bytesOf(0) - padding - 1;
+    REQUIRE(bytesOf(1) <= cap);
+    REQUIRE(code.adapterOffsets.front() - code.trampolineOffset <= cap);
+    auto config = compiledConfig(memory);
+    config.compile.artifactBytesFloor = cap;
+    config.compile.artifactBytesCeiling = cap;
+    config.compile.artifactBytesPerMemoryAccess = 0;
+    auto const narrow = Engine { config };
+    // The module's total is far under what the per-function caps sum to.
+    REQUIRE(code.codeBytes < 2 * cap);
+    auto const loaded = narrow.loadPrecompiled(sealCore(narrow.identity(), module, payload), {});
+    REQUIRE_FALSE(loaded.has_value());
+    auto const* const refused = std::get_if<isoline::api::CompileRefused>(&loaded.error());
+    REQUIRE(refused != nullptr);
+    CHECK(refused->error.code == isoline::compiler::CompileErrorCode::ArtifactTooLarge);
+    CHECK(refused->error.function == 0);
+    CHECK(refused->error.limit == cap + padding);
+    CHECK(refused->error.requested == bytesOf(0));
+    CHECK(memory->seals() == 0);
+}
+
+TEST_CASE("Precompiled.refusesAnInvalidEmbeddedModule")
+{
+    requireCompiledHost();
+    // Module bytes that fail validation, sealed with a payload claiming to be compiled from them: the
+    // loader validates the module again, and refuses as a load of those bytes would.
+    auto const engine = Engine { compiledConfig() };
+    auto const valid = wasmOf(AddModule);
+    auto const invalid = wasmOf(R"((module (func (result i32) (i32.add (i32.const 1)))))");
+    auto code = decoded(precompiled(engine, valid), engine.identity());
+    auto const payload = isoline::object::encodePayload(code.code, isoline::cache::hashModule(invalid));
+    auto const loaded = engine.loadPrecompiled(sealCore(engine.identity(), invalid, payload), {});
+    REQUIRE_FALSE(loaded.has_value());
+    CHECK(loaded.error() == engine.load(invalid).error());
+    CHECK(std::holds_alternative<isoline::api::ValidationError>(loaded.error()));
+}
+
+TEST_CASE("Precompiled.refusesAnotherModulesBytes")
+{
+    requireCompiledHost();
+    auto const engine = Engine { compiledConfig() };
+    auto const module = wasmOf(AddModule);
+    auto const other = wasmOf(
+        R"((module (func (export "add") (param i32 i32) (result i32) (i32.sub (local.get 0) (local.get 1)))))");
+    auto const payload = precompiled(engine, module);
+    auto const embedded = sealEmbedded(engine.identity(), payload);
+    CHECK(refusalOf(engine.loadPrecompiled(embedded, CallerModuleBytes { other })).reason
+          == PrecompiledRefusal::ModuleBytesMismatch);
+    CHECK(refusalOf(engine.loadPrecompiled(embedded, CallerModuleBytes {})).reason
+          == PrecompiledRefusal::ModuleBytesMismatch);
+    auto const loaded = engine.loadPrecompiled(embedded, CallerModuleBytes { module });
+    REQUIRE(loaded.has_value());
+    CHECK(addsTwoAndThree(engine, *loaded) == 5);
+    auto const core = sealCore(engine.identity(), module, payload);
+    CHECK(refusalOf(engine.loadPrecompiled(core, CallerModuleBytes { module })).reason
+          == PrecompiledRefusal::UnexpectedModuleBytes);
+}
+
+TEST_CASE("Precompiled.compileErrorsAreLoadErrors")
+{
+    requireCompiledHost();
+    // The compile's own refusals reach precompile() as the load's: the budget is an implementation limit,
+    // a refused identity is not.
+    auto config = compiledConfig();
+    config.load.maxCompileBytes = 1'024;
+    auto const payload = Engine { config }.precompile(wasmOf(AddModule));
+    REQUIRE_FALSE(payload.has_value());
+    CHECK(std::holds_alternative<isoline::api::CompileLimitExceeded>(payload.error()));
+    CHECK(isoline::api::isImplementationLimit(payload.error()));
+    CHECK_FALSE(isoline::api::isImplementationLimit(
+        LoadError { PrecompiledRefused { .reason = PrecompiledRefusal::NotCompiledEngine } }));
+}
+
+TEST_CASE("Precompiled.interpreterEnginesRefuse")
+{
+    auto const module = wasmOf(AddModule);
+    for (auto const kind: { ExecutionEngine::Reference, ExecutionEngine::Interpreter })
+    {
+        auto const engine = Engine { EngineConfig { .engine = kind } };
+        auto const payload = engine.precompile(module);
+        REQUIRE_FALSE(payload.has_value());
+        CHECK(payload.error()
+              == LoadError { PrecompiledRefused { .reason = PrecompiledRefusal::NotCompiledEngine } });
+        auto const sealed = sealCore(engine.identity(), module, std::vector { std::byte { 0 } });
+        CHECK(refusalOf(engine.loadPrecompiled(sealed, {})).reason == PrecompiledRefusal::NotCompiledEngine);
+    }
+}
+
+TEST_CASE("Precompiled.guardCodeNeedsAFaultHandler")
+{
+    // Guard-page code on an engine without a fault handler: a refusal, before any seal, where
+    // CompiledModuleCode would require one. No engine of a guard identity lacks one, so the shared route is
+    // driven directly.
+    isoline::execution::testing::requireGuardPageCode();
+    auto const memory = std::make_shared<CountingCodeMemory>(CountingCodeMemory::Sealing::Granted);
+    auto config = compiledConfig(memory);
+    auto const module = isoline::execution::testing::moduleOf(
+        R"((module (memory 1) (func (export "load") (result i32) (i32.load (i32.const 0)))))");
+    auto const code = isoline::object::testing::compiled(
+        *module,
+        isoline::object::testing::configOf(*isoline::HostArchitecture,
+                                           isoline::HostOperatingSystemAbi,
+                                           isoline::compiler::BoundsMode::GuardPages));
+    auto const sealed = isoline::api::engines::sealedCodeOf(isoline::api::engines::SealedCodeInput {
+        .module = *module,
+        .config = config,
+        .code = std::make_shared<isoline::compiler::CompiledCode>(code),
+        .memory = *memory,
+        .sealed = nullptr,
+        .profiler = nullptr,
+    });
+    REQUIRE_FALSE(sealed.has_value());
+    CHECK(sealed.error()
+          == LoadError { PrecompiledRefused { .reason = PrecompiledRefusal::FaultHandlerMissing } });
+    CHECK(memory->seals() == 0);
+}
+
+TEST_CASE("Precompiled.sealedCodeReportsAMemoryThatRefusesToSeal")
+{
+    // The code held in bytes is sealed through the engine's code memory; a memory that refuses is an
+    // EngineUnavailable, as a value, and the bytes stay where they were.
+    requireCompiledHost();
+    auto const memory = std::make_shared<CountingCodeMemory>(CountingCodeMemory::Sealing::Refused);
+    auto const config = compiledConfig(memory);
+    auto const module =
+        isoline::execution::testing::moduleOf(R"((module (func (export "one") (result i32) (i32.const 1))))");
+    auto const code = std::make_shared<isoline::compiler::CompiledCode>(isoline::object::testing::compiled(
+        *module,
+        isoline::object::testing::configOf(*isoline::HostArchitecture,
+                                           isoline::HostOperatingSystemAbi,
+                                           isoline::compiler::BoundsMode::Explicit)));
+    auto const sealed = isoline::api::engines::sealedCodeOf(isoline::api::engines::SealedCodeInput {
+        .module = *module,
+        .config = config,
+        .code = code,
+        .memory = *memory,
+        .sealed = nullptr,
+        .profiler = nullptr,
+    });
+    REQUIRE_FALSE(sealed.has_value());
+    CHECK(std::holds_alternative<isoline::api::EngineUnavailable>(sealed.error()));
+    CHECK_FALSE(code->code.empty());
+}
+
+TEST_CASE("Precompiled.sealedCodeReleasesItsBytes")
+{
+    // A load of precompiled code holds the code's bytes only until they are sealed: the sealed copy is the
+    // one that runs, so a second one would stay alive for the module's whole life.
+    requireCompiledHost();
+    auto const memory = std::make_shared<CountingCodeMemory>(CountingCodeMemory::Sealing::Granted);
+    auto const config = compiledConfig(memory);
+    auto const module = isoline::execution::testing::moduleOf(AddModule);
+    auto const code = std::make_shared<isoline::compiler::CompiledCode>(isoline::object::testing::compiled(
+        *module,
+        isoline::object::testing::configOf(*isoline::HostArchitecture,
+                                           isoline::HostOperatingSystemAbi,
+                                           isoline::compiler::BoundsMode::Explicit)));
+    REQUIRE_FALSE(code->code.empty());
+    auto const codeBytes = code->codeBytes;
+    auto const sealed = isoline::api::engines::sealedCodeOf(isoline::api::engines::SealedCodeInput {
+        .module = *module,
+        .config = config,
+        .code = code,
+        .memory = *memory,
+        .sealed = nullptr,
+        .profiler = nullptr,
+    });
+    REQUIRE(sealed.has_value());
+    CHECK(memory->seals() == 1);
+    CHECK(code->code.empty());
+    CHECK(code->code.capacity() == 0);
+    CHECK(code->codeBytes == codeBytes);
+}
+
+TEST_CASE("Precompiled.describeNamesTheMissingCpuFeatures")
+{
+    auto const missing = CpuFeatures {}.with(CpuFeature::Lzcnt).with(CpuFeature::Popcnt);
+    auto const text = isoline::api::describe(LoadError {
+        PrecompiledRefused { .reason = PrecompiledRefusal::MissingCpuFeatures, .missing = missing } });
+    CHECK(text.contains("POPCNT, LZCNT"));
+    CHECK_FALSE(text.contains("BMI"));
+}
+
+TEST_CASE("RunnableHere.rows")
+{
+    using isoline::compiler::machine::Architecture;
+    using isoline::compiler::machine::OperatingSystemAbi;
+    using isoline::compiler::machine::TargetDescription;
+    auto const lzcnt = CpuFeatures {}.with(CpuFeature::Lzcnt);
+    auto const good = isoline::api::identityOf(isoline::api::IdentityInputs {
+        .engine = ExecutionEngine::Compiled,
+        .features = isoline::api::compiledFeatures(),
+        .target = TargetDescription { .architecture = Architecture::X64,
+                                      .abi = OperatingSystemAbi::SystemV,
+                                      .features = lzcnt },
+        .guardLayout = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 1 } << 32,
+                                                        .guardBytes = uint64_t { 32 } << 20 },
+    });
+    auto const host = isoline::api::HostFacts {
+        .host = TargetDescription { .architecture = Architecture::X64,
+                                    .abi = OperatingSystemAbi::SystemV,
+                                    .features = lzcnt.with(CpuFeature::Popcnt) },
+        .pageSize = uint64_t { 16 } << 10,
+        .compiledFeatures = isoline::api::compiledFeatures(),
+    };
+    struct Row
+    {
+        std::string_view name;
+        EngineIdentity identity;
+        isoline::api::HostFacts host;
+        std::optional<PrecompiledRefused> expected;
+    };
+    auto const row = GENERATE_COPY(
+        Row { "a good identity", good, host, std::nullopt },
+        Row { "an interpreter's identity",
+              changed(good, [](EngineIdentity& identity) { identity.engine = ExecutionEngine::Interpreter; }),
+              host,
+              PrecompiledRefused { .reason = PrecompiledRefusal::NotCompiledEngine } },
+        Row { "another architecture",
+              changed(good,
+                      [](EngineIdentity& identity) { identity.target.architecture = Architecture::Arm64; }),
+              host,
+              PrecompiledRefused { .reason = PrecompiledRefusal::WrongTarget } },
+        Row { "another ABI",
+              changed(good,
+                      [](EngineIdentity& identity) { identity.target.abi = OperatingSystemAbi::Windows; }),
+              host,
+              PrecompiledRefused { .reason = PrecompiledRefusal::WrongTarget } },
+        Row { "a feature the compiled engine does not compile",
+              changed(good,
+                      [](EngineIdentity& identity) { identity.features = isoline::api::FeatureSet::all(); }),
+              host,
+              PrecompiledRefused { .reason = PrecompiledRefusal::UnsupportedFeatures } },
+        Row { "features not closed over their prerequisites",
+              changed(good,
+                      [](EngineIdentity& identity) {
+                          identity.features =
+                              isoline::api::FeatureSet::none().with(isoline::Feature::ReferenceTypes);
+                      }),
+              host,
+              PrecompiledRefused { .reason = PrecompiledRefusal::UnsupportedFeatures } },
+        Row { "a guard of 32 MiB and 4 KiB on 16 KiB pages",
+              changed(good,
+                      [](EngineIdentity& identity) {
+                          identity.guardLayout->guardBytes = (uint64_t { 32 } << 20) + (uint64_t { 4 } << 10);
+                      }),
+              host,
+              PrecompiledRefused { .reason = PrecompiledRefusal::UnalignedGuard } },
+        Row { "a guard past the maximum",
+              changed(good,
+                      [](EngineIdentity& identity) {
+                          identity.guardLayout->guardBytes = isoline::runtime::MaximumGuardBytes * 2;
+                      }),
+              host,
+              PrecompiledRefused { .reason = PrecompiledRefusal::UnalignedGuard } },
+        Row { "a reservation whose guard overflows a u64",
+              changed(good,
+                      [](EngineIdentity& identity) {
+                          identity.guardLayout->reservationBytes =
+                              std::numeric_limits<uint64_t>::max() - (uint64_t { 4 } << 10);
+                      }),
+              host,
+              PrecompiledRefused { .reason = PrecompiledRefusal::UnalignedGuard } },
+        Row { "a zero guard",
+              changed(good, [](EngineIdentity& identity) { identity.guardLayout->guardBytes = 0; }),
+              host,
+              PrecompiledRefused { .reason = PrecompiledRefusal::UnalignedGuard } },
+        Row { "a reservation that is not whole pages",
+              changed(good,
+                      [](EngineIdentity& identity) {
+                          identity.guardLayout->reservationBytes += uint64_t { 4 } << 10;
+                      }),
+              host,
+              PrecompiledRefused { .reason = PrecompiledRefusal::UnalignedGuard } },
+        Row { "a page size of zero",
+              good,
+              isoline::api::HostFacts {
+                  .host = host.host, .pageSize = 0, .compiledFeatures = host.compiledFeatures },
+              PrecompiledRefused { .reason = PrecompiledRefusal::UnalignedGuard } },
+        Row { "explicit bounds checks (no layout) on a page size of zero",
+              changed(good, [](EngineIdentity& identity) { identity.guardLayout.reset(); }),
+              isoline::api::HostFacts {
+                  .host = host.host, .pageSize = 0, .compiledFeatures = host.compiledFeatures },
+              std::nullopt },
+        Row { "a CPU without Lzcnt",
+              good,
+              isoline::api::HostFacts {
+                  .host = TargetDescription { .architecture = Architecture::X64,
+                                              .abi = OperatingSystemAbi::SystemV,
+                                              .features = CpuFeatures {}.with(CpuFeature::Popcnt) },
+                  .pageSize = host.pageSize,
+                  .compiledFeatures = host.compiledFeatures },
+              PrecompiledRefused { .reason = PrecompiledRefusal::MissingCpuFeatures, .missing = lzcnt } });
+    CAPTURE(row.name);
+    auto const checked = isoline::api::checkIdentityRunnableHere(row.identity, row.host);
+    if (!row.expected)
+    {
+        CHECK(checked.has_value());
+        return;
+    }
+    REQUIRE_FALSE(checked.has_value());
+    CHECK(checked.error() == *row.expected);
+}

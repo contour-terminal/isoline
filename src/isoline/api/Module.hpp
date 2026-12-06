@@ -17,8 +17,10 @@
 #include <isoline/api/Types.hpp>
 #include <isoline/binary/DecodeError.hpp>
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/meta/EnumRows.hpp>
+#include <isoline/object/PayloadError.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/validate/ValidationError.hpp>
 
@@ -264,15 +266,115 @@ struct EngineUnavailable
     bool operator==(EngineUnavailable const&) const = default;
 };
 
+/// Why precompiled code was refused (Engine::precompile(), Engine::loadPrecompiled(),
+/// checkIdentityRunnableHere()): each a rule an object must meet before its code runs here (P8 D10).
+enum class PrecompiledRefusal : uint8_t
+{
+    /// precompile() or loadPrecompiled() on an engine other than the compiled one, or an identity of an
+    /// interpreter: no object holds such code.
+    NotCompiledEngine,
+    /// An object of another format version. verifyObject() and acceptFromTrustedChannel() refuse one first,
+    /// so a loaded object never shows it; a reader reporting their refusal in this vocabulary does.
+    WrongFormat,
+    /// An object another build compiled (cache::BuildIdentity): its code may differ from this build's.
+    WrongBuild,
+    /// An object compiled for an engine of another identity than the loading engine's.
+    IdentityMismatch,
+    /// A payload that does not decode (PrecompiledRefused::payload names the defect).
+    PayloadMalformed,
+    /// Code whose structure fails a check against itself, its module or its target
+    /// (object::checkStructure(); PrecompiledRefused::payload names the defect).
+    StructureInvalid,
+    /// Module bytes whose SHA-256 differs from the hash the payload was compiled from.
+    ModuleBytesMismatch,
+    /// Module bytes from the caller for an object that carries its own core module.
+    UnexpectedModuleBytes,
+    /// An identity of another architecture or operating-system ABI than this host's.
+    WrongTarget,
+    /// An identity whose WebAssembly features the compiled engine does not compile
+    /// (compiler::compiledFeatures()).
+    UnsupportedFeatures,
+    /// An identity whose guard-page layout is no whole number of this host's pages, or is malformed.
+    UnalignedGuard,
+    /// An identity naming CPU features this CPU lacks (PrecompiledRefused::missing names them).
+    MissingCpuFeatures,
+    /// Guard-page code for an engine without a fault handler: no fault of it could become its trap.
+    FaultHandlerMissing,
+};
+
+/// One row of PrecompiledRefusalTable: a refusal, and how messages name it.
+struct PrecompiledRefusalRow
+{
+    PrecompiledRefusal reason; ///< The refusal, at its enumerator's index.
+    std::string_view text;     ///< What a message says of it.
+};
+
+/// Every PrecompiledRefusal, in enumerator order.
+inline constexpr auto PrecompiledRefusalTable = std::to_array<PrecompiledRefusalRow>({
+    { .reason = PrecompiledRefusal::NotCompiledEngine,
+      .text = "only the compiled engine has precompiled code" },
+    { .reason = PrecompiledRefusal::WrongFormat, .text = "the object is of another format version" },
+    { .reason = PrecompiledRefusal::WrongBuild, .text = "another build compiled the object" },
+    { .reason = PrecompiledRefusal::IdentityMismatch,
+      .text = "the object was compiled for an engine of another identity" },
+    { .reason = PrecompiledRefusal::PayloadMalformed, .text = "the object's payload is malformed" },
+    { .reason = PrecompiledRefusal::StructureInvalid,
+      .text = "the object's code fails its structure checks" },
+    { .reason = PrecompiledRefusal::ModuleBytesMismatch,
+      .text = "the module bytes are not those the code was compiled from" },
+    { .reason = PrecompiledRefusal::UnexpectedModuleBytes,
+      .text = "module bytes were given for an object that carries its own" },
+    { .reason = PrecompiledRefusal::WrongTarget,
+      .text = "the object was compiled for another architecture or operating system" },
+    { .reason = PrecompiledRefusal::UnsupportedFeatures,
+      .text = "the object names features the compiled engine does not compile" },
+    { .reason = PrecompiledRefusal::UnalignedGuard,
+      .text = "the object's guard-page layout does not fit this host's pages" },
+    { .reason = PrecompiledRefusal::MissingCpuFeatures,
+      .text = "the object's code needs CPU features this CPU lacks" },
+    { .reason = PrecompiledRefusal::FaultHandlerMissing,
+      .text = "guard-page code needs a fault handler the engine lacks" },
+});
+
+/// The last PrecompiledRefusal enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastPrecompiledRefusal = PrecompiledRefusal::FaultHandlerMissing;
+
+static_assert(
+    meta::firstMisplacedRow<LastPrecompiledRefusal>(PrecompiledRefusalTable, &PrecompiledRefusalRow::reason)
+        == meta::NoMisplacedRow,
+    "PrecompiledRefusalTable must hold one row per PrecompiledRefusal, at the index of its enumerator");
+
+/// The row of @p reason.
+/// @param reason A refusal.
+/// @return Its PrecompiledRefusalTable row.
+[[nodiscard]] constexpr PrecompiledRefusalRow const& precompiledRefusalRow(PrecompiledRefusal reason) noexcept
+{
+    return PrecompiledRefusalTable[static_cast<std::size_t>(reason)];
+}
+
+/// Precompiled code refused: why, and what the refusal names.
+struct PrecompiledRefused
+{
+    PrecompiledRefusal reason = PrecompiledRefusal::NotCompiledEngine; ///< Why.
+    /// The payload's defect, for PayloadMalformed and StructureInvalid; none otherwise.
+    std::optional<object::PayloadError> payload {};
+    /// The CPU features the identity names and this CPU lacks, for MissingCpuFeatures; empty otherwise.
+    compiler::machine::CpuFeatures missing {};
+    /// Two refusals are equal when every field is.
+    bool operator==(PrecompiledRefused const&) const = default;
+};
+
 /// Why Engine::load() refused a module: too large to decode, the host out of memory, malformed, invalid,
-/// too large to lower or to compile, refused by the compiler, or not runnable by the engine on this host.
+/// too large to lower or to compile, refused by the compiler, or not runnable by the engine on this host; and
+/// why Engine::precompile() or Engine::loadPrecompiled() refused precompiled code.
 using LoadError = std::variant<ModuleTooLarge,
                                HostMemoryExhausted,
                                DecodeError,
                                ValidationError,
                                CompileLimitExceeded,
                                CompileRefused,
-                               EngineUnavailable>;
+                               EngineUnavailable,
+                               PrecompiledRefused>;
 
 /// Whether @p error refuses a module only for an implementation limit rather than for being malformed or
 /// invalid, which no limits change. Raising LoadLimits lifts ModuleTooLarge, a decode or validation limit,

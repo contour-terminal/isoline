@@ -17,16 +17,31 @@ else()
     set(isolineCliEntry EntryPosix.cpp)
 endif()
 
+# Which operating system's user directories (UserDirectories.hpp) the tool uses: every table is in the
+# header, so that each is tested on every host; this chooses the host's.
+if(WIN32)
+    set(isolineCliUserDirectoryRows UserDirectoryRowsWindows.cpp)
+elseif(APPLE)
+    set(isolineCliUserDirectoryRows UserDirectoryRowsDarwin.cpp)
+else()
+    set(isolineCliUserDirectoryRows UserDirectoryRowsPosix.cpp)
+endif()
+
 add_library(isoline_cli STATIC)
 add_library(isoline::cli ALIAS isoline_cli)
 target_sources(isoline_cli
     PRIVATE
+        AotVerb.cpp
         EngineChoice.cpp
+        FaultHandlerProvider.cpp
         FileAccess.cpp
         IsolineApp.cpp
         RunFailures.cpp
         RunVerb.cpp
+        ToolCache.cpp
         ToolRuntime.cpp
+        UserDirectories.cpp
+        ${isolineCliUserDirectoryRows}
         ValueText.cpp
         VerbArguments.cpp
         VerbSupport.cpp
@@ -35,17 +50,22 @@ target_sources(isoline_cli
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
             EngineChoice.hpp
+            FaultHandlerProvider.hpp
             FeatureChoices.hpp
             FileAccess.hpp
             IsolineApp.hpp
             RunFailures.hpp
+            ToolCache.hpp
+            ToolEnvironment.hpp
             ToolRuntime.hpp
+            UserDirectories.hpp
             ValueText.hpp
             VerbArguments.hpp
             VerbSupport.hpp
             Verbs.hpp)
-# The verbs are coroutines (D13): they read through core::fs, and the tool runs them on a core::net loop.
-target_link_libraries(isoline_cli PUBLIC isoline::text isoline::component_text core::cli core::platform core::async core::fs core::net)
+# The verbs are coroutines (D13): they read through core::fs, and the tool runs them on a core::net loop; the
+# per-user key and cache they open are isoline::cache's (ToolCache.hpp).
+target_link_libraries(isoline_cli PUBLIC isoline::text isoline::component_text isoline::cache core::cli core::platform core::async core::fs core::net)
 isoline_apply_target_policy(isoline_cli)
 
 add_executable(isoline main.cpp ${isolineCliEntry} ${isolineCliHost})
@@ -72,8 +92,8 @@ if(ISOLINE_TESTING)
     endif()
     add_executable(isoline_cli_test ${isolineCliTestSources} ${isolineCliHost} "${isolineCliSmallStackThread}")
     # The file-system test support drives core::fs tasks on this thread, over the native file system or the
-    # in-memory model.
-    target_link_libraries(isoline_cli_test PRIVATE isoline::cli isoline_file_testing core::testing
+    # in-memory model; the cache's key custody is what the user directories feed (openUserDirectory).
+    target_link_libraries(isoline_cli_test PRIVATE isoline::cli isoline_cache_testing isoline_file_testing core::testing
                           Catch2::Catch2WithMain)
     # Where SystemFileAccess's tests write their files, under the build tree, and the source tree, whose
     # README.md the exit status table is checked in.
@@ -84,6 +104,12 @@ if(ISOLINE_TESTING)
                                ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
                                ISOLINE_SMALL_STACK_BYTES=${isolineCliSmallStackBytes})
     isoline_apply_target_policy(isoline_cli_test TEST)
-    add_test(NAME isoline_cli_test COMMAND isoline_cli_test)
+    add_test(NAME isoline_cli_test COMMAND isoline_cli_test "~[guardpages]")
     set_tests_properties(isoline_cli_test PROPERTIES LABELS unit TIMEOUT 120)
+    # The [guardpages] cases reserve guard-page memories and install the process's real fault handler, so
+    # they run apart, under the memory cap and with the guardpages label (sanitizer jobs do not run guard
+    # mode); where the host's backend withholds guard-page code, every case skips, a run that exits 4.
+    isoline_add_capped_test(NAME isoline_cli_test_guardpages TARGET isoline_cli_test LABELS unit guardpages
+                            ARGS "[guardpages]")
+    set_tests_properties(isoline_cli_test_guardpages PROPERTIES SKIP_RETURN_CODE 4)
 endif()

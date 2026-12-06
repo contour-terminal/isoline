@@ -18,4 +18,7 @@ enum class ExecutionMode : uint8_t
     Deterministic,
 };
 
+/// The last ExecutionMode enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastExecutionMode = ExecutionMode::Deterministic;
+
 } // namespace isoline::runtime

@@ -23,6 +23,7 @@
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/BodyUnits.hpp>
+#include <isoline/binary/Module.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
@@ -968,4 +969,126 @@ TEST_CASE("Compiler.refusesAnEntryAdapterTheTargetRefuses")
     CHECK(compiled.error().function == std::optional<uint32_t> { 1 });
     CHECK(compiled.error().requested == 4'112);
     CHECK(compiled.error().limit == 4'096);
+}
+
+TEST_CASE("Compiler.checkArtifactCapsHoldsTheTrampolineToTheEmptyShape")
+{
+    // A module with no function, whose code is one trampoline far past what an empty shape may take: the cap
+    // names no function and the empty shape's bound. Compile-only, under each ABI on any host: a System V
+    // trampoline ends at the code's end, a Windows one where its unwind table starts, and the table after it
+    // is data no function owns (the module's bound alone holds it), never the trampoline's.
+    for (auto const abi: { OperatingSystemAbi::SystemV, OperatingSystemAbi::Windows })
+    {
+        CAPTURE(abi);
+        auto config = configFor(isoline::compiler::machine::Architecture::X64, ExecutionMode::Production, {});
+        config.target.abi = abi;
+        auto const x64 = isoline::compiler::x86_64::X64Target::create(config.target);
+        REQUIRE(x64.has_value());
+        auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
+        auto const cancellation = CompileCancellation {};
+        auto const empty = moduleOf("(module)");
+        auto compiled = Compiler { config, *x64, arena, cancellation }.compile(*empty);
+        REQUIRE(compiled.has_value());
+        auto code = std::move(*compiled);
+        auto const windows = abi == OperatingSystemAbi::Windows;
+        REQUIRE((code.unwindTableBytes != 0) == windows);
+        auto& trampolineEnd = windows ? code.unwindTableOffset : code.codeBytes;
+        auto const compiledEnd = trampolineEnd;
+        trampolineEnd = 1'048'576;
+        auto const checked = checkArtifactCaps(code, empty->module());
+        REQUIRE_FALSE(checked.has_value());
+        CHECK(checked.error().code == CompileErrorCode::ArtifactTooLarge);
+        CHECK_FALSE(checked.error().function.has_value());
+        CHECK(checked.error().requested == uint64_t { trampolineEnd } - code.trampolineOffset);
+        CHECK(checked.error().limit
+              == artifactCapOf(
+                     code.config.limits, code.config.target.architecture, isoline::compiler::ArtifactShape {})
+                     + (uint64_t { 2 } * isoline::compiler::CallTargetAlignment));
+        trampolineEnd = compiledEnd;
+        CHECK(checkArtifactCaps(code, empty->module()).has_value());
+        // A Windows table, however large, is not the trampoline's; a System V trampoline that shrank fits.
+        code.codeBytes = windows ? 1'048'576 : 16;
+        CHECK(checkArtifactCaps(code, empty->module()).has_value());
+    }
+}
+
+TEST_CASE("Compiler.checkArtifactCapsCountsEachFunctionsOwnFaultSites")
+{
+    // Many functions, each with fault sites of its own (fewer in all but one), under a cap each function fits
+    // only by its own count: the one with the most is the first over a cap a byte below its total, and a
+    // count that reached past a function's end, or missed its sites, would name another function or another
+    // size. The sites are found by binary search, so the many sites cost the load no scan per function.
+    // Compile-only and System V on any host, so the last adapter ends at the code's end; the section below
+    // moves it to where a Windows target's unwind table starts.
+    auto host = configFor(isoline::compiler::machine::Architecture::X64, ExecutionMode::Production, {});
+    host.target.abi = OperatingSystemAbi::SystemV;
+    auto const x64 = isoline::compiler::x86_64::X64Target::create(host.target);
+    REQUIRE(x64.has_value());
+    auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
+    auto const cancellation = CompileCancellation {};
+    constexpr auto Functions = std::size_t { 1'000 };
+    constexpr auto Busiest = Functions / 2;
+    auto wat = std::string { "(module" };
+    for ([[maybe_unused]] auto const function: std::views::iota(std::size_t { 0 }, Functions))
+        wat += " (func (result i32) (i32.const 1))";
+    wat += ")";
+    auto const module = moduleOf(wat);
+    auto compiled = Compiler { host, *x64, arena, cancellation }.compile(*module);
+    REQUIRE(compiled.has_value());
+    auto code = std::move(*compiled);
+    auto const endOf = [&](std::size_t function) {
+        return function + 1 < Functions ? code.functionOffsets[function + 1] : code.trampolineOffset;
+    };
+    // As many sites as the shortest function has bytes, one per byte, strictly ascending; half as many
+    // elsewhere than in the busiest function.
+    auto const shortest = std::ranges::min(std::views::iota(std::size_t { 0 }, Functions)
+                                           | std::views::transform([&](std::size_t function) {
+                                                 return endOf(function) - code.functionOffsets[function];
+                                             }));
+    REQUIRE(shortest >= 4);
+    code.faultSites.clear();
+    auto const sitesOf = [&](std::size_t function) {
+        return function == Busiest ? shortest : shortest / 2;
+    };
+    for (auto const function: std::views::iota(std::size_t { 0 }, Functions))
+        for (auto const site: std::views::iota(uint32_t { 0 }, sitesOf(function)))
+            code.faultSites.push_back(
+                isoline::compiler::FaultSite { .codeOffset = code.functionOffsets[function] + site });
+    auto const bytesOf = [&](std::size_t function) {
+        auto const adapterEnd =
+            function + 1 < Functions ? code.adapterOffsets[function + 1] : uint64_t { code.codeBytes };
+        return uint64_t { endOf(function) - code.functionOffsets[function] }
+               + (adapterEnd - code.adapterOffsets[function])
+               + (uint64_t { sitesOf(function) } * sizeof(isoline::compiler::FaultSite));
+    };
+    auto const most =
+        std::ranges::max(std::views::iota(std::size_t { 0 }, Functions) | std::views::transform(bytesOf));
+    auto const first = static_cast<uint32_t>(std::ranges::distance(
+        std::views::iota(std::size_t { 0 }, Functions)
+        | std::views::take_while([&](std::size_t function) { return bytesOf(function) < most; })));
+    auto const padding = uint64_t { 2 } * isoline::compiler::CallTargetAlignment;
+    REQUIRE(code.adapterOffsets.front() - code.trampolineOffset < most);
+    // Every function's cap is the same: a floor and ceiling of one value, nothing per access.
+    auto const capAt = [&](uint64_t limit) {
+        code.config.limits.artifactBytesFloor = limit - padding;
+        code.config.limits.artifactBytesCeiling = limit - padding;
+        code.config.limits.artifactBytesPerMemoryAccess = 0;
+        return checkArtifactCaps(code, module->module());
+    };
+    CHECK(capAt(most).has_value());
+    auto const over = capAt(most - 1);
+    REQUIRE_FALSE(over.has_value());
+    CHECK(over.error().code == CompileErrorCode::ArtifactTooLarge);
+    CHECK(over.error().function == std::optional<uint32_t> { first });
+    CHECK(over.error().requested == most);
+    CHECK(over.error().limit == most - 1);
+    SECTION("a Windows target's last adapter ends at the unwind table, not at the code's end")
+    {
+        code.unwindTableOffset = code.codeBytes + 4'096;
+        code.unwindTableBytes = 16;
+        auto const last = capAt(most);
+        REQUIRE_FALSE(last.has_value());
+        CHECK(last.error().function == std::optional<uint32_t> { static_cast<uint32_t>(Functions - 1) });
+        CHECK(last.error().requested == bytesOf(Functions - 1) + 4'096);
+    }
 }

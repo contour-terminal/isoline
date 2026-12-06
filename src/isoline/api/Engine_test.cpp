@@ -23,8 +23,10 @@
 #include <isoline/HostTarget.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
+#include <isoline/api/IdentityOf.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
+#include <isoline/api/testing/CompiledEngineDoubles.hpp>
 #include <isoline/api/testing/Contract.hpp>
 #include <isoline/api/testing/RuntimeAccess.hpp>
 #include <isoline/binary/DecodeError.hpp>
@@ -35,6 +37,7 @@
 #include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/SystemCodeMemory.hpp>
+#include <isoline/object/PayloadError.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
@@ -53,6 +56,8 @@ using isoline::api::FeatureSet;
 using isoline::api::LoadError;
 using isoline::api::ModuleTooLarge;
 using isoline::api::ThreadPreparation;
+using isoline::api::testing::CountingCodeMemory;
+using isoline::api::testing::FakeCpu;
 using isoline::binary::DecodeError;
 using isoline::binary::DecodeErrorCode;
 using isoline::binary::FuncType;
@@ -587,48 +592,6 @@ std::vector<std::byte> addModuleBytes()
     return unavailable->reason;
 }
 
-/// A CPU of the given features only, standing in for the running one.
-class FakeCpu final: public isoline::api::ICpuFeatureProbe
-{
-  public:
-    explicit FakeCpu(isoline::api::CpuFeatures features) noexcept: _features { features } {}
-
-    [[nodiscard]] isoline::api::CpuFeatures features() const noexcept override { return _features; }
-
-  private:
-    isoline::api::CpuFeatures _features;
-};
-
-/// Code memory that counts its seals, sealing through the system's, or refusing every seal.
-class CountingCodeMemory final: public isoline::api::ICodeMemory
-{
-  public:
-    /// Whether it seals.
-    enum class Sealing : uint8_t
-    {
-        Refused,
-        Granted,
-    };
-
-    explicit CountingCodeMemory(Sealing sealing) noexcept: _sealing { sealing } {}
-
-    [[nodiscard]] std::expected<std::unique_ptr<isoline::api::ISealedCode>, isoline::api::CodeMemoryError>
-    seal(isoline::api::SealRequest const& request) override
-    {
-        _seals.fetch_add(1, std::memory_order_relaxed);
-        if (_sealing == Sealing::Refused)
-            return std::unexpected { isoline::api::CodeMemoryError::MapRefused };
-        return isoline::execution::testing::systemCodeMemory().seal(request);
-    }
-
-    /// The seals asked for so far.
-    [[nodiscard]] uint32_t seals() const noexcept { return _seals.load(std::memory_order_relaxed); }
-
-  private:
-    Sealing _sealing;
-    std::atomic<uint32_t> _seals { 0 };
-};
-
 /// add(2, 3) on @p engine's compiled @p module (addModuleBytes()), instantiated in a store of its own.
 [[nodiscard]] uint32_t addsTwoAndThree(Engine const& engine, isoline::api::Module const& module)
 {
@@ -732,6 +695,13 @@ TEST_CASE("Engine.describeWordsEveryLoadError")
     CHECK(describe(LoadError { isoline::api::EngineUnavailable {
               .reason = isoline::api::EngineUnavailableReason::NoBackendForHost } })
           == "the engine cannot run here: no compiled backend generates code for this host");
+    CHECK(describe(LoadError { isoline::api::PrecompiledRefused {
+              .reason = isoline::api::PrecompiledRefusal::IdentityMismatch } })
+          == "precompiled code refused: the object was compiled for an engine of another identity");
+    CHECK(describe(LoadError { isoline::api::PrecompiledRefused {
+              .reason = isoline::api::PrecompiledRefusal::StructureInvalid,
+              .payload = isoline::object::PayloadError::OffsetOutOfCode } })
+          == "precompiled code refused: the object's code fails its structure checks (OffsetOutOfCode)");
 }
 
 TEST_CASE("Engine.executionEngineNamesRoundTrip")
@@ -1012,6 +982,40 @@ TEST_CASE("Engine.compiledNeedsCpuFeatures")
                                      : hostUnavailability()));
     CHECK_FALSE(isoline::api::isImplementationLimit(loaded.error()));
     CHECK_FALSE(isoline::api::requiredFeature(loaded.error()).has_value());
+}
+
+TEST_CASE("Engine.checkCompiledHereAnswersForTheConfigsOwnProbe")
+{
+    // The public check the tool asks before it opens a key or a cache: it answers for the configuration's own
+    // probe, as a compiled load of it does.
+    using isoline::api::CpuFeature;
+    using isoline::api::CpuFeatures;
+    auto config = compiledConfig();
+    SECTION("the host's own CPU")
+    {
+        auto const checked = isoline::api::checkCompiledHere(config);
+        if (hostRunsCompiledCode())
+            CHECK(checked.has_value());
+        else
+        {
+            REQUIRE_FALSE(checked.has_value());
+            auto const* const unavailable = std::get_if<isoline::api::EngineUnavailable>(&checked.error());
+            REQUIRE(unavailable != nullptr);
+            CHECK(unavailable->reason == hostUnavailability());
+        }
+    }
+    SECTION("a CPU without a feature the configuration names")
+    {
+        config.cpuFeatures = CpuFeatures {}.with(CpuFeature::Lzcnt);
+        config.cpuProbe = std::make_shared<FakeCpu>(CpuFeatures {}.with(CpuFeature::Popcnt));
+        auto const checked = isoline::api::checkCompiledHere(config);
+        REQUIRE_FALSE(checked.has_value());
+        auto const* const unavailable = std::get_if<isoline::api::EngineUnavailable>(&checked.error());
+        REQUIRE(unavailable != nullptr);
+        CHECK(unavailable->reason
+              == (hostRunsCompiledCode() ? isoline::api::EngineUnavailableReason::MissingCpuFeatures
+                                         : hostUnavailability()));
+    }
 }
 
 TEST_CASE("Engine.refusesFeaturesTheCpuLacks")
@@ -1311,11 +1315,13 @@ TEST_CASE("Engine.identityCoversCompileConfig")
     auto mode = base;
     mode.mode = ExecutionMode::Deterministic;
     CHECK(mode.identity() != base.identity());
+    // An engine given no CPU features loads nothing; its identity names the empty set.
     auto unnamed = base;
     unnamed.cpuFeatures = std::nullopt;
-    CHECK(unnamed.identity() != base.identity());
+    CHECK(unnamed.identity().target.features == isoline::api::CpuFeatures {});
     CHECK(base.identity().spectre == isoline::api::SpectreGuard::Enabled);
-    CHECK(base.identity().cpuFeatures == base.cpuFeatures);
+    REQUIRE(base.cpuFeatures.has_value());
+    CHECK(base.identity().target.features == *base.cpuFeatures);
     CHECK(base.identity().compileLimits == isoline::api::CompileLimits {});
     CHECK_FALSE(base.identity().dispatch.has_value());
     auto budget = base;
@@ -1330,8 +1336,68 @@ TEST_CASE("Engine.identityCoversCompileConfig")
         auto other = limits;
         other.engine = engine;
         CHECK(interpreter.identity() == other.identity());
-        CHECK_FALSE(interpreter.identity().spectre.has_value());
-        CHECK_FALSE(interpreter.identity().cpuFeatures.has_value());
-        CHECK_FALSE(interpreter.identity().compileLimits.has_value());
+        CHECK(interpreter.identity().spectre == isoline::api::SpectreGuard::Enabled);
+        CHECK(interpreter.identity().target == isoline::api::InterpretedTarget);
+        CHECK(interpreter.identity().compileLimits == isoline::api::CompileLimits {});
+    }
+}
+
+TEST_CASE("Engine.identityCoversTheTarget")
+{
+    // P8 D1: what the compiled engine's code is made for is its identity: the CPU features named, and the
+    // operating-system ABI, which an EngineConfig takes from the host and an embedder names in its inputs.
+    auto base = compiledConfig();
+    base.cpuFeatures = isoline::api::CpuFeatures {};
+    auto lzcnt = base;
+    lzcnt.cpuFeatures = isoline::api::CpuFeatures {}.with(isoline::api::CpuFeature::Lzcnt);
+    CHECK(lzcnt.identity() != base.identity());
+    CHECK(lzcnt.identity().target.features.contains(isoline::api::CpuFeature::Lzcnt));
+    CHECK(base.identity().target.abi == isoline::HostOperatingSystemAbi);
+    auto const inputs = [](isoline::compiler::machine::OperatingSystemAbi abi) {
+        return isoline::api::IdentityInputs {
+            .engine = ExecutionEngine::Compiled,
+            .target = isoline::compiler::machine::TargetDescription { .abi = abi },
+        };
+    };
+    CHECK(isoline::api::identityOf(inputs(isoline::compiler::machine::OperatingSystemAbi::SystemV))
+          != isoline::api::identityOf(inputs(isoline::compiler::machine::OperatingSystemAbi::Windows)));
+    CHECK(isoline::api::identityOf(inputs(isoline::compiler::machine::OperatingSystemAbi::SystemV))
+          != isoline::api::identityOf(inputs(isoline::compiler::machine::OperatingSystemAbi::Apple)));
+}
+
+TEST_CASE("Engine.identityCoversTheGuardLayout")
+{
+    // One representation: explicit checks have no layout, guard pages have theirs, and two layouts differing
+    // in their reservation differ. The fault handler is no part of it.
+    constexpr auto MiB = uint64_t { 1 } << 20;
+    auto const guarded = [](isoline::runtime::MemoryLayout layout) {
+        auto config = compiledConfig();
+        config.guardPages = isoline::api::GuardPageMode { .layout = layout };
+        return config.identity();
+    };
+    auto const parity =
+        isoline::runtime::MemoryLayout { .reservationBytes = 4096 * MiB, .guardBytes = 32 * MiB };
+    auto const capped =
+        isoline::runtime::MemoryLayout { .reservationBytes = 32 * MiB, .guardBytes = 32 * MiB };
+    auto const explicitChecks = compiledConfig().identity();
+    CHECK_FALSE(explicitChecks.guardLayout.has_value());
+    CHECK(guarded(parity) != explicitChecks);
+    CHECK(guarded(parity) != guarded(capped));
+    CHECK(guarded(parity).guardLayout == parity);
+    CHECK(guarded(capped).guardLayout == capped);
+}
+
+TEST_CASE("Engine.identityIgnoresLoadLimits")
+{
+    // What a module loads under is no part of what its code is (P3's rule, kept): every engine's identity is
+    // the same whatever its load limits.
+    for (auto const engine:
+         { ExecutionEngine::Reference, ExecutionEngine::Interpreter, ExecutionEngine::Compiled })
+    {
+        auto base = compiledConfig();
+        base.engine = engine;
+        auto smaller = base;
+        smaller.load.maxModuleBytes = 1;
+        CHECK(smaller.identity() == base.identity());
     }
 }

@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/cache/Envelope.hpp>
 #include <isoline/cli/FileAccess.hpp>
 #include <isoline/cli/Verbs.hpp>
 #include <isoline/cli/VerbsTables.hpp>
@@ -41,6 +42,15 @@ std::expected<std::vector<std::byte>, Failure> inputOf(std::expected<std::vector
     return fail(refusal, std::format("{}: error: cannot read: {}", input, bytes.error().reason));
 }
 
+std::size_t readLimitOf(std::string_view input, VerbContext const& context)
+{
+    if (input.ends_with(".wasm"))
+        return context.limits.maxModuleBytes;
+    if (input.ends_with(".isoline"))
+        return context.objects.maxObjectBytes;
+    return std::max(context.limits.maxSourceBytes, context.limits.maxModuleBytes);
+}
+
 BinaryFormat const& formatOf(std::span<std::byte const> bytes)
 {
     auto const format = std::ranges::find_if(BinaryFormats, [bytes](BinaryFormat const& row) {
@@ -48,6 +58,18 @@ BinaryFormat const& formatOf(std::span<std::byte const> bytes)
                && std::ranges::equal(bytes.first(row.preamble.size()), row.preamble);
     });
     return format == BinaryFormats.end() ? BinaryFormats.front() : *format;
+}
+
+bool isObject(std::span<std::byte const> bytes) noexcept
+{
+    return bytes.size() >= cache::ObjectMagic.size()
+           && std::ranges::equal(bytes.first(cache::ObjectMagic.size()), cache::ObjectMagic);
+}
+
+Failure keyUnavailable(ToolCacheFailure const& failure, std::string_view input)
+{
+    return Failure { .refusal = Refusal::KeyUnavailable,
+                     .message = std::format("{}: error: {}", input, failure.detail) };
 }
 
 bool isBinary(std::span<std::byte const> bytes) noexcept
@@ -70,6 +92,32 @@ std::expected<std::vector<std::byte>, Failure> compiledText(std::string_view sou
                                 bytes.error().position.column,
                                 text::specMessage(bytes.error())));
     return std::move(*bytes);
+}
+
+std::expected<void, Failure> checkOutput(VerbContext const& context,
+                                         std::string_view input,
+                                         std::string_view output,
+                                         OutputContent content)
+{
+    if (context.files.isSameFile(input, output))
+        return fail(Refusal::OutputIsInput,
+                    std::format("{}: error: the output names the input, which it would overwrite", output));
+    if (content == OutputContent::Binary && context.files.isTerminal(output))
+        return fail(Refusal::BinaryToTerminal,
+                    std::format("{}: error: a binary is not written to a terminal; redirect it, or name a "
+                                "file with -o",
+                                output));
+    return {};
+}
+
+std::expected<void, Failure> writeOutput(VerbContext const& context,
+                                         std::string_view output,
+                                         std::span<std::byte const> bytes)
+{
+    return context.files.write(output, bytes).transform_error([output](FileError const& error) {
+        return Failure { .refusal = Refusal::Unwritable,
+                         .message = std::format("{}: error: cannot write: {}", output, error.reason) };
+    });
 }
 
 Work guarded(Work work, std::string subject)

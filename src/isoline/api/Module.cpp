@@ -20,7 +20,9 @@
 
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
+#include <isoline/object/PayloadError.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 namespace isoline::api
@@ -106,6 +108,16 @@ namespace
         }
         return descriptions;
     }
+
+    /// The names of the CPU features in @p features, comma separated, in enumerator order.
+    [[nodiscard]] std::string namesOf(compiler::machine::CpuFeatures features)
+    {
+        auto names = std::string {};
+        for (auto const& row: compiler::machine::CpuFeatureTable)
+            if (features.contains(row.feature))
+                names += std::format("{}{}", names.empty() ? "" : ", ", row.name);
+        return names;
+    }
 } // namespace
 
 std::shared_ptr<Module::Contents const> Module::describe(
@@ -136,6 +148,7 @@ bool isImplementationLimit(LoadError const& error) noexcept
             return compiler::compileErrorRow(refused.error.code).limit == compiler::ImplementationLimit::Yes;
         }
         bool operator()(EngineUnavailable const&) const noexcept { return false; }
+        bool operator()(PrecompiledRefused const&) const noexcept { return false; }
         bool operator()(binary::DecodeError const& decode) const noexcept
         {
             return binary::isImplementationLimit(decode.code);
@@ -191,6 +204,15 @@ std::string describe(LoadError const& error)
             [](EngineUnavailable const& unavailable) {
                 return std::format("the engine cannot run here: {}",
                                    engineUnavailableRow(unavailable.reason).text);
+            },
+            [](PrecompiledRefused const& refused) {
+                auto const& text = precompiledRefusalRow(refused.reason).text;
+                if (refused.missing != compiler::machine::CpuFeatures {})
+                    return std::format("precompiled code refused: {} ({})", text, namesOf(refused.missing));
+                if (refused.payload)
+                    return std::format(
+                        "precompiled code refused: {} ({})", text, object::toString(*refused.payload));
+                return std::format("precompiled code refused: {}", text);
             },
         },
         error);

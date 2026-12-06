@@ -671,7 +671,7 @@ StoreState::StoreState(isoline::api::Engine const& engine,
                        isoline::api::IPollObserver* observer):
     runtime { engine, allocator, config.limits, observer, this },
     serial { nextSerial() },
-    engine { engine.config().identity() },
+    engine { engine.identity() },
     limits { config.limits }
 {
 }

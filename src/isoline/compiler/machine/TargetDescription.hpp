@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 #include <utility>
 
 #include <isoline/platform/Platform.hpp>
@@ -69,6 +70,9 @@ enum class OperatingSystemAbi : uint8_t
     Apple,   ///< macOS and the other Apple platforms.
 };
 
+/// The last OperatingSystemAbi enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastOperatingSystemAbi = OperatingSystemAbi::Apple;
+
 /// An optional instruction-set extension generated code may use, given by the embedder (never probed
 /// by the compiler itself). x86-64's, then arm64's.
 enum class CpuFeature : uint8_t
@@ -122,6 +126,14 @@ class CpuFeatures
         return (_bits & other._bits) == other._bits;
     }
 
+    /// The features of this set that @p other lacks: what code needing this set misses on a CPU of @p other.
+    /// @param other The features there are.
+    /// @return This set without every feature of @p other.
+    [[nodiscard]] constexpr CpuFeatures without(CpuFeatures other) const noexcept
+    {
+        return CpuFeatures { _bits & ~other._bits };
+    }
+
     /// Whether both sets hold the same features.
     [[nodiscard]] constexpr bool operator==(CpuFeatures const&) const noexcept = default;
 
@@ -143,19 +155,20 @@ struct CpuFeatureRow
 {
     CpuFeature feature;        ///< The feature; equal to the row's index.
     Architecture architecture; ///< The instruction set it extends.
+    std::string_view name;     ///< Its name, as a message names it (the CPU vendors' own).
 };
 
 /// Every CpuFeature's row, in enumerator order.
 inline constexpr auto CpuFeatureTable = std::to_array<CpuFeatureRow>({
-    { .feature = CpuFeature::Sse41, .architecture = Architecture::X64 },
-    { .feature = CpuFeature::Sse42, .architecture = Architecture::X64 },
-    { .feature = CpuFeature::Popcnt, .architecture = Architecture::X64 },
-    { .feature = CpuFeature::Lzcnt, .architecture = Architecture::X64 },
-    { .feature = CpuFeature::Bmi1, .architecture = Architecture::X64 },
-    { .feature = CpuFeature::Bmi2, .architecture = Architecture::X64 },
-    { .feature = CpuFeature::Avx, .architecture = Architecture::X64 },
-    { .feature = CpuFeature::Avx2, .architecture = Architecture::X64 },
-    { .feature = CpuFeature::Cssc, .architecture = Architecture::Arm64 },
+    { .feature = CpuFeature::Sse41, .architecture = Architecture::X64, .name = "SSE4.1" },
+    { .feature = CpuFeature::Sse42, .architecture = Architecture::X64, .name = "SSE4.2" },
+    { .feature = CpuFeature::Popcnt, .architecture = Architecture::X64, .name = "POPCNT" },
+    { .feature = CpuFeature::Lzcnt, .architecture = Architecture::X64, .name = "LZCNT" },
+    { .feature = CpuFeature::Bmi1, .architecture = Architecture::X64, .name = "BMI1" },
+    { .feature = CpuFeature::Bmi2, .architecture = Architecture::X64, .name = "BMI2" },
+    { .feature = CpuFeature::Avx, .architecture = Architecture::X64, .name = "AVX" },
+    { .feature = CpuFeature::Avx2, .architecture = Architecture::X64, .name = "AVX2" },
+    { .feature = CpuFeature::Cssc, .architecture = Architecture::Arm64, .name = "CSSC" },
 });
 
 static_assert(

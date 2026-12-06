@@ -127,3 +127,25 @@ function(isoline_platform_sources kind system architecture outVar)
     endforeach()
     set(${outVar} "${sources}" PARENT_SCOPE)
 endfunction()
+
+## @brief The implementation files of kind <kind> another row selects in place of this row's.
+##
+## isoline_platform_alternatives(<kind> <system> <architecture> <outVar>)
+## Sets <outVar> to every file of kind <kind> (core or test) that ISOLINE_PLATFORM_SOURCE_ROWS names but
+## does not select for the row (<system>, <architecture>), each once: a file this build cannot compile, so
+## one that cannot change what it compiles. With isoline_platform_sources()'s, they partition the kind's
+## files.
+function(isoline_platform_alternatives kind system architecture outVar)
+    isoline_platform_sources("${kind}" "${system}" "${architecture}" selected)
+    set(alternatives "")
+    foreach(row IN LISTS ISOLINE_PLATFORM_SOURCE_ROWS)
+        string(REPLACE "|" ";" fields "${row}")
+        list(GET fields 0 rowKind)
+        list(GET fields 4 source)
+        if(rowKind STREQUAL kind AND NOT source IN_LIST selected)
+            list(APPEND alternatives "${source}")
+        endif()
+    endforeach()
+    list(REMOVE_DUPLICATES alternatives)
+    set(${outVar} "${alternatives}" PARENT_SCOPE)
+endfunction()

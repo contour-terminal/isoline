@@ -157,7 +157,8 @@ Other presets: `clang-release`, `clang-coverage`, `gcc-debug`, `gcc-release`, `m
 with libFuzzer. Every preset builds into `out/<preset>/`.
 
 A top-level build installs as the CMake package `isoline` (`-DISOLINE_INSTALL=OFF` turns that off), with
-the components `core` (`isoline::core`) and `text` (`isoline::text`, the text format). The component model
+the components `core` (`isoline::core`), `text` (`isoline::text`, the text format) and `cache` (`isoline::cache`,
+the engine-free ahead-of-time cache). The component model
 (`isoline::component`, `isoline::component_text`) is not installed yet: an embedder of components builds
 Isoline as a subproject (`add_subdirectory`) for now. Its one dependency,
 [core-cpp](https://github.com/contour-terminal/core-cpp), is not installed with it: install core-cpp
@@ -180,6 +181,11 @@ A consumer configured with `-DCMAKE_PREFIX_PATH=<prefix>` then finds it:
 find_package(isoline 0.1 REQUIRED COMPONENTS core)
 target_link_libraries(app PRIVATE isoline::core)
 ```
+
+A parent project that adds Isoline as a subdirectory may bring its own core-cpp (Contour does); Isoline then
+uses the `core::base` it finds. The cache's build identity hashes that core-cpp's `MANIFEST` and its generated
+`core/Config.hpp`, so a copy without them is a configure error; `-DISOLINE_BUILD_IDENTITY_WITHOUT_CORE_CPP=ON`
+leaves core-cpp out of the identity instead, and cached objects then survive a change of it.
 
 From a Linux host, Isoline also cross-compiles for Windows (clang-cl, tests under wine) and arm64
 (clang, tests under qemu); see [docs/cross-compiling.md](docs/cross-compiling.md).
@@ -225,6 +231,30 @@ anything is refused before it is compiled: `run` provides no host functions yet.
 the thread that runs it: where the thread's stack holds fewer nested calls between the guest and the host
 than the store's default limit (a debug build on Windows' 1 MiB main thread), the store takes the lower
 limit rather than being refused.
+
+On the compiled engine `run` keeps the code it compiles in a per-user cache, so that the next run of the same
+module loads it without compiling: the entries lie in the user's cache directory (`--cache-dir` names another;
+a relative one is taken below the working directory), sealed under the per-user key, and the cache holds
+256 MiB (`--cache-max-bytes`, at least 1) before it evicts the least recently used. `--no-cache` neither
+reads nor writes it, and the interpreters never touch it. A cache that cannot be opened or written costs one
+`warning:` line, never the run: the module runs uncached. An entry that fails its checks (damaged, tampered
+with, made by another build) is replaced by a fresh compile. `run` also takes an object: `isoline run
+app.isoline --invoke add 2 3` loads the code `aot` sealed, on the engine the object records, without
+compiling; an object made under another key or by another build of isoline, or damaged, or made for a CPU,
+architecture or page size this host lacks, is refused (exit 126) and names why, and an option that
+disagrees with the object's engine (`--bounds explicit` for an object made with guard pages) is a
+command-line error (exit 125).
+
+`aot` compiles a module, as a binary or as text, to an object a cache can load: `isoline aot app.wasm -o
+app.isoline`. It compiles on the compiled engine, which is its only engine, and `--engine interpreter` or
+`reference` is refused (exit 125): the interpreters have no objects. `--mode deterministic`, `--bounds
+guard-pages` and `--cpu-features baseline` choose the engine the object is made for, which the object
+records, and `run` takes the same three. An object holds the code of that one engine, so `baseline` is the
+object that runs on any CPU of its architecture, and `native`, the default, the one that uses this CPU's
+features. The object is sealed under the per-user key, created owner-only on first use (a key that others
+can read is refused, naming its path), and only a module that compiled leaves a key behind. A component, an
+object, and a module whose object would pass 256 MiB are refused (exit 126). The output is written
+atomically, like `compile`'s, and `aot` refuses a terminal as its output.
 
 `-` names standard input as the input and standard output as the output; `compile` refuses to
 write a binary to a terminal, and both verbs refuse an output that names their input. Options may
@@ -278,10 +308,18 @@ commands; a trap exits with 3 until then:
 | 126 | the module's text would be too large |
 | 126 | a page size the text format cannot say |
 | 126 | the engine cannot run the module |
-| 126 | the input is a component, which run does not take yet |
+| 126 | the input is a component, which run and aot do not take yet |
 | 126 | the module imports what run does not provide |
 | 127 | the input does not exist |
 | 3 | the guest trapped |
+| 126 | the input is an object, which aot does not take |
+| 125 | the per-user key cannot be opened or is exposed |
+| 126 | the module compiles to an object larger than an object may be |
+
+`aot` and `run`'s options, their exit statuses and where the key and the cache live are in
+[docs/cli.md](docs/cli.md); what an object is, what an attacker who can write one cannot do, and what the cache
+costs and saves are in [docs/cache.md](docs/cache.md). The cache is also the API: `Engine::precompile()` and
+`Engine::loadPrecompiled()` ([docs/embedding.md](docs/embedding.md#precompiled-code-and-the-cache)).
 
 ### Inspecting the generated code
 

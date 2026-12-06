@@ -216,7 +216,7 @@ std::expected<Component, ComponentLoadError> Component::load(
                              .plans = {},
                              .forwarding = {},
                              .hash = core::Sha256::hash(bytes),
-                             .engine = engine.config().identity() };
+                             .engine = engine.identity() };
         auto modules = loadCoreModules(*state.validated, state.hash, state.engine, loader);
         if (!modules)
             return std::unexpected { std::move(modules.error()) };

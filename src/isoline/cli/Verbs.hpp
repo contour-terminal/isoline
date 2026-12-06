@@ -14,10 +14,11 @@
 #include <string_view>
 
 #include <isoline/api/Module.hpp>
+#include <isoline/cache/Envelope.hpp>
 #include <isoline/cli/FeatureChoices.hpp>
 #include <isoline/cli/FileAccess.hpp>
+#include <isoline/cli/ToolEnvironment.hpp>
 #include <isoline/cli/VerbArguments.hpp>
-#include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/text/TextLimits.hpp>
 
@@ -65,10 +66,13 @@ enum class Refusal : uint8_t
     ImportsUnprovided,   ///< `run`: the module imports what the tool provides none of.
     InputNotFound,       ///< The input does not exist.
     Trapped,             ///< The guest trapped or exhausted a limit (`run`, P8 Task 15).
+    ObjectInput,         ///< `aot`: the input is an object, which is already compiled.
+    KeyUnavailable,      ///< `aot`, `run`: the per-user key cannot be opened or created, or is exposed.
+    ObjectTooLarge,      ///< `aot`: the module compiles to an object larger than an object may be.
 };
 
 /// The last Refusal enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastRefusal = Refusal::Trapped;
+inline constexpr auto LastRefusal = Refusal::ObjectTooLarge;
 
 /// One row of Refusals: a refusal, the exit code it ends the run with, and what it means.
 struct RefusalRow
@@ -127,7 +131,7 @@ inline constexpr auto Refusals = std::to_array<RefusalRow>({
       .meaning = "the engine cannot run the module" },
     { .refusal = Refusal::ComponentInput,
       .exitCode = ExitCode::InputRefused,
-      .meaning = "the input is a component, which run does not take yet" },
+      .meaning = "the input is a component, which run and aot do not take yet" },
     { .refusal = Refusal::ImportsUnprovided,
       .exitCode = ExitCode::InputRefused,
       .meaning = "the module imports what run does not provide" },
@@ -135,6 +139,15 @@ inline constexpr auto Refusals = std::to_array<RefusalRow>({
       .exitCode = ExitCode::InputNotFound,
       .meaning = "the input does not exist" },
     { .refusal = Refusal::Trapped, .exitCode = ExitCode::Trapped, .meaning = "the guest trapped" },
+    { .refusal = Refusal::ObjectInput,
+      .exitCode = ExitCode::InputRefused,
+      .meaning = "the input is an object, which aot does not take" },
+    { .refusal = Refusal::KeyUnavailable,
+      .exitCode = ExitCode::ToolFailure,
+      .meaning = "the per-user key cannot be opened or is exposed" },
+    { .refusal = Refusal::ObjectTooLarge,
+      .exitCode = ExitCode::InputRefused,
+      .meaning = "the module compiles to an object larger than an object may be" },
 });
 
 static_assert(meta::firstMisplacedRow<LastRefusal>(Refusals, &RefusalRow::refusal) == meta::NoMisplacedRow,
@@ -173,14 +186,18 @@ struct Failure
 /// verb's task.
 struct VerbContext
 {
-    IFileAccess& files;                          ///< Where it reads and writes.
-    std::ostream& output;                        ///< Where it prints what it answers: `run`'s results.
-    std::ostream& diagnostics;                   ///< Where it reports a failure, one line each.
-    execution::ICpuFeatureProbe const& cpuProbe; ///< The CPU features compiled code may use: the host's.
+    IFileAccess& files;        ///< Where it reads and writes.
+    std::ostream& output;      ///< Where it prints what it answers: `run`'s results.
+    std::ostream& diagnostics; ///< Where it reports a failure, one line each.
+    /// The host's collaborators: the CPU features compiled code may use, the page size, the fault handler,
+    /// and the file system, randomness, clock and user directories the key and the cache are opened with.
+    ToolEnvironment& environment;
     FeatureChoice features = FeatureChoice::All; ///< The proposals the input may use.
     /// The limits of text: the largest source compile reads and the largest text disassemble writes
     /// (maxSourceBytes), and the largest module either reads or produces (maxModuleBytes).
     text::TextLimits limits;
+    /// The largest object `aot` seals: what a reader of objects accepts, the default of every shipped one.
+    cache::ObjectLimits objects {};
 };
 
 /// Compiles a text module or component to a binary: reads it, compiles it (component::text::Forms),
@@ -212,19 +229,36 @@ struct VerbContext
 /// @return Success, or the exit code of the refusal reported.
 [[nodiscard]] core::async::Task<ExitCode> disassembleVerb(VerbContext context, VerbArguments arguments);
 
-/// Runs a core module: reads it, as a binary or as text, which it compiles; refuses one that imports
-/// anything before compiling it; loads it into the engine `--engine` names (engineConfigFrom()); and calls
-/// the export `--invoke` names (`_start` by default) with the trailing arguments (parseArgument()) in a
-/// store fitted to this thread, printing its results one per line (formatResult()).
+/// Runs a core module or an object: reads it, as a binary, as text, which it compiles, or as an object `aot`
+/// made; refuses a module that imports anything before compiling it; loads it into the engine `--engine`
+/// names (engineConfigFrom()) and calls the export `--invoke` names (`_start` by default) with the trailing
+/// arguments (parseArgument()) in a store fitted to this thread, printing its results one per line
+/// (formatResult()).
+///
+/// A module on the compiled engine is loaded through the per-user cache (`--no-cache`, `--cache-dir`,
+/// `--cache-max-bytes`): a verified entry loads without compiling; otherwise the module is compiled, sealed,
+/// stored and loaded from the sealed object; an entry the engine refuses counts as a miss and is replaced.
+/// A cache that cannot be opened or written is one `<input>: warning: …` line, never a failure. An object
+/// is verified under the per-user key, checked to run
+/// on this host before any engine exists, and loaded on the engine its identity names; an option that
+/// disagrees with that engine is CommandLine; one made by another build of isoline is InputRefused.
 ///
 /// A trap, an exhausted limit and an exception nothing caught end the run with Trapped, reported as
 /// `<input>: trap: <message>`; any other failure as `compile`'s are.
 /// @param context The files, the output for the results, the diagnostics, the CPU probe, the features and
-///        the limits: a binary of at most limits.maxModuleBytes or a text of at most limits.maxSourceBytes.
+///        the limits: a binary of at most limits.maxModuleBytes, a text of at most limits.maxSourceBytes, or
+///        an object of at most objects.maxObjectBytes.
 /// @param arguments The module's path, the input (StandardStreamPath: standard input), the engine, the
 ///        export and its arguments (TrailingArguments::Allowed).
 /// @return Success, or the exit code of the refusal reported.
 [[nodiscard]] core::async::Task<ExitCode> runVerb(VerbContext context, VerbArguments arguments);
+
+/// `aot`: compiles a core module for the compiled engine and writes it as a sealed object (an `.isoline`),
+/// under the per-user key, which it creates owner-only where missing.
+/// @param context The files, the streams, the environment, the features and the limits.
+/// @param arguments The input, `-o`, and the engine options.
+/// @return Success; or the failure's exit code, reported on the diagnostics.
+[[nodiscard]] core::async::Task<ExitCode> aotVerb(VerbContext context, VerbArguments arguments);
 
 /// What runs a verb: its context and its arguments, both by value, as the task keeps them.
 using VerbFunction = core::async::Task<ExitCode> (*)(VerbContext, VerbArguments);
@@ -241,8 +275,24 @@ inline constexpr auto ConversionOptions =
     std::to_array<VerbOption>({ VerbOption::Output, VerbOption::Features });
 
 /// The options of `run`.
-inline constexpr auto RunOptions =
-    std::to_array<VerbOption>({ VerbOption::Engine, VerbOption::Features, VerbOption::Invoke });
+inline constexpr auto RunOptions = std::to_array<VerbOption>({ VerbOption::Engine,
+                                                               VerbOption::Bounds,
+                                                               VerbOption::Mode,
+                                                               VerbOption::CpuFeatures,
+                                                               VerbOption::Features,
+                                                               VerbOption::Invoke,
+                                                               VerbOption::NoCache,
+                                                               VerbOption::CacheDirectory,
+                                                               VerbOption::CacheMaxBytes });
+
+/// The options `aot` takes: where its object goes, and the engine it is compiled for, which `run` must
+/// choose alike to find the object again.
+inline constexpr auto AotOptions = std::to_array<VerbOption>({ VerbOption::Output,
+                                                               VerbOption::Engine,
+                                                               VerbOption::Bounds,
+                                                               VerbOption::Mode,
+                                                               VerbOption::CpuFeatures,
+                                                               VerbOption::Features });
 
 /// One verb of the tool.
 struct VerbRow
@@ -270,11 +320,18 @@ inline constexpr auto Verbs = std::to_array<VerbRow>({
       .trailing = TrailingArguments::Refused,
       .run = &disassembleVerb },
     { .name = "run",
-      .help = "Runs a module (.wasm or .wat): calls its _start, or the export --invoke names.",
+      .help = "Runs a module (.wasm, .wat) or an object (.isoline): calls its _start, or the export "
+              "--invoke names.",
       .options = RunOptions,
       .output = OutputRule::None,
       .trailing = TrailingArguments::Allowed,
       .run = &runVerb },
+    { .name = "aot",
+      .help = "Compiles a core module (.wasm) to an object (.isoline) that run loads without compiling.",
+      .options = AotOptions,
+      .output = OutputRule::Required,
+      .trailing = TrailingArguments::Refused,
+      .run = &aotVerb },
 });
 
 static_assert(meta::firstRepeatedKey(Verbs, &VerbRow::name) == meta::NoRepeatedKey,

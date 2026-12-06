@@ -1,0 +1,496 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <initializer_list>
+#include <limits>
+#include <ranges>
+#include <span>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <isoline/binary/ByteReader.hpp>
+#include <isoline/binary/ByteWriter.hpp>
+#include <isoline/cache/Digest.hpp>
+#include <isoline/compiler/BoundsMode.hpp>
+#include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/CompiledCode.hpp>
+#include <isoline/compiler/FaultSite.hpp>
+#include <isoline/compiler/FrameDescription.hpp>
+#include <isoline/compiler/IndirectTargets.hpp>
+#include <isoline/compiler/machine/FaultSiteLocation.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/object/Payload.hpp>
+#include <isoline/object/PayloadError.hpp>
+#include <isoline/object/Sections.hpp>
+#include <isoline/object/testing/CompiledSamples.hpp>
+#include <isoline/runtime/Trap.hpp>
+
+using isoline::binary::Bytes;
+using isoline::cache::Digest;
+using isoline::compiler::CompiledCode;
+using isoline::compiler::machine::Architecture;
+using isoline::compiler::machine::OperatingSystemAbi;
+using isoline::object::decodePayload;
+using isoline::object::encodePayload;
+using isoline::object::PayloadError;
+using isoline::object::PayloadLimits;
+using isoline::object::PayloadSections;
+using isoline::object::SectionId;
+using isoline::object::testing::compiled;
+using isoline::object::testing::configOf;
+
+namespace
+{
+
+/// A module hash no module has: its bytes count up.
+[[nodiscard]] Digest sampleHash()
+{
+    auto hash = Digest {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, hash.size()))
+        hash[index] = static_cast<std::byte>(index + 1);
+    return hash;
+}
+
+/// A hand-made code with one row in every section, its values not those of any compile.
+[[nodiscard]] CompiledCode sampleCode()
+{
+    return CompiledCode {
+        .config = configOf(
+            Architecture::X64, OperatingSystemAbi::Windows, isoline::compiler::BoundsMode::GuardPages),
+        .code = std::vector<std::byte>(64, std::byte { 0xcc }),
+        .codeBytes = 64,
+        .functionOffsets = { 16 },
+        .adapterOffsets = { 48 },
+        .trampolineOffset = 32,
+        .trapExitOffset = 40,
+        .frameCosts = { uint64_t { 1 } << 40 },
+        .hostScratchValues = { 3 },
+        .adapterAreaBytes = { 24 },
+        .dataRanges = { { .offset = 20, .size = 8 } },
+        .faultSites = { { .codeOffset = 18,
+                          .memory = 1,
+                          .trap = isoline::runtime::TrapCode::OutOfBoundsMemoryAccess,
+                          .stepCountdown = { .kind =
+                                                 isoline::compiler::machine::FaultSiteLocationKind::FrameSlot,
+                                             .registerNumber = 5,
+                                             .frameDisplacement = -24 } } },
+        .frames = { { .functionOffset = 16,
+                      .functionBytes = 48,
+                      .prologueBytes = 4,
+                      .firstRecord = 0,
+                      .recordCount = 1,
+                      .signing = isoline::compiler::ReturnAddressSigning::KeyBSpModifier } },
+        .unwindRecords = { { .function = 0,
+                             .prologueOffset = 4,
+                             .operation = isoline::compiler::UnwindOperation::SaveFloat,
+                             .registerNumber = 8,
+                             .size = 16 } },
+        .callTargets = { 32 },
+        .unwindTableOffset = 56,
+        .unwindTableBytes = 8,
+        .branchTargets = isoline::compiler::BranchTargetEnforcement::ArmBti,
+    };
+}
+
+/// One section of a payload, as written: its id and its bytes.
+struct Section
+{
+    uint8_t id = 0;   ///< Its id.
+    Bytes bytes = {}; ///< Its bytes.
+};
+
+/// The sections of the well-formed @p payload, in order.
+[[nodiscard]] std::vector<Section> sectionsOf(std::span<std::byte const> payload)
+{
+    auto reader = isoline::binary::ByteReader { payload };
+    auto const count = reader.readU32();
+    REQUIRE(count.has_value());
+    auto sections = std::vector<Section> {};
+    for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, *count))
+    {
+        auto const id = reader.readByte();
+        REQUIRE(id.has_value());
+        auto const length = reader.readU32();
+        REQUIRE(length.has_value());
+        auto const bytes = reader.readBytes(*length);
+        REQUIRE(bytes.has_value());
+        sections.push_back(
+            { .id = std::to_integer<uint8_t>(*id), .bytes = Bytes(bytes->begin(), bytes->end()) });
+    }
+    REQUIRE(reader.atEnd());
+    return sections;
+}
+
+/// A payload of @p sections, in their order, stating @p count of them.
+[[nodiscard]] Bytes payloadOf(std::span<Section const> sections, std::size_t count)
+{
+    auto payload = Bytes {};
+    isoline::binary::writeUnsigned(payload, count);
+    for (auto const& section: sections)
+    {
+        isoline::binary::writeByte(payload, section.id);
+        isoline::binary::writeUnsigned(payload, section.bytes.size());
+        isoline::binary::writeBytes(payload, section.bytes);
+    }
+    return payload;
+}
+
+/// A payload of @p sections, in their order, stating their number.
+[[nodiscard]] Bytes payloadOf(std::span<Section const> sections)
+{
+    return payloadOf(sections, sections.size());
+}
+
+/// The index into the sections of a payload of the section @p id.
+[[nodiscard]] std::size_t indexOf(SectionId id)
+{
+    return std::size_t { std::to_underlying(id) } - 1;
+}
+
+/// @p payload decoded under @p limits for the sample's configuration.
+[[nodiscard]] std::expected<isoline::object::DecodedPayload, PayloadError> decoded(
+    std::span<std::byte const> payload, PayloadLimits limits = {})
+{
+    return decodePayload(payload, sampleCode().config, limits);
+}
+
+/// The error decoding @p payload under @p limits fails with (Require: it fails).
+[[nodiscard]] PayloadError refusalOf(std::span<std::byte const> payload, PayloadLimits limits = {})
+{
+    auto const result = decoded(payload, limits);
+    REQUIRE_FALSE(result.has_value());
+    return result.error();
+}
+
+/// The sample's sections, with the section @p id's bytes replaced by @p bytes.
+[[nodiscard]] Bytes sampleWith(SectionId id, Bytes bytes)
+{
+    auto sections = sectionsOf(encodePayload(sampleCode(), sampleHash()));
+    sections[indexOf(id)].bytes = std::move(bytes);
+    return payloadOf(sections);
+}
+
+/// The bytes of a row-vector section stating @p count rows over @p zeros zero bytes: its count, then those.
+/// Built at its final size, never grown after the count's write (GCC 14 misreads such a fill as
+/// out of bounds, -Warray-bounds).
+[[nodiscard]] Bytes countOverZeros(uint64_t count, std::size_t zeros)
+{
+    auto countBytes = Bytes {};
+    isoline::binary::writeUnsigned(countBytes, count);
+    auto bytes = Bytes(countBytes.size() + zeros, std::byte { 0 });
+    std::ranges::copy(countBytes, bytes.begin());
+    return bytes;
+}
+
+/// The bytes of one row-vector section of a single row: its count, then @p row.
+[[nodiscard]] Bytes oneRow(std::initializer_list<uint8_t> row)
+{
+    auto bytes = Bytes { std::byte { 1 } };
+    for (auto const value: row)
+        bytes.push_back(std::byte { value });
+    return bytes;
+}
+
+/// A vector section, whose bytes start with a row count, and the fewest bytes one of its rows takes.
+struct RowSection
+{
+    SectionId id {};                 ///< The section.
+    std::size_t minimumRowBytes = 0; ///< Its rows' MinimumRowBytes.
+};
+
+/// The row section @p id, of CompiledCode's vector @p Member.
+template <auto Member>
+[[nodiscard]] constexpr RowSection rowSection(SectionId id)
+{
+    using Row = isoline::object::detail::RowOf<Member>;
+    return RowSection { .id = id, .minimumRowBytes = isoline::object::detail::MinimumRowBytes<Row> };
+}
+
+/// The vector sections.
+constexpr auto RowSections = std::to_array<RowSection>({
+    rowSection<&CompiledCode::functionOffsets>(SectionId::FunctionOffsets),
+    rowSection<&CompiledCode::adapterOffsets>(SectionId::AdapterOffsets),
+    rowSection<&CompiledCode::frameCosts>(SectionId::FrameCosts),
+    rowSection<&CompiledCode::hostScratchValues>(SectionId::HostScratchValues),
+    rowSection<&CompiledCode::faultSites>(SectionId::FaultSites),
+    rowSection<&CompiledCode::frames>(SectionId::Frames),
+    rowSection<&CompiledCode::unwindRecords>(SectionId::UnwindRecords),
+    rowSection<&CompiledCode::callTargets>(SectionId::CallTargets),
+    rowSection<&CompiledCode::adapterAreaBytes>(SectionId::AdapterAreaBytes),
+    rowSection<&CompiledCode::dataRanges>(SectionId::DataRanges),
+});
+
+/// The sample with one row in every vector section, each field at its widest encoding: every integer at its
+/// extreme, so that a row takes more bytes than its MinimumRowBytes and can be cut short after each field.
+[[nodiscard]] CompiledCode widestCode()
+{
+    constexpr auto U32 = std::numeric_limits<uint32_t>::max();
+    constexpr auto U64 = std::numeric_limits<uint64_t>::max();
+    auto code = sampleCode();
+    code.functionOffsets = { U32 };
+    code.adapterOffsets = { U32 };
+    code.frameCosts = { U64 };
+    code.hostScratchValues = { U32 };
+    code.adapterAreaBytes = { U64 };
+    code.dataRanges = { { .offset = U32, .size = U32 } };
+    code.faultSites = { { .codeOffset = U32,
+                          .memory = U32,
+                          .trap = isoline::runtime::TrapCode::OutOfBoundsMemoryAccess,
+                          .stepCountdown = { .kind =
+                                                 isoline::compiler::machine::FaultSiteLocationKind::FrameSlot,
+                                             .registerNumber = 0xff,
+                                             .frameDisplacement = std::numeric_limits<int32_t>::min() } } };
+    code.frames = { { .functionOffset = U32,
+                      .functionBytes = U32,
+                      .prologueBytes = U32,
+                      .firstRecord = U32,
+                      .recordCount = U32,
+                      .signing = isoline::compiler::ReturnAddressSigning::None } };
+    code.unwindRecords = { { .function = U32,
+                             .prologueOffset = 0xff,
+                             .operation = isoline::compiler::UnwindOperation::PushNonvolatile,
+                             .registerNumber = 0xff,
+                             .size = U32 } };
+    code.callTargets = { U32 };
+    return code;
+}
+
+} // namespace
+
+TEST_CASE("Payload.roundTripsCompiledSpecModules")
+{
+    // Every backend's every operating system row, in both bounds modes: what P6 and P7 add to CompiledCode
+    // for arm64 and Windows (pointer authentication, landing pads, unwind tables) comes back as written.
+    // Each row a compile produces is seen at least once, so that the round trip is not of empty sections.
+    auto sawFaultSites = false;
+    auto sawUnwindTable = false;
+    auto sawSigning = false;
+    auto sawCallTargets = false;
+    auto sawDataRanges = false;
+    auto sawHostScratch = false;
+    auto sawAdapterAreas = false;
+    for (auto const& [architecture, abi]: isoline::object::testing::Targets)
+        for (auto const boundsMode: isoline::object::testing::BoundsModes)
+            for (auto const wat: isoline::object::testing::Modules)
+            {
+                auto const code = compiled(wat, configOf(architecture, abi, boundsMode));
+                auto const result =
+                    decodePayload(encodePayload(code, sampleHash()), code.config, PayloadLimits {});
+                REQUIRE(result.has_value());
+                CHECK(result->code == code);
+                CHECK(result->moduleHash == sampleHash());
+                sawFaultSites = sawFaultSites || !code.faultSites.empty();
+                sawUnwindTable = sawUnwindTable || code.unwindTableBytes != 0;
+                sawSigning = sawSigning || std::ranges::any_of(code.frames, [](auto const& frame) {
+                                 return frame.signing != isoline::compiler::ReturnAddressSigning::None;
+                             });
+                sawCallTargets = sawCallTargets || !code.callTargets.empty();
+                sawDataRanges = sawDataRanges || !code.dataRanges.empty();
+                sawHostScratch = sawHostScratch || !code.hostScratchValues.empty();
+                sawAdapterAreas = sawAdapterAreas || !code.adapterAreaBytes.empty();
+            }
+    CHECK(sawFaultSites);
+    CHECK(sawUnwindTable);
+    CHECK(sawSigning);
+    CHECK(sawCallTargets);
+    CHECK(sawDataRanges);
+    CHECK(sawHostScratch);
+    CHECK(sawAdapterAreas);
+
+    // A row of every section, each field past one LEB128 byte or signed, comes back as written.
+    auto const sample = sampleCode();
+    auto const result = decoded(encodePayload(sample, sampleHash()));
+    REQUIRE(result.has_value());
+    CHECK(result->code == sample);
+}
+
+TEST_CASE("Payload.everySectionIsRequired")
+{
+    auto const sections = sectionsOf(encodePayload(sampleCode(), sampleHash()));
+    REQUIRE(sections.size() == PayloadSections.size());
+    for (auto const index: std::views::iota(std::size_t { 0 }, sections.size()))
+    {
+        auto dropped = sections;
+        dropped.erase(dropped.begin() + static_cast<std::ptrdiff_t>(index));
+        CHECK(refusalOf(payloadOf(dropped)) == PayloadError::MissingSection);
+    }
+    CHECK(refusalOf(payloadOf(std::span<Section const> {})) == PayloadError::MissingSection);
+}
+
+TEST_CASE("Payload.refusesOrderAndDuplicates")
+{
+    auto const sections = sectionsOf(encodePayload(sampleCode(), sampleHash()));
+
+    auto swapped = sections;
+    std::swap(swapped[indexOf(SectionId::FunctionOffsets)], swapped[indexOf(SectionId::AdapterOffsets)]);
+    CHECK(refusalOf(payloadOf(swapped)) == PayloadError::SectionOrder);
+
+    auto repeated = sections;
+    repeated.insert(repeated.begin() + static_cast<std::ptrdiff_t>(indexOf(SectionId::Frames)),
+                    sections[indexOf(SectionId::Frames)]);
+    CHECK(refusalOf(payloadOf(repeated)) == PayloadError::SectionOrder);
+
+    for (auto const id: { uint8_t { 0 },
+                          uint8_t { 99 },
+                          uint8_t { std::to_underlying(isoline::object::LastSectionId) + 1 } })
+    {
+        auto unknown = sections;
+        unknown.back().id = id;
+        CHECK(refusalOf(payloadOf(unknown)) == PayloadError::UnknownSection);
+    }
+}
+
+TEST_CASE("Payload.sectionMustConsumeItsLength")
+{
+    auto const payload = encodePayload(sampleCode(), sampleHash());
+    auto const sections = sectionsOf(payload);
+
+    auto longer = sections;
+    longer[indexOf(SectionId::FunctionOffsets)].bytes.push_back(std::byte { 0 });
+    CHECK(refusalOf(payloadOf(longer)) == PayloadError::SectionLength);
+
+    auto trailing = payload;
+    trailing.push_back(std::byte { 0 });
+    CHECK(refusalOf(trailing) == PayloadError::TrailingBytes);
+
+    // A section shorter than its fields, and a payload shorter than a section's length.
+    auto shortHash = sections;
+    shortHash[indexOf(SectionId::ModuleHash)].bytes.pop_back();
+    CHECK(refusalOf(payloadOf(shortHash)) == PayloadError::Truncated);
+    auto truncated = payload;
+    truncated.pop_back();
+    CHECK(refusalOf(truncated) == PayloadError::Truncated);
+    CHECK(refusalOf(Bytes {}) == PayloadError::Truncated);
+
+    // A section count with no section id, with an id and no length, and a row section with no count.
+    CHECK(refusalOf(Bytes { std::byte { 1 } }) == PayloadError::Truncated);
+    CHECK(refusalOf(Bytes { std::byte { 1 }, std::byte { 1 } }) == PayloadError::Truncated);
+    CHECK(refusalOf(sampleWith(SectionId::FaultSites, Bytes {})) == PayloadError::Truncated);
+
+    // An overlong LEB128 count, and a u32 field past 32 bits.
+    CHECK(refusalOf(Bytes(6, std::byte { 0x80 })) == PayloadError::BadVarint);
+    auto wide = Bytes { std::byte { 1 } };
+    isoline::binary::writeUnsigned(wide, uint64_t { 1 } << 32);
+    CHECK(refusalOf(sampleWith(SectionId::FunctionOffsets, wide)) == PayloadError::BadVarint);
+}
+
+TEST_CASE("Payload.refusesLyingCounts")
+{
+    // A count of 2^32 - 1 rows over 10 bytes: refused before anything is reserved for it, even with no row
+    // cap (without the check, the reservation alone is tens of GiB).
+    auto const unlimited = PayloadLimits { .maxRowsPerSection = std::numeric_limits<uint32_t>::max() };
+    for (auto const& section: RowSections)
+    {
+        CHECK(refusalOf(sampleWith(section.id, countOverZeros(std::numeric_limits<uint32_t>::max(), 10)),
+                        unlimited)
+              == PayloadError::CountExceedsBytes);
+    }
+
+    // The caps: rows past maxRowsPerSection, and a payload past maxPayloadBytes.
+    auto const payload = encodePayload(sampleCode(), sampleHash());
+    CHECK(refusalOf(payload, PayloadLimits { .maxRowsPerSection = 0 }) == PayloadError::LimitExceeded);
+    CHECK(refusalOf(payload, PayloadLimits { .maxPayloadBytes = payload.size() - 1 })
+          == PayloadError::LimitExceeded);
+    CHECK(decoded(payload, PayloadLimits { .maxPayloadBytes = payload.size(), .maxRowsPerSection = 1 })
+              .has_value());
+}
+
+TEST_CASE("Payload.refusesBadEnumerators")
+{
+    constexpr auto TrapLast = std::to_underlying(isoline::runtime::LastTrapCode);
+    constexpr auto KindLast = std::to_underlying(isoline::compiler::machine::LastFaultSiteLocationKind);
+    constexpr auto OperationLast = std::to_underlying(isoline::compiler::LastUnwindOperation);
+    constexpr auto SigningLast = std::to_underlying(isoline::compiler::LastReturnAddressSigning);
+    constexpr auto TargetsLast = std::to_underlying(isoline::compiler::LastBranchTargetEnforcement);
+    constexpr auto TrapPast = uint8_t { TrapLast + 1 };
+    constexpr auto KindPast = uint8_t { KindLast + 1 };
+    constexpr auto OperationPast = uint8_t { OperationLast + 1 };
+    constexpr auto SigningPast = uint8_t { SigningLast + 1 };
+    constexpr auto TargetsPast = uint8_t { TargetsLast + 1 };
+
+    // A fault site: codeOffset, memory, trap, location kind, register, displacement.
+    CHECK(
+        decoded(sampleWith(SectionId::FaultSites, oneRow({ 16, 0, TrapLast, KindLast, 0, 0 }))).has_value());
+    CHECK(refusalOf(sampleWith(SectionId::FaultSites, oneRow({ 16, 0, TrapPast, 0, 0, 0 })))
+          == PayloadError::BadEnumerator);
+    CHECK(refusalOf(sampleWith(SectionId::FaultSites, oneRow({ 16, 0, 0, KindPast, 0, 0 })))
+          == PayloadError::BadEnumerator);
+
+    // An unwind record: frame, prologue offset, operation, register, size.
+    CHECK(decoded(sampleWith(SectionId::UnwindRecords, oneRow({ 0, 4, OperationLast, 0, 0 }))).has_value());
+    CHECK(refusalOf(sampleWith(SectionId::UnwindRecords, oneRow({ 0, 4, OperationPast, 0, 0 })))
+          == PayloadError::BadEnumerator);
+
+    // A frame: offset, bytes, prologue, first record, record count, signing.
+    CHECK(decoded(sampleWith(SectionId::Frames, oneRow({ 16, 48, 4, 0, 1, SigningLast }))).has_value());
+    CHECK(refusalOf(sampleWith(SectionId::Frames, oneRow({ 16, 48, 4, 0, 1, SigningPast })))
+          == PayloadError::BadEnumerator);
+
+    CHECK(decoded(sampleWith(SectionId::BranchTargets, Bytes { std::byte { TargetsLast } })).has_value());
+    CHECK(refusalOf(sampleWith(SectionId::BranchTargets, Bytes { std::byte { TargetsPast } }))
+          == PayloadError::BadEnumerator);
+}
+
+TEST_CASE("Payload.refusesCountsBeyondWholeRows")
+{
+    // A count of 10 over 10 bytes left: one byte per row would fit it, but a row of several fields takes
+    // several bytes, so such a section is refused as a lying count rather than being read until its bytes
+    // run out. Rows of a single field do fit, and are read.
+    for (auto const& [id, minimumRowBytes]: RowSections)
+    {
+        INFO("section " << std::to_underlying(id));
+        auto const result = decoded(sampleWith(id, countOverZeros(10, 10)), PayloadLimits {});
+        if (minimumRowBytes > 1)
+        {
+            REQUIRE_FALSE(result.has_value());
+            CHECK(result.error() == PayloadError::CountExceedsBytes);
+        }
+        else
+            CHECK(result.has_value());
+    }
+}
+
+TEST_CASE("Payload.refusesRowsCutShort")
+{
+    // One row whose count fits its bytes (each field at its widest takes more than one), cut short after
+    // every byte of it: the field it ends inside is truncated, whichever field that is.
+    auto const sections = sectionsOf(encodePayload(widestCode(), sampleHash()));
+    for (auto const& [id, minimumRowBytes]: RowSections)
+    {
+        auto const& whole = sections[indexOf(id)].bytes;
+        REQUIRE(whole.size() > 1 + minimumRowBytes);
+        CHECK(decoded(sampleWith(id, whole)).has_value());
+        for (auto const length: std::views::iota(1 + minimumRowBytes, whole.size()))
+        {
+            INFO("section " << std::to_underlying(id) << ", " << length << " of " << whole.size()
+                            << " bytes");
+            CHECK(refusalOf(sampleWith(
+                      id, Bytes(whole.begin(), whole.begin() + static_cast<std::ptrdiff_t>(length))))
+                  == PayloadError::Truncated);
+        }
+    }
+}
+
+TEST_CASE("Payload.isDeterministic")
+{
+    auto const sample = sampleCode();
+    auto const payload = encodePayload(sample, sampleHash());
+    CHECK(encodePayload(sample, sampleHash()) == payload);
+    auto const sections = sectionsOf(payload);
+    REQUIRE(sections.size() == PayloadSections.size());
+    for (auto const index: std::views::iota(std::size_t { 0 }, sections.size()))
+        CHECK(sections[index].id == std::to_underlying(PayloadSections[index].id));
+}
+
+TEST_CASE("Payload.namesEveryError")
+{
+    for (auto const& row: isoline::object::PayloadErrorTable)
+        CHECK(isoline::object::toString(row.error) == row.name);
+    CHECK(isoline::object::toString(PayloadError::CountExceedsBytes) == "CountExceedsBytes");
+}

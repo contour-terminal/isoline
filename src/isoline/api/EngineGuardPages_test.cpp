@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Guard-page configuration and thread preparation (EngineConfig::guardPages, Engine::prepareThread()).
+#include <core/Random.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -29,6 +31,9 @@
 #include <isoline/api/testing/Contract.hpp>
 #include <isoline/api/testing/ModuleAccess.hpp>
 #include <isoline/api/testing/RuntimeAccess.hpp>
+#include <isoline/cache/CacheKey.hpp>
+#include <isoline/cache/Envelope.hpp>
+#include <isoline/cache/MacKey.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/FaultSite.hpp>
@@ -399,8 +404,8 @@ TEST_CASE("Engine.identityCoversBoundsAndLayout")
     auto explicitConfig = guardConfig(fake.handler);
     explicitConfig.guardPages = std::nullopt;
     CHECK(identity(explicitConfig) != guard);
-    CHECK_FALSE(identity(explicitConfig).guardPageLayout.has_value());
-    CHECK(guard.guardPageLayout == WholePages);
+    CHECK_FALSE(identity(explicitConfig).guardLayout.has_value());
+    CHECK(guard.guardLayout == WholePages);
     auto wider = WholePages;
     wider.reservationBytes *= 2;
     CHECK(identity(guardConfig(fake.handler, wider)) != guard);
@@ -472,6 +477,46 @@ TEST_CASE("Engine.moduleOutlivesEngineAndHandler", "[guardpages]")
     // Uninstalled with it: the next handler installs.
     CHECK(FaultHandler::install(FaultHandlerConfig {}, isoline::platform::systemFaultInterception())
               .has_value());
+}
+
+TEST_CASE("Precompiled.guardModeRegistersFaultSites", "[guardpages]")
+{
+    // A guard-mode object loads as a fresh load does: its code registered with the engine's handler before
+    // the load returns, so that an out-of-bounds access faults into its trap.
+    isoline::execution::testing::requireGuardPageCode();
+    auto handler = FaultHandler::install(FaultHandlerConfig {}, isoline::platform::systemFaultInterception());
+    REQUIRE(handler.has_value());
+    auto const engine =
+        Engine { runnableGuardConfig(*handler, publishedLayout(isoline::runtime::LayoutRow::Capped)) };
+    auto const token = engine.prepareThread();
+    REQUIRE(token.has_value());
+    auto const bytes = wasmOf(OneAccess);
+    auto payload = engine.precompile(bytes);
+    REQUIRE(payload.has_value());
+    auto const key = isoline::cache::MacKey::generate(core::systemRandom());
+    auto const sealed = isoline::cache::sealObject(
+        key,
+        isoline::cache::ObjectContents {
+            .source = isoline::cache::CoreModuleSource { .moduleHash = isoline::cache::hashModule(bytes) },
+            .identity = engine.identity(),
+            .moduleBytes = bytes,
+            .payload = std::move(*payload) });
+    auto const loaded = engine.loadPrecompiled(sealed, isoline::api::CallerModuleBytes {});
+    REQUIRE(loaded.has_value());
+    CHECK_FALSE(compiledOf(*loaded).compiled().faultSites.empty());
+    CHECK(registers(**handler, *loaded));
+    auto const allocator = engine.defaultMemoryAllocator();
+    auto store = isoline::api::Store::create(engine, *allocator);
+    REQUIRE(store.has_value());
+    auto const instance = (*store)->instantiate(*loaded, isoline::api::Imports {});
+    REQUIRE(instance.has_value());
+    // A load straddling the end: under Capped the index is in bounds, and the access faults in the guard.
+    auto const faulted = callI32(*instance, "load", std::array { 65'534U });
+    REQUIRE_FALSE(faulted.has_value());
+    auto const* const trap = std::get_if<isoline::api::Trap>(&faulted.error().detail);
+    REQUIRE(trap != nullptr);
+    CHECK(trap->code == isoline::api::TrapCode::OutOfBoundsMemoryAccess);
+    CHECK(callI32(*instance, "answer") == std::vector { 42U });
 }
 
 TEST_CASE("Engine.nestedInvocationRestoresTheFaultResume", "[guardpages][shadow-stack]")

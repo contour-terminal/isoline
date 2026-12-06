@@ -81,6 +81,10 @@ endif()
 set(ISOLINE_HOST_OPERATING_SYSTEM_ABI "compiler::machine::OperatingSystemAbi::${isolineHostAbi}")
 set(ISOLINE_HOST_FLOAT_ENVIRONMENT_PINNING "runtime::FloatEnvironmentPinning::${isolineFloatEnvironmentPinning}")
 configure_file(HostTarget.hpp.in "${PROJECT_BINARY_DIR}/include/isoline/HostTarget.hpp" @ONLY)
+# The architecture and ABI alone, standard-library only, for isoline_identity: a directory of its own, so that
+# the identity's include path reaches none of isoline_core's generated headers (HostTarget.hpp names the runtime).
+set(isolineIdentityGeneratedRoot "${PROJECT_BINARY_DIR}/identity-include")
+configure_file(HostArchitecture.hpp.in "${isolineIdentityGeneratedRoot}/isoline/HostArchitecture.hpp" @ONLY)
 # The architectures a compiled backend generates code for: compiler/machine/TargetTable.cpp's rows, which
 # TargetTable.rowsAreTheBuildsBackends checks this list against. The other directories register the
 # compiled engine's tests (tests/spec's spec.compiled.*) only where the host is among them and its float
@@ -131,6 +135,89 @@ set_property(GLOBAL PROPERTY ISOLINE_PLATFORM_ROW "${ISOLINE_PLATFORM_SYSTEM}|${
 message(STATUS "[isoline] float control row: ${isolineFloatControl} (${isolineFloatEnvironmentPinning})")
 message(STATUS "[isoline] host target: ${ISOLINE_HOST_ARCHITECTURE}, ${ISOLINE_HOST_OPERATING_SYSTEM_ABI}")
 add_library(isoline::core ALIAS isoline_core)
+
+# isoline_identity (isoline::identity, P8 D1): the complete, standard-library-only EngineIdentity, the one
+# identityOf() the engine and an embedder that never links it both call, the CPU and page-size probes, and the
+# published memory layouts. Engine-free: it links core-cpp's base alone, maps no executable memory and installs
+# no handler, and its header set is exactly the closure of EngineIdentity.hpp and IdentityOf.hpp, which the lint
+# identity-headers-std-only holds it to. Its files keep their directories and namespaces; isoline_core links it.
+# The target operating system, once, from the compiler's predefined macros: the probes' rows and the execution
+# directory's chains are keyed off it.
+if(ISOLINE_TARGET_WINDOWS)
+    set(isolineTargetOperatingSystem Windows)
+elseif(ISOLINE_TARGET_APPLE)
+    set(isolineTargetOperatingSystem Apple)
+elseif(ISOLINE_TARGET_FREEBSD)
+    set(isolineTargetOperatingSystem FreeBSD)
+elseif(ISOLINE_TARGET_LINUX)
+    set(isolineTargetOperatingSystem Linux)
+else()
+    set(isolineTargetOperatingSystem Unknown)
+endif()
+# The CPU probe's row (cmake/IsolineCpuFeatureProbe.cmake), by the compiler's target architecture, operating
+# system and frontend; a build of a compiled architecture on an operating system without a row fails here.
+if(isolineHostArchitecture)
+    set(isolineProbeArchitecture ${isolineHostArchitecture})
+else()
+    set(isolineProbeArchitecture None)
+endif()
+if(MSVC)
+    set(isolineCompilerFrontend Msvc)
+else()
+    set(isolineCompilerFrontend Gnu)
+endif()
+include(IsolineCpuFeatureProbe)
+isoline_cpu_feature_probe_sources(
+    ${isolineProbeArchitecture} ${isolineTargetOperatingSystem} ${isolineCompilerFrontend} isolineCpuFeatureProbe)
+# The page-size probe's row (cmake/IsolinePageSizeProbe.cmake), by the target operating system.
+include(IsolinePageSizeProbe)
+isoline_page_size_probe_sources(${isolineTargetOperatingSystem} isolinePageSizeProbe isolineOtherPageSizeProbes)
+list(TRANSFORM isolineCpuFeatureProbe PREPEND "execution/" OUTPUT_VARIABLE isolineIdentityCpuProbe)
+# The memory layout guard pages use on this host (api/IdentityOf.hpp: hostLayoutRow()), by the target operating system.
+if(isolineTargetOperatingSystem STREQUAL "FreeBSD")
+    set(isolineHostLayoutRow api/HostLayoutRowFreeBsd.cpp)
+    set(isolineOtherHostLayoutRow api/HostLayoutRowDefault.cpp)
+else()
+    set(isolineHostLayoutRow api/HostLayoutRowDefault.cpp)
+    set(isolineOtherHostLayoutRow api/HostLayoutRowFreeBsd.cpp)
+endif()
+add_library(isoline_identity STATIC)
+add_library(isoline::identity ALIAS isoline_identity)
+target_sources(isoline_identity
+    PRIVATE
+        api/IdentityOf.cpp
+        ${isolineHostLayoutRow}
+        ${isolineIdentityCpuProbe}
+        execution/${isolinePageSizeProbe}
+        runtime/MemoryLayoutTable.cpp
+    PUBLIC FILE_SET HEADERS
+        BASE_DIRS "${PROJECT_SOURCE_DIR}/src" "${isolineIdentityGeneratedRoot}"
+        FILES
+            Features.hpp
+            api/EngineIdentity.hpp
+            api/EngineUse.hpp
+            api/IdentityOf.hpp
+            compiler/CompileLimits.hpp
+            compiler/CompilerFeatureTable.hpp
+            compiler/SpectreGuard.hpp
+            compiler/machine/TargetDescription.hpp
+            execution/CpuFeatureProbe.hpp
+            execution/PageSizeProbe.hpp
+            interpreter/DispatchKind.hpp
+            meta/EnumRows.hpp
+            platform/Platform.hpp
+            runtime/ExecutionEngine.hpp
+            runtime/ExecutionMode.hpp
+            runtime/MemoryLayoutTable.hpp
+            "${isolineIdentityGeneratedRoot}/isoline/HostArchitecture.hpp")
+list(TRANSFORM isolineOtherPageSizeProbes PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/execution/")
+isoline_build_identity_alternatives(TARGET isoline_identity
+    FILES ${isolineOtherPageSizeProbes} "${CMAKE_CURRENT_SOURCE_DIR}/${isolineOtherHostLayoutRow}")
+target_compile_features(isoline_identity PUBLIC cxx_std_23)
+set_target_properties(isoline_identity PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+target_link_libraries(isoline_identity PUBLIC core::base)
+isoline_apply_target_policy(isoline_identity)
+isoline_apply_language_features(isoline_identity)
 
 # The host-stack rows, one per build flavour: the bytes one nested invocation takes at the most on the
 # reference and on the interpreter (runtime/NestedInvocationBytes.hpp, generated from the row), and the stack
@@ -264,15 +351,24 @@ foreach(attributeRow IN LISTS isolineAttributeRows)
 endforeach()
 configure_file(runtime/OptimizationBarrier.hpp.in
                "${PROJECT_BINARY_DIR}/include/isoline/runtime/OptimizationBarrier.hpp" @ONLY)
+# The rows this build does not select are the engine's on another target, and hashed into the build
+# identity there (cmake/IsolineBuildIdentity.cmake).
+isoline_build_identity_alternatives(TARGET isoline_core
+    FILES runtime/FloatControlArm64.cpp runtime/FloatControlPortable.cpp runtime/FloatControlX86_64.cpp)
 target_sources(isoline_core
     PRIVATE
         Contracts.cpp
         Version.cpp
+        api/CompileConfigOf.cpp
+        # Not installed and not exported: the sealing seams (P8 D11), which only the engine and its tests call.
+        api/detail/PrecompiledCode.hpp
         api/Engine.cpp
+        api/EngineChoice.cpp
         api/ExecutionEngines.cpp
         api/Extern.cpp
         api/Imports.cpp
         api/Module.cpp
+        api/RunnableHere.cpp
         api/Store.cpp
         binary/BranchHints.cpp
         binary/ByteReader.cpp
@@ -281,6 +377,8 @@ target_sources(isoline_core
         binary/NameSection.cpp
         binary/Opcode.cpp
         binary/TypeCanon.cpp
+        object/Payload.cpp
+        object/Structure.cpp
         reference/Numerics.cpp
         reference/ReferenceInterpreter.cpp
         reference/Simd.cpp
@@ -306,14 +404,15 @@ target_sources(isoline_core
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src" "${PROJECT_BINARY_DIR}/include"
         FILES
-            Features.hpp
             api/CallError.hpp
             api/Engine.hpp
-            api/EngineIdentity.hpp
+            api/EngineChoice.hpp
+            api/FaultHandlers.hpp
             api/ExecutionEngines.hpp
             api/Extern.hpp
             api/Imports.hpp
             api/Module.hpp
+            api/RunnableHere.hpp
             api/Store.hpp
             api/Types.hpp
             binary/BodyUnits.hpp
@@ -333,15 +432,18 @@ target_sources(isoline_core
             binary/Opcodes.def
             binary/TypeCanon.hpp
             binary/Types.hpp
-            meta/EnumRows.hpp
             meta/FixedText.hpp
+            object/Payload.hpp
+            object/PayloadError.hpp
+            object/RegisterFiles.hpp
+            object/Sections.hpp
+            object/Structure.hpp
             reference/Numerics.hpp
             reference/ReferenceInterpreter.hpp
             reference/Simd.hpp
             runtime/Abrupt.hpp
             runtime/ConstantExpression.hpp
             runtime/CountingArena.hpp
-            runtime/ExecutionMode.hpp
             runtime/FloatEnvironment.hpp
             runtime/Forwarders.hpp
             runtime/HostCall.hpp
@@ -381,7 +483,9 @@ target_compile_features(isoline_core PUBLIC cxx_std_23)
 # Header-based like every target but the module consumers: never scanned for module dependencies, whatever
 # CMP0155 says (module isoline is a target of its own, isoline_core_module).
 set_target_properties(isoline_core PROPERTIES CXX_SCAN_FOR_MODULES OFF)
-target_link_libraries(isoline_core PUBLIC core::base)
+target_link_libraries(isoline_core PUBLIC core::base isoline::identity)
+# The object payload names its module by the cache's digest (object/Payload.hpp).
+target_link_libraries(isoline_core PUBLIC isoline_cache)
 isoline_apply_target_policy(isoline_core)
 # After the policy: the native features' flags follow the warning set (cmake/IsolineLanguageFeatures.cmake).
 isoline_apply_language_features(isoline_core)
@@ -396,17 +500,21 @@ if(ISOLINE_TESTING)
     add_subdirectory(testing)
 endif()
 add_subdirectory(cli)
+add_subdirectory(cache)
 
-# Module isoline: the public names of isoline_core's header set, re-exported by the generated isoline.cppm.
-# binary, runtime, validate, interpreter, reference, compiler, execution, numerics, meta and platform are internal:
+# Module isoline: the public names of isoline_core's and isoline_identity's header sets, re-exported by the
+# generated isoline.cppm.
+# binary, runtime, validate, interpreter, reference, compiler, execution, numerics, meta, platform, cache and object are internal:
 # isoline::api re-exports what of them is public. isoline::api::engines, the engine rows, is public.
 isoline_add_module(
     NAME isoline
     LIBRARY isoline_core
     SOURCE isoline.cppm
+    # isoline_identity: the engine identity's closure, split out of isoline_core for the cache's tools.
+    HEADER_LIBRARIES isoline_identity
     NAMESPACES isoline isoline::api isoline::api::engines isoline::config
     INTERNAL_NAMESPACES isoline::binary isoline::runtime isoline::validate isoline::interpreter isoline::reference
-                        isoline::compiler isoline::execution isoline::numerics isoline::meta isoline::platform
+                        isoline::compiler isoline::execution isoline::numerics isoline::meta isoline::platform isoline::cache isoline::object
     # isoline/Contracts.hpp's: the declarations of the set spell their contracts through them. And
     # isoline/interpreter/DispatchAvailability.hpp's: the spelling of the tail calls the probe row passed with,
     # of the operation bodies' forced inlining where the front end has it, and of the threaded dispatch's
@@ -429,15 +537,15 @@ endif()
 
 if(ISOLINE_TESTING)
     # Every *_test.cpp under src/isoline/ is one translation unit of the single unit-test binary,
-    # except in the directories whose tests link a target of their own and build their own binary
-    # (meta/reflection's only where reflection is native, below).
+    # except in the directories whose tests link a target of their own and build their own binary, their
+    # subdirectories included (meta/reflection's only where reflection is native, below).
     # Those under a posix/ directory test what only POSIX systems have (signal dispositions), and those under a
     # linux/ directory what only Linux has (glibc's stack query), each added on those alone, so that no test
     # source checks for the platform.
-    set(isolineSeparateTestDirectories text cli meta/reflection)
+    set(isolineSeparateTestDirectories text cli cache meta/reflection)
     file(GLOB_RECURSE isolineTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
     foreach(directory IN LISTS isolineSeparateTestDirectories)
-        list(FILTER isolineTestSources EXCLUDE REGEX "/${directory}/[^/]*_test\\.cpp$")
+        list(FILTER isolineTestSources EXCLUDE REGEX "/${directory}/([^/]+/)*[^/]*_test\\.cpp$")
     endforeach()
     list(FILTER isolineTestSources EXCLUDE REGEX "/(posix|linux)/[^/]*_test\\.cpp$")
     # The C API's C++ tests link the C library, so they are a binary of their own (src/isoline/c/).
@@ -537,11 +645,15 @@ if(ISOLINE_TESTING)
         target_compile_definitions(isoline_test PRIVATE ISOLINE_HARDENING_HELPER="")
     endif()
     # The text format, which the compiled-code suites build their modules from (execution/testing/CompileOne.hpp).
-    target_link_libraries(isoline_test PRIVATE isoline::core isoline::text Catch2::Catch2WithMain)
+    # isoline::cache as well: ObjectLimits_test ties the cache's module limit to the engine's, which only a binary
+    # that links both can.
+    target_link_libraries(isoline_test PRIVATE isoline::core isoline::text isoline::cache isoline_cache_testing
+                                           Catch2::Catch2WithMain)
     # The stack of the tests' small threads (SmallStackBytes): the host-stack row's, above.
     target_compile_definitions(isoline_test PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes}
                                                    ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES}
-                                                   ISOLINE_TEST_REQUESTS_SHADOW_STACKS=${isolineTestRequestsShadowStacks})
+                                                   ISOLINE_TEST_REQUESTS_SHADOW_STACKS=${isolineTestRequestsShadowStacks}
+                                                   "ISOLINE_HOST_LAYOUT_ROW_FILE=\"${isolineHostLayoutRow}\"")
     # A function the tests need called, never inlined (the stack painting's calibration): the attribute each
     # compiler frontend spells it with, MSVC's (and clang-cl's) or GCC's and Clang's.
     if(MSVC)
@@ -622,6 +734,7 @@ if(ISOLINE_TESTING)
         "CallingConvention"
         "Calls|300|interpreter"
         "ChainAction"
+        "ChooseEngine"
         "Code|interpreter"
         "CodeBuffer"
         "CodeDump"
@@ -629,6 +742,7 @@ if(ISOLINE_TESTING)
         "CodeRegistry"
         "CompileCancellation"
         "CompileConfig"
+        "CompileConfigOf"
         "CompileError"
         "CompiledModuleCode"
         "Compiler|300"
@@ -674,6 +788,7 @@ if(ISOLINE_TESTING)
         "HostFunction"
         "HostTarget"
         "Hostile|600"
+        "Identity"
         "Immediates"
         "Imports"
         "Instantiate"
@@ -697,6 +812,7 @@ if(ISOLINE_TESTING)
         "Memory|interpreter"
         "MemoryAccess"
         "MemoryLayout"
+        "MemoryLayoutTable"
         "MemoryTranslation|300"
         "Module"
         "ModuleEquality"
@@ -704,16 +820,21 @@ if(ISOLINE_TESTING)
         "NullNormalization|interpreter"
         "NumericEdges|600"
         "Numerics"
+        "ObjectLimits"
         "Observer"
         "Opcode"
         "OpcodeNames"
         "OperationTable|interpreter"
         "Optimization|300"
+        "PageSizeProbe"
         "ParallelMoves"
+        "Payload"
         "PlatformCodeMemory"
         "PlatformTable"
         "PollGate"
         "PolledGrowth"
+        "Precompiled"
+        "PrecompiledPlacement"
         "Profiler"
         "ProvidedMemoryAllocator"
         "PublishedLimits"
@@ -724,6 +845,7 @@ if(ISOLINE_TESTING)
         "Registers"
         "Relaxed"
         "Rewrite"
+        "RunnableHere"
         "RuntimeStubs"
         "Segment"
         "Selector|600"
@@ -739,6 +861,7 @@ if(ISOLINE_TESTING)
         "StackBounds"
         "Store"
         "StoreForwarding"
+        "Structure"
         "Subtyping"
         "Tables|interpreter"
         "Target|1200"
@@ -845,6 +968,90 @@ if(ISOLINE_TESTING)
                      "-DTEST_EMULATOR=${isolineAreaEmulator}" "-DSELECTION=~[memory]~[guardpages]~[shadow-stack]"
                      "-DAREAS=${isolineTestAreaList}" -P "${PROJECT_SOURCE_DIR}/tests/CheckTestAreas.cmake")
     set_tests_properties(isoline_test.areas PROPERTIES LABELS unit)
+    # isoline_identity's headers are standard-library only, and the closure of its headers and its sources is its
+    # header set (IdentityHeaders_test.cmake): every header of the set and every source compiled alone, with only
+    # src/ and the identity's generated directory on the include path. A fixture proves each refusal.
+    get_target_property(isolineIdentityHeaderSet isoline_identity HEADER_SET)
+    set(isolineIdentityHeaders "")
+    foreach(header IN LISTS isolineIdentityHeaderSet)
+        cmake_path(ABSOLUTE_PATH header BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" NORMALIZE)
+        list(APPEND isolineIdentityHeaders "${header}")
+    endforeach()
+    list(JOIN isolineIdentityHeaders "\n" isolineIdentityHeaderLines)
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/identity-headers.txt" "${isolineIdentityHeaderLines}\n")
+    get_target_property(isolineIdentitySourceList isoline_identity SOURCES)
+    set(isolineIdentitySources "")
+    foreach(source IN LISTS isolineIdentitySourceList)
+        if(source MATCHES "[.]cpp$")
+            cmake_path(ABSOLUTE_PATH source BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" NORMALIZE)
+            list(APPEND isolineIdentitySources "${source}")
+        endif()
+    endforeach()
+    list(JOIN isolineIdentitySources "\n" isolineIdentitySourceLines)
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/identity-sources.txt" "${isolineIdentitySourceLines}\n")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/identity-include-roots.txt"
+         "${PROJECT_SOURCE_DIR}/src\n${isolineIdentityGeneratedRoot}\n")
+    # What a source is compiled with besides the roots: the contracts seam's forwarder and core-cpp's headers; the
+    # seam's own headers are the one thing a source may read that the header set does not hold.
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/identity-source-includes.txt"
+         "${ISOLINE_PRIVATE_INCLUDE_DIR}\n${PROJECT_SOURCE_DIR}/vendor/core-cpp/src\n"
+         "${PROJECT_BINARY_DIR}/vendor/core-cpp/include\n")
+    isoline_language_feature_compile(isolineIdentityStandard isolineIdentityFeatureOptions)
+    list(JOIN isolineIdentityFeatureOptions "\n" isolineIdentityFeatureLines)
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/identity-source-flags.txt"
+         "-std=c++${isolineIdentityStandard}\n${isolineIdentityFeatureLines}\n")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/identity-source-seams.txt"
+         "${PROJECT_SOURCE_DIR}/src/isoline/meta/contracts/Check.hpp\n"
+         "${PROJECT_SOURCE_DIR}/src/isoline/meta/fallback/contracts/Check.hpp\n")
+    if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC" OR MSVC)
+        set(isolineIdentityHeadersFrontend MSVC)
+    else()
+        set(isolineIdentityHeadersFrontend GNU)
+    endif()
+    set(isolineIdentityHeadersCommand
+        ${CMAKE_COMMAND} "-DCOMPILER=${CMAKE_CXX_COMPILER}" "-DFRONTEND=${isolineIdentityHeadersFrontend}"
+        "-DSOURCE_ROOT=${PROJECT_SOURCE_DIR}" "-DHEADER_SET=${CMAKE_CURRENT_BINARY_DIR}/identity-headers.txt"
+        "-DSOURCE_SET=${CMAKE_CURRENT_BINARY_DIR}/identity-sources.txt"
+        "-DSOURCE_INCLUDES=${CMAKE_CURRENT_BINARY_DIR}/identity-source-includes.txt"
+        "-DSOURCE_FLAGS=${CMAKE_CURRENT_BINARY_DIR}/identity-source-flags.txt"
+        "-DSOURCE_SEAMS=${CMAKE_CURRENT_BINARY_DIR}/identity-source-seams.txt"
+        "-DINCLUDE_ROOTS=${CMAKE_CURRENT_BINARY_DIR}/identity-include-roots.txt")
+    add_test(NAME identity-headers-std-only
+             COMMAND ${isolineIdentityHeadersCommand} -P "${CMAKE_CURRENT_SOURCE_DIR}/IdentityHeaders_test.cmake")
+    # A fixture is a member of the set, so that only what it includes is refused.
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/identity-headers-fixtures.txt"
+         "${isolineIdentityHeaderLines}\n${PROJECT_SOURCE_DIR}/tests/identity-headers/ReachesTheEngine.hpp\n"
+         "${PROJECT_SOURCE_DIR}/tests/identity-headers/NamesACHeader.hpp\n")
+    set(isolineIdentityHeadersFixtureCommand
+        ${CMAKE_COMMAND} "-DCOMPILER=${CMAKE_CXX_COMPILER}" "-DFRONTEND=${isolineIdentityHeadersFrontend}"
+        "-DSOURCE_ROOT=${PROJECT_SOURCE_DIR}" "-DHEADER_SET=${CMAKE_CURRENT_BINARY_DIR}/identity-headers-fixtures.txt"
+        "-DINCLUDE_ROOTS=${CMAKE_CURRENT_BINARY_DIR}/identity-include-roots.txt")
+    add_test(NAME identity-headers-std-only.refusesTheEngine
+             COMMAND ${isolineIdentityHeadersFixtureCommand}
+                     "-DROOTS=${PROJECT_SOURCE_DIR}/tests/identity-headers/ReachesTheEngine.hpp"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/IdentityHeaders_test.cmake")
+    set_tests_properties(identity-headers-std-only.refusesTheEngine PROPERTIES
+                         PASS_REGULAR_EXPRESSION "binary/Types[.]hpp is read, and is not in isoline_identity's header set")
+    add_test(NAME identity-headers-std-only.refusesACHeader
+             COMMAND ${isolineIdentityHeadersFixtureCommand}
+                     "-DROOTS=${PROJECT_SOURCE_DIR}/tests/identity-headers/NamesACHeader.hpp"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/IdentityHeaders_test.cmake")
+    set_tests_properties(identity-headers-std-only.refusesACHeader PROPERTIES
+                         PASS_REGULAR_EXPRESSION "NamesACHeader[.]hpp: '#include <stdint[.]h>' names a non-standard header")
+    # A source is not a member: what it reads is refused, as an identity source reaching the runtime is.
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/identity-sources-fixtures.txt"
+         "${PROJECT_SOURCE_DIR}/tests/identity-headers/SourceReachesTheRuntime.cpp\n")
+    add_test(NAME identity-headers-std-only.refusesASourceReachingTheRuntime
+             COMMAND ${isolineIdentityHeadersFixtureCommand}
+                     "-DSOURCE_SET=${CMAKE_CURRENT_BINARY_DIR}/identity-sources-fixtures.txt"
+                     "-DROOTS=${PROJECT_SOURCE_DIR}/tests/identity-headers/SourceReachesTheRuntime.cpp"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/IdentityHeaders_test.cmake")
+    set_tests_properties(identity-headers-std-only.refusesASourceReachingTheRuntime PROPERTIES
+                         PASS_REGULAR_EXPRESSION
+                         "runtime/FloatEnvironment[.]hpp is read, and is not in isoline_identity's header set")
+    set_tests_properties(identity-headers-std-only identity-headers-std-only.refusesTheEngine
+                         identity-headers-std-only.refusesACHeader
+                         identity-headers-std-only.refusesASourceReachingTheRuntime PROPERTIES LABELS lint)
     isoline_add_capped_test(NAME isoline_test_memory TARGET isoline_test LABELS unit ARGS "[memory]")
     # The [guardpages] cases reserve guard-page memories (Wasmtime parity: 4 GiB + 32 MiB of address space
     # each) and run apart, under the same cap and with the guardpages label, which a ThreadSanitizer run
@@ -901,13 +1108,13 @@ if(ISOLINE_TESTING)
         SOURCES meta/reflection/ModuleSurface.cpp
         LINK_LIBRARIES isoline::core
         UMBRELLA isoline/meta/reflection/ModuleSurfaceUmbrella.hpp
-        HEADER_TARGETS isoline_core
+        HEADER_TARGETS isoline_identity isoline_core
         HEADER_SETS_ONLY)
     isoline_add_module_surface_reflection(NAME meta-module-surface.reflection MODULE isoline
                                           PROGRAM isoline_meta_surface_reflection)
     # The C API's private headers include its C headers (wasm.h among them): reached through its static
     # library where the C API is built, and left out where it is not.
-    set(isolineEnumTablesLinks isoline::cli)
+    set(isolineEnumTablesLinks isoline::cli isoline::cache)
     set(isolineEnumTablesExcludes "/testing/" "^isoline/meta/reflection/" "^isoline/meta/(fallback/)?contracts/")
     if(TARGET isoline::c_static)
         list(APPEND isolineEnumTablesLinks isoline::c_static)
@@ -943,7 +1150,7 @@ if(ISOLINE_TESTING)
     isoline_add_declaration_contracts_proof(isoline_declaration_contracts_check
         SOURCES meta/reflection/DeclarationContractsCheck.cpp
         LINK_LIBRARIES ${isolineEnumTablesLinks} Catch2::Catch2
-        HEADER_TARGETS isoline_core isoline_text isoline_cli
+        HEADER_TARGETS isoline_core isoline_text isoline_cli isoline_cache
         EXCLUDE ${isolineDeclarationContractsExcludes})
     # The test helpers it reads include runtime/testing/SmallStackThread.hpp, whose stack size is the build's
     # host-stack row, api/testing/EngineRows.hpp, which reads whether the guard-page rows run, and
@@ -969,7 +1176,7 @@ if(ISOLINE_TESTING)
     list(JOIN isolineEnumTablesLinks "," isolineCoreEnumTablesLinks)
     list(JOIN isolineEnumTablesExcludes "," isolineCoreEnumTablesExcludes)
     set(isolineEnumTablesChecks
-        "isoline_enum_tables_check|isoline/meta/reflection/CoreEnumTablesScope.hpp|isoline_core,isoline_text,isoline_cli|${isolineCoreEnumTablesLinks}|${isolineCoreEnumTablesExcludes},^isoline/component/"
+        "isoline_enum_tables_check|isoline/meta/reflection/CoreEnumTablesScope.hpp|isoline_core,isoline_text,isoline_cli,isoline_cache|${isolineCoreEnumTablesLinks}|${isolineCoreEnumTablesExcludes},^isoline/component/"
         "isoline_component_enum_tables_check|isoline/meta/reflection/ComponentEnumTablesScope.hpp|isoline_component,isoline_component_text|isoline::component,isoline::component_text|/testing/")
     foreach(row IN LISTS isolineEnumTablesChecks)
         string(REPLACE "|" ";" columns "${row}")
@@ -992,4 +1199,15 @@ if(ISOLINE_TESTING)
             target_compile_definitions(${checkTarget} PRIVATE "ISOLINE_ENUM_TABLES_SCOPE=<${checkScope}>")
         endif()
     endforeach()
+endif()
+
+# The build identity of the engine, in the cache library: last, once every directory beneath this one has
+# defined its targets and their link libraries, since the identity covers every isoline_* target linked
+# into isoline_core (D3 of the AOT cache plan), and core-cpp through its MANIFEST and generated core/Config.hpp (spec §14 rule 4).
+isoline_build_identity(TARGET isoline_cache ROOT isoline_core INPUTS ${ISOLINE_CORE_CPP_IDENTITY_INPUTS})
+
+# Engine-free (P8 rule 0): checked last, so that a link edge any directory adds to isoline_cache is seen.
+isoline_check_engine_free_closure(isoline_cache)
+if(ISOLINE_TESTING)
+    isoline_check_engine_free_closure(isoline_cache_link_probe)
 endif()

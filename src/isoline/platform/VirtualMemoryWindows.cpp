@@ -6,6 +6,7 @@
 #include <optional>
 #include <utility>
 
+#include <isoline/execution/PageSizeProbe.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/platform/Platform.hpp>
 #include <isoline/platform/ThisPlatform.hpp>
@@ -88,7 +89,7 @@ SystemVirtualMemory::SystemVirtualMemory() noexcept: SystemVirtualMemory { ThisP
 }
 
 SystemVirtualMemory::SystemVirtualMemory(DecommitKind decommit) noexcept:
-    _pageSize { systemInfo().dwPageSize },
+    _pageSize { execution::HostPageSizeProbe {}.pageSize() },
     _allocationGranularity { systemInfo().dwAllocationGranularity },
     _decommit { decommit }
 {

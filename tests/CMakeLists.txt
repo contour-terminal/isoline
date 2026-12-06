@@ -25,6 +25,10 @@ add_subdirectory(determinism)
 add_subdirectory(inspect)
 # Outcomes that end a process: the fault handler's chaining, on a probe of its own.
 add_subdirectory(faults)
+# The build identity's lints: what its hash tracks, and that it misses no file of the engine.
+add_subdirectory(build-identity)
+# The documents' generated tables (docs/cache.md, docs/cli.md) are the ones the code reads.
+add_subdirectory(cache-doc)
 
 # The spec runner's self-test: a script with wrong assertions the runner must report and fail on.
 # Two are wrong in their values (1 + 2 is not 4, and dividing by zero is no overflow). The rest pin
@@ -513,7 +517,8 @@ add_test(NAME coverage-binaries
 set_tests_properties(coverage-binaries PROPERTIES LABELS lint)
 
 # The platform row's selection (cmake/IsolinePlatform.cmake), in script mode: an operating system without a
-# row fails the configure with a message naming the pair, and an unknown architecture maps to Other.
+# row fails the configure with a message naming the pair, an unknown architecture maps to Other, and every row
+# partitions the row files into the ones it selects and their alternatives (the build identity's excuse).
 add_test(NAME platform.unknownPlatformFailsTheConfigure
          COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/platform/UnknownPlatformConfigure.cmake")
 set_tests_properties(platform.unknownPlatformFailsTheConfigure PROPERTIES LABELS lint TIMEOUT 60)
@@ -624,6 +629,46 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME check-encodings-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-encodings_test.py")
     set_tests_properties(check-encodings-selftest PROPERTIES LABELS lint)
+    # Only verifyObject and acceptFromTrustedChannel parse an object's envelope (P8 D11): no other caller of
+    # cache::detail::parseObject hands unverified bytes to the loader. The other seams of the trust boundary
+    # have their roots too: detail::sealObject, detail::verifyObject, and the public acceptFromTrustedChannel,
+    # whose in-tree callers are named (scripts/check-parse-object-roots.py, over src/ and tests/). And the
+    # checker's own fixtures.
+    add_test(NAME parse-object-roots
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-parse-object-roots.py"
+                     "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests")
+    set_tests_properties(parse-object-roots PROPERTIES LABELS lint)
+    add_test(NAME check-parse-object-roots-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-parse-object-roots_test.py")
+    set_tests_properties(check-parse-object-roots-selftest PROPERTIES LABELS lint)
+    # Engine-free (P8 rule 0): the cache's link probe holds no engine symbol and no function that maps
+    # executable memory or installs a fault handler (scripts/check-engine-free.py), read with nm, or dumpbin
+    # where there is none. The probe links core-cpp statically; on a shared build the script refuses to run,
+    # since the probe alone would hide the libraries' symbols. And the checker's own fixtures.
+    add_test(NAME check-engine-free-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-engine-free_test.py")
+    set_tests_properties(check-engine-free-selftest PROPERTIES LABELS lint)
+    if(TARGET isoline_cache_link_probe)
+        set(isolineEngineFreeTool "${CMAKE_NM}")
+        set(isolineEngineFreeFormat nm)
+        if(NOT isolineEngineFreeTool)
+            find_program(ISOLINE_DUMPBIN NAMES dumpbin)
+            set(isolineEngineFreeTool "${ISOLINE_DUMPBIN}")
+            set(isolineEngineFreeFormat dumpbin)
+        endif()
+        set(isolineEngineFreeLibraries "")
+        foreach(library IN ITEMS isoline_cache isoline_identity core::base core::async core::fs core::platform)
+            get_target_property(libraryType ${library} TYPE)
+            list(APPEND isolineEngineFreeLibraries --library "${library}=${libraryType}")
+        endforeach()
+        if(isolineEngineFreeTool)
+            add_test(NAME cache-engine-free
+                     COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-engine-free.py"
+                             --tool "${isolineEngineFreeTool}" --format ${isolineEngineFreeFormat}
+                             ${isolineEngineFreeLibraries} "$<TARGET_FILE:isoline_cache_link_probe>")
+            set_tests_properties(cache-engine-free PROPERTIES LABELS lint TIMEOUT 120 SKIP_RETURN_CODE 77)
+        endif()
+    endif()
     # A contract is spelled through the seam's macros, never as a raw contract_assert
     # (scripts/check-contract-spelling.py), and the checker's own fixtures.
     add_test(NAME contract-spelling
@@ -759,16 +804,16 @@ endif()
 # a compiler has.
 if(NOT CMAKE_CROSSCOMPILING AND ISOLINE_CONTRACTS_PATH STREQUAL "native")
     set(isolineContractOverrides
-        "interface-option|INTERFACE_COMPILE_OPTIONS of core::base [(]fixture_core_base[)], which isoline_core links: -fcontract-evaluation-semantic=ignore"
-        "transitive-option|INTERFACE_COMPILE_OPTIONS of fixture_core_detail, which isoline_core links: -fcontract-evaluation-semantic=observe"
-        "nested-genex-link|INTERFACE_COMPILE_OPTIONS of fixture_core_nested, which isoline_core links: -fcontract-evaluation-semantic=ignore"
-        "direct-link|INTERFACE_COMPILE_OPTIONS of fixture_core_direct, which isoline_core links: -fno-contracts"
-        "config-flags|CMAKE_CXX_FLAGS_DEBUG, as isoline_core's directory sees it: -fcontract-evaluation-semantic=ignore"
+        "interface-option|INTERFACE_COMPILE_OPTIONS of core::base [(]fixture_core_base[)], which isoline_identity links: -fcontract-evaluation-semantic=ignore"
+        "transitive-option|INTERFACE_COMPILE_OPTIONS of fixture_core_detail, which isoline_identity links: -fcontract-evaluation-semantic=observe"
+        "nested-genex-link|INTERFACE_COMPILE_OPTIONS of fixture_core_nested, which isoline_identity links: -fcontract-evaluation-semantic=ignore"
+        "direct-link|INTERFACE_COMPILE_OPTIONS of fixture_core_direct, which isoline_identity links: -fno-contracts"
+        "config-flags|CMAKE_CXX_FLAGS_DEBUG, as isoline_identity's directory sees it: -fcontract-evaluation-semantic=ignore"
         "target-option|COMPILE_OPTIONS of isoline_core: -fcontracts-definition-check=off"
         "target-flags|COMPILE_FLAGS of isoline_core: -fno-contracts"
         "source-option|COMPILE_OPTIONS of api/Extern[.]cpp in isoline_core: -fcontract-evaluation-semantic=quick_enforce"
-        "parent-directory|CMAKE_CXX_FLAGS, as isoline_core's directory sees it: -fcontract-evaluation-semantic=observe"
-        "c-parent|INTERFACE_COMPILE_OPTIONS of core::base [(]fixture_core_base[)], which isoline_core links: -fcontract-evaluation-semantic=ignore"
+        "parent-directory|CMAKE_CXX_FLAGS, as isoline_identity's directory sees it: -fcontract-evaluation-semantic=observe"
+        "c-parent|INTERFACE_COMPILE_OPTIONS of core::base [(]fixture_core_base[)], which isoline_identity links: -fcontract-evaluation-semantic=ignore"
         "add-definitions|src/isoline/[A-Za-z/]+[.]cpp is compiled with -fcontract-evaluation-semantic=observe, which is refused"
         "generated-flag|src/isoline/api/Extern[.]cpp is compiled with -fcontract-evaluation-semantic=ignore, which is refused"
         "missing-response-file|missing[.]rsp, which cannot be read"
@@ -980,10 +1025,10 @@ endif()
 foreach(isolineRunEngine IN LISTS isolineRunEngines)
     add_test(NAME cli-run-${isolineRunEngine}
              COMMAND isoline run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --engine ${isolineRunEngine}
-                     --invoke fib 10)
+                     --no-cache --invoke fib 10)
     set_tests_properties(cli-run-${isolineRunEngine} PROPERTIES LABELS unit PASS_REGULAR_EXPRESSION "^55\n$")
 endforeach()
-add_test(NAME cli-run-default COMMAND isoline run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --invoke fib 90)
+add_test(NAME cli-run-default COMMAND isoline run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --no-cache --invoke fib 90)
 set_tests_properties(cli-run-default PROPERTIES LABELS unit PASS_REGULAR_EXPRESSION "^2880067194370816120\n$")
 # A run's exit status and streams, by examples/hello's ExpectRun.cmake: PASS_REGULAR_EXPRESSION ignores the
 # status and joins the streams. Under a cross build's emulator, which CTest puts before isoline itself but not
@@ -1013,18 +1058,79 @@ if(isolineHostCompiledUnavailable)
     isoline_cli_expect_run(cli-run-compiled EXIT 126 STDOUT "^$"
                            STDERR "fib\\.wat: error: the engine cannot run here: ${isolineUnavailableText}\n$"
                            COMMAND $<TARGET_FILE:isoline> run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --engine compiled
-                                   --invoke fib 10)
+                                   --no-cache --invoke fib 10)
 endif()
 # A trap exits 3 (ExitCode::Trapped), its message on standard error.
 isoline_cli_expect_run(cli-run-trap EXIT 3 STDOUT "^$" STDERR "fib\\.wat: trap: unreachable\n$"
-                       COMMAND $<TARGET_FILE:isoline> run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --invoke crash)
+                       COMMAND $<TARGET_FILE:isoline> run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --no-cache --invoke crash)
 # Results that cannot be written fail the run: /dev/full refuses every write (Linux and FreeBSD have it). The
 # shell redirects standard output, so the host's alone, not a cross build's.
 if(EXISTS /dev/full AND NOT CMAKE_CROSSCOMPILING)
     isoline_cli_expect_run(cli-run-full EXIT 125
                            STDERR "fib\\.wat: error: cannot write its results to standard output\n$"
-                           COMMAND sh -c "\"$1\" run \"$2\" --invoke fib 10 >/dev/full" sh $<TARGET_FILE:isoline>
+                           COMMAND sh -c "\"$1\" run \"$2\" --no-cache --invoke fib 10 >/dev/full" sh $<TARGET_FILE:isoline>
                                    "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat")
+endif()
+# A relative `--cache-dir` is taken below the process's working directory: the first run makes the cache
+# there, the second run finds it usable. A process test, as main.cpp's reading of the working directory is reached
+# through the executable alone; the compiled engine only where the host runs it and no emulator stands between.
+if(isolineHostRunsCompiledCode AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME cli-run-relative-cache-dir
+             COMMAND "${CMAKE_COMMAND}" "-DISOLINE=$<TARGET_FILE:isoline>"
+                     "-DMODULE=${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat"
+                     "-DSCRATCH=${CMAKE_CURRENT_BINARY_DIR}/cli-run-relative-cache-dir"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/cli/ExpectRelativeCache.cmake")
+    set_tests_properties(cli-run-relative-cache-dir PROPERTIES LABELS unit)
+endif()
+# Spec section 14's cache invariants, end to end in real processes (cli/cache_invariants.py): each case runs
+# the real tool in a home of its own. The guests are compiled by `isoline compile` at build time. The cache
+# is the compiled engine's, so only where the host runs compiled code; the cases that need mode bits or FIFOs
+# skip themselves (exit 77) on Windows and as root.
+if(isolineHostRunsCompiledCode AND Python3_Interpreter_FOUND)
+    set(isolineCacheGuests "")
+    foreach(isolineCacheGuest IN ITEMS add start)
+        set(isolineCacheGuestOutput "${CMAKE_CURRENT_BINARY_DIR}/cli-cache/${isolineCacheGuest}.wasm")
+        add_custom_command(OUTPUT "${isolineCacheGuestOutput}"
+                           COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/cli-cache"
+                           COMMAND isoline compile "${CMAKE_CURRENT_SOURCE_DIR}/cli/${isolineCacheGuest}.wat"
+                                   -o "${isolineCacheGuestOutput}"
+                           DEPENDS isoline "${CMAKE_CURRENT_SOURCE_DIR}/cli/${isolineCacheGuest}.wat"
+                           COMMENT "isoline compile ${isolineCacheGuest}.wat" VERBATIM)
+        list(APPEND isolineCacheGuests "${isolineCacheGuestOutput}")
+    endforeach()
+    add_custom_target(isoline_cache_guests ALL DEPENDS ${isolineCacheGuests})
+    add_test(NAME cache.helpers
+             COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/cli/cache_invariants_test.py")
+    set_tests_properties(cache.helpers PROPERTIES LABELS "cli;cache" TIMEOUT 60)
+    # The script is the one list of cases: configure asks it, and re-runs when it changes.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cli/cache_invariants.py")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/cli/cache_invariants.py"
+                            --list-cases
+                    OUTPUT_VARIABLE isolineCacheCaseNames RESULT_VARIABLE isolineCacheCasesStatus)
+    if(NOT isolineCacheCasesStatus EQUAL 0)
+        message(FATAL_ERROR "cache_invariants.py --list-cases failed (${isolineCacheCasesStatus})")
+    endif()
+    string(REGEX REPLACE "\n+$" "" isolineCacheCaseNames "${isolineCacheCaseNames}")
+    string(REPLACE "\n" ";" isolineCacheCases "${isolineCacheCaseNames}")
+    # A Windows tool under an emulator on a host that is not Windows is given Windows-spelled paths (Z:\...).
+    set(isolineCacheWindowsPaths "")
+    if(WIN32 AND NOT CMAKE_HOST_WIN32)
+        set(isolineCacheWindowsPaths "--windows-paths")
+    endif()
+    foreach(isolineCacheCase IN LISTS isolineCacheCases)
+        add_test(NAME cache.${isolineCacheCase}
+                 COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/cli/cache_invariants.py"
+                         "--isoline" "$<TARGET_FILE:isoline>"
+                         "--emulator" "$<JOIN:$<TARGET_PROPERTY:isoline,CROSSCOMPILING_EMULATOR>,|>"
+                         ${isolineCacheWindowsPaths}
+                         "--add" "${CMAKE_CURRENT_BINARY_DIR}/cli-cache/add.wasm"
+                         "--start" "${CMAKE_CURRENT_BINARY_DIR}/cli-cache/start.wasm"
+                         "--scratch" "${CMAKE_CURRENT_BINARY_DIR}/cli-cache/${isolineCacheCase}"
+                         ${isolineCacheCase})
+        # TIMEOUT: each case is one CTest; a process is bounded by 60 s inside the script, and eviction runs twenty.
+        set_tests_properties(cache.${isolineCacheCase} PROPERTIES LABELS "cli;cache" TIMEOUT 600
+                             SKIP_RETURN_CODE 77)
+    endforeach()
 endif()
 add_test(NAME cli-usage COMMAND isoline)
 set_tests_properties(cli-usage PROPERTIES LABELS unit

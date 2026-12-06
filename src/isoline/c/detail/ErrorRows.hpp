@@ -506,6 +506,17 @@ struct ErrorRow<api::EngineUnavailable>
     }
 };
 
+/// Precompiled code refused: the C API loads none, so only an engine's own refusal words reach it.
+template <>
+struct ErrorRow<api::PrecompiledRefused>
+{
+    static auto report(api::PrecompiledRefused const& error) -> ErrorReport
+    {
+        return { .code = ISOLINE_ERROR_PRECOMPILED_REFUSED,
+                 .message = api::describe(api::LoadError { error }) };
+    }
+};
+
 /// The host out of memory is the immortal error itself, which needs none: a row that names an error
 /// instead of reporting one.
 template <>

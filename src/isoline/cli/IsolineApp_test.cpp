@@ -23,7 +23,7 @@
 #include <isoline/cli/VerbArguments.hpp>
 #include <isoline/cli/Verbs.hpp>
 #include <isoline/cli/testing/MemoryFiles.hpp>
-#include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/cli/testing/ToolEnvironmentFixture.hpp>
 #include <isoline/text/TextLimits.hpp>
 
 using isoline::cli::ExitCode;
@@ -60,18 +60,20 @@ struct Tool
     std::ostringstream output;
     std::ostringstream diagnostics;
     ToolRuntime runtime;
-    isoline::execution::HostCpuFeatureProbe cpuProbe;
+    isoline::cli::testing::ToolEnvironmentFixture tool {};
 
     /// Runs `isoline` with @p arguments.
     /// @return Its exit code.
     [[nodiscard]] ExitCode run(std::vector<char const*> arguments, std::span<VerbRow const> verbs = Verbs)
     {
         arguments.insert(arguments.begin(), "isoline");
-        auto app = IsolineApp {
-            environment, files,    IsolineApp::Streams { .output = output, .diagnostics = diagnostics },
-            runtime,     cpuProbe, TextLimits {},
-            verbs
-        };
+        auto app = IsolineApp { environment,
+                                files,
+                                IsolineApp::Streams { .output = output, .diagnostics = diagnostics },
+                                runtime,
+                                tool.environment,
+                                TextLimits {},
+                                verbs };
         return static_cast<ExitCode>(app.run(static_cast<int>(arguments.size()), arguments.data()));
     }
 };
@@ -295,6 +297,21 @@ constexpr auto RecordingVerbs = std::to_array<VerbRow>({
 
 } // namespace
 
+TEST_CASE("IsolineApp.runRefusesACacheLimitBelowItsMinimum")
+{
+    // Through the real verb table: `--cache-max-bytes 0` is a command-line error, 125, and nothing runs.
+    auto tool = Tool {};
+    tool.files.add("a.wat", "(module (func (export \"_start\")))");
+    CHECK(tool.run({ "run", "a.wat", "--cache-max-bytes", "0" }) == ExitCode::ToolFailure);
+    CHECK(tool.diagnostics.str().contains("--cache-max-bytes"));
+    tool.diagnostics.str({});
+    CHECK(tool.run({ "run", "a.wat", "--cache-max-bytes=0" }) == ExitCode::ToolFailure);
+    CHECK(tool.diagnostics.str().contains("--cache-max-bytes"));
+    tool.diagnostics.str({});
+    CHECK(tool.run({ "run", "a.wat", "--no-cache", "--cache-max-bytes", "1" }) == ExitCode::Success);
+    CHECK(tool.diagnostics.str().empty());
+}
+
 TEST_CASE("Verbs.optionChoicesAreValidated")
 {
     auto tool = Tool {};
@@ -425,8 +442,9 @@ TEST_CASE("IsolineApp.helpListsExitCodes")
         auto const help = tool.output.str();
         INFO(help);
         CHECK(help.contains("isoline compile"));
-        CHECK(help.contains("isoline run [engine ENGINE] [features SET] [invoke EXPORT] [INPUT]"));
-        CHECK(help.contains("Runs a module (.wasm or .wat)"));
+        CHECK(help.contains("isoline run [engine ENGINE] [bounds BOUNDS] [mode MODE]"));
+        CHECK(help.contains("isoline aot [output FILE]"));
+        CHECK(help.contains("Runs a module (.wasm, .wat) or an object (.isoline)"));
         CHECK(help.contains("Exit status:"));
         CHECK(help.contains(std::format("      0  {}\n", SuccessMeaning)));
         for (auto const& row: Refusals)

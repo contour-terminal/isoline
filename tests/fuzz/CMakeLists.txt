@@ -185,3 +185,6 @@ set_tests_properties(isoline_fuzz_tools_test PROPERTIES
 
 # The component model's fuzz targets, with mains of their own (ComponentFuzzers.cmake).
 include(ComponentFuzzers.cmake)
+
+# The object loader's fuzz target, which shares the component targets' mains (ObjectFuzzers.cmake).
+include(ObjectFuzzers.cmake)

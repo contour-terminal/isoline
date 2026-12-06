@@ -4,6 +4,8 @@
 # CompiledCode is byte-identical across processes (P5 Global Constraints, "Deterministic code generation"), fault
 # sites included, which the guard-page leg must have recorded.
 # Takes PROGRAM, EMULATOR (empty on a native build) and MODULES (a ;-list).
+cmake_minimum_required(VERSION 3.25)
+
 foreach(run IN ITEMS first second)
     execute_process(COMMAND ${EMULATOR} "${PROGRAM}" ${MODULES}
                     RESULT_VARIABLE status OUTPUT_VARIABLE output_${run} ERROR_VARIABLE errors)

@@ -241,7 +241,8 @@ endfunction()
 
 if(ISOLINE_INTERPRETER_DISPATCH_THREADED STREQUAL "AUTO")
     # An edit of the file the probe compiles, or of the spelling it includes, probes again.
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ThreadedProbe.cpp Threaded.hpp Dispatch.hpp)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ThreadedProbe.cpp Threaded.hpp Dispatch.hpp
+        DispatchKind.hpp)
     isoline_probe_threaded(isolineThreadedPassed)
 elseif(ISOLINE_INTERPRETER_DISPATCH_THREADED STREQUAL "OFF")
     set(isolineThreadedPassed OFF)
@@ -368,3 +369,12 @@ target_sources(isoline_core
             Threaded.hpp
             "${isolineInterpreterAvailabilityHeader}")
 
+
+# The dispatch files this build does not select are the engine's where another compiler's probes pass, and
+# hashed into the build identity there (cmake/IsolineBuildIdentity.cmake).
+set(isolineUnselectedDispatchSources
+    ${isolineThreadedFiles} ${isolineThreadedUnavailableFiles}
+    ${isolineTailCallFamilyFiles} ${isolineTailCallUnavailableFiles})
+list(REMOVE_ITEM isolineUnselectedDispatchSources ${isolineDispatchSources})
+list(TRANSFORM isolineUnselectedDispatchSources PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+isoline_build_identity_alternatives(TARGET isoline_core FILES ${isolineUnselectedDispatchSources})

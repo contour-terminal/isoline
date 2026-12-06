@@ -29,6 +29,13 @@ endif()
 # TEST: it is run by ctest alone, so a failing spec file must end it rather than open a dialog.
 isoline_apply_target_policy(isoline_spec_runner TEST)
 
+target_link_libraries(isoline_spec_runner PRIVATE isoline_cache_testing)
+
+# Verifies the objects `isoline_spec_runner --write-objects` wrote (VerifyObjects.cpp).
+add_executable(isoline_verify_objects VerifyObjects.cpp)
+target_link_libraries(isoline_verify_objects PRIVATE isoline_cache_testing)
+isoline_apply_target_policy(isoline_verify_objects TEST)
+
 add_executable(isoline_spectest_test
                ComponentSpectest_test.cpp
                ComponentValues_test.cpp
@@ -72,14 +79,22 @@ set(specGuardWithheldStatus 4)
 ## spec.interpreter.<dispatch>.<source>.<path> (labels spec and interpreter), the compiled one in an execution mode
 ## as spec.compiled.<mode>.<source>.<path> (labels spec and compiled), and the compiled one on guard pages of a
 ## layout in a mode as spec.compiled-guard.<layout>.<mode>.<source>.<path> (labels spec, compiled and
-## guardpages). Each fails unless the file's script skips exactly as many commands as files.txt pins, the same
+## guardpages). The compiled engine's code also goes through sealed objects (SpecRunner --via-object: precompile,
+## seal under a fixed test key, verify or accept from the trusted channel, load), as
+## spec.compiled-object.<mode>.<source>.<path> (labels spec and object) and, on guard pages,
+## spec.compiled-object-guard.<layout>.<mode>.<source>.<path> (labels spec, object and guardpages). Each fails unless the file's script skips exactly as many commands as files.txt pins, the same
 ## on every engine; the compiled engine skips besides the commands on modules its compiler defers
 ## (compiled-skips.txt), in either bounds mode.
-## @param engine reference, interpreter, compiled or compiled-guard.
+## @param engine reference, interpreter, compiled, compiled-guard, compiled-object or compiled-object-guard.
 ## @param variant The interpreter's dispatch (switch, threaded or tailcall), the compiled engine's mode
 ##                (production or deterministic), the guard-page run's <layout>.<mode> (specGuardLayouts);
 ##                empty for the reference.
 function(isoline_add_spec_test engine variant source path skips)
+    # Every object-route run pins how many modules fall outside the route (object-outside.txt): none unless a row says.
+    set(outsideArguments --expect-outside 0)
+    if(DEFINED "specObjectOutside_${source}/${path}")
+        set(outsideArguments --expect-outside ${specObjectOutside_${source}/${path}})
+    endif()
     string(REPLACE "/" "." testName "${source}.${path}")
     set(engineArguments)
     if(engine STREQUAL "reference")
@@ -93,6 +108,10 @@ function(isoline_add_spec_test engine variant source path skips)
         set(testName "spec.${engine}.${variant}.${testName}")
         set(engineArguments --engine ${engine} --mode ${variant})
         set(labels spec ${engine})
+    elseif(engine STREQUAL "compiled-object")
+        set(testName "spec.${engine}.${variant}.${testName}")
+        set(engineArguments --engine compiled --mode ${variant} --via-object alternate ${outsideArguments})
+        set(labels spec object)
     else()
         set(testName "spec.${engine}.${variant}.${testName}")
         string(REPLACE "." ";" layoutAndMode "${variant}")
@@ -100,18 +119,37 @@ function(isoline_add_spec_test engine variant source path skips)
         list(GET layoutAndMode 1 mode)
         set(engineArguments --engine compiled --mode ${mode} --bounds guard-${layout})
         set(labels spec compiled guardpages)
+        if(engine STREQUAL "compiled-object-guard")
+            list(APPEND engineArguments --via-object alternate ${outsideArguments})
+            set(labels spec object guardpages)
+        endif()
     endif()
     add_test(NAME ${testName}
              COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/${source}/${path}" "${skips}"
                      --features "${specFeatures_${source}}" ${engineArguments})
     set_tests_properties(${testName} PROPERTIES LABELS "${labels}" TIMEOUT ${isolineSpecTestTimeout})
-    if(engine STREQUAL "compiled-guard")
+    if(engine MATCHES "-guard$")
         set_tests_properties(${testName} PROPERTIES SKIP_RETURN_CODE ${specGuardWithheldStatus})
         if(specGuardEnvironment)
             set_tests_properties(${testName} PROPERTIES ENVIRONMENT_MODIFICATION "${specGuardEnvironment}")
         endif()
     endif()
 endfunction()
+
+# The modules the object route leaves outside it, per file (`<source> <path> <count>`; derived files have the
+# source `derived/<source>`; a file without a row has none): `--via-object` falls back to the engine's own code for
+# a module the object route's api::Engine cannot decode or validate (typed references the compiler compiles where
+# no value of a concrete type occurs), and the runner fails on any count but the pinned one, so the fallback cannot
+# widen unseen. Every row must name a file the object route runs.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS object-outside.txt)
+file(STRINGS object-outside.txt specObjectOutsideRows REGEX "^[^#]" ENCODING UTF-8)
+foreach(entry IN LISTS specObjectOutsideRows)
+    if(NOT entry MATCHES "^([^ ]+) +([^ ]+) +([0-9]+)$")
+        message(FATAL_ERROR "tests/spec/object-outside.txt: expected '<source> <path> <count>', got '${entry}'")
+    endif()
+    set("specObjectOutside_${CMAKE_MATCH_1}/${CMAKE_MATCH_2}" "${CMAKE_MATCH_3}")
+    list(APPEND specObjectOutsideFiles "${CMAKE_MATCH_1}/${CMAKE_MATCH_2}")
+endforeach()
 
 get_property(specDispatches GLOBAL PROPERTY ISOLINE_INTERPRETER_DISPATCH_NAMES)
 if(NOT specDispatches)
@@ -170,6 +208,14 @@ foreach(entry IN LISTS specFiles)
                 isoline_add_spec_test(compiled-guard "${layout}.${mode}" "${source}" "${path}" "${compiledSkips}")
             endforeach()
         endforeach()
+        # Through sealed objects, in the production mode: what an object carries is mode-independent, and
+        # the deterministic mode's code is the same sealing route over other code.
+        list(REMOVE_ITEM specObjectOutsideFiles "${source}/${path}")
+        isoline_add_spec_test(compiled-object production "${source}" "${path}" "${compiledSkips}")
+        foreach(layout IN LISTS specGuardLayouts)
+            isoline_add_spec_test(compiled-object-guard "${layout}.production" "${source}" "${path}"
+                                  "${compiledSkips}")
+        endforeach()
     endif()
 endforeach()
 if(specCompiledSkipFiles)
@@ -180,7 +226,8 @@ endif()
 # (scripts/derive-spec-tests.py, tests/spec/derived/files.txt): on the reference interpreter as
 # spec.derived.<source>.<path>, which shows the derivation meaningful, and on the compiled engine in both modes as
 # spec.compiled.<mode>.derived.<source>.<path>, and on guard pages of each layout as
-# spec.compiled-guard.<layout>.<mode>.derived.<source>.<path>; spec-derived-current fails when a derivation is
+# spec.compiled-guard.<layout>.<mode>.derived.<source>.<path> (the production mode also through sealed objects, as
+# spec.compiled-object[-guard].*); spec-derived-current fails when a derivation is
 # stale.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS derived/files.txt)
 file(STRINGS derived/files.txt specDerivedFiles REGEX "^[^#]" ENCODING UTF-8)
@@ -194,6 +241,11 @@ foreach(entry IN LISTS specDerivedFiles)
     string(REPLACE "/" "." derivedName "derived.${source}.${path}")
     set(derivedArguments "${CMAKE_CURRENT_SOURCE_DIR}/derived/${source}/${path}" "${skips}" --features
                          "${specFeatures_${source}}")
+    set(derivedOutside --expect-outside 0)
+    if(DEFINED "specObjectOutside_derived/${source}/${path}")
+        set(derivedOutside --expect-outside ${specObjectOutside_derived/${source}/${path}})
+    endif()
+    list(REMOVE_ITEM specObjectOutsideFiles "derived/${source}/${path}")
     add_test(NAME spec.${derivedName} COMMAND isoline_spec_runner ${derivedArguments})
     set_tests_properties(spec.${derivedName} PROPERTIES LABELS spec)
     if(specHostRunsCompiledCode)
@@ -201,6 +253,12 @@ foreach(entry IN LISTS specDerivedFiles)
             add_test(NAME spec.compiled.${mode}.${derivedName}
                      COMMAND isoline_spec_runner ${derivedArguments} --engine compiled --mode ${mode})
             set_tests_properties(spec.compiled.${mode}.${derivedName} PROPERTIES LABELS "spec;compiled")
+            if(mode STREQUAL "production")
+                add_test(NAME spec.compiled-object.${mode}.${derivedName}
+                         COMMAND isoline_spec_runner ${derivedArguments} --engine compiled --mode ${mode}
+                                 --via-object alternate ${derivedOutside})
+                set_tests_properties(spec.compiled-object.${mode}.${derivedName} PROPERTIES LABELS "spec;object")
+            endif()
             foreach(layout IN LISTS specGuardLayouts)
                 set(guardName spec.compiled-guard.${layout}.${mode}.${derivedName})
                 add_test(NAME ${guardName}
@@ -211,7 +269,72 @@ foreach(entry IN LISTS specDerivedFiles)
                 if(specGuardEnvironment)
                     set_tests_properties(${guardName} PROPERTIES ENVIRONMENT_MODIFICATION "${specGuardEnvironment}")
                 endif()
+                if(mode STREQUAL "production")
+                    set(objectGuardName spec.compiled-object-guard.${layout}.${mode}.${derivedName})
+                    add_test(NAME ${objectGuardName}
+                             COMMAND isoline_spec_runner ${derivedArguments} --engine compiled --mode ${mode}
+                                     --bounds guard-${layout} --via-object alternate ${derivedOutside})
+                    set_tests_properties(${objectGuardName} PROPERTIES LABELS "spec;object;guardpages"
+                                         SKIP_RETURN_CODE ${specGuardWithheldStatus})
+                    if(specGuardEnvironment)
+                        set_tests_properties(${objectGuardName} PROPERTIES
+                                             ENVIRONMENT_MODIFICATION "${specGuardEnvironment}")
+                    endif()
+                endif()
             endforeach()
         endforeach()
     endif()
 endforeach()
+if(specHostRunsCompiledCode AND specObjectOutsideFiles)
+    message(FATAL_ERROR "tests/spec/object-outside.txt: no object-route run covers ${specObjectOutsideFiles}")
+endif()
+
+# --write-objects: the runner writes the sealed object of each module of one spec file to a directory, which
+# tests/fuzz seeds its object corpus from, and a second process verifies every one of them under the test key.
+if(specHostRunsCompiledCode)
+    set(specObjectDirectory "${CMAKE_CURRENT_BINARY_DIR}/objects")
+    add_test(NAME spec.write-objects.write
+             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/address" 0
+                     --features "${specFeatures_wasm3}" --engine compiled --via-object alternate
+                     --write-objects "${specObjectDirectory}")
+    set_tests_properties(spec.write-objects.write PROPERTIES
+                         LABELS "spec;object" TIMEOUT ${isolineSpecTestTimeout}
+                         FIXTURES_SETUP isoline-spec-objects PASS_REGULAR_EXPRESSION "object\t[^\t]+[.]isoline\t[0-9a-f]+"
+                         FAIL_REGULAR_EXPRESSION "failed [1-9]")
+    add_test(NAME spec.write-objects.verify COMMAND isoline_verify_objects "${specObjectDirectory}")
+    set_tests_properties(spec.write-objects.verify PROPERTIES
+                         LABELS "spec;object" FIXTURES_REQUIRED isoline-spec-objects
+                         PASS_REGULAR_EXPRESSION "verified [1-9][0-9]*")
+    # Each route of --via-object runs a whole file, and its count line says which way the objects came back:
+    # `sealed` verifies every one, `channel` accepts every one, `alternate` does both; none falls outside
+    # the object route (a module its engine could not load would run on engine code instead, masked). The
+    # regular expressions replace the exit status, so a failed command fails them too.
+    foreach(route IN ITEMS sealed channel alternate)
+        add_test(NAME spec.object-route.${route}
+                 COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/address" 0
+                         --features "${specFeatures_wasm3}" --engine compiled --via-object ${route})
+    endforeach()
+    set(specRouteLine "objects: [1-9][0-9]* modules through sealed objects, ")
+    set_tests_properties(spec.object-route.sealed PROPERTIES PASS_REGULAR_EXPRESSION
+                         "${specRouteLine}[1-9][0-9]* verified, 0 accepted from the channel, 0 outside")
+    set_tests_properties(spec.object-route.channel PROPERTIES PASS_REGULAR_EXPRESSION
+                         "${specRouteLine}0 verified, [1-9][0-9]* accepted from the channel, 0 outside")
+    set_tests_properties(spec.object-route.alternate PROPERTIES PASS_REGULAR_EXPRESSION
+                         "${specRouteLine}[1-9][0-9]* verified, [1-9][0-9]* accepted from the channel, 0 outside")
+    set_tests_properties(spec.object-route.sealed spec.object-route.channel spec.object-route.alternate
+                         PROPERTIES LABELS "spec;object" TIMEOUT ${isolineSpecTestTimeout}
+                         FAIL_REGULAR_EXPRESSION "failed [1-9]")
+    # The runner refuses what would write nothing: objects need the object route.
+    add_test(NAME spec.write-objects.needs-route
+             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/address" 0
+                     --features "${specFeatures_wasm3}" --engine compiled --write-objects "${specObjectDirectory}")
+    set_tests_properties(spec.write-objects.needs-route PROPERTIES
+                         LABELS "spec;object" PASS_REGULAR_EXPRESSION "--write-objects needs --via-object")
+    # An objects directory that cannot be made is reported as a value, with its reason, and fails the run.
+    add_test(NAME spec.write-objects.bad-directory
+             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/address" 0
+                     --features "${specFeatures_wasm3}" --engine compiled --via-object alternate
+                     --write-objects "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt/objects")
+    set_tests_properties(spec.write-objects.bad-directory PROPERTIES
+                         LABELS "spec;object" PASS_REGULAR_EXPRESSION "cannot create .*CMakeLists.txt/objects")
+endif()

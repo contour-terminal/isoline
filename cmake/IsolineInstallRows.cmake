@@ -17,8 +17,10 @@ include(GNUInstallDirs)
 # target link (a module row's IMPORTS link the imported modules' targets), written beside its targets file
 # as isoline<ExportName>Requires.cmake, which isolineConfig.cmake reads.
 set(ISOLINE_INSTALL_LIBRARIES
+    "isoline_identity" "identity" "isolineIdentityTargets" "isoline" OFF
     "isoline_core"   "core"   "isolineCoreTargets"   "isoline"   OFF
-    "isoline_text"   "text"   "isolineTextTargets"   "isoline"   OFF)
+    "isoline_text"   "text"   "isolineTextTargets"   "isoline"   OFF
+    "isoline_cache"  "cache"  "isolineCacheTargets"  "isoline"   OFF)
 # The C API (src/isoline/c/): its shared library, in a component of its own, which installs its static
 # closure and pkg-config file too.
 if(ISOLINE_C_API)
