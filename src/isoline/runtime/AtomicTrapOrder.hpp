@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -107,6 +108,17 @@ template <typename Fails>
         if (fails(check))
             return AtomicCheckTable[static_cast<std::size_t>(check)].trap;
     return std::nullopt;
+}
+
+/// Whether @p use's AtomicTrapOrderTable row makes @p check: where a wait relies on its Sharing check to
+/// reach a shared memory only, it asserts so.
+/// @param use The kind of instruction.
+/// @param check The check.
+/// @return Whether the row lists it.
+[[nodiscard]] constexpr bool checksAddress(AtomicAddressUse use, AtomicCheck check) noexcept
+{
+    return std::ranges::find(AtomicTrapOrderTable[static_cast<std::size_t>(use)].order(), check)
+           != AtomicTrapOrderTable[static_cast<std::size_t>(use)].order().end();
 }
 
 } // namespace isoline::runtime
