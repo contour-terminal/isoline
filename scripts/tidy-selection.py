@@ -12,8 +12,13 @@ first-party file whose path ends with it: over-approximate where two files share
 A generated header (out of the source tree) is not followed; its generator's inputs are covered by
 ALL_TRIGGERS or by the unit that includes it changing.
 
+With --modules instead of --changed it prints the objects of a C++ modules build (ISOLINE_MODULES) that only
+such a build compiles: the module interface units (.cppm) and the units that import one, whose commands read a
+module map. Every other unit compiles there as it does without modules, so the clang-tidy job has checked it
+already; the modules lane's clang-tidy checks these alone.
+
 Usage: python3 -I scripts/tidy-selection.py --compile-commands <build>/compile_commands.json --source-dir .
-       --changed <file listing the changed paths, relative to the source tree>
+       (--changed <file listing the changed paths, relative to the source tree> | --modules)
 """
 
 import argparse
@@ -32,6 +37,9 @@ ALL_TRIGGERS = (
 )
 
 SOURCE_SUFFIXES = (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inc", ".def", ".ipp", ".cppm")
+# The first-party directories, relative to the source tree: what the units checked come from.
+FIRST_PARTY_DIRECTORIES = ("src", "tests", "benchmarks", "vendor/core-cpp")
+
 INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.M)
 
 
@@ -67,12 +75,10 @@ def slashes(path):
     return path.replace("\\", "/")
 
 
-def selection(changed, files, entries, sourceDir):
-    """`ALL`, or the sorted objects of @p entries (compile_commands.json's) whose source @p changed affects."""
-    if any(rule.search(path) for path in changed for rule in ALL_TRIGGERS):
-        return "ALL"
-    touched = affected({path for path in changed if path in files}, includeGraph(files))
-    objects = set()
+def firstPartyObjects(entries, sourceDir):
+    """(source relative to @p sourceDir, object relative to the build tree, entry) of each of @p entries
+    (compile_commands.json's) that compiles a first-party source to an object."""
+    prefix = slashes(str(sourceDir)).rstrip("/") + "/"
     for entry in entries:
         # Lexically, in forward slashes: the entries are the build's own, absolute and normalized but for
         # `..`, and resolving them against this file system would make them another platform's paths.
@@ -80,23 +86,39 @@ def selection(changed, files, entries, sourceDir):
         if not (file.startswith("/") or re.match(r"^[A-Za-z]:/", file)):
             file = posixpath.join(slashes(entry["directory"]), file)
         source = posixpath.normpath(file)
-        prefix = slashes(str(sourceDir)).rstrip("/") + "/"
-        if not source.startswith(prefix):
+        if not source.startswith(prefix) or "output" not in entry:
             continue
-        relative = source[len(prefix):]
-        if relative in touched and "output" in entry:
-            # Ninja names its outputs relative to the build tree, the entry's directory; CMake writes some
-            # versions' `output` absolute.
-            output = slashes(entry["output"])
-            directory = slashes(entry["directory"]).rstrip("/") + "/"
-            objects.add(output[len(directory):] if output.startswith(directory) else output)
-    return sorted(objects)
+        # Ninja names its outputs relative to the build tree, the entry's directory; CMake writes some
+        # versions' `output` absolute.
+        output = slashes(entry["output"])
+        directory = slashes(entry["directory"]).rstrip("/") + "/"
+        yield source[len(prefix):], output[len(directory):] if output.startswith(directory) else output, entry
+
+
+def selection(changed, files, entries, sourceDir):
+    """`ALL`, or the sorted objects of @p entries (compile_commands.json's) whose source @p changed affects."""
+    if any(rule.search(path) for path in changed for rule in ALL_TRIGGERS):
+        return "ALL"
+    touched = affected({path for path in changed if path in files}, includeGraph(files))
+    return sorted({output for source, output, _ in firstPartyObjects(entries, sourceDir) if source in touched})
+
+
+def moduleUnits(entries, sourceDir):
+    """The sorted objects of @p entries (compile_commands.json's) that only a C++ modules build compiles: a
+    module interface unit, or a unit whose command reads a module map (it imports a module)."""
+    def isModuleUnit(source, entry):
+        command = entry.get("command") or " ".join(entry.get("arguments", []))
+        return source.endswith(".cppm") or ".modmap" in command
+
+    firstParty = tuple(f"{top}/" for top in FIRST_PARTY_DIRECTORIES)
+    return sorted({output for source, output, entry in firstPartyObjects(entries, sourceDir)
+                   if source.startswith(firstParty) and isModuleUnit(source, entry)})
 
 
 def firstPartyFiles(sourceDir):
     """{path relative to @p sourceDir: text} of every C/C++ file under the first-party directories."""
     files = {}
-    for top in ("src", "tests", "benchmarks", "vendor/core-cpp"):
+    for top in FIRST_PARTY_DIRECTORIES:
         for path in sorted((sourceDir / top).rglob("*")):
             if path.suffix in SOURCE_SUFFIXES and path.is_file():
                 files[path.relative_to(sourceDir).as_posix()] = path.read_text(encoding="utf-8", errors="replace")
@@ -107,12 +129,19 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--compile-commands", required=True)
     parser.add_argument("--source-dir", required=True)
-    parser.add_argument("--changed", required=True)
+    scope = parser.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--changed")
+    scope.add_argument("--modules", action="store_true")
     args = parser.parse_args(argv)
     sourceDir = pathlib.Path(args.source_dir).resolve()
+    entries = json.loads(pathlib.Path(args.compile_commands).read_text(encoding="utf-8"))
+    if args.modules:
+        result = moduleUnits(entries, sourceDir)
+        print(f"{len(result)} module translation units", file=sys.stderr)
+        sys.stdout.write("".join(f"{output}\n" for output in result))
+        return 0
     changed = {line.strip() for line in pathlib.Path(args.changed).read_text(encoding="utf-8").splitlines()
                if line.strip()}
-    entries = json.loads(pathlib.Path(args.compile_commands).read_text(encoding="utf-8"))
     result = selection(changed, firstPartyFiles(sourceDir), entries, sourceDir)
     if result == "ALL":
         print("ALL")

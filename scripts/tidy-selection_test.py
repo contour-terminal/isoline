@@ -34,6 +34,19 @@ ENTRIES = [
     {"directory": "/src/out", "file": "/src/tests/a/UserTest.cpp", "output": "/src/out/tests/a/UserTest.cpp.o"},
     {"directory": "/src/out", "file": "/src/out/_deps/catch2/catch.cpp", "output": "_deps/catch.cpp.o"},
 ]
+MODULE_ENTRIES = [
+    {"directory": "/src/out", "file": "/src/src/isoline/isoline.cppm", "command": "clang++ -c isoline.cppm",
+     "output": "src/isoline/isoline.cppm.o"},
+    {"directory": "/src/out", "file": "/src/tests/modules/Import.cpp",
+     "command": "clang++ @tests/modules/Import.cpp.o.modmap -c Import.cpp", "output": "tests/modules/Import.cpp.o"},
+    {"directory": "/src/out", "file": "/src/tests/modules/Args.cpp",
+     "arguments": ["clang++", "@tests/modules/Args.cpp.o.modmap", "-c", "Args.cpp"],
+     "output": "tests/modules/Args.cpp.o"},
+    {"directory": "/src/out", "file": "/src/src/isoline/a/User.cpp", "command": "clang++ -c User.cpp",
+     "output": "src/isoline/a/User.cpp.o"},
+    {"directory": "/src/out", "file": "/src/out/_deps/fmt/fmt.cppm", "command": "clang++ -c fmt.cppm",
+     "output": "_deps/fmt.cppm.o"},
+]
 WINDOWS_SOURCE = "D:\\a\\isoline"
 WINDOWS_ENTRIES = [
     {"directory": "D:/a/isoline/out", "file": "D:\\a\\isoline\\src\\isoline\\b\\Other.cpp",
@@ -61,6 +74,10 @@ class TidySelectionTest(unittest.TestCase):
     def test_windowsPathsSelectAsPosixOnes(self):
         self.assertEqual(tidySelection.selection({"src/isoline/b/Other.cpp"}, FILES, WINDOWS_ENTRIES, WINDOWS_SOURCE),
                          ["src/isoline/b/Other.cpp.obj"])
+
+    def test_modulesSelectTheInterfaceUnitsAndTheImporters(self):
+        self.assertEqual(tidySelection.moduleUnits(MODULE_ENTRIES, SOURCE),
+                         ["src/isoline/isoline.cppm.o", "tests/modules/Args.cpp.o", "tests/modules/Import.cpp.o"])
 
     def test_aSystemIncludeOfTheSameTailIsNotAFirstPartyFile(self):
         graph = tidySelection.includeGraph(FILES)

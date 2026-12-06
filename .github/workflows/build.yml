@@ -1363,10 +1363,34 @@ jobs:
         # the copy in /usr/lib/x86_64-linux-gnu, which Clang finds first, keeps its source paths relative
         # to /usr/lib/llvm-<llvm>/lib, so from the copy they lead nowhere.
         # `importStdSkip`, where `import std;` is not expected, is the reason install-import-std-consumer
-        # must give for its skip, so that the branch taken is checked, not assumed.
+        # must give for its skip, so that the branch taken is checked, not assumed. `units`, what the build
+        # builds: empty for every target, `modules` for the module translation units alone
+        # (scripts/tidy-selection.py --modules); and `testRegex`, the tests' names, beside or instead of
+        # `testLabels`.
         include:
-          # The sanitizer build of the whole suite, which also lints (clang-tidy of the same LLVM, D13).
+          # The sanitizer build of the whole suite. It took 63 to 105 minutes with clang-tidy (2026-12-04 and
+          # 06), past the 120-minute cap with its tests on a slow runner, of which clang-tidy was most; so the
+          # clang-tidy of a modules build is a row of its own (clang-22-tidy).
           - row: clang-22-asan
+            preset: clang-modules
+            llvm: "22"
+            llvmPackages: ""
+            compiler: clang++
+            scanDeps: clang-scan-deps
+            tidy: ""
+            stdlib: libstdc++
+            cmake: pinned
+            ninja: pinned
+            ninjaVersion: ""
+            expectImportStd: "OFF"
+            importStdSkip: ""
+            # The rest of the suite runs in the ASan job, on the same compiler and sanitizer.
+            testLabels: "modules|lint|install"
+          # The lint of a modules build (clang-tidy of the same LLVM, D13), of what only a modules build
+          # compiles: 13 of its 303 translation units. Every other unit compiles as it does without modules,
+          # and the clang-tidy job checks it there. Then the tests that exist only with clang-tidy
+          # (clang-tidy-module-tripwire, E2, and the C headers').
+          - row: clang-22-tidy
             preset: clang-modules
             llvm: "22"
             llvmPackages: clang-tidy-22
@@ -1379,8 +1403,8 @@ jobs:
             ninjaVersion: ""
             expectImportStd: "OFF"
             importStdSkip: ""
-            # The rest of the suite runs in the ASan job, on the same compiler and sanitizer.
-            testLabels: "modules|lint|install"
+            units: modules
+            testRegex: "^clang-tidy-"
           # The install tests, which a sanitizer build registers none of, with libc++, whose std module
           # Ubuntu's libstdc++ (13, 14) lacks: E1, `import std;` with Clang, and E4's libc++ row.
           - row: clang-22-libc++-install
@@ -1481,11 +1505,23 @@ jobs:
             -DISOLINE_EXPECT_IMPORT_STD="${{ matrix.expectImportStd }}" \
             -DISOLINE_FETCH_DEPS=ON
       - name: Build
+        if: ${{ matrix.units == '' }}
         run: cmake --build --preset "${{ matrix.preset }}"
+      - name: Build the module translation units
+        if: ${{ matrix.units == 'modules' }}
+        run: |
+          units="out/${{ matrix.preset }}/module-units.txt"
+          python3 -I scripts/tidy-selection.py --compile-commands "out/${{ matrix.preset }}/compile_commands.json" \
+            --source-dir . --modules > "$units"
+          test -s "$units"
+          xargs cmake --build --preset "${{ matrix.preset }}" --target < "$units"
       - name: Test
         env:
           TEST_LABELS: ${{ matrix.testLabels }}
-        run: ctest --preset "${{ matrix.preset }}" --output-on-failure ${TEST_LABELS:+--label-regex "$TEST_LABELS"}
+          TEST_REGEX: ${{ matrix.testRegex }}
+        run: >
+          ctest --preset "${{ matrix.preset }}" --output-on-failure --no-tests=error
+          ${TEST_LABELS:+--label-regex "$TEST_LABELS"} ${TEST_REGEX:+--tests-regex "$TEST_REGEX"}
       - name: Check why import std was skipped
         if: ${{ matrix.importStdSkip != '' }}
         env:
