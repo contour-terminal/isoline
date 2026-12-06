@@ -56,7 +56,7 @@ on:
         type: number
         default: 4
       runs:
-        description: "The runs to fuzz, by name (differential, differential-production, differential-guard, differential-guard-production, compile, load, text, disassembler, object, threads-t1, threads-t2, threads-t2s), separated by commas; all for every run"
+        description: "The runs to fuzz, by name (differential, differential-production, differential-guard, differential-guard-production, compile, load, text, disassembler, object, threads-t1, threads-t2, threads-t2s, threads-t2-tsan), separated by commas; all for every run"
         type: string
         default: differential
       rss-mb:
@@ -128,6 +128,42 @@ jobs:
           wasmtime=$(python3 -I scripts/fetch-tools.py --tool wasmtime)
           test -x "$wasmtime"
           echo "ISOLINE_WASMTIME=$wasmtime" >> "$GITHUB_ENV"
+      - name: Build the Wasmtime threads runner
+        # Lane t2's other side (ISOLINE_WASMTIME_THREADS_RUNNER): wasmtime-threads-runner, Wasmtime's C API
+        # running each agent on a thread of its own (benchmarks/WasmtimeThreadsRunner.cpp). It links the pinned
+        # prebuilt archive, so it is built only in a Release tree without a sanitizer
+        # (cmake/IsolineWasmtimeThreadsRunner.cmake), and only for a run of lane t2. A failed build fails the
+        # step, so t2 never fuzzes without Wasmtime by accident.
+        env:
+          RUNS: ${{ inputs.runs }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RUNS" ]; then RUNS="${GITHUB_REF_NAME##*/}"; fi
+          if [ "$RUNS" != all ] && [[ ",$RUNS," != *",threads-t2,"* ]] && [[ ",$RUNS," != *",threads-t2-tsan,"* ]]; then
+            echo "no run of lane t2: the runner is not needed"
+            exit 0
+          fi
+          python3 -I scripts/fetch-tools.py --tool wasmtime-c-api > /dev/null
+          cmake --preset clang-release -DCMAKE_C_COMPILER="clang-$LLVM_VERSION" \
+            -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION" -DISOLINE_FETCH_DEPS=ON
+          cmake --build --preset clang-release --target wasmtime-threads-runner
+          test -x out/clang-release/wasmtime-threads-runner
+          echo "ISOLINE_WASMTIME_THREADS_RUNNER=$PWD/out/clang-release/wasmtime-threads-runner" >> "$GITHUB_ENV"
+      - name: Configure and build the ThreadSanitizer threads fuzzer
+        # D16's 25 CPU-hours of lane t2 under ThreadSanitizer: the threads target in the clang-fuzz-tsan preset
+        # (libFuzzer with -fsanitize=thread), built only for a run that names threads-t2-tsan.
+        env:
+          RUNS: ${{ inputs.runs }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RUNS" ]; then RUNS="${GITHUB_REF_NAME##*/}"; fi
+          if [ "$RUNS" != all ] && [[ ",$RUNS," != *",threads-t2-tsan,"* ]]; then
+            echo "no threads-t2-tsan run: the ThreadSanitizer tree is not needed"
+            exit 0
+          fi
+          cmake --preset clang-fuzz-tsan -DCMAKE_C_COMPILER="clang-$LLVM_VERSION" \
+            -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION" -DISOLINE_FETCH_DEPS=ON
+          cmake --build --preset clang-fuzz-tsan
       - name: Fuzz
         # From the committed inputs (tests/fuzz/regressions/<target>) and the generated seeds, every process of
         # every run on the runner's cores, one process per core at a time: a process waits for a core, so that
@@ -178,6 +214,7 @@ jobs:
             "threads-t1|isoline_threads_fuzzer|threads|4096|t1||clang-fuzz-asan|"
             "threads-t2|isoline_threads_fuzzer|threads|4096|t2||clang-fuzz-asan|"
             "threads-t2s|isoline_threads_fuzzer|threads|4096|t2s||clang-fuzz-asan|"
+            "threads-t2-tsan|isoline_threads_fuzzer|threads|4096|t2||clang-fuzz-tsan|"
           )
           # What the runner holds: no more processes at once than cores, each of which may reach RSS_MB, with
           # a gigabyte left for the rest; and every wave of processes within the job's limit, with ten minutes
