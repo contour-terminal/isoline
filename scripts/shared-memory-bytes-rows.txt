@@ -5,8 +5,8 @@
 # a lease's bytes(), which the checker cannot tell apart; its row counts the calls and says why each keeps
 # clear of a shared memory. Adding a call is adding to its file's count, with a reason.
 #     file (under src/isoline/) | count | how its calls keep clear of a shared memory
-api/Store.hpp | 1 | a Memory handle's view of an unshared memory: api::Store::defineMemory() refuses a shared type (checked), and no module with one validates (validate::UnrunnableProposals) until P21 Task 10 gives the API its primitives
-api/Store.cpp | 3 | the API's memory functions: as api/Store.hpp's row (memorySize() and memoryType() read sizeBytes(), which a shared memory answers)
+api/Store.hpp | 1 | MemoryBytes::view(): api::Store::memoryBytes() makes one only of an unshared memory (Store::unsharedAddress() refuses a shared one with MemoryAccessError::SharedMemory)
+api/Store.cpp | 2 | the API's views (memoryRange(), memoryView()): each takes its address from Store::unsharedAddress(), which refuses a shared memory with MemoryAccessError::SharedMemory; api::SharedMemory reaches a shared one's bytes
 interpreter/Operations.hpp | 6 | the interpreter's memory operations: no module with a shared memory validates until P21 Task 12 lowers them through the shared primitives (validate::UnrunnableProposals)
 compiler/Compiler.cpp | 1 | the code buffer being sealed, not a memory's bytes
 compiler/x86_64/EncodingSamples.cpp | 1 | an assembler buffer, not a memory's bytes

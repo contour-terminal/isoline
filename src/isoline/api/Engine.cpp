@@ -229,6 +229,7 @@ Engine::Engine(EngineConfig config) noexcept:
         auto const* const target = compiler::machine::targetRowOf(HostArchitecture);
         ISOLINE_INVARIANT(target == nullptr || mode.faultHandler->roles() == target->registerRoles);
     }
+    ISOLINE_PRECONDITION(_config.waitInterruptSlice.count() > 0);
 }
 
 ThreadPreparation::ThreadPreparation(std::unique_ptr<IThreadResource> resource) noexcept:
