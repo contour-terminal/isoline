@@ -34,7 +34,21 @@ saves only its last 6 instructions. Not tuned here (Task 14 Step 1's rule).
 
 ## Multi-agent rows: wall clock
 
-PENDING: measured once the 1-minute load average is below 12.
+Two passes (A/A) of `taskset -c 22-29 python3 -I scripts/benchmark.py threads --rows
+wait-notify-pingpong,spsc-ring,contended-counter,spinlock-handoff --runs 10`, the median of 10 runs each, at
+21:06, load average 11.47 at the start and 13.13 at the end (not quiet: builds elsewhere).
+
+| Row | Role | Isoline A / B (ms) | WAMR A / B (ms) | Isoline / WAMR A / B | Wasmtime A / B (ms) |
+|---|---|---|---|---|---|
+| `wait-notify-pingpong` | blocking | 47.21 / 57.36 | 50.53 / 49.94 | 0.934 / **1.149** | 38.64 / 39.93 |
+| `spsc-ring` | blocking | 36.98 / 57.91 | 311.56 / 303.59 | 0.119 / 0.191 | 35.04 / 35.52 |
+| `contended-counter` | published | 102.03 / 153.85 | 502.79 / 575.71 | 0.203 / 0.267 | 44.35 / 52.35 |
+| `spinlock-handoff` | published | 78.78 / 64.35 | 504.44 / 573.52 | 0.156 / 0.112 | 21.26 / 35.29 |
+
+**Verdict:** `spsc-ring` met in both passes. `wait-notify-pingpong` is **undecided**: below WAMR in pass A,
+above it in pass B, and Isoline's own A/A spread is 21 %, far over P4's 2 %, so the machine was not quiet
+enough for this row. It needs a re-run on a quiet machine. Isoline's time also includes the load and the
+instantiation (`isoline-threads-runner`), while WAMR's and Wasmtime's do not.
 
 ## No regression without threads
 
@@ -47,4 +61,12 @@ went up.
 
 ## `Wait.interruptLatencyP99`
 
-PENDING: measured once the 1-minute load average is below 12.
+`taskset -c 22-29 out/clang-release/src/isoline/isoline_test "Wait.interruptLatencyP99"`, 1,000 rounds each,
+at 21:07 (load average about 12.4). All passed.
+
+| Wait environment | p50 | p99 | max | Requirement |
+|---|---|---|---|---|
+| `futex` (Linux) | 3.0 us | 13.3 us | 109.1 us | p99 <= 10 ms: met |
+| `eventfd` (Linux) | 3.9 us | 27.3 us | 150.2 us | p99 <= 10 ms: met |
+| `pipe` (POSIX) | 4.3 us | 12.1 us | 193.6 us | p99 <= 10 ms: met |
+| slices of 1 ms | 52.3 us | 82.1 us | 1,044.6 us | p99 <= 10 ms: met |
