@@ -797,8 +797,11 @@ TEST_CASE("ReferenceInterpreter.tellsAnObserverOnlyOfAtomicWrites")
     auto allocator = HeapMemoryAllocator {};
     auto store = Store { StoreLimits {}, isoline::runtime::StoreServices { .allocator = allocator } };
     auto interpreter = ReferenceInterpreter { log };
-    auto validated = isoline::validate::ValidatedModule::load(
-        builder.build(), FeatureSet::all(), isoline::binary::DecodeLimits {});
+    auto validated = isoline::validate::ValidatedModule::load(builder.build(),
+                                                              FeatureSet::all(),
+                                                              isoline::binary::DecodeLimits {},
+                                                              isoline::validate::BodyOrder::InSectionOrder,
+                                                              FeatureSet::none());
     REQUIRE(validated.has_value());
     auto const instance = isoline::runtime::instantiate(store, interpreter, std::move(*validated), {});
     REQUIRE(instance.has_value());
