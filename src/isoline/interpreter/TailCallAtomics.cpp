@@ -8,7 +8,8 @@ namespace isoline::interpreter
 
 std::array<Handler, OperationCount> const& atomicHandlers() noexcept
 {
-    static constexpr auto Handlers = familyHandlers<OperationFamily::Atomics>();
+    static constexpr auto Handlers =
+        familyHandlers<OperationFamily::Atomics, OperationFamily::InlineAtomics>();
     return Handlers;
 }
 

@@ -356,6 +356,7 @@ target_sources(isoline_core
             Code.hpp
             Context.hpp
             Dispatch.hpp
+            InlineAtomics.def
             Interpreter.hpp
             LittleEndian.hpp
             Listing.hpp

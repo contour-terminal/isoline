@@ -646,6 +646,6 @@ TEST_CASE("InterpreterThreads.observedBodyOnlyForAtomicFunctions")
     INFO(ownListing << "\n" << observedListing);
     CHECK(ownPolls == 0);
     CHECK(observedPolls == 2);
-    CHECK(observedListing.contains("atomic.access"));
+    CHECK(observedListing.contains("shared.rmw32.add"));
     CHECK(observedListing.contains("atomic.fence"));
 }

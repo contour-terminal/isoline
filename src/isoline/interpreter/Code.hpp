@@ -59,19 +59,20 @@ enum class OperationForm : uint8_t
 /// the switch dispatch runs them inline or out of line (OperationFamilyTable).
 enum class OperationFamily : uint8_t
 {
-    Control,    ///< Moves (a scalar global's too), constants, branches, calls and leaving the function.
-    Numeric,    ///< The numeric operations and their immediate twins.
-    Variable,   ///< The instance's state reached through the store: wide globals, memories other than
-                ///< memory 0, tables, segments, references to its functions and types, and the bulk
-                ///< operations.
-    Memory,     ///< Linear memory access.
-    Simd,       ///< The vector operations.
-    Exceptions, ///< Throwing and catching.
-    Atomics,    ///< The threads instructions: atomic accesses, wait, notify and fence.
+    Control,       ///< Moves (a scalar global's too), constants, branches, calls and leaving the function.
+    Numeric,       ///< The numeric operations and their immediate twins.
+    Variable,      ///< The instance's state reached through the store: wide globals, memories other than
+                   ///< memory 0, tables, segments, references to its functions and types, and the bulk
+                   ///< operations.
+    Memory,        ///< Linear memory access.
+    Simd,          ///< The vector operations.
+    Exceptions,    ///< Throwing and catching.
+    Atomics,       ///< The threads instructions: atomic accesses, wait, notify and fence.
+    InlineAtomics, ///< The atomic accesses of the common case, each with its checks (InlineAtomicTable).
 };
 
 /// The last OperationFamily enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastOperationFamily = OperationFamily::Atomics;
+inline constexpr auto LastOperationFamily = OperationFamily::InlineAtomics;
 
 /// Where the switch dispatch runs the operations of a family.
 enum class SwitchPlacement : uint8_t
@@ -98,6 +99,9 @@ inline constexpr auto OperationFamilyTable = std::to_array<OperationFamilyRow>({
     { .family = OperationFamily::Simd, .name = "Simd", .placement = SwitchPlacement::OutOfLine },
     { .family = OperationFamily::Exceptions, .name = "Exceptions", .placement = SwitchPlacement::OutOfLine },
     { .family = OperationFamily::Atomics, .name = "Atomics", .placement = SwitchPlacement::OutOfLine },
+    { .family = OperationFamily::InlineAtomics,
+      .name = "InlineAtomics",
+      .placement = SwitchPlacement::Inline },
 });
 
 /// Every operation lowered code holds, one enumerator per row of Operations.def, in its order.
