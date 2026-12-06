@@ -262,10 +262,9 @@ namespace
         { .engine = runtime::ExecutionEngine::Reference,
           .name = "reference",
           .dispatchRows = runtime::DispatchRows::Omitted,
-          // The oracle runs every proposal it validates, shared memories and atomics from P21 Task 9 on, but
-          // the API hosts no shared memory until P21 Task 10 (Store::memoryView() requires an unshared one):
-          // threads stay refused here, and a harness that hosts them itself validates with none().
-          .unrunnable = validate::UnrunnableProposals,
+          // The oracle runs every proposal it validates: shared memories and atomics too, which the API hosts
+          // through SharedMemory (P21 Task 10).
+          .unrunnable = FeatureSet::none(),
           .admits = [](EngineConfig const& /*config*/) { return true; },
           .code = [](validate::ValidatedModule const& /*module*/,
                      EngineConfig const& /*config*/,

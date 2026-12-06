@@ -89,8 +89,8 @@ EXIT_TOOL_ERROR = 2
 # The ceiling of the filtered AST dump. Above it the lint stops with a tool error naming the size, so
 # that growth of an internal namespace (which the root filter dumps too) is noticed rather than becoming
 # slow. Measured for module isoline (Clang 22.1.8, 2026-11-27): 94.1 MB in 40 roots; with P5's compiler
-# (2026-11-30): 711.8 MB.
-DUMP_SIZE_LIMIT_BYTES = 1024 * 1024 * 1024
+# (2026-11-30): 711.8 MB; with P8's objects and P21's threads (2026-12-06): 1249.5 MB.
+DUMP_SIZE_LIMIT_BYTES = 1536 * 1024 * 1024
 
 # The last components that make a namespace internal wherever it is.
 ALWAYS_INTERNAL_LEAVES = ("testing", "detail")

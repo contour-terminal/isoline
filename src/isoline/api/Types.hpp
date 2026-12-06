@@ -99,6 +99,14 @@ using runtime::ILinearMemory;
 using runtime::IMemoryAllocator;
 using runtime::MemoryRequest;
 
+// --- Shared memories and waiting (the threads proposal) ---
+using runtime::DefaultWaitInterruptSlice;
+using runtime::ISharedMemoryAllocator;
+using runtime::IWaitEnvironment;
+using runtime::SharedMemoryOptions;
+using runtime::SystemWaitEnvironment;
+using runtime::WaitPolicy;
+
 // --- Limits and refusals ---
 using runtime::AllocationFailure;
 using runtime::GrowthRecord;

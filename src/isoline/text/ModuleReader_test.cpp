@@ -18,6 +18,7 @@
 
 #include <isoline/Features.hpp>
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Decoder.hpp>
@@ -2018,10 +2019,11 @@ TEST_CASE("ModuleReader.everyOpcodeRowRoundTrips")
     }
 }
 
-TEST_CASE("ModuleReader.threadsInstructionsAreRefusedNotRun")
+TEST_CASE("ModuleReader.threadsInstructionsFollowTheEngineRow")
 {
-    // Text input through the public API: every threads instruction, written in text, compiles, and loading
-    // it on either engine fails with a validation error instead of ending the process.
+    // Text input through the public API: every threads instruction, written in text, compiles; it loads on an
+    // engine that runs threads, and on one whose row lists threads unrunnable fails with a validation error
+    // instead of ending the process.
     using isoline::api::Engine;
     using isoline::api::EngineConfig;
     using isoline::api::ExecutionEngine;
@@ -2029,6 +2031,8 @@ TEST_CASE("ModuleReader.threadsInstructionsAreRefusedNotRun")
     for (auto const engineKind: { ExecutionEngine::Reference, ExecutionEngine::Interpreter })
     {
         auto const engine = Engine { EngineConfig { .features = FeatureSet::all(), .engine = engineKind } };
+        auto const runs =
+            !isoline::api::engines::rowOf(engineKind)->unrunnable.has(isoline::Feature::Threads);
         for (auto const& row: OpcodeTable)
         {
             if (!isoline::binary::testing::isThreadsRow(row.opcode))
@@ -2039,7 +2043,9 @@ TEST_CASE("ModuleReader.threadsInstructionsAreRefusedNotRun")
             auto const bytes = compileText(source, TextLimits {});
             REQUIRE(bytes.has_value());
             auto const loaded = engine.load(*bytes);
-            REQUIRE_FALSE(loaded.has_value());
+            REQUIRE(loaded.has_value() == runs);
+            if (runs)
+                continue;
             auto const* invalid = std::get_if<isoline::validate::ValidationError>(&loaded.error());
             REQUIRE(invalid != nullptr);
             CHECK(invalid->code == isoline::validate::ValidationErrorCode::UnsupportedProposal);

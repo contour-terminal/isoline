@@ -3,6 +3,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -508,6 +509,16 @@ TEST_CASE("Contract.Engine.knownEngine", "[.contract]")
     auto const unknown = static_cast<ExecutionEngine>(std::to_underlying(ExecutionEngine::Compiled) + 1);
     std::ignore = Engine { EngineConfig { .engine = unknown } };
     FAIL("SURVIVED: an engine of no ExecutionEngine enumerator");
+}
+
+TEST_CASE("Contract.Engine.waitInterruptSliceIsPositive", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    // A slice of zero: every store's own wait environment would park in slices of it.
+    auto config = EngineConfig {};
+    config.waitInterruptSlice = std::chrono::nanoseconds { 0 };
+    std::ignore = Engine { config };
+    FAIL("SURVIVED: an engine of a wait slice of zero");
 }
 
 TEST_CASE("Contract.Engine.executionEngineNameOfAnEngine", "[.contract]")
@@ -1403,10 +1414,11 @@ TEST_CASE("Engine.identityIgnoresLoadLimits")
     }
 }
 
-TEST_CASE("Engine.threadsInstructionsAreRefusedNotRun")
+TEST_CASE("Engine.threadsInstructionsFollowTheEngineRow")
 {
     // Through the public API, on every engine: a module using any threads instruction, the fence included,
-    // is refused at load with a validation error, never handed to an engine that cannot run it.
+    // loads on an engine that runs threads, and an engine whose row lists threads unrunnable refuses it at
+    // load with a validation error, never handing it to code that cannot run it.
     using isoline::binary::OpcodeTable;
     using isoline::binary::testing::fixtureOf;
     using isoline::binary::testing::isThreadsRow;
@@ -1414,13 +1426,17 @@ TEST_CASE("Engine.threadsInstructionsAreRefusedNotRun")
     for (auto const engineKind: { ExecutionEngine::Reference, ExecutionEngine::Interpreter })
     {
         auto const engine = Engine { EngineConfig { .features = FeatureSet::all(), .engine = engineKind } };
+        auto const runs =
+            !isoline::api::engines::rowOf(engineKind)->unrunnable.has(isoline::Feature::Threads);
         for (auto const& row: OpcodeTable)
         {
             if (!isThreadsRow(row.opcode))
                 continue;
             INFO(row.text);
             auto const loaded = engine.load(moduleOf(fixtureOf(row)).build());
-            REQUIRE_FALSE(loaded.has_value());
+            REQUIRE(loaded.has_value() == runs);
+            if (runs)
+                continue;
             auto const* invalid = std::get_if<isoline::validate::ValidationError>(&loaded.error());
             REQUIRE(invalid != nullptr);
             CHECK(invalid->code == isoline::validate::ValidationErrorCode::UnsupportedProposal);
@@ -1431,11 +1447,11 @@ TEST_CASE("Engine.threadsInstructionsAreRefusedNotRun")
     }
 }
 
-TEST_CASE("Engine.sharedMemoryIsRefusedNotInstantiated")
+TEST_CASE("Engine.sharedMemoryFollowsTheEngineRow")
 {
-    // (memory 1 1 shared), defined or imported, decodes under all(); load refuses it on every engine with a
-    // validation error naming threads, so it never reaches the store, whose addMemory requires an unshared
-    // memory.
+    // (memory 1 1 shared), defined or imported, decodes under all(); it loads on an engine that runs threads,
+    // and an engine whose row lists threads unrunnable refuses it with a validation error naming threads, so
+    // it never reaches a store that cannot run it.
     using isoline::binary::MemoryType;
     using isoline::binary::Sharing;
     using isoline::binary::testing::ModuleBuilder;
@@ -1449,8 +1465,12 @@ TEST_CASE("Engine.sharedMemoryIsRefusedNotInstantiated")
         {
             auto const engine =
                 Engine { EngineConfig { .features = FeatureSet::all(), .engine = engineKind } };
+            auto const runs =
+                !isoline::api::engines::rowOf(engineKind)->unrunnable.has(isoline::Feature::Threads);
             auto const loaded = engine.load(builder->build());
-            REQUIRE_FALSE(loaded.has_value());
+            REQUIRE(loaded.has_value() == runs);
+            if (runs)
+                continue;
             auto const* invalid = std::get_if<isoline::validate::ValidationError>(&loaded.error());
             REQUIRE(invalid != nullptr);
             CHECK(invalid->code == isoline::validate::ValidationErrorCode::UnsupportedProposal);

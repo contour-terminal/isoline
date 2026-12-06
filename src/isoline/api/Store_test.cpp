@@ -2272,8 +2272,8 @@ TEST_CASE("Contract.Store.constructorNeedsAnExecutor", "[.contract]")
 
 TEST_CASE("Contract.Store.defineMemoryRefusesShared", "[.contract]")
 {
-    // The API's memory functions hand out spans, which a shared memory has none of (D5), so it defines none
-    // until it has the shared primitives (P21 Task 10).
+    // A shared memory belongs to no store: the host makes one with SharedMemory::create() and binds it with
+    // Imports::define(), so asking a store to define one is a contract violation.
     isoline::runtime::testing::endAtContractViolation();
     auto fixture = Fixture {};
     std::ignore = fixture.store.defineMemory(isoline::api::MemoryType {

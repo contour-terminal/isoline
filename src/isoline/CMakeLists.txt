@@ -470,6 +470,7 @@ target_sources(isoline_core
         api/Imports.cpp
         api/Module.cpp
         api/RunnableHere.cpp
+        api/SharedMemory.cpp
         api/Store.cpp
         binary/BranchHints.cpp
         binary/ByteReader.cpp
@@ -523,6 +524,7 @@ target_sources(isoline_core
             api/InterruptWake.hpp
             api/Module.hpp
             api/RunnableHere.hpp
+            api/SharedMemory.hpp
             api/Store.hpp
             api/Types.hpp
             binary/BodyUnits.hpp
