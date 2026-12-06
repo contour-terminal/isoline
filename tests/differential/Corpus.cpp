@@ -360,20 +360,10 @@ std::vector<OracleComparison> compareWithOracle(WasmtimeOracle const& oracle,
         }
         comparison.verdict =
             agreesWithOracle(*answer, call.outcome) ? OracleVerdict::Agrees : OracleVerdict::Disagrees;
-        auto const oracleText = std::visit(
-            []<typename T>(T const& alternative) -> std::string {
-                if constexpr (std::is_same_v<T, std::vector<runtime::Value>>)
-                    return "results " + describe(std::span<runtime::Value const> { alternative });
-                else if constexpr (std::is_same_v<T, OracleTrap>)
-                    return std::format("trap '{}'", alternative.message);
-                else
-                    return std::string { "thrown exception" };
-            },
-            *answer);
         comparison.detail = std::format("arguments {}: Isoline {}, Wasmtime {}",
                                         describe(std::span<runtime::Value const> { call.args }),
                                         describe(call.outcome),
-                                        oracleText);
+                                        describe(*answer));
     }
     return comparisons;
 }

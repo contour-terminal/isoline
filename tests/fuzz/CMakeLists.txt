@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # The fuzz targets (docs/fuzzing.md): the module generator, the seeds, what each target does with one input, and
-# the seven tools' command lines (FuzzTools.hpp), as a library the unit tests, the tools and the entry points share.
+# the eight tools' command lines (FuzzTools.hpp), as a library the unit tests, the tools and the entry points share.
 
-add_library(isoline_fuzz STATIC FuzzTargets.cpp FuzzTools.cpp ModuleGenerator.cpp Seeds.cpp)
+add_library(isoline_fuzz STATIC FuzzTargets.cpp FuzzTools.cpp ModuleGenerator.cpp Seeds.cpp ThreadsGenerator.cpp
+            ThreadsLanes.cpp)
 target_include_directories(isoline_fuzz PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(isoline_fuzz PUBLIC isoline_differential isoline::text core::cli)
 isoline_apply_target_policy(isoline_fuzz)
@@ -116,7 +117,8 @@ set(isolineFuzzTargets
     "isoline_load_fuzzer|LoadFuzzer.cpp|load|plain"
     "isoline_compile_fuzzer|CompileFuzzer.cpp|compile|plain"
     "isoline_text_fuzzer|TextFuzzer.cpp|text|plain"
-    "isoline_disassembler_fuzzer|DisassemblerFuzzer.cpp|disassembler|plain")
+    "isoline_disassembler_fuzzer|DisassemblerFuzzer.cpp|disassembler|plain"
+    "isoline_threads_fuzzer|ThreadsFuzzer.cpp|threads|plain")
 set(isolineFuzzToolTargets isoline-fuzz-module isoline-fuzz-seeds)
 foreach(row IN LISTS isolineFuzzTargets)
     string(REPLACE "|" ";" fields "${row}")
@@ -150,7 +152,37 @@ foreach(row IN LISTS isolineFuzzTargets)
     list(APPEND isolineFuzzToolTargets ${target})
 endforeach()
 
-# The seven tools as a person runs them (FuzzToolProcess_test.cpp): -h, an unknown option, and SIGINT and SIGTERM,
+# The threads lanes (P21 D10): the generator's shapes and every lane on every engine. Every case drives
+# several threads, so the TSan gate (ctest -L threading) runs them all. The stand-in speaks the Wasmtime
+# runner's protocol; the real runner, where a Release build has it, is named by ISOLINE_WASMTIME_THREADS_RUNNER.
+add_executable(isoline_threads_lanes_test ThreadsGenerator_test.cpp ThreadsLanes_test.cpp)
+target_link_libraries(isoline_threads_lanes_test PRIVATE isoline_fuzz Catch2::Catch2WithMain)
+add_dependencies(isoline_threads_lanes_test isoline_threads_runner_standin)
+isoline_apply_target_policy(isoline_threads_lanes_test TEST)
+add_test(NAME isoline_threads_lanes_test COMMAND isoline_threads_lanes_test)
+set_tests_properties(isoline_threads_lanes_test PROPERTIES
+                     LABELS "unit;threading" TIMEOUT ${isolineFuzzTestTimeout}
+                     ENVIRONMENT "ISOLINE_THREADS_RUNNER_STANDIN=$<TARGET_FILE:isoline_threads_runner_standin>;${ISOLINE_EMULATED_CHILD_ENVIRONMENT}")
+# A smoke run of each threads lane under libFuzzer, as CI's fuzz smoke job runs it: label fuzz-smoke, which
+# no test preset selects; `ctest --test-dir out/clang-fuzz-asan -L fuzz-smoke` runs them. ISOLINE_FUZZ_SMOKE_SECONDS
+# is each run's length.
+if(ISOLINE_FUZZING)
+    set(ISOLINE_FUZZ_SMOKE_SECONDS 60 CACHE STRING "How long each fuzz-smoke CTest fuzzes, in seconds")
+    math(EXPR isolineFuzzSmokeTimeout "${ISOLINE_FUZZ_SMOKE_SECONDS} + 300")
+    foreach(lane IN ITEMS t1 t2 t2s)
+        set(corpus "${CMAKE_CURRENT_BINARY_DIR}/smoke/threads-${lane}")
+        add_test(NAME isoline_threads_fuzzer.smoke.${lane}
+                 COMMAND "${CMAKE_COMMAND}" -E env ISOLINE_FUZZ_LANE=${lane}
+                         "$<TARGET_FILE:isoline_threads_fuzzer>" -max_total_time=${ISOLINE_FUZZ_SMOKE_SECONDS}
+                         -max_len=4096 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1 "-artifact_prefix=${corpus}-"
+                         "${corpus}" "${CMAKE_CURRENT_SOURCE_DIR}/regressions/threads")
+        set_tests_properties(isoline_threads_fuzzer.smoke.${lane} PROPERTIES
+                             LABELS fuzz-smoke TIMEOUT ${isolineFuzzSmokeTimeout})
+        file(MAKE_DIRECTORY "${corpus}")
+    endforeach()
+endif()
+
+# The eight tools as a person runs them (FuzzToolProcess_test.cpp): -h, an unknown option, and SIGINT and SIGTERM,
 # which testing/StopProbe<platform>.cpp sends. One row per platform.
 if(WIN32)
     set(isolineStopProbeSource testing/StopProbeWindows.cpp)

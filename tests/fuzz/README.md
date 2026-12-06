@@ -1,8 +1,10 @@
 # Fuzz targets
 
-Five libFuzzer targets, two tools, and the module generator the differential and compile targets are driven by.
+Six libFuzzer targets, two tools, the module generator the differential and compile targets are driven by,
+and the threads generator the threads target is.
 What each target does with one input lives in `FuzzTargets.hpp`, a library the unit tests share. Each entry point
-(`DifferentialFuzzer.cpp`, `CompileFuzzer.cpp`, `LoadFuzzer.cpp`, `TextFuzzer.cpp`, `DisassemblerFuzzer.cpp`)
+(`DifferentialFuzzer.cpp`, `CompileFuzzer.cpp`, `LoadFuzzer.cpp`, `TextFuzzer.cpp`, `DisassemblerFuzzer.cpp`,
+`ThreadsFuzzer.cpp`)
 defines a `FuzzerEntry` of one call, and the two mains (`LibFuzzerMain.cpp` under libFuzzer, `FuzzReplayMain.cpp`
 elsewhere) own the command line, the signals and what a finding does. The tools' usage texts and command lines are
 one table, `FuzzTools.hpp`.
@@ -76,3 +78,20 @@ compiled participant that refuses a deferred feature makes a run `Inconclusive`,
 target observes one run in eight (`DifferentialObservers`), by its seed: the observer forces every poll down the
 slow path, and the other seven keep the fast paths fuzzed.
 
+
+## The threads generator
+
+`generateThreadsModule()` (`ThreadsGenerator.hpp`) builds a program of several agents from any bytes: one
+function, `agent`, which every agent's store instantiates and calls with its index, over one shared memory.
+It writes the text format, one instruction a line, and compiles it; the text is kept, so a test engine can
+rewrite one instruction (`Differential.injectedDivergenceIsFound`) and a finding reads as it ran.
+
+A statement is picked by its shape's weight (`ShapeRows`), and each statement leaves the stack as it found it.
+The memory's layout is fixed: i64 and i32 cells for the read-modify-writes, one counter per barrier, the wait
+cells, a region per agent, and the pages a grow adds. Every value the agent sees is folded into one of five
+digests by kind (`AgentResult`), which are its results; a wait's result reaches its own digest alone, so a
+divergence in it is named for it. Under `RaceFree` nothing schedule-dependent is kept: the plain accesses stay
+in the agent's own region, each cell takes the read-modify-writes of one commutative class (its index modulo
+four: add and sub, and, or, xor) at one width, waits are a barrier's (every agent reaches each barrier once, at
+the top level, and waits on it with timeout -1), a grow is one page at the top level, and the old values are
+dropped.
