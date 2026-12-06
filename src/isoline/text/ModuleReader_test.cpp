@@ -17,6 +17,8 @@
 #include <vector>
 
 #include <isoline/Features.hpp>
+#include <isoline/api/Engine.hpp>
+#include <isoline/api/Module.hpp>
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/Encoder.hpp>
 #include <isoline/binary/Module.hpp>
@@ -1868,6 +1870,7 @@ std::string_view immediateText(isoline::binary::ImmediateKind kind)
     switch (kind)
     {
         case None:
+        case ReservedByte:
         case MemArg: return "";
         case I32Const:
         case I64Const:
@@ -2011,5 +2014,34 @@ TEST_CASE("ModuleReader.everyOpcodeRowRoundTrips")
         REQUIRE(expected.has_value());
         REQUIRE(actual.has_value());
         CHECK(*actual == *expected);
+    }
+}
+
+TEST_CASE("ModuleReader.threadsInstructionsAreRefusedNotRun")
+{
+    // Text input through the public API: every threads instruction, written in text, compiles, and loading
+    // it on either engine fails with a validation error instead of ending the process.
+    using isoline::api::Engine;
+    using isoline::api::EngineConfig;
+    using isoline::api::ExecutionEngine;
+    using isoline::binary::OpcodeTable;
+    for (auto const engineKind: { ExecutionEngine::Reference, ExecutionEngine::Interpreter })
+    {
+        auto const engine = Engine { EngineConfig { .features = FeatureSet::all(), .engine = engineKind } };
+        for (auto const& row: OpcodeTable)
+        {
+            if (!isoline::binary::testing::isThreadsRow(row.opcode))
+                continue;
+            auto const fixture = isoline::binary::testing::fixtureOf(row);
+            auto const source = moduleTextOf(fixture, bodyTextOf(row, fixture));
+            INFO(source);
+            auto const bytes = compileText(source, TextLimits {});
+            REQUIRE(bytes.has_value());
+            auto const loaded = engine.load(*bytes);
+            REQUIRE_FALSE(loaded.has_value());
+            auto const* invalid = std::get_if<isoline::validate::ValidationError>(&loaded.error());
+            REQUIRE(invalid != nullptr);
+            CHECK(invalid->code == isoline::validate::ValidationErrorCode::UnsupportedInstruction);
+        }
     }
 }

@@ -281,6 +281,9 @@ Reported with `ISOLINE_ERROR_VALIDATION`.
 | 27 | `UninitializedLocal` |
 | 28 | `NonEmptyTagResultType` |
 | 29 | `OperandStackLimitExceeded` |
+| 30 | `UnsupportedInstruction` |
+| 31 | `SharedMemoryMustHaveMaximum` |
+| 32 | `UnsupportedSharedMemory` |
 
 <a id="details-limit"></a>
 ### Details: Limit

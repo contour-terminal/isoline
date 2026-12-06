@@ -36,6 +36,7 @@
 ISOLINE_ENUM_TABLE(FeatureTable, LastFeature, FeatureRow::feature)
 
 // isoline::binary
+ISOLINE_ENUM_TABLE(binary::AtomicOperationTable, binary::LastAtomicOperation, binary::AtomicOperationRow::operation)
 ISOLINE_ENUM_TABLE(binary::CustomErrorTable, binary::LastCustomErrorCode, binary::CustomErrorRow::code)
 ISOLINE_ENUM_TABLE(binary::DecodeErrorTable, binary::LastDecodeErrorCode, binary::DecodeErrorRow::code)
 ISOLINE_ENUM_TABLE(binary::ExternKinds, binary::LastExternKind, binary::ExternKindRow::kind)
@@ -46,6 +47,8 @@ ISOLINE_SIZED_TABLE(binary::detail::MemoryLaneWidthByShape, binary::LastVectorSh
 ISOLINE_SIZED_TABLE(binary::OpcodeNames, binary::LastOpcode)
 ISOLINE_SIZED_TABLE(binary::OpcodeTexts, binary::LastOpcode)
 ISOLINE_KEYED_TABLE(binary::OpcodeCrossRequirements, "one row per (instruction, second proposal) pair")
+ISOLINE_KEYED_TABLE(binary::AtomicSynchronizationTable, "one row per threads instruction without an AtomicAccessTable row, a subset of Opcode")
+ISOLINE_KEYED_TABLE(binary::AtomicAccessTable, "one row per atomic load, store or read-modify-write, a subset of Opcode")
 ISOLINE_KEYED_TABLE(binary::MemoryAccessTable, "one row per load or store instruction, a subset of Opcode")
 ISOLINE_KEYED_TABLE(binary::ElementForms, "indexed by the element segment's flag byte; a mode repeats")
 ISOLINE_KEYED_TABLE(binary::DataForms, "indexed by the data segment's flag byte; a mode repeats")

@@ -83,7 +83,7 @@ namespace detail
 
     [[nodiscard]] inline bool sameMemoryType(MemoryType const& a, MemoryType const& b) noexcept
     {
-        return sameLimits(a.limits, b.limits) && a.pageSizeLog2 == b.pageSizeLog2;
+        return sameLimits(a.limits, b.limits) && a.pageSizeLog2 == b.pageSizeLog2 && a.sharing == b.sharing;
     }
 
     [[nodiscard]] inline bool sameGlobalType(GlobalType const& a, GlobalType const& b) noexcept
@@ -213,7 +213,7 @@ namespace detail
         [[maybe_unused]] auto const& [hintFunction, hintInstruction, hintLikelihood] = hint;
         [[maybe_unused]] auto const& [limitsMin, limitsMax, limitsAddressType] = import.table.limits;
         [[maybe_unused]] auto const& [tableElement, tableLimits] = import.table;
-        [[maybe_unused]] auto const& [memoryLimits, memoryPageSize] = import.memory;
+        [[maybe_unused]] auto const& [memoryLimits, memoryPageSize, memorySharing] = import.memory;
         [[maybe_unused]] auto const& [globalValueType, globalMutability] = import.global;
         [[maybe_unused]] auto const& [runCount, runType] = function.locals.front();
         [[maybe_unused]] auto const& [siteInstruction, siteOffset] = function.branchSites.front();

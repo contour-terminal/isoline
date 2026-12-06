@@ -20,9 +20,9 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/BranchHints.hpp>
 #include <isoline/binary/Encoder.hpp>
-#include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/NameSection.hpp>
 #include <isoline/binary/Opcode.hpp>
@@ -681,6 +681,8 @@ namespace
         void putMemoryType(binary::MemoryType const& type)
         {
             putLimits(type.limits);
+            if (type.sharing == binary::Sharing::Shared)
+                put(" shared");
             if (type.pageSizeLog2 == binary::DefaultPageSizeLog2)
                 return;
             // The text format's page size is a u32 (`pagesize` reads an i32 natural), so it has no
@@ -750,15 +752,16 @@ namespace
 
         void putMemoryArgument(Instruction const& instruction)
         {
-            auto const* access = binary::memoryAccessOf(instruction.opcode);
-            Require(access
-                    != nullptr); // Every MemArg and MemArgLane instruction is a row of MemoryAccessTable.
+            auto const natural = binary::naturalAlignmentOf(instruction.opcode);
+            // Every MemArg and MemArgLane instruction is a row of MemoryAccessTable or of AtomicAccess.hpp's
+            // tables.
+            Require(natural.has_value());
             if (instruction.b != 0)
                 putNumber(instruction.b);
             if (instruction.c != 0)
                 put(std::format(" {}{}", OffsetPrefix, instruction.c));
             // The decoder reads an alignment exponent below 64 only, so its power is a u64.
-            if (instruction.a != access->naturalAlignment())
+            if (instruction.a != *natural)
                 put(std::format(" {}{}", AlignmentPrefix, uint64_t { 1 } << instruction.a));
         }
 
@@ -785,7 +788,8 @@ namespace
             auto const kind = binary::opcodeInfo(instruction.opcode).immediate;
             switch (kind)
             {
-                case ImmediateKind::None: return;
+                case ImmediateKind::None:
+                case ImmediateKind::ReservedByte: return; // The text format spells no reserved byte.
                 case ImmediateKind::LabelIndex:
                 case ImmediateKind::FunctionIndex:
                 case ImmediateKind::TypeIndex:

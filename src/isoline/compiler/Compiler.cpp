@@ -467,7 +467,7 @@ namespace
             for (auto const& row: CompileWeightImmediates)
                 if (std::to_underlying(row.immediate) != index++)
                     return false;
-            return index == std::to_underlying(binary::ImmediateKind::MemArgLane) + std::size_t { 1 };
+            return index == std::to_underlying(binary::LastImmediateKind) + std::size_t { 1 };
         }(),
         "CompileWeightImmediates must hold one row per ImmediateKind, at the index of its enumerator");
 
