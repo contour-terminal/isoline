@@ -74,6 +74,19 @@ namespace
                && guard >= requirements.reachBytes - std::min(size, requirements.reachBytes);
     }
 
+    /// Whether the shared memory @p memory reserves what a store relying on @p requirements would have
+    /// reserved for it (reservationBytes()): code that elides its index check needs the whole reservation.
+    /// @param memory The shared memory.
+    /// @param requirements What its type requires under the store's layout.
+    /// @return Whether it does.
+    [[nodiscard]] bool provides(SharedLinearMemory const& memory,
+                                MemoryRequirements const& requirements) noexcept
+    {
+        return memory.reservedBytes()
+               >= reservationBytes(sharedBoundsStrategyFor(requirements),
+                                   memory.effectiveMaximumPages() * binary::pageSize(memory.type()));
+    }
+
     /// The most slots a table may reach.
     [[nodiscard]] constexpr uint64_t slotLimit(binary::TableType const& type) noexcept
     {
@@ -501,9 +514,7 @@ std::expected<MemAddr, AllocationError> Store::importSharedMemory(std::shared_pt
         return std::unexpected { LimitExceeded { .limit = Limit::Memories } };
     // This store's executors keep to their own strategy, so the memory's reservation must cover what that
     // strategy would have reserved: a guard-page store cannot elide its index check on a shorter reservation.
-    auto const needed = reservationBytes(sharedBoundsStrategyFor(memoryRequirementsFor(_guardPageLayout, memory->type())),
-                                         memory->effectiveMaximumPages() * binary::pageSize(memory->type()));
-    if (memory->reservedBytes() < needed)
+    if (!provides(*memory, memoryRequirementsFor(_guardPageLayout, memory->type())))
         return std::unexpected { AllocationFailure { .kind = ExternKind::Memory, .reason = Refusal::Guard } };
     return append(_memories, MemoryInstance { std::move(memory), 0 });
 }
@@ -756,7 +767,11 @@ std::expected<void, LimitExceeded> Store::checkInstanceDemand(InstanceDemand con
 
 bool Store::providesGuardPageLayout(MemAddr address, binary::MemoryType const& type) const noexcept
 {
-    return provides(memory(address).storage(), memoryRequirementsFor(_guardPageLayout, type));
+    auto const& instance = memory(address);
+    auto const requirements = memoryRequirementsFor(_guardPageLayout, type);
+    if (auto const& shared = instance.shared(); shared != nullptr)
+        return provides(*shared, requirements);
+    return provides(instance.storage(), requirements);
 }
 
 uint64_t Store::used(Limit limit) const noexcept
