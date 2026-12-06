@@ -12,8 +12,12 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <print>
 #include <ranges>
+#include <string_view>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
@@ -425,6 +429,87 @@ TEST_CASE("Wait.deadlineSaturates", "[threading]")
     CHECK(agent.memory->waiters().notify(Address, 1) == 1);
     REQUIRE(result.wait_for(Deadline) == std::future_status::ready);
     CHECK(result.get() == WaitOutcome::Woken);
+}
+
+namespace
+{
+
+/// The rounds Wait.interruptLatencyP99 measures per park: enough that the 99th percentile is not the slowest.
+constexpr auto LatencyRounds = std::size_t { 1'000 };
+
+/// How long a round's wait has parked before the interrupt, so that the wake must reach it in its park.
+constexpr auto ParkedBeforeInterrupt = std::chrono::milliseconds { 2 };
+
+/// The bound spec §7 sets: p99 interrupt-to-return within 10 ms.
+constexpr auto InterruptLatencyBound = std::chrono::milliseconds { 10 };
+
+/// The interrupt-to-return times of LatencyRounds waits parked through @p environment with no deadline,
+/// each on a thread of its own, from the interrupt to the wait's return on that thread, sorted.
+std::vector<std::chrono::steady_clock::duration> interruptLatencies(IWaitEnvironment& environment)
+{
+    auto latencies = std::vector<std::chrono::steady_clock::duration> {};
+    latencies.reserve(LatencyRounds);
+    for ([[maybe_unused]] auto const round: std::views::iota(std::size_t { 0 }, LatencyRounds))
+    {
+        auto const agent = Agent { environment };
+        auto returned = std::async(std::launch::async, [&agent] {
+            auto const result = agent.wait(-1);
+            return std::pair { result, std::chrono::steady_clock::now() };
+        });
+        REQUIRE(eventually([&] { return agent.memory->waiters().waiters() == 1; }));
+        std::this_thread::sleep_for(ParkedBeforeInterrupt);
+        auto const interruptedAt = std::chrono::steady_clock::now();
+        agent.store.interrupter()->interrupt();
+        REQUIRE(returned.wait_for(Deadline) == std::future_status::ready);
+        auto const [result, returnedAt] = returned.get();
+        REQUIRE(result == std::unexpected { Trap { TrapCode::Interrupted } });
+        latencies.push_back(returnedAt - interruptedAt);
+    }
+    std::ranges::sort(latencies);
+    return latencies;
+}
+
+/// Prints @p latencies' p50, p99 and slowest under @p name, and checks the p99 against the bound.
+void checkInterruptLatencies(std::string_view name,
+                             std::vector<std::chrono::steady_clock::duration> const& latencies)
+{
+    auto const at = [&](std::size_t percent) {
+        return latencies[(((percent * latencies.size()) + 99) / 100) - 1];
+    };
+    auto const microseconds = [](std::chrono::steady_clock::duration duration) {
+        return std::chrono::duration<double, std::micro> { duration }.count();
+    };
+    std::print("Wait.interruptLatencyP99 {} over {} rounds: p50 {:.1f} us, p99 {:.1f} us, max {:.1f} us\n",
+               name,
+               latencies.size(),
+               microseconds(at(50)),
+               microseconds(at(99)),
+               microseconds(latencies.back()));
+    CHECK(at(99) <= InterruptLatencyBound);
+}
+
+} // namespace
+
+TEST_CASE("Wait.interruptLatencyP99", "[.perf]")
+{
+    // Spec §7 on real threads and the steady clock: a wait parked with no deadline returns Interrupted within
+    // 10 ms of the interrupt at the 99th percentile, through each wake seam this host has, and in slices
+    // where there is none. Wall-clock time, so a Release perf run alone measures it
+    // (isoline_interrupt_latency).
+    for (auto const& factory: isoline::runtime::hostParkWakeFactories())
+    {
+        auto const name = ParkWakeTable[static_cast<std::size_t>(factory.wake)].name;
+        DYNAMIC_SECTION(name)
+        {
+            auto environment = isoline::runtime::SystemWaitEnvironment::create(factory.wake);
+            REQUIRE(environment.has_value());
+            checkInterruptLatencies(name, interruptLatencies(**environment));
+        }
+    }
+    SECTION("slices")
+    {
+        checkInterruptLatencies("slices", interruptLatencies(isoline::runtime::systemWaitEnvironment()));
+    }
 }
 
 TEST_CASE("PollSiteTable.waitTakesOnlyAtomicWait")
