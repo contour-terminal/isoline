@@ -624,7 +624,8 @@ TEST_CASE("Exceptions.arenaReclaimedUnderEveryCollector")
 TEST_CASE("Exceptions.objectHeldInAFrameSurvivesCollection")
 {
     // A struct read from a global into an anyref local (function 1), or into an operand below a call
-    // (function 2), or below a call while the local it came from is cleared (function 3), across
+    // (function 2), or below a call while the local it came from is cleared (function 3: an anyref local; 4:
+    // an externref one, the object externalized; 5: a (ref null 0) one), across
     // throw-and-catch rounds of a callee whose collections move it (the copying collector's full arena, the
     // stress collector's every throw): the frame's root is updated where it is, so the global it is stored
     // into afterwards refers to where the object is now, whose field reads 42. A frame that handed the
@@ -674,7 +675,36 @@ TEST_CASE("Exceptions.objectHeldInAFrameSurvivesCollection")
                            localSet(0),
                            op(0x10, 0),
                            { 0x24, 0x01 } }));
-    for (auto const function: { 1U, 2U, 3U })
+    // As function 3, the object externalized into an externref local: global.get 0 extern.convert_any
+    // local.set 0 local.get 0 call 0 ref.null extern local.set 0 call 0 any.convert_extern global.set 1.
+    auto const externRef = binary::ValueType { .kind = binary::ValueKind::Ref,
+                                               .nullable = binary::Nullable::Yes,
+                                               .heap = { .kind = binary::AbstractHeapType::Extern } };
+    module.function(1,
+                    { externRef },
+                    code({ { 0x23, 0x00 },
+                           { 0xFB, 0x1B },
+                           localSet(0),
+                           localGet(0),
+                           op(0x10, 0),
+                           { 0xD0, 0x6F },
+                           localSet(0),
+                           op(0x10, 0),
+                           { 0xFB, 0x1A },
+                           { 0x24, 0x01 } }));
+    // As function 3, in a (ref null 0) local: global.get 0 local.set 0 local.get 0 call 0 ref.null 0
+    // local.set 0 call 0 global.set 1.
+    module.function(1,
+                    { binary::concreteRef(0, binary::Nullable::Yes) },
+                    code({ { 0x23, 0x00 },
+                           localSet(0),
+                           localGet(0),
+                           op(0x10, 0),
+                           { 0xD0, 0x00 },
+                           localSet(0),
+                           op(0x10, 0),
+                           { 0x24, 0x01 } }));
+    for (auto const function: { 1U, 2U, 3U, 4U, 5U })
     {
         INFO(collector.name << ", function " << function);
         auto harness = Harness { module, engine, collector.factory, StoreLimits { .maxExceptions = 4 } };
@@ -1370,7 +1400,6 @@ void checkRecordBounds(ModuleBuilder const& module, LoweredModule const& lowered
         CHECK(function.handlers.size() <= bounds.handlers);
         CHECK(function.catches.size() <= bounds.catches);
         CHECK(function.operands.size() <= bounds.operands);
-        CHECK(function.constants.size() <= bounds.constants);
     }
 }
 
@@ -1430,9 +1459,11 @@ TEST_CASE("Exceptions.siteOperandsCountTheStack")
         if (index == 5)
             CHECK(kinds.front() == isoline::interpreter::OperandNodeKind::Params);
         if (index == 3)
+        {
             CHECK(std::ranges::find(kinds, isoline::interpreter::OperandNodeKind::Local) != kinds.end());
+            CHECK(std::ranges::find(kinds, isoline::interpreter::OperandNodeKind::Constant) != kinds.end());
+        }
     }
-    CHECK(function.constants.size() == 1);
 }
 
 TEST_CASE("Exceptions.hostileShapesStayLinear", "[memory]")

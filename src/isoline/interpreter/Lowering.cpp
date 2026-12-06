@@ -334,8 +334,9 @@ namespace
     }
 
     /// Whether values of @p type may be references a collection traces (an exnref, a GC object, an
-    /// externalized one): what lowering never forwards, so that a collection reads, and updates, every such
-    /// reference where it is. Every reference outside func's hierarchy may be one.
+    /// externalized one): what no operand node reads from a local (materializeTracedForwarders()), so that a
+    /// collection reads, and updates, every such reference where it is. Every reference outside func's
+    /// hierarchy may be one.
     /// @param type A value type, in module form.
     /// @param types The module's type section, which names a concrete heap's composite kind.
     [[nodiscard]] bool holdsTracedReferences(ValueType const& type,
@@ -469,7 +470,6 @@ namespace
             shrinkToFit(_function.sites);
             shrinkToFit(_function.handlers);
             shrinkToFit(_function.catches);
-            shrinkToFit(_function.constants);
             // The chains this function started, which lowering may leave started where dead code or a
             // terminator dropped their entries: the table is the next function's, every head NoEntry.
             for (auto const local: _started)
@@ -1198,6 +1198,8 @@ namespace
             auto const& slots = _context.typeSlots[typeIndex];
             auto const argumentSlot = _top - static_cast<uint32_t>(slots.params);
             materializeValues(argumentSlot);
+            if (row->mode == CallMode::Call)
+                materializeTracedForwarders();
             auto const offset = _code.size();
             switch (callee)
             {
@@ -1233,6 +1235,7 @@ namespace
             auto const typeIndex = _context.tagType(tag);
             auto const payloadSlot = _top - static_cast<uint32_t>(_context.typeSlots[typeIndex].params);
             materializeValues(payloadSlot);
+            materializeTracedForwarders();
             auto const offset = _code.size();
             emit(OperationId::Throw, { payloadSlot }, { tag });
             truncate(_height - static_cast<uint32_t>(_context.module.funcType(typeIndex).params.size()),
@@ -1246,6 +1249,7 @@ namespace
         {
             auto reference = pop();
             auto const slot = readable(reference);
+            materializeTracedForwarders();
             auto const offset = _code.size();
             emit(OperationId::ThrowRef, { slot }, {});
             addSite(offset);
@@ -1299,8 +1303,25 @@ namespace
             return static_cast<uint32_t>(_controls.size() - 1);
         }
 
+        /// Materializes, ahead of a site's operation, every forwarded local of a traced reference
+        /// (holdsTracedReferences()) among the entries the site will make nodes for (stackNode()): no operand
+        /// node reads such a reference from a local, which may hold another by the time a collection reads
+        /// the node (OperandNode), so a collection reads, and updates, the operand's own. The walk is
+        /// stackNode()'s, which follows it, and a forwarded local of any other type costs nothing.
+        void materializeTracedForwarders()
+        {
+            for (auto const index: std::views::iota(firstWithoutNode(), _stack.size()))
+            {
+                auto const& entry = _stack[index];
+                if (entry.kind == EntryKind::Local
+                    && holdsTracedReferences(entry.type, _context.module.types))
+                    materializeChain(entry.local);
+            }
+        }
+
         /// Records the call or throw whose operation starts at @p codeOffset as a site: the operand stack
         /// now, below its arguments or payload, the innermost try_table around it and the labels open.
+        /// Precondition: materializeTracedForwarders() ran ahead of the operation.
         void addSite(std::size_t codeOffset)
         {
             // Reserved at the bound (recordBounds()), as every record vector: outgrowing it breaks the bound.
@@ -1318,14 +1339,7 @@ namespace
         /// @return The top entry's node; NoNode for an empty stack.
         [[nodiscard]] uint32_t stackNode()
         {
-            auto const current = [](Entry const& entry) {
-                return entry.node != NoNode
-                       && (entry.kind != EntryKind::Run || entry.nodeCount == entry.runCount);
-            };
-            auto first = _stack.size();
-            while (first > 0 && !current(_stack[first - 1]))
-                --first;
-            for (auto const index: std::views::iota(first, _stack.size()))
+            for (auto const index: std::views::iota(firstWithoutNode(), _stack.size()))
             {
                 auto& entry = _stack[index];
                 auto const parent = index == 0 ? NoNode : _stack[index - 1].node;
@@ -1334,6 +1348,20 @@ namespace
                 ++_work;
             }
             return _stack.empty() ? NoNode : _stack.back().node;
+        }
+
+        /// The lowest of the entries on top without a current node: a new one, or a run shrunk since its node
+        /// was made. Entries with a current node form a prefix of the stack, as only the top entry changes.
+        [[nodiscard]] std::size_t firstWithoutNode() const noexcept
+        {
+            auto const current = [](Entry const& entry) {
+                return entry.node != NoNode
+                       && (entry.kind != EntryKind::Run || entry.nodeCount == entry.runCount);
+            };
+            auto first = _stack.size();
+            while (first > 0 && !current(_stack[first - 1]))
+                --first;
+            return first;
         }
 
         /// Appends the node of @p entry, over the stack node @p parent.
@@ -1352,12 +1380,7 @@ namespace
                     node.kind = OperandNodeKind::Local;
                     node.source = localSlot(entry.local);
                     break;
-                case EntryKind::Constant:
-                    node.kind = OperandNodeKind::Constant;
-                    node.source = static_cast<uint32_t>(_function.constants.size());
-                    Require(_function.constants.size() < _function.constants.capacity());
-                    _function.constants.push_back(entry.constant);
-                    break;
+                case EntryKind::Constant: node.kind = OperandNodeKind::Constant; break;
                 case EntryKind::Run:
                     node.kind = entry.runKind;
                     node.typeOrSignature = entry.runType;
@@ -1706,19 +1729,10 @@ namespace
             return value;
         }
 
-        /// Pushes an entry forwarding @p local; a local of a traced reference (holdsTracedReferences()) is
-        /// copied into its slot at once instead, so that no operand node reads a reference from a local that
-        /// may hold another by the time a collection reads it (OperandNode).
+        /// Pushes an entry forwarding @p local.
         void pushLocal(uint32_t local)
         {
-            auto const type = runOf(local).type;
-            if (holdsTracedReferences(type, _context.module.types))
-            {
-                emit(operationFor(MoveOperations, type), { _top, localSlot(local) }, {});
-                push(Entry { .type = type });
-                return;
-            }
-            push(Entry { .kind = EntryKind::Local, .type = type, .local = local });
+            push(Entry { .kind = EntryKind::Local, .type = runOf(local).type, .local = local });
         }
 
         /// Pushes @p entry at the top: its home slot is the top's, a forwarded local joins its chain, and
@@ -2070,7 +2084,6 @@ namespace
             function.handlers.reserve(records.handlers);
             function.catches.reserve(records.catches);
             function.operands.reserve(records.operands);
-            function.constants.reserve(records.constants);
             stats.bodyUnits += bodyUnits(source);
             stats.work += FunctionLowering(context, validated, index, function, chains, &arena).run();
         }
@@ -2099,7 +2112,6 @@ namespace
 RecordBounds recordBounds(binary::Function const& function) noexcept
 {
     auto bounds = RecordBounds { .catches = function.catchClauses.size() };
-    auto constants = uint64_t { 0 };
     for (auto const& instruction: function.body)
     {
         switch (instruction.opcode)
@@ -2110,19 +2122,12 @@ RecordBounds recordBounds(binary::Function const& function) noexcept
             case Opcode::Throw:
             case Opcode::ThrowRef: ++bounds.sites; break;
             case Opcode::TryTable: ++bounds.handlers; break;
-            case Opcode::I32Const:
-            case Opcode::I64Const:
-            case Opcode::F32Const:
-            case Opcode::F64Const: ++constants; break;
             default: break;
         }
     }
     // Nodes are made for the stacks of sites only.
     if (bounds.sites > 0)
-    {
         bounds.operands = function.body.size() + bounds.sites;
-        bounds.constants = constants;
-    }
     return bounds;
 }
 
@@ -2133,8 +2138,7 @@ uint64_t loweringReservation(binary::Module const& module, uint32_t codeIndex)
     auto const records = recordBounds(function);
     auto bytes = (codeBoundWords(function) * sizeof(Word)) + (function.locals.size() * sizeof(LocalInitRun))
                  + (records.sites * sizeof(SiteRecord)) + (records.handlers * sizeof(HandlerRecord))
-                 + (records.catches * sizeof(CatchRecord)) + (records.operands * sizeof(OperandNode))
-                 + (records.constants * sizeof(Word));
+                 + (records.catches * sizeof(CatchRecord)) + (records.operands * sizeof(OperandNode));
     if (codeIndex == 0)
         bytes += module.code.size() * sizeof(LoweredFunction);
     return bytes;

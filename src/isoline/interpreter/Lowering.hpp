@@ -101,8 +101,6 @@ struct RecordBounds
     /// Its operand nodes: none without a site, else one per instruction (each pushes one entry at most, which
     /// gets one node) and one per site (a run it found shrunk).
     uint64_t operands = 0;
-    uint64_t constants =
-        0; ///< The constants its nodes name: none without a site, else one per constant pushed.
 
     /// Whether both bound alike.
     [[nodiscard]] bool operator==(RecordBounds const&) const = default;

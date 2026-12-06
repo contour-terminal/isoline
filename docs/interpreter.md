@@ -608,7 +608,7 @@ collection polls for those all the same, so a frame of numbers costs a collectio
 - the locals of every frame, decoded by the module's own parameter and local declarations;
 - the operands of every frame, decoded from its site's operand tree: the throwing frame's below the payload, every
   other frame's below its call's arguments, which are the callee's locals in both engines. A node is a slot, a
-  forwarded local (read from the local), a constant (from `LoweredFunction::constants`), or a run of a function
+  forwarded local (read from the local), a constant (a number, only counted), or a run of a function
   type's results or params.
 
 Lowering makes a node for an entry only once a site has the entry on its stack, so nodes are linear: each entry gets
@@ -616,8 +616,9 @@ one, and a run one more per site it shrank before. What a node reads is what its
 so a forwarded local's node reads the local even at a later site where the entry has a slot of its own and the local
 changed: the number of values is still exact, and the values differ only where no collection looks. A reference a
 collection traces — an exnref, a GC object's, an externalized one's; every reference outside func's hierarchy —
-is never forwarded: lowering copies such a local into its slot at its `local.get`, so the references a collection reads
-are always the operands' own (`Exceptions.slotHeldExnrefSurvivesCollection` and
+is never a forwarded local's node: ahead of a site's operation, lowering copies each forwarded local of such a type that
+the site makes a node for into its entry's slot, so the references a collection reads are always the operands' own and
+a `local.get` costs nothing more, an externref's in a module that uses no GC included (`Exceptions.slotHeldExnrefSurvivesCollection` and
 `Exceptions.objectHeldInAFrameSurvivesCollection`, whose operands outlive a call that saw them while their local still
 held them). A collection visits each reference in its slots, which a moving collector rewrites in place; every other
 value is only counted. A collection runs only within `Store::addException()` with no host function running (until Task 12's
