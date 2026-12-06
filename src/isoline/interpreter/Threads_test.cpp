@@ -381,9 +381,10 @@ TEST_CASE("InterpreterThreads.everyRowMatchesReference", "[atomics]")
             agreement.check(
                 waits, 2, addressesWith(addressType, { I32 { 0 }, I32 { 1 }, I32 { 0xFFFF'FFFF } }));
             agreement.check(waits, 3, { {} });
-            // The longest timeout, expecting what does not lie there: not equal at once, never a wait.
-            agreement.check(waits, 4, addressesWith(addressType, { I32 { 0 } }));
-            agreement.check(waits, 5, addressesWith(addressType, { I64 { 0 } }));
+            // The longest timeout, expecting what lies nowhere (the bytes are InitialBytes, then zero): not
+            // equal at once, never a wait.
+            agreement.check(waits, 4, addressesWith(addressType, { I32 { 0xFFFF'FFFF } }));
+            agreement.check(waits, 5, addressesWith(addressType, { I64 { ~uint64_t { 0 } } }));
             for (auto const& row: MemoryAccessTable)
             {
                 INFO(isoline::binary::opcodeInfo(row.opcode).text);
