@@ -905,6 +905,16 @@ std::expected<MemAddr, InstantiateError> Store::commitShared(PendingShared& pend
 {
     if (pending.entry->second)
         return *pending.entry->second;
+    // A shared memory one of the store's own instances defined, exported and bound again, is that memory:
+    // imported again it would be a second address, charged a second time against StoreLimits::maxMemories.
+    for (auto const address: std::views::iota(MemAddr { 0 }, static_cast<MemAddr>(_runtime.memoryCount())))
+    {
+        if (_runtime.memory(address).shared() == pending.memory)
+        {
+            pending.entry->second = address;
+            return address;
+        }
+    }
     try
     {
         return _runtime.importSharedMemory(pending.memory)
