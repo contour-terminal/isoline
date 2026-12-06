@@ -24,6 +24,7 @@
 #include <span>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <variant>
 #include <vector>
 
@@ -674,6 +675,40 @@ TEST_CASE("SharedMemory.handlesCompareByMemory", "[atomics]")
     CHECK(handles.front() == memory);
     CHECK(SharedMemory { memory.linearMemory() } == memory);
     CHECK_FALSE(sharedMemoryOf(engine) == memory);
+}
+
+TEST_CASE("SharedMemory.hostReachesItsCallersSharedMemory", "[atomics]")
+{
+    // A host function reaches its caller's shared memory as a handle (D5), and nothing for an unshared one or
+    // past the caller's memories.
+    auto const engine = threadsEngine();
+    auto reached = std::vector<bool> {};
+    auto imports = Imports {};
+    imports.define(
+        "env",
+        "host",
+        isoline::binary::FuncType {},
+        isoline::api::makeHostFunction(
+            [&](isoline::api::HostContext& context,
+                std::span<Value const> /*arguments*/,
+                std::span<Value> /*results*/) noexcept -> std::expected<void, isoline::api::Abrupt> {
+                auto shared = isoline::api::callerSharedMemory(context, 0);
+                reached.push_back(shared.has_value());
+                reached.push_back(isoline::api::callerSharedMemory(context, 1).has_value());
+                reached.push_back(isoline::api::callerSharedMemory(context, 2).has_value());
+                if (shared)
+                    std::ignore = shared->atomicStore<uint32_t>(8, 42);
+                return {};
+            }));
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { engine, allocator };
+    auto const instance = store.instantiate(loadText(engine, R"((module (import "env" "host" (func $host))
+            (memory 1 1 shared) (memory 1)
+            (func (export "run") (result i32) (call $host) (i32.atomic.load (i32.const 8)))))"),
+                                            imports);
+    REQUIRE(instance.has_value());
+    CHECK(callI32(*instance, "run") == std::vector { 42U });
+    CHECK(reached == std::vector { true, false, false });
 }
 
 TEST_CASE("Imports.resolveMatchesSharedMemory", "[atomics]")

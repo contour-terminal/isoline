@@ -381,13 +381,13 @@ TEST_CASE("HostContext.callerMemoryRefusesShared")
     REQUIRE(context.callerMemory(1).has_value());
     CHECK(context.callerMemory(1)->size() == PageBytes);
     CHECK_FALSE(context.callerMemory(2).has_value());
-    CHECK(context.callerSharedMemory(1) == nullptr);
-    CHECK(context.callerSharedMemory(2) == nullptr);
+    CHECK(context.callerSharedLinearMemory(1) == nullptr);
+    CHECK(context.callerSharedLinearMemory(2) == nullptr);
     auto const callerless = HostContext { store, executor, std::nullopt };
-    CHECK(callerless.callerSharedMemory(0) == nullptr);
+    CHECK(callerless.callerSharedLinearMemory(0) == nullptr);
 }
 
-TEST_CASE("HostContext.callerSharedMemoryReadsAndWrites")
+TEST_CASE("HostContext.callerSharedLinearMemoryReadsAndWrites")
 {
     auto allocator = HeapMemoryAllocator {};
     auto store = Store { memoryBudget(64), StoreServices { .allocator = allocator } };
@@ -397,7 +397,7 @@ TEST_CASE("HostContext.callerSharedMemoryReadsAndWrites")
     auto const caller = store.addModuleInstance(std::move(instance));
     auto executor = NoExecutor {};
     auto context = HostContext { store, executor, caller };
-    auto const memory = context.callerSharedMemory(0);
+    auto const memory = context.callerSharedLinearMemory(0);
     REQUIRE(memory != nullptr);
     CHECK(memory == store.memory(shared).shared());
     auto const written = std::array { std::byte { 0xAB }, std::byte { 0xCD } };

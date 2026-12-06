@@ -130,7 +130,7 @@ std::optional<std::span<std::byte>> HostContext::callerMemory(uint32_t index) no
     return memory.bytes();
 }
 
-std::shared_ptr<SharedLinearMemory> HostContext::callerSharedMemory(uint32_t index) const noexcept
+std::shared_ptr<SharedLinearMemory> HostContext::callerSharedLinearMemory(uint32_t index) const noexcept
 {
     if (!_callerInstance)
         return nullptr;
