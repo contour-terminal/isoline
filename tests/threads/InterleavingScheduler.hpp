@@ -38,6 +38,17 @@ enum class SchedulerError : uint8_t
     AgentThrew,       ///< An agent's program threw.
 };
 
+/// Whether anything outside a run's agents may wake one of them: a thread the scheduler does not serialize
+/// notifying or interrupting a store the run parked.
+enum class OutsideWakes : uint8_t
+{
+    None,     ///< Nothing may: every agent left parked with no deadline is a deadlock, and with one, virtual
+              ///< time jumps to the earliest deadline.
+    Possible, ///< Something may, as a spec script's own agent or another batch may: with every agent left
+              ///< parked, the run waits on the wall clock for an outside wake or interrupt, virtual time
+              ///< passing as the wall clock does, until a deadline passes or the run's own deadline does.
+};
+
 /// What a SchedulerError says, for a failure's message.
 /// @param error The error.
 /// @return Its text.
@@ -65,10 +76,12 @@ struct AgentProgram
 /// Why the agent holding the baton handed it on.
 enum class Handover : uint8_t
 {
-    Start,         ///< An agent began: the agents begin one at a time, in order, before the first choice.
+    Start,         ///< The run began: no agent held the baton, and the first agent holds it.
     SchedulePoint, ///< It reached a schedule point (a PollSiteRow with SchedulePoint::Yes).
     Park,          ///< It parked in a wait.
     Finish,        ///< Its program returned.
+    Wake,          ///< No agent held it (OutsideWakes::Possible, every agent left parked): one woke, from
+                   ///< outside the run or by its deadline on the wall clock.
 };
 
 /// One handover of the baton: who held it, why it let it go, and who holds it next.
@@ -93,7 +106,8 @@ inline constexpr auto NoAgent = uint32_t { 0xFFFF'FFFF };
 ///
 /// It is each store's poll observer and its wait environment: its waiter parks an agent by handing the
 /// baton on, and its clock is virtual. When every agent left is parked, virtual time jumps to the earliest
-/// deadline; when none has one, the run is a deadlock, reported and ended rather than hung.
+/// deadline; when none has one, the run is a deadlock, reported and ended rather than hung. Where something
+/// outside the run may wake an agent (OutsideWakes::Possible), it waits for that instead.
 ///
 /// The agents begin one at a time, in order, each running up to its first schedule point (or its first
 /// park, or its end) before the first choice: what an agent does before it reaches guest code is no
@@ -105,7 +119,11 @@ class InterleavingScheduler final: public runtime::IPollObserver, public runtime
     /// @param seed The PRNG's seed under ScheduleChoice::Seeded; ignored under Exhaustive.
     /// @param choice How it chooses.
     /// @param agents How many agents each run has; at least one (checked).
-    InterleavingScheduler(uint64_t seed, ScheduleChoice choice, uint32_t agents);
+    /// @param outsideWakes Whether anything outside a run may wake its agents.
+    InterleavingScheduler(uint64_t seed,
+                          ScheduleChoice choice,
+                          uint32_t agents,
+                          OutsideWakes outsideWakes = OutsideWakes::None);
 
     InterleavingScheduler(InterleavingScheduler const&) = delete;
     InterleavingScheduler(InterleavingScheduler&&) = delete;
@@ -219,10 +237,22 @@ class InterleavingScheduler final: public runtime::IPollObserver, public runtime
     void handOff(Handover cause, runtime::PollSite site);
     /// Records a handover and gives @p next the baton; under the lock.
     void giveBaton(Handover cause, runtime::PollSite site, uint32_t next);
+    /// Waits until every agent's program returned, at most @p timeout; while every agent left is parked
+    /// (OutsideWakes::Possible), in slices, each re-checking the parked waits on the wall clock; under the
+    /// lock.
+    /// @return Whether every agent's program returned.
+    [[nodiscard]] bool awaitEnd(std::unique_lock<std::mutex>& lock, std::chrono::milliseconds timeout);
+    /// Whether the run waits for an outside wake: every agent left is parked, and none holds the baton
+    /// (OutsideWakes::Possible); under the lock.
+    [[nodiscard]] bool idle() const;
+    /// Gives the baton to an agent whose wait is done, if one is, while idle(); under the lock.
+    void resumeIdle();
     /// Waits until @p agent holds the baton, or the run is ending; under the lock.
     void awaitBaton(std::unique_lock<std::mutex>& lock, uint32_t agent);
     /// Makes every parked agent whose wait is done runnable; under the lock.
     void wakeFinishedWaits();
+    /// The agents that may be given the baton, by index; under the lock.
+    [[nodiscard]] std::vector<uint32_t> runnableAgents() const;
     /// Picks one of @p options; under the lock.
     [[nodiscard]] uint32_t choose(uint32_t options);
     /// Ends the run early for @p error: interrupts every enlisted store and lets every agent run; under the
@@ -236,6 +266,7 @@ class InterleavingScheduler final: public runtime::IPollObserver, public runtime
     uint64_t _seed;
     ScheduleChoice _choice;
     uint32_t _agentCount;
+    OutsideWakes _outsideWakes;
     Waiter _waiter { *this };
     std::optional<runtime::testing::ManualClock> _clock { std::in_place }; ///< Reset by each run.
 

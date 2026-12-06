@@ -88,5 +88,5 @@ TEST_CASE("SpecThreads.allSeedsPass", "[threading][atomics]")
         }
     }
     // The litmus files (LB, MP, SB and their atomic forms), the nested ones, and the rest that start threads.
-    CHECK(ran >= 10);
+    CHECK(ran == 12);
 }

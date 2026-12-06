@@ -44,6 +44,10 @@ namespace
         return runtime::PollSiteTable[static_cast<std::size_t>(site)].schedulePoint
                == runtime::SchedulePoint::Yes;
     }
+
+    /// How long a run waiting for an outside wake (OutsideWakes::Possible) sleeps on the wall clock between
+    /// two checks of its parked waits: what an interrupt, which wakes nothing here, waits for at most.
+    constexpr auto IdleSlice = std::chrono::milliseconds { 1 };
 } // namespace
 
 std::string_view describe(SchedulerError error) noexcept
@@ -57,8 +61,15 @@ std::string_view describe(SchedulerError error) noexcept
     return "an unknown scheduler error";
 }
 
-InterleavingScheduler::InterleavingScheduler(uint64_t seed, ScheduleChoice choice, uint32_t agents):
-    _seed { seed }, _choice { choice }, _agentCount { agents }, _batons(agents)
+InterleavingScheduler::InterleavingScheduler(uint64_t seed,
+                                             ScheduleChoice choice,
+                                             uint32_t agents,
+                                             OutsideWakes outsideWakes):
+    _seed { seed },
+    _choice { choice },
+    _agentCount { agents },
+    _outsideWakes { outsideWakes },
+    _batons(agents)
 {
     require(agents > 0, "a scheduler serializes one agent at least");
 }
@@ -84,7 +95,7 @@ std::expected<std::vector<AgentObservation>, SchedulerError> InterleavingSchedul
         auto const lock = std::scoped_lock { _mutex };
         _slots.assign(_agentCount, Slot {});
         _observations.assign(_agentCount, AgentObservation {});
-        _current = 0;
+        _current = NoAgent;
         _failure.reset();
         _enlisted.clear();
         _trace.clear();
@@ -93,6 +104,7 @@ std::expected<std::vector<AgentObservation>, SchedulerError> InterleavingSchedul
         _clock.emplace();
         _programs = programs;
         ++_generation;
+        giveBaton(Handover::Start, runtime::PollSite::FunctionEntry, 0);
         for (auto& baton: _batons)
             baton.notify_all();
     }
@@ -103,11 +115,11 @@ std::expected<std::vector<AgentObservation>, SchedulerError> InterleavingSchedul
             _threads.emplace_back([this, agent] { serveAgent(agent); });
     {
         auto lock = std::unique_lock { _mutex };
-        if (!_ended.wait_for(lock, deadline, [this] { return allFinished(); }))
+        if (!awaitEnd(lock, deadline))
         {
             if (!_failure)
                 abortRun(SchedulerError::DeadlineExceeded);
-            if (!_ended.wait_for(lock, deadline, [this] { return allFinished(); }))
+            if (!awaitEnd(lock, deadline))
             {
                 std::cerr << std::format("InterleavingScheduler: an agent did not end within {} ms of its "
                                          "interrupt; aborting, as a running agent is never detached\n",
@@ -178,6 +190,10 @@ void InterleavingScheduler::park(runtime::WaitRecord& record,
         handOff(Handover::Park, runtime::PollSite::AtomicWait);
         awaitBaton(lock, agent);
     }
+    // Once the run ends early, every enlisted store was interrupted, so its wait is done: a store whose wait
+    // is not would park again at once, and again, spinning where no deadline ends it.
+    require(waitDone(record, until, interrupter, _clock->now()),
+            "a store parked in a run that ended early, but its interrupter was never enlisted (enlist())");
 }
 
 void InterleavingScheduler::unpark(runtime::WaitRecord const& record)
@@ -187,6 +203,9 @@ void InterleavingScheduler::unpark(runtime::WaitRecord const& record)
     for (auto& slot: _slots)
         if (slot.state == AgentState::Parked && slot.record == &record)
             slot = Slot { .state = AgentState::Runnable };
+    // A notify from outside the run, every agent of which is parked: the woken one runs at once.
+    if (idle())
+        resumeIdle();
 }
 
 void InterleavingScheduler::serveAgent(uint32_t agent)
@@ -238,14 +257,7 @@ void InterleavingScheduler::handOff(Handover cause, runtime::PollSite site)
         giveBaton(cause, site, static_cast<uint32_t>(starting - _slots.begin()));
         return;
     }
-    auto const runnable = [this] {
-        auto agents = std::vector<uint32_t> {};
-        for (auto const agent: std::views::iota(uint32_t { 0 }, _agentCount))
-            if (_slots[agent].state == AgentState::Runnable)
-                agents.push_back(agent);
-        return agents;
-    };
-    auto candidates = runnable();
+    auto candidates = runnableAgents();
     if (candidates.empty())
     {
         auto earliest = std::optional<runtime::MonotonicTime> {};
@@ -254,6 +266,14 @@ void InterleavingScheduler::handOff(Handover cause, runtime::PollSite site)
                 earliest = std::min(earliest.value_or(slot.until), slot.until);
         if (!earliest)
         {
+            giveBaton(cause, site, NoAgent);
+            _ended.notify_all();
+            return;
+        }
+        if (_outsideWakes == OutsideWakes::Possible)
+        {
+            // Nothing is a deadlock while something outside may still wake an agent, and virtual time must
+            // not outrun that: run() waits for a wake, on the wall clock (awaitEnd()).
             giveBaton(cause, site, NoAgent);
             _ended.notify_all();
             return;
@@ -267,7 +287,7 @@ void InterleavingScheduler::handOff(Handover cause, runtime::PollSite site)
         // Every agent left is parked: virtual time jumps to the earliest deadline, which times its wait out.
         _clock->advance(earliest->nanoseconds - _clock->now().nanoseconds);
         wakeFinishedWaits();
-        candidates = runnable();
+        candidates = runnableAgents();
     }
     giveBaton(cause, site, candidates[choose(static_cast<uint32_t>(candidates.size()))]);
 }
@@ -284,6 +304,47 @@ void InterleavingScheduler::giveBaton(Handover cause, runtime::PollSite site, ui
         _batons[next].notify_one();
 }
 
+bool InterleavingScheduler::awaitEnd(std::unique_lock<std::mutex>& lock, std::chrono::milliseconds timeout)
+{
+    auto const end = std::chrono::steady_clock::now() + timeout;
+    while (!allFinished())
+    {
+        if (!idle())
+        {
+            // Woken when the run ends, or when it becomes idle and must wait in slices instead.
+            if (_ended.wait_until(lock, end) == std::cv_status::timeout)
+                return allFinished();
+            continue;
+        }
+        auto const before = std::chrono::steady_clock::now();
+        if (before >= end)
+            return false;
+        _ended.wait_until(lock, std::min(end, before + IdleSlice));
+        if (!idle())
+            continue;
+        // Virtual time passes as the wall clock did, so a parked wait times out when it would unscheduled.
+        _clock->advance(static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - before)
+                .count()));
+        resumeIdle();
+    }
+    return true;
+}
+
+bool InterleavingScheduler::idle() const
+{
+    return _outsideWakes == OutsideWakes::Possible && !_failure && _current == NoAgent && !allFinished();
+}
+
+void InterleavingScheduler::resumeIdle()
+{
+    wakeFinishedWaits();
+    if (auto const candidates = runnableAgents(); !candidates.empty())
+        giveBaton(Handover::Wake,
+                  runtime::PollSite::AtomicWait,
+                  candidates[choose(static_cast<uint32_t>(candidates.size()))]);
+}
+
 void InterleavingScheduler::awaitBaton(std::unique_lock<std::mutex>& lock, uint32_t agent)
 {
     _batons[agent].wait(lock, [this, agent] { return _failure.has_value() || _current == agent; });
@@ -295,6 +356,15 @@ void InterleavingScheduler::wakeFinishedWaits()
     for (auto& slot: _slots)
         if (slot.state == AgentState::Parked && waitDone(*slot.record, slot.until, *slot.interrupter, now))
             slot = Slot { .state = AgentState::Runnable };
+}
+
+std::vector<uint32_t> InterleavingScheduler::runnableAgents() const
+{
+    auto agents = std::vector<uint32_t> {};
+    for (auto const agent: std::views::iota(uint32_t { 0 }, _agentCount))
+        if (_slots[agent].state == AgentState::Runnable)
+            agents.push_back(agent);
+    return agents;
 }
 
 uint32_t InterleavingScheduler::choose(uint32_t options)
