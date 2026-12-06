@@ -7,14 +7,14 @@
 #     file (under src/isoline/) | count | how its calls keep clear of a shared memory
 api/Store.hpp | 1 | MemoryBytes::view(): api::Store::memoryBytes() makes one only of an unshared memory (Store::unsharedAddress() refuses a shared one with MemoryAccessError::SharedMemory)
 api/Store.cpp | 2 | the API's views (memoryRange(), memoryView()): each takes its address from Store::unsharedAddress(), which refuses a shared memory with MemoryAccessError::SharedMemory; api::SharedMemory reaches a shared one's bytes
-interpreter/Operations.hpp | 5 | the interpreter's memory operations: bytesNowOf() reads bytes() only where MemoryInstance::shared() is null, a shared memory's accesses lower to LoadShared and StoreShared, memory.size loads a shared length seq_cst, and memory.fill, memory.copy and memory.init take the shared primitives' path whenever a memory is shared; the rest name an unshared memory, which lowering decides (LoadIndexed, StoreIndexed)
+interpreter/Operations.hpp | 6 | the interpreter's memory operations, through unsharedBytes(): bytesNowOf() reads it only where MemoryInstance::shared() is null, a shared memory's accesses lower to LoadShared and StoreShared, and memory.fill, memory.copy and memory.init take the shared primitives' path whenever a memory is shared; LoadIndexed and StoreIndexed name an unshared memory, which lowering decides
 compiler/Compiler.cpp | 1 | the code buffer being sealed, not a memory's bytes
 compiler/x86_64/EncodingSamples.cpp | 1 | an assembler buffer, not a memory's bytes
 execution/RuntimeStubs.cpp | 4 | the compiled engine's memory.fill/copy/init stubs: no module with a shared memory compiles until P21b (compiler::CompilerFeatureTable defers threads, and the api refuses a compiled engine whose features exceed compiledFeatures())
-interpreter/Interpreter.cpp | 1 | memory 0's cache at entry: read only where memory 0 is unshared (loadMemory0())
+interpreter/Interpreter.cpp | 1 | memory 0's cache at entry: unsharedBytes() read only where memory 0 is unshared (loadMemory0())
 reference/ReferenceInterpreter.cpp | 4 | the reference interpreter's unshared paths: bytesOf() reads bytes() only where MemoryInstance::shared() is null, and memory.fill, memory.copy and memory.init take the shared primitives' path whenever a memory is shared
 runtime/LinearMemory.hpp | 1 | keepsItsTail() reads an ILinearMemory, an unshared memory's storage
-runtime/Store.hpp | 4 | MemoryInstance's own: bytes() requires _memory (an unshared memory); sizeBytes() and chargedBytes() read it only where _shared is null
+runtime/Store.hpp | 6 | MemoryInstance's own: bytes() requires _memory (an unshared memory); unsharedBytes() leaves that to its callers, each listed here; sizeBytes() and chargedBytes() read it only where _shared is null
 runtime/Store.cpp | 4 | provides() and viewOf() read an ILinearMemory, an unshared memory's storage (a shared memory's view stays empty until P21b Task 15); addMemory() reads the ILinearMemory it just allocated; growMemory() takes a shared memory's path first
 runtime/HostFunction.cpp | 2 | callerMemory()'s definition, which returns nullopt for a shared memory before it reads bytes()
 runtime/HostFunction.hpp | 1 | callerMemory()'s declaration
