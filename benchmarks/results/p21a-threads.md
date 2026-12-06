@@ -32,6 +32,30 @@ WAMR's shared atomics take a lock (342 instructions an iteration on `atomic-coun
 an RMW on an unshared memory is not a specialised handler the way a plain store is, and D3's plain lowering
 saves only its last 6 instructions. Not tuned here (Task 14 Step 1's rule).
 
+## Single-agent rows after the inline atomics (blocking)
+
+Branch `p21/inline-atomics` (FIX-1's head plus the inline atomic accesses: one interpreter operation per atomic
+operation and width, InlineAtomicTable, for i32 addresses on an unshared memory 0 or a shared memory, its checks,
+mask and access inline). Measured as above, each Isoline dispatch by `isoline-threads-runner`'s participant
+argument (`interpreter.tailcall`, `interpreter.threaded`, `interpreter.switch`) under callgrind on core 6. WAMR and
+Wasmtime are the table above's: their binaries did not change, and instruction counts are deterministic.
+
+| Row | tail-call | threaded | switch | WAMR | tail-call / WAMR | threaded / WAMR | switch / WAMR | Wasmtime |
+|---|---|---|---|---|---|---|---|---|
+| `atomic-counter` | 1,003,319,275 | 873,336,769 | 963,292,736 | 3,423,430,207 | 0.293 | 0.255 | 0.281 | 85,629,835 |
+| `atomic-cas-loop` | 1,943,337,931 | 1,703,355,436 | 1,893,311,257 | 6,983,438,385 | 0.278 | 0.244 | 0.271 | 195,976,225 |
+| `atomic-load-acquire-loop` | 1,243,325,755 | 1,153,343,250 | 1,303,299,219 | 3,733,433,619 | 0.333 | 0.309 | 0.349 | 185,749,709 |
+| `shared-array-sum` | 1,483,800,212 | 1,504,751,329 | 1,620,168,677 | 2,639,300,785 | 0.562 | 0.570 | 0.614 | 163,915,159 |
+| `shared-memory-copy` | 76,943,836 | 77,421,355 | 77,737,450 | 669,408,044 | 0.115 | 0.116 | 0.116 | 662,456,382 |
+| `shared-memory-copy-backward` | 102,347,365 | 102,824,884 | 103,140,965 | 107,244,531 | 0.954 | 0.959 | 0.962 | 100,298,515 |
+| `unshared-atomics` | 843,382,667 | 753,400,066 | 853,356,126 | 1,723,429,298 | 0.489 | 0.437 | 0.495 | 85,600,579 |
+
+**Verdict:** met on all seven rows on every dispatch. `unshared-atomics` went from 1.563 / 1.493 / 1.586 to
+0.489 / 0.437 / 0.495 of WAMR (269 to 84 instructions an iteration on tail-call), and the shared atomic rows from
+about 0.75 to 0.24-0.35: no out-of-line call or kernel table remains on their path. The plain-access rows
+(`shared-array-sum`, the copies) are unchanged within 0.1 %, but for `shared-array-sum` under the threaded dispatch
+(1,452,262,513 to 1,504,751,329, +3.6 %, still 0.570), where the threaded loop's code moved.
+
 ## Multi-agent rows: wall clock
 
 Two passes (A/A) of `taskset -c 22-29 python3 -I scripts/benchmark.py threads --rows
@@ -58,6 +82,12 @@ tolerance. 20 kernels moved, every one of them down (from -1.0 % to -12.1 %: `sh
 `shootout-fib2` -11.7 %, `micro-call` -11.3 %, `host-to-guest-call` 1,559 -> 1,486). Which part of the drop is master's
 since the baseline was taken and which is P21's is not separated here; the row's claim is only that nothing
 went up.
+
+After the inline atomics (`p21/inline-atomics`), the same compare against the same baseline: tail-call, the same
+20 kernels moved, every one down, by the counts above to the instruction; switch and threaded
+(`--runners isoline-interpreter-switch,isoline-interpreter-threaded`), 51 kernels moved, every one down. The
+compare exits 1 where a kernel moved either way (the baseline is older than master); no kernel went up on any
+dispatch, so the inline atomics' cases in the switch and threaded loops cost the kernels without threads nothing.
 
 ## `Wait.interruptLatencyP99`
 
