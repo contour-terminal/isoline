@@ -162,8 +162,10 @@ TEST_CASE("SpillSlots.sixteenByteSlotsDoNotOverlap")
         auto const size = index % 2 == 0 ? SlotSize::Bytes16 : SlotSize::Bytes8;
         // A third live at once to the end, the rest a staircase: some slots are reused, others not.
         auto const end = index % 3 == 0 ? 2 * Count : (2 * index) + 3;
-        // Partners across sizes are none: a word never takes a v128's slot.
-        auto const partner = index > 0 ? index - 1 : isoline::compiler::registerallocation::NoSlotPartner;
+        // Partners across sizes are none: a word never takes a v128's slot. A partner of its own size,
+        // index - 2, is given by its index among all, and taken by its position among its size's.
+        auto const partner =
+            index > 2 ? index - 1 - ((index % 4) / 2) : isoline::compiler::registerallocation::NoSlotPartner;
         lifetimes.push_back(
             SlotLifetime { .start = 2 * index, .end = end, .partner = partner, .size = size });
     }
@@ -184,6 +186,18 @@ TEST_CASE("SpillSlots.sixteenByteSlotsDoNotOverlap")
         else
             eights = std::max(eights, offset + 8);
     }
+    // A staircase lifetime whose same-size partner is a staircase one too takes the partner's slot: the
+    // partner ended before it starts, and nothing of its size started between.
+    auto shared = 0U;
+    for (auto const index: std::views::iota(3U, Count))
+    {
+        auto const partner = lifetimes[index].partner;
+        if (lifetimes[partner].size != lifetimes[index].size || index % 3 == 0 || partner % 3 == 0)
+            continue;
+        CHECK(packing.offsets[index] == packing.offsets[partner]);
+        ++shared;
+    }
+    CHECK(shared > Count / 8);
     // Every 16-byte slot lies below every 8-byte one.
     for (auto const index: std::views::iota(0U, Count))
         if (lifetimes[index].size == SlotSize::Bytes8)

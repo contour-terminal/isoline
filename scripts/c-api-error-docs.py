@@ -32,6 +32,8 @@ DOCS = "docs/c-api.md"
 
 # /** What it means. */ ISOLINE_ERROR_NAME = 7,
 CODE = re.compile(r"/\*\*\s*(.*?)\s*\*/\s*(ISOLINE_ERROR_[A-Z0-9_]+)\s*=\s*(\d+)\s*,", re.S)
+# A wrapped comment's continuation line: its line break, indentation and leading asterisk.
+CONTINUATION = re.compile(r"\n\s*\*(?!/)")
 # { .code = ISOLINE_ERROR_NAME, .name = "...", .family = DetailFamily::Family }
 CODE_ROW = re.compile(r"\.code\s*=\s*(ISOLINE_ERROR_[A-Z0-9_]+)\s*,.*?\.family\s*=\s*DetailFamily::(\w+)", re.S)
 # std::to_array<Pinned<namespace::Family>>({ { 1, namespace::Family::Name }, ... })
@@ -43,8 +45,9 @@ def codes(text):
     """The codes of error.h, in value order: (name, value, meaning)."""
     enum = text[text.index("enum isoline_error_code_enum") :]
     enum = enum[: enum.index("};")]
-    # The meaning, without the detail it reports (the table's own column).
-    rows = [(name, int(value), " ".join(meaning.split(";")[0].split()).rstrip(".") + ".")
+    # The meaning, without the detail it reports (the table's own column), and without the leading asterisk
+    # of each continuation line of a comment that wraps.
+    rows = [(name, int(value), " ".join(CONTINUATION.sub(" ", meaning).split(";")[0].split()).rstrip(".") + ".")
             for meaning, name, value in CODE.findall(enum)]
     if not rows:
         raise SystemExit(f"c-api-error-docs: {ERROR_H} defines no code")
