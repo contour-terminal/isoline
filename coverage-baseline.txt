@@ -15,10 +15,6 @@
 # Requires (a section id where bytes are left, a defvaltype byte typeEntry() peeked), the tails after exhaustive switches were folded
 # into their last case, and what P11's refused gates keep out (🔧, 🧵②, 🪙) is the three exclusions below.
 #
-# src/isoline/api/Imports.cpp's branch entry was lowered from 90.00 to 89.28 when memory and table limits matching moved into
-# validate::limitsFitButSize() and validate::memoryTypeFitsButSize() (P21 Task 3): four covered branches left the file, and its
-# six uncovered ones are now a larger share of fewer (50 of 56). No branch lost its coverage.
-#
 # src/isoline/text/ModuleReader.cpp's branch entry was lowered from 99.04 to 99.03 when FieldReader::readMemory() took the
 # shared memory type reader (P21 Task 4, readMemoryType()): two covered branches left the file, and its five uncovered ones are now
 # a larger share of fewer (514 of 519). No branch lost its coverage.
@@ -883,27 +879,29 @@ exclude src/isoline/api/Engine.cpp prepare-out-of-memory std::bad_alloc while pr
 # - src/isoline/runtime/Instantiate.cpp, lines 100.00 to 97.71 (427 of 437) and branches 91.94 to 91.39 (138 of 151): an
 #   active data segment into a shared memory, copyToShared() and its side of initializeMemories()'s choice (marker
 #   shared-data-segment): no module with a shared memory validates until P21 Task 9 lifts validate::UnrunnableProposals.
-# - src/isoline/api/Store.cpp, branches from master's 95.23 to 94.83 (202 of 213): the failing side of defineMemory()'s
-#   new precondition (an unshared type, :478), which only Contract.Store.defineMemoryRefusesShared takes, ending its
-#   process before the profile is written. Every other untaken branch is one master's entry already accepts: the failing
-#   sides of the constructor's two Requires (:223, :226), of bindForwarder()'s (:929), of two preconditions (:411, :737)
-#   and an invariant (:721), and the out-of-range sides of entityTypeOf()'s and its sibling's switches (:762, :780).
-# - src/isoline/runtime/Store.cpp, branches from master's 82.50 to 82.08 (252 of 307), measured on the rebased branch:
+# - src/isoline/api/Store.cpp, branches from master's 95.23 to 95.19 (218 of 229, measured with P21 Task 14): the failing
+#   side of defineMemory()'s new precondition (an unshared type, :539), which only Contract.Store.defineMemoryRefusesShared
+#   takes, ending its process before the profile is written. Every other untaken branch is one master's entry already
+#   accepts: the failing sides of the constructor's two Requires (:236, :239), of bindForwarder()'s (:1042), of two
+#   preconditions (:472, :804) and an invariant (:788), and the out-of-range sides of entityTypeOf()'s and its sibling's
+#   switches (:829, :847).
+# - src/isoline/runtime/Store.cpp, branches from master's 82.35 to 82.08 (252 of 307), measured on the rebased branch,
+#   and to 82.01 (269 of 328) as P21 Task 14 measured the integrated branch, line numbers as of that run:
 #   P21's lines add the failing sides of its new Requires and preconditions (the unshared MemoryInstance constructor's
-#   unshared type, :193; grow()'s storage not null, :198; the shared constructor's memory not null, :243; the store's
-#   rounding mode and shared allocator given, :259; importSharedMemory()'s memory not null, :453), which end the
-#   process, and the null side of the shared MemoryInstance constructor's ternary over its memory (:239), which only a
+#   unshared type, :231; grow()'s storage not null, :236; the shared constructor's memory not null, :281; the store's
+#   rounding mode and shared allocator given, :299; importSharedMemory()'s memory not null, :512), which end the
+#   process, and the null side of the shared MemoryInstance constructor's ternary over its memory (:277), which only a
 #   null memory takes and which that constructor's Require then refuses. Every other untaken branch is on master's
 #   lines: the failing side of a Require, precondition or invariant, or one of three sides that are no contract check,
-#   the poll observer refusing mid-sweep (:562), a sweep meeting an unmarked slot already free (:665), and one of the two
-#   type checks a forwarder makes before it binds (:871). addSharedMemory()'s second clamp, which keeps the first
+#   the poll observer refusing mid-sweep (:619), a sweep meeting an unmarked slot already free (:722), and one of the two
+#   type checks a forwarder makes before it binds (:937). addSharedMemory()'s second clamp, which keeps the first
 #   clamp's note, is covered by Store.firstSharedMaximumClampIsKept.
 # runtime/SharedLinearMemory.cpp, SharedLinearMemory.hpp, SharedMemoryReservation.hpp and SharedMemoryReservationPosix.cpp
 # entered with Task 7; their uncovered lines are the bad-alloc and host-refusal markers below, their uncovered
 # branches the failing sides of their preconditions and of host refusals.
 # Lowered with P21 Task 8 (waiters), by hand, no line or branch losing its coverage:
 # - src/isoline/runtime/Store.cpp, branches 82.08 to 82.05 (256 of 312): the store's wait environment adds the failing
-#   side of checkedWaitEnvironment()'s precondition (:181), which the member-initializer list runs before the
+#   side of checkedWaitEnvironment()'s precondition (:209), which the member-initializer list runs before the
 #   Interrupter takes its wake, taken only by a null environment, which ends the process. Store::atomicWait()'s two
 #   policies are both taken (Wait.trapPolicyTraps and every other Wait case).
 # runtime/Waiting.cpp, Waiting.hpp, WaiterTable.cpp, WaiterTable.hpp, WaitingLinux.cpp, WaitingPosix.cpp and
@@ -1087,7 +1085,6 @@ exclude src/isoline/platform/ShadowStackStatusLinux.cpp proc-cpuinfo-read-interr
 exclude src/isoline/platform/ShadowStackStatusLinux.cpp shadow-stack-evidence-no-case the no-case side of a switch over every ShadowStackEvidence enumerator
 exclude src/isoline/compiler/machine/ShadowStackSamples.cpp shadow-stack-row-malformed a ShadowStackTable row whose encoding does not match its text: the row's static_asserts and ShadowStack.gcsRowMatchesTheOracle exclude it
 exclude src/isoline/platform/VirtualMemoryPosix.cpp posix-madvise-refused madvise(MADV_DONTNEED) refusing a range mprotect has just accepted: both take the same page-aligned range of one private anonymous mapping, and MADV_DONTNEED fails only for a range that is not mapped, locked or not aligned
-exclude src/isoline/reference/Atomics.cpp exhaustive-switch the fall-through after checkAtomicAddress()'s switch over every AtomicCheck, whose every case returns; -Wswitch makes a new check without a case a build error
 exclude src/isoline/runtime/AtomicExecution.cpp exhaustive-switch the fall-through after checkAtomicAddress()'s switch over every AtomicCheck, whose every case returns; -Wswitch makes a new check without a case a build error
 exclude src/isoline/reference/ReferenceInterpreter.cpp execute-default an opcode without a case or table row: Opcode.everyRowDecodes runs a module of every row of the opcode table, so an instruction without one aborts that test
 exclude src/isoline/reference/ReferenceInterpreter.cpp number-of numberOf a vector or reference kind: scalar loads have number kinds, and vector loads take accessVector
@@ -1114,26 +1111,26 @@ src/isoline/Features.hpp                                  100.00 100.00
 src/isoline/Version.hpp                                   100.00 -
 src/isoline/api/CallError.hpp                             100.00 -
 src/isoline/api/CompileConfigOf.cpp                       100.00 100.00
-src/isoline/api/Engine.cpp                                98.70 78.26
+src/isoline/api/Engine.cpp                                99.36 84.11
 src/isoline/api/Engine.hpp                                100.00 -
 src/isoline/api/EngineChoice.cpp                          100.00 89.65
 src/isoline/api/EngineIdentity.hpp                        100.00 -
 src/isoline/api/EngineUse.hpp                             100.00 100.00
-src/isoline/api/ExecutionEngines.cpp                      100.00 94.29
+src/isoline/api/ExecutionEngines.cpp                      100.00 95.58
 src/isoline/api/Extern.cpp                                100.00 66.66
 src/isoline/api/Extern.hpp                                100.00 -
 src/isoline/api/FaultHandlers.hpp                         100.00 -
 src/isoline/api/HostLayoutRowDefault.cpp                  100.00 -
 src/isoline/api/IdentityOf.cpp                            100.00 100.00
-src/isoline/api/Imports.cpp                               100.00 89.28
+src/isoline/api/Imports.cpp                               100.00 90.00
 src/isoline/api/Imports.hpp                               100.00 -
-src/isoline/api/Module.cpp                                100.00 91.42
+src/isoline/api/Module.cpp                                100.00 94.11
 src/isoline/api/InterruptWake.hpp                         100.00 -
 src/isoline/api/Module.hpp                                100.00 -
 src/isoline/api/RunnableHere.cpp                          100.00 100.00
 src/isoline/api/SharedMemory.cpp                          100.00 96.55
 src/isoline/api/SharedMemory.hpp                          100.00 -
-src/isoline/api/Store.cpp                                 100.00 94.83
+src/isoline/api/Store.cpp                                 100.00 95.19
 src/isoline/api/Store.hpp                                 100.00 100.00
 src/isoline/binary/AtomicAccess.hpp                       100.00 100.00
 src/isoline/binary/BodyUnits.hpp                          100.00 -
@@ -1143,8 +1140,8 @@ src/isoline/binary/ByteReader.cpp                         100.00 98.07
 src/isoline/binary/ByteWriter.hpp                         100.00 100.00
 src/isoline/binary/DecodeError.hpp                        100.00 91.66
 src/isoline/binary/DecodeLimits.hpp                       100.00 -
-src/isoline/binary/Decoder.cpp                            100.00 98.96
-src/isoline/binary/Encoder.cpp                            100.00 93.27
+src/isoline/binary/Decoder.cpp                            100.00 99.19
+src/isoline/binary/Encoder.cpp                            100.00 93.35
 src/isoline/binary/MemoryAccess.hpp                       100.00 85.71
 src/isoline/binary/Module.hpp                             100.00 75.92
 src/isoline/binary/NameSection.cpp                        100.00 90.32
@@ -1170,7 +1167,7 @@ src/isoline/c/detail/Object.hpp                           100.00 -
 src/isoline/c/detail/Vector.hpp                           100.00 98.27
 src/isoline/c/val.h                                       100.00 -
 src/isoline/cache/BuildIdentity.hpp                       100.00 -
-src/isoline/cache/Cache.cpp                               100.00 96.15
+src/isoline/cache/Cache.cpp                               100.00 98.07
 src/isoline/cache/Cache.hpp                               100.00 -
 src/isoline/cache/CacheKey.cpp                            100.00 100.00
 src/isoline/cache/CacheKey.hpp                            100.00 -
@@ -1178,10 +1175,10 @@ src/isoline/cache/CacheStorage.cpp                        100.00 91.66
 src/isoline/cache/CacheStorage.hpp                        100.00 -
 src/isoline/cache/DirectoryCacheStorage.cpp               100.00 95.83
 src/isoline/cache/Envelope.cpp                            100.00 96.03
-src/isoline/cache/Envelope.hpp                            100.00 -
+src/isoline/cache/Envelope.hpp                            100.00 50.00
 src/isoline/cache/IdentityEncoding.cpp                    100.00 100.00
 src/isoline/cache/InMemoryCacheStorage.cpp                100.00 100.00
-src/isoline/cache/KeyCustody.cpp                          100.00 90.21
+src/isoline/cache/KeyCustody.cpp                          100.00 91.11
 src/isoline/cache/KeyError.hpp                            100.00 -
 src/isoline/cache/MacKey.cpp                              100.00 75.00
 src/isoline/cache/detail/ContendedErrorsPosix.cpp         100.00 -
@@ -1204,12 +1201,12 @@ src/isoline/cli/HostPosix.cpp                             100.00 -
 src/isoline/cli/IsolineApp.cpp                            100.00 100.00
 src/isoline/cli/RunFailures.cpp                           98.93 90.00
 src/isoline/cli/RunVerb.cpp                               97.90 97.00
-src/isoline/cli/ToolCache.cpp                             100.00 97.05
+src/isoline/cli/ToolCache.cpp                             100.00 98.38
 src/isoline/cli/ToolCache.hpp                             100.00 100.00
 src/isoline/cli/ToolRuntime.cpp                           100.00 -
 src/isoline/cli/ToolRuntime.hpp                           100.00 -
 src/isoline/cli/UserDirectories.cpp                       100.00 92.85
-src/isoline/cli/UserDirectories.hpp                       100.00 88.46
+src/isoline/cli/UserDirectories.hpp                       100.00 92.10
 src/isoline/cli/UserDirectoryRowsPosix.cpp                100.00 -
 src/isoline/cli/ValueText.cpp                             97.54 92.50
 src/isoline/cli/VerbArguments.cpp                         100.00 100.00
@@ -1217,19 +1214,19 @@ src/isoline/cli/VerbArguments.hpp                         100.00 100.00
 src/isoline/cli/VerbSupport.cpp                           100.00 100.00
 src/isoline/cli/Verbs.cpp                                 96.61 100.00
 src/isoline/cli/Verbs.hpp                                 100.00 -
-src/isoline/cli/main.cpp                                  82.14 66.66
+src/isoline/cli/main.cpp                                  83.05 66.66
 src/isoline/compiler/CancellationPoll.hpp                 100.00 100.00
-src/isoline/compiler/CodeDump.cpp                         100.00 96.61
+src/isoline/compiler/CodeDump.cpp                         100.00 98.30
 src/isoline/compiler/CodeDump.hpp                         100.00 -
 src/isoline/compiler/CodeMap.cpp                          100.00 88.05
 src/isoline/compiler/CodeMap.hpp                          100.00 -
 src/isoline/compiler/CompilerFeatureTable.hpp             100.00 100.00
 src/isoline/compiler/CompileConfig.hpp                    100.00 85.71
-src/isoline/compiler/CompileError.cpp                     100.00 91.66
+src/isoline/compiler/CompileError.cpp                     100.00 92.85
 src/isoline/compiler/CompileError.hpp                     100.00 -
 src/isoline/compiler/CompileLimits.hpp                    100.00 -
 src/isoline/compiler/CompiledCode.hpp                     100.00 -
-src/isoline/compiler/Compiler.cpp                         99.38 85.71
+src/isoline/compiler/Compiler.cpp                         99.38 87.03
 src/isoline/compiler/Compiler.hpp                         100.00 -
 src/isoline/compiler/ContextLayout.hpp                    100.00 91.66
 src/isoline/compiler/CountingSort.hpp                     100.00 90.90
@@ -1240,7 +1237,7 @@ src/isoline/compiler/FunctionArena.cpp                    100.00 80.48
 src/isoline/compiler/FunctionArena.hpp                    100.00 -
 src/isoline/compiler/HostScratch.hpp                     100.00 -
 src/isoline/compiler/LiveInCharge.hpp                     100.00 -
-src/isoline/compiler/WindowsUnwind.cpp                    100.00 76.47
+src/isoline/compiler/WindowsUnwind.cpp                    100.00 81.56
 src/isoline/compiler/WindowsUnwind.hpp                    100.00 -
 src/isoline/compiler/arm64/BranchLayout.cpp               100.00 85.93
 src/isoline/compiler/arm64/Encoder.cpp                    99.58 92.77
@@ -1265,56 +1262,56 @@ src/isoline/compiler/arm64/Selector.cpp                   94.91 84.43
 src/isoline/compiler/arm64/Selector.hpp                   100.00 90.00
 src/isoline/compiler/arm64/Target.cpp                     100.00 84.78
 src/isoline/compiler/arm64/Target.hpp                     100.00 -
-src/isoline/compiler/arm64/Trampoline.cpp                 100.00 95.00
+src/isoline/compiler/arm64/Trampoline.cpp                 100.00 96.11
 src/isoline/compiler/intermediate/Dominators.cpp          100.00 89.82
 src/isoline/compiler/intermediate/Dominators.hpp          100.00 -
-src/isoline/compiler/intermediate/Function.cpp            100.00 82.01
+src/isoline/compiler/intermediate/Function.cpp            100.00 83.44
 src/isoline/compiler/intermediate/Function.hpp            100.00 85.71
-src/isoline/compiler/intermediate/Guards.hpp              98.94 98.14
+src/isoline/compiler/intermediate/Guards.hpp              99.11 98.33
 src/isoline/compiler/intermediate/Interruption.hpp        100.00 100.00
 src/isoline/compiler/intermediate/MemoryStretches.cpp     100.00 100.00
 src/isoline/compiler/intermediate/MemoryStretches.hpp     100.00 -
 src/isoline/compiler/intermediate/Operation.hpp           97.26 93.75
-src/isoline/compiler/intermediate/PolledGrowth.hpp        100.00 90.00
+src/isoline/compiler/intermediate/PolledGrowth.hpp        100.00 100.00
 src/isoline/compiler/intermediate/Printer.cpp             100.00 95.23
 src/isoline/compiler/intermediate/TruncationBounds.hpp    100.00 100.00
-src/isoline/compiler/intermediate/Verifier.cpp            99.76 96.28
+src/isoline/compiler/intermediate/Verifier.cpp            99.77 96.38
 src/isoline/compiler/intermediate/Verifier.hpp            100.00 100.00
 src/isoline/compiler/machine/CallingConvention.cpp        99.23 89.47
 src/isoline/compiler/machine/CallingConvention.hpp        100.00 -
 src/isoline/compiler/machine/CodeBuffer.cpp               100.00 78.22
 src/isoline/compiler/machine/CodeBuffer.hpp               100.00 80.95
 src/isoline/compiler/machine/ConstantDivision.hpp         97.56 90.00
-src/isoline/compiler/machine/FaultSiteLocation.hpp        100.00 -
+src/isoline/compiler/machine/FaultSiteLocation.hpp        100.00 100.00
 src/isoline/compiler/machine/FoldRules.hpp                100.00 100.00
-src/isoline/compiler/machine/FrameRule.hpp                100.00 97.05
+src/isoline/compiler/machine/FrameRule.hpp                100.00 97.22
 src/isoline/compiler/machine/HostBoundary.hpp             100.00 -
-src/isoline/compiler/machine/Linearize.cpp                99.55 92.74
+src/isoline/compiler/machine/Linearize.cpp                100.00 94.02
 src/isoline/compiler/machine/Linearize.hpp                100.00 -
-src/isoline/compiler/machine/Liveness.cpp                 100.00 96.34
+src/isoline/compiler/machine/Liveness.cpp                 100.00 96.42
 src/isoline/compiler/machine/Liveness.hpp                 100.00 -
-src/isoline/compiler/machine/MachineFunction.cpp          100.00 77.21
+src/isoline/compiler/machine/MachineFunction.cpp          100.00 78.31
 src/isoline/compiler/machine/MachineFunction.hpp          100.00 100.00
-src/isoline/compiler/machine/MachineVerifier.cpp          100.00 97.97
+src/isoline/compiler/machine/MachineVerifier.cpp          100.00 98.01
 src/isoline/compiler/machine/RegisterRoles.hpp            100.00 -
 src/isoline/compiler/machine/Registers.hpp                100.00 75.00
-src/isoline/compiler/machine/ShadowStack.hpp              100.00 -
+src/isoline/compiler/machine/ShadowStack.hpp              100.00 100.00
 src/isoline/compiler/machine/ShadowStackSamples.cpp       98.24 88.46
 src/isoline/compiler/machine/Target.hpp                   100.00 100.00
 src/isoline/compiler/machine/TargetDescription.hpp        100.00 100.00
 src/isoline/compiler/machine/TargetTable.cpp              100.00 93.33
-src/isoline/compiler/optimization/BoundsChecks.cpp        100.00 98.68
+src/isoline/compiler/optimization/BoundsChecks.cpp        100.00 100.00
 src/isoline/compiler/optimization/ConstantFolding.cpp     97.16 91.30
-src/isoline/compiler/optimization/ControlFlow.cpp         100.00 91.66
-src/isoline/compiler/optimization/DeadCode.cpp            99.04 97.82
+src/isoline/compiler/optimization/ControlFlow.cpp         100.00 91.81
+src/isoline/compiler/optimization/DeadCode.cpp            99.11 98.07
 src/isoline/compiler/optimization/FoldingTable.hpp        91.66 87.93
 src/isoline/compiler/optimization/PassTable.cpp           100.00 100.00
 src/isoline/compiler/optimization/PassTable.hpp           100.00 -
 src/isoline/compiler/optimization/Rewrite.cpp             100.00 90.67
 src/isoline/compiler/optimization/Rewrite.hpp             100.00 -
-src/isoline/compiler/optimization/StoreForwarding.cpp     100.00 97.36
+src/isoline/compiler/optimization/StoreForwarding.cpp     100.00 97.61
 src/isoline/compiler/optimization/TrivialParameters.cpp   100.00 100.00
-src/isoline/compiler/registerallocation/LinearScan.cpp    99.45 90.99
+src/isoline/compiler/registerallocation/LinearScan.cpp    99.54 93.25
 src/isoline/compiler/registerallocation/LinearScan.hpp    100.00 -
 src/isoline/compiler/registerallocation/ParallelMoves.cpp 100.00 82.89
 src/isoline/compiler/registerallocation/SpillSlots.cpp    100.00 100.00
@@ -1323,12 +1320,12 @@ src/isoline/compiler/translation/LoopAssignments.hpp      100.00 -
 src/isoline/compiler/translation/MemoryTranslation.cpp    100.00 100.00
 src/isoline/compiler/translation/MemoryTranslation.hpp    88.88 87.50
 src/isoline/compiler/translation/NumericRules.hpp         100.00 100.00
-src/isoline/compiler/translation/Translator.cpp           99.59 94.52
+src/isoline/compiler/translation/Translator.cpp           99.61 94.66
 src/isoline/compiler/translation/Translator.hpp           100.00 -
-src/isoline/compiler/x86_64/Disassembler.cpp              99.13 94.87
+src/isoline/compiler/x86_64/Disassembler.cpp              99.13 95.04
 src/isoline/compiler/x86_64/Disassembler.hpp              100.00 -
-src/isoline/compiler/x86_64/Encoder.cpp                   99.33 96.35
-src/isoline/compiler/x86_64/Encoder.hpp                   99.20 90.16
+src/isoline/compiler/x86_64/Encoder.cpp                   99.38 96.42
+src/isoline/compiler/x86_64/Encoder.hpp                   99.24 90.90
 src/isoline/compiler/x86_64/EncodingSamples.cpp           100.00 97.40
 src/isoline/compiler/x86_64/EncodingSamples.hpp           100.00 -
 src/isoline/compiler/x86_64/InstructionText.cpp           100.00 96.82
@@ -1337,49 +1334,49 @@ src/isoline/compiler/x86_64/Lowering.cpp                  99.55 90.90
 src/isoline/compiler/x86_64/Lowering.hpp                  100.00 100.00
 src/isoline/compiler/x86_64/Registers.hpp                 100.00 91.66
 src/isoline/compiler/x86_64/Selection.def                 100.00 -
-src/isoline/compiler/x86_64/Selector.cpp                  99.15 91.82
+src/isoline/compiler/x86_64/Selector.cpp                  99.15 91.86
 src/isoline/compiler/x86_64/Selector.hpp                  100.00 85.71
 src/isoline/compiler/x86_64/SlotCopies.hpp                100.00 93.05
-src/isoline/compiler/x86_64/Target.cpp                    100.00 89.53
+src/isoline/compiler/x86_64/Target.cpp                    100.00 91.89
 src/isoline/compiler/x86_64/Target.hpp                    100.00 -
-src/isoline/compiler/x86_64/Trampoline.cpp                100.00 90.14
+src/isoline/compiler/x86_64/Trampoline.cpp                100.00 90.90
 src/isoline/component/Features.hpp                        100.00 100.00
 src/isoline/component/Limits.hpp                          100.00 -
 src/isoline/component/api/CallError.hpp                   100.00 -
-src/isoline/component/api/Component.cpp                   100.00 98.41
+src/isoline/component/api/Component.cpp                   100.00 98.50
 src/isoline/component/api/Component.hpp                   100.00 -
-src/isoline/component/api/ComponentStore.cpp              98.55 88.84
-src/isoline/component/api/ComponentStore.hpp              100.00 85.71
-src/isoline/component/api/Linker.cpp                      96.75 90.87
+src/isoline/component/api/ComponentStore.cpp              98.77 88.92
+src/isoline/component/api/ComponentStore.hpp              100.00 90.90
+src/isoline/component/api/Linker.cpp                      96.77 92.24
 src/isoline/component/api/Linker.hpp                      100.00 -
-src/isoline/component/api/Typed.hpp                       96.47 73.12
-src/isoline/component/api/TypedAbi.hpp                    95.29 75.00
+src/isoline/component/api/Typed.hpp                       96.64 74.33
+src/isoline/component/api/TypedAbi.hpp                    98.47 80.73
 src/isoline/component/binary/Component.hpp                100.00 100.00
 src/isoline/component/binary/Decoder.cpp                  99.74 97.86
 src/isoline/component/binary/Decoder.hpp                  100.00 83.33
 src/isoline/component/binary/Encoder.cpp                  100.00 85.76
 src/isoline/component/binary/Encoder.hpp                  100.00 -
 src/isoline/component/canonical/GuestMemory.cpp           100.00 80.00
-src/isoline/component/canonical/GuestMemory.hpp           100.00 -
+src/isoline/component/canonical/GuestMemory.hpp           100.00 88.46
 src/isoline/component/canonical/Layout.cpp                99.57 89.56
 src/isoline/component/canonical/Layout.hpp                100.00 -
-src/isoline/component/canonical/LiftLower.cpp             98.31 84.60
-src/isoline/component/canonical/LiftLower.hpp             100.00 -
+src/isoline/component/canonical/LiftLower.cpp             98.38 84.86
+src/isoline/component/canonical/LiftLower.hpp             100.00 85.71
 src/isoline/component/canonical/LiftSteps.hpp             100.00 -
-src/isoline/component/canonical/Strings.cpp               99.44 91.50
+src/isoline/component/canonical/Strings.cpp               99.74 91.50
 src/isoline/component/canonical/Trap.cpp                  100.00 90.90
 src/isoline/component/canonical/Trap.hpp                  100.00 71.42
-src/isoline/component/canonical/Unicode.hpp               99.06 95.23
-src/isoline/component/canonical/Values.cpp                99.53 90.72
-src/isoline/component/canonical/Values.hpp                100.00 80.39
+src/isoline/component/canonical/Unicode.hpp               99.18 95.23
+src/isoline/component/canonical/Values.cpp                99.55 90.92
+src/isoline/component/canonical/Values.hpp                100.00 80.64
 src/isoline/component/runtime/Builtins.cpp                100.00 83.33
 src/isoline/component/runtime/Builtins.hpp                100.00 -
-src/isoline/component/runtime/Calls.cpp                   96.01 88.15
-src/isoline/component/runtime/Calls.hpp                   96.49 74.35
+src/isoline/component/runtime/Calls.cpp                   96.45 89.44
+src/isoline/component/runtime/Calls.hpp                   96.83 77.58
 src/isoline/component/runtime/ComponentPlan.cpp           98.75 84.28
 src/isoline/component/runtime/ComponentPlan.hpp           100.00 -
-src/isoline/component/runtime/ComponentStore.cpp          96.47 83.28
-src/isoline/component/runtime/ComponentStore.hpp          100.00 -
+src/isoline/component/runtime/ComponentStore.cpp          96.53 83.38
+src/isoline/component/runtime/ComponentStore.hpp          100.00 66.66
 src/isoline/component/runtime/Forwarding.cpp              99.35 90.37
 src/isoline/component/runtime/Forwarding.hpp              100.00 -
 src/isoline/component/runtime/HandleTable.cpp             95.83 86.66
@@ -1392,7 +1389,7 @@ src/isoline/component/text/ComponentWriter.cpp            99.80 96.19
 src/isoline/component/text/ComponentWriter.hpp            100.00 -
 src/isoline/component/text/Forms.cpp                      100.00 100.00
 src/isoline/component/text/Forms.hpp                      100.00 100.00
-src/isoline/component/types/TypeArena.cpp                 100.00 92.41
+src/isoline/component/types/TypeArena.cpp                 100.00 92.62
 src/isoline/component/types/TypeArena.hpp                 100.00 100.00
 src/isoline/component/validate/CoreTypes.cpp              100.00 96.66
 src/isoline/component/validate/CoreTypes.hpp              98.14 96.87
@@ -1400,57 +1397,57 @@ src/isoline/component/validate/Names.cpp                  100.00 96.62
 src/isoline/component/validate/Names.hpp                  100.00 -
 src/isoline/component/validate/Subtyping.cpp              99.55 95.31
 src/isoline/component/validate/Subtyping.hpp              100.00 100.00
-src/isoline/component/validate/Validator.cpp              98.23 90.87
+src/isoline/component/validate/Validator.cpp              98.23 90.94
 src/isoline/component/validate/Validator.hpp              100.00 -
 src/isoline/execution/AlternateSignalStack.cpp            100.00 80.95
 src/isoline/execution/AlternateSignalStack.hpp            100.00 -
 src/isoline/execution/CodeMemory.hpp                      100.00 -
 src/isoline/execution/CodeRegistry.cpp                    100.00 86.66
 src/isoline/execution/CodeRegistry.hpp                    100.00 50.00
-src/isoline/execution/CompiledExecutor.cpp                99.50 79.61
+src/isoline/execution/CompiledExecutor.cpp                99.55 80.00
 src/isoline/execution/CompiledExecutor.hpp                100.00 -
 src/isoline/execution/CompiledModuleCode.cpp              100.00 67.94
 src/isoline/execution/CompiledModuleCode.hpp              100.00 -
 src/isoline/execution/CpuFeatureProbe.hpp                 100.00 100.00
 src/isoline/execution/CpuFeatureProbeX86_64.cpp           100.00 -
 src/isoline/execution/CpuidGnu.cpp                        100.00 -
-src/isoline/execution/FaultClassification.cpp             98.55 94.73
+src/isoline/execution/FaultClassification.cpp             98.63 95.65
 src/isoline/execution/FaultClassification.hpp             100.00 -
 src/isoline/execution/FaultHandler.cpp                    91.22 85.00
 src/isoline/execution/FaultHandler.hpp                    100.00 -
 src/isoline/execution/HardwareCapabilitiesNone.cpp        100.00 -
-src/isoline/execution/HostPageSizeProbePosix.cpp          100.00 -
+src/isoline/execution/HostPageSizeProbePosix.cpp          100.00 66.66
 src/isoline/execution/InlineCells.hpp                     100.00 100.00
 src/isoline/execution/PageSizeProbe.hpp                   100.00 -
-src/isoline/execution/PlatformCodeMemory.cpp              98.31 87.61
-src/isoline/execution/PlatformCodeMemory.hpp              100.00 90.00
-src/isoline/execution/Profiler.cpp                        99.16 93.33
+src/isoline/execution/PlatformCodeMemory.cpp              98.38 87.71
+src/isoline/execution/PlatformCodeMemory.hpp              100.00 91.66
+src/isoline/execution/Profiler.cpp                        99.21 93.93
 src/isoline/execution/Profiler.hpp                        100.00 -
-src/isoline/execution/ProfilerFiles.cpp                   100.00 92.59
+src/isoline/execution/ProfilerFiles.cpp                   100.00 94.28
 src/isoline/execution/ProfilerFiles.hpp                   100.00 -
 src/isoline/execution/ProfilerSinkLinux.cpp               100.00 92.85
-src/isoline/execution/RuntimeStubs.cpp                    99.22 88.88
+src/isoline/execution/RuntimeStubs.cpp                    99.30 90.90
 src/isoline/execution/RuntimeStubs.hpp                    100.00 -
 src/isoline/execution/StackAddressGnu.cpp                 100.00 -
 src/isoline/execution/StackBounds.cpp                     100.00 95.45
-src/isoline/execution/StackBounds.hpp                     100.00 83.33
+src/isoline/execution/StackBounds.hpp                     100.00 100.00
 src/isoline/execution/StackBoundsKeyPosix.cpp             83.33 50.00
 src/isoline/execution/StackBoundsPosix.cpp                85.71 50.00
 src/isoline/execution/SysctlNone.cpp                      100.00 -
 src/isoline/interpreter/Bounds.hpp                        100.00 100.00
-src/isoline/interpreter/Code.cpp                          100.00 73.80
+src/isoline/interpreter/Code.cpp                          100.00 74.68
 src/isoline/interpreter/Code.hpp                          100.00 -
 src/isoline/interpreter/Context.hpp                       100.00 100.00
 src/isoline/interpreter/Dispatch.cpp                      100.00 100.00
-src/isoline/interpreter/Interpreter.cpp                   99.87 92.05
+src/isoline/interpreter/Interpreter.cpp                   99.87 92.17
 src/isoline/interpreter/Listing.cpp                       97.14 95.12
 src/isoline/interpreter/LittleEndian.hpp                  100.00 -
-src/isoline/interpreter/Lowering.cpp                      99.58 92.56
-src/isoline/interpreter/Lowering.hpp                      100.00 -
+src/isoline/interpreter/Lowering.cpp                      99.62 92.75
+src/isoline/interpreter/Lowering.hpp                      100.00 100.00
 src/isoline/interpreter/LoweringAllocator.hpp             100.00 -
 src/isoline/interpreter/LoweringTable.hpp                 100.00 100.00
 src/isoline/interpreter/Operations.def                    100.00 -
-src/isoline/interpreter/Operations.hpp                    100.00 89.28
+src/isoline/interpreter/Operations.hpp                    100.00 92.68
 src/isoline/interpreter/PlacedOperation.hpp               100.00 -
 src/isoline/interpreter/SlotCodec.cpp                     100.00 66.66
 src/isoline/interpreter/SlotCodec.hpp                     100.00 93.75
@@ -1474,10 +1471,10 @@ src/isoline/numerics/SimdKernels.hpp                      100.00 -
 src/isoline/numerics/SimdLanes.hpp                        100.00 86.95
 src/isoline/object/Payload.cpp                            100.00 97.14
 src/isoline/object/RegisterFiles.hpp                      100.00 -
-src/isoline/object/Sections.hpp                           98.63 88.88
-src/isoline/object/Structure.cpp                          99.41 96.03
+src/isoline/object/Sections.hpp                           98.65 88.88
+src/isoline/object/Structure.cpp                          99.52 96.42
 src/isoline/platform/AlternateStack.hpp                   100.00 -
-src/isoline/platform/AlternateStackPosix.cpp              95.65 71.42
+src/isoline/platform/AlternateStackPosix.cpp              95.74 71.42
 src/isoline/platform/AuxiliaryVector.hpp                  100.00 -
 src/isoline/platform/AuxiliaryVectorLinux.cpp             100.00 -
 src/isoline/platform/ChainAction.hpp                      100.00 -
@@ -1498,43 +1495,42 @@ src/isoline/platform/InstructionCache.hpp                 100.00 80.00
 src/isoline/platform/InstructionCacheCoherent.cpp         100.00 -
 src/isoline/platform/JitMemory.cpp                        100.00 66.66
 src/isoline/platform/JitMemory.hpp                        100.00 83.33
-src/isoline/platform/JitMemoryNone.cpp                    8.33 -
+src/isoline/platform/JitMemoryNone.cpp                    26.66 -
 src/isoline/platform/Membarrier.hpp                       100.00 -
 src/isoline/platform/MembarrierLinux.cpp                  92.85 50.00
 src/isoline/platform/NativeFaultContext.hpp               100.00 50.00
 src/isoline/platform/PlatformTable.hpp                    100.00 66.66
-src/isoline/platform/ShadowStackStatus.cpp                100.00 84.37
+src/isoline/platform/ShadowStackStatus.cpp                100.00 87.77
 src/isoline/platform/ShadowStackStatus.hpp                100.00 100.00
 src/isoline/platform/ShadowStackStatusLinux.cpp           97.05 71.01
-src/isoline/platform/UnwindRegistration.hpp               100.00 -
+src/isoline/platform/UnwindRegistration.hpp               100.00 93.75
 src/isoline/platform/UnwindRegistrationNone.cpp           100.00 -
 src/isoline/platform/VirtualMemory.cpp                    100.00 66.66
 src/isoline/platform/VirtualMemory.hpp                    100.00 90.47
 src/isoline/platform/VirtualMemoryPosix.cpp               99.07 77.77
-src/isoline/reference/Atomics.cpp                         98.87 95.45
 src/isoline/reference/Numerics.cpp                        100.00 75.00
-src/isoline/reference/ReferenceInterpreter.cpp            98.88 94.61
+src/isoline/reference/ReferenceInterpreter.cpp            98.88 94.82
 src/isoline/reference/ReferenceInterpreter.hpp            100.00 -
 src/isoline/reference/Simd.cpp                            100.00 72.72
 src/isoline/runtime/Abrupt.hpp                            100.00 -
 src/isoline/runtime/AtomicAccess.cpp                      100.00 -
 src/isoline/runtime/AtomicAccess.hpp                      100.00 100.00
-src/isoline/runtime/AtomicExecution.cpp                   98.87 97.72
+src/isoline/runtime/AtomicExecution.cpp                   98.98 97.82
 src/isoline/runtime/AtomicTrapOrder.hpp                   100.00 100.00
 src/isoline/runtime/ConstantExpression.cpp                94.73 81.35
 src/isoline/runtime/CountingArena.cpp                     100.00 88.88
 src/isoline/runtime/CountingArena.hpp                     100.00 -
 src/isoline/runtime/FloatControlX86_64.cpp                100.00 -
 src/isoline/runtime/FloatEnvironment.cpp                  100.00 100.00
-src/isoline/runtime/FloatEnvironment.hpp                  100.00 -
+src/isoline/runtime/FloatEnvironment.hpp                  100.00 50.00
 src/isoline/runtime/Forwarders.cpp                        100.00 84.84
 src/isoline/runtime/Forwarders.hpp                        100.00 -
-src/isoline/runtime/HostCall.cpp                          100.00 80.00
+src/isoline/runtime/HostCall.cpp                          100.00 82.35
 src/isoline/runtime/HostFunction.cpp                      100.00 100.00
 src/isoline/runtime/HostFunction.hpp                      100.00 -
-src/isoline/runtime/Instantiate.cpp                       100.00 92.05
+src/isoline/runtime/Instantiate.cpp                       100.00 92.25
 src/isoline/runtime/Instantiate.hpp                       100.00 -
-src/isoline/runtime/Interrupt.hpp                         93.75 90.00
+src/isoline/runtime/Interrupt.hpp                         95.65 91.66
 src/isoline/runtime/Limits.hpp                            100.00 -
 src/isoline/runtime/LinearMemory.cpp                      91.66 100.00
 src/isoline/runtime/LinearMemory.hpp                      100.00 100.00
@@ -1544,39 +1540,39 @@ src/isoline/runtime/MemoryLayoutTable.cpp                 100.00 72.72
 src/isoline/runtime/MemoryLayoutTable.hpp                 100.00 100.00
 src/isoline/runtime/ModuleCode.hpp                        100.00 -
 src/isoline/runtime/PollGate.cpp                          100.00 80.00
-src/isoline/runtime/PollGate.hpp                          100.00 81.25
+src/isoline/runtime/PollGate.hpp                          100.00 82.75
 src/isoline/runtime/RawValue.hpp                          100.00 -
 src/isoline/runtime/ReservedMemoryAllocator.cpp           96.34 92.30
-src/isoline/runtime/Segment.hpp                           97.72 96.42
+src/isoline/runtime/Segment.hpp                           98.97 100.00
 src/isoline/runtime/SharedBulk.cpp                        100.00 50.00
 src/isoline/runtime/SharedBulk.hpp                        100.00 100.00
-src/isoline/runtime/SharedLinearMemory.cpp                97.87 78.00
+src/isoline/runtime/SharedLinearMemory.cpp                97.89 78.00
 src/isoline/runtime/SharedLinearMemory.hpp                100.00 100.00
 src/isoline/runtime/SharedMemoryReservation.hpp           100.00 -
 src/isoline/runtime/SharedMemoryReservationPosix.cpp      90.19 80.00
 src/isoline/runtime/StableVector.hpp                      100.00 100.00
-src/isoline/runtime/Store.cpp                             99.68 82.05
-src/isoline/runtime/Store.hpp                             100.00 77.14
+src/isoline/runtime/Store.cpp                             99.77 82.01
+src/isoline/runtime/Store.hpp                             100.00 78.43
 src/isoline/runtime/Trap.hpp                              100.00 75.00
-src/isoline/runtime/Value.hpp                             100.00 94.44
+src/isoline/runtime/Value.hpp                             100.00 97.05
 src/isoline/runtime/ValueCheck.cpp                        100.00 100.00
 src/isoline/runtime/ValueWords.cpp                        100.00 90.90
-src/isoline/runtime/ValueWords.hpp                        100.00 95.45
+src/isoline/runtime/ValueWords.hpp                        100.00 100.00
 src/isoline/runtime/WaiterTable.cpp                       100.00 91.89
 src/isoline/runtime/WaiterTable.hpp                       100.00 -
 src/isoline/runtime/Waiting.cpp                           99.00 92.00
 src/isoline/runtime/Waiting.hpp                           100.00 100.00
 src/isoline/runtime/WaitingLinux.cpp                      88.67 75.00
-src/isoline/runtime/WaitingPosix.cpp                      85.24 68.18
+src/isoline/runtime/WaitingPosix.cpp                      85.71 68.18
 src/isoline/text/Annotations.cpp                          100.00 98.44
 src/isoline/text/Annotations.hpp                          100.00 -
 src/isoline/text/Digits.hpp                               100.00 100.00
-src/isoline/text/FieldReader.cpp                          100.00 97.89
+src/isoline/text/FieldReader.cpp                          100.00 97.91
 src/isoline/text/FieldReader.hpp                          100.00 100.00
 src/isoline/text/FloatLiteral.cpp                         100.00 98.48
 src/isoline/text/FunctionTypes.cpp                        100.00 100.00
 src/isoline/text/FunctionTypes.hpp                        100.00 -
-src/isoline/text/InstructionReader.cpp                    100.00 96.17
+src/isoline/text/InstructionReader.cpp                    100.00 96.19
 src/isoline/text/InstructionReader.hpp                    100.00 -
 src/isoline/text/Instructions.cpp                         100.00 100.00
 src/isoline/text/Instructions.hpp                         100.00 -
@@ -1587,18 +1583,18 @@ src/isoline/text/Lexer.hpp                                100.00 -
 src/isoline/text/LiteralError.hpp                         100.00 -
 src/isoline/text/ModuleReader.cpp                         100.00 99.03
 src/isoline/text/ModuleReader.hpp                         100.00 -
-src/isoline/text/ModuleWriter.cpp                         98.70 94.51
+src/isoline/text/ModuleWriter.cpp                         98.71 94.55
 src/isoline/text/ModuleWriter.hpp                         100.00 -
 src/isoline/text/SExpression.cpp                          100.00 97.36
 src/isoline/text/SExpression.hpp                          100.00 100.00
 src/isoline/text/TextError.hpp                            100.00 95.45
 src/isoline/text/TopLevel.cpp                             100.00 100.00
 src/isoline/validate/Subtyping.cpp                        100.00 57.14
-src/isoline/validate/Subtyping.hpp                        100.00 97.29
-src/isoline/validate/TypeMatching.cpp                     100.00 89.65
+src/isoline/validate/Subtyping.hpp                        100.00 98.03
+src/isoline/validate/TypeMatching.cpp                     100.00 90.32
 src/isoline/validate/TypeMatching.hpp                     100.00 100.00
 src/isoline/validate/ValidatedModule.cpp                  100.00 76.92
 src/isoline/validate/ValidatedModule.hpp                  100.00 66.66
-src/isoline/validate/ValidationError.hpp                  100.00 96.87
-src/isoline/validate/Validator.cpp                        99.81 97.98
+src/isoline/validate/ValidationError.hpp                  100.00 97.05
+src/isoline/validate/Validator.cpp                        99.82 98.12
 src/isoline/validate/Validator.hpp                        100.00 -
