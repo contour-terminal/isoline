@@ -7,7 +7,7 @@ the module generator works inside.
 **The rule for local campaigns: no fuzzing on the owner's machines between 22:00 and 08:00.** A smoke run of a
 minute is fine at any hour; a campaign is not. Run campaigns niced (`nice -n 19`), and one at a time.
 
-## The seven tools
+## The eight tools
 
 Every tool prints its own usage with `-h` or `--help`, and exits with status 2 on an option it does not know.
 
@@ -18,6 +18,7 @@ Every tool prints its own usage with `-h` or `--help`, and exits with status 2 o
 | `isoline_text_fuzzer` | A fuzz target: compiles the text format, then lowers what compiles |
 | `isoline_compile_fuzzer` | A fuzz target: compiles a generated or raw module for x86-64, running nothing |
 | `isoline_disassembler_fuzzer` | A fuzz target: disassembles x86-64 machine code and dumps it as assembly |
+| `isoline_threads_fuzzer` | A fuzz target: runs a generated program of several agents sharing one memory on every engine |
 | `isoline-fuzz-seeds` | Writes the load and text targets' generated seeds |
 | `isoline-fuzz-module` | Turns a differential input into the module it generates: a regression |
 
@@ -91,6 +92,29 @@ each file you name, and every file of each directory you name, and exits with 1 
 how a finding replays in an ordinary build (`out/clang-asan/tests/fuzz/isoline_load_fuzzer crash-…`), and how
 the unit run replays the committed inputs (`<target>.replay`).
 
+**`isoline_threads_fuzzer`.** It splits each input as the differential target does: an 8-byte seed, then
+entropy. From the entropy, `generateThreadsModule()` (`tests/fuzz/ThreadsGenerator.hpp`) builds a program of
+one to four agents, each a store of its own that instantiates the same module and calls its `agent` export
+with its index; the stores share one memory of one to four pages. The bodies race on it with plain accesses,
+atomics (mostly aligned), `wait` and `notify`, and grows interleaved with accesses to the pages they add. Each
+agent returns a digest of each kind of value it saw (`AgentResult`). The program runs on the reference
+interpreter and on the interpreter under each dispatch, in each of three lanes (`ThreadsLanes`):
+
+- `t1` serializes the agents under the interleaving scheduler of the seed, whose clock is virtual, and
+  compares everything exactly: each agent's trap and digests, its steps, the memory's pages and bytes. Its
+  programs come in three shapes (the seed's high half picks): unrestricted, weighted to growing the memory
+  while an agent is parked, and race-free.
+- `t2` runs race-free programs on real threads, production code with no observer, and compares only what no
+  schedule changes: the traps, the plain values, the memory. A race-free program keeps each agent's plain
+  accesses in its own region, makes only commutative read-modify-writes on cells of one operation each, waits
+  only in barriers whose timeout is infinite, and drops every schedule-dependent value. Where
+  `ISOLINE_WASMTIME_THREADS_RUNNER` names Wasmtime's runner process (built in Release configurations only), it
+  compares Wasmtime too.
+- `t2s` runs one agent with the unrestricted generator on production code, and compares everything exactly;
+  where `ISOLINE_WASMTIME` names Wasmtime, its results and traps too.
+
+`ISOLINE_FUZZ_LANE=t1`, `t2` or `t2s` runs that one lane; unset, every lane runs.
+
 ## Seeds and committed inputs
 
 A run starts from directories of inputs. libFuzzer adds what it finds to the first one, its corpus, and only
@@ -107,7 +131,7 @@ reads the others.
   out/clang-fuzz-asan/tests/fuzz/isoline-fuzz-seeds text out/fuzz/seeds/text 262144
   ```
 
-  The differential target needs no seeds: any bytes generate a module.
+  The differential and threads targets need no seeds: any bytes generate a module.
 - `isoline-fuzz-module <input> <directory>` writes the module a differential input generates, as
   `<directory>/<seed>.wasm`. That is the form of `tests/differential/regressions/`, which
   `isoline-differential-replay <module> <seed>` replays and `CorpusReplay.everyRegressionAgrees` keeps
@@ -136,6 +160,13 @@ $B/isoline_text_fuzzer -max_total_time=60 -max_len=262144 -timeout=10 -print_fin
     out/fuzz/text tests/fuzz/regressions/text out/fuzz/seeds/text
 ```
 
+Each threads lane has a smoke CTest in a `clang-fuzz-asan` (or `clang-fuzz`) tree, label `fuzz-smoke`, which no
+test preset selects; `ISOLINE_FUZZ_SMOKE_SECONDS` (60 by default) is each run's length:
+
+```sh
+ctest --test-dir out/clang-fuzz-asan -L fuzz-smoke --output-on-failure
+```
+
 Ctrl+C (SIGINT) or SIGTERM stops a run at any time with exit status 72, and with libFuzzer's final statistics
 when `-print_final_stats=1` is given. The stop waits for the input that runs to end, which is at most
 `-timeout` seconds: give `-timeout` always, as libFuzzer's default is 1200 s. A second Ctrl+C stops the run at
@@ -151,6 +182,7 @@ finding. They are the project's policy:
 | Lane | Budget |
 |---|---|
 | Differential, each active lane (today: `deterministic`) | ≥ 8 CPU-hours, of which ≥ 2 under `clang-fuzz-asan` |
+| Threads, each lane (`t1`, `t2`, `t2s`) | P21a's campaign: ≥ 100 CPU-hours each for `t1` and for `t2`/`t2s` against Wasmtime, plus 25 of `t2` under `clang-tsan` |
 | Load | 1 CPU-hour |
 | Text | none beyond CI's smoke run |
 
@@ -418,11 +450,11 @@ Every finding becomes a committed input and a unit test in the task that owns th
 
 The `linux-clang-fuzz-smoke` job (`.github/workflows/build.yml`) builds `clang-fuzz-asan` on every push. It
 writes the generated seeds, adds the spec suite's binaries to the load seeds, and runs each target and active
-lane for five minutes side by side. The runs start from the committed inputs, the seeds and, for the text
+lane (the threads target once per lane) for five minutes side by side. The runs start from the committed inputs, the seeds and, for the text
 target, `tests/differential/edges`. A finding fails the job, and its files and logs are uploaded as the
 `fuzz-findings` artifact: download it, and triage as above. The job's run table holds each target's
-`-max_len` (8192 for the differential target, 262144 for load and text), the same values as each target's
+`-max_len` (8192 for the differential target, 4096 for threads, 262144 for load and text), the same values as each target's
 `-h`.
 
 The unit run of every other build replays the committed inputs through each target's replay main, and
-`isoline_fuzz_tools_test` runs the seven tools with `-h`, an unknown option and Ctrl+C.
+`isoline_fuzz_tools_test` runs the eight tools with `-h`, an unknown option and Ctrl+C.

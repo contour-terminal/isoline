@@ -55,6 +55,32 @@ class DirectoryModuleFiles final: public IModuleFiles
     uint64_t _writes = 0; ///< The files written so far, which names each one's staging file.
 };
 
+/// One module file, overwritten by every write and removed with the object: a long run (a fuzzing campaign)
+/// leaves no file behind, or one where its process was killed, where DirectoryModuleFiles keeps one per
+/// distinct module. A path it returns holds its module until the next write, so it serves one caller at a
+/// time; each fuzzing worker is a process of its own, with an instance of its own.
+class ReusedModuleFile final: public IModuleFiles
+{
+  public:
+    /// A file in @p directory, which is created when it does not exist, named apart from every other
+    /// instance's.
+    /// @param directory The directory.
+    explicit ReusedModuleFile(std::filesystem::path directory);
+    ~ReusedModuleFile() override;
+    ReusedModuleFile(ReusedModuleFile const&) = delete;
+    ReusedModuleFile(ReusedModuleFile&&) = delete;
+    ReusedModuleFile& operator=(ReusedModuleFile const&) = delete;
+    ReusedModuleFile& operator=(ReusedModuleFile&&) = delete;
+
+    /// @copydoc IModuleFiles::write
+    [[nodiscard]] std::expected<std::filesystem::path, std::string> write(
+        std::span<std::byte const> module) override;
+
+  private:
+    std::filesystem::path _directory;
+    std::filesystem::path _path;
+};
+
 /// A trap Wasmtime reported: its message, and the TrapCodes that agree with it (TrapMapping.hpp).
 struct OracleTrap
 {
@@ -73,6 +99,11 @@ struct OracleThrown
 /// What Wasmtime made of a call: its results (a NaN as the canonical NaN, Wasmtime printing none's bits),
 /// a trap, or an exception.
 using OracleResult = std::variant<std::vector<runtime::Value>, OracleTrap, OracleThrown>;
+
+/// @p result as a divergence or a replay's detail prints it: `results …`, `trap '…'` or `thrown exception`.
+/// @param result What Wasmtime made of a call.
+/// @return Its text.
+[[nodiscard]] std::string describe(OracleResult const& result);
 
 /// Why the oracle has no answer.
 enum class OracleErrorKind : uint8_t

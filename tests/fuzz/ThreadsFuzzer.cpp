@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: Apache-2.0
+// isoline_threads_fuzzer: generates a threads program from each input (ThreadsGenerator.hpp) and runs it on
+// every engine of the build in every threads lane (ThreadsLanes.hpp), or the one a non-empty
+// ISOLINE_FUZZ_LANE names (t1, t2, t2s), and reports the first divergence as a finding. Where
+// ISOLINE_WASMTIME names Wasmtime, T2s compares it too; where ISOLINE_WASMTIME_THREADS_RUNNER names
+// wasmtime-threads-runner, T2. Every engine's run, and Wasmtime's, has RunDeadline: a hang is a divergence
+// naming the engine that hung, not libFuzzer's anonymous timeout.
+#include <core/Environment.hpp>
+
+#include <chrono>
+#include <cstddef>
+#include <cstdio>
+#include <expected>
+#include <filesystem>
+#include <format>
+#include <optional>
+#include <print>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "FuzzTargets.hpp"
+#include "FuzzerEntry.hpp"
+#include "ThreadsLanes.hpp"
+#include <ProcessRunner.hpp>
+#include <WasmtimeOracle.hpp>
+#include <WasmtimeThreadsRunner.hpp>
+
+namespace
+{
+
+/// How long one engine's run of an input may take: below the -timeout=10 every documented command line
+/// gives libFuzzer (FuzzTools.cpp), with room for the engines that ran before the one that hangs.
+constexpr auto RunDeadline = std::chrono::seconds { 2 };
+
+/// What every input runs with: set once, at initialization.
+struct Configuration
+{
+    std::vector<isoline::fuzz::ThreadsLaneRow const*> lanes;
+    std::optional<isoline::differential::ProcessRunner> processes;
+    std::optional<isoline::differential::ReusedModuleFile>
+        files; ///< One file per process, however long it runs.
+    std::optional<isoline::differential::WasmtimeOracle> singleAgent;
+    std::optional<isoline::differential::WasmtimeThreadsRunner> agents;
+};
+
+auto configuration = Configuration {};
+
+std::expected<void, std::string> initialize()
+{
+    auto const environment = core::LiveEnvironment {};
+    auto const name = environment.get("ISOLINE_FUZZ_LANE");
+    for (auto const& row: isoline::fuzz::ThreadsLanes)
+        if (!name || name->empty() || *name == row.name)
+            configuration.lanes.push_back(&row);
+    if (configuration.lanes.empty())
+        return std::unexpected { std::format(
+            "ISOLINE_FUZZ_LANE names no threads lane: '{}'; it takes t1, t2 or t2s", *name) };
+    auto const wasmtime = environment.get("ISOLINE_WASMTIME");
+    auto const runner = environment.get(isoline::differential::WasmtimeThreadsRunnerVariable);
+    if ((wasmtime && !wasmtime->empty()) || (runner && !runner->empty()))
+    {
+        auto const scratch = std::filesystem::temp_directory_path() / "isoline-threads-fuzzer";
+        std::filesystem::create_directories(scratch);
+        configuration.processes.emplace(scratch);
+        configuration.files.emplace(scratch / "modules");
+    }
+    if (wasmtime && !wasmtime->empty())
+        configuration.singleAgent.emplace(
+            *wasmtime, *configuration.processes, *configuration.files, RunDeadline);
+    if (runner && !runner->empty())
+        configuration.agents.emplace(*runner, *configuration.processes, *configuration.files, RunDeadline);
+    for (auto const* const row: configuration.lanes)
+        std::println(stderr, "isoline_threads_fuzzer: lane {}: {}", row->name, row->reason);
+    std::println(stderr,
+                 "isoline_threads_fuzzer: Wasmtime: {} (T2s), {} (T2)",
+                 configuration.singleAgent ? "compared" : "not compared, ISOLINE_WASMTIME is not set",
+                 configuration.agents ? "compared"
+                                      : "not compared, ISOLINE_WASMTIME_THREADS_RUNNER is not set");
+    return {};
+}
+
+std::expected<void, std::string> run(std::span<std::byte const> input)
+{
+    auto const split = isoline::fuzz::splitDifferentialInput(input);
+    auto const oracles = isoline::fuzz::ThreadsOracles {
+        .singleAgent = configuration.singleAgent ? &*configuration.singleAgent : nullptr,
+        .agents = configuration.agents ? &*configuration.agents : nullptr,
+    };
+    for (auto const* const row: configuration.lanes)
+        if (auto const outcome = isoline::fuzz::runThreadsLane(split, *row, oracles, RunDeadline); !outcome)
+            return std::unexpected { std::format("isoline_threads_fuzzer: DIVERGENCE in lane {}: {} differs "
+                                                 "from the reference interpreter in {}\n"
+                                                 "  reference interpreter: {}\n"
+                                                 "  {}: {}\n",
+                                                 row->name,
+                                                 outcome.error().participant,
+                                                 outcome.error().field,
+                                                 outcome.error().expected,
+                                                 outcome.error().participant,
+                                                 outcome.error().actual) };
+    return {};
+}
+
+} // namespace
+
+isoline::fuzz::FuzzerEntry const isoline::fuzz::thisFuzzer {
+    .tool = isoline::fuzz::FuzzTool::ThreadsFuzzer,
+    .initialize = &initialize,
+    .run = &run,
+};

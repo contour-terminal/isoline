@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <utility>
+
+#include "FuzzTargets.hpp"
+#include "ThreadsGenerator.hpp"
+#include <Observation.hpp>
+#include <ThreadsObservation.hpp>
+#include <ThreadsRunner.hpp>
+#include <WasmtimeOracle.hpp>
+#include <WasmtimeThreadsRunner.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
+
+// The threads lanes (P21 D10) as the threads fuzz target and its tests run them: a program generated from
+// an input, run on every engine of the build, each observation compared with the reference's in the lane's
+// fields.
+namespace isoline::fuzz
+{
+
+/// A threads lane.
+enum class ThreadsLane : uint8_t
+{
+    T1,  ///< Exact, under the interleaving scheduler.
+    T2,  ///< Race-free programs on real threads: the schedule-independent fields.
+    T2s, ///< One agent on real threads, the unrestricted generator: exact.
+};
+
+/// The last ThreadsLane enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastThreadsLane = ThreadsLane::T2s;
+
+/// The shapes T1's programs come in, one picked per input by its seed.
+inline constexpr auto T1Shapes = std::to_array<ThreadsShape>(
+    { ThreadsShape::Interleaved, ThreadsShape::GrowWhileParked, ThreadsShape::RaceFree });
+/// T2's: race-free alone.
+inline constexpr auto T2Shapes = std::to_array<ThreadsShape>({ ThreadsShape::RaceFree });
+/// T2s's: one agent.
+inline constexpr auto T2sShapes = std::to_array<ThreadsShape>({ ThreadsShape::SingleAgent });
+
+/// One threads lane: its name, its programs, how they run, and what is compared.
+struct ThreadsLaneRow
+{
+    ThreadsLane lane;                             ///< The lane, at its enumerator's index.
+    std::string_view name;                        ///< Its name, as ISOLINE_FUZZ_LANE spells it.
+    std::span<ThreadsShape const> shapes;         ///< The shapes its programs come in.
+    differential::ThreadsExecution execution;     ///< How their agents take turns.
+    runtime::ExecutionMode mode;                  ///< What the code is lowered for.
+    differential::FieldMask (*fields)() noexcept; ///< What is compared.
+    std::string_view reason;                      ///< Why it exists.
+};
+
+/// Every threads lane, in ThreadsLane order.
+inline constexpr auto ThreadsLanes = std::to_array<ThreadsLaneRow>({
+    { .lane = ThreadsLane::T1,
+      .name = "t1",
+      .shapes = T1Shapes,
+      .execution = differential::ThreadsExecution::Interleaved,
+      .mode = runtime::ExecutionMode::Deterministic,
+      .fields = &differential::everyThreadsField,
+      .reason = "T1: one schedule of a seed on every engine; every value, the schedule-dependent ones too" },
+    { .lane = ThreadsLane::T2,
+      .name = "t2",
+      .shapes = T2Shapes,
+      .execution = differential::ThreadsExecution::RealThreads,
+      .mode = runtime::ExecutionMode::Production,
+      .fields = &differential::scheduleIndependentFields,
+      .reason = "T2: production code on real threads; what no schedule changes" },
+    { .lane = ThreadsLane::T2s,
+      .name = "t2s",
+      .shapes = T2sShapes,
+      .execution = differential::ThreadsExecution::RealThreads,
+      .mode = runtime::ExecutionMode::Production,
+      .fields = &differential::everyThreadsField,
+      .reason = "T2s: production code, no observer, one agent: everything, exactly" },
+});
+
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        for (auto const& row: ThreadsLanes)
+            if (static_cast<std::size_t>(row.lane) != index++)
+                return false;
+        return index == std::to_underlying(LastThreadsLane) + 1;
+    }(),
+    "ThreadsLanes holds one row per ThreadsLane, at the index of its enumerator");
+
+/// The lane named @p name.
+/// @param name A lane's name.
+/// @return The lane; none for a name no row has.
+[[nodiscard]] std::optional<ThreadsLane> threadsLaneNamed(std::string_view name) noexcept;
+
+/// The shape of the input of @p seed in @p row's lane: one of its shapes, by the seed's high half.
+/// @param row The lane.
+/// @param seed The input's seed.
+/// @return The shape.
+[[nodiscard]] ThreadsShape threadsShapeFor(ThreadsLaneRow const& row, uint64_t seed) noexcept;
+
+/// Wasmtime, where a run has it: its command line for one agent (T2s), its runner process for several (T2).
+struct ThreadsOracles
+{
+    differential::WasmtimeOracle const* singleAgent = nullptr;   ///< T2s's; none without Wasmtime.
+    differential::WasmtimeThreadsRunner const* agents = nullptr; ///< T2's; none without the runner.
+};
+
+/// Runs @p program on @p participants in @p row's lane, the first one the expected side, and against the
+/// oracles @p oracles has for the lane.
+/// @param row The lane.
+/// @param program The program.
+/// @param seed The run's seed: the scheduler's under T1.
+/// @param participants The engines, the reference first.
+/// @param oracles Wasmtime, where the run has it.
+/// @param deadline How long each engine's run may take on the wall clock.
+/// @return Nothing, or the first divergence.
+[[nodiscard]] std::expected<void, differential::Divergence> runThreadsProgram(
+    ThreadsLaneRow const& row,
+    ThreadsModule const& program,
+    uint64_t seed,
+    std::span<differential::ThreadsParticipant const> participants,
+    ThreadsOracles const& oracles = {},
+    std::chrono::milliseconds deadline = differential::DefaultThreadsDeadline);
+
+/// Generates the program of @p input in @p row's lane (threadsShapeFor()) and runs it on every engine of
+/// the build (runThreadsProgram()).
+/// @param input The input, split as the differential target splits it.
+/// @param row The lane.
+/// @param oracles Wasmtime, where the run has it.
+/// @param deadline How long each engine's run may take on the wall clock.
+/// @return Nothing, or the first divergence.
+[[nodiscard]] std::expected<void, differential::Divergence> runThreadsLane(
+    DifferentialInput const& input,
+    ThreadsLaneRow const& row,
+    ThreadsOracles const& oracles = {},
+    std::chrono::milliseconds deadline = differential::DefaultThreadsDeadline);
+
+} // namespace isoline::fuzz

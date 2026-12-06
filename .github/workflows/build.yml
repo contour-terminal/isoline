@@ -489,7 +489,7 @@ jobs:
       - name: Build
         run: cmake --build --preset clang-fuzz-asan
       - name: Test the tools
-        # The seven fuzz tools under libFuzzer: -h, an unknown option, and Ctrl+C (tests/fuzz/FuzzToolProcess_test.cpp).
+        # The eight fuzz tools under libFuzzer: -h, an unknown option, and Ctrl+C (tests/fuzz/FuzzToolProcess_test.cpp).
         run: ctest --test-dir out/clang-fuzz-asan -R '^isoline_fuzz_tools_test$' --output-on-failure
       - name: Seed
         # Each target's generated seeds within its -max_len (the table below), and the spec suite's binaries for
@@ -501,13 +501,14 @@ jobs:
           find tests/spec -name '*.wasm' -size -256k -print0 | while IFS= read -r -d '' module; do
             cp "$module" "out/fuzz/seeds/load/spec-$(sha256sum < "$module" | cut -c1-16).wasm"
           done
-          mkdir -p out/fuzz/seeds/differential out/fuzz/seeds/compile out/fuzz/seeds/disassembler
+          mkdir -p out/fuzz/seeds/differential out/fuzz/seeds/compile out/fuzz/seeds/disassembler out/fuzz/seeds/threads
       - name: Fuzz
         # Five minutes per target and active lane, side by side on the runner's cores, from the committed inputs
         # (tests/fuzz/regressions/<target>) and the generated seeds. One row per run: its name, its target, its
         # inputs, its -max_len, and the lane the differential target runs (empty: every active lane). Both lanes
         # are active since P5 (FuzzTargets.hpp's DifferentialLanes), each with the compiled participant on this
-        # x86-64 runner; the compile target feeds the Compiler alone.
+        # x86-64 runner; the compile target feeds the Compiler alone. The threads target runs each of its lanes
+        # (ThreadsLanes.hpp: t1 under the interleaving scheduler, t2 race-free on real threads, t2s one agent).
         run: |
           mkdir -p out/fuzz
           runs=(
@@ -517,6 +518,9 @@ jobs:
             "load|isoline_load_fuzzer|load|262144|"
             "text|isoline_text_fuzzer|text|262144|"
             "disassembler|isoline_disassembler_fuzzer|disassembler|4096|"
+            "threads-t1|isoline_threads_fuzzer|threads|4096|t1"
+            "threads-t2|isoline_threads_fuzzer|threads|4096|t2"
+            "threads-t2s|isoline_threads_fuzzer|threads|4096|t2s"
           )
           pids=()
           for row in "${runs[@]}"; do

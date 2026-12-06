@@ -36,6 +36,7 @@
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
+#include <isoline/validate/Validator.hpp>
 
 namespace isoline::differential
 {
@@ -67,6 +68,9 @@ namespace
         "wide-arithmetic",
         "custom-page-sizes",
         "compact-imports",
+        // The threads proposal, and the shared memories a module of the threads lanes defines (T2s).
+        "threads",
+        "shared-memory",
     });
 
     [[nodiscard]] std::string_view trimmed(std::string_view line) noexcept
@@ -256,6 +260,20 @@ namespace
     }
 } // namespace
 
+std::string describe(OracleResult const& result)
+{
+    return std::visit(
+        []<typename T>(T const& alternative) -> std::string {
+            if constexpr (std::is_same_v<T, std::vector<runtime::Value>>)
+                return "results " + describe(std::span<runtime::Value const> { alternative });
+            else if constexpr (std::is_same_v<T, OracleTrap>)
+                return std::format("trap '{}'", alternative.message);
+            else
+                return std::string { "thrown exception" };
+        },
+        result);
+}
+
 DirectoryModuleFiles::DirectoryModuleFiles(std::filesystem::path directory):
     _directory { std::move(directory) }
 {
@@ -287,6 +305,31 @@ std::expected<std::filesystem::path, std::string> DirectoryModuleFiles::write(
     if (error)
         return std::unexpected { std::format("cannot rename {}: {}", staging.string(), error.message()) };
     return path;
+}
+
+ReusedModuleFile::ReusedModuleFile(std::filesystem::path directory):
+    _directory { std::move(directory) },
+    _path { _directory / std::format("{:08x}{:08x}.wasm", std::random_device {}(), std::random_device {}()) }
+{
+}
+
+ReusedModuleFile::~ReusedModuleFile()
+{
+    auto ignored = std::error_code {};
+    std::filesystem::remove(_path, ignored);
+}
+
+std::expected<std::filesystem::path, std::string> ReusedModuleFile::write(std::span<std::byte const> module)
+{
+    auto error = std::error_code {};
+    std::filesystem::create_directories(_directory, error);
+    if (error)
+        return std::unexpected { std::format("cannot create {}: {}", _directory.string(), error.message()) };
+    auto stream = std::ofstream { _path, std::ios::binary | std::ios::trunc };
+    stream.write(reinterpret_cast<char const*>(module.data()), static_cast<std::streamsize>(module.size()));
+    if (!stream)
+        return std::unexpected { std::format("cannot write {}", _path.string()) };
+    return _path;
 }
 
 std::vector<std::string> wasmtimeFlags(std::chrono::seconds timeout)
@@ -338,7 +381,12 @@ std::expected<OracleResult, OracleError> WasmtimeOracle::call(std::span<std::byt
                                                               std::string_view name,
                                                               std::span<runtime::Value const> args) const
 {
-    auto const loaded = validate::ValidatedModule::load(module, FeatureSet::all(), binary::DecodeLimits {});
+    // Every proposal Isoline knows, the ones no engine of Isoline runs yet (threads) too: Wasmtime runs them.
+    auto const loaded = validate::ValidatedModule::load(module,
+                                                        FeatureSet::all(),
+                                                        binary::DecodeLimits {},
+                                                        validate::BodyOrder::InSectionOrder,
+                                                        FeatureSet::none());
     if (!loaded)
         return std::unexpected { OracleError { .kind = OracleErrorKind::Ineligible,
                                                .detail = "the module does not load" } };

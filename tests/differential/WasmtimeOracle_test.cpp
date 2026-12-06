@@ -11,6 +11,8 @@
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <fstream>
+#include <iterator>
 #include <ranges>
 #include <span>
 #include <string>
@@ -26,6 +28,7 @@
 #include "TrapMapping.hpp"
 #include "WasmtimeOracle.hpp"
 #include "testing/RecordedRunner.hpp"
+#include "testing/ScratchDirectory.hpp"
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -438,4 +441,31 @@ TEST_CASE("WasmtimeOracle.agreesWithTheReferenceOnTheEdges", "[differential]")
     CHECK(agreed > 50);
     auto ignored = std::error_code {};
     std::filesystem::remove_all(scratch, ignored);
+}
+
+TEST_CASE("ReusedModuleFile.leavesOneFileBehindAtMost", "[differential]")
+{
+    // A fuzzing campaign writes a module per input: each write reuses the one file, which holds the latest
+    // module's bytes, and the file goes with the object.
+    auto const scratch = isoline::differential::testing::ScratchDirectory { std::filesystem::current_path()
+                                                                            / "reused-module-file" };
+    auto const filesIn = [&] {
+        return std::ranges::distance(std::filesystem::directory_iterator { scratch.path() },
+                                     std::filesystem::directory_iterator {});
+    };
+    {
+        auto files = ReusedModuleFile { scratch.path() };
+        for (auto const index: std::views::iota(uint8_t { 0 }, uint8_t { 50 }))
+        {
+            auto const module = std::vector<std::byte>(std::size_t { index } + 1, std::byte { index });
+            auto const path = files.write(module);
+            REQUIRE(path.has_value());
+            CHECK(filesIn() == 1);
+            auto stream = std::ifstream { *path, std::ios::binary };
+            auto const bytes = std::string { std::istreambuf_iterator<char> { stream }, {} };
+            CHECK(bytes.size() == module.size());
+            CHECK(std::ranges::all_of(bytes, [&](char byte) { return byte == static_cast<char>(index); }));
+        }
+    }
+    CHECK(filesIn() == 0);
 }
