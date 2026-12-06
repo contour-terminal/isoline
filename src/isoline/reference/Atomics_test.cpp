@@ -21,16 +21,15 @@
 #include <string>
 #include <string_view>
 #include <thread>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Opcode.hpp>
-#include <isoline/reference/Atomics.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/AtomicAccess.hpp>
+#include <isoline/runtime/AtomicExecution.hpp>
 #include <isoline/runtime/AtomicTrapOrder.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
@@ -40,20 +39,20 @@
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/testing/AtomicModules.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 using isoline::FeatureSet;
-using isoline::binary::AtomicAccessRow;
 using isoline::binary::AtomicAccessTable;
 using isoline::binary::AtomicOperation;
 using isoline::binary::ExternKind;
 using isoline::binary::Sharing;
-using isoline::reference::AtomicOperands;
 using isoline::reference::ReferenceInterpreter;
 using isoline::runtime::AtomicCheck;
+using isoline::runtime::AtomicOperands;
 using isoline::runtime::AtomicTrapOrderTable;
 using isoline::runtime::ExternValue;
 using isoline::runtime::HeapMemoryAllocator;
@@ -68,8 +67,16 @@ using isoline::runtime::StoreServices;
 using isoline::runtime::Trap;
 using isoline::runtime::TrapCode;
 using isoline::runtime::Value;
+using isoline::runtime::testing::InitialBytes;
+using isoline::runtime::testing::initialValue;
+using isoline::runtime::testing::memoryOf;
+using isoline::runtime::testing::moduleOfRow;
+using isoline::runtime::testing::nameOf;
 using isoline::runtime::testing::PollCounter;
 using isoline::runtime::testing::PollTrigger;
+using isoline::runtime::testing::Sharings;
+using isoline::runtime::testing::valueOf;
+using isoline::runtime::testing::WrittenBy;
 
 namespace
 {
@@ -175,96 +182,6 @@ TrapCode trapOf(CallResult const& called)
 {
     REQUIRE_FALSE(called.has_value());
     return called.error().code;
-}
-
-/// The memory declaration of one page, shared or not.
-std::string memoryOf(Sharing sharing)
-{
-    return sharing == Sharing::Shared ? "(memory 1 1 shared)" : "(memory 1 1)";
-}
-
-/// Both sharings a memory has.
-constexpr auto Sharings = std::array { Sharing::Shared, Sharing::Unshared };
-
-/// How a test's INFO names @p sharing.
-std::string_view nameOf(Sharing sharing)
-{
-    return sharing == Sharing::Shared ? "shared" : "unshared";
-}
-
-/// The 32 bytes every row's memory starts with at address 0: 0xA0, 0xA1, ...
-constexpr auto InitialBytes = std::string_view {
-    R"(\a0\a1\a2\a3\a4\a5\a6\a7\a8\a9\aa\ab\ac\ad\ae\af\b0\b1\b2\b3\b4\b5\b6\b7\b8\b9\ba\bb\bc\bd\be\bf)"
-};
-
-/// The initial little-endian value of @p width bytes at @p offset.
-uint64_t initialValue(uint64_t offset, uint32_t width)
-{
-    auto value = uint64_t { 0 };
-    for (auto const index: std::views::iota(0U, width))
-        value |= (0xA0U + offset + index) << (8U * index);
-    return value;
-}
-
-/// The module of one AtomicAccessTable row: function 0 takes the address and the row's operands and runs it.
-std::string moduleOfRow(AtomicAccessRow const& row, std::string_view memory)
-{
-    auto const& operation = isoline::binary::atomicOperationRow(row.operation);
-    auto const type = row.value == isoline::binary::I64 ? "i64" : "i32";
-    auto params = std::string { "i32" };
-    auto body = std::string { "local.get 0" };
-    for (auto const index: std::views::iota(0U, uint32_t { operation.valueOperands }))
-    {
-        params += std::format(" {}", type);
-        body += std::format(" local.get {}", index + 1);
-    }
-    auto const result = operation.valueResults == 0 ? std::string {} : std::format("(result {})", type);
-    return std::format(R"((module {} (data (i32.const 0) "{}") (func (param {}) {} {} {})))",
-                       memory,
-                       InitialBytes,
-                       params,
-                       result,
-                       body,
-                       isoline::binary::opcodeInfo(row.opcode).text);
-}
-
-/// The unsigned integer of @p Width bytes.
-template <uint8_t Width>
-using UnsignedOf = std::conditional_t<
-    Width == 1,
-    uint8_t,
-    std::conditional_t<Width == 2, uint16_t, std::conditional_t<Width == 4, uint32_t, uint64_t>>>;
-
-/// What row @p Index leaves in its bytes, given what they held: the AtomicAccess scalar kernels.
-template <std::size_t Index>
-uint64_t writtenBy(uint64_t old, AtomicOperands const& operands)
-{
-    constexpr auto Row = AtomicAccessTable[Index];
-    using T = UnsignedOf<Row.widthBytes>;
-    if constexpr (Row.operation == AtomicOperation::Load)
-        return old;
-    else if constexpr (Row.operation == AtomicOperation::Store)
-        return static_cast<T>(operands[0]);
-    else if constexpr (Row.operation == AtomicOperation::CompareExchange)
-        return static_cast<T>(old) == static_cast<T>(operands[0]) ? static_cast<T>(operands[1]) : old;
-    else
-        return isoline::runtime::applyAtomicOperation<Row.operation, T>(static_cast<T>(old),
-                                                                        static_cast<T>(operands[0]));
-}
-
-/// writtenBy() of every AtomicAccessTable row, by row index.
-constexpr auto WrittenBy = []<std::size_t... Indices>(std::index_sequence<Indices...> /*indices*/) {
-    return std::array<uint64_t (*)(uint64_t, AtomicOperands const&), sizeof...(Indices)> {
-        &writtenBy<Indices>...
-    };
-}(std::make_index_sequence<AtomicAccessTable.size()> {});
-
-/// The argument of a value of @p row's value type.
-Value valueOf(AtomicAccessRow const& row, uint64_t bits)
-{
-    if (row.value == isoline::binary::I64)
-        return I64 { bits };
-    return I32 { static_cast<uint32_t>(bits) };
 }
 
 } // namespace
