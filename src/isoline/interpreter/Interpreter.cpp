@@ -987,13 +987,14 @@ class Invocation final: public runtime::IExceptionRoots
     {
         _context.memoryGeneration = _context.store.memoryGeneration();
         auto const& memories = _context.instance->memories;
-        if (memories.empty() || _context.store.memory(memories.front()).shared())
+        auto* const memory = memories.empty() ? nullptr : &_context.store.memory(memories.front());
+        if (memory == nullptr || memory->shared())
         {
             state.memory0 = nullptr;
             state.memory0Size = 0;
             return;
         }
-        auto const bytes = _context.store.memory(memories.front()).bytes();
+        auto const bytes = memory->unsharedBytes();
         state.memory0 = bytes.data();
         state.memory0Size = bytes.size();
     }

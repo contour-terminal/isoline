@@ -4,8 +4,8 @@
 
 A shared memory's bytes are no span: other agents write them meanwhile, so a span would invite a data race.
 `MemoryInstance::bytes()` therefore requires an unshared memory, and `HostContext::callerMemory()` refuses a
-shared one. Neither is a type the checker can see, so it counts every `.bytes()`, `->bytes()` and
-`callerMemory(` in the code (comments and literals left out) of src/isoline's sources, tests and `testing/`
+shared one; `MemoryInstance::unsharedBytes()` leaves that check to its caller. None is a type the checker can
+see, so it counts every `.bytes()`, `->bytes()`, `.unsharedBytes()`, `->unsharedBytes()` and `callerMemory(` in the code (comments and literals left out) of src/isoline's sources, tests and `testing/`
 directories left out, and matches each file's count against scripts/shared-memory-bytes-rows.txt:
     file (under src/isoline/) | count | how its calls keep clear of a shared memory
 A file whose count differs from its row's, or that has calls and no row, fails, naming the file; so does a
@@ -22,7 +22,7 @@ import sys
 SOURCES = pathlib.PurePosixPath("src/isoline")
 ROWS = pathlib.PurePosixPath("scripts/shared-memory-bytes-rows.txt")
 SUFFIXES = (".cpp", ".hpp", ".inc", ".def")
-CALL = re.compile(r"(?:\.|->)bytes\(\)|\bcallerMemory\(")
+CALL = re.compile(r"(?:\.|->)(?:unsharedB|b)ytes\(\)|\bcallerMemory\(")
 COMMENT_OR_LITERAL = re.compile(
     r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.DOTALL
 )

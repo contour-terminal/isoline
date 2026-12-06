@@ -317,6 +317,19 @@ class MemoryInstance
         return std::as_const(*_memory).bytes();
     }
 
+    /// Its contents, as bytes() returns them, without bytes()'s check: for the interpreter's hot paths, where
+    /// lowering or a test the caller just made decided the memory is unshared (the lint row
+    /// shared-memory-bytes lists each caller with that decision). Precondition (unchecked): the memory is
+    /// unshared.
+    /// @return The storage's bytes.
+    [[nodiscard]] std::span<std::byte> unsharedBytes() noexcept { return _memory->bytes(); }
+
+    /// @copydoc unsharedBytes()
+    [[nodiscard]] std::span<std::byte const> unsharedBytes() const noexcept
+    {
+        return std::as_const(*_memory).bytes();
+    }
+
     /// Its shared memory, if it is shared.
     /// @return The memory; null for an unshared one.
     [[nodiscard]] std::shared_ptr<SharedLinearMemory> const& shared() const noexcept { return _shared; }

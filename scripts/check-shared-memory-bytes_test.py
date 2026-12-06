@@ -47,6 +47,12 @@ class CheckSharedMemoryBytes(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("src/isoline/runtime/Caller.cpp: 3 calls", problems[0])
 
+    def test_an_unchecked_call_counts_too(self):
+        root = self.tree({"runtime/Caller.cpp": "a.unsharedBytes(); b->unsharedBytes(); context.callerMemory(0);"}, ROW)
+        problems = CHECKER.check(root)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("src/isoline/runtime/Caller.cpp: 3 calls", problems[0])
+
     def test_a_file_without_a_row_fails(self):
         root = self.tree({"runtime/Caller.cpp": "a.bytes(); b.bytes();", "api/New.hpp": "x->bytes();"}, ROW)
         problems = CHECKER.check(root)

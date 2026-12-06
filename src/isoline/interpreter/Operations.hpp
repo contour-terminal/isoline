@@ -929,7 +929,9 @@ template <OperationId Id>
 [[nodiscard]] ISOLINE_INTERPRETER_BODY Flow indexedMemoryOperation(State& state) noexcept
 {
     auto const named = indexedAccessOf(immediateOperand<Id, 1>(state.pc));
-    auto const bytes = state.context->store.memory(state.context->instance->memories[named.memory]).bytes();
+    // Lowering sends only an unshared memory's accesses here (a shared one's are LoadShared, StoreShared).
+    auto const bytes =
+        state.context->store.memory(state.context->instance->memories[named.memory]).unsharedBytes();
     auto const access = detail::IndexedAccessFunctions[std::to_underlying(named.access)];
     if (auto const flow =
             access(state, bytes.data(), bytes.size(), immediateOperand<Id, 0>(state.pc), named.lane);
@@ -938,14 +940,21 @@ template <OperationId Id>
     return next<Id>(state);
 }
 
-/// The bytes of @p memory as they are now: an unshared memory's span (MemoryInstance::bytes()); a shared
-/// one's base and its length, a relaxed load fresh at every call (D4), so that a grow by another agent is
-/// seen at once. A shared memory's bytes are reached through the relaxed primitives only (D5).
+/// The bytes of the shared memory @p shared as they are now: its base and its length, a relaxed load fresh at
+/// every call (D4), so that a grow by another agent is seen at once. A shared memory's bytes are reached
+/// through the relaxed primitives only (D5).
+[[nodiscard]] inline std::span<std::byte> sharedBytesNowOf(runtime::SharedLinearMemory& shared) noexcept
+{
+    return { shared.base(), static_cast<std::size_t>(shared.length().load(std::memory_order_relaxed)) };
+}
+
+/// The bytes of @p memory as they are now: an unshared memory's span (MemoryInstance::unsharedBytes()), a
+/// shared one's sharedBytesNowOf().
 [[nodiscard]] inline std::span<std::byte> bytesNowOf(runtime::MemoryInstance& memory) noexcept
 {
     if (auto const& shared = memory.shared())
-        return { shared->base(), static_cast<std::size_t>(shared->length().load(std::memory_order_relaxed)) };
-    return memory.bytes();
+        return sharedBytesNowOf(*shared);
+    return memory.unsharedBytes();
 }
 
 /// A plain load or store of a shared memory (LoadShared, StoreShared): its memory 0 twin's access, through
@@ -988,7 +997,9 @@ template <OperationId Id, typename Poll>
     {
         auto& memory = context.store.memory(instance.memories[firstIndexOf(indices)]);
         auto const type = memory.type.limits.addressType;
-        if (auto const bytes = bytesNowOf(memory); memory.shared())
+        if (auto const& shared = memory.shared())
+        {
+            auto const bytes = sharedBytesNowOf(*shared);
             done = runtime::fillSharedBytes(bytes.data(),
                                             bytes.size(),
                                             narrowToAddressType(destination, type),
@@ -996,8 +1007,9 @@ template <OperationId Id, typename Poll>
                                             static_cast<uint8_t>(source),
                                             runtime::TrapCode::OutOfBoundsMemoryAccess,
                                             poll);
+        }
         else
-            done = runtime::fillItems(bytes,
+            done = runtime::fillItems(memory.unsharedBytes(),
                                       narrowToAddressType(destination, type),
                                       narrowToAddressType(count, type),
                                       static_cast<std::byte>(source),
@@ -1009,7 +1021,9 @@ template <OperationId Id, typename Poll>
         auto& memory = context.store.memory(instance.memories[secondIndexOf(indices)]);
         auto const segment = instance.data[firstIndexOf(indices)].value_or(std::span<std::byte const> {});
         auto const at = narrowToAddressType(destination, memory.type.limits.addressType);
-        if (auto const bytes = bytesNowOf(memory); memory.shared())
+        if (auto const& shared = memory.shared())
+        {
+            auto const bytes = sharedBytesNowOf(*shared);
             done = runtime::copySegmentToShared(segment,
                                                 static_cast<uint32_t>(source),
                                                 static_cast<uint32_t>(count),
@@ -1018,11 +1032,12 @@ template <OperationId Id, typename Poll>
                                                 at,
                                                 runtime::TrapCode::OutOfBoundsMemoryAccess,
                                                 poll);
+        }
         else
             done = runtime::copySegment(segment,
                                         static_cast<uint32_t>(source),
                                         static_cast<uint32_t>(count),
-                                        bytes,
+                                        memory.unsharedBytes(),
                                         at,
                                         runtime::TrapCode::OutOfBoundsMemoryAccess,
                                         poll);
@@ -1052,9 +1067,9 @@ template <OperationId Id, typename Poll>
                                             poll);
         }
         else
-            done = runtime::copyItems(std::as_const(from).bytes(),
+            done = runtime::copyItems(std::as_const(from).unsharedBytes(),
                                       fromAt,
-                                      to.bytes(),
+                                      to.unsharedBytes(),
                                       toAt,
                                       items,
                                       runtime::TrapCode::OutOfBoundsMemoryAccess,
@@ -1513,9 +1528,7 @@ template <OperationId Id>
             state.context->instance->memories[static_cast<std::size_t>(immediateOperand<Id, 0>(pc))]);
         // Pages of a memory of i32 addresses number below 2^32, so the slot holds them zero-extended. A
         // shared memory's length is loaded sequentially consistently (D3, D4).
-        auto const bytes =
-            memory.shared() ? memory.shared()->sizeBytes() : std::as_const(memory).bytes().size();
-        fp[slotOperand<0>(pc)] = bytes / binary::pageSize(memory.type);
+        fp[slotOperand<0>(pc)] = memory.sizeBytes() / binary::pageSize(memory.type);
         return next<Id>(state);
     }
     else if constexpr (Id == OperationId::MemoryGrow)
