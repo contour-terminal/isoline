@@ -677,6 +677,14 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME contract-spelling-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-contract-spelling_test.py")
     set_tests_properties(contract-spelling-selftest PROPERTIES LABELS lint)
+    # Every caller of a memory's bytes as a span is listed with how it keeps clear of a shared memory, whose
+    # bytes are no span (scripts/check-shared-memory-bytes.py, plan D5), and the checker's own fixtures.
+    add_test(NAME shared-memory-bytes
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-shared-memory-bytes.py")
+    set_tests_properties(shared-memory-bytes PROPERTIES LABELS lint)
+    add_test(NAME shared-memory-bytes-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-shared-memory-bytes_test.py")
+    set_tests_properties(shared-memory-bytes-selftest PROPERTIES LABELS lint)
     # Every enum-first table reflection cannot reach (in a source file, or in a header's function or
     # class) is a source-local row of src/isoline/meta/EnumTables.def, and docs/language-features.md
     # lists those rows. The lint reads Clang's AST of every source file of this tree, so it runs on Clang
@@ -1196,7 +1204,8 @@ set(isolineContractRows
     "Contract.HostCall.argumentsAsWideAsTheParams|args\\.size\\(\\) == type\\.params\\.size\\(\\)"
     "Contract.HostCall.resultsAsWideAsTheResults|results\\.size\\(\\) == type\\.results\\.size\\(\\)"
     "Contract.RawValue.globalAssignsItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
-    "Contract.Store.sharedMemoryNeedsItsRuntime|type\\.sharing == binary::Sharing::Unshared"
+    "Contract.Store.sharedMemoryHasNoSpan|_memory != nullptr"
+    "Contract.Store.defineMemoryRefusesShared|type\\.sharing == binary::Sharing::Unshared"
     "Contract.Store.addGlobalOfItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
     "Contract.Store.grownMemoryKeepsItsTail|keepsItsTail\\(memory\\)"
     "Contract.Store.guardPageLayoutIsWellFormed|!services\\.guardPageLayout\\.has_value\\(\\) .. isWellFormed\\(\\*services\\.guardPageLayout\\)"

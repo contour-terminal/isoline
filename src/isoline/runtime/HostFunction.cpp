@@ -124,7 +124,20 @@ std::optional<std::span<std::byte>> HostContext::callerMemory(uint32_t index) no
     auto const& memories = _store->moduleInstance(*_callerInstance).memories;
     if (index >= memories.size())
         return std::nullopt;
-    return _store->memory(memories[index]).bytes();
+    auto& memory = _store->memory(memories[index]);
+    if (memory.shared() != nullptr)
+        return std::nullopt;
+    return memory.bytes();
+}
+
+std::shared_ptr<SharedLinearMemory> HostContext::callerSharedMemory(uint32_t index) const noexcept
+{
+    if (!_callerInstance)
+        return nullptr;
+    auto const& memories = _store->moduleInstance(*_callerInstance).memories;
+    if (index >= memories.size())
+        return nullptr;
+    return _store->memory(memories[index]).shared();
 }
 
 InvocationResult invokeChecked(Store& store,
