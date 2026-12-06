@@ -498,6 +498,53 @@ The flag table of every C and C++ build: `-O2` `-DNDEBUG` `-fno-lto` `-fPIE` `-U
 
 <!-- benchmark:end -->
 
+## Threads
+
+Shared memories, atomics and waits ([threads.md](threads.md)) are held to bars of their own, P4's bar shape
+applied to the threads rows. Their guests are hand-written `.wat` kernels in `benchmarks/sources/threads/`,
+small and licence-free, built by Isoline's own text format.
+
+**The interpreter bar (P21a, blocking).** The fast interpreter, each shipped dispatch, strictly below WAMR's
+fast interpreter built with shared memory (`WAMR_BUILD_SHARED_MEMORY=1`) on each blocking single-agent row,
+ratio plus A/A spread. Single-agent rows are measured by instructions, as the shootout's are; threaded rows by
+wall-clock time (the median of P4's repetitions, with the A/A spread), since instructions summed over threads
+say nothing of latency or contention. Rows with several agents are blocking only where WAMR's embedding API can
+give instances on several threads one shared memory; otherwise they are published with Isoline's figures alone.
+
+| Row | Agents | Measures | Metric | Role | Ratio over WAMR |
+|---|---|---|---|---|---|
+| `atomic-counter` | 1 | an uncontended `i32.atomic.rmw.add` loop | instructions | blocking | TBD (Task 14a measurement) |
+| `atomic-cas-loop` | 1 | a compare-exchange loop | instructions | blocking | TBD (Task 14a measurement) |
+| `atomic-load-acquire-loop` | 1 | atomic loads in a loop | instructions | blocking | TBD (Task 14a measurement) |
+| `shared-array-sum` | 1 | plain loads of a shared memory: the bound read at every access | instructions | blocking | TBD (Task 14a measurement) |
+| `shared-memory-copy` | 1 | `memory.copy` of a shared memory: the shared copy kernel | instructions | blocking | TBD (Task 14a measurement) |
+| `shared-memory-copy-backward` | 1 | an overlapping copy whose destination lies above its source | instructions | blocking | TBD (Task 14a measurement) |
+| `unshared-atomics` | 1 | atomics on an unshared memory, lowered as plain accesses | instructions | blocking | TBD (Task 14a measurement) |
+| `wait-notify-pingpong` | 2 | the round trip of a wait woken by a notify | wall clock | TBD (Task 14a measurement) | TBD (Task 14a measurement) |
+| `spsc-ring` | 2 | a single-producer, single-consumer ring | wall clock | TBD (Task 14a measurement) | TBD (Task 14a measurement) |
+| `contended-counter` | 4 | one counter, every agent adding | wall clock | published | TBD (Task 14a measurement) |
+| `spinlock-handoff` | 4 | a spinlock passed among the agents | wall clock | published | TBD (Task 14a measurement) |
+
+The contended rows are published only: their time measures the cache-coherence fabric more than the engine,
+and their spread is too wide for a bar. Wasmtime 50.0.3, with threads and shared memory on, is published beside
+each row as information until the compiled engine runs atomics (P21b), when it becomes that engine's bar.
+
+**No regression without threads.** The rows without shared memories must not regress against
+`benchmarks/baseline-instructions.json` by P4's noise rule: what "an unshared memory pays nothing" means in
+numbers. Result: TBD (Task 14a measurement).
+
+**`Wait.interruptLatencyP99`.** The time from `Store::interrupt()` to the end of a guest's parked
+`memory.atomic.wait`, over 1,000 rounds on real threads, for each wake seam of `ParkWakeTable` and for the
+slice fallback (`EngineConfig::waitInterruptSlice`, 1 ms). The requirement (spec §7) is **p99 ≤ 10 ms** on
+each; the Release performance job measures it.
+
+| Wait environment | p50 | p99 | Requirement |
+|---|---|---|---|
+| `futex` (Linux) | TBD (Task 14a measurement) | TBD (Task 14a measurement) | p99 ≤ 10 ms |
+| `eventfd` (Linux) | TBD (Task 14a measurement) | TBD (Task 14a measurement) | p99 ≤ 10 ms |
+| `pipe` (POSIX) | TBD (Task 14a measurement) | TBD (Task 14a measurement) | p99 ≤ 10 ms |
+| slices of 1 ms (every host) | TBD (Task 14a measurement) | TBD (Task 14a measurement) | p99 ≤ 10 ms |
+
 ## JavaScript guests
 
 `js-splay`, `js-richards` and `js-json` are QuickJS-ng 0.18.0 compiled to WebAssembly with one benchmark
