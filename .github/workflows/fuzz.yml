@@ -101,7 +101,7 @@ jobs:
             -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION" -DISOLINE_FETCH_DEPS=ON
           cmake --build --preset clang-fuzz --target isoline_differential_guard_fuzzer
       - name: Test the tools
-        # The seven fuzz tools under libFuzzer: -h, an unknown option, and Ctrl+C (tests/fuzz/FuzzToolProcess_test.cpp).
+        # The eight fuzz tools under libFuzzer: -h, an unknown option, and Ctrl+C (tests/fuzz/FuzzToolProcess_test.cpp).
         run: ctest --test-dir out/clang-fuzz-asan -R '^isoline_fuzz_tools_test$' --output-on-failure
       - name: Smoke the object fuzzer
         # object-fuzzer-{seeds,work,smoke} (label fuzz): the object loader's target for a minute from its seeds

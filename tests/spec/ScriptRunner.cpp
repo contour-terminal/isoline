@@ -1052,7 +1052,7 @@ namespace
             if (!imports)
                 return std::unexpected { imports.error() };
             auto const cancellation = compiler::CompileCancellation {};
-            auto code = _context.options.engine.row->code(*module, _config, cancellation);
+            auto code = _context.options.engine.row->code(*module, _config, _config.identity(), cancellation);
             if (!code)
             {
                 // The compiler refuses a feature it defers by use (P5 Decision "Scope of the compiled

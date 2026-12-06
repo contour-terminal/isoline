@@ -76,7 +76,7 @@ is the target's.
 
 ### The object loader's target
 
-**`isoline_object_fuzzer`** is not among the seven tools: it has the component targets' mains and no row in
+**`isoline_object_fuzzer`** is not among the eight tools: it has the component targets' mains and no row in
 `FuzzTools`. It fuzzes the loader of a precompiled object (spec D5, D7), in modes picked by an input's first
 byte; the rest of the input is that mode's. Each mode is a row of `objectModes()` in
 `tests/fuzz/ObjectFuzzTargets.cpp`, so adding one is adding a row.

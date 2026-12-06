@@ -32,7 +32,7 @@ using isoline::binary::Opcode;
 using isoline::binary::Sharing;
 using isoline::runtime::atomicPollSite;
 using isoline::runtime::atomicStore;
-using isoline::runtime::BoundsStrategy;
+using isoline::runtime::SharedBoundsStrategy;
 using isoline::runtime::ConditionWaiter;
 using isoline::runtime::ExpectedValue;
 using isoline::runtime::HeapMemoryAllocator;
@@ -101,7 +101,7 @@ struct Agent
                          .pageSizeLog2 = isoline::binary::DefaultPageSizeLog2,
                          .sharing = Sharing::Shared },
             std::numeric_limits<uint64_t>::max(),
-            BoundsStrategy {},
+            SharedBoundsStrategy {},
             SharedMemoryOptions {},
             reservedSharedMemoryAllocator()) }
     {

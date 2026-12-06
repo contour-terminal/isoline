@@ -339,7 +339,7 @@ TEST_CASE("SharedLinearMemory.guardModeReservesTheIndexRange")
     CHECK(sharedBoundsStrategyFor(MemoryRequirements { .guardBytes = 2 * PageBytes, .reachBytes = 0 }) == guard);
     CHECK(sharedBoundsStrategyFor(MemoryRequirements {}) == SharedBoundsStrategy {});
     CHECK(sharedBoundsStrategyFor(MemoryRequirements { .guardBytes = PageBytes,
-                                                       .reachBytes = Memory32IndexBytes + 2 * PageBytes })
+                                                       .reachBytes = Memory32IndexBytes + (2 * PageBytes) })
           == guard);
     CHECK(reservationBytes(SharedBoundsStrategy { .check = BoundsCheck::GuardPages,
                                             .guardBytes = std::numeric_limits<uint64_t>::max() },

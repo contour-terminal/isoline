@@ -28,6 +28,7 @@
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/Segment.hpp>
 #include <isoline/runtime/SharedLinearMemory.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -56,6 +57,13 @@ using isoline::runtime::testing::RecordingSharedMemoryAllocator;
 
 namespace
 {
+/// A guard-page layout of the memory32 index range and @p guardBytes of guard: what a store that elides
+/// its checks lays its memories out as.
+[[nodiscard]] isoline::runtime::MemoryLayout guardLayout(uint64_t guardBytes)
+{
+    return isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 1 } << 32, .guardBytes = guardBytes };
+}
+
 
 /// The default page size, 64 KiB.
 constexpr auto PageBytes = uint64_t { 1 } << 16;
@@ -257,7 +265,7 @@ TEST_CASE("Store.guardShortfallRefusedOnImport")
     auto explicitly = Store { memoryBudget(64), StoreServices { .allocator = allocator } };
     auto const defined = addressOf(explicitly.addMemory(sharedType(1, 4)));
     auto guarded =
-        Store { StoreLimits {}, StoreServices { .allocator = allocator, .requiredGuardBytes = PageBytes } };
+        Store { StoreLimits {}, StoreServices { .allocator = allocator, .guardPageLayout = guardLayout(PageBytes) } };
     auto const refused = guarded.importSharedMemory(explicitly.memory(defined).shared());
     REQUIRE_FALSE(refused.has_value());
     CHECK(std::get<AllocationFailure>(refused.error())
@@ -270,10 +278,10 @@ TEST_CASE("Store.guardShortfallRefusedOnImport")
         CHECK(guarded.memory(guardedMemory).shared()->reservedBytes() >= (uint64_t { 1 } << 32) + PageBytes);
         CHECK(explicitly.importSharedMemory(guarded.memory(guardedMemory).shared()).has_value());
         auto other = Store { StoreLimits {},
-                             StoreServices { .allocator = allocator, .requiredGuardBytes = PageBytes } };
+                             StoreServices { .allocator = allocator, .guardPageLayout = guardLayout(PageBytes) } };
         CHECK(other.importSharedMemory(guarded.memory(guardedMemory).shared()).has_value());
         auto wider = Store { StoreLimits {},
-                             StoreServices { .allocator = allocator, .requiredGuardBytes = 2 * PageBytes } };
+                             StoreServices { .allocator = allocator, .guardPageLayout = guardLayout(2 * PageBytes) } };
         CHECK_FALSE(wider.importSharedMemory(guarded.memory(guardedMemory).shared()).has_value());
     }
 }
