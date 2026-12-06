@@ -1238,6 +1238,7 @@ set(isolineContractRows
     "Contract.Observer.addModuleFunction|_pollObservation == PollObservation::Idle"
     "Contract.Observer.addTable|_pollObservation == PollObservation::Idle"
     "Contract.Observer.addMemory|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.importSharedMemory|_pollObservation == PollObservation::Idle"
     "Contract.Observer.addGlobal|_pollObservation == PollObservation::Idle"
     "Contract.Observer.addTag|_pollObservation == PollObservation::Idle"
     "Contract.Observer.addException|_pollObservation == PollObservation::Idle"
