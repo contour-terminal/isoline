@@ -139,7 +139,7 @@ class Harness
             EngineUnderTest engine,
             runtime::StoreLimits limits = {},
             runtime::IPollObserver* observer = nullptr):
-        Harness { builder, engine, CodeRewrite {}, Imports {}, limits, observer }
+        Harness { builder.build(), engine, CodeRewrite {}, Imports {}, limits, observer }
     {
     }
 
@@ -151,7 +151,7 @@ class Harness
             Imports const& imports,
             runtime::StoreLimits limits = {},
             runtime::IPollObserver* observer = nullptr):
-        Harness { builder, engine, CodeRewrite {}, imports, limits, observer }
+        Harness { builder.build(), engine, CodeRewrite {}, imports, limits, observer }
     {
     }
 
@@ -163,7 +163,7 @@ class Harness
             CodeRewrite const& rewrite,
             runtime::StoreLimits limits = {},
             runtime::IPollObserver* observer = nullptr):
-        Harness { builder, engine, rewrite, Imports {}, limits, observer }
+        Harness { builder.build(), engine, rewrite, Imports {}, limits, observer }
     {
     }
 
@@ -175,7 +175,20 @@ class Harness
             Imports const& imports,
             runtime::IMemoryAllocator& allocator,
             runtime::StoreLimits limits = {}):
-        Harness { builder, engine, CodeRewrite {}, imports, limits, nullptr, &allocator }
+        Harness { builder.build(), engine, CodeRewrite {}, imports, limits, nullptr, &allocator }
+    {
+    }
+
+    /// Decodes, validates and instantiates the binary module @p module on @p engine, its imports bound to
+    /// what
+    /// @p imports adds, in a store of @p limits.
+    /// @param observer Observes the store's polls; none when null.
+    Harness(std::span<std::byte const> module,
+            EngineUnderTest engine,
+            Imports const& imports = {},
+            runtime::StoreLimits limits = {},
+            runtime::IPollObserver* observer = nullptr):
+        Harness { module, engine, CodeRewrite {}, imports, limits, observer }
     {
     }
 
@@ -186,7 +199,7 @@ class Harness
     [[nodiscard]] validate::ValidatedModule const& validated() const noexcept { return *_validated; }
 
   private:
-    Harness(ModuleBuilder const& builder,
+    Harness(std::span<std::byte const> module,
             EngineUnderTest engine,
             CodeRewrite const& rewrite,
             Imports const& imports,
@@ -198,8 +211,12 @@ class Harness
                                           .pollObserver = observer } },
         _executor { executorOf(engine) }
     {
-        auto validated =
-            validate::ValidatedModule::load(builder.build(), FeatureSet::all(), binary::DecodeLimits {});
+        // Every proposal runnable, threads included: the engine under test is what runs it.
+        auto validated = validate::ValidatedModule::load(module,
+                                                         FeatureSet::all(),
+                                                         binary::DecodeLimits {},
+                                                         validate::BodyOrder::InSectionOrder,
+                                                         FeatureSet::none());
         REQUIRE(validated.has_value());
         _validated = *validated;
         if (engine.dispatch)
