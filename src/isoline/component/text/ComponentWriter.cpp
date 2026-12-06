@@ -214,7 +214,10 @@ namespace
         auto const page = type.pageSizeLog2 == isoline::binary::DefaultPageSizeLog2
                               ? std::string {}
                               : std::format(" (pagesize {})", uint64_t { 1 } << type.pageSizeLog2);
-        return std::format("(memory {}{})", limitsText(type.limits), page);
+        // The threads proposal's `shared` follows the limits, before the page size, as the core text has it.
+        auto const shared = type.sharing == isoline::binary::Sharing::Shared ? std::string_view { " shared" }
+                                                                             : std::string_view {};
+        return std::format("(memory {}{}{})", limitsText(type.limits), shared, page);
     }
 
     std::string globalTypeText(isoline::binary::GlobalType const& type)

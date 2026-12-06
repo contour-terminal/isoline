@@ -649,7 +649,7 @@ TEST_CASE("Encoder.everyCanonOption")
 TEST_CASE("Encoder.coreTypesRoundTrip")
 {
     // A module type of every core extern type, in their shortest forms.
-    auto type = bytesOf({ 0x50, 0x07 });
+    auto type = bytesOf({ 0x50, 0x08 });
     auto const import = [&](std::string_view name, std::initializer_list<uint8_t> externType) {
         appendBytes(type, { 0x00 });
         appendName(type, "a");
@@ -661,6 +661,7 @@ TEST_CASE("Encoder.coreTypesRoundTrip")
     import("f", { 0x00, 0x00 });                                     // (func (type 0))
     import("t", { 0x01, 0x6F, 0x05, 0x01, 0x02 });                   // (table i64 1 2 externref)
     import("m", { 0x02, 0x09, 0x01, 0x02, 0x00 });                   // (memory 1 2 (pagesize 1))
+    import("s", { 0x02, 0x03, 0x01, 0x02 });                         // (memory 1 2 shared)
     import("g", { 0x03, 0x64, 0x00, 0x01 });                         // (global (mut (ref 0)))
     import("h", { 0x03, 0x63, 0x6F, 0x00 }); // (global (ref null extern)) as (ref null extern)
     appendBytes(type, { 0x03 });             // (export "x" (tag (type 0)))

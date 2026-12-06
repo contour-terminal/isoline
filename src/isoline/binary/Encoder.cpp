@@ -82,12 +82,7 @@ namespace
         auto const bound = limits.max ? LimitsBound::MinimumAndMaximum : LimitsBound::Minimum;
         auto const pageSize =
             pageSizeLog2 == DefaultPageSizeLog2 ? PageSizeField::Default : PageSizeField::Exponent;
-        auto const row = std::ranges::find_if(LimitsFlagTable, [&](LimitsFlagRow const& candidate) {
-            return candidate.bound == bound && candidate.addressType == limits.addressType
-                   && candidate.pageSize == pageSize && candidate.sharing == sharing;
-        });
-        Require(row != LimitsFlagTable.end());
-        writeByte(out, row->flags);
+        writeByte(out, limitsFlagRowOf(bound, limits.addressType, pageSize, sharing).flags);
         writeUnsigned(out, limits.min);
         if (limits.max)
             writeUnsigned(out, *limits.max);

@@ -397,6 +397,31 @@ static_assert(std::ranges::all_of(LimitsFlagTable,
                                   }),
               "Every LimitsFlagTable row's flag byte holds exactly the bits its columns name");
 
+/// The LimitsFlagTable row that announces limits of @p bound, @p addressType, @p pageSize and @p sharing: the
+/// one flag byte a writer of a module's or a component's limits puts. Every combination has a row.
+/// @return The row.
+[[nodiscard]] constexpr LimitsFlagRow const& limitsFlagRowOf(LimitsBound bound,
+                                                             AddressType addressType,
+                                                             PageSizeField pageSize,
+                                                             Sharing sharing) noexcept
+{
+    // The flag byte holds exactly the bits its columns name, and the rows are indexed by it (both checked).
+    auto const flags =
+        (bound == LimitsBound::MinimumAndMaximum ? 0x01U : 0U) | (sharing == Sharing::Shared ? 0x02U : 0U)
+        | (addressType == AddressType::I64 ? 0x04U : 0U) | (pageSize == PageSizeField::Exponent ? 0x08U : 0U);
+    return LimitsFlagTable[flags];
+}
+
+static_assert(
+    [] {
+        auto index = 0U;
+        for (auto const& row: LimitsFlagTable)
+            if (row.flags != index++)
+                return false;
+        return index == 16;
+    }(),
+    "LimitsFlagTable holds one row per flag byte 0x00 to 0x0F, indexed by it: limitsFlagRowOf() reads it so");
+
 /// The block type byte of a block without a result.
 inline constexpr auto EmptyBlockType = uint8_t { 0x40 };
 

@@ -78,9 +78,9 @@ namespace
     /// Which grammar a table's or memory's limits follow.
     enum class LimitsGrammar : uint8_t
     {
-        Wasm2,       ///< A one-bit LEB128 flag, 0x00 or 0x01, and u32 bounds.
+        FlagBitU32,  ///< A one-bit LEB128 flag, 0x00 or 0x01, and u32 bounds.
         FlagByteU32, ///< A flag byte of a LimitsFlagTable row whose proposals are on, and u32 bounds.
-        Wasm3,       ///< A flag byte of a LimitsFlagTable row whose proposals are on, and u64 bounds.
+        FlagByteU64, ///< A flag byte of a LimitsFlagTable row whose proposals are on, and u64 bounds.
     };
 
     /// The grammar limits follow under @p features. A proposal a LimitsFlagTable row needs reads the
@@ -96,10 +96,10 @@ namespace
         if (std::ranges::any_of(LimitsFlagTable, [&](LimitsFlagRow const& row) {
                 return enabled(row) && row.sharing == Sharing::Unshared;
             }))
-            return LimitsGrammar::Wasm3;
+            return LimitsGrammar::FlagByteU64;
         if (std::ranges::any_of(LimitsFlagTable, enabled))
             return LimitsGrammar::FlagByteU32;
-        return LimitsGrammar::Wasm2;
+        return LimitsGrammar::FlagBitU32;
     }
 
     /// Limits as the binary format encodes them: the bounds and, for a memory, its page size.
@@ -727,7 +727,7 @@ namespace
 
     std::expected<EncodedLimits, DecodeError> ModuleDecoder::readLimits(LimitsOf of)
     {
-        if (_limitsGrammar != LimitsGrammar::Wasm2)
+        if (_limitsGrammar != LimitsGrammar::FlagBitU32)
             return readLimits3(of);
         // WebAssembly 2.0: flags 0x00, a minimum, or 0x01, a minimum and a maximum, read as a one-bit
         // LEB128, so a continuation bit over a valid flag is too long a representation; u32 bounds.
@@ -766,7 +766,7 @@ namespace
                                                    flagsOffset,
                                                    std::nullopt,
                                                    limitsFlagFeature(*flags, of) } };
-        auto const limits = _limitsGrammar == LimitsGrammar::Wasm3
+        auto const limits = _limitsGrammar == LimitsGrammar::FlagByteU64
                                 ? readBounds(*row, [this] { return _reader.readU64(); })
                                 : readBounds(*row, [this] { return _reader.readU32(); });
         if (!limits)

@@ -19,6 +19,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/binary/Encodings.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/component/binary/Component.hpp>
 #include <isoline/component/binary/Decoder.hpp>
@@ -71,11 +72,6 @@ namespace
     /// The bytes of a reference type's long form: nullable or not, its heap type after it.
     constexpr auto NullableReference = uint8_t { 0x63 };
     constexpr auto NonNullReference = uint8_t { 0x64 };
-
-    /// The bits of a limits flag byte: a maximum follows, i64 addresses, a page size follows.
-    constexpr auto LimitsHasMaximum = uint8_t { 0x01 };
-    constexpr auto LimitsI64Addresses = uint8_t { 0x04 };
-    constexpr auto LimitsCustomPageSize = uint8_t { 0x08 };
 
     /// A global's mutability byte.
     constexpr auto GlobalConst = uint8_t { 0x00 };
@@ -287,7 +283,10 @@ namespace
         static void coreValueType(Layout& out, isoline::binary::ValueType const& type);
         static void heapType(Layout& out, isoline::binary::HeapType const& heap);
         static void coreFuncType(Layout& out, isoline::binary::FuncType const& type);
-        static void limits(Layout& out, isoline::binary::Limits const& limits, uint8_t pageSizeLog2);
+        static void limits(Layout& out,
+                           isoline::binary::Limits const& limits,
+                           uint8_t pageSizeLog2,
+                           isoline::binary::Sharing sharing);
         static void coreExternType(Layout& out, CoreExternType const& type);
         static void coreModuleDeclaration(Layout& out, CoreModuleDeclaration const& declaration);
         static void canonImmediates(Layout& out,
@@ -785,21 +784,22 @@ namespace
         }
     }
 
-    void ComponentEncoder::limits(Layout& out, isoline::binary::Limits const& limits, uint8_t pageSizeLog2)
+    void ComponentEncoder::limits(Layout& out,
+                                  isoline::binary::Limits const& limits,
+                                  uint8_t pageSizeLog2,
+                                  isoline::binary::Sharing sharing)
     {
-        auto const customPageSize = pageSizeLog2 != isoline::binary::DefaultPageSizeLog2;
-        auto flags = uint8_t { 0 };
-        if (limits.max)
-            flags |= LimitsHasMaximum;
-        if (limits.addressType == isoline::binary::AddressType::I64)
-            flags |= LimitsI64Addresses;
-        if (customPageSize)
-            flags |= LimitsCustomPageSize;
-        out.byte(flags);
+        // By the core module's own row (LimitsFlagTable), so a shared memory keeps its flag.
+        auto const bound = limits.max ? isoline::binary::LimitsBound::MinimumAndMaximum
+                                      : isoline::binary::LimitsBound::Minimum;
+        auto const pageSize = pageSizeLog2 == isoline::binary::DefaultPageSizeLog2
+                                  ? isoline::binary::PageSizeField::Default
+                                  : isoline::binary::PageSizeField::Exponent;
+        out.byte(isoline::binary::limitsFlagRowOf(bound, limits.addressType, pageSize, sharing).flags);
         out.leb(limits.min);
         if (limits.max)
             out.leb(*limits.max);
-        if (customPageSize)
+        if (pageSize == isoline::binary::PageSizeField::Exponent)
             out.leb(pageSizeLog2);
     }
 
@@ -811,9 +811,14 @@ namespace
             case ExternKind::Func: out.leb(type.typeIndex); break;
             case ExternKind::Table:
                 coreValueType(out, type.table.element);
-                limits(out, type.table.limits, isoline::binary::DefaultPageSizeLog2);
+                limits(out,
+                       type.table.limits,
+                       isoline::binary::DefaultPageSizeLog2,
+                       isoline::binary::Sharing::Unshared);
                 break;
-            case ExternKind::Memory: limits(out, type.memory.limits, type.memory.pageSizeLog2); break;
+            case ExternKind::Memory:
+                limits(out, type.memory.limits, type.memory.pageSizeLog2, type.memory.sharing);
+                break;
             case ExternKind::Global:
                 coreValueType(out, type.global.type);
                 out.byte(type.global.mutability == isoline::binary::Mutability::Var ? GlobalVar
