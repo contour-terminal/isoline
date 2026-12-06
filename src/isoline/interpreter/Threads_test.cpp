@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <future>
 #include <limits>
@@ -20,7 +21,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -33,6 +33,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/testing/Engines.hpp>
+#include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/AtomicExecution.hpp>
 #include <isoline/runtime/AtomicTrapOrder.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -41,6 +42,7 @@
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/testing/AgentGuards.hpp>
 #include <isoline/runtime/testing/AtomicModules.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
 #include <isoline/text/TextLimits.hpp>
@@ -80,6 +82,7 @@ using isoline::runtime::Value;
 using isoline::runtime::testing::addressTypeText;
 using isoline::runtime::testing::InitialBytes;
 using isoline::runtime::testing::initialValue;
+using isoline::runtime::testing::InterruptOnExit;
 using isoline::runtime::testing::memoryOf;
 using isoline::runtime::testing::moduleOfRow;
 using isoline::runtime::testing::nameOf;
@@ -88,6 +91,7 @@ using isoline::runtime::testing::PollTrigger;
 using isoline::runtime::testing::Sharings;
 using isoline::runtime::testing::valueOf;
 using isoline::runtime::testing::WrittenBy;
+using isoline::runtime::testing::yieldUntil;
 
 namespace
 {
@@ -145,6 +149,22 @@ constexpr auto AddressTypes = std::array { AddressType::I32, AddressType::I64 };
     return value;
 }
 
+/// Invokes @p harness's function @p function with @p args on a thread of its own and waits for it at most
+/// Deadline: a call that has not returned by then, a wait parked for ever, is interrupted, which ends it at
+/// its next poll, and fails the case instead of hanging the suite.
+/// @return Its results, or how it ended abruptly.
+[[nodiscard]] std::expected<std::vector<Value>, isoline::runtime::Abrupt> outcomeWithin(
+    Harness& harness, uint32_t function, std::vector<Value> const& args = {})
+{
+    auto calling = std::async(std::launch::async, [&] { return harness.outcome(function, args); });
+    if (calling.wait_for(Deadline) != std::future_status::ready)
+    {
+        harness.store().interrupter()->interrupt();
+        FAIL("function " << function << " did not return within the deadline");
+    }
+    return calling.get();
+}
+
 /// Records the sites of a store's polls, in order. Written on the executing thread only.
 class PollSequence final: public IPollObserver
 {
@@ -197,7 +217,7 @@ class ThreadsAgreement
                     _executed.merge(operationsOf(body));
             for (auto const& args: argumentSets)
             {
-                CHECK(harness.outcome(function, args) == reference.outcome(function, args));
+                CHECK(outcomeWithin(harness, function, args) == outcomeWithin(reference, function, args));
                 CHECK(harness.store().used(Limit::Steps) == reference.store().used(Limit::Steps));
                 CHECK(bytesOf(harness) == bytesOf(reference));
             }
@@ -412,6 +432,9 @@ TEST_CASE("InterpreterThreads.boundFreshAfterAtomic", "[threading][atomics]")
                   } };
     auto accessing = std::async(std::launch::async, [&accessor] { return accessor.outcome(0); });
     auto growing = std::async(std::launch::async, [&grower] { return grower.outcome(0); });
+    // Both agents spin until the other acts: a failure here interrupts them before the futures join them.
+    auto const interruptOnExit =
+        InterruptOnExit { { accessor.store().interrupter(), grower.store().interrupter() } };
     REQUIRE(growing.wait_for(Deadline) == std::future_status::ready);
     REQUIRE(accessing.wait_for(Deadline) == std::future_status::ready);
     auto const grown = growing.get();
@@ -607,8 +630,8 @@ TEST_CASE("InterpreterThreads.waitEndsOnAnInterrupt", "[threading][atomics]")
     REQUIRE(memory != nullptr);
     auto const interrupter = parked.store().interrupter();
     auto waiting = std::async(std::launch::async, [&parked] { return parked.trap(0); });
-    while (memory->waiters().waiters() == 0)
-        std::this_thread::yield();
+    auto const interruptOnExit = InterruptOnExit { { interrupter } };
+    REQUIRE(yieldUntil([&memory] { return memory->waiters().waiters() != 0; }, Deadline));
     interrupter->interrupt();
     REQUIRE(waiting.wait_for(Deadline) == std::future_status::ready);
     CHECK(waiting.get() == TrapCode::Interrupted);
