@@ -592,7 +592,7 @@ TEST_CASE("Verbs.sharedMemoryCompiles")
 
     harness.diagnostics.str({});
     harness.files.add("c.wat", "(module (memory 1 shared))");
-    CHECK(harness.compile("c.wat", "c.wasm") == ExitCode::InputRejected);
+    CHECK(harness.compile("c.wat", "c.wasm") == ExitCode::InputRefused);
     CHECK(harness.diagnostics.str().contains("shared memory must have maximum"));
 
     harness.diagnostics.str({});
