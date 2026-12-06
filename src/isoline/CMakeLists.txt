@@ -444,6 +444,17 @@ else()
     set(isolineSharedCopyKernel "none, relaxed C++ steps")
     message(STATUS "[isoline] shared copy kernel: none (relaxed C++ steps)")
 endif()
+# The shared memory reservation's, the park-wake and the shared copy kernel's rows this build does not select
+# are the engine's on another target, and hashed into the build identity there.
+set(isolineOtherThreadsSources
+    runtime/SharedMemoryReservationPosix.cpp runtime/SharedMemoryReservationWindows.cpp
+    runtime/WaitingLinux.cpp runtime/WaitingOtherPosix.cpp runtime/WaitingPosix.cpp runtime/WaitingWindows.cpp
+    runtime/SharedCopyArm64.S runtime/SharedCopyX86_64.S runtime/SharedCopyX86_64.asm)
+list(REMOVE_ITEM isolineOtherThreadsSources ${isolineSharedMemoryReservation} ${isolineParkWakeRows})
+if(isolineHasSharedCopyKernelValue)
+    list(REMOVE_ITEM isolineOtherThreadsSources ${isolineSharedCopyKernel})
+endif()
+isoline_build_identity_alternatives(TARGET isoline_core FILES ${isolineOtherThreadsSources})
 configure_file(runtime/AtomicSupport.hpp.in "${PROJECT_BINARY_DIR}/include/isoline/runtime/AtomicSupport.hpp" @ONLY)
 target_sources(isoline_core
     PRIVATE
