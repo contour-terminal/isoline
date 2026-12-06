@@ -34,6 +34,7 @@
 #include <isoline/numerics/SimdShape.hpp>
 #include <isoline/runtime/AtomicAccess.hpp>
 #include <isoline/runtime/AtomicExecution.hpp>
+#include <isoline/runtime/AtomicTrapOrder.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Segment.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -753,13 +754,15 @@ template <binary::MemoryAccess Access, typename Bytes>
                        || Access.shape == binary::VectorShape::Extend16x4
                        || Access.shape == binary::VectorShape::Extend32x2)
     {
+        // The 8 bytes in one access, so that a shared memory's are one relaxed load where aligned (D5).
         using Wide = MemoryWord<2 * Access.memoryLaneWidth()>;
+        auto const word = Bytes::template load<uint64_t>(bytes);
         auto result = runtime::V128 {};
         for (auto const index: std::views::iota(0U, numerics::LaneCount<Wide>))
             numerics::setLane<Wide>(result,
                                     index,
                                     numerics::widened<Wide, Access.extension>(
-                                        Bytes::template load<Lane>(bytes + (index * sizeof(Lane)))));
+                                        static_cast<Lane>(word >> (8U * sizeof(Lane) * index))));
         return result;
     }
     else if constexpr (Access.shape == binary::VectorShape::Splat)
@@ -1606,6 +1609,9 @@ template <OperationId Id>
     if (auto const polled = state.context->gate.poll(runtime::PollSite::AtomicWait, state.stepsLeft); !polled)
         [[unlikely]]
         return leaveTrapped(*state.context, state.stepsLeft, polled.error());
+    // The wait's checks trap on an unshared memory before this, so it has a shared one.
+    static_assert(runtime::checksAddress(runtime::AtomicAddressUse::Wait, runtime::AtomicCheck::Sharing),
+                  "memory.atomic.wait checks sharing, so that it never waits on an unshared memory");
     auto const outcome = state.context->store.atomicWait(
         *memory.shared(),
         maskedAtomicAddress(*effective, view, width),
