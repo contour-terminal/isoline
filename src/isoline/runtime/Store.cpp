@@ -512,6 +512,7 @@ std::expected<MemAddr, AllocationError> Store::addSharedMemory(binary::MemoryTyp
 
 std::expected<MemAddr, AllocationError> Store::importSharedMemory(std::shared_ptr<SharedLinearMemory> memory)
 {
+    requireUnobserved();
     Require(memory != nullptr);
     if (_memories.size() >= _limits.maxMemories)
         return std::unexpected { LimitExceeded { .limit = Limit::Memories } };

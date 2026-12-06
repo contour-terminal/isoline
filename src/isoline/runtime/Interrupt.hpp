@@ -298,6 +298,7 @@ inline constexpr auto ObserverRefusedEntryPoints = std::to_array<ObserverRefusal
     { .entryPoint = "runtime::Store::addModuleFunction", .writes = "the functions and their dispatch rows" },
     { .entryPoint = "runtime::Store::addTable", .writes = "the tables" },
     { .entryPoint = "runtime::Store::addMemory", .writes = "the memories" },
+    { .entryPoint = "runtime::Store::importSharedMemory", .writes = "the memories" },
     { .entryPoint = "runtime::Store::addGlobal", .writes = "the globals" },
     { .entryPoint = "runtime::Store::addTag", .writes = "the tags" },
     { .entryPoint = "runtime::Store::addException", .writes = "the exceptions, and may sweep them" },
