@@ -62,15 +62,15 @@ enum class ValidationErrorCode : uint8_t
 /// The last ValidationErrorCode enumerator; it must name whichever enumerator is listed last above.
 inline constexpr auto LastValidationErrorCode = ValidationErrorCode::AtomicAlignmentMustBeNatural;
 
-/// The proposals the decoder reads and the validator types in full, but not every engine can run yet. A
+/// The proposals the decoder reads and the validator types in full, but not every engine runs yet. A
 /// module that is valid and uses one (an instruction or a type of the proposal) is refused once it has been
 /// typed in full, with ValidationErrorCode::UnsupportedProposal naming the proposal, so that it fails as an
 /// error and never reaches an engine or a store and ends the process; an invalid one reports its own
 /// error first. It is what validateModule() refuses by default; an engine that runs some of them validates
 /// with its own subset (api's engine rows, validateModule()'s unrunnable).
 ///
-/// Threads: the reference interpreter runs it (P21 Task 9); removed once the interpreter does (Task 12) and
-/// the compiler does (P21b).
+/// Threads: both interpreters run it, and validate with no unrunnable proposal; the compiled engine enables
+/// none of it until P21b (compiler::compiledFeatures()). Removed once P21b compiles it.
 inline constexpr auto UnrunnableProposals = FeatureSet::none().with(Feature::Threads);
 
 /// What the reference interpreter appends to an error's message.
@@ -147,12 +147,12 @@ static_assert(
     "memoryBoundRow() finds every MemoryBoundTable row at its own index");
 
 /// What a validation error says of the module: that it is invalid, that it is past a limit, or that it is
-/// valid but uses a proposal no engine of this build runs yet.
+/// valid but uses a proposal the engine validating it does not run yet.
 enum class ValidationErrorKind : uint8_t
 {
     Invalid,             ///< Invalid under any limits: the spec's validation refuses it.
     ImplementationLimit, ///< Past a binary::DecodeLimits value: a module a raised limit may accept.
-    Unsupported,         ///< Valid, but of a proposal no engine of this build runs yet; no limit admits it.
+    Unsupported,         ///< Valid, but of a proposal its engine does not run yet; no limit admits it.
 };
 
 /// One row of ValidationErrorTable: an error and the message the spec test suite expects for it.
@@ -246,8 +246,9 @@ inline constexpr auto ValidationErrorTable = std::to_array<ValidationErrorRow>({
     { .code = ValidationErrorCode::OperandStackLimitExceeded,
       .specMessage = "operand stack limit exceeded",
       .kind = ValidationErrorKind::ImplementationLimit },
-    // Isoline's own: a valid module that uses an instruction or a type of a proposal no engine runs yet
-    // (validate::UnrunnableProposals), reported once the module has been typed in full; the spec suite
+    // Isoline's own: a valid module that uses an instruction or a type of a proposal its engine does not run
+    // yet (validate::UnrunnableProposals, or the engine's own subset), reported once the module has been
+    // typed in full; the spec suite
     // has no such error.
     { .code = ValidationErrorCode::UnsupportedProposal,
       .specMessage = "unsupported proposal",
