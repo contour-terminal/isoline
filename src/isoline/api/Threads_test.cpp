@@ -312,7 +312,7 @@ using WaitResult = std::variant<uint32_t, TrapCode>;
 [[nodiscard]] bool awaitWaiters(SharedMemory const& memory, uint32_t count)
 {
     auto const deadline = std::chrono::steady_clock::now() + WaitDeadline;
-    while (memory.linearMemory()->waiters().waiters() < count)
+    while (isoline::api::testing::RuntimeAccess::linearMemoryOf(memory)->waiters().waiters() < count)
     {
         if (std::chrono::steady_clock::now() > deadline)
             return false;
@@ -672,7 +672,7 @@ TEST_CASE("SharedMemory.handlesCompareByMemory", "[atomics]")
     auto const memory = sharedMemoryOf(engine);
     auto const handles = std::vector { memory };
     CHECK(handles.front() == memory);
-    CHECK(SharedMemory { memory.linearMemory() } == memory);
+    CHECK(SharedMemory { isoline::api::testing::RuntimeAccess::linearMemoryOf(memory) } == memory);
     CHECK_FALSE(sharedMemoryOf(engine) == memory);
 }
 

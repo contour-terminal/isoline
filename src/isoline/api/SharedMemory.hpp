@@ -20,6 +20,12 @@ namespace isoline::api
 {
 
 class Engine;
+class Store;
+
+namespace testing
+{
+    struct RuntimeAccess;
+} // namespace testing
 
 /// What is wrong with a shared memory SharedMemory::create() was asked for: nothing was reserved.
 enum class InvalidSharedMemory : uint8_t
@@ -142,13 +148,6 @@ class SharedMemory
     ///         4 bytes at it lie outside the memory.
     [[nodiscard]] std::expected<uint32_t, MemoryAccessError> notify(uint64_t offset, uint32_t count) noexcept;
 
-    /// The memory itself, which a store imports (runtime::Store::importSharedMemory()).
-    /// @return It; never null.
-    [[nodiscard]] std::shared_ptr<runtime::SharedLinearMemory> const& linearMemory() const noexcept
-    {
-        return _memory;
-    }
-
     /// Two handles are equal when they name the same memory.
     [[nodiscard]] bool operator==(SharedMemory const& other) const noexcept
     {
@@ -156,6 +155,18 @@ class SharedMemory
     }
 
   private:
+    // The store imports the memory itself, and the tests read its waiters; no embedder may reach its base
+    // (D5).
+    friend class Store;
+    friend struct testing::RuntimeAccess;
+
+    /// The memory itself, which a store imports (runtime::Store::importSharedMemory()).
+    /// @return It; never null.
+    [[nodiscard]] std::shared_ptr<runtime::SharedLinearMemory> const& linearMemory() const noexcept
+    {
+        return _memory;
+    }
+
     std::shared_ptr<runtime::SharedLinearMemory> _memory; ///< The memory; never null.
 };
 
