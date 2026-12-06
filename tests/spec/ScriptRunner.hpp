@@ -6,11 +6,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <ostream>
 #include <span>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "ComponentWording.hpp"
@@ -20,7 +22,10 @@
 #include "SpecEngine.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/Module.hpp>
 #include <isoline/component/Features.hpp>
+#include <isoline/execution/FaultHandler.hpp>
+#include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/Store.hpp>
 
 namespace isoline::spectest
@@ -147,6 +152,35 @@ enum class ThreadSchedule : uint8_t
 
 /// How a script runs: the features and the engine, its suite's rules, the gated component features, how
 /// long a Wait may wait, and how long an interrupted thread may take to end.
+/// Why the object route gave no module back: its refusal of what it sealed, or of writing it. Not a refusal
+/// of the module (api::LoadError), which a run treats as it does the engine's own.
+struct ObjectFailure
+{
+    std::string message; ///< What failed.
+};
+
+/// Why a module has no code: the engine refused it, or the object route failed.
+using CodeError = std::variant<api::LoadError, ObjectFailure>;
+
+/// The code of a module, or why it has none.
+using CodeResult = std::expected<std::shared_ptr<runtime::ModuleCode const>, CodeError>;
+
+/// Where a `--via-object` run's compiled code comes from instead of the engine's own compile (P8 D11): a
+/// precompile, a sealed object and its load. Every agent of a run calls it, each from its own thread.
+class IObjectRoute
+{
+  public:
+    virtual ~IObjectRoute() = default;
+
+    /// The code of the module @p bytes, made through a sealed object.
+    /// @param bytes The module's bytes.
+    /// @return The code; or why the engine refused the module, or the route failed.
+    [[nodiscard]] virtual CodeResult codeOf(std::span<std::byte const> bytes) = 0;
+
+    /// Counts a module the route's engine could not load, whose code the run's engine made itself.
+    virtual void noteOutside() = 0;
+};
+
 struct ScriptOptions
 {
     FeatureSet features;             ///< The features the decoder and the validator accept.
@@ -181,15 +215,25 @@ struct ScriptOptions
     /// concurrent run: 0 to this - 1, each Interleaved. ScriptRunner itself reads only schedule and
     /// scheduleSeed.
     uint32_t interleavedSeeds = 0;
+    /// Where the compiled engine's code comes from: null where the engine makes it itself, else the object
+    /// route of a `--via-object` run, which outlives the run.
+    IObjectRoute* objectRoute = nullptr;
+    /// The process's fault handler, which guard-page code (SpecEngine::guardPages) needs: each agent's
+    /// engine configuration names it, and each agent's thread is prepared for its faults. Null for explicit
+    /// checks.
+    std::shared_ptr<execution::FaultHandler> faultHandler = nullptr;
 };
 
-/// The engine configuration a run's code is made under: @p features, @p engine's engine, dispatch and mode,
-/// the running CPU's features, and in Deterministic mode a grant of the default store limits'
-/// requiredNativeStack() (P5 R9), which the run's thread holds.
+/// The engine configuration a run's code is made under: @p features, @p engine's engine, dispatch, mode and
+/// bounds (guard pages handled by @p faultHandler), the running CPU's features, and in Deterministic mode a
+/// grant of the default store limits' requiredNativeStack() (P5 R9), which the run's thread holds.
 /// @param features The features the decoder and the validator accept.
 /// @param engine The engine every agent runs on.
+/// @param faultHandler The fault handler guard-page code reports to; null for explicit checks.
 /// @return The configuration.
-[[nodiscard]] api::EngineConfig engineConfigOf(FeatureSet const& features, SpecEngine const& engine);
+[[nodiscard]] api::EngineConfig engineConfigOf(FeatureSet const& features,
+                                               SpecEngine const& engine,
+                                               std::shared_ptr<execution::FaultHandler> faultHandler);
 
 /// Runs a script's commands as the spec interpreter runs a `.wast` file: against one store, with the
 /// `spectest` module registered; a component, as Wasmtime's runner does, in a store of its own against the

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // isoline_spec_runner <dir> <skips> --features <set> [--engine <e>] [--dispatch <d>] [--mode <m>]
-// [--suite <s>] [--component-features <f>] [--seeds <n>]:
+// [--bounds <b>] [--suite <s>] [--component-features <f>] [--seeds <n>] [--via-object <r>]
+// [--expect-outside <n>] [--write-objects <directory>]:
 // runs one imported .wast file of a spec suite, <dir>/<name>.wast with its oracle <dir>/<name>.oracle,
 // against the text reader, the decoder, the validator and an engine (ScriptRunner, which runs each thread of
 // the script as an agent of its own), with the features of <set> on (wasm2, wasm3 or all). A component, told
@@ -11,7 +12,10 @@
 // module given as text does not encode as the oracle's binary does, and when the script skips other than
 // <skips> commands: every skip is pinned in tests/spec/files.txt, so none appears unnoticed. A script that
 // starts threads runs again under each of <n> seeds, its threads interleaved by the deterministic scheduler
-// (ThreadSchedule::Interleaved, D15), and fails when any of those runs does.
+// (ThreadSchedule::Interleaved, D15), and fails when any of those runs does. A guard-page run (--bounds) on a
+// host whose backend withholds guard-page code (execution::hostRunsGuardPageCode()) runs nothing and exits
+// with status 4, which its test counts as skipped. A `--via-object` run sends the compiled engine's code
+// through sealed objects (ObjectRoundTrip), and `--write-objects` keeps them.
 
 #include <core/Assert.hpp>
 #include <core/Overloaded.hpp>
@@ -32,6 +36,8 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -39,6 +45,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "Oracle.hpp"
@@ -48,13 +55,23 @@
 #include "SpecEngine.hpp"
 #include "WastReader.hpp"
 #include <isoline/Features.hpp>
+#include <isoline/api/Engine.hpp>
+#include <isoline/api/Module.hpp>
 #include <isoline/binary/DecodeError.hpp>
 #include <isoline/binary/Encoder.hpp>
+#include <isoline/cache/CacheKey.hpp>
+#include <isoline/cache/Envelope.hpp>
+#include <isoline/cache/MacKey.hpp>
+#include <isoline/cache/testing/FixedKey.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/component/Features.hpp>
 #include <isoline/component/Limits.hpp>
 #include <isoline/component/binary/Decoder.hpp>
 #include <isoline/component/binary/Encoder.hpp>
 #include <isoline/component/text/Forms.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
+#include <isoline/execution/FaultHandler.hpp>
+#include <isoline/platform/FaultInterception.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/text/TextLimits.hpp>
@@ -350,13 +367,247 @@ namespace
         return {};
     }
 
+    /// How a module's compiled code reaches the store (P8 D11): `--via-object`'s value.
+    enum class ObjectRoute : uint8_t
+    {
+        None,      ///< The engine compiles and seals it itself.
+        Alternate, ///< Every second module through the key holder's path, the others through the channel's.
+        Sealed,    ///< Every module precompiled, sealed, verified with the key, then loaded.
+        Channel,   ///< Every module precompiled, sealed, then accepted from the trusted channel and loaded.
+    };
+
+    /// One `--via-object` value and the route it names.
+    struct ObjectRouteRow
+    {
+        std::string_view name; ///< The value.
+        ObjectRoute route;     ///< The route.
+    };
+
+    /// The routes `--via-object` names. Adding a route is adding a row.
+    constexpr auto ObjectRoutes = std::to_array<ObjectRouteRow>({
+        { .name = "alternate", .route = ObjectRoute::Alternate },
+        { .name = "sealed", .route = ObjectRoute::Sealed },
+        { .name = "channel", .route = ObjectRoute::Channel },
+    });
+
+    /// How many modules went through a sealed object, how many of those were accepted from the trusted
+    /// channel rather than verified, and how many could not go through one (IObjectRoute::noteOutside()).
+    struct ObjectCounts
+    {
+        std::size_t sealed = 0;   ///< Through a sealed object.
+        std::size_t accepted = 0; ///< Of those, accepted from the trusted channel.
+        std::size_t outside = 0;  ///< Outside the route.
+    };
+
+    /// The sealed-object round trip a `--via-object` run sends every module's code through (P8 D11): the
+    /// engine precompiles the module, the fixed test key seals the payload, and the object is loaded back,
+    /// verified with the key or accepted from the trusted channel as the route says. Every agent of a run
+    /// shares it, so each call holds its mutex: the objects are numbered, and counted, one at a time.
+    class ObjectRoundTrip final: public IObjectRoute
+    {
+      public:
+        /// @param config The run's engine configuration; its features narrowed to what the compiler compiles,
+        ///        which an api::Engine admits (a module using more is the runner's deferral, not this
+        ///        class's).
+        /// @param route How each object is loaded back; not None.
+        /// @param directory Where each object is written, if anywhere.
+        /// @param stem What its files' names start with.
+        ObjectRoundTrip(isoline::api::EngineConfig config,
+                        ObjectRoute route,
+                        std::optional<std::filesystem::path> directory,
+                        std::string stem):
+            _engine { narrowed(std::move(config)) },
+            _key { cache::testing::fixedSealingKey() },
+            _route { route },
+            _directory { std::move(directory) },
+            _stem { std::move(stem) }
+        {
+        }
+
+        [[nodiscard]] CodeResult codeOf(std::span<std::byte const> bytes) override
+        {
+            auto const lock = std::scoped_lock { _mutex };
+            return _engine.precompile(bytes)
+                .transform_error([](api::LoadError error) { return CodeError { std::move(error) }; })
+                .and_then(
+                    [&](std::vector<std::byte> payload) { return loadSealed(bytes, std::move(payload)); });
+        }
+
+        void noteOutside() override
+        {
+            auto const lock = std::scoped_lock { _mutex };
+            ++_counts.outside;
+        }
+
+        /// @return What went through the route so far, and what stayed outside it.
+        [[nodiscard]] ObjectCounts counts() const
+        {
+            auto const lock = std::scoped_lock { _mutex };
+            return _counts;
+        }
+
+      private:
+        /// @p config under the features the compiler compiles.
+        [[nodiscard]] static isoline::api::EngineConfig narrowed(isoline::api::EngineConfig config)
+        {
+            config.features = compiler::compiledFeatures();
+            return config;
+        }
+
+        /// Seals @p payload of the module @p bytes, writes the object where asked, and loads it back.
+        [[nodiscard]] CodeResult loadSealed(std::span<std::byte const> bytes, std::vector<std::byte> payload)
+        {
+            auto const sealed = cache::sealObject(
+                _key,
+                cache::ObjectContents {
+                    .source = cache::CoreModuleSource { .moduleHash = cache::hashModule(bytes) },
+                    .identity = _engine.identity(),
+                    .moduleBytes = bytes,
+                    .payload = std::move(payload) });
+            auto const ordinal = _counts.sealed++;
+            if (auto const written = write(ordinal, sealed.bytes()); !written)
+                return std::unexpected { CodeError { ObjectFailure { .message = written.error() } } };
+            // A copy, as a channel or a cache hands bytes over: the receiver owns its own.
+            auto copy = std::vector<std::byte> { sealed.bytes().begin(), sealed.bytes().end() };
+            auto const usesKey =
+                _route == ObjectRoute::Sealed || (_route == ObjectRoute::Alternate && ordinal % 2 == 0);
+            _counts.accepted += usesKey ? 0 : 1;
+            return (usesKey ? loadVerified(std::move(copy)) : loadAccepted(std::move(copy)))
+                .transform([](api::Module const& module) { return module.code(); });
+        }
+
+        /// @p bytes verified with the key, then loaded.
+        [[nodiscard]] std::expected<api::Module, CodeError> loadVerified(std::vector<std::byte> bytes) const
+        {
+            auto const verified = cache::verifyObject(_key, std::move(bytes), cache::ObjectLimits {});
+            if (!verified)
+                return std::unexpected { rejected("the key rejected", verified.error()) };
+            return _engine.loadPrecompiled(*verified, api::CallerModuleBytes {})
+                .transform_error([](api::LoadError error) { return CodeError { std::move(error) }; });
+        }
+
+        /// @p bytes accepted from the trusted channel, then loaded.
+        [[nodiscard]] std::expected<api::Module, CodeError> loadAccepted(std::vector<std::byte> bytes) const
+        {
+            auto const accepted = cache::acceptFromTrustedChannel(std::move(bytes), cache::ObjectLimits {});
+            if (!accepted)
+                return std::unexpected { rejected("the trusted channel rejected", accepted.error()) };
+            return _engine.loadPrecompiled(*accepted, api::CallerModuleBytes {})
+                .transform_error([](api::LoadError error) { return CodeError { std::move(error) }; });
+        }
+
+        /// @return The failure of an object a verification refused.
+        [[nodiscard]] static CodeError rejected(std::string_view who, cache::ObjectError error)
+        {
+            return ObjectFailure { .message = std::format("{} the object it sealed (ObjectError {})",
+                                                          who,
+                                                          std::to_underlying(error)) };
+        }
+
+        /// Writes object @p ordinal to the directory, if one was asked for, and prints its digest.
+        /// @return Nothing; or why the directory or the file could not be written.
+        [[nodiscard]] std::expected<void, std::string> write(std::size_t ordinal,
+                                                             std::span<std::byte const> object) const
+        {
+            if (!_directory)
+                return {};
+            auto const name = std::format("{}.{}.isoline", _stem, ordinal);
+            auto const path = *_directory / name;
+            auto error = std::error_code {};
+            std::filesystem::create_directories(*_directory, error);
+            if (error)
+                return std::unexpected { std::format(
+                    "cannot create {}: {}", _directory->string(), error.message()) };
+            auto file = std::ofstream { path, std::ios::binary };
+            file.write(reinterpret_cast<char const*>(object.data()),
+                       static_cast<std::streamsize>(object.size()));
+            file.close();
+            if (file.fail())
+                return std::unexpected { std::format("cannot write {}", path.string()) };
+            auto digest = std::string {};
+            for (auto const byte: core::Sha256::hash(object))
+                digest += std::format("{:02x}", static_cast<unsigned>(byte));
+            std::cout << std::format("object\t{}\t{}\n", name, digest);
+            return {};
+        }
+
+        isoline::api::Engine _engine;                    ///< The engine that precompiles and loads.
+        cache::MacKey _key;                              ///< Seals and verifies.
+        ObjectRoute _route;                              ///< How objects are loaded back.
+        std::optional<std::filesystem::path> _directory; ///< Where objects are written.
+        std::string _stem;                               ///< What their names start with.
+        mutable std::mutex _mutex;                       ///< Serializes the agents' calls.
+        ObjectCounts _counts;                            ///< What went through, and what did not.
+    };
+
+    /// A command line's options: how the script runs, and how its compiled code goes through objects.
+    struct RunnerOptions
+    {
+        ScriptOptions script; ///< How the script runs.
+        /// How the compiled engine's code reaches the store: made by the engine (None), or through a sealed
+        /// object (`--via-object`).
+        ObjectRoute objectRoute = ObjectRoute::None;
+        /// Where `--write-objects` writes each module's sealed object; none writes nothing.
+        std::optional<std::filesystem::path> objectDirectory;
+        /// How many modules the object route may leave outside it (`--expect-outside`, pinned per file in
+        /// tests/spec/object-outside.txt): the run fails on any other number, so the fallback cannot widen.
+        std::size_t expectedOutside = 0;
+    };
+
+    /// The exit status of a guard-page run on a host whose backend withholds guard-page code: its test's
+    /// SKIP_RETURN_CODE (tests/spec/CMakeLists.txt).
+    constexpr auto GuardPageCodeWithheldStatus = 4;
+
+    /// Removes the objects an earlier run left in @p directory, so that none but this run's can be found
+    /// there. Only `.isoline` files go; the directory is made if it does not exist.
+    /// @param directory The `--write-objects` directory.
+    /// @return Nothing; or why the directory could not be made or cleared.
+    [[nodiscard]] std::expected<void, std::string> clearObjects(std::filesystem::path const& directory)
+    {
+        auto error = std::error_code {};
+        std::filesystem::create_directories(directory, error);
+        if (error)
+            return std::unexpected { std::format(
+                "cannot create {}: {}", directory.string(), error.message()) };
+        // Not a range-for: its ++ is the throwing one, and a directory that fails mid-listing is a value
+        // here.
+        auto entries = std::filesystem::directory_iterator { directory, error };
+        for (; !error && entries != std::filesystem::directory_iterator {}; entries.increment(error))
+            if (entries->path().extension() == ".isoline")
+            {
+                auto removal = std::error_code {};
+                std::filesystem::remove(entries->path(), removal);
+                if (removal)
+                    return std::unexpected { std::format(
+                        "cannot remove {}: {}", entries->path().string(), removal.message()) };
+            }
+        if (error)
+            return std::unexpected { std::format("cannot list {}: {}", directory.string(), error.message()) };
+        return {};
+    }
+
+    /// The fault handler guard-page code needs (SpecEngine::guardPages), installed for the process; null for
+    /// explicit checks.
+    /// @return The handler, or null; or why it did not install.
+    [[nodiscard]] std::expected<std::shared_ptr<execution::FaultHandler>, std::string> faultHandlerOf(
+        SpecEngine const& engine)
+    {
+        if (!engine.guardPages)
+            return nullptr;
+        return execution::FaultHandler::install(execution::FaultHandlerConfig {},
+                                                platform::systemFaultInterception())
+            .transform_error([](execution::FaultHandlerError error) {
+                return std::format("the fault handler did not install (error {})", std::to_underlying(error));
+            });
+    }
+
     /// Runs @p run on a thread with the stack the run's engine needs (EngineRow::threadStack()) and a MiB
     /// besides; on the calling thread when it needs none.
     /// @return What @p run returned; 2 when no such thread could run.
     [[nodiscard]] int runOnThread(ScriptOptions const& options, std::function<int()> const& run)
     {
-        auto const needed = options.engine.row->threadStack(engineConfigOf(options.features, options.engine),
-                                                            runtime::StoreLimits {});
+        auto const needed = options.engine.row->threadStack(
+            engineConfigOf(options.features, options.engine, nullptr), runtime::StoreLimits {});
         if (needed == 0)
             return run();
         auto status = 2;
@@ -392,6 +643,8 @@ namespace
         for (auto const seed: std::views::iota(uint32_t { 0 }, options.interleavedSeeds))
         {
             auto interleaved = options;
+            // The concurrent run checked the object route; the interleavings check the threads alone.
+            interleaved.objectRoute = nullptr;
             interleaved.schedule = ThreadSchedule::Interleaved;
             interleaved.scheduleSeed = seed;
             auto const runner = ScriptRunner { interleaved, std::cout, observer };
@@ -408,13 +661,16 @@ namespace
     /// Runs the script in @p directory: `<name>.wast` against `<name>.oracle`.
     /// @param directory The directory of one imported .wast file.
     /// @param expectedSkips How many of its commands are skipped.
-    /// @param options The features the decoder and the validator accept, the engine and the suite's rules.
+    /// @param runnerOptions The features the decoder and the validator accept, the engine, the suite's rules
+    ///        and the object route.
     /// @return 0 when every command passed and exactly @p expectedSkips were skipped, 1 when not or when
-    ///         the oracle does not describe the script, and 2 when a file cannot be read.
+    ///         the oracle does not describe the script, 2 when a file cannot be read, and
+    ///         GuardPageCodeWithheldStatus when the run needs guard-page code this host does not run.
     [[nodiscard]] int runDirectory(std::filesystem::path directory,
                                    std::size_t expectedSkips,
-                                   ScriptOptions const& options)
+                                   RunnerOptions const& runnerOptions)
     {
+        auto options = runnerOptions.script;
         if (!directory.has_filename())
             directory = directory.parent_path();
         auto const scriptPath = directory / (directory.filename().string() + ".wast");
@@ -443,6 +699,34 @@ namespace
             parityHolds[ordinal] = false;
         }
 
+        if (options.engine.guardPages && !execution::hostRunsGuardPageCode())
+        {
+            std::cout << "isoline_spec_runner: skipped, this host's backend withholds guard-page code "
+                         "(TargetRow::guardPages)\n";
+            return GuardPageCodeWithheldStatus;
+        }
+        auto faultHandler = faultHandlerOf(options.engine);
+        if (!faultHandler)
+        {
+            std::cerr << std::format("isoline_spec_runner: {}\n", faultHandler.error());
+            return 2;
+        }
+        options.faultHandler = std::move(*faultHandler);
+        if (runnerOptions.objectDirectory)
+            if (auto const cleared = clearObjects(*runnerOptions.objectDirectory); !cleared)
+            {
+                std::cerr << std::format("isoline_spec_runner: {}\n", cleared.error());
+                return 2;
+            }
+        auto objects = runnerOptions.objectRoute == ObjectRoute::None
+                           ? nullptr
+                           : std::make_unique<ObjectRoundTrip>(
+                                 engineConfigOf(options.features, options.engine, options.faultHandler),
+                                 runnerOptions.objectRoute,
+                                 runnerOptions.objectDirectory,
+                                 scriptPath.stem().string());
+        options.objectRoute = objects.get();
+
         auto observer = NoAgentObserver {};
         auto const runner = ScriptRunner { options, std::cout, observer };
         auto const verdicts = runner.run(script->commands, script->oracle, location);
@@ -457,9 +741,24 @@ namespace
         if (skipped != expectedSkips)
             std::cout << std::format(
                 "{}: skipped {}, but {} skips are pinned\n", location, skipped, expectedSkips);
+        auto const objectCounts = objects ? objects->counts() : ObjectCounts {};
+        if (objects)
+            std::cout << std::format("objects: {} modules through sealed objects, {} verified, {} accepted "
+                                     "from the channel, {} outside them\n",
+                                     objectCounts.sealed,
+                                     objectCounts.sealed - objectCounts.accepted,
+                                     objectCounts.accepted,
+                                     objectCounts.outside);
+        auto const outsidePinned = !objects || objectCounts.outside == runnerOptions.expectedOutside;
+        if (!outsidePinned)
+            std::cout << std::format("{}: {} modules outside the object route, but {} are pinned "
+                                     "(tests/spec/object-outside.txt)\n",
+                                     location,
+                                     objectCounts.outside,
+                                     runnerOptions.expectedOutside);
         auto const seedsFailed = runInterleaved(*script, location, options, skipped);
         return counts[static_cast<std::size_t>(Verdict::Failed)] == 0 && skipped == expectedSkips
-                       && seedsFailed == 0
+                       && outsidePinned && seedsFailed == 0
                    ? 0
                    : 1;
     }
@@ -477,7 +776,7 @@ namespace
     }
 
     /// Reads an option's value into the options, or says why it names nothing.
-    using OptionReader = std::expected<void, std::string> (*)(ScriptOptions& options, std::string_view value);
+    using OptionReader = std::expected<void, std::string> (*)(RunnerOptions& options, std::string_view value);
 
     /// One of the runner's own options: its flag, what reads its value, and its value for the usage line.
     /// Each is optional; the core options are parseOptions()'s.
@@ -520,41 +819,66 @@ namespace
     /// The runner's own options. Adding one is adding a row.
     constexpr auto Options = std::to_array<OptionRow>({
         { .flag = "--suite",
-          .read = [](ScriptOptions& options, std::string_view value) -> std::expected<void, std::string> {
+          .read = [](RunnerOptions& options, std::string_view value) -> std::expected<void, std::string> {
               auto const* const row = rowNamed(Suites, value);
               if (row == nullptr)
                   return std::unexpected { std::format("no suite named '{}'", value) };
-              options.suite = *row;
+              options.script.suite = *row;
               return {};
           },
           .usage = "<core|component|wasm-tools>" },
         { .flag = "--component-features",
-          .read = [](ScriptOptions& options, std::string_view value) -> std::expected<void, std::string> {
-              return componentFeaturesNamed(value).transform(
-                  [&](component::ComponentFeatureSet features) { options.componentFeatures = features; });
+          .read = [](RunnerOptions& options, std::string_view value) -> std::expected<void, std::string> {
+              return componentFeaturesNamed(value).transform([&](component::ComponentFeatureSet features) {
+                  options.script.componentFeatures = features;
+              });
           },
           .usage = "<none|name,name…>" },
         { .flag = "--seeds",
-          .read = [](ScriptOptions& options, std::string_view value) -> std::expected<void, std::string> {
+          .read = [](RunnerOptions& options, std::string_view value) -> std::expected<void, std::string> {
               auto const count = parseCount(value);
               if (!count || *count > std::numeric_limits<uint32_t>::max())
                   return std::unexpected { std::format("--seeds takes a count of seeds, not '{}'", value) };
-              options.interleavedSeeds = static_cast<uint32_t>(*count);
+              options.script.interleavedSeeds = static_cast<uint32_t>(*count);
               return {};
           },
           .usage = "<count>" },
+        { .flag = "--via-object",
+          .read = [](RunnerOptions& options, std::string_view value) -> std::expected<void, std::string> {
+              auto const row = std::ranges::find(ObjectRoutes, value, &ObjectRouteRow::name);
+              if (row == ObjectRoutes.end())
+                  return std::unexpected { std::format("no object route named '{}'", value) };
+              options.objectRoute = row->route;
+              return {};
+          },
+          .usage = "<alternate|sealed|channel>" },
+        { .flag = "--expect-outside",
+          .read = [](RunnerOptions& options, std::string_view value) -> std::expected<void, std::string> {
+              auto const count = parseCount(value);
+              if (!count)
+                  return std::unexpected { std::format("'{}' is no count", value) };
+              options.expectedOutside = *count;
+              return {};
+          },
+          .usage = "<count>" },
+        { .flag = "--write-objects",
+          .read = [](RunnerOptions& options, std::string_view value) -> std::expected<void, std::string> {
+              options.objectDirectory = std::filesystem::path { value };
+              return {};
+          },
+          .usage = "<directory>" },
     });
 
     /// The options a command line gives after its directory and skip count, as `--flag value` pairs: the
     /// runner's own (Options), each at most once, and the core ones, which parseOptions() reads.
     /// @param arguments The pairs.
     /// @return The options; or why they are none (an unknown or repeated flag, a bad value, a missing one).
-    [[nodiscard]] std::expected<ScriptOptions, std::string> parseScriptOptions(
+    [[nodiscard]] std::expected<RunnerOptions, std::string> parseRunnerOptions(
         std::span<char const* const> arguments)
     {
         if (arguments.size() % 2 != 0)
             return std::unexpected { std::string { "every option takes one value" } };
-        auto options = ScriptOptions {};
+        auto options = RunnerOptions {};
         auto given = std::array<std::size_t, Options.size()> {};
         auto core = std::vector<char const*> {};
         for (auto const index: std::views::iota(std::size_t { 0 }, arguments.size() / 2))
@@ -575,8 +899,15 @@ namespace
         auto run = parseOptions(core);
         if (!run)
             return std::unexpected { run.error() };
-        options.features = run->features;
-        options.engine = run->engine;
+        options.script.features = run->features;
+        options.script.engine = run->engine;
+        if (options.objectRoute == ObjectRoute::None && options.objectDirectory)
+            return std::unexpected { std::string { "--write-objects needs --via-object" } };
+        if (options.objectRoute != ObjectRoute::None
+            && options.script.engine.row->engine != runtime::ExecutionEngine::Compiled)
+            return std::unexpected { std::string { "--via-object needs --engine compiled" } };
+        if (options.objectRoute == ObjectRoute::None && options.expectedOutside != 0)
+            return std::unexpected { std::string { "--expect-outside needs --via-object" } };
         return options;
     }
 
@@ -586,7 +917,7 @@ namespace
         auto text = std::string {
             "usage: isoline_spec_runner <directory> <expected skips> --features <wasm2|wasm3|all>[,-feature…]"
             " [--engine <reference|interpreter|compiled>] [--dispatch <switch|threaded|tailcall>]"
-            " [--mode <production|deterministic>]"
+            " [--mode <production|deterministic>] [--bounds <explicit|guard-parity|guard-capped>]"
         };
         for (auto const& option: Options)
             text += std::format(" [{} {}]", option.flag, option.usage);
@@ -603,8 +934,8 @@ int main(int argc, char const* argv[])
         arguments.size() >= 3 ? isoline::spectest::parseCount(arguments[2]) : std::nullopt;
     auto const options =
         arguments.size() >= 3
-            ? isoline::spectest::parseScriptOptions(arguments.subspan(3))
-            : std::expected<isoline::spectest::ScriptOptions, std::string> { std::unexpect,
+            ? isoline::spectest::parseRunnerOptions(arguments.subspan(3))
+            : std::expected<isoline::spectest::RunnerOptions, std::string> { std::unexpect,
                                                                              "no directory and skip count" };
     if (!expectedSkips || !options)
     {
@@ -615,7 +946,7 @@ int main(int argc, char const* argv[])
     }
     try
     {
-        return isoline::spectest::runOnThread(*options, [&] {
+        return isoline::spectest::runOnThread(options->script, [&] {
             return isoline::spectest::runDirectory(arguments[1], *expectedSkips, *options);
         });
     }

@@ -62,12 +62,15 @@
 #include <isoline/component/validate/Validator.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/StackBounds.hpp>
+#include <isoline/execution/testing/SystemCodeMemory.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
@@ -399,9 +402,18 @@ namespace
     using Target =
         std::variant<uint32_t, std::shared_ptr<SharedInstance const>, std::shared_ptr<ComponentRun>>;
 
+    /// A validated core module with the bytes it was decoded from. The bytes are kept only on a
+    /// `--via-object` run, where the object route precompiles them again: the definition owns them (moved in
+    /// from the command's decoding, never copied), so they live exactly as long as every copy of the
+    /// definition, which is as long as anything can instantiate the module.
+    struct CoreDefinition
+    {
+        std::shared_ptr<validate::ValidatedModule const> module; ///< The validated module.
+        std::shared_ptr<std::vector<std::byte> const> bytes;     ///< Its bytes; null off the object route.
+    };
+
     /// What a definition names: a validated core module, or a loaded component.
-    using Definition =
-        std::variant<std::shared_ptr<validate::ValidatedModule const>, component::api::Component>;
+    using Definition = std::variant<CoreDefinition, component::api::Component>;
 
     /// A component function's results, with the function that returned them.
     struct ComponentResults
@@ -541,15 +553,20 @@ namespace
               isoline::testing::InterleavingScheduler* scheduler):
             _context { context },
             _thread { thread },
-            _config { engineConfigOf(context.options.features, context.options.engine) },
+            _config { engineConfigOf(
+                context.options.features, context.options.engine, context.options.faultHandler) },
             _executor { makeExecutor(context.options.engine, _config, _limits, _stackBounds) },
+            _boundsEngine { boundsEngineOf(_config) },
+            _allocator { _boundsEngine ? _boundsEngine->defaultMemoryAllocator()
+                                       : std::make_unique<runtime::HeapMemoryAllocator>() },
             _store { _limits,
-                     runtime::StoreServices { .allocator = _allocator,
-                                              .pollObserver = scheduler,
-                                              .dispatchRows = context.options.engine.row->dispatchRows,
-                                              .waitEnvironment = scheduler == nullptr
-                                                                     ? &runtime::systemWaitEnvironment()
-                                                                     : scheduler } },
+                     runtime::StoreServices {
+                         .allocator = *_allocator,
+                         .guardPageLayout = isoline::api::engines::guardPageLayoutOf(_config),
+                         .pollObserver = scheduler,
+                         .dispatchRows = context.options.engine.row->dispatchRows,
+                         .waitEnvironment =
+                             scheduler == nullptr ? &runtime::systemWaitEnvironment() : scheduler } },
             _engine { componentEngineConfig(_config) },
             _loader { _engine },
             _validator { _engine },
@@ -579,17 +596,19 @@ namespace
         /// Makes a module of another agent visible by name, as a Thread command shares it.
         void share(std::string const& name,
                    std::shared_ptr<SharedInstance const> instance,
-                   std::shared_ptr<validate::ValidatedModule const> definition)
+                   std::optional<CoreDefinition> definition)
         {
             _named.insert_or_assign(name, Target { std::move(instance) });
             if (definition)
-                _definitions.insert_or_assign(name, Definition { std::move(definition) });
+                _definitions.insert_or_assign(name, Definition { std::move(*definition) });
         }
 
         /// Runs the commands [first, end) of the script: each Thread command's own as another agent, the
         /// others here. Then joins every thread it started and reports itself finished.
         void run(std::size_t first, std::size_t end)
         {
+            // Guard-page code faults on this thread, which must be prepared for it while the agent runs.
+            auto const preparation = prepareThread();
             _end = end;
             auto ordinal = first;
             while (ordinal < end)
@@ -609,6 +628,34 @@ namespace
             if (!linker)
                 throw std::runtime_error { linker.error() };
             return std::move(*linker);
+        }
+
+        /// What an agent's store needs beside its code in guard mode: an engine of the compiled language
+        /// under @p config's bounds, which lays out its memories (api::Engine::defaultMemoryAllocator()) and
+        /// prepares its thread for faults (api::Engine::prepareThread()); null for explicit checks. Of the
+        /// compiled language, since that depends on the bounds mode alone and the run's own features may name
+        /// one the compiler defers.
+        [[nodiscard]] static std::unique_ptr<isoline::api::Engine const> boundsEngineOf(
+            isoline::api::EngineConfig config)
+        {
+            if (!config.guardPages)
+                return nullptr;
+            config.features = compiler::compiledFeatures();
+            return std::make_unique<isoline::api::Engine const>(std::move(config));
+        }
+
+        /// Prepares the calling thread for the faults of the agent's guard-page code, or an exception: an
+        /// agent whose thread cannot be prepared runs nothing.
+        /// @return What the thread holds while the agent runs; none for explicit checks.
+        [[nodiscard]] std::optional<isoline::api::ThreadPreparation> prepareThread() const
+        {
+            if (!_boundsEngine)
+                return std::nullopt;
+            auto preparation = _boundsEngine->prepareThread();
+            if (!preparation)
+                throw std::runtime_error { std::format("the thread could not be prepared (error {})",
+                                                       std::to_underlying(preparation.error())) };
+            return std::move(*preparation);
         }
 
         /// The executor of an agent's store, or an exception: an agent whose engine makes none runs nothing.
@@ -977,14 +1024,18 @@ namespace
         /// Loads a command's module or component, by the layer of its bytes.
         [[nodiscard]] std::expected<Definition, Failure> loadDefinition(Command const& command)
         {
-            auto const bytes = moduleBytesOf(command.source);
+            auto bytes = moduleBytesOf(command.source);
             if (!bytes)
                 return std::unexpected { bytes.error() };
             if (isComponent(command.source, *bytes))
                 return loadComponent(*bytes).transform(
                     [](component::api::Component component) { return Definition { std::move(component) }; });
-            return loadModule(*bytes).transform([](std::shared_ptr<validate::ValidatedModule const> module) {
-                return Definition { std::move(module) };
+            return loadModule(*bytes).transform([&](std::shared_ptr<validate::ValidatedModule const> module) {
+                return Definition { CoreDefinition {
+                    .module = std::move(module),
+                    .bytes = _context.options.objectRoute != nullptr
+                                 ? std::make_shared<std::vector<std::byte> const>(std::move(*bytes))
+                                 : nullptr } };
             });
         }
 
@@ -1045,19 +1096,57 @@ namespace
             return resolved;
         }
 
-        [[nodiscard]] std::expected<uint32_t, Failure> instantiateModule(
-            std::shared_ptr<validate::ValidatedModule const> module)
+        /// The code of @p definition: the engine's own, or on the object route what a precompile, seal and
+        /// load of it gives. A module the engine's compile refuses (a deferral) is refused as it would be;
+        /// one the compile accepts but the route refuses keeps the route's refusal, which fails the run,
+        /// except one the route's engine decodes or validates differently: the run's features are wider than
+        /// those a compiled api::Engine admits (typed references the compiler compiles where no value of a
+        /// concrete type occurs), so its API cannot load that module, and its code is the engine's own.
+        [[nodiscard]] CodeResult codeOf(CoreDefinition const& definition,
+                                        compiler::CompileCancellation const& cancellation)
         {
+            auto const direct = [&] {
+                return _context.options.engine.row
+                    ->code(*definition.module, _config, _config.identity(), cancellation)
+                    .transform_error([](api::LoadError error) { return CodeError { std::move(error) }; });
+            };
+            auto* const route = _context.options.objectRoute;
+            if (route == nullptr)
+                return direct();
+            Require(definition.bytes != nullptr);
+            auto viaObject = route->codeOf(*definition.bytes);
+            if (viaObject)
+                return viaObject;
+            // A module the engine's own compile refuses is refused as it would be.
+            auto code = direct();
+            if (!code)
+                return code;
+            auto const* const loadError = std::get_if<api::LoadError>(&viaObject.error());
+            if (loadError == nullptr
+                || !(std::holds_alternative<binary::DecodeError>(*loadError)
+                     || std::holds_alternative<validate::ValidationError>(*loadError)))
+                return viaObject;
+            route->noteOutside();
+            return code;
+        }
+
+        [[nodiscard]] std::expected<uint32_t, Failure> instantiateModule(CoreDefinition const& definition)
+        {
+            auto module = definition.module;
             auto const imports = resolveImports(module->module());
             if (!imports)
                 return std::unexpected { imports.error() };
             auto const cancellation = compiler::CompileCancellation {};
-            auto code = _context.options.engine.row->code(*module, _config, _config.identity(), cancellation);
+            auto code = codeOf(definition, cancellation);
             if (!code)
             {
+                if (auto const* const failed = std::get_if<ObjectFailure>(&code.error()))
+                    return std::unexpected { harnessFailure(
+                        std::format("object route: {}", failed->message)) };
+                auto const& loadError = std::get<api::LoadError>(code.error());
                 // The compiler refuses a feature it defers by use (P5 Decision "Scope of the compiled
                 // language"): the module, and every command on it, skips.
-                if (auto const* const refused = std::get_if<api::CompileRefused>(&code.error());
+                if (auto const* const refused = std::get_if<api::CompileRefused>(&loadError);
                     refused != nullptr
                     && refused->error.code == compiler::CompileErrorCode::UnsupportedFeature
                     && refused->error.feature)
@@ -1069,7 +1158,7 @@ namespace
                                                                featureRow(*refused->error.feature).name)) };
                 }
                 return std::unexpected { harnessFailure(
-                    std::format("the engine refused the module: {}", describeRefusal(code.error()))) };
+                    std::format("the engine refused the module: {}", describeRefusal(loadError))) };
             }
             auto const instance =
                 runtime::instantiate(_store, *_executor, std::move(module), std::move(*code), *imports);
@@ -1149,8 +1238,9 @@ namespace
                 return instantiateComponent(*component).transform([](std::shared_ptr<ComponentRun> run) {
                     return Target { std::move(run) };
                 });
-            return instantiateModule(std::get<std::shared_ptr<validate::ValidatedModule const>>(definition))
-                .transform([](uint32_t instance) { return Target { instance }; });
+            return instantiateModule(std::get<CoreDefinition>(definition)).transform([](uint32_t instance) {
+                return Target { instance };
+            });
         }
 
         [[nodiscard]] std::expected<Target, Failure> instantiateCommandModule(Command const& command)
@@ -1561,9 +1651,9 @@ namespace
         /// A module a Thread command shares, resolved: its name, its instance, and its core definition.
         struct Share
         {
-            std::string name;                                            ///< As the command names it.
-            std::shared_ptr<SharedInstance const> instance;              ///< Its shared memories.
-            std::shared_ptr<validate::ValidatedModule const> definition; ///< A core module's; null else.
+            std::string name;                               ///< As the command names it.
+            std::shared_ptr<SharedInstance const> instance; ///< Its shared memories.
+            std::optional<CoreDefinition> definition;       ///< A core module's; none else.
         };
 
         /// The modules the Thread command at @p ordinal shares, or why one cannot be.
@@ -1577,13 +1667,13 @@ namespace
                     return std::unexpected { shared.error() };
                 // Only a core module's definition is shared: a component's is of this agent's engine.
                 auto const definition = _definitions.find(name);
-                auto const* const module =
-                    definition == _definitions.end()
-                        ? nullptr
-                        : std::get_if<std::shared_ptr<validate::ValidatedModule const>>(&definition->second);
-                shares.push_back(Share { .name = name,
-                                         .instance = std::move(*shared),
-                                         .definition = module == nullptr ? nullptr : *module });
+                auto const* const module = definition == _definitions.end()
+                                               ? nullptr
+                                               : std::get_if<CoreDefinition>(&definition->second);
+                shares.push_back(
+                    Share { .name = name,
+                            .instance = std::move(*shared),
+                            .definition = module == nullptr ? std::nullopt : std::optional { *module } });
             }
             return shares;
         }
@@ -1899,7 +1989,9 @@ namespace
         runtime::StoreLimits _limits;              ///< The store's, which its executor is made for.
         execution::ThreadStackBounds _stackBounds; ///< The running thread's stack, as its executor reads it.
         std::unique_ptr<runtime::ICodeExecutor> _executor;
-        runtime::HeapMemoryAllocator _allocator;
+        /// Guard mode's engine of the compiled language (boundsEngineOf()); null for explicit checks.
+        std::unique_ptr<isoline::api::Engine const> _boundsEngine;
+        std::unique_ptr<runtime::IMemoryAllocator> _allocator; ///< The store's memories' allocator.
         runtime::Store _store;
         isoline::api::Engine _engine;
         component::api::EngineCoreModuleLoader _loader;
@@ -1937,6 +2029,25 @@ namespace
     };
 } // namespace
 
+namespace
+{
+    /// The memory cap the guard-capped run's layout reserves (runtime::LayoutRow::Capped): Contour's present
+    /// one, 32 MiB. Below 4 GiB, so that its code checks the index and leaves only the offset to the guard
+    /// (BoundsStrategy::IndexOnly), where Wasmtime parity's elides the check; the store keeps its default
+    /// caps.
+    constexpr auto CappedReservationBytes = uint64_t { 32 } << 20;
+
+    /// The layout of guard pages of the published row @p row for a run's default store limits.
+    [[nodiscard]] runtime::MemoryLayout layoutOf(runtime::LayoutRow row)
+    {
+        auto const pageSize = platform::SystemVirtualMemory {}.pageSize();
+        auto const maxMemoryBytes = row == runtime::LayoutRow::Capped
+                                        ? CappedReservationBytes
+                                        : runtime::StoreLimits {}.maxMemoryBytes;
+        return runtime::layoutOf(row, maxMemoryBytes, pageSize);
+    }
+} // namespace
+
 std::expected<std::vector<std::byte>, Failure> moduleBytesOf(ModuleSource const& source)
 {
     if (!isTextForm(source.form))
@@ -1948,7 +2059,9 @@ std::expected<std::vector<std::byte>, Failure> moduleBytesOf(ModuleSource const&
         [&](text::TextError const& error) { return textFailure(source, error); });
 }
 
-isoline::api::EngineConfig engineConfigOf(FeatureSet const& features, SpecEngine const& engine)
+isoline::api::EngineConfig engineConfigOf(FeatureSet const& features,
+                                          SpecEngine const& engine,
+                                          std::shared_ptr<execution::FaultHandler> faultHandler)
 {
     auto config = isoline::api::EngineConfig {};
     config.features = features;
@@ -1956,14 +2069,21 @@ isoline::api::EngineConfig engineConfigOf(FeatureSet const& features, SpecEngine
     config.dispatch = engine.dispatch;
     config.mode = engine.mode;
     config.cpuFeatures = execution::HostCpuFeatureProbe {}.features();
+    // The runner makes code through the engine's row itself (instantiateModule()), not through an
+    // api::Engine, whose constructor would build the system's code memory.
+    if (config.engine == runtime::ExecutionEngine::Compiled)
+        config.codeMemory = execution::testing::sharedSystemCodeMemory();
     if (auto const rule = execution::hostFrameRule();
         rule && engine.mode == runtime::ExecutionMode::Deterministic)
         config.nativeStackBytes = execution::requiredNativeStack(*rule, runtime::StoreLimits {});
+    if (engine.guardPages)
+        config.guardPages = isoline::api::GuardPageMode { .layout = layoutOf(*engine.guardPages),
+                                                          .faultHandler = std::move(faultHandler) };
     return config;
 }
 
 ScriptRunner::ScriptRunner(ScriptOptions options, std::ostream& output, IAgentObserver& observer):
-    _options { options }, _output { &output }, _observer { &observer }
+    _options { std::move(options) }, _output { &output }, _observer { &observer }
 {
 }
 
