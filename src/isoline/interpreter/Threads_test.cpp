@@ -312,14 +312,21 @@ class ThreadsAgreement
 }
 
 /// The argument sets of an AtomicAccessTable row: each address of addressesOf() with the row's operands, a
-/// compare-exchange first with what lies at address 8, so that it writes, then with what does not.
+/// compare-exchange first with what lies at address 8, so that it writes, then with that and every bit past
+/// its width set, which a narrow one must ignore and so write again, then with what does not lie there.
 [[nodiscard]] std::vector<std::vector<Value>> atomicArgumentsOf(isoline::binary::AtomicAccessRow const& row,
                                                                 AddressType addressType)
 {
     auto const valueOperands = isoline::binary::atomicOperationRow(row.operation).valueOperands;
     auto operandSets = std::vector<AtomicOperands> {};
     if (row.operation == AtomicOperation::CompareExchange)
-        operandSets.push_back({ initialValue(8, row.widthBytes), 0xFEDC'BA98'7654'3210 });
+    {
+        auto const old = initialValue(8, row.widthBytes);
+        auto const pastWidth =
+            row.widthBytes == 8 ? uint64_t { 0 } : ~((uint64_t { 1 } << (8U * row.widthBytes)) - 1);
+        operandSets.push_back({ old, 0xFEDC'BA98'7654'3210 });
+        operandSets.push_back({ old | pastWidth, 0x0F0F'0F0F'0F0F'0F0F });
+    }
     operandSets.push_back({ 0x0123'4567'89AB'CDEF, 0x0F0F'0F0F'0F0F'0F0F });
     auto sets = std::vector<std::vector<Value>> {};
     for (auto const& operands: operandSets)
@@ -370,10 +377,16 @@ TEST_CASE("InterpreterThreads.everyRowMatchesReference", "[atomics]")
                 (func (param {} i32) (result i32) (memory.atomic.wait32 (local.get 0) (local.get 1) (i64.const 0)))
                 (func (param {} i64) (result i32) (memory.atomic.wait64 (local.get 0) (local.get 1) (i64.const 0)))
                 (func (param {} i32) (result i32) (memory.atomic.notify (local.get 0) (local.get 1)))
-                (func (atomic.fence))))",
+                (func (atomic.fence))
+                (func (param {} i32) (result i32)
+                  (memory.atomic.wait32 (local.get 0) (local.get 1) (i64.const 0x7FFF_FFFF_FFFF_FFFF)))
+                (func (param {} i64) (result i32)
+                  (memory.atomic.wait64 (local.get 0) (local.get 1) (i64.const 0x7FFF_FFFF_FFFF_FFFF)))))",
                                            memoryOf(sharing, addressType),
                                            address,
                                            InitialBytes,
+                                           address,
+                                           address,
                                            address,
                                            address,
                                            address);
@@ -383,8 +396,12 @@ TEST_CASE("InterpreterThreads.everyRowMatchesReference", "[atomics]")
                 0,
                 addressesWith(addressType, { I32 { 0 }, I32 { static_cast<uint32_t>(initialValue(8, 4)) } }));
             agreement.check(waits, 1, addressesWith(addressType, { I64 { 0 }, I64 { initialValue(8, 8) } }));
-            agreement.check(waits, 2, addressesWith(addressType, { I32 { 0 }, I32 { 1 } }));
+            agreement.check(
+                waits, 2, addressesWith(addressType, { I32 { 0 }, I32 { 1 }, I32 { 0xFFFF'FFFF } }));
             agreement.check(waits, 3, { {} });
+            // The longest timeout, expecting what does not lie there: not equal at once, never a wait.
+            agreement.check(waits, 4, addressesWith(addressType, { I32 { 0 } }));
+            agreement.check(waits, 5, addressesWith(addressType, { I64 { 0 } }));
             for (auto const& row: MemoryAccessTable)
             {
                 INFO(isoline::binary::opcodeInfo(row.opcode).text);
@@ -635,6 +652,91 @@ TEST_CASE("InterpreterThreads.waitEndsOnAnInterrupt", "[threading][atomics]")
     interrupter->interrupt();
     REQUIRE(waiting.wait_for(Deadline) == std::future_status::ready);
     CHECK(waiting.get() == TrapCode::Interrupted);
+}
+
+TEST_CASE("InterpreterThreads.waitsTakeTheirTimeout", "[threading][atomics]")
+{
+    // A wait expecting what is there parks for as long as its timeout says: a millisecond times out;
+    // INT64_MAX nanoseconds, and 2^40 (whose low half is zero), outlast the test, so only an interrupt ends
+    // them. A timeout decoded wrongly parks the first for ever, which the deadline interrupts, or times out
+    // another.
+    auto const engine = referenceAndInterpreterOfEachDispatch();
+    auto const module = binaryOf(R"((module (memory 1 1 shared)
+        (func (param i64) (result i32) (memory.atomic.wait32 (i32.const 0) (i32.const 0) (local.get 0)))
+        (func (param i64) (result i32) (memory.atomic.wait64 (i32.const 0) (i64.const 0) (local.get 0)))))");
+    for (auto const function: { 0U, 1U })
+    {
+        INFO("function " << function);
+        auto timing = Harness { module, engine };
+        auto const timedOut = outcomeWithin(timing, function, { I64 { 1'000'000 } });
+        REQUIRE(timedOut.has_value());
+        CHECK(bitsOf(timedOut->front()) == 2);
+
+        for (auto const timeout:
+             { static_cast<uint64_t>(std::numeric_limits<int64_t>::max()), uint64_t { 1 } << 40 })
+        {
+            INFO("timeout " << timeout);
+            // A store of its own: the interrupt that ends the wait stays.
+            auto harness = Harness { module, engine };
+            auto const& memory = harness.store().memory(harness.instance().memories.at(0)).shared();
+            REQUIRE(memory != nullptr);
+            auto const interrupter = harness.store().interrupter();
+            auto waiting = std::async(std::launch::async, [&harness, function, timeout] {
+                return harness.outcome(function, { I64 { timeout } });
+            });
+            auto const interruptOnExit = InterruptOnExit { { interrupter } };
+            REQUIRE(yieldUntil(
+                [&] {
+                    return memory->waiters().waiters() != 0
+                           || waiting.wait_for(std::chrono::seconds { 0 }) == std::future_status::ready;
+                },
+                Deadline));
+            interrupter->interrupt();
+            REQUIRE(waiting.wait_for(Deadline) == std::future_status::ready);
+            auto const waited = waiting.get();
+            REQUIRE_FALSE(waited.has_value());
+            REQUIRE(std::holds_alternative<isoline::runtime::Trap>(waited.error()));
+            CHECK(std::get<isoline::runtime::Trap>(waited.error()).code == TrapCode::Interrupted);
+        }
+    }
+}
+
+TEST_CASE("InterpreterThreads.notifyOfEveryWaiterWakesThemAll", "[threading][atomics]")
+{
+    // Two agents park on one address; a notify of 0xFFFFFFFF, every waiter, wakes and counts both. A count
+    // decoded wrongly wakes fewer.
+    auto const engine = referenceAndInterpreterOfEachDispatch();
+    auto notifier = Harness { binaryOf(R"((module (memory (export "m") 1 1 shared)
+        (func (param i32) (result i32) (memory.atomic.notify (i32.const 0) (local.get 0)))))"),
+                              engine };
+    auto const& memory = notifier.store().memory(notifier.instance().memories.at(0)).shared();
+    REQUIRE(memory != nullptr);
+    auto const waiterOf = [&] {
+        return std::make_unique<Harness>(
+            binaryOf(R"((module (import "host" "m" (memory 1 1 shared))
+                (func (result i32) (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const -1)))))"),
+            engine,
+            [&memory](Store& store) {
+                auto const address = store.importSharedMemory(memory);
+                REQUIRE(address.has_value());
+                return std::vector { ExternValue { .kind = ExternKind::Memory, .address = *address } };
+            });
+    };
+    auto const first = waiterOf();
+    auto const second = waiterOf();
+    auto firstWaiting = std::async(std::launch::async, [&first] { return first->outcome(0); });
+    auto secondWaiting = std::async(std::launch::async, [&second] { return second->outcome(0); });
+    auto const interruptOnExit =
+        InterruptOnExit { { first->store().interrupter(), second->store().interrupter() } };
+    REQUIRE(yieldUntil([&memory] { return memory->waiters().waiters() == 2; }, Deadline));
+    REQUIRE(bitsOf(notifier.result(0, { I32 { 0xFFFF'FFFF } })) == 2);
+    for (auto* const waiting: { &firstWaiting, &secondWaiting })
+    {
+        REQUIRE(waiting->wait_for(Deadline) == std::future_status::ready);
+        auto const woken = waiting->get();
+        REQUIRE(woken.has_value());
+        CHECK(bitsOf(woken->front()) == 0);
+    }
 }
 
 TEST_CASE("AtomicTrapOrder.unalignedAndOutOfBounds", "[atomics]")
