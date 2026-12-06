@@ -5,9 +5,14 @@
 The block between `<!-- exclusions:begin -->` and `<!-- exclusions:end -->` holds one line per
 excluded file, `<source> <path>: <reason>`, from the `exclude` rows of tests/spec/files.txt, and one
 line per assertion the GC cut skips, `<source> <path>:<wast line>: <oracle message>`, from the `skip`
-entries of every imported .oracle, whose reasons all start `gc: `: a command skipped because it uses a
-skipped module names its root, `… (root wast line N)`. A skip that is not the cut's fails the check,
-as the importer writes no other. The block between `<!-- divergences:begin -->` and
+entries of every imported .oracle whose reasons start `gc: `: a command skipped because it uses a
+skipped module names its root, `… (root wast line N)`. The block between `<!-- pending:begin -->` and
+`<!-- pending:end -->` counts the commands of each imported file that wait for a proposal Isoline does not
+run yet (the importer's UNRUNNABLE rows): the modules loaded only, its `unrunnable` entries, and the skips of
+the commands that use them, `<source> <path>: <n> skipped, <m> loaded only, <feature>: runs from <task>`. A
+skip that is neither the cut's nor pending fails the check, as the importer writes no other. The block between
+`<!-- selections:begin -->` and `<!-- selections:end -->` lists the files tests/spec/selections.txt imports
+in part, `<source> <path>: lines <line>…`. The block between `<!-- divergences:begin -->` and
 `<!-- divergences:end -->` holds one line per expected divergence, a `message` entry of an .oracle,
 `<source> <path>:<wast line>: <Isoline's message>`, and the block between
 `<!-- parity-divergences:begin -->` and `<!-- parity-divergences:end -->` one line per `parity` entry,
@@ -33,14 +38,16 @@ SCRIPTS = pathlib.Path(__file__).resolve().parent
 
 # The generated blocks, by name: the markers `<!-- <name>:begin -->` and `<!-- <name>:end -->`.
 EXCLUSIONS = "exclusions"
+PENDING = "pending"
+SELECTIONS = "selections"
 DIVERGENCES = "divergences"
 PARITY_DIVERGENCES = "parity-divergences"
 COMPONENT_EXCLUSIONS = "component-exclusions"
 COMPONENT_SKIPS = "component-skips"
 COMPONENT_RECORDED = "component-recorded-skips"
 COMPONENT_DIVERGENCES = "component-divergences"
-BLOCKS = (EXCLUSIONS, DIVERGENCES, PARITY_DIVERGENCES, COMPONENT_EXCLUSIONS, COMPONENT_SKIPS, COMPONENT_RECORDED,
-          COMPONENT_DIVERGENCES)
+BLOCKS = (EXCLUSIONS, PENDING, SELECTIONS, DIVERGENCES, PARITY_DIVERGENCES, COMPONENT_EXCLUSIONS, COMPONENT_SKIPS,
+          COMPONENT_RECORDED, COMPONENT_DIVERGENCES)
 
 # The reasons of the component suites' recorded skips (tests/component-skips.txt), each listed by its line;
 # every other reason is listed by how many commands of a file it skips.
@@ -83,22 +90,29 @@ def oracleEntries(oracle, kind):
     return entries
 
 
-def skips(path, reasons):
-    """The (wast line, text) of each skip, by its hex-encoded reason, of the oracle at path."""
+def skips(path, reasons, pendingPrefixes=()):
+    """The (wast line, text) of each skip of the GC cut, by its hex-encoded reason, of the oracle at path, and
+    how many skips start with each of pendingPrefixes, the importer's UNRUNNABLE rows: {prefix: count}. The
+    reasons of `unrunnable` entries are counted alike."""
     entries = []
+    pending = {}
     for reason in reasons:
         reason = bytes.fromhex(reason).decode("utf-8")
         match = SKIP_REASON.match(reason)
         if match is None:
             raise SystemExit(f"{path}: a skip without its wast line: {reason}")
         text = match["reason"]
+        prefix = next((prefix for prefix in pendingPrefixes if text.startswith(f"{prefix}: ")), None)
+        if prefix is not None:
+            pending[prefix] = pending.get(prefix, 0) + 1
+            continue
         if not text.startswith(GC_PREFIX):
             raise SystemExit(f"{path}: a skip that is not the GC cut's: {reason}")
         text = text.removeprefix(GC_PREFIX)
         if match["root"]:
             text += f" (root wast line {match['root']})"
         entries.append((int(match["line"]), text))
-    return entries
+    return entries, pending
 
 
 # The divergence entries of an .oracle manifest, each listed in the block of its kind.
@@ -108,7 +122,12 @@ DIVERGENCE_BLOCKS = {"message": DIVERGENCES, "parity": PARITY_DIVERGENCES}
 def generated(spec):
     """Each block's lines for the suites imported under spec, the tests/spec directory, in order."""
     entries = {name: [] for name in BLOCKS}
-    for row in loadImporter().readFiles(spec / "files.txt"):
+    importer = loadImporter()
+    prefixes = [row.prefix() for row in importer.UNRUNNABLE]
+    for (source, path), lines in importer.readSelections(spec / importer.SELECTIONS).items():
+        entries[SELECTIONS].append(((source, path, 0),
+                                    f"{source} {path}: lines {' '.join(str(line) for line in sorted(lines))}"))
+    for row in importer.readFiles(spec / "files.txt"):
         if row.exclude is not None:
             entries[EXCLUSIONS].append(((row.source, row.path, 0), f"{row.source} {row.path}: {row.exclude}"))
             continue
@@ -117,8 +136,17 @@ def generated(spec):
             for line, value in oracleEntries(oracle, kind):
                 entries[name].append(((row.source, row.path, line),
                                       f"{row.source} {row.path}:{line}: {bytes.fromhex(value).decode('utf-8')}"))
-        for line, text in skips(oracle, [reason for _, reason in oracleEntries(oracle, "skip")]):
+        cut, pending = skips(oracle, [reason for _, reason in oracleEntries(oracle, "skip")], prefixes)
+        unexpected, loaded = skips(oracle, [reason for _, reason in oracleEntries(oracle, "unrunnable")], prefixes)
+        if unexpected:
+            raise SystemExit(f"{oracle}: a module loaded only for no pending proposal: {unexpected[0][1]}")
+        for line, text in cut:
             entries[EXCLUSIONS].append(((row.source, row.path, line), f"{row.source} {row.path}:{line}: {text}"))
+        for prefix in prefixes:
+            if prefix in pending or prefix in loaded:
+                entries[PENDING].append(((row.source, row.path, prefixes.index(prefix)),
+                                         f"{row.source} {row.path}: {pending.get(prefix, 0)} skipped, "
+                                         f"{loaded.get(prefix, 0)} loaded only, {prefix}"))
     generatedComponents(spec.parent, entries)
     return {name: [text for _, text in sorted(lines)] for name, lines in entries.items()}
 
