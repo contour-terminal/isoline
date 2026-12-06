@@ -46,14 +46,18 @@ using isoline::validate::ValidatedModule;
 namespace
 {
 
-/// The features P5 defers to P5b, as the plan's Decisions list them.
+/// The features P21 defers to P21b, which compiles threads.
+constexpr auto P21bFeatures = FeatureSet::none().with(Feature::Threads);
+
+/// The features the compiler defers: P5's to P5b, as the plan's Decisions list them, and P21b's.
 constexpr auto DeferredFeatures = FeatureSet::none()
                                       .with(Feature::Simd)
                                       .with(Feature::RelaxedSimd)
                                       .with(Feature::TailCall)
                                       .with(Feature::TypedFunctionReferences)
                                       .with(Feature::ExceptionHandling)
-                                      .with(Feature::WideArithmetic);
+                                      .with(Feature::WideArithmetic)
+                                      .with(Feature::Threads);
 
 /// (ref null 0): a nullable reference to the module's first type.
 constexpr auto RefNullType0 = concreteRef(0, Nullable::Yes);
@@ -101,7 +105,7 @@ TEST_CASE("FeatureSupport.tableIsComplete")
         if (row.support == CompilerSupport::Deferred)
         {
             deferred = deferred.with(row.feature);
-            CHECK(row.plan == "P5b");
+            CHECK(row.plan == (P21bFeatures.has(row.feature) ? "P21b" : "P5b"));
         }
         else
         {

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <string_view>
 
+#include <isoline/Features.hpp>
 #include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
@@ -20,13 +21,16 @@ using isoline::binary::VectorShape;
 
 TEST_CASE("MemoryAccess.everyMemArgOpcodeHasARow")
 {
-    // A memory argument is what a load or store carries, and nothing else does.
+    // A memory argument is what a plain load or store carries, and nothing else does but the threads
+    // proposal's instructions, whose rows are AtomicAccess.hpp's.
     for (auto const& row: OpcodeTable)
     {
         INFO(row.text);
         auto const* const access = memoryAccessOf(row.opcode);
+        auto const isThreads = row.proposal == isoline::Feature::Threads;
         CHECK((access != nullptr)
-              == (row.immediate == ImmediateKind::MemArg || row.immediate == ImmediateKind::MemArgLane));
+              == (!isThreads
+                  && (row.immediate == ImmediateKind::MemArg || row.immediate == ImmediateKind::MemArgLane)));
         if (access == nullptr)
             continue;
         CHECK(access->opcode == row.opcode);

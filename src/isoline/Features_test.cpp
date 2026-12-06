@@ -46,7 +46,23 @@ TEST_CASE("Features.standards")
           == FeatureSet::wasm3()
                  .with(Feature::WideArithmetic)
                  .with(Feature::CompactImports)
-                 .with(Feature::CustomPageSizes));
+                 .with(Feature::CustomPageSizes)
+                 .with(Feature::Threads));
+}
+
+TEST_CASE("Features.threadsIsAProposal")
+{
+    // Threads is at phase 4 but in no released standard: all() has it, wasm3() does not, and it builds
+    // on nothing (memory64 and multi-memory combine with it, but it needs neither).
+    using isoline::Feature;
+    using isoline::FeatureSet;
+    auto const& row = isoline::featureRow(Feature::Threads);
+    CHECK(row.name == "threads");
+    CHECK(row.standard == isoline::Standard::Proposal);
+    CHECK(row.prerequisites == FeatureSet::none());
+    CHECK_FALSE(FeatureSet::wasm3().has(Feature::Threads));
+    CHECK(FeatureSet::all().has(Feature::Threads));
+    CHECK(FeatureSet::none().with(Feature::Threads).checkPrerequisites().has_value());
 }
 
 TEST_CASE("Features.noneHasNothing")

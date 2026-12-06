@@ -48,10 +48,11 @@ enum class ImmediateKind : uint8_t
     Shuffle,       ///< 16 lane index bytes, each below 32 (i8x16.shuffle).
     LaneIndex,     ///< One lane index byte (extract_lane, replace_lane).
     MemArgLane,    ///< A memory argument as MemArg, then one lane index byte (load and store lane).
+    ReservedByte,  ///< One reserved byte, which must be zero (atomic.fence).
 };
 
 /// The last ImmediateKind enumerator.
-inline constexpr auto LastImmediateKind = ImmediateKind::MemArgLane;
+inline constexpr auto LastImmediateKind = ImmediateKind::ReservedByte;
 
 /// The operand and result types of an opcode whose typing is fixed, for the validator.
 ///
@@ -276,7 +277,7 @@ static_assert(meta::firstMisplacedRow<LastOpcodeSignature>(SignatureTable, &Sign
 
 /// Every instruction Isoline decodes, one enumerator per row of Opcodes.def, in its order.
 ///
-/// The 471 rows do not fit a byte, so the base type is uint16_t.
+/// The 538 rows do not fit a byte, so the base type is uint16_t.
 enum class Opcode : uint16_t
 {
 #define ISOLINE_OPCODE(Name, Prefix, Code, Text, Immediate, Signature, Proposal) Name,
@@ -291,7 +292,7 @@ inline constexpr auto NoPrefix = uint8_t { 0x00 };
 struct OpcodeInfo
 {
     Opcode opcode;             ///< The instruction; equal to the row's index in OpcodeTable.
-    uint8_t prefix;            ///< NoPrefix, or the prefix byte (0xFC, 0xFD) it follows.
+    uint8_t prefix;            ///< NoPrefix, or the prefix byte (0xFC, 0xFD, 0xFE) it follows.
     uint32_t code;             ///< The opcode byte, or the u32 sub-opcode after the prefix.
     std::string_view text;     ///< Its name in the text format; typed select's is "select_t", an
                                ///< internal name, as the text format spells both selects "select".
@@ -363,10 +364,10 @@ inline constexpr auto OpcodeCount = OpcodeTable.size();
 /// enumerator, as both come from Opcodes.def; a reflection check compares the two.
 inline constexpr auto LastOpcode = static_cast<Opcode>(OpcodeCount - 1);
 
-static_assert(OpcodeCount == 471,
-              "every WebAssembly 3.0 instruction but GC's, and wide arithmetic's four: 2.0's non-SIMD "
-              "201, SIMD's 236, relaxed SIMD's 20, typed function references' four, tail calls' three "
-              "and exception handling's three");
+static_assert(OpcodeCount == 538,
+              "every WebAssembly 3.0 instruction but GC's, wide arithmetic's four and threads' 67: 2.0's "
+              "non-SIMD 201, SIMD's 236, relaxed SIMD's 20, typed function references' four, tail calls' "
+              "three and exception handling's three");
 
 /// What the table knows about @p opcode.
 /// @param opcode The instruction to describe.

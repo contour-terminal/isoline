@@ -548,3 +548,56 @@ TEST_CASE("Verbs.readmeListsEveryRefusal")
         table += std::format("| {} | {} |\n", static_cast<int>(row.exitCode), row.meaning);
     CHECK(text.contains(table + "\n"));
 }
+
+TEST_CASE("Verbs.threadsInstructionsAreRefusedNotRun")
+{
+    // The CLI's default feature set is all(), which decodes threads instructions: compiling text that uses
+    // them is refused as invalid, and a binary that holds them is disassembled, never run.
+    auto harness = Harness {};
+    harness.files.add("a.wat",
+                      "(module (memory 1)\n  (func atomic.fence)\n"
+                      "  (func (result i32) (i32.atomic.load (i32.const 0))))");
+    CHECK(harness.compile() == ExitCode::InputRejected);
+    auto const diagnostics = harness.diagnostics.str();
+    INFO(diagnostics);
+    CHECK(diagnostics.starts_with("a.wat: error: function 0, instruction 0: "));
+    CHECK(diagnostics.contains("unsupported instruction of proposal threads"));
+    CHECK_FALSE(harness.files.files.contains("a.wasm"));
+
+    harness.diagnostics.str({});
+    // (func atomic.fence) and (func (result i32) (i32.atomic.load (i32.const 0))), encoded by hand.
+    harness.files.add("b.wasm",
+                      std::string_view { "\0asm\x01\0\0\0"
+                                         "\x01\x08\x02\x60\0\0\x60\0\x01\x7F"
+                                         "\x03\x03\x02\0\x01"
+                                         "\x05\x03\x01\0\x01"
+                                         "\x0A\x10\x02\x05\0\xFE\x03\0\x0B\x08\0\x41\0\xFE\x10\x02\0\x0B",
+                                         46 });
+    CHECK(harness.disassemble("b.wasm", "b.wat") == ExitCode::Success);
+    INFO(harness.diagnostics.str());
+    auto const text = harness.files.text("b.wat");
+    INFO(text);
+    CHECK(text.contains("atomic.fence"));
+    CHECK(text.contains("i32.atomic.load"));
+    CHECK_FALSE(text.contains("align="));
+}
+
+TEST_CASE("Verbs.sharedMemoryIsRefusedNotRun")
+{
+    // A shared memory is refused, never handed to a store: text declaring one does not compile, and a
+    // binary holding (memory 1 1 shared) is disassembled as one.
+    auto harness = Harness {};
+    harness.files.add("a.wat", "(module (memory 1 1 shared))");
+    CHECK(harness.compile() == ExitCode::InputRejected);
+    INFO(harness.diagnostics.str());
+    // Until the text format reads `shared` (P21 Task 4) the parser refuses it; then validation does.
+    CHECK(harness.diagnostics.str().starts_with("a.wat:"));
+    CHECK(harness.diagnostics.str().contains("error: "));
+    CHECK_FALSE(harness.files.files.contains("a.wasm"));
+
+    harness.diagnostics.str({});
+    harness.files.add("b.wasm", std::string_view { "\0asm\x01\0\0\0\x05\x04\x01\x03\x01\x01", 14 });
+    CHECK(harness.disassemble("b.wasm", "b.wat") == ExitCode::Success);
+    INFO(harness.diagnostics.str());
+    CHECK(harness.files.text("b.wat").contains("(memory 1 1 shared)"));
+}

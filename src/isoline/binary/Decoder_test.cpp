@@ -17,11 +17,13 @@
 #include <vector>
 
 #include <isoline/Features.hpp>
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/DecodeError.hpp>
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/binary/testing/OpcodeRowModules.hpp>
 
 using isoline::Feature;
 using isoline::FeatureSet;
@@ -521,8 +523,9 @@ TEST_CASE("Decoder.malformedLimitsFlags")
     auto const memory64 = FeatureSet::wasm2().with(Feature::Memory64);
     CHECK(errorOf(flags(0x10), memory64) == DecodeErrorCode::MalformedLimitsFlags);
     CHECK(errorOf(flags(0x10)) == DecodeErrorCode::LimitsFlagTooLarge);
-    // Shared memories (0x02, 0x03) belong to threads, which Isoline does not decode; 0x08 is
-    // custom-page-sizes', and table flags follow the same table.
+    // Shared memories (0x02, 0x03, 0x06, 0x07) are threads', which is off here, and 0x08 is
+    // custom-page-sizes'; table flags follow the same table. Decoder.sharedMemoryFlags decodes them with
+    // threads on.
     for (auto const flag: { 0x02, 0x03, 0x06, 0x07, 0x08 })
         CHECK(errorOf(flags(static_cast<uint8_t>(flag)), memory64) == DecodeErrorCode::MalformedLimitsFlags);
     CHECK(errorOf(moduleOf({ 0x04, 0x04, 0x01, 0x70, 0x08, 0x00 }), memory64)
@@ -564,6 +567,138 @@ TEST_CASE("Decoder.pageSizeOne")
     // Without the flag, 64 KiB pages.
     auto const plain = decoded(moduleOf({ 0x05, 0x03, 0x01, 0x00, 0x01 }), FeatureSet::all());
     CHECK(plain.memories[0].pageSizeLog2 == isoline::binary::DefaultPageSizeLog2);
+}
+
+namespace
+{
+
+/// The memory section of one memory whose limits are @p limits (the flags byte and its fields).
+std::vector<std::byte> oneMemoryOf(std::initializer_list<uint8_t> limits)
+{
+    auto sections = std::vector<uint8_t> { 0x05, static_cast<uint8_t>(limits.size() + 1), 0x01 };
+    sections.insert(sections.end(), limits.begin(), limits.end());
+    auto bytes = moduleOf({});
+    for (auto const byte: sections)
+        bytes.push_back(std::byte { byte });
+    return bytes;
+}
+
+/// The one memory @p bytes declare, decoded under @p features; fails the test when there is none.
+isoline::binary::MemoryType onlyMemoryOf(std::span<std::byte const> bytes, FeatureSet const& features)
+{
+    auto const module = decoded(bytes, features);
+    REQUIRE(module.memories.size() == 1);
+    return module.memories.front();
+}
+
+} // namespace
+
+TEST_CASE("Decoder.sharedMemoryFlags")
+{
+    using isoline::binary::AddressType;
+    using isoline::binary::Sharing;
+    // Threads: bit 1 of a memory's limits flags shares it. 0x03 has a minimum and a maximum; 0x02 a
+    // minimum only, which decodes as the threads interpreter's decode.ml reads it and which the validator
+    // refuses (Validator.sharedMemoryNeedsMaximum).
+    for (auto const& threads: { FeatureSet::none().with(Feature::Threads),
+                                FeatureSet::wasm3().with(Feature::Threads),
+                                FeatureSet::all() })
+    {
+        auto const bounded = onlyMemoryOf(oneMemoryOf({ 0x03, 0x01, 0x02 }), threads);
+        CHECK(bounded.sharing == Sharing::Shared);
+        CHECK(bounded.limits.min == 1);
+        CHECK(bounded.limits.max == 2U);
+        CHECK(bounded.limits.addressType == AddressType::I32);
+        CHECK(bounded.pageSizeLog2 == isoline::binary::DefaultPageSizeLog2);
+        auto const unbounded = onlyMemoryOf(oneMemoryOf({ 0x02, 0x01 }), threads);
+        CHECK(unbounded.sharing == Sharing::Shared);
+        CHECK_FALSE(unbounded.limits.max.has_value());
+        // The unshared flags stay unshared.
+        CHECK(onlyMemoryOf(oneMemoryOf({ 0x01, 0x01, 0x02 }), threads).sharing == Sharing::Unshared);
+        CHECK(onlyMemoryOf(oneMemoryOf({ 0x00, 0x01 }), threads).sharing == Sharing::Unshared);
+        // The threads suite's binary.wast: the section ends where the maximum, or the minimum, should be.
+        CHECK(errorOf(oneMemoryOf({ 0x03, 0x01 }), threads) == DecodeErrorCode::UnexpectedEnd);
+        CHECK(errorOf(oneMemoryOf({ 0x02 }), threads) == DecodeErrorCode::UnexpectedEnd);
+        // A memory import reads the same memory type.
+        auto builder = ModuleBuilder {};
+        builder.importMemory("m",
+                             "mem",
+                             isoline::binary::MemoryType { .limits = Limits { .min = 1, .max = 3 },
+                                                           .sharing = Sharing::Shared });
+        auto const imported = decoded(builder.build(), threads);
+        REQUIRE(imported.imports.size() == 1);
+        CHECK(imported.imports[0].memory.sharing == Sharing::Shared);
+        CHECK(imported.imports[0].memory.limits.max == 3U);
+    }
+    // Without threads, the flags are malformed as before, naming the proposal that would decode them.
+    for (auto const flag: { uint8_t { 0x02 }, uint8_t { 0x03 } })
+    {
+        auto const bytes = oneMemoryOf({ flag, 0x01, 0x02 });
+        CHECK(errorOf(bytes, FeatureSet::wasm3()) == DecodeErrorCode::MalformedLimitsFlags);
+        CHECK(disabledOf(bytes, FeatureSet::wasm3()) == Feature::Threads);
+        // WebAssembly 2.0 reads the flags as a one-bit LEB128.
+        CHECK(errorOf(bytes, FeatureSet::wasm2()) == DecodeErrorCode::LimitsFlagTooLarge);
+        CHECK(disabledOf(bytes, FeatureSet::wasm2()) == Feature::Threads);
+    }
+}
+
+TEST_CASE("Decoder.sharedMemory64Flags")
+{
+    using isoline::binary::AddressType;
+    using isoline::binary::Sharing;
+    // 0x07: shared, i64 addresses, a minimum and a maximum, both u64s; 0x06 a minimum only.
+    auto const threads64 = FeatureSet::wasm3().with(Feature::Threads);
+    auto const wide = onlyMemoryOf(oneMemoryOf({ 0x07, 0x01, 0x80, 0x80, 0x80, 0x80, 0x10 }), threads64);
+    CHECK(wide.sharing == Sharing::Shared);
+    CHECK(wide.limits.addressType == AddressType::I64);
+    CHECK(wide.limits.max == uint64_t { 1 } << 32U);
+    auto const unbounded = onlyMemoryOf(oneMemoryOf({ 0x06, 0x01 }), threads64);
+    CHECK(unbounded.sharing == Sharing::Shared);
+    CHECK(unbounded.limits.addressType == AddressType::I64);
+    CHECK_FALSE(unbounded.limits.max.has_value());
+    // With custom-page-sizes as well: 0x0B (i32) and 0x0F (i64) read the exponent after the maximum.
+    auto const all = FeatureSet::all();
+    auto const small = onlyMemoryOf(oneMemoryOf({ 0x0B, 0x01, 0x02, 0x00 }), all);
+    CHECK(small.sharing == Sharing::Shared);
+    CHECK(small.pageSizeLog2 == 0);
+    CHECK(small.limits.addressType == AddressType::I32);
+    auto const small64 = onlyMemoryOf(oneMemoryOf({ 0x0F, 0x01, 0x02, 0x00 }), all);
+    CHECK(small64.sharing == Sharing::Shared);
+    CHECK(small64.pageSizeLog2 == 0);
+    CHECK(small64.limits.addressType == AddressType::I64);
+    CHECK(onlyMemoryOf(oneMemoryOf({ 0x0A, 0x01, 0x00 }), all).sharing == Sharing::Shared);
+    CHECK(onlyMemoryOf(oneMemoryOf({ 0x0E, 0x01, 0x00 }), all).limits.addressType == AddressType::I64);
+    // Each row needs every proposal it combines: memory64 for 0x06/0x07, custom-page-sizes for 0x0A/0x0B,
+    // both for 0x0E/0x0F, and threads for all of them.
+    auto const threadsOnly = FeatureSet::none().with(Feature::Threads);
+    for (auto const flag: { uint8_t { 0x06 }, uint8_t { 0x07 }, uint8_t { 0x0A }, uint8_t { 0x0B } })
+        CHECK(errorOf(oneMemoryOf({ flag, 0x01, 0x02, 0x00 }), threadsOnly)
+              == DecodeErrorCode::MalformedLimitsFlags);
+    CHECK(disabledOf(oneMemoryOf({ 0x07, 0x01, 0x02 }), threadsOnly) == Feature::Memory64);
+    CHECK(disabledOf(oneMemoryOf({ 0x0B, 0x01, 0x02, 0x00 }), threadsOnly) == Feature::CustomPageSizes);
+    CHECK(errorOf(oneMemoryOf({ 0x07, 0x01, 0x02 }), FeatureSet::wasm3())
+          == DecodeErrorCode::MalformedLimitsFlags);
+    CHECK(disabledOf(oneMemoryOf({ 0x07, 0x01, 0x02 }), FeatureSet::wasm3()) == Feature::Threads);
+}
+
+TEST_CASE("Decoder.sharedTableIsMalformed")
+{
+    // Bit 1 shares a memory, never a table: shared tables are shared-everything threads', which Isoline
+    // does not decode, so every flag with it set is malformed for a table, under any features, and the
+    // error names no proposal that would admit it.
+    auto const tableOf = [](uint8_t flags) {
+        return moduleOf({ 0x04, 0x05, 0x01, 0x70, flags, 0x01, 0x02 });
+    };
+    for (auto const flag: { 0x02, 0x03, 0x06, 0x07, 0x0A, 0x0B, 0x0E, 0x0F })
+    {
+        INFO("flags " << flag);
+        auto const bytes = tableOf(static_cast<uint8_t>(flag));
+        CHECK(errorOf(bytes, FeatureSet::all()) == DecodeErrorCode::MalformedLimitsFlags);
+        CHECK_FALSE(disabledOf(bytes, FeatureSet::all()).has_value());
+        CHECK_FALSE(disabledOf(bytes, FeatureSet::wasm3()).has_value());
+    }
+    // The same table, unshared, decodes.
+    CHECK_FALSE(errorOf(tableOf(0x01), FeatureSet::all()).has_value());
 }
 
 TEST_CASE("Decoder.customPageSizeFlags")
@@ -1388,11 +1523,12 @@ TEST_CASE("Decoder.everyGatedFormNamesItsProposal")
           wasm3.with(Feature::CustomPageSizes),
           DecodeErrorCode::MalformedLimitsFlags,
           std::nullopt },
+        // A shared memory, which threads decodes.
         { "limits flags 2",
           moduleOf({ 0x05, 0x03, 0x01, 0x02, 0x01 }),
           FeatureSet::wasm2(),
           DecodeErrorCode::LimitsFlagTooLarge,
-          std::nullopt },
+          Feature::Threads },
         { "table with initializer",
           moduleOf({ 0x04, 0x02, 0x01, 0x40 }),
           FeatureSet::wasm2(),
@@ -1829,7 +1965,8 @@ std::vector<uint8_t> instructionOf(isoline::binary::OpcodeInfo const& row)
         case ImmediateKind::SelectTypes: bytes.insert(bytes.end(), { 0x01, 0x7F }); break;
         case ImmediateKind::V128Const:
         case ImmediateKind::Shuffle: bytes.insert(bytes.end(), 16, 0x00); break;
-        case ImmediateKind::LaneIndex: bytes.push_back(0x00); break;
+        case ImmediateKind::LaneIndex:
+        case ImmediateKind::ReservedByte: bytes.push_back(0x00); break;
         case ImmediateKind::MemArgLane: bytes.insert(bytes.end(), { 0x00, 0x00, 0x00 }); break;
     }
     return bytes;
@@ -1856,6 +1993,88 @@ std::vector<std::byte> moduleWithInstruction(std::span<uint8_t const> instructio
 }
 
 } // namespace
+
+TEST_CASE("Decoder.fenceReservedByteMustBeZero")
+{
+    // atomic.fence is 0xFE 0x03 and one reserved byte, which must be zero: a byte, not an index, so an
+    // overlong zero is malformed too.
+    auto const threads = FeatureSet::none().with(Feature::Threads);
+    auto const fence = std::to_array<uint8_t>({ 0xFE, 0x03, 0x00 });
+    CHECK_FALSE(errorOf(moduleWithInstruction(fence), threads).has_value());
+    CHECK(decoded(moduleWithInstruction(fence), threads).code.at(0).body.at(0).opcode == Opcode::AtomicFence);
+    for (auto const reserved:
+         { std::to_array<uint8_t>({ 0xFE, 0x03, 0x01 }), std::to_array<uint8_t>({ 0xFE, 0x03, 0xFF }) })
+        CHECK(errorOf(moduleWithInstruction(reserved), threads) == DecodeErrorCode::ZeroByteExpected);
+    auto const overlong = std::to_array<uint8_t>({ 0xFE, 0x03, 0x80, 0x00 });
+    CHECK(errorOf(moduleWithInstruction(overlong), threads) == DecodeErrorCode::ZeroByteExpected);
+    // Without threads the prefix names no instruction the decoder takes.
+    CHECK(errorOf(moduleWithInstruction(fence), FeatureSet::wasm3()) == DecodeErrorCode::IllegalOpcode);
+    CHECK(disabledOf(moduleWithInstruction(fence), FeatureSet::wasm3()) == Feature::Threads);
+}
+
+TEST_CASE("Decoder.everyAtomicOpcodeDecodes")
+{
+    // One generated body per threads row: each decodes to its opcode with its immediates, under threads
+    // alone and under all(), and without threads is an illegal opcode naming the proposal.
+    using isoline::binary::OpcodeTable;
+    using isoline::binary::testing::fixtureOf;
+    using isoline::binary::testing::isThreadsRow;
+    using isoline::binary::testing::moduleOf;
+    auto rows = 0U;
+    for (auto const& row: OpcodeTable)
+    {
+        if (!isThreadsRow(row.opcode))
+            continue;
+        ++rows;
+        INFO(row.text);
+        auto const bytes = moduleOf(fixtureOf(row)).build();
+        for (auto const& threads: { FeatureSet::wasm3().with(Feature::Threads), FeatureSet::all() })
+        {
+            auto const module = decoded(bytes, threads);
+            auto const& body = module.code.at(1).body;
+            auto const instruction = std::ranges::find(body, row.opcode, &Instruction::opcode);
+            REQUIRE(instruction != body.end());
+            if (auto const* atomic = isoline::binary::atomicAccessOf(row.opcode))
+            {
+                CHECK(instruction->a == atomic->naturalAlignment());
+                CHECK(instruction->b == 0); // memory 0
+                CHECK(instruction->c == 0); // offset 0
+            }
+        }
+        CHECK(errorOf(bytes, FeatureSet::wasm3()) == DecodeErrorCode::IllegalOpcode);
+        CHECK(disabledOf(bytes, FeatureSet::wasm3()) == Feature::Threads);
+    }
+    CHECK(rows == 67);
+}
+
+TEST_CASE("Decoder.atomicSubOpcodeIsAU32")
+{
+    // The 0xFE prefix's sub-opcode is a u32 LEB128, as 0xFC's and 0xFD's are: a padded encoding within
+    // five bytes is the same opcode, a sixth byte or bits past 32 are malformed, and a number no row
+    // names is an illegal opcode.
+    auto const threads = FeatureSet::none().with(Feature::Threads);
+    auto const instructionAt = [&](std::span<uint8_t const> instruction) {
+        return decoded(moduleWithInstruction(instruction), threads).code.at(0).body.at(0).opcode;
+    };
+    CHECK(instructionAt(std::to_array<uint8_t>({ 0xFE, 0x83, 0x00, 0x00 })) == Opcode::AtomicFence);
+    CHECK(instructionAt(std::to_array<uint8_t>({ 0xFE, 0x83, 0x80, 0x80, 0x80, 0x00, 0x00 }))
+          == Opcode::AtomicFence);
+    auto const tooLong = std::to_array<uint8_t>({ 0xFE, 0x83, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00 });
+    CHECK(errorOf(moduleWithInstruction(tooLong), threads) == DecodeErrorCode::IntegerRepresentationTooLong);
+    auto const tooLarge = std::to_array<uint8_t>({ 0xFE, 0x83, 0x80, 0x80, 0x80, 0x10, 0x00 });
+    CHECK(errorOf(moduleWithInstruction(tooLarge), threads) == DecodeErrorCode::IntegerTooLarge);
+    // Between the rows (0x04-0x0F), past the last (0x4F) and the u32's largest: no instruction.
+    for (auto const& unnamed: { std::vector<uint8_t> { 0xFE, 0x04 },
+                                std::vector<uint8_t> { 0xFE, 0x0F },
+                                std::vector<uint8_t> { 0xFE, 0x4F },
+                                std::vector<uint8_t> { 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F } })
+    {
+        auto const result = decodeModule(moduleWithInstruction(unnamed), threads);
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error().code == DecodeErrorCode::IllegalOpcode);
+        CHECK_FALSE(result.error().disabled.has_value());
+    }
+}
 
 TEST_CASE("Decoder.refusesAFeatureSetMissingAPrerequisite")
 {

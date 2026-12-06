@@ -51,6 +51,8 @@ FEATURE_FLAGS = [
         "--max-memories", "4",
     ]),
     ("-gc", ["--gc-enabled", "false"]),
+    # COMMON_FLAGS keep threads off whatever the cut, until the generator learns them (P21 Task 13).
+    ("-threads", []),
     ("wide-arithmetic", ["--wide-arithmetic-enabled", "true"]),
     ("compact-imports", ["--compact-imports-enabled", "true"]),
     ("custom-page-sizes", ["--custom-page-sizes-enabled", "true"]),

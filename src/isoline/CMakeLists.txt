@@ -421,6 +421,7 @@ target_sources(isoline_core
             binary/ByteWriter.hpp
             binary/DecodeError.hpp
             binary/DecodeLimits.hpp
+            binary/AtomicAccess.hpp
             binary/MemoryAccess.hpp
             binary/Decoder.hpp
             binary/Encoder.hpp
@@ -725,6 +726,7 @@ if(ISOLINE_TESTING)
         "Arm64Selector"
         "Arm64Target|300"
         "Arm64Trampoline|300"
+        "AtomicAccess"
         "BodyUnits"
         "BoundsChecks|300"
         "BranchLayout|300"

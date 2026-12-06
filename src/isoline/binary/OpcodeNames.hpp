@@ -45,8 +45,41 @@ inline constexpr auto OpcodeNameExceptions = std::to_array<OpcodeNameException>(
           "typed select shares select's text; Opcodes.def names it after the binary grammar's select t*" },
 });
 
-/// Whether @p name is @p text with each '.'- or '_'-separated part capitalized and the separators
-/// dropped; no allocation. An empty part (a leading, trailing or doubled separator) follows no rule.
+/// A word of an instruction's text that its Opcode name spells out, as the C++ identifiers do: the
+/// threads proposal's read-modify-write mnemonics.
+struct OpcodeNameWord
+{
+    std::string_view abbreviation; ///< The word as the text spells it, lower case.
+    std::string_view spelledOut;   ///< The word as the name spells it, in PascalCase.
+};
+
+/// Every word the naming rule spells out, one row each: i32.atomic.rmw8.cmpxchg_u is named
+/// I32AtomicReadModifyWrite8CompareExchangeU.
+inline constexpr auto OpcodeNameWords = std::to_array<OpcodeNameWord>({
+    { .abbreviation = "rmw", .spelledOut = "ReadModifyWrite" },
+    { .abbreviation = "xchg", .spelledOut = "Exchange" },
+    { .abbreviation = "cmpxchg", .spelledOut = "CompareExchange" },
+});
+
+/// The OpcodeNameWords row whose abbreviation @p text starts with as a whole word: followed by no
+/// further lower-case letter.
+/// @param text The text from a part's start on.
+/// @return The row, or nullptr when the part starts with no such word.
+[[nodiscard]] consteval OpcodeNameWord const* spelledOutWordAt(std::string_view text) noexcept
+{
+    for (auto const& row: OpcodeNameWords)
+    {
+        auto const after = text.substr(std::min(row.abbreviation.size(), text.size()));
+        if (text.starts_with(row.abbreviation)
+            && (after.empty() || after.front() < 'a' || after.front() > 'z'))
+            return &row;
+    }
+    return nullptr;
+}
+
+/// Whether @p name is @p text with each '.'- or '_'-separated part capitalized, a leading word of
+/// OpcodeNameWords spelled out, and the separators dropped; no allocation. An empty part (a leading,
+/// trailing or doubled separator) follows no rule.
 /// @param name An Opcode enumerator's name.
 /// @param text Its text, as Opcodes.def spells it.
 /// @return Whether the name is the text in PascalCase.
@@ -54,8 +87,16 @@ inline constexpr auto OpcodeNameExceptions = std::to_array<OpcodeNameException>(
 {
     auto rest = name;
     auto partStarts = true;
+    auto position = std::size_t { 0 };
+    auto skipped = std::size_t { 0 }; // The characters of a spelled-out word still to pass over.
     for (auto const character: text)
     {
+        ++position;
+        if (skipped != 0)
+        {
+            --skipped;
+            continue;
+        }
         if (character == '.' || character == '_')
         {
             if (partStarts)
@@ -63,6 +104,16 @@ inline constexpr auto OpcodeNameExceptions = std::to_array<OpcodeNameException>(
             partStarts = true;
             continue;
         }
+        if (partStarts)
+            if (auto const* word = spelledOutWordAt(text.substr(position - 1)))
+            {
+                if (!rest.starts_with(word->spelledOut))
+                    return false;
+                rest.remove_prefix(word->spelledOut.size());
+                skipped = word->abbreviation.size() - 1;
+                partStarts = false;
+                continue;
+            }
         auto const wanted = partStarts && character >= 'a' && character <= 'z'
                                 ? static_cast<char>(character - 'a' + 'A')
                                 : character;
