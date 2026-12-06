@@ -73,9 +73,9 @@ set(specFeatures_threads all)
 # The suite sources whose scripts that start threads run again under so many seeds, their threads interleaved
 # by the deterministic scheduler (D15): what each litmus `either` set must hold under too.
 set(specSeeds_threads 64)
-# The suite sources that run on the reference interpreter only, and why: the fast interpreter runs no atomics
-# before P21 Task 12, so the threads suite's modules would not even lower there.
-set(specReferenceOnly_threads "the fast interpreter runs atomics from P21 Task 12")
+# The suite sources the compiled engine does not run, and why: it compiles no atomics before P21b, so the
+# threads suite's modules would not even compile there.
+set(specUncompiled_threads "the compiled engine runs atomics from P21b")
 
 # The bound of one spec file's test: four times the slowest one under ASan (return_call_ref, 30 s), so that a
 # hang fails instead of running to the preset's limit; ISOLINE_TEST_TIMEOUT_FACTOR multiplies it under an
@@ -158,13 +158,13 @@ foreach(entry IN LISTS specFiles)
         message(FATAL_ERROR "tests/spec/files.txt: no feature set for the suite source '${source}'")
     endif()
     isoline_add_spec_test(reference "" "${source}" "${path}" "${skips}")
-    if(DEFINED specReferenceOnly_${source})
-        continue()
-    endif()
     foreach(dispatch IN LISTS specDispatches)
         isoline_add_spec_test(interpreter "${dispatch}" "${source}" "${path}" "${skips}")
     endforeach()
     list(REMOVE_ITEM specCompiledSkipFiles "${source}/${path}")
+    if(DEFINED specUncompiled_${source})
+        continue()
+    endif()
     if(specHostRunsCompiledCode)
         set(compiledSkips "${skips}")
         if(DEFINED "specCompiledSkips_${source}/${path}")

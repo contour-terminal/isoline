@@ -69,6 +69,13 @@ namespace
         return lowered;
     }
 
+    /// The body set @p store runs (D10): the observed one where it has a poll observer, which it has for its
+    /// lifetime, so that every frame of an invocation runs bodies of the one set.
+    [[nodiscard]] ISOLINE_INTERPRETER_BODY BodySet bodySetOf(runtime::Store const& store) noexcept
+    {
+        return store.isObserved() ? BodySet::Observed : BodySet::Production;
+    }
+
     /// The most slots a move or a zeroing of a call's slots below runs one by one, rather than through
     /// memmove or memset: as many as a call's arguments, results and runs of locals mostly are, which a
     /// library call costs more than.
@@ -306,10 +313,11 @@ namespace
     /// The function a call resolved to: a host function, or a module function with its code.
     struct Callee
     {
-        FunctionInstance const* host = nullptr;    ///< The host function; null for a module function.
-        ModuleInstance const* instance = nullptr;  ///< A module function's instance.
-        uint32_t instanceAddress = 0;              ///< Its address in the store.
-        LoweredModule const* module = nullptr;     ///< Its module's code.
+        FunctionInstance const* host = nullptr;   ///< The host function; null for a module function.
+        ModuleInstance const* instance = nullptr; ///< A module function's instance.
+        uint32_t instanceAddress = 0;             ///< Its address in the store.
+        /// Its module's body set (LoweredModule::bodies()) for the store, by code index.
+        LoweredFunction const* const* bodies = nullptr;
         LoweredFunction const* function = nullptr; ///< Its own code.
     };
 
@@ -317,10 +325,11 @@ namespace
     struct Frame
     {
         LoweredFunction const* function = nullptr; ///< Its code.
-        LoweredModule const* module = nullptr;     ///< Its module's code, which a call by code index reaches.
-        ModuleInstance const* instance = nullptr;  ///< Its instance.
-        uint32_t instanceAddress = 0;              ///< The instance's address: the caller of a host callee.
-        Slot* fp = nullptr;                        ///< Its first slot.
+        /// Its module's body set for the store, by code index, which a call by code index reaches.
+        LoweredFunction const* const* bodies = nullptr;
+        ModuleInstance const* instance = nullptr; ///< Its instance.
+        uint32_t instanceAddress = 0;             ///< The instance's address: the caller of a host callee.
+        Slot* fp = nullptr;                       ///< Its first slot.
         /// Where its results go when it returns: its caller's arguments, in a chunk below its own that no
         /// tail call replaces; for the invocation's own function, its own first slot.
         Slot* results = nullptr;
@@ -483,6 +492,7 @@ class Invocation final: public runtime::IExceptionRoots
         _storage { _taken != nullptr ? _taken.get() : &_nested.emplace() },
         _context { store, *this },
         _stepsLeft { _context.gate.reload() },
+        _bodySet { bodySetOf(store) },
         _rootsRegistration { store, *this }
     {
     }
@@ -617,20 +627,21 @@ class Invocation final: public runtime::IExceptionRoots
     }
 
     /// Calls what @p site names from the current frame (callFunction()). A call of a function of the frame's
-    /// own module by code index, the common case, builds its callee from the frame's record in registers;
-    /// every other is resolved apart (callThrough()), so that the common path carries none of the
-    /// resolution's state, nor the stack it takes.
+    /// own module by code index, the common case, builds its callee from the frame's record where it enters
+    /// it, not ahead of the poll: read there, the record's fields take no registers across the call's other
+    /// steps, which would otherwise spill them; every other is resolved apart (callThrough()), so that the
+    /// common path carries none of the resolution's state, nor the stack it takes.
     [[nodiscard]] ISOLINE_INTERPRETER_BODY Flow call(State& state, CallSite const& site) noexcept
     {
         if (site.callee != CalleeKind::Internal) [[unlikely]]
             return callThrough(state, site);
-        auto const& frame = _storage->frames.back();
-        return callResolved(state,
-                            site,
-                            Callee { .instance = frame.instance,
-                                     .instanceAddress = frame.instanceAddress,
-                                     .module = frame.module,
-                                     .function = &frame.module->functions()[site.index] });
+        return callResolved(state, site, [this, &site]() noexcept {
+            auto const& frame = _storage->frames.back();
+            return Callee { .instance = frame.instance,
+                            .instanceAddress = frame.instanceAddress,
+                            .bodies = frame.bodies,
+                            .function = frame.bodies[site.index] };
+        });
     }
 
     /// call() of a callee the store names (an import, a table element, a reference): resolved, and its traps
@@ -641,19 +652,23 @@ class Invocation final: public runtime::IExceptionRoots
         auto const callee = resolve(state, site);
         if (!callee)
             return leaveTrapped(_context, state.stepsLeft, callee.error());
-        return callResolved(state, site, *callee);
+        return callResolved(state, site, [&callee]() noexcept { return *callee; });
     }
 
-    /// call() of the callee @p site resolved to.
+    /// call() of the callee @p calleeOf() names, which it reads where the call needs it: before a tail call
+    /// ends the current frame, after the FunctionEntry poll otherwise. Its result does not change between
+    /// the two: the poll enters no frame and changes no record.
+    template <typename CalleeOf>
     [[nodiscard]] ISOLINE_INTERPRETER_BODY Flow callResolved(State& state,
                                                              CallSite const& site,
-                                                             Callee const& callee) noexcept
+                                                             CalleeOf const& calleeOf) noexcept
     {
         auto* const arguments = state.fp + site.argumentSlot;
         if (site.mode == CallMode::Tail)
-            return tailCall(state, callee, arguments);
+            return tailCall(state, calleeOf(), arguments);
         if (auto const polled = _context.gate.poll(PollSite::FunctionEntry, state.stepsLeft); !polled)
             return leaveTrapped(_context, state.stepsLeft, polled.error());
+        auto const callee = calleeOf();
         if (callee.host != nullptr)
             return callHostFrom(state, *callee.host, site, arguments);
         // What the call needs of the caller's record, read before entering the callee's frame pushes one.
@@ -750,11 +765,11 @@ class Invocation final: public runtime::IExceptionRoots
         if (function.isHost())
             return Callee { .host = &function };
         auto const& instance = _context.store.moduleInstance(function.moduleInstance);
-        auto const& module = loweredModuleOf(instance, _interpreter->_dispatch);
+        auto const bodies = loweredModuleOf(instance, _interpreter->_dispatch).bodies(_bodySet);
         return Callee { .instance = &instance,
                         .instanceAddress = function.moduleInstance,
-                        .module = &module,
-                        .function = &module.functions()[function.codeIndex] };
+                        .bodies = bodies.data(),
+                        .function = bodies[function.codeIndex] };
     }
 
     /// The callee @p site names in the current frame through the store: an import, a table element or a
@@ -832,7 +847,7 @@ class Invocation final: public runtime::IExceptionRoots
         auto const [fp, chunk] = place(function, arguments, argumentsChunk, target);
         std::construct_at(_storage->frames.push(),
                           Frame { .function = &function,
-                                  .module = callee.module,
+                                  .bodies = callee.bodies,
                                   .instance = callee.instance,
                                   .instanceAddress = callee.instanceAddress,
                                   .fp = fp,
@@ -963,12 +978,16 @@ class Invocation final: public runtime::IExceptionRoots
     }
 
     /// Reads memory 0 of the current frame's instance into the registers @p state: its bytes and size, or
-    /// none where it has no memory; and records the generation they are of.
-    void loadMemory0(State& state) noexcept
+    /// none where it has no memory or a shared one, whose every access lowering sends through the store
+    /// (LoadShared, StoreShared), as its length is another agent's to change; and records the generation they
+    /// are of. Inline: called out of line from a return's cross-instance path, it kept the return's own
+    /// registers in the argument registers, which every return then saved and restored around the move of
+    /// its results.
+    ISOLINE_INTERPRETER_BODY void loadMemory0(State& state) noexcept
     {
         _context.memoryGeneration = _context.store.memoryGeneration();
         auto const& memories = _context.instance->memories;
-        if (memories.empty())
+        if (memories.empty() || _context.store.memory(memories.front()).shared())
         {
             state.memory0 = nullptr;
             state.memory0Size = 0;
@@ -1339,6 +1358,9 @@ class Invocation final: public runtime::IExceptionRoots
     InvocationStorage* _storage;
     Context _context;
     uint64_t _stepsLeft;
+    /// The body set every frame of the invocation runs (bodySetOf()), selected once, at its entry: a resolved
+    /// callee (calleeAt()) reads it, not the store's observer, on every call.
+    BodySet _bodySet;
     /// While a throw allocates its exception: the code offset of the throw, the newest frame's site.
     std::optional<std::size_t> _throwOffset;
     runtime::ExceptionRootsRegistration _rootsRegistration; ///< Last, so that it ends first.

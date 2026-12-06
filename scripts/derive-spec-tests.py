@@ -245,13 +245,13 @@ def derivedText(spec, source, path):
 TOTALS_ROW = re.compile(r"^\| (Production|Deterministic) \| ([0-9']+) \| ([0-9']+) \| ([0-9']+) \| ([0-9']+) \|$")
 
 
-REFERENCE_ONLY = re.compile(r"^set\(specReferenceOnly_([^ )]+) ", re.MULTILINE)
+UNCOMPILED = re.compile(r"^set\(specUncompiled_([^ )]+) ", re.MULTILINE)
 
 
-def referenceOnlySources(spec):
-    """The suite sources tests/spec/CMakeLists.txt runs on the reference interpreter only
-    (`specReferenceOnly_<source>`): the compiled engine runs none of their files."""
-    return set(REFERENCE_ONLY.findall((spec / "CMakeLists.txt").read_text(encoding="utf-8")))
+def uncompiledSources(spec):
+    """The suite sources tests/spec/CMakeLists.txt does not run on the compiled engine
+    (`specUncompiled_<source>`): it runs none of their files."""
+    return set(UNCOMPILED.findall((spec / "CMakeLists.txt").read_text(encoding="utf-8")))
 
 
 def checkPinnedTotals(spec, doc):
@@ -264,7 +264,7 @@ def checkPinnedTotals(spec, doc):
                    if len(row) > column and row[column].isdigit() and row[0] not in skippedSources)
 
     deferred = total(spec / "compiled-skips.txt", 2)
-    cut = total(spec / "files.txt", 2, referenceOnlySources(spec))
+    cut = total(spec / "files.txt", 2, uncompiledSources(spec))
     rows = [TOTALS_ROW.match(line) for line in doc.read_text(encoding="utf-8").splitlines()]
     rows = [row for row in rows if row]
     if {row[1] for row in rows} != {"Production", "Deterministic"}:

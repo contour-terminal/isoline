@@ -1126,4 +1126,8 @@ TEST_CASE("Engine.sharedMemoryFollowsTheEngineRow")
     CHECK_FALSE(isoline::api::isUnsupported(malformed.error()));
     CHECK_FALSE(isoline::api::isUnsupported(
         isoline::api::LoadError { isoline::api::ModuleTooLarge { .bytes = 2, .limit = 1 } }));
+    // An unsupported validation error is, whichever proposal an engine row leaves unrunnable: since the
+    // interpreter runs threads, no row the loops above load on refuses one.
+    CHECK(isoline::api::isUnsupported(isoline::api::LoadError { isoline::validate::ValidationError {
+        isoline::validate::ValidationErrorCode::UnsupportedProposal } }));
 }

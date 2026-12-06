@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/interpreter/LoweringTable.hpp>
 #include <isoline/interpreter/SlotCodec.hpp>
 #include <isoline/meta/Check.hpp>
@@ -213,8 +214,9 @@ namespace
         std::span<uint32_t const>
             importedFunctions;                ///< The type indices of its imported functions, in order.
         std::span<TypeSlots const> typeSlots; ///< The slots of each type's params and results.
-        std::span<binary::AddressType const>
-            memoryAddressTypes; ///< The address type of each memory, the imported ones first.
+        /// The type of each memory, the imported ones first: its address type and its sharing decide which
+        /// operation a load or store of it lowers to.
+        std::span<binary::MemoryType const> memoryTypes;
         std::span<binary::TableType const> tables; ///< The type of each table, the imported ones first.
         std::span<uint32_t const> importedTags;    ///< The type indices of its imported tags, in order.
 
@@ -271,18 +273,18 @@ namespace
         return slots;
     }
 
-    /// The address type of each of @p module's memories, the imported ones first, allocated from @p resource:
-    /// which operation a load or store of it lowers to.
-    [[nodiscard]] LoweringVector<binary::AddressType> memoryAddressTypesOf(
-        binary::Module const& module, std::pmr::memory_resource* resource)
+    /// The type of each of @p module's memories, the imported ones first, allocated from @p resource: which
+    /// operation a load or store of it lowers to.
+    [[nodiscard]] LoweringVector<binary::MemoryType> memoryTypesOf(binary::Module const& module,
+                                                                   std::pmr::memory_resource* resource)
     {
-        auto types = LoweringVector<binary::AddressType>(resource);
+        auto types = LoweringVector<binary::MemoryType>(resource);
         types.reserve(module.importedCount(binary::ExternKind::Memory) + module.memories.size());
         for (auto const& import: module.imports)
             if (import.kind == binary::ExternKind::Memory)
-                types.push_back(import.memory.limits.addressType);
+                types.push_back(import.memory);
         for (auto const& memory: module.memories)
-            types.push_back(memory.limits.addressType);
+            types.push_back(memory);
         return types;
     }
 
@@ -391,18 +393,22 @@ namespace
         /// @param validated The validated module, for the function's frame shape and cost.
         /// @param codeIndex The function's index in the code section.
         /// @param function Where its code goes.
+        /// @param body Which of its bodies it is: an observed body has an AtomicPoll before every threads
+        /// instruction but a wait (D10).
         /// @param chains The module's chain table, every head NoEntry; run() leaves it so again.
         /// @param resource The lowering arena.
         FunctionLowering(ModuleContext const& context,
                          validate::ValidatedModule const& validated,
                          uint32_t codeIndex,
                          LoweredFunction& function,
+                         BodySet body,
                          ChainTable& chains,
                          std::pmr::memory_resource* resource):
             _source { context.module.code.at(codeIndex) },
             _type { context.module.types.at(_source.typeIndex) },
             _context { context },
             _function { function },
+            _body { body },
             _code { function.code },
             _localRuns(resource),
             _stack(resource),
@@ -640,7 +646,22 @@ namespace
                     return;
                 case Opcode::V128Const: lowerV128Const(instruction); return;
                 case Opcode::I8x16Shuffle: lowerShuffle(instruction); return;
+                case Opcode::MemoryAtomicNotify:
+                    lowerAtomicSynchronization(OperationId::AtomicNotify, instruction);
+                    return;
+                case Opcode::MemoryAtomicWait32:
+                case Opcode::MemoryAtomicWait64:
+                    lowerAtomicSynchronization(OperationId::AtomicWait, instruction);
+                    return;
+                case Opcode::AtomicFence:
+                    lowerAtomicSynchronization(OperationId::AtomicFence, instruction);
+                    return;
                 default: break;
+            }
+            if (auto const* atomic = binary::atomicAccessOf(instruction.opcode))
+            {
+                lowerAtomicAccess(*atomic, instruction);
+                return;
             }
             if (auto const* lane = simdLaneRowOf(instruction.opcode))
             {
@@ -658,12 +679,13 @@ namespace
             lowerSimdKernel(instruction.opcode, operation);
         }
 
-        /// The home slot of the v128 @p entry, once what it holds is there: a forwarded local is moved to it,
-        /// and no v128 is a constant entry (v128.const writes its slots at once). What an operation reads
-        /// from the slots its result replaces, or from the slots it finds right above another operand.
+        /// The home slot of @p entry, once what it holds is there: a forwarded local is moved to it, a
+        /// constant written to it (no v128 is a constant entry: v128.const writes its slots at once). What an
+        /// operation reads from the slots its result replaces, or from the slots it finds right above another
+        /// operand.
         [[nodiscard]] uint32_t homed(Entry const& entry)
         {
-            if (entry.kind == EntryKind::Local)
+            if (entry.kind == EntryKind::Local || entry.kind == EntryKind::Constant)
                 materialize(entry);
             return entry.slot;
         }
@@ -817,7 +839,8 @@ namespace
             auto const& load = _source.body[_position + 1];
             auto const& row = loweringRow(load.opcode);
             if (row.form != OperationForm::Load || row.added == row.operation || load.b != 0
-                || _context.memoryAddressTypes[0] != binary::AddressType::I32
+                || _context.memoryTypes[0].limits.addressType != binary::AddressType::I32
+                || _context.memoryTypes[0].sharing == binary::Sharing::Shared
                 || _stack.back().kind == EntryKind::Constant)
                 return false;
             auto right = pop();
@@ -939,7 +962,7 @@ namespace
         /// The address type of memory @p memory, as a value type: memory.size's and memory.grow's.
         [[nodiscard]] ValueType addressValueType(uint32_t memory) const
         {
-            auto const type = _context.memoryAddressTypes[memory];
+            auto const type = _context.memoryTypes[memory].limits.addressType;
             return ValueType { .kind = type == binary::AddressType::I64 ? binary::ValueKind::I64
                                                                         : binary::ValueKind::I32 };
         }
@@ -949,23 +972,26 @@ namespace
         [[nodiscard]] OperationId accessOperation(LoweringRow const& row,
                                                   binary::Instruction const& instruction) const
         {
-            return _context.memoryAddressTypes[instruction.b] == binary::AddressType::I64 ? row.memory64
-                                                                                          : row.operation;
+            return _context.memoryTypes[instruction.b].limits.addressType == binary::AddressType::I64
+                       ? row.memory64
+                       : row.operation;
         }
 
         /// Emits the load or store of @p row over @p slots, for @p instruction's memory, offset and lane: to
-        /// memory 0, the row's own operation of the memory's address type, a lane access's lane after the
-        /// offset; to any other memory, @p indexed naming the memory, that operation and the lane.
+        /// an unshared memory 0, the row's own operation of the memory's address type, a lane access's lane
+        /// after the offset; to any other unshared memory, @p indexed naming the memory, that operation and
+        /// the lane; to a shared memory, memory 0 included, @p shared naming them alike (D5).
         void emitAccess(LoweringRow const& row,
                         binary::Instruction const& instruction,
                         OperationId indexed,
+                        OperationId shared,
                         std::initializer_list<uint32_t> slots)
         {
             auto const memory = instruction.b;
             auto const access = accessOperation(row, instruction);
             auto const lane = binary::memoryAccessRowOf(row.opcode).shape == binary::VectorShape::Lane;
-            if (memory != 0)
-                emit(indexed,
+            if (memory != 0 || _context.memoryTypes[memory].sharing == binary::Sharing::Shared)
+                emit(_context.memoryTypes[memory].sharing == binary::Sharing::Shared ? shared : indexed,
                      slots,
                      { instruction.c,
                        indexedAccessWord(
@@ -991,7 +1017,8 @@ namespace
             // Its signature is its address type's (Special); the value's type is the access's.
             auto const result =
                 resultOf(accessOperation(row, instruction), ValueType { .kind = access.value }, address.slot);
-            emitAccess(row, instruction, OperationId::LoadIndexed, { result.slot, source });
+            emitAccess(
+                row, instruction, OperationId::LoadIndexed, OperationId::LoadShared, { result.slot, source });
             pushResult(result);
         }
 
@@ -1002,7 +1029,74 @@ namespace
             auto address = pop();
             auto const addressSource = readable(address);
             auto const valueSource = readable(value);
-            emitAccess(row, instruction, OperationId::StoreIndexed, { addressSource, valueSource });
+            emitAccess(row,
+                       instruction,
+                       OperationId::StoreIndexed,
+                       OperationId::StoreShared,
+                       { addressSource, valueSource });
+        }
+
+        /// Lowers an atomic access of @p row, wait or notify: @p operation over the address and the @p
+        /// operands operands above it, each moved to its home slot (homed()), the result in the address's
+        /// where @p result names its type.
+        void lowerAtomic(OperationId operation,
+                         binary::Instruction const& instruction,
+                         uint32_t operands,
+                         uint32_t pairIndex,
+                         std::optional<ValueType> result)
+        {
+            auto popped = std::array<Entry, 2> {};
+            for (auto& operand: popped | std::views::take(operands) | std::views::reverse)
+                operand = pop();
+            auto const address = pop();
+            auto const base = homed(address);
+            for (auto const index: std::views::iota(0U, operands))
+                Require(homed(popped.at(index)) == base + 1 + index);
+            if (pollsAtomic(instruction.opcode))
+                emitAtomicPoll();
+            emit(operation, { base }, { instruction.c, indexPairWord(instruction.b, pairIndex) });
+            if (result)
+                push(Entry { .type = *result });
+        }
+
+        /// Lowers an atomic access of @p row (AtomicAccess).
+        void lowerAtomicAccess(binary::AtomicAccessRow const& row, binary::Instruction const& instruction)
+        {
+            auto const& operation = binary::atomicOperationRow(row.operation);
+            lowerAtomic(OperationId::AtomicAccess,
+                        instruction,
+                        operation.valueOperands,
+                        static_cast<uint32_t>(&row - binary::AtomicAccessTable.data()),
+                        operation.valueResults != 0 ? std::optional { row.value } : std::nullopt);
+        }
+
+        /// Lowers wait, notify or the fence (@p operation) by its binary::AtomicSynchronizationTable row.
+        void lowerAtomicSynchronization(OperationId operation, binary::Instruction const& instruction)
+        {
+            auto const found = std::ranges::find(binary::AtomicSynchronizationTable,
+                                                 instruction.opcode,
+                                                 &binary::AtomicSynchronizationRow::opcode);
+            Require(found != binary::AtomicSynchronizationTable.end());
+            auto const& row = *found;
+            if (!row.widthBytes)
+            {
+                emitAtomicPoll();
+                emit(operation, {}, {});
+            }
+            else
+                lowerAtomic(operation,
+                            instruction,
+                            row.operandCount,
+                            *row.widthBytes,
+                            ValueType { .kind = *row.result });
+        }
+
+        /// Emits the Atomic poll (AtomicPoll) where the body is an observed one (D10); a production body has
+        /// none.
+        void emitAtomicPoll()
+        {
+            if (_body == BodySet::Observed)
+                emit(OperationId::AtomicPoll, {}, {});
         }
 
         /// Lowers memory.size of @p memory into a fresh slot.
@@ -1047,7 +1141,9 @@ namespace
         {
             auto const twin = std::ranges::find(MemoryZeroTwins, operation, &MemoryZeroTwin::generic);
             Require(twin != MemoryZeroTwins.end());
-            if (first != 0 || second != 0 || _context.memoryAddressTypes[0] != binary::AddressType::I32)
+            if (first != 0 || second != 0
+                || _context.memoryTypes[0].limits.addressType != binary::AddressType::I32
+                || _context.memoryTypes[0].sharing == binary::Sharing::Shared)
             {
                 lowerBulk(operation, indexPairWord(first, second));
                 return;
@@ -1936,6 +2032,7 @@ namespace
         binary::FuncType const& _type;
         ModuleContext const& _context;
         LoweredFunction& _function;
+        BodySet _body; ///< Which of the function's bodies it lowers.
         LoweringVector<Word>& _code;
         LoweringVector<LocalRun> _localRuns;
         LoweringVector<Entry> _stack;
@@ -1984,7 +2081,9 @@ namespace
                                    .requested = slots,
                                    .limit = MaxFrameSlots,
                                    .reason = LoweringFailure::FrameSlots };
-        if (auto const words = codeBoundWords(validated.module().code[codeIndex]); words > MaxCodeWords)
+        // The observed body's bound, which is never below the function's own.
+        if (auto const words = codeBoundWords(validated.module().code[codeIndex], BodySet::Observed);
+            words > MaxCodeWords)
             // uncovered-begin(code-words-past-32-bits)
             return LoweringError { .codeIndex = codeIndex,
                                    .requested = words,
@@ -2006,7 +2105,7 @@ namespace
     [[nodiscard]] std::expected<LoweringStats, LoweringError> lowerFunctions(
         validate::ValidatedModule const& validated,
         runtime::ICountingArena& arena,
-        LoweringVector<LoweredFunction>& functions,
+        LoweredBodies& bodies,
         uint32_t& codeIndex)
     {
         auto const& module = validated.module();
@@ -2020,13 +2119,13 @@ namespace
         auto const importedFunctions = importedTypeIndices(module, binary::ExternKind::Func, &arena);
         auto const importedTags = importedTypeIndices(module, binary::ExternKind::Tag, &arena);
         auto const typeSlots = typeSlotsOf(module, &arena);
-        auto const memoryAddressTypes = memoryAddressTypesOf(module, &arena);
+        auto const memoryTypes = memoryTypesOf(module, &arena);
         auto const tables = tableTypesOf(module, &arena);
         auto const context = ModuleContext { .module = module,
                                              .importedGlobals = importedGlobals,
                                              .importedFunctions = importedFunctions,
                                              .typeSlots = typeSlots,
-                                             .memoryAddressTypes = memoryAddressTypes,
+                                             .memoryTypes = memoryTypes,
                                              .tables = tables,
                                              .importedTags = importedTags };
         auto mostLocals = uint64_t { 0 };
@@ -2044,30 +2143,45 @@ namespace
                     LoweringError { .codeIndex = index, .requested = reservation, .limit = arena.budget() });
             // What the reservation covers, allocated first so that it draws on it: the records of every
             // function with the first, then this function's local-initialization runs and code bound.
-            if (functions.empty())
-                functions.reserve(module.code.size());
-            auto& function = functions.emplace_back(&arena);
+            if (bodies.functions.empty())
+            {
+                auto const observed = observedBodyCount(module);
+                bodies.functions.reserve(module.code.size());
+                bodies.observed.reserve(observed);
+                bodies.productionSet.reserve(module.code.size());
+                if (observed > 0)
+                    bodies.observedSet.reserve(module.code.size());
+            }
             auto const& source = module.code[index];
-            function.localInit.reserve(source.locals.size());
-            function.code.reserve(codeBoundWords(source));
-            auto const records = recordBounds(source);
-            function.sites.reserve(records.sites);
-            function.handlers.reserve(records.handlers);
-            function.catches.reserve(records.catches);
-            function.operands.reserve(records.operands);
-            function.constants.reserve(records.constants);
+            auto const lowerBody = [&](LoweredFunction& function, BodySet body) {
+                function.localInit.reserve(source.locals.size());
+                function.code.reserve(codeBoundWords(source, body));
+                auto const records = recordBounds(source);
+                function.sites.reserve(records.sites);
+                function.handlers.reserve(records.handlers);
+                function.catches.reserve(records.catches);
+                function.operands.reserve(records.operands);
+                function.constants.reserve(records.constants);
+                stats.work +=
+                    FunctionLowering(context, validated, index, function, body, chains, &arena).run();
+            };
             stats.bodyUnits += bodyUnits(source);
-            stats.work += FunctionLowering(context, validated, index, function, chains, &arena).run();
+            lowerBody(bodies.functions.emplace_back(&arena), BodySet::Production);
+            if (atomicPollSites(source) > 0)
+            {
+                stats.observedBodyUnits += bodyUnits(source);
+                lowerBody(bodies.observed.emplace_back(&arena), BodySet::Observed);
+            }
         }
+        indexBodies(bodies);
         return stats;
     }
 
     /// Writes every operation's header word for @p dispatch (headerWord()): lowering emits OperationIds,
     /// which TailCall code replaces by the addresses of their handlers. One pass over the code, linear.
-    void threadCode(LoweringVector<LoweredFunction>& functions, Dispatch dispatch)
+    void threadCode(LoweredBodies& bodies, Dispatch dispatch)
     {
-        for (auto& function: functions)
-        {
+        auto const thread = [dispatch](LoweredFunction& function) {
             auto const code = std::span { function.code };
             auto offset = std::size_t { 0 };
             while (offset < code.size())
@@ -2077,7 +2191,9 @@ namespace
                 code[offset] = headerWord(dispatch, operation);
                 offset += extent;
             }
-        }
+        };
+        std::ranges::for_each(bodies.functions, thread);
+        std::ranges::for_each(bodies.observed, thread);
     }
 } // namespace
 
@@ -2116,12 +2232,25 @@ uint64_t loweringReservation(binary::Module const& module, uint32_t codeIndex)
     Require(codeIndex < module.code.size());
     auto const& function = module.code[codeIndex];
     auto const records = recordBounds(function);
-    auto bytes = (codeBoundWords(function) * sizeof(Word)) + (function.locals.size() * sizeof(LocalInitRun))
-                 + (records.sites * sizeof(SiteRecord)) + (records.handlers * sizeof(HandlerRecord))
-                 + (records.catches * sizeof(CatchRecord)) + (records.operands * sizeof(OperandNode))
-                 + (records.constants * sizeof(Word));
+    // A body's records and local-initialization runs: its own, and an observed body's again (D10).
+    auto const recordBytes =
+        (function.locals.size() * sizeof(LocalInitRun)) + (records.sites * sizeof(SiteRecord))
+        + (records.handlers * sizeof(HandlerRecord)) + (records.catches * sizeof(CatchRecord))
+        + (records.operands * sizeof(OperandNode)) + (records.constants * sizeof(Word));
+    auto bytes = (codeBoundWords(function, BodySet::Production) * sizeof(Word)) + recordBytes;
+    if (atomicPollSites(function) > 0)
+        bytes += (codeBoundWords(function, BodySet::Observed) * sizeof(Word)) + recordBytes;
     if (codeIndex == 0)
-        bytes += module.code.size() * sizeof(LoweredFunction);
+    {
+        // Every function's own body and its place in the production set; every observed body and, where
+        // there is one, the observed set.
+        auto const functions = module.code.size();
+        auto const observed = observedBodyCount(module);
+        bytes += (functions * (sizeof(LoweredFunction) + sizeof(LoweredFunction const*)))
+                 + (observed * sizeof(LoweredFunction));
+        if (observed > 0)
+            bytes += functions * sizeof(LoweredFunction const*);
+    }
     return bytes;
 }
 
@@ -2179,11 +2308,11 @@ std::expected<std::shared_ptr<LoweredModule const>, LoweringError> lower(
     auto stats = std::expected<LoweringStats, LoweringError> {};
     // Constructed within the try: a standard library may allocate bookkeeping in a container's constructor
     // (MSVC's debug containers allocate a proxy, from the process heap: LoweringAllocator), which may fail.
-    auto functions = std::optional<LoweringVector<LoweredFunction>> {};
+    auto bodies = std::optional<LoweredBodies> {};
     try
     {
-        functions.emplace(owner.get());
-        stats = lowerFunctions(module, *owner, *functions, codeIndex);
+        bodies.emplace(owner.get());
+        stats = lowerFunctions(module, *owner, *bodies, codeIndex);
     }
     catch (std::bad_alloc const&)
     {
@@ -2200,7 +2329,7 @@ std::expected<std::shared_ptr<LoweredModule const>, LoweringError> lower(
     }
     if (!stats)
         return std::unexpected(stats.error());
-    threadCode(*functions, config.dispatch);
+    threadCode(*bodies, config.dispatch);
     auto const loweredBytes = owner->charged() - chargedBefore;
     // The module's own record, and its control block, come from @p recordMemory: never from the arena or the
     // arena's upstream, which the record keeps alive and would release before its own storage is returned.
@@ -2211,7 +2340,7 @@ std::expected<std::shared_ptr<LoweredModule const>, LoweringError> lower(
     // const.
     return std::allocate_shared<LoweredModule>(std::pmr::polymorphic_allocator<> { &recordMemory },
                                                std::shared_ptr<std::pmr::memory_resource> { owner },
-                                               std::move(*functions),
+                                               std::move(*bodies),
                                                config.dispatch,
                                                config.mode,
                                                loweredBytes,

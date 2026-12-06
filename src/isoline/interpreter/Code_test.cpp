@@ -20,7 +20,9 @@
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 
+using isoline::interpreter::BodySet;
 using isoline::interpreter::Dispatch;
+using isoline::interpreter::LoweredBodies;
 using isoline::interpreter::LoweredFunction;
 using isoline::interpreter::LoweredModule;
 using isoline::interpreter::LoweringStats;
@@ -104,12 +106,13 @@ TEST_CASE("Code.loweredModuleKeepsItsArena")
     auto const* resource = static_cast<std::pmr::memory_resource const*>(nullptr);
     auto const module = [&resource] {
         auto arena = std::make_shared<std::pmr::monotonic_buffer_resource>();
-        auto functions = isoline::interpreter::LoweringVector<LoweredFunction>(arena.get());
-        functions.push_back(functionOf(*arena, 0, 3));
-        functions.push_back(functionOf(*arena, 1, 5));
+        auto bodies = LoweredBodies(arena.get());
+        bodies.functions.push_back(functionOf(*arena, 0, 3));
+        bodies.functions.push_back(functionOf(*arena, 1, 5));
+        isoline::interpreter::indexBodies(bodies);
         resource = arena.get();
         return LoweredModule { std::move(arena),
-                               std::move(functions),
+                               std::move(bodies),
                                Dispatch::Switch,
                                ExecutionMode::Deterministic,
                                1'234,
@@ -126,6 +129,12 @@ TEST_CASE("Code.loweredModuleKeepsItsArena")
     CHECK(module.functions()[1].code.size() == 5);
     CHECK(module.functions()[1].code[4] == Word { std::to_underlying(OperationId::Nop) });
     CHECK(module.functions()[1].code.get_allocator().resource() == resource);
+    // Without observed bodies, both body sets are the functions' own bodies.
+    for (auto const set: { BodySet::Production, BodySet::Observed })
+    {
+        REQUIRE(module.bodies(set).size() == 2);
+        CHECK(module.bodies(set)[1] == &module.functions()[1]);
+    }
 }
 
 // The contract tests below end the process at a failed Require, so they are hidden from the unit run:
@@ -137,16 +146,16 @@ TEST_CASE("Contract.Code.everyContainerUsesTheArena", "[.contract]")
     isoline::runtime::testing::endAtContractViolation();
     auto arena = std::make_shared<std::pmr::monotonic_buffer_resource>();
     auto other = std::pmr::monotonic_buffer_resource {};
-    auto functions = isoline::interpreter::LoweringVector<LoweredFunction>(arena.get());
-    functions.push_back(functionOf(*arena, 0, 1));
-    functions.push_back(functionOf(*arena, 1, 1));
+    auto bodies = LoweredBodies(arena.get());
+    bodies.functions.push_back(functionOf(*arena, 0, 1));
+    bodies.functions.push_back(functionOf(*arena, 1, 1));
+    isoline::interpreter::indexBodies(bodies);
     // One container of one function, the last the check reads, allocates from elsewhere.
-    auto& catches = functions.back().catches;
+    auto& catches = bodies.functions.back().catches;
     std::destroy_at(&catches);
     std::construct_at(&catches, &other);
-    std::ignore = LoweredModule {
-        std::move(arena), std::move(functions), Dispatch::Switch, ExecutionMode::Production, 0,
-        LoweringStats {}
-    };
+    std::ignore =
+        LoweredModule { std::move(arena), std::move(bodies), Dispatch::Switch, ExecutionMode::Production, 0,
+                        LoweringStats {} };
     FAIL("SURVIVED: a function allocating from another resource outlives the arena check");
 }
