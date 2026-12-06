@@ -11,11 +11,45 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/runtime/AtomicTrapOrder.hpp>
+
 namespace isoline::fuzz
 {
 
 namespace
 {
+
+    /// Whether the atomic instructions of @p use check that their memory is shared before they check bounds.
+    [[nodiscard]] constexpr bool checksSharingBeforeBounds(runtime::AtomicAddressUse use) noexcept
+    {
+        auto const order = runtime::AtomicTrapOrderTable[std::to_underlying(use)].order();
+        auto const sharing = std::ranges::find(order, runtime::AtomicCheck::Sharing);
+        return sharing != order.end() && std::ranges::find(order, runtime::AtomicCheck::Bounds) > sharing;
+    }
+
+    // Only a wait checks sharing, so ExpectedSharedMemory names a wait; and it does so before bounds, where
+    // Wasmtime checks bounds first (AtomicTrapOrder.hpp): the one difference isWaitTrapOrderDivergence() lets
+    // by.
+    static_assert(checksSharingBeforeBounds(runtime::AtomicAddressUse::Wait));
+    static_assert(std::ranges::none_of(runtime::AtomicTrapOrderTable,
+                                       [](runtime::AtomicTrapOrderRow const& row) {
+                                           return row.use != runtime::AtomicAddressUse::Wait
+                                                  && std::ranges::contains(row.order(),
+                                                                           runtime::AtomicCheck::Sharing);
+                                       }));
+
+    /// Whether Wasmtime's @p answer differs from Isoline's @p expected trap only in the documented order of a
+    /// wait's checks: a wait on @p program's unshared memory, out of bounds too, traps ExpectedSharedMemory
+    /// in Isoline and out of bounds in Wasmtime. Nothing broader is tolerated.
+    [[nodiscard]] bool isWaitTrapOrderDivergence(ThreadsModule const& program,
+                                                 differential::AgentObservation const& expected,
+                                                 differential::OracleResult const& answer) noexcept
+    {
+        auto const* const trap = std::get_if<differential::OracleTrap>(&answer);
+        return program.sharing == binary::Sharing::Unshared
+               && expected.trap == runtime::TrapCode::ExpectedSharedMemory && trap != nullptr
+               && std::ranges::contains(trap->codes, runtime::TrapCode::OutOfBoundsMemoryAccess);
+    }
 
     /// Compares Wasmtime's answer for one agent with the reference's (T2s): results and traps only.
     [[nodiscard]] std::expected<void, differential::Divergence> compareWithWasmtime(
@@ -48,7 +82,8 @@ namespace
                 values.emplace_back(runtime::I64 { result });
             outcome = std::move(values);
         }
-        if (differential::agreesWithOracle(*answer, outcome))
+        if (differential::agreesWithOracle(*answer, outcome)
+            || isWaitTrapOrderDivergence(program, expected, *answer))
             return {};
         return std::unexpected { differential::Divergence { .participant = "wasmtime",
                                                             .field = "agent 0 outcome",

@@ -141,3 +141,32 @@ TEST_CASE("ModuleGenerator.raceFreeModeIsScheduleIndependent", "[threading]")
     }
     CHECK(differences > 0);
 }
+
+TEST_CASE("ModuleGenerator.singleAgentMemoryIsSometimesUnshared", "[threading]")
+{
+    // A SingleAgent program defines its memory, shared or now and then not, so that the unshared kernels are
+    // fuzzed too; every other shape's memory is imported by several stores and so always shared.
+    auto const isShared = [](ThreadsModule const& program) {
+        return std::ranges::any_of(instructionsOf(program.text), [](std::string_view line) {
+            return (line.starts_with("(memory") || line.starts_with("(import")) && line.contains(" shared)");
+        });
+    };
+    for (auto const shapeIndex: std::views::iota(0U, std::to_underlying(LastThreadsShape) + 1U))
+    {
+        auto const shape = static_cast<ThreadsShape>(shapeIndex);
+        auto shared = 0;
+        auto unshared = 0;
+        for (auto const index: std::views::iota(uint64_t { 0 }, uint64_t { 200 }))
+        {
+            auto const program = programOf(index, shape);
+            CHECK(isShared(program) == (program.sharing == isoline::binary::Sharing::Shared));
+            if (isShared(program))
+                ++shared;
+            else
+                ++unshared;
+        }
+        INFO("shape " << shapeIndex);
+        CHECK(shared > 0);
+        CHECK((unshared > 0) == (shape == ThreadsShape::SingleAgent));
+    }
+}

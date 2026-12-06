@@ -12,6 +12,7 @@
 
 #include <ThreadsObservation.hpp>
 #include <isoline/Features.hpp>
+#include <isoline/binary/Types.hpp>
 
 // The threads generator (P21 D10): modules whose agents, each a store of its own, share one memory and
 // race on it through atomics, wait and notify, and grows. ModuleGenerator.hpp's generator builds one store's
@@ -61,6 +62,7 @@ struct ThreadsModule
     uint32_t agents = 1;                            ///< How many agents run it, each with its own index.
     std::string text;             ///< The module in the text format, one instruction a line.
     std::vector<std::byte> bytes; ///< The module, compiled.
+    binary::Sharing sharing = binary::Sharing::Shared; ///< Whether its memory is declared shared.
 };
 
 /// Builds a threads program of @p shape from the fuzzer's bytes. The same entropy builds the same program;

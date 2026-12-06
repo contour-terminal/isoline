@@ -204,11 +204,25 @@ ThreadsObservation observeThreads(ThreadsParticipant const& participant,
                                             : runOnThreads(agents, config.deadline);
     observation.agents = std::move(agentObservations);
     observation.failure = failure;
-    // The program's own memory, where it defines one; the host's otherwise.
-    auto const shared = agents.instances.front().sharedMemory(ThreadsMemoryName).value_or(*memory);
-    auto contents = std::vector<std::byte>(shared.sizeBytes());
-    if (!shared.read(0, contents))
-        observation.failure = RunFailure::Harness;
+    // The program's own memory, where it defines one, shared or not; the host's otherwise.
+    auto contents = std::vector<std::byte> {};
+    auto const& instance = agents.instances.front();
+    if (auto const own = instance.memory(ThreadsMemoryName);
+        own && own->sharing() == binary::Sharing::Unshared)
+    {
+        auto const view = agents.stores.front().memoryView(*own);
+        if (view)
+            contents.assign(view->begin(), view->end());
+        else
+            observation.failure = RunFailure::Harness;
+    }
+    else
+    {
+        auto const shared = instance.sharedMemory(ThreadsMemoryName).value_or(*memory);
+        contents.resize(shared.sizeBytes());
+        if (!shared.read(0, contents))
+            observation.failure = RunFailure::Harness;
+    }
     observation.memoryPages = contents.size() / (uint64_t { 64 } << 10);
     observation.memoryDigest = digestOf(contents);
     return observation;

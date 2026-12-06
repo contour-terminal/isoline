@@ -52,6 +52,7 @@ inline constexpr auto TrapMappingRows = std::to_array<TrapMappingRow>({
       .count = 3 },
     { .message = "call stack exhausted", .codes = { runtime::TrapCode::CallStackExhausted } },
     { .message = "unaligned atomic", .codes = { runtime::TrapCode::UnalignedAtomic } },
+    { .message = "atomic wait on non-shared memory", .codes = { runtime::TrapCode::ExpectedSharedMemory } },
 });
 
 /// The row of Wasmtime's trap message @p message.
