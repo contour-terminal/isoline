@@ -20,7 +20,8 @@ endif()
 
 add_library(isoline_differential STATIC
             Arguments.cpp Comparison.cpp Corpus.cpp DifferentialRunner.cpp ProcessRunner.cpp Reach.cpp
-            ${isolineProcessRunnerSource} RecordingHost.cpp WasmtimeOracle.cpp WorkBudget.cpp ${isolineSmallStackThreadSource})
+            ${isolineProcessRunnerSource} RecordingHost.cpp ThreadsObservation.cpp ThreadsRunner.cpp WasmtimeOracle.cpp
+            WasmtimeThreadsRunner.cpp WorkBudget.cpp ${isolineSmallStackThreadSource})
 target_include_directories(isoline_differential PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 # The build WorkBudget.hpp's BuildCosts row is looked up by: a sanitizer without a row does not compile.
 target_compile_definitions(isoline_differential PRIVATE ISOLINE_DIFFERENTIAL_SANITIZER="${ISOLINE_SANITIZE}")
@@ -31,8 +32,9 @@ if(NOT WIN32)
     find_package(Threads REQUIRED)
     target_link_libraries(isoline_differential PUBLIC Threads::Threads)
 endif()
-# The text format compiles the .wat modules a replay or a test is given.
-target_link_libraries(isoline_differential PUBLIC isoline::core isoline::text)
+# The text format compiles the .wat modules a replay or a test is given; the threads lanes run their agents
+# under the interleaving scheduler (tests/threads).
+target_link_libraries(isoline_differential PUBLIC isoline::core isoline::text isoline_threads_testing)
 isoline_apply_target_policy(isoline_differential)
 
 # isoline-differential-replay <module> <seed>: prints what every engine observed of one module, the
@@ -46,6 +48,12 @@ isoline_apply_target_policy(isoline-differential-replay TEST)
 add_executable(isoline_differential_child testing/Child.cpp ${isolineChildAbortSource})
 target_include_directories(isoline_differential_child PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/testing")
 isoline_apply_target_policy(isoline_differential_child TEST)
+
+# isoline_threads_runner_standin <module> <agents> <seed>: wasmtime-threads-runner's protocol
+# (WasmtimeThreadsRunner.hpp) spoken by the reference engine, for the client's test in every build.
+add_executable(isoline_threads_runner_standin testing/ThreadsRunnerStandIn.cpp)
+target_link_libraries(isoline_threads_runner_standin PRIVATE isoline_differential)
+isoline_apply_target_policy(isoline_threads_runner_standin TEST)
 
 add_executable(isoline_differential_test
                CorpusReplay_test.cpp DifferentialRunner_test.cpp ProcessRunner_test.cpp WasmtimeOracle_test.cpp

@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "ThreadsObservation.hpp"
+#include <isoline/api/Types.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/ModuleCode.hpp>
+
+// Runs a threads program (ThreadsObservation.hpp) on one engine: each agent a store of its own sharing one
+// memory, either serialized by the interleaving scheduler (lane T1) or on real threads (T2, T2s).
+namespace isoline::differential
+{
+
+/// One engine a threads lane compares.
+struct ThreadsParticipant
+{
+    std::string_view name;           ///< Its name in a Divergence: "reference", "interpreter.switch".
+    runtime::ExecutionEngine engine; ///< The engine.
+    api::Dispatch dispatch;          ///< The interpreter's dispatch; the reference ignores it.
+    /// The module's text as this participant runs it: null for every real engine, which runs the program's
+    /// bytes; a test engine's injected divergence otherwise (Differential.injectedDivergenceIsFound).
+    std::string (*rewrite)(std::string_view text) = nullptr;
+};
+
+/// The engines of the build that run threads: the reference, then the interpreter under each of its
+/// dispatches. The compiled engine defers the proposal to P21b.
+/// @return They, the reference first.
+[[nodiscard]] std::vector<ThreadsParticipant> threadsParticipants();
+
+/// How a run's agents take turns.
+enum class ThreadsExecution : uint8_t
+{
+    /// Serialized by InterleavingScheduler of the run's seed, which is each store's poll observer and wait
+    /// environment: the same seed, the same interleaving and the same virtual clock on every engine (T1).
+    Interleaved,
+    /// Each on a thread of its own, at once, with no observer and the real clock: production code (T2, T2s).
+    RealThreads,
+};
+
+/// A threads program: the module every agent instantiates, and how many agents run it.
+struct ThreadsProgram
+{
+    std::string_view text;            ///< The module in the text format, for a participant that rewrites it.
+    std::span<std::byte const> bytes; ///< The module.
+    uint32_t agents = 1;              ///< How many agents run it.
+};
+
+/// How long a run may take on the wall clock unless its caller says otherwise; a fuzzer passes one below its
+/// -timeout, so that a hang is RunFailure::Deadline, naming the engine, rather than libFuzzer's timeout.
+inline constexpr auto DefaultThreadsDeadline = std::chrono::milliseconds { 30'000 };
+
+/// How one run goes.
+struct ThreadsRunConfig
+{
+    ThreadsExecution execution = ThreadsExecution::Interleaved;          ///< How the agents take turns.
+    runtime::ExecutionMode mode = runtime::ExecutionMode::Deterministic; ///< What the code is lowered for.
+    uint64_t seed = 0;                                           ///< The scheduler's seed, under Interleaved.
+    std::chrono::milliseconds deadline = DefaultThreadsDeadline; ///< How long it may take on the wall clock.
+};
+
+/// Runs @p program on @p participant as @p config says: a shared memory of one page, ThreadsMaximumPages at
+/// most, made by the host (or the program's own, exported, when it imports none); one store per agent, each
+/// calling ThreadsAgentExport with its index; then the memory read back.
+/// @param participant The engine.
+/// @param program The program.
+/// @param config How the run goes.
+/// @return What it observed; a failure of the harness's own (RunFailure::Harness) when the module did not
+///         load or an agent could not be set up.
+[[nodiscard]] ThreadsObservation observeThreads(ThreadsParticipant const& participant,
+                                                ThreadsProgram const& program,
+                                                ThreadsRunConfig const& config);
+
+} // namespace isoline::differential

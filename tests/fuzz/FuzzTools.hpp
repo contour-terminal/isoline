@@ -12,7 +12,7 @@
 
 #include <isoline/meta/EnumRows.hpp>
 
-// The command lines of the seven fuzz tools: what each one does, what it takes, and its usage text, as one
+// The command lines of the eight fuzz tools: what each one does, what it takes, and its usage text, as one
 // table that both the parsers and the help read. docs/fuzzing.md is the guide they point at.
 namespace isoline::fuzz
 {
@@ -25,6 +25,7 @@ enum class FuzzTool : uint8_t
     TextFuzzer,         ///< isoline_text_fuzzer.
     CompileFuzzer,      ///< isoline_compile_fuzzer.
     DisassemblerFuzzer, ///< isoline_disassembler_fuzzer.
+    ThreadsFuzzer,      ///< isoline_threads_fuzzer.
     ModuleWriter,       ///< isoline-fuzz-module.
     SeedWriter,         ///< isoline-fuzz-seeds.
 };
@@ -211,6 +212,22 @@ inline constexpr auto FuzzTools = std::to_array<FuzzToolRow>({
       .maxLength = 4096,
       .seeds = "",
       .environment = "" },
+    { .tool = FuzzTool::ThreadsFuzzer,
+      .kind = FuzzToolKind::Fuzzer,
+      .name = "isoline_threads_fuzzer",
+      .summary =
+          "Generates a threads program from each input (agents sharing one memory) and runs it on every "
+          "engine of the build in each threads lane: T1 under the interleaving scheduler, every value "
+          "exactly; T2 race-free on real threads, what no schedule changes; T2s one agent, exactly. A "
+          "difference is a finding: it prints the divergence and stops.",
+      .operands = ReplayOperands,
+      .operandCount = OperandCount::AtLeast,
+      .inputs = "threads",
+      .maxLength = 4096,
+      .seeds = "",
+      .environment =
+          "ISOLINE_FUZZ_LANE=t1|t2|t2s runs that one lane; unset, every lane. ISOLINE_WASMTIME and "
+          "ISOLINE_WASMTIME_THREADS_RUNNER add Wasmtime to T2s and T2." },
     { .tool = FuzzTool::ModuleWriter,
       .kind = FuzzToolKind::Writer,
       .name = "isoline-fuzz-module",
