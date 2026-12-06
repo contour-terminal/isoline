@@ -20,6 +20,7 @@ module;
 #include <isoline/api/FaultHandlers.hpp>
 #include <isoline/api/IdentityOf.hpp>
 #include <isoline/api/Imports.hpp>
+#include <isoline/api/InterruptWake.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/RunnableHere.hpp>
 #include <isoline/api/Store.hpp>
@@ -157,6 +158,7 @@ using isoline::api::identityOf;
 using isoline::api::IFaultHandlerProvider;
 using isoline::api::IFaultInterception;
 using isoline::api::IHostFunction;
+using isoline::api::IInterruptWake;
 using isoline::api::ILinearMemory;
 using isoline::api::IMemoryAllocator;
 using isoline::api::ImportCountMismatch;

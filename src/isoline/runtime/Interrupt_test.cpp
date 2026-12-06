@@ -62,7 +62,7 @@ TEST_CASE("Interrupt.pollSitesPublishTheirRules")
         // Unwinding charges no step: how many clauses an engine scans is its own business. The host's
         // bulk work charges by the bytes it did.
         auto expected = StepCharge::OneStep;
-        if (row.site == PollSite::Unwind)
+        if (row.site == PollSite::Unwind || row.site == PollSite::Atomic)
             expected = StepCharge::None;
         if (row.site == PollSite::HostBulk)
             expected = StepCharge::PerGranule;
@@ -88,6 +88,32 @@ TEST_CASE("Interrupt.pollSitesPublishTheirRules")
         ruleOf(PollSite::HostBulk).contains(std::format("every {} bytes", isoline::runtime::BulkPollBytes)));
     CHECK(isoline::runtime::StepChargeTable[static_cast<std::size_t>(StepCharge::PerGranule)].name.contains(
         std::format("per {} bytes", isoline::runtime::BulkPollBytes)));
+}
+
+TEST_CASE("PollSiteTable.atomicIsObserverOnly")
+{
+    // Only the Atomic site is emitted for an observer alone, and it charges nothing, so a run without an
+    // observer takes the same steps with or without it (D10, D12).
+    for (auto const& row: PollSiteTable)
+    {
+        auto const observerOnly = row.emission == isoline::runtime::PollEmission::ObserverOnly;
+        CHECK(observerOnly == (row.site == PollSite::Atomic));
+        if (observerOnly)
+            CHECK(row.charge == StepCharge::None);
+    }
+    CHECK(PollSiteTable[static_cast<std::size_t>(PollSite::AtomicWait)].charge == StepCharge::OneStep);
+}
+
+TEST_CASE("PollSiteTable.schedulePointsAreTheFourRows")
+{
+    // The places a deterministic scheduler may switch agents, the same in every engine: function entry, loop
+    // back-edge, and the two atomic sites. A host return or a granule depends on the host's work, so neither
+    // is one.
+    constexpr auto SchedulePoints = std::to_array(
+        { PollSite::FunctionEntry, PollSite::LoopBackEdge, PollSite::Atomic, PollSite::AtomicWait });
+    for (auto const& row: PollSiteTable)
+        CHECK((row.schedulePoint == isoline::runtime::SchedulePoint::Yes)
+              == std::ranges::contains(SchedulePoints, row.site));
 }
 
 TEST_CASE("Interrupt.stepsChargedPerGranule")

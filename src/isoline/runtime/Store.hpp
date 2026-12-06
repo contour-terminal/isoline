@@ -33,6 +33,7 @@
 #include <isoline/runtime/StableVector.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/Waiting.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 namespace isoline::runtime
@@ -122,6 +123,38 @@ static_assert(offsetof(DispatchView, chunks) == 0);
 static_assert(offsetof(DispatchView, rows) == sizeof(FunctionDispatch* const*));
 // rows is padded to the pointer alignment.
 static_assert(sizeof(DispatchView) == 2 * sizeof(void const*));
+
+/// What a store's wait does when a guest would park (D8): fixed when the store is made.
+enum class WaitPolicy : uint8_t
+{
+    Block, ///< It parks the thread: the default of a synchronous store.
+    Trap,  ///< It traps WaitNotAllowed, for a store on a thread that must never park.
+};
+
+/// The last WaitPolicy enumerator, for checking WaitPolicyTable's size.
+inline constexpr auto LastWaitPolicy = WaitPolicy::Trap;
+
+/// One wait policy: how the documentation names it, and what a wait does under it.
+struct WaitPolicyRow
+{
+    WaitPolicy policy;     ///< The policy.
+    std::string_view name; ///< Its name.
+    std::string_view rule; ///< What a wait does under it, after its poll and before it compares.
+};
+
+/// Every wait policy, one row each, in WaitPolicy order.
+inline constexpr auto WaitPolicyTable = std::to_array<WaitPolicyRow>({
+    { .policy = WaitPolicy::Block,
+      .name = "block",
+      .rule = "the wait compares, and parks the thread until a notify, its timeout or an interrupt" },
+    { .policy = WaitPolicy::Trap,
+      .name = "trap",
+      .rule = "the wait traps WaitNotAllowed before it compares, so the thread never parks" },
+});
+
+static_assert(meta::firstMisplacedRow<LastWaitPolicy>(WaitPolicyTable, &WaitPolicyRow::policy)
+                  == meta::NoMisplacedRow,
+              "WaitPolicyTable must hold one row per WaitPolicy, at the index of its enumerator");
 
 /// Whether a store keeps a dispatch row per function (DispatchView): what only an executor whose code
 /// calls through the rows needs, so that every other store spends nothing on them.
@@ -450,6 +483,15 @@ struct StoreServices
     /// The limits of every shared memory the store defines (SharedMemoryLimitTable). Its maxBytes does not
     /// cap them: only what is left of StoreLimits::maxMemoryBytes does (D4).
     SharedMemoryOptions sharedMemoryOptions {};
+
+    /// What every wait of the store parks through and measures its deadline on (D7): the process's slice
+    /// waiter on the steady clock, unless an embedder or a test stands in another, such as an environment
+    /// parking on a wake seam (SystemWaitEnvironment::create()). Its interrupt wake, if any, is the store's
+    /// Interrupter's. Referenced, so it must outlive the store; never null (checked).
+    IWaitEnvironment* waitEnvironment = &systemWaitEnvironment();
+
+    /// What a wait does when a guest would park (D8).
+    WaitPolicy waitPolicy = WaitPolicy::Block;
 };
 
 /// The store: every function, table, memory, global and module instance, addressed by index.
@@ -759,6 +801,24 @@ class Store
     /// How many host functions are running on the store (HostCallScope), nested ones included.
     /// @return Their count; 0 when no host function is running.
     [[nodiscard]] uint32_t hostCallsInProgress() const noexcept;
+
+    /// Steps 3 to 6 of D7, for a memory.atomic.wait32 or wait64 its executor has checked (bounds, alignment,
+    /// sharing) and polled (PollSite::AtomicWait): the store's wait policy, then the wait on @p memory's
+    /// queues through the store's wait environment and interrupter (WaiterTable::wait()).
+    /// @param memory The shared memory waited on.
+    /// @param address The effective address, within its length and aligned to the width.
+    /// @param expected The value expected, and how wide.
+    /// @param timeoutNanoseconds The timeout; negative waits forever.
+    /// @return Woken, NotEqual or TimedOut; or the trap: WaitNotAllowed under WaitPolicy::Trap, Interrupted,
+    ///         or WaiterLimitExceeded.
+    [[nodiscard]] std::expected<WaitOutcome, Trap> atomicWait(SharedLinearMemory const& memory,
+                                                              uint64_t address,
+                                                              ExpectedValue expected,
+                                                              int64_t timeoutNanoseconds) const noexcept;
+
+    /// What the store's waits do when a guest would park, fixed at construction.
+    /// @return The policy.
+    [[nodiscard]] WaitPolicy waitPolicy() const noexcept { return _waitPolicy; }
 
     /// The store's interrupt, created with it. Shared, so that a watchdog on another thread may keep
     /// it past the store's lifetime.
@@ -1091,6 +1151,8 @@ class Store
     SharedMemoryOptions _sharedMemoryOptions;
     IPollObserver* _pollObserver;
     IRoundingMode* _roundingMode; ///< How the floating-point scopes switch the rounding mode; never null.
+    IWaitEnvironment* _waitEnvironment; ///< What its waits park through; never null.
+    WaitPolicy _waitPolicy;
     std::shared_ptr<Interrupter> _interrupter;
     /// _interrupter's, raw: what every poll loads through, sparing the shared_ptr's indirection.
     Interrupter const* _interrupt;
