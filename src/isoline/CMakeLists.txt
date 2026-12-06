@@ -521,7 +521,6 @@ target_sources(isoline_core
             api/ExecutionEngines.hpp
             api/Extern.hpp
             api/Imports.hpp
-            api/InterruptWake.hpp
             api/Module.hpp
             api/RunnableHere.hpp
             api/SharedMemory.hpp
@@ -566,6 +565,7 @@ target_sources(isoline_core
             runtime/HostFunction.hpp
             runtime/Instantiate.hpp
             runtime/Interrupt.hpp
+            runtime/InterruptWake.hpp
             runtime/Limits.hpp
             runtime/LinearMemory.hpp
             runtime/MemoryLayout.hpp

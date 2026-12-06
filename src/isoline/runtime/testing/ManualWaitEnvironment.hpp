@@ -9,8 +9,8 @@
 #include <memory>
 #include <mutex>
 
-#include <isoline/api/InterruptWake.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/InterruptWake.hpp>
 #include <isoline/runtime/Waiting.hpp>
 
 namespace isoline::runtime::testing
@@ -108,10 +108,7 @@ class ManualWaitEnvironment final: public IWaitEnvironment
 
     [[nodiscard]] IAtomicWaiter& waiter() noexcept override { return _waiter; }
     [[nodiscard]] IMonotonicClock const& clock() const noexcept override { return _clock; }
-    [[nodiscard]] std::shared_ptr<api::IInterruptWake> interruptWake() const noexcept override
-    {
-        return _wake;
-    }
+    [[nodiscard]] std::shared_ptr<IInterruptWake> interruptWake() const noexcept override { return _wake; }
 
     /// The waiter, for its counts.
     /// @return It.
@@ -128,7 +125,7 @@ class ManualWaitEnvironment final: public IWaitEnvironment
   private:
     /// Wakes the waiter on an interrupt. It references the waiter, so the environment must outlive every
     /// interrupt; the tests' do.
-    class Wake final: public api::IInterruptWake
+    class Wake final: public IInterruptWake
     {
       public:
         explicit Wake(ManualWaiter& waiter) noexcept: _waiter { &waiter } {}
@@ -201,7 +198,7 @@ class SliceWaitEnvironment final: public IWaitEnvironment
 
     [[nodiscard]] IAtomicWaiter& waiter() noexcept override { return _waiter; }
     [[nodiscard]] IMonotonicClock const& clock() const noexcept override { return _clock; }
-    [[nodiscard]] std::shared_ptr<api::IInterruptWake> interruptWake() const noexcept override { return {}; }
+    [[nodiscard]] std::shared_ptr<IInterruptWake> interruptWake() const noexcept override { return {}; }
 
     /// The clock, for its sleeps.
     /// @return It.
@@ -239,10 +236,7 @@ class SeamWaitEnvironment final: public IWaitEnvironment
 
     [[nodiscard]] IAtomicWaiter& waiter() noexcept override { return *_waiter; }
     [[nodiscard]] IMonotonicClock const& clock() const noexcept override { return _clock; }
-    [[nodiscard]] std::shared_ptr<api::IInterruptWake> interruptWake() const noexcept override
-    {
-        return _waiter;
-    }
+    [[nodiscard]] std::shared_ptr<IInterruptWake> interruptWake() const noexcept override { return _waiter; }
 
   private:
     SeamWaitEnvironment() = default;

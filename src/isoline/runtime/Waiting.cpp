@@ -15,9 +15,9 @@
 #include <span>
 #include <utility>
 
-#include <isoline/api/InterruptWake.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/InterruptWake.hpp>
 
 namespace isoline::runtime
 {
@@ -169,7 +169,7 @@ IMonotonicClock const& SystemWaitEnvironment::clock() const noexcept
     return steadyClock();
 }
 
-std::shared_ptr<api::IInterruptWake> SystemWaitEnvironment::interruptWake() const noexcept
+std::shared_ptr<IInterruptWake> SystemWaitEnvironment::interruptWake() const noexcept
 {
     return _seam;
 }

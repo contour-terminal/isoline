@@ -20,10 +20,10 @@
 #include <span>
 #include <string_view>
 
-#include <isoline/api/InterruptWake.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/InterruptWake.hpp>
 
 namespace isoline::runtime
 {
@@ -183,7 +183,7 @@ class IWaitEnvironment
     /// What an interrupt of the store wakes so that a parked wait ends at once: the waiter itself where it
     /// parks on a wake seam (ParkWakeTable), none where it parks in slices.
     /// @return The wake, which the store's Interrupter shares; null when the waiter parks in slices.
-    [[nodiscard]] virtual std::shared_ptr<api::IInterruptWake> interruptWake() const noexcept = 0;
+    [[nodiscard]] virtual std::shared_ptr<IInterruptWake> interruptWake() const noexcept = 0;
 };
 
 /// What one wait needs of its store: its environment's waiter and clock, its interrupter, and its memory's
@@ -307,7 +307,7 @@ enum class ParkWakeError : uint8_t
     HostResources, ///< The system refused a descriptor it needs, or the memory.
 };
 
-/// A waiter that parks on a wake seam, and is also the store's interrupt wake (api::IInterruptWake), so the
+/// A waiter that parks on a wake seam, and is also the store's interrupt wake (IInterruptWake), so the
 /// record's waiter and the interrupt's wake are one object: an interrupt ends a parked wait at once.
 ///
 /// One thread parks on it at a time, as one store runs on one thread at a time: an environment that parks on
@@ -397,7 +397,7 @@ class SystemWaitEnvironment final: public IWaitEnvironment
 
     [[nodiscard]] IAtomicWaiter& waiter() noexcept override;
     [[nodiscard]] IMonotonicClock const& clock() const noexcept override;
-    [[nodiscard]] std::shared_ptr<api::IInterruptWake> interruptWake() const noexcept override;
+    [[nodiscard]] std::shared_ptr<IInterruptWake> interruptWake() const noexcept override;
 
   private:
     /// Through create() only: parking on @p seam.

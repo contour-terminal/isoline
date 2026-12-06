@@ -9,8 +9,8 @@
 #include <string_view>
 #include <utility>
 
-#include <isoline/api/InterruptWake.hpp>
 #include <isoline/meta/EnumRows.hpp>
+#include <isoline/runtime/InterruptWake.hpp>
 #include <isoline/runtime/Value.hpp>
 
 namespace isoline::runtime
@@ -30,7 +30,7 @@ enum class InterruptState : uint8_t
 /// construction (Store::interrupter()) and hands it out shared, so a watchdog may hold it past the
 /// store's lifetime.
 ///
-/// It may share the ownership of a wake (api::IInterruptWake), fixed at construction, which interrupt() calls
+/// It may share the ownership of a wake (IInterruptWake), fixed at construction, which interrupt() calls
 /// after raising the flag: what ends a wait parked on a wake seam at once (D7), instead of at its next slice.
 class Interrupter
 {
@@ -40,13 +40,13 @@ class Interrupter
 
     /// An interrupter that wakes @p wake on every interrupt.
     /// @param wake What interrupt() wakes, shared so that it outlives the store; none when null.
-    explicit Interrupter(std::shared_ptr<api::IInterruptWake> wake) noexcept:
+    explicit Interrupter(std::shared_ptr<IInterruptWake> wake) noexcept:
         _wake { std::move(wake) }, _wakeTarget { _wake.get() }
     {
     }
 
     /// Interrupts: one release store to a lock-free atomic, then one call of the wake, if any, which is
-    /// wait-free and async-signal-safe too (api::IInterruptWake). Callable from any thread, any number of
+    /// wait-free and async-signal-safe too (IInterruptWake). Callable from any thread, any number of
     /// times, and from a signal handler, through a raw pointer taken before (the shared_ptr a store hands
     /// out is not async-signal-safe to copy).
     void interrupt() noexcept
@@ -72,9 +72,9 @@ class Interrupter
 
   private:
     std::atomic<uint8_t> _state { static_cast<uint8_t>(InterruptState::Running) };
-    std::shared_ptr<api::IInterruptWake> _wake; ///< Shares the wake's ownership; never read by interrupt().
+    std::shared_ptr<IInterruptWake> _wake; ///< Shares the wake's ownership; never read by interrupt().
     /// _wake's, raw: what interrupt() calls through, one plain load.
-    api::IInterruptWake* _wakeTarget = nullptr;
+    IInterruptWake* _wakeTarget = nullptr;
 
     static_assert(std::atomic<uint8_t>::is_always_lock_free, "interrupt() must be wait-free");
     static_assert(sizeof(std::atomic<uint8_t>) == sizeof(uint8_t),
