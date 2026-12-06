@@ -962,6 +962,10 @@ namespace
                 return std::unexpected { effective.error() };
             if (auto const polled = poll(PollSite::AtomicWait); !polled)
                 return polled;
+            // The wait's checks trap on an unshared memory before this, so it has a shared one.
+            static_assert(
+                runtime::checksAddress(runtime::AtomicAddressUse::Wait, runtime::AtomicCheck::Sharing),
+                "memory.atomic.wait checks sharing, so that it never waits on an unshared memory");
             auto const outcome =
                 _store.atomicWait(*target.shared(),
                                   *effective,
