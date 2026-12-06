@@ -907,7 +907,7 @@ exclude src/isoline/api/Engine.cpp prepare-out-of-memory std::bad_alloc while pr
 #   Interrupter takes its wake, taken only by a null environment, which ends the process. Store::atomicWait()'s two
 #   policies are both taken (Wait.trapPolicyTraps and every other Wait case).
 # runtime/Waiting.cpp, Waiting.hpp, WaiterTable.cpp, WaiterTable.hpp, WaitingLinux.cpp, WaitingPosix.cpp and
-# api/InterruptWake.hpp entered with Task 8; their uncovered lines are the bad-alloc and host-refusal markers below, their
+# runtime/InterruptWake.hpp (then api/InterruptWake.hpp) entered with Task 8; their uncovered lines are the bad-alloc and host-refusal markers below, their
 # uncovered branches the failing sides of their preconditions, the host refusals, and the fcntl() calls' short circuits.
 # Raised with P21 Task 9 (the reference interpreter runs threads), now that a module with a shared memory validates:
 # runtime/Instantiate.cpp, lines 97.71 to 100.00 and branches 91.39 to 92.05, Task 7's shared-data-segment lines covered
@@ -1128,7 +1128,6 @@ src/isoline/api/IdentityOf.cpp                            100.00 100.00
 src/isoline/api/Imports.cpp                               100.00 89.28
 src/isoline/api/Imports.hpp                               100.00 -
 src/isoline/api/Module.cpp                                100.00 91.42
-src/isoline/api/InterruptWake.hpp                         100.00 -
 src/isoline/api/Module.hpp                                100.00 -
 src/isoline/api/RunnableHere.cpp                          100.00 100.00
 src/isoline/api/SharedMemory.cpp                          100.00 96.55
@@ -1535,6 +1534,7 @@ src/isoline/runtime/HostFunction.hpp                      100.00 -
 src/isoline/runtime/Instantiate.cpp                       100.00 92.05
 src/isoline/runtime/Instantiate.hpp                       100.00 -
 src/isoline/runtime/Interrupt.hpp                         93.75 90.00
+src/isoline/runtime/InterruptWake.hpp                     100.00 -
 src/isoline/runtime/Limits.hpp                            100.00 -
 src/isoline/runtime/LinearMemory.cpp                      91.66 100.00
 src/isoline/runtime/LinearMemory.hpp                      100.00 100.00

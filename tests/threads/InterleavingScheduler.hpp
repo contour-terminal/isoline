@@ -166,7 +166,7 @@ class InterleavingScheduler final: public runtime::IPollObserver, public runtime
     [[nodiscard]] runtime::IMonotonicClock const& clock() const noexcept override { return *_clock; }
     /// None: a parked agent sees its store's interrupt at the next handover, when the scheduler re-checks
     /// every parked agent.
-    [[nodiscard]] std::shared_ptr<api::IInterruptWake> interruptWake() const noexcept override
+    [[nodiscard]] std::shared_ptr<runtime::IInterruptWake> interruptWake() const noexcept override
     {
         return nullptr;
     }

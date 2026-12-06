@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-namespace isoline::api
+namespace isoline::runtime
 {
 
 /// What an interrupt wakes besides raising the store's flag: a thread parked in a wait, or an event loop that
@@ -20,4 +20,4 @@ class IInterruptWake
     virtual void wake() noexcept = 0;
 };
 
-} // namespace isoline::api
+} // namespace isoline::runtime

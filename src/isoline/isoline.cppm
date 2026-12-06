@@ -20,7 +20,6 @@ module;
 #include <isoline/api/FaultHandlers.hpp>
 #include <isoline/api/IdentityOf.hpp>
 #include <isoline/api/Imports.hpp>
-#include <isoline/api/InterruptWake.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/RunnableHere.hpp>
 #include <isoline/api/SharedMemory.hpp>

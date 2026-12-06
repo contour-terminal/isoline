@@ -148,7 +148,7 @@ class HoldingEnvironment final: public IWaitEnvironment
   public:
     [[nodiscard]] IAtomicWaiter& waiter() noexcept override { return _holding; }
     [[nodiscard]] IMonotonicClock const& clock() const noexcept override { return _inner.clock(); }
-    [[nodiscard]] std::shared_ptr<isoline::api::IInterruptWake> interruptWake() const noexcept override
+    [[nodiscard]] std::shared_ptr<isoline::runtime::IInterruptWake> interruptWake() const noexcept override
     {
         return _inner.interruptWake();
     }
@@ -188,7 +188,7 @@ class WaiterEnvironment final: public IWaitEnvironment
 
     [[nodiscard]] IAtomicWaiter& waiter() noexcept override { return *_waiter; }
     [[nodiscard]] IMonotonicClock const& clock() const noexcept override { return steadyClock(); }
-    [[nodiscard]] std::shared_ptr<isoline::api::IInterruptWake> interruptWake() const noexcept override
+    [[nodiscard]] std::shared_ptr<isoline::runtime::IInterruptWake> interruptWake() const noexcept override
     {
         return nullptr;
     }

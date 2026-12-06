@@ -23,6 +23,7 @@
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/InterruptWake.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
@@ -84,6 +85,7 @@ using runtime::makeHostFunction;
 
 // --- Interruption and polling ---
 using runtime::BulkPollBytes;
+using runtime::IInterruptWake;
 using runtime::Interrupter;
 using runtime::InterruptState;
 using runtime::IPollObserver;
