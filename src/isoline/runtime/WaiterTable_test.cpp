@@ -118,6 +118,22 @@ bool endsWith(std::future<WaitResult>& result, WaitOutcome outcome)
 
 } // namespace
 
+TEST_CASE("WaiterTable.neighbouringWordsSpreadOverStripes")
+{
+    // Neighbouring 4-byte words fall in different stripes, and a run of StripeCount words reaches at least
+    // half of them, so that waits on nearby addresses rarely share a lock.
+    auto stripes = std::array<bool, WaiterTable::StripeCount> {};
+    for (auto const word: std::views::iota(uint64_t { 0 }, uint64_t { WaiterTable::StripeCount }))
+    {
+        auto const stripe = WaiterTable::stripeOf(word * 4);
+        REQUIRE(stripe < WaiterTable::StripeCount);
+        CHECK(stripe != WaiterTable::stripeOf((word + 1) * 4));
+        stripes.at(stripe) = true;
+    }
+    auto const reached = static_cast<std::size_t>(std::ranges::count(stripes, true));
+    CHECK(reached >= WaiterTable::StripeCount / 2);
+}
+
 TEST_CASE("WaiterTable.notEqualReturnsOneWithoutParking", "[threading]")
 {
     auto memory = Memory {};
