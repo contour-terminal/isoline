@@ -33,7 +33,9 @@ WaiterTable::WaiterTable(std::byte const* base) noexcept: _base { base }, _strip
 
 std::size_t WaiterTable::stripeOf(uint64_t address) noexcept
 {
-    // Fibonacci hashing of the 4-byte word: neighbouring words fall in different stripes.
+    // Fibonacci hashing of the 4-byte word: neighbouring words fall in different stripes. Results need only
+    // an index below StripeCount, as every wait and notify on an address takes the same one; the spread
+    // decides how often unrelated addresses share a lock, not what a wait returns.
     constexpr auto Multiplier = uint64_t { 0x9E37'79B9'7F4A'7C15 };
     constexpr auto StripeBits = 6;
     static_assert(StripeCount == std::size_t { 1 } << StripeBits);
@@ -110,6 +112,8 @@ std::expected<WaitOutcome, Trap> WaiterTable::wait(uint64_t address,
     if (state == WaitState::Queued)
     {
         unlink(stripe, record);
+        // Nothing reads it again, the record ending with this call: the store keeps WaitRecord::state's
+        // invariant that a record off its stripe's list is not Queued.
         record.state.store(WaitState::Removed, std::memory_order_release);
     }
     if (context.interrupter.state() == InterruptState::Interrupted)
