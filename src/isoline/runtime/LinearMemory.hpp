@@ -196,6 +196,12 @@ class ISharedMemoryReservation
     /// Makes the first @p bytes readable and writable, those not committed before zeroed; the committed
     /// bytes before them keep their contents, and the base stays where it is. Called with a growing count,
     /// under its memory's lock, before the memory publishes its new length.
+    ///
+    /// The zeros must be the host's, not stores of the caller's thread: an agent reads the length relaxed
+    /// (D4), so nothing orders its reads of the new bytes after this call but the host's own page tables. The
+    /// fresh pages of a mapping never touched read zero (POSIX mprotect() of PROT_NONE anonymous pages,
+    /// Windows MEM_COMMIT), and the commit returns only once every thread may reach them. A reservation must
+    /// not recycle pages and zero them with stores: no agent's relaxed load would order its reads after them.
     /// @param bytes How many bytes from base() are to be committed, at most reservedBytes() (checked by
     ///              the caller).
     /// @return Nothing; or, nothing committed past what was, HostMemory when the host has no memory for it,
