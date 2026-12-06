@@ -345,6 +345,10 @@ TEST_CASE("SharedLinearMemory.guardModeReservesTheIndexRange")
     CHECK(sharedBoundsStrategyFor(MemoryRequirements { .guardBytes = PageBytes,
                                                        .reachBytes = Memory32IndexBytes + (2 * PageBytes) })
           == guard);
+    // A reach alone, as an Elided layout asks, picks guard pages too.
+    CHECK(sharedBoundsStrategyFor(
+              MemoryRequirements { .guardBytes = 0, .reachBytes = Memory32IndexBytes + (2 * PageBytes) })
+          == guard);
     CHECK(reservationBytes(SharedBoundsStrategy { .check = BoundsCheck::GuardPages,
                                                   .guardBytes = std::numeric_limits<uint64_t>::max() },
                            0)
