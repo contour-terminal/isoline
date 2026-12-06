@@ -1739,7 +1739,8 @@ namespace
         [[nodiscard]] std::expected<void, ValidationError> checkSupported() const
         {
             // The decoder admits no memory and no instruction of a proposal whose feature is off, and a
-            // module is validated under the features it was decoded under (ValidatedModule::load).
+            // module is validated under the features it was decoded under (ValidatedModule::load): with no
+            // unrunnable feature on, the search below finds nothing, and this only skips it.
             auto const unrunnable = _context.unrunnable;
             if (!_context.features.intersects(unrunnable))
                 return {};
