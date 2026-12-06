@@ -81,7 +81,8 @@ The module lanes of `.github/workflows/build.yml`, one matrix row per toolchain:
 
 | Lane | Row | Compiler | Standard library | Build | Tests | `import std;` |
 |---|---|---|---|---|---|---|
-| `linux-clang-modules` | `clang-22-asan` | Clang 22 | libstdc++ 14 | Debug, ASan, clang-tidy | modules, lint, install | not expected |
+| `linux-clang-modules` | `clang-22-asan` | Clang 22 | libstdc++ 14 | Debug, ASan | modules, lint, install | not expected |
+| `linux-clang-modules` | `clang-22-tidy` | Clang 22 | libstdc++ 14 | Debug, ASan, clang-tidy, module units only | `clang-tidy-*` | not expected |
 | `linux-clang-modules` | `clang-22-libc++-install` | Clang 22 | libc++ 22 | Release | all | expected |
 | `linux-clang-modules` | `clang-floor` | Clang 19.1.0, Ninja 1.11.1 | libstdc++ 14 | Release | all | not expected |
 | `linux-gcc-modules` | `gcc-modules` | GCC 15.2 | libstdc++ 15 | Debug | all | expected |

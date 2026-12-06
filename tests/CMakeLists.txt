@@ -1387,17 +1387,26 @@ foreach(row IN LISTS isolineWeightRows)
     list(APPEND isolineHostileCases "Hostile.eachWeightClassStaysWithinItsWeight.${weightClass}|1200"
                                     "Arm64Hostile.eachWeightClassStaysWithinItsWeight.${weightClass}|1200")
 endforeach()
-# Hostile.hostileShapesStayWithinTheBudget, one case per suite and hostile shape (Hostile_test.cpp registers one
-# per row of HostileShapes in each of its shapeSuites(): x86-64's, and arm64's with and without pads), named
-# after the row's entry, read from the table itself.
+# Hostile.hostileShapesStayWithinTheBudget, one case per suite, hostile shape and mode (Hostile_test.cpp
+# registers one per row of HostileShapes and of ShapeModes in each of its shapeSuites(): x86-64's, and arm64's
+# with and without pads), named after the shape's entry and the mode's suffix, read from the tables themselves.
 set(isolineHostileShapeTable "${PROJECT_SOURCE_DIR}/src/isoline/compiler/Hostile_test.cpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${isolineHostileShapeTable}")
 file(STRINGS "${isolineHostileShapeTable}" isolineHostileShapeRows REGEX "\\.entry = \"[a-z_]+\"")
+file(STRINGS "${isolineHostileShapeTable}" isolineHostileModeRows REGEX "\\.suffix = \"[A-Za-z]+\"")
+if(NOT isolineHostileModeRows)
+    message(FATAL_ERROR "ShapeModes not found in ${isolineHostileShapeTable}")
+endif()
 foreach(row IN LISTS isolineHostileShapeRows)
     string(REGEX MATCH "\\.entry = \"([a-z_]+)\"" match "${row}")
-    list(APPEND isolineHostileCases "Hostile.hostileShapesStayWithinTheBudget.${CMAKE_MATCH_1}|900"
-                                    "Arm64Hostile.hostileShapesStayWithinTheBudget.${CMAKE_MATCH_1}|900"
-                                    "Arm64Hostile.hostileShapesStayWithinTheBudgetUnpadded.${CMAKE_MATCH_1}|900")
+    set(shape "${CMAKE_MATCH_1}")
+    foreach(modeRow IN LISTS isolineHostileModeRows)
+        string(REGEX MATCH "\\.suffix = \"([A-Za-z]+)\"" match "${modeRow}")
+        list(APPEND isolineHostileCases
+             "Hostile.hostileShapesStayWithinTheBudget.${shape}.${CMAKE_MATCH_1}|900"
+             "Arm64Hostile.hostileShapesStayWithinTheBudget.${shape}.${CMAKE_MATCH_1}|900"
+             "Arm64Hostile.hostileShapesStayWithinTheBudgetUnpadded.${shape}.${CMAKE_MATCH_1}|900")
+    endforeach()
 endforeach()
 set(isolineHostileNames "")
 foreach(row IN LISTS isolineHostileCases)

@@ -785,7 +785,8 @@ TEST_CASE("ModuleGenerator.canonicalizesBeforeEverySink")
     // Under NanPolicy::Canonicalize no NaN-producing operation's result goes straight into an instruction
     // that observes it (a store, a variable's set, a call, a return, a reinterpretation, copysign's sign) or
     // out of the function at its end; while an operation feeds another operation, and a load an operation,
-    // unwrapped.
+    // unwrapped. CMake splits the seeds over ctest entries (seedsOfThisEntry()); each entry still checks
+    // that its share is not vacuous.
     // The default caps, and short bodies, which close on their results far more often.
     auto const limitRows = std::to_array<GeneratorLimits>({
         GeneratorLimits { .nans = fuzz::NanPolicy::Canonicalize },
@@ -797,7 +798,7 @@ TEST_CASE("ModuleGenerator.canonicalizesBeforeEverySink")
     auto operationIntoOperation = uint64_t { 0 };
     auto canonicalizedSinks = uint64_t { 0 };
     for (auto const& limits: limitRows)
-        for (auto const index: std::views::iota(uint32_t { 0 }, SeedCount))
+        for (auto const index: seedsOfThisEntry(SeedCount))
         {
             auto const module = generateModule(entropyOf(index), limits, GeneratorMode::Compiled);
             auto const validated = loaded(module, index);
