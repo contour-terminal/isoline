@@ -187,6 +187,24 @@ ISOLINE_INTERPRETER_OPERATION(V128Store64LaneMemory64, "v128.store64_lane.memory
 // access it runs.
 ISOLINE_INTERPRETER_OPERATION(LoadIndexed, "load.indexed", Load, 2, 2, Variable, Unforwardable)
 ISOLINE_INTERPRETER_OPERATION(StoreIndexed, "store.indexed", Store, 2, 2, Variable, Unforwardable)
+// A plain load or store of a shared memory, memory 0 included (D5): laid out as LoadIndexed and StoreIndexed,
+// whose twin's access it runs over the memory's bytes through the relaxed primitives (runtime/AtomicAccess.hpp),
+// bounded by the memory's length as it is now, which another agent may grow. An unshared memory never lowers
+// to these, and a shared one never to any other access.
+ISOLINE_INTERPRETER_OPERATION(LoadShared, "load.shared", Load, 2, 2, Variable, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(StoreShared, "store.shared", Store, 2, 2, Variable, Unforwardable)
+// The threads instructions (atomicOperation()), each reaching its memory through the store, whose shared
+// length it reads afresh (D4). An access, wait or notify takes one slot, its address's home, its operands
+// in the home slots right above it and its result written to it; then the static offset, and the memory's
+// index paired (indexPairWord()) with an access's binary::AtomicAccessTable row or a wait's or notify's
+// width in bytes. The fence takes nothing. AtomicPoll, which takes nothing either, is the Atomic poll (D10)
+// before every threads instruction but a wait, lowered only into a function's observed body: a function's
+// production body has none, so that a store without a poll observer pays nothing for the site.
+ISOLINE_INTERPRETER_OPERATION(AtomicAccess, "atomic.access", Special, 1, 2, Atomics, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(AtomicWait, "memory.atomic.wait", Special, 1, 2, Atomics, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(AtomicNotify, "memory.atomic.notify", Special, 1, 2, Atomics, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(AtomicFence, "atomic.fence", Nullary, 0, 0, Atomics, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(AtomicPoll, "atomic.poll", Nullary, 0, 0, Atomics, Unforwardable)
 // memory.size: the destination slot and the memory's index. memory.grow: the result's slot, then the
 // delta's, and the memory's index; it grows through the store and refreshes the registers' memory 0.
 ISOLINE_INTERPRETER_OPERATION(MemorySize, "memory.size", Special, 1, 1, Variable, Unforwardable)

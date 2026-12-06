@@ -102,4 +102,7 @@ template <OperationFamily... Families>
 /// The handlers of the exceptions family (TailCallExceptions.cpp).
 [[nodiscard]] std::array<Handler, OperationCount> const& exceptionHandlers() noexcept;
 
+/// The handlers of the threads family (TailCallAtomics.cpp).
+[[nodiscard]] std::array<Handler, OperationCount> const& atomicHandlers() noexcept;
+
 } // namespace isoline::interpreter

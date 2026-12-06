@@ -481,7 +481,6 @@ target_sources(isoline_core
         binary/TypeCanon.cpp
         object/Payload.cpp
         object/Structure.cpp
-        reference/Atomics.cpp
         reference/Numerics.cpp
         reference/ReferenceInterpreter.cpp
         reference/Simd.cpp
@@ -489,6 +488,7 @@ target_sources(isoline_core
         ${isolineSharedMemoryReservation}
         ${isolineParkWakeRows}
         runtime/AtomicAccess.cpp
+        runtime/AtomicExecution.cpp
         runtime/ConstantExpression.cpp
         runtime/CountingArena.cpp
         runtime/FloatEnvironment.cpp
@@ -551,12 +551,12 @@ target_sources(isoline_core
             object/RegisterFiles.hpp
             object/Sections.hpp
             object/Structure.hpp
-            reference/Atomics.hpp
             reference/Numerics.hpp
             reference/ReferenceInterpreter.hpp
             reference/Simd.hpp
             runtime/Abrupt.hpp
             runtime/AtomicAccess.hpp
+            runtime/AtomicExecution.hpp
             runtime/AtomicTrapOrder.hpp
             runtime/ConstantExpression.hpp
             runtime/CountingArena.hpp
@@ -922,6 +922,7 @@ if(ISOLINE_TESTING)
         "Instantiate"
         "InstructionCache"
         "Interpreter|interpreter"
+        "InterpreterThreads|interpreter"
         "Interrupt"
         "Interrupter"
         "KnownStackBounds"

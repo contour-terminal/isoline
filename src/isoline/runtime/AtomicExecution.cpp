@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <isoline/reference/Atomics.hpp>
+#include <isoline/runtime/AtomicExecution.hpp>
 
 #include <array>
 #include <cstddef>
@@ -11,9 +11,10 @@
 #include <utility>
 
 #include <isoline/runtime/AtomicAccess.hpp>
+#include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
 
-namespace isoline::reference
+namespace isoline::runtime
 {
 
 namespace
@@ -26,7 +27,7 @@ namespace
         std::conditional_t<Width == 2, uint16_t, std::conditional_t<Width == 4, uint32_t, uint64_t>>>;
 
     /// The little-endian T at @p address, read a byte at a time: a plain access to an unshared memory.
-    template <runtime::AtomicWidth T>
+    template <AtomicWidth T>
     [[nodiscard]] T loadLittleEndian(std::byte const* address) noexcept
     {
         auto value = T {};
@@ -36,7 +37,7 @@ namespace
     }
 
     /// Writes @p value at @p address as little-endian bytes, a byte at a time.
-    template <runtime::AtomicWidth T>
+    template <AtomicWidth T>
     void storeLittleEndian(std::byte* address, T value) noexcept
     {
         for (auto const index: std::views::iota(std::size_t { 0 }, sizeof(T)))
@@ -54,16 +55,16 @@ namespace
         using T = UnsignedOf<Row.widthBytes>;
         using enum binary::AtomicOperation;
         if constexpr (Row.operation == Load)
-            return runtime::atomicLoad<T>(address);
+            return atomicLoad<T>(address);
         else if constexpr (Row.operation == Store)
         {
-            runtime::atomicStore<T>(address, operands[0]);
+            atomicStore<T>(address, operands[0]);
             return 0;
         }
         else if constexpr (Row.operation == CompareExchange)
-            return runtime::atomicCompareExchange<T>(address, operands[0], operands[1]);
+            return atomicCompareExchange<T>(address, operands[0], operands[1]);
         else
-            return runtime::atomicReadModifyWrite<Row.operation, T>(address, operands[0]);
+            return atomicReadModifyWrite<Row.operation, T>(address, operands[0]);
     }
 
     /// Row @p Index of AtomicAccessTable on an unshared memory: a plain read, then a plain write of what the
@@ -91,8 +92,8 @@ namespace
         }
         else
         {
-            storeLittleEndian<T>(
-                address, runtime::applyAtomicOperation<Row.operation, T>(old, static_cast<T>(operands[0])));
+            storeLittleEndian<T>(address,
+                                 applyAtomicOperation<Row.operation, T>(old, static_cast<T>(operands[0])));
             return old;
         }
     }
@@ -119,43 +120,55 @@ namespace
     constexpr auto PlainKernels = plainKernels(std::make_index_sequence<binary::AtomicAccessTable.size()> {});
 
     /// The relaxed load of a shared memory's T at @p address into @p bytes, little-endian.
-    template <runtime::AtomicWidth T>
+    template <AtomicWidth T>
     void readShared(std::byte const* address, std::span<std::byte> bytes) noexcept
     {
-        storeLittleEndian<T>(bytes.data(), runtime::sharedPlainLoad<T>(address));
+        storeLittleEndian<T>(bytes.data(), sharedPlainLoad<T>(address));
     }
 
     /// The relaxed store of @p bytes, a little-endian T, to a shared memory at @p address.
-    template <runtime::AtomicWidth T>
+    template <AtomicWidth T>
     void writeShared(std::byte* address, std::span<std::byte const> bytes) noexcept
     {
-        runtime::sharedPlainStore<T>(address, loadLittleEndian<T>(bytes.data()));
+        sharedPlainStore<T>(address, loadLittleEndian<T>(bytes.data()));
     }
 } // namespace
 
-std::expected<uint64_t, runtime::Trap> checkAtomicAddress(runtime::AtomicAddressUse use,
-                                                          AtomicMemory const& memory,
-                                                          uint64_t address,
-                                                          uint64_t offset,
-                                                          uint32_t width) noexcept
+std::expected<uint64_t, Trap> checkAtomicAddress(AtomicAddressUse use,
+                                                 AtomicMemory const& memory,
+                                                 uint64_t address,
+                                                 uint64_t offset,
+                                                 uint32_t width) noexcept
 {
     // Wrapping: a memory64 address and offset may overflow, which only bounds fail on. The low bits, and
     // with them the alignment, are the true sum's.
     auto const effective = address + offset;
     auto const overflows = effective < address;
-    auto const fails = [&](runtime::AtomicCheck check) {
+    auto const fails = [&](AtomicCheck check) {
         switch (check)
         {
-            case runtime::AtomicCheck::Alignment: return (effective & (uint64_t { width } - 1)) != 0;
-            case runtime::AtomicCheck::Sharing: return memory.sharing != binary::Sharing::Shared;
-            case runtime::AtomicCheck::Bounds:
+            case AtomicCheck::Alignment: return (effective & (uint64_t { width } - 1)) != 0;
+            case AtomicCheck::Sharing: return memory.sharing != binary::Sharing::Shared;
+            case AtomicCheck::Bounds:
                 return overflows || effective > memory.length || memory.length - effective < width;
         }
         return true; // uncovered(exhaustive-switch)
     };
-    if (auto const failed = runtime::firstFailedAtomicCheck(use, fails))
-        return runtime::trap(*failed);
+    if (auto const failed = firstFailedAtomicCheck(use, fails))
+        return trap(*failed);
     return effective;
+}
+
+AtomicMemory atomicMemoryOf(MemoryInstance& memory) noexcept
+{
+    if (auto const& shared = memory.shared())
+        return AtomicMemory { .base = shared->base(),
+                              .length = shared->sizeBytes(),
+                              .sharing = binary::Sharing::Shared };
+    auto const bytes = memory.bytes();
+    return AtomicMemory { .base = bytes.data(),
+                          .length = bytes.size(),
+                          .sharing = binary::Sharing::Unshared };
 }
 
 uint64_t executeAtomicAccess(binary::AtomicAccessRow const& row,
@@ -178,8 +191,8 @@ void readSharedBytes(std::byte const* address, std::span<std::byte> bytes) noexc
         case 8: readShared<uint64_t>(address, bytes); return;
         default: break;
     }
-    // A v128: two 8-byte accesses where aligned (runtime::sharedVectorLoad()).
-    std::ranges::copy(runtime::v128ToBytes(runtime::sharedVectorLoad(address)), bytes.begin());
+    // A v128: two 8-byte accesses where aligned (sharedVectorLoad()).
+    std::ranges::copy(v128ToBytes(sharedVectorLoad(address)), bytes.begin());
 }
 
 void writeSharedBytes(std::byte* address, std::span<std::byte const> bytes) noexcept
@@ -192,7 +205,7 @@ void writeSharedBytes(std::byte* address, std::span<std::byte const> bytes) noex
         case 8: writeShared<uint64_t>(address, bytes); return;
         default: break;
     }
-    runtime::sharedVectorStore(address, runtime::v128FromBytes(bytes.first<16>()));
+    sharedVectorStore(address, v128FromBytes(bytes.first<16>()));
 }
 
-} // namespace isoline::reference
+} // namespace isoline::runtime
