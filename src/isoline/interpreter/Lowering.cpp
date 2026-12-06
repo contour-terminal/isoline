@@ -838,10 +838,8 @@ namespace
             // exists.
             auto const& load = _source.body[_position + 1];
             auto const& row = loweringRow(load.opcode);
-            if (row.form != OperationForm::Load || row.added == row.operation || load.b != 0
-                || _context.memoryTypes[0].limits.addressType != binary::AddressType::I32
-                || _context.memoryTypes[0].sharing == binary::Sharing::Shared
-                || _stack.back().kind == EntryKind::Constant)
+            if (row.form != OperationForm::Load || row.added == row.operation
+                || !registersHoldI32Memory(load.b) || _stack.back().kind == EntryKind::Constant)
                 return false;
             auto right = pop();
             auto left = pop();
@@ -967,6 +965,21 @@ namespace
                                                                         : binary::ValueKind::I32 };
         }
 
+        /// Whether the registers hold memory @p memory's bytes (State::memory0): memory 0, unshared.
+        [[nodiscard]] bool registersHold(uint32_t memory) const
+        {
+            return memory == 0 && _context.memoryTypes[0].sharing != binary::Sharing::Shared;
+        }
+
+        /// Whether the registers hold memory @p memory's bytes (registersHold()) and its addresses are i32:
+        /// the memory the memory-0 twins, the fused loads and the inline atomic accesses of an unshared
+        /// memory reach.
+        [[nodiscard]] bool registersHoldI32Memory(uint32_t memory) const
+        {
+            return registersHold(memory)
+                   && _context.memoryTypes[memory].limits.addressType == binary::AddressType::I32;
+        }
+
         /// The access operation of @p row on @p instruction's memory: its memory64 twin where that memory's
         /// addresses are 64-bit. What LoadIndexed runs for a memory other than memory 0.
         [[nodiscard]] OperationId accessOperation(LoweringRow const& row,
@@ -990,7 +1003,7 @@ namespace
             auto const memory = instruction.b;
             auto const access = accessOperation(row, instruction);
             auto const lane = binary::memoryAccessRowOf(row.opcode).shape == binary::VectorShape::Lane;
-            if (memory != 0 || _context.memoryTypes[memory].sharing == binary::Sharing::Shared)
+            if (!registersHold(memory))
                 emit(_context.memoryTypes[memory].sharing == binary::Sharing::Shared ? shared : indexed,
                      slots,
                      { instruction.c,
@@ -1036,13 +1049,13 @@ namespace
                        { addressSource, valueSource });
         }
 
-        /// Lowers an atomic access of @p row, wait or notify: @p operation over the address and the @p
-        /// operands operands above it, each moved to its home slot (homed()), the result in the address's
-        /// where @p result names its type.
+        /// Lowers an atomic access, wait or notify: @p operation over the address and the @p operands
+        /// operands above it, each moved to its home slot (homed()), the result in the address's where
+        /// @p result names its type. Its immediates are the static offset, then @p named where it has one.
         void lowerAtomic(OperationId operation,
                          binary::Instruction const& instruction,
                          uint32_t operands,
-                         uint32_t pairIndex,
+                         std::optional<uint64_t> named,
                          std::optional<ValueType> result)
         {
             auto popped = std::array<Entry, 2> {};
@@ -1054,20 +1067,52 @@ namespace
                 Require(homed(popped.at(index)) == base + 1 + index);
             if (pollsAtomic(instruction.opcode))
                 emitAtomicPoll();
-            emit(operation, { base }, { instruction.c, indexPairWord(instruction.b, pairIndex) });
+            if (named)
+                emit(operation, { base }, { instruction.c, *named });
+            else
+                emit(operation, { base }, { instruction.c });
             if (result)
                 push(Entry { .type = *result });
         }
 
-        /// Lowers an atomic access of @p row (AtomicAccess).
+        /// Where an atomic access of memory @p memory finds its bytes inline (InlineAtomicTable): in the
+        /// registers for an unshared memory 0, through the store for a shared memory; nullopt where it has no
+        /// inline operation, a memory of i64 addresses or an unshared memory other than memory 0.
+        [[nodiscard]] std::optional<AtomicReach> inlineAtomicReachOf(uint32_t memory) const
+        {
+            if (registersHoldI32Memory(memory))
+                return AtomicReach::UnsharedMemory0;
+            auto const& type = _context.memoryTypes[memory];
+            if (type.sharing == binary::Sharing::Shared
+                && type.limits.addressType == binary::AddressType::I32)
+                return AtomicReach::Shared;
+            return std::nullopt;
+        }
+
+        /// Lowers an atomic access of @p row: its InlineAtomicTable operation where the memory has one
+        /// (inlineAtomicReachOf()), naming a shared memory by its index; AtomicAccess, naming the memory and
+        /// the row, for every other.
         void lowerAtomicAccess(binary::AtomicAccessRow const& row, binary::Instruction const& instruction)
         {
             auto const& operation = binary::atomicOperationRow(row.operation);
-            lowerAtomic(OperationId::AtomicAccess,
-                        instruction,
-                        operation.valueOperands,
-                        static_cast<uint32_t>(&row - binary::AtomicAccessTable.data()),
-                        operation.valueResults != 0 ? std::optional { row.value } : std::nullopt);
+            auto const result = operation.valueResults != 0 ? std::optional { row.value } : std::nullopt;
+            if (auto const reach = inlineAtomicReachOf(instruction.b))
+            {
+                // Every access has its row (LoweringTable.hpp's inlineAtomicRowsFitTheirOperations()).
+                lowerAtomic(inlineAtomicRowOf(row.operation, row.widthBytes)->operationFor(*reach),
+                            instruction,
+                            operation.valueOperands,
+                            *reach == AtomicReach::Shared ? std::optional { uint64_t { instruction.b } }
+                                                          : std::nullopt,
+                            result);
+                return;
+            }
+            lowerAtomic(
+                OperationId::AtomicAccess,
+                instruction,
+                operation.valueOperands,
+                indexPairWord(instruction.b, static_cast<uint32_t>(&row - binary::AtomicAccessTable.data())),
+                result);
         }
 
         /// Lowers wait, notify or the fence (@p operation) by its binary::AtomicSynchronizationTable row.
@@ -1087,7 +1132,7 @@ namespace
                 lowerAtomic(operation,
                             instruction,
                             row.operandCount,
-                            *row.widthBytes,
+                            indexPairWord(instruction.b, *row.widthBytes),
                             ValueType { .kind = *row.result });
         }
 
@@ -1141,9 +1186,7 @@ namespace
         {
             auto const twin = std::ranges::find(MemoryZeroTwins, operation, &MemoryZeroTwin::generic);
             Require(twin != MemoryZeroTwins.end());
-            if (first != 0 || second != 0
-                || _context.memoryTypes[0].limits.addressType != binary::AddressType::I32
-                || _context.memoryTypes[0].sharing == binary::Sharing::Shared)
+            if (!registersHoldI32Memory(first) || !registersHoldI32Memory(second))
             {
                 lowerBulk(operation, indexPairWord(first, second));
                 return;

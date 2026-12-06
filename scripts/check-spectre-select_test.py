@@ -42,6 +42,41 @@ class SpectreSelectTest(unittest.TestCase):
         self.assertEqual(check.checkedOperations(OPERATIONS),
                          [(1, "I32Load"), (2, "I32Store"), (4, "MemoryFill"), (5, "TableGet"), (6, "CallIndirect")])
 
+    def test_the_inline_atomic_rows_are_generated_from_their_table(self):
+        operations = OPERATIONS + (
+            "#define ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS(Sharing, Prefix, Immediates, Stem, Text, Suffix) \\\n"
+            "    ISOLINE_INTERPRETER_OPERATION( \\\n"
+            "        Sharing##Stem##8, Prefix Text \"8\" Suffix, Special, 1, Immediates, InlineAtomics, Unforwardable) \\\n"
+            "    ISOLINE_INTERPRETER_OPERATION( \\\n"
+            "        Sharing##Stem##64, Prefix Text \"64\" Suffix, Special, 1, Immediates, InlineAtomics, Unforwardable)\n"
+            "#define ISOLINE_INTERPRETER_INLINE_ATOMIC(Operation, Stem, Text, Suffix) \\\n"
+            "    ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS(Shared, \"shared.\", 2, Stem, Text, Suffix)\n"
+            "#include <isoline/interpreter/InlineAtomics.def>\n"
+            "ISOLINE_INTERPRETER_OPERATION(MemoryFill2, \"memory.fill2\", Bulk, 3, 1, Variable, Unforwardable)\n")
+        inlineAtomics = ('ISOLINE_INTERPRETER_INLINE_ATOMIC(Load, Load, "load", "")\n'
+                         'ISOLINE_INTERPRETER_INLINE_ATOMIC(Exchange, Xchg, "rmw", ".xchg")\n')
+        self.assertEqual(check.checkedOperations(operations, inlineAtomics)[5:],
+                         [(7, "SharedLoad8"), (8, "SharedLoad64"), (9, "SharedXchg8"), (10, "SharedXchg64"),
+                          (11, "MemoryFill2")])
+
+    def test_every_access_through_a_loaded_base_must_be_masked(self):
+        # A shared row's base is loaded through the context (rdx), and the mask (r11) is added to it: one masked
+        # access proves nothing of a second, through a copy of that base and the guest's own address (r10).
+        masked = ("  10:\tmov    0x8(%rdx),%rax\n  14:\tmov    0x10(%rax),%r9\n  18:\tmov    %r9,%r8\n"
+                  "  1b:\tmov    (%rsi),%r10\n  1e:\tmov    %r10,%r11\n  21:\tsar    $0x3f,%r11\n"
+                  "  25:\tand    %r10,%r11\n  28:\tadd    %r11,%r9\n  2b:\txchg   %eax,(%r9)\n")
+        sections = {check.handlerSection(1): masked + "  2e:\tjmp    *%rax\n"}
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32")]), [])
+        sections = {check.handlerSection(1): masked + "  2e:\tmov    (%r8,%r10,1),%ecx\n  32:\tjmp    *%rax\n"}
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32")]),
+                         ["SharedXchg32: an access through the memory's base no sign select masks, at "
+                          "2e: mov (%r8,%r10,1), %ecx"])
+        # A row whose mask offsets no loaded base proves nothing of the accesses through one.
+        unbased = masked.replace("  28:\tadd    %r11,%r9\n  2b:\txchg   %eax,(%r9)\n", "  28:\txchg   %eax,(%r11)\n")
+        sections = {check.handlerSection(1): unbased + "  2e:\tjmp    *%rax\n"}
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32")]),
+                         ["SharedXchg32: no loaded base the mask offsets: its accesses through it are not proven"])
+
     def test_a_handler_without_a_select_is_refused(self):
         sections = {check.handlerSection(1): SELECTING, check.handlerSection(2): BRANCHING}
         problems = check.findings(lambda section: sections.get(section, ""), [(1, "I32Load"), (2, "I32Store")])

@@ -1795,6 +1795,7 @@ TEST_CASE("Interpreter.everyOperationAgreesWithTheReference")
         INFO(row.name);
         if (isVectorOperation(row.id) || row.family == isoline::interpreter::OperationFamily::Exceptions
             || row.family == isoline::interpreter::OperationFamily::Atomics
+            || row.family == isoline::interpreter::OperationFamily::InlineAtomics
             || row.id == OperationId::LoadShared || row.id == OperationId::StoreShared)
             continue;
         CHECK(agreement.executed().contains(row.id) != (row.id == OperationId::Nop));

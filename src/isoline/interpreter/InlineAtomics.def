@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0
+// The atomic accesses of the common case, one row per binary::AtomicOperation (OperationFamily::InlineAtomics):
+//
+// Operation   the binary::AtomicOperation enumerator.
+// Stem        what its operations' OperationId enumerators are named after: Atomic<Stem><bits> on an unshared
+//             memory 0, Shared<Stem><bits> on a shared memory.
+// Text        the start of their mnemonics, before the width in bits ("atomic.rmw" ... "8").
+// Suffix      the rest of their mnemonics, after the width (".add"), or empty.
+//
+// Each row is eight operations, one per sharing and width (8, 16, 32 and 64 bits): Operations.def generates
+// them and LoweringTable.hpp's InlineAtomicTable its rows, so that both are this table. Adding an atomic
+// operation is adding a row here.
+// The file has no include guard; each includer defines ISOLINE_INTERPRETER_INLINE_ATOMIC.
+
+ISOLINE_INTERPRETER_INLINE_ATOMIC(Load, Load, "load", "")
+ISOLINE_INTERPRETER_INLINE_ATOMIC(Store, Store, "store", "")
+ISOLINE_INTERPRETER_INLINE_ATOMIC(Add, Add, "rmw", ".add")
+ISOLINE_INTERPRETER_INLINE_ATOMIC(Sub, Sub, "rmw", ".sub")
+ISOLINE_INTERPRETER_INLINE_ATOMIC(And, And, "rmw", ".and")
+ISOLINE_INTERPRETER_INLINE_ATOMIC(Or, Or, "rmw", ".or")
+ISOLINE_INTERPRETER_INLINE_ATOMIC(Xor, Xor, "rmw", ".xor")
+ISOLINE_INTERPRETER_INLINE_ATOMIC(Exchange, Xchg, "rmw", ".xchg")
+ISOLINE_INTERPRETER_INLINE_ATOMIC(CompareExchange, Cmpxchg, "rmw", ".cmpxchg")

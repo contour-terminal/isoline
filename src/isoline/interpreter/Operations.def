@@ -205,6 +205,31 @@ ISOLINE_INTERPRETER_OPERATION(AtomicWait, "memory.atomic.wait", Special, 1, 2, A
 ISOLINE_INTERPRETER_OPERATION(AtomicNotify, "memory.atomic.notify", Special, 1, 2, Atomics, Unforwardable)
 ISOLINE_INTERPRETER_OPERATION(AtomicFence, "atomic.fence", Nullary, 0, 0, Atomics, Unforwardable)
 ISOLINE_INTERPRETER_OPERATION(AtomicPoll, "atomic.poll", Nullary, 0, 0, Atomics, Unforwardable)
+// The atomic accesses of the common case, one operation per access, width and sharing (InlineAtomicTable),
+// each run inline, its checks with it (inlineAtomicAccess()): an atomic.* one an access of i32 addresses to an
+// unshared memory 0, whose bytes the registers hold (State::memory0), plain reads and writes; a shared.* one an
+// access of i32 addresses to a shared memory, which its second immediate names, through the sequentially
+// consistent primitives. Laid out as AtomicAccess: the address's home slot, its operands above it and its
+// result written to it, then the static offset. Any other access, a memory64's or another unshared memory's, is
+// an AtomicAccess. Generated from InlineAtomics.def: its rows on an unshared memory 0, then on a shared one.
+#define ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS(Sharing, Prefix, Immediates, Stem, Text, Suffix)            \
+    ISOLINE_INTERPRETER_OPERATION(                                                                           \
+        Sharing##Stem##8, Prefix Text "8" Suffix, Special, 1, Immediates, InlineAtomics, Unforwardable)      \
+    ISOLINE_INTERPRETER_OPERATION(                                                                           \
+        Sharing##Stem##16, Prefix Text "16" Suffix, Special, 1, Immediates, InlineAtomics, Unforwardable)    \
+    ISOLINE_INTERPRETER_OPERATION(                                                                           \
+        Sharing##Stem##32, Prefix Text "32" Suffix, Special, 1, Immediates, InlineAtomics, Unforwardable)    \
+    ISOLINE_INTERPRETER_OPERATION(                                                                           \
+        Sharing##Stem##64, Prefix Text "64" Suffix, Special, 1, Immediates, InlineAtomics, Unforwardable)
+#define ISOLINE_INTERPRETER_INLINE_ATOMIC(Operation, Stem, Text, Suffix) \
+    ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS(Atomic, "atomic.", 1, Stem, Text, Suffix)
+#include <isoline/interpreter/InlineAtomics.def>
+#undef ISOLINE_INTERPRETER_INLINE_ATOMIC
+#define ISOLINE_INTERPRETER_INLINE_ATOMIC(Operation, Stem, Text, Suffix) \
+    ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS(Shared, "shared.", 2, Stem, Text, Suffix)
+#include <isoline/interpreter/InlineAtomics.def>
+#undef ISOLINE_INTERPRETER_INLINE_ATOMIC
+#undef ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS
 // memory.size: the destination slot and the memory's index. memory.grow: the result's slot, then the
 // delta's, and the memory's index; it grows through the store and refreshes the registers' memory 0.
 ISOLINE_INTERPRETER_OPERATION(MemorySize, "memory.size", Special, 1, 1, Variable, Unforwardable)

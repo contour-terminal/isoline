@@ -17,6 +17,7 @@
 #include <future>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -32,6 +33,7 @@
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/interpreter/Code.hpp>
+#include <isoline/interpreter/LoweringTable.hpp>
 #include <isoline/interpreter/testing/Engines.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/AtomicExecution.hpp>
@@ -58,6 +60,8 @@ using isoline::binary::MemoryAccessTable;
 using isoline::binary::Sharing;
 using isoline::binary::ValueKind;
 using isoline::binary::VectorShape;
+using isoline::interpreter::AtomicReach;
+using isoline::interpreter::inlineAtomicRowOf;
 using isoline::interpreter::OperationFamily;
 using isoline::interpreter::OperationId;
 using isoline::interpreter::OperationTable;
@@ -126,10 +130,10 @@ constexpr auto AddressTypes = std::array { AddressType::I32, AddressType::I64 };
     return std::get<I64>(value).bits;
 }
 
-/// Every byte of @p harness's memory 0, shared or not, as it is now.
-[[nodiscard]] std::vector<std::byte> bytesOf(Harness& harness)
+/// Every byte of @p harness's memory @p index, shared or not, as it is now.
+[[nodiscard]] std::vector<std::byte> bytesOf(Harness& harness, uint32_t index)
 {
-    auto& memory = harness.store().memory(harness.instance().memories.at(0));
+    auto& memory = harness.store().memory(harness.instance().memories.at(index));
     if (auto const& shared = memory.shared())
     {
         auto bytes = std::vector<std::byte>(shared->length().load());
@@ -137,6 +141,12 @@ constexpr auto AddressTypes = std::array { AddressType::I32, AddressType::I64 };
         return bytes;
     }
     return { memory.bytes().begin(), memory.bytes().end() };
+}
+
+/// Every byte of @p harness's memory 0, shared or not, as it is now.
+[[nodiscard]] std::vector<std::byte> bytesOf(Harness& harness)
+{
+    return bytesOf(harness, 0);
 }
 
 /// The little-endian value of the @p width bytes of @p bytes at @p offset, assembled byte by byte so that it
@@ -358,8 +368,9 @@ TEST_CASE("InterpreterThreads.everyRowMatchesReference", "[atomics]")
     // Every AtomicAccessTable row, the waits, notify and the fence, and every plain access of a shared memory
     // (LoadShared, StoreShared), over memories of either address type, shared and not, in bounds, unaligned
     // and past the end: the same results, traps, steps, bytes and polls as the reference, observed and not.
-    // Together their modules lower to every operation of the Atomics family and both shared accesses: the
-    // checks at the end find each in the code lowered for them, the observed bodies included.
+    // Together their modules lower to every operation of the Atomics and InlineAtomics families and both
+    // shared accesses: the checks at the end find each in the code lowered for them, the observed bodies
+    // included.
     auto agreement = ThreadsAgreement { interpreterOfEachDispatch() };
     for (auto const addressType: AddressTypes)
         for (auto const sharing: Sharings)
@@ -412,8 +423,8 @@ TEST_CASE("InterpreterThreads.everyRowMatchesReference", "[atomics]")
 
     for (auto const& row: OperationTable)
     {
-        if (row.family != OperationFamily::Atomics && row.id != OperationId::LoadShared
-            && row.id != OperationId::StoreShared)
+        if (row.family != OperationFamily::Atomics && row.family != OperationFamily::InlineAtomics
+            && row.id != OperationId::LoadShared && row.id != OperationId::StoreShared)
             continue;
         INFO(row.name);
         CHECK(agreement.executed().contains(row.id));
@@ -776,5 +787,211 @@ TEST_CASE("AtomicTrapOrder.unalignedAndOutOfBounds", "[atomics]")
                   == (sharing == Sharing::Unshared && function >= 5 ? TrapCode::ExpectedSharedMemory
                                                                     : TrapCode::OutOfBoundsMemoryAccess));
         }
+    }
+}
+
+TEST_CASE("InterpreterThreads.inlineAtomicLowering", "[atomics]")
+{
+    // Every atomic access of i32 addresses lowers to its InlineAtomicTable operation on an unshared memory 0
+    // and on a shared memory, memory 1 included; one of i64 addresses, or of an unshared memory other than
+    // memory 0, to AtomicAccess.
+    auto const engine = interpreterOfEachDispatch();
+    struct Case
+    {
+        std::string memories;           ///< The module's memories.
+        uint32_t memory;                ///< The one the access names.
+        AddressType addressType;        ///< Its addresses.
+        std::optional<Sharing> inlined; ///< Its inline operation's sharing; nullopt for AtomicAccess.
+    };
+    auto const cases = std::array {
+        Case { memoryOf(Sharing::Unshared), 0, AddressType::I32, Sharing::Unshared },
+        Case { memoryOf(Sharing::Shared), 0, AddressType::I32, Sharing::Shared },
+        Case { memoryOf(Sharing::Unshared, AddressType::I64), 0, AddressType::I64, std::nullopt },
+        Case { memoryOf(Sharing::Shared, AddressType::I64), 0, AddressType::I64, std::nullopt },
+        Case { memoryOf(Sharing::Unshared) + memoryOf(Sharing::Unshared), 1, AddressType::I32, std::nullopt },
+        Case {
+            memoryOf(Sharing::Unshared) + memoryOf(Sharing::Shared), 1, AddressType::I32, Sharing::Shared },
+    };
+    for (auto const& row: AtomicAccessTable)
+    {
+        auto const& name = isoline::binary::opcodeInfo(row.opcode).text;
+        INFO(name);
+        auto const* inlined = inlineAtomicRowOf(row.operation, row.widthBytes);
+        REQUIRE(inlined != nullptr);
+        auto const& operation = isoline::binary::atomicOperationRow(row.operation);
+        auto const type = row.value == isoline::binary::I64 ? "i64" : "i32";
+        auto operands = std::string {};
+        for ([[maybe_unused]] auto const index: std::views::iota(0U, uint32_t { operation.valueOperands }))
+            operands += std::format(" ({}.const 0)", type);
+        for (auto const& [memories, memory, addressType, sharing]: cases)
+        {
+            INFO(memories << ", memory " << memory);
+            auto harness = Harness { binaryOf(std::format("(module {} (func ({} {} ({}.const 0){}){}))",
+                                                          memories,
+                                                          name,
+                                                          memory,
+                                                          addressTypeText(addressType),
+                                                          operands,
+                                                          operation.valueResults != 0 ? " drop" : "")),
+                                     engine };
+            auto const operations = operationsOf(*harness.code());
+            auto expected = OperationId::AtomicAccess;
+            if (sharing)
+                expected = inlined->operationFor(*sharing == Sharing::Shared ? AtomicReach::Shared
+                                                                             : AtomicReach::UnsharedMemory0);
+            CHECK(operations.contains(expected));
+            CHECK(operations.contains(OperationId::AtomicAccess) == !sharing);
+        }
+    }
+}
+
+TEST_CASE("InterpreterThreads.inlineAtomicOnSharedMemoryOne", "[atomics]")
+{
+    // Every inline atomic access of a shared memory other than memory 0 reaches the memory its immediate
+    // names: its bytes land in memory 1, memory 0 is untouched, and its bounds are memory 1's length, one
+    // page where memory 0 has two, as the reference runs it.
+    constexpr auto Address = uint64_t { 8 };
+    constexpr auto Length = uint64_t { 65'536 };
+    auto const engine = interpreterOfEachDispatch();
+    for (auto const& row: AtomicAccessTable)
+    {
+        auto const& name = isoline::binary::opcodeInfo(row.opcode).text;
+        INFO(name);
+        auto const& operation = isoline::binary::atomicOperationRow(row.operation);
+        auto const type = row.value == isoline::binary::I64 ? "i64" : "i32";
+        auto params = std::string { "i32" };
+        auto body = std::string { "local.get 0" };
+        for (auto const index: std::views::iota(0U, uint32_t { operation.valueOperands }))
+        {
+            params += std::format(" {}", type);
+            body += std::format(" local.get {}", index + 1);
+        }
+        auto const module = binaryOf(std::format(
+            R"((module (memory 2) {} (data (memory 1) (i32.const 0) "{}") (func (param {}) {} {} {} 1)))",
+            memoryOf(Sharing::Shared),
+            InitialBytes,
+            params,
+            operation.valueResults == 0 ? std::string {} : std::format("(result {})", type),
+            body,
+            name));
+        auto harness = Harness { module, engine };
+        auto reference = Harness { module, Reference };
+        CHECK(operationsOf(*harness.code())
+                  .contains(
+                      inlineAtomicRowOf(row.operation, row.widthBytes)->operationFor(AtomicReach::Shared)));
+        auto const old = initialValue(Address, row.widthBytes);
+        auto const argumentsAt = [&](uint64_t address) {
+            auto args = std::vector<Value> { I32 { static_cast<uint32_t>(address) } };
+            auto const operands = std::array<uint64_t, 2> { old, 0xFEDC'BA98'7654'3210 };
+            for (auto const operand: std::span { operands }.first(operation.valueOperands))
+                args.push_back(valueOf(row, operand));
+            return args;
+        };
+        CHECK(harness.outcome(0, argumentsAt(Address)) == reference.outcome(0, argumentsAt(Address)));
+        CHECK(bytesOf(harness, 1) == bytesOf(reference, 1));
+        CHECK(std::ranges::all_of(bytesOf(harness, 0), [](std::byte byte) { return byte == std::byte {}; }));
+        // Past memory 1's end, within memory 0's: out of bounds; its last aligned address runs.
+        CHECK(harness.trap(0, argumentsAt(Length)) == TrapCode::OutOfBoundsMemoryAccess);
+        CHECK(reference.trap(0, argumentsAt(Length)) == TrapCode::OutOfBoundsMemoryAccess);
+        auto const last = argumentsAt(Length - row.widthBytes);
+        CHECK(harness.outcome(0, last) == reference.outcome(0, last));
+        CHECK(bytesOf(harness, 1) == bytesOf(reference, 1));
+        CHECK(std::ranges::all_of(bytesOf(harness, 0), [](std::byte byte) { return byte == std::byte {}; }));
+    }
+}
+
+TEST_CASE("InterpreterThreads.inlineAtomicTrapOrder", "[atomics]")
+{
+    // Every inline atomic access checks its effective address as AtomicTrapOrderTable orders an access's
+    // checks: alignment first, then bounds; alignment of the address plus the offset, not of the address.
+    auto const engine = referenceAndInterpreterOfEachDispatch();
+    for (auto const sharing: Sharings)
+        for (auto const& row: AtomicAccessTable)
+        {
+            INFO(nameOf(sharing) << ", " << isoline::binary::opcodeInfo(row.opcode).text);
+            auto const& operation = isoline::binary::atomicOperationRow(row.operation);
+            auto harness = Harness { binaryOf(moduleOfRow(row, memoryOf(sharing))), engine };
+            auto const argumentsAt = [&](uint64_t address) {
+                auto args = std::vector<Value> { I32 { static_cast<uint32_t>(address) } };
+                for ([[maybe_unused]] auto const index:
+                     std::views::iota(0U, uint32_t { operation.valueOperands }))
+                    args.push_back(valueOf(row, 0));
+                return args;
+            };
+            auto const width = uint64_t { row.widthBytes };
+            // Aligned, past the end; the last aligned address in bounds runs.
+            CHECK(harness.trap(0, argumentsAt(65'536)) == TrapCode::OutOfBoundsMemoryAccess);
+            CHECK(harness.outcome(0, argumentsAt(65'536 - width)).has_value());
+            if (width == 1)
+                continue;
+            // Unaligned in bounds, and unaligned across the end: alignment first.
+            CHECK(harness.trap(0, argumentsAt(1)) == TrapCode::UnalignedAtomic);
+            CHECK(harness.trap(0, argumentsAt(65'536 - width + 1)) == TrapCode::UnalignedAtomic);
+            CHECK(harness.trap(0, argumentsAt(0xFFFF'FFFF)) == TrapCode::UnalignedAtomic);
+        }
+
+    // The effective address is the address plus the offset: an unaligned address with an offset that aligns
+    // it runs, and an aligned one with an offset that does not traps.
+    for (auto const sharing: Sharings)
+    {
+        INFO(nameOf(sharing));
+        auto harness = Harness { binaryOf(std::format(R"((module {}
+            (func (param i32) (result i32) (i32.atomic.rmw.add offset=3 (local.get 0) (i32.const 1)))
+            (func (param i32) (result i64) (i64.atomic.load offset=65535 (local.get 0)))))",
+                                                      memoryOf(sharing))),
+                                 engine };
+        CHECK(harness.outcome(0, { I32 { 1 } }).has_value());
+        CHECK(harness.trap(0, { I32 { 4 } }) == TrapCode::UnalignedAtomic);
+        CHECK(harness.trap(1, { I32 { 1 } }) == TrapCode::OutOfBoundsMemoryAccess);
+        CHECK(harness.trap(1, { I32 { 0 } }) == TrapCode::UnalignedAtomic);
+    }
+}
+
+TEST_CASE("InterpreterThreads.inlineAtomicNarrowWrap", "[atomics]")
+{
+    // A narrow access wraps its operands to its width and zero-extends what it reads, and touches no byte
+    // past its width, on an unshared memory 0 and on a shared one, as the reference does.
+    auto const engine = referenceAndInterpreterOfEachDispatch();
+    for (auto const sharing: Sharings)
+    {
+        INFO(nameOf(sharing));
+        auto harness = Harness { binaryOf(std::format(R"((module {}
+            (data (i32.const 0) "\ff\ff\ff\ff\ff\ff\ff\ff\34\12\00\00")
+            (func (param i32 i64) (result i64) (i64.atomic.rmw8.add_u (local.get 0) (local.get 1)))
+            (func (param i32 i64 i64) (result i64)
+              (i64.atomic.rmw16.cmpxchg_u (local.get 0) (local.get 1) (local.get 2)))
+            (func (param i32) (result i32) (i32.atomic.load16_u (local.get 0)))
+            (func (param i32 i32) (i32.atomic.store8 (local.get 0) (local.get 1)))
+            (func (param i32 i64) (result i64) (i64.atomic.rmw32.xchg_u (local.get 0) (local.get 1)))))",
+                                                      memoryOf(sharing))),
+                                 engine };
+        auto const result = [&harness](uint32_t function, std::vector<Value> const& args) {
+            auto const outcome = harness.outcome(function, args);
+            REQUIRE(outcome.has_value());
+            REQUIRE(outcome->size() == 1);
+            return bitsOf(outcome->front());
+        };
+        auto const byteAt = [&harness](std::size_t offset) {
+            return std::to_integer<uint8_t>(bytesOf(harness).at(offset));
+        };
+        // 0xFF + 0x01 wraps to 0x00 within the byte: no carry into byte 1, the operand's high bits ignored.
+        CHECK(result(0, { I32 { 0 }, I64 { 0x1'0000'0101 } }) == 0xFF);
+        CHECK(byteAt(0) == 0x00);
+        CHECK(byteAt(1) == 0xFF);
+        // The expected value compares by its low 16 bits, and the replacement writes its low 16 bits.
+        CHECK(result(1, { I32 { 8 }, I64 { 0xFFFF'FFFF'FFFF'1234 }, I64 { 0xABCD'5678 } }) == 0x1234);
+        CHECK(littleEndianAt(bytesOf(harness), 8, 4) == 0x5678);
+        CHECK(result(1, { I32 { 8 }, I64 { 0x1234 }, I64 { 0x9999 } }) == 0x5678);
+        CHECK(littleEndianAt(bytesOf(harness), 8, 4) == 0x5678);
+        // Zero-extended: 0xFF00, not sign-extended.
+        CHECK(result(2, { I32 { 0 } }) == 0xFF00);
+        // A store of one byte writes the operand's low byte only.
+        CHECK(harness.outcome(3, { I32 { 2 }, I32 { 0x1234'56AB } }).has_value());
+        CHECK(byteAt(2) == 0xAB);
+        CHECK(byteAt(3) == 0xFF);
+        // An exchange of 4 bytes returns them zero-extended and writes the operand's low 4.
+        CHECK(result(4, { I32 { 4 }, I64 { 0xDEAD'BEEF'0000'0001 } }) == 0xFFFF'FFFF);
+        CHECK(littleEndianAt(bytesOf(harness), 4, 4) == 1);
+        CHECK(byteAt(8 + 4) == 0x00);
     }
 }

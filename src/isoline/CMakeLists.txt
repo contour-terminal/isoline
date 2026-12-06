@@ -558,6 +558,7 @@ target_sources(isoline_core
             runtime/Abrupt.hpp
             runtime/AtomicAccess.hpp
             runtime/AtomicExecution.hpp
+            runtime/AtomicKernels.hpp
             runtime/AtomicTrapOrder.hpp
             runtime/ConstantExpression.hpp
             runtime/CountingArena.hpp

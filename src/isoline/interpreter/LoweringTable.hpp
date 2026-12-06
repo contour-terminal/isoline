@@ -12,6 +12,7 @@
 #include <string_view>
 #include <utility>
 
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/interpreter/Code.hpp>
@@ -802,6 +803,96 @@ namespace detail
 
 static_assert(detail::memoryZeroTwinsFitTheirOperations(),
               "a memory-0 twin has another shape than its operation");
+
+/// Where an atomic access of the common case finds its memory's bytes.
+enum class AtomicReach : uint8_t
+{
+    UnsharedMemory0, ///< In the registers (State::memory0): an unshared memory 0 of i32 addresses.
+    Shared,          ///< Through the store: a shared memory of i32 addresses, which the operation names.
+};
+
+/// The operations of one atomic access of one width, run inline with their checks (inlineAtomicAccess()):
+/// lowering emits one where the memory's addresses are i32 and it is memory 0 unshared or any memory shared,
+/// and AtomicAccess for every other. Natural alignment is guaranteed by validation, so the alignment check is
+/// the one of the effective address. Adding a width or an operation is adding a row and its two operations.
+struct InlineAtomicRow
+{
+    binary::AtomicOperation operation; ///< What the access does.
+    uint8_t widthBytes;                ///< The bytes it accesses: 1, 2, 4 or 8.
+    OperationId unshared; ///< Its operation on an unshared memory 0 (AtomicReach::UnsharedMemory0).
+    OperationId shared;   ///< Its operation on a shared memory (AtomicReach::Shared).
+
+    /// Its operation where the memory is reached as @p reach says.
+    /// @param reach Where the memory's bytes are.
+    /// @return The operation.
+    [[nodiscard]] constexpr OperationId operationFor(AtomicReach reach) const noexcept
+    {
+        return reach == AtomicReach::Shared ? shared : unshared;
+    }
+};
+
+/// Every atomic access of every width, one row each. A width is the value's whatever its type: an i32 and an
+/// i64 access of 4 bytes read, write and wrap their operands alike, their values held zero-extended in a
+/// slot. Generated from InlineAtomics.def, as the operations it names are.
+inline constexpr auto InlineAtomicTable = std::to_array<InlineAtomicRow>({
+#define ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTH(Operation, Stem, Bits) \
+    { .operation = binary::AtomicOperation::Operation,                 \
+      .widthBytes = (Bits) / 8,                                        \
+      .unshared = OperationId::Atomic##Stem##Bits,                     \
+      .shared = OperationId::Shared##Stem##Bits },
+#define ISOLINE_INTERPRETER_INLINE_ATOMIC(Operation, Stem, Text, Suffix) \
+    ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTH(Operation, Stem, 8)          \
+    ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTH(Operation, Stem, 16)         \
+    ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTH(Operation, Stem, 32)         \
+    ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTH(Operation, Stem, 64)
+#include <isoline/interpreter/InlineAtomics.def>
+#undef ISOLINE_INTERPRETER_INLINE_ATOMIC
+#undef ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTH
+});
+
+/// The InlineAtomicTable row of @p operation at @p widthBytes.
+/// @param operation The access.
+/// @param widthBytes Its width.
+/// @return Its row, or null where none has it.
+[[nodiscard]] constexpr InlineAtomicRow const* inlineAtomicRowOf(binary::AtomicOperation operation,
+                                                                 uint8_t widthBytes) noexcept
+{
+    auto const row = std::ranges::find_if(InlineAtomicTable, [&](InlineAtomicRow const& candidate) {
+        return candidate.operation == operation && candidate.widthBytes == widthBytes;
+    });
+    return row == InlineAtomicTable.end() ? nullptr : &*row;
+}
+
+namespace detail
+{
+    /// Whether every InlineAtomicTable row names two operations of the InlineAtomics family laid out as
+    /// AtomicAccess, the unshared one with its offset alone and the shared one with the memory too; whether
+    /// every row of binary::AtomicAccessTable has a row of its operation and width; and whether the family
+    /// has no operation besides the table's.
+    [[nodiscard]] consteval bool inlineAtomicRowsFitTheirOperations() noexcept
+    {
+        auto const laidOut = [](OperationId id, uint32_t immediates) {
+            auto const& row = operationRow(id);
+            return row.family == OperationFamily::InlineAtomics && row.form == OperationForm::Special
+                   && row.slots == 1 && row.immediates == immediates;
+        };
+        auto const named = std::ranges::count_if(OperationTable, [](OperationRow const& row) {
+            return row.family == OperationFamily::InlineAtomics;
+        });
+        return std::ranges::all_of(InlineAtomicTable,
+                                   [&](InlineAtomicRow const& row) {
+                                       return laidOut(row.unshared, 1) && laidOut(row.shared, 2);
+                                   })
+               && std::ranges::all_of(binary::AtomicAccessTable,
+                                      [](binary::AtomicAccessRow const& row) {
+                                          return inlineAtomicRowOf(row.operation, row.widthBytes) != nullptr;
+                                      })
+               && static_cast<std::size_t>(named) == 2 * InlineAtomicTable.size();
+    }
+} // namespace detail
+
+static_assert(detail::inlineAtomicRowsFitTheirOperations(),
+              "an inline atomic row names an operation of another shape, or an atomic access has no row");
 
 /// A mul fused with the add right after it that takes its product: one operation for both, which reads the
 /// factors and the add's other operand, the one below them. Lowering fuses where neither factor is a constant

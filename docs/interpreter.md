@@ -546,13 +546,24 @@ an atomic, is seen by the next access of the same invocation, as no cache in the
 (`InterpreterThreads.boundFreshAfterAtomic`, which fails when the bound is kept per invocation). `memory.size` of
 a shared memory is a sequentially consistent load, as the reference's.
 
-**The threads operations are a family of their own,** out of line in the switch dispatch and in
-`TailCallAtomics.cpp` for the tail-call one: `atomic.access` runs every row of `binary::AtomicAccessTable` (loads,
+**The common atomic accesses run inline,** a family of their own (`InlineAtomics`): one operation per
+`binary::AtomicOperation`, width and sharing, 72 in all, generated with `InlineAtomicTable` from the nine rows of
+`InlineAtomics.def`. Lowering picks one for every access of i32 addresses to an unshared memory 0, whose bytes the
+registers hold (`atomic.load8` … `atomic.rmw64.cmpxchg`, a plain read and write, as no other agent reaches them),
+and to a shared memory, whichever its index (`shared.load8` … `shared.rmw64.cmpxchg`, which name the memory and
+run one sequentially consistent primitive). Each runs under the switch and threaded dispatches inline, and in
+`TailCallAtomics.cpp` under the tail-call one, with its checks and its Spectre mask, and with no call: its
+access is the very kernel the out-of-line path runs (`runtime/AtomicKernels.hpp`), instantiated for its own
+operation and width. `InterpreterThreads.inlineAtomicLowering` checks which accesses lower to which, and
+`InterpreterThreads.inlineAtomicOnSharedMemoryOne` that a shared memory other than memory 0 is the one reached.
+
+**Only memory64 and unshared memories other than memory 0 run `atomic.access` out of line,** in the switch
+dispatch and in `TailCallAtomics.cpp` for the tail-call one: it runs a row of `binary::AtomicAccessTable` (loads,
 stores, read-modify-writes and compare-exchanges, the row an immediate), and `memory.atomic.wait`,
-`memory.atomic.notify` and `atomic.fence` the rest, each by the very `runtime` functions the reference calls
-(`runtime/AtomicExecution.hpp`). Each checks its address in `runtime::AtomicTrapOrderTable`'s order, alignment
-first, so an access both unaligned and out of bounds traps alike on every engine
-(`AtomicTrapOrder.unalignedAndOutOfBounds` runs on the reference and on each dispatch).
+`memory.atomic.notify` and `atomic.fence` the rest of the threads instructions, each by the very `runtime`
+functions the reference calls (`runtime/AtomicExecution.hpp`). Inline or not, each checks its address in
+`runtime::AtomicTrapOrderTable`'s order, alignment first, so an access both unaligned and out of bounds traps
+alike on every engine (`AtomicTrapOrder.unalignedAndOutOfBounds` runs on the reference and on each dispatch).
 `InterpreterThreads.everyRowMatchesReference` runs every one of these rows, and every plain access of a shared
 memory, over memories of either address type, shared and not, in bounds, unaligned and past the end, observed
 and not: the same results, traps, steps, bytes and polls as the reference, under every dispatch.

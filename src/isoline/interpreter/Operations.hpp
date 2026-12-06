@@ -34,6 +34,7 @@
 #include <isoline/numerics/SimdShape.hpp>
 #include <isoline/runtime/AtomicAccess.hpp>
 #include <isoline/runtime/AtomicExecution.hpp>
+#include <isoline/runtime/AtomicKernels.hpp>
 #include <isoline/runtime/AtomicTrapOrder.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Segment.hpp>
@@ -1648,6 +1649,90 @@ template <OperationId Id>
     return next<Id>(state);
 }
 
+namespace detail
+{
+    /// The InlineAtomicTable row whose operation, on either memory, @p id is, or NoRow.
+    [[nodiscard]] consteval std::size_t inlineAtomicRowOf(OperationId id) noexcept
+    {
+        auto const row = std::ranges::find_if(InlineAtomicTable, [id](InlineAtomicRow const& row) {
+            return row.unshared == id || row.shared == id;
+        });
+        return row == InlineAtomicTable.end() ? NoRow
+                                              : static_cast<std::size_t>(row - InlineAtomicTable.begin());
+    }
+} // namespace detail
+
+/// An atomic access of the common case (InlineAtomicTable), its checks and its access inline: no call, no
+/// table of kernels. The address is i32, so the effective address is below 2^33 and one subtraction gives the
+/// bytes left after the access (bytesLeftAfter()), which both the bounds check and the Spectre mask read. The
+/// checks run in runtime::AtomicTrapOrderTable's order, after an observed body's AtomicPoll before it (D4):
+/// the first that fails is the trap. On an unshared memory 0, the registers' (State::memory0), the access is
+/// a plain read and a plain write of the bytes, which no other agent reaches
+/// (binary::UnsharedLowering::Plain); on a shared memory, whose length is read sequentially consistently and
+/// afresh (D4), it is one sequentially consistent primitive; both kernels are runtime/AtomicKernels.hpp's.
+/// Operands wrap to the access's width, and what it reads is zero-extended, as the value's slot holds it.
+/// @param state The registers; pc is left at the operation that runs next.
+/// @return Flow::Continue to go on, or the trap of the first check that fails.
+template <OperationId Id>
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow inlineAtomicAccess(State& state) noexcept
+{
+    constexpr auto Row = InlineAtomicTable[detail::inlineAtomicRowOf(Id)];
+    constexpr auto Width = uint32_t { Row.widthBytes };
+    constexpr auto Shared = Id == Row.shared;
+    using T = MemoryWord<Width>;
+    using enum binary::AtomicOperation;
+    auto* const fp = state.fp;
+    auto const* pc = state.pc;
+    auto const base = slotOperand<0>(pc);
+    auto* bytes = state.memory0;
+    auto size = state.memory0Size;
+    if constexpr (Shared)
+    {
+        auto const& shared =
+            *state.context->store
+                 .memory(
+                     state.context->instance->memories[static_cast<std::size_t>(immediateOperand<Id, 1>(pc))])
+                 .shared();
+        bytes = shared.base();
+        size = shared.sizeBytes();
+    }
+    // An i32 address is held zero-extended, and read as 32 bits all the same (accessMemory()).
+    auto const effective = uint64_t { static_cast<uint32_t>(fp[base]) } + immediateOperand<Id, 0>(pc);
+    auto const left = bytesLeftAfter<Width>(effective, size);
+    if (auto const failed = runtime::firstFailedAtomicCheck(
+            runtime::AtomicAddressUse::Access,
+            runtime::AtomicAddressFacts {
+                .effective = effective,
+                .width = Width,
+                .sharing = Shared ? binary::Sharing::Shared : binary::Sharing::Unshared,
+                .extent = left < 0 ? runtime::AtomicExtent::Beyond : runtime::AtomicExtent::Within }))
+        [[unlikely]]
+        return trapFlow(*failed);
+    // The mask is the sign of the bytes left, spread from the value (maskOfBytesLeft(), maskedOffset()),
+    // never from the checks' outcome.
+    if constexpr (runtime::HasOptimizationBarrier)
+        bytes += effective & maskOfBytesLeft(left);
+    else
+        bytes += maskedOffset<binary::AddressType::I32, Width>(effective, size);
+    // A load has no operand: the slot above its address may lie past the frame; only a compare-exchange has
+    // a replacement.
+    [[maybe_unused]] auto operand = T {};
+    [[maybe_unused]] auto replacement = T {};
+    if constexpr (Row.operation != Load)
+        operand = static_cast<T>(fp[base + 1]);
+    if constexpr (Row.operation == CompareExchange)
+        replacement = static_cast<T>(fp[base + 2]);
+    auto const old = [&] {
+        if constexpr (Shared)
+            return runtime::sharedAtomicKernel<Row.operation, T>(bytes, operand, replacement);
+        else
+            return runtime::plainAtomicKernel<Row.operation, T>(bytes, operand, replacement);
+    }();
+    if constexpr (Row.operation != Store)
+        fp[base] = old;
+    return next<Id>(state);
+}
+
 /// Runs threads operation @p Id (OperationFamily::Atomics), each as the reference runs its instruction.
 /// @param state The registers; pc is left at the operation that runs next.
 /// @return Flow::Continue to go on, or how execution stops.
@@ -1826,6 +1911,8 @@ template <OperationId Id>
         return conditionalBranch<Id>(state);
     else if constexpr (detail::callRowOf(Id) != detail::NoRow)
         return callOperation<Id>(state);
+    else if constexpr (operationRow(Id).family == OperationFamily::InlineAtomics)
+        return inlineAtomicAccess<Id>(state);
     else if constexpr (operationRow(Id).family == OperationFamily::Atomics)
         return atomicOperation<Id>(state);
     else
