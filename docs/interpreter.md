@@ -530,6 +530,52 @@ source and path). `ref.func` reads the instance's function address. `ref.is_null
 reference's tag word. `data.drop` and `elem.drop` change the instance, which only the store hands out
 mutable (`dropDataSegment()`, `dropElementSegment()`, out of line).
 
+## Shared memories and atomics
+
+**Chosen per memory, at lowering.** A memory that is not shared keeps every row above: its accesses lower to
+their own operations, an `i32.add` before a load fuses, and memory 0 lives in the registers. A shared memory's
+plain accesses, scalar and vector, lower to `load.shared` and `store.shared` instead (D5), which name the memory
+and the memory 0 operation whose access they run, through the relaxed primitives of `runtime/AtomicAccess.hpp`,
+never through a span; nothing fuses with them, and the bulk operations take their generic rows, which reach the
+shared copy and fill kernels (`InterpreterThreads.unsharedKeepsPlainAccess`). An unshared module therefore pays
+nothing for the proposal.
+
+**A shared memory's length is read at every access** (D4): its base never moves, and its length is a relaxed load
+of `SharedLinearMemory::length()` at each access (`bytesNowOf()`), so that a grow by another agent, published by
+an atomic, is seen by the next access of the same invocation, as no cache in the registers would let it be
+(`InterpreterThreads.boundFreshAfterAtomic`, which fails when the bound is kept per invocation). `memory.size` of
+a shared memory is a sequentially consistent load, as the reference's.
+
+**The threads operations are a family of their own,** out of line in the switch dispatch and in
+`TailCallAtomics.cpp` for the tail-call one: `atomic.access` runs every row of `binary::AtomicAccessTable` (loads,
+stores, read-modify-writes and compare-exchanges, the row an immediate), and `memory.atomic.wait`,
+`memory.atomic.notify` and `atomic.fence` the rest, each by the very `runtime` functions the reference calls
+(`runtime/AtomicExecution.hpp`). Each checks its address in `runtime::AtomicTrapOrderTable`'s order, alignment
+first, so an access both unaligned and out of bounds traps alike on every engine
+(`AtomicTrapOrder.unalignedAndOutOfBounds` runs on the reference and on each dispatch).
+`InterpreterThreads.everyRowMatchesReference` runs every one of these rows, and every plain access of a shared
+memory, over memories of either address type, shared and not, in bounds, unaligned and past the end, observed
+and not: the same results, traps, steps, bytes and polls as the reference, under every dispatch.
+`InterpreterThreads.rmwOnBigEndian` checks the read-modify-writes against the kernels rather than another engine,
+their bytes read back as little-endian one at a time, which is what the s390x lane is for.
+
+**Observed bodies (D10).** Every threads instruction but a wait polls `PollSite::Atomic`, and only where the
+store has a poll observer (`PollEmission::ObserverOnly`). Rather than test for an observer at every such
+instruction, lowering gives each function with one a second body, `LoweredFunction::observedBody`, with an
+`atomic.poll` before each of them; a function without one has its own body alone. `LoweredModule` holds two
+tables of bodies, `bodies(BodySet::Production)` and `bodies(BodySet::Observed)`, which share every function that
+has no observed body (`InterpreterThreads.observedBodyOnlyForAtomicFunctions`). A frame carries the table its
+store's observer picked, fixed when the store was constructed, so an internal call is one load from it,
+`frame.bodies[index]` (two instructions on x86-64, where the index arithmetic into the module's functions took
+three), read where the call enters the callee's frame, after the `FunctionEntry` poll, so that no field of the
+record is live, nor spilled, across the call's other steps. An invocation selects the set once, at its entry,
+and a resolved callee (the entry, an import, `call_indirect`, a reference) is one scaled load into the module's
+table of the set's first bodies. The entry, `call_indirect` and a call from an observed body all reach the body of
+the same set (`InterpreterThreads.observerPicksObservedBody`). Observed, the interpreter polls where the reference
+does, in the same order, and an interrupt at any `Atomic` poll stops both at the same instruction
+(`InterpreterThreads.atomicPollParity`). The observed bodies count towards the code bounds
+(`codeBoundWords()`), and lowering reserves them with the module's own.
+
 ## Vector instructions, relaxed SIMD and wide arithmetic
 
 **One kernel per instruction, resolved once.** A v128 takes two slots, lane 0's bits first. Every vector operator

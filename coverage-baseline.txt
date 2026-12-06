@@ -794,7 +794,7 @@ exclude src/isoline/interpreter/Lowering.cpp code-words-past-32-bits the refusal
 exclude src/isoline/interpreter/Lowering.cpp materialize-in-slot materialize() of an entry in its slot already: its callers pass only forwarded locals and constants, the entries of the index list and the forwarding chains
 exclude src/isoline/interpreter/SwitchDispatchCold.cpp inline-operation the out-of-line switch's cases of the operations the loop runs inline: runSwitch() never calls runOutOfLine() for them, so their case line and body run in no build
 exclude src/isoline/meta/FixedText.hpp constant-evaluation-only the body of detail::fixedTextNeedsANulTerminatedLiteral(): FixedText calls it only in constant evaluation, to end one with its name (compile-fail-fixed-text-unterminated), so it never runs
-exclude src/isoline/reference/Atomics.cpp exhaustive-switch the fall-through after checkAtomicAddress()'s switch over every AtomicCheck, whose every case returns; -Wswitch makes a new check without a case a build error
+exclude src/isoline/runtime/AtomicExecution.cpp exhaustive-switch the fall-through after checkAtomicAddress()'s switch over every AtomicCheck, whose every case returns; -Wswitch makes a new check without a case a build error
 exclude src/isoline/reference/ReferenceInterpreter.cpp execute-default an opcode without a case or table row: Opcode.everyRowDecodes runs a module of every row of the opcode table, so an instruction without one aborts that test
 exclude src/isoline/reference/ReferenceInterpreter.cpp number-of numberOf a vector or reference kind: scalar loads have number kinds, and vector loads take accessVector
 exclude src/isoline/reference/ReferenceInterpreter.cpp numeric-shape-none numeric() of a non-numeric opcode: execute() dispatches only table rows here
@@ -1068,6 +1068,7 @@ src/isoline/interpreter/SlotCodec.hpp                     100.00 93.75
 src/isoline/interpreter/SwitchDispatch.cpp                100.00 99.90
 src/isoline/interpreter/SwitchDispatchCold.cpp            100.00 -
 src/isoline/interpreter/TailCall.hpp                      96.29 75.00
+src/isoline/interpreter/TailCallAtomics.cpp               100.00 -
 src/isoline/interpreter/TailCallControl.cpp               100.00 83.33
 src/isoline/interpreter/TailCallExceptions.cpp            100.00 -
 src/isoline/interpreter/TailCallMemory.cpp                100.00 -
@@ -1082,7 +1083,6 @@ src/isoline/numerics/Integer.hpp                          100.00 100.00
 src/isoline/numerics/SimdKernels.cpp                      100.00 100.00
 src/isoline/numerics/SimdKernels.hpp                      100.00 -
 src/isoline/numerics/SimdLanes.hpp                        100.00 86.95
-src/isoline/reference/Atomics.cpp                         98.87 97.72
 src/isoline/reference/Numerics.cpp                        100.00 75.00
 src/isoline/reference/ReferenceInterpreter.cpp            98.89 94.61
 src/isoline/reference/ReferenceInterpreter.hpp            100.00 -
@@ -1090,6 +1090,7 @@ src/isoline/reference/Simd.cpp                            100.00 72.72
 src/isoline/runtime/Abrupt.hpp                            100.00 -
 src/isoline/runtime/AtomicAccess.cpp                      100.00 -
 src/isoline/runtime/AtomicAccess.hpp                      100.00 100.00
+src/isoline/runtime/AtomicExecution.cpp                   98.87 97.72
 src/isoline/runtime/AtomicTrapOrder.hpp                   100.00 100.00
 src/isoline/runtime/ConstantExpression.cpp                94.73 81.35
 src/isoline/runtime/CountingArena.cpp                     100.00 88.88

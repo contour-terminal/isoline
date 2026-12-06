@@ -44,6 +44,15 @@ namespace
                   });
     }
 
+    /// Whether @p bodies' containers, and every container of each body, allocate from @p arena.
+    [[nodiscard]] bool allocateFrom(std::pmr::memory_resource const* arena,
+                                    LoweredBodies const& bodies) noexcept
+    {
+        return allocateFrom(arena, bodies.functions) && allocateFrom(arena, bodies.observed)
+               && bodies.productionSet.get_allocator().resource() == arena
+               && bodies.observedSet.get_allocator().resource() == arena;
+    }
+
     /// One header word of a dispatch that publishes its own (Threaded, TailCall) and its operation: what
     /// operationOfHeader() looks those up in.
     struct HeaderOperation
@@ -112,21 +121,44 @@ std::size_t operationExtent(OperationId operation, std::span<Word const> code)
     return row.words + records;
 }
 
+void indexBodies(LoweredBodies& bodies)
+{
+    Require(bodies.productionSet.empty() && bodies.observedSet.empty());
+    bodies.productionSet.reserve(bodies.functions.size());
+    for (auto const& function: bodies.functions)
+        bodies.productionSet.push_back(&function);
+    if (bodies.observed.empty())
+        return;
+    bodies.observedSet.reserve(bodies.functions.size());
+    // Both in code order: one merge.
+    auto observed = bodies.observed.cbegin();
+    for (auto& function: bodies.functions)
+    {
+        if (observed != bodies.observed.cend() && observed->codeIndex == function.codeIndex)
+            function.observedBody = &*observed++;
+        bodies.observedSet.push_back(function.observedBody != nullptr ? function.observedBody : &function);
+    }
+    Require(observed == bodies.observed.cend());
+}
+
 LoweredModule::LoweredModule(std::shared_ptr<std::pmr::memory_resource> arena,
-                             LoweringVector<LoweredFunction> functions,
+                             LoweredBodies bodies,
                              Dispatch dispatch,
                              runtime::ExecutionMode mode,
                              uint64_t loweredBytes,
                              LoweringStats stats):
     runtime::ModuleCode { runtime::ExecutionEngine::Interpreter },
     _arena { std::move(arena) },
-    _functions { std::move(functions) },
+    _bodies { std::move(bodies) },
+    _sets { _bodies.productionSet.data(),
+            (_bodies.observedSet.empty() ? _bodies.productionSet : _bodies.observedSet).data() },
     _dispatch { dispatch },
     _mode { mode },
     _loweredBytes { loweredBytes },
     _stats { stats }
 {
-    Require(allocateFrom(_arena.get(), _functions));
+    Require(allocateFrom(_arena.get(), _bodies));
+    Require(_bodies.productionSet.size() == _bodies.functions.size());
 }
 
 runtime::ExecutionMode LoweredModule::mode() const noexcept

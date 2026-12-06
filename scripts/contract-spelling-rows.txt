@@ -244,7 +244,8 @@ interpreter/Code.cpp | publishedHeaderOperations | 1 | a throwing interface
 interpreter/Code.cpp | publishedHeaderWord | 1 | a throwing interface
 interpreter/Code.cpp | operationOfHeader | 1 | a throwing interface
 interpreter/Code.cpp | operationExtent | 2 | a throwing interface
-interpreter/Code.cpp | LoweredModule::LoweredModule | 1 | a throwing interface
+interpreter/Code.cpp | indexBodies | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+interpreter/Code.cpp | LoweredModule::LoweredModule | 2 | a throwing interface
 interpreter/Interpreter.cpp | loweredModuleOf | 2 | a throwing interface
 interpreter/Interpreter.cpp | siteAt | 1 | a throwing interface
 interpreter/Interpreter.cpp | siteBefore | 1 | a throwing interface
@@ -260,6 +261,7 @@ interpreter/Lowering.cpp | FunctionLowering::runOf | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerSpecial | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerLaneOperation | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerSimdKernel | 1 | a throwing interface
+interpreter/Lowering.cpp | FunctionLowering::lowerAtomic | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerLoad | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerMemoryBulk | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerCall | 1 | a throwing interface

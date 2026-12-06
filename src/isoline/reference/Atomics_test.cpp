@@ -30,7 +30,6 @@
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/AtomicAccess.hpp>
 #include <isoline/runtime/AtomicExecution.hpp>
-#include <isoline/runtime/AtomicTrapOrder.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -51,9 +50,7 @@ using isoline::binary::AtomicOperation;
 using isoline::binary::ExternKind;
 using isoline::binary::Sharing;
 using isoline::reference::ReferenceInterpreter;
-using isoline::runtime::AtomicCheck;
 using isoline::runtime::AtomicOperands;
-using isoline::runtime::AtomicTrapOrderTable;
 using isoline::runtime::ExternValue;
 using isoline::runtime::HeapMemoryAllocator;
 using isoline::runtime::I32;
@@ -318,44 +315,6 @@ TEST_CASE("ReferenceAtomics.unalignedTraps", "[atomics]")
     CHECK(trapOf(agent.call(1, { I32 { 0 } })) == TrapCode::UnalignedAtomic);
     CHECK(resultOf(agent.call(1, { I32 { 2 } })) == 0);
     CHECK(trapOf(agent.call(2, { I32 { 0 } })) == TrapCode::UnalignedAtomic);
-}
-
-TEST_CASE("AtomicTrapOrder.unalignedAndOutOfBounds", "[atomics]")
-{
-    // The order Task 0 measured in the spec interpreter and Wasmtime: alignment first, then bounds; a wait
-    // checks sharing between them.
-    CHECK(std::ranges::equal(AtomicTrapOrderTable[0].order(),
-                             std::array { AtomicCheck::Alignment, AtomicCheck::Bounds }));
-    CHECK(
-        std::ranges::equal(AtomicTrapOrderTable[1].order(),
-                           std::array { AtomicCheck::Alignment, AtomicCheck::Sharing, AtomicCheck::Bounds }));
-    CHECK(std::ranges::equal(AtomicTrapOrderTable[2].order(),
-                             std::array { AtomicCheck::Alignment, AtomicCheck::Bounds }));
-
-    // An access both unaligned and out of bounds traps UnalignedAtomic, on every kind of instruction.
-    for (auto const sharing: Sharings)
-    {
-        INFO(nameOf(sharing));
-        auto agent = Agent { std::format(R"((module {}
-            (func (param i32) (result i32) (i32.atomic.load (local.get 0)))
-            (func (param i32) (result i64) (i64.atomic.rmw.add (local.get 0) (i64.const 1)))
-            (func (param i32) (result i32) (i32.atomic.rmw16.cmpxchg_u (local.get 0) (i32.const 0) (i32.const 1)))
-            (func (param i32) (i32.atomic.store (local.get 0) (i32.const 1)))
-            (func (param i32) (result i32) (memory.atomic.notify (local.get 0) (i32.const 1)))
-            (func (param i32) (result i32) (memory.atomic.wait32 (local.get 0) (i32.const 0) (i64.const 0)))
-            (func (param i32) (result i32) (memory.atomic.wait64 (local.get 0) (i64.const 0) (i64.const 0)))))",
-                                         memoryOf(sharing)) };
-        for (auto const function: std::views::iota(0U, 7U))
-        {
-            INFO("function " << function);
-            CHECK(trapOf(agent.call(function, { I32 { 65'535 } })) == TrapCode::UnalignedAtomic);
-            // Aligned, out of bounds: bounds, but a wait on an unshared memory checks sharing first.
-            auto const aligned = trapOf(agent.call(function, { I32 { 65'536 } }));
-            CHECK(aligned
-                  == (sharing == Sharing::Unshared && function >= 5 ? TrapCode::ExpectedSharedMemory
-                                                                    : TrapCode::OutOfBoundsMemoryAccess));
-        }
-    }
 }
 
 TEST_CASE("ReferenceAtomics.waitOnUnsharedTraps", "[atomics]")

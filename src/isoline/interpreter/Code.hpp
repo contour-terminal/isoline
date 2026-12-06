@@ -67,10 +67,11 @@ enum class OperationFamily : uint8_t
     Memory,     ///< Linear memory access.
     Simd,       ///< The vector operations.
     Exceptions, ///< Throwing and catching.
+    Atomics,    ///< The threads instructions: atomic accesses, wait, notify and fence.
 };
 
 /// The last OperationFamily enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastOperationFamily = OperationFamily::Exceptions;
+inline constexpr auto LastOperationFamily = OperationFamily::Atomics;
 
 /// Where the switch dispatch runs the operations of a family.
 enum class SwitchPlacement : uint8_t
@@ -96,6 +97,7 @@ inline constexpr auto OperationFamilyTable = std::to_array<OperationFamilyRow>({
     { .family = OperationFamily::Memory, .name = "Memory", .placement = SwitchPlacement::Inline },
     { .family = OperationFamily::Simd, .name = "Simd", .placement = SwitchPlacement::OutOfLine },
     { .family = OperationFamily::Exceptions, .name = "Exceptions", .placement = SwitchPlacement::OutOfLine },
+    { .family = OperationFamily::Atomics, .name = "Atomics", .placement = SwitchPlacement::OutOfLine },
 });
 
 /// Every operation lowered code holds, one enumerator per row of Operations.def, in its order.
@@ -527,7 +529,45 @@ struct LoweredFunction
     LoweringVector<HandlerRecord> handlers; ///< Its try_tables.
     LoweringVector<CatchRecord> catches;    ///< Their catch clauses, one run per handler.
     LoweringVector<Word> constants;         ///< The bits of the constants its Constant nodes name.
+    /// Its observed body (D10), lowered with an AtomicPoll before every threads instruction but a wait, which
+    /// a store with a poll observer runs in its place; null where it has no such instruction, and in an
+    /// observed body itself.
+    LoweredFunction const* observedBody = nullptr;
 };
+
+/// Which of a module's two body sets a store runs (D10): the production one, or, where the store has a poll
+/// observer, the observed one, in which every function with an ObserverOnly poll site runs its observed body.
+enum class BodySet : uint8_t
+{
+    Production, ///< Every function's own body: no ObserverOnly poll anywhere.
+    Observed,   ///< Each function's observed body where it has one, its own body elsewhere.
+};
+
+/// A module's lowered bodies (D10): every defined function's own body, the observed body of each that has an
+/// ObserverOnly poll site, and the two body sets, which index them by code index. Every container allocates
+/// from the lowering arena.
+struct LoweredBodies
+{
+    /// No bodies yet, whose containers allocate their storage from @p resource. Not noexcept, as
+    /// LoweredFunction's constructor is not.
+    /// @param resource The lowering arena.
+    explicit LoweredBodies(std::pmr::memory_resource* resource):
+        functions(resource), observed(resource), productionSet(resource), observedSet(resource)
+    {
+    }
+
+    LoweringVector<LoweredFunction> functions; ///< Every defined function's own body, by code index.
+    LoweringVector<LoweredFunction> observed;  ///< The observed bodies, in code order; never reallocated.
+    LoweringVector<LoweredFunction const*> productionSet; ///< BodySet::Production, by code index.
+    /// BodySet::Observed, by code index; empty where no function has an observed body, whose observed set is
+    /// the production one.
+    LoweringVector<LoweredFunction const*> observedSet;
+};
+
+/// Builds @p bodies' two body sets from its bodies, and links each function to its observed body, which
+/// @p bodies.observed holds in code order. Throws std::bad_alloc where the arena refuses the sets.
+/// @param bodies The bodies, whose sets are empty.
+void indexBodies(LoweredBodies& bodies);
 
 /// A module's code as the interpreter runs it: every defined function, lowered once, at load.
 ///
@@ -541,21 +581,45 @@ class LoweredModule final: public runtime::ModuleCode
     /// Precondition (checked): @p functions and every container of each function allocate from
     /// @p arena, which the module keeps alive as long as they are.
     /// @param arena The lowering arena every container allocates from.
-    /// @param functions The defined functions, by code index.
+    /// @param bodies The defined functions' bodies and body sets (indexBodies()).
     /// @param dispatch The dispatch the code's header words are for.
     /// @param mode The execution mode the code was lowered in.
     /// @param loweredBytes What the arena charged for lowering the module.
     /// @param stats What lowering it took.
     LoweredModule(std::shared_ptr<std::pmr::memory_resource> arena,
-                  LoweringVector<LoweredFunction> functions,
+                  LoweredBodies bodies,
                   Dispatch dispatch,
                   runtime::ExecutionMode mode,
                   uint64_t loweredBytes,
                   LoweringStats stats);
 
+    // Its body sets point into its bodies: a copy's would point into the original's. A move keeps them,
+    // whose vectors keep their storage, but a module is shared, never moved.
+    LoweredModule(LoweredModule const&) = delete;
+    LoweredModule(LoweredModule&&) = delete;
+    LoweredModule& operator=(LoweredModule const&) = delete;
+    LoweredModule& operator=(LoweredModule&&) = delete;
+    ~LoweredModule() override = default;
+
     /// The defined functions' code. Inline: every call by code index reads it.
     /// @return The functions, by code index.
-    [[nodiscard]] std::span<LoweredFunction const> functions() const noexcept { return _functions; }
+    [[nodiscard]] std::span<LoweredFunction const> functions() const noexcept { return _bodies.functions; }
+
+    /// The observed bodies of the functions that have one (LoweredFunction::observedBody), in code order.
+    /// @return The bodies.
+    [[nodiscard]] std::span<LoweredFunction const> observedBodies() const noexcept
+    {
+        return _bodies.observed;
+    }
+
+    /// A body set: each defined function's body a store of @p set runs, by code index. Inline: every call
+    /// by code index reads it, through the pointer its frame keeps.
+    /// @param set The body set.
+    /// @return The bodies.
+    [[nodiscard]] std::span<LoweredFunction const* const> bodies(BodySet set) const noexcept
+    {
+        return { _sets[std::to_underlying(set)], _bodies.functions.size() };
+    }
 
     /// The dispatch the code was lowered for. Inline: every invocation checks it.
     /// @return The dispatch.
@@ -576,7 +640,10 @@ class LoweredModule final: public runtime::ModuleCode
   private:
     // Declared first, so it is destroyed last: every container below allocates from it.
     std::shared_ptr<std::pmr::memory_resource> _arena;
-    LoweringVector<LoweredFunction> _functions;
+    LoweredBodies _bodies;
+    /// Each BodySet's first body, of _bodies: one word each, so that bodies() of a set chosen at run time is
+    /// one scaled load. Each set holds as many as _bodies.functions, as indexBodies() builds both.
+    std::array<LoweredFunction const* const*, 2> _sets;
     Dispatch _dispatch;
     runtime::ExecutionMode _mode;
     uint64_t _loweredBytes;
