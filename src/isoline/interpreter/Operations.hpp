@@ -640,7 +640,10 @@ using MemoryWord = std::conditional_t<
 ///
 /// A memory of i32 addresses has an address and an offset below 2^32 (validation), so their sum and the
 /// width fit 64 bits and one comparison decides. A memory of i64 addresses (memory64) adds the two with a
-/// check for the carry, and compares the width against what is left.
+/// check for the carry, and compares the width against what is left. What is left, not the effective
+/// offset against size - Width: that bound is the same in every memory64 row of a width, and Clang's -O3
+/// computes one per width after every call and return of the switch dispatch, spills them and reloads them
+/// in the rows, which made each call and return 11 instructions dearer; what is left depends on the access.
 ///
 /// A predicate and no std::optional of the offset: GCC keeps an optional's value and flag in memory across
 /// the unlikely branch, and reads them back as one 16-byte load, which no store forwards (issue #21).
@@ -651,7 +654,7 @@ template <binary::AddressType Addressing, uint32_t Width>
     if constexpr (Addressing == binary::AddressType::I32)
         return effective + Width <= size;
     else
-        return effective >= address && size >= Width && effective <= size - Width;
+        return effective >= address && effective <= size && size - effective >= Width;
 }
 
 /// The offset an access of @p Width bytes that fits (accessFits()) reads or writes at, @p effective into a
