@@ -226,7 +226,7 @@ class SplitMix
     return sites;
 }
 
-/// Every PollSite a module's code can poll at: every enumerator but the embedder's own.
+/// Every PollSite a module's code can poll at: every enumerator but the embedder's own, and the atomic ones.
 [[nodiscard]] std::set<runtime::PollSite> everyPollSite()
 {
     auto sites = std::set<runtime::PollSite> {};
@@ -235,6 +235,10 @@ class SplitMix
         sites.insert(static_cast<runtime::PollSite>(site));
     // The embedder's own poll (Store::poll()), which no module's code reaches.
     sites.erase(runtime::PollSite::HostBulk);
+    // The atomic sites: the generator makes no threads instruction until its threads lanes (P21 Task 13), and
+    // no engine runs one before them.
+    sites.erase(runtime::PollSite::Atomic);
+    sites.erase(runtime::PollSite::AtomicWait);
     return sites;
 }
 

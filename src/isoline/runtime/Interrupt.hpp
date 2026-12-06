@@ -5,8 +5,11 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string_view>
+#include <utility>
 
+#include <isoline/api/InterruptWake.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/runtime/Value.hpp>
 
@@ -26,15 +29,31 @@ enum class InterruptState : uint8_t
 /// instantiation fails at its first poll, before any guest instruction runs. The store owns one from
 /// construction (Store::interrupter()) and hands it out shared, so a watchdog may hold it past the
 /// store's lifetime.
+///
+/// It may share the ownership of a wake (api::IInterruptWake), fixed at construction, which interrupt() calls
+/// after raising the flag: what ends a wait parked on a wake seam at once (D7), instead of at its next slice.
 class Interrupter
 {
   public:
-    /// Interrupts: one release store to a lock-free atomic. Callable from any thread, any number of
+    /// An interrupter with no wake: a parked wait sees the interrupt at its next slice.
+    Interrupter() noexcept = default;
+
+    /// An interrupter that wakes @p wake on every interrupt.
+    /// @param wake What interrupt() wakes, shared so that it outlives the store; none when null.
+    explicit Interrupter(std::shared_ptr<api::IInterruptWake> wake) noexcept:
+        _wake { std::move(wake) }, _wakeTarget { _wake.get() }
+    {
+    }
+
+    /// Interrupts: one release store to a lock-free atomic, then one call of the wake, if any, which is
+    /// wait-free and async-signal-safe too (api::IInterruptWake). Callable from any thread, any number of
     /// times, and from a signal handler, through a raw pointer taken before (the shared_ptr a store hands
     /// out is not async-signal-safe to copy).
     void interrupt() noexcept
     {
         _state.store(static_cast<uint8_t>(InterruptState::Interrupted), std::memory_order_release);
+        if (_wakeTarget != nullptr)
+            _wakeTarget->wake();
     }
 
     /// Whether interrupt() was called: one acquire load.
@@ -53,6 +72,10 @@ class Interrupter
 
   private:
     std::atomic<uint8_t> _state { static_cast<uint8_t>(InterruptState::Running) };
+    std::shared_ptr<api::IInterruptWake> _wake; ///< Shares the wake's ownership; never read by interrupt().
+    /// _wake's, raw: what interrupt() calls through, one plain load.
+    api::IInterruptWake* _wakeTarget = nullptr;
+
     static_assert(std::atomic<uint8_t>::is_always_lock_free, "interrupt() must be wait-free");
     static_assert(sizeof(std::atomic<uint8_t>) == sizeof(uint8_t),
                   "generated code reads the interrupt word as one byte");
@@ -73,10 +96,12 @@ enum class PollSite : uint8_t
     Sweep,         ///< Before every SweepPollItems items an exception sweep visits.
     HostBulk,      ///< The embedder's poll of its own bulk work (api::Store::poll()): a component
                    ///< call's copies and transcodes, at least every BulkPollBytes bytes.
+    Atomic,        ///< Every atomic instruction but a wait, when the store has a poll observer (D7, D10).
+    AtomicWait,    ///< Every memory.atomic.wait32 and wait64: the only poll a wait takes (D7).
 };
 
 /// The last PollSite enumerator, for checking PollSiteTable's size.
-inline constexpr auto LastPollSite = PollSite::HostBulk;
+inline constexpr auto LastPollSite = PollSite::AtomicWait;
 
 /// What a poll charges against the step budget (StoreLimits::maxSteps).
 enum class StepCharge : uint8_t
@@ -139,13 +164,30 @@ inline constexpr auto UnwindPollItems = uint64_t { 4'096 };
 /// The items an exception sweep (Store::addException() on a full arena) visits between two polls.
 inline constexpr auto SweepPollItems = uint64_t { 4'096 };
 
+/// When an executor emits a poll site's polls.
+enum class PollEmission : uint8_t
+{
+    Always,       ///< Whether or not the store has a poll observer.
+    ObserverOnly, ///< Only when the store has a poll observer: production and unobserved runs pay nothing.
+};
+
+/// Whether a poll site is a schedule point: a Wasm-level place where a deterministic scheduler may hand
+/// execution to another agent (D10), the same in every engine.
+enum class SchedulePoint : uint8_t
+{
+    No,  ///< Not a schedule point.
+    Yes, ///< A schedule point.
+};
+
 /// One poll site: where it is, and the limit it publishes.
 struct PollSiteRow
 {
-    PollSite site;         ///< The site.
-    std::string_view name; ///< Its name, as the documentation spells it.
-    std::string_view rule; ///< The published limit: where exactly an executor polls.
-    StepCharge charge;     ///< What a poll there charges.
+    PollSite site;                                ///< The site.
+    std::string_view name;                        ///< Its name, as the documentation spells it.
+    std::string_view rule;                        ///< The published limit: where exactly an executor polls.
+    StepCharge charge;                            ///< What a poll there charges.
+    PollEmission emission = PollEmission::Always; ///< When executors emit its polls.
+    SchedulePoint schedulePoint = SchedulePoint::No; ///< Whether it is a schedule point.
 };
 
 /// Every poll site, one row each, in PollSite order.
@@ -156,12 +198,14 @@ inline constexpr auto PollSiteTable = std::to_array<PollSiteRow>({
               "tail calls return_call*, host callees, and the embedder's entry; before the call depth "
               "and the frame's stack charge are checked, so a call refused for its stack has cost its "
               "step, and a spent step budget traps before an exhausted stack",
-      .charge = StepCharge::OneStep },
+      .charge = StepCharge::OneStep,
+      .schedulePoint = SchedulePoint::Yes },
     { .site = PollSite::LoopBackEdge,
       .name = "loop back-edge",
       .rule = "every transfer of control to a loop label, whatever the instruction: br, br_if, "
               "br_table, br_on_null, br_on_non_null, and a try_table catch clause",
-      .charge = StepCharge::OneStep },
+      .charge = StepCharge::OneStep,
+      .schedulePoint = SchedulePoint::Yes },
     { .site = PollSite::HostReturn,
       .name = "host return",
       .rule = "every return from a host function, whatever it returned; an interrupt, and then a spent "
@@ -200,6 +244,24 @@ inline constexpr auto PollSiteTable = std::to_array<PollSiteRow>({
               "progress, which an invocation scope (Store::openInvocation) shares between the calls made "
               "directly in it, and a charge the budget cannot take whole is refused, charging nothing",
       .charge = StepCharge::PerGranule },
+    { .site = PollSite::Atomic,
+      .name = "atomic",
+      .rule =
+          "before every atomic instruction other than memory.atomic.wait32 and memory.atomic.wait64, "
+          "memory.atomic.notify and atomic.fence included, after its bounds and alignment checks; only when "
+          "the store has a poll observer, so it charges nothing and an unobserved run takes none",
+      .charge = StepCharge::None,
+      .emission = PollEmission::ObserverOnly,
+      .schedulePoint = SchedulePoint::Yes },
+    { .site = PollSite::AtomicWait,
+      .name = "atomic wait",
+      .rule = "before every memory.atomic.wait32 and memory.atomic.wait64, after its bounds, alignment and "
+              "sharing "
+              "checks and before its wait policy is applied: the only poll a wait takes, so a spin on a wait "
+              "whose "
+              "timeout is 0 is metered as a loop is",
+      .charge = StepCharge::OneStep,
+      .schedulePoint = SchedulePoint::Yes },
 });
 
 static_assert(meta::firstMisplacedRow<LastPollSite>(PollSiteTable, &PollSiteRow::site)

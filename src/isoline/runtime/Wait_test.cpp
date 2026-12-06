@@ -1,0 +1,456 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <expected>
+#include <functional>
+#include <future>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <ranges>
+#include <thread>
+
+#include <isoline/binary/Opcode.hpp>
+#include <isoline/binary/Types.hpp>
+#include <isoline/runtime/AtomicAccess.hpp>
+#include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/SharedLinearMemory.hpp>
+#include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/Waiting.hpp>
+#include <isoline/runtime/testing/ManualWaitEnvironment.hpp>
+
+using isoline::binary::AddressType;
+using isoline::binary::MemoryType;
+using isoline::binary::Opcode;
+using isoline::binary::Sharing;
+using isoline::runtime::atomicPollSite;
+using isoline::runtime::atomicStore;
+using isoline::runtime::ConditionWaiter;
+using isoline::runtime::ExpectedValue;
+using isoline::runtime::HeapMemoryAllocator;
+using isoline::runtime::IAtomicWaiter;
+using isoline::runtime::IConditionClock;
+using isoline::runtime::IMonotonicClock;
+using isoline::runtime::Interrupter;
+using isoline::runtime::IWaitEnvironment;
+using isoline::runtime::MonotonicForever;
+using isoline::runtime::MonotonicTime;
+using isoline::runtime::ParkWakeTable;
+using isoline::runtime::PollSite;
+using isoline::runtime::reservedSharedMemoryAllocator;
+using isoline::runtime::SharedBoundsStrategy;
+using isoline::runtime::SharedLinearMemory;
+using isoline::runtime::SharedMemoryOptions;
+using isoline::runtime::steadyClock;
+using isoline::runtime::Store;
+using isoline::runtime::StoreLimits;
+using isoline::runtime::StoreServices;
+using isoline::runtime::Trap;
+using isoline::runtime::TrapCode;
+using isoline::runtime::waitDeadline;
+using isoline::runtime::WaitOutcome;
+using isoline::runtime::WaitPolicy;
+using isoline::runtime::WaitRecord;
+using isoline::runtime::WaitState;
+using isoline::runtime::testing::ManualWaitEnvironment;
+using isoline::runtime::testing::SeamWaitEnvironment;
+using isoline::runtime::testing::SliceWaitEnvironment;
+
+namespace
+{
+
+/// How long a test waits for another thread before it fails.
+constexpr auto Deadline = std::chrono::seconds { 30 };
+
+/// The address the tests wait on, and the value its bytes hold.
+constexpr auto Address = uint64_t { 64 };
+constexpr auto Held = uint32_t { 5 };
+
+using WaitResult = std::expected<WaitOutcome, Trap>;
+
+/// Whether @p condition became true within Deadline, re-checked as the thread yields.
+bool eventually(std::function<bool()> const& condition)
+{
+    auto const end = std::chrono::steady_clock::now() + Deadline;
+    while (!condition())
+    {
+        if (std::chrono::steady_clock::now() > end)
+            return false;
+        std::this_thread::yield();
+    }
+    return true;
+}
+
+/// A store parking through @p environment under @p policy, and a shared memory of one page holding Held at
+/// Address.
+struct Agent
+{
+    explicit Agent(IWaitEnvironment& environment, WaitPolicy policy = WaitPolicy::Block):
+        store { StoreLimits {},
+                StoreServices {
+                    .allocator = allocator, .waitEnvironment = &environment, .waitPolicy = policy } },
+        memory { *SharedLinearMemory::create(
+            MemoryType { .limits = { .min = 1, .max = 1, .addressType = AddressType::I32 },
+                         .pageSizeLog2 = isoline::binary::DefaultPageSizeLog2,
+                         .sharing = Sharing::Shared },
+            std::numeric_limits<uint64_t>::max(),
+            SharedBoundsStrategy {},
+            SharedMemoryOptions {},
+            reservedSharedMemoryAllocator()) }
+    {
+        atomicStore<uint32_t>(memory->base() + Address, Held);
+    }
+
+    /// Waits for Held at Address.
+    [[nodiscard]] WaitResult wait(int64_t timeout) const
+    {
+        return store.atomicWait(*memory, Address, ExpectedValue { .value = Held, .widthBytes = 4 }, timeout);
+    }
+
+    /// Waits for Held at Address on a thread of its own.
+    [[nodiscard]] std::future<WaitResult> waitAsync(int64_t timeout) const
+    {
+        return std::async(std::launch::async, [this, timeout] { return wait(timeout); });
+    }
+
+    HeapMemoryAllocator allocator;
+    Store store;
+    std::shared_ptr<SharedLinearMemory> memory;
+};
+
+/// Whether @p result is ready within Deadline and is the trap @p code.
+bool trapsWith(std::future<WaitResult>& result, TrapCode code)
+{
+    return result.wait_for(Deadline) == std::future_status::ready
+           && result.get() == std::unexpected { Trap { code } };
+}
+
+/// Whether @p agent's wait @p result timed out within Deadline. A wait still parked then is notified until it
+/// ends, so that its thread ends before the test does.
+bool timesOut(Agent const& agent, std::future<WaitResult>& result)
+{
+    auto const ready = result.wait_for(Deadline) == std::future_status::ready;
+    while (result.wait_for(std::chrono::milliseconds { 10 }) != std::future_status::ready)
+        static_cast<void>(agent.memory->waiters().notify(Address, 1));
+    return ready && result.get() == WaitOutcome::TimedOut;
+}
+
+/// A ManualWaitEnvironment whose waiter holds the waiting thread before it parks, until the test lets it go.
+class HoldingEnvironment final: public IWaitEnvironment
+{
+  public:
+    [[nodiscard]] IAtomicWaiter& waiter() noexcept override { return _holding; }
+    [[nodiscard]] IMonotonicClock const& clock() const noexcept override { return _inner.clock(); }
+    [[nodiscard]] std::shared_ptr<isoline::api::IInterruptWake> interruptWake() const noexcept override
+    {
+        return _inner.interruptWake();
+    }
+
+    std::atomic<bool> held { false };     ///< The waiting thread reached park().
+    std::atomic<bool> released { false }; ///< The test let it go on.
+
+  private:
+    class Holding final: public IAtomicWaiter
+    {
+      public:
+        explicit Holding(HoldingEnvironment& owner) noexcept: _owner { &owner } {}
+
+        void park(WaitRecord& record, MonotonicTime until, Interrupter const& interrupter) noexcept override
+        {
+            _owner->held.store(true, std::memory_order_release);
+            while (!_owner->released.load(std::memory_order_acquire))
+                std::this_thread::yield();
+            _owner->_inner.waiter().park(record, until, interrupter);
+        }
+
+        void unpark(WaitRecord& record) noexcept override { _owner->_inner.waiter().unpark(record); }
+
+      private:
+        HoldingEnvironment* _owner;
+    };
+
+    ManualWaitEnvironment _inner;
+    Holding _holding { *this };
+};
+
+/// An environment parking through @p waiter on the steady clock, with no interrupt wake.
+class WaiterEnvironment final: public IWaitEnvironment
+{
+  public:
+    explicit WaiterEnvironment(IAtomicWaiter& waiter) noexcept: _waiter { &waiter } {}
+
+    [[nodiscard]] IAtomicWaiter& waiter() noexcept override { return *_waiter; }
+    [[nodiscard]] IMonotonicClock const& clock() const noexcept override { return steadyClock(); }
+    [[nodiscard]] std::shared_ptr<isoline::api::IInterruptWake> interruptWake() const noexcept override
+    {
+        return nullptr;
+    }
+
+  private:
+    IAtomicWaiter* _waiter;
+};
+
+/// The steady clock, whose first waitUntil() lets a wake land in the window between ConditionWaiter::park()'s
+/// check and its sleep: another thread marks the record notified and unparks it, as a notify does, while the
+/// parked thread still holds the lock. Every sleep has no deadline, so only a wake ends it.
+class WakeBeforeSleepClock final: public IConditionClock
+{
+  public:
+    explicit WakeBeforeSleepClock(WaitRecord& record) noexcept: _record { &record } {}
+
+    WakeBeforeSleepClock(WakeBeforeSleepClock const&) = delete;
+    WakeBeforeSleepClock(WakeBeforeSleepClock&&) = delete;
+    WakeBeforeSleepClock& operator=(WakeBeforeSleepClock const&) = delete;
+    WakeBeforeSleepClock& operator=(WakeBeforeSleepClock&&) = delete;
+    ~WakeBeforeSleepClock() override { joinWaker(); }
+
+    /// Waits for the waker to return from its unpark(): before the waiter it notifies is destroyed.
+    void joinWaker() const noexcept
+    {
+        if (_waker.joinable())
+            _waker.join();
+    }
+
+    [[nodiscard]] MonotonicTime now() const noexcept override { return steadyClock().now(); }
+
+    void waitUntil(std::condition_variable& condition,
+                   std::unique_lock<std::mutex>& lock,
+                   MonotonicTime /*deadline*/) const noexcept override
+    {
+        if (!_waker.joinable())
+        {
+            _waker = std::thread { [this] {
+                _record->state.store(WaitState::Notified, std::memory_order_release);
+                _record->waiter->unpark(*_record);
+                _unparked.store(true, std::memory_order_release);
+            } };
+            // An unpark that took the lock waits for the sleep below to drop it; one that did not has
+            // notified already, and the sleep below would miss it. Give the latter the time to show.
+            auto const end = std::chrono::steady_clock::now() + std::chrono::milliseconds { 200 };
+            while (!_unparked.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < end)
+                std::this_thread::yield();
+        }
+        condition.wait(lock);
+    }
+
+  private:
+    WaitRecord* _record;
+    mutable std::thread _waker;                    ///< The thread that wakes the record; started once.
+    mutable std::atomic<bool> _unparked { false }; ///< The waker's unpark() returned.
+};
+
+} // namespace
+
+TEST_CASE("Wait.conditionWaiterWakeBetweenCheckAndSleepIsNotLost", "[threading]")
+{
+    // The wake lands after park()'s check and before its sleep. unpark() takes the lock the check holds, so
+    // its notify comes after the sleep began; without the lock it would come before, and be lost.
+    auto record = WaitRecord {};
+    auto const clock = WakeBeforeSleepClock { record };
+    auto waiter = ConditionWaiter { clock, std::chrono::hours { 1 } };
+    record.waiter = &waiter;
+    auto const interrupter = Interrupter {};
+    auto parked = std::async(std::launch::async, [&] { waiter.park(record, MonotonicForever, interrupter); });
+    CHECK(parked.wait_for(Deadline) == std::future_status::ready);
+    // A lost wake is woken again, so the parked thread ends before the test does.
+    while (parked.wait_for(std::chrono::milliseconds { 10 }) != std::future_status::ready)
+        waiter.unpark(record);
+    clock.joinWaker();
+    CHECK(record.state.load(std::memory_order_acquire) == WaitState::Notified);
+}
+
+TEST_CASE("Wait.interruptWakesParkedWaitThroughTheSeam", "[threading]")
+{
+    // Every seam this host has ends a wait parked with no deadline at once: virtual time never moves, so no
+    // slice can have ended it.
+    auto const factories = isoline::runtime::hostParkWakeFactories();
+    CHECK(factories.size() <= ParkWakeTable.size());
+    for (auto const& factory: factories)
+    {
+        DYNAMIC_SECTION(ParkWakeTable[static_cast<std::size_t>(factory.wake)].name)
+        {
+            auto environment = SeamWaitEnvironment::create(factory.wake);
+            REQUIRE(environment.has_value());
+            auto const agent = Agent { **environment };
+            auto result = agent.waitAsync(-1);
+            REQUIRE(eventually([&] { return agent.memory->waiters().waiters() == 1; }));
+            // Give the waiter time to block in the seam, so the wake must reach it there.
+            std::this_thread::sleep_for(std::chrono::milliseconds { 10 });
+            agent.store.interrupter()->interrupt();
+            CHECK(trapsWith(result, TrapCode::Interrupted));
+            CHECK((*environment)->clock().now() == MonotonicTime {});
+            CHECK(agent.memory->waiters().waiters() == 0);
+        }
+    }
+}
+
+TEST_CASE("Wait.seamWakesOnNotifyAndTimesOut", "[threading]")
+{
+    // The seams on the steady clock: a notify wakes the parked wait through the seam, and a deadline ends it.
+    for (auto const& factory: isoline::runtime::hostParkWakeFactories())
+    {
+        DYNAMIC_SECTION(ParkWakeTable[static_cast<std::size_t>(factory.wake)].name)
+        {
+            auto environment = isoline::runtime::SystemWaitEnvironment::create(factory.wake);
+            REQUIRE(environment.has_value());
+            REQUIRE((*environment)->interruptWake() != nullptr);
+            auto const agent = Agent { **environment };
+            auto result = agent.waitAsync(-1);
+            REQUIRE(eventually([&] { return agent.memory->waiters().waiters() == 1; }));
+            std::this_thread::sleep_for(std::chrono::milliseconds { 10 });
+            CHECK(agent.memory->waiters().notify(Address, 1) == 1);
+            REQUIRE(result.wait_for(Deadline) == std::future_status::ready);
+            CHECK(result.get() == WaitOutcome::Woken);
+            auto timed = agent.waitAsync(2'000'000);
+            CHECK(timesOut(agent, timed));
+        }
+    }
+}
+
+TEST_CASE("Wait.systemEnvironmentParksInSlices", "[threading]")
+{
+    // The default environment parks in slices on the steady clock and has no wake: a deadline ends a wait,
+    // and so does an interrupt, at the end of the slice it falls in.
+    auto& environment = isoline::runtime::systemWaitEnvironment();
+    CHECK(environment.interruptWake() == nullptr);
+    auto const before = environment.clock().now();
+    auto const agent = Agent { environment };
+    auto timed = agent.waitAsync(3'000'000);
+    CHECK(timesOut(agent, timed));
+    CHECK(environment.clock().now().nanoseconds - before.nanoseconds >= 3'000'000);
+    auto result = agent.waitAsync(-1);
+    REQUIRE(eventually([&] { return agent.memory->waiters().waiters() == 1; }));
+    agent.store.interrupter()->interrupt();
+    CHECK(trapsWith(result, TrapCode::Interrupted));
+    CHECK(agent.store.waitPolicy() == WaitPolicy::Block);
+}
+
+TEST_CASE("Wait.conditionWaiterTimesOutOnTheDeadline", "[threading]")
+{
+    // A slice longer than any test: only the deadline, on the steady clock, can end the wait in time.
+    auto waiter = ConditionWaiter { steadyClock(), std::chrono::hours { 1 } };
+    auto environment = WaiterEnvironment { waiter };
+    auto const agent = Agent { environment };
+    auto const before = steadyClock().now();
+    auto timed = agent.waitAsync(5'000'000);
+    CHECK(timesOut(agent, timed));
+    CHECK(steadyClock().now().nanoseconds - before.nanoseconds >= 5'000'000);
+    CHECK(agent.memory->waiters().waiters() == 0);
+}
+
+TEST_CASE("Wait.interruptEndsParkedWaitWithinOneSlice", "[threading]")
+{
+    // No seam: the condition waiter sees the interrupt when its slice ends. Counted on virtual time, at most
+    // one slice passes between the interrupt and the wait's return.
+    static constexpr auto Slice = std::chrono::milliseconds { 1 };
+    auto environment = SliceWaitEnvironment { Slice, std::chrono::milliseconds { 2 } };
+    auto const agent = Agent { environment };
+    auto result = agent.waitAsync(-1);
+    REQUIRE(eventually([&] { return environment.sliceClock().sleeps() >= 3; }));
+    auto const interruptedAt = environment.clock().now();
+    agent.store.interrupter()->interrupt();
+    CHECK(trapsWith(result, TrapCode::Interrupted));
+    auto const elapsed = environment.clock().now().nanoseconds - interruptedAt.nanoseconds;
+    CHECK(elapsed <= static_cast<uint64_t>(std::chrono::nanoseconds { Slice }.count()));
+}
+
+TEST_CASE("Wait.interruptBeforeWaitNeverParks", "[threading]")
+{
+    auto environment = ManualWaitEnvironment {};
+    auto const agent = Agent { environment };
+    agent.store.interrupter()->interrupt();
+    CHECK(agent.wait(-1) == std::unexpected { Trap { TrapCode::Interrupted } });
+    CHECK(environment.manualWaiter().parks() == 0);
+    CHECK(agent.memory->waiters().waiters() == 0);
+}
+
+TEST_CASE("Wait.interruptBeatsNotify", "[threading]")
+{
+    // D7 step 6: a record both notified and interrupted before its wait decides traps Interrupted, and the
+    // notify still counted it.
+    auto environment = HoldingEnvironment {};
+    auto const agent = Agent { environment };
+    auto result = agent.waitAsync(-1);
+    REQUIRE(eventually([&] { return environment.held.load(std::memory_order_acquire); }));
+    CHECK(agent.memory->waiters().notify(Address, 1) == 1);
+    agent.store.interrupter()->interrupt();
+    environment.released.store(true, std::memory_order_release);
+    CHECK(trapsWith(result, TrapCode::Interrupted));
+    CHECK(agent.memory->waiters().waiters() == 0);
+}
+
+TEST_CASE("Wait.trapPolicyTraps", "[threading]")
+{
+    // The policy comes before the comparison: a store that must never park traps even where the value
+    // differs.
+    auto environment = ManualWaitEnvironment {};
+    auto const agent = Agent { environment, WaitPolicy::Trap };
+    CHECK(agent.store.waitPolicy() == WaitPolicy::Trap);
+    CHECK(agent.wait(-1) == std::unexpected { Trap { TrapCode::WaitNotAllowed } });
+    CHECK(agent.store.atomicWait(
+              *agent.memory, Address, ExpectedValue { .value = Held + 1, .widthBytes = 4 }, 0)
+          == std::unexpected { Trap { TrapCode::WaitNotAllowed } });
+    CHECK(environment.manualWaiter().parks() == 0);
+    CHECK(isoline::runtime::WaitPolicyTable[static_cast<std::size_t>(WaitPolicy::Trap)].rule.contains(
+        "WaitNotAllowed"));
+}
+
+TEST_CASE("Wait.deadlineSaturates", "[threading]")
+{
+    STATIC_CHECK(waitDeadline(MonotonicTime { 10 }, -1) == MonotonicForever);
+    STATIC_CHECK(waitDeadline(MonotonicTime { 10 }, 0) == MonotonicTime { 10 });
+    STATIC_CHECK(waitDeadline(MonotonicTime { 10 }, 5) == MonotonicTime { 15 });
+    STATIC_CHECK(waitDeadline(MonotonicTime { MonotonicForever.nanoseconds - 10 }, 9)
+                 == MonotonicTime { MonotonicForever.nanoseconds - 1 });
+    STATIC_CHECK(waitDeadline(MonotonicTime { MonotonicForever.nanoseconds - 10 }, 10) == MonotonicForever);
+    STATIC_CHECK(
+        waitDeadline(MonotonicTime { MonotonicForever.nanoseconds - 10 }, std::numeric_limits<int64_t>::max())
+        == MonotonicForever);
+
+    // Near the clock's end, an INT64_MAX timeout saturates instead of wrapping into the past: the wait parks
+    // until the notify, however far the clock moves.
+    auto environment = ManualWaitEnvironment { MonotonicTime { std::numeric_limits<uint64_t>::max() - 100 } };
+    auto const agent = Agent { environment };
+    auto result = agent.waitAsync(std::numeric_limits<int64_t>::max());
+    REQUIRE(eventually([&] { return agent.memory->waiters().waiters() == 1; }));
+    environment.advance(99);
+    CHECK(result.wait_for(std::chrono::milliseconds { 20 }) == std::future_status::timeout);
+    CHECK(agent.memory->waiters().notify(Address, 1) == 1);
+    REQUIRE(result.wait_for(Deadline) == std::future_status::ready);
+    CHECK(result.get() == WaitOutcome::Woken);
+}
+
+TEST_CASE("PollSiteTable.waitTakesOnlyAtomicWait")
+{
+    // D7 step 2: a wait polls at AtomicWait and nowhere else; every other threads instruction at Atomic.
+    for (auto const& row: isoline::binary::OpcodeTable)
+    {
+        if (row.proposal != isoline::Feature::Threads)
+            continue;
+        auto const isWait =
+            row.opcode == Opcode::MemoryAtomicWait32 || row.opcode == Opcode::MemoryAtomicWait64;
+        CHECK(atomicPollSite(row.opcode) == (isWait ? PollSite::AtomicWait : PollSite::Atomic));
+    }
+    CHECK(atomicPollSite(Opcode::MemoryAtomicNotify) == PollSite::Atomic);
+    CHECK(atomicPollSite(Opcode::AtomicFence) == PollSite::Atomic);
+}
+
+TEST_CASE("Wait.missingRowIsUnavailable")
+{
+    // A host without a row refuses it, and the environment built on it, before anything is made.
+    auto const clock = isoline::runtime::testing::ManualClock {};
+    for (auto const& row: ParkWakeTable)
+    {
+        CHECK(isoline::runtime::makeParkWakeWaiter(row.wake, clock, {}).error()
+              == isoline::runtime::ParkWakeError::Unavailable);
+        CHECK(isoline::runtime::SystemWaitEnvironment::create(row.wake, {}).error()
+              == isoline::runtime::ParkWakeError::Unavailable);
+    }
+}
