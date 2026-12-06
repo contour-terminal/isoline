@@ -68,6 +68,7 @@ using isoline::api::Module;
 using isoline::api::Refusal;
 using isoline::api::SharedMemory;
 using isoline::api::SharedMemoryOptions;
+using isoline::api::Sharing;
 using isoline::api::Store;
 using isoline::api::StoreLimits;
 using isoline::api::StoreOptions;
@@ -94,7 +95,6 @@ using isoline::api::testing::contract::SpinBackstopSteps;
 using isoline::api::testing::contract::StartGate;
 using isoline::api::testing::contract::ThreadDeadline;
 using isoline::api::testing::contract::Worker;
-using isoline::binary::Sharing;
 
 TEST_CASE("Threads.instantiatesConcurrently", "[threading]")
 {
@@ -627,12 +627,11 @@ TEST_CASE("Store.memoryRangeRefusesShared", "[atomics]")
     auto const memory = instance->memory("m");
     REQUIRE(memory.has_value());
     REQUIRE(memory->sharing() == Sharing::Shared);
-    CHECK(store.memoryRange(*memory, 0, 4) == std::unexpected { MemoryAccessError::SharedMemory });
-    CHECK(std::as_const(store).memoryRange(*memory, 0, 4)
-          == std::unexpected { MemoryAccessError::SharedMemory });
-    CHECK(store.memoryView(*memory) == std::unexpected { MemoryAccessError::SharedMemory });
+    CHECK(store.memoryRange(*memory, 0, 4) == std::unexpected { MemoryAccessError::Shared });
+    CHECK(std::as_const(store).memoryRange(*memory, 0, 4) == std::unexpected { MemoryAccessError::Shared });
+    CHECK(store.memoryView(*memory) == std::unexpected { MemoryAccessError::Shared });
     CHECK_FALSE(store.memoryBytes(*memory).has_value());
-    CHECK(instance->memoryRange(*memory, 0, 4) == std::unexpected { MemoryAccessError::SharedMemory });
+    CHECK(instance->memoryRange(*memory, 0, 4) == std::unexpected { MemoryAccessError::Shared });
     CHECK(store.memorySize(*memory).transform([](auto const& size) { return size.pages; }) == uint64_t { 1 });
     CHECK(store.memoryType(*memory).transform([](MemoryType const& type) { return type.sharing; })
           == Sharing::Shared);

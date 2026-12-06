@@ -640,7 +640,7 @@ std::expected<MemAddr, MemoryAccessError> Store::unsharedAddress(Memory const& m
         return std::unexpected { MemoryAccessError::ForeignHandle };
     // A shared memory's bytes are no span: other agents' writes would race with it (D5).
     if (memory.sharing() == binary::Sharing::Shared)
-        return std::unexpected { MemoryAccessError::SharedMemory };
+        return std::unexpected { MemoryAccessError::Shared };
     return memory.address();
 }
 

@@ -49,6 +49,7 @@ using isoline::version;
 export namespace isoline::api
 {
 using isoline::api::Abrupt;
+using isoline::api::AddressType;
 using isoline::api::AllocationFailure;
 using isoline::api::availableDispatches;
 using isoline::api::bestDispatch;
@@ -244,6 +245,7 @@ using isoline::api::SharedAtomicValue;
 using isoline::api::SharedMemory;
 using isoline::api::SharedMemoryError;
 using isoline::api::SharedMemoryOptions;
+using isoline::api::Sharing;
 using isoline::api::specMessage;
 using isoline::api::SpectreGuard;
 using isoline::api::StackBoundsError;

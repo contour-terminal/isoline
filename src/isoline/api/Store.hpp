@@ -686,7 +686,7 @@ class Store
     /// @param memory A memory of this store: an instance's export, or one defineMemory() added.
     /// @param offset The first byte's offset.
     /// @param length The number of bytes; 0 views nothing, at any offset.
-    /// @return The view; ForeignHandle for a memory of another store, SharedMemory for a shared one, whose
+    /// @return The view; ForeignHandle for a memory of another store, Shared for a shared one, whose
     ///         bytes are no span (Instance::sharedMemory() reaches them), OutOfBounds when a byte of it lies
     ///         outside the memory.
     [[nodiscard]] std::expected<std::span<std::byte>, MemoryAccessError> memoryRange(
@@ -695,7 +695,7 @@ class Store
     /// A view of the whole of @p memory, valid as memoryRange()'s: one look-up for a caller that reads and
     /// writes it many times before it next calls into the store.
     /// @param memory A memory of this store: an instance's export, or one defineMemory() added.
-    /// @return The view, empty for an empty memory; ForeignHandle for a memory of another store, SharedMemory
+    /// @return The view, empty for an empty memory; ForeignHandle for a memory of another store, Shared
     ///         for a shared one.
     [[nodiscard]] std::expected<std::span<std::byte>, MemoryAccessError> memoryView(
         Memory const& memory) noexcept;
@@ -704,7 +704,7 @@ class Store
     /// caller that renews a view of the same memory on every call (a component call's plan, Task 23b).
     /// @param memory A memory of this store: an instance's export, or one defineMemory() added.
     /// @return Its source, which may outlive the store (its view() then answers StoreDeleted);
-    ///         ForeignHandle for a memory of another store, SharedMemory for a shared one.
+    ///         ForeignHandle for a memory of another store, Shared for a shared one.
     [[nodiscard]] std::expected<MemoryBytes, MemoryAccessError> memoryBytes(Memory const& memory) noexcept;
 
     /// A read-only view of @p length bytes of @p memory from @p offset, as memoryRange() gives, valid as
@@ -883,7 +883,7 @@ class Store
 
     /// The address of @p memory, if its bytes may be a span: what memoryRange(), memoryView() and
     /// memoryBytes() check first.
-    /// @return The address; ForeignHandle for a memory of another store, SharedMemory for a shared one.
+    /// @return The address; ForeignHandle for a memory of another store, Shared for a shared one.
     [[nodiscard]] std::expected<MemAddr, MemoryAccessError> unsharedAddress(
         Memory const& memory) const noexcept;
 

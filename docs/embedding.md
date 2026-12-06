@@ -342,9 +342,9 @@ without an instance:
 | `tableType(table)` | its `TableType`, its minimum the current size | `ForeignHandle` |
 | `memorySize(memory)` | its `MemorySize`, in pages and bytes | `ForeignHandle` |
 | `memoryType(memory)` | its `MemoryType`, its minimum the current size in pages | `ForeignHandle` |
-| `memoryRange(memory, offset, length)` | a view of its bytes | `ForeignHandle`, `SharedMemory`, `OutOfBounds` |
-| `memoryView(memory)` | a view of all its bytes, empty for an empty memory | `ForeignHandle`, `SharedMemory` |
-| `memoryBytes(memory)` | a `MemoryBytes`: where its whole view is renewed from, with no look-up | `ForeignHandle`, `SharedMemory` |
+| `memoryRange(memory, offset, length)` | a view of its bytes | `ForeignHandle`, `Shared`, `OutOfBounds` |
+| `memoryView(memory)` | a view of all its bytes, empty for an empty memory | `ForeignHandle`, `Shared` |
+| `memoryBytes(memory)` | a `MemoryBytes`: where its whole view is renewed from, with no look-up | `ForeignHandle`, `Shared` |
 | `growMemory(memory, deltaPages)` | the old size in pages | `MemoryGrowthError`: `ForeignHandle`, or a `Refusal` |
 
 A refused call changes nothing. A value is checked as a call's arguments are: of the global's type, or
@@ -460,7 +460,7 @@ many stores' threads, and charging one would change a store's counters from anot
 grow is recorded in the growing store's `GrowthRecord`.
 
 Its bytes are never a span, which the agents' writes would race with: `Store::memoryRange()`, `memoryView()`
-and `memoryBytes()` refuse a shared memory with `MemoryAccessError::SharedMemory`, and `Memory::sharing()`
+and `memoryBytes()` refuse a shared memory with `MemoryAccessError::Shared`, and `Memory::sharing()`
 tells a handle's kind before asking. `read()` and `write()` copy in relaxed steps, as a guest's plain accesses
 do; `atomicLoad()` and `atomicStore()` (1, 2, 4 or 8 bytes) are sequentially consistent, as the guest's atomics
 are. A host function reaches its caller's shared memory as a handle with `callerSharedMemory(context, index)`;
