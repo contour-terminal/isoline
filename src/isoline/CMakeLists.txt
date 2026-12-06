@@ -481,6 +481,7 @@ target_sources(isoline_core
         binary/TypeCanon.cpp
         object/Payload.cpp
         object/Structure.cpp
+        reference/Atomics.cpp
         reference/Numerics.cpp
         reference/ReferenceInterpreter.cpp
         reference/Simd.cpp
@@ -550,6 +551,7 @@ target_sources(isoline_core
             object/RegisterFiles.hpp
             object/Sections.hpp
             object/Structure.hpp
+            reference/Atomics.hpp
             reference/Numerics.hpp
             reference/ReferenceInterpreter.hpp
             reference/Simd.hpp

@@ -779,6 +779,41 @@ TEST_CASE("ReferenceInterpreter.tellsAnObserverOfEveryMemoryWrite")
     CHECK(isWrite(entries[4], 36, 8, MemoryWriteKind::Float));
 }
 
+TEST_CASE("ReferenceInterpreter.tellsAnObserverOnlyOfAtomicWrites")
+{
+    // An atomic access tells of a write only where it wrote (B-M1): a compare-exchange that does not match
+    // and an atomic load tell nothing, as an untold write would clear what the observer knows of the bytes; a
+    // compare-exchange that matches and a read-modify-write tell, the latter even where it leaves the value.
+    auto builder = ModuleBuilder {};
+    builder.type(signature({}, {}))
+        .memory(atLeast(1))
+        .function(
+            0, {}, code({ i32Const(0), i32Const(1), i32Const(2), { 0xFE, 0x48, 0x02, 0x00 }, { 0x1A } }))
+        .function(
+            0, {}, code({ i32Const(0), i32Const(0), i32Const(2), { 0xFE, 0x48, 0x02, 0x00 }, { 0x1A } }))
+        .function(0, {}, code({ i32Const(0), { 0xFE, 0x10, 0x02, 0x00 }, { 0x1A } }))
+        .function(0, {}, code({ i32Const(8), i32Const(0), { 0xFE, 0x1E, 0x02, 0x00 }, { 0x1A } }));
+    auto log = WriteLog {};
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, isoline::runtime::StoreServices { .allocator = allocator } };
+    auto interpreter = ReferenceInterpreter { log };
+    auto validated = isoline::validate::ValidatedModule::load(
+        builder.build(), FeatureSet::all(), isoline::binary::DecodeLimits {});
+    REQUIRE(validated.has_value());
+    auto const instance = isoline::runtime::instantiate(store, interpreter, std::move(*validated), {});
+    REQUIRE(instance.has_value());
+    auto const& module = store.moduleInstance(*instance);
+    auto results = std::vector<Value> {};
+    for (auto const function: module.functions)
+        REQUIRE(isoline::runtime::invokeChecked(store, interpreter, function, {}, results).outcome);
+    auto const entries = log.entries();
+    REQUIRE(entries.size() == 2);
+    CHECK(entries[0].destination.offset == 0);
+    CHECK(entries[0].destination.bytes == 4);
+    CHECK(entries[1].destination.offset == 8);
+    CHECK(entries[1].destination.bytes == 4);
+}
+
 TEST_CASE("ReferenceInterpreter.byteGranularMemory")
 {
     // A memory of 1-byte pages, three of them: sizes and growth count bytes.

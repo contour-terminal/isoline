@@ -23,6 +23,7 @@
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/reference/Atomics.hpp>
 #include <isoline/reference/Numerics.hpp>
 #include <isoline/reference/Simd.hpp>
 #include <isoline/runtime/Abrupt.hpp>
@@ -61,7 +62,6 @@ namespace
     using runtime::AtomicOperands;
     using runtime::checkAtomicAddress;
     using runtime::constantOf;
-    using runtime::executeAtomicAccess;
     using runtime::ExnAddr;
     using runtime::F32;
     using runtime::F64;
@@ -914,7 +914,7 @@ namespace
 
         /// An atomic load, store or read-modify-write (an AtomicAccessTable row): its Atomic poll, then its
         /// checks in AtomicTrapOrderTable's order against the length read after the poll (D4), then the
-        /// access.
+        /// access, by the reference's own step (executeAtomicStep()), not the kernels the other engines run.
         [[nodiscard]] Step atomicAccess(binary::AtomicAccessRow const& row, Instruction const& instruction)
         {
             auto const& operation = binary::atomicOperationRow(row.operation);
@@ -931,10 +931,11 @@ namespace
                 runtime::AtomicAddressUse::Access, view, address, instruction.c, row.widthBytes);
             if (!effective)
                 return std::unexpected { effective.error() };
-            auto const result = executeAtomicAccess(row, view, *effective, operands);
+            auto const step = executeAtomicStep(row, view, *effective, operands);
             if (operation.valueResults != 0)
-                push(numberOf(row.value.kind, result));
-            if (row.operation != binary::AtomicOperation::Load)
+                push(numberOf(row.value.kind, step.result));
+            // A load and a compare-exchange that did not match wrote nothing, so nothing is told.
+            if (step.write == AtomicWrite::Written)
                 tellWritten(instruction.b, *effective, row.widthBytes, MemoryWriteKind::Bytes);
             return {};
         }

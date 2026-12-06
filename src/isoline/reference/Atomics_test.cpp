@@ -27,6 +27,7 @@
 #include <isoline/Features.hpp>
 #include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Opcode.hpp>
+#include <isoline/reference/Atomics.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/AtomicAccess.hpp>
 #include <isoline/runtime/AtomicExecution.hpp>
@@ -49,7 +50,11 @@ using isoline::binary::AtomicAccessTable;
 using isoline::binary::AtomicOperation;
 using isoline::binary::ExternKind;
 using isoline::binary::Sharing;
+using isoline::reference::atomicNextValue;
+using isoline::reference::AtomicWrite;
+using isoline::reference::executeAtomicStep;
 using isoline::reference::ReferenceInterpreter;
+using isoline::runtime::AtomicMemory;
 using isoline::runtime::AtomicOperands;
 using isoline::runtime::ExternValue;
 using isoline::runtime::HeapMemoryAllocator;
@@ -77,6 +82,13 @@ using isoline::runtime::testing::WrittenBy;
 
 namespace
 {
+
+/// Whether a compare-exchange finds what it expects.
+enum class CompareMatch : uint8_t
+{
+    No,
+    Yes,
+};
 
 /// How long a test waits for an agent's thread before it fails.
 constexpr auto Deadline = std::chrono::seconds { 60 };
@@ -225,6 +237,92 @@ TEST_CASE("ReferenceAtomics.everyRowExecutes", "[atomics]")
             CHECK(resultOf(agent.call(0, mismatch)) == written);
             CHECK(agent.bytes(Address, row.widthBytes) == before);
         }
+}
+
+TEST_CASE("ReferenceAtomics.stepComputesEachOperationPlainly", "[atomics]")
+{
+    // The reference's own step (B-I1) against values worked out by hand rather than by the kernels the other
+    // engines run: the operands wrap to the access's width, and what it writes is masked to it.
+    struct Case
+    {
+        AtomicOperation operation;
+        uint32_t widthBytes;
+        uint64_t old;
+        AtomicOperands operands;
+        uint64_t next;
+    };
+    using enum AtomicOperation;
+    constexpr auto Cases = std::to_array<Case>({
+        { .operation = Load, .widthBytes = 4, .old = 0xDEAD'BEEF, .operands = { 0, 0 }, .next = 0xDEAD'BEEF },
+        { .operation = Store,
+          .widthBytes = 2,
+          .old = 0x1234,
+          .operands = { 0xABCD'5678, 0 },
+          .next = 0x5678 },
+        { .operation = Add, .widthBytes = 1, .old = 0xFF, .operands = { 0x0102, 0 }, .next = 0x01 },
+        { .operation = Sub, .widthBytes = 1, .old = 0x05, .operands = { 0x0107, 0 }, .next = 0xFE },
+        { .operation = Sub, .widthBytes = 8, .old = 0, .operands = { 1, 0 }, .next = 0xFFFF'FFFF'FFFF'FFFF },
+        { .operation = And, .widthBytes = 2, .old = 0xF0F0, .operands = { 0xFFFF'0FF0, 0 }, .next = 0x00F0 },
+        { .operation = Or, .widthBytes = 4, .old = 0xFF, .operands = { 0x1'0000'FF00, 0 }, .next = 0xFFFF },
+        { .operation = Xor, .widthBytes = 2, .old = 0xFFFF, .operands = { 0xF0F0'00FF, 0 }, .next = 0xFF00 },
+        { .operation = Exchange, .widthBytes = 1, .old = 0x12, .operands = { 0x1AB, 0 }, .next = 0xAB },
+        // The expected value's bits past the width are ignored, and the replacement wraps.
+        { .operation = CompareExchange,
+          .widthBytes = 1,
+          .old = 0xA8,
+          .operands = { 0x1A8, 0x1FF },
+          .next = 0xFF },
+        { .operation = CompareExchange,
+          .widthBytes = 4,
+          .old = 0xFFFF'FFFF,
+          .operands = { 0xFFFF'FFFF'FFFF'FFFF, 7 },
+          .next = 7 },
+        { .operation = CompareExchange, .widthBytes = 2, .old = 0xA8, .operands = { 0xA9, 1 }, .next = 0xA8 },
+    });
+    for (auto const& entry: Cases)
+    {
+        INFO(std::format("operation {} width {}", std::to_underlying(entry.operation), entry.widthBytes));
+        CHECK(atomicNextValue(entry.operation, entry.widthBytes, entry.old, entry.operands) == entry.next);
+    }
+}
+
+TEST_CASE("ReferenceAtomics.stepWritesOnlyWhereItWrites", "[atomics]")
+{
+    // On a shared memory and an unshared one alike: every row pushes what the bytes held (a store 0), leaves
+    // in them what atomicNextValue() makes of them and nothing past its width, and says it wrote except for a
+    // load and a compare-exchange that did not match, which leave the bytes as they were.
+    constexpr auto Address = uint64_t { 8 };
+    for (auto const& row: AtomicAccessTable)
+        for (auto const sharing: Sharings)
+            for (auto const matches: { CompareMatch::No, CompareMatch::Yes })
+            {
+                if (matches == CompareMatch::Yes && row.operation != AtomicOperation::CompareExchange)
+                    continue;
+                auto const& text = isoline::binary::opcodeInfo(row.opcode).text;
+                INFO(text << " (" << nameOf(sharing) << ")");
+                alignas(8) auto bytes = std::array<std::byte, 24> {};
+                for (auto const [index, byte]: core::views::enumerate(bytes))
+                    byte = static_cast<std::byte>(0xA0 + index);
+                auto const old = initialValue(Address, row.widthBytes);
+                auto const operands = row.operation != AtomicOperation::CompareExchange
+                                          ? AtomicOperands { 0x0123'4567'89AB'CDEF, 0 }
+                                      : matches == CompareMatch::Yes ? AtomicOperands { old, 0x55 }
+                                                                     : AtomicOperands { old ^ 1U, 0x55 };
+                auto const memory =
+                    AtomicMemory { .base = bytes.data(), .length = bytes.size(), .sharing = sharing };
+                auto const step = executeAtomicStep(row, memory, Address, operands);
+                CHECK(step.result == (row.operation == AtomicOperation::Store ? 0 : old));
+                auto const writes =
+                    row.operation != AtomicOperation::Load
+                    && (row.operation != AtomicOperation::CompareExchange || matches == CompareMatch::Yes);
+                CHECK(step.write == (writes ? AtomicWrite::Written : AtomicWrite::None));
+                auto written = uint64_t { 0 };
+                for (auto const index: std::views::iota(0U, uint32_t { row.widthBytes }))
+                    written |= uint64_t { std::to_integer<uint8_t>(bytes[Address + index]) } << (8U * index);
+                CHECK(written == atomicNextValue(row.operation, row.widthBytes, old, operands));
+                CHECK(bytes[Address + row.widthBytes]
+                      == static_cast<std::byte>(0xA0 + Address + row.widthBytes));
+            }
 }
 
 TEST_CASE("ReferenceAtomics.cmpxchg8WrapsExpected", "[atomics]")
