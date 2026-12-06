@@ -2478,6 +2478,13 @@ TEST_CASE("Validator.threadsInstructionsAreUnsupported")
     CHECK(isoline::validate::UnrunnableProposals == FeatureSet::none().with(Feature::Threads));
 }
 
+TEST_CASE("Validator.otherProposalsStayRunnable")
+{
+    // Only an unrunnable proposal's instructions are refused: under every feature, with threads unrunnable,
+    // an instruction of another proposal (sign extension's i32.extend8_s) validates.
+    CHECK(validated(i32FunctionOf({ 0x41, 0x01, 0xC0 }), FeatureSet::all()).has_value());
+}
+
 TEST_CASE("Validator.unsupportedInstructionNamesItsFunctionAfterImports")
 {
     // The refusal names the function in the function index space, imports first: two imported functions,
