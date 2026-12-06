@@ -463,7 +463,7 @@ Its bytes are never a span, which the agents' writes would race with: `Store::me
 and `memoryBytes()` refuse a shared memory with `MemoryAccessError::SharedMemory`, and `Memory::sharing()`
 tells a handle's kind before asking. `read()` and `write()` copy in relaxed steps, as a guest's plain accesses
 do; `atomicLoad()` and `atomicStore()` (1, 2, 4 or 8 bytes) are sequentially consistent, as the guest's atomics
-are. A host function reaches its caller's shared memory with `SharedMemory { context.callerSharedMemory(index) }`;
+are. A host function reaches its caller's shared memory as a handle with `callerSharedMemory(context, index)`;
 `callerMemory()` answers `std::nullopt` for one. An unshared memory stays bound to its store: another store's
 import of it is `ForeignImport`.
 

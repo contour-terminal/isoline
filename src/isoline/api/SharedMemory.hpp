@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 #include <variant>
 
@@ -76,8 +77,7 @@ class SharedMemory
         SharedMemoryOptions const& options = {},
         ISharedMemoryAllocator& allocator = runtime::reservedSharedMemoryAllocator()) noexcept;
 
-    /// The handle of @p memory: what a host function makes of its caller's shared memory
-    /// (HostContext::callerSharedMemory()).
+    /// The handle of @p memory: what callerSharedMemory() makes of its caller's shared memory.
     /// @param memory The memory (checked: not null).
     explicit SharedMemory(std::shared_ptr<runtime::SharedLinearMemory> memory) noexcept;
 
@@ -158,6 +158,16 @@ class SharedMemory
   private:
     std::shared_ptr<runtime::SharedLinearMemory> _memory; ///< The memory; never null.
 };
+
+/// The shared memory @p index of the instance that called a host function, as a handle (D5): what the host
+/// reads, writes, waits on and notifies through. It may keep it: the memory lives as long as its last holder.
+/// An unshared memory is HostContext::callerMemory()'s.
+/// @param context The host function's context.
+/// @param index The memory's index in the caller instance's memory index space.
+/// @return The handle; nullopt without a caller instance, when it has no memory @p index, or when that memory
+///         is unshared.
+[[nodiscard]] std::optional<SharedMemory> callerSharedMemory(HostContext const& context,
+                                                             uint32_t index) noexcept;
 
 extern template std::expected<uint8_t, MemoryAccessError> SharedMemory::atomicLoad<uint8_t>(
     uint64_t) const noexcept;

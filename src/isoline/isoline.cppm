@@ -62,6 +62,7 @@ using isoline::api::BulkGranule;
 using isoline::api::BulkPollBytes;
 using isoline::api::CallerModuleBytes;
 using isoline::api::CallError;
+using isoline::api::callerSharedMemory;
 using isoline::api::CallFailure;
 using isoline::api::checkCompiledHere;
 using isoline::api::checkIdentityRunnableHere;

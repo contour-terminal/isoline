@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 #include <utility>
 
@@ -154,5 +155,13 @@ template std::expected<void, MemoryAccessError> SharedMemory::atomicStore<uint32
                                                                                     uint32_t) noexcept;
 template std::expected<void, MemoryAccessError> SharedMemory::atomicStore<uint64_t>(uint64_t,
                                                                                     uint64_t) noexcept;
+
+std::optional<SharedMemory> callerSharedMemory(HostContext const& context, uint32_t index) noexcept
+{
+    auto memory = context.callerSharedLinearMemory(index);
+    if (memory == nullptr)
+        return std::nullopt;
+    return SharedMemory { std::move(memory) };
+}
 
 } // namespace isoline::api
