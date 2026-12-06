@@ -353,12 +353,18 @@ TEST_CASE("Compiler.refusesDeferredFeature")
 
 TEST_CASE("Contract.Compiler.requiresCompiledFeatures", "[.contract]")
 {
-    // A compiler is never configured for a feature it does not compile (P5b Decision D6): TailCall is
-    // deferred until its arm64 task flips it.
-    static_assert(!isoline::compiler::compiledFeatures().has(isoline::Feature::TailCall));
+    // A compiler is never configured for a feature it does not compile (P5b Decision D6): the first feature
+    // compiledFeatures() leaves out, whichever that is as P5b's rows flip.
+    constexpr auto Excluded = [] {
+        for (auto const& row: isoline::FeatureTable)
+            if (!isoline::compiler::compiledFeatures().has(row.feature))
+                return row.feature;
+        return isoline::Feature::SignExtension;
+    }();
+    static_assert(!isoline::compiler::compiledFeatures().has(Excluded));
     isoline::runtime::testing::endAtContractViolation();
     auto config = hostConfig(ExecutionMode::Production, {});
-    config.features = config.features.with(isoline::Feature::TailCall);
+    config.features = config.features.with(Excluded);
     std::ignore = compileOf("(module)", config);
     FAIL("SURVIVED");
 }
