@@ -47,6 +47,11 @@ AARCH64_LOADED = ("  10:\tldr\tx8, [x2, #8]\n  14:\tldr\tx9, [x8, #96]\n  16:\ts
                   "  18:\tldr\tx10, [x1]\n  19:\tldr\tx13, [x8, #152]\n  1a:\tsub\tx11, x13, x10\n"
                   "  1c:\tasr\tx11, x11, #63\n  20:\tbic\tx11, x10, x11\n"
                   "  24:\tadd\tx9, x9, x11\n  28:\tldr\tw12, [x9]\n")
+# A bulk body boundedBody() proves: memset()'s byte loop, its index (rax) from 0 below its count (rdx), each byte at its
+# destination (rdi) plus the index, past a branch on the count's being 0.
+BOUNDED_FILL = ("  0:\ttest   %rdx,%rdx\n  3:\tje     20 <x>\n  5:\txor    %eax,%eax\n"
+                "  7:\tmov    %sil,(%rdi,%rax,1)\n  b:\tinc    %rax\n  e:\tcmp    %rax,%rdx\n  11:\tjne    7 <x>\n"
+                "  20:\tret\n")
 CALLEE = ".text._ZN7isoline11interpreter15memoryOperationILNS0_11OperationIdE1EEENS0_4FlowERNS0_5StateE"
 
 
@@ -542,10 +547,10 @@ class SpectreSelectTest(unittest.TestCase):
         self.assertIn("MemoryFill: an access through the memory's base no sign select masks, at "
                       "1b: memset without every address and its count masked", problems)
 
-    def test_the_runtimes_own_bulk_loops_are_never_trusted(self):
+    def test_the_runtimes_own_bulk_loops_are_proven_by_their_bodies_alone(self):
         # sharedFill()/sharedCopy()/sharedWrite() are no C library: a call with every address and its count masked,
-        # which proves memset, is a finding for each, as nothing but their count's branch bounds their loops. The
-        # proof memset gives on the same path must not hide it.
+        # which proves memset, is a finding for each where its body is not read, or not proven bounded by its count.
+        # The proof memset gives on the same path must not hide it.
         call = "  1b:\tcall   20 <x>\n\t\t\t1c: R_X86_64_PLT32\t{}-0x4\n"
         load = ("  1:\tmov    (%rsi),%rdi\n  2:\tmov    0x8(%rsi),%rdx\n  4:\tmov    %r8,%r12\n"
                 "  5:\tsub    %rdi,%r12\n  6:\tsub    %rdx,%r12\n  e:\txor    %r11,%r11\n  f:\ttest   %r12,%r12\n"
@@ -553,11 +558,63 @@ class SpectreSelectTest(unittest.TestCase):
                 "  16:\tadd    %rcx,%rdi\n")
         self.assertTrue(feeds(load + call.format("memset")))
         self.assertEqual(set(check.UNPROVEN_BULK_CALLS) & set(check.BULK_CALLS), set())
+        fill = "_ZN7isoline7runtime10sharedFillEPSt4bytehm"
         for symbol in check.UNPROVEN_BULK_CALLS:
             code = check.parseInstructions(load + call.format(symbol))
             verdict = check.traceAccesses(code, min(code), proving(symbol), check.X86, check.handlerEntry(check.X86))
-            self.assertEqual(verdict.unmasked, [f"1b: {symbol}, a loop bounded by its count's branch alone"])
+            self.assertEqual(verdict.unmasked,
+                             [f"1b: {symbol}, not proven bounded by its count: its body is not read"])
             self.assertFalse(verdict.proves())
+        # A body that is proven (BOUNDED_FILL) is a memset: the call proves the mask, and an unmasked count is a
+        # finding as memset's is.
+        def traced(body, text):
+            sections = {f".text.{fill}": body}
+            code = check.SectionCode(lambda section: sections.get(section, ""))
+            instructions = check.parseInstructions(text)
+            return check.traceAccesses(instructions, min(instructions), proving(), check.X86,
+                                       check.handlerEntry(check.X86), bulkProof=code.bulkProof)
+        self.assertTrue(traced(BOUNDED_FILL, load + call.format(fill)).proves())
+        unmaskedCount = traced(BOUNDED_FILL, load.replace("  11:\tcmovs  %r11,%rdx\n", "") + call.format(fill))
+        self.assertEqual(unmaskedCount.unmasked, [f"1b: {fill} without every address and its count masked"])
+        # One more pointer dereferenced is no such body.
+        verdict = traced(BOUNDED_FILL.replace("  b:\tinc", "  a:\tmov    %sil,(%rcx)\n  b:\tinc"),
+                         load + call.format(fill))
+        self.assertFalse(verdict.proves())
+        self.assertEqual(verdict.unmasked, [f"1b: {fill}, not proven bounded by its count: a: mov %sil, (%rcx): "
+                                            "not an address argument and an index its count bounds"])
+
+    def test_a_bounded_body_steps_an_index_from_0_below_its_count(self):
+        def proof(text, isa=check.X86, positions=(0,), count=2):
+            instructions = check.parseInstructions(text, isa)
+            return check.boundedBody(check.Place((None, ".text.f"), instructions, min(instructions)), isa,
+                                     positions, count)
+        self.assertIsNone(proof(BOUNDED_FILL))
+        # Its AArch64 twin: cbz of the count, a strb at the destination plus the index.
+        self.assertIsNone(proof("  0:\tcbz\tx2, 18\n  4:\tmov\tx9, xzr\n  8:\tstrb\tw1, [x0, x9]\n"
+                                "  c:\tadd\tx9, x9, #0x1\n  10:\tcmp\tx9, x2\n  14:\tb.ne\t8\n  18:\tret\n",
+                                check.AArch64))
+        # A copy reads its source through its own argument and the same index.
+        self.assertIsNone(proof(BOUNDED_FILL.replace("  7:\tmov    %sil,(%rdi,%rax,1)\n",
+                                                     "  7:\tmovzbl (%rsi,%rax,1),%ecx\n  8:\tmov    %cl,(%rdi,%rax,1)\n"),
+                                positions=(0, 1)))
+        # Not where the count is not known above 0 at the first access: a count of 0 writes a byte.
+        self.assertEqual(proof(BOUNDED_FILL.replace("  0:\ttest   %rdx,%rdx\n  3:\tje     20 <x>\n", "")),
+                         "7: mov %sil, (%rdi,%rax,1): not an address argument and an index its count bounds")
+        # Nor where a step of 2 is compared unequal to the count: an odd count is stepped past.
+        self.assertIsNotNone(proof(BOUNDED_FILL.replace("  b:\tinc    %rax\n", "  b:\tadd    $0x2,%rax\n")))
+        # Nor where a loaded value forms the address.
+        self.assertIsNotNone(proof(BOUNDED_FILL.replace(
+            "  7:\tmov    %sil,(%rdi,%rax,1)\n",
+            "  7:\tmovzbl (%rdi,%rax,1),%ecx\n  8:\tmov    %sil,(%rdi,%rcx,1)\n")))
+        # Nor where an argument that is no address does (the fill's value, rsi), or a write moves the destination.
+        self.assertIsNotNone(proof(BOUNDED_FILL.replace("(%rdi,%rax,1)", "(%rsi,%rax,1)")))
+        self.assertIsNotNone(proof(BOUNDED_FILL.replace("  b:\tinc    %rax\n", "  b:\tinc    %rax\n  c:\tinc    %rdi\n")))
+        # Nor where an index is compared in 32 bits, or the count is.
+        self.assertIsNotNone(proof(BOUNDED_FILL.replace("cmp    %rax,%rdx", "cmp    %eax,%edx")))
+        # Nor where it calls anything, or jumps out of its code.
+        self.assertEqual(proof(BOUNDED_FILL.replace("  20:\tret\n", "  20:\tcall   30 <x>\n  25:\tret\n")),
+                         "20: call 30 <x>: a call")
+        self.assertEqual(proof(BOUNDED_FILL.replace("je     20 <x>", "je     40 <x>")), "40: a branch out of its code")
 
     def test_an_access_call_proves_its_row_by_its_address_argument(self):
         call = "  1b:\tcall   20 <x>\n\t\t\t1c: R_X86_64_PLT32\t{}-0x4\n  20:\tjmp    *%rax\n"

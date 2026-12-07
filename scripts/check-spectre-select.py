@@ -54,7 +54,9 @@ after a granule to the counter that walks them (relatedRow()). An unshared memor
 not load their base by a field: their traces identify it, as the span ILinearMemory::bytes() returns
 (CHAINED_FIELDS, VIRTUAL_RESULTS), and hold an access through it to the same rule.
 The runtime's own bulk loops on a shared memory (UNPROVEN_BULK_CALLS) are not the C library and are never
-trusted: nothing but their count's branch bounds them, so a call the mask or the base reaches is a finding.
+trusted: a call of one is proven as memset's only where the lint proves its body stays within its arguments' range
+(boundedBody(): each access an address argument plus an index from 0 that its count bounds, nothing loaded forming an
+address, no call), and a call the mask or the base reaches is a finding otherwise.
 
 The stack is followed through calls: a stack address handed to a callee ("frameAt") lets it read the caller's
 slots as fields ("pointee": runStep()'s copy of the State), and what the callee may write of the stack is known by
@@ -192,9 +194,9 @@ BULK_CALLS = {"memset": ((0,), 2), "memmove": ((0, 1), 2), "memcpy": ((0, 1), 2)
 # The runtime's own bulk loops on a shared memory (src/isoline/runtime/SharedBulk.hpp), by the same argument
 # positions (sharedWrite()'s span is its data and size). They are not the C library: their bodies are ours, and
 # nothing bounds the loops in them but the branch on their count, which the mask's rule does not count as a bound
-# (the granule loop of the same code once held a real unmasked access). No trace proves them, and none trusts
-# them: a call the mask's value or the base reaches, or any of a guarded trace, is a finding until their loops
-# mask what they step through.
+# (the granule loop of the same code once held a real unmasked access). None is trusted: a call is proven as
+# BULK_CALLS' are where boundedBody() proves its body on the target, and a call the mask's value or the base
+# reaches, or any of a guarded trace, is a finding otherwise.
 UNPROVEN_BULK_CALLS = {"_ZN7isoline7runtime10sharedFillEPSt4bytehm": ((0,), 2),
                        "_ZN7isoline7runtime10sharedCopyEPSt4bytePKS1_m": ((0, 1), 2),
                        "_ZN7isoline7runtime11sharedWriteEPSt4byteSt4spanIKS1_Lm18446744073709551615EE": ((0, 1), 2)}
@@ -1250,6 +1252,8 @@ class SectionCode:
         self.disassembleSection = disassembleSection
         self.isa = isa
         self.cache = {}
+        # bulkProof()'s answers, by symbol.
+        self.bulkProofs = {}
         # placeVerdict()'s verdicts of the traces that no recursion cut.
         self.verdicts = {}
         # A loop dispatch's operation entries, by the origin of its function (loopFindings()): entries isEntry() knows
@@ -1297,6 +1301,22 @@ class SectionCode:
             return None
         function = max((address for address in labels if address <= offset), default=None)
         return Place((origin[0], name), instructions, offset, labels.get(function))
+
+    def bulkProof(self, symbol):
+        """Why the body of the bulk function @p symbol (UNPROVEN_BULK_CALLS) is not proven bounded by its count
+        (boundedBody()), or None where it is."""
+        return bulkProofOf(self, symbol)
+
+
+def bulkProofOf(code, symbol):
+    """SectionCode.bulkProof() and ObjectCode.bulkProof(): boundedBody() of the function @p symbol in @p code, by its
+    row of UNPROVEN_BULK_CALLS, once per code."""
+    if symbol not in code.bulkProofs:
+        positions, count = UNPROVEN_BULK_CALLS[symbol]
+        place = code.function(f".text.{symbol}")
+        code.bulkProofs[symbol] = ("no code found" if place is None else
+                                   boundedBody(place, code.isa, positions, count, code.isEntry))
+    return code.bulkProofs[symbol]
 
 
 def codeOf(code, isa=X86):
@@ -1831,6 +1851,254 @@ def granuleMasked(addresses, count):
     return all(fits(address) for address in addresses)
 
 
+# The branch conditions a bounded body's proof reads (boundedBody()), by their names on either ISA: how the first
+# compared value relates to the second where the branch is taken, unsigned.
+BRANCH_RELATIONS = {"e": "eq", "z": "eq", "eq": "eq", "ne": "ne", "nz": "ne", "b": "lt", "c": "lt", "nae": "lt",
+                    "lo": "lt", "cc": "lt", "ae": "ge", "nb": "ge", "nc": "ge", "hs": "ge", "cs": "ge", "a": "gt",
+                    "nbe": "gt", "hi": "gt", "be": "le", "na": "le", "ls": "le"}
+# A relation where the branch is not taken, and with its two values exchanged.
+NEGATED = {"eq": "ne", "ne": "eq", "lt": "ge", "ge": "lt", "gt": "le", "le": "gt"}
+EXCHANGED = {"eq": "eq", "ne": "ne", "lt": "gt", "gt": "lt", "le": "ge", "ge": "le"}
+# The joins of one instruction a bounded body's proof takes before it forgets what bounds an index there.
+BODY_WIDENING = 8
+
+
+def branchRelation(instruction, isa):
+    """What @p instruction branches on (boundedBody()): ("flags", relation where taken), ("zero", register,
+    relation of it to 0 where taken) for AArch64's cbz and cbnz, or None (anything else, or no branch)."""
+    mnemonic = instruction.mnemonic
+    if isa is AArch64 and mnemonic in ("cbz", "cbnz") and instruction.operands[0].startswith("x"):
+        return ("zero", isa.register(instruction.operands[0]), "eq" if mnemonic == "cbz" else "ne")
+    name = mnemonic[2:] if isa is AArch64 and mnemonic.startswith("b.") else (
+        mnemonic[1:] if isa is X86 and mnemonic.startswith("j") and not mnemonic.startswith("jmp") else None)
+    return ("flags", BRANCH_RELATIONS[name]) if name in BRANCH_RELATIONS else None
+
+
+def isWideOperands(instruction, isa):
+    """Whether every register @p instruction names is a 64-bit one: an index's step or comparison of fewer bits wraps
+    or compares where the 64-bit value does not."""
+    if isa is X86:
+        return all(isa.ALIASES.get(operand[1:]) == operand[1:] for operand in instruction.operands
+                   if isa.register(operand))
+    return all(operand.startswith(("x", "#", "sp")) for operand in instruction.operands if "[" not in operand)
+
+
+def writtenRegisters(instruction, isa):
+    """Every register @p instruction may write: its destinations, a pair's both, a writeback's base, an exclusive
+    store's status and what it writes without naming it; every register it names where it exchanges them."""
+    destinations, _ = isa.destinations(instruction)
+    written = {register for register in destinations if not register.startswith("slot")}
+    if isa is X86:
+        if isa.SWAPS.match(instruction.mnemonic):
+            written |= set(isa.named(*instruction.operands))
+        written |= {register for pattern, registers in isa.IMPLICIT_WRITES if re.match(pattern, instruction.mnemonic)
+                    for register in registers}
+    elif isa.STATUS_STORES.match(instruction.mnemonic) or isa.ATOMICS.match(instruction.mnemonic):
+        written |= set(isa.named(*instruction.operands))
+    if (base := isa.writeback(instruction)) is not None:
+        written.add(base)
+    return written
+
+
+def accessShapes(instruction, isa):
+    """[(base, index, displacement, bytes)] of each memory operand @p instruction accesses, the index unscaled; None
+    where one is not of that shape or its width is not known (a scaled index, a writeback, an extended register)."""
+    shapes = []
+    for operand in (instruction.operands if isa.accesses(instruction) else ()):
+        if isa is X86:
+            if isa.addressRegisters(operand) is None:
+                continue
+            address = isa.ADDRESS.match(operand)
+            if address is None or address.group(4) not in (None, "1") or isa.writeback(instruction):
+                return None
+            displacement, base, index, _ = address.groups()
+            registers = [register for operand in instruction.operands if (register := isa.register(operand))]
+            sizes = {size for register in instruction.operands for pattern, size in isa.STORE_BYTES
+                     if pattern.match(register)}
+            if not sizes and len(instruction.operands) == 2 and instruction.operands[0].startswith("$"):
+                sizes = {isa.SUFFIX_BYTES.get(instruction.mnemonic[-1])}
+            elif extending := re.match(r"^mov[zs]([bwl])[wlq]$", instruction.mnemonic):
+                # A zero or sign extending load reads its source's width, not its destination's.
+                sizes = {isa.SUFFIX_BYTES[extending.group(1)]}
+            if len(sizes) != 1 or None in sizes or len(registers) > 1:
+                return None
+            shapes.append((isa.register(base) if base else None, isa.register(index) if index else None,
+                           signedOf(displacement or "0"), sizes.pop()))
+        else:
+            match = isa.MEMORY.search(operand)
+            if match is None:
+                continue
+            parts = splitOperands(match.group(1), "[")
+            if isa.writeback(instruction) is not None or len(parts) > 2 or (
+                    len(parts) == 2 and not parts[1].startswith(("x", "#"))):
+                return None
+            memory = isa.memoryIndex(instruction)
+            mnemonic = instruction.mnemonic
+            if mnemonic in ("ldrb", "strb", "ldurb", "sturb", "ldrh", "strh", "ldurh", "sturh"):
+                size = {"b": 1, "h": 2}[mnemonic[-1]]
+            elif mnemonic in ("ldr", "str", "ldur", "stur", "ldp", "stp"):
+                sizes = [isa.REGISTER_BYTES.get(operand[:1]) for operand in instruction.operands[:memory]]
+                size = None if None in sizes else sum(sizes)
+            else:
+                size = None
+            if size is None:
+                return None
+            index = parts[1] if len(parts) == 2 and parts[1].startswith("x") else None
+            displacement = signedOf(parts[1][1:]) if len(parts) == 2 and parts[1].startswith("#") else 0
+            shapes.append((isa.register(parts[0]), isa.register(index) if index else None, displacement, size))
+    return shapes
+
+
+def boundedBody(place, isa, positions, count, boundary=None):
+    """Why the function at @p place does not stay within its arguments' range, or None where it is proven to: every
+    access it makes is an address argument (@p positions) plus at most an index and a constant, and every index
+    starts at 0, steps up by constants and is bounded by the count argument (@p count, in bytes) by a comparison the
+    path branched on, so that each access lies in [address, address + count). Nothing it loads, and no register
+    other than those arguments and indices, forms an address; it calls nothing, and leaves only by a return. That is
+    what memset() is trusted with: a bulk call of it is proven as the C library's (BULK_CALLS) are.
+
+    An index's value is known as its bound below the count, k in index <= count - k: 0 where it is set to 0, k + 1
+    where a comparison of it below the count, or unequal to it while k >= 0, branched, and k - c past a step of c. An
+    access at index + d of b bytes needs d >= 0 and d + b <= k. An index set to 0 once the count is known not to be 0
+    has k = 1. The argument registers stay theirs only while nothing writes them, and each instruction's state is the
+    join of its paths' (the lesser k), which forgets k past BODY_WIDENING joins that still lowered it."""
+    instructions = place.instructions
+    pointers = {isa.ARGUMENTS[position]: ("pointer", position) for position in positions}
+    entry = {**pointers, isa.ARGUMENTS[count]: ("count",)}
+    def join(first, second):
+        values = {}
+        for register in first.keys() & second.keys():
+            a, b = first[register], second[register]
+            if a == b:
+                values[register] = a
+            elif a[0] == b[0] == "index":
+                values[register] = ("index", None if a[1] is None or b[1] is None else min(a[1], b[1]), a[2] and b[2])
+        return values
+    def withNonzero(values):
+        return {register: ("index", 1 if value[1] is None else max(value[1], 1), True)
+                if value[0] == "index" and value[2] else value for register, value in values.items()}
+    def refined(state, relation, first, second):
+        """@p state where the value @p first is in @p relation to @p second (terms)."""
+        values, nonzero, flags = state
+        values = dict(values)
+        kinds = [values.get(term[1]) if term[0] == "register" else ("zero",) if term == ("constant", 0) else None
+                 for term in (first, second)]
+        if kinds[0] in (("count",), ("zero",)) and kinds[1] in (("count",), ("zero",)) and kinds[0] != kinds[1]:
+            if kinds[0] == ("zero",):
+                relation = EXCHANGED[relation]
+            if relation in ("ne", "gt"):
+                return withNonzero(values), True, flags
+        elif kinds[1] is not None and kinds[1][0] == "index" and kinds[0] == ("count",):
+            return refined(state, EXCHANGED[relation], second, first)
+        elif kinds[0] is not None and kinds[0][0] == "index" and kinds[1] == ("count",):
+            _, k, zero = kinds[0]
+            if relation == "lt" or (relation == "ne" and k is not None and k >= 0):
+                k = 1 if k is None else max(k, 1)
+            elif relation == "le":
+                k = 0 if k is None else max(k, 0)
+            values[first[1]] = ("index", k, zero)
+        return values, nonzero, flags
+    def transfer(instruction, state):
+        values, nonzero, flags = state
+        values = dict(values)
+        written = writtenRegisters(instruction, isa)
+        operation = isa.operation(instruction)
+        made = None
+        if isa.zeroes(instruction) or (operation is not None and operation[0] == "copy"
+                                       and operation[3] == [("constant", 0)]):
+            made = ("index", 1 if nonzero else 0, True)
+        elif operation is not None and operation[2] and operation[0] == "copy" and operation[3][0][0] == "register":
+            made = values.get(operation[3][0][1])
+        elif operation is not None and operation[2] and operation[0] == "combine" and len(operation[3]) == 2:
+            terms = sorted(operation[3], key=lambda term: term[0] != "register")
+            source = values.get(terms[0][1]) if terms[0][0] == "register" else None
+            step = terms[1][1] if terms[1][0] == "constant" else None
+            if source is not None and source[0] == "index" and step is not None and step > 0:
+                made = ("index", None if source[1] is None else source[1] - step, False)
+        elif isa is X86 and re.match(r"^incq?$", instruction.mnemonic) and isWideOperands(instruction, isa):
+            source = values.get(isa.register(instruction.operands[0]))
+            if source is not None and source[0] == "index":
+                made = ("index", None if source[1] is None else source[1] - 1, False)
+        for register in written:
+            values.pop(register, None)
+        if made is not None and len(written) == 1:
+            values[next(iter(written))] = made
+        effect = isa.flagsEffect(instruction)
+        if effect == "set":
+            terms = isa.flagTerms(instruction)
+            if terms is not None and terms[0] == "value":
+                terms = ("difference", terms[1], ("constant", 0))
+            flags = terms if terms is not None and terms[0] == "difference" and isWideOperands(instruction, isa) else None
+        elif effect != "keep" or (flags is not None and any(term[0] == "register" and term[1] in written
+                                                            for term in flags[1:])):
+            flags = None
+        return values, nonzero, flags
+    def freeze(state):
+        values, nonzero, flags = state
+        return frozenset(values.items()), nonzero, flags
+    states = {}
+    joins = {}
+    pending = [(place.address, (entry, False, None))]
+    while pending:
+        address, state = pending.pop()
+        if address not in instructions:
+            return f"{address:x}: a branch out of its code"
+        if address in states:
+            old = states[address]
+            values = join(old[0], state[0])
+            joins[address] = joins.get(address, 0) + 1
+            if joins[address] > BODY_WIDENING:
+                values = {register: ("index", None, value[2]) if value[0] == "index" and value != old[0].get(register)
+                          else value for register, value in values.items()}
+            state = (values, old[1] and state[1], old[2] if old[2] == state[2] else None)
+            if freeze(state) == freeze(old):
+                continue
+        states[address] = state
+        instruction = instructions[address]
+        flow = isa.control(instruction)
+        if isa.isCall(instruction) or instruction.relocations and flow[0] in ("jump", "branch"):
+            return f"{address:x}: {instruction.mnemonic} {', '.join(instruction.operands)}: a call"
+        if flow == ("stop",):
+            if not instruction.mnemonic.startswith("ret"):
+                return f"{address:x}: {instruction.mnemonic}: no return"
+            continue
+        after = transfer(instruction, state)
+        successors = []
+        if flow[0] in ("jump", "branch"):
+            successors.append((flow[1], after, "taken"))
+        if flow[0] != "jump":
+            ordered = sorted(instructions)
+            index = ordered.index(address)
+            following = ordered[index + 1] if index + 1 < len(ordered) else None
+            if following is None or (boundary is not None and boundary(place.origin, following)):
+                return f"{address:x}: falls through out of its code"
+            successors.append((following, after, "fallthrough"))
+        branch = branchRelation(instruction, isa) if flow[0] == "branch" else None
+        for target, successor, edge in successors:
+            if branch is not None:
+                relation = branch[-1] if edge == "taken" else NEGATED[branch[-1]]
+                if branch[0] == "zero":
+                    successor = refined(successor, relation, ("register", branch[1]), ("constant", 0))
+                elif successor[2] is not None:
+                    successor = refined(successor, relation, successor[2][1], successor[2][2])
+            pending.append((target, successor))
+    for address, (values, _, _) in sorted(states.items()):
+        instruction = instructions[address]
+        shapes = accessShapes(instruction, isa)
+        if shapes is None:
+            return f"{address:x}: {instruction.mnemonic} {', '.join(instruction.operands)}: an access not understood"
+        for base, index, displacement, size in shapes:
+            if base == isa.STACK_POINTER and index is None:
+                continue
+            pointer = values.get(base)
+            bound = values.get(index) if index is not None else None
+            if pointer is None or pointer[0] != "pointer" or bound is None or bound[0] != "index" or bound[1] is None \
+                    or displacement < 0 or displacement + size > bound[1]:
+                return (f"{address:x}: {instruction.mnemonic} {', '.join(instruction.operands)}: not an address "
+                        "argument and an index its count bounds")
+    return None
+
+
 def scrubbed(value, sites):
     """@p value once @p sites are defined again: a guest value of one of them is no longer the one they hold now, and
     items left after them no longer bound what they hold: they still bound the others."""
@@ -1929,7 +2197,8 @@ def meetStates(first, second):
 
 
 def traceAccesses(instructions, start, calleeCheck, isa=X86, entry=None, budget=None, locate=None,
-                  origin=(None, None), loadsBase=False, boundary=None, dispatched=None, clobbers=None):
+                  origin=(None, None), loadsBase=False, boundary=None, dispatched=None, clobbers=None,
+                  bulkProof=None):
     """The Verdict of the paths from @p start (along every branch, up to an indirect jump or a return): whether the
     mask's value forms the address of a memory access, or of a bulk call's every address and its count, or an
     isoline callee's proof does (@p calleeCheck, given its symbol, or the Place of a function the assembler names by
@@ -2070,8 +2339,13 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, entry=None, budget=
                     unresolved(f"{flow[1]:x}")
         calleeSymbol = calleeOf(instruction)
         if isCall or tailCall:
-            if symbol in BULK_CALLS:
-                positions, count = BULK_CALLS[symbol]
+            # The runtime's own bulk functions are proven as the C library's where their bodies are (boundedBody()).
+            unproven = (bulkProof(symbol) if bulkProof is not None else "its body is not read") if (
+                symbol in UNPROVEN_BULK_CALLS) else None
+            bulkRow = BULK_CALLS.get(symbol) or (UNPROVEN_BULK_CALLS[symbol] if symbol in UNPROVEN_BULK_CALLS
+                                                 and unproven is None else None)
+            if bulkRow is not None:
+                positions, count = bulkRow
                 required = [isa.ARGUMENTS[position] for position in (*positions, count)]
                 addresses = [valueOf(isa.ARGUMENTS[position]) for position in positions]
                 if bulkMasked(addresses, valueOf(required[-1])) or granuleMasked(addresses, valueOf(required[-1])):
@@ -2086,7 +2360,7 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, entry=None, budget=
                 positions, _ = UNPROVEN_BULK_CALLS[symbol]
                 addresses = [valueOf(isa.ARGUMENTS[position]) for position in positions]
                 if loadsBase is True or any(isMasked(value) or value in (BASE, BASED) for value in addresses):
-                    verdict.unmasked.append(f"{address:x}: {symbol}, a loop bounded by its count's branch alone")
+                    verdict.unmasked.append(f"{address:x}: {symbol}, not proven bounded by its count: {unproven}")
             elif (accessed := accessCall(symbol, isa)) is not None:
                 if isMasked(valueOf(accessed)):
                     verdict.fed = True
@@ -2375,7 +2649,7 @@ def placeVerdict(code, place, isa=X86, entry=None, seen=None, loadsBase=False):
                 else Verdict())
     verdict = traceAccesses(place.instructions, place.address, calleeCheck, isa, entry, locate=code.locate,
                             origin=place.origin, loadsBase=loadsBase, boundary=code.isEntry,
-                            clobbers=getattr(code, "clobbers", None))
+                            clobbers=getattr(code, "clobbers", None), bulkProof=getattr(code, "bulkProof", None))
     if seen.cuts == cuts:
         verdicts[key] = verdict
     return verdict
@@ -2555,7 +2829,7 @@ def loopEntry(code, loop, isa=X86):
     states = []
     traceAccesses(loop.instructions, loop.address, lambda *_: Verdict(), isa, {isa.ARGUMENTS[0]: STATE},
                   locate=code.locate, origin=loop.origin, boundary=code.isEntry, dispatched=states.append,
-                  clobbers=getattr(code, "clobbers", None))
+                  clobbers=getattr(code, "clobbers", None), bulkProof=getattr(code, "bulkProof", None))
     if not states:
         return None
     entry = states[0]
@@ -2584,6 +2858,7 @@ class ObjectCode:
         self.symbols = {}
         self.clobbered = {}
         self.code = {}
+        self.bulkProofs = {}
         self.places = {}
         self.functions = {}
         self.entries = {}
@@ -2598,6 +2873,7 @@ class ObjectCode:
         other = ObjectCode(self.run, self.objects, primary, self.isa)
         other.sections, other.symbols, other.code = self.sections, self.symbols, self.code
         other.places, other.verdicts, other.entries = self.places, self.verdicts, self.entries
+        other.bulkProofs = self.bulkProofs
         return other
 
     def sectionNames(self, path):
@@ -2645,6 +2921,11 @@ class ObjectCode:
                     if value in instructions:
                         return Place((path, section), instructions, value, symbol)
         return None
+
+    def bulkProof(self, symbol):
+        """Why the body of the bulk function @p symbol (UNPROVEN_BULK_CALLS) is not proven bounded by its count
+        (boundedBody()), or None where it is."""
+        return bulkProofOf(self, symbol)
 
     def clobbers(self, origin, symbol, seen=frozenset()):
         """The registers a call of @p symbol (or, an int, of the function at that address of @p origin's section: a
