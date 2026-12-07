@@ -96,9 +96,16 @@ BULK_CALLS = {"memset": ((0,), 2), "memmove": ((0, 1), 2), "memcpy": ((0, 1), 2)
 # it expects, WaiterTable::notify() finding the queue by the address. A call proves its row's mask where that
 # argument is tainted, and is an unmasked access where it is not. The position counts from the first argument
 # register, past a pointer to a result returned in memory where the ISA passes it there (Isa.RESULT_POINTER), as
-# the std::expected Store::atomicWait() returns is (the third field).
+# the std::expected Store::atomicWait() returns is (the third field). On AArch64 an inline atomic row's
+# read-modify-write is a call too: Clang's and GCC's outline atomics (-moutline-atomics, their default on Linux)
+# run it in the compiler runtime's __aarch64_<operation><size>_<order>(), which picks LSE or an exclusive pair at
+# run time; its address is the second argument (x1), past the operand, and a compare-exchange's the third (x2),
+# past the expected and the replacement value, or for a 16-byte one the fifth (x4), past both as register pairs.
+# The first row whose fragment the symbol holds answers, so cas16 comes before cas.
 ACCESS_CALLS = (("7runtime19executeAtomicAccessE", 2, False), ("5Store10atomicWaitE", 2, True),
-                ("11WaiterTable6notifyE", 1, False))
+                ("11WaiterTable6notifyE", 1, False), ("__aarch64_ldadd", 1, False), ("__aarch64_ldclr", 1, False),
+                ("__aarch64_ldset", 1, False), ("__aarch64_ldeor", 1, False), ("__aarch64_swp", 1, False),
+                ("__aarch64_cas16", 4, False), ("__aarch64_cas", 2, False))
 # The paths a trace follows from one entry, at most: (instruction, taint) states visited. GCC's indirect calls
 # need about 4 times the 6000 it was once, their path through Invocation::call() longer since the entry is
 # inlined.
