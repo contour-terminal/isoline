@@ -1146,6 +1146,43 @@ TEST_CASE("Differential.leavesOutWhatItCannotCompare")
     CHECK(runner.run(invalid, {}).has_value());
 }
 
+TEST_CASE("Differential.memoryDigestReadsLittleEndianWords")
+{
+    // memoryDigest() reads its words a block at a time: whatever the size (whole blocks, the words left and
+    // the bytes past the last word), it digests what a word-by-word reading of little-endian words does.
+    constexpr auto Basis = uint64_t { 0xcbf2'9ce4'8422'2325 };
+    constexpr auto Prime = uint64_t { 0x0000'0100'0000'01b3 };
+    auto const byteAt = [](std::size_t index) {
+        return static_cast<std::byte>(((index * 131U) + 7U) & 0xffU);
+    };
+    for (auto const size: { std::size_t { 0 },
+                            std::size_t { 5 },
+                            std::size_t { 8 },
+                            std::size_t { 4096 },
+                            std::size_t { 4096 + 8 + 3 },
+                            std::size_t { (3 * 4096) + 4088 + 7 } })
+    {
+        INFO("size " << size);
+        auto bytes = std::vector<std::byte>(size);
+        for (auto const index: std::views::iota(std::size_t { 0 }, size))
+            bytes[index] = byteAt(index);
+        auto expected = Basis;
+        auto const words = size / 8;
+        for (auto const index: std::views::iota(std::size_t { 0 }, words))
+        {
+            auto word = uint64_t { 0 };
+            for (auto const byte: std::views::iota(std::size_t { 0 }, std::size_t { 8 }))
+                word |= std::to_integer<uint64_t>(bytes[(index * 8) + byte]) << (8U * byte);
+            expected = (expected ^ word) * Prime;
+            expected ^= expected >> 29U;
+        }
+        for (auto const index: std::views::iota(words * 8, size))
+            expected = (expected ^ std::to_integer<uint64_t>(bytes[index])) * Prime;
+        expected = (expected ^ uint64_t { size }) * Prime;
+        CHECK(memoryDigest(bytes) == expected);
+    }
+}
+
 TEST_CASE("Differential.interruptAtKthPollAgrees", "[memory]")
 {
     // 64 MiB, the whole of FuzzLimits' memory, filled by one memory.fill: 1'024 granules, each polled first.
