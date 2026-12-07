@@ -1041,7 +1041,8 @@ if(ISOLINE_TESTING)
         "Views"
         "Wait"
         "WaiterTable"
-        "WindowsUnwind")
+        "WindowsUnwind"
+        "X86Atomics")
     # The cases of an area that run an entry each, side by side, as the compiler's hostile cases do: a row is
     # the area, the case's name past the area's dot, the entry's TIMEOUT in seconds, and, for a case that
     # splits its own work, how many parts it runs in. Each runs as isoline_test.<area>.<case>, a split one as

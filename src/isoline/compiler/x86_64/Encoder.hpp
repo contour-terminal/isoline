@@ -29,7 +29,7 @@ namespace isoline::compiler::x86_64
 {
 
 /// An instruction form of the encoding table: one enumerator per row of Encodings.def, in its order.
-enum class Mnemonic : uint8_t
+enum class Mnemonic : uint16_t
 {
 #define ISOLINE_ENCODING(mnemonic, form, prefix, rexW, opcode, modRm, immediate, roles, text) mnemonic,
 #include <isoline/compiler/x86_64/Encodings.def>
@@ -133,6 +133,8 @@ enum class Prefix : uint8_t
     HexF2,     ///< 0xF2: SSE's scalar-double prefix.
     HexF3,     ///< 0xF3: SSE's scalar-single prefix, and lzcnt's, tzcnt's and popcnt's.
     Hex3E,     ///< 0x3E: the DS override, which CET reads as notrack before an indirect jmp or call.
+    HexF0,     ///< 0xF0: lock, an atomic read-modify-write of its memory operand.
+    Hex66F0,   ///< 0x66 0xF0: the operand-size override and lock, a 16-bit atomic read-modify-write.
     VexF20F3A, ///< A three-byte VEX of the implied F2 and the 0F 3A opcode map (BMI2's rorx).
     Vex0F38,   ///< A three-byte VEX of no implied prefix and the 0F 38 opcode map (BMI1's andn).
 };
@@ -144,17 +146,21 @@ inline constexpr auto LastPrefix = Prefix::Vex0F38;
 enum class PrefixKind : uint8_t
 {
     None,   ///< Nothing.
-    Legacy, ///< One legacy byte before REX.
+    Legacy, ///< One or two legacy bytes before REX.
     Vex,    ///< A three-byte VEX (C4) in place of REX and the escape bytes; L = 0, vvvv a VexRegister field's
             ///< register or unused (1111).
 };
 
+/// The most bytes a Legacy prefix has: 66 F0, a 16-bit lock's.
+inline constexpr auto MaximumLegacyBytes = std::size_t { 2 };
+
 /// One Prefix: its bytes, or its VEX fields.
 struct PrefixRow
 {
-    Prefix prefix;      ///< The prefix; equal to the row's index.
-    PrefixKind kind;    ///< What it is made of.
-    uint8_t legacy = 0; ///< A Legacy one's byte.
+    Prefix prefix;                                     ///< The prefix; equal to the row's index.
+    PrefixKind kind;                                   ///< What it is made of.
+    std::array<uint8_t, MaximumLegacyBytes> legacy {}; ///< A Legacy one's bytes, the first legacyBytes.
+    uint8_t legacyBytes = 0;                           ///< How many bytes a Legacy one has.
     uint8_t vexPp = 0;  ///< A Vex one's implied legacy prefix (pp: 0 none, 1 66, 2 F3, 3 F2).
     uint8_t vexMap = 0; ///< A Vex one's opcode map (m-mmmm: 1 0F, 2 0F 38, 3 0F 3A).
 };
@@ -162,10 +168,12 @@ struct PrefixRow
 /// Every Prefix, in enumerator order.
 inline constexpr auto PrefixTable = std::to_array<PrefixRow>({
     { .prefix = Prefix::None, .kind = PrefixKind::None },
-    { .prefix = Prefix::Hex66, .kind = PrefixKind::Legacy, .legacy = 0x66 },
-    { .prefix = Prefix::HexF2, .kind = PrefixKind::Legacy, .legacy = 0xf2 },
-    { .prefix = Prefix::HexF3, .kind = PrefixKind::Legacy, .legacy = 0xf3 },
-    { .prefix = Prefix::Hex3E, .kind = PrefixKind::Legacy, .legacy = 0x3e },
+    { .prefix = Prefix::Hex66, .kind = PrefixKind::Legacy, .legacy = { 0x66 }, .legacyBytes = 1 },
+    { .prefix = Prefix::HexF2, .kind = PrefixKind::Legacy, .legacy = { 0xf2 }, .legacyBytes = 1 },
+    { .prefix = Prefix::HexF3, .kind = PrefixKind::Legacy, .legacy = { 0xf3 }, .legacyBytes = 1 },
+    { .prefix = Prefix::Hex3E, .kind = PrefixKind::Legacy, .legacy = { 0x3e }, .legacyBytes = 1 },
+    { .prefix = Prefix::HexF0, .kind = PrefixKind::Legacy, .legacy = { 0xf0 }, .legacyBytes = 1 },
+    { .prefix = Prefix::Hex66F0, .kind = PrefixKind::Legacy, .legacy = { 0x66, 0xf0 }, .legacyBytes = 2 },
     { .prefix = Prefix::VexF20F3A, .kind = PrefixKind::Vex, .vexPp = 3, .vexMap = 3 },
     { .prefix = Prefix::Vex0F38, .kind = PrefixKind::Vex, .vexPp = 0, .vexMap = 2 },
 });
