@@ -59,8 +59,10 @@ trusted: a call of one is proven as memset's only where the lint proves its body
 address, no call), and a call the mask or the base reaches is a finding otherwise.
 
 The stack is followed through calls: a stack address handed to a callee ("frameAt") lets it read the caller's
-slots as fields ("pointee": runStep()'s copy of the State), and what the callee may write of the stack is known by
-its row (CALL_RESULTS, WRITTEN_PARAMETERS): its result's bytes, a reference parameter's, a closure's captures. Any
+slots as fields ("pointee": runStep()'s copy of the State), the caller's slots past its stack pointer are the
+callee's stack arguments (STACK_ARGUMENTS: copySegment()'s target span), and what the callee may write of the
+stack is known by its row (CALL_RESULTS, WRITTEN_PARAMETERS): its result's bytes, a reference parameter's, a
+closure's captures. Any
 other stack address it is given, reaches through a slot it may write, or that the path stored where no slot is
 (ESCAPED), may be written past; every slot there is lost. A store into the stack loses every slot whose bytes it
 overlaps (SLOT_BYTES, Isa.storeBytes()). Slots are named by their offset from the stack pointer on both ISAs, an
@@ -354,6 +356,8 @@ class X86:
     RESULT_ADDRESS = "rdi"
     # Arguments a result returned in memory takes before the first: its pointer is the first argument (rdi).
     RESULT_POINTER = 1
+    # The bytes a call pushes below its callee's stack arguments: the return address.
+    RETURN_ADDRESS_BYTES = 8
     # Where a branch's PC-relative relocation goes, from its addend: the rel32 field is the instruction's last 4
     # bytes, and the processor adds it to the next instruction's address (S + A - P + 4).
     BRANCH_ADDEND = 4
@@ -741,9 +745,11 @@ class X86:
         (@p valueOf). A source is a key, ("pair", slot, slot) for the two words a vector register is loaded with, or
         ("half", register, n) for the nth of a vector register's two words (("slots", first, second)). On x86-64,
         whose spills and reloads of one word are copies of k(%rsp), only the 16-byte vector moves, from or to
-        k(%rsp) or a register holding a stack address."""
+        k(%rsp) or a register holding a stack address, and a word's move through such a register (a callee's load
+        of its stack argument through lea 0x50(%rsp))."""
         operands = instruction.operands
-        if not cls.VECTOR_MOVES.match(instruction.mnemonic) or len(operands) != 2:
+        if not (cls.VECTOR_MOVES.match(instruction.mnemonic) or re.match(r"^movq?$", instruction.mnemonic)) or (
+                len(operands) != 2):
             return {}
         def offsetOf(operand):
             if (address := cls.ADDRESS.match(operand)) is None or address.group(3) or not address.group(2):
@@ -752,6 +758,18 @@ class X86:
             holder = ("frameAt", 0) if base == cls.STACK_POINTER else valueOf(base)
             return holder[1] + signedOf(address.group(1) or "0") if holder[0] == "frameAt" else None
         source, destination = operands
+        if re.match(r"^movq?$", instruction.mnemonic):
+            # A word moved through a register holding a stack address (k(%rsp) itself is the row's copy).
+            def through(operand):
+                address = cls.ADDRESS.match(operand)
+                return None if address is None or cls.register(address.group(2) or "") in (
+                    None, cls.STACK_POINTER) else offsetOf(operand)
+            wide = {operand[1:] for operand in operands if cls.ALIASES.get(operand[1:]) == operand[1:]}
+            if destination[1:] in wide and (offset := through(source)) is not None:
+                return {destination[1:]: slotKey(offset)}
+            if source[1:] in wide and (offset := through(destination)) is not None:
+                return {slotKey(offset): source[1:]}
+            return {}
         if re.match(r"^%xmm\d+$", destination) and (offset := offsetOf(source)) is not None:
             return {destination[1:]: ("pair", slotKey(offset), slotKey(offset + 8))}
         if re.match(r"^%xmm\d+$", source) and (offset := offsetOf(destination)) is not None:
@@ -798,6 +816,8 @@ class AArch64:
     RESULT_ADDRESS = "x8"
     # Arguments a result returned in memory takes before the first: none, its pointer is x8.
     RESULT_POINTER = 0
+    # bl leaves the return address in x30: the callee's stack arguments are where the caller's stack pointer is.
+    RETURN_ADDRESS_BYTES = 0
     # A branch's relocation (JUMP26, CONDBR19, CALL26) is relative to the branch itself: its addend is the target.
     BRANCH_ADDEND = 0
     CLOBBERED = {f"x{number}" for number in range(19)}
@@ -1572,6 +1592,9 @@ def pointeeOf(offset, values):
     return ("pointee", frozenset(fields))
 
 
+# How far past the stack pointer a caller's slots are its callee's stack arguments (traceAccesses()): a span the
+# rows' callees pass in memory (copySegment()'s target span, trap code and poll) fit in.
+STACK_ARGUMENTS = 0x40
 # How far past a stack address handed to a callee its caller's slots are the callee's fields: a State's span.
 POINTEE_SPAN = 0x40
 
@@ -2395,10 +2418,17 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, entry=None, budget=
         relocation = instruction.relocations[0] if instruction.relocations else None
         symbol, addend = relocationTarget(relocation) if relocation else (None, 0)
         def callee(what):
-            # The callee runs under the caller's rule, from what the caller's argument registers hold.
+            # The callee runs under the caller's rule, from what the caller's argument registers hold, and its
+            # stack arguments (STACK_ARGUMENTS), past the return address a call pushes (a tail call's is the
+            # caller's own). A stack address among them is not followed: the callee's stack pointer is not the
+            # caller's.
             arguments = {register: valueOf(register) for register in isa.ARGUMENTS}
             arguments = {register: pointeeOf(value[1], values) if value is not None and value[0] == "frameAt" else value
                          for register, value in arguments.items()}
+            pushed = isa.RETURN_ADDRESS_BYTES if isCall else 0
+            arguments |= {slotKey(offset + pushed): value for key, value in values.items()
+                          if (offset := slotOffsetOf(key)) is not None and 0 <= offset < STACK_ARGUMENTS
+                          and value not in (None, UNKNOWN) and not isFrame(value)}
             verdict.merge(calleeCheck(what, calleeArguments(arguments), loadsBase))
         def unresolved(what):
             verdict.unfollowed.append(f"{address:x}: {instruction.mnemonic} to {what}")

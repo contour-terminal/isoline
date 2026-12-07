@@ -697,6 +697,29 @@ class SpectreSelectTest(unittest.TestCase):
         self.assertIn("I32Load: an access through the memory's base no sign select masks, at 0: mov %esi, (%rdi)",
                       problems)
 
+    def test_a_callees_stack_arguments_are_its_callers_slots(self):
+        # copySegment() takes its target span on the stack: the caller stores the masked address (rdi) to (%rsp) and
+        # calls; past the return address and its own push, the callee finds it at 0x10(%rsp), or through a register
+        # holding that stack address, and accesses through it.
+        callee = ".text._ZN7isoline7runtime11copySegmentEv"
+        caller = ("  08:\tmov    (%rsi),%r10\n  0a:\tmov    %r8,%rdi\n"
+                  "  0c:\tsub    %r10,%rdi\n  10:\tsar    $0x3f,%rdi\n  14:\tnot    %rdi\n  17:\tand    %r10,%rdi\n"
+                  "  1a:\tmov    %rdi,(%rsp)\n  1d:\tmov    $0x0,%edi\n"
+                  "  1e:\tcall   22 <x>\n\t\t\t1f: R_X86_64_PLT32\t_ZN7isoline7runtime11copySegmentEv-0x4\n"
+                  "  22:\tjmp    *%rax\n")
+        def problems(body, call=caller):
+            sections = {check.handlerSection(1): call, callee: "   0:\tpush   %rbx\n" + body + "  20:\tret\n"}
+            return check.findings(lambda section: sections.get(section, ""), [(1, "I32Load", False)])
+        self.assertEqual(problems("   1:\tmov    0x10(%rsp),%rax\n   6:\tmov    (%rcx,%rax,1),%eax\n"), [])
+        self.assertEqual(problems("   1:\tlea    0x10(%rsp),%rdx\n   5:\tmov    (%rdx),%rax\n"
+                                  "   8:\tmov    (%rcx,%rax,1),%eax\n"), [])
+        # A tail call pushes no return address: the argument is one word nearer.
+        self.assertEqual(problems("   1:\tmov    0x8(%rsp),%rax\n   6:\tmov    (%rcx,%rax,1),%eax\n",
+                                  caller.replace("call   22 <x>", "jmp    22 <x>")), [])
+        # The word below it, the return address, is no mask.
+        self.assertIn("I32Load: an access through the memory's base no sign select masks, at 6: mov (%rcx,%rax,1), %eax",
+                      problems("   1:\tmov    0x8(%rsp),%rax\n   6:\tmov    (%rcx,%rax,1),%eax\n"))
+
     def test_a_callee_of_a_shared_row_is_traced_under_its_rule(self):
         # The shared row's handler masks its own access, then hands the loaded base (x9) and the guest's offset (x10) to
         # a helper: the helper's access, unmasked, is the row's, as it would be inline.
