@@ -12,9 +12,11 @@
 #include <span>
 
 #include <isoline/binary/Types.hpp>
+#include <isoline/runtime/AtomicAccess.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/MemoryView.hpp>
 #include <isoline/runtime/WaiterTable.hpp>
 
 namespace isoline::runtime
@@ -151,13 +153,22 @@ class SharedLinearMemory
 
     /// Its size in bytes now: a seq_cst load of length(), as memory.size reads it.
     /// @return The bytes, a whole number of pages.
-    [[nodiscard]] uint64_t sizeBytes() const noexcept { return _length.load(std::memory_order_seq_cst); }
+    [[nodiscard]] uint64_t sizeBytes() const noexcept { return loadLength<std::memory_order_seq_cst>(); }
 
-    /// Its length in bytes, the one atomic every agent reads its bound from: the interpreters with a relaxed
-    /// load at every access (D4), compiled code through its view. Written only by grow(), after the bytes
-    /// are committed.
-    /// @return The length.
-    [[nodiscard]] std::atomic<uint64_t> const& length() const noexcept { return _length; }
+    /// Its size in bytes now, a relaxed load of its length: how the interpreters read their bound at every
+    /// access (D4).
+    /// @return The bytes, a whole number of pages.
+    [[nodiscard]] uint64_t relaxedSizeBytes() const noexcept
+    {
+        return loadLength<std::memory_order_relaxed>();
+    }
+
+    /// Its view, as compiled code reads it (MemoryInstance::view()): its base, and its length, the one atomic
+    /// every agent reads its bound from, at a stable address for its whole life. Every store that shares it
+    /// points its instance context's memory slot here (D4). Written only by grow(), atomically, after the
+    /// bytes are committed; C++ reads the length only through sizeBytes() and relaxedSizeBytes().
+    /// @return The view.
+    [[nodiscard]] MemoryView const& view() const noexcept { return _view; }
 
     /// The most pages it may reach: its declared maximum, clamped at creation (maximumClamp()); immutable.
     /// @return The pages.
@@ -207,15 +218,24 @@ class SharedLinearMemory
     [[nodiscard]] WaiterTable& waiters() const noexcept { return _waiters; }
 
   private:
+    /// The length, loaded with @p Order: an atomic access of the view's `bytes`.
+    template <std::memory_order Order>
+    [[nodiscard]] uint64_t loadLength() const noexcept
+    {
+        return AtomicCell::load<Order, uint64_t>(reinterpret_cast<std::byte const*>(&_view.bytes));
+    }
+
     binary::MemoryType _type;
     SharedBoundsStrategy _strategy;
     SharedMemoryOptions _options;
     uint64_t _effectiveMaximumPages;
     MaximumClamp _clamp;
     std::unique_ptr<ISharedMemoryReservation> _reservation;
-    std::byte* _base;              ///< _reservation's base, kept so that base() is a plain load.
-    std::mutex _growth;            ///< Serializes grow(): the commit and the length's publication.
-    std::atomic<uint64_t> _length; ///< The bytes committed and published (length()).
+    std::byte* _base;   ///< _reservation's base, kept so that base() is a plain load.
+    std::mutex _growth; ///< Serializes grow(): the commit and the length's publication.
+    /// The base, and the bytes committed and published (view()): the length is written by grow() and read by
+    /// every agent, only ever atomically, through AtomicCell.
+    MemoryView _view;
     /// Its wait queues over _base: mutable, as they are synchronized state of their own, like a lock.
     mutable WaiterTable _waiters;
 };

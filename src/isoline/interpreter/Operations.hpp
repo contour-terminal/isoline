@@ -949,26 +949,17 @@ template <OperationId Id>
 /// through the relaxed primitives only (D5).
 [[nodiscard]] inline std::span<std::byte> sharedBytesNowOf(runtime::SharedLinearMemory& shared) noexcept
 {
-    return { shared.base(), static_cast<std::size_t>(shared.length().load(std::memory_order_relaxed)) };
-}
-
-/// The bytes of @p memory as they are now: an unshared memory's span (MemoryInstance::unsharedBytes()), a
-/// shared one's sharedBytesNowOf().
-[[nodiscard]] inline std::span<std::byte> bytesNowOf(runtime::MemoryInstance& memory) noexcept
-{
-    if (auto const& shared = memory.shared())
-        return sharedBytesNowOf(*shared);
-    return memory.unsharedBytes();
+    return { shared.base(), static_cast<std::size_t>(shared.relaxedSizeBytes()) };
 }
 
 /// A plain load or store of a shared memory (LoadShared, StoreShared): its memory 0 twin's access, through
-/// the relaxed primitives, to the memory's bytes up to its length now (bytesNowOf()).
+/// the relaxed primitives, to the memory's bytes up to its length now (runtime::bytesNowOf()).
 template <OperationId Id>
 [[nodiscard]] ISOLINE_INTERPRETER_BODY Flow sharedMemoryOperation(State& state) noexcept
 {
     auto const named = indexedAccessOf(immediateOperand<Id, 1>(state.pc));
     auto const bytes =
-        bytesNowOf(state.context->store.memory(state.context->instance->memories[named.memory]));
+        runtime::bytesNowOf(state.context->store.memory(state.context->instance->memories[named.memory]));
     auto const access = detail::SharedAccessFunctions[std::to_underlying(named.access)];
     if (auto const flow =
             access(state, bytes.data(), bytes.size(), immediateOperand<Id, 0>(state.pc), named.lane);
@@ -1058,8 +1049,8 @@ template <OperationId Id, typename Poll>
         if (from.shared() || to.shared())
         {
             // Either side shared: both through the relaxed copy (D5).
-            auto const fromBytes = bytesNowOf(from);
-            auto const toBytes = bytesNowOf(to);
+            auto const fromBytes = runtime::bytesNowOf(from);
+            auto const toBytes = runtime::bytesNowOf(to);
             done = runtime::copySharedBytes(fromBytes.data(),
                                             fromBytes.size(),
                                             fromAt,
@@ -1546,22 +1537,6 @@ template <OperationId Id>
     }
 }
 
-/// The effective address @p effective of an atomic access, wait or notify of @p width bytes that
-/// runtime::checkAtomicAddress() let through into @p memory, masked by accessMask() as a plain access's
-/// offset is (Spectre, docs/interpreter.md; D9): the check runs out of line, so the mask is computed from the
-/// length, not from its outcome, and code ahead of a mispredicted check reaches the memory's first bytes, not
-/// past them.
-/// @param effective The checked effective address.
-/// @param memory The memory accessed, its length as the check read it.
-/// @param width The bytes accessed.
-/// @return The address the access runs at: @p effective wherever the check passed.
-[[nodiscard]] inline uint64_t maskedAtomicAddress(uint64_t effective,
-                                                  runtime::AtomicMemory const& memory,
-                                                  uint64_t width) noexcept
-{
-    return effective & accessMask(effective, memory.length, width);
-}
-
 /// An atomic load, store or read-modify-write (AtomicAccess): its checks in runtime::AtomicTrapOrderTable's
 /// order against the length read now, after an observed body's AtomicPoll before it (D4), then the access
 /// (runtime::executeAtomicAccess()), as the reference runs it.
@@ -1584,7 +1559,7 @@ template <OperationId Id>
     if (!effective) [[unlikely]]
         return leaveTrapped(*state.context, state.stepsLeft, effective.error());
     auto const result = runtime::executeAtomicAccess(
-        row, view, maskedAtomicAddress(*effective, view, row.widthBytes), operands);
+        row, view, runtime::maskedAtomicAddress(*effective, view, row.widthBytes), operands);
     if (operation.valueResults != 0)
         fp[base] = result;
     return next<Id>(state);
@@ -1615,7 +1590,7 @@ template <OperationId Id>
                   "memory.atomic.wait checks sharing, so that it never waits on an unshared memory");
     auto const outcome = state.context->store.atomicWait(
         *memory.shared(),
-        maskedAtomicAddress(*effective, view, width),
+        runtime::maskedAtomicAddress(*effective, view, width),
         runtime::ExpectedValue { .value = fp[base + 1], .widthBytes = static_cast<uint8_t>(width) },
         static_cast<int64_t>(fp[base + 2]));
     if (!outcome) [[unlikely]]
@@ -1644,7 +1619,7 @@ template <OperationId Id>
         return leaveTrapped(*state.context, state.stepsLeft, effective.error());
     fp[base] = view.sharing == binary::Sharing::Shared
                    ? memory.shared()->waiters().notify(
-                         maskedAtomicAddress(*effective, view, secondIndexOf(named)), count)
+                         runtime::maskedAtomicAddress(*effective, view, secondIndexOf(named)), count)
                    : 0U;
     return next<Id>(state);
 }

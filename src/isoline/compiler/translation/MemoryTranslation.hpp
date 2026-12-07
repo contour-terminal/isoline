@@ -5,6 +5,7 @@
 // store what it moves, and per instruction that runs as a runtime stub which stub it calls with what.
 // Translator.cpp interprets these rows; the guards they translate to are intermediate/Guards.hpp's.
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -143,6 +144,16 @@ enum class StubContext : uint8_t
     Countdown,
 };
 
+/// Which of a stub instruction's index immediates name memories: one of them shared makes it call its row's
+/// shared stub, which reaches the bytes in relaxed steps (D5), decided statically per memory.
+enum class StubMemories : uint8_t
+{
+    None,   ///< None, or none whose sharing changes the stub.
+    First,  ///< Its first: memory.fill's memory.
+    Second, ///< Its second: memory.init's memory.
+    Both,   ///< Both: memory.copy's destination and source.
+};
+
 /// One instruction that runs as a runtime stub.
 struct StubCallRow
 {
@@ -153,6 +164,9 @@ struct StubCallRow
     StubResult result;     ///< What it pushes.
     StubTables tables;     ///< Which of its instructions call the stub.
     StubContext context = StubContext::Reloaded; ///< The context values it may change.
+    StubMemories memories = StubMemories::None;  ///< Which indices name the memories whose sharing it reads.
+    /// The stub it calls on a shared memory; none exactly when memories is None.
+    std::optional<RuntimeStub> sharedStub = std::nullopt;
 };
 
 /// Every instruction that runs as a runtime stub, in Opcode order. The bulk operations, the grows and
@@ -181,7 +195,10 @@ inline constexpr auto StubCallTable = std::to_array<StubCallRow>({
       StubIndices::Both,
       3,
       StubResult::None,
-      StubTables::Every },
+      StubTables::Every,
+      StubContext::Reloaded,
+      StubMemories::Second,
+      RuntimeStub::SharedMemoryInit },
     { detail::DataDrop, RuntimeStub::DataDrop, StubIndices::First, 0, StubResult::None, StubTables::Every },
     { detail::MemoryCopy,
       RuntimeStub::MemoryCopy,
@@ -189,14 +206,18 @@ inline constexpr auto StubCallTable = std::to_array<StubCallRow>({
       3,
       StubResult::None,
       StubTables::Every,
-      StubContext::Countdown },
+      StubContext::Countdown,
+      StubMemories::Both,
+      RuntimeStub::SharedMemoryCopy },
     { detail::MemoryFill,
       RuntimeStub::MemoryFill,
       StubIndices::First,
       3,
       StubResult::None,
       StubTables::Every,
-      StubContext::Countdown },
+      StubContext::Countdown,
+      StubMemories::First,
+      RuntimeStub::SharedMemoryFill },
     { detail::TableInit, RuntimeStub::TableInit, StubIndices::Both, 3, StubResult::None, StubTables::Every },
     { detail::ElemDrop,
       RuntimeStub::ElementDrop,
@@ -223,6 +244,13 @@ static_assert(
         return true;
     }(),
     "StubCallTable must hold one row per opcode, in Opcode order");
+
+static_assert(
+    std::ranges::all_of(StubCallTable,
+                        [](StubCallRow const& row) {
+                            return row.sharedStub.has_value() == (row.memories != StubMemories::None);
+                        }),
+    "a StubCallTable row has a shared stub exactly when it names the memories it reads the sharing of");
 
 /// The most WebAssembly operands a stub takes (StubCallRow::operands).
 inline constexpr auto MaxStubOperands = std::size_t { 3 };

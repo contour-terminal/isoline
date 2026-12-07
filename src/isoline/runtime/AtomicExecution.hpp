@@ -10,6 +10,7 @@
 #include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/runtime/AtomicTrapOrder.hpp>
+#include <isoline/runtime/Segment.hpp>
 #include <isoline/runtime/Trap.hpp>
 
 // The threads instructions and the accesses to a shared memory's bytes every engine executes, the spec's
@@ -38,6 +39,29 @@ class MemoryInstance;
 /// @param memory The memory the instruction accesses.
 /// @return Its bytes now.
 [[nodiscard]] AtomicMemory atomicMemoryOf(MemoryInstance& memory) noexcept;
+
+/// The bytes of @p memory as a relaxed bulk operation sees them now (D5): an unshared memory's span, a
+/// shared one's base up to its length, read relaxed and afresh at every call. What memory.fill, copy and
+/// init reach through the relaxed primitives, in every executor.
+/// @param memory The memory the operation reaches.
+/// @return Its bytes now.
+[[nodiscard]] std::span<std::byte> bytesNowOf(MemoryInstance& memory) noexcept;
+
+/// The effective address @p effective of an atomic access, wait or notify of @p width bytes that
+/// checkAtomicAddress() let through into @p memory, masked as a plain access's offset is (Spectre, D9):
+/// the check runs out of line, so the mask is computed from the length, not from its outcome, and code
+/// ahead of a mispredicted check reaches the memory's first bytes, not past them. Every executor's wait,
+/// notify and atomic access runs at this address.
+/// @param effective The checked effective address.
+/// @param memory The memory accessed, its length as the check read it.
+/// @param width The bytes accessed.
+/// @return The address the access runs at: @p effective wherever the check passed.
+[[nodiscard]] constexpr uint64_t maskedAtomicAddress(uint64_t effective,
+                                                     AtomicMemory const& memory,
+                                                     uint64_t width) noexcept
+{
+    return effective & rangeMask<uint64_t>(effective, width, memory.length);
+}
 
 /// The effective address of a threads instruction of @p width bytes at @p address + @p offset in @p memory,
 /// checked in @p use's AtomicTrapOrderTable order: alignment on the effective address (base plus offset, as

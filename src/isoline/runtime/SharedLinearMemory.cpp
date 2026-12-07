@@ -121,7 +121,7 @@ SharedLinearMemory::SharedLinearMemory(Key /*key*/,
     _clamp { clamp },
     _reservation { std::move(reservation) },
     _base { _reservation->base() },
-    _length { initialBytes },
+    _view { .base = _base, .bytes = initialBytes },
     _waiters { _base }
 {
 }
@@ -131,7 +131,7 @@ std::expected<uint64_t, Refusal> SharedLinearMemory::grow(uint64_t deltaPages) n
     auto const pageBytes = binary::pageSize(_type);
     auto const lock = std::scoped_lock { _growth };
     // Only grow() writes the length, under this lock, so a relaxed load reads the latest.
-    auto const oldPages = _length.load(std::memory_order_relaxed) / pageBytes;
+    auto const oldPages = relaxedSizeBytes() / pageBytes;
     if (deltaPages == 0)
         return oldPages;
     if (deltaPages > typeReachPages(_type) - oldPages)
@@ -141,7 +141,8 @@ std::expected<uint64_t, Refusal> SharedLinearMemory::grow(uint64_t deltaPages) n
     auto const newBytes = (oldPages + deltaPages) * pageBytes;
     // Committed first, published after: an agent that reads the new length finds its bytes readable.
     return _reservation->commit(newBytes).transform([&] {
-        _length.store(newBytes, std::memory_order_seq_cst);
+        AtomicCell::store<std::memory_order_seq_cst, uint64_t>(reinterpret_cast<std::byte*>(&_view.bytes),
+                                                               newBytes);
         return oldPages;
     });
 }

@@ -27,6 +27,18 @@ namespace isoline::compiler
 [[nodiscard]] std::expected<void, CompileError> checkOpcode(binary::Opcode opcode,
                                                             uint32_t function) noexcept;
 
+/// Whether translation lowers @p opcode: whether every feature it needs to decode is in @p lowered.
+/// checkOpcode() is this with compiledFeatures(); a translation test of a feature no target selects yet
+/// passes a wider set.
+/// @param opcode The instruction.
+/// @param function The code index of the function it is in, for the error.
+/// @param lowered The features whose instructions translation lowers.
+/// @return Nothing; or UnsupportedFeature naming the first feature it needs outside @p lowered, in Feature
+///         order.
+[[nodiscard]] std::expected<void, CompileError> checkOpcodeWithin(binary::Opcode opcode,
+                                                                  uint32_t function,
+                                                                  FeatureSet lowered) noexcept;
+
 /// Whether the compiler compiles values of @p type: a v128 needs Simd; a reference to a concrete type
 /// needs typed function references (a Ref travels as one word, exact only while the heap's type
 /// index is always 0); a reference into the exception hierarchy needs exception handling.
