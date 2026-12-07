@@ -256,6 +256,8 @@ TEST_CASE("ScriptRunner.waitJoinsWithDeadline", "[threading]")
 {
     // A thread that never ends fails its Wait at the deadline: it is interrupted, so its loop traps, and it
     // is joined; the run never hangs. A thread that ends passes its Wait, and so does a second Wait of it.
+    // The deadline is a second, so that $Ends, which must end inside it, does so on a loaded machine too.
+    constexpr auto WaitDeadline = std::chrono::milliseconds { 1'000 };
     auto const started = std::chrono::steady_clock::now();
     auto observer = NoAgentObserver {};
     auto const ran = run("(thread $Ends (module (func (export \"f\"))) (invoke \"f\"))\n"
@@ -266,20 +268,21 @@ TEST_CASE("ScriptRunner.waitJoinsWithDeadline", "[threading]")
                          "(wait $Ends)\n"
                          "(wait $Spins)\n",
                          observer,
-                         std::chrono::milliseconds { 200 });
+                         WaitDeadline);
     auto const elapsed = std::chrono::steady_clock::now() - started;
     INFO(ran.output);
     constexpr auto P = Verdict::Passed;
     constexpr auto F = Verdict::Failed;
     CHECK(ran.verdicts == std::vector { P, P, P, P, P, F, P, P, F });
     CHECK(ran.output.contains("script.wast:4: unexpected failure: "));
-    CHECK(ran.output.contains("script.wast:7: the thread did not end within 200 ms, and was interrupted"));
-    CHECK(elapsed >= std::chrono::milliseconds { 200 });
+    CHECK(ran.output.contains("script.wast:7: the thread did not end within 1000 ms, and was interrupted"));
+    CHECK(elapsed >= WaitDeadline);
     CHECK(elapsed < std::chrono::seconds { 20 });
 
     // Threads never waited for are joined when their parent's commands end, by one deadline for all of them:
-    // both spins trap one deadline after the commands end, not one each.
-    constexpr auto Deadline = std::chrono::milliseconds { 300 };
+    // both spins trap one deadline after the commands end, not one each. One deadline each would take two,
+    // so the bound below leaves a whole deadline of slack for a loaded machine.
+    constexpr auto Deadline = std::chrono::milliseconds { 1'000 };
     auto const unwaitedStarted = std::chrono::steady_clock::now();
     auto const unwaited = run("(thread $Spins\n"
                               "  (module (func (export \"spin\") (loop (br 0))))\n"
@@ -293,10 +296,10 @@ TEST_CASE("ScriptRunner.waitJoinsWithDeadline", "[threading]")
     INFO(unwaited.output);
     CHECK(unwaited.verdicts == std::vector { F, P, F, F, P, F });
     CHECK(unwaited.output.contains(
-        "script.wast:1: the thread did not end within 300 ms, and was interrupted (never "
+        "script.wast:1: the thread did not end within 1000 ms, and was interrupted (never "
         "waited for, joined at the end of its parent's commands)"));
-    CHECK(
-        unwaited.output.contains("script.wast:4: the thread did not end within 300 ms, and was interrupted"));
+    CHECK(unwaited.output.contains(
+        "script.wast:4: the thread did not end within 1000 ms, and was interrupted"));
     CHECK(unwaitedElapsed >= Deadline);
     CHECK(unwaitedElapsed < 2 * Deadline);
 }
@@ -304,10 +307,13 @@ TEST_CASE("ScriptRunner.waitJoinsWithDeadline", "[threading]")
 TEST_CASE("ScriptRunner.unwaitedThreadsShareOneDeadline", "[threading]")
 {
     // The threads joined at the end of their parent's commands share one deadline: the spin is interrupted
-    // one deadline after the commands end, though the thread joined before it took most of that deadline to
-    // end.
-    constexpr auto Deadline = std::chrono::milliseconds { 400 };
-    auto observer = SlowObserver { 0, std::chrono::milliseconds { 300 } };
+    // one deadline after the commands end, though the thread joined before it took half that deadline to
+    // end. Half, because that splits the deadline into two equal margins against a loaded machine: $Slow must
+    // end inside it (a second to spare), and the run must end before $Slow's delay plus a deadline of its
+    // own, which is when it would end were the deadline counted per thread (a second of slack).
+    constexpr auto Deadline = std::chrono::milliseconds { 2'000 };
+    constexpr auto SlowDelay = Deadline / 2;
+    auto observer = SlowObserver { 0, SlowDelay };
     auto const started = std::chrono::steady_clock::now();
     auto const ran = run("(thread $Slow (module))\n"
                          "(thread $Spins\n"
@@ -320,9 +326,9 @@ TEST_CASE("ScriptRunner.unwaitedThreadsShareOneDeadline", "[threading]")
     constexpr auto P = Verdict::Passed;
     constexpr auto F = Verdict::Failed;
     CHECK(ran.verdicts == std::vector { P, P, F, P, F });
-    CHECK(ran.output.contains("script.wast:2: the thread did not end within 400 ms, and was interrupted"));
+    CHECK(ran.output.contains("script.wast:2: the thread did not end within 2000 ms, and was interrupted"));
     CHECK(elapsed >= Deadline);
-    CHECK(elapsed < Deadline * 3 / 2);
+    CHECK(elapsed < Deadline + SlowDelay);
 }
 
 TEST_CASE("ScriptRunner.nestedThreadsAreInterruptedWithTheirParent", "[threading]")
@@ -556,8 +562,9 @@ TEST_CASE("ScriptRunner.interleavedWaitNobodyNotifiesFailsAtTheDeadline", "[thre
 {
     // A thread waiting where nobody notifies is no deadlock of its batch, as the script's own agent could
     // still notify: it waits until its Wait's deadline interrupts it, then its invocation traps and its Wait
-    // fails.
-    constexpr auto Deadline = std::chrono::milliseconds { 200 };
+    // fails. The deadline is a second, so that the thread's commands before the wait pass inside it on a
+    // loaded machine too.
+    constexpr auto Deadline = std::chrono::milliseconds { 1'000 };
     auto const started = std::chrono::steady_clock::now();
     auto const ran =
         runInterleaved("(module $M (memory (export \"m\") 1 1 shared))\n"
