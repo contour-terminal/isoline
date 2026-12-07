@@ -114,7 +114,8 @@ CompiledExecutor::StoreBinding::StoreBinding(runtime::Store& store, CompiledExec
             .dispatch = &store.dispatchView(),
             .executorState = &record,
             .copyBytes = helperEntry<RuntimeHelper::CopyBytes>(),
-            .copyStored = helperEntry<RuntimeHelper::CopyStored>() },
+            .copyStored = helperEntry<RuntimeHelper::CopyStored>(),
+            .sharedCopyStored = helperEntry<RuntimeHelper::SharedCopyStored>() },
     stack { *executor._stackBounds }
 {
     coverHostFunctions(state, record);

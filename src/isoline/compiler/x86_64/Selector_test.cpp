@@ -472,6 +472,8 @@ std::vector<Example> examples()
                code({ isoline::compiler::translation::testing::opcodeBytes(Opcode::AtomicFence),
                       { 0x00 },
                       localGet(1) }) },
+             { "a shared memory.copy",
+               code({ localGet(0), localGet(1), localGet(2), { 0xFC, 0x0A, 0x00, 0x00 }, localGet(1) }) },
              { "a shared memory's size",
                code({ isoline::compiler::translation::testing::opcodeBytes(Opcode::MemorySize), { 0x00 } }) },
          }))

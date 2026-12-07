@@ -721,6 +721,13 @@ StubResult sharedMemoryCopy(ExecutionState* state,
                                                 poll));
 }
 
+uint64_t sharedMemoryCopyStored(ExecutionState* state, InstanceContext const* context) noexcept
+{
+    auto const& operands = state->stubOperands;
+    return sharedMemoryCopy(state, context, operands[0], operands[1], operands[2], operands[3], operands[4])
+        .status;
+}
+
 StubResult sharedMemoryInit(ExecutionState* state,
                             InstanceContext const* context,
                             uint64_t segment,

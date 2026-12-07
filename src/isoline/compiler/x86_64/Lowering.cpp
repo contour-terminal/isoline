@@ -2214,6 +2214,45 @@ namespace
                            { conditionOperand(ConditionCode::Above), gpr(CopyCount), zero });
     }
 
+    /// How a memory.copy's fast path moves its bytes.
+    enum class CopyTransfer : uint8_t
+    {
+        CopyBytes, ///< A call of ExecutionState::copyBytes (memmove).
+        RepMovsb,  ///< rep movsb inline, backwards under std where the ranges overlap so.
+    };
+
+    /// One memory.copy pseudo-instruction: how its fast path copies, and the helper its out-of-line path
+    /// calls.
+    struct CopyMemoryRow
+    {
+        Pseudo pseudo;         ///< The pseudo-instruction.
+        CopyTransfer transfer; ///< Its fast path's copy.
+        ExecutionStateField
+            stored; ///< The helper its out-of-line path calls on ExecutionState::stubOperands.
+    };
+
+    /// The memory.copy pseudo-instructions.
+    constexpr auto CopyMemoryTable = std::to_array<CopyMemoryRow>({
+        { .pseudo = Pseudo::CopyMemory,
+          .transfer = CopyTransfer::CopyBytes,
+          .stored = ExecutionStateField::CopyStored },
+        { .pseudo = Pseudo::SharedCopyMemory,
+          .transfer = CopyTransfer::RepMovsb,
+          .stored = ExecutionStateField::SharedCopyStored },
+    });
+
+    /// The row of the memory.copy pseudo-instruction at @p instruction.
+    [[nodiscard]] CopyMemoryRow const& copyMemoryRowOf(FunctionEmitter& emitter,
+                                                       uint32_t instruction) noexcept
+    {
+        auto const opcode = emitter.function().instruction(instruction).opcode;
+        auto const row = std::ranges::find_if(CopyMemoryTable, [opcode](CopyMemoryRow const& candidate) {
+            return opcodeOf(candidate.pseudo) == opcode;
+        });
+        ISOLINE_INVARIANT(row != CopyMemoryTable.end()); // only a memory.copy pseudo-instruction reaches it
+        return *row;
+    }
+
     /// The registers a Pseudo::CopyMemory's checks use: the host convention's integer argument registers,
     /// which its call then takes.
     struct CopyRegisters
@@ -2270,6 +2309,34 @@ namespace
             assembler.emit(Mnemonic::Lea64RM, { gpr(registers.scratch), sumOf(offset, CopyCount) });
             checkEnd(view);
         }
+    }
+
+    /// rep movsb of rcx bytes from rsi to rdi, which memmove's: forwards, or where the destination starts
+    /// within the source (destination - source below the count, unsigned), backwards from both ends under
+    /// std, and cld after, which the ABI's direction flag of 0 wants back. r10 is free: the copy clobbers it.
+    void repMovsb(Assembler& assembler)
+    {
+        auto const forwards = assembler.label();
+        auto const done = assembler.label();
+        assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::R10), gpr(Gpr::Rdi) });
+        assembler.emit(Mnemonic::Sub64RR, { gpr(Gpr::R10), gpr(Gpr::Rsi) });
+        // A copy onto itself moves nothing: skipped, rather than run through the slow backward microcode.
+        assembler.jumpTo(done, ConditionCode::Equal);
+        assembler.emit(Mnemonic::Cmp64RR, { gpr(Gpr::R10), gpr(Gpr::Rcx) });
+        assembler.jumpTo(forwards, ConditionCode::AboveOrEqual);
+        for (auto const end: { Gpr::Rdi, Gpr::Rsi })
+            assembler.emit(Mnemonic::Lea64RM,
+                           { gpr(end),
+                             machine::MemoryOperand { .base = machine::RegisterName::of(physical(end)),
+                                                      .index = machine::RegisterName::of(physical(Gpr::Rcx)),
+                                                      .displacement = -1 } });
+        assembler.emit(Mnemonic::Std, {});
+        assembler.emit(Mnemonic::RepMovsb, {});
+        assembler.emit(Mnemonic::Cld, {});
+        assembler.jumpTo(done);
+        assembler.bind(forwards);
+        assembler.emit(Mnemonic::RepMovsb, {});
+        assembler.bind(done);
     }
 } // namespace
 
@@ -2330,10 +2397,14 @@ void copyMemory(FunctionEmitter& emitter, uint32_t instruction)
         checkCopyRanges(emitter, operands, slow);
     // The granule's step, last: a countdown of 0 borrows, and the out-of-line path undoes the borrow.
     chargeStoredCountdown(assembler, exhausted);
-    // copyBytes(destination base + destination, source base + source, count), in the host's argument order.
-    auto const to = hostArgument(emitter, 0);
-    auto const from = hostArgument(emitter, 1);
-    auto const count = hostArgument(emitter, 2);
+    // (destination base + destination, source base + source, count): copyBytes' arguments in the host's
+    // order, or rep movsb's rdi, rsi and rcx. The source's address is made first, as a view may sit in the
+    // register the destination's goes to (rcx is System V's fourth argument, the destination's view).
+    auto const transfer = copyMemoryRowOf(emitter, instruction).transfer;
+    auto const isRepMovsb = transfer == CopyTransfer::RepMovsb;
+    auto const to = isRepMovsb ? Gpr::Rdi : hostArgument(emitter, 0);
+    auto const from = isRepMovsb ? Gpr::Rsi : hostArgument(emitter, 1);
+    auto const count = isRepMovsb ? Gpr::Rcx : hostArgument(emitter, 2);
     assembler.emit(Mnemonic::Mov64RM, { gpr(from), at(fromView, offsetOf(MemoryViewField::Base)) });
     if (isWithinOne)
         assembler.emit(Mnemonic::Lea64RM, { gpr(to), sumOf(from, CopyDestination) });
@@ -2344,7 +2415,13 @@ void copyMemory(FunctionEmitter& emitter, uint32_t instruction)
     }
     assembler.emit(Mnemonic::Add64RR, { gpr(from), gpr(CopySource) });
     assembler.emit(Mnemonic::Mov64RR, { gpr(count), gpr(CopyCount) });
-    assembler.emit(Mnemonic::Call64M, { at(Gpr::R15, offsetOf(ExecutionStateField::CopyBytes)) });
+    switch (transfer)
+    {
+        case CopyTransfer::CopyBytes:
+            assembler.emit(Mnemonic::Call64M, { at(Gpr::R15, offsetOf(ExecutionStateField::CopyBytes)) });
+            break;
+        case CopyTransfer::RepMovsb: repMovsb(assembler); break;
+    }
     assembler.bind(resume);
     emitter.defer(OutOfLinePath { .kind = OutOfLinePath::Kind::CopyMemory,
                                   .label = slow,
@@ -2380,7 +2457,8 @@ void copyMemorySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
     assembler.emit(Mnemonic::Mov64MR, { operand(4), gpr(CopyCount) });
     assembler.emit(Mnemonic::Mov64RR, { gpr(hostArgument(emitter, 0)), gpr(Gpr::R15) });
     assembler.emit(Mnemonic::Mov64RR, { gpr(hostArgument(emitter, 1)), gpr(Gpr::R14) });
-    assembler.emit(Mnemonic::Call64M, { at(Gpr::R15, offsetOf(ExecutionStateField::CopyStored)) });
+    assembler.emit(Mnemonic::Call64M,
+                   { at(Gpr::R15, offsetOf(copyMemoryRowOf(emitter, path.instruction).stored)) });
     assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::Rax), gpr(Gpr::Rax) });
     assembler.jumpTo(emitter.pendingExit(FramePhase::Body), ConditionCode::NotEqual);
     assembler.jumpTo(path.resume);
@@ -2705,7 +2783,8 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
         case Pseudo::RestoreInstanceContext:
             assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::R14), operands[0] });
             return;
-        case Pseudo::CopyMemory: copyMemory(*this, instruction); return;
+        case Pseudo::CopyMemory:
+        case Pseudo::SharedCopyMemory: copyMemory(*this, instruction); return;
         case Pseudo::AtomicLoop: atomicLoop(*this, instruction); return;
     }
 }
