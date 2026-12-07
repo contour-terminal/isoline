@@ -154,14 +154,16 @@ def bracketDepths(text):
 
 def parameterListOf(functionType):
     """The indices of the parentheses around the parameter list of @p functionType, spelled as Clang spells a
-    function: `R (P1, P2) qualifiers`, the list's parenthesis after a space at the top level, so that a return
-    type's own (`decltype(a < b) (A &&)`) is passed over; None for a type that is no function's."""
+    function: `R (P1, P2) qualifiers`, the list's parenthesis at the top level after no identifier character (a
+    space, or the `*` and `&` of `int *(int &)`), so that a return type's own (`decltype(a < b) (A &&)`,
+    `_Atomic(int) (int)`) is passed over; None for a type that is no function's."""
     opening = None
     for index, character, depth in bracketDepths(functionType):
         if depth != 0:
             continue
         if opening is None:
-            if character == "(" and (index == 0 or functionType[index - 1] == " "):
+            if character == "(" and (index == 0 or not (functionType[index - 1].isalnum()
+                                                        or functionType[index - 1] == "_")):
                 opening = index
         elif character == ")":
             return opening, index

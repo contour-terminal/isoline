@@ -701,7 +701,8 @@ class CheckEnumTablesTest(unittest.TestCase):
                 ("void (std::function<void (int)>) const &", " const &"),
                 ("decltype(a < b) (A &&, B &&) const", " const"),
                 ("std::enable_if_t<(N > 0), bool> (int) const", " const"),
-                ("auto (int) -> const int &", " ")]
+                ("auto (int) -> const int &", " "),
+                ("const int &(int) const", " const")]
         for functionType, qualifiers in rows:
             with self.subTest(functionType=functionType):
                 self.assertEqual(checkEnumTables.qualifiersOf(functionType), qualifiers)
@@ -714,6 +715,9 @@ class CheckEnumTablesTest(unittest.TestCase):
                 ("void (std::map<int, int> &, std::array<int, (N > 0)>)", ["std::map<int, int> &",
                                                                             "std::array<int, (N > 0)>"]),
                 ("auto (int &) const noexcept(noexcept(f(x, y))) -> decltype(f(x, y))", ["int &"]),
+                ("int *(int &)", ["int &"]),
+                ("char *(char *, const char *)", ["char *", "const char *"]),
+                ("_Atomic(int) (int &)", ["int &"]),
                 ("int", [])]
         for functionType, parameters in rows:
             with self.subTest(functionType=functionType):
