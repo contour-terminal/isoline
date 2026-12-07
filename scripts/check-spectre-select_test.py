@@ -254,6 +254,19 @@ class SpectreSelectTest(unittest.TestCase):
         self.assertEqual(check.accessCall(wait, check.AArch64), "x2")
         self.assertEqual(check.accessCall(wait, check.X86), "rcx")
         self.assertIsNone(check.accessCall("_ZN7isoline7runtime5Store6memoryEm", check.X86))
+        # AArch64's outline atomics: a read-modify-write's address is x1, a compare-exchange's x2.
+        outline = ("  cc:\tcsel\tx8, xzr, x28, mi\n  d0:\tadd\t{}, x27, x8\n  d4:\tbl\t0xd4 <x>\n"
+                   "\t\t00000000000000d4:  R_AARCH64_CALL26\t{}\n")
+        for helper in ("__aarch64_ldadd4_acq_rel", "__aarch64_ldclr8_acq_rel", "__aarch64_ldset1_acq_rel",
+                       "__aarch64_ldeor2_acq_rel", "__aarch64_swp4_acq_rel"):
+            self.assertTrue(feeds(outline.format("x1", helper), check.AArch64), helper)
+            self.assertFalse(feeds(outline.format("x2", helper), check.AArch64), helper)
+        self.assertTrue(feeds(outline.format("x2", "__aarch64_cas8_acq_rel"), check.AArch64))
+        self.assertFalse(feeds(outline.format("x1", "__aarch64_cas8_acq_rel"), check.AArch64))
+        # A 16-byte compare-exchange takes its values as register pairs: its address is x4.
+        self.assertEqual(check.accessCall("__aarch64_cas16_acq_rel", check.AArch64), "x4")
+        self.assertTrue(feeds(outline.format("x4", "__aarch64_cas16_acq_rel"), check.AArch64))
+        self.assertFalse(feeds(outline.format("x2", "__aarch64_cas16_acq_rel"), check.AArch64))
 
     def test_the_select_of_a_callee_counts(self):
         sections = {check.handlerSection(1): CALLING, CALLEE: SELECTING}
