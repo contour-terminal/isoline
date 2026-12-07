@@ -583,6 +583,22 @@ class SpectreSelectTest(unittest.TestCase):
         self.assertEqual(verdict.unmasked, [f"1b: {fill}, not proven bounded by its count: a: mov %sil, (%rcx): "
                                             "not an address argument and an index its count bounds"])
 
+    def test_the_base_itself_is_where_the_masks_own_zero_accesses(self):
+        # GCC's call_indirect: on the empty std::optional's path the masked index is a constant 0, scaled to bytes and
+        # added to the table's base, which leaves the base itself: the address the mask's own zero accesses.
+        masked = SELECTING.replace("  5e:\tjmp    *%rax\n", "")
+        zero = "  60:\txor    %eax,%eax\n  62:\tshl    $0x4,%rax\n  66:\tadd    %rax,%rcx\n"
+        access = "  69:\tcmpb   $0x0,(%rcx)\n  6c:\tmov    0xc(%rcx),%esi\n  6f:\tjmp    *%rdx\n"
+        self.assertTrue(feeds(masked + zero + access))
+        # Any other constant, or one not known, offsets it past the mask's zero.
+        self.assertFalse(feeds(masked + zero.replace("xor    %eax,%eax", "mov    $0x1,%eax") + access))
+        self.assertFalse(feeds(masked + "  60:\tadd    $0x4,%rcx\n" + access))
+        # As does a join of the base with an offset of it, or an index the trace does not know to be 0.
+        self.assertFalse(feeds(masked + "  60:\ttest   %rax,%rax\n  61:\tje     69 <x>\n  63:\tadd    $0x4,%rcx\n"
+                               + access))
+        self.assertFalse(feeds(masked + "  60:\tmov    0x8(%rsi),%rax\n  62:\tshl    $0x4,%rax\n"
+                               "  66:\tadd    %rax,%rcx\n" + access))
+
     def test_a_bounded_body_steps_an_index_from_0_below_its_count(self):
         def proof(text, isa=check.X86, positions=(0,), count=2):
             instructions = check.parseInstructions(text, isa)
@@ -779,10 +795,10 @@ class SpectreSelectTest(unittest.TestCase):
         caller = bounded("  4f:\tmov    %rcx,%r13\n  50:\tmov    %rcx,%rdi\n  53:\tcall   58 <x>\n\t\t\t54: R_X86_64_PLT32\t.text+0x1c\n"
                   "  56:\txor    %rdx,%rdx\n  57:\ttest   %r12,%r12\n  58:\tcmovns %rbx,%rdx\n  5c:\tmov    (%r13,%rdx,1),%r11d\n  60:\tret\n", "%rbx")
         local = ("0000000000000020 <_ZN7isoline7runtime5Store6memoryEj.part.0>:\n"
-                 "  20:\tmov    (%rdi),%eax\n  22:\tret\n")
+                 "  20:\tadd    $0x10,%rdi\n  21:\tmov    (%rdi),%eax\n  22:\tret\n")
         sections = {check.handlerSection(1): caller, ".text": local}
         self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load", False)]),
-                         ["I32Load: an access through the memory's base no sign select masks, at 20: mov (%rdi), %eax"])
+                         ["I32Load: an access through the memory's base no sign select masks, at 21: mov (%rdi), %eax"])
         sections[".text"] = local.replace("_ZN7isoline7runtime5Store6memoryEj.part.0", "_ZNSt6vectorImE9push_backEv")
         self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load", False)]), [])
 
@@ -963,13 +979,13 @@ class SpectreSelectTest(unittest.TestCase):
         text = ("  0:\tmov    0x18(%rdi),%rcx\n  4:\tmov    0x20(%rdi),%r8\n  5:\tmov    0x8(%rdi),%rsi\n  6:\tjmp    *%rdx\n"
                 "  8:\tmov    (%rsi),%r10\n  9:\tmov    %r8,%r12\n  a:\tsub    %r10,%r12\n"
                 "  e:\txor    %r14,%r14\n  f:\ttest   %r12,%r12\n  10:\tcmovns %r10,%r14\n  14:\tmov    (%rcx,%r14,1),%eax\n  18:\tjmp    *%rcx\n"
-                "  40:\tmov    (%rcx),%eax\n  44:\tjmp    *%rax\n")
+                "  40:\tadd    $0x4,%rcx\n  41:\tmov    (%rcx),%eax\n  44:\tjmp    *%rax\n")
         problems = check.loopFindings("switch", lambda section: text if section == ".text" else "", lambda: [table],
                                       [(1, "I32Load", False), (2, "I32Store", False)], 3)
         self.assertEqual(problems,
                          ["switch I32Store: no sign select feeds an access: the Spectre mask was folded or lost",
                           "switch I32Store: an access through the memory's base no sign select masks, at "
-                          "40: mov (%rcx), %eax"])
+                          "41: mov (%rcx), %eax"])
         self.assertEqual(check.loopFindings("switch", lambda section: "", lambda: [""], [(1, "I32Load", False)], 3),
                          ["switch: no table of 3 operation entries in the object"])
 

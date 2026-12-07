@@ -88,8 +88,8 @@ OPERATIONS = ROOT / "src" / "isoline" / "interpreter" / "Operations.def"
 # The abstract value a register or a tracked stack slot holds on a path (traceAccesses()), exactly one each:
 # - ("guest", site): a runtime value of the guest's, or computed from one, named by the site of its definition (an
 #   instruction and the register it wrote): a copy keeps the name, a redefinition gives a new one.
-# - BASE: the guest memory's base, or it offset by a constant: a handler's memory-0 argument, accessMemory()'s, or
-#   what a shared row loads from a field of LOADED_FIELDS.
+# - BASE: the guest memory's base itself: a handler's memory-0 argument, accessMemory()'s, or what a shared row loads
+#   from a field of LOADED_FIELDS. OFFSET_BASE: it offset by a constant other than 0, or by one not known.
 # - BASED: what is computed from the base otherwise, an address in or past the memory that no mask bounds.
 # - ("left", sites): the items left in the memory after the guest's values defined at sites, its size less each of
 #   them and a constant: nonnegative only where each of them fits (rangeMask()). SIZE, the memory's size, is the
@@ -129,6 +129,7 @@ UNKNOWN = ("unknown",)
 POINTER = ("pointer",)
 FRAME = ("frame",)
 BASE = ("base",)
+OFFSET_BASE = ("base", "offset")
 # A loop dispatch's State (src/isoline/interpreter/Context.hpp), whose fields STATE_FIELDS names.
 STATE = ("state",)
 BASED = ("based",)
@@ -1457,6 +1458,11 @@ WRITTEN_PARAMETERS = (
 STATE_FIELDS = {0x0: POINTER, 0x8: FRAME, 0x10: POINTER, 0x18: BASE, 0x20: SIZE}
 
 
+def isBase(value):
+    """Whether @p value is the base, itself or offset by a constant (BASE, OFFSET_BASE)."""
+    return value in (BASE, OFFSET_BASE)
+
+
 def isSafe(value):
     """Whether @p value is the interpreter's own (POINTER, FRAME, STATE, a constant a register was moved, a counter)."""
     return value in (POINTER, STATE) or isFrame(value) or constantOf(value) is not None or (
@@ -1600,7 +1606,7 @@ def combined(values, safes, flags, condition):
     masked address is formed from the base; the base offset by a constant stays the base; and items left less a
     constant (add $-W, lea -W(room)) are items left of the same values, the fewer."""
     maskeds = [value for value in values if isMasked(value)]
-    if len(maskeds) == 1 and all(isMasked(value) or value == BASE or constantOf(value) == 0 for value in values):
+    if len(maskeds) == 1 and all(isMasked(value) or isBase(value) or constantOf(value) == 0 for value in values):
         return maskeds[0]
     if (left := addedComplement(values)) is not None:
         return left
@@ -1610,8 +1616,10 @@ def combined(values, safes, flags, condition):
         return ("sum", frozenset().union(*({value[1]} if isGuest(value) else value[1] for value in others)))
     if len(others) != 1 or len(offsets) - offsets.count(None) != len(values) - 1:
         return None
-    if others[0] == BASE:
-        return BASE
+    if isBase(others[0]):
+        # The base itself where every offset is 0 (the one None is the base's own): what the mask's own zero
+        # addresses. Any other offset is the base's no longer.
+        return BASE if others[0] == BASE and all(offset in (None, 0) for offset in offsets) else OFFSET_BASE
     if (offset := sum(filter(None, offsets))) and others[0] is not None and (
             others[0][0] == "pointer" or others[0] == STATE):
         # The interpreter's pointer plus a constant: a field's address, what a load through it reads (fieldLoads()).
@@ -1658,6 +1666,9 @@ def widened(values, safes, flags, condition):
     scaled to bytes, which the mask kept inside as it kept the elements; any other is no longer the mask's, as it
     reaches 2^k times as far."""
     masked, shift = values
+    if constantOf(masked) == 0:
+        # 0 << k is 0.
+        return ("constant", 0)
     if not isMasked(masked) or masked[1] is None or (inside := ("in", constantOf(shift), masked[1])) not in masked[2]:
         return None
     return ("masked", masked[1], masked[2] - {inside})
@@ -1782,7 +1793,7 @@ def relatedRow(kind, terms, termValues, known):
         if kind == "combine" and sign == 1 and len(others) == 2:
             maskeds = [index for index in others if isMasked(values[index])]
             if len(maskeds) == 1 and (counter := registers[others[1 - others.index(maskeds[0])]]) is not None and (
-                    values[others[1 - others.index(maskeds[0])]] not in (BASE, BASED)):
+                    values[others[1 - others.index(maskeds[0])]] not in (BASE, OFFSET_BASE, BASED)):
                 return ("maskedAt", values[maskeds[0]], counter, offset)
         return None
     if kind == "or" and len(values) == 2:
@@ -2164,6 +2175,8 @@ def meetValues(first, second, phi):
     pointers, constants among them, a pointer."""
     if first == second:
         return first
+    if isBase(first) and isBase(second):
+        return OFFSET_BASE
     if isFrame(first) and isFrame(second):
         return FRAME
     if not isFrame(first) and not isFrame(second) and isSafe(first) and isSafe(second):
@@ -2208,7 +2221,8 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, entry=None, budget=
 
     Every path is followed, and every access must be formed of the base, the mask's value and the safe alone: one with
     a register of any other value (a guest's, what is not understood) is unmasked, as is one through the base that no
-    mask's value forms. A bulk call the mask's value or the base reaches must have every address and its count the
+    mask's value forms, unless it is the base itself (BASE: plus nothing but a known 0, as GCC adds an empty
+    std::optional's index), where the mask's own zero puts a masked access. A bulk call the mask's value or the base reaches must have every address and its count the
     mask's.
 
     Each register and stack slot holds one abstract value (BASE, a mask's, ...), and an instruction's destination gets
@@ -2301,11 +2315,15 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, entry=None, budget=
         # interpreter compiled, never through the memory's base: the next operation's, not this one's.
         for registers, scaled in ([] if isa.isIndirectJump(instruction) else accesses):
             maskedOnes = masked(registers)
-            bases = {register for register in registers if valueOf(register) in (BASE, BASED)}
-            formed = all(register in maskedOnes or valueOf(register) == BASE or safe(register)
+            bases = {register for register in registers if isBase(valueOf(register)) or valueOf(register) == BASED}
+            formed = all(register in maskedOnes or isBase(valueOf(register)) or safe(register)
                          for register in registers)
             if formed and maskedOnes and not maskedOnes & scaled:
                 verdict.fed = True
+            elif registers and all(valueOf(register) == BASE or constantOf(valueOf(register)) == 0
+                                   for register in registers) and BASE in map(valueOf, registers):
+                # The base itself, plus nothing but a known 0: where the mask's own zero puts an access it masked.
+                pass
             elif (loadsBase is True and not formed) or bases or maskedOnes:
                 verdict.unmasked.append(f"{address:x}: {instruction.mnemonic} {', '.join(instruction.operands)}")
         transfer = flow[0] in ("jump", "branch")
@@ -2350,7 +2368,7 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, entry=None, budget=
                 addresses = [valueOf(isa.ARGUMENTS[position]) for position in positions]
                 if bulkMasked(addresses, valueOf(required[-1])) or granuleMasked(addresses, valueOf(required[-1])):
                     verdict.fed = True
-                elif any(isMasked(value) or value in (BASE, BASED) for value in addresses) or loadsBase is True and not all(
+                elif any(isMasked(value) or isBase(value) or value == BASED for value in addresses) or loadsBase is True and not all(
                         safe(isa.ARGUMENTS[position]) for position in positions):
                     # Guarded in part, or not at all: an unmasked address or count reaches past the masked range. The
                     # rule is an access's: an address of the memory is the base's, and only a trace that loads the
@@ -2359,7 +2377,7 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, entry=None, budget=
             elif symbol in UNPROVEN_BULK_CALLS:
                 positions, _ = UNPROVEN_BULK_CALLS[symbol]
                 addresses = [valueOf(isa.ARGUMENTS[position]) for position in positions]
-                if loadsBase is True or any(isMasked(value) or value in (BASE, BASED) for value in addresses):
+                if loadsBase is True or any(isMasked(value) or isBase(value) or value == BASED for value in addresses):
                     verdict.unmasked.append(f"{address:x}: {symbol}, not proven bounded by its count: {unproven}")
             elif (accessed := accessCall(symbol, isa)) is not None:
                 if isMasked(valueOf(accessed)):
@@ -2489,7 +2507,7 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, entry=None, budget=
                 updates[key] = valueOf(reads[0])
             elif key not in destinations or isa.pointerFlow(instruction)[0] == "unknown":
                 updates[key] = UNKNOWN
-            elif any(valueOf(source) in (BASE, BASED) for source in sources) and not zeroes:
+            elif any(isBase(valueOf(source)) or valueOf(source) == BASED for source in sources) and not zeroes:
                 updates[key] = BASED
             else:
                 site = (where, address, key)
@@ -2499,7 +2517,9 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, entry=None, budget=
             # The base register offset by a constant: what it was where that was safe or the base, a new value
             # otherwise (the mask's offset again is no longer the mask's).
             value = valueOf(writeback)
-            if not isSafe(value) and value != BASE:
+            if isBase(value):
+                value = OFFSET_BASE
+            elif not isSafe(value):
                 site = (where, address, writeback)
                 defined.add(site)
                 value = ("guest", site)
