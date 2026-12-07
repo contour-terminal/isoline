@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -604,4 +605,24 @@ TEST_CASE("Wait.storesOwnEnvironmentPrefersTheFutex", "[threading]")
         if (row.wake != ParkWake::Futex)
             withoutFutex.push_back(row);
     CHECK(SystemWaitEnvironment::futexForOneStore(withoutFutex) == nullptr);
+}
+
+TEST_CASE("Wait.storesOwnEnvironmentRefusedFallsBackToSlices", "[threading]")
+{
+    // A futex row whose system refuses it (out of memory, say) makes no environment either: the Threads
+    // store that asked gets none, and parks in slices on its own sliced environment (api::Store's
+    // waitEnvironmentOf()), rather than failing to be made. The refusal is injected as a futex row that
+    // refuses every waiter.
+    auto const refusing = std::array {
+        ParkWakeFactory { .wake = ParkWake::Futex,
+                          .create = [](IMonotonicClock const&) noexcept
+                              -> std::expected<std::shared_ptr<isoline::runtime::ParkWakeWaiter>,
+                                               isoline::runtime::ParkWakeError> {
+                              return std::unexpected { isoline::runtime::ParkWakeError::HostResources };
+                          } },
+    };
+    auto const created = SystemWaitEnvironment::create(ParkWake::Futex, refusing);
+    REQUIRE_FALSE(created.has_value());
+    CHECK(created.error() == isoline::runtime::ParkWakeError::HostResources);
+    CHECK(SystemWaitEnvironment::futexForOneStore(refusing) == nullptr);
 }

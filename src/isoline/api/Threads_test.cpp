@@ -868,8 +868,10 @@ TEST_CASE("Threads.interruptEndsAWaitWithinTheEnginesSlice", "[threading][atomic
     // in, so it lasts one slice at least. The default slice (1 ms) would end it long before. A spurious wake
     // after the interrupt ends a wait early, rightly (a park re-checks the interrupt on every wake), so up to
     // Attempts waits are measured and one must have lasted the slice; under the default slice none does.
-    // Where the host has the futex row, the store's own environment parks on it instead (the next case), so
-    // there the store is given a sliced environment of the same slice explicitly.
+    // Where the host has the futex row (Linux), the store's own environment parks on it instead (the next
+    // case), so there the store is given a sliced environment of the same slice explicitly: on Linux that
+    // explicit environment replaces the engine's EngineConfig::waitInterruptSlice, and the case measures the
+    // explicit environment's slice, not the engine's setting.
     constexpr auto Slice = std::chrono::milliseconds { 500 };
     constexpr auto Attempts = 3;
     auto config = EngineConfig { .features = FeatureSet::wasm3().with(Feature::Threads),

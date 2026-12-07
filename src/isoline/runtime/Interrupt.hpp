@@ -248,9 +248,8 @@ inline constexpr auto PollSiteTable = std::to_array<PollSiteRow>({
       .name = "atomic",
       .rule = "before every atomic instruction other than memory.atomic.wait32 and memory.atomic.wait64, "
               "memory.atomic.notify and atomic.fence included, once its operands are popped and before its "
-              "bounds "
-              "and alignment checks, so a trapping access polls too; only when "
-              "the store has a poll observer, so it charges nothing and an unobserved run takes none",
+              "bounds and alignment checks, so a trapping access polls too; only when the store has a poll "
+              "observer, so it charges nothing and an unobserved run takes none",
       .charge = StepCharge::None,
       .emission = PollEmission::ObserverOnly,
       .schedulePoint = SchedulePoint::Yes },
