@@ -6,6 +6,7 @@ import importlib.util
 import pathlib
 import sys
 import unittest
+import unittest.mock
 
 _spec = importlib.util.spec_from_file_location(
     "check_spectre_select", pathlib.Path(__file__).resolve().parent / "check-spectre-select.py")
@@ -28,6 +29,12 @@ BRANCHING = ("  3b:\tcmp    %r8,%rbx\n  3e:\tja     90 <x>\n  5a:\tmov    (%rcx,
 CALLING = ("  3d:\tcall   42 <x>\n\t\t\t3e: R_X86_64_PLT32\t"
            "_ZN7isoline11interpreter15memoryOperationILNS0_11OperationIdE1EEENS0_4FlowERNS0_5StateE-0x4\n"
            "  42:\tjmp    *%rax\n")
+# A shared row's handler: its base is loaded through the context (rdx), and the mask (r11) is added to it before the
+# access; and one whose mask offsets no loaded base.
+LOADED_MASKED = ("  10:\tmov    0x8(%rdx),%rax\n  14:\tmov    0x10(%rax),%r9\n  18:\tmov    %r9,%r8\n"
+                 "  1b:\tmov    (%rsi),%r10\n  1e:\tmov    %r10,%r11\n  21:\tsar    $0x3f,%r11\n"
+                 "  25:\tand    %r10,%r11\n  28:\tadd    %r11,%r9\n  2b:\txchg   %ecx,(%r9)\n")
+UNBASED = LOADED_MASKED.replace("  28:\tadd    %r11,%r9\n  2b:\txchg   %ecx,(%r9)\n", "  28:\txchg   %ecx,(%r11)\n")
 CALLEE = ".text._ZN7isoline11interpreter15memoryOperationILNS0_11OperationIdE1EEENS0_4FlowERNS0_5StateE"
 
 
@@ -40,7 +47,8 @@ def feeds(text, isa=check.X86, callee=lambda symbol, arguments: False):
 class SpectreSelectTest(unittest.TestCase):
     def test_checked_rows_are_the_memory_families_loads_and_stores_and_the_bulk_operations(self):
         self.assertEqual(check.checkedOperations(OPERATIONS),
-                         [(1, "I32Load"), (2, "I32Store"), (4, "MemoryFill"), (5, "TableGet"), (6, "CallIndirect")])
+                         [(1, "I32Load", False), (2, "I32Store", False), (4, "MemoryFill", False),
+                          (5, "TableGet", False), (6, "CallIndirect", False)])
 
     def test_the_inline_atomic_rows_are_generated_from_their_table(self):
         operations = OPERATIONS + (
@@ -57,31 +65,67 @@ class SpectreSelectTest(unittest.TestCase):
         inlineAtomics = ('ISOLINE_INTERPRETER_INLINE_ATOMIC(Load, Load, "load", "")\n'
                          'ISOLINE_INTERPRETER_INLINE_ATOMIC(Exchange, Xchg, "rmw", ".xchg")\n')
         self.assertEqual(check.checkedOperations(operations, inlineAtomics)[5:],
-                         [(7, "AtomicLoad8"), (8, "AtomicLoad64"), (9, "SharedLoad8"), (10, "SharedLoad64"),
-                          (11, "AtomicXchg8"), (12, "AtomicXchg64"), (13, "SharedXchg8"), (14, "SharedXchg64"),
-                          (15, "MemoryFill2")])
+                         [(7, "AtomicLoad8", False), (8, "AtomicLoad64", False), (9, "SharedLoad8", True),
+                          (10, "SharedLoad64", True), (11, "AtomicXchg8", False), (12, "AtomicXchg64", False),
+                          (13, "SharedXchg8", True), (14, "SharedXchg64", True), (15, "MemoryFill2", False)])
+
+    def test_a_row_loads_its_base_by_its_sharing_not_by_its_name(self):
+        # A stem of two capitalised words names a shared row no name pattern of one word matches: the row's sharing,
+        # from Operations.def, holds it to a loaded base, and an unshared row of the same stem to its argument.
+        operations = OPERATIONS + (
+            "#define ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS(Sharing, Prefix, Immediates, Stem, Text, Suffix) \\\n"
+            "    ISOLINE_INTERPRETER_OPERATION( \\\n"
+            "        Sharing##Stem##32, Prefix Text \"32\" Suffix, Special, 1, Immediates, InlineAtomics, \\\n"
+            "        Unforwardable)\n"
+            "#define ISOLINE_INTERPRETER_INLINE_ATOMIC(Operation, Stem, Text, Suffix) \\\n"
+            "    ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS(Atomic, \"atomic.\", 1, Stem, Text, Suffix) \\\n"
+            "    ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS(Shared, \"shared.\", 2, Stem, Text, Suffix)\n"
+            "#include <isoline/interpreter/InlineAtomics.def>\n")
+        inlineAtomics = 'ISOLINE_INTERPRETER_INLINE_ATOMIC(CompareExchange, CmpXchg, "rmw", ".cmpxchg")\n'
+        rows = check.checkedOperations(operations, inlineAtomics)[5:]
+        self.assertEqual(rows, [(7, "AtomicCmpXchg32", False), (8, "SharedCmpXchg32", True)])
+        # Its mask offsets no loaded base: the shared row is refused, the unshared one holds through its argument.
+        sections = {check.handlerSection(value): UNBASED + "  2e:\tjmp    *%rax\n" for value, _, _ in rows}
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), rows),
+                         ["SharedCmpXchg32: no loaded base the mask offsets: its accesses through it are not proven"])
 
     def test_every_access_through_a_loaded_base_must_be_masked(self):
-        # A shared row's base is loaded through the context (rdx), and the mask (r11) is added to it: one masked
-        # access proves nothing of a second, through a copy of that base and the guest's own address (r10).
-        masked = ("  10:\tmov    0x8(%rdx),%rax\n  14:\tmov    0x10(%rax),%r9\n  18:\tmov    %r9,%r8\n"
-                  "  1b:\tmov    (%rsi),%r10\n  1e:\tmov    %r10,%r11\n  21:\tsar    $0x3f,%r11\n"
-                  "  25:\tand    %r10,%r11\n  28:\tadd    %r11,%r9\n  2b:\txchg   %eax,(%r9)\n")
+        # One masked access proves nothing of a second, through a copy of that base and the guest's own address
+        # (r10).
+        masked = LOADED_MASKED
         sections = {check.handlerSection(1): masked + "  2e:\tjmp    *%rax\n"}
-        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32")]), [])
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32", True)]), [])
         sections = {check.handlerSection(1): masked + "  2e:\tmov    (%r8,%r10,1),%ecx\n  32:\tjmp    *%rax\n"}
-        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32")]),
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32", True)]),
                          ["SharedXchg32: an access through the memory's base no sign select masks, at "
                           "2e: mov (%r8,%r10,1), %ecx"])
         # A row whose mask offsets no loaded base proves nothing of the accesses through one.
-        unbased = masked.replace("  28:\tadd    %r11,%r9\n  2b:\txchg   %eax,(%r9)\n", "  28:\txchg   %eax,(%r11)\n")
-        sections = {check.handlerSection(1): unbased + "  2e:\tjmp    *%rax\n"}
-        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32")]),
+        sections = {check.handlerSection(1): UNBASED + "  2e:\tjmp    *%rax\n"}
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32", True)]),
                          ["SharedXchg32: no loaded base the mask offsets: its accesses through it are not proven"])
+
+    def test_every_load_of_the_base_field_holds_the_base(self):
+        # The base is read again from its field (0x10(%rax)) after the atomic access, as LLVM reloads a plain load
+        # past a seq_cst operation: an access through that second load, unmasked, is as much the base's.
+        reloaded = LOADED_MASKED + ("  2e:\tmov    0x10(%rax),%rdi\n  32:\tmov    (%rdi,%r10,1),%ecx\n"
+                                    "  36:\tjmp    *%rax\n")
+        sections = {check.handlerSection(1): reloaded}
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32", True)]),
+                         ["SharedXchg32: an access through the memory's base no sign select masks, at "
+                          "32: mov (%rdi,%r10,1), %ecx"])
+
+    def test_a_loaded_base_trace_cut_by_its_budget_is_refused(self):
+        # The first trace stops short of the access the mask offsets the base for: what it found is not every base.
+        sections = {check.handlerSection(1): LOADED_MASKED + "  2e:\tjmp    *%rax\n"}
+        with unittest.mock.patch.object(check, "TRACE_BUDGET", 4):
+            problems = check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32", True)])
+        self.assertEqual(problems, ["SharedXchg32: the trace for its loaded base passed its budget of 4 states: its "
+                                    "accesses through it are not proven"])
 
     def test_a_handler_without_a_select_is_refused(self):
         sections = {check.handlerSection(1): SELECTING, check.handlerSection(2): BRANCHING}
-        problems = check.findings(lambda section: sections.get(section, ""), [(1, "I32Load"), (2, "I32Store")])
+        problems = check.findings(lambda section: sections.get(section, ""),
+                                  [(1, "I32Load", False), (2, "I32Store", False)])
         # Its access through memory 0's base (rcx, the handler's fourth argument) is unmasked too.
         self.assertEqual(problems, ["I32Store: no sign select feeds an access: the Spectre mask was folded or lost",
                                     "I32Store: an access through the memory's base no sign select masks, at "
@@ -91,14 +135,14 @@ class SpectreSelectTest(unittest.TestCase):
         # One masked access proves nothing of a second, through the base and the guest's own offset.
         twice = SELECTING.replace("  5e:\tjmp    *%rax\n", "  5e:\tmov    (%rcx,%rdx,1),%r11d\n  62:\tjmp    *%rax\n")
         sections = {check.handlerSection(1): twice}
-        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]),
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load", False)]),
                          ["I32Load: an access through the memory's base no sign select masks, at "
                           "5e: mov (%rcx,%rdx,1), %r11d"])
         # On every path: a branch around the masked access to an unmasked one.
         around = ("  50:\tjne    5e <x>\n" + SELECTING.replace("  5e:\tjmp    *%rax\n", "")
                   + "  5e:\tmov    (%rcx,%rdx,1),%r11d\n  62:\tjmp    *%rax\n")
         sections = {check.handlerSection(1): around}
-        self.assertEqual(len(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")])), 1)
+        self.assertEqual(len(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load", False)])), 1)
         # Without a base, as in the loops, the masked access alone proves the row.
         self.assertTrue(feeds(twice))
         # A trace past its budget proves nothing.
@@ -152,7 +196,8 @@ class SpectreSelectTest(unittest.TestCase):
                                                 "accessMemory<SharedBytes>: no instantiation in the objects"], 0))
 
     def test_a_missing_handler_is_refused(self):
-        self.assertEqual(check.findings(lambda section: "", [(1, "I32Load")]), ["I32Load: no handler in the object"])
+        self.assertEqual(check.findings(lambda section: "", [(1, "I32Load", False)]),
+                         ["I32Load: no handler in the object"])
 
     def test_the_select_must_feed_the_access_address(self):
         # The select's value is the access's index: the mask guards the access.
@@ -191,7 +236,7 @@ class SpectreSelectTest(unittest.TestCase):
         # The handler's whole trace finds it too.
         spread = {check.handlerSection(1): "  48:\tsar    $0x3f,%rax\n  4c:\tnot    %rax\n  4f:\tand    %rdx,%rax\n"
                                            "  52:\tmov    (%r11,%rax,1),%eax\n  55:\tjmp    *%rcx\n"}
-        self.assertEqual(check.findings(lambda section: spread.get(section, ""), [(1, "I32Load")]), [])
+        self.assertEqual(check.findings(lambda section: spread.get(section, ""), [(1, "I32Load", False)]), [])
 
     def test_a_spill_keeps_the_taint_and_a_call_clobbers_its_registers(self):
         spilled = ("  10:\tcmovs  %rbx,%rdi\n  14:\tmov    %rdi,0x30(%rsp)\n  19:\tcall   *0x18(%rax)\n"
@@ -227,7 +272,7 @@ class SpectreSelectTest(unittest.TestCase):
         # Through memory 0's base, an unmasked destination is an unmasked access.
         sections = {check.handlerSection(4): "  10:\tmov    %rcx,%rdi\n" + count + call.format("memset")
                     + "  20:\tjmp    *%rax\n"}
-        problems = check.findings(lambda section: sections.get(section, ""), [(4, "MemoryFill")])
+        problems = check.findings(lambda section: sections.get(section, ""), [(4, "MemoryFill", False)])
         self.assertIn("MemoryFill: an access through the memory's base no sign select masks, at "
                       "1b: memset without every address and its count masked", problems)
 
@@ -270,9 +315,9 @@ class SpectreSelectTest(unittest.TestCase):
 
     def test_the_select_of_a_callee_counts(self):
         sections = {check.handlerSection(1): CALLING, CALLEE: SELECTING}
-        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]), [])
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load", False)]), [])
         sections[CALLEE] = BRANCHING
-        problems = check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")])
+        problems = check.findings(lambda section: sections.get(section, ""), [(1, "I32Load", False)])
         self.assertEqual(problems[0], "I32Load: no sign select feeds an access: the Spectre mask was folded or lost")
 
     def test_a_callee_accesses_through_its_tainted_arguments(self):
@@ -282,10 +327,10 @@ class SpectreSelectTest(unittest.TestCase):
                   "  1d:\tcall   22 <x>\n\t\t\t1e: R_X86_64_PLT32\t_ZN7isoline11interpreter17storeLittleEndianIjEEvPSt4bytej-0x4\n"
                   "  22:\tjmp    *%rax\n")
         sections = {check.handlerSection(1): caller, store: "   0:\tmov    %esi,(%rdi)\n   2:\tret\n"}
-        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]), [])
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load", False)]), [])
         # The same callee, handed an unmasked address, proves nothing.
         sections[check.handlerSection(1)] = caller.replace("sar    $0x3f,%rdi", "shr    $0x3f,%rdi")
-        problems = check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")])
+        problems = check.findings(lambda section: sections.get(section, ""), [(1, "I32Load", False)])
         self.assertEqual(problems[0], "I32Load: no sign select feeds an access: the Spectre mask was folded or lost")
         # The address it hands on is memory 0's base and the guest's offset: the callee's access is unmasked.
         self.assertIn("I32Load: an access through the memory's base no sign select masks, at 0: mov %esi, (%rdi)",
@@ -299,10 +344,10 @@ class SpectreSelectTest(unittest.TestCase):
                                     "_ZN7isoline11interpreter11callThroughEv-0x4\n"
                                     "  63:\tmov    (%rcx,%rdx,1),%r11d\n  67:\tjmp    *%rax\n")
         sections = {check.handlerSection(1): handler, through: "   0:\tret\n"}
-        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]), [])
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load", False)]), [])
         # The callee is traced with the registers the jump hands it: its access through the base is unmasked.
         sections[through] = "   0:\tmov    (%rcx,%rdx,1),%r11d\n   4:\tret\n"
-        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]),
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load", False)]),
                          ["I32Load: an access through the memory's base no sign select masks, at "
                           "0: mov (%rcx,%rdx,1), %r11d"])
 
@@ -315,18 +360,18 @@ class SpectreSelectTest(unittest.TestCase):
         cold = "  14:\tjmp    19 <x.cold+0x5>\n\t\t\t15: R_X86_64_PC32\t.text+0x3b1d\n"
         hot = "3b21:\tmov    (%rcx,%rdx,1),%r11d\n3b25:\tjmp    *%rax\n"
         sections = {check.handlerSection(1): handler, ".text.unlikely": cold, ".text": hot}
-        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]),
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load", False)]),
                          ["I32Load: an access through the memory's base no sign select masks, at "
                           "3b21: mov (%rcx,%rdx,1), %r11d"])
         # The taint crosses the edges too: a select in the hot part masks the access in the cold one.
         sections[check.handlerSection(1)] = ("  50:\tcmovns %r10,%rdx\n  54:\tjmp    59 <x>\n"
                                               "\t\t\t55: R_X86_64_PC32\t.text.unlikely+0x10\n")
-        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]), [])
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load", False)]), [])
         # A conditional branch by relocation goes there and on to the next instruction: neither is skipped.
         sections[check.handlerSection(1)] = ("  50:\tcmovns %r10,%rdx\n  54:\tjb     59 <x>\n"
                                               "\t\t\t56: R_X86_64_PC32\t.text.unlikely+0x10\n"
                                               "  5a:\tmov    (%rcx,%r8,1),%r11d\n  5e:\tjmp    *%rax\n")
-        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]),
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load", False)]),
                          ["I32Load: an access through the memory's base no sign select masks, at "
                           "5a: mov (%rcx,%r8,1), %r11d"])
 
@@ -338,7 +383,7 @@ class SpectreSelectTest(unittest.TestCase):
                        "  5e:\tjne    63 <x>\n\t\t\t60: R_X86_64_PC32\t_ZN7isoline1fEv.cold-0x4\n  62:\tret\n"):
             with self.subTest(branch=branch):
                 sections = {check.handlerSection(1): SELECTING.replace("  5e:\tjmp    *%rax\n", branch)}
-                problems = check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")])
+                problems = check.findings(lambda section: sections.get(section, ""), [(1, "I32Load", False)])
                 self.assertEqual(len(problems), 1)
                 self.assertRegex(problems[0], r"^I32Load: no code found for the branch or call at 5e: j(mp|ne) to "
                                               r"\S+: nothing past it is proven$")
@@ -350,9 +395,9 @@ class SpectreSelectTest(unittest.TestCase):
         handler = ("  50:\tcmovns %r10,%rdx\n  54:\tjne    59 <x>\n\t\t\t55: R_X86_64_PLT32\t"
                    "_ZN7isoline11interpreter11callThroughEv-0x4\n  59:\tmov    (%rcx,%rdx,1),%r11d\n  5d:\tret\n")
         sections = {check.handlerSection(1): handler, through: "   0:\tmov    (%rcx,%rdx,1),%r11d\n   4:\tret\n"}
-        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]), [])
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load", False)]), [])
         sections[through] = "   0:\tmov    (%rcx,%rsi,1),%r11d\n   4:\tret\n"
-        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]),
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load", False)]),
                          ["I32Load: an access through the memory's base no sign select masks, at "
                           "0: mov (%rcx,%rsi,1), %r11d"])
 
@@ -364,10 +409,10 @@ class SpectreSelectTest(unittest.TestCase):
         local = ("0000000000000020 <_ZN7isoline7runtime5Store6memoryEj.part.0>:\n"
                  "  20:\tmov    (%rdi),%eax\n  22:\tret\n")
         sections = {check.handlerSection(1): caller, ".text": local}
-        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]),
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load", False)]),
                          ["I32Load: an access through the memory's base no sign select masks, at 20: mov (%rdi), %eax"])
         sections[".text"] = local.replace("_ZN7isoline7runtime5Store6memoryEj.part.0", "_ZNSt6vectorImE9push_backEv")
-        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load")]), [])
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load", False)]), [])
 
     def test_object_code_follows_a_branch_into_its_own_objects_cold_part(self):
         # Two objects, each with a .text.unlikely: the cold part a jump of callFunction() goes to is its own object's,
@@ -460,10 +505,10 @@ class SpectreSelectTest(unittest.TestCase):
         text = ("  10:\tcmovns %r10,%r14\n  14:\tmov    (%rcx,%r14,1),%eax\n  18:\tjmp    *%rcx\n"
                 "  40:\tmov    (%rcx),%eax\n  44:\tjmp    *%rax\n")
         problems = check.loopFindings("switch", lambda section: text if section == ".text" else "", lambda: [table],
-                                      [(1, "I32Load"), (2, "I32Store")], 3)
+                                      [(1, "I32Load", False), (2, "I32Store", False)], 3)
         self.assertEqual(problems,
                          ["switch I32Store: no sign select feeds an access: the Spectre mask was folded or lost"])
-        self.assertEqual(check.loopFindings("switch", lambda section: "", lambda: [""], [(1, "I32Load")], 3),
+        self.assertEqual(check.loopFindings("switch", lambda section: "", lambda: [""], [(1, "I32Load", False)], 3),
                          ["switch: no table of 3 operation entries in the object"])
 
 

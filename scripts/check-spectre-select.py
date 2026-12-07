@@ -55,7 +55,7 @@ OPERATIONS = ROOT / "src" / "isoline" / "interpreter" / "Operations.def"
 # bulk operations (the memory-0 twins behind runtime::checkedRanges()'s barrier among them), and the atomic
 # accesses run inline (InlineAtomicTable), each a read or read-modify-write at the masked address: an unshared
 # memory 0's through the handler's base argument, a shared memory's through the base the handler loads, which a
-# first trace finds (LOADED_BASE): every access through either must be masked, not one alone.
+# first trace finds (LOADED_BASE_SHARINGS): every access through either must be masked, not one alone.
 CHECKED_ROWS = {("Load", "Memory"), ("Store", "Memory"), ("LoadAdded", "Memory"), ("Bulk", "Variable"),
                 ("Special", "InlineAtomics")}
 # The rows checked by name: the table element accesses (elementChecked()), the indirect calls, whose callee
@@ -72,10 +72,11 @@ CHECKED_NAMES = {"TableGet", "TableSet", "CallIndirect", "ReturnCallIndirect", "
 # (load.shared and store.shared, detail::SharedAccessFunctions). A kind with no instantiation, and an
 # instantiation of no kind listed here, are findings: neither table's accesses go unchecked unseen.
 CHECKED_FUNCTIONS = (("accessMemory", 1, (("PlainBytes", "10PlainBytesE"), ("SharedBytes", "11SharedBytesE"))),)
-# The rows whose memory's base the handler loads itself, from the store through its context: InlineAtomics' shared.*
-# rows, a shared memory's (SharedLinearMemory's base). Its base is in no argument, so a first trace finds the loads
-# whose value the mask offsets, and the second holds every access through them to the mask (loadedBases()).
-LOADED_BASE = re.compile(r"^Shared[A-Z][a-z]+\d+$")
+# The sharings of the InlineAtomics.def rows whose memory's base the handler loads itself, from the store through its
+# context: the shared.* rows, a shared memory's (SharedLinearMemory's base). Its base is in no argument, so a first
+# trace finds the fields whose loaded value the mask offsets, and the second holds every access through a load of
+# them to the mask (loadedBases()). operationRows() tags each row with its sharing, so no name is parsed.
+LOADED_BASE_SHARINGS = frozenset({"Shared"})
 # The handler argument that holds memory 0's base (Handler: pc, fp, context, memory0, memory0Size, stepsLeft).
 HANDLER_BASE_ARGUMENT = 3
 ROW = re.compile(r'ISOLINE_INTERPRETER_OPERATION\((\w+), "([^"]*)", (\w+), \d+, \d+, (\w+)')
@@ -118,10 +119,10 @@ TABLE_RELOCATION = re.compile(r"^([0-9a-f]+)\s+(R_X86_64_64|R_X86_64_PC32)\s+(\S
 
 
 def operationRows(operationsText, inlineAtomicsText=""):
-    """[(name, form, family)] of every row of Operations.def, in OperationId order: its own rows, and those it
-    generates from InlineAtomics.def (@p inlineAtomicsText) where it includes it, by the macros it defines before:
-    ISOLINE_INTERPRETER_INLINE_ATOMIC names the sharings of each row, in order, ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS
-    the widths of each."""
+    """[(name, form, family, sharing)] of every row of Operations.def, in OperationId order: its own rows (sharing
+    None), and those it generates from InlineAtomics.def (@p inlineAtomicsText) where it includes it, by the macros
+    it defines before: ISOLINE_INTERPRETER_INLINE_ATOMIC names the sharings of each row, in order,
+    ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS the widths of each."""
     inlineAtomics = INLINE_ATOMIC.findall(inlineAtomicsText)
     rows = []
     widths = []
@@ -131,7 +132,7 @@ def operationRows(operationsText, inlineAtomicsText=""):
         if line.startswith("ISOLINE_INTERPRETER_OPERATION("):
             match = ROW.match(line)
             if match:
-                rows.append((match.group(1), match.group(3), match.group(4)))
+                rows.append((match.group(1), match.group(3), match.group(4), None))
         elif line.startswith("#define ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS("):
             body = line
             while body.endswith("\\"):
@@ -143,14 +144,17 @@ def operationRows(operationsText, inlineAtomicsText=""):
                 body += next(lines)
             sharings = INLINE_ATOMIC_SHARING.findall(body)
         elif line == f"#include <{INLINE_ATOMICS_INCLUDE}>":
-            rows += [(f"{sharing}{stem}{width}", form, family) for _, stem in inlineAtomics for sharing in sharings
+            rows += [(f"{sharing}{stem}{width}", form, family, sharing) for _, stem in inlineAtomics
+                     for sharing in sharings
                      for width, form, family in widths]
     return rows
 
 
 def checkedOperations(operationsText, inlineAtomicsText=""):
-    """[(OperationId value, name)] of the rows whose handler masks an access (CHECKED_ROWS), by row order."""
-    return [(index, name) for index, (name, form, family) in enumerate(operationRows(operationsText, inlineAtomicsText))
+    """[(OperationId value, name, loadsBase)] of the rows whose handler masks an access (CHECKED_ROWS), by row order:
+    loadsBase where the handler loads its memory's base itself (LOADED_BASE_SHARINGS)."""
+    rows = operationRows(operationsText, inlineAtomicsText)
+    return [(index, name, sharing in LOADED_BASE_SHARINGS) for index, (name, form, family, sharing) in enumerate(rows)
             if (form, family) in CHECKED_ROWS or name in CHECKED_NAMES]
 
 
@@ -641,7 +645,7 @@ def asVerdict(result):
 
 
 def traceAccesses(instructions, start, calleeCheck, isa=X86, tainted=frozenset(), base=frozenset(),
-                  budget=TRACE_BUDGET, locate=None, origin=(None, None), baseLoads=frozenset(), baseOrigins=None):
+                  budget=TRACE_BUDGET, locate=None, origin=(None, None), baseFields=frozenset(), baseOrigins=None):
     """The Verdict of the paths from @p start (along every branch, up to an indirect jump or a return): whether a
     sign select's value forms the address of a memory access, or of a bulk call's every address and its count, or an
     isoline callee's proof does (@p calleeCheck, given its symbol, or the Place of a function the assembler names by
@@ -658,9 +662,10 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, tainted=frozenset()
     conditional or not. A branch or call no code is found for is a finding: what it reaches is not proven.
 
     A base the function loads itself, a shared memory's, is found in two traces. The first collects into
-    @p baseOrigins (a set) the loads (origin, address) a register's value comes from where a select's value is added
-    to it (isa.COMBINES) or forms an access's address with it: what the mask offsets. The second takes them as
-    @p baseLoads, whose destinations hold the base from there on."""
+    @p baseOrigins (a set) the fields (loadedField()) a register's value was loaded from where a select's value is
+    added to it (isa.COMBINES) or forms an access's address with it: what the mask offsets. The second takes them as
+    @p baseFields: the destination of every load of one holds the base from there on, the first load's and any
+    other's, as a reload after an atomic access is (LLVM reloads a plain load past a seq_cst operation)."""
     places = {origin: instructions}
     followers = {}
     def following(where, address):
@@ -673,7 +678,7 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, tainted=frozenset()
         if place is not None:
             places.setdefault(place.origin, place.instructions)
         return place
-    # Where each register's value was loaded, while @p baseOrigins collects: {register: loads}.
+    # The fields each register's value was loaded from, while @p baseOrigins collects: {register: fields}.
     pending = [(origin, start, frozenset(tainted), frozenset(base), frozenset())]
     seen = set()
     verdict = Verdict()
@@ -764,11 +769,11 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, tainted=frozenset()
                 fed = bool(tainted.intersection(reads)) or (not overwrites and bool(tainted.intersection(destinations)))
             fromBase = not zeroes and (
                 bool(based.intersection(reads)) or (not overwrites and bool(based.intersection(destinations))))
-            fromBase = fromBase or (where, address) in baseLoads
+            fromBase = fromBase or (bool(baseFields) and loadedField(instruction, isa) in baseFields)
             if baseOrigins is not None:
                 if fed and isa.COMBINES.match(instruction.mnemonic):
                     offsetBy([*reads, *([] if overwrites else destinations)])
-                sources = frozenset({(where, address)}) if accesses else frozenset().union(
+                sources = frozenset({loadedField(instruction, isa)}) if accesses else frozenset().union(
                     *(origins.get(register, frozenset()) for register in reads))
                 for register in destinations:
                     if overwrites or accesses:
@@ -811,14 +816,14 @@ class Traced:
         self.cuts = 0
 
 
-def placeVerdict(code, place, isa=X86, tainted=frozenset(), base=frozenset(), seen=None, baseLoads=frozenset()):
+def placeVerdict(code, place, isa=X86, tainted=frozenset(), base=frozenset(), seen=None, baseFields=frozenset()):
     """The Verdict of the function at @p place (traceAccesses() from there, @p tainted and @p base its tainted
     argument registers), with those of the isoline functions it calls, to any depth, in @p code (codeOf()). A trace
     that reaches no recursion is the same wherever it is called from: kept on @p code (its `verdicts`), every
     callee is traced once per taint, over all the rows that call it; one that was cut is traced again for the next
     row."""
     seen = Traced() if seen is None else seen
-    key = (place.key(), tainted, base, baseLoads)
+    key = (place.key(), tainted, base, baseFields)
     verdicts = code.verdicts
     if key in verdicts:
         return verdicts[key]
@@ -831,7 +836,7 @@ def placeVerdict(code, place, isa=X86, tainted=frozenset(), base=frozenset(), se
         found = callee if isinstance(callee, Place) else code.function(f".text.{callee}")
         return placeVerdict(code, found, isa, arguments, baseArguments, seen) if found is not None else Verdict()
     verdict = traceAccesses(place.instructions, place.address, calleeCheck, isa, tainted, base, locate=code.locate,
-                            origin=place.origin, baseLoads=baseLoads)
+                            origin=place.origin, baseFields=baseFields)
     if seen.cuts == cuts:
         verdicts[key] = verdict
     return verdict
@@ -874,27 +879,41 @@ def findings(disassembleSection, operations, isa=X86):
     code = codeOf(disassembleSection, isa)
     problems = []
     base = frozenset({isa.ARGUMENTS[HANDLER_BASE_ARGUMENT]})
-    for value, name in operations:
+    for value, name, loadsBase in operations:
         place = code.function(handlerSection(value))
         if place is None:
             problems.append(f"{name}: no handler in the object")
             continue
-        baseLoads = frozenset()
-        if LOADED_BASE.match(name):
-            baseLoads = loadedBases(code, place, isa, base)
-            if not baseLoads:
+        baseFields = frozenset()
+        if loadsBase:
+            baseFields, complete = loadedBases(code, place, isa, base)
+            if not complete:
+                problems.append(f"{name}: the trace for its loaded base passed its budget of {TRACE_BUDGET} states: "
+                                "its accesses through it are not proven")
+            elif not baseFields:
                 problems.append(f"{name}: no loaded base the mask offsets: its accesses through it are not proven")
-        problems += problemsOf(name, placeVerdict(code, place, isa, base=base, baseLoads=baseLoads))
+        problems += problemsOf(name, placeVerdict(code, place, isa, base=base, baseFields=baseFields))
     return problems
 
 
+def loadedField(instruction, isa):
+    """The memory operand @p instruction loads a register from, as its text (its base register and displacement,
+    the field of a structure it reads), or None where it loads none."""
+    accesses, _, _, (destinations, _), _, _, _ = instruction.factsOf(isa)
+    if not accesses or not destinations:
+        return None
+    return next((operand for operand in instruction.operands if isa.addressRegisters(operand) is not None), None)
+
+
 def loadedBases(code, place, isa, base):
-    """The loads in the handler at @p place whose value the mask offsets (traceAccesses()'s first trace): the
-    base of a memory it reaches through its registers' context, not through @p base."""
+    """The fields whose loaded value the mask offsets in the handler at @p place (traceAccesses()'s first trace):
+    the base of a memory it reaches through its registers' context, not through @p base; and whether that trace
+    followed every path within its budget (TRACE_BUDGET, read at the call), without which the fields may be some of
+    them only."""
     origins = set()
-    traceAccesses(place.instructions, place.address, lambda *_: Verdict(), isa, base=base, locate=code.locate,
-                  origin=place.origin, baseOrigins=origins)
-    return frozenset(origins)
+    verdict = traceAccesses(place.instructions, place.address, lambda *_: Verdict(), isa, base=base,
+                            budget=TRACE_BUDGET, locate=code.locate, origin=place.origin, baseOrigins=origins)
+    return frozenset(origins - {None}), verdict.complete
 
 
 def functionFindings(disassembleSection, sections, isa=X86):
@@ -959,7 +978,7 @@ def loopFindings(dispatch, disassembleSection, relocationsOf, operations, count,
     if loop is None:
         return [f"{dispatch}: no code in {section}, which its table points into"]
     problems = []
-    for value, name in operations:
+    for value, name, _ in operations:
         entry = Place(loop.origin, loop.instructions, targets[value], loop.function)
         problems += problemsOf(f"{dispatch} {name}", placeVerdict(code, entry, isa))
     return problems
