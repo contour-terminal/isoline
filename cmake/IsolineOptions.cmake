@@ -65,8 +65,16 @@ if(ISOLINE_CONTROL_FLOW_GUARD)
     if(NOT MSVC)
         message(FATAL_ERROR "ISOLINE_CONTROL_FLOW_GUARD needs MSVC or clang-cl: it is Windows' Control Flow Guard.")
     endif()
-    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/guard:cf>)
-    add_link_options(/guard:cf)
+    # The build's global flags, as ISOLINE_SHADOW_STACK's below: every object needs them, dependencies built from
+    # source too, and none is recorded with an installed target. As target options they would also hold a
+    # $<COMPILE_LANGUAGE> (MASM, the shared copy kernel's assembler, takes no /guard:cf), which file(GENERATE)
+    # evaluates once per enabled language: install-forbidden-options' record of them would differ per language.
+    foreach(language IN ITEMS C CXX)
+        string(APPEND CMAKE_${language}_FLAGS " /guard:cf")
+    endforeach()
+    foreach(kind IN ITEMS EXE SHARED MODULE)
+        string(APPEND CMAKE_${kind}_LINKER_FLAGS " /guard:cf")
+    endforeach()
 endif()
 
 set(ISOLINE_SANITIZE "" CACHE STRING
