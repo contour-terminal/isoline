@@ -78,13 +78,16 @@ jobs:
     timeout-minutes: ${{ inputs.timeout-minutes || 360 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
+      - name: Install LLVM ${{ env.LLVM_VERSION }}, its clang-tidy and Ninja
         uses: ./.github/actions/install-llvm
         # Three bounded attempts of a normally 30- to 53-second install (the action's).
         timeout-minutes: 8
         with:
           version: ${{ env.LLVM_VERSION }}
-          packages: ninja-build
+          # clang-tidy-${LLVM_VERSION}: the clang-release tree of the Wasmtime threads runner runs clang-tidy
+          # (ISOLINE_CLANG_TIDY), which must be the compiler's LLVM's (cmake/IsolineClangTidy.cmake); the
+          # image's /usr/bin/clang-tidy is LLVM 18.
+          packages: clang-tidy-${{ env.LLVM_VERSION }} ninja-build
       - name: Configure
         run: >
           cmake --preset clang-fuzz-asan
