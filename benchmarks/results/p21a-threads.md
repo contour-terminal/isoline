@@ -100,3 +100,37 @@ at 21:07 (load average about 12.4). All passed.
 | `eventfd` (Linux) | 3.9 us | 27.3 us | 150.2 us | p99 <= 10 ms: met |
 | `pipe` (POSIX) | 4.3 us | 12.1 us | 193.6 us | p99 <= 10 ms: met |
 | slices of 1 ms | 52.3 us | 82.1 us | 1,044.6 us | p99 <= 10 ms: met |
+
+## Multi-agent rows: wall clock, quiet re-run (2026-12-07)
+
+The deferred re-run of the rows above on a quiet machine: `p21/integrate` at d1344b58c, `out/clang-release` (Clang
+22.1.8, Release, `ISOLINE_BENCHMARKS=ON`), no other build or test running. Each pass started once the load
+average was below 2 (1.96 and 2.59 at pass A's start and end, 2.59 and 3.18 at pass B's, the runners' own
+threads included). The command is the one above, each pass writing its own JSON: `taskset -c 22-29 python3 -I
+scripts/benchmark.py threads --rows wait-notify-pingpong,spsc-ring,contended-counter,spinlock-handoff --runs 10
+--json out/benchmark-threads-<pass>.json`.
+
+| Row | Role | Isoline A / B (ms) | WAMR A / B (ms) | Isoline / WAMR A / B | Isoline A/A spread | Wasmtime A / B (ms) |
+|---|---|---|---|---|---|---|
+| `wait-notify-pingpong` | blocking | 50.89 / 44.74 | 51.38 / 56.55 | 0.990 / 0.791 | 13.7 % | 39.07 / 37.49 |
+| `spsc-ring` | blocking | 35.70 / 35.03 | 270.79 / 268.70 | 0.132 / 0.130 | 1.9 % | 30.21 / 29.89 |
+| `contended-counter` | published | 63.92 / 64.31 | 674.68 / 674.57 | 0.095 / 0.095 | 0.6 % | 42.46 / 42.51 |
+| `spinlock-handoff` | published | 61.62 / 62.57 | 532.46 / 546.01 | 0.116 / 0.115 | 1.5 % | 35.44 / 35.86 |
+
+**Verdict:** `spsc-ring` met in both passes, spread 1.9 %, at 0.13 of WAMR. `wait-notify-pingpong` is still
+**undecided** by P4's rule: below WAMR in both passes, but with an A/A spread of 13.7 %, far over 2 %, on a quiet
+machine this time. Two more passes (C and D), started under the same condition, show the spread is the row's own
+rather than the machine's:
+
+| Pass | Isoline (ms) | WAMR (ms) | Isoline / WAMR | Wasmtime (ms) |
+|---|---|---|---|---|
+| A | 50.89 | 51.38 | 0.990 | 39.07 |
+| B | 44.74 | 56.55 | 0.791 | 37.49 |
+| C | 53.54 | 52.37 | **1.022** | 41.11 |
+| D | 47.39 | 51.49 | 0.920 | 37.82 |
+
+Isoline's medians span 44.7-53.5 ms (20 %) and WAMR's 51.4-56.6 ms (10 %). The rows beside it hold within 2 %
+under the same conditions. Isoline's time includes the load and the instantiation (`isoline-threads-runner`),
+where WAMR's and Wasmtime's do not. A pass is ten runs of about 50 ms, each dominated by futex round trips, whose
+wake latency the scheduler sets. The row is at parity with WAMR within its noise (three of four passes below,
+one at 1.022) and cannot be decided under P4's 2 % rule as measured.

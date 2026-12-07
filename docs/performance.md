@@ -513,17 +513,17 @@ give instances on several threads one shared memory; otherwise they are publishe
 
 | Row | Agents | Measures | Metric | Role | Ratio over WAMR |
 |---|---|---|---|---|---|
-| `atomic-counter` | 1 | an uncontended `i32.atomic.rmw.add` loop | instructions | blocking | TBD (Task 14a measurement) |
-| `atomic-cas-loop` | 1 | a compare-exchange loop | instructions | blocking | TBD (Task 14a measurement) |
-| `atomic-load-acquire-loop` | 1 | atomic loads in a loop | instructions | blocking | TBD (Task 14a measurement) |
-| `shared-array-sum` | 1 | plain loads of a shared memory: the bound read at every access | instructions | blocking | TBD (Task 14a measurement) |
-| `shared-memory-copy` | 1 | `memory.copy` of a shared memory: the shared copy kernel | instructions | blocking | TBD (Task 14a measurement) |
-| `shared-memory-copy-backward` | 1 | an overlapping copy whose destination lies above its source | instructions | blocking | TBD (Task 14a measurement) |
-| `unshared-atomics` | 1 | atomics on an unshared memory, lowered as plain accesses | instructions | blocking | TBD (Task 14a measurement) |
-| `wait-notify-pingpong` | 2 | the round trip of a wait woken by a notify | wall clock | TBD (Task 14a measurement) | TBD (Task 14a measurement) |
-| `spsc-ring` | 2 | a single-producer, single-consumer ring | wall clock | TBD (Task 14a measurement) | TBD (Task 14a measurement) |
-| `contended-counter` | 4 | one counter, every agent adding | wall clock | published | TBD (Task 14a measurement) |
-| `spinlock-handoff` | 4 | a spinlock passed among the agents | wall clock | published | TBD (Task 14a measurement) |
+| `atomic-counter` | 1 | an uncontended `i32.atomic.rmw.add` loop | instructions | blocking | 0.293 / 0.255 / 0.281 (tail-call / threaded / switch): met |
+| `atomic-cas-loop` | 1 | a compare-exchange loop | instructions | blocking | 0.278 / 0.244 / 0.271: met |
+| `atomic-load-acquire-loop` | 1 | atomic loads in a loop | instructions | blocking | 0.333 / 0.309 / 0.349: met |
+| `shared-array-sum` | 1 | plain loads of a shared memory: the bound read at every access | instructions | blocking | 0.562 / 0.570 / 0.614: met |
+| `shared-memory-copy` | 1 | `memory.copy` of a shared memory: the shared copy kernel | instructions | blocking | 0.115 / 0.116 / 0.116: met |
+| `shared-memory-copy-backward` | 1 | an overlapping copy whose destination lies above its source | instructions | blocking | 0.954 / 0.959 / 0.962: met |
+| `unshared-atomics` | 1 | atomics on an unshared memory, lowered as plain accesses | instructions | blocking | 0.489 / 0.437 / 0.495: met |
+| `wait-notify-pingpong` | 2 | the round trip of a wait woken by a notify | wall clock | blocking | 0.990 / 0.791 (A / B), A/A spread 13.7 %: **undecided** (at parity within the row's own noise; four quiet passes 0.79-1.02) |
+| `spsc-ring` | 2 | a single-producer, single-consumer ring | wall clock | blocking | 0.132 / 0.130 (A / B), A/A spread 1.9 %: met |
+| `contended-counter` | 4 | one counter, every agent adding | wall clock | published | 0.095 / 0.095 (A / B) |
+| `spinlock-handoff` | 4 | a spinlock passed among the agents | wall clock | published | 0.116 / 0.115 (A / B) |
 
 The contended rows are published only: their time measures the cache-coherence fabric more than the engine,
 and their spread is too wide for a bar. Wasmtime 50.0.3, with threads and shared memory on, is published beside
@@ -531,7 +531,9 @@ each row as information until the compiled engine runs atomics (P21b), when it b
 
 **No regression without threads.** The rows without shared memories must not regress against
 `benchmarks/baseline-instructions.json` by P4's noise rule: what "an unshared memory pays nothing" means in
-numbers. Result: TBD (Task 14a measurement).
+numbers. Result: met. No kernel went up against the baseline on any dispatch (tail-call: 20 kernels moved, every
+one down, from -1.0 % to -12.1 %; switch and threaded: 51 moved, every one down), before and after the inline
+atomics.
 
 **`Wait.interruptLatencyP99`.** The time from `Store::interrupt()` to the end of a guest's parked
 `memory.atomic.wait`, over 1,000 rounds on real threads, for each wake seam of `ParkWakeTable` and for the
@@ -540,10 +542,10 @@ each; the Release performance job measures it.
 
 | Wait environment | p50 | p99 | Requirement |
 |---|---|---|---|
-| `futex` (Linux) | TBD (Task 14a measurement) | TBD (Task 14a measurement) | p99 ≤ 10 ms |
-| `eventfd` (Linux) | TBD (Task 14a measurement) | TBD (Task 14a measurement) | p99 ≤ 10 ms |
-| `pipe` (POSIX) | TBD (Task 14a measurement) | TBD (Task 14a measurement) | p99 ≤ 10 ms |
-| slices of 1 ms (every host) | TBD (Task 14a measurement) | TBD (Task 14a measurement) | p99 ≤ 10 ms |
+| `futex` (Linux) | 3.0 us | 13.3 us | p99 ≤ 10 ms |
+| `eventfd` (Linux) | 3.9 us | 27.3 us | p99 ≤ 10 ms |
+| `pipe` (POSIX) | 4.3 us | 12.1 us | p99 ≤ 10 ms |
+| slices of 1 ms (every host) | 52.3 us | 82.1 us | p99 ≤ 10 ms |
 
 ## JavaScript guests
 
