@@ -292,6 +292,7 @@ ISOLINE_ENUM_TABLE(compiler::x86_64::ValueFormTable, compiler::intermediate::Las
 ISOLINE_ENUM_TABLE(compiler::x86_64::SelectionTable, compiler::x86_64::LastSelectionRowId, compiler::x86_64::SelectionRow::row)
 ISOLINE_PREFIX_TABLE(compiler::x86_64::ConventionTable, compiler::x86_64::X64LastConvention, "x86-64's conventions only: the ones after its last are arm64's")
 ISOLINE_KEYED_TABLE(compiler::x86_64::TruncationTable, "one row per truncation of the IR, a subset of Operation")
+ISOLINE_KEYED_TABLE(compiler::x86_64::AtomicReadModifyWriteTable, "one row per atomic read-modify-write, Add to Exchange: a subset of AtomicOperation")
 ISOLINE_KEYED_TABLE(compiler::x86_64::WideningCopies, "one row per zero-extending copy written whole, a subset of Mnemonic")
 ISOLINE_KEYED_TABLE(compiler::x86_64::AllocatableGeneral, "a register list in the allocator's order of preference: a PhysicalRegister starts with its RegisterClass, which neither indexes nor keys it")
 ISOLINE_KEYED_TABLE(compiler::x86_64::AllocatableFloat, "a register list in the allocator's order of preference: a PhysicalRegister starts with its RegisterClass, which neither indexes nor keys it")

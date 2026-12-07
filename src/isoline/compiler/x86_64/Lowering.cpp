@@ -2706,6 +2706,7 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
             assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::R14), operands[0] });
             return;
         case Pseudo::CopyMemory: copyMemory(*this, instruction); return;
+        case Pseudo::AtomicLoop: atomicLoop(*this, instruction); return;
     }
 }
 

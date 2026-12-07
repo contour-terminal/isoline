@@ -31,6 +31,9 @@ checkEncodings = loadCheckEncodings()
 # a list of instructions, or None for an encoding it reports invalid.
 READINGS = {
     "0x48 0x89 0xc8": ["mov\trax, rcx"],
+    # llvm-mc prints a leading lock on a line of its own (PREFIX_LINES).
+    "0xf0 0x48 0x0f 0xc1 0x08": ["lock", "xadd\tqword ptr [rax], rcx"],
+    "0xf0": ["lock"],
     "0x4c 0x89 0xc8": ["mov\trax, r9"],
     "0x48 0x8b 0x01": ["mov\trax, qword ptr [rcx]"],
     "0x48 0x83 0xc0 0x7f": ["add\trax, 0x7F"],
@@ -202,6 +205,15 @@ class CheckEncodingsTest(FakeLlvmMcCase):
         status, printed = self.check(self.AGREEING + [("90 90", "nop", "Nop")])
         self.assertEqual(status, 1, printed)
         self.assertIn("Nop: sample 4: 90 90: intended `nop`, llvm-mc read ['nop', 'nop']", printed)
+
+    def test_aPrefixOnALineOfItsOwnIsJoinedToItsInstruction(self):
+        status, printed = self.check(self.AGREEING + [("f0 48 0f c1 08", "lock xadd qword ptr [rax], rcx", "Xadd64MR")])
+        self.assertEqual(status, 0, printed)
+
+    def test_aPrefixLineAloneIsNoInstruction(self):
+        status, printed = self.check(self.AGREEING + [("f0", "lock nop", "LockAlone")])
+        self.assertEqual(status, 1, printed)
+        self.assertIn("LockAlone: sample 4", printed)
 
     def test_aDiagnosticOnNoSamplesLineIsUnusable(self):
         with self.assertRaises(SystemExit) as failure:

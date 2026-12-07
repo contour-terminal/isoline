@@ -79,6 +79,13 @@ UNPRINTED_PREFIXES = {
                                "its assembler encodes `notrack jmp r64` as 3E FF /4"),
 }
 
+# Prefixes llvm-mc's disassembler prints on a line of their own when they come first (`lock`, then `xadd ...`):
+# {prefix: why}. Such a line is joined to the instruction after it, which is what the intended text spells; a
+# prefix line with no instruction after it stays a line of its own, and so a sample of more than one.
+PREFIX_LINES = {
+    "lock": "llvm-mc 22 prints a leading lock (F0) on its own line; after 66 it prints `lock xadd` on one",
+}
+
 # arm64's rows, as NORMALIZATION's: llvm-mc's comments start with `//`, and a test-bit branch on a bit below 32
 # names its register as w<n> (its b5 is 0), however the intended text spells it. A register (`x1` against
 # `x9`), its width (`w0` against `x0`), sp against xzr, an operand's order, a shift's kind and amount, an
@@ -117,6 +124,7 @@ class Architecture:
     fenceText: str         # encodes: its bytes, and its normalized text.
     normalization: list    # The rows that make texts comparable.
     unprinted: dict        # The rows whose prefix the disassembler leaves unprinted.
+    prefixLines: dict = dataclasses.field(default_factory=dict)  # Prefixes printed on a line of their own.
     canonical: list = dataclasses.field(default_factory=list)  # Options of the batch of samples not `aliased`.
     samplesArguments: list = dataclasses.field(default_factory=list)  # What makes --samples print the table.
 
@@ -125,7 +133,7 @@ class Architecture:
 ARCHITECTURES = {
     "x86_64": Architecture(disassemble=["-triple=x86_64", "--output-asm-variant=1"], assemble=["-triple=x86_64"],
                            assemblyPrefix=".intel_syntax noprefix\n", fenceBytes="0xcc", fenceText="int3",
-                           normalization=NORMALIZATION, unprinted=UNPRINTED_PREFIXES),
+                           normalization=NORMALIZATION, unprinted=UNPRINTED_PREFIXES, prefixLines=PREFIX_LINES),
     # The encoding table, read without aliases. The extensions are the rows' (PAC, BTI, CSSC's abs and cnt), and
     # FEAT_GCS's instructions (gcspopm, gcspr_el0) need +gcs; chkfeat is a hint every arm64 decodes.
     "arm64": Architecture(disassemble=["-triple=aarch64", ARM64_EXTENSIONS], assemble=["-triple=aarch64", ARM64_EXTENSIONS],
@@ -205,6 +213,17 @@ def splitAtFences(decoded, fenceText):
     return groups
 
 
+def joinPrefixLines(group, prefixLines):
+    """One sample's instructions, each prefix printed on a line of its own joined to the instruction after it."""
+    joined = []
+    for line in group:
+        if joined and joined[-1] in prefixLines:
+            joined[-1] = f"{joined[-1]} {line}"
+        else:
+            joined.append(line)
+    return joined
+
+
 def diagnosticsBySample(stderr, count):
     """llvm-mc's diagnostics, by the index of the sample whose block they are on: {index: [message]}. One on
     a fence, or on no line of the input, makes the whole output unusable."""
@@ -246,7 +265,8 @@ def disassembleBatch(llvmMc, samples, architecture, options):
     if completed.returncode != 0 and not diagnostics:
         raise SystemExit(f"llvm-mc exits with {completed.returncode} naming no sample: "
                          f"{completed.stderr.strip()[:2000]}")
-    return [(group, diagnostics.get(index, [])) for index, group in enumerate(groups)]
+    return [(joinPrefixLines(group, architecture.prefixLines), diagnostics.get(index, []))
+            for index, group in enumerate(groups)]
 
 
 def disassemble(llvmMc, samples, architecture):

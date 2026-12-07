@@ -198,6 +198,41 @@ ISOLINE_ENCODING(Movsx32M16,  RegisterModRm, None, W0, (0x0f, 0xbf), Register, N
 ISOLINE_ENCODING(Movsx64M16,  RegisterModRm, None, W1, (0x0f, 0xbf), Register, None, (def(G64), use(M16)), "movsx {0}, {1}")
 ISOLINE_ENCODING(Movsxd64M32, RegisterModRm, None, W1, (0x63),       Register, None, (def(G64), use(M32)), "movsxd {0}, {1}")
 
+// Atomics on a shared memory (the threads proposal, D3: the C++11 sequentially consistent mapping). xadd and
+// cmpxchg take lock; xchg with a memory operand is locked without it, the atomic store's and exchange's form.
+// cmpxchg compares rax with its memory operand and, unequal, loads what the bytes held into rax. The lock
+// and, or and xor in memory are a read-modify-write whose result no one reads. mfence is atomic.fence.
+ISOLINE_ENCODING(Xadd64MR,    ModRmRegister, HexF0,   W1, (0x0f, 0xc1),       Register, None, (use(M64), useDef(G64)),                         "lock xadd {0}, {1}")
+ISOLINE_ENCODING(Xadd32MR,    ModRmRegister, HexF0,   W0, (0x0f, 0xc1),       Register, None, (use(M32), useDef(G32)),                         "lock xadd {0}, {1}")
+ISOLINE_ENCODING(Xadd16MR,    ModRmRegister, Hex66F0, W0, (0x0f, 0xc1),       Register, None, (use(M16), useDef(G16)),                         "lock xadd {0}, {1}")
+ISOLINE_ENCODING(Xadd8MR,     ModRmRegister, HexF0,   W0, (0x0f, 0xc0),       Register, None, (use(M8), useDef(G8)),                           "lock xadd {0}, {1}")
+ISOLINE_ENCODING(Cmpxchg64MR, ModRmRegister, HexF0,   W1, (0x0f, 0xb1),       Register, None, (use(M64), use(G64), implicitUseDef(Gpr::Rax)), "lock cmpxchg {0}, {1}")
+ISOLINE_ENCODING(Cmpxchg32MR, ModRmRegister, HexF0,   W0, (0x0f, 0xb1),       Register, None, (use(M32), use(G32), implicitUseDef(Gpr::Rax)), "lock cmpxchg {0}, {1}")
+ISOLINE_ENCODING(Cmpxchg16MR, ModRmRegister, Hex66F0, W0, (0x0f, 0xb1),       Register, None, (use(M16), use(G16), implicitUseDef(Gpr::Rax)), "lock cmpxchg {0}, {1}")
+ISOLINE_ENCODING(Cmpxchg8MR,  ModRmRegister, HexF0,   W0, (0x0f, 0xb0),       Register, None, (use(M8), use(G8), implicitUseDef(Gpr::Rax)),   "lock cmpxchg {0}, {1}")
+ISOLINE_ENCODING(Xchg64MR,    ModRmRegister, None,    W1, (0x87),             Register, None, (use(M64), useDef(G64)),                         "xchg {0}, {1}")
+ISOLINE_ENCODING(Xchg32MR,    ModRmRegister, None,    W0, (0x87),             Register, None, (use(M32), useDef(G32)),                         "xchg {0}, {1}")
+ISOLINE_ENCODING(Xchg16MR,    ModRmRegister, Hex66,   W0, (0x87),             Register, None, (use(M16), useDef(G16)),                         "xchg {0}, {1}")
+ISOLINE_ENCODING(Xchg8MR,     ModRmRegister, None,    W0, (0x86),             Register, None, (use(M8), useDef(G8)),                           "xchg {0}, {1}")
+ISOLINE_ENCODING(LockAnd64MR, ModRmRegister, HexF0,   W1, (0x21),             Register, None, (use(M64), use(G64)),                            "lock and {0}, {1}")
+ISOLINE_ENCODING(LockAnd32MR, ModRmRegister, HexF0,   W0, (0x21),             Register, None, (use(M32), use(G32)),                            "lock and {0}, {1}")
+ISOLINE_ENCODING(LockAnd16MR, ModRmRegister, Hex66F0, W0, (0x21),             Register, None, (use(M16), use(G16)),                            "lock and {0}, {1}")
+ISOLINE_ENCODING(LockAnd8MR,  ModRmRegister, HexF0,   W0, (0x20),             Register, None, (use(M8), use(G8)),                              "lock and {0}, {1}")
+ISOLINE_ENCODING(LockOr64MR,  ModRmRegister, HexF0,   W1, (0x09),             Register, None, (use(M64), use(G64)),                            "lock or {0}, {1}")
+ISOLINE_ENCODING(LockOr32MR,  ModRmRegister, HexF0,   W0, (0x09),             Register, None, (use(M32), use(G32)),                            "lock or {0}, {1}")
+ISOLINE_ENCODING(LockOr16MR,  ModRmRegister, Hex66F0, W0, (0x09),             Register, None, (use(M16), use(G16)),                            "lock or {0}, {1}")
+ISOLINE_ENCODING(LockOr8MR,   ModRmRegister, HexF0,   W0, (0x08),             Register, None, (use(M8), use(G8)),                              "lock or {0}, {1}")
+ISOLINE_ENCODING(LockXor64MR, ModRmRegister, HexF0,   W1, (0x31),             Register, None, (use(M64), use(G64)),                            "lock xor {0}, {1}")
+ISOLINE_ENCODING(LockXor32MR, ModRmRegister, HexF0,   W0, (0x31),             Register, None, (use(M32), use(G32)),                            "lock xor {0}, {1}")
+ISOLINE_ENCODING(LockXor16MR, ModRmRegister, Hex66F0, W0, (0x31),             Register, None, (use(M16), use(G16)),                            "lock xor {0}, {1}")
+ISOLINE_ENCODING(LockXor8MR,  ModRmRegister, HexF0,   W0, (0x30),             Register, None, (use(M8), use(G8)),                              "lock xor {0}, {1}")
+ISOLINE_ENCODING(Mfence,      ZeroOperands,  None,    W0, (0x0f, 0xae, 0xf0), None,     None, (),                                              "mfence")
+// memory.copy within a shared memory's granule (D5): rep movsb of rcx bytes from [rsi] to [rdi], forward, or
+// backward between std and cld, which leaves the direction flag clear again, as both host conventions keep it.
+ISOLINE_ENCODING(RepMovsb,    ZeroOperands,  HexF3,   W0, (0xa4),             None,     None, (implicitUseDef(Gpr::Rdi), implicitUseDef(Gpr::Rsi), implicitUseDef(Gpr::Rcx)), "rep movsb byte ptr es:[rdi], byte ptr [rsi]")
+ISOLINE_ENCODING(Std,         ZeroOperands,  None,    W0, (0xfd),             None,     None, (),                                              "std")
+ISOLINE_ENCODING(Cld,         ZeroOperands,  None,    W0, (0xfc),             None,     None, (),                                              "cld")
+
 // Conditional moves, sets and branches: the condition code (ConditionCode) adds to the opcode's last byte.
 ISOLINE_ENCODING(Cmovcc64RR, ConditionRegisterModRm, None, W1, (0x0f, 0x40), Register, None,       (use(Condition), useDef(G64), use(G64)), "cmov{0} {1}, {2}")
 ISOLINE_ENCODING(Cmovcc32RR, ConditionRegisterModRm, None, W0, (0x0f, 0x40), Register, None,       (use(Condition), useDef(G32), use(G32)), "cmov{0} {1}, {2}")

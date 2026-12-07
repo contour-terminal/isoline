@@ -9,7 +9,8 @@
 // - Name: the SelectionRowId enumerator.
 // - RootOperation: the intermediate::Operation it selects.
 // - Pattern: what it asks of the operands (Pattern): Any, RhsConst32, RhsNonZeroConst, StoredConst,
-//   RhsSingleUseLoad, AddressAddConst, ScaledIndexAdd, CompareIntoBranch, CompareIntoSelect, NarrowMemoryCopy.
+//   RhsSingleUseLoad, AddressAddConst, ScaledIndexAdd, CompareIntoBranch, CompareIntoSelect, NarrowMemoryCopy,
+//   UnusedResult.
 // - Requires: the CPU feature the row needs (Sse41, Popcnt, Lzcnt, Bmi1, Bmi2), or Baseline. Every operation's last
 //   row is its baseline: Baseline and Any, which every gated or folding row falls back to.
 // - Cost: about how many instructions it emits, for the statistics.
@@ -261,6 +262,14 @@ ISOLINE_SELECTION(StoreImmediate,    Store,             StoredConst,       Basel
 ISOLINE_SELECTION(Store,             Store,             Any,               Baseline, 2,  special(Store))
 ISOLINE_SELECTION(MemoryBase,        MemoryBase,        Any,               Baseline, 2,  special(MemoryBase))
 ISOLINE_SELECTION(MemoryBound,       MemoryBound,       Any,               Baseline, 2,  special(MemoryBound))
+ISOLINE_SELECTION(CheckAlignment,    CheckAlignment,    Any,               Baseline, 3,  special(CheckAlignment))
+ISOLINE_SELECTION(AtomicLoad,        AtomicLoad,        Any,               Baseline, 1,  special(Load))
+ISOLINE_SELECTION(AtomicStore,       AtomicStore,       Any,               Baseline, 2,  special(AtomicStore))
+ISOLINE_SELECTION(AtomicUnusedReadModifyWrite, AtomicReadModifyWrite, UnusedResult, Baseline, 1, special(AtomicUnusedReadModifyWrite))
+ISOLINE_SELECTION(AtomicReadModifyWrite, AtomicReadModifyWrite, Any,     Baseline, 4,  special(AtomicReadModifyWrite))
+ISOLINE_SELECTION(AtomicCompareExchange, AtomicCompareExchange, Any,     Baseline, 2,  special(AtomicCompareExchange))
+ISOLINE_SELECTION(Fence,             Fence,             Any,               Baseline, 1,  of(Fence, Mfence))
+ISOLINE_SELECTION(SharedMemorySize,  SharedMemorySize,  Any,               Baseline, 2,  special(MemoryBound))
 ISOLINE_SELECTION(CheckTable,        CheckTable,        Any,               Baseline, 7,  special(CheckTable))
 ISOLINE_SELECTION(LoadTableElement,  LoadTableElement,  Any,               Baseline, 2,  special(LoadTableElement))
 ISOLINE_SELECTION(StoreTableElement, StoreTableElement, Any,               Baseline, 2,  special(StoreTableElement))

@@ -431,7 +431,10 @@ std::expected<void, EncodeError> encode(Mnemonic mnemonic,
     switch (prefix.kind)
     {
         case PrefixKind::None: break;
-        case PrefixKind::Legacy: buffer.emitLittleEndian(prefix.legacy, 1); break;
+        case PrefixKind::Legacy:
+            for (auto const byte: std::span { prefix.legacy }.first(prefix.legacyBytes))
+                buffer.emitLittleEndian(byte, 1);
+            break;
         case PrefixKind::Vex: {
             // C4, then ~R ~X ~B and the map, then W, ~vvvv (unused: 1111), L = 0 and pp. A VEX row names no
             // 8-bit register (Encoder.hpp checks), so no byte operand asks for a REX of its own.
