@@ -2727,6 +2727,60 @@ class ObjectCode:
         return Place((path, section), instructions, offset, self.functionAt(path, section, offset))
 
 
+def offsetsOf(table, isa, through, value):
+    """The offsets @p table (CHAINED_FIELDS' rows, or LOADED_FIELDS' with @p through None) names for @p isa, where
+    what is loaded through @p through is @p value."""
+    return [row[-2] for row in table if row[0] == isa.name and row[-1] == value
+            and (through is None or row[1] == through)]
+
+
+# The layout probes (src/isoline/interpreter/SpectreLayoutProbes.cpp), by symbol, and the offsets each one's code must
+# load at on an ISA, from the tables they pin: the fields a trace reads the objects by. A field moved is a probe that
+# loads elsewhere, a finding on that very target.
+LAYOUT_PROBES = (
+    ("isolineSpectreProbeSharedBase", lambda isa: offsetsOf(LOADED_FIELDS, isa, None, BASE)),
+    ("isolineSpectreProbeSharedLength", lambda isa: offsetsOf(LOADED_FIELDS, isa, None, SIZE)),
+    ("isolineSpectreProbeMemoryShared", lambda isa: offsetsOf(CHAINED_FIELDS, isa, POINTER, SHARED)),
+    ("isolineSpectreProbeUnsharedBytes", lambda isa: [
+        *offsetsOf(CHAINED_FIELDS, isa, POINTER, STORAGE), *offsetsOf(CHAINED_FIELDS, isa, STORAGE, VTABLE),
+        *(slot for name, _, slot, _ in VIRTUAL_RESULTS if name == isa.name)]),
+    ("isolineSpectreProbeTableBegin", lambda isa: offsetsOf(CHAINED_FIELDS, isa, TABLE, BASE)),
+    ("isolineSpectreProbeTableEnd", lambda isa: offsetsOf(CHAINED_FIELDS, isa, TABLE, TABLE_END)),
+)
+
+
+def probeOffsets(place, isa):
+    """The displacements the probe at @p place loads at, up to its return or tail call: its loads through a register
+    (Isa.fieldLoads()) and the slot of a call through a vtable (Isa.virtualSlot())."""
+    offsets = []
+    for address in sorted(place.instructions):
+        if address < place.address:
+            continue
+        instruction = place.instructions[address]
+        offsets += [offset for offset, _ in isa.fieldLoads(instruction).values()]
+        if (method := isa.virtualSlot(instruction)) is not None:
+            offsets.append(method[1])
+        if isa.control(instruction)[0] in ("stop", "jump"):
+            break
+    return offsets
+
+
+def layoutFindings(code, isa):
+    """The LAYOUT_PROBES that @p code has none of, or whose code does not load at every offset the tables name for
+    @p isa: the layout the traces read the objects by has moved."""
+    problems = []
+    for symbol, expected in LAYOUT_PROBES:
+        place = code.function(f".text.{symbol}")
+        if place is None:
+            problems.append(f"{symbol}: no layout probe among the objects (SpectreLayoutProbes.cpp)")
+            continue
+        loaded = probeOffsets(place, isa)
+        if not expected(isa) or any(loaded.count(offset) < expected(isa).count(offset) for offset in expected(isa)):
+            problems.append(f"{symbol}: loads at {[hex(offset) for offset in loaded]}, where the tables name "
+                            f"{[hex(offset) for offset in expected(isa)]} on {isa.name}: the layout moved")
+    return problems
+
+
 # Each dispatch's object, by the file stem of its source: what --dispatches names is checked in it.
 DISPATCH_OBJECTS = {"tailcall": "TailCallMemory", "threaded": "ThreadedDispatch", "switch": "SwitchDispatch"}
 
@@ -2734,7 +2788,7 @@ DISPATCH_OBJECTS = {"tailcall": "TailCallMemory", "threaded": "ThreadedDispatch"
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dispatches", required=True, nargs="+")
-    parser.add_argument("--object", required=True, nargs="+")
+    parser.add_argument("--object", required=True, nargs="+", action="extend")
     parser.add_argument("--objdump", default="objdump")
     parser.add_argument("--operations", default=str(OPERATIONS))
     parser.add_argument("--inline-atomics", default=str(INLINE_ATOMICS))
@@ -2804,6 +2858,7 @@ def main(argv=None):
         sections = set().union(*(code.sectionNames(path) for path in objects))
         functionProblems, functionsChecked = functionFindings(code, sections, isa)
         problems += functionProblems
+        problems += layoutFindings(code, isa)
     for problem in problems:
         print(problem)
     if problems:

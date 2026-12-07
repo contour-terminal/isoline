@@ -759,6 +759,75 @@ class SpectreSelectTest(unittest.TestCase):
         verdict = check.placeVerdict(code, place, entry=check.handlerEntry(check.X86))
         self.assertTrue(verdict.proves())
 
+    def test_a_callee_clobbers_what_its_own_code_names_and_everything_it_cannot_see(self):
+        # -fipa-ra: GCC keeps a caller's value in a register its callee is seen not to write. The lint reads that from
+        # the callee's code in the same object; whatever it cannot see whole clobbers every caller-saved register.
+        def disassembly(body):
+            return f"\nobject:     file format elf64-x86-64\n\nDisassembly of section x:\n\n0000000000000000 <f>:\n{body}"
+        def clobbers(body, symbolTable=None):
+            outputs = {
+                ("-h", "a.o"): "  0 .text  1\n",
+                ("-t", "a.o"): symbolTable or "0000000000000010 g     F .text\t0000000000000010 _ZN7isoline1gEv\n",
+                ("-dr", "--no-show-raw-insn", "-j", ".text", "a.o"): disassembly(body),
+            }
+            code = check.ObjectCode(lambda *command: outputs.get(command, ""), ["a.o"], "a.o")
+            return code.clobbers(("a.o", ".text"), "_ZN7isoline1gEv")
+        everything = frozenset(check.X86.CLOBBERED)
+        # Its own writes, by any name of the register (eax is rax), and its address registers: nothing else.
+        self.assertEqual(clobbers("  10:\tmov    $0x1,%eax\n  14:\tmov    (%rdi),%rcx\n  18:\tret\n"),
+                         {"rax", "rcx", "rdi"} & everything)
+        # What it writes without naming (IMPLICIT_WRITES), as rep movsb writes rcx, rsi and rdi.
+        self.assertTrue({"rcx", "rsi", "rdi"} <= clobbers("  10:\trep movsb (%rsi),(%rdi)\n  12:\tret\n"))
+        # A call to a function of another object, an indirect call or jump, a jump past its own range, a symbol
+        # no object defines: every register.
+        self.assertEqual(clobbers("  10:\tcall   15 <f+0x5>\n\t\t\t11: R_X86_64_PLT32\tmemset-0x4\n"
+                                  "  15:\tret\n"), everything)
+        self.assertEqual(clobbers("  10:\tcall   *%rax\n  12:\tret\n"), everything)
+        self.assertEqual(clobbers("  10:\tjmp    *%rax\n"), everything)
+        self.assertEqual(clobbers("  10:\tjmp    40 <f+0x30>\n"), everything)
+        self.assertEqual(clobbers("  10:\tret\n", symbolTable="\n"), everything)
+
+    def test_a_layout_probe_that_loads_elsewhere_is_a_finding(self):
+        # The probes pin the tables' offsets on each target: one that loads where its table says passes, one that
+        # loads elsewhere, or a probe that is missing, is a finding.
+        def findings(isa, bodies):
+            class Code:
+                def function(self, name):
+                    body = bodies.get(name[len(".text."):])
+                    if body is None:
+                        return None
+                    instructions = check.parseInstructions(body, isa)
+                    return check.Place((None, name), instructions, min(instructions), name)
+            return check.layoutFindings(Code(), isa)
+        x86 = {"isolineSpectreProbeSharedBase": "  0:\tmov    0x60(%rdi),%rax\n  4:\tret\n",
+               "isolineSpectreProbeSharedLength": "  0:\tmov    0x90(%rdi),%rax\n  7:\tret\n",
+               "isolineSpectreProbeMemoryShared": "  0:\tmov    0x40(%rdi),%rax\n  4:\tret\n",
+               "isolineSpectreProbeUnsharedBytes": ("  0:\tmov    0x28(%rdi),%rdi\n  4:\tmov    (%rdi),%rax\n"
+                                                    "  7:\tjmp    *0x10(%rax)\n"),
+               "isolineSpectreProbeTableBegin": "  0:\tmov    0x30(%rdi),%rax\n  4:\tret\n",
+               "isolineSpectreProbeTableEnd": "  0:\tmov    0x38(%rdi),%rax\n  4:\tret\n"}
+        self.assertEqual(findings(check.X86, x86), [])
+        moved = dict(x86, isolineSpectreProbeSharedLength="  0:\tmov    0x98(%rdi),%rax\n  7:\tret\n")
+        self.assertEqual(findings(check.X86, moved), [
+            "isolineSpectreProbeSharedLength: loads at ['0x98'], where the tables name ['0x90'] on x86-64: the layout "
+            "moved"])
+        slot = dict(x86, isolineSpectreProbeUnsharedBytes=x86["isolineSpectreProbeUnsharedBytes"].replace("0x10(", "0x18("))
+        self.assertEqual(len(findings(check.X86, slot)), 1)
+        missing = {name: body for name, body in x86.items() if name != "isolineSpectreProbeTableEnd"}
+        self.assertEqual(findings(check.X86, missing),
+                         ["isolineSpectreProbeTableEnd: no layout probe among the objects (SpectreLayoutProbes.cpp)"])
+        # AArch64's length is past a 48-byte mutex: x86-64's offset there is the finding.
+        arm = {"isolineSpectreProbeSharedBase": "  0:\tldr\tx0, [x0, #0x60]\n  4:\tret\n",
+               "isolineSpectreProbeSharedLength": "  0:\tldr\tx0, [x0, #0x98]\n  4:\tret\n",
+               "isolineSpectreProbeMemoryShared": "  0:\tldr\tx0, [x0, #0x40]\n  4:\tret\n",
+               "isolineSpectreProbeUnsharedBytes": ("  0:\tldr\tx0, [x0, #0x28]\n  4:\tldr\tx8, [x0]\n"
+                                                    "  8:\tldr\tx1, [x8, #0x10]\n  c:\tbr\tx1\n"),
+               "isolineSpectreProbeTableBegin": "  0:\tldr\tx0, [x0, #0x30]\n  4:\tret\n",
+               "isolineSpectreProbeTableEnd": "  0:\tldr\tx0, [x0, #0x38]\n  4:\tret\n"}
+        self.assertEqual(findings(check.AArch64, arm), [])
+        self.assertEqual(len(findings(check.AArch64, dict(
+            arm, isolineSpectreProbeSharedLength="  0:\tldr\tx0, [x0, #0x90]\n  4:\tret\n"))), 1)
+
     def test_a_function_whose_address_the_trace_takes_counts(self):
         # GCC's switch hands runOutOfLine<Id>() to the runStep() it jumps to.
         code = ("  10:\tmov    $0x0,%esi\n\t\t\t11: R_X86_64_32\t_ZN7isoline11interpreter12runOutOfLineIEEv\n"

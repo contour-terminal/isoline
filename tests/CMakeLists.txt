@@ -633,10 +633,17 @@ if(Python3_Interpreter_FOUND)
     if(isolineDispatchNames AND isolineSpectreObjdump AND NOT WIN32 AND NOT APPLE
        AND CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$" AND NOT ISOLINE_SANITIZE
        AND NOT ISOLINE_COVERAGE)
+        # The layout facts the lint reads the objects by, pinned on this target (SpectreLayoutProbes.cpp):
+        # compiled for the lint alone, into no library.
+        add_library(isoline_spectre_layout_probes OBJECT
+                    "${PROJECT_SOURCE_DIR}/src/isoline/interpreter/SpectreLayoutProbes.cpp")
+        target_link_libraries(isoline_spectre_layout_probes PRIVATE isoline_core)
+        isoline_apply_target_policy(isoline_spectre_layout_probes)
         add_test(NAME interpreter-spectre-select
                  COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-spectre-select.py"
                          --objdump "${isolineSpectreObjdump}" --dispatches "${isolineDispatchNames}"
-                         --object "$<TARGET_OBJECTS:isoline_core>")
+                         --object "$<TARGET_OBJECTS:isoline_core>"
+                         --object "$<TARGET_OBJECTS:isoline_spectre_layout_probes>")
         set_tests_properties(interpreter-spectre-select PROPERTIES LABELS "lint;interpreter")
     endif()
     # README.md's badges block is the one scripts/badges.py generates, every static badge's evidence still
