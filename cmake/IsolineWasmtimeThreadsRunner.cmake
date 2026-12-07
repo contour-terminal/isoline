@@ -64,7 +64,7 @@ find_library(isolineWasmtimeCApiArchive NAMES libwasmtime.a wasmtime.lib PATHS "
              NO_DEFAULT_PATH REQUIRED)
 add_executable(wasmtime-threads-runner "${PROJECT_SOURCE_DIR}/benchmarks/WasmtimeThreadsRunner.cpp")
 target_include_directories(wasmtime-threads-runner SYSTEM PRIVATE "${isolineWasmtimeCApi}/include")
-target_link_libraries(wasmtime-threads-runner PRIVATE "${isolineWasmtimeCApiArchive}"
+target_link_libraries(wasmtime-threads-runner PRIVATE core::platform "${isolineWasmtimeCApiArchive}"
                                                       ${isolineWasmtimeCApi${CMAKE_SYSTEM_NAME}Libraries})
 if(WIN32)
     # The archive is static: its declarations carry no dllimport.

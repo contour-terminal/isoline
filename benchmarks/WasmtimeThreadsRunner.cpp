@@ -14,6 +14,8 @@
 // Isoline test binary links it. It is self-contained, so that a CI lane builds it alone; the constants it
 // shares with tests/differential/ThreadsObservation.hpp are held equal by the client's test, which runs it
 // against the reference engine's answers (Differential.threadsT2RaceFreeMatchesWasmtime).
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -23,8 +25,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <format>
-#include <fstream>
-#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -150,11 +150,10 @@ using MemoryType = std::unique_ptr<wasm_memorytype_t, Deleter<&wasm_memorytype_d
 
 [[nodiscard]] std::optional<std::vector<uint8_t>> readFile(char const* path)
 {
-    auto stream = std::ifstream { path, std::ios::binary };
-    if (!stream)
+    auto const text = core::platform::NativeFileSystem::instance().readFile(path);
+    if (!text)
         return std::nullopt;
-    return std::vector<uint8_t> { std::istreambuf_iterator<char> { stream },
-                                  std::istreambuf_iterator<char> {} };
+    return std::vector<uint8_t> { text->begin(), text->end() };
 }
 
 /// FNV-1a, 64 bits (ThreadsObservation.hpp's digestOf()).

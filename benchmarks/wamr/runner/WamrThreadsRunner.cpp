@@ -23,9 +23,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <format>
-#include <fstream>
 #include <functional>
-#include <iterator>
 #include <optional>
 #include <print>
 #include <ranges>
@@ -35,6 +33,7 @@
 #include <thread>
 #include <vector>
 
+#include "ReadFile.hpp"
 #include "wasm_export.h"
 
 namespace
@@ -74,15 +73,6 @@ constexpr auto FnvPrime = uint64_t { 1099511628211ULL };
     if (error != std::errc {} || end != text.data() + text.size())
         return std::nullopt;
     return value;
-}
-
-[[nodiscard]] std::optional<std::vector<uint8_t>> readFile(char const* path)
-{
-    auto file = std::ifstream { path, std::ios::binary };
-    if (!file)
-        return std::nullopt;
-    return std::vector<uint8_t> { std::istreambuf_iterator<char> { file },
-                                  std::istreambuf_iterator<char> {} };
 }
 
 /// The FNV-1a 64 of @p bytes: ThreadsObservation's digestOf().
@@ -139,7 +129,7 @@ int main(int argc, char** argv)
         std::println(stderr, "usage: isoline-threads-wamr <module> <agents> <seed> <deadline-ms>");
         return exitWith(ThreadsRunnerExit::Usage);
     }
-    auto bytes = readFile(arguments[1]);
+    auto bytes = isoline::benchmarks::wamr::readFile(arguments[1]);
     if (!bytes)
         return fail(std::format("cannot read {}", arguments[1]));
 
