@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <ranges>
 #include <span>
 #include <type_traits>
@@ -72,6 +73,9 @@ namespace
     constexpr auto SharedKernels =
         sharedKernels(std::make_index_sequence<binary::AtomicAccessTable.size()> {});
     constexpr auto PlainKernels = plainKernels(std::make_index_sequence<binary::AtomicAccessTable.size()> {});
+    static_assert(SharedKernels.size() == binary::AtomicAccessTable.size()
+                      && PlainKernels.size() == SharedKernels.size(),
+                  "a kernel per AtomicAccessTable row, at its index");
 
     /// The relaxed load of a shared memory's T at @p address into @p bytes, little-endian.
     template <AtomicWidth T>
@@ -125,9 +129,14 @@ uint64_t executeAtomicAccess(binary::AtomicAccessRow const& row,
                              uint64_t effective,
                              AtomicOperands const& operands) noexcept
 {
-    auto const index = static_cast<std::size_t>(&row - binary::AtomicAccessTable.data());
+    // The row is one of AtomicAccessTable's, checked before the subtraction, which is defined only then:
+    // std::less orders unrelated pointers too, and a row at or past the table's start is inside it exactly
+    // where it is before the table's end (one comparison, not two that short-circuit).
+    auto const* const table = binary::AtomicAccessTable.data();
+    ISOLINE_PRECONDITION(std::less<> {}(&row, table)
+                         != std::less<> {}(&row, table + binary::AtomicAccessTable.size()));
+    auto const index = static_cast<std::size_t>(&row - table);
     auto const& kernels = memory.sharing == binary::Sharing::Shared ? SharedKernels : PlainKernels;
-    ISOLINE_PRECONDITION(index < kernels.size());
     return kernels[index](memory.base + effective, operands);
 }
 
