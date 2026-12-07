@@ -1225,6 +1225,16 @@ class SpectreSelectTest(unittest.TestCase):
         # A count that is no granule's, or a whole range's mask no guest names, bounds nothing.
         self.assertFalse(check.granuleMasked([whole], whole))
         self.assertFalse(check.granuleMasked([whole], ("granule", ("masked", None, frozenset()), "r12", 0)))
+        # A granule's address is the memory's: an access through it, or a bulk call whose count is no granule's, is
+        # unmasked in any trace (TableInit's copy of a one-element granule, in an identified row).
+        at = {"rdi": ("maskedAt", whole, "r12", 0), "rdx": whole}
+        for loadsBase in (False, check.IDENTIFIED):
+            code = check.parseInstructions("  0:\tmovups %xmm0,(%rdi)\n  3:\tret\n")
+            self.assertEqual(check.traceAccesses(code, 0, proving(), check.X86, at, loadsBase=loadsBase).unmasked,
+                             ["0: movups %xmm0, (%rdi)"])
+            code = check.parseInstructions("  0:\tcall   5 <x>\n\t\t\t1: R_X86_64_PLT32\tmemset-0x4\n  5:\tret\n")
+            self.assertEqual(check.traceAccesses(code, 0, proving(), check.X86, at, loadsBase=loadsBase).unmasked,
+                             ["0: memset without every address and its count masked"])
 
     def test_a_tables_index_is_masked_in_elements_and_scaled_to_bytes_once(self):
         # TableGet's shape: Store::table() (rax), its elements' base (0x30) and end (0x38), their count (bytes >> 4),

@@ -1526,6 +1526,12 @@ def isBase(value):
     return value in (BASE, OFFSET_BASE)
 
 
+def reachesBase(value):
+    """Whether @p value is an address of the memory no mask bounds by itself: the base, offset or computed from
+    (BASED), or a granule's address (("maskedAt", ...)), which only granuleMasked() proves, for a bulk call."""
+    return isBase(value) or value == BASED or (value is not None and value[0] == "maskedAt")
+
+
 def isSafe(value):
     """Whether @p value is the interpreter's own (POINTER, FRAME, STATE, a constant a register was moved, a counter)."""
     return value in (POINTER, STATE) or isFrame(value) or constantOf(value) is not None or (
@@ -2403,7 +2409,7 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, entry=None, budget=
         # interpreter compiled, never through the memory's base: the next operation's, not this one's.
         for registers, scaled in ([] if isa.isIndirectJump(instruction) else accesses):
             maskedOnes = masked(registers)
-            bases = {register for register in registers if isBase(valueOf(register)) or valueOf(register) == BASED}
+            bases = {register for register in registers if reachesBase(valueOf(register))}
             formed = all(register in maskedOnes or isBase(valueOf(register)) or safe(register)
                          for register in registers)
             if formed and maskedOnes and not maskedOnes & scaled:
@@ -2463,7 +2469,7 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, entry=None, budget=
                 addresses = [valueOf(isa.ARGUMENTS[position]) for position in positions]
                 if bulkMasked(addresses, valueOf(required[-1])) or granuleMasked(addresses, valueOf(required[-1])):
                     verdict.fed = True
-                elif any(isMasked(value) or isBase(value) or value == BASED for value in addresses) or loadsBase is True and not all(
+                elif any(isMasked(value) or reachesBase(value) for value in addresses) or loadsBase is True and not all(
                         safe(isa.ARGUMENTS[position]) for position in positions):
                     # Guarded in part, or not at all: an unmasked address or count reaches past the masked range. The
                     # rule is an access's: an address of the memory is the base's, and only a trace that loads the
@@ -2472,7 +2478,7 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, entry=None, budget=
             elif symbol in UNPROVEN_BULK_CALLS:
                 positions, _ = UNPROVEN_BULK_CALLS[symbol]
                 addresses = [valueOf(isa.ARGUMENTS[position]) for position in positions]
-                if loadsBase is True or any(isMasked(value) or isBase(value) or value == BASED for value in addresses):
+                if loadsBase is True or any(isMasked(value) or reachesBase(value) for value in addresses):
                     verdict.unmasked.append(f"{address:x}: {symbol}, not proven bounded by its count: {unproven}")
             elif (accessed := accessCall(symbol, isa)) is not None:
                 if isMasked(valueOf(accessed)):
