@@ -10,7 +10,7 @@
 // - RootOperation: the intermediate::Operation it selects.
 // - Pattern: what it asks of the operands (Pattern): Any, RhsConst32, RhsNonZeroConst, StoredConst,
 //   RhsSingleUseLoad, AddressAddConst, ScaledIndexAdd, CompareIntoBranch, CompareIntoSelect, NarrowMemoryCopy,
-//   UnusedResult.
+//   NarrowSharedMemoryCopy, UnusedResult.
 // - Requires: the CPU feature the row needs (Sse41, Popcnt, Lzcnt, Bmi1, Bmi2), or Baseline. Every operation's last
 //   row is its baseline: Baseline and Any, which every gated or folding row falls back to.
 // - Cost: about how many instructions it emits, for the statistics.
@@ -295,6 +295,7 @@ ISOLINE_SELECTION(Call,              Call,              Any,               Basel
 ISOLINE_SELECTION(CallIndirect,      CallIndirect,      Any,               Baseline, 6,  special(CallIndirect))
 ISOLINE_SELECTION(CallImport,        CallImport,        Any,               Baseline, 12, special(CallImport))
 ISOLINE_SELECTION(CopyMemory,        CallStub,          NarrowMemoryCopy,  Baseline, 26, special(CopyMemory))
+ISOLINE_SELECTION(SharedCopyMemory,  CallStub,          NarrowSharedMemoryCopy, Baseline, 30, special(SharedCopyMemory))
 ISOLINE_SELECTION(CallStub,          CallStub,          Any,               Baseline, 8,  special(CallStub))
 ISOLINE_SELECTION(TrapIf,            TrapIf,            Any,               Baseline, 2,  special(TrapIf))
 ISOLINE_SELECTION(TrapIfSubject,     TrapIfSubject,     Any,               Baseline, 2,  special(TrapIfSubject))

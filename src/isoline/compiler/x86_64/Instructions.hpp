@@ -68,6 +68,13 @@ enum class Pseudo : uint8_t
     /// granule within both memories, a step left and no interrupt raised copies through
     /// ExecutionState::copyBytes inline; every other goes out of line, through copyStored.
     CopyMemory,
+    /// memory.copy of operands below 2^32 of which either memory is shared: CopyMemory's operands and checks,
+    /// then two Defs fixed to rdi and rsi, which rep movsb takes (Windows x64 keeps them across a call, so
+    /// its clobbers do not cover them). A copy of one granule within both memories, a step left and no
+    /// interrupt raised copies by rep movsb inline, backwards under std where its destination overlaps its
+    /// source's end, cld after; every other goes out of line, through sharedCopyStored. memmove's bytes could
+    /// race another thread's access; rep movsb's are the machine's own (D5).
+    SharedCopyMemory,
     /// An atomic and, or or xor whose result is read (atomicLoop()): its binary::AtomicOperation and its
     /// access's size (Immediates), the access's memory operand, the operand (a Use), what the bytes held (a
     /// UseDef fixed to rax: loaded before, the result after), and a scratch register (Early) the new value
@@ -392,6 +399,18 @@ struct PseudoConstraints
                         detail::fixedTo(machine::OperandRole::Use, physical(Gpr::R11)),
                         detail::fixedTo(machine::OperandRole::Use, physical(Gpr::Rax)),
                         detail::ClobberRow });
+    static constexpr auto SharedCopyMemory = std::to_array({
+        detail::NotRead,
+        detail::NotRead,
+        detail::NotRead,
+        detail::NotRead,
+        detail::fixedTo(machine::OperandRole::Use, physical(Gpr::R10)),
+        detail::fixedTo(machine::OperandRole::Use, physical(Gpr::R11)),
+        detail::fixedTo(machine::OperandRole::Use, physical(Gpr::Rax)),
+        detail::ClobberRow,
+        detail::fixedTo(machine::OperandRole::Def, physical(Gpr::Rdi)),
+        detail::fixedTo(machine::OperandRole::Def, physical(Gpr::Rsi)),
+    });
     static constexpr auto RestoreInstanceContext =
         std::to_array({ detail::general(machine::OperandRole::Use) });
     static constexpr auto AtomicLoop =
@@ -424,6 +443,7 @@ struct PseudoConstraints
         CallStub,
         RestoreInstanceContext,
         CopyMemory,
+        SharedCopyMemory,
         AtomicLoop,
         Entry,
     });

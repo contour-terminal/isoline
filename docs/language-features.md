@@ -754,6 +754,7 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/FeatureSupport.cpp`: `TypeFeatureTable`, keyed by ValueKind, a subset in the order checkValueType() tries them; read by the file's feature check alone
 - `compiler/intermediate/Verifier.cpp`: `OperandTypeTable`, indexed by OperandType; its rows hold the type masks only the verifier reads
 - `compiler/machine/TargetTable.cpp`: `TargetTable`, keyed by Architecture, in its order; read through the file's targetRowOf(), which TargetTable.hpp declares
+- `compiler/x86_64/Lowering.cpp`: `CopyMemoryTable`, keyed by Pseudo, its two memory.copy pseudo-instructions; its rows name the copy and the helper only the file's copyMemory() emits
 - `compiler/x86_64/Lowering.cpp`: `CounterFormTable`, keyed by IntegerWidth and CounterAdjustment together; its rows name the in-place forms only the file's counterStepOf() picks
 - `compiler/arm64/Lowering.hpp`: `Columns`, indexed by AccessForm; member pointers of the LoadForm or StoreForm that mnemonicOf<Form>() is instantiated for, so no namespace-scope table can hold both
 - `compiler/optimization/StoreForwarding.cpp`: `KnownBytesTable`, indexed by Effect; its rows say what an instruction does to the bytes only the file's pass knows

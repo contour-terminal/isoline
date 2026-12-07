@@ -666,9 +666,11 @@ namespace
                         match.immediate = compareOperands[1];
                     return match;
                 }
-                case Pattern::NarrowMemoryCopy: {
-                    if (static_cast<RuntimeStub>(_function.immediates(instruction.immediates)[0])
-                            != RuntimeStub::MemoryCopy
+                case Pattern::NarrowMemoryCopy:
+                case Pattern::NarrowSharedMemoryCopy: {
+                    auto const stub = pattern == Pattern::NarrowMemoryCopy ? RuntimeStub::MemoryCopy
+                                                                           : RuntimeStub::SharedMemoryCopy;
+                    if (static_cast<RuntimeStub>(_function.immediates(instruction.immediates)[0]) != stub
                         || !copiesThirtyTwoBit(operands))
                         return std::nullopt;
                     auto match = Match { .memories = { operands[0], operands[1] } };
@@ -1185,12 +1187,13 @@ namespace
                 std::min(memoryMinimumOf(destination).value_or(0), memoryMinimumOf(source).value_or(0))));
         }
 
-        /// memory.copy of operands below 2^32, as Pseudo::CopyMemory: the destination, source and count
-        /// zero-extended into the registers its constraints fix, its fast path's call and its out-of-line
-        /// stub call a call site of the host convention.
-        void copyMemory(std::span<ValueId const> operands)
+        /// memory.copy of operands below 2^32, as @p pseudo (Pseudo::CopyMemory, or Pseudo::SharedCopyMemory,
+        /// whose rep movsb defines rdi and rsi besides): the destination, source and count zero-extended into
+        /// the registers its constraints fix, its fast path's call and its out-of-line stub call a call site
+        /// of the host convention.
+        void copyMemory(std::span<ValueId const> operands, Pseudo pseudo)
         {
-            auto const copy = std::array {
+            auto copy = std::vector<MachineOperand> {
                 immediate(static_cast<int64_t>(*constantOf(operands[0]))),
                 immediate(static_cast<int64_t>(*constantOf(operands[1]))),
                 _context.config.spectre == SpectreGuard::Enabled ? MachineOperand { _writer.clampZero() }
@@ -1201,7 +1204,13 @@ namespace
                 _writer.use(copyOf(*narrowOf(operands[4]), Type::I32)),
                 MachineOperand { machine::ClobberOperand { .convention = _conventions.host.convention } },
             };
-            auto const call = _writer.append(Pseudo::CopyMemory, copy);
+            if (pseudo == Pseudo::SharedCopyMemory)
+            {
+                // rep movsb's destination and source, which its constraints fix to rdi and rsi.
+                copy.emplace_back(_writer.def(_writer.general()));
+                copy.emplace_back(_writer.def(_writer.general()));
+            }
+            auto const call = _writer.append(pseudo, copy);
             _machine.addCallSite(call, stubOutgoingBytes(_conventions.host, 1, _memory));
         }
 
@@ -2065,7 +2074,8 @@ namespace
                                      callArguments(index, 0),
                                      resultTypesOf(index)));
                 return;
-            case EmitterKind::CopyMemory: copyMemory(operands); return;
+            case EmitterKind::CopyMemory: copyMemory(operands, Pseudo::CopyMemory); return;
+            case EmitterKind::SharedCopyMemory: copyMemory(operands, Pseudo::SharedCopyMemory); return;
             case EmitterKind::CallStub: {
                 auto stubOperands = std::pmr::vector<VirtualRegister> { &_memory };
                 for (auto const value: operands)
