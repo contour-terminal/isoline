@@ -25,8 +25,10 @@
 #include "WastReader.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
+#include <isoline/runtime/ExecutionEngine.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/text/TextLimits.hpp>
+#include <isoline/validate/ValidationError.hpp>
 
 using isoline::FeatureSet;
 using isoline::spectest::Command;
@@ -43,6 +45,19 @@ using isoline::spectest::Verdict;
 
 namespace
 {
+
+/// An engine that refuses threads as the unsupported proposal it is to the compiled engine until P21b
+/// (EngineRow::unrunnable), and runs everything else as the interpreter, whose executor every host has: what
+/// the cases of modules loaded only test of an engine that refuses a proposal does not depend on the host's
+/// compiled engine running code, which a host without a backend (s390x) has none of.
+/// @return The interpreter's row, with threads unrunnable.
+[[nodiscard]] isoline::api::engines::EngineRow threadsRefusingRow()
+{
+    auto row = *isoline::api::engines::rowOf(isoline::runtime::ExecutionEngine::Interpreter);
+    row.unrunnable = isoline::validate::UnrunnableProposals;
+    return row;
+}
+
 /// The commands of @p script, which must parse.
 std::vector<Command> commandsOf(std::string_view script)
 {
@@ -355,13 +370,14 @@ TEST_CASE("ScriptRunner.loadsUnrunnableModulesOnly")
 {
     // A module the oracle records as unrunnable is decoded and typed, and must be refused as an unsupported
     // proposal; it is never instantiated, so a module that validates, or fails otherwise, fails the command.
-    // It runs on the compiled engine, which refuses threads still (until P21b), where the reference runs
-    // them.
+    // It runs on an engine that refuses threads (threadsRefusingRow()), as the compiled engine does until
+    // P21b, where the reference and the interpreter run them.
     auto oracle = Oracle { .commands = 4, .entries = {} };
     for (auto const ordinal: { std::size_t { 0 }, std::size_t { 1 }, std::size_t { 2 } })
         oracle.entries.emplace(ordinal, OracleEntry { ordinal, ordinal + 1 }).first->second.unrunnable =
             "threads: runs from P21 Task 9";
     auto observer = NoAgentObserver {};
+    auto const refusing = threadsRefusingRow();
     auto const ran = run("(module (memory 1 1 shared))\n"
                          "(module (func (export \"f\")))\n"
                          "(module (memory 1 shared))\n"
@@ -369,8 +385,7 @@ TEST_CASE("ScriptRunner.loadsUnrunnableModulesOnly")
                          observer,
                          isoline::spectest::DefaultWaitDeadline,
                          oracle,
-                         isoline::spectest::SpecEngine { .row = isoline::api::engines::rowOf(
-                                                             isoline::runtime::ExecutionEngine::Compiled) });
+                         isoline::spectest::SpecEngine { .row = &refusing });
     INFO(ran.output);
     constexpr auto P = Verdict::Passed;
     constexpr auto F = Verdict::Failed;
@@ -387,33 +402,35 @@ TEST_CASE("ScriptRunner.loadOnlyFollowsTheEngineRow")
 {
     // loadOnly() validates for the agent's engine (EngineRow::unrunnable): the reference engine runs threads,
     // so a shared memory the oracle records as unrunnable validates there, which fails the command (the
-    // importer's row is stale); the compiled engine refuses it as the unsupported proposal it still is.
+    // importer's row is stale); an engine that refuses threads (threadsRefusingRow(), as the compiled engine
+    // does until P21b) refuses it as the unsupported proposal it is there.
     auto oracle = Oracle { .commands = 1, .entries = {} };
     oracle.entries.emplace(0, OracleEntry { 0, 1 }).first->second.unrunnable =
         "threads: runs from P21 Task 12";
     auto observer = NoAgentObserver {};
-    auto const on = [&](isoline::runtime::ExecutionEngine engine) {
+    auto const on = [&](isoline::api::engines::EngineRow const* row) {
         return run("(module (memory 1 1 shared))\n",
                    observer,
                    isoline::spectest::DefaultWaitDeadline,
                    oracle,
-                   isoline::spectest::SpecEngine { .row = isoline::api::engines::rowOf(engine) });
+                   isoline::spectest::SpecEngine { .row = row });
     };
-    auto const reference = on(isoline::runtime::ExecutionEngine::Reference);
+    auto const reference = on(isoline::api::engines::rowOf(isoline::runtime::ExecutionEngine::Reference));
     INFO(reference.output);
     CHECK(reference.verdicts == std::vector { Verdict::Failed });
     CHECK(reference.output.contains("script.wast:1: expected a module loaded only to be refused as an "
                                     "unsupported proposal, but it validates"));
-    auto const compiled = on(isoline::runtime::ExecutionEngine::Compiled);
-    INFO(compiled.output);
-    CHECK(compiled.verdicts == std::vector { Verdict::Passed });
+    auto const refusing = threadsRefusingRow();
+    auto const refused = on(&refusing);
+    INFO(refused.output);
+    CHECK(refused.verdicts == std::vector { Verdict::Passed });
 }
 
 TEST_CASE("ScriptRunner.loadsUnrunnableModulesOfASkippedThreadOnly", "[threading]")
 {
     // A skipped thread runs none of its commands, but a module of its own the oracle records as unrunnable
     // needs no agent to be loaded only, so it is, nested threads' included; every other command is skipped.
-    // It runs on the compiled engine, which refuses threads still (loadOnly() validates for the agent's
+    // It runs on an engine that refuses threads (threadsRefusingRow(); loadOnly() validates for the agent's
     // engine).
     auto commands = commandsOf("(thread $T\n"
                                "  (module (memory 1 1 shared))\n"
@@ -431,9 +448,9 @@ TEST_CASE("ScriptRunner.loadsUnrunnableModulesOfASkippedThreadOnly", "[threading
             "threads: runs from P21 Task 9";
     auto output = std::ostringstream {};
     auto observer = NoAgentObserver {};
-    auto const compiled =
-        SpecEngine { .row = isoline::api::engines::rowOf(isoline::runtime::ExecutionEngine::Compiled) };
-    auto const runner = ScriptRunner { ScriptOptions { .features = FeatureSet::all(), .engine = compiled },
+    auto const refusing = threadsRefusingRow();
+    auto const runner = ScriptRunner { ScriptOptions { .features = FeatureSet::all(),
+                                                       .engine = SpecEngine { .row = &refusing } },
                                        output,
                                        observer };
     auto const verdicts = runner.run(commands, oracle, "script.wast");
