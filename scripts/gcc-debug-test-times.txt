@@ -91,7 +91,7 @@
 18.44 isoline_differential_test.spec-seeds.8
 18.44 isoline_differential_test.spec-seeds.9
 17.26 isoline_test.LinearScan
-17.04 isoline_test.Hostile
+4.26 isoline_test.Hostile
 16.60 c-install-layout
 15.62 fetch-tools-selftest
 15.12 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.float_rounding
@@ -209,8 +209,12 @@
 1.05 isoline_test.Contract
 # Estimated, not measured: the threads entries (P21), x86-64 ASan's local times on 2026-12-06 scaled by
 # this table's median ratio to asan-test-times.txt (0.24).
-18.26 isoline_test.threading
 5.47 isoline_threads_lanes_test
 3.98 isoline_spectest_test.threading
 1.85 isoline_threads_test.litmus
 1.56 isoline_test.InterpreterThreads
+# Estimated, not measured: Hostile.cancelsFromAnotherThread an entry of its own (2026-12-07), 70 % of
+# isoline_test.threading as measured (its share of that entry under local ASan and TSan), taken from it and
+# from isoline_test.Hostile, which ran it too.
+12.78 isoline_test.Hostile.cancelsFromAnotherThread
+5.48 isoline_test.threading
