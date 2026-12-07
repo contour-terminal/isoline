@@ -64,11 +64,12 @@ namespace
     /// A module position that needs a feature by being there at all, whatever types it names.
     enum class Position : uint8_t
     {
-        Tag, ///< A tag, defined or imported.
+        Tag,          ///< A tag, defined or imported.
+        SharedMemory, ///< A shared memory, defined or imported: the code reaches it only through its view.
     };
 
     /// The last Position enumerator, for checking PositionFeatureTable's size.
-    constexpr auto LastPosition = Position::Tag;
+    constexpr auto LastPosition = Position::SharedMemory;
 
     /// A position that needs a feature: what checkPosition() refuses when that feature is deferred.
     struct PositionFeatureRow
@@ -80,6 +81,7 @@ namespace
     /// Every position that needs a feature, in Position order.
     constexpr auto PositionFeatureTable = std::to_array<PositionFeatureRow>({
         { .position = Position::Tag, .feature = Feature::ExceptionHandling },
+        { .position = Position::SharedMemory, .feature = Feature::Threads },
     });
 
     static_assert(
@@ -208,6 +210,14 @@ namespace
         });
     }
 
+    /// Checks a memory's type: a shared one needs threads.
+    [[nodiscard]] std::expected<void, CompileError> checkMemoryType(binary::MemoryType const& type) noexcept
+    {
+        if (type.sharing == binary::Sharing::Shared)
+            return checkPosition(Position::SharedMemory);
+        return {};
+    }
+
     /// Checks an import's own type positions: a table's element, a global's type; a tag is its
     /// position's row. A function's type is the type section's.
     [[nodiscard]] std::expected<void, CompileError> checkImport(binary::Import const& import) noexcept
@@ -217,8 +227,8 @@ namespace
             case binary::ExternKind::Table: return checkValueType(import.table.element, std::nullopt);
             case binary::ExternKind::Global: return checkValueType(import.global.type, std::nullopt);
             case binary::ExternKind::Tag: return checkPosition(Position::Tag);
-            case binary::ExternKind::Func:
-            case binary::ExternKind::Memory: return {};
+            case binary::ExternKind::Memory: return checkMemoryType(import.memory);
+            case binary::ExternKind::Func: return {};
         }
         // Every ExternKind is a case above.
         core::unreachable(); // uncovered(extern-kind-without-case)
@@ -261,6 +271,17 @@ std::expected<void, CompileError> checkOpcode(binary::Opcode opcode, uint32_t fu
     return checkOpcodeIn(opcode, function);
 }
 
+std::expected<void, CompileError> checkOpcodeWithin(binary::Opcode opcode,
+                                                    uint32_t function,
+                                                    FeatureSet lowered) noexcept
+{
+    auto const required = binary::opcodeInfo(opcode).required;
+    for (auto const& row: CompilerFeatureTable)
+        if (!lowered.has(row.feature) && required.has(row.feature))
+            return unsupported(row.feature, function);
+    return {};
+}
+
 std::expected<void, CompileError> checkValueType(binary::ValueType const& type,
                                                  std::optional<uint32_t> function) noexcept
 {
@@ -280,6 +301,7 @@ std::expected<void, CompileError> checkModule(validate::ValidatedModule const& m
     auto function = uint32_t { 0 };
     return each(decoded.types, checkFunctionType)
         .and_then([&] { return each(decoded.imports, checkImport); })
+        .and_then([&] { return each(decoded.memories, checkMemoryType); })
         .and_then([&] {
             return each(decoded.tables, [](binary::Table const& table) {
                 return checkTyped(table.type.element, table.init);

@@ -18,6 +18,7 @@
 #include <vector>
 
 #include <isoline/binary/Types.hpp>
+#include <isoline/runtime/AtomicAccess.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/SharedLinearMemory.hpp>
@@ -110,7 +111,10 @@ TEST_CASE("SharedLinearMemory.baseNeverMoves")
         memory->write(pages * PageBytes, marker);
     }
     CHECK(memory->sizeBytes() == 16 * PageBytes);
-    CHECK(memory->length().load() == 16 * PageBytes);
+    // The view's bytes are the length, read as every reader does: atomically (D4).
+    CHECK(isoline::runtime::AtomicCell::load<std::memory_order_relaxed, uint64_t>(
+              reinterpret_cast<std::byte const*>(&memory->view().bytes))
+          == 16 * PageBytes);
     // Past its maximum: refused, and nothing changes.
     auto const past = memory->grow(1);
     REQUIRE_FALSE(past.has_value());
@@ -170,7 +174,7 @@ TEST_CASE("SharedLinearMemory.growPublishesAfterCommit", "[threading]")
         while (std::chrono::steady_clock::now() < until)
         {
             polls.fetch_add(1, std::memory_order_relaxed);
-            if (memory->length().load(std::memory_order_relaxed) > PageBytes)
+            if (memory->relaxedSizeBytes() > PageBytes)
             {
                 // Seen published: the commit must have returned. Only then is the page touched, so a length
                 // published early fails here instead of faulting.

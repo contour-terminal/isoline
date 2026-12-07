@@ -19,6 +19,7 @@
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
+#include <isoline/validate/Validator.hpp>
 
 using isoline::Feature;
 using isoline::FeatureCount;
@@ -71,6 +72,19 @@ Limits atLeast(uint64_t min)
 std::shared_ptr<ValidatedModule const> validated(ModuleBuilder const& builder)
 {
     auto module = ValidatedModule::load(builder.build(), FeatureSet::all(), isoline::binary::DecodeLimits {});
+    REQUIRE(module.has_value());
+    return std::move(*module);
+}
+
+/// @p builder's module, as validated() but admitting the proposals no engine runs yet
+/// (validate::UnrunnableProposals): what checkModule() must still refuse.
+std::shared_ptr<ValidatedModule const> validatedUnrunnable(ModuleBuilder const& builder)
+{
+    auto module = ValidatedModule::load(builder.build(),
+                                        FeatureSet::all(),
+                                        isoline::binary::DecodeLimits {},
+                                        isoline::validate::BodyOrder::InSectionOrder,
+                                        FeatureSet::none());
     REQUIRE(module.has_value());
     return std::move(*module);
 }
@@ -319,4 +333,55 @@ TEST_CASE("FeatureSupport.checkValueType")
           == std::unexpected { unsupported(Feature::ExceptionHandling, std::nullopt) });
     CHECK(checkValueType(isoline::binary::NullExnRef, 0)
           == std::unexpected { unsupported(Feature::ExceptionHandling, 0) });
+}
+
+TEST_CASE("FeatureSupport.refusesASharedMemory")
+{
+    // A shared memory needs threads, which the compiler defers to P21b: a module that only declares or
+    // imports one, no atomic instruction anywhere, is refused all the same (Position::SharedMemory), as an
+    // unpositioned use; an unshared memory is not. Validated past UnrunnableProposals, so that the refusal
+    // is checkModule()'s own, whatever an engine's validation refuses first.
+    auto const shared = isoline::binary::MemoryType { .limits = Limits { .min = 1, .max = 2 },
+                                                      .sharing = isoline::binary::Sharing::Shared };
+    auto const unshared = isoline::binary::MemoryType { .limits = Limits { .min = 1, .max = 2 } };
+    SECTION("defined")
+    {
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType {}).memory(shared);
+        auto const checked = checkModule(*validatedUnrunnable(builder));
+        REQUIRE_FALSE(checked.has_value());
+        CHECK(checked.error() == unsupported(Feature::Threads, std::nullopt));
+    }
+    SECTION("imported")
+    {
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType {}).importMemory("m", "memory", shared);
+        auto const checked = checkModule(*validatedUnrunnable(builder));
+        REQUIRE_FALSE(checked.has_value());
+        CHECK(checked.error() == unsupported(Feature::Threads, std::nullopt));
+    }
+    SECTION("unshared, defined and imported")
+    {
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType {}).importMemory("m", "memory", unshared).memory(unshared);
+        CHECK(checkModule(*validatedUnrunnable(builder)).has_value());
+    }
+}
+
+TEST_CASE("FeatureSupport.checkOpcodeWithin")
+{
+    // checkOpcode() against the features translation is told it lowers: a threads instruction is refused
+    // under compiledFeatures() and lowered once Threads is among them; an instruction of no proposal is
+    // lowered under none.
+    for (auto const opcode: { Opcode::I32AtomicLoad, Opcode::AtomicFence, Opcode::MemoryAtomicWait32 })
+    {
+        CHECK(isoline::compiler::checkOpcodeWithin(opcode, 3, compiledFeatures())
+              == std::unexpected { unsupported(Feature::Threads, 3) });
+        CHECK(isoline::compiler::checkOpcodeWithin(opcode, 3, compiledFeatures().with(Feature::Threads))
+                  .has_value());
+        CHECK(checkOpcode(opcode, 3) == std::unexpected { unsupported(Feature::Threads, 3) });
+    }
+    CHECK(isoline::compiler::checkOpcodeWithin(Opcode::I32Add, 0, FeatureSet::none()).has_value());
+    CHECK(isoline::compiler::checkOpcodeWithin(Opcode::ReturnCall, 0, FeatureSet::none())
+          == std::unexpected { unsupported(Feature::TailCall, 0) });
 }

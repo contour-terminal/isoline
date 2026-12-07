@@ -124,6 +124,13 @@ AtomicMemory atomicMemoryOf(MemoryInstance& memory) noexcept
                           .sharing = binary::Sharing::Unshared };
 }
 
+std::span<std::byte> bytesNowOf(MemoryInstance& memory) noexcept
+{
+    if (auto const& shared = memory.shared())
+        return { shared->base(), static_cast<std::size_t>(shared->relaxedSizeBytes()) };
+    return memory.unsharedBytes();
+}
+
 uint64_t executeAtomicAccess(binary::AtomicAccessRow const& row,
                              AtomicMemory const& memory,
                              uint64_t effective,

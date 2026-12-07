@@ -455,8 +455,9 @@ template <GranulePoll Poll>
 }
 
 /// copyItems() of bytes where either memory is shared, as memory.copy does there: the same checks, masking,
-/// granules and order, each granule copied in relaxed steps (sharedCopy()), overlap-safe, since another agent
-/// may access the bytes while they are copied (D5).
+/// granules and order, each granule copied by sharedCopy() (the copy kernel at the host's tier, x86-64's or
+/// arm64's, or relaxed steps where the build has none), overlap-safe, since another agent may access the
+/// bytes while they are copied (D5).
 /// @param from The source memory's first byte.
 /// @param fromBytes The source's length, read once for the check.
 /// @param source The first byte copied.

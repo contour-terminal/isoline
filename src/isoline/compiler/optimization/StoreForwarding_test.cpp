@@ -6,11 +6,13 @@
 #include <cstdint>
 #include <memory_resource>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <vector>
 
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
@@ -285,5 +287,69 @@ TEST_CASE("StoreForwarding.forgetsWhereTheHostMayRun")
         };
         REQUIRE(isoline::compiler::optimization::forwardStoredValues(function, context).has_value());
         CHECK(context.statistics.count(PassStatistic::LoadsForwarded) == row.forwarded);
+    }
+}
+
+TEST_CASE("StoreForwarding.forgetsAtAnAtomic")
+{
+    // A store, an Effect::Atomic instruction, then a load of the stored bytes: another agent may have written
+    // them by the time the atomic synchronizes with it (D4), so the load is never forwarded.
+    struct Row
+    {
+        std::string_view name;
+        Operation operation;
+        std::size_t operands; ///< How many of (address, value, value) it reads.
+        std::vector<Type> results;
+        std::vector<uint64_t> immediates;
+    };
+    auto const i32 = uint64_t { std::to_underlying(Type::I32) };
+    auto const add = uint64_t { std::to_underlying(isoline::binary::AtomicOperation::Add) };
+    auto const rows = std::vector<Row>({
+        { "an atomic load", Operation::AtomicLoad, 1, { Type::I32 }, { 0, 4, 0, i32 } },
+        { "an atomic store", Operation::AtomicStore, 2, {}, { 0, 4 } },
+        { "a read-modify-write", Operation::AtomicReadModifyWrite, 2, { Type::I32 }, { 0, 4, add, i32 } },
+        { "a compare-exchange", Operation::AtomicCompareExchange, 3, { Type::I32 }, { 0, 4, i32 } },
+        { "a fence", Operation::Fence, 0, {}, {} },
+        { "a shared memory's size", Operation::SharedMemorySize, 0, { Type::I64 }, { 0 } },
+    });
+    auto const anyModule =
+        isoline::compiler::translation::testing::translateOf(moduleOf(code({ localGet(0) })));
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        CHECK(isoline::compiler::intermediate::effectOf(row.operation)
+              == isoline::compiler::intermediate::Effect::Atomic);
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto function = Function { memory };
+        auto builder = Builder { function };
+        auto const entry = builder.createBlock();
+        builder.switchTo(entry);
+        auto const index = builder.addParameter(entry, Type::I32);
+        auto const bound = builder.addParameter(entry, Type::I64);
+        auto const base = builder.emit(
+            Operation::MemoryBase, std::array { Type::Pointer }, {}, std::array<uint64_t, 1> { 0 })[0];
+        auto const address = builder.emit(Operation::CheckMemory,
+                                          std::array { Type::Pointer },
+                                          std::array { index, base, bound },
+                                          std::array<uint64_t, 3> { 0, 0, 4 })[0];
+        std::ignore = builder.emit(
+            Operation::Store, {}, std::array { address, index }, std::array<uint64_t, 2> { 0, 4 });
+        auto const operands = std::array { address, index, index };
+        std::ignore = builder.emit(
+            row.operation, row.results, std::span { operands }.first(row.operands), row.immediates);
+        auto const loaded =
+            builder.emit(Operation::Load,
+                         std::array { Type::I32 },
+                         std::array { address },
+                         std::array<uint64_t, 4> { 0, 4, 0, std::to_underlying(Type::I32) })[0];
+        builder.ret(std::array { loaded });
+        auto const config = CompileConfig { TargetDescription {}, ExecutionMode::Production };
+        auto const cancellation = CompileCancellation {};
+        auto const interruption = CancellationInterruption { cancellation };
+        auto context = PassContext {
+            .module = *anyModule->module, .config = config, .interruption = interruption, .memory = memory
+        };
+        REQUIRE(isoline::compiler::optimization::forwardStoredValues(function, context).has_value());
+        CHECK(context.statistics.count(PassStatistic::LoadsForwarded) == 0);
     }
 }

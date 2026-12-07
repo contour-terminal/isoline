@@ -611,6 +611,7 @@ std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const
     if (input.config.boundsMode == BoundsMode::GuardPages
         && !machine::offersGuardPages(input.targetRows, input.config.target.architecture))
         return std::unexpected { CompileError { .code = CompileErrorCode::UnsupportedTarget } };
+    auto const lowered = compiledFeatures();
     auto translated = translation::translate(
         translation::TranslationInput {
             .module = input.module,
@@ -622,7 +623,9 @@ std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const
             .boundsMode = input.config.boundsMode,
             .layout = input.config.layout,
             .storeAtomicity = runtime::storeFaultAtomicityOf(
-                machine::platformArchitectureOf(input.config.target.architecture)) },
+                machine::platformArchitectureOf(input.config.target.architecture)),
+            .features = lowered,
+            .observerPolls = input.config.observerPolls },
         memory);
     auto const interruption = CancellationInterruption { input.cancellation };
     auto const selection = machine::SelectionContext { .config = input.config,

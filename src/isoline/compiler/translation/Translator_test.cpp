@@ -733,6 +733,9 @@ TEST_CASE("Translator.refusesPastItsCaps")
 namespace
 {
 
+/// The features translation lowers in a compile (Compiler.cpp's).
+auto const loweredFeatures = isoline::compiler::compiledFeatures();
+
 /// The layout of an explicit compile: none.
 constexpr auto ExplicitLayout = isoline::runtime::MemoryLayout {};
 
@@ -789,17 +792,18 @@ std::expected<Function, CompileError> translateOn(ModuleBuilder const& builder,
     REQUIRE(loaded.has_value());
     auto const module = std::move(*loaded);
     auto const index = ModuleIndex { module->module(), memory };
-    return translate(
-        TranslationInput { .module = *module,
-                           .index = index,
-                           .codeIndex = 0,
-                           .mode = ExecutionMode::Production,
-                           .limits = limits,
-                           .cancellation = cancellation,
-                           .boundsMode = isoline::compiler::BoundsMode::Explicit,
-                           .layout = ExplicitLayout,
-                           .storeAtomicity = isoline::runtime::StoreFaultAtomicity::AllOrNothing },
-        memory);
+    return translate(TranslationInput { .module = *module,
+                                        .index = index,
+                                        .codeIndex = 0,
+                                        .mode = ExecutionMode::Production,
+                                        .limits = limits,
+                                        .cancellation = cancellation,
+                                        .boundsMode = isoline::compiler::BoundsMode::Explicit,
+                                        .layout = ExplicitLayout,
+                                        .storeAtomicity = isoline::runtime::StoreFaultAtomicity::AllOrNothing,
+                                        .features = loweredFeatures,
+                                        .observerPolls = isoline::compiler::ObserverPolls::Omitted },
+                     memory);
 }
 
 /// A switch of @p cases: as many nested blocks, a br_table to each, and case i assigning local i and
@@ -1022,7 +1026,9 @@ std::vector<double> interleavedTranslationSeconds(std::span<ModuleBuilder const>
                                    .cancellation = cancellation,
                                    .boundsMode = isoline::compiler::BoundsMode::Explicit,
                                    .layout = ExplicitLayout,
-                                   .storeAtomicity = isoline::runtime::StoreFaultAtomicity::AllOrNothing },
+                                   .storeAtomicity = isoline::runtime::StoreFaultAtomicity::AllOrNothing,
+                                   .features = loweredFeatures,
+                                   .observerPolls = isoline::compiler::ObserverPolls::Omitted },
                 memory);
             auto const seconds =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();

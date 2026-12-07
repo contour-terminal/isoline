@@ -743,7 +743,8 @@ namespace
                                 ++_foldedUses[std::to_underlying(*memory)];
                         break;
                     }
-                    Require(_rows[index] != intermediate::Unnumbered); // every operation has a baseline row
+                    Require(_rows[index]
+                            != intermediate::Unnumbered); // every selected operation has a baseline row
                 }
             }
             return {};

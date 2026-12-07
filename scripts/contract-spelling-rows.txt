@@ -290,6 +290,7 @@ compiler/translation/Translator.cpp | Translation::numeric | 1 | allocates (std:
 compiler/translation/Translator.cpp | Translation::checkTruncation | 1 | a throwing interface
 compiler/translation/Translator.cpp | Translation::memoryInstruction | 1 | a throwing interface
 compiler/translation/Translator.cpp | Translation::beginElse | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/translation/Translator.cpp | Translation::plainAtomicAccess | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/translation/Translator.cpp | translate | 1 | calls a function that may throw
 compiler/x86_64/Disassembler.cpp | rmSlotOf | 1 | a throwing interface
 compiler/x86_64/Disassembler.cpp | decodeInstruction | 1 | a throwing interface
