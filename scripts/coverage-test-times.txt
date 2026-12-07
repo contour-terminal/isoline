@@ -92,7 +92,7 @@
 21.16 isoline_test.Calls
 20.17 isoline_differential_test_memory
 19.45 isoline_hostile.liveInEntriesStayWithinTheReservation.dense.Production
-19.40 isoline_test.Hostile
+3.02 isoline_test.Hostile
 19.39 isoline_hostile.liveInEntriesStayWithinTheReservation.dense.Deterministic
 17.33 isoline_text_test
 16.29 module-exports-isoline
@@ -224,9 +224,13 @@
 1.02 isoline_component_text_fuzzer.replay
 # Estimated, not measured: the threads entries (P21), x86-64 ASan's local times on 2026-12-06 scaled by
 # this table's median ratio to asan-test-times.txt (0.30).
-23.40 isoline_test.threading
 7.01 isoline_threads_lanes_test
 5.11 isoline_spectest_test.threading
 2.37 isoline_threads_test.litmus
 2.00 isoline_test.InterpreterThreads
 1.15 isoline_test.WaiterTable
+# Estimated, not measured: Hostile.cancelsFromAnotherThread an entry of its own (2026-12-07), 70 % of
+# isoline_test.threading as measured (its share of that entry under local ASan and TSan), taken from it and
+# from isoline_test.Hostile, which ran it too.
+16.38 isoline_test.Hostile.cancelsFromAnotherThread
+7.02 isoline_test.threading

@@ -1050,7 +1050,14 @@ if(ISOLINE_TESTING)
     # under two ABIs and two modes, sum to some 900 s under ASan, almost all of it the twelve of the three 1 MiB
     # JavaScript engines: in six parts, two of those twelve each, every part took about 150 s beside the others.
     # arm64's own sweeps took 80 s (encoding's) and 26 s (selection's) under ASan beside the asan suite, and
-    # twice that on an arm64 runner, which left their area at its 300 s bound.
+    # twice that on an arm64 runner, which left their area at its 300 s bound. A row whose case is tagged
+    # [threading] or [atomics] ends in `threading`: its entry carries the threading label too, which the TSan gate
+    # selects (ctest -L threading), and isoline_test.threading leaves the case to it, so that it runs once per
+    # lane. Hostile.cancelsFromAnotherThread, four compiles of a 200'000-instruction function, took about
+    # 70 % of isoline_test.threading (29 of 42 s under ASan, 35 of 50 s under TSan, locally), which put that
+    # entry at 61-98 % of its 120 s on green CI runs and past it on a slow runner. Alone it takes 30-33 s locally
+    # under ASan and TSan and an estimated 83 s on arm64 ASan, the slowest, which a runner 1.45-1.7 times slower
+    # puts past 120 s; 300 s, as its sibling sweeps have, is tighter than the Hostile area's 600 s it ran under.
     set(isolineTestAreaCases
         "Arm64Target|compilesEveryGuestUnderEveryAbiAndMode|600|6"
         "Arm64Target|stopsEncodingAtEveryQuestion|300"
@@ -1059,20 +1066,27 @@ if(ISOLINE_TESTING)
         "CompileCancellation|stopsTheVerifierAtEveryQuestion|300"
         "CompileCancellation|stopsSelectionAtEveryQuestion|300"
         "CompileCancellation|stopsAllocationAtEveryQuestion|300"
-        "CompileCancellation|stopsEncodingAtEveryQuestion|600")
+        "CompileCancellation|stopsEncodingAtEveryQuestion|600"
+        "Hostile|cancelsFromAnotherThread|300|threading")
+    set(isolineThreadingApart "")
     foreach(row IN LISTS isolineTestAreaCases)
-        if(row MATCHES "^([A-Za-z0-9]+)\\|([A-Za-z0-9]+)\\|([0-9]+)(\\|([1-9][0-9]*))?$")
+        if(row MATCHES "^([A-Za-z0-9]+)\\|([A-Za-z0-9]+)\\|([0-9]+)(\\|([1-9][0-9]*))?(\\|(threading))?$")
             set(area "${CMAKE_MATCH_1}")
             set(case "${CMAKE_MATCH_2}")
             math(EXPR timeout "${CMAKE_MATCH_3} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
             set(parts "${CMAKE_MATCH_5}")
+            set(labels unit ${CMAKE_MATCH_7})
         else()
-            message(FATAL_ERROR "isolineTestAreaCases: expected '<area>|<case>|<seconds>[|<parts>]', got '${row}'")
+            message(FATAL_ERROR
+                    "isolineTestAreaCases: expected '<area>|<case>|<seconds>[|<parts>][|threading]', got '${row}'")
         endif()
         string(APPEND isolineTestAreaApart_${area} " ~\"${area}.${case}\"")
+        if("threading" IN_LIST labels)
+            string(APPEND isolineThreadingApart " ~\"${area}.${case}\"")
+        endif()
         if(NOT parts)
             add_test(NAME isoline_test.${area}.${case} COMMAND isoline_test "~[.] ~[memory] ${area}.${case}")
-            set_tests_properties(isoline_test.${area}.${case} PROPERTIES LABELS unit TIMEOUT ${timeout})
+            set_tests_properties(isoline_test.${area}.${case} PROPERTIES LABELS "${labels}" TIMEOUT ${timeout})
             continue()
         endif()
         math(EXPR lastPart "${parts} - 1")
@@ -1080,7 +1094,7 @@ if(ISOLINE_TESTING)
             add_test(NAME isoline_test.${area}.${case}.${part}
                      COMMAND isoline_test "~[.] ~[memory] ${area}.${case}")
             set_tests_properties(isoline_test.${area}.${case}.${part} PROPERTIES
-                                 LABELS unit TIMEOUT ${timeout}
+                                 LABELS "${labels}" TIMEOUT ${timeout}
                                  ENVIRONMENT "ISOLINE_TEST_PART=${part};ISOLINE_TEST_PARTS=${parts}")
         endforeach()
     endforeach()
@@ -1221,7 +1235,8 @@ if(ISOLINE_TESTING)
                                                               TIMEOUT ${isolineTestDefaultTimeout})
     # The cases tagged [threading] or [atomics], whatever their area, run again as a test of their own, labelled
     # threading, which the TSan gate selects (ctest -L threading). The area runs keep them: an area all of whose
-    # cases are tagged would otherwise select none, which Catch2 fails.
+    # cases are tagged would otherwise select none, which Catch2 fails. A case with an entry of its own labelled
+    # threading (isolineTestAreaCases) runs there instead.
     # The _Interlocked cell (runtime/AtomicAccess.hpp's InterlockedAtomicCell) is the fallback of an MSVC front end
     # without std::atomic_ref, so no lane selects it: every MSVC and clang-cl has atomic_ref. Each MSVC-front-end
     # build therefore also compiles runtime/AtomicAccess_test.cpp against a runtime/AtomicSupport.hpp that forces the
@@ -1247,7 +1262,8 @@ if(ISOLINE_TESTING)
         set_tests_properties(isoline_interlocked_cell_test PROPERTIES LABELS "unit;threading")
     endif()
     add_test(NAME isoline_test.threading
-             COMMAND isoline_test "~[.] ~[memory] [threading],~[.] ~[memory] [atomics]")
+             COMMAND isoline_test
+                     "~[.] ~[memory]${isolineThreadingApart} [threading],~[.] ~[memory]${isolineThreadingApart} [atomics]")
     math(EXPR isolineThreadingTestTimeout "${isolineTestDefaultTimeout} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
     set_tests_properties(isoline_test.threading PROPERTIES LABELS "unit;threading"
                          TIMEOUT ${isolineThreadingTestTimeout})
