@@ -26,6 +26,7 @@
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/intermediate/TruncationBounds.hpp>
+#include <isoline/compiler/translation/Atomics.hpp>
 #include <isoline/compiler/translation/LoopAssignments.hpp>
 #include <isoline/compiler/translation/MemoryTranslation.hpp>
 #include <isoline/compiler/translation/NumericRules.hpp>
@@ -312,6 +313,21 @@ namespace
         void tableSet(uint32_t table);
         void tableSize(uint32_t table);
         void stubCall(binary::Instruction const& instruction, StubCallRow const& row);
+        [[nodiscard]] ValueId guardedAccess(
+            uint32_t memory, uint64_t offset, uint8_t size, AccessKind kind, ValueId index);
+
+        // --- the threads proposal (Atomics.hpp)
+        [[nodiscard]] bool isShared(uint32_t memory) const noexcept;
+        void reloadSharedBounds();
+        void reloadSharedBoundsBesides(std::optional<uint32_t> fresh);
+        void atomicPoll();
+        void atomicAccess(binary::Instruction const& instruction, binary::AtomicAccessRow const& row);
+        void plainAtomicAccess(binary::AtomicAccessRow const& row,
+                               uint32_t memory,
+                               ValueId address,
+                               std::span<ValueId const> values);
+        void atomicStub(binary::Instruction const& instruction, AtomicStubRow const& stub);
+        void atomicFence();
         [[nodiscard]] Outcome callIndirect(binary::Instruction const& instruction);
         [[nodiscard]] MemoryValues memoryValues(uint32_t memory);
         [[nodiscard]] Outcome checkTables(binary::Instruction const& instruction) const;
@@ -598,7 +614,7 @@ namespace
     {
         using binary::Opcode;
         auto const& instruction = _body[index];
-        if (auto checked = checkOpcode(instruction.opcode, _input.codeIndex); !checked)
+        if (auto checked = checkOpcodeWithin(instruction.opcode, _input.codeIndex, _input.features); !checked)
             return checked;
         switch (instruction.opcode)
         {
@@ -683,7 +699,20 @@ namespace
                 return {};
             case Opcode::CallIndirect: return callIndirect(instruction);
             case Opcode::MemorySize: memorySize(instruction.a); return {};
+            case Opcode::AtomicFence: atomicFence(); return {};
             default: break;
+        }
+        if (auto const* stub = atomicStubOf(instruction.opcode))
+        {
+            if (stub->poll == StubPoll::Inline)
+                atomicPoll();
+            atomicStub(instruction, *stub);
+            return {};
+        }
+        if (auto const* atomic = binary::atomicAccessOf(instruction.opcode))
+        {
+            atomicAccess(instruction, *atomic);
+            return {};
         }
         if (auto checked = checkTables(instruction); !checked)
             return checked;
@@ -848,29 +877,7 @@ namespace
             _reach = Reach::Unreachable;
             return;
         }
-        auto const [base, bound] = memoryValues(memory);
-        auto const immediates = std::array { uint64_t { memory }, offset, uint64_t { row.size } };
-        auto const strategy = runtime::boundsStrategyFor(
-            _input.boundsMode == BoundsMode::GuardPages ? std::optional { _input.layout } : std::nullopt,
-            _input.index.memoryType(memory),
-            runtime::MemoryAccess { .offset = offset,
-                                    .size = row.size,
-                                    .kind = row.kind == AccessKind::Store ? runtime::AccessKind::Store
-                                                                          : runtime::AccessKind::Load },
-            _input.storeAtomicity);
-        // The strategy's guard, as its row says: its operation, and whether it compares against the bound.
-        auto const& guard = intermediate::strategyGuardRowOf(strategy);
-        // A trap site, either way: a check's trap path stores the countdown named to it, and an access that
-        // may fault in the guard pages names it to the fault handler, which reads it from the register the
-        // allocator keeps it in there (machine::MemoryOperand::countdown, FaultSite::stepCountdown).
-        storeCountdownForTrap();
-        auto const operands = std::array { index, base, bound };
-        auto const address =
-            emitValue(guard.operation,
-                      Type::Pointer,
-                      std::span { operands }.first(
-                          guard.operands == intermediate::StrategyOperands::IndexBaseBound ? 3 : 2),
-                      immediates);
+        auto const address = guardedAccess(memory, offset, row.size, row.kind, index);
         switch (row.kind)
         {
             case AccessKind::Load:
@@ -890,11 +897,50 @@ namespace
         }
     }
 
+    ValueId Translation::guardedAccess(
+        uint32_t memory, uint64_t offset, uint8_t size, AccessKind kind, ValueId index)
+    {
+        auto const [base, bound] = memoryValues(memory);
+        auto const immediates = std::array { uint64_t { memory }, offset, uint64_t { size } };
+        auto const strategy = runtime::boundsStrategyFor(
+            _input.boundsMode == BoundsMode::GuardPages ? std::optional { _input.layout } : std::nullopt,
+            _input.index.memoryType(memory),
+            runtime::MemoryAccess { .offset = offset,
+                                    .size = size,
+                                    .kind = kind == AccessKind::Store ? runtime::AccessKind::Store
+                                                                      : runtime::AccessKind::Load },
+            _input.storeAtomicity);
+        // The strategy's guard, as its row says: its operation, and whether it compares against the bound.
+        auto const& guard = intermediate::strategyGuardRowOf(strategy);
+        // A trap site, either way: a check's trap path stores the countdown named to it, and an access that
+        // may fault in the guard pages names it to the fault handler, which reads it from the register the
+        // allocator keeps it in there (machine::MemoryOperand::countdown, FaultSite::stepCountdown).
+        storeCountdownForTrap();
+        auto const operands = std::array { index, base, bound };
+        return emitValue(guard.operation,
+                         Type::Pointer,
+                         std::span { operands }.first(
+                             guard.operands == intermediate::StrategyOperands::IndexBaseBound ? 3 : 2),
+                         immediates);
+    }
+
     void Translation::memorySize(uint32_t memory)
     {
         // The bound in pages: shifted by the page size's log2, none for a page of one byte.
         auto const& type = _input.index.memoryType(memory);
         auto size = memoryValues(memory).bound;
+        if (isShared(memory))
+        {
+            // A sequentially consistent read of the length (D3), in the Atomic set: the other shared
+            // memories' bounds are loaded again, and this one's bound is what it read.
+            size = emitValue(Operation::SharedMemorySize, Type::I64, {}, std::array { uint64_t { memory } });
+            reloadSharedBoundsBesides(memory);
+            if (memory == 0)
+                _context[std::to_underlying(ContextValue::Memory0Bound)] = size;
+            else
+                _memoryValues.insert_or_assign(
+                    memory, MemoryValues { .base = memoryValues(memory).base, .bound = size });
+        }
         if (type.pageSizeLog2 != 0)
             size = emitValue(Operation::I64ShrU,
                              Type::I64,
@@ -949,12 +995,21 @@ namespace
             case StubResult::TableAddress: result = Type::I64; break;
             case StubResult::Reference: result = Type::Ref; break;
         }
+        // A shared memory's bytes are reached in relaxed steps (D5): its row's shared stub, decided
+        // statically.
+        auto const isFirstShared = row.memories == StubMemories::First || row.memories == StubMemories::Both
+                                       ? isShared(instruction.a)
+                                       : false;
+        auto const isSecondShared = row.memories == StubMemories::Second || row.memories == StubMemories::Both
+                                        ? isShared(instruction.b)
+                                        : false;
+        auto const stub = isFirstShared || isSecondShared ? *row.sharedStub : row.stub;
         storeCountdown();
         auto const results =
             _builder.emit(Operation::CallStub,
                           result ? std::span<Type const> { &*result, 1 } : std::span<Type const> {},
                           std::span { arguments }.first(count),
-                          std::array { immediateOf(row.stub) });
+                          std::array { immediateOf(stub) });
         // Read before loadContext() emits more; a plain id (a result row's stub has its one result), not an
         // optional, which GCC 14 at -O2 reads as maybe uninitialized (-Wmaybe-uninitialized).
         auto const value = results.empty() ? ValueId {} : results.front();
@@ -1026,6 +1081,230 @@ namespace
         _stack.insert(_stack.end(), results.begin(), results.end());
         loadContext();
         return {};
+    }
+
+    bool Translation::isShared(uint32_t memory) const noexcept
+    {
+        return _input.index.memoryType(memory).sharing == binary::Sharing::Shared;
+    }
+
+    void Translation::reloadSharedBounds()
+    {
+        reloadSharedBoundsBesides(std::nullopt);
+    }
+
+    void Translation::reloadSharedBoundsBesides(std::optional<uint32_t> fresh)
+    {
+        // The Atomic set's effect (D4): another agent's grow of a shared memory may be visible from here on,
+        // so each shared memory's bound is read again; its base never moves. Memory 0's is a context value,
+        // loaded now; another memory's is loaded again at its next use in the block. The memory @p fresh
+        // names, whose length the instruction itself just read, keeps that.
+        if (_contextCount > 1 && isShared(0) && fresh != 0U)
+        {
+            auto const& row = intermediate::ContextValueTable[std::to_underlying(ContextValue::Memory0Bound)];
+            _context[std::to_underlying(ContextValue::Memory0Bound)] =
+                emitValue(Operation::LoadContext,
+                          row.type,
+                          {},
+                          std::array { immediateOf(row.value), immediateOf(row.type) });
+        }
+        std::erase_if(_memoryValues, [this, fresh](auto const& entry) {
+            return entry.first != fresh && isShared(entry.first);
+        });
+    }
+
+    void Translation::atomicPoll()
+    {
+        // The Atomic poll before every threads instruction but a wait, when the store has an observer (D10):
+        // a schedule point, after which the shared bounds are read again, so that an atomic's own bounds
+        // check reads the bound after its poll (D4).
+        if (!emitsPoll(runtime::PollSite::Atomic, _input.observerPolls))
+            return;
+        _context[0] = emitValue(Operation::Poll,
+                                Type::I64,
+                                std::array { _context[0] },
+                                std::array { immediateOf(runtime::PollSite::Atomic) });
+        if (reloadsSharedBounds(runtime::PollSite::Atomic, _input.observerPolls))
+            reloadSharedBounds();
+    }
+
+    void Translation::atomicAccess(binary::Instruction const& instruction, binary::AtomicAccessRow const& row)
+    {
+        // The operands, then the poll, then the checks in AtomicTrapOrderTable's order against the bound read
+        // after the poll, then the access: sequentially consistent on a shared memory, plain on an unshared
+        // one (D3), whose alignment check stays.
+        auto const memory = instruction.b;
+        auto const offset = instruction.c;
+        auto const width = row.widthBytes;
+        auto const operandCount = binary::atomicOperationRow(row.operation).valueOperands;
+        auto values = std::array<ValueId, 2> {};
+        for (auto const position: std::views::iota(uint8_t { 0 }, operandCount) | std::views::reverse)
+            values[position] = pop();
+        auto const index = pop();
+        atomicPoll();
+        auto const immediates = std::array { uint64_t { memory }, offset, uint64_t { width } };
+        auto address = ValueId {};
+        auto const [checks, count] = accessChecks();
+        for (auto const check: std::span { checks }.first(count))
+        {
+            storeCountdownForTrap();
+            if (check == Operation::CheckAlignment)
+            {
+                emitEffect(Operation::CheckAlignment, std::array { index }, immediates);
+                continue;
+            }
+            if (intermediate::staticEndOverflows(offset, width))
+            {
+                // No index fits: a memory64 access past 2^64 - 1 traps, its other checks made.
+                _builder.trap(runtime::TrapCode::OutOfBoundsMemoryAccess);
+                _reach = Reach::Unreachable;
+                return;
+            }
+            auto const [base, bound] = memoryValues(memory);
+            address = emitValue(check, Type::Pointer, std::array { index, base, bound }, immediates);
+        }
+        auto const type = row.value.kind == binary::ValueKind::I64 ? Type::I64 : Type::I32;
+        auto const operands = std::span { values }.first(operandCount);
+        if (row.unshared == binary::UnsharedLowering::Plain && !isShared(memory))
+        {
+            plainAtomicAccess(row, memory, address, operands);
+            return;
+        }
+        auto const operation = sharedOperationOf(row.operation);
+        switch (row.operation)
+        {
+            case binary::AtomicOperation::Load:
+                _stack.push_back(emitValue(operation,
+                                           type,
+                                           std::array { address },
+                                           std::array { uint64_t { memory },
+                                                        uint64_t { width },
+                                                        immediateOf(intermediate::Extension::Zero),
+                                                        immediateOf(type) }));
+                break;
+            case binary::AtomicOperation::Store:
+                emitEffect(operation,
+                           std::array { address, operands[0] },
+                           std::array { uint64_t { memory }, uint64_t { width } });
+                break;
+            case binary::AtomicOperation::CompareExchange:
+                _stack.push_back(
+                    emitValue(operation,
+                              type,
+                              std::array { address, operands[0], operands[1] },
+                              std::array { uint64_t { memory }, uint64_t { width }, immediateOf(type) }));
+                break;
+            case binary::AtomicOperation::Add:
+            case binary::AtomicOperation::Sub:
+            case binary::AtomicOperation::And:
+            case binary::AtomicOperation::Or:
+            case binary::AtomicOperation::Xor:
+            case binary::AtomicOperation::Exchange:
+                _stack.push_back(emitValue(operation,
+                                           type,
+                                           std::array { address, operands[0] },
+                                           std::array { uint64_t { memory },
+                                                        uint64_t { width },
+                                                        immediateOf(row.operation),
+                                                        immediateOf(type) }));
+                break;
+        }
+        reloadSharedBounds();
+    }
+
+    void Translation::plainAtomicAccess(binary::AtomicAccessRow const& row,
+                                        uint32_t memory,
+                                        ValueId address,
+                                        std::span<ValueId const> values)
+    {
+        // binary::UnsharedLowering::Plain: no other agent observes an unshared memory, so the access is plain
+        // loads and stores of its width, a narrow one zero-extending what it reads and wrapping what it
+        // writes.
+        auto const type = row.value.kind == binary::ValueKind::I64 ? Type::I64 : Type::I32;
+        auto const width = uint64_t { row.widthBytes };
+        auto const store = [&](ValueId value) {
+            emitEffect(
+                Operation::Store, std::array { address, value }, std::array { uint64_t { memory }, width });
+        };
+        if (row.operation == binary::AtomicOperation::Store)
+        {
+            store(values[0]);
+            return;
+        }
+        auto const old = emitValue(
+            Operation::Load,
+            type,
+            std::array { address },
+            std::array {
+                uint64_t { memory }, width, immediateOf(intermediate::Extension::Zero), immediateOf(type) });
+        _stack.push_back(old);
+        switch (row.operation)
+        {
+            case binary::AtomicOperation::Load: return;
+            case binary::AtomicOperation::Exchange: store(values[0]); return;
+            case binary::AtomicOperation::CompareExchange: {
+                // The expected value wrapped to the width, as the bytes read are (Review Focus 4).
+                auto expected = values[0];
+                if (width < (type == Type::I64 ? uint64_t { 8 } : uint64_t { 4 }))
+                    expected = emitValue(
+                        type == Type::I64 ? Operation::I64And : Operation::I32And,
+                        type,
+                        std::array { expected, constant(type, (uint64_t { 1 } << (8 * width)) - 1) });
+                auto const isEqual = emitValue(type == Type::I64 ? Operation::I64Eq : Operation::I32Eq,
+                                               Type::I32,
+                                               std::array { old, expected });
+                store(emitValue(Operation::Select, type, std::array { values[1], old, isEqual }));
+                return;
+            }
+            case binary::AtomicOperation::Store: return;
+            case binary::AtomicOperation::Add:
+            case binary::AtomicOperation::Sub:
+            case binary::AtomicOperation::And:
+            case binary::AtomicOperation::Or:
+            case binary::AtomicOperation::Xor: break;
+        }
+        auto const operation = plainOperationOf(row.operation, type);
+        Require(operation.has_value());
+        store(emitValue(*operation, type, std::array { old, values[0] }));
+    }
+
+    void Translation::atomicStub(binary::Instruction const& instruction, AtomicStubRow const& stub)
+    {
+        auto const operands = stub.operands;
+        // wait32, wait64 and notify run in their stub (D7): (memory, address, offset, operands...), an I32
+        // among them zero-extended; the stub makes their checks in AtomicTrapOrderTable's order, a wait's
+        // AtomicWait poll too. A stub reloads every context value after it, which a wait and a notify need:
+        // both are in the Atomic set.
+        auto const memory = instruction.b;
+        auto arguments = std::array<ValueId, MaxAtomicStubArguments> {};
+        auto const values = top(operands);
+        arguments[0] = constant(Type::I32, uint64_t { memory });
+        arguments[2] = constant(Type::I64, instruction.c);
+        auto position = std::size_t { 1 };
+        for (auto const value: values)
+        {
+            arguments[position] = _function.typeOf(value) == Type::I32
+                                      ? emitValue(Operation::I64ExtendI32U, Type::I64, std::array { value })
+                                      : value;
+            position = position == 1 ? 3 : position + 1;
+        }
+        _stack.resize(_stack.size() - operands);
+        storeCountdown();
+        auto const result = Type::I64;
+        auto const results = _builder.emit(Operation::CallStub,
+                                           std::span<Type const> { &result, 1 },
+                                           std::span { arguments }.first(operands + AtomicStubImmediates),
+                                           std::array { immediateOf(stub.stub) });
+        auto const value = results.front();
+        loadContext();
+        _stack.push_back(emitValue(Operation::I32WrapI64, Type::I32, std::array { value }));
+    }
+
+    void Translation::atomicFence()
+    {
+        atomicPoll();
+        emitEffect(Operation::Fence, {});
+        reloadSharedBounds();
     }
 
     MemoryValues Translation::memoryValues(uint32_t memory)
@@ -1558,14 +1837,17 @@ namespace
             case ConstructKind::Loop: {
                 if (auto charged = charge(uint64_t { frame.paramCount } + setOf(frame).size()); !charged)
                     return charged;
-                auto const countdown = _context[0];
-                auto const polled = emitValue(Operation::Poll,
-                                              Type::I64,
-                                              std::array { countdown },
-                                              std::array { immediateOf(runtime::PollSite::LoopBackEdge) });
-                _context[0] = polled;
+                // The path after the edge keeps its own context values: the edge's poll changes them on the
+                // edge.
+                auto const context = _context;
+                _context[0] = emitValue(Operation::Poll,
+                                        Type::I64,
+                                        std::array { context[0] },
+                                        std::array { immediateOf(runtime::PollSite::LoopBackEdge) });
+                if (reloadsSharedBounds(runtime::PollSite::LoopBackEdge, _input.observerPolls))
+                    reloadSharedBounds();
                 _builder.jump(BlockId { frame.label }, loopArguments(frame));
-                _context[0] = countdown;
+                _context = context;
                 return {};
             }
             case ConstructKind::Block:

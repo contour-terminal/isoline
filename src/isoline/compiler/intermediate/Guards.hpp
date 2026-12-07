@@ -446,6 +446,26 @@ inline constexpr auto GuardedUseTable = std::to_array<GuardedUseRow>({
       .scope = GuardScope::Memory,
       .extent = UseExtent::Size,
       .faultingRoot = FaultingRoot::Admitted },
+    { .operation = Operation::AtomicLoad,
+      .operand = 0,
+      .guard = Operation::CheckMemory,
+      .scope = GuardScope::Memory,
+      .extent = UseExtent::Size },
+    { .operation = Operation::AtomicStore,
+      .operand = 0,
+      .guard = Operation::CheckMemory,
+      .scope = GuardScope::Memory,
+      .extent = UseExtent::Size },
+    { .operation = Operation::AtomicReadModifyWrite,
+      .operand = 0,
+      .guard = Operation::CheckMemory,
+      .scope = GuardScope::Memory,
+      .extent = UseExtent::Size },
+    { .operation = Operation::AtomicCompareExchange,
+      .operand = 0,
+      .guard = Operation::CheckMemory,
+      .scope = GuardScope::Memory,
+      .extent = UseExtent::Size },
     { .operation = Operation::LoadTableElement,
       .operand = 0,
       .guard = Operation::CheckTable,
@@ -712,6 +732,7 @@ static_assert(isInOperationOrder(MemoryMotionTable, &MemoryMotionRow::operation)
     switch (effectOf(operation))
     {
         case Effect::Call:
+        case Effect::Atomic: // another agent's grow becomes visible at a synchronizing operation (D4)
         case Effect::Poll: return MemoryMotion::MayMove;
         default: return MemoryMotion::None;
     }

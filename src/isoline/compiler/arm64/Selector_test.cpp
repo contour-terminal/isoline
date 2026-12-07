@@ -888,12 +888,18 @@ TEST_CASE("Arm64Selector.tableIsComplete")
 {
     STATIC_CHECK(isSelectionTableComplete());
     CHECK(SelectionRowCount == SelectionTable.size());
-    // Every operation has rows, its baseline last (Task 11 emptied the table of pending operations).
+    // Every selected operation has rows, its baseline last (Task 11 emptied the table of pending operations).
     for (auto const operation:
          std::views::iota(std::size_t { 0 }, isoline::compiler::intermediate::OperationCount))
     {
         auto const& range = RowsByOperation[operation];
         INFO(isoline::compiler::intermediate::nameOf(static_cast<Operation>(operation)));
+        // An operation this target does not select yet has none (UnselectedOperations), and only one.
+        if (isoline::compiler::arm64::isUnselected(static_cast<Operation>(operation)))
+        {
+            CHECK(range.begin == range.end);
+            continue;
+        }
         REQUIRE(range.begin != range.end);
         CHECK(SelectionTable[range.end - 1].requirement == MachineCpuFeatures {});
         CHECK(SelectionTable[range.end - 1].pattern == isoline::compiler::arm64::Pattern::Any);

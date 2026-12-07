@@ -44,6 +44,7 @@ target_sources(isoline_core
         registerallocation/ParallelMoves.cpp
         registerallocation/SpillSlots.cpp
         translation/LoopAssignments.cpp
+        translation/Atomics.cpp
         translation/MemoryTranslation.cpp
         translation/Translator.cpp
         x86_64/Disassembler.cpp
@@ -108,6 +109,7 @@ target_sources(isoline_core
             registerallocation/LinearScan.hpp
             registerallocation/ParallelMoves.hpp
             registerallocation/SpillSlots.hpp
+            translation/Atomics.hpp
             translation/LoopAssignments.hpp
             translation/MemoryTranslation.hpp
             translation/NumericRules.hpp

@@ -279,6 +279,8 @@ ISOLINE_LAST_ENUMERATOR(compiler::optimization::LastPass, "PassTable is keyed by
 ISOLINE_KEYED_TABLE(compiler::optimization::FoldingTable, "one row per foldable operation, a subset of Operation; FoldingRowIndex spreads them")
 ISOLINE_KEYED_TABLE(compiler::translation::MemoryAccessTable, "one row per scalar load or store, a subset of Opcode")
 ISOLINE_KEYED_TABLE(compiler::translation::StubCallTable, "one row per instruction that runs as a runtime stub, a subset of Opcode")
+ISOLINE_ENUM_TABLE(compiler::translation::AtomicCheckLoweringTable, runtime::LastAtomicCheck, compiler::translation::AtomicCheckLoweringRow::check)
+ISOLINE_KEYED_TABLE(compiler::translation::AtomicStubTable, "one row per threads instruction translation makes by a stub call, a subset of Opcode")
 ISOLINE_KEYED_TABLE(compiler::translation::NumericRunTable, "one row per run of opcodes translated one to one, keyed by its first")
 ISOLINE_KEYED_TABLE(compiler::translation::NumericRuleTable, "the numeric operations with a check or a canonicalized result, a subset of Operation")
 ISOLINE_KEYED_TABLE(compiler::intermediate::TruncationBoundTable, "one row per trapping truncation, a subset of Operation")

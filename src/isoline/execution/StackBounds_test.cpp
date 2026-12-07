@@ -218,6 +218,17 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
         { RuntimeStub::TableGet, { 0, 1 } },
         { RuntimeStub::TableSet, { 0, 1, 0 } },
         { RuntimeStub::FloatRound, { std::to_underlying(FloatRoundOperation::F64Nearest), two } },
+        { RuntimeStub::AtomicNotify, { 0, 0, 0, 1 } },
+    });
+    // The stubs that reach a shared memory's bytes or park on it: a compile refuses a shared memory while
+    // CompilerFeatureTable defers Threads, so no compiled instance has one to measure them on yet; P21b's
+    // backend tasks measure them once it does.
+    auto const unmeasured = std::to_array<RuntimeStub>({
+        RuntimeStub::AtomicWait32,
+        RuntimeStub::AtomicWait64,
+        RuntimeStub::SharedMemoryFill,
+        RuntimeStub::SharedMemoryCopy,
+        RuntimeStub::SharedMemoryInit,
     });
     auto measured = std::vector<RuntimeStub> {};
     auto deepest = std::size_t { 0 };
@@ -277,9 +288,10 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
     // The measurement, against the budget, for the reports (F7).
     std::cout << std::format(
         "stub stack: the deepest stub took {} bytes, against the budget {}\n", deepest, Budget);
-    // Every stub but CallHost, the one a host function's own stack follows.
+    // Every stub but CallHost, the one a host function's own stack follows, and the unmeasured shared ones.
     for (auto const& row: isoline::execution::RuntimeStubTable)
-        CHECK((row.stub == RuntimeStub::CallHost || std::ranges::contains(measured, row.stub)));
+        CHECK((row.stub == RuntimeStub::CallHost || std::ranges::contains(measured, row.stub)
+               || std::ranges::contains(unmeasured, row.stub)));
 }
 
 TEST_CASE("StackBounds.unknownBoundsRefuseTheEntry")
