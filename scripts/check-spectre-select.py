@@ -75,7 +75,8 @@ CHECKED_FUNCTIONS = (("accessMemory", 1, (("PlainBytes", "10PlainBytesE"), ("Sha
 # The sharings of the InlineAtomics.def rows whose memory's base the handler loads itself, from the store through its
 # context: the shared.* rows, a shared memory's (SharedLinearMemory's base). Its base is in no argument, so a first
 # trace finds the fields whose loaded value the mask offsets, and the second holds every access through a load of
-# them to the mask (loadedBases()). operationRows() tags each row with its sharing, so no name is parsed.
+# one, however its address register was reached, to the mask (loadedBases()). operationRows() tags each row with its
+# sharing, so no name is parsed.
 LOADED_BASE_SHARINGS = frozenset({"Shared"})
 # The handler argument that holds memory 0's base (Handler: pc, fp, context, memory0, memory0Size, stepsLeft).
 HANDLER_BASE_ARGUMENT = 3
@@ -247,6 +248,10 @@ class X86:
     MEMORY = re.compile(r"\(([^)]*)\)")
     REGISTER = re.compile(r"%([a-z0-9]+)")
     TARGET = re.compile(r"^(?:0x)?([0-9a-f]+)(?: <|$)")
+    # A register's name in an operand, which a field's shape (field()) holds the place of.
+    OPERAND_REGISTER = re.compile(r"%[a-z0-9]+")
+    # The moves that copy one register or stack slot to another whole: the value moves with them.
+    COPIES = re.compile(r"^movq?$")
 
     @classmethod
     def register(cls, operand):
@@ -263,6 +268,16 @@ class X86:
         if not match or operand.startswith("$"):
             return None
         return [cls.ALIASES.get(name, name) for name in cls.REGISTER.findall(match.group(1))]
+
+    @classmethod
+    def field(cls, instruction):
+        """The field @p instruction's memory operand reads or writes, as (its address registers, its shape: the
+        operand with each register's place held, which keeps the displacement and the scale, the register it writes
+        back or None), or None where it has none."""
+        for operand in instruction.operands:
+            if (registers := cls.addressRegisters(operand)) is not None:
+                return registers, cls.OPERAND_REGISTER.sub("%", operand), None
+        return None
 
     @classmethod
     def stackSlot(cls, operand):
@@ -378,6 +393,9 @@ class AArch64:
     READS_DESTINATION = re.compile(r"^(movk|bfi|bfxil|bfm|ins|mov\.)$")
     MEMORY = re.compile(r"\[([^\]]*)\]")
     REGISTER = re.compile(r"^([xwvqdshb])(\d+)$")
+    # A register's name in an operand (X86.OPERAND_REGISTER).
+    OPERAND_REGISTER = re.compile(r"\b(?:[xw]\d+|w?sp)\b")
+    COPIES = re.compile(r"^(mov|str|stur|ldr|ldur)$")
 
     @classmethod
     def register(cls, operand):
@@ -398,6 +416,19 @@ class AArch64:
             return None
         return [register for part in splitOperands(match.group(1), "[")
                 if (register := cls.register(part)) is not None]
+
+    @classmethod
+    def field(cls, instruction):
+        """X86.field(): the pre-indexed form ([x0, #16]!) is the field of its plain one ([x0, #16]), and it and the
+        post-indexed one ([x0], #16) write their base register back."""
+        operands = instruction.operands
+        for index, operand in enumerate(operands):
+            if (registers := cls.addressRegisters(operand)) is not None:
+                preIndexed = operand.endswith("!")
+                postIndexed = index + 1 < len(operands) and operands[index + 1].startswith("#")
+                shape = cls.OPERAND_REGISTER.sub("R", operand.removesuffix("!"))
+                return registers, shape, registers[0] if registers and (preIndexed or postIndexed) else None
+        return None
 
     @classmethod
     def stackSlot(cls, operand):
@@ -645,7 +676,7 @@ def asVerdict(result):
 
 
 def traceAccesses(instructions, start, calleeCheck, isa=X86, tainted=frozenset(), base=frozenset(),
-                  budget=TRACE_BUDGET, locate=None, origin=(None, None), baseFields=frozenset(), baseOrigins=None):
+                  budget=TRACE_BUDGET, locate=None, origin=(None, None), baseValues=frozenset(), baseOrigins=None):
     """The Verdict of the paths from @p start (along every branch, up to an indirect jump or a return): whether a
     sign select's value forms the address of a memory access, or of a bulk call's every address and its count, or an
     isoline callee's proof does (@p calleeCheck, given its symbol, or the Place of a function the assembler names by
@@ -661,11 +692,13 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, tainted=frozenset()
     trace follows it with every register's taint. A branch by relocation against a function symbol is a tail call,
     conditional or not. A branch or call no code is found for is a finding: what it reaches is not proven.
 
-    A base the function loads itself, a shared memory's, is found in two traces. The first collects into
-    @p baseOrigins (a set) the fields (loadedField()) a register's value was loaded from where a select's value is
-    added to it (isa.COMBINES) or forms an access's address with it: what the mask offsets. The second takes them as
-    @p baseFields: the destination of every load of one holds the base from there on, the first load's and any
-    other's, as a reload after an atomic access is (LLVM reloads a plain load past a seq_cst operation)."""
+    A base the function loads itself, a shared memory's, is found in two traces, both of which number the values
+    (writtenValues()): a load's is the field it reads, the value of its address register (from the arguments at
+    @p start) and the displacement. The first collects into @p baseOrigins (a set) the loaded values a register's
+    value derives from where a select's value is added to it (isa.COMBINES) or forms an access's address with it:
+    what the mask offsets. The second takes them as @p baseValues: every register that holds one holds the base from
+    there on, the first load's destination and any other load's of the same field, however its address register
+    was reached, as a reload after an atomic access is (LLVM reloads a plain load past a seq_cst operation)."""
     places = {origin: instructions}
     followers = {}
     def following(where, address):
@@ -678,22 +711,27 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, tainted=frozenset()
         if place is not None:
             places.setdefault(place.origin, place.instructions)
         return place
-    # The fields each register's value was loaded from, while @p baseOrigins collects: {register: fields}.
-    pending = [(origin, start, frozenset(tainted), frozenset(base), frozenset())]
+    # The values numbered, where a loaded base is sought or held: {register or stack slot: value}; and the loaded
+    # values each register's value derives from, while @p baseOrigins collects: {register: values}.
+    numbering = baseOrigins is not None or bool(baseValues)
+    entry = frozenset((register, ("argument", register)) for register in isa.ARGUMENTS if numbering)
+    pending = [(origin, start, frozenset(tainted), frozenset(base), frozenset(), entry)]
     seen = set()
     verdict = Verdict()
     while pending:
         if len(seen) >= budget:
             verdict.complete = False
             break
-        where, address, tainted, based, loaded = pending.pop()
+        state = pending.pop()
+        where, address, tainted, based, loaded, numbered = state
         code = places[where]
-        if (where, address, tainted, based, loaded) in seen or address not in code:
+        if state in seen or address not in code:
             continue
-        seen.add((where, address, tainted, based, loaded))
+        seen.add(state)
         instruction = code[address]
         accesses, flow, isCall, (destinations, overwrites), reads, seeds, zeroes = instruction.factsOf(isa)
         origins = dict(loaded)
+        values = dict(numbered)
         def offsetBy(registers):
             for register in set(registers) - tainted:
                 baseOrigins.update(origins.get(register, ()))
@@ -758,8 +796,11 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, tainted=frozenset()
                 tainted = tainted - isa.CLOBBERED
                 based = based - isa.CLOBBERED
                 origins = {register: loads for register, loads in origins.items() if register not in isa.CLOBBERED}
+                values = {register: value for register, value in values.items() if register not in isa.CLOBBERED}
         elif callee:
             verdict.merge(asVerdict(calleeCheck(callee, frozenset(), frozenset())))
+        written, loads, writtenBack = (writtenValues(instruction, isa, values, destinations, reads, overwrites)
+                                       if numbering else ({}, False, None))
         if destinations:
             if seeds:
                 fed = True
@@ -769,29 +810,39 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, tainted=frozenset()
                 fed = bool(tainted.intersection(reads)) or (not overwrites and bool(tainted.intersection(destinations)))
             fromBase = not zeroes and (
                 bool(based.intersection(reads)) or (not overwrites and bool(based.intersection(destinations))))
-            fromBase = fromBase or (bool(baseFields) and loadedField(instruction, isa) in baseFields)
             if baseOrigins is not None:
                 if fed and isa.COMBINES.match(instruction.mnemonic):
                     offsetBy([*reads, *([] if overwrites else destinations)])
-                sources = frozenset({loadedField(instruction, isa)}) if accesses else frozenset().union(
-                    *(origins.get(register, frozenset()) for register in reads))
+                sources = frozenset().union(*(origins.get(register, frozenset()) for register in reads))
                 for register in destinations:
-                    if overwrites or accesses:
+                    if loads:
+                        origins[register] = frozenset({written[register]})
+                    elif overwrites:
                         origins[register] = sources
                     else:
                         origins[register] = origins.get(register, frozenset()) | sources
             tainted = tainted.union(destinations) if fed else tainted.difference(destinations)
             based = based.union(destinations) if fromBase else based.difference(destinations)
+            based = based.union(register for register, value in written.items() if value in baseValues)
+        if numbering:
+            for register, value in written.items():
+                if value is None:
+                    values.pop(register, None)
+                else:
+                    values[register] = value
+            if writtenBack is not None:
+                values.pop(writtenBack, None)
         loaded = frozenset(origins.items())
+        numbered = frozenset(values.items())
         if flow[0] == "stop":
             continue
         if target is not None:
-            pending.append((target.origin, target.address, tainted, based, loaded))
+            pending.append((target.origin, target.address, tainted, based, loaded, numbered))
         if flow[0] == "jump":
             continue
         after = following(where, address)
         if after is not None:
-            pending.append((where, after, tainted, based, loaded))
+            pending.append((where, after, tainted, based, loaded, numbered))
     return verdict
 
 
@@ -816,14 +867,14 @@ class Traced:
         self.cuts = 0
 
 
-def placeVerdict(code, place, isa=X86, tainted=frozenset(), base=frozenset(), seen=None, baseFields=frozenset()):
+def placeVerdict(code, place, isa=X86, tainted=frozenset(), base=frozenset(), seen=None, baseValues=frozenset()):
     """The Verdict of the function at @p place (traceAccesses() from there, @p tainted and @p base its tainted
     argument registers), with those of the isoline functions it calls, to any depth, in @p code (codeOf()). A trace
     that reaches no recursion is the same wherever it is called from: kept on @p code (its `verdicts`), every
     callee is traced once per taint, over all the rows that call it; one that was cut is traced again for the next
     row."""
     seen = Traced() if seen is None else seen
-    key = (place.key(), tainted, base, baseFields)
+    key = (place.key(), tainted, base, baseValues)
     verdicts = code.verdicts
     if key in verdicts:
         return verdicts[key]
@@ -836,7 +887,7 @@ def placeVerdict(code, place, isa=X86, tainted=frozenset(), base=frozenset(), se
         found = callee if isinstance(callee, Place) else code.function(f".text.{callee}")
         return placeVerdict(code, found, isa, arguments, baseArguments, seen) if found is not None else Verdict()
     verdict = traceAccesses(place.instructions, place.address, calleeCheck, isa, tainted, base, locate=code.locate,
-                            origin=place.origin, baseFields=baseFields)
+                            origin=place.origin, baseValues=baseValues)
     if seen.cuts == cuts:
         verdicts[key] = verdict
     return verdict
@@ -884,31 +935,43 @@ def findings(disassembleSection, operations, isa=X86):
         if place is None:
             problems.append(f"{name}: no handler in the object")
             continue
-        baseFields = frozenset()
+        baseValues = frozenset()
         if loadsBase:
-            baseFields, complete = loadedBases(code, place, isa, base)
+            baseValues, complete = loadedBases(code, place, isa, base)
             if not complete:
                 problems.append(f"{name}: the trace for its loaded base passed its budget of {TRACE_BUDGET} states: "
                                 "its accesses through it are not proven")
-            elif not baseFields:
+            elif not baseValues:
                 problems.append(f"{name}: no loaded base the mask offsets: its accesses through it are not proven")
-        problems += problemsOf(name, placeVerdict(code, place, isa, base=base, baseFields=baseFields))
+        problems += problemsOf(name, placeVerdict(code, place, isa, base=base, baseValues=baseValues))
     return problems
 
 
-def loadedField(instruction, isa):
-    """The memory operand @p instruction loads a register from, as its text (its base register and displacement,
-    the field of a structure it reads), or None where it loads none."""
-    accesses, _, _, (destinations, _), _, _, _ = instruction.factsOf(isa)
-    if not accesses or not destinations:
-        return None
-    return next((operand for operand in instruction.operands if isa.addressRegisters(operand) is not None), None)
+def writtenValues(instruction, isa, values, destinations, reads, overwrites):
+    """The values @p instruction writes, by the numbering @p values ({register or stack slot: value}) holds before
+    it: ({destination: value, or None where unknown}, whether it loads a field, the register it writes back to its
+    address or None). A copy (isa.COPIES), a spill or a reload of a stack slot among them, moves its source's value;
+    a load of a field whose address registers' values are known is ("load", those values, the field's shape, the
+    destination's position); any other write is unknown."""
+    unknown = {register: None for register in destinations}
+    slots = [register for register in (*reads, *destinations) if register.startswith("slot:")]
+    if isa.COPIES.match(instruction.mnemonic) and len(destinations) == 1 and len(reads) == 1:
+        return {destinations[0]: values.get(reads[0])}, False, None
+    field = isa.field(instruction)
+    if field is None or slots:
+        return unknown, False, None
+    registers, shape, writtenBack = field
+    addresses = tuple(values.get(register) for register in registers)
+    if None in addresses or not registers or not overwrites or not destinations:
+        return unknown, False, writtenBack
+    return ({destination: ("load", addresses, shape, position) for position, destination in enumerate(destinations)},
+            True, writtenBack)
 
 
 def loadedBases(code, place, isa, base):
-    """The fields whose loaded value the mask offsets in the handler at @p place (traceAccesses()'s first trace):
+    """The loaded values the mask offsets in the handler at @p place (traceAccesses()'s first trace), each a field:
     the base of a memory it reaches through its registers' context, not through @p base; and whether that trace
-    followed every path within its budget (TRACE_BUDGET, read at the call), without which the fields may be some of
+    followed every path within its budget (TRACE_BUDGET, read at the call), without which the values may be some of
     them only."""
     origins = set()
     verdict = traceAccesses(place.instructions, place.address, lambda *_: Verdict(), isa, base=base,
