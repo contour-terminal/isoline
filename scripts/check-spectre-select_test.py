@@ -1065,9 +1065,41 @@ class SpectreSelectTest(unittest.TestCase):
         # Through the frame pointer, which holds the stack pointer plus 16, the same slot.
         self.assertTrue(proven("", spill="  78:\tadd\tx29, sp, #16\n  7a:\tstur\tx2, [x29, #48]\n"))
         self.assertFalse(proven("", spill="  78:\tadd\tx29, sp, #16\n  7a:\tstur\tx2, [x29, #40]\n"))
-        # Once the stack pointer moves, no offset names the slot it did.
-        self.assertFalse(proven("  80:\tsub\tsp, sp, #16\n  84:\tadd\tsp, sp, #16\n"))
-        self.assertFalse(proven("  80:\tstp\tx29, x30, [sp, #-16]!\n  84:\tldp\tx29, x30, [sp], #16\n"))
+        # Once the stack pointer moves by a constant, each slot is named by its offset from where it points now; by
+        # what is not known, none is.
+        self.assertTrue(proven("  80:\tsub\tsp, sp, #16\n  84:\tadd\tsp, sp, #16\n"))
+        self.assertTrue(proven("  80:\tstp\tx29, x30, [sp, #-16]!\n  84:\tldp\tx29, x30, [sp], #16\n"))
+        self.assertTrue(proven("  80:\tsub\tsp, sp, #16\n", reload="  90:\tldr\tx11, [sp, #80]\n"))
+        self.assertFalse(proven("  80:\tsub\tsp, sp, #16\n"))
+        self.assertFalse(proven("  80:\tmov\tsp, x9\n", reload="  90:\tldr\tx11, [sp, #64]\n"))
+        # A pre-indexed store into the slot the move allocates writes over what the spill left there.
+        self.assertFalse(proven("  80:\tstp\tx9, x9, [sp, #-16]!\n", reload="  90:\tldr\tx11, [sp, #72]\n"))
+
+    def test_a_move_of_the_stack_pointer_moves_the_slots(self):
+        # The mask (r14) spilled to (%rsp), reloaded into r9 after @p between from @p reload, and accessed with it.
+        def proven(between, reload="(%rsp)"):
+            text = (SELECTING.replace("  5a:\tmov    (%rcx,%r14,1),%r10d\n  5e:\tjmp    *%rax\n", "")
+                    + "  60:\tmov    %r14,(%rsp)\n" + between + f"  65:\tmov    {reload},%r9\n"
+                    "  69:\tmov    (%rcx,%r9,1),%eax\n  6d:\tjmp    *%rax\n")
+            return feeds(text)
+        self.assertTrue(proven(""))
+        # A push stores below the spill and moves it one word up: what it stores is no mask. A pop moves it back.
+        self.assertFalse(proven("  64:\tpush   %rbx\n"))
+        self.assertTrue(proven("  64:\tpush   %rbx\n", "0x8(%rsp)"))
+        self.assertTrue(proven("  63:\tpush   %rbx\n  64:\tpop    %rbx\n"))
+        # Pushed past STACK_SPAN, a slot is none.
+        last = check.slotKey(check.STACK_SPAN - 8)
+        self.assertEqual(check.movedStack({last: check.POINTER, "rax": ("frameAt", 0)}, -8, {}),
+                         {"rax": ("frameAt", 8)})
+        self.assertEqual(check.movedStack({last: check.POINTER}, 8, {}), {check.slotKey(check.STACK_SPAN - 16): check.POINTER})
+        # sub, add and lea of the stack pointer move each slot by their constant.
+        self.assertTrue(proven("  63:\tsub    $0x18,%rsp\n  64:\tlea    0x18(%rsp),%rsp\n"))
+        self.assertTrue(proven("  64:\tsub    $0x18,%rsp\n", "0x18(%rsp)"))
+        self.assertFalse(proven("  64:\tsub    $0x18,%rsp\n"))
+        # An add leaves the spill below the stack pointer, where nothing names it.
+        self.assertFalse(proven("  63:\tadd    $0x8,%rsp\n  64:\tsub    $0x8,%rsp\n"))
+        # leave moves it by what is not known.
+        self.assertFalse(proven("  64:\tleave\n", "-0x8(%rsp)"))
 
     def test_a_vector_copy_of_two_slots_carries_each_word(self):
         # GCC copies a spilled mask (0x40(%rsp)) and its neighbour two words at a time through xmm0: the copy's first

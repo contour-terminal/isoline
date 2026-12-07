@@ -702,6 +702,29 @@ class X86:
         return cls.register(address.group(2)), signedOf(address.group(1) or "0")
 
     @classmethod
+    def stackDelta(cls, instruction):
+        """How far @p instruction moves the stack pointer: 0 where it leaves it, the constant it adds (push and pop by
+        a word, add, sub and lea of an immediate), or None where it moves it by what is not known (leave, a move)."""
+        mnemonic = instruction.mnemonic
+        operands = instruction.operands
+        if re.match(r"^push(f)?q?$", mnemonic):
+            return -8
+        if re.match(r"^pop(f)?q?$", mnemonic):
+            return None if operands and cls.register(operands[0]) == cls.STACK_POINTER else 8
+        if mnemonic.startswith(("push", "pop", "leave", "enter")):
+            return None
+        destinations, _ = cls.destinations(instruction)
+        if cls.STACK_POINTER not in destinations:
+            return 0
+        if re.match(r"^(add|sub)q?$", mnemonic) and operands[0].startswith("$") and (
+                immediate := signedOf(operands[0][1:])) is not None:
+            return immediate if mnemonic.startswith("add") else -immediate
+        if re.match(r"^leaq?$", mnemonic) and (address := cls.ADDRESS.match(operands[0])) is not None and (
+                cls.register(address.group(2) or "") == cls.STACK_POINTER and not address.group(3)):
+            return signedOf(address.group(1) or "0")
+        return None
+
+    @classmethod
     def writeback(cls, instruction):
         """The base register @p instruction's addressing writes back: none on x86-64 (push and pop write the stack
         pointer, which is the stack's whatever it holds)."""
@@ -1141,6 +1164,26 @@ class AArch64:
         return tuple(cls.ARGUMENTS[parameter] for parameter in parameters)
 
     @classmethod
+    def stackDelta(cls, instruction):
+        """X86.stackDelta(): add and sub of sp and an immediate, and an address written back to sp ([sp, #-16]! and
+        [sp], #16), by their constant."""
+        mnemonic = instruction.mnemonic
+        operands = instruction.operands
+        if cls.writeback(instruction) == cls.STACK_POINTER:
+            memory = cls.memoryIndex(instruction)
+            if memory < len(operands) - 1:
+                return signedOf(operands[-1].lstrip("#")) if operands[-1].startswith("#") else None
+            found = re.match(r"^\[sp, #(-?(?:0x)?[0-9a-f]+)\]!$", operands[memory])
+            return signedOf(found.group(1)) if found else None
+        destinations, _ = cls.destinations(instruction)
+        if cls.STACK_POINTER not in destinations:
+            return 0
+        if mnemonic in ("add", "sub") and len(operands) == 3 and cls.register(operands[1]) == cls.STACK_POINTER and (
+                operands[2].startswith("#")) and (immediate := signedOf(operands[2][1:])) is not None:
+            return immediate if mnemonic == "add" else -immediate
+        return None
+
+    @classmethod
     def writeback(cls, instruction):
         """The base register @p instruction's addressing writes back ([x0, #16]! and [x0], #16), or None."""
         memory = cls.memoryIndex(instruction)
@@ -1495,6 +1538,28 @@ def slotOffsetOf(key):
 def slotKey(offset):
     """The key of the stack slot at the stack pointer plus @p offset, as Isa.stackSlot() names it."""
     return f"slot:{'-' if offset < 0 else ''}{hex(abs(offset)) if offset else ''}(%rsp)"
+
+
+def movedStack(values, delta, written):
+    """@p values once the stack pointer moved by @p delta: each slot is named by its offset from the new stack
+    pointer, delta less, and each stack address held is delta less past it. A slot the move leaves below the stack
+    pointer (popped) is none, as is one it allocates (pushed) that @p written, the instruction's own stores, does not
+    name: its old value is not what the push stored."""
+    moved = {}
+    for key, value in values.items():
+        if value is not None and value[0] == "frameAt":
+            value = ("frameAt", value[1] - delta)
+        if (offset := slotOffsetOf(key)) is None:
+            moved[key] = value
+        elif 0 <= offset - delta < STACK_SPAN and (offset >= 0 or key in written):
+            moved[slotKey(offset - delta)] = value
+    return moved
+
+
+# How far past the stack pointer a slot is followed once it moves (movedStack()): past it, none is. A frame is far
+# smaller; the bound is for the paths a trace follows that the code cannot take, round a loop that pushes more than
+# it pops (the stack's depth is fixed at each instruction), which would name ever more slots.
+STACK_SPAN = 0x400
 
 
 def pointeeOf(offset, values):
@@ -2581,12 +2646,13 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, entry=None, budget=
             # The stack pointer plus k, or a stack address plus k: the stack address past it.
             updates[frameOffset[0]] = ("frameAt", frameOffset[1] + (0 if frameOffset[2] == isa.STACK_POINTER
                                                                     else through[1]))
-        # A stack address is the slots' while the stack pointer stays, and a callee's fields while nothing stores
-        # through it or is called.
-        stackMoved = isa.STACK_POINTER in destinations or writeback == isa.STACK_POINTER
-        lost = {"frameAt"} if stackMoved else set()
-        if stackMoved:
-            # The slots are named by their offset from the stack pointer: once it moves, none is the slot it was.
+        # A stack address is the slots' while the stack pointer moves by what is known (movedStack()), and a
+        # callee's fields while nothing stores through it or is called.
+        delta = isa.stackDelta(instruction)
+        lost = {"frameAt"} if delta is None else set()
+        if delta is None:
+            # The slots are named by their offset from the stack pointer: once it moves by what is not known, none
+            # is the slot it was.
             updates |= {key: UNKNOWN for key in values if slotOffsetOf(key) is not None and key not in updates}
         storedTo = isa.stored(instruction)
         if isCall or storedTo is not None and any(valueOf(register)[0] == "pointee" for register in storedTo[1]):
@@ -2623,6 +2689,8 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, entry=None, budget=
                 "register", "slot") and (copied := operation[3][0][1]) != operation[1]:
             # A copy of the counter (a spill, a reload) is the counter too.
             values = {key: copiedRelation(value, copied, operation[1]) for key, value in values.items()}
+        if delta:
+            values = movedStack(values, delta, updates)
         if flow[0] == "stop":
             if dispatched is not None and isa.isIndirectJump(instruction):
                 dispatched(values)
