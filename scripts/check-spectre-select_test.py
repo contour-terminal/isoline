@@ -30,12 +30,26 @@ CALLING = ("  3d:\tcall   42 <x>\n\t\t\t3e: R_X86_64_PLT32\t"
            "_ZN7isoline11interpreter15memoryOperationILNS0_11OperationIdE1EEENS0_4FlowERNS0_5StateE-0x4\n"
            "  42:\tjmp    *%rax\n")
 # A shared row's handler: its base is loaded through the context (rdx), and the mask (r11) is added to it before the
-# access; and one whose mask offsets no loaded base.
+# access; the guest's own address (r10) is loaded from the frame (rsi).
 LOADED_MASKED = ("  10:\tmov    0x8(%rdx),%rax\n  14:\tmov    0x10(%rax),%r9\n  18:\tmov    %r9,%r8\n"
                  "  1b:\tmov    (%rsi),%r10\n  1e:\tmov    %r10,%r11\n  21:\tsar    $0x3f,%r11\n"
-                 "  25:\tand    %r10,%r11\n  28:\tadd    %r11,%r9\n  2b:\txchg   %ecx,(%r9)\n")
-UNBASED = LOADED_MASKED.replace("  28:\tadd    %r11,%r9\n  2b:\txchg   %ecx,(%r9)\n", "  28:\txchg   %ecx,(%r11)\n")
+                 "  25:\tand    %r10,%r11\n  28:\tadd    %r11,%r9\n  2b:\tmov    (%r9),%ecx\n")
+# Its AArch64 twin: the base (x9) through the context (x2), the guest's address (x10) from the frame (x1).
+AARCH64_LOADED = ("  10:\tldr\tx8, [x2, #8]\n  14:\tldr\tx9, [x8, #16]\n  16:\tstr\tx0, [sp, #24]\n"
+                  "  18:\tldr\tx10, [x1]\n  1c:\tasr\tx11, x10, #63\n  20:\tbic\tx11, x10, x11\n"
+                  "  24:\tadd\tx9, x9, x11\n  28:\tldr\tw12, [x9]\n")
 CALLEE = ".text._ZN7isoline11interpreter15memoryOperationILNS0_11OperationIdE1EEENS0_4FlowERNS0_5StateE"
+
+
+def findings(tail, isa=check.X86, handler=LOADED_MASKED):
+    """The findings of a shared row whose handler is @p handler followed by @p tail."""
+    sections = {check.handlerSection(1): handler + tail}
+    return check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32", True)], isa)
+
+
+def unmasked(access):
+    """A shared row's finding of an unmasked @p access."""
+    return [f"SharedXchg32: an access through the memory's base no sign select masks, at {access}"]
 
 
 def feeds(text, isa=check.X86, callee=lambda symbol, arguments: False):
@@ -84,10 +98,13 @@ class SpectreSelectTest(unittest.TestCase):
         inlineAtomics = 'ISOLINE_INTERPRETER_INLINE_ATOMIC(CompareExchange, CmpXchg, "rmw", ".cmpxchg")\n'
         rows = check.checkedOperations(operations, inlineAtomics)[5:]
         self.assertEqual(rows, [(7, "AtomicCmpXchg32", False), (8, "SharedCmpXchg32", True)])
-        # Its mask offsets no loaded base: the shared row is refused, the unshared one holds through its argument.
-        sections = {check.handlerSection(value): UNBASED + "  2e:\tjmp    *%rax\n" for value, _, _ in rows}
+        # An unmasked access through a loaded pointer: the shared row is refused, the unshared one, whose base is
+        # its argument, is not.
+        unmasked = LOADED_MASKED + "  2e:\tmov    (%r8,%r10,1),%ecx\n  32:\tjmp    *%rax\n"
+        sections = {check.handlerSection(value): unmasked for value, _, _ in rows}
         self.assertEqual(check.findings(lambda section: sections.get(section, ""), rows),
-                         ["SharedCmpXchg32: no loaded base the mask offsets: its accesses through it are not proven"])
+                         ["SharedCmpXchg32: an access through the memory's base no sign select masks, at "
+                          "2e: mov (%r8,%r10,1), %ecx"])
 
     def test_every_access_through_a_loaded_base_must_be_masked(self):
         # One masked access proves nothing of a second, through a copy of that base and the guest's own address
@@ -99,12 +116,8 @@ class SpectreSelectTest(unittest.TestCase):
         self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32", True)]),
                          ["SharedXchg32: an access through the memory's base no sign select masks, at "
                           "2e: mov (%r8,%r10,1), %ecx"])
-        # A row whose mask offsets no loaded base proves nothing of the accesses through one.
-        sections = {check.handlerSection(1): UNBASED + "  2e:\tjmp    *%rax\n"}
-        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32", True)]),
-                         ["SharedXchg32: no loaded base the mask offsets: its accesses through it are not proven"])
 
-    def test_every_load_of_the_base_field_holds_the_base(self):
+    def test_a_base_reloaded_past_the_access_is_unmasked(self):
         # The base is read again from its field (0x10(%rax)) after the atomic access, as LLVM reloads a plain load
         # past a seq_cst operation: an access through that second load, unmasked, is as much the base's.
         reloaded = LOADED_MASKED + ("  2e:\tmov    0x10(%rax),%rdi\n  32:\tmov    (%rdi,%r10,1),%ecx\n"
@@ -114,7 +127,7 @@ class SpectreSelectTest(unittest.TestCase):
                          ["SharedXchg32: an access through the memory's base no sign select masks, at "
                           "32: mov (%rdi,%r10,1), %ecx"])
 
-    def test_a_base_field_is_its_address_registers_value_not_its_text(self):
+    def test_a_base_reloaded_through_another_register_is_unmasked(self):
         def findings(tail):
             sections = {check.handlerSection(1): LOADED_MASKED + tail + "  3e:\tjmp    *%rax\n"}
             return check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32", True)])
@@ -124,18 +137,9 @@ class SpectreSelectTest(unittest.TestCase):
                          ["SharedXchg32: an access through the memory's base no sign select masks, at "
                           "36: mov (%rdi,%r10,1), %ecx"])
 
-    def test_a_base_fields_text_through_another_pointer_is_another_field(self):
-        # The same text, once its register holds another pointer, is another field: no base, no finding.
-        sections = {}
-        def findings(tail):
-            sections[check.handlerSection(1)] = LOADED_MASKED + tail + "  3e:\tjmp    *%rax\n"
-            return check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32", True)])
-        self.assertEqual(findings("  2e:\tmov    (%rsi),%rax\n  32:\tmov    0x10(%rax),%rdi\n"
-                                  "  36:\tmov    (%rdi,%r10,1),%ecx\n"), [])
-
-    def test_a_spilled_base_keeps_its_field(self):
-        # The base is spilled and reloaded before the mask offsets it: the field is still the one it was loaded
-        # from, so a second load of that field is the base.
+    def test_a_base_reloaded_from_the_stack_is_unknown(self):
+        # The base is spilled and reloaded before the mask offsets it: what the stack holds is not known, so the
+        # mask's value offset by it is no longer the mask's, and nothing after the atomic store is known either.
         spilled = ("  10:\tmov    0x8(%rdx),%rax\n  14:\tmov    0x10(%rax),%r9\n  18:\tmov    %r9,0x30(%rsp)\n"
                    "  1d:\tmov    (%rsi),%r10\n  20:\tmov    %r10,%r11\n  23:\tsar    $0x3f,%r11\n"
                    "  27:\tand    %r10,%r11\n  2a:\tmov    0x30(%rsp),%r9\n  2f:\tadd    %r11,%r9\n"
@@ -143,10 +147,10 @@ class SpectreSelectTest(unittest.TestCase):
                    "  3c:\tjmp    *%rax\n")
         sections = {check.handlerSection(1): spilled}
         self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32", True)]),
-                         ["SharedXchg32: an access through the memory's base no sign select masks, at "
-                          "38: mov (%rdi,%r10,1), %ecx"])
+                         ["SharedXchg32: no sign select feeds an access: the Spectre mask was folded or lost",
+                          *unmasked("32: xchg %ecx, (%r9)"), *unmasked("38: mov (%rdi,%r10,1), %ecx")])
 
-    def test_an_aarch64_pre_indexed_load_is_its_field(self):
+    def test_an_aarch64_pre_indexed_load_keeps_its_base_a_pointer(self):
         # [x8, #16]! reads the field [x8, #16] does: the base, reloaded so, is the base.
         handler = ("  10:\tldr\tx8, [x2, #8]\n  14:\tldr\tx9, [x8, #16]\n  18:\tldr\tx10, [x1]\n"
                    "  1c:\tasr\tx11, x10, #63\n  20:\tbic\tx11, x10, x11\n  24:\tadd\tx9, x9, x11\n"
@@ -158,13 +162,68 @@ class SpectreSelectTest(unittest.TestCase):
                          ["SharedXchg32: an access through the memory's base no sign select masks, at "
                           "30: ldr w14, [x13, x10]"])
 
-    def test_a_loaded_base_trace_cut_by_its_budget_is_refused(self):
-        # The first trace stops short of the access the mask offsets the base for: what it found is not every base.
+    def test_a_shared_rows_trace_cut_by_its_budget_is_refused(self):
         sections = {check.handlerSection(1): LOADED_MASKED + "  2e:\tjmp    *%rax\n"}
         with unittest.mock.patch.object(check, "TRACE_BUDGET", 4):
             problems = check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32", True)])
-        self.assertEqual(problems, ["SharedXchg32: the trace for its loaded base passed its budget of 4 states: its "
-                                    "accesses through it are not proven"])
+        self.assertEqual(problems, ["SharedXchg32: the trace passed its budget of 4 states: nothing proven"])
+
+    def test_an_exchange_writes_its_source_too(self):
+        # The context's pointer swapped into another register, and the base reloaded through it: neither access
+        # is the interpreter's own.
+        self.assertEqual(findings("  2e:\tmov    $0x0,%rbx\n  35:\txchg   %rax,%rbx\n  38:\tmov    0x10(%rbx),%rdi\n"
+                                  "  3c:\tmov    (%rdi,%r10,1),%ecx\n  40:\tjmp    *%rax\n"),
+                         unmasked("38: mov 0x10(%rbx), %rdi") + unmasked("3c: mov (%rdi,%r10,1), %ecx"))
+
+    def test_a_pointer_formed_by_lea_is_followed(self):
+        # A pointer to the context's field, and the base reloaded through it, offset by the guest's address.
+        self.assertEqual(findings("  2e:\tlea    0x8(%rdx),%rbx\n  32:\tmov    (%rbx),%rcx\n"
+                                  "  35:\tmov    0x10(%rcx),%rdi\n  39:\tmov    (%rdi,%r10,1),%ecx\n"
+                                  "  3d:\tjmp    *%rax\n"),
+                         unmasked("39: mov (%rdi,%r10,1), %ecx"))
+
+    def test_a_pairs_load_reloads_the_base(self):
+        self.assertEqual(findings("  2c:\tldp\tx12, x13, [x8, #8]\n  30:\tldr\tw14, [x13, x10]\n  34:\tret\n",
+                                  check.AArch64, AARCH64_LOADED),
+                         unmasked("30: ldr w14, [x13, x10]"))
+
+    def test_a_pairs_store_into_a_slot_is_unknown(self):
+        # It overwrites part of a slot another store wrote: the base, reloaded from there.
+        self.assertEqual(findings("  2a:\tstp\tx1, x9, [sp, #16]\n  2c:\tldr\tx13, [sp, #24]\n"
+                                  "  30:\tldr\tw14, [x13, x10]\n  34:\tret\n", check.AArch64, AARCH64_LOADED),
+                         unmasked("30: ldr w14, [x13, x10]"))
+
+    def test_a_relocated_operand_is_no_exemption(self):
+        # A table the binary holds, read at the guest's index, and a relocated immediate stored at the base plus it.
+        self.assertEqual(findings("  2e:\tmov    0x0(,%r10,8),%rbx\n\t\t\t32: R_X86_64_32S\ttable\n"
+                                  "  36:\tjmp    *%rax\n"),
+                         unmasked("2e: mov 0x0(,%r10,8), %rbx"))
+        self.assertEqual(findings("  2e:\tmovq   $0x0,(%r8,%r10,1)\n\t\t\t32: R_X86_64_32S\tsym\n"
+                                  "  36:\tjmp    *%rax\n"),
+                         unmasked("2e: movq $0x0, (%r8,%r10,1)"))
+
+    def test_a_guest_value_stored_and_reloaded_is_unknown(self):
+        # Stored into the context, through a pointer, and loaded back: no later load of the path is known.
+        self.assertEqual(findings("  2e:\tmov    %r10,0x40(%rdx)\n  32:\tmov    0x40(%rdx),%rbx\n"
+                                  "  36:\tmov    (%r8,%rbx,1),%ecx\n  3a:\tjmp    *%rax\n"),
+                         unmasked("36: mov (%r8,%rbx,1), %ecx"))
+
+    def test_cmpxchg16b_writes_rdx(self):
+        self.assertEqual(findings("  2e:\tlock cmpxchg16b (%r9)\n  33:\tmov    (%r8,%rdx,1),%ecx\n"
+                                  "  37:\tjmp    *%rax\n"),
+                         unmasked("33: mov (%r8,%rdx,1), %ecx"))
+
+    def test_the_mask_offset_by_a_guest_value_is_no_mask(self):
+        # Every register of the address must be the mask's or safe: the mask's value plus the guest's is neither.
+        self.assertEqual(findings("  2e:\tmov    %r11,%rbx\n  31:\tadd    %r10,%rbx\n  34:\tmov    (%r8,%rbx,1),%ecx\n"
+                                  "  38:\tjmp    *%rax\n"),
+                         unmasked("34: mov (%r8,%rbx,1), %ecx"))
+
+    def test_an_aarch64_register_list_load_writes_its_registers(self):
+        # A lane load from the frame into v0, which held a constant: the masked base offset by it is unmasked.
+        self.assertEqual(findings("  2c:\tmovi\tv0.2d, #0x0\n  30:\tld1\t{v0.d}[0], [x1]\n  34:\tfmov\tx13, d0\n"
+                                  "  38:\tldr\tw14, [x9, x13]\n  3c:\tret\n", check.AArch64, AARCH64_LOADED),
+                         unmasked("38: ldr w14, [x9, x13]"))
 
     def test_a_handler_without_a_select_is_refused(self):
         sections = {check.handlerSection(1): SELECTING, check.handlerSection(2): BRANCHING}
