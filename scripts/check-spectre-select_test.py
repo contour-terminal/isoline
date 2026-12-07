@@ -927,6 +927,28 @@ class SpectreSelectTest(unittest.TestCase):
         self.assertFalse(proven("  80:\tsub\tsp, sp, #16\n  84:\tadd\tsp, sp, #16\n"))
         self.assertFalse(proven("  80:\tstp\tx29, x30, [sp, #-16]!\n  84:\tldp\tx29, x30, [sp], #16\n"))
 
+    def test_a_vector_copy_of_two_slots_carries_each_word(self):
+        # GCC copies a spilled mask (0x40(%rsp)) and its neighbour two words at a time through xmm0: the copy's first
+        # word is the mask's, its second is not, and a store over either half of the copy loses that half.
+        def proven(copy, reload="  35:\tmov    0x60(%rsp),%rax\n", between=""):
+            text = bounded("  5:\tmov    %rcx,%rbx\n  e:\txor    %r11,%r11\n  f:\ttest   %r12,%r12\n"
+                           "  10:\tcmovns %r10,%r11\n  14:\tmov    %r11,0x40(%rsp)\n  18:\tmov    %r9,0x48(%rsp)\n"
+                           + copy + between + reload + "  3a:\tmov    (%rbx,%rax,1),%eax\n  3d:\tret\n")
+            code = check.parseInstructions(text)
+            return check.traceAccesses(code, min(code), proving(), check.X86, check.handlerEntry(check.X86)).proves()
+        copy = "  20:\tmovdqa 0x40(%rsp),%xmm0\n  26:\tmovaps %xmm0,0x60(%rsp)\n"
+        self.assertTrue(proven(copy))
+        self.assertTrue(proven(copy.replace("movdqa", "movdqu").replace("movaps", "movups")))
+        self.assertFalse(proven(copy, reload="  35:\tmov    0x68(%rsp),%rax\n"))
+        # Through a register that holds a stack address, the same slots.
+        self.assertTrue(proven("  1c:\tlea    0x40(%rsp),%rdx\n  20:\tmovdqa (%rdx),%xmm0\n"
+                               "  26:\tmovaps %xmm0,0x60(%rsp)\n"))
+        self.assertFalse(proven(copy, between="  2e:\tmovl   $0x0,0x64(%rsp)\n"))
+        self.assertTrue(proven(copy, between="  2e:\tmovl   $0x0,0x68(%rsp)\n"))
+        # The register written in between is no longer the copy.
+        self.assertFalse(proven("  20:\tmovdqa 0x40(%rsp),%xmm0\n  24:\tpxor   %xmm0,%xmm0\n"
+                                "  26:\tmovaps %xmm0,0x60(%rsp)\n"))
+
     def test_a_calls_result_in_memory_is_known_by_its_row(self):
         # runtime::atomicMemoryOf() returns the memory's base and size in memory (rdi): the access through that base,
         # masked by that size, proves the row; the guest's own offset does not.

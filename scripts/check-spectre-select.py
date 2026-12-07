@@ -704,11 +704,32 @@ class X86:
         pointer, which is the stack's whatever it holds)."""
         return None
 
+    # The 16-byte moves of a vector register: GCC copies two spilled words at once through one (movdqa 0xa0(%rsp),
+    # %xmm0; movaps %xmm0,0x50(%rsp)).
+    VECTOR_MOVES = re.compile(r"^v?mov(dq[au]|[au]ps|[au]pd)$")
+
     @classmethod
     def slotTransfers(cls, instruction, valueOf):
         """{destination: source} of what @p instruction moves between registers and the stack pointer's slots
         (slotKey()) that its row of the transfer table does not (Isa.operation()), by what the registers hold
-        (@p valueOf): none on x86-64, whose spills and reloads are copies of k(%rsp)."""
+        (@p valueOf). A source is a key, ("pair", slot, slot) for the two words a vector register is loaded with, or
+        ("half", register, n) for the nth of a vector register's two words (("slots", first, second)). On x86-64,
+        whose spills and reloads of one word are copies of k(%rsp), only the 16-byte vector moves, from or to
+        k(%rsp) or a register holding a stack address."""
+        operands = instruction.operands
+        if not cls.VECTOR_MOVES.match(instruction.mnemonic) or len(operands) != 2:
+            return {}
+        def offsetOf(operand):
+            if (address := cls.ADDRESS.match(operand)) is None or address.group(3) or not address.group(2):
+                return None
+            base = cls.register(address.group(2))
+            holder = ("frameAt", 0) if base == cls.STACK_POINTER else valueOf(base)
+            return holder[1] + signedOf(address.group(1) or "0") if holder[0] == "frameAt" else None
+        source, destination = operands
+        if re.match(r"^%xmm\d+$", destination) and (offset := offsetOf(source)) is not None:
+            return {destination[1:]: ("pair", slotKey(offset), slotKey(offset + 8))}
+        if re.match(r"^%xmm\d+$", source) and (offset := offsetOf(destination)) is not None:
+            return {slotKey(offset): ("half", source[1:], 0), slotKey(offset + 8): ("half", source[1:], 1)}
         return {}
 
     @classmethod
@@ -1774,6 +1795,8 @@ def related(value, changed, shift):
     where @p shift ((register, c)) adds c to it, and drop it otherwise; any other granule value of one is unknown."""
     if value is None or not changed:
         return value
+    if value[0] == "slots":
+        return ("slots", *(related(word, changed, shift) for word in value[1:]))
     if isRest(value):
         pairs = frozenset((register, s + shift[1]) if shift is not None and register == shift[0] else (register, s)
                           for register, s in value[2]
@@ -1811,6 +1834,8 @@ def granuleMasked(addresses, count):
 def scrubbed(value, sites):
     """@p value once @p sites are defined again: a guest value of one of them is no longer the one they hold now, and
     items left after them no longer bound what they hold: they still bound the others."""
+    if value is not None and value[0] == "slots":
+        return ("slots", *(scrubbed(word, sites) for word in value[1:]))
     if isGuest(value) or value is not None and value[0] == "complement":
         return UNKNOWN if value[1] in sites else value
     if isMasked(value):
@@ -2149,6 +2174,13 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, entry=None, budget=
         poisoned = poisoned or poisons(instruction, isa, kindOf)
         loadedFields = isa.fieldLoads(instruction)
         transfers = isa.slotTransfers(instruction, valueOf)
+        def transferred(source, toSlot):
+            if source[0] == "pair":
+                return ("slots", *(termValue(("slot", slot)) or UNKNOWN for slot in source[1:]))
+            if source[0] == "half":
+                held = valueOf(source[1])
+                return held[1 + source[2]] if held[0] == "slots" else UNKNOWN
+            return valueOf(source) if toSlot else termValue(("slot", source))
         sources = [*reads, *([] if overwrites else destinations)]
         defined = set()
         updates = {}
@@ -2162,8 +2194,7 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, entry=None, budget=
                 field = (holder[1], holder[2] + offset) if holder[0] == "fieldAt" else (holder, offset)
             if made is not None and made[0] == key:
                 updates[key] = made[1]
-            elif key in transfers and (moved := valueOf(transfers[key]) if key.startswith("slot:") else termValue(
-                    ("slot", transfers[key]))) is not None:
+            elif key in transfers and (moved := transferred(transfers[key], key.startswith("slot:"))) is not None:
                 # A register from its own slot, or a slot from its own register (Isa.slotTransfers()).
                 updates[key] = moved
             elif field is not None and field in chained:
