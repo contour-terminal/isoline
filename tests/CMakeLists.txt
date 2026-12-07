@@ -510,6 +510,12 @@ add_test(NAME module-support
          COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/cmake/module-support_test.cmake")
 set_tests_properties(module-support PROPERTIES LABELS lint TIMEOUT 60)
 
+# Which clang-tidy ISOLINE_CLANG_TIDY runs (cmake/IsolineClangTidy.cmake), in script mode: the names tried and the
+# refusal of a clang-tidy older than the compiler, each a row of expected verdicts.
+add_test(NAME clang-tidy-selection
+         COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/cmake/clang-tidy-selection_test.cmake")
+set_tests_properties(clang-tidy-selection PROPERTIES LABELS lint TIMEOUT 60)
+
 # How check-install tells that an installed file names a path of the build (tests/cmake/check-install-paths.cmake),
 # in script mode, beside the install tests that use it and registered with or without them.
 add_test(NAME check-install-paths
