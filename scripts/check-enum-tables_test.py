@@ -698,10 +698,26 @@ class CheckEnumTablesTest(unittest.TestCase):
                 ("bool (int)", ""),
                 ("auto (A &&, B &&) const noexcept(noexcept(a < b)) -> decltype(a < b)", " const "),
                 ("auto (A &&) noexcept(noexcept(f())) -> decltype(f())", " "),
-                ("void (std::function<void (int)>) const &", " const &")]
+                ("void (std::function<void (int)>) const &", " const &"),
+                ("decltype(a < b) (A &&, B &&) const", " const"),
+                ("std::enable_if_t<(N > 0), bool> (int) const", " const"),
+                ("auto (int) -> const int &", " ")]
         for functionType, qualifiers in rows:
             with self.subTest(functionType=functionType):
                 self.assertEqual(checkEnumTables.qualifiersOf(functionType), qualifiers)
+
+    def test_parametersAreReadInsideTheParameterList(self):
+        rows = [("bool (int)", ["int"]),
+                ("void (void)", []),
+                ("decltype(a < b) (A &&, B &&) const", ["A &&", "B &&"]),
+                ("std::enable_if_t<(N > 0), bool> (int &, const int *) const", ["int &", "const int *"]),
+                ("void (std::map<int, int> &, std::array<int, (N > 0)>)", ["std::map<int, int> &",
+                                                                            "std::array<int, (N > 0)>"]),
+                ("auto (int &) const noexcept(noexcept(f(x, y))) -> decltype(f(x, y))", ["int &"]),
+                ("int", [])]
+        for functionType, parameters in rows:
+            with self.subTest(functionType=functionType):
+                self.assertEqual(checkEnumTables.parametersOf(functionType), parameters)
 
     def test_clangFailureIsAToolError(self):
         self.addSource("lib/Broken.cpp", "namespace isoline { int broken = ; }\n")

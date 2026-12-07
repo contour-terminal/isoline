@@ -138,30 +138,50 @@ def calleeDecl(node):
     return None
 
 
+def bracketDepths(text):
+    """Each character of @p text, by index, with the number of brackets enclosing it: parentheses and square
+    brackets always, angle brackets only where nothing or another angle bracket encloses them, so that a
+    comparison in parentheses (`std::enable_if_t<(N > 0), bool>`, `decltype(a < b)`) opens nothing. A bracket
+    itself is counted at the depth it opens or closes from."""
+    stack = []
+    for index, character in enumerate(text):
+        if stack and ((character in ")]" and stack[-1] in "([") or (character == ">" and stack[-1] == "<")):
+            stack.pop()
+        yield index, character, len(stack)
+        if character in "([" or (character == "<" and (not stack or stack[-1] == "<")):
+            stack.append(character)
+
+
+def parameterListOf(functionType):
+    """The indices of the parentheses around the parameter list of @p functionType, spelled as Clang spells a
+    function: `R (P1, P2) qualifiers`, the list's parenthesis after a space at the top level, so that a return
+    type's own (`decltype(a < b) (A &&)`) is passed over; None for a type that is no function's."""
+    opening = None
+    for index, character, depth in bracketDepths(functionType):
+        if depth != 0:
+            continue
+        if opening is None:
+            if character == "(" and (index == 0 or functionType[index - 1] == " "):
+                opening = index
+        elif character == ")":
+            return opening, index
+    return None
+
+
 def parametersOf(functionType):
     """The parameter types of @p functionType, spelled as Clang spells a function: `R (P1, P2) qualifiers`."""
-    depth = 0
-    parameters = None
-    current = ""
-    for character in functionType:
-        if parameters is None:
-            depth += character in "<[" or -(character in ">]")
-            if character == "(" and depth == 0:
-                parameters = []
-            continue
-        if character in "<[(":
-            depth += 1
-        elif character in ">])":
-            if character == ")" and depth == 0:
-                parameters.append(current)
-                break
-            depth -= 1
-        elif character == "," and depth == 0:
-            parameters.append(current)
-            current = ""
-            continue
-        current += character
-    return [parameter.strip() for parameter in parameters or [] if parameter.strip() not in ("", "void", "...")]
+    bounds = parameterListOf(functionType)
+    if bounds is None:
+        return []
+    text = functionType[bounds[0] + 1:bounds[1]]
+    parameters = []
+    start = 0
+    for index, character, depth in bracketDepths(text):
+        if character == "," and depth == 0:
+            parameters.append(text[start:index])
+            start = index + 1
+    parameters.append(text[start:])
+    return [parameter.strip() for parameter in parameters if parameter.strip() not in ("", "void", "...")]
 
 
 def qualifiersOf(functionType):
@@ -169,21 +189,10 @@ def qualifiersOf(functionType):
     its parameter list's closing parenthesis and its exception specification or trailing return type, both of
     which may hold parentheses of their own (libc++'s std::less<void>::operator() ends in
     `const noexcept(noexcept(...)) -> decltype(...)`)."""
-    depth = 0
-    opened = False
-    for index, character in enumerate(functionType):
-        if not opened:
-            depth += character in "<[" or -(character in ">]")
-            if character == "(" and depth == 0:
-                opened = True
-            continue
-        if character in "<[(":
-            depth += 1
-        elif character in ">])":
-            if character == ")" and depth == 0:
-                return re.split(r"\bnoexcept\b|->|\bthrow\b", functionType[index + 1:])[0]
-            depth -= 1
-    return ""
+    bounds = parameterListOf(functionType)
+    if bounds is None:
+        return ""
+    return re.split(r"\bnoexcept\b|->|\bthrow\b", functionType[bounds[1] + 1:])[0]
 
 
 def writesThrough(parameter):
