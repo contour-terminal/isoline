@@ -2247,18 +2247,30 @@ def calleeArguments(values):
     for value in values.values():
         if isGuest(value):
             names.setdefault(value[1], ("argument", len(names)))
+    def renamed(sites):
+        # A pseudo-site is no guest value's: items counted in elements (("scale", k)) and or'ed ones (ORED) stay so,
+        # and a value counted in elements (("in", k, site)) is its renamed site's.
+        kept = set()
+        for site in sites:
+            if site in names:
+                kept.add(names[site])
+            elif site == ORED or site[0] == "scale":
+                kept.add(site)
+            elif site[0] == "in" and site[2] in names:
+                kept.add(("in", site[1], names[site[2]]))
+        return frozenset(kept)
     def rename(value):
         if isGuest(value) or value[0] == "complement":
             return (value[0], names[value[1]]) if value[1] in names else UNKNOWN
         if isMasked(value):
-            return ("masked", names.get(value[1]), frozenset(names[site] for site in value[2] if site in names))
+            return ("masked", names.get(value[1]), renamed(value[2]))
         if isRest(value) or value[0] in GRANULE_KINDS:
             # Relative to the caller's registers and sites: nothing the callee's own are.
             return UNKNOWN
         if (sites := sitesOf(value)) is not None:
             if value[0] == "sum" and not sites <= names.keys():
                 return UNKNOWN
-            return (value[0], frozenset(names[site] for site in sites if site in names))
+            return (value[0], renamed(sites))
         return value
     return {register: rename(value) for register, value in values.items()}
 

@@ -720,6 +720,20 @@ class SpectreSelectTest(unittest.TestCase):
         self.assertIn("I32Load: an access through the memory's base no sign select masks, at 6: mov (%rcx,%rax,1), %eax",
                       problems("   1:\tmov    0x8(%rsp),%rax\n   6:\tmov    (%rcx,%rax,1),%eax\n"))
 
+    def test_a_callee_keeps_what_counts_its_arguments_in_elements(self):
+        # TableInit's copySegment() is handed the table's size in elements and masks the destination with it: the
+        # pseudo-sites that say so ("scale", "in") and ORED survive the renaming of the guest's sites.
+        site = (("handler", None), 0x10, "r9")
+        other = (("handler", None), 0x14, "r8")
+        # The guest's value at site is the first argument the callee names; other is no argument's and drops.
+        arguments = check.calleeArguments({
+            "rdx": ("guest", site),
+            "rdi": ("masked", site, frozenset({site, ("in", 4, site), ("scale", 4), ("in", 4, other)})),
+            "rsi": ("left", frozenset({("scale", 4), check.ORED}))})
+        renamed = ("argument", 0)
+        self.assertEqual(arguments["rdi"], ("masked", renamed, frozenset({renamed, ("in", 4, renamed), ("scale", 4)})))
+        self.assertEqual(arguments["rsi"], ("left", frozenset({("scale", 4), check.ORED})))
+
     def test_a_callee_of_a_shared_row_is_traced_under_its_rule(self):
         # The shared row's handler masks its own access, then hands the loaded base (x9) and the guest's offset (x10) to
         # a helper: the helper's access, unmasked, is the row's, as it would be inline.
