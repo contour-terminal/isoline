@@ -13,6 +13,8 @@
 //
 // [participant] names one of threadsParticipants() ("interpreter.tailcall", "reference", ...); by default the
 // interpreter under the build's best dispatch, the one the bar measures.
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -20,7 +22,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <format>
-#include <fstream>
 #include <optional>
 #include <print>
 #include <ranges>
@@ -71,18 +72,11 @@ enum class ThreadsRunnerExit : uint8_t
 
 [[nodiscard]] std::optional<std::vector<std::byte>> readFile(char const* path)
 {
-    // Sized from the stream, then read in one go, as BenchmarkRunner reads: GCC 14 reports a potential null
-    // dereference of the stream buffer inside an istreambuf_iterator slurp.
-    auto file = std::ifstream { path, std::ios::binary | std::ios::ate };
-    if (!file)
+    auto const text = core::platform::NativeFileSystem::instance().readFile(path);
+    if (!text)
         return std::nullopt;
-    auto const size = static_cast<std::streamoff>(file.tellg());
-    if (size < 0)
-        return std::nullopt;
-    auto bytes = std::vector<std::byte>(static_cast<std::size_t>(size));
-    if (!file.seekg(0).read(reinterpret_cast<char*>(bytes.data()), size))
-        return std::nullopt;
-    return bytes;
+    auto const bytes = std::as_bytes(std::span { *text });
+    return std::vector<std::byte> { bytes.begin(), bytes.end() };
 }
 
 /// The participant named @p name, or the interpreter under the build's best dispatch where none is named.

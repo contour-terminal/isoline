@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Key custody on a POSIX file system: the mode bits, and a FIFO planted where the key belongs.
+#include <core/platform/NativeFileSystem.hpp>
 #include <core/testing/ScopedTempDir.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -11,7 +12,6 @@
 #include <chrono>
 #include <expected>
 #include <filesystem>
-#include <fstream>
 #include <future>
 #include <string>
 #include <utility>
@@ -46,16 +46,12 @@ namespace
     return fixture.run(loadOrCreateKey(*base, { "isoline" }, random, fixture.clock(), KeyCustodyConfig {}));
 }
 
-/// The bytes of the file @p path, read by its size: slurped through an istreambuf_iterator instead, GCC 14's
-/// release build reports a potential null dereference of the stream buffer.
+/// The bytes of the file @p path, which must be readable.
 [[nodiscard]] std::string contentOf(std::filesystem::path const& path)
 {
-    auto stream = std::ifstream { path, std::ios::binary };
-    REQUIRE(stream.is_open());
-    auto content = std::string(std::filesystem::file_size(path), '\0');
-    stream.read(content.data(), static_cast<std::streamsize>(content.size()));
-    REQUIRE(std::cmp_equal(stream.gcount(), content.size()));
-    return content;
+    auto content = core::platform::NativeFileSystem::instance().readFile(path);
+    REQUIRE(content.has_value());
+    return std::move(*content);
 }
 
 [[nodiscard]] ::mode_t modeOf(std::filesystem::path const& path)

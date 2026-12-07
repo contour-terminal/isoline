@@ -3,6 +3,7 @@
 // any host (P6 Task 9).
 
 #include <core/Utils.hpp>
+#include <core/platform/NativeFileSystem.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -12,7 +13,6 @@
 #include <expected>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <functional>
 #include <memory_resource>
 #include <optional>
@@ -420,13 +420,10 @@ TEST_CASE("Arm64Target.compilesEveryGuestUnderEveryAbiAndMode")
         if (std::ranges::none_of(std::views::iota(uint64_t { 0 }, CompilesPerGuest), isOurs))
             continue;
         INFO(guest.filename().string());
-        // Read by size, not through an istreambuf_iterator, which GCC 14's -Wnull-dereference flags.
-        auto text = std::string(static_cast<std::size_t>(std::filesystem::file_size(guest)), '\0');
-        auto file = std::ifstream { guest, std::ios::binary };
-        file.read(text.data(), static_cast<std::streamsize>(text.size()));
-        REQUIRE(file.good());
+        auto const text = core::platform::NativeFileSystem::instance().readFile(guest);
+        REQUIRE(text.has_value());
         auto const module = isoline::validate::ValidatedModule::load(
-            std::as_bytes(std::span { text }), isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
+            std::as_bytes(std::span { *text }), isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
         REQUIRE(module.has_value());
         for (auto const [abiIndex, abi]: core::views::enumerate(Abis))
             for (auto const [modeIndex, mode]: core::views::enumerate(Modes))

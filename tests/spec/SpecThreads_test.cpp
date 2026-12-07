@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <ranges>
 #include <sstream>
 #include <string>
@@ -33,17 +34,12 @@ namespace
 /// How many seeds each script runs under: the spec runner's count for the threads suite (D15).
 constexpr auto Seeds = uint32_t { 64 };
 
-/// The whole of the file at @p path, which must be readable, read by its size: slurped through an
-/// istreambuf_iterator instead, GCC 14's release build reports a potential null dereference of the stream
-/// buffer.
+/// The whole of the file at @p path, which must be readable.
 [[nodiscard]] std::string contentsOf(std::filesystem::path const& path)
 {
-    auto file = std::ifstream { path, std::ios::binary };
-    REQUIRE(file.good());
-    auto text = std::string(std::filesystem::file_size(path), '\0');
-    file.read(text.data(), static_cast<std::streamsize>(text.size()));
-    REQUIRE(file.gcount() == static_cast<std::streamsize>(text.size()));
-    return text;
+    auto text = core::platform::NativeFileSystem::instance().readFile(path);
+    REQUIRE(text.has_value());
+    return std::move(*text);
 }
 
 } // namespace

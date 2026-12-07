@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -7,8 +9,6 @@
 #include <expected>
 #include <filesystem>
 #include <format>
-#include <fstream>
-#include <iterator>
 #include <memory>
 #include <span>
 #include <string>
@@ -47,16 +47,12 @@ namespace
 
 std::vector<std::byte> fixtureBytes(std::string_view name)
 {
-    auto file = std::ifstream { std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "component" / "text"
-                                    / (std::string { name } + ".wasm"),
-                                std::ios::binary };
-    REQUIRE(file.is_open());
-    auto bytes = std::vector<std::byte> {};
-    std::ranges::transform(std::istreambuf_iterator<char> { file },
-                           std::istreambuf_iterator<char> {},
-                           std::back_inserter(bytes),
-                           [](char c) { return static_cast<std::byte>(c); });
-    return bytes;
+    auto const text = core::platform::NativeFileSystem::instance().readFile(
+        std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "component" / "text"
+        / (std::string { name } + ".wasm"));
+    REQUIRE(text.has_value());
+    auto const bytes = std::as_bytes(std::span { *text });
+    return { bytes.begin(), bytes.end() };
 }
 
 ComponentPool poolOf(std::span<std::byte const> bytes)

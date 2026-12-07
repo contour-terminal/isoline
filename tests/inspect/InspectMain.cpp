@@ -10,6 +10,8 @@
 // InspectOptions, which the usage text is made from. Exits 0 on success, 1 when the module does not load,
 // compile or run, 2 on a command-line error.
 
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -19,7 +21,6 @@
 #include <expected>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <iterator>
 #include <memory_resource>
 #include <optional>
@@ -172,16 +173,10 @@ struct Arguments
 /// The bytes of the module in @p path: compiled from text when it ends in .wat.
 [[nodiscard]] std::expected<std::vector<std::byte>, std::string> moduleBytesOf(std::string const& path)
 {
-    auto file = std::ifstream { path, std::ios::binary };
-    auto size = std::error_code {};
-    auto const bytesInFile = std::filesystem::file_size(path, size);
-    if (!file || size)
+    auto const read = core::platform::NativeFileSystem::instance().readFile(path);
+    if (!read)
         return std::unexpected { std::format("{}: cannot be read", path) };
-    // Sized and read at once, not through istreambuf_iterator: GCC 14 at -O3 reads the iterator's buffer
-    // pointers as possible null dereferences (-Wnull-dereference).
-    auto contents = std::string(static_cast<std::size_t>(bytesInFile), '\0');
-    if (!file.read(contents.data(), static_cast<std::streamsize>(contents.size())))
-        return std::unexpected { std::format("{}: cannot be read", path) };
+    auto const& contents = *read;
     if (!path.ends_with(".wat"))
     {
         auto const bytes = std::as_bytes(std::span { contents });

@@ -17,6 +17,7 @@
 // of a guest, once: the call's time from entry to its out-of-bounds trap returned, the process's first fault,
 // which scripts/benchmark.py publishes as a cold row.
 #include <core/Clock.hpp>
+#include <core/platform/NativeFileSystem.hpp>
 
 #include <charconv>
 #include <chrono>
@@ -25,9 +26,7 @@
 #include <cstdio>
 #include <expected>
 #include <format>
-#include <fstream>
 #include <iostream>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -176,20 +175,14 @@ std::expected<Arguments, std::string> parse(std::span<char const* const> argv)
     return arguments;
 }
 
-/// The bytes of the file at @p path, or nothing when it cannot be read. Read at its size in one read: slurped
-/// through an istreambuf_iterator instead, GCC 14's release build reports a null dereference in streambuf.
+/// The bytes of the file at @p path, or nothing when it cannot be read.
 std::optional<std::vector<std::byte>> readFile(std::string const& path)
 {
-    auto file = std::ifstream { path, std::ios::binary | std::ios::ate };
-    if (!file)
+    auto const text = core::platform::NativeFileSystem::instance().readFile(path);
+    if (!text)
         return std::nullopt;
-    auto const size = static_cast<std::streamoff>(file.tellg());
-    if (size < 0)
-        return std::nullopt;
-    auto bytes = std::vector<std::byte>(static_cast<std::size_t>(size));
-    if (!file.seekg(0).read(reinterpret_cast<char*>(bytes.data()), size))
-        return std::nullopt;
-    return bytes;
+    auto const bytes = std::as_bytes(std::span { *text });
+    return std::vector<std::byte> { bytes.begin(), bytes.end() };
 }
 
 /// @p duration in whole nanoseconds.

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <initializer_list>
 #include <iterator>
 #include <optional>
@@ -69,12 +70,10 @@ std::vector<std::byte> bytesOf(std::initializer_list<uint8_t> values)
 
 std::vector<std::byte> readFile(std::filesystem::path const& path)
 {
-    auto stream = std::ifstream { path, std::ios::binary };
-    auto const characters = std::vector<char> { std::istreambuf_iterator<char> { stream }, {} };
-    auto bytes = std::vector<std::byte>(characters.size());
-    std::ranges::transform(
-        characters, bytes.begin(), [](char value) { return static_cast<std::byte>(value); });
-    return bytes;
+    auto const text = core::platform::NativeFileSystem::instance().readFile(path);
+    REQUIRE(text.has_value());
+    auto const bytes = std::as_bytes(std::span { *text });
+    return { bytes.begin(), bytes.end() };
 }
 
 /// A module of one type, [params] -> [], and one function of that type with @p body (its end included).

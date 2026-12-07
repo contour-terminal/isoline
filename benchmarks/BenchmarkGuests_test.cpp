@@ -2,6 +2,7 @@
 #include <core/Clock.hpp>
 #include <core/Sha256.hpp>
 #include <core/Utils.hpp>
+#include <core/platform/NativeFileSystem.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -14,7 +15,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <optional>
 #include <ranges>
@@ -159,18 +159,10 @@ FeatureSet contourWamrFeatures()
     return features;
 }
 
-/// The contents of the file at @p path; empty when it cannot be read. Read at its size in one read: slurped
-/// through an istreambuf_iterator instead, GCC 14's release build reports a null dereference in streambuf.
+/// The contents of the file at @p path; empty when it cannot be read.
 std::string readText(std::filesystem::path const& path)
 {
-    auto file = std::ifstream { path, std::ios::binary | std::ios::ate };
-    auto const size = file ? static_cast<std::streamoff>(file.tellg()) : std::streamoff { -1 };
-    if (size <= 0)
-        return {};
-    auto text = std::string(static_cast<std::size_t>(size), '\0');
-    if (!file.seekg(0).read(text.data(), size))
-        return {};
-    return text;
+    return core::platform::NativeFileSystem::instance().readFile(path).value_or(std::string {});
 }
 
 /// The bytes of the guest @p row.

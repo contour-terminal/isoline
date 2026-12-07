@@ -2,6 +2,8 @@
 // isoline_threads_runner_standin <module> <agents> <seed> <deadline-ms>: speaks wasmtime-threads-runner's
 // protocol (WasmtimeThreadsRunner.hpp) with Isoline's reference engine on real threads, so that the client,
 // the protocol and the T2 comparison are tested in every build, the ones without the real runner too.
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -51,7 +53,7 @@ int main(int argc, char** argv)
         std::println(stderr, "usage: isoline_threads_runner_standin <module> <agents> <seed> <deadline-ms>");
         return 2;
     }
-    auto const module = readWholeFile(arguments[1]);
+    auto const module = core::platform::NativeFileSystem::instance().readFile(arguments[1]);
     if (!module)
     {
         std::println(stderr, "{}", module.error());

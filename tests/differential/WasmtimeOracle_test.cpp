@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <core/Environment.hpp>
 #include <core/Utils.hpp>
+#include <core/platform/NativeFileSystem.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -460,7 +461,7 @@ TEST_CASE("ReusedModuleFile.leavesOneFileBehindAtMost", "[differential]")
             auto const path = files.write(module);
             REQUIRE(path.has_value());
             CHECK(filesIn() == 1);
-            auto const bytes = readWholeFile(*path);
+            auto const bytes = core::platform::NativeFileSystem::instance().readFile(*path);
             REQUIRE(bytes.has_value());
             CHECK(bytes->size() == module.size());
             CHECK(std::ranges::all_of(*bytes, [&](char byte) { return byte == static_cast<char>(index); }));

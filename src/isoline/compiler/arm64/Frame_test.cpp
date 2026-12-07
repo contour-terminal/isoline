@@ -3,6 +3,8 @@
 // for arm64 on any host (P6 Task 9): every word decoded to its encoding row by the rows' own patterns
 // (Encoder.hpp's RowPatterns), so that a shape is checked on the bytes that run, not on a model of them.
 
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -12,7 +14,6 @@
 #include <cstdint>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <iterator>
 #include <memory_resource>
 #include <optional>
@@ -658,9 +659,9 @@ TEST_CASE("Arm64Frame.overheadWithinTheRule")
         auto largest = int64_t { 0 };
         for (auto const& path: binaries)
         {
-            auto stream = std::ifstream { path, std::ios::binary };
-            auto const bytes = std::vector<char>(std::istreambuf_iterator<char> { stream }, {});
-            auto const loaded = isoline::validate::ValidatedModule::load(std::as_bytes(std::span { bytes }),
+            auto const bytes = core::platform::NativeFileSystem::instance().readFile(path);
+            REQUIRE(bytes.has_value());
+            auto const loaded = isoline::validate::ValidatedModule::load(std::as_bytes(std::span { *bytes }),
                                                                          isoline::FeatureSet::all(),
                                                                          isoline::binary::DecodeLimits {});
             if (!loaded)

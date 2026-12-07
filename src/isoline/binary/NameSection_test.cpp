@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <initializer_list>
 #include <iterator>
 #include <span>
@@ -302,9 +303,9 @@ TEST_CASE("NameSection.corpusRoundTrips", "[NameSection]")
     {
         if (!entry.is_regular_file() || entry.path().extension() != ".wasm")
             continue;
-        auto file = std::ifstream { entry.path(), std::ios::binary };
-        auto const raw = std::vector<char> { std::istreambuf_iterator<char> { file }, {} };
-        auto const bytes = std::as_bytes(std::span { raw });
+        auto const raw = core::platform::NativeFileSystem::instance().readFile(entry.path());
+        REQUIRE(raw.has_value());
+        auto const bytes = std::as_bytes(std::span { *raw });
         auto const module = decodeModule(bytes, isoline::FeatureSet::all());
         if (!module)
             continue;

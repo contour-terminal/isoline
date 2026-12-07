@@ -21,6 +21,7 @@
 #include <core/Overloaded.hpp>
 #include <core/Sha256.hpp>
 #include <core/Utils.hpp>
+#include <core/platform/NativeFileSystem.hpp>
 
 #include <algorithm>
 #include <array>
@@ -89,15 +90,11 @@ namespace
 
     [[nodiscard]] std::expected<std::vector<std::byte>, Failure> readFile(std::filesystem::path const& path)
     {
-        auto stream = std::ifstream { path, std::ios::binary };
-        if (!stream)
+        auto const text = core::platform::NativeFileSystem::instance().readFile(path);
+        if (!text)
             return std::unexpected { harnessFailure(std::format("cannot open {}", path.string())) };
-        auto bytes = std::vector<std::byte> {};
-        std::ranges::transform(std::istreambuf_iterator<char> { stream },
-                               std::istreambuf_iterator<char> {},
-                               std::back_inserter(bytes),
-                               [](char byte) { return static_cast<std::byte>(byte); });
-        return bytes;
+        auto const bytes = std::as_bytes(std::span { *text });
+        return std::vector<std::byte> { bytes.begin(), bytes.end() };
     }
 
     /// The commands of a script, and the oracle its modules given as text are checked against.

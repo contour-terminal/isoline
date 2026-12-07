@@ -4,10 +4,11 @@
 // file of each directory it names and its subdirectories, in name order, as libFuzzer reads a corpus. So
 // clang-tidy checks the targets, and the unit run replays the seeds and regressions through them. Exits 0
 // when every input passed, ExitFinding at the first finding, ExitUsage when a file cannot be read.
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <print>
 #include <span>
@@ -44,14 +45,13 @@ int main(int argc, char* argv[])
     {
         for (auto const& path: inputsOf(operand))
         {
-            auto file = std::ifstream { path, std::ios::binary };
-            if (!file)
+            auto const bytes = core::platform::NativeFileSystem::instance().readFile(path);
+            if (!bytes)
             {
                 std::println(stderr, "{}: cannot read '{}'", target.name, path.string());
                 return isoline::fuzz::component::ExitUsage;
             }
-            auto const bytes = std::vector<char> { std::istreambuf_iterator<char> { file }, {} };
-            if (auto const finding = target.run(std::as_bytes(std::span { bytes })); !finding)
+            if (auto const finding = target.run(std::as_bytes(std::span { *bytes })); !finding)
             {
                 std::println(stderr, "{}: FINDING: {}", target.name, finding.error());
                 std::println(stderr, "{}: the finding is '{}'", target.name, path.string());

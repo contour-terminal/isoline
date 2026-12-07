@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -11,8 +13,6 @@
 #include <expected>
 #include <filesystem>
 #include <format>
-#include <fstream>
-#include <iterator>
 #include <memory>
 #include <mutex>
 #include <ranges>
@@ -783,13 +783,9 @@ class ScratchDirectory
 /// The bytes of the file at @p path.
 [[nodiscard]] std::string contentsOf(std::filesystem::path const& path)
 {
-    // Sized and read at once, not through istreambuf_iterator: Ubuntu's GCC 14 reads the iterator's buffer
-    // pointers as possible null dereferences (-Wnull-dereference).
-    auto contents = std::string(static_cast<std::size_t>(std::filesystem::file_size(path)), '\0');
-    auto stream = std::ifstream { path, std::ios::binary };
-    stream.read(contents.data(), static_cast<std::streamsize>(contents.size()));
-    REQUIRE(stream.gcount() == static_cast<std::streamsize>(contents.size()));
-    return contents;
+    auto contents = core::platform::NativeFileSystem::instance().readFile(path);
+    REQUIRE(contents.has_value());
+    return std::move(*contents);
 }
 
 } // namespace

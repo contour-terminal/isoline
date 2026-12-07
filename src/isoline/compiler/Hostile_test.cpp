@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <core/Utils.hpp>
+#include <core/platform/NativeFileSystem.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -12,7 +13,6 @@
 #include <expected>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <functional>
 #include <iterator>
 #include <limits>
@@ -2056,10 +2056,11 @@ void checkSpecFunctions(Architecture architecture)
     auto worstCodePerUnit = uint64_t { 0 };
     for (auto const& path: binaries)
     {
-        auto stream = std::ifstream { path, std::ios::binary };
-        auto const bytes = std::vector<char>(std::istreambuf_iterator<char> { stream }, {});
-        auto const loaded = ValidatedModule::load(
-            std::as_bytes(std::span { bytes }), isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
+        auto const bytes = core::platform::NativeFileSystem::instance().readFile(path);
+        REQUIRE(bytes.has_value());
+        auto const loaded = ValidatedModule::load(std::as_bytes(std::span { *bytes }),
+                                                  isoline::FeatureSet::all(),
+                                                  isoline::binary::DecodeLimits {});
         if (!loaded)
             continue;
         auto arena = MeasuringArena { LargeBudget, AllocationTracking::EachAllocation };
@@ -2138,12 +2139,12 @@ TEST_CASE("Hostile.compileTimeOf16MiBModule", "[.perf]")
     // Never skipped: a perf run that cannot measure fails (ctest's compile-time-module fixture makes it).
     if (!std::filesystem::is_regular_file(path))
         FAIL(std::format("no module at {}: run scripts/make-compile-time-module.py", path.string()));
-    auto stream = std::ifstream { path, std::ios::binary };
-    auto const bytes = std::vector<char>(std::istreambuf_iterator<char> { stream }, {});
-    REQUIRE(bytes.size() >= std::size_t { 16 } << 20);
+    auto const bytes = core::platform::NativeFileSystem::instance().readFile(path);
+    REQUIRE(bytes.has_value());
+    REQUIRE(bytes->size() >= std::size_t { 16 } << 20);
     auto limits = isoline::binary::DecodeLimits {};
     auto const loaded =
-        ValidatedModule::load(std::as_bytes(std::span { bytes }), isoline::FeatureSet::all(), limits);
+        ValidatedModule::load(std::as_bytes(std::span { *bytes }), isoline::FeatureSet::all(), limits);
     REQUIRE(loaded.has_value());
     auto const budget = isoline::api::LoadLimits {}.maxCompileBytes;
     auto arena = MeasuringArena { budget };
@@ -2156,7 +2157,7 @@ TEST_CASE("Hostile.compileTimeOf16MiBModule", "[.perf]")
     REQUIRE(compiled.has_value());
     std::println("{} bytes, {} functions: compiled in {} ms to {} bytes of code; arena peak {} bytes, "
                  "allocation peak {} bytes",
-                 bytes.size(),
+                 bytes->size(),
                  (*loaded)->module().code.size(),
                  elapsed.count(),
                  compiled->code.size(),

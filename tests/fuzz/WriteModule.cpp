@@ -9,12 +9,13 @@
 // CorpusReplay.everyRegressionAgrees replay with that seed. Prints the path written. Never overwrites a file.
 // Exits with 0, or 2 on a usage or file error, or when the file exists. -h and --help print its usage
 // (FuzzTools.hpp).
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <cstddef>
 #include <cstdio>
 #include <filesystem>
 #include <format>
 #include <fstream>
-#include <iterator>
 #include <optional>
 #include <print>
 #include <span>
@@ -56,15 +57,14 @@ int main(int argc, char const* argv[])
         std::println(stderr, "isoline-fuzz-module: '{}' names no engine set", arguments[3]);
         return ExitUsage;
     }
-    auto file = std::ifstream { arguments[0], std::ios::binary };
-    if (!file)
+    auto const text = core::platform::NativeFileSystem::instance().readFile(arguments[0]);
+    if (!text)
     {
         std::println(stderr, "isoline-fuzz-module: cannot read '{}'", arguments[0]);
         return ExitUsage;
     }
-    auto input = std::vector<std::byte> {};
-    for (auto const character: std::vector<char> { std::istreambuf_iterator<char> { file }, {} })
-        input.push_back(static_cast<std::byte>(character));
+    auto const characters = std::as_bytes(std::span { *text });
+    auto const input = std::vector<std::byte> { characters.begin(), characters.end() };
     auto const split = isoline::fuzz::splitDifferentialInput(input);
     auto const& row = isoline::fuzz::DifferentialLanes[std::to_underlying(*lane)];
     auto const module = isoline::fuzz::differentialModule(split, row, *engines);

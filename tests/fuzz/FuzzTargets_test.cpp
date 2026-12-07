@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
@@ -6,7 +8,6 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
-#include <fstream>
 #include <functional>
 #include <iterator>
 #include <optional>
@@ -94,12 +95,10 @@ struct RegressionRow
 /// The bytes of @p path.
 [[nodiscard]] std::vector<std::byte> fileBytes(std::filesystem::path const& path)
 {
-    auto file = std::ifstream { path, std::ios::binary };
-    REQUIRE(file.good());
-    auto bytes = std::vector<std::byte> {};
-    for (auto const character: std::vector<char> { std::istreambuf_iterator<char> { file }, {} })
-        bytes.push_back(static_cast<std::byte>(character));
-    return bytes;
+    auto const text = core::platform::NativeFileSystem::instance().readFile(path);
+    REQUIRE(text.has_value());
+    auto const bytes = std::as_bytes(std::span { *text });
+    return { bytes.begin(), bytes.end() };
 }
 
 } // namespace

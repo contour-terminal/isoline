@@ -18,6 +18,7 @@
 #include <core/fs/FsError.hpp>
 #include <core/fs/NativeFileSystem.hpp>
 #include <core/platform/Clock.hpp>
+#include <core/platform/NativeFileSystem.hpp>
 
 #include <algorithm>
 #include <array>
@@ -30,9 +31,7 @@
 #include <expected>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <iostream>
-#include <iterator>
 #include <memory>
 #include <optional>
 #include <print>
@@ -224,11 +223,10 @@ std::vector<std::byte> patternedBytes(uint64_t size)
 /// @return Its bytes, or none where it cannot be read.
 std::optional<std::vector<std::byte>> readFile(std::filesystem::path const& path)
 {
-    auto stream = std::ifstream { path, std::ios::binary };
-    if (!stream)
+    auto const text = core::platform::NativeFileSystem::instance().readFile(path);
+    if (!text)
         return std::nullopt;
-    auto const text = std::vector<char>(std::istreambuf_iterator<char> { stream }, {});
-    auto const bytes = std::as_bytes(std::span { text });
+    auto const bytes = std::as_bytes(std::span { *text });
     return std::vector<std::byte>(bytes.begin(), bytes.end());
 }
 

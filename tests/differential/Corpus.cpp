@@ -3,6 +3,7 @@
 
 #include <core/Assert.hpp>
 #include <core/Utils.hpp>
+#include <core/platform/NativeFileSystem.hpp>
 
 #include <algorithm>
 #include <array>
@@ -286,7 +287,7 @@ std::string_view describe(OracleVerdict verdict) noexcept
 
 std::expected<std::vector<std::byte>, std::string> readModule(std::filesystem::path const& path)
 {
-    auto const text = readWholeFile(path);
+    auto const text = core::platform::NativeFileSystem::instance().readFile(path);
     if (!text)
         return std::unexpected { text.error() };
     if (path.extension() == ".wat")

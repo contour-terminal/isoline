@@ -3,6 +3,8 @@
 // The extension benchmark's runs (plan P11 Task 23): every call path drives the C guest alike, so that what
 // measure.py counts is the same work done three ways; and the transcribed codec keeps Contour's checks.
 
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
@@ -15,8 +17,6 @@
 #include <expected>
 #include <filesystem>
 #include <format>
-#include <fstream>
-#include <iterator>
 #include <span>
 #include <string>
 #include <string_view>
@@ -60,12 +60,10 @@ namespace
 [[nodiscard]] std::vector<std::byte> componentBytes(std::string_view file = "extension/guest.wasm")
 {
     auto const path = std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "component" / file;
-    auto stream = std::ifstream { path, std::ios::binary };
-    REQUIRE(stream.is_open());
-    auto const characters = std::vector<char> { std::istreambuf_iterator<char> { stream }, {} };
-    auto bytes = std::vector<std::byte>(characters.size());
-    std::ranges::transform(
-        characters, bytes.begin(), [](char character) { return static_cast<std::byte>(character); });
+    auto const text = core::platform::NativeFileSystem::instance().readFile(path);
+    REQUIRE(text.has_value());
+    auto const view = std::as_bytes(std::span { *text });
+    auto bytes = std::vector<std::byte> { view.begin(), view.end() };
     REQUIRE_FALSE(bytes.empty());
     return bytes;
 }

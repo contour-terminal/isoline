@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -10,7 +12,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <fstream>
 #include <future>
 #include <regex>
 #include <set>
@@ -50,17 +51,13 @@ void interruptFromSignal(int /*signal*/)
     signalledInterrupter.load(std::memory_order_relaxed)->interrupt();
 }
 
-/// The text of @p file under src/isoline/runtime/, read line by line: slurped through an istreambuf_iterator
-/// instead, GCC 14's release build reports a potential null dereference of the stream buffer.
+/// The text of @p file under src/isoline/runtime/, which must be readable.
 std::string runtimeSource(std::string_view file)
 {
-    auto stream =
-        std::ifstream { std::string { ISOLINE_SOURCE_DIR } + "/src/isoline/runtime/" + std::string { file } };
-    auto text = std::string {};
-    auto line = std::string {};
-    while (std::getline(stream, line))
-        text.append(line).push_back('\n');
-    return text;
+    auto text = core::platform::NativeFileSystem::instance().readFile(
+        std::filesystem::path { ISOLINE_SOURCE_DIR } / "src" / "isoline" / "runtime" / file);
+    REQUIRE(text.has_value());
+    return std::move(*text);
 }
 
 /// The bodies of the wakes in @p text.
