@@ -74,6 +74,10 @@ namespace
     constexpr auto AddressOperandTable = std::to_array<AddressOperand>({
         { .operation = Operation::Load, .operand = 0 },
         { .operation = Operation::Store, .operand = 0 },
+        { .operation = Operation::AtomicLoad, .operand = 0 },
+        { .operation = Operation::AtomicStore, .operand = 0 },
+        { .operation = Operation::AtomicReadModifyWrite, .operand = 0 },
+        { .operation = Operation::AtomicCompareExchange, .operand = 0 },
         { .operation = Operation::GuardAddress, .operand = 0 },
         { .operation = Operation::ClampAddress, .operand = intermediate::DominatingGuardOperand },
     });
@@ -674,6 +678,16 @@ namespace
                             match.widenings[static_cast<std::size_t>(position)] = widening;
                     return match;
                 }
+                case Pattern::UnusedResult: {
+                    auto const immediates = _function.immediates(instruction.immediates);
+                    auto const operation = static_cast<binary::AtomicOperation>(immediates[2]);
+                    auto const result = _function.operands(instruction.results)[0];
+                    auto const& forms = atomicReadModifyWriteRowOf(operation).unused;
+                    if (_uses[std::to_underlying(result)] != 0
+                        || forms[static_cast<std::size_t>(std::countr_zero(immediates[1]))] == Mnemonic::Ud2)
+                        return std::nullopt;
+                    return Match {};
+                }
                 case Pattern::FunctionEntry:
                     if (isAtFunctionEntry(index))
                         return Match {};
@@ -743,8 +757,7 @@ namespace
                                 ++_foldedUses[std::to_underlying(*memory)];
                         break;
                     }
-                    Require(_rows[index]
-                            != intermediate::Unnumbered); // every selected operation has a baseline row
+                    Require(_rows[index] != intermediate::Unnumbered); // every operation has a baseline row
                 }
             }
             return {};
@@ -1766,6 +1779,37 @@ namespace
                 _writer.emit(form.immediateForm, { accessAt(operands[0], immediates[0]), immediate(*value) });
             }
                 return;
+            case EmitterKind::CheckAlignment:
+                checkAlignment(_writer, registerOf(operands[0]), immediates[1], immediates[2]);
+                return;
+            case EmitterKind::AtomicStore:
+                atomicStore(
+                    _writer, accessAt(operands[0], immediates[0]), registerOf(operands[1]), immediates[1]);
+                return;
+            case EmitterKind::AtomicReadModifyWrite:
+                define(index,
+                       atomicReadModifyWrite(_writer,
+                                             accessAt(operands[0], immediates[0]),
+                                             registerOf(operands[1]),
+                                             static_cast<binary::AtomicOperation>(immediates[2]),
+                                             immediates[1]));
+                return;
+            case EmitterKind::AtomicUnusedReadModifyWrite:
+                atomicUnusedReadModifyWrite(_writer,
+                                            accessAt(operands[0], immediates[0]),
+                                            registerOf(operands[1]),
+                                            static_cast<binary::AtomicOperation>(immediates[2]),
+                                            immediates[1]);
+                return;
+            case EmitterKind::AtomicCompareExchange:
+                define(index,
+                       atomicCompareExchange(_writer,
+                                             accessAt(operands[0], immediates[0]),
+                                             registerOf(operands[1]),
+                                             registerOf(operands[2]),
+                                             immediates[1]));
+                return;
+            case EmitterKind::Fence: _writer.emit(emitter.form, {}); return;
             case EmitterKind::MemoryBase:
             case EmitterKind::MemoryBound: {
                 auto const view = memoryViewOf(immediates[0]);
