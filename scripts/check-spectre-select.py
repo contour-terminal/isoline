@@ -80,7 +80,7 @@ LOADED_BASE = re.compile(r"^Shared[A-Z][a-z]+\d+$")
 HANDLER_BASE_ARGUMENT = 3
 ROW = re.compile(r'ISOLINE_INTERPRETER_OPERATION\((\w+), "([^"]*)", (\w+), \d+, \d+, (\w+)')
 # The rows Operations.def generates from InlineAtomics.def (operationRows()): the file, its rows (operation, stem),
-# the sharing each inclusion is of, and each width's operation, form and family.
+# the sharings each row is generated on, in order, and each width's operation, form and family.
 INLINE_ATOMICS = OPERATIONS.with_name("InlineAtomics.def")
 INLINE_ATOMICS_INCLUDE = "isoline/interpreter/InlineAtomics.def"
 INLINE_ATOMIC = re.compile(r"^ISOLINE_INTERPRETER_INLINE_ATOMIC\((\w+), (\w+),", re.MULTILINE)

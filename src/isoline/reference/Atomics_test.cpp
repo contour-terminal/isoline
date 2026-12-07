@@ -8,6 +8,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -40,6 +41,7 @@
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/AgentGuards.hpp>
 #include <isoline/runtime/testing/AtomicModules.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
@@ -770,4 +772,37 @@ TEST_CASE("ThreadsTsan.dataSegmentWhileAnotherAgentRuns", "[threading][atomics]"
     stop.store(true, std::memory_order_release);
     REQUIRE(writing.wait_for(Deadline) == std::future_status::ready);
     CHECK(writing.get() == 0);
+}
+
+// The contract tests below end the process at a failed check, so they are hidden from the unit run:
+// tests/CMakeLists.txt runs each in a process of its own and expects the check's text.
+
+TEST_CASE("Contract.AtomicExecution.accessOfATableRow", "[.contract]")
+{
+    // A row that is a copy, not one of AtomicAccessTable's, has no kernel at its index.
+    isoline::runtime::testing::endAtContractViolation();
+    auto const copy = AtomicAccessTable.front();
+    auto bytes = std::array<std::byte, 8> {};
+    auto const memory =
+        AtomicMemory { .base = bytes.data(), .length = bytes.size(), .sharing = Sharing::Unshared };
+    static_cast<void>(isoline::runtime::executeAtomicAccess(copy, memory, 0, AtomicOperands {}));
+    FAIL("SURVIVED: an atomic access of a row outside AtomicAccessTable");
+}
+
+TEST_CASE("Contract.AtomicExecution.readSharedBytesOfAnAccessWidth", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto const source = std::array<std::byte, 16> {};
+    auto bytes = std::array<std::byte, 3> {};
+    isoline::runtime::readSharedBytes(source.data(), bytes);
+    FAIL("SURVIVED: a shared read of 3 bytes");
+}
+
+TEST_CASE("Contract.AtomicExecution.writeSharedBytesOfAnAccessWidth", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto target = std::array<std::byte, 16> {};
+    auto const bytes = std::array<std::byte, 3> {};
+    isoline::runtime::writeSharedBytes(target.data(), bytes);
+    FAIL("SURVIVED: a shared write of 3 bytes");
 }

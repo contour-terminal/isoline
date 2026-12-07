@@ -407,7 +407,6 @@
 # target's unwind table offset on every host. No line lost its coverage.
 #
 
-exclude src/isoline/api/Engine.cpp prepare-out-of-memory std::bad_alloc while prepareThread() allocates the token or the registry's entry: no test makes the heap refuse those few bytes
 #
 # src/isoline/interpreter/Numerics.cpp's branch entry was lowered from 95.90 to 75.00 when the typed scalar kernels moved into
 # numerics/Integer.hpp and numerics/Float.hpp (100 % and 97.82 % covered): their covered branches left the file, and what stays
@@ -925,20 +924,106 @@ exclude src/isoline/api/Engine.cpp prepare-out-of-memory std::bad_alloc while pr
 # src/isoline/reference/ReferenceInterpreter.cpp's line entry was lowered from 98.89 to 98.88 with P21 Task 12, when the
 # atomic checks and accesses moved from reference/Atomics.cpp into runtime/AtomicExecution.cpp for both engines and took
 # covered lines of the file with them (887 of 897 now): every line it leaves uncovered is one of its four exclude markers.
+# Lowered with P21's coverage fix round (the PR's coverage gate), by hand, every uncovered line marked and no branch losing
+# its coverage:
+# - src/isoline/runtime/AtomicExecution.cpp, branches 97.82 to 92.68 (38 of 41): the inline atomics (P21a) moved
+#   checkAtomicAddress()'s switch over every AtomicCheck, and its covered branches, into runtime/AtomicKernels.hpp
+#   (firstFailedAtomicCheck(), its exhaustive-switch exclusion with it). The three left uncovered are the failing
+#   sides of preconditions: the row is one of AtomicAccessTable's (:136), and a byte access of no scalar width is a
+#   v128's (:154, :169), which only Contract.AtomicExecution.accessOfATableRow, readSharedBytesOfAnAccessWidth and
+#   writeSharedBytesOfAnAccessWidth reach, death subprocesses the profile does not record.
+# - src/isoline/runtime/Waiting.cpp, branches 92.00 to 89.28 (25 of 28): ParkWakeWaiter::park()'s invariant that no
+#   other agent parks on the same waiter (A1-I1), its failing side taken only by Contract.Wait.oneParkerPerSeam, a
+#   death subprocess the profile does not record: one waiter belongs to one agent.
+# - src/isoline/runtime/WaiterTable.cpp, branches 91.89 to 90.00 (36 of 40): the waiter count admits by a compare-
+#   exchange (A1-M3), and its failing side, a retry after another agent moved the count between the load and the
+#   exchange, is a race no test can time; both sides of the limit test are taken (Wait.waiterLimit*).
+# - src/isoline/validate/Validator.cpp, branches 98.12 to 97.94 (525 of 536): validateModule()'s Require that its
+#   unrunnable set is within UnrunnableProposals (B-M6), whose failing side only Contract.Validator.
+#   unrunnableWithinTheDefault reaches, a death subprocess the profile does not record.
+# - src/isoline/component/binary/Encoder.cpp, branches 85.76 to 85.66 (233 of 272): ComponentEncoder::limits() takes
+#   its flag byte from the core module's LimitsFlagTable row (B-I2, binary/Encodings.hpp, which entered at 100.00),
+#   so two covered branches of its flag tests left the file (274 to 272); the 39 uncovered ones are the ones they were.
+# binary/Encodings.hpp, interpreter/InlineAtomics.def, reference/Atomics.cpp, runtime/AtomicKernels.hpp and
+# runtime/InterruptWake.hpp (moved from api/, A1-M5) entered with the same round. Atomics.cpp's and AtomicKernels.hpp's
+# uncovered line is each one's exhaustive-switch marker; their uncovered branches are those switches' no-case sides,
+# the failing sides of their preconditions, and reference/Atomics.cpp's compare-exchange retry (:93, `seen ==
+# observed` false: another agent wrote the cell between the read and the exchange), a race no test can time.
 #
+
+exclude src/isoline/api/Engine.cpp prepare-out-of-memory std::bad_alloc while prepareThread() allocates the token or the registry's entry: no test makes the heap refuse those few bytes
 exclude src/isoline/c/Error.cpp immortal-error-lifetime the immortal error's holder: constinit, so its constructor runs at compile time, and its destructor, which destroys nothing, runs at exit after the profile is written
 exclude src/isoline/cli/EngineChoice.cpp exhaustive-switch describe()'s fall-through after a switch whose every case returns; -Wswitch makes a new FaultHandlerError without a case a build error
 exclude src/isoline/cli/EngineChoice.cpp unreachable the end of failureOf() after a switch whose every case returns; -Wswitch makes a new EngineChoiceError without a case a build error
 exclude src/isoline/cli/FileAccess.cpp non-utf8-path a path that core::pathFromUtf8 refuses: only Windows refuses one (text that is not UTF-8), and the coverage run is Linux's; SystemFileAccess.files covers it under wine
 exclude src/isoline/cli/RunFailures.cpp exhaustive-switch storeReason()'s fall-through after a switch whose every case returns; -Wswitch makes a new StoreError without a case a build error
+exclude src/isoline/cli/RunVerb.cpp load-refused-after-compile the engine refused the object it had just sealed from its own payload: the key binds build, identity and module, so only the environment can refuse it now (code memory that cannot be made at load, address space gone), and `run` builds the engine's configuration itself, with no code-memory seam a test could refuse through; the failure is returned as the module's own and nothing is stored (Run.aHitTheEngineRefusesIsReplaced covers the hit side, where the same refusal is a miss)
 exclude src/isoline/cli/RunVerb.cpp oversize-object a payload past every reader's limit (the default's 256 MiB, ObjectLimits::maxObjectBytes, which widestOf() keeps whatever a test configures) compiled again for this run alone: it needs a module whose object exceeds 256 MiB, which no test can build in reasonable time; the double compile is isoline#59; Cache.canSealWhatSomeReaderWouldAccept covers the decision itself
 exclude src/isoline/cli/RunVerb.cpp store-create Store::create() refused a store fitted to the loop thread: the loop thread's stack is the process's main or a default-sized one, which the tool's limits fit, and the engine was chosen for this host; RunFailures_test covers the wording of every StoreError
-exclude src/isoline/cli/RunVerb.cpp load-refused-after-compile the engine refused the object it had just sealed from its own payload: the key binds build, identity and module, so only the environment can refuse it now (code memory that cannot be made at load, address space gone), and `run` builds the engine's configuration itself, with no code-memory seam a test could refuse through; the failure is returned as the module's own and nothing is stored (Run.aHitTheEngineRefusesIsReplaced covers the hit side, where the same refusal is a miss)
 exclude src/isoline/cli/ValueText.cpp exhaustive-switch the fall-through after a switch whose every case returns (literalRefusal()'s literal errors, referenceText()'s reference kinds, parseArgument()'s value kinds); -Wswitch makes a new enumerator without a case a build error
 exclude src/isoline/cli/Verbs.cpp component-load-after-validation componentLoadFailure()'s one branch for what is neither a validation nor a decode error: the component's core modules validated in the engine that loads them, so only the host's memory or another engine's modules, which the tool never makes, could refuse it
 exclude src/isoline/cli/main.cpp no-native-file-system core::fs::makeNativeDescriptorFileSystem() refused: on Windows when the process token cannot be read (OpenProcessToken, GetTokenInformation), which no test can make the host refuse; elsewhere only options of a maxReadChunk of 0, which the defaults are not
-exclude src/isoline/cli/main.cpp world-construction-throws the construction of the tool's world threw (the event loop's descriptors under a descriptor limit, the blocking executor's thread, an allocation): the composition root cannot be driven through in-process, and no test can make the host refuse; the guard maps it to the exit band's internal error, as IsolineApp::run does for an exception of its own (IsolineApp.exceptionsAreReported covers failureOfCurrentException's mapping); by hand, the asan binary under `ulimit -n 4` ended with the internal error and exit 125, no SIGABRT (`ulimit -n 3` does not start: the dynamic loader fails before main, exit 127)
 exclude src/isoline/cli/main.cpp working-directory-gone std::filesystem::current_path() refused: only a process whose working directory was removed, which the composition root cannot be driven through in-process; ToolCache.honoursCacheDirectory covers the none it yields, and the asan binary was run from a removed directory by hand
+exclude src/isoline/cli/main.cpp world-construction-throws the construction of the tool's world threw (the event loop's descriptors under a descriptor limit, the blocking executor's thread, an allocation): the composition root cannot be driven through in-process, and no test can make the host refuse; the guard maps it to the exit band's internal error, as IsolineApp::run does for an exception of its own (IsolineApp.exceptionsAreReported covers failureOfCurrentException's mapping); by hand, the asan binary under `ulimit -n 4` ended with the internal error and exit 125, no SIGABRT (`ulimit -n 3` does not start: the dynamic loader fails before main, exit 127)
+exclude src/isoline/compiler/Compiler.cpp module-code-past-offsets checkModuleCap() of a module whose code outgrew what CompiledCode's 32-bit offsets address: every function is capped at artifactBytesCeiling first, so a test would need 64 functions at the 64 MiB ceiling, 4 GiB of code
+exclude src/isoline/compiler/FeatureSupport.cpp extern-kind-without-case checkImport() of an ExternKind without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/FeatureSupport.cpp position-feature-compiled checkPosition() of a position whose feature is compiled: the only Position, a tag, needs exception handling, which is deferred to P5b, so every check refuses
+exclude src/isoline/compiler/arm64/Encoder.cpp role-without-case placeOperand() of an OperandRole without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/arm64/Encoder.hpp role-without-case fits() of an OperandRole without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/arm64/Encoder.hpp width-without-case operandWidthOf() of a RowWidth without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/arm64/EncodingSamples.cpp alias-without-case aliasText() of a PrintedAlias without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/arm64/EncodingSamples.cpp no-such-field immediateIn() of a field the row has no operand in (its Require): its callers ask of the fields their row's PrintedAlias column or tbz's view names, which every such row has
+exclude src/isoline/compiler/arm64/EncodingSamples.cpp role-without-case valuesOf() and operandText() of an OperandRole without a case: each switch names every enumerator, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/arm64/Expansion.cpp relaxable-without-label targetOf() of a relaxable branch without a LabelOperand (its Require): RelaxationTable's static_assert holds it to the rows of a label field, and the encoder refuses a non-label operand there
+exclude src/isoline/compiler/arm64/Expansion.cpp self-copy-of-a-non-register isSelfCopy() of an operand that is no register: it reads only fmov's and orr's register slots, every one of which a row's operand fills with a register
+exclude src/isoline/compiler/arm64/Hardening.cpp target-without-case branchOf() of an IndirectTarget without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/arm64/LoweringFrame.cpp frame-free-pseudo expand() of MoveConstant or AllocateStack (its Require): emitBody() expands the frame-free pseudo-instructions itself and hands the lowering only the others
+exclude src/isoline/compiler/arm64/LoweringFrame.cpp stored-poll-only-at-entry poll() of a PollStored away from the function's entry: the translator emits PollStored only as the FunctionEntry poll, which the prologue runs
+exclude src/isoline/compiler/arm64/LoweringFrame.cpp v128-refused-before typeOf() of a v128 result: the compiler refuses every v128 before selection (checkValueType()), so the switch never reaches its V128 case
+exclude src/isoline/compiler/arm64/Selector.cpp argument-register-of-another-row a call argument's location outside its convention row (its Require): the assignment is computed from that same row
+exclude src/isoline/compiler/arm64/Selector.cpp countdown-rule-without-case endsTrapCountdown() of a CountdownRule without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/arm64/Selector.cpp flags-of-a-non-comparison emitFlags() of a row that is no comparison (its Require): only a folded comparison reaches it, and every pattern that folds one takes it by its baseline row's comparison kind
+exclude src/isoline/compiler/arm64/Selector.cpp no-baseline-row rowFor() of an operation none of whose rows matches (its Require): isSelectionTableComplete() holds every operation with rows to a last baseline row, which needs no feature and matches Any
+exclude src/isoline/compiler/arm64/Selector.cpp outgoing-past-16-mib emitStackAddress() of an outgoing-area slot past 16 MiB: a call of some 2 Mi stack arguments or results, past raised DecodeLimits, which no test can afford to compile (the frame and slot paths past 16 MiB are tested: Arm64Frame.allocatesPastTwentyFourBits)
+exclude src/isoline/compiler/arm64/Selector.cpp pattern-without-case matches() of a Pattern without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/arm64/Selector.cpp result-register-of-another-row a call result's location outside the internal row (its Require): the assignment is computed from that same row
+exclude src/isoline/compiler/arm64/Selector.cpp shifted-register-row-without-root matches() of a RhsShiftedRegister row whose root ShiftedRegisterRootTable lacks: a static_assert over SelectionTable holds every such row's root to one
+exclude src/isoline/compiler/arm64/Selector.cpp unguarded-pointer pointerBiasOf() of a pointer no guard defines (its Require): the IR verifier holds every load's and store's pointer to come from checkMemory or inBoundsAddress through guardAddress alone (GuardedUseTable)
+exclude src/isoline/compiler/intermediate/Guards.hpp clamp-reach-without-case memoryClampOf()'s reach of a ClampReach without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/intermediate/Operation.hpp result-rule-without-case fixedTypeOf() of a ResultRule without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/intermediate/Verifier.cpp guard-scope-without-case scopeFieldOf() of a GuardScope without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/intermediate/Verifier.cpp immediate-values-without-case fits() of an ImmediateValues without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/machine/CallingConvention.cpp type-without-register-class registerClassOf() of an intermediate::Type without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/machine/ConstantDivision.hpp division-kind-without-case quotientOf() of an UnsignedDivisionKind without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/machine/ShadowStackSamples.cpp shadow-stack-row-malformed a ShadowStackTable row whose encoding does not match its text: the row's static_asserts and ShadowStack.gcsRowMatchesTheOracle exclude it
+exclude src/isoline/compiler/optimization/ConstantFolding.cpp constant-of-a-non-numeric-type constantOperationOf() of a Ref or Pointer result: isFoldable() admits numeric results only (its Require), so folding never asks for a constant of another type
+exclude src/isoline/compiler/optimization/DeadCode.cpp value-neither-defined-nor-a-parameter needDefinitionOf() of a value no instruction defines and no block takes as a parameter: only an ill-formed function uses one (verify() refuses an undefined value), and dead-code elimination runs on verified functions
+exclude src/isoline/compiler/optimization/FoldingTable.hpp non-numeric-result-of-numeric-operands isFoldable() of an operation whose operands are all numeric but whose result is not: OperationTable has none (Optimization.foldingTableCoversEveryFoldableRow runs isFoldable() over every row at run time), and the cases keep the switch exhaustive
+exclude src/isoline/compiler/registerallocation/LinearScan.cpp abandonable-destroyed ~Abandonable() destroying its object: allocate() abandons each Abandonable on every way it returns (the intervals right after they are computed, the scan's holdings at its end), so the destructor destroys only when an exception unwinds past it, and the allocation throws none a test can raise (its arena's refusals are values)
+exclude src/isoline/compiler/registerallocation/LinearScan.cpp allocator-invariant a refusal of a broken invariant of the allocator or of the layout it builds on: a live value without a place, a scan past the child count bounded before it starts or moving backwards, a holder met twice or a window evicted. No function reaches one (LinearScan.randomFunctionsCheck's 400 generated functions included); each turns an allocator bug into InternalVerificationFailed rather than a miscompile
+exclude src/isoline/compiler/translation/MemoryTranslation.hpp stub-indices-without-case indexCountOf() of a StubIndices without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/translation/Translator.cpp construct-kind-without-case open() and fillEdge() of a ConstructKind without a case: each switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/translation/Translator.cpp v128-refused-before irTypeOf() of a v128: checkValueType(), its first statement, refuses every v128, so the switch never reaches its V128 case
+exclude src/isoline/compiler/x86_64/Disassembler.cpp failure-without-case describe() of a DecodeFailure without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/x86_64/Disassembler.cpp immediate-without-case immediateBytes() of an Immediate without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/x86_64/Disassembler.cpp vex-unnamed a VEX.vvvv register registerOf() cannot name: only an 8-bit register 4 to 7 without a REX is unnamed, and fits() admits 32- and 64-bit general registers alone in VEX.vvvv, so only a future row reaches it
+exclude src/isoline/compiler/x86_64/Encoder.cpp byte-opcode-register an opcode-register field (Intel's O and OI) of a byte register that needs a REX prefix: no encoding row puts a byte register in the opcode's low bits, which every isWellFormed() row allows, so only a future row reaches it
+exclude src/isoline/compiler/x86_64/Encoder.cpp non-immediate-kind immediateOf() of a slot kind that is no immediate or condition: every row's immediate and condition slots are of those kinds, which isWellFormed() checks of each row in a static_assert
+exclude src/isoline/compiler/x86_64/Encoder.hpp field-without-case fits() of a Field without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/x86_64/Lowering.cpp argument-register-of-another-row argumentIndexOf() of a register its convention row does not pass an argument in: its callers ask only of a location assignCall() placed under that row (its Require)
+exclude src/isoline/compiler/x86_64/Lowering.cpp indexed-address-read-otherwise pointerOf() of an address with an index or a displacement: only defineAddress() asks for one, where a use of an index-clamped check reads it as more than an address (Selector.cpp); no translation or pass gives a guarded pointer a use but an access's, guardAddress's or clampAddress's address operand (AddressOperandTable), and the verifier admits no other (GuardedUseTable for an access's and guardAddress's, checkFaultingGuard()'s IndexSelect::Dominating check for clampAddress's)
+exclude src/isoline/compiler/x86_64/Lowering.cpp simd-value-type typeOf() of a v128: checkModule() refuses every SIMD signature before a function is translated, so no selected signature or entry adapter's type holds one
+exclude src/isoline/compiler/x86_64/Lowering.cpp widened-copy-of-a-non-register virtualUseOf() of an operand that is no register: Writer::emit() asks only of a WideningCopies row's source, whose slot in Encodings.def is a register, and every emit of mov r32, r32 passes one
+exclude src/isoline/compiler/x86_64/Selector.cpp address-without-definition faultModeOfAddress() of an address no instruction defines: the verifier refuses a load or store whose address is a block parameter or any value no guard defined (UnguardedAddress), so selection never sees one
+exclude src/isoline/compiler/x86_64/Selector.cpp binary-operation-of-two-operands scaledIndexOf() and matches(StoredConst) of an add or a store without two operands: the selector takes verified functions only, and verify() refuses an instruction whose operands do not number its OperandSignature row's (an add's and a store's take two)
+exclude src/isoline/compiler/x86_64/Selector.cpp countdown-rule-without-case touchesCountdown() of a CountdownRule without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/x86_64/Selector.cpp indexed-address-read-otherwise defineAddress() of an index-clamped check a use reads as more than an address: no translation or pass gives a guarded pointer a use but an access's, guardAddress's or clampAddress's address operand (AddressOperandTable), and the verifier admits no other (GuardedUseTable for an access's and guardAddress's, checkFaultingGuard()'s IndexSelect::Dominating check for clampAddress's), so every use of one is an address use
+exclude src/isoline/compiler/x86_64/Selector.cpp kind-of-another-group an emitter group (emitArithmetic(), emitMemory(), emitState(), emitControl()) given a kind of another group: emitRow() dispatches each EmitterKind to the one group that has its case (their Require)
+exclude src/isoline/compiler/x86_64/Selector.cpp pattern-without-case matches() of a Pattern without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/x86_64/Selector.cpp result-register-of-another-row emitReturn()'s position of a result register the internal convention returns no result in: assignCall() places results only in that row's registers (its Require)
+exclude src/isoline/compiler/x86_64/Selector.cpp sequence-without-case emitSequence() of a Sequence without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/x86_64/Selector.cpp stored-immediate-without-case immediateValueOf() of a StoredImmediate without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
+exclude src/isoline/compiler/x86_64/Selector.cpp upper-bound-without-case upperBoundOf() of an UpperBound without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/component/api/ComponentStore.cpp exhaustive-switch hostFailureText()'s fall-through after a switch over every HostFailureKind
 exclude src/isoline/component/api/ComponentStore.cpp host-memory std::bad_alloc or std::length_error while resolving or instantiating: the host out of memory, which no test injects into the linker's or the store's containers
 exclude src/isoline/component/api/Linker.cpp handle-measure an own or borrow the arena refuses at its caps: a handle type holds no other type, so its depth and size are the least, within any cap
@@ -993,64 +1078,6 @@ exclude src/isoline/component/validate/Validator.cpp outer-sort an outer alias o
 exclude src/isoline/component/validate/Validator.cpp premeasured interning or adding a type the validator measured first: every caller combines the children's measures before it interns (record, variant, tuple, elements) or interns no children (enum, flags, handles), and functions are measured parameter by parameter, so the arena's own measure cannot refuse
 exclude src/isoline/component/validate/Validator.cpp value-entity the 🪙 value sort: P11 refuses 🪙 (GatedForm::Value) before a value import, export, alias or instantiation argument is made, so no value index space is reserved or sized, no value entity added or named, and no component or instance type holds a value extern
 exclude src/isoline/component/validate/Validator.cpp visibility-first LocalResourceNotExported in finishComponent(): the visibility rule refuses an export naming a local resource that is not exported before it, so explicit_resource_paths finds a path for every resource the exports use; wasm-tools keeps the check "out of an abundance of caution"
-exclude src/isoline/compiler/Compiler.cpp module-code-past-offsets checkModuleCap() of a module whose code outgrew what CompiledCode's 32-bit offsets address: every function is capped at artifactBytesCeiling first, so a test would need 64 functions at the 64 MiB ceiling, 4 GiB of code
-exclude src/isoline/compiler/FeatureSupport.cpp extern-kind-without-case checkImport() of an ExternKind without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/FeatureSupport.cpp position-feature-compiled checkPosition() of a position whose feature is compiled: the only Position, a tag, needs exception handling, which is deferred to P5b, so every check refuses
-exclude src/isoline/compiler/intermediate/Guards.hpp clamp-reach-without-case memoryClampOf()'s reach of a ClampReach without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/arm64/Encoder.cpp role-without-case placeOperand() of an OperandRole without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/arm64/Encoder.hpp role-without-case fits() of an OperandRole without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/arm64/Encoder.hpp width-without-case operandWidthOf() of a RowWidth without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/arm64/EncodingSamples.cpp alias-without-case aliasText() of a PrintedAlias without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/arm64/EncodingSamples.cpp no-such-field immediateIn() of a field the row has no operand in (its Require): its callers ask of the fields their row's PrintedAlias column or tbz's view names, which every such row has
-exclude src/isoline/compiler/arm64/EncodingSamples.cpp role-without-case valuesOf() and operandText() of an OperandRole without a case: each switch names every enumerator, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/arm64/Expansion.cpp relaxable-without-label targetOf() of a relaxable branch without a LabelOperand (its Require): RelaxationTable's static_assert holds it to the rows of a label field, and the encoder refuses a non-label operand there
-exclude src/isoline/compiler/arm64/Expansion.cpp self-copy-of-a-non-register isSelfCopy() of an operand that is no register: it reads only fmov's and orr's register slots, every one of which a row's operand fills with a register
-exclude src/isoline/compiler/arm64/Hardening.cpp target-without-case branchOf() of an IndirectTarget without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/arm64/LoweringFrame.cpp frame-free-pseudo expand() of MoveConstant or AllocateStack (its Require): emitBody() expands the frame-free pseudo-instructions itself and hands the lowering only the others
-exclude src/isoline/compiler/arm64/LoweringFrame.cpp stored-poll-only-at-entry poll() of a PollStored away from the function's entry: the translator emits PollStored only as the FunctionEntry poll, which the prologue runs
-exclude src/isoline/compiler/arm64/LoweringFrame.cpp v128-refused-before typeOf() of a v128 result: the compiler refuses every v128 before selection (checkValueType()), so the switch never reaches its V128 case
-exclude src/isoline/compiler/arm64/Selector.cpp argument-register-of-another-row a call argument's location outside its convention row (its Require): the assignment is computed from that same row
-exclude src/isoline/compiler/arm64/Selector.cpp countdown-rule-without-case endsTrapCountdown() of a CountdownRule without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/arm64/Selector.cpp flags-of-a-non-comparison emitFlags() of a row that is no comparison (its Require): only a folded comparison reaches it, and every pattern that folds one takes it by its baseline row's comparison kind
-exclude src/isoline/compiler/arm64/Selector.cpp no-baseline-row rowFor() of an operation none of whose rows matches (its Require): isSelectionTableComplete() holds every operation with rows to a last baseline row, which needs no feature and matches Any
-exclude src/isoline/compiler/arm64/Selector.cpp outgoing-past-16-mib emitStackAddress() of an outgoing-area slot past 16 MiB: a call of some 2 Mi stack arguments or results, past raised DecodeLimits, which no test can afford to compile (the frame and slot paths past 16 MiB are tested: Arm64Frame.allocatesPastTwentyFourBits)
-exclude src/isoline/compiler/arm64/Selector.cpp pattern-without-case matches() of a Pattern without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/arm64/Selector.cpp result-register-of-another-row a call result's location outside the internal row (its Require): the assignment is computed from that same row
-exclude src/isoline/compiler/arm64/Selector.cpp shifted-register-row-without-root matches() of a RhsShiftedRegister row whose root ShiftedRegisterRootTable lacks: a static_assert over SelectionTable holds every such row's root to one
-exclude src/isoline/compiler/arm64/Selector.cpp unguarded-pointer pointerBiasOf() of a pointer no guard defines (its Require): the IR verifier holds every load's and store's pointer to come from checkMemory or inBoundsAddress through guardAddress alone (GuardedUseTable)
-exclude src/isoline/compiler/intermediate/Operation.hpp result-rule-without-case fixedTypeOf() of a ResultRule without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/intermediate/Verifier.cpp guard-scope-without-case scopeFieldOf() of a GuardScope without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/intermediate/Verifier.cpp immediate-values-without-case fits() of an ImmediateValues without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/machine/CallingConvention.cpp type-without-register-class registerClassOf() of an intermediate::Type without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/machine/ConstantDivision.hpp division-kind-without-case quotientOf() of an UnsignedDivisionKind without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/optimization/ConstantFolding.cpp constant-of-a-non-numeric-type constantOperationOf() of a Ref or Pointer result: isFoldable() admits numeric results only (its Require), so folding never asks for a constant of another type
-exclude src/isoline/compiler/optimization/DeadCode.cpp value-neither-defined-nor-a-parameter needDefinitionOf() of a value no instruction defines and no block takes as a parameter: only an ill-formed function uses one (verify() refuses an undefined value), and dead-code elimination runs on verified functions
-exclude src/isoline/compiler/optimization/FoldingTable.hpp non-numeric-result-of-numeric-operands isFoldable() of an operation whose operands are all numeric but whose result is not: OperationTable has none (Optimization.foldingTableCoversEveryFoldableRow runs isFoldable() over every row at run time), and the cases keep the switch exhaustive
-exclude src/isoline/compiler/registerallocation/LinearScan.cpp abandonable-destroyed ~Abandonable() destroying its object: allocate() abandons each Abandonable on every way it returns (the intervals right after they are computed, the scan's holdings at its end), so the destructor destroys only when an exception unwinds past it, and the allocation throws none a test can raise (its arena's refusals are values)
-exclude src/isoline/compiler/registerallocation/LinearScan.cpp allocator-invariant a refusal of a broken invariant of the allocator or of the layout it builds on: a live value without a place, a scan past the child count bounded before it starts or moving backwards, a holder met twice or a window evicted. No function reaches one (LinearScan.randomFunctionsCheck's 400 generated functions included); each turns an allocator bug into InternalVerificationFailed rather than a miscompile
-exclude src/isoline/compiler/translation/MemoryTranslation.hpp stub-indices-without-case indexCountOf() of a StubIndices without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/translation/Translator.cpp construct-kind-without-case open() and fillEdge() of a ConstructKind without a case: each switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/translation/Translator.cpp v128-refused-before irTypeOf() of a v128: checkValueType(), its first statement, refuses every v128, so the switch never reaches its V128 case
-exclude src/isoline/compiler/x86_64/Disassembler.cpp failure-without-case describe() of a DecodeFailure without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/x86_64/Disassembler.cpp immediate-without-case immediateBytes() of an Immediate without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/x86_64/Disassembler.cpp vex-unnamed a VEX.vvvv register registerOf() cannot name: only an 8-bit register 4 to 7 without a REX is unnamed, and fits() admits 32- and 64-bit general registers alone in VEX.vvvv, so only a future row reaches it
-exclude src/isoline/compiler/x86_64/Encoder.cpp byte-opcode-register an opcode-register field (Intel's O and OI) of a byte register that needs a REX prefix: no encoding row puts a byte register in the opcode's low bits, which every isWellFormed() row allows, so only a future row reaches it
-exclude src/isoline/compiler/x86_64/Encoder.cpp non-immediate-kind immediateOf() of a slot kind that is no immediate or condition: every row's immediate and condition slots are of those kinds, which isWellFormed() checks of each row in a static_assert
-exclude src/isoline/compiler/x86_64/Encoder.hpp field-without-case fits() of a Field without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/x86_64/Lowering.cpp argument-register-of-another-row argumentIndexOf() of a register its convention row does not pass an argument in: its callers ask only of a location assignCall() placed under that row (its Require)
-exclude src/isoline/compiler/x86_64/Lowering.cpp indexed-address-read-otherwise pointerOf() of an address with an index or a displacement: only defineAddress() asks for one, where a use of an index-clamped check reads it as more than an address (Selector.cpp); no translation or pass gives a guarded pointer a use but an access's, guardAddress's or clampAddress's address operand (AddressOperandTable), and the verifier admits no other (GuardedUseTable for an access's and guardAddress's, checkFaultingGuard()'s IndexSelect::Dominating check for clampAddress's)
-exclude src/isoline/compiler/x86_64/Lowering.cpp simd-value-type typeOf() of a v128: checkModule() refuses every SIMD signature before a function is translated, so no selected signature or entry adapter's type holds one
-exclude src/isoline/compiler/x86_64/Selector.cpp address-without-definition faultModeOfAddress() of an address no instruction defines: the verifier refuses a load or store whose address is a block parameter or any value no guard defined (UnguardedAddress), so selection never sees one
-exclude src/isoline/compiler/x86_64/Lowering.cpp widened-copy-of-a-non-register virtualUseOf() of an operand that is no register: Writer::emit() asks only of a WideningCopies row's source, whose slot in Encodings.def is a register, and every emit of mov r32, r32 passes one
-exclude src/isoline/compiler/x86_64/Selector.cpp binary-operation-of-two-operands scaledIndexOf() and matches(StoredConst) of an add or a store without two operands: the selector takes verified functions only, and verify() refuses an instruction whose operands do not number its OperandSignature row's (an add's and a store's take two)
-exclude src/isoline/compiler/x86_64/Selector.cpp countdown-rule-without-case touchesCountdown() of a CountdownRule without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/x86_64/Selector.cpp indexed-address-read-otherwise defineAddress() of an index-clamped check a use reads as more than an address: no translation or pass gives a guarded pointer a use but an access's, guardAddress's or clampAddress's address operand (AddressOperandTable), and the verifier admits no other (GuardedUseTable for an access's and guardAddress's, checkFaultingGuard()'s IndexSelect::Dominating check for clampAddress's), so every use of one is an address use
-exclude src/isoline/compiler/x86_64/Selector.cpp kind-of-another-group an emitter group (emitArithmetic(), emitMemory(), emitState(), emitControl()) given a kind of another group: emitRow() dispatches each EmitterKind to the one group that has its case (their Require)
-exclude src/isoline/compiler/x86_64/Selector.cpp pattern-without-case matches() of a Pattern without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/x86_64/Selector.cpp result-register-of-another-row emitReturn()'s position of a result register the internal convention returns no result in: assignCall() places results only in that row's registers (its Require)
-exclude src/isoline/compiler/x86_64/Selector.cpp sequence-without-case emitSequence() of a Sequence without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/x86_64/Selector.cpp stored-immediate-without-case immediateValueOf() of a StoredImmediate without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/x86_64/Selector.cpp upper-bound-without-case upperBoundOf() of an UpperBound without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/execution/CompiledExecutor.cpp no-backend-on-this-host create() on a host without a compiled backend: the coverage run is x86-64's, whose backend exists; Contract.deterministicRefusesASmallGrant checks the refusal where it runs on another host (qemu arm64 until P6)
 exclude src/isoline/execution/FaultClassification.cpp location-without-case countdownAt() of a FaultSiteLocationKind without a case: the switch names every enumerator, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/execution/FaultHandler.cpp atfork-refused pthread_atfork refusing (ENOMEM): no test can make the system run out of fork-handler slots
@@ -1060,8 +1087,8 @@ exclude src/isoline/execution/PlatformCodeMemory.cpp system-code-memory-unavaila
 exclude src/isoline/execution/PlatformCodeMemory.cpp system-instruction-cache-refused the system's instruction cache refusing to build (membarrier SYNC_CORE registration refused): only Linux arm64 registers, never the x86-64 coverage host; InstructionCache's tests refuse the registration through the seam
 exclude src/isoline/execution/Profiler.cpp output-without-case recordCode() of a ProfilerOutput without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/execution/RuntimeStubs.cpp host-call-out-of-memory callHost() when the global heap refuses a wide call's values or a wider scratch: std::vector draws on the standard allocator, which no test can make fail without exhausting the host; the mapping is the stub's own pending(), which every refused poll of the stub covers
-exclude src/isoline/execution/StackBoundsPosix.cpp stack-query-refused lowestUsableAddress() of a thread whose stack glibc cannot report: only a sandbox without /proc (the main thread's query reads /proc/self/maps) refuses it, which the test process does not run in; StackBounds.unknownBoundsRefuseTheEntry covers what the caller does with Unavailable through an injected IStackBounds
 exclude src/isoline/execution/StackBoundsKeyPosix.cpp stack-limit-refused answerKey() when getrlimit(RLIMIT_STACK) fails: it fails only for an invalid resource or a bad pointer (EINVAL, EFAULT), neither of which the call can pass; the answer without a key it gives then is a test double's default, which KnownStackBounds.answersWithoutAKeyAreNotKept covers
+exclude src/isoline/execution/StackBoundsPosix.cpp stack-query-refused lowestUsableAddress() of a thread whose stack glibc cannot report: only a sandbox without /proc (the main thread's query reads /proc/self/maps) refuses it, which the test process does not run in; StackBounds.unknownBoundsRefuseTheEntry covers what the caller does with Unavailable through an injected IStackBounds
 exclude src/isoline/interpreter/Interpreter.cpp internal-callee-resolved resolve() of an internal callee: call() builds an internal callee itself and resolves only imports, table elements and references (resolve()'s precondition), so the case is there for the switch's exhaustiveness alone
 exclude src/isoline/interpreter/Listing.cpp unknown-kernel a generic vector operation whose kernel word is no OpcodeTable row's: lowering writes only simdKernelWordOf() of an instruction, so no code holds another
 exclude src/isoline/interpreter/Lowering.cpp code-words-past-32-bits the refusal of a function whose code bound passes 32-bit branch targets: it needs a body past a gigabyte, more than any test can decode, and a budget past 32 GiB
@@ -1080,16 +1107,16 @@ exclude src/isoline/platform/ForkHandlersPosix.cpp atfork-refused pthread_atfork
 exclude src/isoline/platform/JitMemoryNone.cpp jit-memory-none-violated SystemJitMemory on a platform without MAP_JIT: every call fails its precondition, and the canary process that makes them (isoline_require_canary.jit-*) ends at the check, before it writes its profile
 exclude src/isoline/platform/MembarrierLinux.cpp membarrier-refused membarrier(2) refusing SYNC_CORE: the coverage run's kernel has it (Linux 4.16 and later on x86-64); how a refusal maps to InstructionCacheError is InstructionCache.membarrierRefusalIsAnError's, over a refusing IMembarrier
 exclude src/isoline/platform/ShadowStackStatusLinux.cpp cpuid-leaf-7-absent a processor whose CPUID has no leaf 7: every x86-64 runner that runs the coverage job has one
-exclude src/isoline/platform/ShadowStackStatusLinux.cpp proc-cpuinfo-unopened /proc/cpuinfo that cannot be opened (no /proc mounted): the coverage run has /proc
 exclude src/isoline/platform/ShadowStackStatusLinux.cpp proc-cpuinfo-read-interrupted a read(2) of /proc/cpuinfo interrupted by a signal before any byte: no test sends one into it
+exclude src/isoline/platform/ShadowStackStatusLinux.cpp proc-cpuinfo-unopened /proc/cpuinfo that cannot be opened (no /proc mounted): the coverage run has /proc
 exclude src/isoline/platform/ShadowStackStatusLinux.cpp shadow-stack-evidence-no-case the no-case side of a switch over every ShadowStackEvidence enumerator
-exclude src/isoline/compiler/machine/ShadowStackSamples.cpp shadow-stack-row-malformed a ShadowStackTable row whose encoding does not match its text: the row's static_asserts and ShadowStack.gcsRowMatchesTheOracle exclude it
 exclude src/isoline/platform/VirtualMemoryPosix.cpp posix-madvise-refused madvise(MADV_DONTNEED) refusing a range mprotect has just accepted: both take the same page-aligned range of one private anonymous mapping, and MADV_DONTNEED fails only for a range that is not mapped, locked or not aligned
-exclude src/isoline/runtime/AtomicExecution.cpp exhaustive-switch the fall-through after checkAtomicAddress()'s switch over every AtomicCheck, whose every case returns; -Wswitch makes a new check without a case a build error
+exclude src/isoline/reference/Atomics.cpp exhaustive-switch the fall-through after atomicNextValue()'s switch over every AtomicOperation, whose every case returns; -Wswitch makes a new operation without a case a build error
 exclude src/isoline/reference/ReferenceInterpreter.cpp execute-default an opcode without a case or table row: Opcode.everyRowDecodes runs a module of every row of the opcode table, so an instruction without one aborts that test
 exclude src/isoline/reference/ReferenceInterpreter.cpp number-of numberOf a vector or reference kind: scalar loads have number kinds, and vector loads take accessVector
 exclude src/isoline/reference/ReferenceInterpreter.cpp numeric-shape-none numeric() of a non-numeric opcode: execute() dispatches only table rows here
 exclude src/isoline/reference/ReferenceInterpreter.cpp raw-bits rawBits of a vector or reference: a validated body pops a number there
+exclude src/isoline/runtime/AtomicKernels.hpp exhaustive-switch the fall-through after firstFailedAtomicCheck()'s switch over every AtomicCheck, whose every case returns; -Wswitch makes a new check without a case a build error
 exclude src/isoline/runtime/ConstantExpression.cpp integer-width-exhausted core::unreachable after a switch over IntegerWidth that returns in every case: no width is left to reach it
 exclude src/isoline/runtime/Interrupt.hpp exhaustive-switch the fall-through after stepsCharged()'s switch over StepCharge, whose every case returns; -Wswitch makes a new enumerator without a case a build error
 exclude src/isoline/runtime/LinearMemory.cpp bad-alloc std::bad_alloc from HeapMemoryAllocator's std::vector or its make_unique: the heap allocator uses the standard allocator, which no test can make fail without exhausting the host (a size past max_size is refused before allocating, which HeapMemoryAllocator.refusesWhatNoVectorHolds covers)
@@ -1125,12 +1152,11 @@ src/isoline/api/IdentityOf.cpp                            100.00 100.00
 src/isoline/api/Imports.cpp                               100.00 90.00
 src/isoline/api/Imports.hpp                               100.00 -
 src/isoline/api/Module.cpp                                100.00 94.11
-src/isoline/api/InterruptWake.hpp                         100.00 -
 src/isoline/api/Module.hpp                                100.00 -
 src/isoline/api/RunnableHere.cpp                          100.00 100.00
-src/isoline/api/SharedMemory.cpp                          100.00 96.55
+src/isoline/api/SharedMemory.cpp                          100.00 96.77
 src/isoline/api/SharedMemory.hpp                          100.00 -
-src/isoline/api/Store.cpp                                 100.00 95.19
+src/isoline/api/Store.cpp                                 100.00 95.79
 src/isoline/api/Store.hpp                                 100.00 100.00
 src/isoline/binary/AtomicAccess.hpp                       100.00 100.00
 src/isoline/binary/BodyUnits.hpp                          100.00 -
@@ -1141,7 +1167,8 @@ src/isoline/binary/ByteWriter.hpp                         100.00 100.00
 src/isoline/binary/DecodeError.hpp                        100.00 91.66
 src/isoline/binary/DecodeLimits.hpp                       100.00 -
 src/isoline/binary/Decoder.cpp                            100.00 99.19
-src/isoline/binary/Encoder.cpp                            100.00 93.35
+src/isoline/binary/Encoder.cpp                            100.00 93.43
+src/isoline/binary/Encodings.hpp                          100.00 100.00
 src/isoline/binary/MemoryAccess.hpp                       100.00 85.71
 src/isoline/binary/Module.hpp                             100.00 75.92
 src/isoline/binary/NameSection.cpp                        100.00 90.32
@@ -1220,7 +1247,6 @@ src/isoline/compiler/CodeDump.cpp                         100.00 98.30
 src/isoline/compiler/CodeDump.hpp                         100.00 -
 src/isoline/compiler/CodeMap.cpp                          100.00 88.05
 src/isoline/compiler/CodeMap.hpp                          100.00 -
-src/isoline/compiler/CompilerFeatureTable.hpp             100.00 100.00
 src/isoline/compiler/CompileConfig.hpp                    100.00 85.71
 src/isoline/compiler/CompileError.cpp                     100.00 92.85
 src/isoline/compiler/CompileError.hpp                     100.00 -
@@ -1228,6 +1254,7 @@ src/isoline/compiler/CompileLimits.hpp                    100.00 -
 src/isoline/compiler/CompiledCode.hpp                     100.00 -
 src/isoline/compiler/Compiler.cpp                         99.38 87.03
 src/isoline/compiler/Compiler.hpp                         100.00 -
+src/isoline/compiler/CompilerFeatureTable.hpp             100.00 100.00
 src/isoline/compiler/ContextLayout.hpp                    100.00 91.66
 src/isoline/compiler/CountingSort.hpp                     100.00 90.90
 src/isoline/compiler/FaultSite.hpp                        100.00 -
@@ -1235,7 +1262,7 @@ src/isoline/compiler/FeatureSupport.cpp                   98.37 90.90
 src/isoline/compiler/FrameDescription.hpp                 100.00 100.00
 src/isoline/compiler/FunctionArena.cpp                    100.00 80.48
 src/isoline/compiler/FunctionArena.hpp                    100.00 -
-src/isoline/compiler/HostScratch.hpp                     100.00 -
+src/isoline/compiler/HostScratch.hpp                      100.00 -
 src/isoline/compiler/LiveInCharge.hpp                     100.00 -
 src/isoline/compiler/WindowsUnwind.cpp                    100.00 81.56
 src/isoline/compiler/WindowsUnwind.hpp                    100.00 -
@@ -1354,7 +1381,7 @@ src/isoline/component/api/TypedAbi.hpp                    98.47 80.73
 src/isoline/component/binary/Component.hpp                100.00 100.00
 src/isoline/component/binary/Decoder.cpp                  99.74 97.86
 src/isoline/component/binary/Decoder.hpp                  100.00 83.33
-src/isoline/component/binary/Encoder.cpp                  100.00 85.76
+src/isoline/component/binary/Encoder.cpp                  100.00 85.66
 src/isoline/component/binary/Encoder.hpp                  100.00 -
 src/isoline/component/canonical/GuestMemory.cpp           100.00 80.00
 src/isoline/component/canonical/GuestMemory.hpp           100.00 88.46
@@ -1385,7 +1412,7 @@ src/isoline/component/runtime/Resources.cpp               100.00 80.32
 src/isoline/component/runtime/Resources.hpp               100.00 100.00
 src/isoline/component/text/ComponentReader.cpp            99.76 98.19
 src/isoline/component/text/ComponentReader.hpp            100.00 -
-src/isoline/component/text/ComponentWriter.cpp            99.80 96.19
+src/isoline/component/text/ComponentWriter.cpp            99.80 96.23
 src/isoline/component/text/ComponentWriter.hpp            100.00 -
 src/isoline/component/text/Forms.cpp                      100.00 100.00
 src/isoline/component/text/Forms.hpp                      100.00 100.00
@@ -1439,10 +1466,11 @@ src/isoline/interpreter/Code.cpp                          100.00 74.68
 src/isoline/interpreter/Code.hpp                          100.00 -
 src/isoline/interpreter/Context.hpp                       100.00 100.00
 src/isoline/interpreter/Dispatch.cpp                      100.00 100.00
-src/isoline/interpreter/Interpreter.cpp                   99.87 92.17
+src/isoline/interpreter/InlineAtomics.def                 100.00 -
+src/isoline/interpreter/Interpreter.cpp                   99.87 92.22
 src/isoline/interpreter/Listing.cpp                       97.14 95.12
 src/isoline/interpreter/LittleEndian.hpp                  100.00 -
-src/isoline/interpreter/Lowering.cpp                      99.62 92.75
+src/isoline/interpreter/Lowering.cpp                      99.62 92.98
 src/isoline/interpreter/Lowering.hpp                      100.00 100.00
 src/isoline/interpreter/LoweringAllocator.hpp             100.00 -
 src/isoline/interpreter/LoweringTable.hpp                 100.00 100.00
@@ -1451,7 +1479,7 @@ src/isoline/interpreter/Operations.hpp                    100.00 92.68
 src/isoline/interpreter/PlacedOperation.hpp               100.00 -
 src/isoline/interpreter/SlotCodec.cpp                     100.00 66.66
 src/isoline/interpreter/SlotCodec.hpp                     100.00 93.75
-src/isoline/interpreter/SwitchDispatch.cpp                100.00 99.90
+src/isoline/interpreter/SwitchDispatch.cpp                100.00 99.91
 src/isoline/interpreter/SwitchDispatchCold.cpp            100.00 -
 src/isoline/interpreter/TailCall.hpp                      96.29 75.00
 src/isoline/interpreter/TailCallAtomics.cpp               100.00 -
@@ -1508,6 +1536,7 @@ src/isoline/platform/UnwindRegistrationNone.cpp           100.00 -
 src/isoline/platform/VirtualMemory.cpp                    100.00 66.66
 src/isoline/platform/VirtualMemory.hpp                    100.00 90.47
 src/isoline/platform/VirtualMemoryPosix.cpp               99.07 77.77
+src/isoline/reference/Atomics.cpp                         98.76 94.02
 src/isoline/reference/Numerics.cpp                        100.00 75.00
 src/isoline/reference/ReferenceInterpreter.cpp            98.88 94.82
 src/isoline/reference/ReferenceInterpreter.hpp            100.00 -
@@ -1515,7 +1544,8 @@ src/isoline/reference/Simd.cpp                            100.00 72.72
 src/isoline/runtime/Abrupt.hpp                            100.00 -
 src/isoline/runtime/AtomicAccess.cpp                      100.00 -
 src/isoline/runtime/AtomicAccess.hpp                      100.00 100.00
-src/isoline/runtime/AtomicExecution.cpp                   98.98 97.82
+src/isoline/runtime/AtomicExecution.cpp                   100.00 92.68
+src/isoline/runtime/AtomicKernels.hpp                     97.77 90.00
 src/isoline/runtime/AtomicTrapOrder.hpp                   100.00 100.00
 src/isoline/runtime/ConstantExpression.cpp                94.73 81.35
 src/isoline/runtime/CountingArena.cpp                     100.00 88.88
@@ -1531,6 +1561,7 @@ src/isoline/runtime/HostFunction.hpp                      100.00 -
 src/isoline/runtime/Instantiate.cpp                       100.00 92.25
 src/isoline/runtime/Instantiate.hpp                       100.00 -
 src/isoline/runtime/Interrupt.hpp                         95.65 91.66
+src/isoline/runtime/InterruptWake.hpp                     100.00 -
 src/isoline/runtime/Limits.hpp                            100.00 -
 src/isoline/runtime/LinearMemory.cpp                      91.66 100.00
 src/isoline/runtime/LinearMemory.hpp                      100.00 100.00
@@ -1543,7 +1574,7 @@ src/isoline/runtime/PollGate.cpp                          100.00 80.00
 src/isoline/runtime/PollGate.hpp                          100.00 82.75
 src/isoline/runtime/RawValue.hpp                          100.00 -
 src/isoline/runtime/ReservedMemoryAllocator.cpp           96.34 92.30
-src/isoline/runtime/Segment.hpp                           98.97 100.00
+src/isoline/runtime/Segment.hpp                           99.01 100.00
 src/isoline/runtime/SharedBulk.cpp                        100.00 50.00
 src/isoline/runtime/SharedBulk.hpp                        100.00 100.00
 src/isoline/runtime/SharedLinearMemory.cpp                97.89 78.00
@@ -1558,9 +1589,9 @@ src/isoline/runtime/Value.hpp                             100.00 97.05
 src/isoline/runtime/ValueCheck.cpp                        100.00 100.00
 src/isoline/runtime/ValueWords.cpp                        100.00 90.90
 src/isoline/runtime/ValueWords.hpp                        100.00 100.00
-src/isoline/runtime/WaiterTable.cpp                       100.00 91.89
+src/isoline/runtime/WaiterTable.cpp                       100.00 90.00
 src/isoline/runtime/WaiterTable.hpp                       100.00 -
-src/isoline/runtime/Waiting.cpp                           99.00 92.00
+src/isoline/runtime/Waiting.cpp                           99.05 89.28
 src/isoline/runtime/Waiting.hpp                           100.00 100.00
 src/isoline/runtime/WaitingLinux.cpp                      88.67 75.00
 src/isoline/runtime/WaitingPosix.cpp                      85.71 68.18
@@ -1596,5 +1627,5 @@ src/isoline/validate/TypeMatching.hpp                     100.00 100.00
 src/isoline/validate/ValidatedModule.cpp                  100.00 76.92
 src/isoline/validate/ValidatedModule.hpp                  100.00 66.66
 src/isoline/validate/ValidationError.hpp                  100.00 97.05
-src/isoline/validate/Validator.cpp                        99.82 98.12
+src/isoline/validate/Validator.cpp                        99.82 97.94
 src/isoline/validate/Validator.hpp                        100.00 -

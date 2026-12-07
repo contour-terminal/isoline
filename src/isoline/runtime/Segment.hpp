@@ -179,7 +179,8 @@ enum class GranuleOrder : uint8_t
 
 /// forEachGranule() over more than one granule: its loop. Inlined as forEachGranule() is, so that neither
 /// the poll nor the work has its address taken: their state would otherwise stay in memory on the common,
-/// one-granule path too.
+/// one-granule path too. Spectre: past a mispredicted exit the offset is beyond the count, whose granule is
+/// empty (granuleSize()).
 template <GranulePoll Poll, typename Work>
 [[nodiscard]] ISOLINE_RUNTIME_BULK std::expected<void, Trap> forEachOfGranules(
     uint64_t count, uint64_t granule, GranuleOrder order, Poll& poll, Work const& work)
@@ -191,8 +192,6 @@ template <GranulePoll Poll, typename Work>
         auto const offset = ordinal * granule;
         if (auto const polled = poll(); !polled)
             return polled;
-        // Spectre: past a mispredicted exit the offset is beyond the count, whose granule is empty
-        // (granuleSize()).
         work(offset, granuleSize(count, offset, granule));
     }
     return {};

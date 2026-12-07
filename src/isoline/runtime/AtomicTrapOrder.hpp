@@ -111,11 +111,11 @@ template <typename Fails>
 }
 
 /// Whether @p use's AtomicTrapOrderTable row makes @p check: where a wait relies on its Sharing check to
-/// reach a shared memory only, it asserts so.
+/// reach a shared memory only, it asserts so at compile time, the only time it is asked.
 /// @param use The kind of instruction.
 /// @param check The check.
 /// @return Whether the row lists it.
-[[nodiscard]] constexpr bool checksAddress(AtomicAddressUse use, AtomicCheck check) noexcept
+[[nodiscard]] consteval bool checksAddress(AtomicAddressUse use, AtomicCheck check) noexcept
 {
     return std::ranges::find(AtomicTrapOrderTable[static_cast<std::size_t>(use)].order(), check)
            != AtomicTrapOrderTable[static_cast<std::size_t>(use)].order().end();
