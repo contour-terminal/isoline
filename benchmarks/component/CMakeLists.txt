@@ -11,13 +11,13 @@ target_link_libraries(isoline_component_benchmarks PUBLIC isoline::component)
 isoline_apply_target_policy(isoline_component_benchmarks)
 
 add_executable(isoline-component-benchmark ExtensionBenchmarkMain.cpp)
-target_link_libraries(isoline-component-benchmark PRIVATE isoline_component_benchmarks)
+target_link_libraries(isoline-component-benchmark PRIVATE isoline_component_benchmarks core::platform)
 isoline_apply_target_policy(isoline-component-benchmark)
 
 if(ISOLINE_TESTING)
     add_executable(isoline_component_benchmark_test ExtensionBenchmark_test.cpp)
-    target_link_libraries(isoline_component_benchmark_test PRIVATE isoline_component_benchmarks isoline::component_text
-                          isoline::text Catch2::Catch2WithMain)
+    target_link_libraries(isoline_component_benchmark_test PRIVATE isoline_component_benchmarks core::platform
+                          isoline::component_text isoline::text Catch2::Catch2WithMain)
     # The guests are read from the source tree.
     target_compile_definitions(isoline_component_benchmark_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     isoline_apply_target_policy(isoline_component_benchmark_test TEST)

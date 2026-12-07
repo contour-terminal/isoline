@@ -11,7 +11,7 @@ isoline_apply_target_policy(isoline_object_fuzz TEST)
 # The seeds this target writes itself, which make-object-corpus.py writes (out/corpus/object/ by default; never
 # committed) beside the spec runner's objects; `isoline-object-seeds stats` reports how far a corpus gets.
 add_executable(isoline-object-seeds WriteObjectSeeds.cpp)
-target_link_libraries(isoline-object-seeds PRIVATE isoline_object_fuzz)
+target_link_libraries(isoline-object-seeds PRIVATE isoline_object_fuzz core::platform)
 isoline_apply_target_policy(isoline-object-seeds TEST)
 
 target_sources(isoline_fuzz_test PRIVATE ObjectFuzzTargets_test.cpp)
@@ -52,6 +52,7 @@ if(ISOLINE_FUZZING)
     set_tests_properties(object-fuzzer-smoke PROPERTIES FIXTURES_REQUIRED object-fuzzer-inputs LABELS fuzz TIMEOUT 300)
 else()
     add_executable(isoline_object_fuzzer ObjectFuzzer.cpp ComponentFuzzReplayMain.cpp)
+    target_link_libraries(isoline_object_fuzzer PRIVATE core::platform)
     # The replay runs over the committed findings (empty until one lands) and over the seed writer's own
     # objects, so that every host and preset drives modes 0, 1 (where compiled code runs) and 2 over real
     # inputs, and the test cannot pass by replaying nothing: "0 inputs replayed" fails it.

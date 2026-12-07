@@ -788,7 +788,7 @@ if(ISOLINE_TESTING)
     # isoline::cache as well: ObjectLimits_test ties the cache's module limit to the engine's, which only a binary
     # that links both can.
     target_link_libraries(isoline_test PRIVATE isoline::core isoline::text isoline::cache isoline_cache_testing
-                                               isoline_small_stack_thread Catch2::Catch2WithMain)
+                                               isoline_small_stack_thread core::platform Catch2::Catch2WithMain)
     target_compile_definitions(isoline_test PRIVATE ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES}
                                                    ISOLINE_TEST_REQUESTS_SHADOW_STACKS=${isolineTestRequestsShadowStacks}
                                                    "ISOLINE_HOST_LAYOUT_ROW_FILE=\"${isolineHostLayoutRow}\"")

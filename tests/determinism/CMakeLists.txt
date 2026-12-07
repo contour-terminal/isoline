@@ -5,7 +5,7 @@
 # is also equal across two, whose heaps and address-space layouts differ. It compiles for x86-64 on every host:
 # a cross build runs it under its emulator.
 add_executable(isoline_determinism DeterminismMain.cpp)
-target_link_libraries(isoline_determinism PRIVATE isoline::core isoline::text)
+target_link_libraries(isoline_determinism PRIVATE isoline::core isoline::text core::platform)
 isoline_apply_target_policy(isoline_determinism TEST)
 set(isolineDeterminismModules
     "${CMAKE_CURRENT_SOURCE_DIR}/calls.wat"
@@ -24,7 +24,7 @@ set_tests_properties(determinism-names-its-refusal PROPERTIES
 # Cross-host determinism of x86-64's code (CrossHostX64_test.cpp): every host that builds the compiler compiles
 # the spec binaries for x86-64 to the goldens x64-<row>.sha256 generated on x86-64 Linux.
 add_executable(isoline_crosshost_x64_test CrossHostX64_test.cpp)
-target_link_libraries(isoline_crosshost_x64_test PRIVATE isoline::core Catch2::Catch2WithMain)
+target_link_libraries(isoline_crosshost_x64_test PRIVATE isoline::core core::platform Catch2::Catch2WithMain)
 target_compile_definitions(isoline_crosshost_x64_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 isoline_apply_target_policy(isoline_crosshost_x64_test TEST)
 add_test(NAME isoline_crosshost_x64_test COMMAND isoline_crosshost_x64_test)
@@ -37,7 +37,7 @@ add_executable(isoline_crosshost_test
                FloatContraction_test.cpp
                FloatContractionPolicy.cpp
                FloatContractionContracted.cpp)
-target_link_libraries(isoline_crosshost_test PRIVATE isoline::core Catch2::Catch2WithMain)
+target_link_libraries(isoline_crosshost_test PRIVATE isoline::core core::platform Catch2::Catch2WithMain)
 target_compile_definitions(isoline_crosshost_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 isoline_apply_target_policy(isoline_crosshost_test TEST)
 # One entry per golden, side by side, and one for the other cases, which checks that this list names every

@@ -22,9 +22,11 @@ foreach(row IN LISTS isolineFuzzTools)
     target_link_libraries(${tool} PRIVATE isoline_fuzz)
     isoline_apply_target_policy(${tool} TEST)
 endforeach()
+# The module writer reads its input whole through core::platform's file system.
+target_link_libraries(isoline-fuzz-module PRIVATE core::platform)
 
 add_executable(isoline_fuzz_test FuzzTargets_test.cpp FuzzTools_test.cpp ModuleGenerator_test.cpp OracleReplay_test.cpp)
-target_link_libraries(isoline_fuzz_test PRIVATE isoline_fuzz Catch2::Catch2WithMain)
+target_link_libraries(isoline_fuzz_test PRIVATE isoline_fuzz core::platform Catch2::Catch2WithMain)
 # FuzzRegressions reads the committed inputs from the source tree.
 target_compile_definitions(isoline_fuzz_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 isoline_apply_target_policy(isoline_fuzz_test TEST)
@@ -139,6 +141,7 @@ foreach(row IN LISTS isolineFuzzTargets)
         target_link_options(${target} PRIVATE -fsanitize=fuzzer)
     else()
         add_executable(${target} ${source} FuzzReplayMain.cpp)
+        target_link_libraries(${target} PRIVATE core::platform)
         add_test(NAME ${target}.replay COMMAND ${target} "${CMAKE_CURRENT_SOURCE_DIR}/regressions/${inputs}")
         # A target that cannot run on this host exits FuzzerEntry.hpp's ExitSkipped at initialization.
         set_tests_properties(${target}.replay PROPERTIES LABELS "${labels}" TIMEOUT ${isolineFuzzTestTimeout}
@@ -209,7 +212,7 @@ else()
     set(isolineFuzzLibFuzzer 0)
 endif()
 add_executable(isoline_fuzz_tools_test FuzzToolProcess_test.cpp ${isolineStopProbeSource})
-target_link_libraries(isoline_fuzz_tools_test PRIVATE isoline_fuzz Catch2::Catch2WithMain)
+target_link_libraries(isoline_fuzz_tools_test PRIVATE isoline_fuzz core::platform Catch2::Catch2WithMain)
 target_compile_definitions(isoline_fuzz_tools_test PRIVATE
     ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
     ISOLINE_FUZZ_TOOL_DIRECTORY="$<TARGET_FILE_DIR:isoline-fuzz-seeds>"

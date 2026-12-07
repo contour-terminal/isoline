@@ -20,7 +20,7 @@ isoline_apply_target_policy(isoline_spectest)
 # The runner runs a Deterministic compiled script on a thread of the stack its grant needs
 # (runtime/testing/SmallStackThread.hpp), which it reaches through the harness's isoline_small_stack_thread.
 add_executable(isoline_spec_runner SpecRunner.cpp)
-target_link_libraries(isoline_spec_runner PRIVATE isoline_spectest)
+target_link_libraries(isoline_spec_runner PRIVATE isoline_spectest core::platform)
 # TEST: it is run by ctest alone, so a failing spec file must end it rather than open a dialog.
 isoline_apply_target_policy(isoline_spec_runner TEST)
 
@@ -28,7 +28,7 @@ target_link_libraries(isoline_spec_runner PRIVATE isoline_cache_testing)
 
 # Verifies the objects `isoline_spec_runner --write-objects` wrote (VerifyObjects.cpp).
 add_executable(isoline_verify_objects VerifyObjects.cpp)
-target_link_libraries(isoline_verify_objects PRIVATE isoline_cache_testing)
+target_link_libraries(isoline_verify_objects PRIVATE isoline_cache_testing core::platform)
 isoline_apply_target_policy(isoline_verify_objects TEST)
 
 add_executable(isoline_spectest_test
@@ -42,7 +42,7 @@ add_executable(isoline_spectest_test
                SpecEngine_test.cpp
                SpecFeatures_test.cpp
                WastReader_test.cpp)
-target_link_libraries(isoline_spectest_test PRIVATE isoline_spectest Catch2::Catch2WithMain)
+target_link_libraries(isoline_spectest_test PRIVATE isoline_spectest core::platform Catch2::Catch2WithMain)
 # WastReader.ordinalsMatchWasmTools reads its fixture, tests/spec/ordinals, from the source tree.
 target_compile_definitions(isoline_spectest_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 isoline_apply_target_policy(isoline_spectest_test TEST)

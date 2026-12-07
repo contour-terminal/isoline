@@ -4,7 +4,7 @@
 # isoline CLI's `compile --dump` takes them over (docs/inspecting-generated-code.md). It compiles for this host's
 # target, so its tests run where the host runs compiled code.
 add_executable(isoline_inspect InspectMain.cpp)
-target_link_libraries(isoline_inspect PRIVATE isoline::core isoline::text)
+target_link_libraries(isoline_inspect PRIVATE isoline::core isoline::text core::platform)
 isoline_apply_target_policy(isoline_inspect TEST)
 
 get_property(isolineHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)

@@ -21,7 +21,7 @@ if(ISOLINE_BENCHMARKS)
     enable_language(C)
 
     add_executable(isoline-benchmark BenchmarkRunner.cpp)
-    target_link_libraries(isoline-benchmark PRIVATE isoline_benchmarks)
+    target_link_libraries(isoline-benchmark PRIVATE isoline_benchmarks core::platform)
     isoline_apply_target_policy(isoline-benchmark)
 
     add_executable(isoline-benchmark-simd-lanes SimdLanes.cpp)
@@ -45,7 +45,7 @@ if(ISOLINE_TESTING)
     # out/corpus/compile-time/smith-16mib.wasm (scripts/make-compile-time-module.py), the one compile time is
     # measured on, and is left out of the smoke run.
     add_executable(isoline_cache_benchmark CacheBenchmark.cpp)
-    target_link_libraries(isoline_cache_benchmark PRIVATE isoline_benchmarks isoline::cache isoline::cli)
+    target_link_libraries(isoline_cache_benchmark PRIVATE isoline_benchmarks isoline::cache isoline::cli core::platform)
     isoline_apply_target_policy(isoline_cache_benchmark)
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
         add_test(NAME isoline_cache_benchmark_smoke
@@ -56,10 +56,10 @@ if(ISOLINE_TESTING)
     # Isoline's column of the threads benchmarks (benchmark.py threads): the threads lanes' harness on real
     # threads, behind wasmtime-threads-runner's protocol. Built with the tests, whose harness it is.
     add_executable(isoline-threads-runner IsolineThreadsRunner.cpp)
-    target_link_libraries(isoline-threads-runner PRIVATE isoline_differential)
+    target_link_libraries(isoline-threads-runner PRIVATE isoline_differential core::platform)
     isoline_apply_target_policy(isoline-threads-runner)
     add_executable(isoline_benchmark_test BenchmarkGuests_test.cpp)
-    target_link_libraries(isoline_benchmark_test PRIVATE isoline_benchmarks Catch2::Catch2WithMain)
+    target_link_libraries(isoline_benchmark_test PRIVATE isoline_benchmarks core::platform Catch2::Catch2WithMain)
     # The committed guests and their lock, read from the source tree.
     # testing/EngineRows.hpp's guard-page row follows the build's rule (cmake/IsolineOptions.cmake).
     target_compile_definitions(isoline_benchmark_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
