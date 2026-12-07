@@ -36,10 +36,13 @@ one proves the row where the address it is given is tainted, and is an unmasked 
 A shared row's handler loads its memory's base itself, so its trace is guarded (traceAccesses()): an access
 passes only where every register of its address is the mask's or provably the interpreter's own (the code's, the
 frame's and the context's pointers, what is loaded through or computed from them alone, the stack's), and the
-mask's value stays the mask's only where what it is combined with is so too. Whatever the trace does not
-understand is not known, and a store of what is no pointer to memory the stack is not makes every later load of
-the path unknown. Its one assumption: memory reachable from the context, which the handler did not write itself,
-holds no guest runtime value that an access uses as its address.
+mask's value stays the mask's only where what it is combined with is so too, a select's every source included;
+only a mask keeps it whatever the other operand is (an and: a subset of the mask's bits, or a bic that clears
+from the mask's value what the other is). Whatever the trace does not understand is not known, and a store of what
+is no pointer to memory the stack is not makes every later load of the path unknown. Its one assumption: memory
+reachable from the context, which the handler did not write itself, holds no guest runtime value that an access
+uses as its address. The functions it calls count as the handler: what they store does not poison the caller's
+path (placeVerdict() carries no store back), so it is inside the assumption.
 
 A handler or trace that calls the access out of line (the lane accesses, the switch's cold operations) proves it
 in the callee: the isoline functions it calls directly, in any of the objects, are traced the same way, from
@@ -274,8 +277,11 @@ class X86:
     # operands name its data): what pointerWrites() takes them for.
     STACK_POINTER = "rsp"
     STATIC_POINTER = "rip"
-    # What keeps the mask's value the mask's whatever it is combined with: a select, and a mask (traceAccesses()).
-    MASKS = re.compile(r"^(and[bwlq]?|cmov[a-z]+)$")
+    # What keeps the mask's value the mask's whatever it is combined with: an and, whose value is a subset of the
+    # mask's bits (traceAccesses()). A select is no mask: every source it may choose must be the mask's or safe.
+    MASKS = re.compile(r"^and[bwlq]?$")
+    # What clears the bits of its second source from its first (AArch64.CLEARS): none.
+    CLEARS = None
     # The registers an instruction stores without naming them: cmpxchg8b's and cmpxchg16b's new value.
     IMPLICIT_STORES = ((r"^cmpxchg(8b|16b)$", ("rbx", "rcx")),)
 
@@ -418,6 +424,15 @@ class X86:
         return (re.match(r"^sar[qlw]?$", mnemonic) is not None and len(operands) == 2 and operands[0] == "$0x3f")
 
     @classmethod
+    def spread(cls, instruction):
+        """(destination, source) where @p instruction spreads the sign of a register's value (sar by 63, in place:
+        the source's value is gone with it), or None."""
+        if cls.seeds(instruction) and instruction.mnemonic.startswith("sar"):
+            register = cls.register(instruction.operands[1])
+            return (register, register) if register is not None else None
+        return None
+
+    @classmethod
     def accesses(cls, instruction):
         """The address registers of every memory operand @p instruction accesses (lea and nop access none)."""
         if instruction.mnemonic.startswith(("lea", "nop", "prefetch")) or cls.isCall(instruction):
@@ -453,7 +468,10 @@ class AArch64:
     STACK_POINTER = "sp"
     STATIC_POINTER = None
     IMPLICIT_WRITES = ()
-    MASKS = re.compile(r"^(ands?|bics?|csel|csinv|csneg|csinc)$")
+    MASKS = re.compile(r"^ands?$")
+    # What clears the bits of its second source from its first (bic d, a, b: a & ~b): the mask's value stays the
+    # mask's where a is the mask's and b is not, and it is a sign select where b is a's sign spread (spread()).
+    CLEARS = re.compile(r"^bics?$")
     # The atomic accesses, which store a register as well as load one.
     ATOMICS = re.compile(r"^(swp|cas|ld(add|clr|eor|set|smax|smin|umax|umin))")
 
@@ -593,6 +611,16 @@ class AArch64:
             return operands[-1] in cls.SIGN_CONDITIONS
         # The sign spread on its own (asr #63), or folded into its use as a shifted operand (bic x2, x9, x10, asr #63).
         return (mnemonic == "asr" and len(operands) == 3 and operands[2] == "#63") or "asr #63" in operands[2:]
+
+    @classmethod
+    def spread(cls, instruction):
+        """(destination, source) where @p instruction spreads the sign of a register's value (asr by 63), or None."""
+        operands = instruction.operands
+        if instruction.mnemonic == "asr" and len(operands) == 3 and operands[2] == "#63":
+            destination = cls.register(operands[0])
+            source = cls.register(operands[1])
+            return (destination, source) if destination is not None and source is not None else None
+        return None
 
     @classmethod
     def accesses(cls, instruction):
@@ -777,9 +805,11 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, tainted=frozenset()
     A @p tracked trace, a handler's, knows the pointers its arguments hold (pointerWrites()): every register of an
     access the mask's value forms must be the mask's or safe (a pointer, the base, the stack's or the binary's own:
     isa.STACK_POINTER, isa.STATIC_POINTER), and the mask's value stays the mask's only where what it is combined
-    with is safe too, or it is selected or masked further (isa.MASKS). A @p guarded trace, a shared row's, whose
-    memory's base the handler loads itself, holds every other access to the same: one with any register neither the
-    mask's nor safe is unmasked, one formed in a way the trace does not understand included. The budget is
+    with is safe too: a select's every source (cmov, csel) included. Only a mask keeps it whatever the other operand
+    is: an and (isa.MASKS), or a bic that clears what is not the mask's from what is (isa.CLEARS). A @p guarded
+    trace, a shared row's, whose memory's base the handler loads itself, holds every other access to the same: one
+    with any register neither the mask's nor safe is unmasked, one formed in a way the trace does not understand
+    included. The budget is
     TRACE_BUDGET where @p budget is None, read at the call."""
     budget = TRACE_BUDGET if budget is None else budget
     places = {origin: instructions}
@@ -799,7 +829,9 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, tainted=frozenset()
     tracked = tracked or guarded
     pointers = frozenset(isa.ARGUMENTS[index] for index in HANDLER_POINTER_ARGUMENTS if tracked)
     frames = frozenset({isa.ARGUMENTS[HANDLER_FRAME_ARGUMENT]} if tracked else ())
-    pending = [(origin, start, frozenset(tainted), frozenset(base), pointers, frames, False)]
+    # Where @p tracked, the sign spreads whose source still holds the value spread: (spread, source) pairs, each
+    # dropped where either register is written again, so a link names values, not registers (spread()).
+    pending = [(origin, start, frozenset(tainted), frozenset(base), pointers, frames, False, frozenset())]
     seen = set()
     verdict = Verdict()
     while pending:
@@ -807,7 +839,7 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, tainted=frozenset()
             verdict.complete = False
             break
         state = pending.pop()
-        where, address, tainted, based, pointers, frames, poisoned = state
+        where, address, tainted, based, pointers, frames, poisoned, spreads = state
         code = places[where]
         if state in seen or address not in code:
             continue
@@ -878,16 +910,24 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, tainted=frozenset()
                 based = based - isa.CLOBBERED
                 pointers = pointers - isa.CLOBBERED
                 frames = frames - isa.CLOBBERED
+                spreads = frozenset(pair for pair in spreads if not isa.CLOBBERED.intersection(pair))
         elif callee:
             verdict.merge(asVerdict(calleeCheck(callee, frozenset(), frozenset())))
+        clears = isa.CLEARS is not None and isa.CLEARS.match(instruction.mnemonic) and len(instruction.operands) == 3
         if destinations:
-            if seeds:
+            if seeds or (clears and (isa.register(instruction.operands[2]), isa.register(instruction.operands[1]))
+                         in spreads):
+                # A sign select, or its unfolded form: a value with its own sign spread cleared (rangeMask()).
                 fed = True
             elif zeroes:
                 fed = False
             else:
                 fed = bool(tainted.intersection(reads)) or (not overwrites and bool(tainted.intersection(destinations)))
-                if fed and tracked and not isa.MASKS.match(instruction.mnemonic):
+                if fed and tracked and clears:
+                    # a & ~b is a subset of a's bits: the mask's where a is, and b, cleared from it, is not.
+                    fed = (isa.register(instruction.operands[1]) in tainted
+                           and isa.register(instruction.operands[2]) not in tainted)
+                elif fed and tracked and not isa.MASKS.match(instruction.mnemonic):
                     # Combined with what is not safe, the mask's value is no longer the mask's.
                     sources = [*reads, *([] if overwrites else destinations)]
                     fed = all(register in tainted or safe(register) for register in sources) and all(
@@ -901,15 +941,18 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, tainted=frozenset()
             poisoned = poisoned or poisons(instruction, isa, pointers, frames)
             pointers = pointers.difference(written).union(r for r, kind in written.items() if kind is not None)
             frames = frames.difference(written).union(r for r, kind in written.items() if kind == "frame")
+            spreads = frozenset(pair for pair in spreads if not set(destinations).intersection(pair))
+            if (spread := isa.spread(instruction)) is not None and spread[0] != spread[1]:
+                spreads = spreads.union({spread})
         if flow[0] == "stop":
             continue
         if target is not None:
-            pending.append((target.origin, target.address, tainted, based, pointers, frames, poisoned))
+            pending.append((target.origin, target.address, tainted, based, pointers, frames, poisoned, spreads))
         if flow[0] == "jump":
             continue
         after = following(where, address)
         if after is not None:
-            pending.append((where, after, tainted, based, pointers, frames, poisoned))
+            pending.append((where, after, tainted, based, pointers, frames, poisoned, spreads))
     return verdict
 
 

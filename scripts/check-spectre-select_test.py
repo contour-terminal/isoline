@@ -162,6 +162,44 @@ class SpectreSelectTest(unittest.TestCase):
                          ["SharedXchg32: an access through the memory's base no sign select masks, at "
                           "30: ldr w14, [x13, x10]"])
 
+    def test_a_select_of_the_guests_address_is_unmasked(self):
+        # cmovne may choose the guest's raw address (r10) over the mask's value (r11): the choice is not the mask's.
+        self.assertEqual(findings("  2e:\tmov    %r11,%rbx\n  31:\ttest   %ecx,%ecx\n  33:\tcmovne %r10,%rbx\n"
+                                  "  37:\tmov    (%r8,%rbx,1),%ecx\n  3b:\tjmp    *%rax\n"),
+                         unmasked("37: mov (%r8,%rbx,1), %ecx"))
+        # csel, its AArch64 twin, likewise: x10 is the guest's address, x11 the mask's value, x15 the base.
+        self.assertEqual(findings("  2c:\tldr\tx15, [x8, #16]\n  30:\tcmp\tw3, #0\n  34:\tcsel\tx13, x10, x11, ne\n"
+                                  "  38:\tldr\tw14, [x15, x13]\n  3c:\tret\n", check.AArch64, AARCH64_LOADED),
+                         unmasked("38: ldr w14, [x15, x13]"))
+
+    def test_a_bic_of_the_guests_address_is_unmasked(self):
+        # x10 & ~x11 clears the mask's bits from the guest's address: what is left is the guest's.
+        self.assertEqual(findings("  2c:\tldr\tx15, [x8, #16]\n  30:\tbic\tx13, x10, x11\n"
+                                  "  34:\tldr\tw14, [x15, x13]\n  38:\tret\n", check.AArch64, AARCH64_LOADED),
+                         unmasked("34: ldr w14, [x15, x13]"))
+
+    def test_an_unfolded_aarch64_mask_is_a_sign_select(self):
+        # asr x11, x10, #63; bic x11, x10, x11 is rangeMask() unfolded: x10 with its own sign spread cleared.
+        self.assertEqual(findings("  2c:\tret\n", check.AArch64, AARCH64_LOADED), [])
+
+    def test_a_bic_of_another_registers_sign_spread_is_no_mask(self):
+        # The sign spread is x12's, not the guest's address's (x10): clearing it from x10 masks nothing.
+        handler = ("  10:\tldr\tx8, [x2, #8]\n  14:\tldr\tx9, [x8, #16]\n  18:\tldr\tx10, [x1]\n"
+                   "  1c:\tldr\tx12, [x1, #8]\n  20:\tasr\tx11, x12, #63\n  24:\tbic\tx11, x10, x11\n"
+                   "  28:\tadd\tx9, x9, x11\n  2c:\tldr\tw13, [x9]\n  30:\tret\n")
+        self.assertEqual(findings("", check.AArch64, handler),
+                         ["SharedXchg32: no sign select feeds an access: the Spectre mask was folded or lost",
+                          *unmasked("2c: ldr w13, [x9]")])
+
+    def test_a_bic_of_a_redefined_sources_sign_spread_is_no_mask(self):
+        # x10 is loaded again between the spread and the bic: the spread is of a value x10 no longer holds.
+        handler = ("  10:\tldr\tx8, [x2, #8]\n  14:\tldr\tx9, [x8, #16]\n  18:\tldr\tx10, [x1]\n"
+                   "  1c:\tasr\tx11, x10, #63\n  20:\tldr\tx10, [x1, #8]\n  24:\tbic\tx11, x10, x11\n"
+                   "  28:\tadd\tx9, x9, x11\n  2c:\tldr\tw13, [x9]\n  30:\tret\n")
+        self.assertEqual(findings("", check.AArch64, handler),
+                         ["SharedXchg32: no sign select feeds an access: the Spectre mask was folded or lost",
+                          *unmasked("2c: ldr w13, [x9]")])
+
     def test_a_shared_rows_trace_cut_by_its_budget_is_refused(self):
         sections = {check.handlerSection(1): LOADED_MASKED + "  2e:\tjmp    *%rax\n"}
         with unittest.mock.patch.object(check, "TRACE_BUDGET", 4):
