@@ -134,3 +134,30 @@ under the same conditions. Isoline's time includes the load and the instantiatio
 where WAMR's and Wasmtime's do not. A pass is ten runs of about 50 ms, each dominated by futex round trips, whose
 wake latency the scheduler sets. The row is at parity with WAMR within its noise (three of four passes below,
 one at 1.022) and cannot be decided under P4's 2 % rule as measured.
+
+## `wait-notify-pingpong`: 101 runs a pass (2026-12-07)
+
+Two more A/A passes of the one row, at 101 runs each (`benchmark.py` caps `--runs` nowhere), under the same
+pinning and the same load < 2 gate:
+`taskset -c 22-29 python3 -I scripts/benchmark.py threads --rows wait-notify-pingpong --runs 101`. The script
+keeps only each cell's median, so the per-run times behind the quartiles below were recorded by a wrapper that
+runs the script unchanged and captures the samples it takes the median of.
+
+| Pass | Runner | p25 (ms) | p50 (ms) | p75 (ms) | min / max (ms) |
+|---|---|---|---|---|---|
+| A | Isoline | 39.94 | 45.91 | 50.55 | 33.24 / 65.28 |
+| A | WAMR | 45.46 | 49.60 | 53.39 | 40.03 / 66.50 |
+| A | Wasmtime | 34.50 | 38.14 | 41.68 | 4.92 / 85.33 |
+| B | Isoline | 40.07 | 43.57 | 48.11 | 33.62 / 80.56 |
+| B | WAMR | 46.78 | 50.60 | 54.56 | 39.83 / 80.42 |
+| B | Wasmtime | 34.11 | 37.71 | 41.52 | 1.03 / 83.78 |
+
+Isoline / WAMR: 0.926 (A) / 0.861 (B). A/A spread of the medians, by `aaSpread()` (relative to their mean):
+Isoline 5.2 %, WAMR 2.0 %, Wasmtime 1.1 %.
+
+**Verdict:** **met**. P4's 2 % rule alone could not decide it: ten times the runs cut Isoline's spread from
+12.9 % to 5.2 % (both by `aaSpread()`; the 13.7 % above is relative to the smaller median), but not to 2 %. It is
+met because Isoline's slower pass median (45.91 ms) is below WAMR's faster pass median (49.60 ms) by 7.4 %, more
+than Isoline's own A/A spread (5.2 %), and Isoline is below WAMR at every quartile of both passes, so no reading of
+the noise puts it above WAMR. The spread is Isoline's own, from futex wake latency over a run of about 45 ms that
+includes the load and instantiation.

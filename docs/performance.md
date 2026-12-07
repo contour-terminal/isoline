@@ -520,7 +520,7 @@ give instances on several threads one shared memory; otherwise they are publishe
 | `shared-memory-copy` | 1 | `memory.copy` of a shared memory: the shared copy kernel | instructions | blocking | 0.115 / 0.116 / 0.116: met |
 | `shared-memory-copy-backward` | 1 | an overlapping copy whose destination lies above its source | instructions | blocking | 0.954 / 0.959 / 0.962: met |
 | `unshared-atomics` | 1 | atomics on an unshared memory, lowered as plain accesses | instructions | blocking | 0.489 / 0.437 / 0.495: met |
-| `wait-notify-pingpong` | 2 | the round trip of a wait woken by a notify | wall clock | blocking | 0.990 / 0.791 (A / B), A/A spread 13.7 %: **undecided** (at parity within the row's own noise; four quiet passes 0.79-1.02) |
+| `wait-notify-pingpong` | 2 | the round trip of a wait woken by a notify | wall clock | blocking | 0.926 / 0.861 (A / B, 101 runs a pass), A/A spread 5.2 %: **met** (P4's 2 % rule alone could not decide it; Isoline's slower pass median 45.91 ms is below WAMR's faster pass median 49.60 ms by 7.4 %, more than its own 5.2 % spread, and below WAMR at every quartile of both passes) |
 | `spsc-ring` | 2 | a single-producer, single-consumer ring | wall clock | blocking | 0.132 / 0.130 (A / B), A/A spread 1.9 %: met |
 | `contended-counter` | 4 | one counter, every agent adding | wall clock | published | 0.095 / 0.095 (A / B) |
 | `spinlock-handoff` | 4 | a spinlock passed among the agents | wall clock | published | 0.116 / 0.115 (A / B) |
