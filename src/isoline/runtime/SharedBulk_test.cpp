@@ -314,10 +314,10 @@ TEST_CASE("SharedBulk.vectorAccessSplitsByAlignment", "[atomics]")
     }
     // Each lane width at an address aligned to it, and at one that is not.
     auto const lane = [&]<AtomicWidth T>(std::type_identity<T>) {
-        for (auto const offset: { sizeof(T), sizeof(T) + 1 })
+        // A byte is aligned at every address, so its lane takes the aligned offset only.
+        auto const offsetCount = std::min(sizeof(T), std::size_t { 2 });
+        for (auto const offset: std::views::iota(sizeof(T), sizeof(T) + offsetCount))
         {
-            if (sizeof(T) == 1 && offset == 2)
-                continue;
             INFO(std::format("lane of {} bytes at offset {}", sizeof(T), offset));
             auto buffer = Buffer {};
             auto counts = StepCounts {};
