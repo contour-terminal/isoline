@@ -556,6 +556,12 @@ TEST_CASE("Differential.threadsRunnerProtocol", "[threading]")
     CHECK(parsed->observation.agents[1].trap == isoline::runtime::TrapCode::UnalignedAtomic);
     CHECK(parsed->observation.memoryPages == 2);
     CHECK(parsed->observation.memoryDigest == 99);
+    // A Windows runner's text-mode output ends each line in "\r\n".
+    auto const crlf = parseThreadsRunnerOutput("agent 0 ok 1 2 3 4 5\r\nmemory 2 99\r\ntime 1234\r\n", 1);
+    REQUIRE(crlf.has_value());
+    CHECK(crlf->observation.agents[0].results[4] == 5);
+    CHECK(crlf->observation.memoryDigest == 99);
+    CHECK(crlf->wallClock == std::chrono::nanoseconds { 1234 });
     for (auto const output: { "agent 0 ok 1 2 3 4\nmemory 1 1\n",
                               "agent 1 ok 1 2 3 4 5\nmemory 1 1\n",
                               "agent 0 trap no such trap\nmemory 1 1\n",

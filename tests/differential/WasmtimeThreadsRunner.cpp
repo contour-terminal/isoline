@@ -85,7 +85,10 @@ std::expected<ThreadsRunnerAnswer, std::string> parseThreadsRunnerOutput(std::st
     auto seenMemory = false;
     for (auto const lineRange: std::views::split(output, '\n'))
     {
-        auto const line = std::string_view { lineRange.begin(), lineRange.end() };
+        auto line = std::string_view { lineRange.begin(), lineRange.end() };
+        // A runner on Windows writes its standard output in text mode, each line ending in "\r\n".
+        if (line.ends_with('\r'))
+            line.remove_suffix(1);
         if (line.empty())
             continue;
         auto const words = wordsOf(line, 4);
