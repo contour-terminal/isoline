@@ -164,6 +164,28 @@ def parametersOf(functionType):
     return [parameter.strip() for parameter in parameters or [] if parameter.strip() not in ("", "void", "...")]
 
 
+def qualifiersOf(functionType):
+    """The cv- and ref-qualifiers of @p functionType, spelled as Clang spells a function: the words between
+    its parameter list's closing parenthesis and its exception specification or trailing return type, both of
+    which may hold parentheses of their own (libc++'s std::less<void>::operator() ends in
+    `const noexcept(noexcept(...)) -> decltype(...)`)."""
+    depth = 0
+    opened = False
+    for index, character in enumerate(functionType):
+        if not opened:
+            depth += character in "<[" or -(character in ">]")
+            if character == "(" and depth == 0:
+                opened = True
+            continue
+        if character in "<[(":
+            depth += 1
+        elif character in ">])":
+            if character == ")" and depth == 0:
+                return re.split(r"\bnoexcept\b|->|\bthrow\b", functionType[index + 1:])[0]
+            depth -= 1
+    return ""
+
+
 def writesThrough(parameter):
     """Whether a parameter of type @p parameter is a reference or pointer to non-const."""
     depth = 0
@@ -202,8 +224,8 @@ def writeOf(node):
         # A non-static member is called as a CXXMemberCallExpr, or here as an operator; a static one
         # through a plain call reads its parameters as a free function does.
         if kind == "CXXOperatorCallExpr" and declaration.get("kind") == "CXXMethodDecl":
-            qualifiers = functionType[functionType.rfind(")") + 1:]
-            return None if re.search(r"\bconst\b", qualifiers) else f"calls the non-const member {name}()"
+            return None if re.search(r"\bconst\b", qualifiersOf(functionType)) \
+                else f"calls the non-const member {name}()"
         for parameter in parametersOf(functionType):
             if writesThrough(parameter):
                 return f"calls {name}(), which takes {parameter}"
