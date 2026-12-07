@@ -21,7 +21,6 @@
 #include <cstdio>
 #include <format>
 #include <fstream>
-#include <iterator>
 #include <optional>
 #include <print>
 #include <ranges>
@@ -72,13 +71,17 @@ enum class ThreadsRunnerExit : uint8_t
 
 [[nodiscard]] std::optional<std::vector<std::byte>> readFile(char const* path)
 {
-    auto file = std::ifstream { path, std::ios::binary };
+    // Sized from the stream, then read in one go, as BenchmarkRunner reads: GCC 14 reports a potential null
+    // dereference of the stream buffer inside an istreambuf_iterator slurp.
+    auto file = std::ifstream { path, std::ios::binary | std::ios::ate };
     if (!file)
         return std::nullopt;
-    auto const text =
-        std::string { std::istreambuf_iterator<char> { file }, std::istreambuf_iterator<char> {} };
-    auto bytes = std::vector<std::byte>(text.size());
-    std::ranges::transform(text, bytes.begin(), [](char c) { return static_cast<std::byte>(c); });
+    auto const size = static_cast<std::streamoff>(file.tellg());
+    if (size < 0)
+        return std::nullopt;
+    auto bytes = std::vector<std::byte>(static_cast<std::size_t>(size));
+    if (!file.seekg(0).read(reinterpret_cast<char*>(bytes.data()), size))
+        return std::nullopt;
     return bytes;
 }
 
