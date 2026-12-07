@@ -432,6 +432,12 @@ if(isolineSharedCopyKernel)
         endif()
         target_sources(isoline_core PRIVATE $<TARGET_OBJECTS:isoline_shared_copy_kernel>)
     else()
+        # The kernel is chosen by the C++ compiler's target, so the assembler assembles for that target: a
+        # cross toolchain that names CMAKE_CXX_COMPILER_TARGET only (cmake/toolchains/aarch64-linux-gnu-clang.cmake)
+        # would otherwise hand the host's assembler an aarch64 source.
+        if(CMAKE_CXX_COMPILER_TARGET AND NOT CMAKE_ASM_COMPILER_TARGET)
+            set(CMAKE_ASM_COMPILER_TARGET "${CMAKE_CXX_COMPILER_TARGET}")
+        endif()
         enable_language(ASM)
         target_sources(isoline_core PRIVATE ${isolineSharedCopyKernel})
     endif()
