@@ -112,12 +112,13 @@ TABLE_RELOCATION = re.compile(r"^([0-9a-f]+)\s+(R_X86_64_64|R_X86_64_PC32)\s+(\S
 
 def operationRows(operationsText, inlineAtomicsText=""):
     """[(name, form, family)] of every row of Operations.def, in OperationId order: its own rows, and those it
-    generates from InlineAtomics.def (@p inlineAtomicsText) where it includes it, by the macros it defines there:
-    ISOLINE_INTERPRETER_INLINE_ATOMIC names the sharing, ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS the widths."""
+    generates from InlineAtomics.def (@p inlineAtomicsText) where it includes it, by the macros it defines before:
+    ISOLINE_INTERPRETER_INLINE_ATOMIC names the sharings of each row, in order, ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS
+    the widths of each."""
     inlineAtomics = INLINE_ATOMIC.findall(inlineAtomicsText)
     rows = []
     widths = []
-    sharing = None
+    sharings = []
     lines = iter(operationsText.splitlines())
     for line in lines:
         if line.startswith("ISOLINE_INTERPRETER_OPERATION("):
@@ -130,9 +131,12 @@ def operationRows(operationsText, inlineAtomicsText=""):
                 body += next(lines)
             widths = INLINE_ATOMIC_WIDTH.findall(body)
         elif line.startswith("#define ISOLINE_INTERPRETER_INLINE_ATOMIC("):
-            sharing = INLINE_ATOMIC_SHARING.search(line + next(lines, "")).group(1)
+            body = line
+            while body.endswith("\\"):
+                body += next(lines)
+            sharings = INLINE_ATOMIC_SHARING.findall(body)
         elif line == f"#include <{INLINE_ATOMICS_INCLUDE}>":
-            rows += [(f"{sharing}{stem}{width}", form, family) for _, stem in inlineAtomics
+            rows += [(f"{sharing}{stem}{width}", form, family) for _, stem in inlineAtomics for sharing in sharings
                      for width, form, family in widths]
     return rows
 

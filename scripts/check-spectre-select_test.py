@@ -50,14 +50,16 @@ class SpectreSelectTest(unittest.TestCase):
             "    ISOLINE_INTERPRETER_OPERATION( \\\n"
             "        Sharing##Stem##64, Prefix Text \"64\" Suffix, Special, 1, Immediates, InlineAtomics, Unforwardable)\n"
             "#define ISOLINE_INTERPRETER_INLINE_ATOMIC(Operation, Stem, Text, Suffix) \\\n"
+            "    ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS(Atomic, \"atomic.\", 1, Stem, Text, Suffix) \\\n"
             "    ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS(Shared, \"shared.\", 2, Stem, Text, Suffix)\n"
             "#include <isoline/interpreter/InlineAtomics.def>\n"
             "ISOLINE_INTERPRETER_OPERATION(MemoryFill2, \"memory.fill2\", Bulk, 3, 1, Variable, Unforwardable)\n")
         inlineAtomics = ('ISOLINE_INTERPRETER_INLINE_ATOMIC(Load, Load, "load", "")\n'
                          'ISOLINE_INTERPRETER_INLINE_ATOMIC(Exchange, Xchg, "rmw", ".xchg")\n')
         self.assertEqual(check.checkedOperations(operations, inlineAtomics)[5:],
-                         [(7, "SharedLoad8"), (8, "SharedLoad64"), (9, "SharedXchg8"), (10, "SharedXchg64"),
-                          (11, "MemoryFill2")])
+                         [(7, "AtomicLoad8"), (8, "AtomicLoad64"), (9, "SharedLoad8"), (10, "SharedLoad64"),
+                          (11, "AtomicXchg8"), (12, "AtomicXchg64"), (13, "SharedXchg8"), (14, "SharedXchg64"),
+                          (15, "MemoryFill2")])
 
     def test_every_access_through_a_loaded_base_must_be_masked(self):
         # A shared row's base is loaded through the context (rdx), and the mask (r11) is added to it: one masked
