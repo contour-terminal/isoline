@@ -148,6 +148,35 @@ enum class GranuleOrder : uint8_t
     return destination > source ? GranuleOrder::Descending : GranuleOrder::Ascending;
 }
 
+/// The size of the granule of @p granule items at @p offset of a bulk operation over @p count items: what is
+/// left from @p offset, at most @p granule, and 0 where @p offset is not below @p count. Computed without a
+/// branch, an and-mask spread from the sign of the items left after @p offset's item or'ed with @p offset
+/// itself, so that code running past a mispredicted loop exit, at an offset beyond the (possibly masked to 0)
+/// count, works on an empty granule rather than one of @p granule items where `count - offset` wrapped. The
+/// count stays below 2^63 (what it covers is allocated), so the difference cannot wrap past the sign, and an
+/// offset of 2^63 or more, a descending order's wrapped ordinal, is never inside. Outside constant evaluation
+/// the spread mask, not the sign, passes through barrierValue() where the compiler has one: a mask it knows
+/// to be 0 or all ones it turns into a branch on the sign that hands memset the unmasked size, while one it
+/// cannot relate to anything it must and into the size. The Spectre lint (scripts/check-spectre-select.py)
+/// does not yet check the size handed to memset or memmove; a bulk call should pass it only when one bound
+/// covers both its address and its count.
+/// @param count How many items the operation covers; below 2^63.
+/// @param offset The granule's first item.
+/// @param granule The items of a full granule.
+/// @return The granule's size: min(@p granule, @p count - @p offset) where @p offset < @p count, else 0.
+[[nodiscard]] constexpr uint64_t granuleSize(uint64_t count, uint64_t offset, uint64_t granule) noexcept
+{
+    constexpr auto SignShift = std::numeric_limits<int64_t>::digits;
+    auto const left = static_cast<int64_t>(count - offset - 1) | static_cast<int64_t>(offset);
+    auto inside = ~(left >> SignShift);
+    if !consteval
+    {
+        if constexpr (HasOptimizationBarrier)
+            inside = barrierValue(inside);
+    }
+    return std::min(granule, count - offset) & static_cast<uint64_t>(inside);
+}
+
 /// forEachGranule() over more than one granule: its loop. Inlined as forEachGranule() is, so that neither
 /// the poll nor the work has its address taken: their state would otherwise stay in memory on the common,
 /// one-granule path too.
@@ -162,7 +191,9 @@ template <GranulePoll Poll, typename Work>
         auto const offset = ordinal * granule;
         if (auto const polled = poll(); !polled)
             return polled;
-        work(offset, std::min(granule, count - offset));
+        // Spectre: past a mispredicted exit the offset is beyond the count, whose granule is empty
+        // (granuleSize()).
+        work(offset, granuleSize(count, offset, granule));
     }
     return {};
 }

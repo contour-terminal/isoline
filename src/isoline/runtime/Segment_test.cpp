@@ -271,6 +271,30 @@ TEST_CASE("Segment.granuleOrder")
     CHECK(visit(8, GranuleOrder::Descending) == Granules { { 4, 4 }, { 0, 4 } });
 }
 
+TEST_CASE("Segment.granuleSize")
+{
+    using isoline::runtime::granuleSize;
+    constexpr auto Max = std::numeric_limits<uint64_t>::max();
+    constexpr auto Big = uint64_t { std::numeric_limits<int64_t>::max() };
+
+    CHECK(granuleSize(10, 0, 4) == 4);  // offset below count: a full granule
+    CHECK(granuleSize(10, 8, 4) == 2);  // the last granule, partial
+    CHECK(granuleSize(8, 4, 4) == 4);   // the last granule, full
+    CHECK(granuleSize(10, 10, 4) == 0); // offset at count
+    CHECK(granuleSize(10, 12, 4) == 0); // offset past count: count - offset wraps, the granule is empty
+    CHECK(granuleSize(0, 0, 4) == 0);   // count 0, as a Spectre mask leaves it
+    CHECK(granuleSize(0, 4, 4) == 0);
+    CHECK(granuleSize(0, Max - 3, 4) == 0); // a descending order's ordinal wrapped past 0
+
+    CHECK(granuleSize(3, 0, Max) == 3); // a granule larger than the count
+    CHECK(granuleSize(Big, 0, 4) == 4); // the largest count, below 2^63
+    CHECK(granuleSize(Big, Big - 1, 4) == 1);
+    CHECK(granuleSize(Big, Big, 4) == 0);
+
+    static_assert(granuleSize(10, 8, 4) == 2);
+    static_assert(granuleSize(0, 65'536, 65'536) == 0);
+}
+
 TEST_CASE("Segment.granuleItems")
 {
     CHECK(GranuleItems<std::byte> == BulkPollBytes);
