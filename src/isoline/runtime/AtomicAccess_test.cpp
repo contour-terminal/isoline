@@ -17,6 +17,7 @@
 #include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/runtime/AtomicAccess.hpp>
+#include <isoline/runtime/AtomicExecution.hpp>
 
 using isoline::binary::AtomicAccessTable;
 using isoline::binary::AtomicOperation;
@@ -353,4 +354,26 @@ TEST_CASE("AtomicAccess.isAlwaysLockFree", "[atomics]")
         static_assert(Cell::template IsAlwaysLockFree<uint64_t>);
     });
     STATIC_CHECK(AtomicCell::IsAlwaysLockFree<uint64_t>);
+}
+
+TEST_CASE("AtomicAccess.maskedAddressIsZeroPastTheMemory")
+{
+    // The Spectre mask of an atomic's checked address (D9): an access past the memory's length runs at 0, a
+    // speculative one included, and one within it at its own address, at either width.
+    auto bytes = std::array<std::byte, 64> {};
+    auto const memory = isoline::runtime::AtomicMemory { .base = bytes.data(),
+                                                         .length = bytes.size(),
+                                                         .sharing = isoline::binary::Sharing::Shared };
+    for (auto const width: { uint64_t { 4 }, uint64_t { 8 } })
+    {
+        CAPTURE(width);
+        CHECK(isoline::runtime::maskedAtomicAddress(0, memory, width) == 0);
+        CHECK(isoline::runtime::maskedAtomicAddress(16, memory, width) == 16);
+        CHECK(isoline::runtime::maskedAtomicAddress(bytes.size() - width, memory, width)
+              == bytes.size() - width);
+        CHECK(isoline::runtime::maskedAtomicAddress(bytes.size() - width + 1, memory, width) == 0);
+        CHECK(isoline::runtime::maskedAtomicAddress(bytes.size(), memory, width) == 0);
+        CHECK(isoline::runtime::maskedAtomicAddress(uint64_t { 1 } << 40, memory, width) == 0);
+        CHECK(isoline::runtime::maskedAtomicAddress(~uint64_t { 0 } - 1, memory, width) == 0);
+    }
 }
