@@ -11,8 +11,8 @@
 //
 // A process of its own, built only in Release configurations without a sanitizer
 // (cmake/IsolineWasmtimeThreadsRunner.cmake): the archive is Rust's, built against the release CRT, and no
-// Isoline test binary links it. It is self-contained, so that a CI lane builds it alone; the constants it
-// shares with tests/differential/ThreadsObservation.hpp are held equal by the client's test, which runs it
+// Isoline test binary links it. It links no Isoline library, so that a CI lane builds it alone; the constants
+// it shares with tests/differential/ThreadsObservation.hpp are held equal by the client's test, which runs it
 // against the reference engine's answers (Differential.threadsT2RaceFreeMatchesWasmtime).
 #include <core/platform/NativeFileSystem.hpp>
 

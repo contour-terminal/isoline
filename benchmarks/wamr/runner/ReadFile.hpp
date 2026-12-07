@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // The WAMR runners' whole-file read. They are built per WAMR variant as a project of their own that links
-// WAMR alone (benchmarks/CMakeLists.txt), so core-cpp's NativeFileSystem::readFile(), which every other
+// WAMR alone (benchmarks/wamr/CMakeLists.txt), so core-cpp's NativeFileSystem::readFile(), which every other
 // runner reads through, is out of their reach.
 #pragma once
 
