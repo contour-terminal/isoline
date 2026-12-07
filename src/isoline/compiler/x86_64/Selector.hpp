@@ -314,7 +314,6 @@ struct SelectionRow
     Emission emitter;                               ///< What emits it.
 };
 
-/// Every selection row, in Selection.def's order.
 /// The operations this target does not select yet: the threads proposal's (D3), which translation emits
 /// only for a feature the compiler defers (CompilerFeatureTable's Threads row), so no compile reaches this
 /// selector with one. SelectionTable has no rows for them; P21b's x86-64 task (Task 16) adds the rows and
@@ -335,6 +334,7 @@ inline constexpr auto UnselectedOperations = std::to_array<intermediate::Operati
     return std::ranges::contains(UnselectedOperations, operation);
 }
 
+/// Every selection row, in Selection.def's order.
 inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
 #define ISOLINE_SELECTION(rowName, rowRoot, rowPattern, rowRequires, rowCost, rowEmitter) \
     SelectionRow { .row = SelectionRowId::rowName,                                        \
