@@ -54,6 +54,7 @@ namespace
         { Pseudo::CallStub, "call-stub" },
         { Pseudo::RestoreInstanceContext, "restore-instance-context" },
         { Pseudo::CopyMemory, "copy-memory" },
+        { Pseudo::AtomicLoop, "atomic-loop" },
         { Pseudo::Entry, "entry" },
     });
 

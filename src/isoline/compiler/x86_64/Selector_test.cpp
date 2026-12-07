@@ -16,8 +16,12 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/Features.hpp>
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Opcode.hpp>
+#include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
@@ -425,6 +429,54 @@ std::vector<Example> examples()
         .module =
             moduleOf(i32, i32, code({ localGet(0), localGet(2), memoryAccess(0x2D, 0, 0), { 0x6A, 0x1A } })),
         .options = {} });
+    // The threads proposal's operations, on a shared memory (Atomics_test.cpp runs each row).
+    using Opcode = isoline::binary::Opcode;
+    auto threads = SelectionOptions {};
+    threads.translation.features = isoline::compiler::compiledFeatures().with(isoline::Feature::Threads);
+    auto const atomic = [](Opcode opcode) {
+        auto const alignment = isoline::binary::naturalAlignmentOf(opcode).value_or(0);
+        return code({ isoline::compiler::translation::testing::opcodeBytes(opcode),
+                      isoline::binary::testing::encodeU32(alignment),
+                      isoline::binary::testing::encodeU32(0) });
+    };
+    auto const shared = [i32](Bytes body) {
+        auto builder = isoline::compiler::translation::testing::oneFunction(
+            isoline::binary::FuncType { .params = { i32, i32, i32 }, .results = { i32 } },
+            {},
+            std::move(body));
+        builder.memory(isoline::binary::MemoryType {
+            .limits = isoline::binary::Limits { .min = 1,
+                                                .max = 2,
+                                                .addressType = isoline::binary::AddressType::I32 },
+            .sharing = isoline::binary::Sharing::Shared });
+        return builder;
+    };
+    for (auto const& [name, body]: std::to_array<std::pair<std::string_view, Bytes>>({
+             { "an atomic load", code({ localGet(0), atomic(Opcode::I32AtomicLoad) }) },
+             { "an atomic store",
+               code({ localGet(0), localGet(1), atomic(Opcode::I32AtomicStore), localGet(1) }) },
+             { "an atomic add",
+               code({ localGet(0), localGet(1), atomic(Opcode::I32AtomicReadModifyWriteAdd) }) },
+             { "an atomic or of no use",
+               code({ localGet(0),
+                      localGet(1),
+                      atomic(Opcode::I32AtomicReadModifyWriteOr),
+                      { 0x1A },
+                      localGet(1) }) },
+             { "an atomic compare-exchange",
+               code({ localGet(0),
+                      localGet(1),
+                      localGet(2),
+                      atomic(Opcode::I32AtomicReadModifyWriteCompareExchange) }) },
+             { "a fence",
+               code({ isoline::compiler::translation::testing::opcodeBytes(Opcode::AtomicFence),
+                      { 0x00 },
+                      localGet(1) }) },
+             { "a shared memory's size",
+               code({ isoline::compiler::translation::testing::opcodeBytes(Opcode::MemorySize), { 0x00 } }) },
+         }))
+        result.push_back(
+            Example { .name = std::string { name }, .module = shared(body), .options = threads });
     return result;
 }
 

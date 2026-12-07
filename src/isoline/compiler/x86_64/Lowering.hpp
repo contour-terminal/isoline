@@ -27,10 +27,12 @@
 #include <initializer_list>
 #include <memory_resource>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <utility>
 #include <vector>
 
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
@@ -1275,6 +1277,171 @@ void copyMemory(FunctionEmitter& emitter, uint32_t instruction);
 /// in ExecutionState::stubOperands, ExecutionState::copyStored called, a failed status to the trap exit,
 /// back to the fast path's end.
 void copyMemorySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
+
+// Atomics of a shared memory (the threads proposal, D3: the C++11 sequentially consistent mapping;
+// LoweringAtomics.cpp). A load is a plain mov or movzx (selection's Load emitter), a store an xchg, an add a
+// lock xadd, a sub a lock xadd of the negated operand, an exchange an xchg, a compare-exchange a lock cmpxchg
+// with the expected value in rax, and an and, or or xor a lock cmpxchg loop (Pseudo::AtomicLoop), or a lock
+// and, or or xor where nothing reads its result. atomic.fence is mfence.
+
+/// How an atomic read-modify-write lowers.
+enum class AtomicLowering : uint8_t
+{
+    ExchangeAdd,         ///< lock xadd of a copy of the operand.
+    NegatedExchangeAdd,  ///< neg of a copy of the operand, then lock xadd: a sub.
+    Exchange,            ///< xchg of a copy of the operand.
+    CompareExchangeLoop, ///< The operation in a lock cmpxchg loop (Pseudo::AtomicLoop).
+};
+
+/// One atomic read-modify-write's lowering.
+struct AtomicReadModifyWriteRow
+{
+    binary::AtomicOperation operation; ///< The read-modify-write.
+    AtomicLowering lowering;           ///< How it lowers.
+    Mnemonic loop32 = Mnemonic::Ud2;   ///< A loop's operation on a 1-, 2- or 4-byte access; Ud2 for none.
+    Mnemonic loop64 = Mnemonic::Ud2;   ///< A loop's operation on an 8-byte access; Ud2 for none.
+    /// Its lock form in memory by access width (AtomicWidthTable's order), for when nothing reads its result;
+    /// Ud2 for none.
+    std::array<Mnemonic, 4> unused { Mnemonic::Ud2, Mnemonic::Ud2, Mnemonic::Ud2, Mnemonic::Ud2 };
+};
+
+/// Every read-modify-write, in binary::AtomicOperation order from Add.
+inline constexpr auto AtomicReadModifyWriteTable = std::to_array<AtomicReadModifyWriteRow>({
+    { .operation = binary::AtomicOperation::Add, .lowering = AtomicLowering::ExchangeAdd },
+    { .operation = binary::AtomicOperation::Sub, .lowering = AtomicLowering::NegatedExchangeAdd },
+    { .operation = binary::AtomicOperation::And,
+      .lowering = AtomicLowering::CompareExchangeLoop,
+      .loop32 = Mnemonic::And32RR,
+      .loop64 = Mnemonic::And64RR,
+      .unused = { Mnemonic::LockAnd8MR,
+                  Mnemonic::LockAnd16MR,
+                  Mnemonic::LockAnd32MR,
+                  Mnemonic::LockAnd64MR } },
+    { .operation = binary::AtomicOperation::Or,
+      .lowering = AtomicLowering::CompareExchangeLoop,
+      .loop32 = Mnemonic::Or32RR,
+      .loop64 = Mnemonic::Or64RR,
+      .unused = { Mnemonic::LockOr8MR, Mnemonic::LockOr16MR, Mnemonic::LockOr32MR, Mnemonic::LockOr64MR } },
+    { .operation = binary::AtomicOperation::Xor,
+      .lowering = AtomicLowering::CompareExchangeLoop,
+      .loop32 = Mnemonic::Xor32RR,
+      .loop64 = Mnemonic::Xor64RR,
+      .unused = { Mnemonic::LockXor8MR,
+                  Mnemonic::LockXor16MR,
+                  Mnemonic::LockXor32MR,
+                  Mnemonic::LockXor64MR } },
+    { .operation = binary::AtomicOperation::Exchange, .lowering = AtomicLowering::Exchange },
+});
+
+static_assert(
+    [] {
+        auto expected = std::to_underlying(binary::AtomicOperation::Add);
+        for (auto const& row: AtomicReadModifyWriteTable)
+            if (std::to_underlying(row.operation) != expected++)
+                return false;
+        return expected == std::to_underlying(binary::AtomicOperation::Exchange) + 1;
+    }(),
+    "AtomicReadModifyWriteTable must hold one row per read-modify-write, in AtomicOperation order from Add");
+
+/// The row of read-modify-write @p operation (Require: one of Add to Exchange).
+[[nodiscard]] AtomicReadModifyWriteRow const& atomicReadModifyWriteRowOf(
+    binary::AtomicOperation operation) noexcept;
+
+/// The forms of an atomic access of one width.
+struct AtomicWidthRow
+{
+    uint8_t size;             ///< The bytes it accesses.
+    Mnemonic load;            ///< The zero-extending load: a loop's first read.
+    Mnemonic exchange;        ///< xchg.
+    Mnemonic exchangeAdd;     ///< lock xadd.
+    Mnemonic compareExchange; ///< lock cmpxchg.
+    /// What wraps a value to the width, zero-extended: movzx of a narrow one, mov r32 or mov r64. What a
+    /// compare-exchange's expected value goes through, and what a narrow xadd's or xchg's result does, whose
+    /// write left the register's upper bytes as the operand had them.
+    Mnemonic wrap;
+};
+
+/// Every atomic access width, narrowest first: index std::countr_zero(size).
+inline constexpr auto AtomicWidthTable = std::to_array<AtomicWidthRow>({
+    { 1,
+      Mnemonic::Movzx32M8,
+      Mnemonic::Xchg8MR,
+      Mnemonic::Xadd8MR,
+      Mnemonic::Cmpxchg8MR,
+      Mnemonic::Movzx32R8 },
+    { 2,
+      Mnemonic::Movzx32M16,
+      Mnemonic::Xchg16MR,
+      Mnemonic::Xadd16MR,
+      Mnemonic::Cmpxchg16MR,
+      Mnemonic::Movzx32R16 },
+    { 4,
+      Mnemonic::Mov32RM,
+      Mnemonic::Xchg32MR,
+      Mnemonic::Xadd32MR,
+      Mnemonic::Cmpxchg32MR,
+      Mnemonic::Mov32RR },
+    { 8,
+      Mnemonic::Mov64RM,
+      Mnemonic::Xchg64MR,
+      Mnemonic::Xadd64MR,
+      Mnemonic::Cmpxchg64MR,
+      Mnemonic::Mov64RR },
+});
+
+static_assert(std::ranges::all_of(std::views::iota(std::size_t { 0 }, AtomicWidthTable.size()),
+                                  [](std::size_t index) {
+                                      return AtomicWidthTable[index].size == std::size_t { 1 } << index;
+                                  }),
+              "AtomicWidthTable must hold the widths 1, 2, 4 and 8, at index log2(size)");
+
+/// The forms of an access of @p size bytes (Require: 1, 2, 4 or 8).
+[[nodiscard]] AtomicWidthRow const& atomicWidthOf(uint64_t size) noexcept;
+
+/// checkAlignment: a trap of UnalignedAtomic unless @p index + @p offset is a multiple of @p span, the
+/// access's width; test of the index's low bits, or of a lea of them and the offset's, then TrapIf. A span
+/// of 1 checks nothing.
+/// @param index The access's index, I32 or I64: only its low bits are read.
+void checkAlignment(Writer const& writer, machine::VirtualRegister index, uint64_t offset, uint64_t span);
+
+/// An atomic store (D3): xchg of a copy of @p value into @p access, whose implicit lock orders it.
+/// @param access The access's memory operand.
+/// @param size The bytes it writes.
+void atomicStore(Writer const& writer,
+                 machine::MachineOperand const& access,
+                 machine::VirtualRegister value,
+                 uint64_t size);
+
+/// An atomic read-modify-write @p operation of @p size bytes at @p access with @p value, by its
+/// AtomicReadModifyWriteTable row: what the bytes held, zero-extended, in a new register.
+[[nodiscard]] machine::VirtualRegister atomicReadModifyWrite(Writer const& writer,
+                                                             machine::MachineOperand const& access,
+                                                             machine::VirtualRegister value,
+                                                             binary::AtomicOperation operation,
+                                                             uint64_t size);
+
+/// An atomic and, or or xor whose result nothing reads: its lock form in memory (AtomicReadModifyWriteRow's
+/// unused column, Require: it has one).
+void atomicUnusedReadModifyWrite(Writer const& writer,
+                                 machine::MachineOperand const& access,
+                                 machine::VirtualRegister value,
+                                 binary::AtomicOperation operation,
+                                 uint64_t size);
+
+/// An atomic compare-exchange of @p size bytes at @p access: lock cmpxchg of @p replacement with @p expected
+/// wrapped to the width in rax (Review Focus 4), which then holds what the bytes held, zero-extended: the
+/// result.
+[[nodiscard]] machine::VirtualRegister atomicCompareExchange(Writer const& writer,
+                                                             machine::MachineOperand const& access,
+                                                             machine::VirtualRegister expected,
+                                                             machine::VirtualRegister replacement,
+                                                             uint64_t size);
+
+/// Pseudo::AtomicLoop: the operation of its AtomicReadModifyWriteRow on a copy of what rax holds and the
+/// operand, then lock cmpxchg of the copy, again while another agent wrote the bytes since rax was read (the
+/// cmpxchg reloaded rax then). One pseudo-instruction, so that nothing is spilled or reloaded within the
+/// loop.
+void atomicLoop(FunctionEmitter& emitter, uint32_t instruction);
 
 /// A trap site: the step countdown stored when the site names it, PendingAbrupt's kind, code and subject
 /// presence written in one store, the subject's bits when it has one, then a jump to the trap exit. A site

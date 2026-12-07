@@ -51,6 +51,7 @@ target_sources(isoline_core
         x86_64/Encoder.cpp
         x86_64/InstructionText.cpp
         x86_64/Lowering.cpp
+        x86_64/LoweringAtomics.cpp
         x86_64/Selector.cpp
         x86_64/Target.cpp
         x86_64/Trampoline.cpp

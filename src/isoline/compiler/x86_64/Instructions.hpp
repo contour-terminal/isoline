@@ -68,6 +68,11 @@ enum class Pseudo : uint8_t
     /// granule within both memories, a step left and no interrupt raised copies through
     /// ExecutionState::copyBytes inline; every other goes out of line, through copyStored.
     CopyMemory,
+    /// An atomic and, or or xor whose result is read (atomicLoop()): its binary::AtomicOperation and its
+    /// access's size (Immediates), the access's memory operand, the operand (a Use), what the bytes held (a
+    /// UseDef fixed to rax: loaded before, the result after), and a scratch register (Early) the new value
+    /// is made in.
+    AtomicLoop,
     /// The function's entry, first in its entry block, read by the prologue (enterFrame()), which expands it
     /// before the frame is allocated: whether the FunctionEntry poll runs (an Immediate, 0 or 1), whether the
     /// frame is charged (0 or 1), and its cost. It emits nothing where it stands.
@@ -389,6 +394,15 @@ struct PseudoConstraints
                         detail::ClobberRow });
     static constexpr auto RestoreInstanceContext =
         std::to_array({ detail::general(machine::OperandRole::Use) });
+    static constexpr auto AtomicLoop =
+        std::to_array({ detail::NotRead,
+                        detail::NotRead,
+                        machine::OperandConstraint { .role = machine::OperandRole::Use,
+                                                     .registerClass = machine::RegisterClass::General,
+                                                     .memory = machine::AllowsMemory::Yes },
+                        detail::general(machine::OperandRole::Use),
+                        detail::fixedTo(machine::OperandRole::UseDef, physical(Gpr::Rax)),
+                        detail::general(machine::OperandRole::Early) });
 
     /// Every pseudo-instruction's rows, in Pseudo order.
     static constexpr auto Table = std::to_array<std::span<machine::OperandConstraint const>>({
@@ -410,6 +424,7 @@ struct PseudoConstraints
         CallStub,
         RestoreInstanceContext,
         CopyMemory,
+        AtomicLoop,
         Entry,
     });
     static_assert(Table.size() == PseudoCount, "PseudoConstraints::Table must hold one row per Pseudo");
