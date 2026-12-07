@@ -99,6 +99,10 @@ struct ExecutionState
     /// address the shadow stack holds, so that a fault's continuation there is one Windows' context-IP
     /// validation admits under enforced CET (it admits a target found on the shadow stack, and pops past it).
     std::uintptr_t faultResume = 0;
+    /// memory.copy's out-of-line path of a shared memory: the SharedMemoryCopy stub on the operands
+    /// stubOperands holds, as copyStored; its fast path copies inline (rep movsb on x86-64). Last, so that
+    /// no offset before it moved with the threads proposal.
+    uint64_t (*sharedCopyStored)(ExecutionState*, InstanceContext const*) noexcept = nullptr;
 };
 
 static_assert(offsetof(ExecutionState, callDepthPadding) == offsetof(ExecutionState, callDepthLeft) + 4
@@ -255,10 +259,11 @@ enum class ExecutionStateField : uint8_t
     CopyStored,
     StubOperands,
     FaultResume,
+    SharedCopyStored,
 };
 
 /// The last ExecutionStateField enumerator.
-inline constexpr auto LastExecutionStateField = ExecutionStateField::FaultResume;
+inline constexpr auto LastExecutionStateField = ExecutionStateField::SharedCopyStored;
 
 /// A field of InstanceContext, in declaration order.
 enum class InstanceContextField : uint8_t
@@ -451,6 +456,11 @@ inline constexpr auto ExecutionStateLayout = std::to_array<ContextLayoutRow<Exec
       .offset = offsetof(ExecutionState, faultResume),
       .size = sizeof(decltype(ExecutionState::faultResume)),
       .alignment = alignof(decltype(ExecutionState::faultResume)) },
+    { .field = ExecutionStateField::SharedCopyStored,
+      .name = "sharedCopyStored",
+      .offset = offsetof(ExecutionState, sharedCopyStored),
+      .size = sizeof(decltype(ExecutionState::sharedCopyStored)),
+      .alignment = alignof(decltype(ExecutionState::sharedCopyStored)) },
 });
 
 /// InstanceContext's fields.

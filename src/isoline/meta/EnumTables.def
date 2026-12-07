@@ -411,6 +411,7 @@ ISOLINE_SOURCE_LOCAL_TABLE("compiler/FeatureSupport.cpp", PositionFeatureTable, 
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/FeatureSupport.cpp", TypeFeatureTable, "keyed by ValueKind, a subset in the order checkValueType() tries them; read by the file's feature check alone")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/intermediate/Verifier.cpp", OperandTypeTable, "indexed by OperandType; its rows hold the type masks only the verifier reads")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/machine/TargetTable.cpp", TargetTable, "keyed by Architecture, in its order; read through the file's targetRowOf(), which TargetTable.hpp declares")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/Lowering.cpp", CopyMemoryTable, "keyed by Pseudo, its two memory.copy pseudo-instructions; its rows name the copy and the helper only the file's copyMemory() emits")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/Lowering.cpp", CounterFormTable, "keyed by IntegerWidth and CounterAdjustment together; its rows name the in-place forms only the file's counterStepOf() picks")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/arm64/Lowering.hpp", Columns, "indexed by AccessForm; member pointers of the LoadForm or StoreForm that mnemonicOf<Form>() is instantiated for, so no namespace-scope table can hold both")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/optimization/StoreForwarding.cpp", KnownBytesTable, "indexed by Effect; its rows say what an instruction does to the bytes only the file's pass knows")
