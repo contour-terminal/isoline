@@ -53,6 +53,8 @@ runtime splits a long range into granules (forEachOfGranules()), and the trace k
 after a granule to the counter that walks them (relatedRow()). An unshared memory's bulk rows (IDENTIFIED_NAMES) do
 not load their base by a field: their traces identify it, as the span ILinearMemory::bytes() returns
 (CHAINED_FIELDS, VIRTUAL_RESULTS), and hold an access through it to the same rule.
+The runtime's own bulk loops on a shared memory (UNPROVEN_BULK_CALLS) are not the C library and are never
+trusted: nothing but their count's branch bounds them, so a call the mask or the base reaches is a finding.
 
 The stack is followed through calls: a stack address handed to a callee ("frameAt") lets it read the caller's
 slots as fields ("pointee": runStep()'s copy of the State), and what the callee may write of the stack is known by
@@ -185,12 +187,16 @@ INLINE_ATOMIC_WIDTH = re.compile(r"Sharing##Stem##(\d+), [^,]*, (\w+), \d+, Imme
 # The C library's bulk functions, the arguments that are addresses (memset's destination, memmove's and memcpy's
 # destination and source) and the count, by argument position: a call proves its mask only where every one of them
 # is the mask's, the count too, which bounds how far past the masked address it writes or reads.
-# The runtime's shared-memory primitives (src/isoline/runtime/SharedBulk.hpp) are bulk calls alike: what their loops
-# reach is their arguments' range, as the C library's is (sharedWrite()'s span is its data and size).
-BULK_CALLS = {"memset": ((0,), 2), "memmove": ((0, 1), 2), "memcpy": ((0, 1), 2),
-              "_ZN7isoline7runtime10sharedFillEPSt4bytehm": ((0,), 2),
-              "_ZN7isoline7runtime10sharedCopyEPSt4bytePKS1_m": ((0, 1), 2),
-              "_ZN7isoline7runtime11sharedWriteEPSt4byteSt4spanIKS1_Lm18446744073709551615EE": ((0, 1), 2)}
+BULK_CALLS = {"memset": ((0,), 2), "memmove": ((0, 1), 2), "memcpy": ((0, 1), 2)}
+# The runtime's own bulk loops on a shared memory (src/isoline/runtime/SharedBulk.hpp), by the same argument
+# positions (sharedWrite()'s span is its data and size). They are not the C library: their bodies are ours, and
+# nothing bounds the loops in them but the branch on their count, which the mask's rule does not count as a bound
+# (the granule loop of the same code once held a real unmasked access). No trace proves them, and none trusts
+# them: a call the mask's value or the base reaches, or any of a guarded trace, is a finding until their loops
+# mask what they step through.
+UNPROVEN_BULK_CALLS = {"_ZN7isoline7runtime10sharedFillEPSt4bytehm": ((0,), 2),
+                       "_ZN7isoline7runtime10sharedCopyEPSt4bytePKS1_m": ((0, 1), 2),
+                       "_ZN7isoline7runtime11sharedWriteEPSt4byteSt4spanIKS1_Lm18446744073709551615EE": ((0, 1), 2)}
 # The runtime functions that access a guest memory at an effective address their caller checked, by a fragment of
 # their mangled name, and that address's argument position: the atomic rows run their access out of line,
 # runtime::executeAtomicAccess() through a table of kernels no trace follows, Store::atomicWait() reading the value
@@ -1978,6 +1984,11 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, entry=None, budget=
                     # rule is an access's: an address of the memory is the base's, and only a trace that loads the
                     # base itself must prove every other address the interpreter's own.
                     verdict.unmasked.append(f"{address:x}: {symbol} without every address and its count masked")
+            elif symbol in UNPROVEN_BULK_CALLS:
+                positions, _ = UNPROVEN_BULK_CALLS[symbol]
+                addresses = [valueOf(isa.ARGUMENTS[position]) for position in positions]
+                if loadsBase is True or any(isMasked(value) or value in (BASE, BASED) for value in addresses):
+                    verdict.unmasked.append(f"{address:x}: {symbol}, a loop bounded by its count's branch alone")
             elif (accessed := accessCall(symbol, isa)) is not None:
                 if isMasked(valueOf(accessed)):
                     verdict.fed = True

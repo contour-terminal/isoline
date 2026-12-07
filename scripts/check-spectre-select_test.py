@@ -542,6 +542,23 @@ class SpectreSelectTest(unittest.TestCase):
         self.assertIn("MemoryFill: an access through the memory's base no sign select masks, at "
                       "1b: memset without every address and its count masked", problems)
 
+    def test_the_runtimes_own_bulk_loops_are_never_trusted(self):
+        # sharedFill()/sharedCopy()/sharedWrite() are no C library: a call with every address and its count masked,
+        # which proves memset, is a finding for each, as nothing but their count's branch bounds their loops. The
+        # proof memset gives on the same path must not hide it.
+        call = "  1b:\tcall   20 <x>\n\t\t\t1c: R_X86_64_PLT32\t{}-0x4\n"
+        load = ("  1:\tmov    (%rsi),%rdi\n  2:\tmov    0x8(%rsi),%rdx\n  4:\tmov    %r8,%r12\n"
+                "  5:\tsub    %rdi,%r12\n  6:\tsub    %rdx,%r12\n  e:\txor    %r11,%r11\n  f:\ttest   %r12,%r12\n"
+                "  10:\tcmovs  %r11,%rdi\n  11:\tcmovs  %r11,%rdx\n  12:\tlea    (%rdi),%rsi\n"
+                "  16:\tadd    %rcx,%rdi\n")
+        self.assertTrue(feeds(load + call.format("memset")))
+        self.assertEqual(set(check.UNPROVEN_BULK_CALLS) & set(check.BULK_CALLS), set())
+        for symbol in check.UNPROVEN_BULK_CALLS:
+            code = check.parseInstructions(load + call.format(symbol))
+            verdict = check.traceAccesses(code, min(code), proving(symbol), check.X86, check.handlerEntry(check.X86))
+            self.assertEqual(verdict.unmasked, [f"1b: {symbol}, a loop bounded by its count's branch alone"])
+            self.assertFalse(verdict.proves())
+
     def test_an_access_call_proves_its_row_by_its_address_argument(self):
         call = "  1b:\tcall   20 <x>\n\t\t\t1c: R_X86_64_PLT32\t{}-0x4\n  20:\tjmp    *%rax\n"
         execute = "_ZN7isoline7runtime19executeAtomicAccessERKNS_6binary15AtomicAccessRowERKNS0_12AtomicMemoryEmRKSt5arrayImLm3EE"
