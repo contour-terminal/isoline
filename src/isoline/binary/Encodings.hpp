@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -257,6 +258,7 @@ struct LimitsFlagRow
     LimitsBound bound;       ///< The bounds that follow.
     AddressType addressType; ///< The address type of the memory or table.
     PageSizeField pageSize;  ///< Whether a page size follows the bounds.
+    Sharing sharing;         ///< Whether the memory is shared (threads); memories only.
     FeatureSet required;     ///< The proposals that admit it; none for the MVP's flags.
 };
 
@@ -265,52 +267,112 @@ namespace detail
     inline constexpr auto NeedsMemory64 = FeatureSet::none().with(Feature::Memory64);
     inline constexpr auto NeedsPageSizes = FeatureSet::none().with(Feature::CustomPageSizes);
     inline constexpr auto NeedsMemory64AndPageSizes = NeedsMemory64.with(Feature::CustomPageSizes);
+    inline constexpr auto NeedsThreads = FeatureSet::none().with(Feature::Threads);
 } // namespace detail
 
-/// The limits flags of tables and memories: bit 0 a maximum, bit 2 i64 addresses, bit 3 a custom
-/// page size (memories only). Any other byte is MalformedLimitsFlags; in WebAssembly 2.0's grammar
-/// only the first two rows exist.
+/// The limits flags of tables and memories: bit 0 a maximum, bit 1 a shared memory (threads), bit 2
+/// i64 addresses, bit 3 a custom page size; bits 1 and 3 are for memories only. Any other byte is
+/// MalformedLimitsFlags; in WebAssembly 2.0's grammar only the first two rows exist.
+///
+/// A shared memory without a maximum decodes (0x02, as the threads interpreter's decoder reads it):
+/// the validator refuses it, "shared memory must have maximum".
 inline constexpr auto LimitsFlagTable = std::to_array<LimitsFlagRow>({
     { .flags = 0x00,
       .bound = LimitsBound::Minimum,
       .addressType = AddressType::I32,
       .pageSize = PageSizeField::Default,
+      .sharing = Sharing::Unshared,
       .required = FeatureSet::none() },
     { .flags = 0x01,
       .bound = LimitsBound::MinimumAndMaximum,
       .addressType = AddressType::I32,
       .pageSize = PageSizeField::Default,
+      .sharing = Sharing::Unshared,
       .required = FeatureSet::none() },
+    { .flags = 0x02,
+      .bound = LimitsBound::Minimum,
+      .addressType = AddressType::I32,
+      .pageSize = PageSizeField::Default,
+      .sharing = Sharing::Shared,
+      .required = detail::NeedsThreads },
+    { .flags = 0x03,
+      .bound = LimitsBound::MinimumAndMaximum,
+      .addressType = AddressType::I32,
+      .pageSize = PageSizeField::Default,
+      .sharing = Sharing::Shared,
+      .required = detail::NeedsThreads },
     { .flags = 0x04,
       .bound = LimitsBound::Minimum,
       .addressType = AddressType::I64,
       .pageSize = PageSizeField::Default,
+      .sharing = Sharing::Unshared,
       .required = detail::NeedsMemory64 },
     { .flags = 0x05,
       .bound = LimitsBound::MinimumAndMaximum,
       .addressType = AddressType::I64,
       .pageSize = PageSizeField::Default,
+      .sharing = Sharing::Unshared,
       .required = detail::NeedsMemory64 },
+    { .flags = 0x06,
+      .bound = LimitsBound::Minimum,
+      .addressType = AddressType::I64,
+      .pageSize = PageSizeField::Default,
+      .sharing = Sharing::Shared,
+      .required = detail::NeedsMemory64.with(Feature::Threads) },
+    { .flags = 0x07,
+      .bound = LimitsBound::MinimumAndMaximum,
+      .addressType = AddressType::I64,
+      .pageSize = PageSizeField::Default,
+      .sharing = Sharing::Shared,
+      .required = detail::NeedsMemory64.with(Feature::Threads) },
     { .flags = 0x08,
       .bound = LimitsBound::Minimum,
       .addressType = AddressType::I32,
       .pageSize = PageSizeField::Exponent,
+      .sharing = Sharing::Unshared,
       .required = detail::NeedsPageSizes },
     { .flags = 0x09,
       .bound = LimitsBound::MinimumAndMaximum,
       .addressType = AddressType::I32,
       .pageSize = PageSizeField::Exponent,
+      .sharing = Sharing::Unshared,
       .required = detail::NeedsPageSizes },
+    { .flags = 0x0A,
+      .bound = LimitsBound::Minimum,
+      .addressType = AddressType::I32,
+      .pageSize = PageSizeField::Exponent,
+      .sharing = Sharing::Shared,
+      .required = detail::NeedsPageSizes.with(Feature::Threads) },
+    { .flags = 0x0B,
+      .bound = LimitsBound::MinimumAndMaximum,
+      .addressType = AddressType::I32,
+      .pageSize = PageSizeField::Exponent,
+      .sharing = Sharing::Shared,
+      .required = detail::NeedsPageSizes.with(Feature::Threads) },
     { .flags = 0x0C,
       .bound = LimitsBound::Minimum,
       .addressType = AddressType::I64,
       .pageSize = PageSizeField::Exponent,
+      .sharing = Sharing::Unshared,
       .required = detail::NeedsMemory64AndPageSizes },
     { .flags = 0x0D,
       .bound = LimitsBound::MinimumAndMaximum,
       .addressType = AddressType::I64,
       .pageSize = PageSizeField::Exponent,
+      .sharing = Sharing::Unshared,
       .required = detail::NeedsMemory64AndPageSizes },
+    { .flags = 0x0E,
+      .bound = LimitsBound::Minimum,
+      .addressType = AddressType::I64,
+      .pageSize = PageSizeField::Exponent,
+      .sharing = Sharing::Shared,
+      .required = detail::NeedsMemory64AndPageSizes.with(Feature::Threads) },
+    { .flags = 0x0F,
+      .bound = LimitsBound::MinimumAndMaximum,
+      .addressType = AddressType::I64,
+      .pageSize = PageSizeField::Exponent,
+      .sharing = Sharing::Shared,
+      .required = detail::NeedsMemory64AndPageSizes.with(Feature::Threads) },
 });
 
 static_assert(
@@ -318,11 +380,47 @@ static_assert(
         auto index = uint8_t { 0 };
         for (auto const& row: LimitsFlagTable | std::views::take(2))
             if (row.flags != index++ || row.required != FeatureSet::none()
-                || row.pageSize != PageSizeField::Default)
+                || row.pageSize != PageSizeField::Default || row.sharing != Sharing::Unshared)
                 return false;
         return true;
     }(),
     "LimitsFlagTable's first two rows are WebAssembly 2.0's flags 0x00 and 0x01, indexed by them");
+
+static_assert(std::ranges::all_of(LimitsFlagTable,
+                                  [](LimitsFlagRow const& row) {
+                                      auto const bits =
+                                          (row.bound == LimitsBound::MinimumAndMaximum ? 0x01U : 0U)
+                                          | (row.sharing == Sharing::Shared ? 0x02U : 0U)
+                                          | (row.addressType == AddressType::I64 ? 0x04U : 0U)
+                                          | (row.pageSize == PageSizeField::Exponent ? 0x08U : 0U);
+                                      return unsigned { row.flags } == bits;
+                                  }),
+              "Every LimitsFlagTable row's flag byte holds exactly the bits its columns name");
+
+/// The LimitsFlagTable row that announces limits of @p bound, @p addressType, @p pageSize and @p sharing: the
+/// one flag byte a writer of a module's or a component's limits puts. Every combination has a row.
+/// @return The row.
+[[nodiscard]] constexpr LimitsFlagRow const& limitsFlagRowOf(LimitsBound bound,
+                                                             AddressType addressType,
+                                                             PageSizeField pageSize,
+                                                             Sharing sharing) noexcept
+{
+    // The flag byte holds exactly the bits its columns name, and the rows are indexed by it (both checked).
+    auto const flags =
+        (bound == LimitsBound::MinimumAndMaximum ? 0x01U : 0U) | (sharing == Sharing::Shared ? 0x02U : 0U)
+        | (addressType == AddressType::I64 ? 0x04U : 0U) | (pageSize == PageSizeField::Exponent ? 0x08U : 0U);
+    return LimitsFlagTable[flags];
+}
+
+static_assert(
+    [] {
+        auto index = 0U;
+        for (auto const& row: LimitsFlagTable)
+            if (row.flags != index++)
+                return false;
+        return index == 16;
+    }(),
+    "LimitsFlagTable holds one row per flag byte 0x00 to 0x0F, indexed by it: limitsFlagRowOf() reads it so");
 
 /// The block type byte of a block without a result.
 inline constexpr auto EmptyBlockType = uint8_t { 0x40 };

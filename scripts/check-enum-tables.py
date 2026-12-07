@@ -138,30 +138,63 @@ def calleeDecl(node):
     return None
 
 
+def bracketDepths(text):
+    """Each character of @p text, by index, with the number of brackets enclosing it: parentheses and square
+    brackets always, angle brackets only where nothing or another angle bracket encloses them, so that a
+    comparison in parentheses (`std::enable_if_t<(N > 0), bool>`, `decltype(a < b)`) opens nothing. A bracket
+    itself is counted at the depth it opens or closes from."""
+    stack = []
+    for index, character in enumerate(text):
+        if stack and ((character in ")]" and stack[-1] in "([") or (character == ">" and stack[-1] == "<")):
+            stack.pop()
+        yield index, character, len(stack)
+        if character in "([" or (character == "<" and (not stack or stack[-1] == "<")):
+            stack.append(character)
+
+
+def parameterListOf(functionType):
+    """The indices of the parentheses around the parameter list of @p functionType, spelled as Clang spells a
+    function: `R (P1, P2) qualifiers`, the list's parenthesis at the top level after no identifier character (a
+    space, or the `*` and `&` of `int *(int &)`), so that a return type's own (`decltype(a < b) (A &&)`,
+    `_Atomic(int) (int)`) is passed over; None for a type that is no function's."""
+    opening = None
+    for index, character, depth in bracketDepths(functionType):
+        if depth != 0:
+            continue
+        if opening is None:
+            if character == "(" and (index == 0 or not (functionType[index - 1].isalnum()
+                                                        or functionType[index - 1] == "_")):
+                opening = index
+        elif character == ")":
+            return opening, index
+    return None
+
+
 def parametersOf(functionType):
     """The parameter types of @p functionType, spelled as Clang spells a function: `R (P1, P2) qualifiers`."""
-    depth = 0
-    parameters = None
-    current = ""
-    for character in functionType:
-        if parameters is None:
-            depth += character in "<[" or -(character in ">]")
-            if character == "(" and depth == 0:
-                parameters = []
-            continue
-        if character in "<[(":
-            depth += 1
-        elif character in ">])":
-            if character == ")" and depth == 0:
-                parameters.append(current)
-                break
-            depth -= 1
-        elif character == "," and depth == 0:
-            parameters.append(current)
-            current = ""
-            continue
-        current += character
-    return [parameter.strip() for parameter in parameters or [] if parameter.strip() not in ("", "void", "...")]
+    bounds = parameterListOf(functionType)
+    if bounds is None:
+        return []
+    text = functionType[bounds[0] + 1:bounds[1]]
+    parameters = []
+    start = 0
+    for index, character, depth in bracketDepths(text):
+        if character == "," and depth == 0:
+            parameters.append(text[start:index])
+            start = index + 1
+    parameters.append(text[start:])
+    return [parameter.strip() for parameter in parameters if parameter.strip() not in ("", "void", "...")]
+
+
+def qualifiersOf(functionType):
+    """The cv- and ref-qualifiers of @p functionType, spelled as Clang spells a function: the words between
+    its parameter list's closing parenthesis and its exception specification or trailing return type, both of
+    which may hold parentheses of their own (libc++'s std::less<void>::operator() ends in
+    `const noexcept(noexcept(...)) -> decltype(...)`)."""
+    bounds = parameterListOf(functionType)
+    if bounds is None:
+        return ""
+    return re.split(r"\bnoexcept\b|->|\bthrow\b", functionType[bounds[1] + 1:])[0]
 
 
 def writesThrough(parameter):
@@ -202,8 +235,8 @@ def writeOf(node):
         # A non-static member is called as a CXXMemberCallExpr, or here as an operator; a static one
         # through a plain call reads its parameters as a free function does.
         if kind == "CXXOperatorCallExpr" and declaration.get("kind") == "CXXMethodDecl":
-            qualifiers = functionType[functionType.rfind(")") + 1:]
-            return None if re.search(r"\bconst\b", qualifiers) else f"calls the non-const member {name}()"
+            return None if re.search(r"\bconst\b", qualifiersOf(functionType)) \
+                else f"calls the non-const member {name}()"
         for parameter in parametersOf(functionType):
             if writesThrough(parameter):
                 return f"calls {name}(), which takes {parameter}"

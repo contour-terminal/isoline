@@ -275,3 +275,168 @@ custom-page-sizes core/custom-page-sizes/memory_max 0
 custom-page-sizes core/custom-page-sizes/memory_max_i64 0
 compact-imports core/compact-import-section/binary-compact-imports 0
 compact-imports core/compact-import-section/imports-compact 0
+# The threads proposal's suite: its own files (core/threads), the threads cases of the core files it forks
+# (imported in part, tests/spec/selections.txt), and every other forked core file excluded for the wasm3 file
+# that supersedes it, but core/ref_null, imported whole: its wasm3 successor is excluded for GC. Every module
+# that needs threads to run is loaded only until the engines run atomics (P21 Task 9), and every command that
+# uses one is skipped: the GC cut skips none of these files, so the counts below fall to 0 when Task 9 lands.
+threads core/threads/LB                     0
+threads core/threads/LB_atomic              0
+threads core/threads/MP                     0
+threads core/threads/MP_atomic              0
+threads core/threads/SB                     0
+threads core/threads/SB_atomic              0
+threads core/threads/atomic                 0
+threads core/threads/deeply_nested          0
+threads core/threads/nested                 0
+threads core/threads/simple                 0
+threads core/threads/thread                 0
+threads core/threads/unlinkable             0
+threads core/threads/wait_notify            0
+threads core/binary                         0
+threads core/exports                        0
+threads core/memory                         0
+threads core/ref_null                       0
+threads core/address                        exclude superseded by wasm3 core/address
+threads core/align                          exclude superseded by wasm3 core/align
+threads core/binary-leb128                  exclude superseded by wasm3 core/binary-leb128
+threads core/block                          exclude superseded by wasm3 core/block
+threads core/br                             exclude superseded by wasm3 core/br
+threads core/br_if                          exclude superseded by wasm3 core/br_if
+threads core/br_table                       exclude superseded by wasm3 core/br_table
+threads core/bulk                           exclude superseded by wasm3 core/bulk-memory/bulk
+threads core/call                           exclude superseded by wasm3 core/call
+threads core/call_indirect                  exclude superseded by wasm3 core/call_indirect
+threads core/comments                       exclude superseded by wasm3 core/comments
+threads core/const                          exclude superseded by wasm3 core/const
+threads core/conversions                    exclude superseded by wasm3 core/conversions
+threads core/custom                         exclude superseded by wasm3 core/custom
+threads core/data                           exclude superseded by wasm3 core/data
+threads core/elem                           exclude superseded by wasm3 core/elem
+threads core/endianness                     exclude superseded by wasm3 core/endianness
+threads core/f32                            exclude superseded by wasm3 core/f32
+threads core/f32_bitwise                    exclude superseded by wasm3 core/f32_bitwise
+threads core/f32_cmp                        exclude superseded by wasm3 core/f32_cmp
+threads core/f64                            exclude superseded by wasm3 core/f64
+threads core/f64_bitwise                    exclude superseded by wasm3 core/f64_bitwise
+threads core/f64_cmp                        exclude superseded by wasm3 core/f64_cmp
+threads core/fac                            exclude superseded by wasm3 core/fac
+threads core/float_exprs                    exclude superseded by wasm3 core/float_exprs
+threads core/float_literals                 exclude superseded by wasm3 core/float_literals
+threads core/float_memory                   exclude superseded by wasm3 core/float_memory
+threads core/float_misc                     exclude superseded by wasm3 core/float_misc
+threads core/forward                        exclude superseded by wasm3 core/forward
+threads core/func                           exclude superseded by wasm3 core/func
+threads core/func_ptrs                      exclude superseded by wasm3 core/func_ptrs
+threads core/global                         exclude superseded by wasm3 core/global
+threads core/i32                            exclude superseded by wasm3 core/i32
+threads core/i64                            exclude superseded by wasm3 core/i64
+threads core/if                             exclude superseded by wasm3 core/if
+threads core/imports                        exclude superseded by wasm3 core/imports
+threads core/inline-module                  exclude superseded by wasm3 core/inline-module
+threads core/int_exprs                      exclude superseded by wasm3 core/int_exprs
+threads core/int_literals                   exclude superseded by wasm3 core/int_literals
+threads core/labels                         exclude superseded by wasm3 core/labels
+threads core/left-to-right                  exclude superseded by wasm3 core/left-to-right
+threads core/linking                        exclude superseded by wasm3 core/linking
+threads core/load                           exclude superseded by wasm3 core/load
+threads core/local_get                      exclude superseded by wasm3 core/local_get
+threads core/local_set                      exclude superseded by wasm3 core/local_set
+threads core/local_tee                      exclude superseded by wasm3 core/local_tee
+threads core/loop                           exclude superseded by wasm3 core/loop
+threads core/memory_copy                    exclude superseded by wasm3 core/bulk-memory/memory_copy
+threads core/memory_fill                    exclude superseded by wasm3 core/bulk-memory/memory_fill
+threads core/memory_grow                    exclude superseded by wasm3 core/memory_grow
+threads core/memory_init                    exclude superseded by wasm3 core/bulk-memory/memory_init
+threads core/memory_redundancy              exclude superseded by wasm3 core/memory_redundancy
+threads core/memory_size                    exclude superseded by wasm3 core/memory_size
+threads core/memory_trap                    exclude superseded by wasm3 core/memory_trap
+threads core/names                          exclude superseded by wasm3 core/names
+threads core/nop                            exclude superseded by wasm3 core/nop
+threads core/ref_func                       exclude superseded by wasm3 core/ref_func
+threads core/ref_is_null                    exclude superseded by wasm3 core/ref_is_null
+threads core/return                         exclude superseded by wasm3 core/return
+threads core/select                         exclude superseded by wasm3 core/select
+threads core/simd/simd_address              exclude superseded by wasm3 core/simd/simd_address
+threads core/simd/simd_align                exclude superseded by wasm3 core/simd/simd_align
+threads core/simd/simd_bit_shift            exclude superseded by wasm3 core/simd/simd_bit_shift
+threads core/simd/simd_bitwise              exclude superseded by wasm3 core/simd/simd_bitwise
+threads core/simd/simd_boolean              exclude superseded by wasm3 core/simd/simd_boolean
+threads core/simd/simd_const                exclude superseded by wasm3 core/simd/simd_const
+threads core/simd/simd_conversions          exclude superseded by wasm3 core/simd/simd_conversions
+threads core/simd/simd_f32x4                exclude superseded by wasm3 core/simd/simd_f32x4
+threads core/simd/simd_f32x4_arith          exclude superseded by wasm3 core/simd/simd_f32x4_arith
+threads core/simd/simd_f32x4_cmp            exclude superseded by wasm3 core/simd/simd_f32x4_cmp
+threads core/simd/simd_f32x4_pmin_pmax      exclude superseded by wasm3 core/simd/simd_f32x4_pmin_pmax
+threads core/simd/simd_f32x4_rounding       exclude superseded by wasm3 core/simd/simd_f32x4_rounding
+threads core/simd/simd_f64x2                exclude superseded by wasm3 core/simd/simd_f64x2
+threads core/simd/simd_f64x2_arith          exclude superseded by wasm3 core/simd/simd_f64x2_arith
+threads core/simd/simd_f64x2_cmp            exclude superseded by wasm3 core/simd/simd_f64x2_cmp
+threads core/simd/simd_f64x2_pmin_pmax      exclude superseded by wasm3 core/simd/simd_f64x2_pmin_pmax
+threads core/simd/simd_f64x2_rounding       exclude superseded by wasm3 core/simd/simd_f64x2_rounding
+threads core/simd/simd_i16x8_arith          exclude superseded by wasm3 core/simd/simd_i16x8_arith
+threads core/simd/simd_i16x8_arith2         exclude superseded by wasm3 core/simd/simd_i16x8_arith2
+threads core/simd/simd_i16x8_cmp            exclude superseded by wasm3 core/simd/simd_i16x8_cmp
+threads core/simd/simd_i16x8_extadd_pairwise_i8x16 exclude superseded by wasm3 core/simd/simd_i16x8_extadd_pairwise_i8x16
+threads core/simd/simd_i16x8_extmul_i8x16   exclude superseded by wasm3 core/simd/simd_i16x8_extmul_i8x16
+threads core/simd/simd_i16x8_q15mulr_sat_s  exclude superseded by wasm3 core/simd/simd_i16x8_q15mulr_sat_s
+threads core/simd/simd_i16x8_sat_arith      exclude superseded by wasm3 core/simd/simd_i16x8_sat_arith
+threads core/simd/simd_i32x4_arith          exclude superseded by wasm3 core/simd/simd_i32x4_arith
+threads core/simd/simd_i32x4_arith2         exclude superseded by wasm3 core/simd/simd_i32x4_arith2
+threads core/simd/simd_i32x4_cmp            exclude superseded by wasm3 core/simd/simd_i32x4_cmp
+threads core/simd/simd_i32x4_dot_i16x8      exclude superseded by wasm3 core/simd/simd_i32x4_dot_i16x8
+threads core/simd/simd_i32x4_extadd_pairwise_i16x8 exclude superseded by wasm3 core/simd/simd_i32x4_extadd_pairwise_i16x8
+threads core/simd/simd_i32x4_extmul_i16x8   exclude superseded by wasm3 core/simd/simd_i32x4_extmul_i16x8
+threads core/simd/simd_i32x4_trunc_sat_f32x4 exclude superseded by wasm3 core/simd/simd_i32x4_trunc_sat_f32x4
+threads core/simd/simd_i32x4_trunc_sat_f64x2 exclude superseded by wasm3 core/simd/simd_i32x4_trunc_sat_f64x2
+threads core/simd/simd_i64x2_arith          exclude superseded by wasm3 core/simd/simd_i64x2_arith
+threads core/simd/simd_i64x2_arith2         exclude superseded by wasm3 core/simd/simd_i64x2_arith2
+threads core/simd/simd_i64x2_cmp            exclude superseded by wasm3 core/simd/simd_i64x2_cmp
+threads core/simd/simd_i64x2_extmul_i32x4   exclude superseded by wasm3 core/simd/simd_i64x2_extmul_i32x4
+threads core/simd/simd_i8x16_arith          exclude superseded by wasm3 core/simd/simd_i8x16_arith
+threads core/simd/simd_i8x16_arith2         exclude superseded by wasm3 core/simd/simd_i8x16_arith2
+threads core/simd/simd_i8x16_cmp            exclude superseded by wasm3 core/simd/simd_i8x16_cmp
+threads core/simd/simd_i8x16_sat_arith      exclude superseded by wasm3 core/simd/simd_i8x16_sat_arith
+threads core/simd/simd_int_to_int_extend    exclude superseded by wasm3 core/simd/simd_int_to_int_extend
+threads core/simd/simd_lane                 exclude superseded by wasm3 core/simd/simd_lane
+threads core/simd/simd_linking              exclude superseded by wasm3 core/simd/simd_linking
+threads core/simd/simd_load                 exclude superseded by wasm3 core/simd/simd_load
+threads core/simd/simd_load16_lane          exclude superseded by wasm3 core/simd/simd_load16_lane
+threads core/simd/simd_load32_lane          exclude superseded by wasm3 core/simd/simd_load32_lane
+threads core/simd/simd_load64_lane          exclude superseded by wasm3 core/simd/simd_load64_lane
+threads core/simd/simd_load8_lane           exclude superseded by wasm3 core/simd/simd_load8_lane
+threads core/simd/simd_load_extend          exclude superseded by wasm3 core/simd/simd_load_extend
+threads core/simd/simd_load_splat           exclude superseded by wasm3 core/simd/simd_load_splat
+threads core/simd/simd_load_zero            exclude superseded by wasm3 core/simd/simd_load_zero
+threads core/simd/simd_splat                exclude superseded by wasm3 core/simd/simd_splat
+threads core/simd/simd_store                exclude superseded by wasm3 core/simd/simd_store
+threads core/simd/simd_store16_lane         exclude superseded by wasm3 core/simd/simd_store16_lane
+threads core/simd/simd_store32_lane         exclude superseded by wasm3 core/simd/simd_store32_lane
+threads core/simd/simd_store64_lane         exclude superseded by wasm3 core/simd/simd_store64_lane
+threads core/simd/simd_store8_lane          exclude superseded by wasm3 core/simd/simd_store8_lane
+threads core/skip-stack-guard-page          exclude superseded by wasm3 core/skip-stack-guard-page
+threads core/stack                          exclude superseded by wasm3 core/stack
+threads core/start                          exclude superseded by wasm3 core/start
+threads core/store                          exclude superseded by wasm3 core/store
+threads core/switch                         exclude superseded by wasm3 core/switch
+threads core/table                          exclude superseded by wasm3 core/table
+threads core/table_copy                     exclude superseded by wasm3 core/bulk-memory/table_copy
+threads core/table_fill                     exclude superseded by wasm3 core/bulk-memory/table_fill
+threads core/table_get                      exclude superseded by wasm3 core/table_get
+threads core/table_grow                     exclude superseded by wasm3 core/table_grow
+threads core/table_init                     exclude superseded by wasm3 core/bulk-memory/table_init
+threads core/table_set                      exclude superseded by wasm3 core/table_set
+threads core/table_size                     exclude superseded by wasm3 core/table_size
+threads core/table-sub                      exclude superseded by wasm3 core/bulk-memory/table-sub
+threads core/token                          exclude superseded by wasm3 core/token
+threads core/tokens                         exclude superseded by wasm3 core/token
+threads core/traps                          exclude superseded by wasm3 core/traps
+threads core/type                           exclude superseded by wasm3 core/type
+threads core/unreachable                    exclude superseded by wasm3 core/unreachable
+threads core/unreached-invalid              exclude superseded by wasm3 core/unreached-invalid
+threads core/unreached-valid                exclude superseded by wasm3 core/unreached-valid
+threads core/unwind                         exclude superseded by wasm3 core/unwind
+threads core/utf8-custom-section-id         exclude superseded by wasm3 core/utf8-custom-section-id
+threads core/utf8-import-field              exclude superseded by wasm3 core/utf8-import-field
+threads core/utf8-import-module             exclude superseded by wasm3 core/utf8-import-module
+threads core/utf8-invalid-encoding          exclude superseded by wasm3 core/utf8-invalid-encoding

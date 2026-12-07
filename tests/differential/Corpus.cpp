@@ -3,6 +3,7 @@
 
 #include <core/Assert.hpp>
 #include <core/Utils.hpp>
+#include <core/platform/NativeFileSystem.hpp>
 
 #include <algorithm>
 #include <array>
@@ -54,6 +55,8 @@ namespace
         runtime::TrapCode::ExceptionLimitExceeded,
         runtime::TrapCode::Interrupted,
         runtime::TrapCode::StackBoundsUnavailable,
+        runtime::TrapCode::WaiterLimitExceeded,
+        runtime::TrapCode::WaitNotAllowed,
     });
 
     struct LaneName
@@ -284,7 +287,7 @@ std::string_view describe(OracleVerdict verdict) noexcept
 
 std::expected<std::vector<std::byte>, std::string> readModule(std::filesystem::path const& path)
 {
-    auto const text = readWholeFile(path);
+    auto const text = core::platform::NativeFileSystem::instance().readFile(path);
     if (!text)
         return std::unexpected { text.error() };
     if (path.extension() == ".wat")
@@ -358,20 +361,10 @@ std::vector<OracleComparison> compareWithOracle(WasmtimeOracle const& oracle,
         }
         comparison.verdict =
             agreesWithOracle(*answer, call.outcome) ? OracleVerdict::Agrees : OracleVerdict::Disagrees;
-        auto const oracleText = std::visit(
-            []<typename T>(T const& alternative) -> std::string {
-                if constexpr (std::is_same_v<T, std::vector<runtime::Value>>)
-                    return "results " + describe(std::span<runtime::Value const> { alternative });
-                else if constexpr (std::is_same_v<T, OracleTrap>)
-                    return std::format("trap '{}'", alternative.message);
-                else
-                    return std::string { "thrown exception" };
-            },
-            *answer);
         comparison.detail = std::format("arguments {}: Isoline {}, Wasmtime {}",
                                         describe(std::span<runtime::Value const> { call.args }),
                                         describe(call.outcome),
-                                        oracleText);
+                                        describe(*answer));
     }
     return comparisons;
 }

@@ -240,17 +240,19 @@ namespace
         for (auto const& row: LibFuzzerFlags)
             text += std::format("  {:<{}}  {}\n", row.flag, width, row.help);
         text += std::format("\nA smoke run of one minute:\n  mkdir -p out/fuzz/{}\n  {} -max_total_time=60 "
-                            "-max_len={} -timeout=10 -print_final_stats=1\n      {}\n",
+                            "-max_len={} -timeout={} -print_final_stats=1\n      {}\n",
                             tool.inputs,
                             tool.name,
                             tool.maxLength,
+                            DocumentedLibFuzzerTimeout.count(),
                             corpusOf(tool));
         text +=
             std::format("\nA campaign (docs/fuzzing.md has the budgets; never locally from 22:00 to 08:00):\n"
-                        "  nice -n 19 {} -fork=8 -max_total_time={} -rss_limit_mb=2048 -timeout=10 "
+                        "  nice -n 19 {} -fork=8 -max_total_time={} -rss_limit_mb=2048 -timeout={} "
                         "-max_len={} -print_final_stats=1\n      -artifact_prefix=out/fuzz/{}-findings/ {}\n",
                         tool.name,
                         CampaignSeconds,
+                        DocumentedLibFuzzerTimeout.count(),
                         tool.maxLength,
                         tool.inputs,
                         corpusOf(tool));

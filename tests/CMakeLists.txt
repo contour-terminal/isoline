@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Suites that are not unit tests of one module.
+# The interleaving scheduler first: the spec harness runs a script's threads on it too.
+add_subdirectory(threads)
 add_subdirectory(spec)
 # Contour's clock extension, componentized with the preview-1 adapter, on a test double of WASI 0.2.
 add_subdirectory(component/contour-clock)
@@ -86,6 +88,28 @@ add_test(NAME spec-native-stages
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/stages" 0 --features wasm3)
 set_tests_properties(spec-native-stages PROPERTIES LABELS unit
                      PASS_REGULAR_EXPRESSION "expected malformed custom failure 'unknown operator', got decode failure 'unknown operator x at 1:18 of its quoted text'.*stages.wast:6: unexpected failure: unknown operator x at 8:22.*passed 1, failed 2, skipped 0")
+# The threads proposal's script commands: a thread runs its commands as an agent of its own, the assert_return
+# that fails in it is reported at its line, and its module is not the script's; a thread sees no module it
+# does not share; the script's current module is untouched by both; a Wait of no thread fails.
+add_test(NAME spec-native-threads
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/threads" 0 --features all)
+set_tests_properties(spec-native-threads PROPERTIES LABELS "unit;threading"
+                     PASS_REGULAR_EXPRESSION "threads.wast:5: 'eight': expected i32:9, got i32:8.*threads.wast:8: no module named Counter.*threads.wast:11: no thread named Nobody.*passed 8, failed 3, skipped 0")
+# Modules loaded only (`unrunnable` entries): one refused as an unsupported proposal passes; one whose
+# oracle binary is another module's fails its parity check; one that validates, and one that is invalid,
+# fail; the command using a module loaded only is a skip. It runs on the compiled engine, which still refuses
+# threads (until P21b): the reference engine and the interpreter run them, so their shared memories validate.
+# So only where the compiled engine loads (src/isoline/CMakeLists.txt): a host without a backend (s390x) makes
+# no compiled executor; ScriptRunner_test.cpp's cases of modules loaded only run there on an engine row that
+# refuses threads.
+get_property(isolineHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
+if(isolineHostRunsCompiledCode)
+    add_test(NAME spec-native-unrunnable
+             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/unrunnable" 1 --features all
+                     --engine compiled)
+    set_tests_properties(spec-native-unrunnable PROPERTIES LABELS unit
+                         PASS_REGULAR_EXPRESSION "unrunnable.wast:6: encoding differs from the oracle: 0x.*unrunnable.wast:7: expected a module loaded only to be refused as an unsupported proposal, but it validates.*unrunnable.wast:8: expected a module loaded only to be refused as an unsupported proposal, got validate failure 'shared memory must have maximum'.*passed 1, failed 3, skipped 1")
+endif()
 # An oracle whose entries sit on the wrong commands fails the script as a harness failure: here the
 # module's binary is moved onto the assert_return after it.
 add_test(NAME spec-native-shifted
@@ -486,6 +510,12 @@ add_test(NAME module-support
          COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/cmake/module-support_test.cmake")
 set_tests_properties(module-support PROPERTIES LABELS lint TIMEOUT 60)
 
+# Which clang-tidy ISOLINE_CLANG_TIDY runs (cmake/IsolineClangTidy.cmake), in script mode: the names tried and the
+# refusal of a clang-tidy older than the compiler, each a row of expected verdicts.
+add_test(NAME clang-tidy-selection
+         COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/cmake/clang-tidy-selection_test.cmake")
+set_tests_properties(clang-tidy-selection PROPERTIES LABELS lint TIMEOUT 60)
+
 # How check-install tells that an installed file names a path of the build (tests/cmake/check-install-paths.cmake),
 # in script mode, beside the install tests that use it and registered with or without them.
 add_test(NAME check-install-paths
@@ -677,6 +707,14 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME contract-spelling-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-contract-spelling_test.py")
     set_tests_properties(contract-spelling-selftest PROPERTIES LABELS lint)
+    # Every caller of a memory's bytes as a span is listed with how it keeps clear of a shared memory, whose
+    # bytes are no span (scripts/check-shared-memory-bytes.py, plan D5), and the checker's own fixtures.
+    add_test(NAME shared-memory-bytes
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-shared-memory-bytes.py")
+    set_tests_properties(shared-memory-bytes PROPERTIES LABELS lint)
+    add_test(NAME shared-memory-bytes-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-shared-memory-bytes_test.py")
+    set_tests_properties(shared-memory-bytes-selftest PROPERTIES LABELS lint)
     # Every enum-first table reflection cannot reach (in a source file, or in a header's function or
     # class) is a source-local row of src/isoline/meta/EnumTables.def, and docs/language-features.md
     # lists those rows. The lint reads Clang's AST of every source file of this tree, so it runs on Clang
@@ -732,6 +770,11 @@ set_tests_properties(download-selftest PROPERTIES LABELS lint TIMEOUT 60)
 add_test(NAME module-surface-selftest
          COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/module-surface_test.cmake")
 set_tests_properties(module-surface-selftest PROPERTIES LABELS lint)
+# Which per-target kernel sharedCopy() takes, and that no row hands a target a kernel of another calling
+# convention (cmake/IsolineSharedCopyKernel.cmake), one row per case.
+add_test(NAME shared-copy-kernel-selftest
+         COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/shared-copy-kernel_test.cmake")
+set_tests_properties(shared-copy-kernel-selftest PROPERTIES LABELS lint)
 
 # The header check's seal, on a fixture project configured with this build's compiler and generator: a
 # target registered after the check fails the configure, naming it; registered before, it configures.
@@ -924,7 +967,8 @@ endif()
 # build leaves it out; the bounds hold under every other build.
 if(NOT ISOLINE_SANITIZE STREQUAL "thread")
     add_executable(isoline_memory_test
-                   memory/AllocationCounter.cpp memory/AmplifyingModules.cpp memory/MemoryBounds_test.cpp)
+                   memory/AllocationCounter.cpp memory/AmplifyingModules.cpp memory/InterruptWaitFree_test.cpp
+                   memory/MemoryBounds_test.cpp)
     target_link_libraries(isoline_memory_test PRIVATE isoline::core Catch2::Catch2WithMain)
     target_compile_definitions(isoline_memory_test PRIVATE ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
     isoline_apply_target_policy(isoline_memory_test TEST)
@@ -1018,7 +1062,6 @@ set_tests_properties(cli-disassemble PROPERTIES LABELS unit
 # fails the run. The compiled engine only where it loads: a backend generates code for the host and its float
 # row pins the control register (src/isoline/CMakeLists.txt; not MSVC on arm64, which refuses it).
 set(isolineRunEngines reference interpreter)
-get_property(isolineHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
 if(isolineHostRunsCompiledCode)
     list(APPEND isolineRunEngines compiled)
 endif()
@@ -1185,12 +1228,18 @@ set(isolineContractRows
     "Contract.SlotCodec.storeIntoItsWidth|slots\\.size\\(\\) == width"
     "Contract.SlotCodec.loadFromItsWidth|slots\\.size\\(\\) == width"
     "Contract.ValueWords.decodeRefusesATypedNull|isStoredForm\\(reference\\)"
-    "Contract.Code.everyContainerUsesTheArena|allocateFrom\\(_arena\\.get\\(\\), _functions\\)"
+    "Contract.Code.everyContainerUsesTheArena|allocateFrom\\(_arena\\.get\\(\\), _bodies\\)"
     "Contract.CountingArena.releaseOnlyWhatIsReserved|bytes <= _reserved"
     "Contract.HostCall.onlyHostFunctions|function\\.host != nullptr"
+    "Contract.Wait.oneParkerPerSeam|!anotherParks"
+    "Contract.AtomicExecution.accessOfATableRow|std::less<> \\{\\}\\(&row, table\\) !="
+    "Contract.AtomicExecution.readSharedBytesOfAnAccessWidth|bytes\\.size\\(\\) == 16"
+    "Contract.AtomicExecution.writeSharedBytesOfAnAccessWidth|bytes\\.size\\(\\) == 16"
+    "Contract.Validator.unrunnableWithinTheDefault|UnrunnableProposals\\.includes\\(unrunnable\\)"
     "Contract.HostCall.argumentsAsWideAsTheParams|args\\.size\\(\\) == type\\.params\\.size\\(\\)"
     "Contract.HostCall.resultsAsWideAsTheResults|results\\.size\\(\\) == type\\.results\\.size\\(\\)"
     "Contract.RawValue.globalAssignsItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
+    "Contract.Store.sharedMemoryHasNoSpan|_memory != nullptr"
     "Contract.Store.addGlobalOfItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
     "Contract.Store.grownMemoryKeepsItsTail|keepsItsTail\\(memory\\)"
     "Contract.Store.guardPageLayoutIsWellFormed|!services\\.guardPageLayout\\.has_value\\(\\) .. isWellFormed\\(\\*services\\.guardPageLayout\\)"
@@ -1204,6 +1253,7 @@ set(isolineContractRows
     "Contract.Observer.addModuleFunction|_pollObservation == PollObservation::Idle"
     "Contract.Observer.addTable|_pollObservation == PollObservation::Idle"
     "Contract.Observer.addMemory|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.importSharedMemory|_pollObservation == PollObservation::Idle"
     "Contract.Observer.addGlobal|_pollObservation == PollObservation::Idle"
     "Contract.Observer.addTag|_pollObservation == PollObservation::Idle"
     "Contract.Observer.addException|_pollObservation == PollObservation::Idle"
@@ -1241,6 +1291,7 @@ set(isolineContractRows
     "Contract.Store.constructorNeedsAnExecutor|executor\\.has_value\\(\\)"
     "Contract.Engine.knownEngine|engines::rowOf\\(_config\\.engine\\) != nullptr"
     "Contract.Engine.executionEngineNameOfAnEngine|row != nullptr"
+    "Contract.Engine.waitInterruptSliceIsPositive|_config\\.waitInterruptSlice\\.count\\(\\) > 0"
     "Contract.Function.moveAssignmentStaysInItsArena|_memory == other\\._memory"
     "Contract.Registers.registerRowOfARegister|reg\\.number < RegistersPerFile"
     "Contract.Arm64Conventions.conventionRowOfAnotherArchitecture|found != ConventionRows\\.end\\(\\)"

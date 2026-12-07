@@ -548,3 +548,56 @@ TEST_CASE("Verbs.readmeListsEveryRefusal")
         table += std::format("| {} | {} |\n", static_cast<int>(row.exitCode), row.meaning);
     CHECK(text.contains(table + "\n"));
 }
+
+TEST_CASE("Verbs.threadsInstructionsCompile")
+{
+    // The CLI's default feature set is all(), which decodes threads instructions, and the verbs load with the
+    // reference engine, which runs them: text that uses them compiles, and a binary that holds them is
+    // disassembled.
+    auto harness = Harness {};
+    harness.files.add("a.wat",
+                      "(module (memory 1)\n  (func atomic.fence)\n"
+                      "  (func (result i32) (i32.atomic.load (i32.const 0))))");
+    CHECK(harness.compile() == ExitCode::Success);
+    INFO(harness.diagnostics.str());
+    CHECK(harness.files.files.contains("a.wasm"));
+
+    harness.diagnostics.str({});
+    // (func atomic.fence) and (func (result i32) (i32.atomic.load (i32.const 0))), encoded by hand.
+    harness.files.add("b.wasm",
+                      std::string_view { "\0asm\x01\0\0\0"
+                                         "\x01\x08\x02\x60\0\0\x60\0\x01\x7F"
+                                         "\x03\x03\x02\0\x01"
+                                         "\x05\x03\x01\0\x01"
+                                         "\x0A\x10\x02\x05\0\xFE\x03\0\x0B\x08\0\x41\0\xFE\x10\x02\0\x0B",
+                                         46 });
+    CHECK(harness.disassemble("b.wasm", "b.wat") == ExitCode::Success);
+    INFO(harness.diagnostics.str());
+    auto const text = harness.files.text("b.wat");
+    INFO(text);
+    CHECK(text.contains("atomic.fence"));
+    CHECK(text.contains("i32.atomic.load"));
+    CHECK_FALSE(text.contains("align="));
+}
+
+TEST_CASE("Verbs.sharedMemoryCompiles")
+{
+    // A shared memory compiles, as the reference engine the verbs load with runs it, and a binary holding
+    // (memory 1 1 shared) is disassembled as one; one without a maximum is invalid.
+    auto harness = Harness {};
+    harness.files.add("a.wat", "(module (memory 1 1 shared))");
+    CHECK(harness.compile() == ExitCode::Success);
+    INFO(harness.diagnostics.str());
+    CHECK(harness.files.files.contains("a.wasm"));
+
+    harness.diagnostics.str({});
+    harness.files.add("c.wat", "(module (memory 1 shared))");
+    CHECK(harness.compile("c.wat", "c.wasm") == ExitCode::InputRefused);
+    CHECK(harness.diagnostics.str().contains("shared memory must have maximum"));
+
+    harness.diagnostics.str({});
+    harness.files.add("b.wasm", std::string_view { "\0asm\x01\0\0\0\x05\x04\x01\x03\x01\x01", 14 });
+    CHECK(harness.disassemble("b.wasm", "b.wat") == ExitCode::Success);
+    INFO(harness.diagnostics.str());
+    CHECK(harness.files.text("b.wat").contains("(memory 1 1 shared)"));
+}

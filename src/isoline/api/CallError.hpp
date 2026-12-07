@@ -97,6 +97,26 @@ struct InitValueMismatch
     bool operator==(InitValueMismatch const&) const = default;
 };
 
+/// Why a memory could not be reached (Store::memoryRange(), Store::memorySize(),
+/// Instance::memoryRange(), Instance::memorySize(), SharedMemory's accessors).
+enum class MemoryAccessError : uint8_t
+{
+    ForeignHandle, ///< The memory is another store's (or a store's that is gone).
+    OutOfBounds,   ///< A byte of the range lies outside the memory.
+    StoreDeleted,  ///< The instance's store is gone: Instance's accessors.
+    /// The memory is shared, and its bytes are no span, which other agents' writes would race with (D5):
+    /// Store::memoryRange(), memoryView() and memoryBytes(). SharedMemory reaches them
+    /// (Instance::sharedMemory()).
+    Shared,
+    /// An atomic access's offset is not a multiple of its width: SharedMemory::atomicLoad(), atomicStore()
+    /// and notify(), as the guest's atomic would trap UnalignedAtomic.
+    Unaligned,
+};
+
+/// The last MemoryAccessError enumerator; it must name whichever enumerator is listed last above. The C API's
+/// error rows (c/detail/ErrorRows.hpp) hold one row per enumerator up to it.
+inline constexpr auto LastMemoryAccessError = MemoryAccessError::Unaligned;
+
 /// Why growing a memory failed, its size unchanged: a memory of another store, or the guest's own
 /// refusal (Refusal), as memory.grow is refused, the store's limits charged alike.
 using MemoryGrowthError = std::variant<ForeignHandle, Refusal>;

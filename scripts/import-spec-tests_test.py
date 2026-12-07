@@ -6,6 +6,7 @@ the import."""
 import importlib.util
 import json
 import pathlib
+import re
 import sys
 import tempfile
 import unittest
@@ -144,10 +145,10 @@ class PoisoningTest(unittest.TestCase):
             return importer.importModuleNames(wasmModule((2, b"\x01\x01a")))  # truncated in the field name
 
         poisoning = importer.Poisoning("x.wast", readImports, lambda filename: self.CUT.get(filename))
-        poisoning.skipOf(module(1, filename="g.wasm"))
-        poisoning.skipOf(register(2, "t"))
+        poisoning.entryOf(module(1, filename="g.wasm"))
+        poisoning.entryOf(register(2, "t"))
         with self.assertRaises(SystemExit) as failure:
-            poisoning.skipOf(module(3))
+            poisoning.entryOf(module(3))
         self.assertIn("x.wast:3: a truncated LEB128 number in an import section", str(failure.exception.code))
 
 
@@ -195,6 +196,12 @@ class CutSourcesTest(unittest.TestCase):
         lock = importer.loadFetchTools().readLock(SCRIPT.parent / "tools.lock")
         self.assertNotIn("cut.exempt", lock)
         self.assertIn("-gc", lock["cut.features"].split(","))
+        # wasm-tools' wasm3 group includes threads, so the cut states Isoline's stance on it explicitly: the
+        # threads suite is imported (P21 Task 5), so the cut names threads exactly; the reference interpreter
+        # runs it since P21 Task 9, so no UNRUNNABLE row skips what needs it.
+        self.assertIn("threads", lock["cut.features"].split(","))
+        self.assertNotIn("-threads", lock["cut.features"].split(","))
+        self.assertNotIn("threads", [row.feature for row in importer.UNRUNNABLE])
 
 
 class CutTest(unittest.TestCase):
@@ -252,7 +259,7 @@ class CutTest(unittest.TestCase):
 
     def test_aSourceWithoutTheCutKeepsEveryModule(self):
         poisoning = importer.Poisoning("x.wast", lambda filename: [], None)
-        self.assertIsNone(poisoning.skipOf(assertion("assert_invalid", 9, "i.wasm")))
+        self.assertIsNone(poisoning.entryOf(assertion("assert_invalid", 9, "i.wasm")))
 
     def test_aPoisonedModuleIsNotValidated(self):
         # A module importing from a cut registration is skipped as its dependent, whatever the oracle says.
@@ -338,6 +345,29 @@ class ScanScriptTest(unittest.TestCase):
                          [("module", "text", 3), ("module", "binary", 4), ("module", "quote", 5),
                           ("assert_invalid", "text", 6)])
 
+    def test_threadsHoldTheirOwnCommands(self):
+        # A thread's commands follow it, nested threads' included; its `(shared (module $M))` is no command,
+        # and its module no module of the thread's.
+        script = ('(thread $T (shared (module $M))\n  (register "m" $M)\n'
+                  '  (thread $U (module binary "")\n    (invoke "f"))\n  (wait $U))\n'
+                  '(module (memory 1))\n(wait $T)\n')
+        self.assertEqual(forms(script),
+                         [("thread", None, 1), ("register", None, 2), ("thread", None, 3), ("module", "binary", 3),
+                          ("action", None, 4), ("wait", None, 5), ("module", "text", 6), ("wait", None, 7)])
+        depths = [command.depth for command in importer.scanScript(script)]
+        self.assertEqual(depths, [1, 2, 2, 3, 3, 2, 1, 1])
+
+    def test_aThreadIsFlattenedInPreOrder(self):
+        inner = {"type": "thread", "line": 3, "name": "U", "commands": [invoke(4)]}
+        outer = {"type": "thread", "line": 1, "name": "T", "shared_module": "M",
+                 "commands": [register(2, "m", module="M"), inner, {"type": "wait", "line": 5, "thread": "U"}]}
+        commands = [outer, {"type": "wait", "line": 6, "thread": "T"}]
+        flat = importer.flattenCommands(commands)
+        self.assertEqual([command["line"] for command in flat], [1, 2, 3, 4, 5, 6])
+        self.assertEqual(importer.threadEnds(flat), {0: 5, 2: 4})
+        self.assertEqual(importer.listCommands(commands),
+                         "0 thread\n1 register\n2 thread\n3 assert_return\n4 wait\n5 wait\n")
+
     def test_anInlineModuleIsOneTextModule(self):
         self.assertEqual(forms("(func) (memory 0)\n(func (export \"f\"))\n"), [("module", "text", 1)])
 
@@ -349,9 +379,12 @@ class ScanScriptTest(unittest.TestCase):
     def test_theOrdinalsFixture(self):
         commands = json.loads((ORDINALS / "ordinals.json").read_text(encoding="utf-8"))["commands"]
         script = (ORDINALS / "ordinals.wast").read_text(encoding="utf-8")
-        self.assertEqual(importer.moduleForms("ordinals.wast", importer.scanScript(script), commands),
+        self.assertEqual(importer.moduleForms("ordinals.wast", importer.scanScript(script),
+                                              importer.flattenCommands(commands)),
                          ["text", None, None, None, None, "text", None, "text", "quote", "binary", "text", "text",
-                          "binary", "quote", None, None, None, None, "text", "quote"])
+                          "binary", "quote", None, None, None, None, "text", "quote",
+                          # The threads: a shared module, then each thread with its own commands after it.
+                          "text", None, None, None, "text", None, None, None, None, None, None])
 
     def test_aScriptThatDisagreesWithTheJsonFailsTheImport(self):
         commands = [{"type": "module", "line": 1}, {"type": "action", "line": 2}]
@@ -481,6 +514,151 @@ DIGEST = "sha256:" + "0123456789abcdef" * 4
 PARITY = f"0x1b {DIGEST} one type, as the reference"
 
 
+class ThreadPoisoningTest(unittest.TestCase):
+    """A thread's commands see only the modules it shares; a skipped thread skips its own commands and its wait."""
+
+    CUT = {"g.wasm": GC_MESSAGE}
+
+    def skips(self, commands, imports=None):
+        flat = importer.flattenCommands(commands)
+        reasons = skipsOf(flat, self.CUT, imports)
+        return [reason is not None for reason in reasons]
+
+    def test_aSharedPoisonedModulePoisonsTheThread(self):
+        thread = {"type": "thread", "line": 2, "name": "T", "shared_module": "M",
+                  "commands": [register(3, "m", module="M"), module(4)]}
+        self.assertEqual(self.skips([module(1, name="M", filename="g.wasm"), thread,
+                                     {"type": "wait", "line": 5, "thread": "T"}, module(6)]),
+                         [True, True, True, True, True, False])
+
+    def test_aThreadSeesNoUnsharedModuleAndHidesItsOwn(self):
+        # The script's poisoned current module is not the thread's, and the thread's poisoned module is not
+        # the script's: each sees only its own.
+        thread = {"type": "thread", "line": 2, "name": "T",
+                  "commands": [invoke(3, module="P"), module(4, filename="g.wasm"), invoke(5)]}
+        self.assertEqual(self.skips([module(1, name="P", filename="g.wasm"), thread, invoke(6, module="P"),
+                                     {"type": "wait", "line": 7, "thread": "T"}, module(8), invoke(9)]),
+                         [True, False, False, True, True, True, False, False, False])
+
+    def test_aNestedThreadClosesWithItsParent(self):
+        inner = {"type": "thread", "line": 3, "name": "U", "commands": [module(4, filename="g.wasm")]}
+        outer = {"type": "thread", "line": 2, "name": "T", "commands": [inner, invoke(5)]}
+        # The inner thread is not poisoned (its module is, inside it); the invoke after it is the outer's, which
+        # has no current module of its own; the script's current module is clean.
+        self.assertEqual(self.skips([module(1), outer, invoke(6)]), [False, False, False, True, False, False])
+
+
+class UnrunnableTest(unittest.TestCase):
+    """A module the cut admits but Isoline cannot run yet is skipped, with what uses it; its assertions of
+    invalidity are kept."""
+
+    def manifest(self, commands, unrunnable, cut):
+        return importer.oracleManifest("x", "x.wast", commands, ["binary"] * len(commands), lambda filename: [],
+                                       lambda filename: cut.get(filename), (),
+                                       lambda filename: unrunnable.get(filename))
+
+    def test_unrunnableModulesAreLoadedOnlyAndTheirUsesSkipped(self):
+        # The module is loaded only (an `unrunnable` entry, no skip); what uses it is skipped.
+        reason = "threads: runs from P21 Task 9: threads must be enabled for shared memories"
+        invalid = {"type": "assert_invalid", "line": 3, "module_type": "binary", "filename": "i.wasm",
+                   "text": "shared memory must have maximum"}
+        text, _, skipped = self.manifest([module(1, filename="s.wasm"), invoke(2), invalid],
+                                         {"s.wasm": reason, "i.wasm": reason},
+                                         {"i.wasm": "shared memory must have maximum size"})
+        self.assertEqual(text, "commands 3\n"
+                               f"0 1 unrunnable {hexOf(f'{reason} (wast line 1)')}\n"
+                               f"1 2 skip {hexOf(f'{reason} (root wast line 1; wast line 2)')}\n")
+        self.assertEqual(skipped, 1)
+
+    def test_unrunnableModulesPastTheRootAreLoadedOnly(self):
+        # A module the chain poisons is loaded only too when it is itself unrunnable: in a thread that shares the
+        # root, or importing from the name the root was registered under. One the chain poisons that could run
+        # on its own stays a skip, as does every action.
+        reason = "threads: runs from P21 Task 9: threads must be enabled for shared memories"
+        thread = {"type": "thread", "line": 3, "name": "T", "shared_module": "Mem",
+                  "commands": [module(4, filename="t.wasm"), module(5, filename="plain.wasm"), invoke(6)]}
+        commands = importer.flattenCommands([module(1, name="Mem", filename="s.wasm"), register(2, "mem", "Mem"),
+                                             thread, {"type": "wait", "line": 7, "thread": "T"}])
+        imports = {"u.wasm": ["mem"], "plain2.wasm": ["mem"]}
+        commands += [module(8, filename="u.wasm"), module(9, filename="plain2.wasm")]
+        unrunnable = {name: reason for name in ("s.wasm", "t.wasm", "u.wasm")}
+        text, _, skipped = importer.oracleManifest("x", "x.wast", commands, ["binary"] * len(commands),
+                                                   lambda filename: imports.get(filename, []), lambda filename: None,
+                                                   (), lambda filename: unrunnable.get(filename))
+        self.assertEqual(text, "commands 9\n"
+                               f"0 1 unrunnable {hexOf(f'{reason} (wast line 1)')}\n"
+                               f"1 2 skip {hexOf(f'{reason} (root wast line 1; wast line 2)')}\n"
+                               f"2 3 skip {hexOf(f'{reason} (root wast line 1; wast line 3)')}\n"
+                               f"3 4 unrunnable {hexOf(f'{reason} (wast line 4)')}\n"
+                               f"4 5 skip {hexOf(f'{reason} (root wast line 1; wast line 5)')}\n"
+                               f"5 6 skip {hexOf(f'{reason} (root wast line 1; wast line 6)')}\n"
+                               f"6 7 skip {hexOf(f'{reason} (root wast line 1; wast line 7)')}\n"
+                               f"7 8 unrunnable {hexOf(f'{reason} (wast line 8)')}\n"
+                               f"8 9 skip {hexOf(f'{reason} (root wast line 1; wast line 9)')}\n")
+        self.assertEqual(skipped, 6)
+
+    def test_aGcPoisonedModuleStaysASkipEvenWhenUnrunnable(self):
+        # Only an unrunnable chain loads what it poisons; a GC root's dependants stay skips.
+        thread = {"type": "thread", "line": 2, "name": "T", "shared_module": "G",
+                  "commands": [module(3, filename="t.wasm")]}
+        commands = importer.flattenCommands([module(1, name="G", filename="g.wasm"), thread])
+        text, _, skipped = importer.oracleManifest("x", "x.wast", commands, ["binary"] * len(commands),
+                                                   lambda filename: [], {"g.wasm": GC_MESSAGE}.get, (),
+                                                   {"t.wasm": "threads: runs from x: y"}.get)
+        self.assertIn(f"2 3 skip {hexOf(f'gc: {GC_MESSAGE} (root wast line 1; wast line 3)')}\n", text)
+        self.assertEqual(skipped, 3)
+
+    def test_aGcCutModuleStaysASkip(self):
+        # The cut's root is a skip, whatever UNRUNNABLE would say of it.
+        text, _, skipped = self.manifest([module(1, filename="g.wasm")], {"g.wasm": "threads: runs from x: y"},
+                                         {"g.wasm": GC_MESSAGE})
+        self.assertEqual(text, f"commands 1\n0 1 skip {hexOf(f'gc: {GC_MESSAGE} (wast line 1)')}\n")
+        self.assertEqual(skipped, 1)
+
+    def test_everyRowNamesItsTask(self):
+        for row in importer.UNRUNNABLE:
+            with self.subTest(feature=row.feature):
+                self.assertRegex(row.prefix(), r"^[a-z0-9-]+: runs from P\d+[a-z]? Task \d+$")
+
+
+class SelectionTest(unittest.TestCase):
+    """A file imported in part keeps the selected commands on their lines."""
+
+    def test_selectedCommandsKeepTheirLines(self):
+        script = ';; a comment\n(module $a)\n(assert_invalid\n  (module)\n  "x")  ;; why\n(module $b)\n'
+        selected = importer.selectCommands(script, {3})
+        self.assertEqual(selected, ';; a comment\n\n(assert_invalid\n  (module)\n  "x")  ;; why\n\n')
+        self.assertEqual([command.line for command in importer.scanScript(selected)], [3])
+
+    def test_aLineThatStartsNoCommandFailsTheImport(self):
+        with self.assertRaises(SystemExit) as failure:
+            importer.selectCommands("(module)\n(module)\n", {2, 3})
+        self.assertIn("no command starts on the selected lines [3]", str(failure.exception.code))
+
+    def test_rows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "selections.txt"
+            path.write_text("# comment\nthreads core/binary 776 785\n", encoding="utf-8")
+            self.assertEqual(importer.readSelections(path), {("threads", "core/binary"): {776, 785}})
+            for text in ("threads core/binary\n", "threads core/binary x\n",
+                         "threads core/binary 1\nthreads core/binary 2\n"):
+                path.write_text(text, encoding="utf-8")
+                with self.subTest(text=text), self.assertRaises(SystemExit):
+                    importer.readSelections(path)
+        self.assertEqual(importer.readSelections(pathlib.Path(directory) / "missing.txt"), {})
+
+    def test_selectionsOfAnotherImportFail(self):
+        rows = [importer.Row("threads", "core/binary", skips=0), importer.Row("threads", "core/data", exclude="x")]
+        importer.checkSelectionRows({("threads", "core/binary"): {1}}, rows)
+        for path in ("core/data", "core/other"):
+            with self.subTest(path=path), self.assertRaises(SystemExit):
+                importer.checkSelectionRows({("threads", path): {1}}, rows)
+
+    def test_theRepositorySelectionsAreImported(self):
+        rows = importer.readFiles(SPEC / "files.txt")
+        importer.checkSelectionRows(importer.readSelections(SPEC / importer.SELECTIONS), rows)
+
+
 class DivergenceTest(unittest.TestCase):
     """The divergences divergences.txt records become entries, each checked against its command."""
 
@@ -501,8 +679,8 @@ class DivergenceTest(unittest.TestCase):
         for divergence, message in (
                 (importer.Divergence(4, 9, "message", "x"), "the script has 4 commands"),
                 (importer.Divergence(1, 4, "message", "x"), "the command is on line 5; the record is stale"),
-                (importer.Divergence(2, 6, "message", "x"), "is no assert_malformed of a module given as text"),
-                (importer.Divergence(0, 3, "message", "x"), "is no assert_malformed of a module given as text"),
+                (importer.Divergence(2, 6, "message", "x"), "is no assert_malformed of a module Isoline refuses"),
+                (importer.Divergence(0, 3, "message", "x"), "is no assert_malformed of a module Isoline refuses"),
                 (importer.Divergence(1, 5, "message", "unexpected token"), "expects that very message: it is the script's own"),
                 (importer.Divergence(1, 5, "parity", PARITY), "the command has no oracle binary"),
                 (importer.Divergence(2, 6, "parity", PARITY), "the command has no oracle binary")):
@@ -637,6 +815,19 @@ class ReadFilesTest(unittest.TestCase):
                 stem = row.directory(SPEC) / pathlib.PurePosixPath(row.path).name
                 present = {suffix for suffix in (".isotest", ".wast", ".oracle") if stem.with_suffix(suffix).is_file()}
                 self.assertEqual(present, set() if row.exclude else {".wast", ".oracle"})
+
+    def test_everySupersededRowNamesAnImportedWasm3Row(self):
+        # A proposal's forked core file is excluded for the wasm3 file that supersedes it, which must be
+        # imported: an exclusion naming a file that is not would drop its cases from every suite.
+        rows = importer.readFiles(SPEC / "files.txt")
+        imported = {row.path for row in rows if row.source == "wasm3" and row.exclude is None}
+        superseded = [row for row in rows if row.exclude is not None and row.exclude.startswith("superseded by ")]
+        self.assertEqual(len(superseded), 143)
+        for row in superseded:
+            with self.subTest(source=row.source, path=row.path):
+                match = re.fullmatch(r"superseded by wasm3 (\S+)", row.exclude)
+                self.assertIsNotNone(match, row.exclude)
+                self.assertIn(match[1], imported)
 
 
 TESTS = SCRIPT.parent.parent / "tests"

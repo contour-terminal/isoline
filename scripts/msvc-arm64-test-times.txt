@@ -87,7 +87,7 @@
 63.31 isoline_differential_test.spec-seeds.9
 62.78 isoline_crosshost_test.linux
 62.10 isoline_crosshost_test.windows
-60.62 isoline_test.Hostile
+10.49 isoline_test.Hostile
 58.09 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.float_rounding
 53.47 isoline_test_memory
 53.21 isoline_hostile.liveInEntriesStayWithinTheReservation.pastAPowerOfTwo.Production
@@ -195,3 +195,58 @@
 1.25 isoline_test.Arm64Memory
 1.07 isoline_test.LoopAssignments
 1.02 contracts-consumer-cxx23
+# Estimated, not measured: the threads entries (P21), x86-64 ASan's local times on 2026-12-06 scaled by
+# this table's median ratio to asan-test-times.txt (0.93).
+21.44 isoline_threads_lanes_test
+15.63 isoline_spectest_test.threading
+7.26 isoline_threads_test.litmus
+6.11 isoline_test.InterpreterThreads
+3.53 isoline_test.WaiterTable
+2.74 spec.interpreter.threaded.threads.core.threads.deeply_nested
+2.74 spec.interpreter.switch.threads.core.threads.deeply_nested
+2.72 spec.interpreter.tailcall.threads.core.threads.deeply_nested
+2.69 spec.threads.core.threads.deeply_nested
+2.33 isoline_test.SharedBulk
+1.65 isoline_threads_fuzzer.replay
+1.63 isoline_test.ThreadsTsan
+1.57 spec.interpreter.tailcall.threads.core.threads.nested
+1.51 spec.interpreter.threaded.threads.core.threads.nested
+1.49 spec.interpreter.switch.threads.core.threads.nested
+1.44 spec.threads.core.threads.nested
+1.41 spec.interpreter.tailcall.threads.core.threads.SB_atomic
+1.33 spec.interpreter.threaded.threads.core.threads.thread
+1.32 spec.interpreter.switch.threads.core.threads.MP
+1.28 spec.interpreter.switch.threads.core.threads.thread
+1.28 spec.interpreter.tailcall.threads.core.threads.thread
+1.22 spec.interpreter.threaded.threads.core.threads.SB
+1.21 spec.interpreter.switch.threads.core.threads.SB_atomic
+1.21 spec.interpreter.tailcall.threads.core.threads.MP_atomic
+1.18 spec.threads.core.threads.thread
+1.18 spec.interpreter.threaded.threads.core.threads.SB_atomic
+1.16 spec.interpreter.threaded.threads.core.threads.MP
+1.16 spec.interpreter.threaded.threads.core.threads.MP_atomic
+1.16 spec.interpreter.switch.threads.core.threads.LB_atomic
+1.16 spec.interpreter.tailcall.threads.core.threads.LB_atomic
+1.15 spec.interpreter.switch.threads.core.threads.MP_atomic
+1.14 spec.interpreter.threaded.threads.core.threads.LB_atomic
+1.13 spec.interpreter.switch.threads.core.threads.LB
+1.12 spec.interpreter.tailcall.threads.core.threads.SB
+1.12 spec.interpreter.switch.threads.core.threads.SB
+1.12 spec.interpreter.threaded.threads.core.threads.LB
+1.11 spec.threads.core.threads.LB_atomic
+1.11 spec.interpreter.tailcall.threads.core.threads.wait_notify
+1.10 spec.threads.core.threads.SB
+1.10 spec.threads.core.threads.SB_atomic
+1.10 spec.interpreter.tailcall.threads.core.threads.LB
+1.10 spec.threads.core.threads.MP_atomic
+1.09 isoline_threads_test
+1.08 spec.interpreter.tailcall.threads.core.threads.MP
+1.08 spec.interpreter.threaded.threads.core.threads.wait_notify
+1.05 spec.threads.core.threads.LB
+1.05 spec.interpreter.switch.threads.core.threads.wait_notify
+1.03 spec.threads.core.threads.wait_notify
+# Estimated, not measured: Hostile.cancelsFromAnotherThread an entry of its own (2026-12-07), 70 % of
+# isoline_test.threading as measured (its share of that entry under local ASan and TSan), taken from it and
+# from isoline_test.Hostile, which ran it too.
+50.13 isoline_test.Hostile.cancelsFromAnotherThread
+21.48 isoline_test.threading

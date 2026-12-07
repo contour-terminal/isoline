@@ -46,6 +46,7 @@ using isoline::binary::MemoryType;
 using isoline::binary::Mutability;
 using isoline::binary::NonNullFuncRef;
 using isoline::binary::Nullable;
+using isoline::binary::Sharing;
 using isoline::binary::TableType;
 using isoline::binary::ValueKind;
 using isoline::binary::ValueType;
@@ -447,6 +448,17 @@ TEST_CASE("TypeMatching.externLimits")
     // A store's table or memory matches by its current size, passed as the minimum.
     CHECK(isoline::validate::limitsMatch(limits(3, 4), limits(2, 4)));
     CHECK_FALSE(isoline::validate::limitsMatch(limits(1, 4), limits(2, 4)));
+}
+
+TEST_CASE("TypeMatching.memorySharingMatchesExactly")
+{
+    using isoline::validate::memoryTypeMatches;
+    auto const unshared = MemoryType { .limits = limits(1, 2) };
+    auto const shared = MemoryType { .limits = limits(1, 2), .sharing = Sharing::Shared };
+    CHECK(memoryTypeMatches(shared, shared));
+    CHECK(memoryTypeMatches(unshared, unshared));
+    CHECK_FALSE(memoryTypeMatches(shared, unshared));
+    CHECK_FALSE(memoryTypeMatches(unshared, shared));
 }
 
 TEST_CASE("TypeMatching.externTypeOfImport")

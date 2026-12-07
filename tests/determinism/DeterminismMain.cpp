@@ -6,12 +6,13 @@
 // sites, shows as a different digest. The guard-page leg compiles under Wasmtime's layout, where every access
 // of a 32-bit memory is a fault site, and prints how many there are, so the check knows it hashed some.
 
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <array>
 #include <cstdint>
 #include <cstdio>
 #include <expected>
 #include <filesystem>
-#include <fstream>
 #include <memory_resource>
 #include <print>
 #include <span>
@@ -82,15 +83,10 @@ static_assert(DigestRefusalTexts.size() == std::to_underlying(DigestRefusal::Com
 /// @return Nothing; or why they were not (the lines printed before stay).
 [[nodiscard]] std::expected<void, DigestRefusal> printDigests(std::string const& path)
 {
-    auto file = std::ifstream { path, std::ios::binary };
-    auto size = std::error_code {};
-    auto const bytesInFile = std::filesystem::file_size(path, size);
-    // Sized and read at once, not through istreambuf_iterator: GCC 14 at -O3 reads the iterator's buffer
-    // pointers as possible null dereferences (-Wnull-dereference).
-    auto text = std::string(size ? 0 : static_cast<std::size_t>(bytesInFile), '\0');
-    if (!file || size || !file.read(text.data(), static_cast<std::streamsize>(text.size())))
+    auto const text = core::platform::NativeFileSystem::instance().readFile(path);
+    if (!text)
         return std::unexpected { DigestRefusal::Unreadable };
-    auto const bytes = isoline::text::compileText(text, isoline::text::TextLimits {});
+    auto const bytes = isoline::text::compileText(*text, isoline::text::TextLimits {});
     if (!bytes)
         return std::unexpected { DigestRefusal::NotText };
     auto const module = isoline::validate::ValidatedModule::load(

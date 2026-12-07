@@ -1,0 +1,225 @@
+# Threads
+
+Isoline runs the WebAssembly [threads proposal](https://github.com/WebAssembly/threads) (phase 4): shared
+linear memories, atomic loads, stores, read-modify-writes and compare-exchanges, `atomic.fence`, and
+`memory.atomic.wait32`, `wait64` and `notify`. This page says what runs where today, what a guest may rely on,
+how waiting and interrupts behave, what a shared memory costs a store, and how the engines are held to one
+another. The embedder's calls are in [embedding.md](embedding.md#shared-memories); the interpreter's
+lowering is in [interpreter.md](interpreter.md#shared-memories-and-atomics).
+
+## What runs today
+
+`Feature::Threads` is a proposal row (`Standard::Proposal`), so `FeatureSet::wasm3()` leaves it out and
+`FeatureSet::all()` has it: an embedder enables it explicitly. It combines with memory64 (`wait64` and
+`notify` then take an i64 address) and with multiple memories (an atomic's memarg names its memory).
+
+| Engine | Shared memories and atomics |
+|---|---|
+| Reference interpreter | Runs them |
+| Fast interpreter, every dispatch (switch, threaded, tail call) | Runs them |
+| Compiled engine (x86-64, arm64) | Validates them, refuses the module at load as an unsupported proposal (`isUnsupported()`), until P21b |
+
+An agent is a store on a thread of its own. A store is still used by one thread at a time
+([embedding.md, Threads](embedding.md#threads)); what several threads share is the memory, never a store.
+Each agent instantiates its module in its own store, and every store that binds the same shared memory holds
+that memory itself, not a copy.
+
+Out of scope, each for its own reason:
+
+- shared-everything threads (`shared` globals, tables, functions and heap types, `thread.spawn`, `pause`):
+  not finished;
+- wasi-threads: an interim proposal the WASI 0.3 line supersedes;
+- the component model's threading built-ins, and the JS API's `Atomics` integration.
+
+## The memory model
+
+Every Wasm atomic is sequentially consistent; plain accesses are unordered. The interpreters run each atomic as a
+`memory_order_seq_cst` operation (`runtime/AtomicAccess.hpp`), one row per operation and width, through
+`std::atomic_ref` where the compiler has it, and the GNU `__atomic` builtins or MSVC's `_Interlocked` intrinsics
+where it does not. That is the C++11 seq_cst mapping V8, SpiderMonkey and Wasmtime use too. A narrow atomic's
+result is zero-extended to its value type; a narrow `cmpxchg` wraps its expected and replacement values to the
+width first.
+
+**Plain accesses to a shared memory.** A racy guest is valid Wasm, but a racy `memcpy` in the host is a data
+race in C++. So on a shared memory, and only there:
+
+- a plain load or store is a relaxed atomic when it is aligned to its width, and relaxed byte accesses
+  when it is not;
+- a `v128` access, and the lane, splat, zero and extending loads, split into two relaxed 8-byte accesses when
+  the address is 8-aligned, and into bytes otherwise;
+- `memory.copy`, `memory.fill` and `memory.init` copy in relaxed words when both sides are 8-aligned and in
+  relaxed bytes otherwise, in the direction the overlap requires, or through a per-target assembly kernel
+  (`runtime/SharedCopyX86_64.S`, `SharedCopyArm64.S`, `SharedCopyX86_64.asm`), which is outside the C++
+  object model.
+
+Every access Isoline makes to shared bytes is therefore a naturally aligned, always lock-free (1, 2, 4 or 8 bytes)
+relaxed or seq_cst atomic, or a kernel. For same-size accesses that is race-free C++. A guest can also mix sizes
+over the same bytes (an 8-bit atomic inside a 32-bit one), which the C++ standard does not define for overlapping
+atomic objects of different sizes; there Isoline relies on each target's single-copy atomicity of a naturally
+aligned access, which is what the proposal requires, and does not claim the C++ standard defines it. The
+`ThreadsTsan` tests run racy guests under ThreadSanitizer, which reports nothing.
+
+**Atomics on an unshared memory** keep their alignment trap but run as plain accesses of the same width
+(`binary::UnsharedLowering::Plain`): no other agent can see the memory, since an unshared memory is bound to
+its store (another store's import of it is `ForeignImport`). An unshared memory's plain accesses keep their
+`memcpy` paths unchanged, so a module without a shared memory pays nothing for the proposal.
+
+**Byte order.** Wasm memory is little-endian on every host. Loads, stores, `xchg`, `cmpxchg`, `and`, `or` and
+`xor` commute with a byte swap; `add` and `sub` do not, and run as a compare-exchange loop on a big-endian
+host. The s390x lane runs every row.
+
+**The length.** A shared memory never moves. Its base is fixed when it is created, and its length is one
+`std::atomic<uint64_t>` the memory owns, published with a seq_cst store after a grow has committed the new
+pages. The interpreters read it at every access to a shared memory (one relaxed load), so a grow by another
+agent is seen by the next access. `memory.size` of a shared memory is a seq_cst load.
+
+**Trap order.** An atomic checks alignment before bounds (`runtime::AtomicTrapOrderTable`), so an access both
+unaligned and out of bounds traps `unaligned atomic` on every engine. The proposal adds four traps:
+
+| Trap | Message | When |
+|---|---|---|
+| `UnalignedAtomic` | unaligned atomic | an atomic's address is not a multiple of its width |
+| `ExpectedSharedMemory` | expected shared memory | a wait on an unshared memory |
+| `WaiterLimitExceeded` | waiter limit exceeded | one more agent waits than `SharedMemoryOptions::maxWaiters` admits |
+| `WaitNotAllowed` | wait not allowed | a wait in a store whose wait policy is `Trap` |
+
+## Waiting and notifying
+
+A wait reads its value and parks under one of 64 stripe locks of its memory's `WaiterTable`, chosen by its
+address. Its record lives on the waiting thread's stack, so a wait allocates nothing. Agents waiting on one
+address are woken first come, first woken. A wait ends:
+
+| Outcome | Result | When |
+|---|---|---|
+| `Woken` | 0 | a `notify` woke it |
+| `NotEqual` | 1 | the value read was not the one expected, so it never parked (even with a timeout of 0) |
+| `TimedOut` | 2 | its timeout passed first |
+
+The timeout is in nanoseconds, measured on the store's monotonic clock; a negative one waits forever.
+`notify` on an unshared memory wakes nobody and returns 0. A notify between the wait's compare and its park
+is not lost: it has already marked the record, and the park returns at once.
+
+**The wait policy** (`StoreOptions::waitPolicy`, fixed when the store is made) decides what a wait does at all:
+
+- `WaitPolicy::Block`, the default, parks the thread;
+- `WaitPolicy::Trap` traps `WaitNotAllowed` before it compares, for a store on a thread that must never park.
+
+A store that suspends a fiber instead of parking its thread (`Suspend`) is P21b's; the policy has no such
+enumerator yet, so it cannot be asked for before it behaves.
+
+**The wait environment** (`StoreOptions::waitEnvironment`) is what a store parks through and the clock its
+deadlines are measured on, injected as one so the two cannot be mismatched. By default the store makes its
+own `SystemWaitEnvironment`; an embedder may pass another, and a test passes a virtual clock.
+
+## Interrupts and the slice
+
+`Store::interrupt()` ends a parked wait too: the wait traps `Interrupted`. The interrupt wins over a
+concurrent notify: a record the notify dequeued still counts in its result, and the waiter still traps,
+since the interrupted store is done for good anyway. How soon a parked wait sees the interrupt depends on what
+it parks on:
+
+- **Slices** (the default where the host has no futex): a `ConditionWaiter` parks on a condition variable for
+  at most `EngineConfig::waitInterruptSlice` at a time (1 ms by default, `DefaultWaitInterruptSlice`;
+  positive, checked), then re-checks its record, the interrupt and its deadline, and parks again. An interrupt
+  is seen when the slice it falls in ends. Windows has no wake seam yet, so this is its only form.
+- **A wake seam**: `SystemWaitEnvironment::create(ParkWake)` parks on one of `ParkWakeTable`'s rows, the
+  futex and the eventfd on Linux and a pipe on every POSIX system. The waiter is also the store's interrupt
+  wake (`api::IInterruptWake`), which `interrupt()` calls after it raises the flag, so the wait ends at once.
+  Such an environment serves one store: a second thread parking on it while one is parked is a contract
+  violation, as the descriptor rows would lose its wakes. An `api::Store` of no `StoreOptions::waitEnvironment`
+  whose engine's features include Threads parks on its own futex seam where the host has it
+  (`SystemWaitEnvironment::futexForOneStore()`): the futex costs no descriptor, which the eventfd and the pipe
+  would per store, so the other hosts keep the slices. A store without Threads, which no guest can make wait,
+  keeps its slices inline: it allocates nothing for them, and its `interrupt()` calls no system.
+
+A wake is wait-free, allocates nothing, takes no lock and calls only async-signal-safe functions, so
+`interrupt()` keeps every guarantee it had: it may be called from any thread, and from a signal handler.
+
+**The requirement** (spec §7): from `interrupt()` to the end of a parked wait, p99 ≤ 10 ms, on each wake row
+and on the slice fallback. The benchmark `Wait.interruptLatencyP99` measures it; its figures are in
+[performance.md](performance.md#threads).
+
+**Poll sites.** Every threads instruction but a wait polls `PollSite::Atomic`, which charges no step and is
+taken only when the store has a poll observer; a run without one takes none. A wait polls
+`PollSite::AtomicWait` instead, one step, before its policy is applied, so a spin on a wait whose timeout is
+0 is metered as a loop is ([embedding.md, Interrupts and poll sites](embedding.md#interrupts-and-poll-sites)).
+
+## What a shared memory costs
+
+A shared memory reserves its **effective maximum** when it is created, and never moves: its declared maximum
+(every shared memory must declare one), clamped to the smallest of
+
+- for a module's own shared memory, what is left of its defining store's `StoreLimits::maxMemoryBytes`;
+- for one the host creates (`SharedMemory::create()`), `SharedMemoryOptions::maxBytes`, 4 GiB by default;
+- the address space the host can reserve (`ISharedMemoryAllocator`).
+
+So a guest declaring 65,536 pages is not refused at creation; a grow past the effective maximum fails, as
+`memory.grow` may (−1). `effectiveMaximumPages()` reports it, and the defining store notes a clamp in its
+`GrowthRecord` (`sharedMaximum`). A reservation that fails is refused at creation (`HostMemory`), never
+later.
+
+**Accounting** is charged once:
+
+| Who | Charged |
+|---|---|
+| The store whose module defines the memory | one memory against `maxMemories`, and the effective maximum's bytes against `maxMemoryBytes`, at creation |
+| A store that imports it | one memory against `maxMemories`, no bytes |
+| A memory the host creates | no store; `SharedMemoryOptions::maxBytes` caps it |
+| A grow, from any agent or the host | nothing more |
+
+A grow arrives from many stores' threads, and charging it would change one store's counters from another
+store's thread. The grow's refusal, if any, is recorded in the growing store's `GrowthRecord`. Grows of one
+memory are serialized by its own mutex.
+
+`SharedMemoryOptions::maxWaiters` (65,536 by default) caps the agents waiting on one memory at once and
+bounds `notify`'s critical section; both limits are rows of `SharedMemoryLimitTable` (`runtime/Limits.hpp`).
+
+## Determinism and the lanes
+
+Real threads are nondeterministic, so the engines are compared in three lanes, each of which compares only
+what it can compare exactly.
+
+**The interleaving scheduler** (`tests/threads/InterleavingScheduler.hpp`) serializes the agents, each a
+store on a test-created thread, through one baton. It is each store's poll observer and wait environment: at
+each schedule point (a function entry, a loop back-edge, an atomic, a wait) the running agent hands the baton
+to one the scheduler picks, by a PRNG of its seed or, for the litmus rows, by enumerating every schedule. Its
+clock is virtual: when every agent left is parked, time jumps to the earliest deadline, and when none has one
+the run is a deadlock, reported with its seed rather than hung. The same module, seed and limits give the same
+interleaving on every engine.
+
+The fast interpreter has no branch for this in production code: a function with a threads instruction other
+than a wait is lowered twice, once with its `Atomic` polls (`LoweredFunction::observedBody`), and a store
+picks the body set by whether it has an observer.
+
+| Lane | Runs | Compares |
+|---|---|---|
+| **T1**, exact | any program, under the scheduler | everything: each agent's results or trap, wait outcomes, the final memory and the step counts |
+| **T2**, real threads | race-free programs on real threads, production code, no observer; also under ThreadSanitizer | what no schedule changes: final memory, each agent's results and traps |
+| **T2s**, one agent | any program, one agent, production code, no observer | everything, step counts included, across the engines and against Wasmtime |
+
+A **race-free** program keeps each agent's plain accesses in its own region, makes only commutative
+read-modify-writes on cells of one operation each, waits only in barriers whose timeout is infinite, and
+drops every value a schedule could change: read-modify-write and `cmpxchg` old values, wait results, notify
+counts and `memory.grow` results never reach memory, a branch or a result. T2 compares against Wasmtime too
+where a build provides its threads runner (`ISOLINE_WASMTIME_THREADS_RUNNER`), a process of its own so no
+Isoline test binary links Wasmtime. T2s covers what the race-free generator cannot write.
+
+The lanes are run by `isoline_threads_fuzzer` ([fuzzing.md](fuzzing.md)), `ISOLINE_FUZZ_LANE=t1`, `t2` or
+`t2s`, and by the `threads-t1`, `threads-t2` and `threads-t2s` runs of the fuzz workflow. The spec suite runs
+each script that starts threads twice, on real threads and under the scheduler across 64 seeds, and every
+litmus `either` set must hold in both ([conformance.md](conformance.md#the-runner)). `Litmus_test.cpp`
+enumerates every schedule of store buffering, message passing, load buffering, IRIW and 2+2W and checks the
+outcomes against the set sequential consistency allows.
+
+## What is left for P21b
+
+- **The compiled engine** runs atomics on x86-64 and arm64, the latter with LSE and with the LL/SC fallback,
+  and the compiled code's bound reads under concurrent grows.
+- **Guard pages** for shared memories in compiled code, every atomic a recorded fault site.
+- **Observed compiled code**: the `Atomic` polls emitted only under `ObserverPolls::Emitted`, and a store with
+  an observer refusing a module compiled without them.
+- **`WaitPolicy::Suspend`**, which suspends a fiber instead of parking its thread, and the executor stores
+  that default to it.
+- **Litmus on hardware** (lane T3): compiled code's outcome sets checked against the SC set on native x86-64
+  and arm64.
+- The compiled lanes' fuzz campaign and the Wasmtime bar for compiled threads code.

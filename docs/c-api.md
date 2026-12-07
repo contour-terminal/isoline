@@ -144,7 +144,7 @@ give every value.
 | `ISOLINE_ERROR_ENGINE_UNAVAILABLE` | 5 | No engine of the kind asked for is available. | [EngineUnavailableReason](#details-engineunavailablereason) |
 | `ISOLINE_ERROR_MODULE_TOO_LARGE` | 6 | A module past the engine's size limit. | always 0 |
 | `ISOLINE_ERROR_DECODE` | 7 | A module that is malformed. | [DecodeErrorCode](#details-decodeerrorcode) |
-| `ISOLINE_ERROR_VALIDATION` | 8 | A module that is invalid. | [ValidationErrorCode](#details-validationerrorcode) |
+| `ISOLINE_ERROR_VALIDATION` | 8 | A module that is invalid, or valid but of a proposal not run yet (UnsupportedProposal). | [ValidationErrorCode](#details-validationerrorcode) |
 | `ISOLINE_ERROR_COMPILE_LIMIT_EXCEEDED` | 9 | A module past what the engine compiles. | always 0 |
 | `ISOLINE_ERROR_ENGINE_MISMATCH` | 10 | A module loaded by an engine of another identity. | always 0 |
 | `ISOLINE_ERROR_FOREIGN_STORE` | 11 | An entity or a handle of another store. | always 0 |
@@ -180,6 +180,7 @@ Reported with `ISOLINE_ERROR_INVALID_ARGUMENT`.
 | 2 | `PageSize` |
 | 3 | `BottomHeap` |
 | 4 | `NonReferenceElement` |
+| 5 | `Shared` |
 
 <a id="details-engineunavailablereason"></a>
 ### Details: EngineUnavailableReason
@@ -281,6 +282,9 @@ Reported with `ISOLINE_ERROR_VALIDATION`.
 | 27 | `UninitializedLocal` |
 | 28 | `NonEmptyTagResultType` |
 | 29 | `OperandStackLimitExceeded` |
+| 30 | `UnsupportedProposal` |
+| 31 | `SharedMemoryMustHaveMaximum` |
+| 32 | `AtomicAlignmentMustBeNatural` |
 
 <a id="details-limit"></a>
 ### Details: Limit

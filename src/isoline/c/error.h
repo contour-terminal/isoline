@@ -49,7 +49,8 @@ enum isoline_error_code_enum
     ISOLINE_ERROR_MODULE_TOO_LARGE = 6,
     /** A module that is malformed; detail: the number docs/c-api.md (Errors) gives the decode error. */
     ISOLINE_ERROR_DECODE = 7,
-    /** A module that is invalid; detail: the number docs/c-api.md (Errors) gives the validation error. */
+    /** A module that is invalid, or valid but of a proposal not run yet (UnsupportedProposal); detail:
+     * the number docs/c-api.md (Errors) gives the validation error. */
     ISOLINE_ERROR_VALIDATION = 8,
     /** A module past what the engine compiles. */
     ISOLINE_ERROR_COMPILE_LIMIT_EXCEEDED = 9,
@@ -115,6 +116,8 @@ enum isoline_invalid_type_detail_enum
     ISOLINE_INVALID_TYPE_BOTTOM_HEAP = 3,
     /** A table's element type is not a reference type. */
     ISOLINE_INVALID_TYPE_NON_REFERENCE_ELEMENT = 4,
+    /** A memory is shared, which a store defines none of: a shared memory is made on its own. */
+    ISOLINE_INVALID_TYPE_SHARED = 5,
 };
 
 #if defined(__cplusplus)

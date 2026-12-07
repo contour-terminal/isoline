@@ -100,7 +100,7 @@
 27.07 isoline_differential_test.spec-interpreters.3
 27.07 isoline_differential_test.spec-interpreters.4
 27.07 isoline_differential_test.spec-interpreters.5
-26.73 isoline_test.Hostile
+1.47 isoline_test.Hostile
 26.11 isoline_crosshost_test.apple
 25.93 install-include-text-consumer
 23.99 isoline_hostile.liveInEntriesStayWithinTheReservation.pastAPowerOfTwo.Deterministic
@@ -251,3 +251,20 @@
 1.06 c-api-vectors-selftest
 1.05 isoline_test.SimdKernels
 1.05 spec.compiled.deterministic.wasm3.core.bulk-memory.table_init
+# Estimated, not measured: the threads entries (P21), x86-64 ASan's local times on 2026-12-06 scaled by
+# this table's median ratio to asan-test-times.txt (0.47).
+10.80 isoline_threads_lanes_test
+7.88 isoline_spectest_test.threading
+3.66 isoline_threads_test.litmus
+3.08 isoline_test.InterpreterThreads
+1.78 isoline_test.WaiterTable
+1.38 spec.interpreter.threaded.threads.core.threads.deeply_nested
+1.38 spec.interpreter.switch.threads.core.threads.deeply_nested
+1.37 spec.interpreter.tailcall.threads.core.threads.deeply_nested
+1.35 spec.threads.core.threads.deeply_nested
+1.17 isoline_test.SharedBulk
+# Estimated, not measured: Hostile.cancelsFromAnotherThread an entry of its own (2026-12-07), 70 % of
+# isoline_test.threading as measured (its share of that entry under local ASan and TSan), taken from it and
+# from isoline_test.Hostile, which ran it too.
+25.26 isoline_test.Hostile.cancelsFromAnotherThread
+10.83 isoline_test.threading

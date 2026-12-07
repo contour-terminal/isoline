@@ -66,12 +66,14 @@ class FlagsTest(unittest.TestCase):
         self.assertIn("--gc-enabled", flags)
         self.assertEqual(flags[flags.index("--gc-enabled") + 1], "false")
         self.assertEqual(flags[flags.index("--wide-arithmetic-enabled") + 1], "true")
+        self.assertEqual(flags.count("--threads-enabled"), 1)
+        self.assertEqual(flags[flags.index("--threads-enabled") + 1], "false")
         self.assertEqual(flags[-len(generator.COMMON_FLAGS):], generator.COMMON_FLAGS)
 
     def test_aFeatureWithoutARowIsRefused(self):
         with self.assertRaises(SystemExit) as raised:
-            generator.smithFlags("wasm3,threads")
-        self.assertIn("threads", str(raised.exception))
+            generator.smithFlags("wasm3,stack-switching")
+        self.assertIn("stack-switching", str(raised.exception))
 
     def test_memoriesStayWithinTheHarnessLimit(self):
         flags = generator.smithFlags("wasm3")

@@ -229,6 +229,7 @@ Engine::Engine(EngineConfig config) noexcept:
         auto const* const target = compiler::machine::targetRowOf(HostArchitecture);
         ISOLINE_INVARIANT(target == nullptr || mode.faultHandler->roles() == target->registerRoles);
     }
+    ISOLINE_PRECONDITION(_config.waitInterruptSlice.count() > 0);
 }
 
 ThreadPreparation::ThreadPreparation(std::unique_ptr<IThreadResource> resource) noexcept:
@@ -287,7 +288,11 @@ std::expected<std::shared_ptr<validate::ValidatedModule const>, LoadError> Engin
 {
     if (auto const fits = checkModuleSize(bytes.size(), _config.load); !fits)
         return std::unexpected { fits.error() };
-    return validate::ValidatedModule::load(bytes, _config.features, _config.load.decode)
+    return validate::ValidatedModule::load(bytes,
+                                           _config.features,
+                                           _config.load.decode,
+                                           validate::BodyOrder::InSectionOrder,
+                                           engines::rowOf(_config.engine)->unrunnable)
         .transform_error([](validate::ModuleError error) {
             return std::visit([](auto alternative) { return LoadError { std::move(alternative) }; },
                               std::move(error));

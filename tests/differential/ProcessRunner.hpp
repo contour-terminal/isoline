@@ -75,11 +75,6 @@ class ProcessRunner final: public IProcessRunner
     uint64_t _runs = 0; ///< The processes run so far, which names each one's output files.
 };
 
-/// Reads a whole file.
-/// @param path The file.
-/// @return Its bytes as text, or why it could not be read.
-[[nodiscard]] std::expected<std::string, std::string> readWholeFile(std::filesystem::path const& path);
-
 /// What a platform's ProcessRunner::run() does once its process ended: reads both outputs back, and removes
 /// their files.
 /// @param outputPath Standard output's file.

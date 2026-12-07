@@ -4,28 +4,23 @@
 # per .wast file: the verbatim .wast script with its oracle manifest and the oracle's .wasm files. The
 # import is committed, so running it needs neither the network nor wasm-tools.
 
-add_library(isoline_spectest STATIC ComponentSpectest.cpp ComponentValues.cpp Hex.cpp Oracle.cpp SpecCheck.cpp SpecEngine.cpp
-            WastReader.cpp)
+add_library(isoline_spectest STATIC ComponentSpectest.cpp ComponentValues.cpp Hex.cpp Oracle.cpp ScriptRunner.cpp SpecCheck.cpp
+            SpecEngine.cpp WastReader.cpp)
 target_include_directories(isoline_spectest PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 # The component model's suites run through the same reader and runner (D12), so the harness links it.
 target_link_libraries(isoline_spectest PUBLIC isoline::core isoline::text isoline::component isoline::component_text)
+# A script's threads run on std::threads, each waiting for its agent on a thread of the host-stack row's stack
+# (ScriptRunner).
+find_package(Threads REQUIRED)
+target_link_libraries(isoline_spectest PUBLIC Threads::Threads isoline_small_stack_thread)
+# ThreadSchedule::Interleaved runs each batch of a script's threads on the interleaving scheduler (D15).
+target_link_libraries(isoline_spectest PUBLIC isoline_threads_testing)
 isoline_apply_target_policy(isoline_spectest)
 
 # The runner runs a Deterministic compiled script on a thread of the stack its grant needs
-# (runtime/testing/SmallStackThread.hpp), the platform's half selected as the unit tests select it.
-if(WIN32)
-    set(specSmallStackThread "${PROJECT_SOURCE_DIR}/src/isoline/runtime/testing/SmallStackThreadWindows.cpp")
-else()
-    set(specSmallStackThread "${PROJECT_SOURCE_DIR}/src/isoline/runtime/testing/SmallStackThreadPosix.cpp")
-endif()
-get_property(specSmallStackBytes GLOBAL PROPERTY ISOLINE_SMALL_STACK_BYTES)
-add_executable(isoline_spec_runner SpecRunner.cpp "${specSmallStackThread}")
-target_link_libraries(isoline_spec_runner PRIVATE isoline_spectest)
-target_compile_definitions(isoline_spec_runner PRIVATE ISOLINE_SMALL_STACK_BYTES=${specSmallStackBytes})
-if(NOT WIN32)
-    find_package(Threads REQUIRED)
-    target_link_libraries(isoline_spec_runner PRIVATE Threads::Threads)
-endif()
+# (runtime/testing/SmallStackThread.hpp), which it reaches through the harness's isoline_small_stack_thread.
+add_executable(isoline_spec_runner SpecRunner.cpp)
+target_link_libraries(isoline_spec_runner PRIVATE isoline_spectest core::platform)
 # TEST: it is run by ctest alone, so a failing spec file must end it rather than open a dialog.
 isoline_apply_target_policy(isoline_spec_runner TEST)
 
@@ -33,7 +28,7 @@ target_link_libraries(isoline_spec_runner PRIVATE isoline_cache_testing)
 
 # Verifies the objects `isoline_spec_runner --write-objects` wrote (VerifyObjects.cpp).
 add_executable(isoline_verify_objects VerifyObjects.cpp)
-target_link_libraries(isoline_verify_objects PRIVATE isoline_cache_testing)
+target_link_libraries(isoline_verify_objects PRIVATE isoline_cache_testing core::platform)
 isoline_apply_target_policy(isoline_verify_objects TEST)
 
 add_executable(isoline_spectest_test
@@ -41,17 +36,39 @@ add_executable(isoline_spectest_test
                ComponentValues_test.cpp
                CoreTrapWording_test.cpp
                Oracle_test.cpp
+               ScriptRunner_test.cpp
                SpecCheck_test.cpp
+               SpecThreads_test.cpp
                SpecEngine_test.cpp
                SpecFeatures_test.cpp
                WastReader_test.cpp)
-target_link_libraries(isoline_spectest_test PRIVATE isoline_spectest Catch2::Catch2WithMain)
+target_link_libraries(isoline_spectest_test PRIVATE isoline_spectest core::platform Catch2::Catch2WithMain)
 # WastReader.ordinalsMatchWasmTools reads its fixture, tests/spec/ordinals, from the source tree.
 target_compile_definitions(isoline_spectest_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 isoline_apply_target_policy(isoline_spectest_test TEST)
+# The cases tagged [threading] or [atomics] run again as a test of their own, labelled threading, which the TSan
+# gate selects (ctest -L threading).
 add_test(NAME isoline_spectest_test COMMAND isoline_spectest_test)
+add_test(NAME isoline_spectest_test.threading COMMAND isoline_spectest_test "[threading],[atomics]")
 math(EXPR isolineSpecUnitTestTimeout "600 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 set_tests_properties(isoline_spectest_test PROPERTIES LABELS unit TIMEOUT ${isolineSpecUnitTestTimeout})
+set_tests_properties(isoline_spectest_test.threading PROPERTIES LABELS "unit;threading"
+                     TIMEOUT ${isolineSpecUnitTestTimeout})
+# The hidden cases of a thread stuck past its interrupt, which end the process: each judged by the run's report
+# alone (PASS_REGULAR_EXPRESSION, which ignores the exit status), which only the abort path prints, naming the
+# stuck thread (each up to the `;` of the report, which would split the property into a list whose every item
+# alone passes). Each aborts within a second; its own bound fails a run that hangs instead, long before the
+# preset's.
+math(EXPR isolineSpecAbandonTimeout "30 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
+add_test(NAME isoline_spectest_test.abandon
+         COMMAND isoline_spectest_test "ScriptRunner.abortsOverAThreadStuckPastItsInterrupt")
+set_tests_properties(isoline_spectest_test.abandon PROPERTIES LABELS "unit;threading" TIMEOUT ${isolineSpecAbandonTimeout}
+                     PASS_REGULAR_EXPRESSION "stuck.wast:1: the thread of command 0 did not end within 200 ms of its interrupt")
+add_test(NAME isoline_spectest_test.abandonNested
+         COMMAND isoline_spectest_test "ScriptRunner.abortsNamingTheInnermostStuckThread")
+set_tests_properties(isoline_spectest_test.abandonNested PROPERTIES LABELS "unit;threading"
+                     TIMEOUT ${isolineSpecAbandonTimeout}
+                     PASS_REGULAR_EXPRESSION "nested.wast:2: the thread of command 1 did not end within 200 ms of its interrupt")
 
 # The feature set each suite source runs with: the 3.0 release its own standard, a proposal's suite
 # every feature Isoline knows, as its tests build on 3.0.
@@ -59,6 +76,13 @@ set(specFeatures_wasm3 wasm3)
 set(specFeatures_wide-arithmetic all)
 set(specFeatures_custom-page-sizes all)
 set(specFeatures_compact-imports all)
+set(specFeatures_threads all)
+# The suite sources whose scripts that start threads run again under so many seeds, their threads interleaved
+# by the deterministic scheduler (D15): what each litmus `either` set must hold under too.
+set(specSeeds_threads 64)
+# The suite sources the compiled engine does not run, and why: it compiles no atomics before P21b, so the
+# threads suite's modules would not even compile there.
+set(specUncompiled_threads "the compiled engine runs atomics from P21b")
 
 # The bound of one spec file's test: four times the slowest one under ASan (return_call_ref, 30 s), so that a
 # hang fails instead of running to the preset's limit; ISOLINE_TEST_TIMEOUT_FACTOR multiplies it under an
@@ -84,7 +108,8 @@ set(specGuardWithheldStatus 4)
 ## spec.compiled-object.<mode>.<source>.<path> (labels spec and object) and, on guard pages,
 ## spec.compiled-object-guard.<layout>.<mode>.<source>.<path> (labels spec, object and guardpages). Each fails unless the file's script skips exactly as many commands as files.txt pins, the same
 ## on every engine; the compiled engine skips besides the commands on modules its compiler defers
-## (compiled-skips.txt), in either bounds mode.
+## (compiled-skips.txt), in either bounds mode. A source with a count in specSeeds_<source> runs each script
+## that starts threads again under that many seeds (isoline_spec_runner --seeds).
 ## @param engine reference, interpreter, compiled, compiled-guard, compiled-object or compiled-object-guard.
 ## @param variant The interpreter's dispatch (switch, threaded or tailcall), the compiled engine's mode
 ##                (production or deterministic), the guard-page run's <layout>.<mode> (specGuardLayouts);
@@ -97,6 +122,10 @@ function(isoline_add_spec_test engine variant source path skips)
     endif()
     string(REPLACE "/" "." testName "${source}.${path}")
     set(engineArguments)
+    set(seedArguments)
+    if(DEFINED specSeeds_${source})
+        set(seedArguments --seeds ${specSeeds_${source}})
+    endif()
     if(engine STREQUAL "reference")
         set(testName "spec.${testName}")
         set(labels spec)
@@ -126,7 +155,7 @@ function(isoline_add_spec_test engine variant source path skips)
     endif()
     add_test(NAME ${testName}
              COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/${source}/${path}" "${skips}"
-                     --features "${specFeatures_${source}}" ${engineArguments})
+                     --features "${specFeatures_${source}}" ${engineArguments} ${seedArguments})
     set_tests_properties(${testName} PROPERTIES LABELS "${labels}" TIMEOUT ${isolineSpecTestTimeout})
     if(engine MATCHES "-guard$")
         set_tests_properties(${testName} PROPERTIES SKIP_RETURN_CODE ${specGuardWithheldStatus})
@@ -197,6 +226,9 @@ foreach(entry IN LISTS specFiles)
         isoline_add_spec_test(interpreter "${dispatch}" "${source}" "${path}" "${skips}")
     endforeach()
     list(REMOVE_ITEM specCompiledSkipFiles "${source}/${path}")
+    if(DEFINED specUncompiled_${source})
+        continue()
+    endif()
     if(specHostRunsCompiledCode)
         set(compiledSkips "${skips}")
         if(DEFINED "specCompiledSkips_${source}/${path}")

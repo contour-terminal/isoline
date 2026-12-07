@@ -335,7 +335,8 @@ TEST_CASE("Store.outerGrowthRecordSurvivesNestedCall", "[memory]")
     auto reentry = Reentry { reentryPath() };
     auto const failed = reentry.instance().call(reentry.function("grow-absorb-then-trap"), {}, {});
     CHECK(errorOf(failed).failure() == CallFailure::Trap);
-    CHECK(errorOf(failed).refusedGrowth == GrowthRecord { .memory = Refusal::Limit, .table = {} });
+    CHECK(errorOf(failed).refusedGrowth
+          == GrowthRecord { .memory = Refusal::Limit, .table = {}, .sharedMaximum = {} });
 }
 
 TEST_CASE("Store.instantiationReportsItsRefusedGrowth", "[memory]")
@@ -355,7 +356,7 @@ TEST_CASE("Store.instantiationReportsItsRefusedGrowth", "[memory]")
     REQUIRE(std::holds_alternative<CallError>(failed.error()));
     auto const& error = std::get<CallError>(failed.error());
     CHECK(error.failure() == CallFailure::Trap);
-    CHECK(error.refusedGrowth == GrowthRecord { .memory = Refusal::Limit, .table = {} });
+    CHECK(error.refusedGrowth == GrowthRecord { .memory = Refusal::Limit, .table = {}, .sharedMaximum = {} });
 }
 
 TEST_CASE("Store.nestedRefusalDoesNotLeak", "[memory]")
@@ -1385,15 +1386,16 @@ TEST_CASE("Store.invocationScopeSharesGrowth", "[api]")
     // GrowthRecord, which the callee's error and the scope report; alone, each call has its own.
     auto const row = GENERATE(from_range(engineRows()));
     auto fixture = InvocationFixture { row, invocationLimits(100), invocationModule() };
-    auto const both = GrowthRecord { .memory = Refusal::Limit, .table = Refusal::Limit };
+    auto const both = GrowthRecord { .memory = Refusal::Limit, .table = Refusal::Limit, .sharedMaximum = {} };
     CHECK(fixture.call("realloc").has_value());
     CHECK(errorOf(fixture.call("callee")).refusedGrowth
-          == GrowthRecord { .memory = {}, .table = Refusal::Limit });
+          == GrowthRecord { .memory = {}, .table = Refusal::Limit, .sharedMaximum = {} });
     {
         auto const invocation = fixture.store.openInvocation();
         CHECK(invocation.refusedGrowth() == GrowthRecord {});
         CHECK(fixture.call("realloc").has_value());
-        CHECK(invocation.refusedGrowth() == GrowthRecord { .memory = Refusal::Limit, .table = {} });
+        CHECK(invocation.refusedGrowth()
+              == GrowthRecord { .memory = Refusal::Limit, .table = {}, .sharedMaximum = {} });
         auto const failed = fixture.call("callee");
         CHECK(errorOf(failed).failure() == CallFailure::Trap);
         CHECK(errorOf(failed).refusedGrowth == both);
@@ -1401,7 +1403,7 @@ TEST_CASE("Store.invocationScopeSharesGrowth", "[api]")
         CHECK(invocation.refusedGrowth() == both);
     }
     CHECK(errorOf(fixture.call("callee")).refusedGrowth
-          == GrowthRecord { .memory = {}, .table = Refusal::Limit });
+          == GrowthRecord { .memory = {}, .table = Refusal::Limit, .sharedMaximum = {} });
 }
 
 TEST_CASE("Store.invocationScopeNesting", "[api]")
@@ -1471,7 +1473,8 @@ TEST_CASE("Store.invocationScopeJoinsWhenNested", "[api]")
         }
         // The joined scope closed and the outer one holds on: its budget and its record.
         CHECK(fixture.store.used(Limit::Steps) == 2);
-        CHECK(outer.refusedGrowth() == GrowthRecord { .memory = Refusal::Limit, .table = {} });
+        CHECK(outer.refusedGrowth()
+              == GrowthRecord { .memory = Refusal::Limit, .table = {}, .sharedMaximum = {} });
         CHECK(fixture.call("post-return").has_value());
         CHECK(fixture.store.used(Limit::Steps) == 3);
     }
@@ -1530,21 +1533,25 @@ TEST_CASE("Store.invocationScopeInAHostFunction", "[api]")
     growTable = exportedFunction(*fixture.instance, "grow-table");
     auto const failed = fixture.call("grow-then-hop");
     CHECK(errorOf(failed).failure() == CallFailure::Trap);
-    CHECK(errorOf(failed).refusedGrowth == GrowthRecord { .memory = Refusal::Limit, .table = {} });
+    CHECK(errorOf(failed).refusedGrowth
+          == GrowthRecord { .memory = Refusal::Limit, .table = {}, .sharedMaximum = {} });
     CHECK(stepsAtOpen == std::optional<uint64_t> { 2 });
     CHECK(scopeRecord
-          == std::optional<GrowthRecord> { GrowthRecord { .memory = {}, .table = Refusal::Limit } });
+          == std::optional<GrowthRecord> {
+              GrowthRecord { .memory = {}, .table = Refusal::Limit, .sharedMaximum = {} } });
 
     // Within an outer scope alike; once the host's scope ends, the outer one holds on, and a later call
     // made in it records into it.
     scopeRecord.reset();
     auto const outer = fixture.store.openInvocation();
     CHECK(errorOf(fixture.call("grow-then-hop")).refusedGrowth
-          == GrowthRecord { .memory = Refusal::Limit, .table = {} });
+          == GrowthRecord { .memory = Refusal::Limit, .table = {}, .sharedMaximum = {} });
     CHECK(scopeRecord
-          == std::optional<GrowthRecord> { GrowthRecord { .memory = {}, .table = Refusal::Limit } });
+          == std::optional<GrowthRecord> {
+              GrowthRecord { .memory = {}, .table = Refusal::Limit, .sharedMaximum = {} } });
     CHECK(fixture.store.call(*growTable, {}, {}).has_value());
-    CHECK(outer.refusedGrowth() == GrowthRecord { .memory = Refusal::Limit, .table = Refusal::Limit });
+    CHECK(outer.refusedGrowth()
+          == GrowthRecord { .memory = Refusal::Limit, .table = Refusal::Limit, .sharedMaximum = {} });
 }
 
 TEST_CASE("Store.instantiationInsideAScope", "[api]")
@@ -1704,7 +1711,7 @@ TEST_CASE("Store.hopOutsideAScopeKeepsItsRecord", "[api]")
     CHECK(fixture.call("hop").has_value());
     REQUIRE(hop.has_value());
     CHECK(hop->failure() == CallFailure::Trap);
-    CHECK(hop->refusedGrowth == GrowthRecord { .memory = {}, .table = Refusal::Limit });
+    CHECK(hop->refusedGrowth == GrowthRecord { .memory = {}, .table = Refusal::Limit, .sharedMaximum = {} });
     CHECK(outer.refusedGrowth() == GrowthRecord {});
 }
 
@@ -2261,4 +2268,18 @@ TEST_CASE("Contract.Store.constructorNeedsAnExecutor", "[.contract]")
     auto const store = std::make_unique<Store>(engine, allocator, options);
     CHECK(store->used(Limit::NestedInvocations) == 0);
     FAIL("SURVIVED: a store whose executor cannot be made");
+}
+
+TEST_CASE("Store.defineMemoryRefusesShared")
+{
+    // A shared memory belongs to no store: the host makes one with SharedMemory::create() and binds it with
+    // Imports::define(), so a store refuses to define one, as an invalid type, and adds nothing.
+    auto fixture = Fixture {};
+    auto const memories = fixture.store.used(Limit::Memories);
+    auto const refused = fixture.store.defineMemory(isoline::api::MemoryType {
+        .limits = { .min = 1, .max = 1 }, .sharing = isoline::binary::Sharing::Shared });
+    CHECK(refused
+          == std::unexpected { isoline::api::DefineError {
+              isoline::api::InvalidType { .reason = isoline::api::InvalidTypeReason::Shared } } });
+    CHECK(fixture.store.used(Limit::Memories) == memories);
 }

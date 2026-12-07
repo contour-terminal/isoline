@@ -10,7 +10,8 @@ set(isolineInterpreterAvailabilityHeader "${PROJECT_BINARY_DIR}/include/isoline/
 # names the same): compiled only where a probe row passes. TailCallControl.cpp is the file the probe
 # compiles. Where none passes, TailCallUnavailable.cpp stands in for their entry points.
 set(isolineTailCallFamilyFiles
-    TailCallControl.cpp TailCallNumeric.cpp TailCallMemory.cpp TailCallSimd.cpp TailCallExceptions.cpp)
+    TailCallControl.cpp TailCallNumeric.cpp TailCallMemory.cpp TailCallSimd.cpp TailCallExceptions.cpp
+    TailCallAtomics.cpp)
 set(isolineTailCallUnavailableFiles TailCallUnavailable.cpp)
 
 # The threaded dispatch's file, compiled only where the threaded probe passes (ThreadedProbe.cpp is the file it
@@ -355,6 +356,7 @@ target_sources(isoline_core
             Code.hpp
             Context.hpp
             Dispatch.hpp
+            InlineAtomics.def
             Interpreter.hpp
             LittleEndian.hpp
             Listing.hpp

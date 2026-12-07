@@ -19,6 +19,9 @@ find_program(CMAKE_LINKER NAMES lld-link REQUIRED)
 find_program(CMAKE_RC_COMPILER NAMES llvm-rc REQUIRED)
 find_program(CMAKE_MT NAMES llvm-mt REQUIRED)
 find_program(CMAKE_AR NAMES llvm-lib REQUIRED)
+# The MASM kernel of sharedCopy() (src/isoline/runtime/SharedCopyX86_64.asm, cmake/IsolineSharedCopyKernel.cmake):
+# LLVM's MASM, whose 64-bit spelling needs no -m64.
+find_program(CMAKE_ASM_MASM_COMPILER NAMES llvm-ml64 REQUIRED)
 
 # The system headers are -imsvc, so the pedantic warnings stay on Isoline's own code, as on Windows.
 set(_includes "")

@@ -142,6 +142,8 @@ hardware choices), as the compiler will; an embedder that needs bit-identical re
   store runs.
 - A host function implementation defined in an `Imports` that several stores use is called on each of
   their threads at once, so it must be thread-safe.
+- A `SharedMemory` (see *Shared memories*) belongs to no store: any thread may use it at any time, while
+  the stores that import it run.
 - A thread calls `Engine::prepareThread()` before its first call into guest code and keeps the
   `ThreadPreparation` token while it runs any. Interpreters need nothing of a thread: their token holds
   nothing and the call cannot fail. Tokens nest: a thread may hold any number at once, of one engine
@@ -340,9 +342,9 @@ without an instance:
 | `tableType(table)` | its `TableType`, its minimum the current size | `ForeignHandle` |
 | `memorySize(memory)` | its `MemorySize`, in pages and bytes | `ForeignHandle` |
 | `memoryType(memory)` | its `MemoryType`, its minimum the current size in pages | `ForeignHandle` |
-| `memoryRange(memory, offset, length)` | a view of its bytes | `ForeignHandle`, `OutOfBounds` |
-| `memoryView(memory)` | a view of all its bytes, empty for an empty memory | `ForeignHandle` |
-| `memoryBytes(memory)` | a `MemoryBytes`: where its whole view is renewed from, with no look-up | `ForeignHandle` |
+| `memoryRange(memory, offset, length)` | a view of its bytes | `ForeignHandle`, `Shared`, `OutOfBounds` |
+| `memoryView(memory)` | a view of all its bytes, empty for an empty memory | `ForeignHandle`, `Shared` |
+| `memoryBytes(memory)` | a `MemoryBytes`: where its whole view is renewed from, with no look-up | `ForeignHandle`, `Shared` |
 | `growMemory(memory, deltaPages)` | the old size in pages | `MemoryGrowthError`: `ForeignHandle`, or a `Refusal` |
 
 A refused call changes nothing. A value is checked as a call's arguments are: of the global's type, or
@@ -413,7 +415,69 @@ own type, which no module may declare), `PageSize` for a memory whose page size 
 does not admit (1 byte and 64 KiB are the two it does). Each define adds its entity in one step that
 leaves the store unchanged when the host runs out of memory, which is then `HostMemoryExhausted`; a
 memory's bytes and a table's elements are allocated before that step, and their exhaustion is
-`AllocationFailure { …, HostMemory }`.
+`AllocationFailure { …, HostMemory }`. A shared memory belongs to no store, so `defineMemory()` refuses a
+shared type as `InvalidType { Shared }`: see *Shared memories*.
+
+## Shared memories
+
+With `Feature::Threads` enabled, a module may declare or import a shared memory (`(memory 1 16 shared)`) and
+use atomics, `memory.atomic.wait32`/`wait64` and `memory.atomic.notify` on it. The reference interpreter and the
+fast interpreter, under every dispatch, run them; the compiled engine refuses such a module at load until it
+runs atomics (`isUnsupported()`, P21b). [threads.md](threads.md) has the memory model, the determinism lanes
+and what is left.
+
+**One store per thread.** A store stays one unit used by one thread at a time (see *Threads*); what several
+threads share is a memory, never a store. Each agent is a store of its own on its own thread, instantiating its
+module there, and every store that binds one shared memory holds that memory itself.
+
+A shared memory belongs to no store. `SharedMemory::create(engine, type, options)` makes one for the stores of
+an engine; `Imports::define(module, name, sharedMemory)` binds it to an import, and every store that
+instantiates with it imports the memory itself, once, on whatever thread that store runs. A module's own shared
+memory is reached with `Instance::sharedMemory(name)`, which binds into another store's imports the same way. A
+`SharedMemory` is a copyable handle that keeps the memory alive: the memory outlives every store that holds it.
+
+| Call | Returns | Refusals |
+|---|---|---|
+| `SharedMemory::create(engine, type, options)` | the memory, `type.limits.min` zeroed pages | `InvalidSharedMemory` (`ThreadsDisabled`, `Unshared`, `NoMaximum`, `PageSize`), `AllocationFailure` |
+| `sizeBytes()`, `effectiveMaximumPages()` | its size now; the most pages it may reach | none |
+| `grow(deltaPages)` | the old size in pages | `MemoryGrowthError`: a `Refusal` |
+| `read(offset, into)`, `write(offset, from)` | nothing | `OutOfBounds` |
+| `atomicLoad<T>(offset)`, `atomicStore<T>(offset, value)` | the value; nothing | `Unaligned`, then `OutOfBounds` |
+| `notify(offset, count)` | how many waiters it woke | `Unaligned`, then `OutOfBounds` |
+
+A shared memory reserves its *effective maximum* once and never moves: its declared maximum, clamped to
+`SharedMemoryOptions::maxBytes` (4 GiB by default) for one the host creates, or to what is left of the store's
+`maxMemoryBytes` for a module's own, and to the address space the host can reserve. A grow past it fails, as
+`memory.grow` may; `effectiveMaximumPages()` reports it, and a module's own memory notes the clamp in its
+defining store's `GrowthRecord` (`sharedMaximum`). `SharedMemoryOptions::maxWaiters` (65,536) caps the agents
+waiting on it at once; one more traps `WaiterLimitExceeded`.
+
+**Accounting** happens once, when the memory is created. The store whose module defines it charges one memory
+against `maxMemories` and its effective maximum's bytes against `maxMemoryBytes`; a store that imports it
+charges one memory and no bytes; one the host creates is charged to no store, `SharedMemoryOptions::maxBytes`
+capping it instead. A grow, by any agent or by `SharedMemory::grow()`, charges nothing more: grows arrive from
+many stores' threads, and charging one would change a store's counters from another store's thread. A refused
+grow is recorded in the growing store's `GrowthRecord`.
+
+Its bytes are never a span, which the agents' writes would race with: `Store::memoryRange()`, `memoryView()`
+and `memoryBytes()` refuse a shared memory with `MemoryAccessError::Shared`, and `Memory::sharing()`
+tells a handle's kind before asking. `read()` and `write()` copy in relaxed steps, as a guest's plain accesses
+do; `atomicLoad()` and `atomicStore()` (1, 2, 4 or 8 bytes) are sequentially consistent, as the guest's atomics
+are. A host function reaches its caller's shared memory as a handle with `callerSharedMemory(context, index)`;
+`callerMemory()` answers `std::nullopt` for one. An unshared memory stays bound to its store: another store's
+import of it is `ForeignImport`.
+
+**Waiting.** `StoreOptions::waitPolicy` decides what a guest's wait does: `Block` (the default) parks the
+thread until a `notify`, its timeout or an interrupt; `Trap` traps `WaitNotAllowed` before it compares, for a
+thread that must never park. `StoreOptions::waitEnvironment` is what the store parks through and measures
+deadlines on: by default the store's own `SystemWaitEnvironment`, which parks on the futex where the host has
+it (Linux), so that `interrupt()` ends a parked wait at once, and elsewhere in slices of
+`EngineConfig::waitInterruptSlice` (1 ms), so that it ends within one slice; an embedder may pass one that
+parks on another wake seam (`SystemWaitEnvironment::create(ParkWake::Pipe)`), or a test's clock. An
+environment parking on a seam serves one store at a time: a second thread parking on it is a contract
+violation. The host's `notify()` wakes each waiter through the
+environment of the store that parked it. *Interrupts and poll sites* has how an interrupt ends a parked wait,
+and what each environment's latency is.
 
 ## Calls and re-entrancy
 
@@ -1256,6 +1320,30 @@ instruction runs.
 interrupts from a signal handler keeps a raw `Interrupter*` (`store.interrupter().get()`) where the
 handler finds it, and keeps the `shared_ptr` alive for as long as the handler may run.
 
+A guest parked in `memory.atomic.wait32` or `wait64` on a shared memory ends on an interrupt too, with
+`Trap { Interrupted }`, even when a notify woke it at the same time (the notify still counts it). How fast
+depends on the store's wait environment (`runtime::StoreServices::waitEnvironment`, which pairs the waiter a
+wait parks through with the clock its timeout is measured on):
+
+- `runtime::systemWaitEnvironment()`, the default, parks on a condition variable in slices of
+  `runtime::DefaultWaitInterruptSlice` (1 ms) and sees an interrupt when its slice ends.
+- `runtime::SystemWaitEnvironment::create(ParkWake)` parks on a wake seam, which `interrupt()` wakes at once:
+  the store's `Interrupter` shares the waiter's ownership as its `api::IInterruptWake`, called after the
+  flag is raised. The seams (`ParkWakeTable`) are the futex and the eventfd on Linux and the pipe on every
+  POSIX system; Windows has none yet. One store parks on such an environment.
+
+An `api::Store` parks on a futex seam of its own where the host has the row, and elsewhere in slices of its
+engine's `EngineConfig::waitInterruptSlice` (1 ms by default, positive, checked), unless
+`StoreOptions::waitEnvironment` names another environment. Either way, the time from
+`interrupt()` to the end of the parked wait is held to p99 ≤ 10 ms (spec §7), on each wake seam and on the
+slices: `Wait.interruptLatencyP99` in [performance.md](performance.md#threads).
+
+A wake is wait-free, allocates nothing, takes no lock and calls only async-signal-safe functions, so
+`interrupt()` keeps all its guarantees with one. `runtime::StoreServices::waitPolicy` decides what a wait
+does at all: `WaitPolicy::Block` (the default) parks, `WaitPolicy::Trap` traps `WaitNotAllowed` before it
+compares, for a store on a thread that must never park. A memory admits `SharedMemoryOptions::maxWaiters`
+waiting agents at once; the next traps `WaiterLimitExceeded`.
+
 Every engine polls at the same Wasm-level places, so a limit cuts off at the same point in each.
 At one poll the interrupt is checked before the step charge, so `Interrupted` beats `StepLimitExceeded`:
 
@@ -1268,6 +1356,8 @@ At one poll the interrupt is checked before the step charge, so `Interrupted` be
 - **unwind** (no step): every 4096 labels, catch clauses and frames an exception unwinds past.
 - **exception sweep** (one step): before every 4096 items an exception sweep visits, the first included, when an exception is allocated on a full arena and no host function is running; the items, in order: each value of the payload being allocated, each global, each slot of each table of exn type, each item of each element segment not dropped, each operand and each local of every active frame (every one, none pruned as dead), each slot of the exception arena (which grows to the high-water mark of slots not Free, reusing the lowest free address first), then each payload value of each exception found reachable, once per exception; a sweep a poll ends reclaims nothing, and the allocation ends with that poll's trap.
 - **host bulk** (a step per 65536 bytes, at least one): where the embedder polls its own bulk work (Store::poll), at least every 65536 bytes of a component call's copies and transcodes; it charges the step budget of the invocation in progress, which an invocation scope (Store::openInvocation) shares between the calls made directly in it, and a charge the budget cannot take whole is refused, charging nothing.
+- **atomic** (no step): before every atomic instruction other than memory.atomic.wait32 and memory.atomic.wait64, memory.atomic.notify and atomic.fence included, once its operands are popped and before its bounds and alignment checks, so a trapping access polls too; only when the store has a poll observer, so it charges nothing and an unobserved run takes none.
+- **atomic wait** (one step): before every memory.atomic.wait32 and memory.atomic.wait64, after its bounds, alignment and sharing checks and before its wait policy is applied: the only poll a wait takes, so a spin on a wait whose timeout is 0 is metered as a loop is.
 <!-- poll-sites:end -->
 
 The block is generated from `runtime::PollSiteTable`, as the limits are. An `IPollObserver` given to the

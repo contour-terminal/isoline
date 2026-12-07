@@ -5,11 +5,12 @@
 // --help print its usage, and an option it does not know is refused, never read as an input. Exits with 0
 // when every input passed, ExitFinding at the first finding, ExitUsage on a command line or file error.
 // Ctrl+C stops it at once, as any process: it holds nothing that outlives it.
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <print>
 #include <span>
@@ -57,14 +58,13 @@ int main(int argc, char* argv[])
     {
         for (auto const& path: inputsOf(operand))
         {
-            auto file = std::ifstream { path, std::ios::binary };
-            if (!file)
+            auto const bytes = core::platform::NativeFileSystem::instance().readFile(path);
+            if (!bytes)
             {
                 std::println(stderr, "{}: cannot read '{}'", name, path.string());
                 return isoline::fuzz::ExitUsage;
             }
-            auto const bytes = std::vector<char> { std::istreambuf_iterator<char> { file }, {} };
-            if (auto const finding = entry.run(std::as_bytes(std::span { bytes })); !finding)
+            if (auto const finding = entry.run(std::as_bytes(std::span { *bytes })); !finding)
             {
                 std::print(stderr, "{}", finding.error());
                 std::println(stderr, "{}: the finding is '{}'", name, path.string());

@@ -10,6 +10,7 @@
 
 #include <core/Environment.hpp>
 #include <core/Sha256.hpp>
+#include <core/platform/NativeFileSystem.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -67,14 +68,7 @@ constexpr auto Modes = std::to_array({ ExecutionMode::Production, ExecutionMode:
 /// The text of @p path, read whole; empty where it cannot be read.
 [[nodiscard]] std::string readText(std::filesystem::path const& path)
 {
-    auto error = std::error_code {};
-    auto const size = std::filesystem::file_size(path, error);
-    if (error)
-        return {};
-    auto text = std::string(static_cast<std::size_t>(size), '\0');
-    auto file = std::ifstream { path, std::ios::binary };
-    file.read(text.data(), static_cast<std::streamsize>(text.size()));
-    return file ? text : std::string {};
+    return core::platform::NativeFileSystem::instance().readFile(path).value_or(std::string {});
 }
 
 /// One spec binary: where it is, relative to tests/spec with '/' separators, and what it holds.

@@ -59,7 +59,8 @@ class LoweringAllocator
     /// @param count The values.
     void deallocate(T* pointer, std::size_t count) noexcept
     {
-        source()->deallocate(pointer, count * sizeof(T), alignof(T));
+        // Explicitly to void*: a T that is itself a pointer makes the conversion a multilevel one.
+        source()->deallocate(static_cast<void*>(pointer), count * sizeof(T), alignof(T));
     }
 
     /// The lowering arena.

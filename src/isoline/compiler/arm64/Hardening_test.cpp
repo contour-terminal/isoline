@@ -6,6 +6,7 @@
 
 #include <core/Environment.hpp>
 #include <core/Utils.hpp>
+#include <core/platform/NativeFileSystem.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -18,7 +19,6 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -624,9 +624,9 @@ TEST_CASE("Arm64Hardening.everyIndirectTargetHasALandingPad")
         auto jumpPads = std::size_t { 0 };
         for (auto const& path: binaries)
         {
-            auto stream = std::ifstream { path, std::ios::binary };
-            auto const bytes = std::vector<char>(std::istreambuf_iterator<char> { stream }, {});
-            auto const loaded = isoline::validate::ValidatedModule::load(std::as_bytes(std::span { bytes }),
+            auto const bytes = core::platform::NativeFileSystem::instance().readFile(path);
+            REQUIRE(bytes.has_value());
+            auto const loaded = isoline::validate::ValidatedModule::load(std::as_bytes(std::span { *bytes }),
                                                                          isoline::FeatureSet::all(),
                                                                          isoline::binary::DecodeLimits {});
             if (!loaded)

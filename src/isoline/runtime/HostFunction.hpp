@@ -15,6 +15,7 @@
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
 
@@ -83,10 +84,20 @@ class HostContext
     void markEscaped(Value const& value) noexcept;
 
     /// The bytes of the caller's memory @p index, valid until the next grow or invoke: the host
-    /// re-fetches them after either.
+    /// re-fetches them after either. A shared memory has no span, which would invite a data race with its
+    /// other agents (D5): api::callerSharedMemory() hands it out.
     /// @param index The memory's index in the caller instance's memory index space.
-    /// @return Its bytes; nullopt without a caller instance, or when it has no memory @p index.
+    /// @return Its bytes; nullopt without a caller instance, when it has no memory @p index, or when that
+    ///         memory is shared.
     [[nodiscard]] std::optional<std::span<std::byte>> callerMemory(uint32_t index) noexcept;
+
+    /// The caller's shared memory @p index, the runtime's own: what api::callerSharedMemory() hands an
+    /// embedder's host as an api::SharedMemory, whose accesses keep to the shared primitives (D5). It may
+    /// keep it: the memory lives as long as its last holder.
+    /// @param index The memory's index in the caller instance's memory index space.
+    /// @return The memory; null without a caller instance, when it has no memory @p index, or when that
+    ///         memory is unshared (callerMemory()).
+    [[nodiscard]] std::shared_ptr<SharedLinearMemory> callerSharedLinearMemory(uint32_t index) const noexcept;
 
   private:
     Store* _store;

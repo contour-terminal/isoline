@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -6,7 +8,6 @@
 #include <cstddef>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <iterator>
 #include <string>
 #include <string_view>
@@ -52,14 +53,10 @@ constexpr auto CorpusDirectories = std::to_array<std::string_view>({
 /// The bytes of the file at @p path.
 [[nodiscard]] std::vector<std::byte> bytesOf(std::filesystem::path const& path)
 {
-    auto file = std::ifstream { path, std::ios::binary };
-    REQUIRE(file.is_open());
-    auto bytes = std::vector<std::byte> {};
-    std::ranges::transform(std::istreambuf_iterator<char> { file },
-                           std::istreambuf_iterator<char> {},
-                           std::back_inserter(bytes),
-                           [](char c) { return static_cast<std::byte>(c); });
-    return bytes;
+    auto const text = core::platform::NativeFileSystem::instance().readFile(path);
+    REQUIRE(text.has_value());
+    auto const bytes = std::as_bytes(std::span { *text });
+    return { bytes.begin(), bytes.end() };
 }
 
 /// Whether validation refuses @p pool for a gated form Isoline refuses (FeatureDisabled): one the text

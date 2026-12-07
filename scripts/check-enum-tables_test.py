@@ -503,6 +503,29 @@ int counted(int count) noexcept
 """
 
 
+# A const operator() spelled as libc++ spells std::less<void>'s: its exception specification and trailing
+# return type hold parentheses of their own, after the const.
+TRAILING_RETURN = """\
+#include "Check.hpp"
+namespace isoline::lib
+{
+struct Less
+{
+    template <typename A, typename B>
+    constexpr auto operator()(A&& a, B&& b) const noexcept(noexcept(a < b)) -> decltype(a < b)
+    {
+        return a < b;
+    }
+};
+int ordered(int const* a, int const* b) noexcept
+{
+    ISOLINE_PRECONDITION(Less {}(a, b));
+    return 0;
+}
+} // namespace isoline::lib
+"""
+
+
 def document(lines):
     return "# Doc\n\n<!-- source-local-tables:begin -->\n" + "".join(f"{line}\n" for line in lines) \
         + "<!-- source-local-tables:end -->\n\nAfter.\n"
@@ -662,6 +685,43 @@ class CheckEnumTablesTest(unittest.TestCase):
         result = self.run_check()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("a check only reads", result.stderr)
+
+    def test_constOperatorWithTrailingReturnTypeOnlyReads(self):
+        self.write("src/isoline/lib/Check.hpp", CHECK)
+        self.addSource("lib/Trailing.cpp", TRAILING_RETURN)
+        result = self.run_check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("a check only reads", result.stderr)
+
+    def test_qualifiersAreReadAfterTheParameterList(self):
+        rows = [("bool (int) const", " const"),
+                ("bool (int)", ""),
+                ("auto (A &&, B &&) const noexcept(noexcept(a < b)) -> decltype(a < b)", " const "),
+                ("auto (A &&) noexcept(noexcept(f())) -> decltype(f())", " "),
+                ("void (std::function<void (int)>) const &", " const &"),
+                ("decltype(a < b) (A &&, B &&) const", " const"),
+                ("std::enable_if_t<(N > 0), bool> (int) const", " const"),
+                ("auto (int) -> const int &", " "),
+                ("const int &(int) const", " const")]
+        for functionType, qualifiers in rows:
+            with self.subTest(functionType=functionType):
+                self.assertEqual(checkEnumTables.qualifiersOf(functionType), qualifiers)
+
+    def test_parametersAreReadInsideTheParameterList(self):
+        rows = [("bool (int)", ["int"]),
+                ("void (void)", []),
+                ("decltype(a < b) (A &&, B &&) const", ["A &&", "B &&"]),
+                ("std::enable_if_t<(N > 0), bool> (int &, const int *) const", ["int &", "const int *"]),
+                ("void (std::map<int, int> &, std::array<int, (N > 0)>)", ["std::map<int, int> &",
+                                                                            "std::array<int, (N > 0)>"]),
+                ("auto (int &) const noexcept(noexcept(f(x, y))) -> decltype(f(x, y))", ["int &"]),
+                ("int *(int &)", ["int &"]),
+                ("char *(char *, const char *)", ["char *", "const char *"]),
+                ("_Atomic(int) (int &)", ["int &"]),
+                ("int", [])]
+        for functionType, parameters in rows:
+            with self.subTest(functionType=functionType):
+                self.assertEqual(checkEnumTables.parametersOf(functionType), parameters)
 
     def test_clangFailureIsAToolError(self):
         self.addSource("lib/Broken.cpp", "namespace isoline { int broken = ; }\n")

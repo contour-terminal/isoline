@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -20,6 +21,7 @@
 #include <vector>
 
 #include <isoline/Features.hpp>
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/binary/Module.hpp>
@@ -274,7 +276,26 @@ namespace
         return checkLimits(memory.limits,
                            binary::maxPages(memory),
                            ValidationErrorCode::MemorySizeMustBeAtMost,
-                           memoryBoundRow(memory.limits.addressType, memory.pageSizeLog2));
+                           memoryBoundRow(memory.limits.addressType, memory.pageSizeLog2))
+            .and_then([&] {
+                // valid.ml checks the limits first, then that a shared memory declares a maximum.
+                return check(memory.sharing == binary::Sharing::Unshared || memory.limits.max.has_value(),
+                             ValidationErrorCode::SharedMemoryMustHaveMaximum);
+            });
+    }
+
+    /// The proposal a memory of @p type belongs to, if any: threads for a shared one.
+    [[nodiscard]] constexpr std::optional<Feature> proposalOf(MemoryType const& type) noexcept
+    {
+        if (type.sharing == binary::Sharing::Shared)
+            return Feature::Threads;
+        return std::nullopt;
+    }
+
+    /// Whether @p proposal is one of @p unrunnable, the proposals the engine validated for does not run yet.
+    [[nodiscard]] constexpr bool isUnrunnable(std::optional<Feature> proposal, FeatureSet unrunnable) noexcept
+    {
+        return proposal && unrunnable.has(*proposal);
     }
 
     /// The largest memarg offset a memory of i32 addresses admits.
@@ -287,6 +308,7 @@ namespace
     {
         Module const& module;
         FeatureSet features;
+        FeatureSet unrunnable;                   ///< The proposals refused once typed (checkSupported()).
         binary::DecodeLimits limits;             ///< The limits bodies are validated under.
         std::vector<uint32_t> functionTypes;     ///< The type index of every function, imports first.
         std::vector<TableType> tables;           ///< Every table, imports first.
@@ -875,6 +897,35 @@ namespace
             });
         }
 
+        /// Types an atomic access, wait or notify as valid.ml's check_memop in its Atomic mode: the memory,
+        /// an alignment of exactly the access's width, the offset, then its operands after the address.
+        /// Any memory admits one, shared or not.
+        [[nodiscard]] Check atomicMemoryAccess(binary::AtomicMemoryOperands const& row,
+                                               Instruction const& instruction)
+        {
+            // MemArg::memory is in b, its alignment exponent in a, its offset in c.
+            return _context.memory(instruction.b).and_then([&](MemoryType const* memory) {
+                auto const addressType = memory->limits.addressType;
+                auto const natural = static_cast<uint32_t>(std::countr_zero(row.widthBytes));
+                return check(instruction.a == natural, ValidationErrorCode::AtomicAlignmentMustBeNatural)
+                    .and_then([&] {
+                        return check(addressType == AddressType::I64 || instruction.c <= MaxI32Offset,
+                                     ValidationErrorCode::OffsetOutOfRange);
+                    })
+                    .and_then([&]() -> Check {
+                        auto const operands = std::span { row.operands }.first(row.operandCount);
+                        for (auto const kind: operands | std::views::reverse)
+                            if (auto const popped = pop(ValueType { .kind = kind }); !popped)
+                                return fail(popped.error());
+                        if (auto const popped = pop(binary::addressValueType(addressType)); !popped)
+                            return fail(popped.error());
+                        if (row.result)
+                            push(ValueType { .kind = *row.result });
+                        return {};
+                    });
+            });
+        }
+
         /// Pops the operands of a bulk instruction, @p types from the bottom of the stack up.
         [[nodiscard]] Check popOperands(std::initializer_list<ValueType> types)
         {
@@ -935,6 +986,8 @@ namespace
                 });
             if (auto const* access = binary::memoryAccessOf(instruction.opcode))
                 return memoryAccess(*access, instruction);
+            if (auto const atomic = binary::atomicMemoryOperandsOf(instruction.opcode))
+                return atomicMemoryAccess(*atomic, instruction);
             return special(body, instruction);
         }
 
@@ -1208,7 +1261,8 @@ namespace
                 default: break; // uncovered(special-default)
             }
             // uncovered-begin(special-default)
-            // Every Special opcode has a case above or a row in MemoryAccessTable.
+            // Every Special opcode has a case above, a row in MemoryAccessTable, or atomic operands
+            // (atomicMemoryOperandsOf: AtomicAccessTable or AtomicSynchronizationTable).
             core::todo(binary::opcodeInfo(instruction.opcode).text);
         }
         // uncovered-end(special-default)
@@ -1385,10 +1439,12 @@ namespace
       public:
         ModuleValidator(Module const& module,
                         FeatureSet features,
+                        FeatureSet unrunnable,
                         binary::DecodeLimits const& limits,
                         IValidationObserver* observer):
             _context { .module = module,
                        .features = features,
+                       .unrunnable = unrunnable,
                        .limits = limits,
                        .functionTypes = {},
                        .tables = {},
@@ -1424,6 +1480,7 @@ namespace
                 .and_then([this] { return checkExports(); })
                 .and_then(bodies(BodyOrder::Last))
                 .and_then([this] { return checkCounts(); })
+                .and_then([this] { return checkSupported(); })
                 .transform([this] { return std::move(_shape); });
         }
 
@@ -1675,6 +1732,43 @@ namespace
             return {};
         }
 
+        /// Refuses a module, valid in full, that uses a memory or an instruction of a proposal the engine it
+        /// is validated for does not run yet (Context::unrunnable): its first such memory, imported ones
+        /// first, else its first such instruction. Running after every other check, it never hides why an
+        /// invalid module is invalid.
+        [[nodiscard]] std::expected<void, ValidationError> checkSupported() const
+        {
+            // The decoder admits no memory and no instruction of a proposal whose feature is off, and a
+            // module is validated under the features it was decoded under (ValidatedModule::load): with no
+            // unrunnable feature on, the search below finds nothing, and this only skips it.
+            auto const unrunnable = _context.unrunnable;
+            if (!_context.features.intersects(unrunnable))
+                return {};
+            if (auto const memory =
+                    std::ranges::find_if(_context.memories,
+                                         [unrunnable](MemoryType const& type) {
+                                             return isUnrunnable(proposalOf(type), unrunnable);
+                                         });
+                memory != _context.memories.end())
+                return moduleError(Fault { .code = ValidationErrorCode::UnsupportedProposal,
+                                           .subject = static_cast<uint32_t>(*proposalOf(*memory)),
+                                           .mismatch = std::nullopt,
+                                           .disabled = std::nullopt });
+            auto const importedFunctions = _context.functionTypes.size() - module().functions.size();
+            for (auto const [index, function]: core::views::enumerate(module().code))
+                for (auto const [position, instruction]: core::views::enumerate(function.body))
+                    if (auto const proposal = binary::opcodeInfo(instruction.opcode).proposal;
+                        isUnrunnable(proposal, unrunnable))
+                        return std::unexpected { errorAt(
+                            Fault { .code = ValidationErrorCode::UnsupportedProposal,
+                                    .subject = static_cast<uint32_t>(*proposal),
+                                    .mismatch = std::nullopt,
+                                    .disabled = std::nullopt },
+                            static_cast<uint32_t>(importedFunctions + index),
+                            static_cast<uint32_t>(position)) };
+            return {};
+        }
+
         [[nodiscard]] std::expected<void, ValidationError> checkStart() const
         {
             if (!module().start)
@@ -1767,11 +1861,12 @@ namespace
                                                                 FeatureSet const& features,
                                                                 binary::DecodeLimits const& limits,
                                                                 IValidationObserver* observer,
-                                                                BodyOrder order)
+                                                                BodyOrder order,
+                                                                FeatureSet unrunnable)
     {
         // A set decodeModule accepted is closed; this keeps a validator called with another set honest.
         Require(features.checkPrerequisites().has_value());
-        return ModuleValidator { module, features, limits, observer }.validate(order);
+        return ModuleValidator { module, features, unrunnable, limits, observer }.validate(order);
     }
 
 } // namespace
@@ -1782,15 +1877,17 @@ std::expected<ModuleShape, ValidationError> validateModule(binary::Module const&
                                                            FeatureSet const& features,
                                                            binary::DecodeLimits const& limits)
 {
-    return validateWatched(module, features, limits, nullptr, BodyOrder::InSectionOrder);
+    return validateWatched(module, features, limits, nullptr, BodyOrder::InSectionOrder, UnrunnableProposals);
 }
 
 std::expected<ModuleShape, ValidationError> validateModule(binary::Module const& module,
                                                            FeatureSet const& features,
                                                            binary::DecodeLimits const& limits,
-                                                           BodyOrder order)
+                                                           BodyOrder order,
+                                                           FeatureSet unrunnable)
 {
-    return validateWatched(module, features, limits, nullptr, order);
+    Require(UnrunnableProposals.includes(unrunnable));
+    return validateWatched(module, features, limits, nullptr, order, unrunnable);
 }
 
 std::expected<ModuleShape, ValidationError> validateModule(binary::Module const& module,
@@ -1798,7 +1895,8 @@ std::expected<ModuleShape, ValidationError> validateModule(binary::Module const&
                                                            binary::DecodeLimits const& limits,
                                                            IValidationObserver& observer)
 {
-    return validateWatched(module, features, limits, &observer, BodyOrder::InSectionOrder);
+    return validateWatched(
+        module, features, limits, &observer, BodyOrder::InSectionOrder, UnrunnableProposals);
 }
 
 } // namespace isoline::validate

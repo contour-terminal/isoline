@@ -54,10 +54,24 @@ enum class ValidationErrorCode : uint8_t
     UninitializedLocal,
     NonEmptyTagResultType,
     OperandStackLimitExceeded,
+    UnsupportedProposal,
+    SharedMemoryMustHaveMaximum,
+    AtomicAlignmentMustBeNatural,
 };
 
 /// The last ValidationErrorCode enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastValidationErrorCode = ValidationErrorCode::OperandStackLimitExceeded;
+inline constexpr auto LastValidationErrorCode = ValidationErrorCode::AtomicAlignmentMustBeNatural;
+
+/// The proposals the decoder reads and the validator types in full, but not every engine runs yet. A
+/// module that is valid and uses one (an instruction or a type of the proposal) is refused once it has been
+/// typed in full, with ValidationErrorCode::UnsupportedProposal naming the proposal, so that it fails as an
+/// error and never reaches an engine or a store and ends the process; an invalid one reports its own
+/// error first. It is what validateModule() refuses by default; an engine that runs some of them validates
+/// with its own subset (api's engine rows, validateModule()'s unrunnable).
+///
+/// Threads: both interpreters run it, and validate with no unrunnable proposal; the compiled engine enables
+/// none of it until P21b (compiler::compiledFeatures()). Removed once P21b compiles it.
+inline constexpr auto UnrunnableProposals = FeatureSet::none().with(Feature::Threads);
 
 /// What the reference interpreter appends to an error's message.
 enum class MessageDetail : uint8_t
@@ -66,6 +80,7 @@ enum class MessageDetail : uint8_t
     Index,       ///< The index the error names (ValidationError::subject), after a space.
     MemoryBound, ///< The memory size bound of the MemoryBoundTable row ValidationError::subject names.
     TableBound,  ///< The table size bound of the address type ValidationError::subject names.
+    Proposal,    ///< The name of the proposal whose Feature ValidationError::subject holds, after a space.
     /// The operand types an instruction requires and those the stack has (ValidationError::mismatch),
     /// as valid.ml's match_stack spells them: ": instruction requires [t*] but stack has [t*]".
     Operands,
@@ -131,11 +146,13 @@ static_assert(
     }(),
     "memoryBoundRow() finds every MemoryBoundTable row at its own index");
 
-/// What a validation error says of the module: that it is invalid, or only that it is past a limit.
+/// What a validation error says of the module: that it is invalid, that it is past a limit, or that it is
+/// valid but uses a proposal the engine validating it does not run yet.
 enum class ValidationErrorKind : uint8_t
 {
     Invalid,             ///< Invalid under any limits: the spec's validation refuses it.
     ImplementationLimit, ///< Past a binary::DecodeLimits value: a module a raised limit may accept.
+    Unsupported,         ///< Valid, but of a proposal its engine does not run yet; no limit admits it.
 };
 
 /// One row of ValidationErrorTable: an error and the message the spec test suite expects for it.
@@ -145,7 +162,7 @@ struct ValidationErrorRow
     std::string_view
         specMessage; ///< The reference interpreter's message, which spec tests match as a prefix.
     MessageDetail detail = MessageDetail::None;              ///< What the interpreter appends to it.
-    ValidationErrorKind kind = ValidationErrorKind::Invalid; ///< Invalid, or past an implementation limit.
+    ValidationErrorKind kind = ValidationErrorKind::Invalid; ///< Invalid, past a limit, or unsupported.
 };
 
 /// Every validation error, one row per ValidationErrorCode enumerator, in enumerator order.
@@ -229,6 +246,21 @@ inline constexpr auto ValidationErrorTable = std::to_array<ValidationErrorRow>({
     { .code = ValidationErrorCode::OperandStackLimitExceeded,
       .specMessage = "operand stack limit exceeded",
       .kind = ValidationErrorKind::ImplementationLimit },
+    // Isoline's own: a valid module that uses an instruction or a type of a proposal its engine does not run
+    // yet (validate::UnrunnableProposals, or the engine's own subset), reported once the module has been
+    // typed in full; the spec suite
+    // has no such error.
+    { .code = ValidationErrorCode::UnsupportedProposal,
+      .specMessage = "unsupported proposal",
+      .detail = MessageDetail::Proposal,
+      .kind = ValidationErrorKind::Unsupported },
+    // Threads: a shared memory must declare its maximum; valid.ml's text.
+    { .code = ValidationErrorCode::SharedMemoryMustHaveMaximum,
+      .specMessage = "shared memory must have maximum" },
+    // Threads: an atomic access, wait or notify declares exactly its natural alignment, neither less nor
+    // more; valid.ml's text.
+    { .code = ValidationErrorCode::AtomicAlignmentMustBeNatural,
+      .specMessage = "atomic alignment must be natural" },
 });
 
 static_assert(
@@ -385,6 +417,15 @@ struct ValidationError
            == ValidationErrorKind::ImplementationLimit;
 }
 
+/// Whether @p code refuses a valid module because no engine of this build runs its proposal yet
+/// (UnrunnableProposals), not an invalid one and not one past a limit.
+/// @param code The error.
+/// @return Whether its row's kind is Unsupported.
+[[nodiscard]] constexpr bool isUnsupported(ValidationErrorCode code) noexcept
+{
+    return ValidationErrorTable[static_cast<std::size_t>(code)].kind == ValidationErrorKind::Unsupported;
+}
+
 /// The message the reference interpreter reports for @p error: its row's message, followed by what
 /// its detail names (the index, the size bound, or the operands), and then by the disabled proposal
 /// that would admit the module, when the error names one (isoline::detail::appendDisabledFeature()).
@@ -410,6 +451,8 @@ struct ValidationError
                 return std::format("{} {}", row.specMessage, MemoryBoundTable.at(*error.subject).bound);
             case MessageDetail::TableBound:
                 return std::format("{} {}", row.specMessage, AddressBoundTable.at(*error.subject).tableBound);
+            case MessageDetail::Proposal:
+                return std::format("{} {}", row.specMessage, FeatureTable.at(*error.subject).name);
         }
         return std::string { row.specMessage };
     }();

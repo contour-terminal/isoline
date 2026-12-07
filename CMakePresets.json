@@ -170,6 +170,17 @@
             }
         },
         {
+            "name": "clang-fuzz-tsan",
+            "displayName": "Clang RelWithDebInfo + libFuzzer + TSan (the threads target)",
+            "description": "The threads fuzz target under ThreadSanitizer: lane t2's real threads (P21 D16)",
+            "inherits": [
+                "clang-fuzz"
+            ],
+            "cacheVariables": {
+                "ISOLINE_SANITIZE": "thread"
+            }
+        },
+        {
             "name": "gcc-debug",
             "displayName": "GCC Debug",
             "inherits": [
@@ -432,6 +443,7 @@
         },
         { "name": "clang-fuzz", "configurePreset": "clang-fuzz", "targets": [ "isoline_differential_fuzzer", "isoline_differential_guard_fuzzer", "isoline_load_fuzzer", "isoline_compile_fuzzer", "isoline_text_fuzzer", "isoline_object_fuzzer", "isoline-object-seeds", "isoline_component_decode_fuzzer", "isoline_component_lift_fuzzer", "isoline_component_text_fuzzer", "isoline-fuzz-module", "isoline-fuzz-seeds", "isoline_fuzz_tools_test" ] },
         { "name": "clang-fuzz-asan", "configurePreset": "clang-fuzz-asan", "targets": [ "isoline_differential_fuzzer", "isoline_load_fuzzer", "isoline_compile_fuzzer", "isoline_text_fuzzer", "isoline_object_fuzzer", "isoline-object-seeds", "isoline_component_decode_fuzzer", "isoline_component_lift_fuzzer", "isoline_component_text_fuzzer", "isoline-fuzz-module", "isoline-fuzz-seeds", "isoline_fuzz_tools_test" ] },
+        { "name": "clang-fuzz-tsan", "configurePreset": "clang-fuzz-tsan", "targets": [ "isoline_threads_fuzzer" ] },
         { "name": "gcc-debug", "configurePreset": "gcc-debug" },
         { "name": "gcc-release", "configurePreset": "gcc-release" },
         { "name": "gcc-cxx26", "configurePreset": "gcc-cxx26" },

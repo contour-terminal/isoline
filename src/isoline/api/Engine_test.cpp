@@ -3,6 +3,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -32,6 +33,8 @@
 #include <isoline/binary/DecodeError.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/binary/testing/OpcodeRowModules.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
@@ -507,6 +510,16 @@ TEST_CASE("Contract.Engine.knownEngine", "[.contract]")
     auto const unknown = static_cast<ExecutionEngine>(std::to_underlying(ExecutionEngine::Compiled) + 1);
     std::ignore = Engine { EngineConfig { .engine = unknown } };
     FAIL("SURVIVED: an engine of no ExecutionEngine enumerator");
+}
+
+TEST_CASE("Contract.Engine.waitInterruptSliceIsPositive", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    // A slice of zero: every store's own wait environment would park in slices of it.
+    auto config = EngineConfig {};
+    config.waitInterruptSlice = std::chrono::nanoseconds { 0 };
+    std::ignore = Engine { config };
+    FAIL("SURVIVED: an engine of a wait slice of zero");
 }
 
 TEST_CASE("Contract.Engine.executionEngineNameOfAnEngine", "[.contract]")
@@ -1400,4 +1413,66 @@ TEST_CASE("Engine.identityIgnoresLoadLimits")
         smaller.load.maxModuleBytes = 1;
         CHECK(smaller.identity() == base.identity());
     }
+}
+
+TEST_CASE("Engine.threadsInstructionsFollowTheEngineRow")
+{
+    // Through the public API: a module using any threads instruction, the fence included, loads on both
+    // interpreters, whose rows leave nothing unrunnable. The compiled engine never enables threads
+    // (compiler::compiledFeatures(), until P21b), so it refuses such a module at decode, as a disabled
+    // feature, and no engine refuses one as unsupported at load.
+    using isoline::binary::OpcodeTable;
+    using isoline::binary::testing::fixtureOf;
+    using isoline::binary::testing::isThreadsRow;
+    using isoline::binary::testing::moduleOf;
+    CHECK_FALSE(isoline::compiler::compiledFeatures().has(isoline::Feature::Threads));
+    for (auto const engineKind: { ExecutionEngine::Reference, ExecutionEngine::Interpreter })
+    {
+        auto const engine = Engine { EngineConfig { .features = FeatureSet::all(), .engine = engineKind } };
+        CHECK(isoline::api::engines::rowOf(engineKind)->unrunnable == FeatureSet::none());
+        for (auto const& row: OpcodeTable)
+        {
+            if (!isThreadsRow(row.opcode))
+                continue;
+            INFO(row.text);
+            CHECK(engine.load(moduleOf(fixtureOf(row)).build()).has_value());
+        }
+    }
+}
+
+TEST_CASE("Engine.sharedMemoryFollowsTheEngineRow")
+{
+    // (memory 1 1 shared), defined or imported, decodes under all() and loads on both interpreters, which run
+    // threads.
+    using isoline::binary::MemoryType;
+    using isoline::binary::Sharing;
+    using isoline::binary::testing::ModuleBuilder;
+    auto const shared = MemoryType { .limits = { .min = 1, .max = 1 }, .sharing = Sharing::Shared };
+    auto defined = ModuleBuilder {};
+    defined.memory(shared);
+    auto imported = ModuleBuilder {};
+    imported.importMemory("host", "memory", shared);
+    for (auto const engineKind: { ExecutionEngine::Reference, ExecutionEngine::Interpreter })
+        for (auto const* builder: { &defined, &imported })
+        {
+            auto const engine =
+                Engine { EngineConfig { .features = FeatureSet::all(), .engine = engineKind } };
+            CHECK(engine.load(builder->build()).has_value());
+        }
+    // An invalid module, a malformed one and one past a limit are not unsupported.
+    auto const engine = Engine { EngineConfig { .features = FeatureSet::all() } };
+    auto unbounded = ModuleBuilder {};
+    unbounded.memory(MemoryType { .limits = { .min = 1, .max = std::nullopt }, .sharing = Sharing::Shared });
+    auto const invalid = engine.load(unbounded.build());
+    REQUIRE_FALSE(invalid.has_value());
+    CHECK_FALSE(isoline::api::isUnsupported(invalid.error()));
+    auto const malformed = engine.load(std::vector<std::byte> { std::byte { 0x00 } });
+    REQUIRE_FALSE(malformed.has_value());
+    CHECK_FALSE(isoline::api::isUnsupported(malformed.error()));
+    CHECK_FALSE(isoline::api::isUnsupported(
+        isoline::api::LoadError { isoline::api::ModuleTooLarge { .bytes = 2, .limit = 1 } }));
+    // An unsupported validation error is, whichever proposal an engine row leaves unrunnable: since the
+    // interpreter runs threads, no row the loops above load on refuses one.
+    CHECK(isoline::api::isUnsupported(isoline::api::LoadError { isoline::validate::ValidationError {
+        isoline::validate::ValidationErrorCode::UnsupportedProposal } }));
 }

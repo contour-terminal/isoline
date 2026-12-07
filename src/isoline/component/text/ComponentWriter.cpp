@@ -32,7 +32,7 @@ namespace isoline::component::text
 namespace
 {
     /// A string literal of @p bytes: printable ASCII as it is, every other byte, `"` and `\` escaped.
-    std::string quoted(std::string_view bytes)
+    std::string stringLiteral(std::string_view bytes)
     {
         auto text = std::string { "\"" };
         for (auto const c: bytes)
@@ -50,7 +50,7 @@ namespace
     /// A name and its attributes: `"name" (implements "…")…`.
     std::string nameText(binary::NameAttributes const& name)
     {
-        auto text = quoted(name.name);
+        auto text = stringLiteral(name.name);
         for (auto const& attribute: name.attributes)
         {
             auto const& row = binary::NameAttributeTable[attribute.index()];
@@ -65,7 +65,7 @@ namespace
                         return alternative.id;
                 },
                 attribute);
-            text += std::format(" ({} {})", row.keyword, quoted(value));
+            text += std::format(" ({} {})", row.keyword, stringLiteral(value));
         }
         return text;
     }
@@ -100,7 +100,7 @@ namespace
     {
         auto text = std::string {};
         for (auto const& name: names)
-            text += " " + quoted(name);
+            text += " " + stringLiteral(name);
         return text;
     }
 
@@ -115,11 +115,12 @@ namespace
                 auto text = std::string {};
                 if constexpr (std::is_same_v<Alternative, binary::RecordType>)
                     for (auto const& field: alternative.fields)
-                        text += std::format(" (field {} {})", quoted(field.label), valueTypeText(field.type));
+                        text += std::format(
+                            " (field {} {})", stringLiteral(field.label), valueTypeText(field.type));
                 else if constexpr (std::is_same_v<Alternative, binary::VariantType>)
                     for (auto const& entry: alternative.cases)
-                        text +=
-                            std::format(" (case {}{})", quoted(entry.label), optionalTypeText(entry.type));
+                        text += std::format(
+                            " (case {}{})", stringLiteral(entry.label), optionalTypeText(entry.type));
                 else if constexpr (std::is_same_v<Alternative, binary::ListType>)
                     text = " " + valueTypeText(alternative.element);
                 else if constexpr (std::is_same_v<Alternative, binary::FixedListType>)
@@ -159,7 +160,7 @@ namespace
         if (type.asyncness == binary::Asyncness::Async)
             text += " async";
         for (auto const& param: type.params)
-            text += std::format(" (param {} {})", quoted(param.label), valueTypeText(param.type));
+            text += std::format(" (param {} {})", stringLiteral(param.label), valueTypeText(param.type));
         if (type.result)
             text += std::format(" (result {})", valueTypeText(*type.result));
         return text + ")";
@@ -213,7 +214,10 @@ namespace
         auto const page = type.pageSizeLog2 == isoline::binary::DefaultPageSizeLog2
                               ? std::string {}
                               : std::format(" (pagesize {})", uint64_t { 1 } << type.pageSizeLog2);
-        return std::format("(memory {}{})", limitsText(type.limits), page);
+        // The threads proposal's `shared` follows the limits, before the page size, as the core text has it.
+        auto const shared = type.sharing == isoline::binary::Sharing::Shared ? std::string_view { " shared" }
+                                                                             : std::string_view {};
+        return std::format("(memory {}{}{})", limitsText(type.limits), shared, page);
     }
 
     std::string globalTypeText(isoline::binary::GlobalType const& type)
@@ -246,8 +250,8 @@ namespace
                 using Alternative = std::remove_cvref_t<decltype(alternative)>;
                 if constexpr (std::is_same_v<Alternative, binary::CoreImportDeclaration>)
                     return std::format("(import {} {} {})",
-                                       quoted(alternative.module),
-                                       quoted(alternative.name),
+                                       stringLiteral(alternative.module),
+                                       stringLiteral(alternative.name),
                                        coreExternTypeText(alternative.type));
                 else if constexpr (std::is_same_v<Alternative, binary::CoreTypeDeclaration>)
                     return std::format(
@@ -258,8 +262,9 @@ namespace
                                        alternative.outerIndex,
                                        comment(types++));
                 else
-                    return std::format(
-                        "(export {} {})", quoted(alternative.name), coreExternTypeText(alternative.type));
+                    return std::format("(export {} {})",
+                                       stringLiteral(alternative.name),
+                                       coreExternTypeText(alternative.type));
             },
             declaration);
     }
@@ -456,13 +461,14 @@ namespace
             {
                 auto text = std::format("(core instance {} (instantiate {}", _id, instantiate->module);
                 for (auto const& argument: instantiate->arguments)
-                    text += std::format(" (with {} (instance {}))", quoted(argument.name), argument.instance);
+                    text += std::format(
+                        " (with {} (instance {}))", stringLiteral(argument.name), argument.instance);
                 return text + "))";
             }
             auto text = std::format("(core instance {}", _id);
             for (auto const& entry: std::get<binary::CoreInlineExports>(instance.expression).exports)
                 text += std::format(" (export {} ({} {}))",
-                                    quoted(entry.name),
+                                    stringLiteral(entry.name),
                                     sortText(binary::sortOf(entry.sort)).keyword,
                                     entry.index);
             return text + ")";
@@ -496,7 +502,7 @@ namespace
                 auto text = std::format("(instance {} (instantiate {}", _id, instantiate->component);
                 for (auto const& argument: instantiate->arguments)
                     text += std::format(" (with {} ({} {}))",
-                                        quoted(argument.name),
+                                        stringLiteral(argument.name),
                                         sortKeyword(argument.item.sort),
                                         argument.item.index);
                 return text + "))";
@@ -516,10 +522,11 @@ namespace
             switch (alias.target)
             {
                 case binary::AliasTarget::Export:
-                    return std::format("(alias export {} {} {})", alias.instance, quoted(alias.name), kind);
+                    return std::format(
+                        "(alias export {} {} {})", alias.instance, stringLiteral(alias.name), kind);
                 case binary::AliasTarget::CoreExport:
                     return std::format(
-                        "(alias core export {} {} {})", alias.instance, quoted(alias.name), kind);
+                        "(alias core export {} {} {})", alias.instance, stringLiteral(alias.name), kind);
                 case binary::AliasTarget::Outer: break;
             }
             return std::format("(alias outer {} {} {})", alias.outerCount, alias.outerIndex, kind);
@@ -561,10 +568,10 @@ namespace
         DefinitionText operator()(binary::CustomDefinition const& custom) const
         {
             auto const payload = _bytes.subspan(custom.offset, custom.size);
-            return std::format(
-                "(@custom {} {})",
-                quoted(custom.name),
-                quoted(std::string_view { reinterpret_cast<char const*>(payload.data()), payload.size() }));
+            return std::format("(@custom {} {})",
+                               stringLiteral(custom.name),
+                               stringLiteral(std::string_view { reinterpret_cast<char const*>(payload.data()),
+                                                                payload.size() }));
         }
 
       private:

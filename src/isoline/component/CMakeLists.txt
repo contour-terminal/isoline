@@ -96,7 +96,7 @@ if(ISOLINE_TESTING)
     add_executable(isoline_component_test ${isolineComponentTestSources})
     # The store and call tests write their core modules in the text format.
     target_link_libraries(isoline_component_test PRIVATE isoline::component isoline::component_text isoline::text
-                          Catch2::Catch2WithMain)
+                          core::platform Catch2::Catch2WithMain)
     isoline_apply_target_policy(isoline_component_test TEST)
     # Typed_test.cpp instantiates every TypeOf row's direct route for many types: more sections than an MSVC
     # object file holds by default.

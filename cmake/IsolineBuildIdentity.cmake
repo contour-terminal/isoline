@@ -119,13 +119,29 @@ function(_isoline_build_identity_linked target outVar)
     set(${outVar} "${linked}" PARENT_SCOPE)
 endfunction()
 
-## @brief Sets @p outVar to the targets named isoline_* in the link closure of @p root, @p root included.
+## @brief Appends to @p outVar the object libraries @p target compiles in through a $<TARGET_OBJECTS:…> source
+## without linking them (the MASM shared copy kernel's, src/isoline/CMakeLists.txt): @p target is built from
+## their files as from its own.
+function(_isoline_build_identity_object_sources target outVar)
+    set(objectLibraries "${${outVar}}")
+    get_target_property(sources ${target} SOURCES)
+    foreach(source IN LISTS sources)
+        if(source MATCHES "^[$]<TARGET_OBJECTS:([^>]+)>$")
+            list(APPEND objectLibraries ${CMAKE_MATCH_1})
+        endif()
+    endforeach()
+    set(${outVar} "${objectLibraries}" PARENT_SCOPE)
+endfunction()
+
+## @brief Sets @p outVar to the targets named isoline_* in the link closure of @p root, @p root included, and
+## the object libraries whose objects a member takes.
 function(_isoline_build_identity_closure root outVar)
     set(closure ${root})
     set(pending ${root})
     while(pending)
         list(POP_FRONT pending target)
         _isoline_build_identity_linked(${target} linked)
+        _isoline_build_identity_object_sources(${target} linked)
         foreach(candidate IN LISTS linked)
             if(candidate MATCHES "^isoline_" AND NOT candidate IN_LIST closure)
                 list(APPEND closure ${candidate})
@@ -138,7 +154,8 @@ endfunction()
 
 ## @brief Appends to @p outVar the files @p target is built from, as absolute paths: its SOURCES and the
 ## files of every one of its header and module file sets. An entry that is a generator expression stays
-## one, made absolute against the target's source directory when it is evaluated.
+## one, made absolute against the target's source directory when it is evaluated; a $<TARGET_OBJECTS:…>
+## source is left out, its object library's own files standing for it in the closure.
 function(_isoline_build_identity_files_of target outVar)
     set(files "${${outVar}}")
     get_target_property(sourceDirectory ${target} SOURCE_DIR)
@@ -164,7 +181,9 @@ function(_isoline_build_identity_files_of target outVar)
         endforeach()
     endforeach()
     foreach(entry IN LISTS entries)
-        if(entry MATCHES "[$]<")
+        if(entry MATCHES "^[$]<TARGET_OBJECTS:[^>]+>$")
+            continue()
+        elseif(entry MATCHES "[$]<")
             list(APPEND files "$<PATH:ABSOLUTE_PATH,NORMALIZE,${entry},${sourceDirectory}>")
         else()
             cmake_path(ABSOLUTE_PATH entry BASE_DIRECTORY "${sourceDirectory}" NORMALIZE)

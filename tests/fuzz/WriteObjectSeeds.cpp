@@ -3,6 +3,8 @@
 // objectSeeds()) into <directory>, created when missing. tests/fuzz/make-object-corpus.py runs it.
 // isoline-object-seeds stats <file or directory>...: runs mode 1 on each file (a whole input, mode byte
 // first; others are skipped) and prints how far the inputs got, which a campaign's report quotes.
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <array>
 #include <cstddef>
 #include <cstdio>
@@ -31,12 +33,11 @@ using isoline::fuzz::objects::LoadStage;
 /// @return @p path's bytes; none when it cannot be read.
 [[nodiscard]] std::optional<std::vector<std::byte>> readFile(std::filesystem::path const& path)
 {
-    auto file = std::ifstream { path, std::ios::binary };
-    if (!file)
+    auto const text = core::platform::NativeFileSystem::instance().readFile(path);
+    if (!text)
         return std::nullopt;
-    auto bytes = std::vector<char> { std::istreambuf_iterator<char> { file }, {} };
-    return std::vector<std::byte> { reinterpret_cast<std::byte const*>(bytes.data()),
-                                    reinterpret_cast<std::byte const*>(bytes.data()) + bytes.size() };
+    auto const bytes = std::as_bytes(std::span { *text });
+    return std::vector<std::byte> { bytes.begin(), bytes.end() };
 }
 
 /// The files @p arguments name, directories expanded (not recursively).

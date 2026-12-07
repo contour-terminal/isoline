@@ -382,6 +382,82 @@ TEST_CASE("WastReader.everyCommand")
     CHECK(commands[13].action.kind == ActionKind::Get);
 }
 
+TEST_CASE("WastReader.threadCommandParses")
+{
+    // A thread's commands follow it in the sequence, nested threads' included, in source order: a command's
+    // index is its ordinal, as wasm-tools counts the JSON's commands in pre-order.
+    auto const commands = commandsOf("(module $Mem (memory 1 1 shared))\n"
+                                     "(thread $T1 (shared (module $Mem)) (@note)\n"
+                                     "  (register \"mem\" $Mem)\n"
+                                     "  (thread $T11 (shared (module $Mem)) (shared (module $Other))\n"
+                                     "    (invoke \"inner\"))\n"
+                                     "  (wait $T11)\n"
+                                     "  (invoke \"run\"))\n"
+                                     "(thread (invoke \"anonymous\"))\n"
+                                     "(thread $Empty)\n"
+                                     "(wait $T1)\n"
+                                     "(wait)");
+    auto const kinds = commands | std::views::transform(&Command::kind);
+    CHECK(std::ranges::equal(kinds,
+                             std::array { CommandKind::Module,
+                                          CommandKind::Thread,
+                                          CommandKind::Register,
+                                          CommandKind::Thread,
+                                          CommandKind::Invoke,
+                                          CommandKind::Wait,
+                                          CommandKind::Invoke,
+                                          CommandKind::Thread,
+                                          CommandKind::Invoke,
+                                          CommandKind::Thread,
+                                          CommandKind::Wait,
+                                          CommandKind::Wait }));
+    REQUIRE(commands.size() == 12);
+    using isoline::spectest::ThreadCommand;
+    CHECK(commands[1].line == 2);
+    CHECK(commands[1].thread == ThreadCommand { .name = "T1", .sharedModules = { "Mem" }, .commands = 5 });
+    CHECK(commands[3].line == 4);
+    CHECK(commands[3].thread
+          == ThreadCommand { .name = "T11", .sharedModules = { "Mem", "Other" }, .commands = 1 });
+    CHECK(commands[4].line == 5);
+    CHECK(commands[5].name == "T11");
+    CHECK(commands[6].action.field == "run");
+    CHECK(commands[7].thread == ThreadCommand { .name = std::nullopt, .sharedModules = {}, .commands = 1 });
+    CHECK(commands[9].thread == ThreadCommand { .name = "Empty", .sharedModules = {}, .commands = 0 });
+    CHECK(commands[10].name == "T1");
+    CHECK_FALSE(commands[11].name.has_value());
+
+    // What a thread or a wait may not hold.
+    struct Malformed
+    {
+        std::string_view script;
+        std::size_t line;
+        std::string_view message;
+    };
+    for (auto const& malformed: std::to_array<Malformed>({
+             { .script = "(thread $T (invoke \"f\") (shared (module $M)))",
+               .line = 1,
+               .message = "unknown command '(…)'" },
+             { .script = "(thread $T (shared))",
+               .line = 1,
+               .message = "expected (module $name) in 'shared'" },
+             { .script = "(thread $T (shared (module)))",
+               .line = 1,
+               .message = "expected an identifier in 'module'" },
+             { .script = "(thread $T (shared (module $M $N)))",
+               .line = 1,
+               .message = "expected ')' in 'module', got '$N'" },
+             { .script = "(thread $T\n  foo)", .line = 2, .message = "unknown command 'foo'" },
+             { .script = "(wait $T $U)", .line = 1, .message = "expected ')' in 'wait', got '$U'" },
+             { .script = "(wait \"T\")", .line = 1, .message = "expected ')' in 'wait', got '\"T\"'" },
+         }))
+    {
+        INFO(malformed.script);
+        auto const error = errorOf(malformed.script);
+        CHECK(error.line == malformed.line);
+        CHECK(error.message == malformed.message);
+    }
+}
+
 TEST_CASE("WastReader.annotationsAreIgnored")
 {
     // Between commands and inside a command's own list; a module's stay in its text.
@@ -685,6 +761,8 @@ TEST_CASE("WastReader.ordinalsMatchWasmTools")
         { CommandKind::AssertException, "assert_exception" },
         { CommandKind::AssertInvalidCustom, "assert_invalid_custom" },
         { CommandKind::AssertMalformedCustom, "assert_malformed_custom" },
+        { CommandKind::Thread, "thread" },
+        { CommandKind::Wait, "wait" },
     });
     auto const commands = commandsOf(read(directory / "ordinals.wast"));
     auto listed = std::string {};

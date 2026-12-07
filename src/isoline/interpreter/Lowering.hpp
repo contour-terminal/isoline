@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <expected>
 #include <limits>
 #include <memory>
 #include <memory_resource>
 
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
@@ -89,6 +91,47 @@ struct LoweringError
 [[nodiscard]] constexpr uint64_t codeBoundWords(binary::Function const& function) noexcept
 {
     return (bodyUnits(function) * MaxWordsPerBodyUnit) + FunctionOverheadWords;
+}
+
+/// Whether @p opcode has the Atomic poll before it (D10), an ObserverOnly site: every threads instruction
+/// but a wait, which polls at AtomicWait instead.
+/// @param opcode The instruction.
+/// @return Whether an observed body has an AtomicPoll before it.
+[[nodiscard]] constexpr bool pollsAtomic(binary::Opcode opcode) noexcept
+{
+    return binary::atomicAccessOf(opcode) != nullptr || opcode == binary::Opcode::MemoryAtomicNotify
+           || opcode == binary::Opcode::AtomicFence;
+}
+
+/// The Atomic poll sites of @p function (pollsAtomic()): where it has any, it has an observed body.
+/// @param function A decoded function.
+/// @return How many of its instructions have the Atomic poll before them.
+[[nodiscard]] constexpr uint64_t atomicPollSites(binary::Function const& function) noexcept
+{
+    return static_cast<uint64_t>(
+        std::ranges::count_if(function.body, [](binary::Instruction const& instruction) {
+            return pollsAtomic(instruction.opcode);
+        }));
+}
+
+/// The functions of @p module that have an observed body (atomicPollSites()).
+/// @param module A decoded module.
+/// @return How many.
+[[nodiscard]] constexpr uint64_t observedBodyCount(binary::Module const& module) noexcept
+{
+    return static_cast<uint64_t>(std::ranges::count_if(
+        module.code, [](binary::Function const& function) { return atomicPollSites(function) > 0; }));
+}
+
+/// The most code words lowering emits for @p body of @p function: codeBoundWords(), and for an observed body
+/// one AtomicPoll per Atomic poll site.
+/// @param function A decoded function.
+/// @param body Which of its bodies.
+/// @return The bound, in code words.
+[[nodiscard]] constexpr uint64_t codeBoundWords(binary::Function const& function, BodySet body) noexcept
+{
+    auto const polls = body == BodySet::Observed ? atomicPollSites(function) : uint64_t { 0 };
+    return codeBoundWords(function) + (polls * operationRow(OperationId::AtomicPoll).words);
 }
 
 /// The most records lowering makes for one function (LoweredFunction), counted from its body before it is

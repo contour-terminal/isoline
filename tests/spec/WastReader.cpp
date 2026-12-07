@@ -862,16 +862,64 @@ namespace
         });
     }
 
+    /// `(shared (module $M))`, one module a thread shares, into its command.
+    [[nodiscard]] Result<void> readSharedModule(SExpressionTree const& tree,
+                                                NodeId list,
+                                                ThreadCommand& thread)
+    {
+        auto shared = Cursor { tree, list };
+        if (!isListOf(tree, shared.peek(), "module"))
+            return std::unexpected { unexpected(tree, shared, "(module $name)") };
+        auto module = Cursor { tree, shared.take() };
+        auto const name = take(tree, module, IdentifierForm);
+        if (!name)
+            return std::unexpected { name.error() };
+        thread.sharedModules.push_back(*name);
+        return finish(tree, module).and_then([&] { return finish(tree, shared); });
+    }
+
+    /// `(thread [$name] (shared (module $M))… <command>…)`: its name and the modules it shares. The cursor is
+    /// left at its first command, which parseWast() reads as the thread's own.
+    [[nodiscard]] Result<void> readThread(Reader& reader, Cursor& cursor, Command& command)
+    {
+        auto name = takeOptionalIdentifier(reader.tree, cursor);
+        if (!name)
+            return std::unexpected { name.error() };
+        command.thread.name = std::move(*name);
+        while (isListOf(reader.tree, cursor.peek(), "shared"))
+            if (auto const shared = readSharedModule(reader.tree, cursor.take(), command.thread); !shared)
+                return shared;
+        return {};
+    }
+
+    /// `(wait [$thread])`.
+    [[nodiscard]] Result<void> readWait(Reader& reader, Cursor& cursor, Command& command)
+    {
+        auto name = takeOptionalIdentifier(reader.tree, cursor);
+        if (!name)
+            return std::unexpected { name.error() };
+        command.name = std::move(*name);
+        return finish(reader.tree, cursor);
+    }
+
     /// What reads the rest of a command's list, after its keyword.
     using CommandReader = Result<void> (*)(Reader&, Cursor&, Command&);
+
+    /// Whether a command's list holds commands of its own after what its reader reads.
+    enum class CommandBody : uint8_t
+    {
+        None,     ///< Its reader reads it to the end.
+        Commands, ///< The rest of its list are commands, its own (a thread's).
+    };
 
     /// One kind of command: its keyword, the kind it makes, and what reads the rest of its list. A
     /// reader may refine the kind (a module definition, an assert_trap of a module).
     struct ScriptCommand
     {
-        std::string_view keyword; ///< The command list's keyword.
-        CommandKind kind;         ///< The command it makes.
-        CommandReader read;       ///< What reads the rest of it.
+        std::string_view keyword;             ///< The command list's keyword.
+        CommandKind kind;                     ///< The command it makes.
+        CommandReader read;                   ///< What reads the rest of it.
+        CommandBody body = CommandBody::None; ///< Whether commands of its own follow what read() reads.
     };
 
     /// Every command a script may hold. Adding one is adding a row.
@@ -894,7 +942,19 @@ namespace
         { .keyword = "assert_malformed_custom",
           .kind = CommandKind::AssertMalformedCustom,
           .read = &readModuleMessage },
+        { .keyword = "thread",
+          .kind = CommandKind::Thread,
+          .read = &readThread,
+          .body = CommandBody::Commands },
+        { .keyword = "wait", .kind = CommandKind::Wait, .read = &readWait },
     });
+
+    /// A run of commands being read: the script's top level, or a thread's commands.
+    struct CommandRun
+    {
+        NodeId next;                      ///< Its next node, or NoNode when it is read.
+        std::optional<std::size_t> owner; ///< The index of the thread whose commands it is; none at the top.
+    };
 } // namespace
 
 std::expected<std::vector<Command>, ParseError> parseWast(std::string_view script, TextLimits limits)
@@ -923,8 +983,22 @@ std::expected<std::vector<Command>, ParseError> parseWast(std::string_view scrip
     }
     auto reader = Reader { .tree = *tree, .limits = limits, .positions = PositionCounter { script } };
     auto commands = std::vector<Command> {};
-    for (auto const node: tree->topLevel())
+    // A thread's commands are read in place, after it, so the script is one sequence in source order and a
+    // command's index in it is its ordinal. The runs are a stack rather than recursion, so that no nesting
+    // of threads reaches the call stack.
+    auto runs = std::vector { CommandRun { .next = tree->firstTopLevel(), .owner = std::nullopt } };
+    while (!runs.empty())
     {
+        auto& run = runs.back();
+        auto const node = run.next;
+        if (node == NoNode)
+        {
+            if (run.owner)
+                commands[*run.owner].thread.commands = commands.size() - *run.owner - 1;
+            runs.pop_back();
+            continue;
+        }
+        run.next = tree->nodes()[node].nextSibling;
         if (tree->nodes()[node].kind == NodeKind::Annotation)
             continue;
         auto const keyword = keywordOf(node);
@@ -939,6 +1013,8 @@ std::expected<std::vector<Command>, ParseError> parseWast(std::string_view scrip
         if (auto const read = row->read(reader, cursor, command); !read)
             return std::unexpected { read.error() };
         commands.push_back(std::move(command));
+        if (row->body == CommandBody::Commands)
+            runs.push_back(CommandRun { .next = cursor.peek(), .owner = commands.size() - 1 });
     }
     return commands;
 }

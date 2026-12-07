@@ -25,9 +25,12 @@
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/ValueCheck.hpp>
+#include <isoline/runtime/WaiterTable.hpp>
+#include <isoline/runtime/Waiting.hpp>
 
 namespace isoline::runtime
 {
@@ -69,6 +72,19 @@ namespace
         auto const guard = memory.guardBytes();
         return guard >= requirements.guardBytes
                && guard >= requirements.reachBytes - std::min(size, requirements.reachBytes);
+    }
+
+    /// Whether the shared memory @p memory reserves what a store relying on @p requirements would have
+    /// reserved for it (reservationBytes()): code that elides its index check needs the whole reservation.
+    /// @param memory The shared memory.
+    /// @param requirements What its type requires under the store's layout.
+    /// @return Whether it does.
+    [[nodiscard]] bool provides(SharedLinearMemory const& memory,
+                                MemoryRequirements const& requirements) noexcept
+    {
+        return memory.reservedBytes()
+               >= reservationBytes(sharedBoundsStrategyFor(requirements),
+                                   memory.effectiveMaximumPages() * binary::pageSize(memory.type()));
     }
 
     /// The most slots a table may reach.
@@ -186,6 +202,14 @@ namespace
         return static_cast<uint32_t>(instances.size() - 1);
     }
 
+    /// @p environment, which a store parks through and takes its interrupter's wake from.
+    /// Precondition (checked): it is not null.
+    [[nodiscard]] IWaitEnvironment* checkedWaitEnvironment(IWaitEnvironment* environment) noexcept
+    {
+        ISOLINE_PRECONDITION(environment != nullptr);
+        return environment;
+    }
+
     /// @p memory's bytes as generated code reads them. Precondition (checked): @p memory is not null.
     [[nodiscard]] MemoryView viewOf(ILinearMemory* memory) noexcept
     {
@@ -204,10 +228,12 @@ namespace
 MemoryInstance::MemoryInstance(binary::MemoryType type, std::unique_ptr<ILinearMemory> memory):
     type { type }, _memory { std::move(memory) }, _view { viewOf(_memory.get()) }
 {
+    Require(type.sharing == binary::Sharing::Unshared);
 }
 
 std::expected<void, Refusal> MemoryInstance::grow(uint64_t newBytes) noexcept
 {
+    ISOLINE_PRECONDITION(_memory != nullptr);
     auto const before = _view;
     auto grown = _memory->grow(GrowRequest { .newBytes = newBytes });
     _view = viewOf(_memory.get());
@@ -247,19 +273,47 @@ void TableInstance::refreshView() noexcept
     _view = viewOf(_elements);
 }
 
+MemoryInstance::MemoryInstance(std::shared_ptr<SharedLinearMemory> memory, uint64_t chargedBytes):
+    type { memory != nullptr ? memory->type() : binary::MemoryType {} },
+    _shared { std::move(memory) },
+    _sharedCharge { chargedBytes }
+{
+    Require(_shared != nullptr);
+}
+
 Store::Store(StoreLimits limits, StoreServices services):
     _allocator { &services.allocator },
     _guardPageLayout { services.guardPageLayout },
+    _sharedAllocator { services.sharedAllocator },
+    _sharedMemoryOptions { services.sharedMemoryOptions },
     _pollObserver { services.pollObserver },
     _roundingMode { services.roundingMode },
-    _interrupter { std::make_shared<Interrupter>() },
+    _waitEnvironment { checkedWaitEnvironment(services.waitEnvironment) },
+    _waitPolicy { services.waitPolicy },
+    _interrupter { std::make_shared<Interrupter>(_waitEnvironment->interruptWake()) },
     _interrupt { _interrupter.get() },
     _limits { limits },
     _growthRecord {},
     _dispatchRows { services.dispatchRows }
 {
-    Require(_roundingMode != nullptr);
+    Require(_roundingMode != nullptr && _sharedAllocator != nullptr);
     Require(!services.guardPageLayout.has_value() || isWellFormed(*services.guardPageLayout));
+}
+
+std::expected<WaitOutcome, Trap> Store::atomicWait(SharedLinearMemory const& memory,
+                                                   uint64_t address,
+                                                   ExpectedValue expected,
+                                                   int64_t timeoutNanoseconds) const noexcept
+{
+    if (_waitPolicy == WaitPolicy::Trap)
+        return trap(TrapCode::WaitNotAllowed);
+    return memory.waiters().wait(address,
+                                 expected,
+                                 timeoutNanoseconds,
+                                 WaitContext { .waiter = _waitEnvironment->waiter(),
+                                               .clock = _waitEnvironment->clock(),
+                                               .interrupter = *_interrupt,
+                                               .maxWaiters = memory.options().maxWaiters });
 }
 
 TypeId Store::internType(binary::FuncType type)
@@ -379,12 +433,14 @@ std::expected<TableAddr, AllocationError> Store::addTable(binary::TableType type
         });
 }
 
-std::expected<MemAddr, AllocationError> Store::addMemory(binary::MemoryType type)
+std::expected<MemAddr, AllocationError> Store::addMemory(binary::MemoryType type, uint64_t reservedBytes)
 {
     requireUnobserved();
     Require(type.pageSizeLog2 < binary::PageSizeLog2Limit);
     if (_memories.size() >= _limits.maxMemories)
         return std::unexpected { LimitExceeded { .limit = Limit::Memories } };
+    if (type.sharing == binary::Sharing::Shared)
+        return addSharedMemory(type, reservedBytes);
     auto const pageBytes = binary::pageSize(type);
     auto const pages = pageLimit(type);
     auto const initialBytes =
@@ -427,6 +483,44 @@ std::expected<MemAddr, AllocationError> Store::addMemory(binary::MemoryType type
             _memoryBytes += request.initialBytes;
             return address;
         });
+}
+
+std::expected<MemAddr, AllocationError> Store::addSharedMemory(binary::MemoryType const& type,
+                                                               uint64_t reservedBytes)
+{
+    // What is left of the budget, less what the caller's later memories need, which the clamp leaves them.
+    auto const left = _limits.maxMemoryBytes - _memoryBytes;
+    return SharedLinearMemory::create(type,
+                                      left - std::min(left, reservedBytes),
+                                      sharedBoundsStrategyFor(memoryRequirementsFor(_guardPageLayout, type)),
+                                      _sharedMemoryOptions,
+                                      *_sharedAllocator)
+        .transform_error(
+            [](Refusal refusal) { return allocationError(refusal, ExternKind::Memory, Limit::MemoryBytes); })
+        .transform([&](std::shared_ptr<SharedLinearMemory> memory) {
+            // Charged once, at its effective maximum (D4): its grows, from any store, charge nothing.
+            auto const charged = memory->effectiveMaximumPages() * binary::pageSize(type);
+            auto const clamp = memory->maximumClamp();
+            // Recorded first and charged after, so that an append that throws leaves no charge behind.
+            auto const address = append(_memories, MemoryInstance { std::move(memory), charged });
+            _memoryBytes += charged;
+            if (clamp != MaximumClamp::None && !_growthRecord.sharedMaximum)
+                _growthRecord.sharedMaximum = clamp;
+            return address;
+        });
+}
+
+std::expected<MemAddr, AllocationError> Store::importSharedMemory(std::shared_ptr<SharedLinearMemory> memory)
+{
+    requireUnobserved();
+    Require(memory != nullptr);
+    if (_memories.size() >= _limits.maxMemories)
+        return std::unexpected { LimitExceeded { .limit = Limit::Memories } };
+    // This store's executors keep to their own strategy, so the memory's reservation must cover what that
+    // strategy would have reserved: a guard-page store cannot elide its index check on a shorter reservation.
+    if (!provides(*memory, memoryRequirementsFor(_guardPageLayout, memory->type())))
+        return std::unexpected { AllocationFailure { .kind = ExternKind::Memory, .reason = Refusal::Guard } };
+    return append(_memories, MemoryInstance { std::move(memory), 0 });
 }
 
 GlobalAddr Store::addGlobal(binary::GlobalType type, Value value)
@@ -677,7 +771,11 @@ std::expected<void, LimitExceeded> Store::checkInstanceDemand(InstanceDemand con
 
 bool Store::providesGuardPageLayout(MemAddr address, binary::MemoryType const& type) const noexcept
 {
-    return provides(memory(address).storage(), memoryRequirementsFor(_guardPageLayout, type));
+    auto const& instance = memory(address);
+    auto const requirements = memoryRequirementsFor(_guardPageLayout, type);
+    if (auto const& shared = instance.shared(); shared != nullptr)
+        return provides(*shared, requirements);
+    return provides(instance.storage(), requirements);
 }
 
 uint64_t Store::used(Limit limit) const noexcept
@@ -792,7 +890,7 @@ void Store::releaseTrailing(TableAddr firstTable, MemAddr firstMemory) noexcept
         _tableElements -= _tables[address].elements().size();
     _tables.truncate(firstTable);
     for (auto const address: std::views::iota(firstMemory, static_cast<MemAddr>(_memories.size())))
-        _memoryBytes -= _memories[address].bytes().size();
+        _memoryBytes -= _memories[address].chargedBytes();
     _memories.truncate(firstMemory);
 }
 
@@ -850,6 +948,13 @@ std::expected<uint64_t, Refusal> Store::growMemory(MemAddr address, uint64_t del
 {
     requireUnobserved();
     auto& instance = memory(address);
+    if (auto const& shared = instance.shared(); shared != nullptr)
+    {
+        auto const grown = shared->grow(deltaPages);
+        if (!grown)
+            recordFirst(_growthRecord.memory, grown.error());
+        return grown;
+    }
     auto const pageBytes = binary::pageSize(instance.type);
     auto const oldPages = uint64_t { instance.bytes().size() / pageBytes };
     // Growing by nothing always succeeds and changes nothing, so neither the storage nor the embedder

@@ -42,6 +42,43 @@ class SpectreSelectTest(unittest.TestCase):
         self.assertEqual(check.checkedOperations(OPERATIONS),
                          [(1, "I32Load"), (2, "I32Store"), (4, "MemoryFill"), (5, "TableGet"), (6, "CallIndirect")])
 
+    def test_the_inline_atomic_rows_are_generated_from_their_table(self):
+        operations = OPERATIONS + (
+            "#define ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS(Sharing, Prefix, Immediates, Stem, Text, Suffix) \\\n"
+            "    ISOLINE_INTERPRETER_OPERATION( \\\n"
+            "        Sharing##Stem##8, Prefix Text \"8\" Suffix, Special, 1, Immediates, InlineAtomics, Unforwardable) \\\n"
+            "    ISOLINE_INTERPRETER_OPERATION( \\\n"
+            "        Sharing##Stem##64, Prefix Text \"64\" Suffix, Special, 1, Immediates, InlineAtomics, Unforwardable)\n"
+            "#define ISOLINE_INTERPRETER_INLINE_ATOMIC(Operation, Stem, Text, Suffix) \\\n"
+            "    ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS(Atomic, \"atomic.\", 1, Stem, Text, Suffix) \\\n"
+            "    ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS(Shared, \"shared.\", 2, Stem, Text, Suffix)\n"
+            "#include <isoline/interpreter/InlineAtomics.def>\n"
+            "ISOLINE_INTERPRETER_OPERATION(MemoryFill2, \"memory.fill2\", Bulk, 3, 1, Variable, Unforwardable)\n")
+        inlineAtomics = ('ISOLINE_INTERPRETER_INLINE_ATOMIC(Load, Load, "load", "")\n'
+                         'ISOLINE_INTERPRETER_INLINE_ATOMIC(Exchange, Xchg, "rmw", ".xchg")\n')
+        self.assertEqual(check.checkedOperations(operations, inlineAtomics)[5:],
+                         [(7, "AtomicLoad8"), (8, "AtomicLoad64"), (9, "SharedLoad8"), (10, "SharedLoad64"),
+                          (11, "AtomicXchg8"), (12, "AtomicXchg64"), (13, "SharedXchg8"), (14, "SharedXchg64"),
+                          (15, "MemoryFill2")])
+
+    def test_every_access_through_a_loaded_base_must_be_masked(self):
+        # A shared row's base is loaded through the context (rdx), and the mask (r11) is added to it: one masked
+        # access proves nothing of a second, through a copy of that base and the guest's own address (r10).
+        masked = ("  10:\tmov    0x8(%rdx),%rax\n  14:\tmov    0x10(%rax),%r9\n  18:\tmov    %r9,%r8\n"
+                  "  1b:\tmov    (%rsi),%r10\n  1e:\tmov    %r10,%r11\n  21:\tsar    $0x3f,%r11\n"
+                  "  25:\tand    %r10,%r11\n  28:\tadd    %r11,%r9\n  2b:\txchg   %eax,(%r9)\n")
+        sections = {check.handlerSection(1): masked + "  2e:\tjmp    *%rax\n"}
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32")]), [])
+        sections = {check.handlerSection(1): masked + "  2e:\tmov    (%r8,%r10,1),%ecx\n  32:\tjmp    *%rax\n"}
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32")]),
+                         ["SharedXchg32: an access through the memory's base no sign select masks, at "
+                          "2e: mov (%r8,%r10,1), %ecx"])
+        # A row whose mask offsets no loaded base proves nothing of the accesses through one.
+        unbased = masked.replace("  28:\tadd    %r11,%r9\n  2b:\txchg   %eax,(%r9)\n", "  28:\txchg   %eax,(%r11)\n")
+        sections = {check.handlerSection(1): unbased + "  2e:\tjmp    *%rax\n"}
+        self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32")]),
+                         ["SharedXchg32: no loaded base the mask offsets: its accesses through it are not proven"])
+
     def test_a_handler_without_a_select_is_refused(self):
         sections = {check.handlerSection(1): SELECTING, check.handlerSection(2): BRANCHING}
         problems = check.findings(lambda section: sections.get(section, ""), [(1, "I32Load"), (2, "I32Store")])
@@ -85,18 +122,34 @@ class SpectreSelectTest(unittest.TestCase):
         self.assertEqual(check.TRACE_BUDGET, 24000)
 
     def test_every_access_function_instantiation_is_checked(self):
-        # accessMemory<Id>(state, base, size, offset, lane): the base is its second argument, rsi.
-        masked = ".text._ZN7isoline11interpreter12accessMemoryILNS0_11OperationIdE5EEENS0_4FlowE"
-        unmasked = ".text._ZN7isoline11interpreter12accessMemoryILNS0_11OperationIdE6EEENS0_4FlowE"
-        sections = {masked: "  10:\tcmovns %r10,%r14\n  14:\tmov    (%rsi,%r14,1),%eax\n  18:\tret\n",
-                    unmasked: "  10:\tcmovns %r10,%r14\n  14:\tmov    (%rsi,%rdx,1),%eax\n  18:\tret\n"}
+        # accessMemory<Id, Bytes>(state, base, size, offset, lane): the base is its second argument, rsi.
+        prefix = ".text._ZN7isoline11interpreter12accessMemoryILNS0_11OperationIdE"
+        masked = prefix + "5ENS0_10PlainBytesEEENS0_4FlowE"
+        unmasked = prefix + "6ENS0_10PlainBytesEEENS0_4FlowE"
+        shared = prefix + "5ENS0_11SharedBytesEEENS0_4FlowE"
+        maskedCode = "  10:\tcmovns %r10,%r14\n  14:\tmov    (%rsi,%r14,1),%eax\n  18:\tret\n"
+        unmaskedCode = "  10:\tcmovns %r10,%r14\n  14:\tmov    (%rsi,%rdx,1),%eax\n  18:\tret\n"
+        sections = {masked: maskedCode, unmasked: unmaskedCode, shared: maskedCode}
         problems, checked = check.functionFindings(lambda section: sections.get(section, ""), set(sections))
-        self.assertEqual(checked, 2)
+        self.assertEqual(checked, 3)
         self.assertEqual(len(problems), 2)
         self.assertTrue(all(problem.startswith(unmasked[len(".text."):]) for problem in problems))
-        # None at all is a finding: the rows would go unchecked.
+        # A shared memory's access unmasked is a finding like an unshared one's.
+        sections[shared] = unmaskedCode
+        problems, checked = check.functionFindings(lambda section: sections.get(section, ""), set(sections))
+        self.assertEqual(len([problem for problem in problems if problem.startswith(shared[len(".text."):])]), 2)
+        # A kind with no instantiation is a finding: its table's rows would go unchecked.
+        sections = {masked: maskedCode}
+        problems, checked = check.functionFindings(lambda section: sections.get(section, ""), set(sections))
+        self.assertEqual((problems, checked), (["accessMemory<SharedBytes>: no instantiation in the objects"], 1))
+        # So is an instantiation of a kind not listed, and none at all is a finding of every kind.
+        other = prefix + "5ENS0_10OtherBytesEEENS0_4FlowE"
+        sections = {masked: maskedCode, shared: maskedCode, other: maskedCode}
+        problems, checked = check.functionFindings(lambda section: sections.get(section, ""), set(sections))
+        self.assertEqual(problems, [f"{other[len('.text.'):]}: an instantiation of no kind CHECKED_FUNCTIONS lists"])
         problems, checked = check.functionFindings(lambda section: "", set())
-        self.assertEqual((problems, checked), (["accessMemory: no instantiation in the objects"], 0))
+        self.assertEqual((problems, checked), (["accessMemory<PlainBytes>: no instantiation in the objects",
+                                                "accessMemory<SharedBytes>: no instantiation in the objects"], 0))
 
     def test_a_missing_handler_is_refused(self):
         self.assertEqual(check.findings(lambda section: "", [(1, "I32Load")]), ["I32Load: no handler in the object"])
@@ -177,6 +230,43 @@ class SpectreSelectTest(unittest.TestCase):
         problems = check.findings(lambda section: sections.get(section, ""), [(4, "MemoryFill")])
         self.assertIn("MemoryFill: an access through the memory's base no sign select masks, at "
                       "1b: memset without every address and its count masked", problems)
+
+    def test_an_access_call_proves_its_row_by_its_address_argument(self):
+        call = "  1b:\tcall   20 <x>\n\t\t\t1c: R_X86_64_PLT32\t{}-0x4\n  20:\tjmp    *%rax\n"
+        execute = "_ZN7isoline7runtime19executeAtomicAccessERKNS_6binary15AtomicAccessRowERKNS0_12AtomicMemoryEmRKSt5arrayImLm3EE"
+        wait = "_ZNK7isoline7runtime5Store10atomicWaitERKNS0_18SharedLinearMemoryEmNS0_13ExpectedValueEl"
+        notify = "_ZN7isoline7runtime11WaiterTable6notifyEmj"
+        # The access's effective address (the third argument, rdx), masked, proves the row.
+        self.assertTrue(feeds("  10:\tcmovs  %r11,%rdx\n" + call.format(execute)))
+        # Masked into another argument, it does not: the access reads at the unmasked address.
+        unmasked = "  10:\tcmovs  %r11,%rsi\n" + call.format(execute)
+        code = check.parseInstructions(unmasked)
+        verdict = check.traceAccesses(code, min(code), lambda *arguments: False)
+        self.assertEqual(verdict.unmasked, [f"1b: {execute} at an unmasked address"])
+        self.assertFalse(verdict.proves())
+        # A wait's result is returned in memory: its address is the fourth argument on x86-64 (rcx), past the
+        # result's pointer.
+        self.assertTrue(feeds("  10:\tcmovs  %r11,%rcx\n" + call.format(wait)))
+        self.assertFalse(feeds("  10:\tcmovs  %r11,%rdx\n" + call.format(wait)))
+        # A notify's is the second, past the table (rsi).
+        self.assertTrue(feeds("  10:\tcmovs  %r11,%rsi\n" + call.format(notify)))
+        # On AArch64 the result's pointer is x8: a wait's address is the third argument (x2).
+        self.assertEqual(check.accessCall(wait, check.AArch64), "x2")
+        self.assertEqual(check.accessCall(wait, check.X86), "rcx")
+        self.assertIsNone(check.accessCall("_ZN7isoline7runtime5Store6memoryEm", check.X86))
+        # AArch64's outline atomics: a read-modify-write's address is x1, a compare-exchange's x2.
+        outline = ("  cc:\tcsel\tx8, xzr, x28, mi\n  d0:\tadd\t{}, x27, x8\n  d4:\tbl\t0xd4 <x>\n"
+                   "\t\t00000000000000d4:  R_AARCH64_CALL26\t{}\n")
+        for helper in ("__aarch64_ldadd4_acq_rel", "__aarch64_ldclr8_acq_rel", "__aarch64_ldset1_acq_rel",
+                       "__aarch64_ldeor2_acq_rel", "__aarch64_swp4_acq_rel"):
+            self.assertTrue(feeds(outline.format("x1", helper), check.AArch64), helper)
+            self.assertFalse(feeds(outline.format("x2", helper), check.AArch64), helper)
+        self.assertTrue(feeds(outline.format("x2", "__aarch64_cas8_acq_rel"), check.AArch64))
+        self.assertFalse(feeds(outline.format("x1", "__aarch64_cas8_acq_rel"), check.AArch64))
+        # A 16-byte compare-exchange takes its values as register pairs: its address is x4.
+        self.assertEqual(check.accessCall("__aarch64_cas16_acq_rel", check.AArch64), "x4")
+        self.assertTrue(feeds(outline.format("x4", "__aarch64_cas16_acq_rel"), check.AArch64))
+        self.assertFalse(feeds(outline.format("x2", "__aarch64_cas16_acq_rel"), check.AArch64))
 
     def test_the_select_of_a_callee_counts(self):
         sections = {check.handlerSection(1): CALLING, CALLEE: SELECTING}

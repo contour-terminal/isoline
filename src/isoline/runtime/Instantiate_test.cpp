@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <isoline/Features.hpp>
+#include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
@@ -38,6 +39,7 @@
 #include <isoline/runtime/testing/PollCounter.hpp>
 #include <isoline/runtime/testing/ProvidedMemory.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
+#include <isoline/validate/Validator.hpp>
 
 using isoline::FeatureSet;
 using isoline::binary::AddressType;
@@ -500,6 +502,25 @@ TEST_CASE("Instantiate.memoryLimitsSubtyping")
     }
 }
 
+TEST_CASE("Instantiate.unsharedImportRefusesASharedMemory")
+{
+    // A module importing an unshared memory, given a shared one of the same store: refused by the link, which
+    // reads the shared memory's size without its bytes (a shared memory has no span; bytes() would end the
+    // process).
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto executor = StubExecutor {};
+    auto builder = ModuleBuilder {};
+    builder.importMemory("m", "mem", atLeast(1));
+    auto const module = moduleOf(builder);
+    auto const shared =
+        store.addMemory(MemoryType { .limits = between(1, 2), .sharing = isoline::binary::Sharing::Shared });
+    REQUIRE(shared.has_value());
+    auto const imports = std::vector { ExternValue { .kind = ExternKind::Memory, .address = *shared } };
+    CHECK(errorOf(instantiate(store, executor, module, imports))
+          == InstantiationError { LinkError { LinkErrorCode::IncompatibleImportType, 0 } });
+}
+
 TEST_CASE("Instantiate.tableAndGlobalImports")
 {
     auto allocator = HeapMemoryAllocator {};
@@ -721,6 +742,37 @@ TEST_CASE("Instantiate.memoryAllocationRefused")
           == InstantiationError {
               AllocationFailure { .kind = ExternKind::Memory, .reason = Refusal::Embedder } });
     CHECK(store.memoryCount() == 0);
+}
+
+TEST_CASE("Instantiate.sharedMaximumLeavesTheLaterMemories")
+{
+    // A shared memory's maximum is clamped to the budget the instance's later memories leave it (D4), so an
+    // instance whose demand fits is not refused at a later memory, whatever the order of its memories.
+    auto const shared =
+        MemoryType { .limits = between(1, 65'536), .sharing = isoline::binary::Sharing::Shared };
+    auto const unshared = MemoryType { .limits = atLeast(2) };
+    auto limits = StoreLimits {};
+    limits.maxMemoryBytes = 16 * PageSize;
+    auto executor = StubExecutor {};
+    for (auto const sharedFirst: { true, false })
+    {
+        auto allocator = HeapMemoryAllocator {};
+        auto store = Store { limits, StoreServices { .allocator = allocator } };
+        auto builder = ModuleBuilder {};
+        builder.memory(sharedFirst ? shared : unshared).memory(sharedFirst ? unshared : shared);
+        // Loaded as an engine that runs threads loads it: UnrunnableProposals would refuse its shared memory.
+        auto const module = ValidatedModule::load(builder.build(),
+                                                  FeatureSet::all(),
+                                                  isoline::binary::DecodeLimits {},
+                                                  isoline::validate::BodyOrder::InSectionOrder,
+                                                  FeatureSet::none());
+        REQUIRE(module.has_value());
+        auto const instance = instantiate(store, executor, *module, {});
+        REQUIRE(instance.has_value());
+        CHECK(store.used(Limit::MemoryBytes) == 16 * PageSize);
+        auto const sharedAddress = store.moduleInstance(*instance).memories[sharedFirst ? 0 : 1];
+        CHECK(store.memory(sharedAddress).shared()->effectiveMaximumPages() == 14);
+    }
 }
 
 TEST_CASE("Instantiate.tableAllocationRefused", "[memory]")

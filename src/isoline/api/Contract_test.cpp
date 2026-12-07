@@ -32,6 +32,7 @@
 
 #include <isoline/api/CallError.hpp>
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
@@ -718,7 +719,7 @@ TEST_CASE("Contract.nestedCallKeepsTheOuterRecord", "[contract]")
     auto const error = errorOf(callI32(*instance, "grow-absorb-then-trap"));
     CHECK(host.nested() == nestedHostFailure());
     CHECK(error.failure() == CallFailure::Trap);
-    CHECK(error.refusedGrowth == GrowthRecord { .memory = Refusal::Limit, .table = {} });
+    CHECK(error.refusedGrowth == GrowthRecord { .memory = Refusal::Limit, .table = {}, .sharedMaximum = {} });
 }
 
 TEST_CASE("Contract.twoRuntimesShareHostImports", "[contract]")
@@ -742,7 +743,8 @@ TEST_CASE("Contract.memoryCapRefusesGrowth", "[contract]")
         auto const instance = runtime.instantiate(runtime.load(instanceModule()));
         auto const error = errorOf(callI32(instance, "grow"));
         CHECK(error.failure() == CallFailure::Trap);
-        CHECK(error.refusedGrowth == GrowthRecord { .memory = Refusal::Limit, .table = {} });
+        CHECK(error.refusedGrowth
+              == GrowthRecord { .memory = Refusal::Limit, .table = {}, .sharedMaximum = {} });
         CHECK(errorOf(instance.memoryRange(memoryOf(instance), 0, 2 * PageBytes))
               == MemoryAccessError::OutOfBounds);
     }
@@ -753,7 +755,8 @@ TEST_CASE("Contract.memoryCapRefusesGrowth", "[contract]")
         auto const instance = runtime.instantiate(runtime.load(instanceModule()));
         auto const error = errorOf(callI32(instance, "grow"));
         CHECK(error.failure() == CallFailure::Trap);
-        CHECK(error.refusedGrowth == GrowthRecord { .memory = Refusal::Embedder, .table = {} });
+        CHECK(error.refusedGrowth
+              == GrowthRecord { .memory = Refusal::Embedder, .table = {}, .sharedMaximum = {} });
         CHECK(errorOf(instance.memoryRange(memoryOf(instance), 0, 2 * PageBytes))
               == MemoryAccessError::OutOfBounds);
     }
@@ -1232,8 +1235,8 @@ std::vector<FeatureCase> const& featureCases()
         // (module (memory 1 1 shared))
         { "threads",
           ExtensionUse::Refused,
-          Implementation::Missing,
-          std::nullopt,
+          Implementation::Implemented,
+          Feature::Threads,
           [] { return rawModule({ 0x05, 0x04, 0x01, 0x03, 0x01, 0x01 }); } },
         // (module (memory i64 1))
         { "memory64",
@@ -1374,8 +1377,11 @@ void checkFeatureCases(EngineRow const& engineRow, ExtensionUse use)
             CHECK(*named == row.named.value_or(*row.feature));
             // Refused because it is off: the engine does not enable what the refusal names.
             CHECK_FALSE(extensionFeatures().has(*named));
-            // An engine whose widest features lack it (the compiled engine's deferred ones) refuses it still.
-            CHECK(everything.load(bytes).has_value() == engineRow.widest.has(*named));
+            // An engine whose widest features lack it (the compiled engine's deferred ones), or that
+            // validates it but does not run it yet (EngineRow::unrunnable), refuses it still.
+            auto const runs = engineRow.widest.has(*named)
+                              && !isoline::api::engines::rowOf(engineRow.engine)->unrunnable.has(*named);
+            CHECK(everything.load(bytes).has_value() == runs);
         }
     }
 }

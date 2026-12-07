@@ -75,18 +75,14 @@ namespace
         writeVector(out, types, [&](ValueType const& type) { writeValueType(out, type); });
     }
 
-    /// Writes limits by the LimitsFlagTable row that announces their bounds, address type and page size.
-    void writeLimits(Bytes& out, Limits const& limits, uint8_t pageSizeLog2)
+    /// Writes limits by the LimitsFlagTable row that announces their bounds, address type, page size and
+    /// sharing.
+    void writeLimits(Bytes& out, Limits const& limits, uint8_t pageSizeLog2, Sharing sharing)
     {
         auto const bound = limits.max ? LimitsBound::MinimumAndMaximum : LimitsBound::Minimum;
         auto const pageSize =
             pageSizeLog2 == DefaultPageSizeLog2 ? PageSizeField::Default : PageSizeField::Exponent;
-        auto const row = std::ranges::find_if(LimitsFlagTable, [&](LimitsFlagRow const& candidate) {
-            return candidate.bound == bound && candidate.addressType == limits.addressType
-                   && candidate.pageSize == pageSize;
-        });
-        Require(row != LimitsFlagTable.end());
-        writeByte(out, row->flags);
+        writeByte(out, limitsFlagRowOf(bound, limits.addressType, pageSize, sharing).flags);
         writeUnsigned(out, limits.min);
         if (limits.max)
             writeUnsigned(out, *limits.max);
@@ -97,12 +93,12 @@ namespace
     void writeTableType(Bytes& out, TableType const& type)
     {
         writeValueType(out, type.element);
-        writeLimits(out, type.limits, DefaultPageSizeLog2);
+        writeLimits(out, type.limits, DefaultPageSizeLog2, Sharing::Unshared);
     }
 
     void writeMemoryType(Bytes& out, MemoryType const& type)
     {
-        writeLimits(out, type.limits, type.pageSizeLog2);
+        writeLimits(out, type.limits, type.pageSizeLog2, type.sharing);
     }
 
     void writeGlobalType(Bytes& out, GlobalType const& type)
@@ -516,6 +512,7 @@ namespace
         switch (opcodeInfo(instruction.opcode).immediate)
         {
             case ImmediateKind::None: return;
+            case ImmediateKind::ReservedByte: writeByte(out, ReservedZeroByte); return;
             case ImmediateKind::BlockType: writeBlockType(out, instruction); return;
             case ImmediateKind::LabelIndex:
             case ImmediateKind::FunctionIndex:

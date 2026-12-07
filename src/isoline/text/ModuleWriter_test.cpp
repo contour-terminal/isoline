@@ -5,6 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -35,6 +36,8 @@
 #include <isoline/text/TextError.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
+#include <isoline/validate/ValidationError.hpp>
+#include <isoline/validate/Validator.hpp>
 
 using isoline::FeatureSet;
 using isoline::binary::BranchHintSectionName;
@@ -654,6 +657,157 @@ TEST_CASE("ModuleWriter.pageSizeNotWritable")
     auto const written31 = written(decoded(largest));
     CHECK(written31.contains("(memory 0 (pagesize 2147483648))"));
     CHECK(compiled(written31) == largest);
+}
+
+TEST_CASE("ModuleWriter.writesSharedMemories")
+{
+    // The threads proposal's `shared` follows the limits and precedes a custom page size, so that a
+    // decoded shared memory is written as one, not silently as an unshared memory: every one of the 8
+    // shared limits flags (0x02, 0x03, 0x06, 0x07, 0x0A, 0x0B, 0x0E, 0x0F).
+    using isoline::binary::AddressType;
+    struct SharedForm
+    {
+        AddressType addressType;
+        std::optional<uint64_t> max;
+        uint8_t pageSizeLog2;
+        std::string_view text;
+    };
+    constexpr auto Default = isoline::binary::DefaultPageSizeLog2;
+    auto const forms = std::to_array<SharedForm>({
+        { AddressType::I32, std::nullopt, Default, "(memory 1 shared)" },
+        { AddressType::I32, 2, Default, "(memory 1 2 shared)" },
+        { AddressType::I64, std::nullopt, Default, "(memory i64 1 shared)" },
+        { AddressType::I64, 2, Default, "(memory i64 1 2 shared)" },
+        { AddressType::I32, std::nullopt, 0, "(memory 1 shared (pagesize 1))" },
+        { AddressType::I32, 2, 0, "(memory 1 2 shared (pagesize 1))" },
+        { AddressType::I64, std::nullopt, 0, "(memory i64 1 shared (pagesize 1))" },
+        { AddressType::I64, 2, 0, "(memory i64 1 2 shared (pagesize 1))" },
+    });
+    for (auto const& form: forms)
+    {
+        INFO(form.text);
+        auto module = oneFunction({});
+        module.memories.push_back(isoline::binary::MemoryType {
+            .limits = { .min = 1, .max = form.max, .addressType = form.addressType },
+            .pageSizeLog2 = form.pageSizeLog2,
+            .sharing = isoline::binary::Sharing::Shared,
+        });
+        auto const bytes = encodeModule(module);
+        auto const text = written(decoded(bytes));
+        CHECK(text.contains(form.text));
+        // And it reads back as the same shared memory.
+        auto const canonical = canonicalize(bytes, features());
+        REQUIRE(canonical.has_value());
+        CHECK(compiled(text) == *canonical);
+        module.memories.front().sharing = isoline::binary::Sharing::Unshared;
+        CHECK_FALSE(written(decoded(encodeModule(module))).contains("shared"));
+    }
+}
+
+TEST_CASE("ModuleWriter.roundTripsAtomics")
+{
+    // Text -> binary -> text is identical for shared memories and atomic instructions: an imported and a
+    // defined shared memory, the fence, wait and notify, loads, stores and read-modify-writes, narrow and
+    // full, on memory 0 and 1, with and without an offset (the natural alignment stays implicit).
+    constexpr auto Source = std::string_view { R"wat((module
+  (type (func (result i64)))
+  (import "env" "memory" (memory 1 2 shared))
+  (func (type 0)
+    atomic.fence
+    i32.const 0
+    i32.const 1
+    memory.atomic.notify offset=4
+    drop
+    i32.const 0
+    i32.const 0
+    i64.const -1
+    memory.atomic.wait32
+    drop
+    i64.const 8
+    i64.const 0
+    i64.const -1
+    memory.atomic.wait64 1
+    drop
+    i32.const 2
+    i32.const 7
+    i32.atomic.store16 offset=2
+    i32.const 0
+    i32.atomic.load
+    i32.const 1
+    i32.atomic.rmw8.add_u offset=1
+    drop
+    i64.const 0
+    i64.const 3
+    i64.const 4
+    i64.atomic.rmw32.cmpxchg_u 1 offset=16
+    drop
+    i64.const 8
+    i64.const 5
+    i64.atomic.rmw.xchg 1
+  )
+  (memory i64 1 1 shared)
+)
+)wat" };
+    auto const bytes = compiled(std::string { Source });
+    auto const text = written(decoded(bytes));
+    CHECK(text == Source);
+    CHECK(compiled(text) == bytes);
+}
+
+TEST_CASE("ModuleWriter.roundTripsANonNaturalAtomicAlignment")
+{
+    // An atomic access's alignment must equal its natural one, but that is validation's rule, not the
+    // text format's: `align=2` on a 4-byte atomic load reads, encodes, and is written back as given, and
+    // only the validator refuses the module (atomic.wast's assert_invalid cases are modules that read).
+    constexpr auto Source = std::string_view { R"wat((module
+  (type (func (result i32)))
+  (func (type 0)
+    i32.const 0
+    i32.atomic.load align=2
+  )
+  (memory 1 1 shared)
+)
+)wat" };
+    auto const bytes = compiled(std::string { Source });
+    auto const module = decoded(bytes);
+    auto const text = written(module);
+    CHECK(text == Source);
+    CHECK(compiled(text) == bytes);
+    auto const validated = isoline::validate::validateModule(module, features());
+    REQUIRE_FALSE(validated.has_value());
+    CHECK(validated.error().code == isoline::validate::ValidationErrorCode::AtomicAlignmentMustBeNatural);
+    CHECK(isoline::validate::specMessage(validated.error()) == "atomic alignment must be natural");
+}
+
+TEST_CASE("ModuleWriter.roundTripsAMemory64AtomicOffsetAbove4GiB")
+{
+    // A memory64 atomic's offset is a u64: one above 2^32 reads, encodes and is written back whole, never
+    // truncated to the 32 bits a memory32 offset has.
+    constexpr auto Offset = (uint64_t { 1 } << 32) + 8;
+    auto const source = std::format(R"wat((module
+  (type (func (result i64)))
+  (func (type 0)
+    i64.const 0
+    i64.atomic.load offset={}
+  )
+  (memory i64 1 1 shared)
+)
+)wat",
+                                    Offset);
+    auto const bytes = compiled(source);
+    auto const module = decoded(bytes);
+    REQUIRE(module.code.size() == 1);
+    auto const& body = module.code.front().body;
+    auto const load = std::ranges::find(body, Opcode::I64AtomicLoad, &Instruction::opcode);
+    REQUIRE(load != body.end());
+    CHECK(load->c == Offset);
+    auto const text = written(module);
+    CHECK(text == source);
+    CHECK(compiled(text) == bytes);
+    // It types: the only refusal is the one every threads module meets until atomics run (P21 Tasks 9/12).
+    auto const validated = isoline::validate::validateModule(module, features());
+    REQUIRE_FALSE(validated.has_value());
+    CHECK(validated.error().code == isoline::validate::ValidationErrorCode::UnsupportedProposal);
 }
 
 TEST_CASE("ModuleWriter.namesAcrossScopes")

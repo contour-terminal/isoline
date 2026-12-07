@@ -19,6 +19,7 @@
 #include <isoline/api/Extern.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
+#include <isoline/api/SharedMemory.hpp>
 #include <isoline/api/Types.hpp>
 
 namespace isoline::api
@@ -94,11 +95,12 @@ enum class InvalidTypeReason : uint8_t
     PageSize,            ///< A memory's page size is not one custom-page-sizes admits (1 byte, 64 KiB).
     BottomHeap,          ///< It names the bot heap: the validator's own type, which no module may declare.
     NonReferenceElement, ///< A table's element type is not a reference type.
+    Shared, ///< A memory is shared: SharedMemory::create() makes one, as a store holds no span of it.
 };
 
 /// The last InvalidTypeReason enumerator; it must name whichever enumerator is listed last above. The C API's
 /// error rows (c/detail/ErrorRows.hpp) hold one row per enumerator up to it.
-inline constexpr auto LastInvalidTypeReason = InvalidTypeReason::NonReferenceElement;
+inline constexpr auto LastInvalidTypeReason = InvalidTypeReason::Shared;
 
 /// A type no entity the host defines may have (Store::define(), defineMemory(), defineTable(),
 /// defineGlobal()): nothing was added to the store.
@@ -117,19 +119,6 @@ struct InvalidType
 /// the host may not define.
 using DefineError =
     std::variant<LimitExceeded, HostMemoryExhausted, AllocationFailure, ValueMismatch, InvalidType>;
-
-/// Why a memory could not be reached (Store::memoryRange(), Store::memorySize(),
-/// Instance::memoryRange(), Instance::memorySize()).
-enum class MemoryAccessError : uint8_t
-{
-    ForeignHandle, ///< The memory is another store's (or a store's that is gone).
-    OutOfBounds,   ///< A byte of the range lies outside the memory.
-    StoreDeleted,  ///< The instance's store is gone: Instance's accessors.
-};
-
-/// The last MemoryAccessError enumerator; it must name whichever enumerator is listed last above. The C API's
-/// error rows (c/detail/ErrorRows.hpp) hold one row per enumerator up to it.
-inline constexpr auto LastMemoryAccessError = MemoryAccessError::StoreDeleted;
 
 /// Why Store::function(Ref const&) could not name the function a reference refers to.
 enum class FunctionRefError : uint8_t
@@ -261,6 +250,21 @@ struct StoreOptions
 
     /// Observes every poll of the store's executions; none when null. Must outlive the store.
     IPollObserver* observer = nullptr;
+
+    /// What a guest's memory.atomic.wait32 or wait64 does when it would park (D8): Block parks the thread,
+    /// the default of a store such as this one, which runs on the thread that calls it; Trap traps
+    /// WaitNotAllowed instead, for a thread that must never park.
+    WaitPolicy waitPolicy = WaitPolicy::Block;
+
+    /// What the store's waits park through and measure their deadlines on (D7): the store's own when null,
+    /// which, where its engine's features include Threads, parks on the futex row where the host has it, so
+    /// that an interrupt ends a parked wait at once (SystemWaitEnvironment::futexForOneStore()), and
+    /// elsewhere in slices of its engine's EngineConfig::waitInterruptSlice; or one an embedder stands in,
+    /// such as one parking on a wake seam (SystemWaitEnvironment::create()), or a test's virtual clock. Its
+    /// interrupt wake, if any, is the store's Interrupter's. Must outlive the store. One that parks on a wake
+    /// seam serves one store, or stores that never park at once: a second thread parking on it while one is
+    /// parked is a contract violation (runtime::ParkWakeWaiter::park()).
+    IWaitEnvironment* waitEnvironment = nullptr;
 };
 
 /// Host work done since the last poll (Store::poll()): the bytes a component call's copy or transcode
@@ -506,6 +510,14 @@ class Store
     /// foreign or mistyped definition costs the store nothing; but host functions added by an
     /// instantiation that fails later (a limit, a trap, the host out of memory) stay in the store, as
     /// define()d ones do, and the next instantiation binding them reuses them.
+    ///
+    /// A shared memory (Imports::define() of a SharedMemory) is imported once into the store, by the first
+    /// instantiation that binds it, and is checked against its import before any is imported (its kind,
+    /// sharing, page size and limits; its current size when the instance links). An instantiation refused
+    /// before its instance exists (a link error, a limit, an allocation failure, the host out of memory)
+    /// releases the shared memories it imported, so they cost the store nothing; one imported earlier stays.
+    /// Once the instance exists, a trap, throw or interrupt while it is initialized leaves the instance, and
+    /// the shared memories it imported stay with it.
     /// @param module A module of an engine of this store's identity.
     /// @param imports The definitions its imports are bound to.
     /// @return The instance (see Instance for a store that is gone); or EngineMismatch for a module of
@@ -620,11 +632,12 @@ class Store
     /// memory is: against StoreLimits::maxMemories and maxMemoryBytes, allocated by the store's
     /// IMemoryAllocator, every size checked before a byte is allocated.
     /// @param type Its type.
-    /// @return The memory; InvalidType (PageSize) for a page size custom-page-sizes does not admit;
-    ///         LimitExceeded of Memories or MemoryBytes; AllocationFailure of Memory with TypeMaximum for a
-    ///         minimum above its maximum or past its type's reach, or with the allocator's refusal
-    ///         (Embedder, HostMemory, Guard); HostMemoryExhausted when the host ran out of memory
-    ///         recording it, the store unchanged.
+    /// @return The memory; InvalidType (Shared) for a shared type, which belongs to no store: the host makes
+    ///         one with SharedMemory::create() and binds it to an import with Imports::define(); InvalidType
+    ///         (PageSize) for a page size custom-page-sizes does not admit; LimitExceeded of Memories or
+    ///         MemoryBytes; AllocationFailure of Memory with TypeMaximum for a minimum above its maximum or
+    ///         past its type's reach, or with the allocator's refusal (Embedder, HostMemory, Guard);
+    ///         HostMemoryExhausted when the host ran out of memory recording it, the store unchanged.
     [[nodiscard]] std::expected<Memory, DefineError> defineMemory(MemoryType const& type) noexcept;
 
     /// Adds a table of type.limits.min elements, each holding @p init, to the store, outside any
@@ -673,7 +686,8 @@ class Store
     /// @param memory A memory of this store: an instance's export, or one defineMemory() added.
     /// @param offset The first byte's offset.
     /// @param length The number of bytes; 0 views nothing, at any offset.
-    /// @return The view; ForeignHandle for a memory of another store, OutOfBounds when a byte of it lies
+    /// @return The view; ForeignHandle for a memory of another store, Shared for a shared one, whose
+    ///         bytes are no span (Instance::sharedMemory() reaches them), OutOfBounds when a byte of it lies
     ///         outside the memory.
     [[nodiscard]] std::expected<std::span<std::byte>, MemoryAccessError> memoryRange(
         Memory const& memory, uint64_t offset, uint64_t length) noexcept;
@@ -681,7 +695,8 @@ class Store
     /// A view of the whole of @p memory, valid as memoryRange()'s: one look-up for a caller that reads and
     /// writes it many times before it next calls into the store.
     /// @param memory A memory of this store: an instance's export, or one defineMemory() added.
-    /// @return The view, empty for an empty memory; ForeignHandle for a memory of another store.
+    /// @return The view, empty for an empty memory; ForeignHandle for a memory of another store, Shared
+    ///         for a shared one.
     [[nodiscard]] std::expected<std::span<std::byte>, MemoryAccessError> memoryView(
         Memory const& memory) noexcept;
 
@@ -689,7 +704,7 @@ class Store
     /// caller that renews a view of the same memory on every call (a component call's plan, Task 23b).
     /// @param memory A memory of this store: an instance's export, or one defineMemory() added.
     /// @return Its source, which may outlive the store (its view() then answers StoreDeleted);
-    ///         ForeignHandle for a memory of another store.
+    ///         ForeignHandle for a memory of another store, Shared for a shared one.
     [[nodiscard]] std::expected<MemoryBytes, MemoryAccessError> memoryBytes(Memory const& memory) noexcept;
 
     /// A read-only view of @p length bytes of @p memory from @p offset, as memoryRange() gives, valid as
@@ -822,16 +837,55 @@ class Store
     /// @return Its address; LimitExceeded of Types when its type is new and over the store's budget.
     [[nodiscard]] std::expected<FuncAddr, LimitExceeded> commitHost(PendingHost& pending) noexcept;
 
-    /// Drops every reserved entry whose function was not added: what a refused instantiation or
-    /// define() leaves behind otherwise.
+    /// The shared memories the store imported (Imports::define() of a SharedMemory), by memory: empty while
+    /// an instantiation has reserved the entry and not yet imported it. A memory is imported once, however
+    /// many instantiations bind it, as a host function is added once.
+    using SharedImports = std::map<runtime::SharedLinearMemory const*, std::optional<MemAddr>>;
+
+    /// A shared memory an instantiation binds: its reserved entry and the memory.
+    struct PendingShared
+    {
+        SharedImports::iterator entry;                       ///< Its entry; empty until it is imported.
+        std::shared_ptr<runtime::SharedLinearMemory> memory; ///< The memory; never null.
+    };
+
+    /// Imports @p pending's memory (runtime::Store::importSharedMemory()), unless its entry holds it already
+    /// or the store holds it as one of its own instances' memories, whose address it then records.
+    /// @return Its address; LimitExceeded of Memories, AllocationFailure of Guard, or HostMemoryExhausted.
+    [[nodiscard]] std::expected<MemAddr, InstantiateError> commitShared(PendingShared& pending) noexcept;
+
+    /// Drops every reserved entry whose function was not added, or whose shared memory was not imported:
+    /// what a refused instantiation or define() leaves behind otherwise.
     void discardReservations() noexcept;
 
+    /// Drops the shared memories imported from @p firstMemory on, and their entries: what an instantiation
+    /// refused before it changed the store otherwise leaves imported. They are the store's trailing memories,
+    /// as nothing is added to it between their import and the refusal.
+    /// @param firstMemory The store's memory count before the instantiation imported any.
+    void releaseSharedImports(MemAddr firstMemory) noexcept;
+
+    /// What an instantiation adds to the store before it links: the host functions and the shared memories
+    /// its imports bind, each with the index of its extern, which receives its address.
+    struct PendingImports
+    {
+        std::vector<std::pair<std::size_t, PendingHost>> hosts;    ///< The host functions to add.
+        std::vector<std::pair<std::size_t, PendingShared>> shared; ///< The shared memories to import.
+    };
+
     /// Instantiates @p module with @p externs, once every allocation before the store changes is done.
-    /// @param pending The host functions to add first; externs[index] receives each one's address.
-    [[nodiscard]] std::expected<Instance, InstantiateError> link(
-        Module const& module,
-        std::vector<runtime::ExternValue> externs,
-        std::vector<std::pair<std::size_t, PendingHost>> pending) noexcept;
+    /// @param pending What to add first; each extern it names receives its address.
+    [[nodiscard]] std::expected<Instance, InstantiateError> link(Module const& module,
+                                                                 std::vector<runtime::ExternValue> externs,
+                                                                 PendingImports pending) noexcept;
+
+    /// The handle of the memory at @p address, of its sharing.
+    [[nodiscard]] Memory memoryHandle(MemAddr address) const noexcept;
+
+    /// The address of @p memory, if its bytes may be a span: what memoryRange(), memoryView() and
+    /// memoryBytes() check first.
+    /// @return The address; ForeignHandle for a memory of another store, Shared for a shared one.
+    [[nodiscard]] std::expected<MemAddr, MemoryAccessError> unsharedAddress(
+        Memory const& memory) const noexcept;
 
     /// What every handle of the store keeps of it: the store and its alive-token.
     [[nodiscard]] detail::StoreLink handleLink() const noexcept
@@ -880,12 +934,21 @@ class Store
 
     EngineIdentity _identity;           ///< The identity of the engine it was made for.
     std::shared_ptr<StoreId const> _id; ///< Its identity; shared with the Imports that name it.
-    runtime::Store _runtime;            ///< The store proper.
+    /// What its waits park through when neither StoreOptions::waitEnvironment nor _futexWaitEnvironment is
+    /// set: slices of its engine's EngineConfig::waitInterruptSlice, held inline, so a store that never waits
+    /// allocates nothing and calls no system for it. Declared before _runtime, which refers to it.
+    runtime::SystemWaitEnvironment _slicedWaitEnvironment;
+    /// What its waits park through unless StoreOptions::waitEnvironment names another, where its engine's
+    /// features include Threads and the host has the futex row (runtime::SystemWaitEnvironment::
+    /// futexForOneStore()); null otherwise. Declared before _runtime, which refers to it.
+    std::unique_ptr<runtime::SystemWaitEnvironment> _futexWaitEnvironment;
+    runtime::Store _runtime; ///< The store proper.
     /// Where its threads' stacks end, which its executor refers to: its engine's, else the system's.
     std::shared_ptr<execution::IStackBounds const> _stackBounds;
     std::unique_ptr<runtime::ICodeExecutor> _executor; ///< Runs its code: one per store.
 
     HostFunctions _hostFunctions; ///< The host functions added so far, by implementation and type.
+    SharedImports _sharedImports; ///< The shared memories imported so far.
 
     /// The alive-token its handles and instances keep a weak reference to: declared last, so that it
     /// is destroyed first, and anything torn down after it already sees the store as gone.
@@ -918,6 +981,12 @@ class Instance
     /// @param name The export's name.
     /// @return The memory; nothing when it exports no memory of that name, or its store is gone.
     [[nodiscard]] std::optional<Memory> memory(std::string_view name) const noexcept;
+
+    /// Its exported shared memory @p name: the memory itself, which outlives the store, to read and write
+    /// through the shared primitives, or to bind to another store's import (Imports::define()).
+    /// @param name The export's name.
+    /// @return The memory; nothing when it exports no shared memory of that name, or its store is gone.
+    [[nodiscard]] std::optional<SharedMemory> sharedMemory(std::string_view name) const noexcept;
 
     /// Its exported global @p name.
     /// @param name The export's name.

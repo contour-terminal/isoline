@@ -22,6 +22,7 @@ module;
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/RunnableHere.hpp>
+#include <isoline/api/SharedMemory.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
 
@@ -48,6 +49,7 @@ using isoline::version;
 export namespace isoline::api
 {
 using isoline::api::Abrupt;
+using isoline::api::AddressType;
 using isoline::api::AllocationFailure;
 using isoline::api::availableDispatches;
 using isoline::api::bestDispatch;
@@ -61,6 +63,7 @@ using isoline::api::BulkGranule;
 using isoline::api::BulkPollBytes;
 using isoline::api::CallerModuleBytes;
 using isoline::api::CallError;
+using isoline::api::callerSharedMemory;
 using isoline::api::CallFailure;
 using isoline::api::checkCompiledHere;
 using isoline::api::checkIdentityRunnableHere;
@@ -86,6 +89,7 @@ using isoline::api::CpuFeatures;
 using isoline::api::DecodeError;
 using isoline::api::DecodeLimits;
 using isoline::api::DefaultReservedStackBytes;
+using isoline::api::DefaultWaitInterruptSlice;
 using isoline::api::DefineError;
 using isoline::api::describe;
 using isoline::api::Dispatch;
@@ -157,6 +161,7 @@ using isoline::api::identityOf;
 using isoline::api::IFaultHandlerProvider;
 using isoline::api::IFaultInterception;
 using isoline::api::IHostFunction;
+using isoline::api::IInterruptWake;
 using isoline::api::ILinearMemory;
 using isoline::api::IMemoryAllocator;
 using isoline::api::ImportCountMismatch;
@@ -168,22 +173,27 @@ using isoline::api::InstantiateError;
 using isoline::api::InterpretedTarget;
 using isoline::api::Interrupter;
 using isoline::api::InterruptState;
+using isoline::api::InvalidSharedMemory;
 using isoline::api::InvalidType;
 using isoline::api::InvalidTypeReason;
 using isoline::api::InvocationScope;
 using isoline::api::IPollObserver;
 using isoline::api::isAvailable;
 using isoline::api::ISealedCode;
+using isoline::api::ISharedMemoryAllocator;
 using isoline::api::isImplementationLimit;
 using isoline::api::IStackBounds;
+using isoline::api::isUnsupported;
 using isoline::api::IThreadResource;
 using isoline::api::IVirtualMemory;
+using isoline::api::IWaitEnvironment;
 using isoline::api::LastCallFailure;
 using isoline::api::LastCompileLimit;
 using isoline::api::LastEngineUnavailableReason;
 using isoline::api::LastExportAccessError;
 using isoline::api::LastFunctionRefError;
 using isoline::api::LastGlobalAccessError;
+using isoline::api::LastInvalidSharedMemory;
 using isoline::api::LastInvalidTypeReason;
 using isoline::api::LastMemoryAccessError;
 using isoline::api::LastPrecompiledRefusal;
@@ -231,6 +241,11 @@ using isoline::api::Refusal;
 using isoline::api::requiredFeature;
 using isoline::api::requiredNativeStack;
 using isoline::api::SealRequest;
+using isoline::api::SharedAtomicValue;
+using isoline::api::SharedMemory;
+using isoline::api::SharedMemoryError;
+using isoline::api::SharedMemoryOptions;
+using isoline::api::Sharing;
 using isoline::api::specMessage;
 using isoline::api::SpectreGuard;
 using isoline::api::StackBoundsError;
@@ -246,6 +261,7 @@ using isoline::api::StoreLimits;
 using isoline::api::StoreOptions;
 using isoline::api::systemFaultInterception;
 using isoline::api::SystemVirtualMemory;
+using isoline::api::SystemWaitEnvironment;
 using isoline::api::Table;
 using isoline::api::TableAccessError;
 using isoline::api::TableAddr;
@@ -267,6 +283,7 @@ using isoline::api::Value;
 using isoline::api::ValueKind;
 using isoline::api::ValueMismatch;
 using isoline::api::ValueType;
+using isoline::api::WaitPolicy;
 } // namespace isoline::api
 
 export namespace isoline::api::engines

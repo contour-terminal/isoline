@@ -40,6 +40,15 @@ set(ISOLINE_LANGUAGE_FEATURE_ROWS
     "annotations|GNU|16.2|26|-freflection||reflection|cmake/probes/annotations.cpp|for table rows derived from enumerator annotations"
     "contracts|GNU|16.2|26|-freflection -fcontracts -fcontract-evaluation-semantic=enforce|stdc++exp|reflection|cmake/probes/contracts.cpp|for preconditions in noexcept functions")
 
+## Library-feature rows: feature|standard|probe|fallback|purpose. A C++23 standard library facility Isoline uses
+## where the compiler's library has it, and replaces with what `fallback` names where it does not. Unlike a
+## language feature it needs no measured minimum, flag or option: the probe alone decides, at the project's own
+## standard, and ISOLINE_<FEATURE>_PATH (native or fallback) is a generated header's to read
+## (isoline_select_library_features()). ISOLINE_EXPECT_LANGUAGE_FEATURES does not cover them: a lane that expects
+## the C++26 fallback has std::atomic_ref all the same.
+set(ISOLINE_LIBRARY_FEATURE_ROWS
+    "atomic_ref|23|cmake/probes/atomic_ref.cpp|the GNU __atomic builtins, or MSVC's _Interlocked intrinsics|for every access to a shared memory's bytes (runtime/AtomicAccess.hpp)")
+
 ## The values an ISOLINE_<FEATURE> option takes: spelling|value, the spelling compared case-insensitively.
 ## CMake's boolean constants count as ON and OFF; any other spelling, the empty one included, is refused.
 set(ISOLINE_LANGUAGE_FEATURE_OPTION_SPELLINGS
@@ -671,6 +680,32 @@ function(isoline_select_language_features)
     set(ISOLINE_CONTRACT_SEMANTIC_FLAG "${semanticFlag}" PARENT_SCOPE)
 endfunction()
 
+## @brief Selects every library feature's path for the C++ compiler of this build, by its probe
+## (ISOLINE_LIBRARY_FEATURE_ROWS), and reports one status line per feature. Sets ISOLINE_<FEATURE>_PATH, native
+## or fallback, as an INTERNAL cache entry.
+function(isoline_select_library_features)
+    foreach(row IN LISTS ISOLINE_LIBRARY_FEATURE_ROWS)
+        if(NOT row MATCHES "^([^|]+)[|]([0-9]+)[|]([^|]+)[|]([^|]+)[|]([^|]+)$")
+            message(FATAL_ERROR "[isoline] a library-feature row has five columns: ${row}")
+        endif()
+        set(feature "${CMAKE_MATCH_1}")
+        set(standard "${CMAKE_MATCH_2}")
+        set(probe "${CMAKE_MATCH_3}")
+        set(fallback "${CMAKE_MATCH_4}")
+        string(TOUPPER "${feature}" upper)
+        _isoline_run_language_feature_probe("${probe}" "${standard}" "" "" probed)
+        if(probed_RESULT STREQUAL "passed")
+            set(path native)
+            set(reason "${probe} compiles")
+        else()
+            set(path fallback)
+            set(reason "${probe} does not compile: ${probed_DIAGNOSTIC}; using ${fallback}")
+        endif()
+        message(STATUS "[isoline] C++${standard} ${feature}: ${path} (${reason})")
+        set(ISOLINE_${upper}_PATH ${path} CACHE INTERNAL "The path the ${feature} probe selected: native or fallback")
+    endforeach()
+endfunction()
+
 ## @brief Generates the contracts seam's forwarder, `isoline/meta/Check.hpp` under @p directory: one
 ## #include of the native header (meta/contracts/Check.hpp) where contracts are native, else of the
 ## fallback (meta/fallback/contracts/Check.hpp). The directory is a PRIVATE include directory of every
@@ -1261,6 +1296,7 @@ endfunction()
 if(NOT CMAKE_SCRIPT_MODE_FILE)
     _isoline_define_language_feature_options()
     isoline_select_language_features()
+    isoline_select_library_features()
     ## The PRIVATE include directory of the generated contracts seam (_isoline_write_check_forwarder()).
     set(ISOLINE_PRIVATE_INCLUDE_DIR "${PROJECT_BINARY_DIR}/private")
     _isoline_write_check_forwarder("${ISOLINE_PRIVATE_INCLUDE_DIR}")

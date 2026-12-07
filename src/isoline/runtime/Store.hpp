@@ -29,9 +29,11 @@
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/RawValue.hpp>
+#include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/StableVector.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/Waiting.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 namespace isoline::runtime
@@ -121,6 +123,38 @@ static_assert(offsetof(DispatchView, chunks) == 0);
 static_assert(offsetof(DispatchView, rows) == sizeof(FunctionDispatch* const*));
 // rows is padded to the pointer alignment.
 static_assert(sizeof(DispatchView) == 2 * sizeof(void const*));
+
+/// What a store's wait does when a guest would park (D8): fixed when the store is made.
+enum class WaitPolicy : uint8_t
+{
+    Block, ///< It parks the thread: the default of a synchronous store.
+    Trap,  ///< It traps WaitNotAllowed, for a store on a thread that must never park.
+};
+
+/// The last WaitPolicy enumerator, for checking WaitPolicyTable's size.
+inline constexpr auto LastWaitPolicy = WaitPolicy::Trap;
+
+/// One wait policy: how the documentation names it, and what a wait does under it.
+struct WaitPolicyRow
+{
+    WaitPolicy policy;     ///< The policy.
+    std::string_view name; ///< Its name.
+    std::string_view rule; ///< What a wait does under it, after its poll and before it compares.
+};
+
+/// Every wait policy, one row each, in WaitPolicy order.
+inline constexpr auto WaitPolicyTable = std::to_array<WaitPolicyRow>({
+    { .policy = WaitPolicy::Block,
+      .name = "block",
+      .rule = "the wait compares, and parks the thread until a notify, its timeout or an interrupt" },
+    { .policy = WaitPolicy::Trap,
+      .name = "trap",
+      .rule = "the wait traps WaitNotAllowed before it compares, so the thread never parks" },
+});
+
+static_assert(meta::firstMisplacedRow<LastWaitPolicy>(WaitPolicyTable, &WaitPolicyRow::policy)
+                  == meta::NoMisplacedRow,
+              "WaitPolicyTable must hold one row per WaitPolicy, at the index of its enumerator");
 
 /// Whether a store keeps a dispatch row per function (DispatchView): what only an executor whose code
 /// calls through the rows needs, so that every other store spends nothing on them.
@@ -240,14 +274,16 @@ class TableInstance
     TableView _view;            ///< The slots' data and size (view()).
 };
 
-/// A memory instance: its type, and its storage from the store's IMemoryAllocator.
+/// A memory instance: its type, and its storage: from the store's IMemoryAllocator for an unshared memory, a
+/// SharedLinearMemory for a shared one, which several stores may hold.
 ///
 /// The storage is private, so that a const instance reads its bytes only as const, and only the store,
 /// which charges growth against its budget, grows it.
 class MemoryInstance
 {
   public:
-    /// @param type Its type as allocated.
+    /// An unshared memory.
+    /// @param type Its type as allocated; unshared (checked).
     /// @param memory Its storage (checked: not null).
     ///
     /// Unlike TableInstance, it keeps the implicit moves: the storage sits behind a pointer that a move
@@ -255,25 +291,70 @@ class MemoryInstance
     /// holds no storage and a stale view: it may only be destroyed or assigned to.
     MemoryInstance(binary::MemoryType type, std::unique_ptr<ILinearMemory> memory);
 
-    binary::MemoryType type; ///< Its type as allocated; its size is bytes().size() / pageSize(type).
+    /// A shared memory, defined by the store or imported from another.
+    /// @param memory The memory (checked: not null); its type is this instance's.
+    /// @param chargedBytes What the store charged for it against StoreLimits::maxMemoryBytes: its
+    ///                     effective maximum where the store defined it, 0 where it imported it (D4).
+    MemoryInstance(std::shared_ptr<SharedLinearMemory> memory, uint64_t chargedBytes);
 
-    /// Its contents, a whole number of pages; re-fetched after every grow and host call.
+    binary::MemoryType type; ///< Its type as allocated; its size is sizeBytes() / pageSize(type).
+
+    /// Its contents, a whole number of pages; re-fetched after every grow and host call. Precondition
+    /// (checked): the memory is unshared. A shared memory's bytes are no span, as a span would invite a data
+    /// race (D5): its callers use shared() and its primitives, and the lint row shared-memory-bytes lists
+    /// every caller with how it checks the sharing.
     /// @return The storage's bytes.
-    [[nodiscard]] std::span<std::byte> bytes() noexcept { return _memory->bytes(); }
+    [[nodiscard]] std::span<std::byte> bytes() noexcept
+    {
+        Require(_memory != nullptr);
+        return _memory->bytes();
+    }
 
     /// @copydoc bytes()
     [[nodiscard]] std::span<std::byte const> bytes() const noexcept
     {
+        Require(_memory != nullptr);
         return std::as_const(*_memory).bytes();
     }
 
-    /// Its storage, read-only: its tail and guard past the end (keepsItsTail()).
+    /// Its contents, as bytes() returns them, without bytes()'s check: for the interpreter's hot paths, where
+    /// lowering or a test the caller just made decided the memory is unshared (the lint row
+    /// shared-memory-bytes lists each caller with that decision). Precondition (unchecked): the memory is
+    /// unshared.
+    /// @return The storage's bytes.
+    [[nodiscard]] std::span<std::byte> unsharedBytes() noexcept { return _memory->bytes(); }
+
+    /// @copydoc unsharedBytes()
+    [[nodiscard]] std::span<std::byte const> unsharedBytes() const noexcept
+    {
+        return std::as_const(*_memory).bytes();
+    }
+
+    /// Its shared memory, if it is shared.
+    /// @return The memory; null for an unshared one.
+    [[nodiscard]] std::shared_ptr<SharedLinearMemory> const& shared() const noexcept { return _shared; }
+
+    /// Its size in bytes, of either storage: a shared memory's a seq_cst load of its length, which an
+    /// agent of another store may grow at any time.
+    /// @return The bytes, a whole number of pages.
+    [[nodiscard]] uint64_t sizeBytes() const noexcept
+    {
+        return _shared != nullptr ? _shared->sizeBytes() : std::as_const(*_memory).bytes().size();
+    }
+
+    /// Its storage, read-only: its tail and guard past the end (keepsItsTail()). Precondition (checked): the
+    /// memory is unshared.
     /// @return The storage.
-    [[nodiscard]] ILinearMemory const& storage() const noexcept { return *_memory; }
+    [[nodiscard]] ILinearMemory const& storage() const noexcept
+    {
+        Require(_memory != nullptr);
+        return *_memory;
+    }
 
     /// Its bytes as generated code reads them, at an address stable for the memory's lifetime: always
     /// bytes()'s data and size, since a grow, the only change to either (ILinearMemory::grow()),
-    /// updates it. While Store::memoryGeneration() is unchanged, so is every memory's view.
+    /// updates it. While Store::memoryGeneration() is unchanged, so is every memory's view. A shared memory's
+    /// is empty (P21b Task 15 gives it one).
     /// @return The view.
     [[nodiscard]] MemoryView const& view() const noexcept { return _view; }
 
@@ -286,13 +367,24 @@ class MemoryInstance
     /// Preconditions (checked), the storage's contract: a grow it grants leaves exactly @p newBytes and the
     /// tail (keepsItsTail()), one it refuses leaves the bytes where and as large as they were (where only if
     /// there are any: an empty view views nothing), so that the view and the store's generation stay true; a
-    /// refusal could not undo a grow already made.
+    /// refusal could not undo a grow already made. Precondition (checked): the memory is unshared.
     /// @param newBytes The new size in bytes.
     /// @return Nothing, or the storage's refusal.
     [[nodiscard]] std::expected<void, Refusal> grow(uint64_t newBytes) noexcept;
 
-    std::unique_ptr<ILinearMemory> _memory;
-    MemoryView _view; ///< The bytes' data and size (view()).
+    /// What the store charged for it: an unshared memory's size, a shared one's charge at creation.
+    [[nodiscard]] uint64_t chargedBytes() const noexcept
+    {
+        return _shared != nullptr ? _sharedCharge : std::as_const(*_memory).bytes().size();
+    }
+
+    std::unique_ptr<ILinearMemory> _memory; ///< An unshared memory's storage; null for a shared one.
+    /// The bytes' data and size (view()); empty for a shared memory, whose bytes compiled code reaches
+    /// through the memory's own view once P21b Task 15 places one in SharedLinearMemory: no compiled code
+    /// runs a shared memory before then (validate::UnrunnableProposals).
+    MemoryView _view {};
+    std::shared_ptr<SharedLinearMemory> _shared; ///< A shared memory; null for an unshared one.
+    uint64_t _sharedCharge = 0;                  ///< What the store charged for a shared memory.
 };
 
 /// A global instance: its type and its raw cell, the value's two words (RawValue), which every engine
@@ -395,6 +487,24 @@ struct StoreServices
     /// Whether the store keeps dispatch rows (Store::dispatchView()): Kept for an executor whose code
     /// calls through them; omitted otherwise, so that the interpreters' stores allocate none.
     DispatchRows dispatchRows = DispatchRows::Omitted;
+
+    /// Reserves the address space of every shared memory the store defines: the operating system's,
+    /// unless an embedder or a test stands in another. Referenced, so it must outlive the store; never null
+    /// (checked).
+    ISharedMemoryAllocator* sharedAllocator = &reservedSharedMemoryAllocator();
+
+    /// The limits of every shared memory the store defines (SharedMemoryLimitTable). Its maxBytes does not
+    /// cap them: only what is left of StoreLimits::maxMemoryBytes does (D4).
+    SharedMemoryOptions sharedMemoryOptions {};
+
+    /// What every wait of the store parks through and measures its deadline on (D7): the process's slice
+    /// waiter on the steady clock, unless an embedder or a test stands in another, such as an environment
+    /// parking on a wake seam (SystemWaitEnvironment::create()). Its interrupt wake, if any, is the store's
+    /// Interrupter's. Referenced, so it must outlive the store; never null (checked).
+    IWaitEnvironment* waitEnvironment = &systemWaitEnvironment();
+
+    /// What a wait does when a guest would park (D8).
+    WaitPolicy waitPolicy = WaitPolicy::Block;
 };
 
 /// The store: every function, table, memory, global and module instance, addressed by index.
@@ -499,16 +609,53 @@ class Store
     /// Throws std::bad_alloc only when recording the memory runs out of memory, and then leaves the store
     /// unchanged: nothing recorded, nothing charged, the memory freed.
     ///
+    /// A shared type (binary::Sharing::Shared) makes a SharedLinearMemory instead, through
+    /// StoreServices::sharedAllocator, reserved for the store's bounds strategy (sharedBoundsStrategyFor())
+    /// at its effective maximum: its declared maximum clamped to what is left of maxMemoryBytes less
+    /// @p reservedBytes (not to
+    /// SharedMemoryOptions::maxBytes, an embedder-created memory's cap) and to the reservable address space.
+    /// The store charges that effective maximum once, now, and nothing for its grows (D4); a clamp is noted
+    /// in growthRecord().sharedMaximum.
+    ///
     /// Precondition (checked): type.pageSizeLog2 is below binary::PageSizeLog2Limit, so that the page
-    /// size is a u64, as the decoder guarantees for every module's memory.
+    /// size is a u64, as the decoder guarantees for every module's memory; and a shared type declares a
+    /// maximum, as the validator ensures.
     /// @param type Its type.
     /// @return Its address; LimitExceeded when the store holds StoreLimits::maxMemories memories
     ///         already or its bytes exceed those left; otherwise an AllocationFailure: TypeMaximum when
     ///         its size is past its type's reach, the allocator's refusal (Embedder, HostMemory), or
     ///         Guard when the memory provides less guard or reach than its type requires under
     ///         StoreServices::guardPageLayout (memoryRequirementsFor()), or its tail and guard together less
-    ///         than its MemoryRequest::requiredTailBytes.
-    [[nodiscard]] std::expected<MemAddr, AllocationError> addMemory(binary::MemoryType type);
+    ///         than its MemoryRequest::requiredTailBytes. A shared memory's minimum past
+    ///         its clamped maximum is refused as its clamp's grow refusal (MaximumClampTable).
+    /// @param reservedBytes The bytes of maxMemoryBytes a shared memory's clamp leaves to the memories its
+    ///        caller adds after it: the minimum bytes of an instance's later memories, so that the
+    ///        instance's checkInstanceDemand() holds; ignored for an unshared memory, which takes only its
+    ///        minimum.
+    [[nodiscard]] std::expected<MemAddr, AllocationError> addMemory(binary::MemoryType type,
+                                                                    uint64_t reservedBytes);
+
+    /// addMemory() leaving no bytes to later memories: one added on its own, as an embedder defines one.
+    /// @param type Its type.
+    /// @return As addMemory(type, 0).
+    [[nodiscard]] std::expected<MemAddr, AllocationError> addMemory(binary::MemoryType type)
+    {
+        return addMemory(type, 0);
+    }
+
+    /// Adds a shared memory another store made, as an import of it does (D4): the memory itself, not a
+    /// copy, so a grow in either store is seen by both. It charges one memory against
+    /// StoreLimits::maxMemories and no bytes: its creator was charged its effective maximum.
+    ///
+    /// Throws std::bad_alloc only when recording the memory runs out of memory, and then leaves the store
+    /// unchanged.
+    /// @param memory The memory (checked: not null).
+    /// @return Its address in this store; LimitExceeded of Memories when the store holds maxMemories
+    ///         already; AllocationFailure of Guard when this store's bounds strategy for it needs more
+    ///         address space than its reservation covers (a guard-page store importing an explicitly
+    ///         checked memory).
+    [[nodiscard]] std::expected<MemAddr, AllocationError> importSharedMemory(
+        std::shared_ptr<SharedLinearMemory> memory);
 
     /// Adds a global. Precondition (checked): @p value is of type.type's kind (GlobalInstance::assign()).
     ///
@@ -681,6 +828,29 @@ class Store
     /// How many host functions are running on the store (HostCallScope), nested ones included.
     /// @return Their count; 0 when no host function is running.
     [[nodiscard]] uint32_t hostCallsInProgress() const noexcept;
+
+    /// Steps 3 to 6 of D7, for a memory.atomic.wait32 or wait64 its executor has checked (bounds, alignment,
+    /// sharing) and polled (PollSite::AtomicWait): the store's wait policy, then the wait on @p memory's
+    /// queues through the store's wait environment and interrupter (WaiterTable::wait()).
+    /// @param memory The shared memory waited on.
+    /// @param address The effective address, within its length and aligned to the width.
+    /// @param expected The value expected, and how wide.
+    /// @param timeoutNanoseconds The timeout; negative waits forever.
+    /// @return Woken, NotEqual or TimedOut; or the trap: WaitNotAllowed under WaitPolicy::Trap, Interrupted,
+    ///         or WaiterLimitExceeded.
+    [[nodiscard]] std::expected<WaitOutcome, Trap> atomicWait(SharedLinearMemory const& memory,
+                                                              uint64_t address,
+                                                              ExpectedValue expected,
+                                                              int64_t timeoutNanoseconds) const noexcept;
+
+    /// Whether the store has a poll observer (StoreServices::pollObserver): whether executors poll at the
+    /// sites whose PollSiteTable row is PollEmission::ObserverOnly.
+    /// @return Whether it has one.
+    [[nodiscard]] bool isObserved() const noexcept { return _pollObserver != nullptr; }
+
+    /// What the store's waits do when a guest would park, fixed at construction.
+    /// @return The policy.
+    [[nodiscard]] WaitPolicy waitPolicy() const noexcept { return _waitPolicy; }
 
     /// The store's interrupt, created with it. Shared, so that a watchdog on another thread may keep
     /// it past the store's lifetime.
@@ -902,10 +1072,13 @@ class Store
     /// StoreLimits::maxMemoryBytes.
     /// @param address The memory's address.
     /// @param deltaPages The number of pages to add.
+    ///
+    /// A shared memory grows through SharedLinearMemory::grow(), which charges nothing (D4) and leaves
+    /// memoryGeneration() as it is; its refusal is recorded here, in the growing store.
     /// @return The old size in pages; or, the size unchanged, why it was refused: TypeMaximum past the
     ///         memory's maximum or its address type's reach, Limit past the store's bytes left, or the
-    ///         memory's own refusal (Embedder, HostMemory). The first refusal is recorded in
-    ///         growthRecord().memory.
+    ///         memory's own refusal (Embedder, HostMemory); a shared memory's past its clamped maximum. The
+    ///         first refusal is recorded in growthRecord().memory.
     [[nodiscard]] std::expected<uint64_t, Refusal> growMemory(MemAddr address, uint64_t deltaPages);
 
     /// The generation of the store's memories: what an executor that caches a memory's bytes (its base
@@ -922,8 +1095,10 @@ class Store
     /// - Adding a memory (instantiation) and dropping one (releaseTrailing()) leave it unchanged: they
     ///   change no memory that executing code can have read.
     /// So, while it is unchanged, MemoryInstance::bytes() of every memory of the store returns the data
-    /// and size it returned when the generation was last read. Like the rest of the store, it is read and
-    /// changed by the one thread that uses the store at a time.
+    /// and size it returned when the generation was last read. Shared memories are outside the contract:
+    /// another store's agent grows them at any time, so an executor reads a shared memory's bound from its
+    /// length (SharedLinearMemory::length()) instead, and its base never moves. Like the rest of the store,
+    /// it is read and changed by the one thread that uses the store at a time.
     /// @return The generation.
     [[nodiscard]] uint64_t memoryGeneration() const noexcept { return _memoryGeneration; }
 
@@ -974,6 +1149,11 @@ class Store
     /// @return Its address.
     [[nodiscard]] FuncAddr addFunction(FunctionInstance function);
 
+    /// addMemory() of a shared type: a SharedLinearMemory reserved and charged at its effective maximum,
+    /// which leaves @p reservedBytes of the budget to the memories added after it.
+    [[nodiscard]] std::expected<MemAddr, AllocationError> addSharedMemory(binary::MemoryType const& type,
+                                                                          uint64_t reservedBytes);
+
     /// What an exception arena slot holds.
     enum class ExceptionSlot : uint8_t
     {
@@ -1001,8 +1181,12 @@ class Store
 
     IMemoryAllocator* _allocator;
     std::optional<MemoryLayout> _guardPageLayout; ///< StoreServices::guardPageLayout.
+    ISharedMemoryAllocator* _sharedAllocator;
+    SharedMemoryOptions _sharedMemoryOptions;
     IPollObserver* _pollObserver;
     IRoundingMode* _roundingMode; ///< How the floating-point scopes switch the rounding mode; never null.
+    IWaitEnvironment* _waitEnvironment; ///< What its waits park through; never null.
+    WaitPolicy _waitPolicy;
     std::shared_ptr<Interrupter> _interrupter;
     /// _interrupter's, raw: what every poll loads through, sparing the shared_ptr's indirection.
     Interrupter const* _interrupt;

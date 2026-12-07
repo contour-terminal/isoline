@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -173,6 +174,14 @@ struct EngineConfig
     /// (platform::makeSystemAlternateStack()).
     std::shared_ptr<platform::IAlternateStack> alternateStack = nullptr;
 
+    /// The longest a guest's memory.atomic.wait parks, in a store that parks in slices (its own
+    /// SystemWaitEnvironment, StoreOptions::waitEnvironment null, on a host without the futex row, which a
+    /// store's own parks on elsewhere), before it re-checks whether the store was interrupted: what bounds
+    /// the time from Store::interrupt() to the wait's end where no wake seam exists (D7). 1 ms by default,
+    /// which keeps an interrupt's p99 within 10 ms. Positive (checked). No part of the identity: it decides
+    /// when a parked wait sees an interrupt, not what code runs.
+    std::chrono::nanoseconds waitInterruptSlice = DefaultWaitInterruptSlice;
+
     /// What a module this configuration loads depends on: the engine, the mode, the features and, for
     /// the interpreter alone, the dispatch, for the compiled engine alone the target (this host's
     /// architecture and ABI, and cpuFeatures), the Spectre guard, the compile limits and the guard-page
@@ -318,7 +327,8 @@ class Engine
     ///               nativeStackBytes must cover execution::requiredNativeStack() of config.store
     ///               (checked). In guard mode, its engine must be the compiled one, its fault handler
     ///               not null, and its layout's guard and reservation whole pages of its virtual memory
-    ///               (GuardPageMode, checked).
+    ///               (GuardPageMode, checked). Its waitInterruptSlice
+    ///               must be positive (checked).
     explicit Engine(EngineConfig config) noexcept
         ISOLINE_PRE(config.features.checkPrerequisites().has_value());
 

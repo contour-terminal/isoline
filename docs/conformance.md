@@ -1,19 +1,38 @@
 # Conformance
 
-Isoline implements the WebAssembly core language of the 3.0 release without garbage collection, plus
-three proposals beyond 3.0. This page pins, for each feature, the proposal and specification revision it
-follows and the spec test suite that proves it. The suites are imported by
-`scripts/import-spec-tests.py` into `tests/spec/<source>/<path>/` and run by CTest (label `spec`), one
-test per file; `tests/spec/files.txt` names every imported file and pins its skip count.
+Isoline implements the WebAssembly core language of the 3.0 release without garbage collection, plus four
+proposals beyond 3.0: wide arithmetic, custom page sizes, the compact import section and threads, whose execution
+runs on the interpreters and reaches the compiled engine in P21b. This page pins, for each feature, the proposal
+and specification revision it follows and the spec test suite that proves it. The suites are imported by
+`scripts/import-spec-tests.py` into `tests/spec/<source>/<path>/` and run by CTest (label `spec`), one test per
+file; `tests/spec/files.txt` names every imported file and pins its skip count.
 
 ## The runner
 
-Every file is imported natively: the `.wast` script verbatim, and an oracle manifest beside it.
+Every file is imported natively: the `.wast` script verbatim (or the commands
+`tests/spec/selections.txt` selects of it, below), and an oracle manifest beside it.
 `isoline_spec_runner` reads the script itself with Isoline's text format (`tests/spec/WastReader.cpp`,
 on the reader's S-expression tree), compiles every module given as text, `quote` included, with
-`text::compileText`, and runs each command against the decoder, the validator and the reference
-interpreter, as the spec interpreter runs a `.wast` file. Nothing in the run needs `wasm-tools` or the
-network.
+`text::compileText`, and runs each command against the decoder, the validator and an engine
+(`tests/spec/ScriptRunner.cpp`), as the spec interpreter runs a `.wast` file. Nothing in the run needs
+`wasm-tools` or the network.
+
+The threads proposal's script commands run as its interpreter runs them. `(thread $T (shared (module
+$M))… <command>…)` runs its commands as another agent, on a thread and a store of its own: it sees the
+`spectest` module and the modules it shares, by name, and no other module, definition or registration of
+the script, nor the script any of its own. A shared module's exports must all be shared memories ("module
+M is not sharable" otherwise). `(wait $T)` joins the thread within a deadline (30 s): one still running then
+is interrupted, so that its guest code traps, and fails the wait, so a script never hangs. A script is read
+as one sequence, a thread's commands right after it, nested threads' included, so that a command's
+ordinal is its index in `wasm-tools json-from-wast`'s commands flattened in pre-order.
+
+A script that starts threads then runs again under 64 seeds (`isoline_spec_runner --seeds 64`, the threads
+suite's count), its threads interleaved by the deterministic scheduler (`tests/threads/InterleavingScheduler.hpp`):
+each run of consecutive `thread` commands is one batch of agents, serialized through one baton and switched
+only at Wasm-level schedule points (function entries, loop back-edges, atomics, waits) by a PRNG of the seed,
+with a virtual clock for wait timeouts. Every command must pass under every seed, so each litmus `either` set
+holds under those schedules too; a batch whose agents all wait where nobody notifies is a deadlock, reported
+with its seed rather than waited out.
 
 The manifest, `<name>.oracle`, is keyed by command ordinal, the index of the command in
 `wasm-tools json-from-wast`'s output, not by line: its first line counts the script's commands,
@@ -24,8 +43,12 @@ command runs, rather than checking one command against another's binary. The kin
 
 - `wasm`: the oracle's binary, `<name>.<ordinal>.wasm`, of a command whose module is given as text. A
   module given as bytes (`module binary`) has none: the runner takes its bytes from the script.
-- `skip`: a command that is never compiled nor run, with its reason. Only the GC cut (below) writes
-  them; each file pins its count in `tests/spec/files.txt`, which CTest passes the runner.
+- `skip`: a command that is never compiled nor run, with its reason. Only the GC cut and the pending
+  proposals (below) write them; each file pins its count in `tests/spec/files.txt`, which CTest passes
+  the runner.
+- `unrunnable`: a module of a pending proposal (below), loaded only, with its reason: its parity is
+  checked, it is decoded and typed, and validation must refuse it as an unsupported proposal after typing.
+  It is never instantiated.
 - `message` and `parity`: the divergences `tests/spec/divergences.txt` records (below).
 
 ### Parity
@@ -102,6 +125,22 @@ The suites are pinned in `scripts/tools.lock` as `source.<name>.repository` and
 | `wide-arithmetic` | [WebAssembly/wide-arithmetic](https://github.com/WebAssembly/wide-arithmetic) | `024d4ce1b28cee7fd006d9c5175e3b7ece52b429` |
 | `custom-page-sizes` | [WebAssembly/custom-page-sizes](https://github.com/WebAssembly/custom-page-sizes) | `61c873a1860acad2772539164f284cc5110f1b1b` |
 | `compact-imports` | [WebAssembly/compact-import-section](https://github.com/WebAssembly/compact-import-section) | `0624de829e2663da799e708444dec80337a3fe54` |
+| `threads` | [WebAssembly/threads](https://github.com/WebAssembly/threads), `main` | `cc535ada1aa21cfaa3cabf3ac73b89acef78a0a0` |
+
+The `threads` fork predates multi-memory and the rest of 3.0, so only its own files (`core/threads/*.wast`)
+are imported whole. Of the core files it forks, `binary`, `memory` and `exports` are imported in part, their
+threads cases only (`tests/spec/selections.txt`, listed below), and every other is an `exclude` row naming
+the `wasm3` file that supersedes it.
+
+**The threads suite** is 17 files: the 13 of `core/threads` (`atomic`, `wait_notify`, `thread`, `simple`,
+`nested`, `deeply_nested`, `unlinkable`, and the litmus files `LB`, `MP`, `SB` and their `_atomic` variants)
+and the threads cases of `core/binary`, `core/exports`, `core/memory` and `core/ref_null`. Every command of
+every file runs: each pins 0 skips in `tests/spec/files.txt`. CTest registers each file on the reference
+interpreter (`spec.threads.<path>`) and on the fast interpreter under each dispatch
+(`spec.interpreter.<switch|threaded|tailcall>.threads.<path>`), 68 tests, and every one of them passes
+`--seeds 64`, so a script that starts threads runs on real threads and then under the scheduler (above). The
+compiled engine registers none until it runs atomics in P21b (`specUncompiled_threads` in
+`tests/spec/CMakeLists.txt`). [threads.md](threads.md) says what the suite holds the engines to.
 
 Every `.wast` file of the pinned `wasm3` `test/core` and `test/custom` trees has a row in
 `tests/spec/files.txt`: a row that imports it, or an `exclude` row with its reason. Checked against a
@@ -396,6 +435,7 @@ Suite paths are relative to the source's `test/` directory.
 | Wide arithmetic | [wide-arithmetic](https://github.com/WebAssembly/wide-arithmetic) (phase 4) | the proposal at the pinned commit | `wide-arithmetic` | `core/wide-arithmetic.wast` |
 | Custom page sizes | [custom-page-sizes](https://github.com/WebAssembly/custom-page-sizes) (phase 3) | the proposal at the pinned commit | `custom-page-sizes` | `core/custom-page-sizes/*.wast` |
 | Compact import section | [compact-import-section](https://github.com/WebAssembly/compact-import-section) (phase 4) | the proposal at the pinned commit | `compact-imports` | `core/compact-import-section/*.wast` |
+| Threads (both interpreters; the compiled engine from P21b) | [threads](https://github.com/WebAssembly/threads) (phase 4) | the proposal at the pinned commit | `threads` | `core/threads/*.wast`, the threads cases of `core/binary.wast`, `core/memory.wast`, `core/exports.wast`, and `core/ref_null.wast` (its 3.0 successor is excluded for GC) |
 
 ## The compiled engine
 
@@ -528,17 +568,55 @@ Isoline has typed function references but no garbage collection. The language it
 what the pinned oracle accepts:
 
 ```sh
-wasm-tools validate --features=wasm3,-gc,wide-arithmetic,compact-imports,custom-page-sizes <module.wasm>
+wasm-tools validate --features=wasm3,-gc,threads,wide-arithmetic,compact-imports,custom-page-sizes <module.wasm>
 ```
 
 with `wasm-tools` at the version `scripts/tools.lock` pins, and the features its `cut.features` names.
+wasm-tools' `wasm3` group includes threads, and the cut names `threads` explicitly: the threads suite is
+imported, and Isoline validates shared memories and atomic instructions.
 The importer runs the oracle on the module of every command of every suite source, a quote module's
 included. A module it rejects with a message of GC's becomes a `gc:` skip entry, together with every
 command that uses that module, and a whole file is excluded where all of it is about GC. Any other
 disagreement between the oracle and the suite fails the import, so the cut never hides a difference
-that is not GC's. These are the only skips: every module the suites give as text is read, and every
+that is not GC's. These are the only skips besides the pending proposals' (below): every module the
+suites give as text is read, and every
 assertion about text (`assert_malformed` of a quote module, `assert_malformed_custom`, the annotations
 of `annotations.wast`, `custom_annot.wast`, `name_annot.wast` and `branch_hint.wast`) runs.
+
+## Pending proposals
+
+A proposal the cut admits that Isoline's engines do not run yet is a row of the importer's `UNRUNNABLE`
+table, with the task that makes it run. A module the suite expects valid that the cut without the
+proposal's feature rejects is loaded only, an `unrunnable` entry `<feature>: runs from <task>: <oracle
+message>`: its parity against the oracle's binary is checked, it is decoded and typed in full, and validation
+must refuse it as an unsupported proposal, so the encoder, the decoder and the validator are held to every
+such module now. Only its run is skipped, with every command that uses it; the suite's assertions that a
+module is invalid or malformed still run. A module that uses one (in a thread that shares it, or importing from
+its registration) is loaded only too when it needs the proposal itself, with its own reason, so the litmus and
+thread modules are held to the same checks. Lifting the row turns both into commands that run, and the pinned
+counts of its files fall with it. Generated by `scripts/check-conformance.py --update`, one line per file
+and row, `<source> <path>: <n> skipped, <m> loaded only, <feature>: runs from <task>`.
+
+None is pending today: threads, the last row, runs on both interpreters.
+
+<!-- pending:begin -->
+```text
+```
+<!-- pending:end -->
+
+## Selections
+
+The files imported in part, from `tests/spec/selections.txt`: only the commands that start on the lines
+named are kept, every other one blanked with its newlines, so that each keeps its line. Generated the
+same way, `<source> <path>: lines <line>…`.
+
+<!-- selections:begin -->
+```text
+threads core/binary: lines 776 785 823 833
+threads core/exports: lines 204 205 206 207 208 209
+threads core/memory: lines 9 10 12
+```
+<!-- selections:end -->
 
 ## Exclusions
 
@@ -551,6 +629,149 @@ message>`; a command skipped because it uses a cut module names its root, `(root
 
 <!-- exclusions:begin -->
 ```text
+threads core/address: superseded by wasm3 core/address
+threads core/align: superseded by wasm3 core/align
+threads core/binary-leb128: superseded by wasm3 core/binary-leb128
+threads core/block: superseded by wasm3 core/block
+threads core/br: superseded by wasm3 core/br
+threads core/br_if: superseded by wasm3 core/br_if
+threads core/br_table: superseded by wasm3 core/br_table
+threads core/bulk: superseded by wasm3 core/bulk-memory/bulk
+threads core/call: superseded by wasm3 core/call
+threads core/call_indirect: superseded by wasm3 core/call_indirect
+threads core/comments: superseded by wasm3 core/comments
+threads core/const: superseded by wasm3 core/const
+threads core/conversions: superseded by wasm3 core/conversions
+threads core/custom: superseded by wasm3 core/custom
+threads core/data: superseded by wasm3 core/data
+threads core/elem: superseded by wasm3 core/elem
+threads core/endianness: superseded by wasm3 core/endianness
+threads core/f32: superseded by wasm3 core/f32
+threads core/f32_bitwise: superseded by wasm3 core/f32_bitwise
+threads core/f32_cmp: superseded by wasm3 core/f32_cmp
+threads core/f64: superseded by wasm3 core/f64
+threads core/f64_bitwise: superseded by wasm3 core/f64_bitwise
+threads core/f64_cmp: superseded by wasm3 core/f64_cmp
+threads core/fac: superseded by wasm3 core/fac
+threads core/float_exprs: superseded by wasm3 core/float_exprs
+threads core/float_literals: superseded by wasm3 core/float_literals
+threads core/float_memory: superseded by wasm3 core/float_memory
+threads core/float_misc: superseded by wasm3 core/float_misc
+threads core/forward: superseded by wasm3 core/forward
+threads core/func: superseded by wasm3 core/func
+threads core/func_ptrs: superseded by wasm3 core/func_ptrs
+threads core/global: superseded by wasm3 core/global
+threads core/i32: superseded by wasm3 core/i32
+threads core/i64: superseded by wasm3 core/i64
+threads core/if: superseded by wasm3 core/if
+threads core/imports: superseded by wasm3 core/imports
+threads core/inline-module: superseded by wasm3 core/inline-module
+threads core/int_exprs: superseded by wasm3 core/int_exprs
+threads core/int_literals: superseded by wasm3 core/int_literals
+threads core/labels: superseded by wasm3 core/labels
+threads core/left-to-right: superseded by wasm3 core/left-to-right
+threads core/linking: superseded by wasm3 core/linking
+threads core/load: superseded by wasm3 core/load
+threads core/local_get: superseded by wasm3 core/local_get
+threads core/local_set: superseded by wasm3 core/local_set
+threads core/local_tee: superseded by wasm3 core/local_tee
+threads core/loop: superseded by wasm3 core/loop
+threads core/memory_copy: superseded by wasm3 core/bulk-memory/memory_copy
+threads core/memory_fill: superseded by wasm3 core/bulk-memory/memory_fill
+threads core/memory_grow: superseded by wasm3 core/memory_grow
+threads core/memory_init: superseded by wasm3 core/bulk-memory/memory_init
+threads core/memory_redundancy: superseded by wasm3 core/memory_redundancy
+threads core/memory_size: superseded by wasm3 core/memory_size
+threads core/memory_trap: superseded by wasm3 core/memory_trap
+threads core/names: superseded by wasm3 core/names
+threads core/nop: superseded by wasm3 core/nop
+threads core/ref_func: superseded by wasm3 core/ref_func
+threads core/ref_is_null: superseded by wasm3 core/ref_is_null
+threads core/return: superseded by wasm3 core/return
+threads core/select: superseded by wasm3 core/select
+threads core/simd/simd_address: superseded by wasm3 core/simd/simd_address
+threads core/simd/simd_align: superseded by wasm3 core/simd/simd_align
+threads core/simd/simd_bit_shift: superseded by wasm3 core/simd/simd_bit_shift
+threads core/simd/simd_bitwise: superseded by wasm3 core/simd/simd_bitwise
+threads core/simd/simd_boolean: superseded by wasm3 core/simd/simd_boolean
+threads core/simd/simd_const: superseded by wasm3 core/simd/simd_const
+threads core/simd/simd_conversions: superseded by wasm3 core/simd/simd_conversions
+threads core/simd/simd_f32x4: superseded by wasm3 core/simd/simd_f32x4
+threads core/simd/simd_f32x4_arith: superseded by wasm3 core/simd/simd_f32x4_arith
+threads core/simd/simd_f32x4_cmp: superseded by wasm3 core/simd/simd_f32x4_cmp
+threads core/simd/simd_f32x4_pmin_pmax: superseded by wasm3 core/simd/simd_f32x4_pmin_pmax
+threads core/simd/simd_f32x4_rounding: superseded by wasm3 core/simd/simd_f32x4_rounding
+threads core/simd/simd_f64x2: superseded by wasm3 core/simd/simd_f64x2
+threads core/simd/simd_f64x2_arith: superseded by wasm3 core/simd/simd_f64x2_arith
+threads core/simd/simd_f64x2_cmp: superseded by wasm3 core/simd/simd_f64x2_cmp
+threads core/simd/simd_f64x2_pmin_pmax: superseded by wasm3 core/simd/simd_f64x2_pmin_pmax
+threads core/simd/simd_f64x2_rounding: superseded by wasm3 core/simd/simd_f64x2_rounding
+threads core/simd/simd_i16x8_arith: superseded by wasm3 core/simd/simd_i16x8_arith
+threads core/simd/simd_i16x8_arith2: superseded by wasm3 core/simd/simd_i16x8_arith2
+threads core/simd/simd_i16x8_cmp: superseded by wasm3 core/simd/simd_i16x8_cmp
+threads core/simd/simd_i16x8_extadd_pairwise_i8x16: superseded by wasm3 core/simd/simd_i16x8_extadd_pairwise_i8x16
+threads core/simd/simd_i16x8_extmul_i8x16: superseded by wasm3 core/simd/simd_i16x8_extmul_i8x16
+threads core/simd/simd_i16x8_q15mulr_sat_s: superseded by wasm3 core/simd/simd_i16x8_q15mulr_sat_s
+threads core/simd/simd_i16x8_sat_arith: superseded by wasm3 core/simd/simd_i16x8_sat_arith
+threads core/simd/simd_i32x4_arith: superseded by wasm3 core/simd/simd_i32x4_arith
+threads core/simd/simd_i32x4_arith2: superseded by wasm3 core/simd/simd_i32x4_arith2
+threads core/simd/simd_i32x4_cmp: superseded by wasm3 core/simd/simd_i32x4_cmp
+threads core/simd/simd_i32x4_dot_i16x8: superseded by wasm3 core/simd/simd_i32x4_dot_i16x8
+threads core/simd/simd_i32x4_extadd_pairwise_i16x8: superseded by wasm3 core/simd/simd_i32x4_extadd_pairwise_i16x8
+threads core/simd/simd_i32x4_extmul_i16x8: superseded by wasm3 core/simd/simd_i32x4_extmul_i16x8
+threads core/simd/simd_i32x4_trunc_sat_f32x4: superseded by wasm3 core/simd/simd_i32x4_trunc_sat_f32x4
+threads core/simd/simd_i32x4_trunc_sat_f64x2: superseded by wasm3 core/simd/simd_i32x4_trunc_sat_f64x2
+threads core/simd/simd_i64x2_arith: superseded by wasm3 core/simd/simd_i64x2_arith
+threads core/simd/simd_i64x2_arith2: superseded by wasm3 core/simd/simd_i64x2_arith2
+threads core/simd/simd_i64x2_cmp: superseded by wasm3 core/simd/simd_i64x2_cmp
+threads core/simd/simd_i64x2_extmul_i32x4: superseded by wasm3 core/simd/simd_i64x2_extmul_i32x4
+threads core/simd/simd_i8x16_arith: superseded by wasm3 core/simd/simd_i8x16_arith
+threads core/simd/simd_i8x16_arith2: superseded by wasm3 core/simd/simd_i8x16_arith2
+threads core/simd/simd_i8x16_cmp: superseded by wasm3 core/simd/simd_i8x16_cmp
+threads core/simd/simd_i8x16_sat_arith: superseded by wasm3 core/simd/simd_i8x16_sat_arith
+threads core/simd/simd_int_to_int_extend: superseded by wasm3 core/simd/simd_int_to_int_extend
+threads core/simd/simd_lane: superseded by wasm3 core/simd/simd_lane
+threads core/simd/simd_linking: superseded by wasm3 core/simd/simd_linking
+threads core/simd/simd_load: superseded by wasm3 core/simd/simd_load
+threads core/simd/simd_load16_lane: superseded by wasm3 core/simd/simd_load16_lane
+threads core/simd/simd_load32_lane: superseded by wasm3 core/simd/simd_load32_lane
+threads core/simd/simd_load64_lane: superseded by wasm3 core/simd/simd_load64_lane
+threads core/simd/simd_load8_lane: superseded by wasm3 core/simd/simd_load8_lane
+threads core/simd/simd_load_extend: superseded by wasm3 core/simd/simd_load_extend
+threads core/simd/simd_load_splat: superseded by wasm3 core/simd/simd_load_splat
+threads core/simd/simd_load_zero: superseded by wasm3 core/simd/simd_load_zero
+threads core/simd/simd_splat: superseded by wasm3 core/simd/simd_splat
+threads core/simd/simd_store: superseded by wasm3 core/simd/simd_store
+threads core/simd/simd_store16_lane: superseded by wasm3 core/simd/simd_store16_lane
+threads core/simd/simd_store32_lane: superseded by wasm3 core/simd/simd_store32_lane
+threads core/simd/simd_store64_lane: superseded by wasm3 core/simd/simd_store64_lane
+threads core/simd/simd_store8_lane: superseded by wasm3 core/simd/simd_store8_lane
+threads core/skip-stack-guard-page: superseded by wasm3 core/skip-stack-guard-page
+threads core/stack: superseded by wasm3 core/stack
+threads core/start: superseded by wasm3 core/start
+threads core/store: superseded by wasm3 core/store
+threads core/switch: superseded by wasm3 core/switch
+threads core/table: superseded by wasm3 core/table
+threads core/table-sub: superseded by wasm3 core/bulk-memory/table-sub
+threads core/table_copy: superseded by wasm3 core/bulk-memory/table_copy
+threads core/table_fill: superseded by wasm3 core/bulk-memory/table_fill
+threads core/table_get: superseded by wasm3 core/table_get
+threads core/table_grow: superseded by wasm3 core/table_grow
+threads core/table_init: superseded by wasm3 core/bulk-memory/table_init
+threads core/table_set: superseded by wasm3 core/table_set
+threads core/table_size: superseded by wasm3 core/table_size
+threads core/token: superseded by wasm3 core/token
+threads core/tokens: superseded by wasm3 core/token
+threads core/traps: superseded by wasm3 core/traps
+threads core/type: superseded by wasm3 core/type
+threads core/unreachable: superseded by wasm3 core/unreachable
+threads core/unreached-invalid: superseded by wasm3 core/unreached-invalid
+threads core/unreached-valid: superseded by wasm3 core/unreached-valid
+threads core/unwind: superseded by wasm3 core/unwind
+threads core/utf8-custom-section-id: superseded by wasm3 core/utf8-custom-section-id
+threads core/utf8-import-field: superseded by wasm3 core/utf8-import-field
+threads core/utf8-import-module: superseded by wasm3 core/utf8-import-module
+threads core/utf8-invalid-encoding: superseded by wasm3 core/utf8-invalid-encoding
 wasm3 core/data:89: constant expression required: global.get of locally defined global
 wasm3 core/data:90: constant expression required: global.get of locally defined global
 wasm3 core/elem:178: constant expression required: global.get of locally defined global
@@ -613,7 +834,8 @@ wasm3 core/type-rec: GC: recursive type groups
 ## Expected divergences
 
 Where Isoline reports another error of a malformed text module first than the reference interpreter
-does, `tests/spec/divergences.txt` records Isoline's message for that `assert_malformed` or
+does, or its decoder names a malformed binary module's error otherwise than the suite's interpreter does,
+`tests/spec/divergences.txt` records Isoline's message for that `assert_malformed` or
 `assert_malformed_custom`, the file's oracle carries it as a `message` entry, and the runner requires exactly that message instead of the suite's: the
 assertion still runs, and the divergence is listed here rather than hidden as a skip. Generated and
 checked the same way, from the `message` entries of the `.oracle` manifests,
@@ -621,6 +843,8 @@ checked the same way, from the `message` entries of the `.oracle` manifests,
 
 <!-- divergences:begin -->
 ```text
+threads core/binary:777: malformed limits flags
+threads core/binary:786: malformed limits flags
 ```
 <!-- divergences:end -->
 

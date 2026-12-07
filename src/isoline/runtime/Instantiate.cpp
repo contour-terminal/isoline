@@ -72,14 +72,15 @@ namespace
     }
 
     /// Whether @p memory matches the memory type @p required by its current size in pages: the rule
-    /// validation applies (validate::memoryTypeMatches()).
+    /// validation applies (validate::memoryTypeMatches(), its sharing exactly).
     [[nodiscard]] bool memoryMatches(MemoryInstance const& memory,
                                      binary::MemoryType const& required) noexcept
     {
-        auto const current = binary::MemoryType { .limits = currentLimits(memory.bytes().size()
-                                                                              / binary::pageSize(memory.type),
-                                                                          memory.type.limits),
-                                                  .pageSizeLog2 = memory.type.pageSizeLog2 };
+        auto const current =
+            binary::MemoryType { .limits = currentLimits(memory.sizeBytes() / binary::pageSize(memory.type),
+                                                         memory.type.limits),
+                                 .pageSizeLog2 = memory.type.pageSizeLog2,
+                                 .sharing = memory.type.sharing };
         return validate::memoryTypeMatches(current, required);
     }
 
@@ -114,6 +115,12 @@ namespace
     [[nodiscard]] constexpr uint64_t saturatingMultiply(uint64_t a, uint64_t b) noexcept
     {
         return a > std::numeric_limits<uint64_t>::max() / b ? std::numeric_limits<uint64_t>::max() : a * b;
+    }
+
+    /// The bytes of @p memory's minimum, saturated at 2^64 - 1.
+    [[nodiscard]] uint64_t minimumBytes(binary::MemoryType const& memory) noexcept
+    {
+        return saturatingMultiply(memory.limits.min, binary::pageSize(memory));
     }
 
     /// A store's refusal to allocate, as the instantiation error it is.
@@ -279,8 +286,7 @@ namespace
                                            .typeUnits = _newTypeUnits,
                                            .tags = module().tags.size() };
             for (auto const& memory: module().memories)
-                demand.memoryBytes = saturatingAdd(
-                    demand.memoryBytes, saturatingMultiply(memory.limits.min, binary::pageSize(memory)));
+                demand.memoryBytes = saturatingAdd(demand.memoryBytes, minimumBytes(memory));
             for (auto const& table: module().tables)
                 demand.tableElements = saturatingAdd(demand.tableElements, table.type.limits.min);
             return demand;
@@ -397,9 +403,13 @@ namespace
 
         [[nodiscard]] Step allocateMemories(ModuleInstance& pending)
         {
+            // A shared memory's clamp leaves the later memories their minimum bytes, which the demand counted
+            // (checkInstanceDemand()), so that it does not take them in its stead.
+            auto laterBytes = demand().memoryBytes;
             for (auto const& type: module().memories)
             {
-                auto const address = _store.addMemory(type);
+                laterBytes -= std::min(laterBytes, minimumBytes(type));
+                auto const address = _store.addMemory(type, laterBytes);
                 if (!address)
                     return std::unexpected { instantiationError(address.error()) };
                 pending.memories.push_back(*address);
@@ -547,6 +557,23 @@ namespace
             return {};
         }
 
+        /// Copies an active data segment's @p source into shared @p memory from @p offset on, in relaxed
+        /// steps, as memory.init does there (copySegmentToShared()); its bounds checked against one load of
+        /// the length, as instantiation's bounds checks are atomic.
+        [[nodiscard]] std::expected<void, Trap> copyToShared(SharedLinearMemory& memory,
+                                                             std::span<std::byte const> source,
+                                                             uint64_t offset)
+        {
+            return copySegmentToShared(source,
+                                       0,
+                                       source.size(),
+                                       memory.base(),
+                                       memory.sizeBytes(),
+                                       offset,
+                                       TrapCode::OutOfBoundsMemoryAccess,
+                                       granulePoll());
+        }
+
         /// Copies each active data segment into its memory, as memory.init then data.drop. Traps at
         /// the first segment out of the memory's bounds.
         [[nodiscard]] Step initializeMemories()
@@ -558,15 +585,18 @@ namespace
                     continue;
                 auto const offset = evaluate(segment.offset);
                 auto const source = std::span<std::byte const> { segment.bytes };
-                auto const bytes = _store.memory(instance().memories[segment.memory]).bytes();
-                if (auto const copied = copySegment(source,
-                                                    0,
-                                                    source.size(),
-                                                    bytes,
-                                                    addressOf(offset),
-                                                    TrapCode::OutOfBoundsMemoryAccess,
-                                                    granulePoll());
-                    !copied)
+                auto& memory = _store.memory(instance().memories[segment.memory]);
+                // A shared memory's bytes may be read by another agent meanwhile (D5): relaxed steps.
+                auto const copied = memory.shared() != nullptr
+                                        ? copyToShared(*memory.shared(), source, addressOf(offset))
+                                        : copySegment(source,
+                                                      0,
+                                                      source.size(),
+                                                      memory.bytes(),
+                                                      addressOf(offset),
+                                                      TrapCode::OutOfBoundsMemoryAccess,
+                                                      granulePoll());
+                if (!copied)
                     return std::unexpected { copied.error() };
                 instance().data[index].reset();
             }

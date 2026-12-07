@@ -17,7 +17,6 @@ api/Store.cpp | Store::bindForwarder | 1 | calls a function that may throw
 api/Store.cpp | Store::Store | 2 | calls a function that may throw
 binary/Encoder.cpp | writeHeapType | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/Encoder.cpp | writeValueType | 2 | allocates (std::bad_alloc reaches the P17 boundary)
-binary/Encoder.cpp | writeLimits | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/Encoder.cpp | ModuleEncoder::encodeCode | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/Encoder.cpp | ModuleEncoder::writeFunction | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 binary/Encoder.cpp | ModuleEncoder::branchHintsOnly | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -351,7 +350,8 @@ interpreter/Code.cpp | publishedHeaderOperations | 1 | a throwing interface
 interpreter/Code.cpp | publishedHeaderWord | 1 | a throwing interface
 interpreter/Code.cpp | operationOfHeader | 1 | a throwing interface
 interpreter/Code.cpp | operationExtent | 2 | a throwing interface
-interpreter/Code.cpp | LoweredModule::LoweredModule | 1 | a throwing interface
+interpreter/Code.cpp | indexBodies | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+interpreter/Code.cpp | LoweredModule::LoweredModule | 2 | a throwing interface
 interpreter/Interpreter.cpp | loweredModuleOf | 2 | a throwing interface
 interpreter/Interpreter.cpp | siteAt | 1 | a throwing interface
 interpreter/Interpreter.cpp | siteBefore | 1 | a throwing interface
@@ -367,6 +367,8 @@ interpreter/Lowering.cpp | FunctionLowering::runOf | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerSpecial | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerLaneOperation | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerSimdKernel | 1 | a throwing interface
+interpreter/Lowering.cpp | FunctionLowering::lowerAtomic | 1 | a throwing interface
+interpreter/Lowering.cpp | FunctionLowering::lowerAtomicSynchronization | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerLoad | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerMemoryBulk | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::lowerCall | 1 | a throwing interface
@@ -413,12 +415,14 @@ runtime/Instantiate.cpp | Instantiation::resolveExports | 1 | allocates (std::ba
 runtime/Instantiate.cpp | instantiateReporting | 2 | a throwing interface
 runtime/Store.cpp | at | 1 | a throwing interface
 runtime/Store.cpp | append | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+runtime/Store.cpp | MemoryInstance::MemoryInstance | 2 | a throwing interface
 runtime/Store.cpp | Store::Store | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::internType | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addHostFunction | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addModuleFunction | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addMemory | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::growMemory | 1 | a throwing interface
+runtime/Store.cpp | Store::importSharedMemory | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addTag | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::addException | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 runtime/Store.cpp | Store::sweepExceptions | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -447,3 +451,4 @@ validate/ValidatedModule.cpp | ValidatedModule::frameShape | 1 | a throwing inte
 validate/ValidatedModule.cpp | ValidatedModule::moduleOf | 1 | a throwing interface
 validate/Validator.cpp | BodyValidator::validate | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 validate/Validator.cpp | validateWatched | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+validate/Validator.cpp | validateModule | 1 | allocates (std::bad_alloc reaches the P17 boundary)

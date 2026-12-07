@@ -186,6 +186,18 @@ std::vector<RefusedAct> const& refusedActs()
         { "runtime::Store::addMemory",
           [](Runtime& r) { std::ignore = r.store.addMemory(MemoryType { .limits = OnePage }); },
           {} },
+        { "runtime::Store::importSharedMemory",
+          [](Runtime& r) {
+              auto creator =
+                  isoline::runtime::Store { isoline::runtime::StoreLimits {},
+                                            isoline::runtime::StoreServices { .allocator = r.allocator } };
+              auto const shared = creator.addMemory(
+                  MemoryType { .limits = { .min = 1, .max = 1, .addressType = AddressType::I32 },
+                               .sharing = isoline::binary::Sharing::Shared });
+              REQUIRE(shared.has_value());
+              std::ignore = r.store.importSharedMemory(creator.memory(*shared).shared());
+          },
+          {} },
         { "runtime::Store::addGlobal",
           [](Runtime& r) { std::ignore = r.store.addGlobal(MutableI32, I32 { .bits = 1 }); },
           {} },
@@ -324,6 +336,10 @@ TEST_CASE("Contract.Observer.addTable", "[.contract]")
 TEST_CASE("Contract.Observer.addMemory", "[.contract]")
 {
     refuse("runtime::Store::addMemory");
+}
+TEST_CASE("Contract.Observer.importSharedMemory", "[.contract]")
+{
+    refuse("runtime::Store::importSharedMemory");
 }
 TEST_CASE("Contract.Observer.addGlobal", "[.contract]")
 {

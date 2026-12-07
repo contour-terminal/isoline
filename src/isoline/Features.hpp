@@ -40,6 +40,7 @@ enum class Feature : uint8_t
     WideArithmetic,
     CompactImports,
     CustomPageSizes,
+    Threads,
 };
 
 /// The last Feature enumerator; it must name whichever enumerator is listed last above.
@@ -47,7 +48,7 @@ enum class Feature : uint8_t
 /// This is the one place the enum's extent is spelled. FeatureTable's static_assert and the tests
 /// size the table against it, so appending an enumerator means moving this constant along, and a
 /// row added without doing so fails to compile.
-inline constexpr auto LastFeature = Feature::CustomPageSizes;
+inline constexpr auto LastFeature = Feature::Threads;
 
 /// The number of Feature enumerators, as LastFeature counts them.
 inline constexpr auto FeatureCount = static_cast<std::size_t>(LastFeature) + 1;
@@ -122,6 +123,14 @@ class FeatureSet
     [[nodiscard]] constexpr bool includes(FeatureSet other) const noexcept
     {
         return (_bits & other._bits) == other._bits;
+    }
+
+    /// Whether any feature of @p other is on.
+    /// @param other The features to query.
+    /// @return true when this set and @p other share a feature; never for the empty set.
+    [[nodiscard]] constexpr bool intersects(FeatureSet other) const noexcept
+    {
+        return (_bits & other._bits) != 0;
     }
 
     /// This set with every prerequisite of its features on, transitively.
@@ -203,6 +212,7 @@ inline constexpr auto FeatureTable = std::to_array<FeatureRow>({
       .prerequisites = FeatureSet::none().with(Feature::MultiValue) },
     { .feature = Feature::CompactImports, .name = "compact-imports", .standard = Standard::Proposal },
     { .feature = Feature::CustomPageSizes, .name = "custom-page-sizes", .standard = Standard::Proposal },
+    { .feature = Feature::Threads, .name = "threads", .standard = Standard::Proposal },
 });
 
 static_assert(meta::firstMisplacedRow<LastFeature>(FeatureTable, &FeatureRow::feature)

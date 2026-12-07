@@ -15,5 +15,8 @@ add_subdirectory(text)
 add_subdirectory(cycle)
 add_subdirectory(cache)
 target_link_libraries(isoline_core PRIVATE isoline_cycle isoline_cache)
+# An object library whose objects the engine takes without linking it.
+add_subdirectory(kernel)
+target_sources(isoline_core PRIVATE $<TARGET_OBJECTS:isoline_kernel>)
 
 isoline_build_identity(TARGET isoline_cache ROOT isoline_core)

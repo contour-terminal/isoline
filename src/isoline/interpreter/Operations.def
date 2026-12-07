@@ -26,6 +26,22 @@
 // Adding an operation is adding a row here: OperationId and OperationTable are generated from it.
 // The file has no include guard; each includer defines ISOLINE_INTERPRETER_OPERATION.
 
+// The rows generated from InlineAtomics.def (the atomic accesses of the common case, below): defined here and
+// undefined at the end, so that no directive sits between two operations, where a coverage report would map
+// it to the dispatch switch's gap between two cases.
+#define ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS(Sharing, Prefix, Immediates, Stem, Text, Suffix)            \
+    ISOLINE_INTERPRETER_OPERATION(                                                                           \
+        Sharing##Stem##8, Prefix Text "8" Suffix, Special, 1, Immediates, InlineAtomics, Unforwardable)      \
+    ISOLINE_INTERPRETER_OPERATION(                                                                           \
+        Sharing##Stem##16, Prefix Text "16" Suffix, Special, 1, Immediates, InlineAtomics, Unforwardable)    \
+    ISOLINE_INTERPRETER_OPERATION(                                                                           \
+        Sharing##Stem##32, Prefix Text "32" Suffix, Special, 1, Immediates, InlineAtomics, Unforwardable)    \
+    ISOLINE_INTERPRETER_OPERATION(                                                                           \
+        Sharing##Stem##64, Prefix Text "64" Suffix, Special, 1, Immediates, InlineAtomics, Unforwardable)
+#define ISOLINE_INTERPRETER_INLINE_ATOMIC(Operation, Stem, Text, Suffix)                  \
+    ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS(Atomic, "atomic.", 1, Stem, Text, Suffix) \
+    ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS(Shared, "shared.", 2, Stem, Text, Suffix)
+
 // Control without operands
 ISOLINE_INTERPRETER_OPERATION(Unreachable, "unreachable", Nullary, 0, 0, Control, Unforwardable)
 ISOLINE_INTERPRETER_OPERATION(Nop, "nop", Nullary, 0, 0, Control, Unforwardable)
@@ -187,6 +203,33 @@ ISOLINE_INTERPRETER_OPERATION(V128Store64LaneMemory64, "v128.store64_lane.memory
 // access it runs.
 ISOLINE_INTERPRETER_OPERATION(LoadIndexed, "load.indexed", Load, 2, 2, Variable, Unforwardable)
 ISOLINE_INTERPRETER_OPERATION(StoreIndexed, "store.indexed", Store, 2, 2, Variable, Unforwardable)
+// A plain load or store of a shared memory, memory 0 included (D5): laid out as LoadIndexed and StoreIndexed,
+// whose twin's access it runs over the memory's bytes through the relaxed primitives (runtime/AtomicAccess.hpp),
+// bounded by the memory's length as it is now, which another agent may grow. An unshared memory never lowers
+// to these, and a shared one never to any other access.
+ISOLINE_INTERPRETER_OPERATION(LoadShared, "load.shared", Load, 2, 2, Variable, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(StoreShared, "store.shared", Store, 2, 2, Variable, Unforwardable)
+// The threads instructions (atomicOperation()), each reaching its memory through the store, whose shared
+// length it reads afresh (D4). An access, wait or notify takes one slot, its address's home, its operands
+// in the home slots right above it and its result written to it; then the static offset, and the memory's
+// index paired (indexPairWord()) with an access's binary::AtomicAccessTable row or a wait's or notify's
+// width in bytes. The fence takes nothing. AtomicPoll, which takes nothing either, is the Atomic poll (D10)
+// before every threads instruction but a wait, lowered only into a function's observed body: a function's
+// production body has none, so that a store without a poll observer pays nothing for the site.
+ISOLINE_INTERPRETER_OPERATION(AtomicAccess, "atomic.access", Special, 1, 2, Atomics, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(AtomicWait, "memory.atomic.wait", Special, 1, 2, Atomics, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(AtomicNotify, "memory.atomic.notify", Special, 1, 2, Atomics, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(AtomicFence, "atomic.fence", Nullary, 0, 0, Atomics, Unforwardable)
+ISOLINE_INTERPRETER_OPERATION(AtomicPoll, "atomic.poll", Nullary, 0, 0, Atomics, Unforwardable)
+// The atomic accesses of the common case, one operation per access, width and sharing (InlineAtomicTable),
+// each run inline, its checks with it (inlineAtomicAccess()): an atomic.* one an access of i32 addresses to an
+// unshared memory 0, whose bytes the registers hold (State::memory0), plain reads and writes; a shared.* one an
+// access of i32 addresses to a shared memory, which its second immediate names, through the sequentially
+// consistent primitives. Laid out as AtomicAccess: the address's home slot, its operands above it and its
+// result written to it, then the static offset. Any other access, a memory64's or another unshared memory's, is
+// an AtomicAccess. Generated from InlineAtomics.def, each of its rows on an unshared memory 0, then on a shared
+// one (the macros at the top of this file).
+#include <isoline/interpreter/InlineAtomics.def>
 // memory.size: the destination slot and the memory's index. memory.grow: the result's slot, then the
 // delta's, and the memory's index; it grows through the store and refreshes the registers' memory 0.
 ISOLINE_INTERPRETER_OPERATION(MemorySize, "memory.size", Special, 1, 1, Variable, Unforwardable)
@@ -633,3 +676,6 @@ ISOLINE_INTERPRETER_OPERATION(I64GeUImmediateBrIf, "i64.ge_u.imm.br_if", Branch,
 ISOLINE_INTERPRETER_OPERATION(I64GeUImmediateBrIfLoop, "i64.ge_u.imm.br_if.loop", Branch, 1, 2, Control, Unforwardable)
 ISOLINE_INTERPRETER_OPERATION(I64GeUIf, "i64.ge_u.if", Branch, 2, 1, Control, Unforwardable)
 ISOLINE_INTERPRETER_OPERATION(I64GeUImmediateIf, "i64.ge_u.imm.if", Branch, 1, 2, Control, Unforwardable)
+
+#undef ISOLINE_INTERPRETER_INLINE_ATOMIC
+#undef ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS

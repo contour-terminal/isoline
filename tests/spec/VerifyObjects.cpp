@@ -5,10 +5,11 @@
 // `verified <count>`. It fails on an object that does not verify, and on a directory with none: the objects
 // the spec runner writes are the fuzz corpus's seeds (tests/fuzz), so each must be one the verifier accepts.
 
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <cstddef>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <iostream>
 #include <string>
 #include <system_error>
@@ -24,15 +25,11 @@ namespace
 /// The bytes of the file @p path, or none when it cannot be read.
 [[nodiscard]] std::vector<std::byte> bytesOf(std::filesystem::path const& path)
 {
-    auto error = std::error_code {};
-    auto const size = std::filesystem::file_size(path, error);
-    auto file = std::ifstream { path, std::ios::binary };
-    if (error || !file)
+    auto const text = core::platform::NativeFileSystem::instance().readFile(path);
+    if (!text)
         return {};
-    auto bytes = std::vector<std::byte>(static_cast<std::size_t>(size));
-    if (!file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())))
-        return {};
-    return bytes;
+    auto const bytes = std::as_bytes(std::span { *text });
+    return { bytes.begin(), bytes.end() };
 }
 
 } // namespace

@@ -1788,11 +1788,15 @@ TEST_CASE("Interpreter.everyOperationAgreesWithTheReference")
 
     // No lowering emits nop, which lowers to nothing; the vector operations, the v128 accesses and wide
     // arithmetic are Simd_test.cpp's, which checks that every one of them runs (isVectorOperation()), and the
-    // exception operations Exceptions_test.cpp's (Exceptions.everyExceptionOperationRuns).
+    // exception operations Exceptions_test.cpp's (Exceptions.everyExceptionOperationRuns), and the threads
+    // operations and shared memories' plain accesses InterpreterThreads'.
     for (auto const& row: OperationTable)
     {
         INFO(row.name);
-        if (isVectorOperation(row.id) || row.family == isoline::interpreter::OperationFamily::Exceptions)
+        if (isVectorOperation(row.id) || row.family == isoline::interpreter::OperationFamily::Exceptions
+            || row.family == isoline::interpreter::OperationFamily::Atomics
+            || row.family == isoline::interpreter::OperationFamily::InlineAtomics
+            || row.id == OperationId::LoadShared || row.id == OperationId::StoreShared)
             continue;
         CHECK(agreement.executed().contains(row.id) != (row.id == OperationId::Nop));
     }

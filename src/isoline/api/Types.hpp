@@ -23,6 +23,7 @@
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/InterruptWake.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
@@ -84,6 +85,7 @@ using runtime::makeHostFunction;
 
 // --- Interruption and polling ---
 using runtime::BulkPollBytes;
+using runtime::IInterruptWake;
 using runtime::Interrupter;
 using runtime::InterruptState;
 using runtime::IPollObserver;
@@ -98,6 +100,14 @@ using runtime::HeapMemoryAllocator;
 using runtime::ILinearMemory;
 using runtime::IMemoryAllocator;
 using runtime::MemoryRequest;
+
+// --- Shared memories and waiting (the threads proposal) ---
+using runtime::DefaultWaitInterruptSlice;
+using runtime::ISharedMemoryAllocator;
+using runtime::IWaitEnvironment;
+using runtime::SharedMemoryOptions;
+using runtime::SystemWaitEnvironment;
+using runtime::WaitPolicy;
 
 // --- Limits and refusals ---
 using runtime::AllocationFailure;
@@ -114,11 +124,13 @@ using runtime::LinkError;
 using runtime::LinkErrorCode;
 
 // --- Types ---
+using binary::AddressType;
 using binary::ExternKind;
 using binary::FuncType;
 using binary::GlobalType;
 using binary::Limits;
 using binary::MemoryType;
+using binary::Sharing;
 using binary::TableType;
 using binary::ValueKind;
 using binary::ValueType;

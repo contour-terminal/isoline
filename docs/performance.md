@@ -498,6 +498,55 @@ The flag table of every C and C++ build: `-O2` `-DNDEBUG` `-fno-lto` `-fPIE` `-U
 
 <!-- benchmark:end -->
 
+## Threads
+
+Shared memories, atomics and waits ([threads.md](threads.md)) are held to bars of their own, P4's bar shape
+applied to the threads rows. Their guests are hand-written `.wat` kernels in `benchmarks/sources/threads/`,
+small and licence-free, built by Isoline's own text format.
+
+**The interpreter bar (P21a, blocking).** The fast interpreter, each shipped dispatch, strictly below WAMR's
+fast interpreter built with shared memory (`WAMR_BUILD_SHARED_MEMORY=1`) on each blocking single-agent row,
+ratio plus A/A spread. Single-agent rows are measured by instructions, as the shootout's are; threaded rows by
+wall-clock time (the median of P4's repetitions, with the A/A spread), since instructions summed over threads
+say nothing of latency or contention. Rows with several agents are blocking only where WAMR's embedding API can
+give instances on several threads one shared memory; otherwise they are published with Isoline's figures alone.
+
+| Row | Agents | Measures | Metric | Role | Ratio over WAMR |
+|---|---|---|---|---|---|
+| `atomic-counter` | 1 | an uncontended `i32.atomic.rmw.add` loop | instructions | blocking | 0.293 / 0.255 / 0.281 (tail-call / threaded / switch): met |
+| `atomic-cas-loop` | 1 | a compare-exchange loop | instructions | blocking | 0.278 / 0.244 / 0.271: met |
+| `atomic-load-acquire-loop` | 1 | atomic loads in a loop | instructions | blocking | 0.333 / 0.309 / 0.349: met |
+| `shared-array-sum` | 1 | plain loads of a shared memory: the bound read at every access | instructions | blocking | 0.562 / 0.570 / 0.614: met |
+| `shared-memory-copy` | 1 | `memory.copy` of a shared memory: the shared copy kernel | instructions | blocking | 0.115 / 0.116 / 0.116: met |
+| `shared-memory-copy-backward` | 1 | an overlapping copy whose destination lies above its source | instructions | blocking | 0.954 / 0.959 / 0.962: met |
+| `unshared-atomics` | 1 | atomics on an unshared memory, lowered as plain accesses | instructions | blocking | 0.489 / 0.437 / 0.495: met |
+| `wait-notify-pingpong` | 2 | the round trip of a wait woken by a notify | wall clock | blocking | 0.926 / 0.861 (A / B, 101 runs a pass), A/A spread 5.2 %: **met** (P4's 2 % rule alone could not decide it; Isoline's slower pass median 45.91 ms is below WAMR's faster pass median 49.60 ms by 7.4 %, more than its own 5.2 % spread, and below WAMR at every quartile of both passes) |
+| `spsc-ring` | 2 | a single-producer, single-consumer ring | wall clock | blocking | 0.132 / 0.130 (A / B), A/A spread 1.9 %: met |
+| `contended-counter` | 4 | one counter, every agent adding | wall clock | published | 0.095 / 0.095 (A / B) |
+| `spinlock-handoff` | 4 | a spinlock passed among the agents | wall clock | published | 0.116 / 0.115 (A / B) |
+
+The contended rows are published only: their time measures the cache-coherence fabric more than the engine,
+and their spread is too wide for a bar. Wasmtime 50.0.3, with threads and shared memory on, is published beside
+each row as information until the compiled engine runs atomics (P21b), when it becomes that engine's bar.
+
+**No regression without threads.** The rows without shared memories must not regress against
+`benchmarks/baseline-instructions.json` by P4's noise rule: what "an unshared memory pays nothing" means in
+numbers. Result: met. No kernel went up against the baseline on any dispatch (tail-call: 20 kernels moved, every
+one down, from -1.0 % to -12.1 %; switch and threaded: 51 moved, every one down), before and after the inline
+atomics.
+
+**`Wait.interruptLatencyP99`.** The time from `Store::interrupt()` to the end of a guest's parked
+`memory.atomic.wait`, over 1,000 rounds on real threads, for each wake seam of `ParkWakeTable` and for the
+slice fallback (`EngineConfig::waitInterruptSlice`, 1 ms). The requirement (spec §7) is **p99 ≤ 10 ms** on
+each; the Release performance job measures it.
+
+| Wait environment | p50 | p99 | Requirement |
+|---|---|---|---|
+| `futex` (Linux) | 3.0 us | 13.3 us | p99 ≤ 10 ms |
+| `eventfd` (Linux) | 3.9 us | 27.3 us | p99 ≤ 10 ms |
+| `pipe` (POSIX) | 4.3 us | 12.1 us | p99 ≤ 10 ms |
+| slices of 1 ms (every host) | 52.3 us | 82.1 us | p99 ≤ 10 ms |
+
 ## JavaScript guests
 
 `js-splay`, `js-richards` and `js-json` are QuickJS-ng 0.18.0 compiled to WebAssembly with one benchmark
