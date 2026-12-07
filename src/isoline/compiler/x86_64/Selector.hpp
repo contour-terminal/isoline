@@ -15,6 +15,7 @@
 // each block top-down, in reverse postorder so that every value is defined before it is read, splitting
 // critical edges as it goes (R6): no block is added after selection.
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -314,6 +315,26 @@ struct SelectionRow
 };
 
 /// Every selection row, in Selection.def's order.
+/// The operations this target does not select yet: the threads proposal's (D3), which translation emits
+/// only for a feature the compiler defers (CompilerFeatureTable's Threads row), so no compile reaches this
+/// selector with one. SelectionTable has no rows for them; P21b's x86-64 task (Task 16) adds the rows and
+/// removes the operations here, independently of the other target.
+inline constexpr auto UnselectedOperations = std::to_array<intermediate::Operation>({
+    intermediate::Operation::CheckAlignment,
+    intermediate::Operation::AtomicLoad,
+    intermediate::Operation::AtomicStore,
+    intermediate::Operation::AtomicReadModifyWrite,
+    intermediate::Operation::AtomicCompareExchange,
+    intermediate::Operation::Fence,
+    intermediate::Operation::SharedMemorySize,
+});
+
+/// Whether this target does not select @p operation yet (UnselectedOperations).
+[[nodiscard]] constexpr bool isUnselected(intermediate::Operation operation) noexcept
+{
+    return std::ranges::contains(UnselectedOperations, operation);
+}
+
 inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
 #define ISOLINE_SELECTION(rowName, rowRoot, rowPattern, rowRequires, rowCost, rowEmitter) \
     SelectionRow { .row = SelectionRowId::rowName,                                        \
@@ -381,10 +402,17 @@ inline constexpr auto RowsByOperation = [] {
             return false;
         previous = root;
     }
+    auto operation = std::size_t { 0 };
     for (auto const& range: ranges)
     {
+        // Only an operation this target does not select yet has no rows (UnselectedOperations).
         if (range.begin == range.end)
-            return false;
+        {
+            if (!isUnselected(static_cast<intermediate::Operation>(operation++)))
+                return false;
+            continue;
+        }
+        ++operation;
         auto const& baseline = table[range.end - 1];
         if (baseline.requirement.has_value() || baseline.pattern != Pattern::Any)
             return false;

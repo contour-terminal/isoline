@@ -64,6 +64,19 @@ class CompileCancellation
     mutable std::atomic<bool> _isStopped { false };
 };
 
+/// Whether compiled code emits the poll sites a store polls only when it has a poll observer
+/// (runtime::PollEmission::ObserverOnly: the Atomic poll before every atomic instruction but a wait, D10).
+enum class ObserverPolls : uint8_t
+{
+    /// Not emitted: production code, which pays nothing for them. A store with a poll observer must refuse a
+    /// module compiled so when the module has such a site (InstantiateError::ObserverPollsMissing, D10); one
+    /// without is the same code either way.
+    Omitted,
+    /// Emitted, for a store with a poll observer (a deterministic scheduler). Every schedule-point poll then
+    /// also reloads the shared memories' bounds, as an atomic does (D4), since another agent may run there.
+    Emitted,
+};
+
 /// How a module is compiled: for which target, in which execution mode, with which guard, bounds mode and
 /// layout, and within which caps. Fixed at the Compiler's construction; equal configurations give
 /// byte-identical code, and every field is part of an artifact's key (P8). The target and the mode have no
@@ -79,18 +92,21 @@ struct CompileConfig
     /// @param boundsMode Explicit checks unless the caller opts into guard pages.
     /// @param layout The engine's memory layout in GuardPages mode, which the code relies on; {} in Explicit
     ///               mode (checked), and well-formed in GuardPages mode (checked: runtime::isWellFormed()).
+    /// @param observerPolls Whether the observer-only poll sites are emitted; omitted unless the caller asks.
     CompileConfig(machine::TargetDescription target,
                   runtime::ExecutionMode mode,
                   SpectreGuard spectre = SpectreGuard::Enabled,
                   CompileLimits limits = {},
                   BoundsMode boundsMode = BoundsMode::Explicit,
-                  runtime::MemoryLayout layout = {}) noexcept:
+                  runtime::MemoryLayout layout = {},
+                  ObserverPolls observerPolls = ObserverPolls::Omitted) noexcept:
         target { target },
         mode { mode },
         spectre { spectre },
         limits { limits },
         boundsMode { boundsMode },
-        layout { layout }
+        layout { layout },
+        observerPolls { observerPolls }
     {
         Require(boundsMode == BoundsMode::GuardPages ? runtime::isWellFormed(layout)
                                                      : layout == runtime::MemoryLayout {});
@@ -104,6 +120,7 @@ struct CompileConfig
     CompileLimits limits;         ///< The caps on the module's input.
     BoundsMode boundsMode;        ///< Whether accesses rely on guard pages where the layout covers them.
     runtime::MemoryLayout layout; ///< The memory layout the code relies on; {} in Explicit mode.
+    ObserverPolls observerPolls;  ///< Whether the observer-only poll sites are emitted.
 
     /// Whether both configure the same compile.
     [[nodiscard]] bool operator==(CompileConfig const&) const = default;

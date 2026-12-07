@@ -511,6 +511,12 @@ TEST_CASE("Selector.tableIsComplete")
     {
         auto const& range = RowsByOperation[operation];
         INFO(isoline::compiler::intermediate::nameOf(static_cast<Operation>(operation)));
+        // An operation this target does not select yet has none (UnselectedOperations), and only one.
+        if (isoline::compiler::x86_64::isUnselected(static_cast<Operation>(operation)))
+        {
+            CHECK(range.begin == range.end);
+            continue;
+        }
         REQUIRE(range.begin < range.end);
         auto const& baseline = SelectionTable[range.end - 1];
         CHECK_FALSE(baseline.requirement.has_value());

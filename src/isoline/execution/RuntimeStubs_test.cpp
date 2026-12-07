@@ -9,6 +9,7 @@
 #include <expected>
 #include <format>
 #include <iostream>
+#include <optional>
 #include <ranges>
 #include <set>
 #include <span>
@@ -22,6 +23,7 @@
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/machine/HostBoundary.hpp>
+#include <isoline/compiler/translation/Atomics.hpp>
 #include <isoline/compiler/translation/MemoryTranslation.hpp>
 #include <isoline/execution/RuntimeStubs.hpp>
 #include <isoline/execution/StackBounds.hpp>
@@ -130,7 +132,8 @@ std::optional<TrapCode> pendingTrapOf(CompiledInstance& instance)
 TEST_CASE("RuntimeStubs.tableIsComplete")
 {
     // One row per RuntimeStub, each taking the operands translation passes it (MemoryTranslation's
-    // StubCallTable: its indices, then its WebAssembly operands; PollSlow its site, CallHost the function,
+    // StubCallTable: its indices, then its WebAssembly operands, a shared stub as its row; an atomic stub as
+    // AtomicStubTable says; PollSlow its site, CallHost the function,
     // FloatRound the operation and the bits).
     auto names = std::set<std::string_view> {};
     auto entries = std::set<void const*> {};
@@ -149,6 +152,17 @@ TEST_CASE("RuntimeStubs.tableIsComplete")
         auto expected = std::size_t { 0 };
         if (call != isoline::compiler::translation::StubCallTable.end())
             expected = isoline::compiler::translation::indexCountOf(call->indices) + call->operands;
+        else if (auto const shared =
+                     std::ranges::find(isoline::compiler::translation::StubCallTable,
+                                       row.stub,
+                                       &isoline::compiler::translation::StubCallRow::sharedStub);
+                 shared != isoline::compiler::translation::StubCallTable.end())
+            expected = isoline::compiler::translation::indexCountOf(shared->indices) + shared->operands;
+        else if (auto const atomic = std::ranges::find(isoline::compiler::translation::AtomicStubTable,
+                                                       row.stub,
+                                                       &isoline::compiler::translation::AtomicStubRow::stub);
+                 atomic != isoline::compiler::translation::AtomicStubTable.end())
+            expected = atomic->operands + isoline::compiler::translation::AtomicStubImmediates;
         else if (row.stub == RuntimeStub::FloatRound)
             expected = 2;
         else
@@ -902,5 +916,88 @@ TEST_CASE("RuntimeStubs.nestedInvocationFitsItsBytes")
                                  deepest,
                                  isoline::execution::NestedInvocationBytes);
         CHECK(deepest <= isoline::execution::NestedInvocationBytes);
+    }
+}
+
+TEST_CASE("RuntimeStubs.atomicStubsCheckInTrapOrder")
+{
+    // wait32, wait64 and notify make their checks in runtime::AtomicTrapOrderTable's order, before any poll:
+    // a wait's alignment, sharing, then bounds; notify's alignment, then bounds. On StubModule's unshared
+    // memory every wait traps, and an in-bounds notify wakes no one. (A shared memory's waits and wakes are
+    // compiled once a compile admits one: P21b's backend tasks.)
+    struct Row
+    {
+        std::string_view name;
+        RuntimeStub stub;
+        std::vector<uint64_t> words;  ///< (memory, address, offset, operands...).
+        std::optional<TrapCode> trap; ///< None: it succeeds, with value 0.
+    };
+    constexpr auto Past = uint64_t { 65'536 }; // the first offset past the memory's one page
+    constexpr auto Forever = static_cast<uint64_t>(-1);
+    auto const rows = std::to_array<Row>({
+        { "wait32, aligned, in bounds: sharing",
+          RuntimeStub::AtomicWait32,
+          { 0, 0, 0, 0, Forever },
+          TrapCode::ExpectedSharedMemory },
+        { "wait32, unaligned: alignment before sharing",
+          RuntimeStub::AtomicWait32,
+          { 0, 2, 0, 0, Forever },
+          TrapCode::UnalignedAtomic },
+        { "wait32, unaligned by its offset",
+          RuntimeStub::AtomicWait32,
+          { 0, 0, 1, 0, Forever },
+          TrapCode::UnalignedAtomic },
+        { "wait32, unaligned and out of bounds: alignment first",
+          RuntimeStub::AtomicWait32,
+          { 0, Past + 1, 0, 0, Forever },
+          TrapCode::UnalignedAtomic },
+        { "wait32, aligned, out of bounds: sharing before bounds",
+          RuntimeStub::AtomicWait32,
+          { 0, Past, 0, 0, Forever },
+          TrapCode::ExpectedSharedMemory },
+        { "wait64, aligned to 4 only",
+          RuntimeStub::AtomicWait64,
+          { 0, 4, 0, 0, Forever },
+          TrapCode::UnalignedAtomic },
+        { "wait64, aligned, in bounds: sharing",
+          RuntimeStub::AtomicWait64,
+          { 0, 8, 0, 0, Forever },
+          TrapCode::ExpectedSharedMemory },
+        { "notify, in bounds: no waiters on an unshared memory",
+          RuntimeStub::AtomicNotify,
+          { 0, 4, 0, 1 },
+          std::nullopt },
+        { "notify, unaligned", RuntimeStub::AtomicNotify, { 0, 2, 0, 1 }, TrapCode::UnalignedAtomic },
+        { "notify, unaligned and out of bounds: alignment first",
+          RuntimeStub::AtomicNotify,
+          { 0, Past + 2, 0, 1 },
+          TrapCode::UnalignedAtomic },
+        { "notify, aligned, out of bounds",
+          RuntimeStub::AtomicNotify,
+          { 0, Past, 0, 1 },
+          TrapCode::OutOfBoundsMemoryAccess },
+        { "notify, its last word in bounds", RuntimeStub::AtomicNotify, { 0, Past - 4, 0, 1 }, std::nullopt },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        for (auto const interrupted: { false, true })
+        {
+            // An interrupt pending changes nothing: the checks come before a wait's AtomicWait poll, and
+            // notify does not poll.
+            INFO("interrupted " << interrupted);
+            auto instance = instanceOf(StubModule);
+            if (interrupted)
+                instance->store().interrupter()->interrupt();
+            auto const result = runStub(*instance, row.stub, row.words);
+            if (row.trap)
+            {
+                CHECK(result.status == Pending);
+                CHECK(pendingTrapOf(*instance) == row.trap);
+                continue;
+            }
+            CHECK(result.status == isoline::compiler::StubSucceeded);
+            CHECK(result.value == 0);
+        }
     }
 }

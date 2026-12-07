@@ -578,6 +578,7 @@ target_sources(isoline_core
             runtime/Limits.hpp
             runtime/LinearMemory.hpp
             runtime/MemoryLayout.hpp
+            runtime/MemoryView.hpp
             runtime/ModuleCode.hpp
             runtime/PollGate.hpp
             runtime/RawValue.hpp
@@ -970,6 +971,7 @@ if(ISOLINE_TESTING)
         "Optimization|300"
         "PageSizeProbe"
         "ParallelMoves"
+        "Passes"
         "Payload"
         "PlatformCodeMemory"
         "PlatformTable"
@@ -1019,6 +1021,7 @@ if(ISOLINE_TESTING)
         "Threads"
         "ThreadsTsan"
         "Trampoline"
+        "Translation"
         "Translator|300"
         "Trap"
         "TypeCanon"

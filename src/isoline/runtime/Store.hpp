@@ -27,6 +27,7 @@
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/MemoryView.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/SharedLinearMemory.hpp>
@@ -52,21 +53,6 @@ using TypeId = uint32_t;
 
 class IHostFunction; // HostFunction.hpp
 class Store;
-
-/// A memory's bytes as generated code reads them: where they start and how many there are. Laid out
-/// for generated code, which loads both fields at fixed offsets. Each memory instance keeps its own at a
-/// stable address (MemoryInstance::view()), which Store::growMemory() updates in the same step that moves
-/// Store::memoryGeneration(): while the generation is unchanged, so is every view, so a reader that
-/// copied one may keep the copy until the generation moves.
-struct MemoryView
-{
-    std::byte* base = nullptr; ///< The first byte.
-    uint64_t bytes = 0;        ///< How many bytes there are: a whole number of pages.
-};
-static_assert(std::is_standard_layout_v<MemoryView> && std::is_trivially_copyable_v<MemoryView>);
-static_assert(offsetof(MemoryView, base) == 0);
-static_assert(offsetof(MemoryView, bytes) == sizeof(std::byte*));
-static_assert(sizeof(MemoryView) == sizeof(std::byte*) + sizeof(uint64_t));
 
 /// A table's slots as generated code reads them: where they start and how many there are. Laid out
 /// for generated code, which loads both fields at fixed offsets. Each table instance keeps its own at a
@@ -351,12 +337,17 @@ class MemoryInstance
         return *_memory;
     }
 
-    /// Its bytes as generated code reads them, at an address stable for the memory's lifetime: always
-    /// bytes()'s data and size, since a grow, the only change to either (ILinearMemory::grow()),
-    /// updates it. While Store::memoryGeneration() is unchanged, so is every memory's view. A shared memory's
-    /// is empty (P21b Task 15 gives it one).
+    /// Its bytes as generated code reads them, at an address stable for the memory's lifetime: an unshared
+    /// memory's always bytes()'s data and size, since a grow, the only change to either
+    /// (ILinearMemory::grow()), updates it, and while Store::memoryGeneration() is unchanged, so is every
+    /// unshared memory's view. A shared memory's is the one its SharedLinearMemory embeds
+    /// (SharedLinearMemory::view()), whose length is the memory's own atomic: every store sharing it reads
+    /// the same view (D4).
     /// @return The view.
-    [[nodiscard]] MemoryView const& view() const noexcept { return _view; }
+    [[nodiscard]] MemoryView const& view() const noexcept
+    {
+        return _shared != nullptr ? _shared->view() : _view;
+    }
 
   private:
     friend class Store;
@@ -379,9 +370,8 @@ class MemoryInstance
     }
 
     std::unique_ptr<ILinearMemory> _memory; ///< An unshared memory's storage; null for a shared one.
-    /// The bytes' data and size (view()); empty for a shared memory, whose bytes compiled code reaches
-    /// through the memory's own view once P21b Task 15 places one in SharedLinearMemory: no compiled code
-    /// runs a shared memory before then (validate::UnrunnableProposals).
+    /// An unshared memory's bytes' data and size (view()); empty for a shared one, whose view is its
+    /// SharedLinearMemory's.
     MemoryView _view {};
     std::shared_ptr<SharedLinearMemory> _shared; ///< A shared memory; null for an unshared one.
     uint64_t _sharedCharge = 0;                  ///< What the store charged for a shared memory.
@@ -1097,7 +1087,7 @@ class Store
     /// So, while it is unchanged, MemoryInstance::bytes() of every memory of the store returns the data
     /// and size it returned when the generation was last read. Shared memories are outside the contract:
     /// another store's agent grows them at any time, so an executor reads a shared memory's bound from its
-    /// length (SharedLinearMemory::length()) instead, and its base never moves. Like the rest of the store,
+    /// length (SharedLinearMemory::view()) instead, and its base never moves. Like the rest of the store,
     /// it is read and changed by the one thread that uses the store at a time.
     /// @return The generation.
     [[nodiscard]] uint64_t memoryGeneration() const noexcept { return _memoryGeneration; }

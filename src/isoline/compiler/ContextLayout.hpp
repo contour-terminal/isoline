@@ -146,10 +146,24 @@ enum class RuntimeStub : uint8_t
     TableSet,    ///< table.set of an imported table: (table, index, value).
     CallHost,    ///< A call of a host function, through ExecutionState::hostScratch.
     FloatRound,  ///< A rounding the CPU cannot do inline (no SSE4.1): numerics:: on the host.
+    /// memory.atomic.wait32: (memory, address, offset, expected, timeout) → its result code. Its checks in
+    /// runtime::AtomicTrapOrderTable's order, its AtomicWait poll, then the store's wait (D7). The offset is
+    /// an I64 constant after the address, so that the effective address is the stub's to form, overflow
+    /// included.
+    AtomicWait32,
+    AtomicWait64, ///< memory.atomic.wait64: as AtomicWait32, of an I64 expected value.
+    /// memory.atomic.notify: (memory, address, offset, count) → the waiters woken; 0 on an unshared memory.
+    AtomicNotify,
+    SharedMemoryFill, ///< memory.fill of a shared memory: MemoryFill's operands, in relaxed steps (D5).
+    /// memory.copy of which either memory is shared: MemoryCopy's operands, each granule through the copy
+    /// kernel at the host's tier (x86-64's or arm64's), or in relaxed steps where the build has none
+    /// (runtime::sharedCopy(), D5). No target's inline memory.copy takes it: that would memmove shared bytes.
+    SharedMemoryCopy,
+    SharedMemoryInit, ///< memory.init of a shared memory: MemoryInit's operands, in relaxed steps (D5).
 };
 
 /// The last RuntimeStub enumerator, for checking RuntimeStubTable's size.
-inline constexpr auto LastRuntimeStub = RuntimeStub::FloatRound;
+inline constexpr auto LastRuntimeStub = RuntimeStub::SharedMemoryInit;
 
 /// What every runtime stub returns: its status, and its value for a stub that has one (memory.grow's old
 /// size, table.get's element, FloatRound's bits); 0 when it has none. A stub is a non-member function

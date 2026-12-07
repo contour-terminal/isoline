@@ -260,6 +260,65 @@ compiler::StubResult floatRound(compiler::ExecutionState* state,
                                 uint64_t operation,
                                 uint64_t bits) noexcept;
 
+/// AtomicWait32: memory.atomic.wait32 at @p address + @p offset of memory @p memory: its checks in
+/// runtime::AtomicTrapOrderTable's order (an unshared memory traps ExpectedSharedMemory), its AtomicWait
+/// poll, then the store's wait for @p expected's low 32 bits (Store::atomicWait()); its value is the result
+/// code (runtime::WaitOutcomeTable).
+compiler::StubResult atomicWait32(compiler::ExecutionState* state,
+                                  compiler::InstanceContext const* context,
+                                  uint64_t memory,
+                                  uint64_t address,
+                                  uint64_t offset,
+                                  uint64_t expected,
+                                  uint64_t timeout) noexcept;
+
+/// AtomicWait64: memory.atomic.wait64, as atomicWait32() of a 64-bit @p expected.
+compiler::StubResult atomicWait64(compiler::ExecutionState* state,
+                                  compiler::InstanceContext const* context,
+                                  uint64_t memory,
+                                  uint64_t address,
+                                  uint64_t offset,
+                                  uint64_t expected,
+                                  uint64_t timeout) noexcept;
+
+/// AtomicNotify: memory.atomic.notify at @p address + @p offset of memory @p memory: its checks in
+/// runtime::AtomicTrapOrderTable's order, then the wake of up to @p count waiters in FIFO order; its value is
+/// how many it woke, 0 on an unshared memory, which has none. Its Atomic poll is generated code's, before it.
+compiler::StubResult atomicNotify(compiler::ExecutionState* state,
+                                  compiler::InstanceContext const* context,
+                                  uint64_t memory,
+                                  uint64_t address,
+                                  uint64_t offset,
+                                  uint64_t count) noexcept;
+
+/// SharedMemoryFill: memory.fill of a shared memory (runtime::fillSharedBytes()), its length read now.
+compiler::StubResult sharedMemoryFill(compiler::ExecutionState* state,
+                                      compiler::InstanceContext const* context,
+                                      uint64_t memory,
+                                      uint64_t destination,
+                                      uint64_t value,
+                                      uint64_t count) noexcept;
+
+/// SharedMemoryCopy: memory.copy of which either memory is shared (runtime::copySharedBytes()), both
+/// lengths read now.
+compiler::StubResult sharedMemoryCopy(compiler::ExecutionState* state,
+                                      compiler::InstanceContext const* context,
+                                      uint64_t destinationMemory,
+                                      uint64_t sourceMemory,
+                                      uint64_t destination,
+                                      uint64_t source,
+                                      uint64_t count) noexcept;
+
+/// SharedMemoryInit: memory.init of a shared memory (runtime::copySegmentToShared()); a dropped segment is
+/// empty.
+compiler::StubResult sharedMemoryInit(compiler::ExecutionState* state,
+                                      compiler::InstanceContext const* context,
+                                      uint64_t segment,
+                                      uint64_t memory,
+                                      uint64_t destination,
+                                      uint64_t source,
+                                      uint64_t count) noexcept;
+
 /// Every runtime stub, in compiler::RuntimeStub's order.
 inline constexpr auto RuntimeStubTable = std::to_array<RuntimeStubRow>({
     { compiler::RuntimeStub::PollSlow, "PollSlow", Settles::Yes, &pollSlow },
@@ -277,6 +336,12 @@ inline constexpr auto RuntimeStubTable = std::to_array<RuntimeStubRow>({
     { compiler::RuntimeStub::TableSet, "TableSet", Settles::No, &tableSet },
     { compiler::RuntimeStub::CallHost, "CallHost", Settles::Yes, &callHost },
     { compiler::RuntimeStub::FloatRound, "FloatRound", Settles::No, &floatRound },
+    { compiler::RuntimeStub::AtomicWait32, "AtomicWait32", Settles::Yes, &atomicWait32 },
+    { compiler::RuntimeStub::AtomicWait64, "AtomicWait64", Settles::Yes, &atomicWait64 },
+    { compiler::RuntimeStub::AtomicNotify, "AtomicNotify", Settles::No, &atomicNotify },
+    { compiler::RuntimeStub::SharedMemoryFill, "SharedMemoryFill", Settles::Yes, &sharedMemoryFill },
+    { compiler::RuntimeStub::SharedMemoryCopy, "SharedMemoryCopy", Settles::Yes, &sharedMemoryCopy },
+    { compiler::RuntimeStub::SharedMemoryInit, "SharedMemoryInit", Settles::Yes, &sharedMemoryInit },
 });
 
 static_assert(

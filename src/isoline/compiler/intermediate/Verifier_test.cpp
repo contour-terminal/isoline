@@ -1542,9 +1542,19 @@ TEST_CASE("Verifier.everyMemoryMotionRowIsPinned")
     // where the pass and the verifier, which both read it, would agree with it.
     using isoline::compiler::intermediate::MemoryMotion;
     using isoline::compiler::intermediate::memoryMotionOf;
-    auto const moves =
-        std::set<Operation> { Operation::Call,     Operation::CallIndirect, Operation::CallImport,
-                              Operation::CallStub, Operation::Poll,         Operation::PollStored };
+    // A call, a poll, and every Atomic instruction: another agent's grow becomes visible at it (D4).
+    auto const moves = std::set<Operation> { Operation::Call,
+                                             Operation::CallIndirect,
+                                             Operation::CallImport,
+                                             Operation::CallStub,
+                                             Operation::Poll,
+                                             Operation::PollStored,
+                                             Operation::AtomicLoad,
+                                             Operation::AtomicStore,
+                                             Operation::AtomicReadModifyWrite,
+                                             Operation::AtomicCompareExchange,
+                                             Operation::Fence,
+                                             Operation::SharedMemorySize };
     for (auto const& row: isoline::compiler::intermediate::OperationTable)
     {
         INFO(isoline::compiler::intermediate::nameOf(row.operation));

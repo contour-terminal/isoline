@@ -12,6 +12,7 @@
 #include <optional>
 #include <vector>
 
+#include <isoline/Features.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
@@ -97,6 +98,12 @@ struct TranslationInput
     runtime::MemoryLayout const& layout;
     /// What the target's stores do when they straddle the end: whether the guard may catch a wide store.
     runtime::StoreFaultAtomicity storeAtomicity;
+    /// The features whose instructions translation lowers (checkOpcodeWithin()): compiledFeatures() for a
+    /// compile; a translation test of a feature no target selects yet adds it.
+    FeatureSet const& features;
+    /// Whether the observer-only poll sites are emitted (CompileConfig::observerPolls), and so whether every
+    /// schedule-point poll reloads the shared memories' bounds (translation/Atomics.hpp).
+    ObserverPolls observerPolls;
 };
 
 /// Translates one function into SSA.
