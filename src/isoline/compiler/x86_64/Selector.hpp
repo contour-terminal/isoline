@@ -55,6 +55,9 @@ enum class Pattern : uint8_t
     /// I32s translation zero-extended (a 32-bit memory's), or I64 constants below 2^32 (a 64-bit memory's
     /// too), the extensions of one use folded.
     NarrowMemoryCopy,
+    /// A SharedMemoryCopy stub call (either memory shared) whose operands lie below 2^32, as
+    /// NarrowMemoryCopy.
+    NarrowSharedMemoryCopy,
     /// An atomic read-modify-write whose result nothing reads, of an operation with a lock form in memory for
     /// it (AtomicReadModifyWriteRow::unused): an and, an or or a xor.
     UnusedResult,
@@ -127,27 +130,28 @@ enum class EmitterKind : uint8_t
     LoadGlobal,                  ///< A global's cell read.
     StoreGlobal,                 ///< A global's cell written.
     LoadContext,                 ///< A context value: the step countdown, memory 0's base or bound.
-    TrapCountdown, ///< The step countdown named to the trap sites after it (Writer::trapsStore()).
-    StoreContext,  ///< The step countdown stored.
-    Poll,          ///< The Poll pseudo-instruction on a copy of the countdown.
-    PollStored,    ///< The PollStored pseudo-instruction.
-    EnterFrame,    ///< chargeFrame().
-    LeaveFrame,    ///< releaseFrame().
-    Call,          ///< callDirect().
-    CallIndirect,  ///< callIndirect().
-    CallImport,    ///< callImport().
-    CallStub,      ///< callStub().
-    CopyMemory,    ///< Pseudo::CopyMemory: memory.copy's checks inline, its stub out of line.
-    TrapIf,        ///< test, a trap on non-zero.
-    TrapIfSubject, ///< test, a trap on non-zero naming the element index.
-    Jump,          ///< jmp, its arguments the edge's.
-    Branch,        ///< The Branch pseudo-instruction.
-    CompareBranch, ///< The CompareBranch pseudo-instruction on the folded comparison.
-    Switch,        ///< The Switch pseudo-instruction.
-    Return,        ///< The results to their registers or the result area; the Return pseudo-instruction.
-    Trap,          ///< The Trap pseudo-instruction.
-    EntryPoll,     ///< The FunctionEntry poll, run by the prologue: the Entry pseudo-instruction's.
-    EntryCharge,   ///< The frame's charge, run by the prologue: the Entry pseudo-instruction's.
+    TrapCountdown,    ///< The step countdown named to the trap sites after it (Writer::trapsStore()).
+    StoreContext,     ///< The step countdown stored.
+    Poll,             ///< The Poll pseudo-instruction on a copy of the countdown.
+    PollStored,       ///< The PollStored pseudo-instruction.
+    EnterFrame,       ///< chargeFrame().
+    LeaveFrame,       ///< releaseFrame().
+    Call,             ///< callDirect().
+    CallIndirect,     ///< callIndirect().
+    CallImport,       ///< callImport().
+    CallStub,         ///< callStub().
+    CopyMemory,       ///< Pseudo::CopyMemory: memory.copy's checks inline, its stub out of line.
+    SharedCopyMemory, ///< Pseudo::SharedCopyMemory: a shared memory.copy's checks and rep movsb inline.
+    TrapIf,           ///< test, a trap on non-zero.
+    TrapIfSubject,    ///< test, a trap on non-zero naming the element index.
+    Jump,             ///< jmp, its arguments the edge's.
+    Branch,           ///< The Branch pseudo-instruction.
+    CompareBranch,    ///< The CompareBranch pseudo-instruction on the folded comparison.
+    Switch,           ///< The Switch pseudo-instruction.
+    Return,           ///< The results to their registers or the result area; the Return pseudo-instruction.
+    Trap,             ///< The Trap pseudo-instruction.
+    EntryPoll,        ///< The FunctionEntry poll, run by the prologue: the Entry pseudo-instruction's.
+    EntryCharge,      ///< The frame's charge, run by the prologue: the Entry pseudo-instruction's.
 };
 
 /// The lowering sequences a Sequence row emits.

@@ -248,8 +248,8 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
         measured.push_back(stub);
     }
     // The helpers generated code calls through fields of their own run on the same reserve, every row of
-    // theirs: copyBytes copies a page, copyStored a page of the instance's memory through the operands it
-    // reads from the state.
+    // theirs: copyBytes copies a page, copyStored and sharedCopyStored a page of the instance's memory
+    // through the operands they read from the state.
     for (auto const& row: isoline::execution::RuntimeHelperTable)
     {
         auto status = uint64_t { 0 };
@@ -267,6 +267,9 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
                             break;
                         case isoline::execution::RuntimeHelper::CopyStored:
                             status = std::get<1>(row.entry)(&state, &context);
+                            break;
+                        case isoline::execution::RuntimeHelper::SharedCopyStored:
+                            status = std::get<2>(row.entry)(&state, &context);
                             break;
                     }
                 });

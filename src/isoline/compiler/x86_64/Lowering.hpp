@@ -1259,23 +1259,25 @@ void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<machine:
 /// trap exit, the countdown reloaded, back to the fast path's end.
 void pollSlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
-/// memory.copy of operands below 2^32 (Pseudo::CopyMemory): its count of 1 to BulkPollBytes bytes, no
-/// interrupt raised, both ranges within their memories, then its granule's step taken from the stored
-/// countdown, and the copy through ExecutionState::copyBytes; the same checks in the same order as the
-/// MemoryCopy stub's one-granule path, which every copy that fails one of them takes out of line
-/// (copyMemorySlowPath()). Under SpectreGuard::Enabled a mispredicted range check copies no bytes: the count
-/// is clamped to 0. Where the memories' declared minimum has an offset span (copyOffsetSpanOf()), both ends
-/// are first tested against it through their bitwise or: a copy within it reads no bound and, under the
-/// guard, masks its offsets and count instead of clamping (no mask changes them, and a mispredicted test
-/// copies within the minimum), so neither its branch nor the count the copy reads waits on its ends or a
-/// load; a copy past the span is checked against the memories' bytes out of line.
+/// memory.copy of operands below 2^32 (Pseudo::CopyMemory, Pseudo::SharedCopyMemory): its count of 1 to
+/// BulkPollBytes bytes, no interrupt raised, both ranges within their memories, then its granule's step taken
+/// from the stored countdown, and the copy through ExecutionState::copyBytes, or a shared one's by rep movsb
+/// (backwards under std and cld after, where the destination starts within the source); the same checks in
+/// the same order as the MemoryCopy stub's one-granule path, which every copy that fails one of them takes
+/// out of line (copyMemorySlowPath()). Under SpectreGuard::Enabled a mispredicted range check copies no
+/// bytes: the count is clamped to 0. Where the memories' declared minimum has an offset span
+/// (copyOffsetSpanOf()), both ends are first tested against it through their bitwise or: a copy within it
+/// reads no bound and, under the guard, masks its offsets and count instead of clamping (no mask changes
+/// them, and a mispredicted test copies within the minimum), so neither its branch nor the count the copy
+/// reads waits on its ends or a load; a copy past the span is checked against the memories' bytes out of
+/// line.
 void copyMemory(FunctionEmitter& emitter, uint32_t instruction);
 
 /// memory.copy's out-of-line paths: the ranges of a copy past its offset span checked against
 /// their bytes and back to the fast path (where it has that tier); then the borrow of an exhausted countdown
 /// undone, the stub's operands stored
-/// in ExecutionState::stubOperands, ExecutionState::copyStored called, a failed status to the trap exit,
-/// back to the fast path's end.
+/// in ExecutionState::stubOperands, ExecutionState::copyStored (sharedCopyStored for a shared copy) called, a
+/// failed status to the trap exit, back to the fast path's end.
 void copyMemorySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
 // Atomics of a shared memory (the threads proposal, D3: the C++11 sequentially consistent mapping;

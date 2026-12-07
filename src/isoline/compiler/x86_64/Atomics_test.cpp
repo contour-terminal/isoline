@@ -31,16 +31,19 @@
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
+#include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
 #include <isoline/compiler/translation/testing/Translation.hpp>
+#include <isoline/compiler/x86_64/Disassembler.hpp>
 #include <isoline/compiler/x86_64/EncodingSamples.hpp>
 #include <isoline/compiler/x86_64/Instructions.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/validate/Validator.hpp>
 
@@ -661,4 +664,135 @@ TEST_CASE("X86Atomics.unusedOrUsesLockOr")
         CHECK(std::ranges::contains(traced, row.compareExchange));
         CHECK(std::ranges::contains(traced, std::string_view { "Jcc.ne" }));
     }
+}
+
+TEST_CASE("X86Atomics.sharedCopyIsRepMovsb")
+{
+    // A shared memory.copy copies by rep movsb inline (D5): memmove's bytes could race another thread's
+    // access, the machine's own cannot tear below a byte. Where the destination starts within the source it
+    // copies backwards under std, and cld restores the direction flag the ABI wants 0.
+    auto const i32 = ValueType { isoline::binary::I32 };
+    auto const memoryCopy = Bytes { 0xFC, 0x0A, 0x00, 0x00 };
+    auto const selected = selectOf(sharedModule(FuncType { .params = { i32, i32, i32 }, .results = {} },
+                                                code({ localGet(0), localGet(1), localGet(2), memoryCopy })),
+                                   threads());
+    CHECK(selected->statistics.hitsOf(SelectionRowId::SharedCopyMemory) == 1);
+    auto const encoding = isoline::compiler::x86_64::testing::encodingOf(*selected);
+    auto const names = namesOf(std::span<isoline::compiler::x86_64::TraceEntry const> { encoding.trace });
+    INFO(joined(names));
+    auto const backwards = std::to_array<std::string_view>({ "Std", "RepMovsb", "Cld" });
+    CHECK(isoline::compiler::x86_64::testing::findRun(names, backwards).has_value());
+    CHECK(std::ranges::count(names, std::string_view { "RepMovsb" }) == 2);
+    CHECK(std::ranges::count(names, std::string_view { "Std" }) == 1);
+    // A copy onto itself skips both directions.
+    auto const ontoItself = std::to_array<std::string_view>({ "Sub64RR", "Jcc.e", "Cmp64RR", "Jcc.ae" });
+    CHECK(isoline::compiler::x86_64::testing::findRun(names, ontoItself).has_value());
+    // Its out-of-line path calls the shared helper, never the memmove one: the CopyMemoryTable row's column,
+    // which no single-threaded run can tell apart.
+    auto calledHelpers = std::vector<int64_t> {};
+    for (auto const& entry: encoding.trace)
+    {
+        if (entry.mnemonic != Mnemonic::Call64M)
+            continue;
+        auto const decoded =
+            isoline::compiler::x86_64::decodeInstruction(std::span { encoding.bytes }.subspan(entry.offset));
+        REQUIRE(decoded.has_value());
+        auto const* target =
+            std::get_if<isoline::compiler::machine::MemoryOperand>(&decoded->explicitOperands().front());
+        REQUIRE(target != nullptr);
+        calledHelpers.push_back(target->displacement);
+    }
+    auto const helperAt = [](isoline::compiler::ExecutionStateField field) {
+        return static_cast<int64_t>(isoline::compiler::layoutOf(field).offset);
+    };
+    CHECK(std::ranges::contains(calledHelpers,
+                                helperAt(isoline::compiler::ExecutionStateField::SharedCopyStored)));
+    CHECK_FALSE(
+        std::ranges::contains(calledHelpers, helperAt(isoline::compiler::ExecutionStateField::CopyStored)));
+
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    // Executed: an unshared memory's copies rewritten into the shared stub's, a backward one and then a
+    // forward one in one call. Had the backward copy left the direction flag set, the forward one would run
+    // down from its start and leave other bytes.
+    auto const i64 = ValueType { isoline::binary::I64 };
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = { i32, i64 }, .results = {} })
+        .type(FuncType { .params = { i32 }, .results = { i64 } })
+        .type(FuncType { .params = { i32, i32, i32 }, .results = {} })
+        .function(0, {}, code({ localGet(0), localGet(1), access(Opcode::I64Store, 0, 0) }))
+        .function(1, {}, code({ localGet(0), access(Opcode::I64Load, 0, 0) }))
+        .function(2,
+                  {},
+                  code({ localGet(0),
+                         localGet(1),
+                         localGet(2),
+                         memoryCopy,
+                         { 0x41, 16, 0x41, 17 }, // i32.const 16, i32.const 17
+                         localGet(2),
+                         memoryCopy }))
+        .function(2, {}, code({ localGet(0), localGet(1), localGet(2), memoryCopy }))
+        .memory(Limits { .min = 2, .max = 2, .addressType = AddressType::I32 });
+    auto const rewrite = [](Function& function) {
+        auto rewriter = isoline::compiler::intermediate::Builder { function };
+        auto const memoryCopyStub =
+            static_cast<uint64_t>(std::to_underlying(isoline::compiler::RuntimeStub::MemoryCopy));
+        for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        {
+            auto const& instruction = function.instruction(index);
+            auto const immediates = function.immediates(instruction.immediates);
+            if (instruction.operation != Operation::CallStub || immediates[0] != memoryCopyStub)
+                continue;
+            auto rewritten = std::vector<uint64_t>(immediates.begin(), immediates.end());
+            rewritten[0] = std::to_underlying(isoline::compiler::RuntimeStub::SharedMemoryCopy);
+            rewriter.replaceImmediates(index, rewritten);
+        }
+    };
+    auto options = SelectionOptions {};
+    options.translation.codeIndex = 2;
+    options.rewrite = rewrite;
+    CHECK(selectOf(builder, options)->statistics.hitsOf(SelectionRowId::SharedCopyMemory) == 2);
+    auto created = CompiledInstance::create(
+        validatedOf(builder), hostConfig(isoline::runtime::ExecutionMode::Production, {}), {}, rewrite);
+    REQUIRE(created.has_value());
+    auto& instance = **created;
+    for (auto const& [address, word]:
+         { std::pair { 8U, 0x0807'0605'0403'0201ULL }, std::pair { 16U, 0x100F'0E0D'0C0B'0A09ULL } })
+        REQUIRE(
+            instance.call(0, std::array { Value { I32 { .bits = address } }, Value { I64 { .bits = word } } })
+                .has_value());
+    // 9 from 8 overlaps the source's end: backwards. 16 from 17 then runs forwards.
+    REQUIRE(instance
+                .call(2,
+                      std::array { Value { I32 { .bits = 9 } },
+                                   Value { I32 { .bits = 8 } },
+                                   Value { I32 { .bits = 7 } } })
+                .has_value());
+    auto const peek = [&](uint32_t address) {
+        auto const peeked = instance.call(1, std::array { Value { I32 { .bits = address } } });
+        REQUIRE(peeked.has_value());
+        return bitsOf(peeked->front());
+    };
+    CHECK(peek(8) == 0x0706'0504'0302'0101ULL);
+    CHECK(peek(16) == 0x1010'0F0E'0D0C'0B0AULL);
+
+    // Out of line, through the SharedMemoryCopy helper: a copy past one granule, and one out of bounds.
+    auto const copy = [&](uint32_t destination, uint32_t source, uint32_t count) {
+        return instance.call(3,
+                             std::array { Value { I32 { .bits = destination } },
+                                          Value { I32 { .bits = source } },
+                                          Value { I32 { .bits = count } } });
+    };
+    constexpr auto Marker = uint64_t { 0x1122'3344'5566'7788 };
+    constexpr auto Long = uint32_t { 70'000 };
+    static_assert(Long > isoline::runtime::BulkPollBytes, "more than the inline path's one granule");
+    REQUIRE(instance.call(0, std::array { Value { I32 { .bits = Long } }, Value { I64 { .bits = Marker } } })
+                .has_value());
+    REQUIRE(copy(0, 100, Long).has_value());
+    CHECK(peek(Long - 100) == Marker);
+    auto const outOfBounds = copy(0, (2 * 65536) - 4, 8);
+    REQUIRE_FALSE(outOfBounds.has_value());
+    auto const* trap = std::get_if<Trap>(&outOfBounds.error());
+    REQUIRE(trap != nullptr);
+    CHECK(trap->code == TrapCode::OutOfBoundsMemoryAccess);
 }

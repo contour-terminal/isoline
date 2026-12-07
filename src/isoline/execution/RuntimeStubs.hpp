@@ -309,6 +309,12 @@ compiler::StubResult sharedMemoryCopy(compiler::ExecutionState* state,
                                       uint64_t source,
                                       uint64_t count) noexcept;
 
+/// ExecutionState::sharedCopyStored: sharedMemoryCopy() on the five operands ExecutionState::stubOperands
+/// holds, as memoryCopyStored() calls memoryCopy(): where a shared copy's inline checks send it out of line.
+/// @return The stub's status alone (StubResult::status): StubSucceeded, or its Abrupt left pending.
+uint64_t sharedMemoryCopyStored(compiler::ExecutionState* state,
+                                compiler::InstanceContext const* context) noexcept;
+
 /// SharedMemoryInit: memory.init of a shared memory (runtime::copySegmentToShared()); a dropped segment is
 /// empty.
 compiler::StubResult sharedMemoryInit(compiler::ExecutionState* state,
@@ -365,16 +371,19 @@ static_assert(
 /// stub reserve as a stub does (StackBounds.stubReserveCoversEveryStub measures them too).
 enum class RuntimeHelper : uint8_t
 {
-    CopyBytes,  ///< ExecutionState::copyBytes: copyBytes().
-    CopyStored, ///< ExecutionState::copyStored: memoryCopyStored().
+    CopyBytes,        ///< ExecutionState::copyBytes: copyBytes().
+    CopyStored,       ///< ExecutionState::copyStored: memoryCopyStored().
+    SharedCopyStored, ///< ExecutionState::sharedCopyStored: sharedMemoryCopyStored().
 };
 
 /// The last RuntimeHelper enumerator, for checking RuntimeHelperTable's size.
-inline constexpr auto LastRuntimeHelper = RuntimeHelper::CopyStored;
+inline constexpr auto LastRuntimeHelper = RuntimeHelper::SharedCopyStored;
 
-/// A helper's entry: the type of its ExecutionState field.
+/// A helper's entry: the type of its ExecutionState field, at the index of its RuntimeHelper (two fields of
+/// one type are two alternatives, so a row names its alternative by index).
 using HelperEntry = std::variant<decltype(compiler::ExecutionState::copyBytes),
-                                 decltype(compiler::ExecutionState::copyStored)>;
+                                 decltype(compiler::ExecutionState::copyStored),
+                                 decltype(compiler::ExecutionState::sharedCopyStored)>;
 
 /// One runtime helper.
 struct RuntimeHelperRow
@@ -386,8 +395,11 @@ struct RuntimeHelperRow
 
 /// Every runtime helper, in RuntimeHelper's order.
 inline constexpr auto RuntimeHelperTable = std::to_array<RuntimeHelperRow>({
-    { RuntimeHelper::CopyBytes, "copyBytes", &copyBytes },
-    { RuntimeHelper::CopyStored, "copyStored", &memoryCopyStored },
+    { RuntimeHelper::CopyBytes, "copyBytes", HelperEntry { std::in_place_index<0>, &copyBytes } },
+    { RuntimeHelper::CopyStored, "copyStored", HelperEntry { std::in_place_index<1>, &memoryCopyStored } },
+    { RuntimeHelper::SharedCopyStored,
+      "sharedCopyStored",
+      HelperEntry { std::in_place_index<2>, &sharedMemoryCopyStored } },
 });
 
 static_assert(
@@ -409,7 +421,8 @@ template <RuntimeHelper Helper>
 }
 
 static_assert(helperEntry<RuntimeHelper::CopyBytes>() == &copyBytes
-                  && helperEntry<RuntimeHelper::CopyStored>() == &memoryCopyStored,
+                  && helperEntry<RuntimeHelper::CopyStored>() == &memoryCopyStored
+                  && helperEntry<RuntimeHelper::SharedCopyStored>() == &sharedMemoryCopyStored,
               "each helper's entry is its alternative of HelperEntry, in RuntimeHelper's order");
 
 /// Every stub's entry, by RuntimeStub: what ExecutionState::stubs points at. Built once, and fixed for the
