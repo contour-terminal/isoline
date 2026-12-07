@@ -11,7 +11,6 @@
 #include <expected>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <iterator>
 #include <ranges>
 #include <span>
@@ -461,10 +460,10 @@ TEST_CASE("ReusedModuleFile.leavesOneFileBehindAtMost", "[differential]")
             auto const path = files.write(module);
             REQUIRE(path.has_value());
             CHECK(filesIn() == 1);
-            auto stream = std::ifstream { *path, std::ios::binary };
-            auto const bytes = std::string { std::istreambuf_iterator<char> { stream }, {} };
-            CHECK(bytes.size() == module.size());
-            CHECK(std::ranges::all_of(bytes, [&](char byte) { return byte == static_cast<char>(index); }));
+            auto const bytes = readWholeFile(*path);
+            REQUIRE(bytes.has_value());
+            CHECK(bytes->size() == module.size());
+            CHECK(std::ranges::all_of(*bytes, [&](char byte) { return byte == static_cast<char>(index); }));
         }
     }
     CHECK(filesIn() == 0);
