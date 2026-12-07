@@ -38,6 +38,7 @@ set(acceptedFiles
     "src/isoline/Engine.cpp"
     "binary:include/isoline/Listed.hpp"
     "src/isoline/text/Text.cpp"
+    "src/isoline/kernel/Kernel.cpp"
     "vector")
 
 ## @brief Runs @p ARGN, failing the test with @p what unless it exits 0.
