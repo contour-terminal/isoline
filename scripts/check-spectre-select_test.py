@@ -23,7 +23,7 @@ ISOLINE_INTERPRETER_OPERATION(TableGet, "table.get", Special, 2, 1, Variable, Un
 ISOLINE_INTERPRETER_OPERATION(CallIndirect, "call_indirect", Call, 2, 2, Control, Unforwardable)
 """
 
-SELECTING = "  56:\tcmovns %r10,%r14\n  5a:\tmov    (%rcx,%r14,1),%r10d\n  5e:\tjmp    *%rax\n"
+SELECTING = "  54:\txor    %r14,%r14\n  55:\ttest   %r10,%r10\n  56:\tcmovns %r10,%r14\n  5a:\tmov    (%rcx,%r14,1),%r10d\n  5e:\tjmp    *%rax\n"
 BRANCHING = ("  3b:\tcmp    %r8,%rbx\n  3e:\tja     90 <x>\n  5a:\tmov    (%rcx,%r10,1),%r10d\n  5e:\tjmp    *%rax\n"
              "  90:\tud2\n")
 CALLING = ("  3d:\tcall   42 <x>\n\t\t\t3e: R_X86_64_PLT32\t"
@@ -33,7 +33,7 @@ CALLING = ("  3d:\tcall   42 <x>\n\t\t\t3e: R_X86_64_PLT32\t"
 # access; the guest's own address (r10) is loaded from the frame (rsi).
 LOADED_MASKED = ("  10:\tmov    0x8(%rdx),%rax\n  14:\tmov    0x10(%rax),%r9\n  18:\tmov    %r9,%r8\n"
                  "  1b:\tmov    (%rsi),%r10\n  1e:\tmov    %r10,%r11\n  21:\tsar    $0x3f,%r11\n"
-                 "  25:\tand    %r10,%r11\n  28:\tadd    %r11,%r9\n  2b:\tmov    (%r9),%ecx\n")
+                 "  23:\tnot    %r11\n  25:\tand    %r10,%r11\n  28:\tadd    %r11,%r9\n  2b:\tmov    (%r9),%ecx\n")
 # Its AArch64 twin: the base (x9) through the context (x2), the guest's address (x10) from the frame (x1).
 AARCH64_LOADED = ("  10:\tldr\tx8, [x2, #8]\n  14:\tldr\tx9, [x8, #16]\n  16:\tstr\tx0, [sp, #24]\n"
                   "  18:\tldr\tx10, [x1]\n  1c:\tasr\tx11, x10, #63\n  20:\tbic\tx11, x10, x11\n"
@@ -142,7 +142,7 @@ class SpectreSelectTest(unittest.TestCase):
         # mask's value offset by it is no longer the mask's, and nothing after the atomic store is known either.
         spilled = ("  10:\tmov    0x8(%rdx),%rax\n  14:\tmov    0x10(%rax),%r9\n  18:\tmov    %r9,0x30(%rsp)\n"
                    "  1d:\tmov    (%rsi),%r10\n  20:\tmov    %r10,%r11\n  23:\tsar    $0x3f,%r11\n"
-                   "  27:\tand    %r10,%r11\n  2a:\tmov    0x30(%rsp),%r9\n  2f:\tadd    %r11,%r9\n"
+                   "  25:\tnot    %r11\n  27:\tand    %r10,%r11\n  2a:\tmov    0x30(%rsp),%r9\n  2f:\tadd    %r11,%r9\n"
                    "  32:\txchg   %ecx,(%r9)\n  34:\tmov    0x10(%rax),%rdi\n  38:\tmov    (%rdi,%r10,1),%ecx\n"
                    "  3c:\tjmp    *%rax\n")
         sections = {check.handlerSection(1): spilled}
@@ -199,6 +199,79 @@ class SpectreSelectTest(unittest.TestCase):
         self.assertEqual(findings("", check.AArch64, handler),
                          ["SharedXchg32: no sign select feeds an access: the Spectre mask was folded or lost",
                           *unmasked("2c: ldr w13, [x9]")])
+
+    def test_the_mask_is_made_only_of_the_guests_own_sign_spread(self):
+        # A shared row that loads its base (x9) and the guest's offset (x10), masks the offset into x13 by the code
+        # between, and accesses the base offset by it: accepted where that code is a mask, refused where it is not.
+        def accepted(body, isa=check.AArch64):
+            prefix, tail = {check.AArch64: (("ldr x8, [x2, #8]", "ldr x9, [x8, #16]", "ldr x10, [x1]"),
+                                            ("add x9, x9, x13", "ldr w14, [x9]", "ret")),
+                            check.X86: (("mov 0x8(%rdx),%rax", "mov 0x10(%rax),%r9", "mov %r9,%r8", "mov (%rsi),%r10"),
+                                        ("add %r11,%r9", "mov (%r9),%ecx", "jmp *%rax"))}[isa]
+            lines = [*prefix, *body.split("; "), *tail]
+            text = "".join(f"  {0x10 + 4 * index:x}:\t{line.replace(' ', chr(9), 1)}\n" for index, line in enumerate(lines))
+            sections = {check.handlerSection(1): text}
+            return check.findings(lambda section: sections.get(section, ""), [(1, "SharedXchg32", True)], isa) == []
+        cases = {
+            "rangeMask() unfolded": ("asr x11, x10, #63; bic x13, x10, x11", True),
+            "GCC's asr, mvn and and": ("asr x11, x10, #63; mvn x11, x11; and x13, x10, x11", True),
+            "the spread folded into its use": ("bic x13, x10, x10, asr #63", True),
+            "a copy made after the spread": ("asr x11, x10, #63; mov x12, x10; bic x13, x12, x11", True),
+            "bics": ("asr x11, x10, #63; bics x13, x10, x11", True),
+            "a spread of the mask's value cleared from it": (
+                "asr x11, x10, #63; bic x12, x10, x11; asr x11, x12, #63; bic x13, x12, x11", True),
+            "the spread anded, not its complement": ("asr x11, x10, #63; and x13, x10, x11", False),
+            "another value's spread anded": ("ldr x12, [x1, #8]; asr x11, x12, #63; and x13, x10, x11", False),
+            "another value's spread's complement anded": (
+                "ldr x12, [x1, #8]; asr x11, x12, #63; mvn x11, x11; and x13, x10, x11", False),
+            "the offset redefined before its spread's complement": (
+                "asr x11, x10, #63; ldr x10, [x1, #8]; mvn x11, x11; and x13, x10, x11", False),
+            "a complement by eor": ("ldr x12, [x1, #8]; asr x11, x12, #63; eor x11, x11, #0xffffffffffffffff; "
+                                    "and x13, x10, x11", False),
+            "another value's spread folded into a bic": ("ldr x12, [x1, #8]; bic x13, x10, x12, asr #63", False),
+            "... into an orr": ("ldr x12, [x1, #8]; orr x13, x10, x12, asr #63", False),
+            "... into an add": ("ldr x12, [x1, #8]; add x13, x10, x12, asr #63", False),
+            "a select on another value's sign": ("ldr x12, [x1, #8]; cmp x12, #0; csel x13, x10, xzr, ge", False),
+            "csinv of the mask's value and the offset": (
+                "asr x11, x10, #63; bic x12, x10, x11; cmp w3, #0; csinv x13, x12, x10, ne", False),
+            "the offset's low half written": ("asr x11, x10, #63; mov w10, w12; bic x13, x10, x11", False),
+            "the offset's half written by movk": ("asr x11, x10, #63; movk x10, #0x1, lsl #16; bic x13, x10, x11",
+                                                  False),
+            "a 32-bit bic": ("asr x11, x10, #63; bic w13, w10, w11", False),
+            "the spread written back by a post-indexed load": ("asr x11, x10, #63; ldr x0, [x11], #8; bic x13, x10, x11",
+                                                               False),
+            "... by a pre-indexed one": ("asr x11, x10, #63; ldr x0, [x11, #8]!; bic x13, x10, x11", False),
+            "the offset written back": ("asr x11, x10, #63; ldr x0, [x10], #8; bic x13, x10, x11", False),
+            "the offset reloaded past a branch": ("asr x11, x10, #63; cbz x3, 0x24; ldr x10, [x1, #8]; "
+                                                  "bic x13, x10, x11", False),
+            "the spread in place of the offset": ("asr x10, x10, #63; bic x13, x10, x10", False),
+            "the offset reloaded by a pair's load": ("asr x11, x10, #63; ldp x10, x12, [x1]; bic x13, x10, x11", False),
+            "a call between": ("asr x11, x10, #63; bl 0x0; bic x13, x10, x11", False),
+        }
+        for name, (body, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(accepted(body), expected)
+        # x86-64: GCC keeps rangeMask()'s sar, not and and; a sign spread of a 32-bit register is by 31 at most.
+        cases = {
+            "GCC's sar, not and and": ("mov %r10,%r11; sar $0x3f,%r11; not %r11; and %r10,%r11", True),
+            "the mask's value anded with the offset, a subset of its bits": (
+                "mov %r10,%r11; sar $0x3f,%r11; not %r11; and %r10,%r11; mov %r11,%rbx; and %r10,%rbx; "
+                "mov %rbx,%r11", True),
+            "a select on the offset's sign": ("xor %r11,%r11; test %r10,%r10; cmovns %r10,%r11", True),
+            "the spread anded, not its complement": ("mov %r10,%r11; sar $0x3f,%r11; and %r10,%r11", False),
+            "a 32-bit sar by 31": ("mov %r10,%r11; sar $0x1f,%r11d; and %r10,%r11", False),
+            "a 32-bit sar by 63": ("mov %r10,%r11; sar $0x3f,%r11d; not %r11; and %r10,%r11", False),
+            "andn": ("mov %r10,%r11; sar $0x3f,%r11; andn %r10,%r11,%r11", False),
+            "another value's spread anded": ("mov 0x8(%rsi),%r12; mov %r12,%r11; sar $0x3f,%r11; and %r10,%r11", False),
+            "another value's spread's complement anded": (
+                "mov 0x8(%rsi),%r12; mov %r12,%r11; sar $0x3f,%r11; not %r11; and %r10,%r11", False),
+            "a select on another value's sign": ("mov 0x8(%rsi),%r12; xor %r11,%r11; test %r12,%r12; "
+                                                  "cmovns %r10,%r11", False),
+            "a select of the offset where it is negative": ("xor %r11,%r11; test %r10,%r10; cmovs %r10,%r11", False),
+        }
+        for name, (body, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(accepted(body, check.X86), expected)
 
     def test_a_shared_rows_trace_cut_by_its_budget_is_refused(self):
         sections = {check.handlerSection(1): LOADED_MASKED + "  2e:\tjmp    *%rax\n"}
@@ -312,8 +385,8 @@ class SpectreSelectTest(unittest.TestCase):
         masked = prefix + "5ENS0_10PlainBytesEEENS0_4FlowE"
         unmasked = prefix + "6ENS0_10PlainBytesEEENS0_4FlowE"
         shared = prefix + "5ENS0_11SharedBytesEEENS0_4FlowE"
-        maskedCode = "  10:\tcmovns %r10,%r14\n  14:\tmov    (%rsi,%r14,1),%eax\n  18:\tret\n"
-        unmaskedCode = "  10:\tcmovns %r10,%r14\n  14:\tmov    (%rsi,%rdx,1),%eax\n  18:\tret\n"
+        maskedCode = "  e:\txor    %r14,%r14\n  f:\ttest   %r10,%r10\n  10:\tcmovns %r10,%r14\n  14:\tmov    (%rsi,%r14,1),%eax\n  18:\tret\n"
+        unmaskedCode = "  e:\txor    %r14,%r14\n  f:\ttest   %r10,%r10\n  10:\tcmovns %r10,%r14\n  14:\tmov    (%rsi,%rdx,1),%eax\n  18:\tret\n"
         sections = {masked: maskedCode, unmasked: unmaskedCode, shared: maskedCode}
         problems, checked = check.functionFindings(lambda section: sections.get(section, ""), set(sections))
         self.assertEqual(checked, 3)
@@ -344,65 +417,65 @@ class SpectreSelectTest(unittest.TestCase):
         # The select's value is the access's index: the mask guards the access.
         self.assertTrue(feeds(SELECTING))
         # A select whose value no access reads proves nothing: the access is through the unmasked offset.
-        self.assertFalse(feeds("  56:\tcmovns %r10,%r14\n  5a:\tmov    (%rcx,%r10,1),%r10d\n  5e:\tjmp    *%rax\n"))
+        self.assertFalse(feeds("  54:\txor    %r14,%r14\n  55:\ttest   %r10,%r10\n  56:\tcmovns %r10,%r14\n  5a:\tmov    (%rcx,%r10,1),%r10d\n  5e:\tjmp    *%rax\n"))
         # Overwritten before the access, the select's value is lost.
-        self.assertFalse(feeds("  56:\tcmovns %r10,%r14\n  5a:\tmov    %rdx,%r14\n  5d:\tmov    (%rcx,%r14,1),%eax\n"))
+        self.assertFalse(feeds("  54:\txor    %r14,%r14\n  55:\ttest   %r10,%r10\n  56:\tcmovns %r10,%r14\n  5a:\tmov    %rdx,%r14\n  5d:\tmov    (%rcx,%r14,1),%eax\n"))
         # Zeroed by the idiom, too.
-        self.assertFalse(feeds("  56:\tcmovs  %r10,%r14\n  5a:\txor    %r14d,%r14d\n  5d:\tmov    (%rcx,%r14,1),%eax\n"))
+        self.assertFalse(feeds("  54:\txor    %r10,%r10\n  55:\ttest   %r14,%r14\n  56:\tcmovs  %r10,%r14\n  5a:\txor    %r14d,%r14d\n  5d:\tmov    (%rcx,%r14,1),%eax\n"))
         # Carried through arithmetic and a 32-bit move, it still is the address; a store's address counts too.
-        self.assertTrue(feeds("  56:\tcmovs  %rbx,%r10\n  5a:\tadd    %rcx,%r10\n  5d:\tmov    %r10d,%r11d\n"
+        self.assertTrue(feeds("  54:\txor    %rbx,%rbx\n  55:\ttest   %r10,%r10\n  56:\tcmovs  %rbx,%r10\n  5a:\tadd    %rcx,%r10\n  5d:\tmov    %r10d,%r11d\n"
                               "  60:\tmov    %eax,(%r11)\n"))
         # A lea of it, as a memset's destination is formed.
-        self.assertTrue(feeds("  56:\tcmovs  %rbx,%r10\n  5a:\tlea    (%rcx,%r10,1),%rdi\n  5e:\tmov    %al,(%rdi)\n"))
+        self.assertTrue(feeds("  54:\txor    %rbx,%rbx\n  55:\ttest   %r10,%r10\n  56:\tcmovs  %rbx,%r10\n  5a:\tlea    (%rcx,%r10,1),%rdi\n  5e:\tmov    %al,(%rdi)\n"))
         # The value a store writes is no address.
-        self.assertFalse(feeds("  56:\tcmovs  %rbx,%r10\n  5a:\tmov    %r10,(%rsi,%rax,8)\n  5e:\tjmp    *%rax\n"))
+        self.assertFalse(feeds("  54:\txor    %rbx,%rbx\n  55:\ttest   %r10,%r10\n  56:\tcmovs  %rbx,%r10\n  5a:\tmov    %r10,(%rsi,%rax,8)\n  5e:\tjmp    *%rax\n"))
 
     def test_only_a_select_on_the_sign_is_a_mask(self):
         # A choice of memory (cmove) or std::min() (cmovb) is no mask, whatever address it feeds.
         self.assertFalse(feeds("  56:\tcmove  %r10,%r14\n  5a:\tmov    (%rcx,%r14,1),%r10d\n"))
         self.assertFalse(feeds("  56:\tcmovb  %r10,%r14\n  5a:\tmov    (%rcx,%r14,1),%r10d\n"))
-        self.assertTrue(feeds("  56:\tcmovge %r10,%r14\n  5a:\tmov    (%rcx,%r14,1),%r10d\n"))
+        self.assertTrue(feeds("  54:\txor    %r14,%r14\n  55:\ttest   %r10,%r10\n  56:\tcmovge %r10,%r14\n  5a:\tmov    (%rcx,%r14,1),%r10d\n"))
 
     def test_a_select_on_the_trap_path_proves_nothing(self):
         # The check branches to the trap, which selects; the access on the fall-through path is unmasked.
         self.assertFalse(feeds("  10:\tsub    %r10,%r11\n  13:\tjs     30 <x+0x30>\n  15:\tmov    (%rcx,%r10,1),%eax\n"
-                               "  19:\tjmp    *%rax\n  30:\tcmovs  %rbx,%r10\n  34:\tjmp    40 <trap>\n"))
+                               "  19:\tjmp    *%rax\n  2e:\txor    %rbx,%rbx\n  2f:\ttest   %r10,%r10\n  30:\tcmovs  %rbx,%r10\n  34:\tjmp    40 <trap>\n"))
 
     def test_the_masks_sign_spread_counts(self):
         # GCC keeps runtime::rangeMask()'s arithmetic as written: the sign spread, not a cmov.
-        self.assertTrue(feeds("  48:\tsar    $0x3f,%rax\n  4c:\tnot    %rax\n  4f:\tand    %rdx,%rax\n"
+        self.assertTrue(feeds("  44:\tsub    %rdx,%rax\n  48:\tsar    $0x3f,%rax\n  4c:\tnot    %rax\n  4f:\tand    %rdx,%rax\n"
                               "  52:\tmov    (%r11,%rax,1),%eax\n"))
-        self.assertFalse(feeds("  48:\tsar    $0x3e,%rax\n  4c:\tnot    %rax\n  4f:\tand    %rdx,%rax\n"
+        self.assertFalse(feeds("  44:\tsub    %rdx,%rax\n  48:\tsar    $0x3e,%rax\n  4c:\tnot    %rax\n  4f:\tand    %rdx,%rax\n"
                                "  52:\tmov    (%r11,%rax,1),%eax\n"))
         # The handler's whole trace finds it too.
-        spread = {check.handlerSection(1): "  48:\tsar    $0x3f,%rax\n  4c:\tnot    %rax\n  4f:\tand    %rdx,%rax\n"
+        spread = {check.handlerSection(1): "  44:\tsub    %rdx,%rax\n  48:\tsar    $0x3f,%rax\n  4c:\tnot    %rax\n  4f:\tand    %rdx,%rax\n"
                                            "  52:\tmov    (%r11,%rax,1),%eax\n  55:\tjmp    *%rcx\n"}
         self.assertEqual(check.findings(lambda section: spread.get(section, ""), [(1, "I32Load", False)]), [])
 
     def test_a_spill_keeps_the_taint_and_a_call_clobbers_its_registers(self):
-        spilled = ("  10:\tcmovs  %rbx,%rdi\n  14:\tmov    %rdi,0x30(%rsp)\n  19:\tcall   *0x18(%rax)\n"
+        spilled = ("  e:\txor    %rbx,%rbx\n  f:\ttest   %rdi,%rdi\n  10:\tcmovs  %rbx,%rdi\n  14:\tmov    %rdi,0x30(%rsp)\n  19:\tcall   *0x18(%rax)\n"
                    "  1c:\tmov    0x30(%rsp),%rdi\n  21:\tmov    (%rdi),%eax\n")
         self.assertTrue(feeds(spilled))
-        clobbered = "  10:\tcmovs  %rbx,%rdi\n  14:\tcall   *0x18(%rax)\n  17:\tmov    (%rdi),%eax\n"
+        clobbered = "  e:\txor    %rbx,%rbx\n  f:\ttest   %rdi,%rdi\n  10:\tcmovs  %rbx,%rdi\n  14:\tcall   *0x18(%rax)\n  17:\tmov    (%rdi),%eax\n"
         self.assertFalse(feeds(clobbered))
 
     def test_a_bulk_call_counts_its_address_arguments_and_its_count(self):
         call = "  1b:\tcall   20 <x>\n\t\t\t1c: R_X86_64_PLT32\t{}-0x4\n"
-        destination = "  10:\tcmovs  %r11,%rdi\n  14:\tadd    %rcx,%rdi\n"
+        destination = "  e:\txor    %r11,%r11\n  f:\ttest   %rdi,%rdi\n  10:\tcmovs  %r11,%rdi\n  14:\tadd    %rcx,%rdi\n"
         count = "  17:\tand    %rdi,%rdx\n"
         # memset's destination and its count, both masked, prove it.
         self.assertTrue(feeds(destination + count + call.format("memset")))
         # The destination alone does not: an unmasked count writes past it.
         self.assertFalse(feeds(destination + call.format("memset")))
         # Nor the count alone.
-        self.assertFalse(feeds("  10:\tcmovs  %r11,%rdx\n" + call.format("memset")))
+        self.assertFalse(feeds("  e:\txor    %r11,%r11\n  f:\ttest   %rdx,%rdx\n  10:\tcmovs  %r11,%rdx\n" + call.format("memset")))
         # memmove's source is an address too: the destination and the count leave it unmasked.
         self.assertFalse(feeds(destination + count + call.format("memmove")))
         source = "  18:\tlea    (%rdi,%rdx,1),%rsi\n"
         self.assertTrue(feeds(destination + count + source + call.format("memmove")))
         # A masked byte on one path proves nothing of a memmove on another whose count is unmasked (copySegment()
         # with its count's mask dropped: the count == 1 path copies one byte through the masked source).
-        paths = ("  10:\tcmovs  %r11,%rdi\n  14:\tlea    (%rdi,%r9,1),%rsi\n  18:\tcmp    $0x1,%rdx\n"
+        paths = ("  e:\txor    %r11,%r11\n  f:\ttest   %rdi,%rdi\n  10:\tcmovs  %r11,%rdi\n  14:\tlea    (%rdi,%r9,1),%rsi\n  18:\tcmp    $0x1,%rdx\n"
                  "  1a:\tje     30 <x>\n" + call.format("memmove") + "  20:\tret\n"
                  "  30:\tmovzbl (%rsi),%eax\n  33:\tmov    %al,(%rdi)\n  35:\tret\n")
         code = check.parseInstructions(paths)
@@ -423,19 +496,19 @@ class SpectreSelectTest(unittest.TestCase):
         wait = "_ZNK7isoline7runtime5Store10atomicWaitERKNS0_18SharedLinearMemoryEmNS0_13ExpectedValueEl"
         notify = "_ZN7isoline7runtime11WaiterTable6notifyEmj"
         # The access's effective address (the third argument, rdx), masked, proves the row.
-        self.assertTrue(feeds("  10:\tcmovs  %r11,%rdx\n" + call.format(execute)))
+        self.assertTrue(feeds("  e:\txor    %r11,%r11\n  f:\ttest   %rdx,%rdx\n  10:\tcmovs  %r11,%rdx\n" + call.format(execute)))
         # Masked into another argument, it does not: the access reads at the unmasked address.
-        unmasked = "  10:\tcmovs  %r11,%rsi\n" + call.format(execute)
+        unmasked = "  e:\txor    %r11,%r11\n  f:\ttest   %rsi,%rsi\n  10:\tcmovs  %r11,%rsi\n" + call.format(execute)
         code = check.parseInstructions(unmasked)
         verdict = check.traceAccesses(code, min(code), lambda *arguments: False)
         self.assertEqual(verdict.unmasked, [f"1b: {execute} at an unmasked address"])
         self.assertFalse(verdict.proves())
         # A wait's result is returned in memory: its address is the fourth argument on x86-64 (rcx), past the
         # result's pointer.
-        self.assertTrue(feeds("  10:\tcmovs  %r11,%rcx\n" + call.format(wait)))
-        self.assertFalse(feeds("  10:\tcmovs  %r11,%rdx\n" + call.format(wait)))
+        self.assertTrue(feeds("  e:\txor    %r11,%r11\n  f:\ttest   %rcx,%rcx\n  10:\tcmovs  %r11,%rcx\n" + call.format(wait)))
+        self.assertFalse(feeds("  e:\txor    %r11,%r11\n  f:\ttest   %rdx,%rdx\n  10:\tcmovs  %r11,%rdx\n" + call.format(wait)))
         # A notify's is the second, past the table (rsi).
-        self.assertTrue(feeds("  10:\tcmovs  %r11,%rsi\n" + call.format(notify)))
+        self.assertTrue(feeds("  e:\txor    %r11,%r11\n  f:\ttest   %rsi,%rsi\n  10:\tcmovs  %r11,%rsi\n" + call.format(notify)))
         # On AArch64 the result's pointer is x8: a wait's address is the third argument (x2).
         self.assertEqual(check.accessCall(wait, check.AArch64), "x2")
         self.assertEqual(check.accessCall(wait, check.X86), "rcx")
@@ -464,7 +537,7 @@ class SpectreSelectTest(unittest.TestCase):
     def test_a_callee_accesses_through_its_tainted_arguments(self):
         # GCC 14 leaves storeLittleEndian() out of line: the masked address is its first argument.
         store = (".text._ZN7isoline11interpreter17storeLittleEndianIjEEvPSt4bytej")
-        caller = ("  10:\tsar    $0x3f,%rdi\n  14:\tnot    %rdi\n  17:\tand    %rcx,%rdi\n  1a:\tadd    %r8,%rdi\n"
+        caller = ("  0c:\tsub    %rcx,%rdi\n  10:\tsar    $0x3f,%rdi\n  14:\tnot    %rdi\n  17:\tand    %rcx,%rdi\n  1a:\tadd    %r8,%rdi\n"
                   "  1d:\tcall   22 <x>\n\t\t\t1e: R_X86_64_PLT32\t_ZN7isoline11interpreter17storeLittleEndianIjEEvPSt4bytej-0x4\n"
                   "  22:\tjmp    *%rax\n")
         sections = {check.handlerSection(1): caller, store: "   0:\tmov    %esi,(%rdi)\n   2:\tret\n"}
@@ -505,11 +578,11 @@ class SpectreSelectTest(unittest.TestCase):
                          ["I32Load: an access through the memory's base no sign select masks, at "
                           "3b21: mov (%rcx,%rdx,1), %r11d"])
         # The taint crosses the edges too: a select in the hot part masks the access in the cold one.
-        sections[check.handlerSection(1)] = ("  50:\tcmovns %r10,%rdx\n  54:\tjmp    59 <x>\n"
+        sections[check.handlerSection(1)] = ("  4e:\txor    %rdx,%rdx\n  4f:\ttest   %r10,%r10\n  50:\tcmovns %r10,%rdx\n  54:\tjmp    59 <x>\n"
                                               "\t\t\t55: R_X86_64_PC32\t.text.unlikely+0x10\n")
         self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load", False)]), [])
         # A conditional branch by relocation goes there and on to the next instruction: neither is skipped.
-        sections[check.handlerSection(1)] = ("  50:\tcmovns %r10,%rdx\n  54:\tjb     59 <x>\n"
+        sections[check.handlerSection(1)] = ("  4e:\txor    %rdx,%rdx\n  4f:\ttest   %r10,%r10\n  50:\tcmovns %r10,%rdx\n  54:\tjb     59 <x>\n"
                                               "\t\t\t56: R_X86_64_PC32\t.text.unlikely+0x10\n"
                                               "  5a:\tmov    (%rcx,%r8,1),%r11d\n  5e:\tjmp    *%rax\n")
         self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load", False)]),
@@ -533,7 +606,7 @@ class SpectreSelectTest(unittest.TestCase):
         # GCC tail-calls conditionally (jne callThrough): the callee is traced with the registers the jump hands it,
         # and the fall-through goes on with them unclobbered.
         through = ".text._ZN7isoline11interpreter11callThroughEv"
-        handler = ("  50:\tcmovns %r10,%rdx\n  54:\tjne    59 <x>\n\t\t\t55: R_X86_64_PLT32\t"
+        handler = ("  4e:\txor    %rdx,%rdx\n  4f:\ttest   %r10,%r10\n  50:\tcmovns %r10,%rdx\n  54:\tjne    59 <x>\n\t\t\t55: R_X86_64_PLT32\t"
                    "_ZN7isoline11interpreter11callThroughEv-0x4\n  59:\tmov    (%rcx,%rdx,1),%r11d\n  5d:\tret\n")
         sections = {check.handlerSection(1): handler, through: "   0:\tmov    (%rcx,%rdx,1),%r11d\n   4:\tret\n"}
         self.assertEqual(check.findings(lambda section: sections.get(section, ""), [(1, "I32Load", False)]), [])
@@ -546,7 +619,7 @@ class SpectreSelectTest(unittest.TestCase):
         # A call of a local isoline function (a .part clone) is relocated against its section: traced as a callee,
         # where the section's label names an isoline function; another's (the C++ library's) is not.
         caller = ("  50:\tmov    %rcx,%rdi\n  53:\tcall   58 <x>\n\t\t\t54: R_X86_64_PLT32\t.text+0x1c\n"
-                  "  58:\tcmovns %r10,%rdx\n  5c:\tmov    (%rcx,%rdx,1),%r11d\n  60:\tret\n")
+                  "  56:\txor    %rdx,%rdx\n  57:\ttest   %rbx,%rbx\n  58:\tcmovns %rbx,%rdx\n  5c:\tmov    (%rcx,%rdx,1),%r11d\n  60:\tret\n")
         local = ("0000000000000020 <_ZN7isoline7runtime5Store6memoryEj.part.0>:\n"
                  "  20:\tmov    (%rdi),%eax\n  22:\tret\n")
         sections = {check.handlerSection(1): caller, ".text": local}
@@ -567,7 +640,7 @@ class SpectreSelectTest(unittest.TestCase):
                             "0000000000000004 l     F .text.unlikely\t0000000000000008 _ZN7isoline1fEv.cold\n"),
             ("-t", "b.o"): "",
             ("-dr", "--no-show-raw-insn", "-j", ".text", "a.o"): disassembly(
-                "  10:\tcmovns %r10,%rdx\n  14:\tjmp    19 <f+0x9>\n\t\t\t15: R_X86_64_PC32\t.text.unlikely\n"),
+                "  10:\txor    %rdx,%rdx\n  11:\ttest   %r10,%r10\n  12:\tcmovns %r10,%rdx\n  14:\tjmp    19 <f+0x9>\n\t\t\t15: R_X86_64_PC32\t.text.unlikely\n"),
             ("-dr", "--no-show-raw-insn", "-j", ".text.unlikely", "a.o"): disassembly(
                 "   4:\tmov    (%rcx,%rdx,1),%eax\n   8:\tret\n"),
             ("-dr", "--no-show-raw-insn", "-j", ".text.unlikely", "b.o"): disassembly(
@@ -592,22 +665,35 @@ class SpectreSelectTest(unittest.TestCase):
 
     def test_aarch64_selects_and_sign_spreads_count(self):
         isa = check.AArch64
-        self.assertTrue(feeds("  40:\tcsel\tx10, x9, xzr, ge\n  44:\tldr\tw11, [x3, x10]\n  48:\tbr\tx6\n", isa))
-        self.assertFalse(feeds("  40:\tcsel\tx10, x9, xzr, eq\n  44:\tldr\tw11, [x3, x10]\n  48:\tbr\tx6\n", isa))
-        self.assertFalse(feeds("  40:\tcsel\tx10, x9, xzr, ge\n  44:\tldr\tw11, [x3, x9]\n  48:\tbr\tx6\n", isa))
+        # Clang's select: zero where the bytes left (x12, computed from the guest's offset x9) are negative.
+        sign = "  38:\tsub\tx12, x4, x9\n  3c:\tcmp\tx12, #0\n"
+        self.assertTrue(feeds(sign + "  40:\tcsel\tx10, x9, xzr, ge\n  44:\tldr\tw11, [x3, x10]\n  48:\tbr\tx6\n", isa))
+        self.assertFalse(feeds(sign + "  40:\tcsel\tx10, x9, xzr, eq\n  44:\tldr\tw11, [x3, x10]\n  48:\tbr\tx6\n", isa))
+        self.assertFalse(feeds(sign + "  40:\tcsel\tx10, x9, xzr, ge\n  44:\tldr\tw11, [x3, x9]\n  48:\tbr\tx6\n", isa))
+        # The guest's offset where it is negative, zero where it is not, is no mask.
+        self.assertFalse(feeds(sign + "  40:\tcsel\tx10, x9, xzr, lt\n  44:\tldr\tw11, [x3, x10]\n  48:\tbr\tx6\n", isa))
+        # Nor is a select on the sign of a value not computed from the one it chooses.
+        self.assertFalse(feeds("  3c:\tcmp\tx5, #0\n  40:\tcsel\tx10, x9, xzr, ge\n  44:\tldr\tw11, [x3, x10]\n"
+                               "  48:\tbr\tx6\n", isa))
         # Clang folds the spread into its use as a shifted operand; a store's data register is no address.
-        self.assertTrue(feeds("  80:\tbic\tx2, x9, x10, asr #63\n  84:\tadd\tx0, x19, x2\n  88:\tbl\t0x88 <x>\n"
-                              "\t\t0000000000000088:  R_AARCH64_CALL26\tmemset\n", isa))
-        self.assertTrue(feeds("  6c:\tasr\tx10, x10, #63\n  70:\tmvn\tw10, w10\n  74:\tand\tx2, x10, x9\n"
+        self.assertTrue(feeds("  7c:\tsub\tx10, x4, x9\n  80:\tbic\tx2, x9, x10, asr #63\n  84:\tadd\tx0, x19, x2\n"
+                              "  88:\tbl\t0x88 <x>\n\t\t0000000000000088:  R_AARCH64_CALL26\tmemset\n", isa))
+        self.assertTrue(feeds("  68:\tsub\tx10, x4, x9\n  6c:\tasr\tx10, x10, #63\n  70:\tmvn\tx10, x10\n"
+                              "  74:\tand\tx2, x10, x9\n  78:\tstr\tw8, [x3, x2]\n", isa))
+        self.assertFalse(feeds("  68:\tsub\tx10, x4, x9\n  6c:\tasr\tx10, x10, #63\n  70:\tmvn\tx10, x10\n"
+                               "  74:\tand\tx2, x10, x9\n  78:\tstr\tx2, [x3, x9]\n", isa))
+        # csetm on the sign is the spread, from what set the flags.
+        self.assertTrue(feeds("  68:\tsubs\tx10, x4, x9\n  6c:\tcsetm\tx10, lt\n  70:\tbic\tx2, x9, x10\n"
                               "  78:\tstr\tw8, [x3, x2]\n", isa))
-        self.assertFalse(feeds("  6c:\tasr\tx10, x10, #63\n  70:\tmvn\tw10, w10\n  74:\tand\tx2, x10, x9\n"
-                               "  78:\tstr\tx2, [x3, x9]\n", isa))
+        # The complement of the low half of a spread is no spread's: a 32-bit write is a value of its own.
+        self.assertFalse(feeds("  68:\tsub\tx10, x4, x9\n  6c:\tasr\tx10, x10, #63\n  70:\tmvn\tw10, w10\n"
+                               "  74:\tand\tx2, x10, x9\n  78:\tstr\tw8, [x3, x2]\n", isa))
 
     def test_llvm_objdumps_format_is_read(self):
         # llvm-objdump pads the address with spaces before the tab, prefixes targets with 0x and spaces operands.
         code = check.parseInstructions(
-            "      10:      \tjs\t0x30 <x+0x30>\n      12:      \tjmp\t*%rax\n"
-            "      30:      \tcmovsq\t%rbx, %r10\n      34:      \tmovl\t(%rcx,%r10), %eax\n"
+            "      10:      \tjs\t0x2e <x+0x2e>\n      12:      \tjmp\t*%rax\n"
+            "      2e:      \txorq\t%rbx, %rbx\n      2f:      \ttestq\t%r10, %r10\n      30:      \tcmovsq\t%rbx, %r10\n      34:      \tmovl\t(%rcx,%r10), %eax\n"
             "      37:      \tcallq\t0x3c <x>\n\t\t0000000000000038:  R_X86_64_PLT32\tmemset-0x4\n")
         self.assertEqual(code[0x37].relocations, ["memset-0x4"])
         self.assertTrue(check.traceFeeds(code, 0x10, lambda symbol, arguments: False))
@@ -625,8 +711,8 @@ class SpectreSelectTest(unittest.TestCase):
 
     def test_a_loop_trace_follows_branches_up_to_the_next_dispatch(self):
         code = check.parseInstructions(
-            "  10:\tcmp    %r8,%rbx\n  13:\tja     30 <x+0x30>\n  15:\tjmp    *%rax\n"
-            "  30:\tcmovns %r10,%r14\n  34:\tmov    (%rcx,%r14,1),%eax\n  38:\tjmp    *%rcx\n"
+            "  10:\tcmp    %r8,%rbx\n  13:\tja     2e <x+0x2e>\n  15:\tjmp    *%rax\n"
+            "  2e:\txor    %r14,%r14\n  2f:\ttest   %r10,%r10\n  30:\tcmovns %r10,%r14\n  34:\tmov    (%rcx,%r14,1),%eax\n  38:\tjmp    *%rcx\n"
             "  40:\tmov    (%rcx,%r14,1),%eax\n  44:\tjmp    *%rax\n")
         never = lambda symbol, arguments: False
         self.assertTrue(check.traceFeeds(code, 0x10, never))
@@ -642,8 +728,8 @@ class SpectreSelectTest(unittest.TestCase):
         self.assertFalse(check.traceFeeds(code, 0x10, lambda symbol, arguments: False))
 
     def test_a_loop_row_without_a_select_is_refused(self):
-        table = "".join(f"{offset * 8:016x} R_X86_64_64       .text+0x{entry:x}\n" for offset, entry in enumerate((0x40, 0x10, 0x40)))
-        text = ("  10:\tcmovns %r10,%r14\n  14:\tmov    (%rcx,%r14,1),%eax\n  18:\tjmp    *%rcx\n"
+        table = "".join(f"{offset * 8:016x} R_X86_64_64       .text+0x{entry:x}\n" for offset, entry in enumerate((0x40, 0xe, 0x40)))
+        text = ("  e:\txor    %r14,%r14\n  f:\ttest   %r10,%r10\n  10:\tcmovns %r10,%r14\n  14:\tmov    (%rcx,%r14,1),%eax\n  18:\tjmp    *%rcx\n"
                 "  40:\tmov    (%rcx),%eax\n  44:\tjmp    *%rax\n")
         problems = check.loopFindings("switch", lambda section: text if section == ".text" else "", lambda: [table],
                                       [(1, "I32Load", False), (2, "I32Store", False)], 3)
