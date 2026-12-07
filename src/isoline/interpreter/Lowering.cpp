@@ -1099,7 +1099,7 @@ namespace
             if (auto const reach = inlineAtomicReachOf(instruction.b))
             {
                 // Every access has its row (LoweringTable.hpp's inlineAtomicRowsFitTheirOperations()).
-                lowerAtomic(inlineAtomicRowOf(row.operation, row.widthBytes)->operationFor(*reach),
+                lowerAtomic(inlineAtomicRowOf(row.operation, row.widthBytes).operationFor(*reach),
                             instruction,
                             operation.valueOperands,
                             *reach == AtomicReach::Shared ? std::optional { uint64_t { instruction.b } }

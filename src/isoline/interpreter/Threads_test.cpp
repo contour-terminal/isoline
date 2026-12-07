@@ -816,8 +816,9 @@ TEST_CASE("InterpreterThreads.inlineAtomicLowering", "[atomics]")
     {
         auto const& name = isoline::binary::opcodeInfo(row.opcode).text;
         INFO(name);
-        auto const* inlined = inlineAtomicRowOf(row.operation, row.widthBytes);
-        REQUIRE(inlined != nullptr);
+        auto const& inlined = inlineAtomicRowOf(row.operation, row.widthBytes);
+        REQUIRE(inlined.operation == row.operation);
+        REQUIRE(inlined.widthBytes == row.widthBytes);
         auto const& operation = isoline::binary::atomicOperationRow(row.operation);
         auto const type = row.value == isoline::binary::I64 ? "i64" : "i32";
         auto operands = std::string {};
@@ -837,8 +838,8 @@ TEST_CASE("InterpreterThreads.inlineAtomicLowering", "[atomics]")
             auto const operations = operationsOf(*harness.code());
             auto expected = OperationId::AtomicAccess;
             if (sharing)
-                expected = inlined->operationFor(*sharing == Sharing::Shared ? AtomicReach::Shared
-                                                                             : AtomicReach::UnsharedMemory0);
+                expected = inlined.operationFor(*sharing == Sharing::Shared ? AtomicReach::Shared
+                                                                            : AtomicReach::UnsharedMemory0);
             CHECK(operations.contains(expected));
             CHECK(operations.contains(OperationId::AtomicAccess) == !sharing);
         }
@@ -878,7 +879,7 @@ TEST_CASE("InterpreterThreads.inlineAtomicOnSharedMemoryOne", "[atomics]")
         auto reference = Harness { module, Reference };
         CHECK(operationsOf(*harness.code())
                   .contains(
-                      inlineAtomicRowOf(row.operation, row.widthBytes)->operationFor(AtomicReach::Shared)));
+                      inlineAtomicRowOf(row.operation, row.widthBytes).operationFor(AtomicReach::Shared)));
         auto const old = initialValue(Address, row.widthBytes);
         auto const argumentsAt = [&](uint64_t address) {
             auto args = std::vector<Value> { I32 { static_cast<uint32_t>(address) } };

@@ -850,25 +850,28 @@ inline constexpr auto InlineAtomicTable = std::to_array<InlineAtomicRow>({
 #undef ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTH
 });
 
-/// The InlineAtomicTable row of @p operation at @p widthBytes.
+/// The widths of an atomic access, in bytes: InlineAtomicTable holds this many rows per operation.
+inline constexpr std::size_t InlineAtomicWidths = 4;
+
+/// The InlineAtomicTable row of @p operation at @p widthBytes. The table is laid out by operation, then by
+/// width (detail::inlineAtomicRowsFitTheirOperations() proves it), so the row is found by its index alone.
 /// @param operation The access.
-/// @param widthBytes Its width.
-/// @return Its row, or null where none has it.
-[[nodiscard]] constexpr InlineAtomicRow const* inlineAtomicRowOf(binary::AtomicOperation operation,
+/// @param widthBytes Its width: 1, 2, 4 or 8, as every binary::AtomicAccessTable row's is.
+/// @return Its row.
+[[nodiscard]] constexpr InlineAtomicRow const& inlineAtomicRowOf(binary::AtomicOperation operation,
                                                                  uint8_t widthBytes) noexcept
 {
-    auto const row = std::ranges::find_if(InlineAtomicTable, [&](InlineAtomicRow const& candidate) {
-        return candidate.operation == operation && candidate.widthBytes == widthBytes;
-    });
-    return row == InlineAtomicTable.end() ? nullptr : &*row;
+    return InlineAtomicTable[(static_cast<std::size_t>(operation) * InlineAtomicWidths)
+                             + static_cast<std::size_t>(std::countr_zero(widthBytes))];
 }
 
 namespace detail
 {
     /// Whether every InlineAtomicTable row names two operations of the InlineAtomics family laid out as
     /// AtomicAccess, the unshared one with its offset alone and the shared one with the memory too; whether
-    /// every row of binary::AtomicAccessTable has a row of its operation and width; and whether the family
-    /// has no operation besides the table's.
+    /// the table holds the widths of every binary::AtomicOperation in order, so that inlineAtomicRowOf()
+    /// finds each by its index; whether every row of binary::AtomicAccessTable has a width that index
+    /// names; and whether the family has no operation besides the table's.
     [[nodiscard]] consteval bool inlineAtomicRowsFitTheirOperations() noexcept
     {
         auto const laidOut = [](OperationId id, uint32_t immediates) {
@@ -879,20 +882,31 @@ namespace detail
         auto const named = std::ranges::count_if(OperationTable, [](OperationRow const& row) {
             return row.family == OperationFamily::InlineAtomics;
         });
-        return std::ranges::all_of(InlineAtomicTable,
-                                   [&](InlineAtomicRow const& row) {
-                                       return laidOut(row.unshared, 1) && laidOut(row.shared, 2);
-                                   })
+        auto const operations = static_cast<std::size_t>(binary::LastAtomicOperation) + 1;
+        auto const indexed = std::ranges::all_of(
+            std::views::iota(std::size_t { 0 }, InlineAtomicTable.size()), [](std::size_t index) {
+                auto const& row = InlineAtomicTable[index];
+                return static_cast<std::size_t>(row.operation) == index / InlineAtomicWidths
+                       && std::cmp_equal(row.widthBytes, std::size_t { 1 } << (index % InlineAtomicWidths));
+            });
+        return indexed && InlineAtomicTable.size() == operations * InlineAtomicWidths
+               && std::ranges::all_of(InlineAtomicTable,
+                                      [&](InlineAtomicRow const& row) {
+                                          return laidOut(row.unshared, 1) && laidOut(row.shared, 2);
+                                      })
                && std::ranges::all_of(binary::AtomicAccessTable,
                                       [](binary::AtomicAccessRow const& row) {
-                                          return inlineAtomicRowOf(row.operation, row.widthBytes) != nullptr;
+                                          return std::has_single_bit(row.widthBytes)
+                                                 && std::cmp_less(std::countr_zero(row.widthBytes),
+                                                                  InlineAtomicWidths);
                                       })
                && static_cast<std::size_t>(named) == 2 * InlineAtomicTable.size();
     }
 } // namespace detail
 
 static_assert(detail::inlineAtomicRowsFitTheirOperations(),
-              "an inline atomic row names an operation of another shape, or an atomic access has no row");
+              "an inline atomic row names an operation of another shape or sits off its index, or an atomic "
+              "access has no row");
 
 /// A mul fused with the add right after it that takes its product: one operation for both, which reads the
 /// factors and the add's other operand, the one below them. Lowering fuses where neither factor is a constant
