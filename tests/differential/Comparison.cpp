@@ -2,8 +2,11 @@
 #include "Comparison.hpp"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <format>
 #include <map>
@@ -19,7 +22,6 @@
 
 #include "Observation.hpp"
 #include <isoline/binary/Types.hpp>
-#include <isoline/interpreter/LittleEndian.hpp>
 #include <isoline/numerics/Float.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/Instantiate.hpp>
@@ -36,6 +38,8 @@ namespace
     /// FNV-1a's 64-bit offset basis and prime.
     constexpr auto DigestBasis = uint64_t { 0xcbf2'9ce4'8422'2325 };
     constexpr auto DigestPrime = uint64_t { 0x0000'0100'0000'01b3 };
+    /// The words memoryDigest() copies at a time: 4 KiB.
+    constexpr auto DigestBlockWords = std::size_t { 512 };
 
     /// The name of a reference's kind, as the text format spells its instruction.
     [[nodiscard]] std::string_view kindName(runtime::RefKind kind) noexcept
@@ -89,16 +93,32 @@ namespace
 uint64_t memoryDigest(std::span<std::byte const> bytes) noexcept
 {
     // Eight bytes a step, each word assembled little-endian so that the digest is the same on every host: a
-    // memory of 64 MiB is digested after every call.
+    // memory of 64 MiB is digested after every call, by every participant. The words are copied a block at a
+    // time and swapped where the host is big-endian, so that a word costs its arithmetic alone even where the
+    // build is unoptimized and sanitized: read one by one, a run whose calls grow the memory to its limit
+    // spent minutes in the digest under AddressSanitizer.
     auto digest = DigestBasis;
-    auto const words = bytes.size() / sizeof(uint64_t);
-    for (auto const index: std::views::iota(std::size_t { 0 }, words))
-    {
-        auto const word = interpreter::loadLittleEndian<uint64_t>(
-            bytes.subspan(index * sizeof(uint64_t)).first<sizeof(uint64_t)>());
+    auto const mix = [&digest](uint64_t word) noexcept {
+        if constexpr (std::endian::native == std::endian::big)
+            word = std::byteswap(word);
         digest = (digest ^ word) * DigestPrime;
         digest ^= digest >> 29U;
+    };
+    auto block = std::array<uint64_t, DigestBlockWords> {};
+    auto const words = bytes.size() / sizeof(uint64_t);
+    auto const blocks = words / DigestBlockWords;
+    for (auto const index: std::views::iota(std::size_t { 0 }, blocks))
+    {
+        std::memcpy(block.data(), bytes.subspan(index * sizeof(block)).data(), sizeof(block));
+        for (auto const word: block)
+            mix(word);
     }
+    auto const left = words - (blocks * DigestBlockWords);
+    // An empty memory's bytes may have no address, which memcpy() must not be given even for no bytes.
+    if (left != 0)
+        std::memcpy(block.data(), bytes.subspan(blocks * sizeof(block)).data(), left * sizeof(uint64_t));
+    for (auto const word: std::span { block }.first(left))
+        mix(word);
     for (auto const byte: bytes.subspan(words * sizeof(uint64_t)))
         digest = (digest ^ std::to_integer<uint64_t>(byte)) * DigestPrime;
     return (digest ^ uint64_t { bytes.size() }) * DigestPrime;
