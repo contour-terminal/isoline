@@ -61,8 +61,9 @@ slots as fields ("pointee": runStep()'s copy of the State), and what the callee 
 its row (CALL_RESULTS, WRITTEN_PARAMETERS): its result's bytes, a reference parameter's, a closure's captures. Any
 other stack address it is given, reaches through a slot it may write, or that the path stored where no slot is
 (ESCAPED), may be written past; every slot there is lost. A store into the stack loses every slot whose bytes it
-overlaps (SLOT_BYTES, Isa.storeBytes()); AArch64's slots are kept by their operand's text, so that overlap is seen
-on x86-64 only.
+overlaps (SLOT_BYTES, Isa.storeBytes()). Slots are named by their offset from the stack pointer on both ISAs, an
+AArch64 frame pointer's by the stack address it holds (Isa.slotTransfers()), and once the stack pointer moves
+none is known.
 
 A handler or trace that calls the access out of line (the lane accesses, the switch's cold operations) proves it
 in the callee: the isoline functions it calls directly, in any of the objects, are traced the same way, from
@@ -698,24 +699,32 @@ class X86:
         return cls.register(address.group(2)), signedOf(address.group(1) or "0")
 
     @classmethod
-    def frameAddress(cls, instruction):
-        """(destination, k) where @p instruction computes the stack pointer plus k (lea k(%rsp), %reg; mov %rsp, %reg
-        for 0), else None."""
-        operands = instruction.operands
-        if re.match(r"^movq?$", instruction.mnemonic) and len(operands) == 2 and operands[0] == "%rsp" and (
-                destination := cls.register(operands[1])) == operands[1][1:]:
-            return destination, 0
-        if not re.match(r"^leaq?$", instruction.mnemonic) or len(operands) != 2 or (
-                address := cls.ADDRESS.match(operands[0])) is None or address.group(3) or address.group(2) != "%rsp":
-            return None
-        destination = cls.register(operands[1])
-        return (destination, signedOf(address.group(1) or "0")) if destination == operands[1][1:] else None
-
-    @classmethod
     def writeback(cls, instruction):
         """The base register @p instruction's addressing writes back: none on x86-64 (push and pop write the stack
         pointer, which is the stack's whatever it holds)."""
         return None
+
+    @classmethod
+    def slotTransfers(cls, instruction, valueOf):
+        """{destination: source} of what @p instruction moves between registers and the stack pointer's slots
+        (slotKey()) that its row of the transfer table does not (Isa.operation()), by what the registers hold
+        (@p valueOf): none on x86-64, whose spills and reloads are copies of k(%rsp)."""
+        return {}
+
+    @classmethod
+    def frameOffset(cls, instruction):
+        """(destination, k, register) where @p instruction computes a register plus k (lea k(%reg), %dst; mov %rsp,
+        %dst for 0), which is a stack address where that register holds one, else None."""
+        operands = instruction.operands
+        if re.match(r"^movq?$", instruction.mnemonic) and len(operands) == 2 and operands[0] == "%rsp" and (
+                destination := cls.register(operands[1])) == operands[1][1:]:
+            return destination, 0, "rsp"
+        if not re.match(r"^leaq?$", instruction.mnemonic) or len(operands) != 2 or (
+                address := cls.ADDRESS.match(operands[0])) is None or address.group(3) or not address.group(2):
+            return None
+        destination = cls.register(operands[1])
+        return (destination, signedOf(address.group(1) or "0"), cls.register(address.group(2))) if (
+            destination == operands[1][1:]) else None
 
     @classmethod
     def accesses(cls, instruction):
@@ -840,12 +849,45 @@ class AArch64:
                              else [operand])
                 if (register := cls.register(part.strip())) is not None]
 
+    # A stack pointer's slot: [sp] or [sp, #k], not written back.
+    SP_SLOT = re.compile(r"^\[sp(?:, #(-?(?:0x)?[0-9a-f]+))?\]$")
+
     @classmethod
     def stackSlot(cls, operand):
-        registers = cls.addressRegisters(operand)
-        if registers and len(registers) == 1 and registers[0] in cls.STACK:
-            return f"slot:{operand}"
+        """X86.stackSlot(): a slot off the stack pointer ([sp, #24]) by its offset (slotKey()), so that stores that
+        overlap it are seen; none where the address is written back ([sp, #-16]!), as the stack pointer moves. One
+        off the frame pointer or any other stack address is its offset from the stack pointer, by what the register
+        holds (slotTransfers())."""
+        if (match := cls.SP_SLOT.match(operand)) is not None:
+            return slotKey(signedOf(match.group(1) or "0"))
         return None
+
+    # The bytes a register of each prefix holds, as a store writes it.
+    REGISTER_BYTES = {"x": 8, "d": 8, "w": 4, "s": 4, "h": 2, "b": 1, "q": 16}
+
+    # The loads and stores of whole x registers slotTransfers() follows: one register, or a pair 8 bytes apart.
+    SLOT_MOVES = {"ldr": False, "ldur": False, "ldp": False, "str": True, "stur": True, "stp": True}
+
+    @classmethod
+    def slotTransfers(cls, instruction, valueOf):
+        """X86.slotTransfers(): an x register, or a pair of them, stored to or loaded from a stack address ([sp, #16],
+        or [x29, #-24] where x29 holds ("frameAt", j)), each register to or from its own slot, 8 bytes apart. The
+        zero register's store is none: what it writes no register holds (Isa.storedSlot() loses the slots)."""
+        operands = instruction.operands
+        storing = cls.SLOT_MOVES.get(instruction.mnemonic)
+        count = 2 if instruction.mnemonic.endswith("p") else 1
+        if storing is None or len(operands) != count + 1 or not all(
+                operand.startswith("x") for operand in operands[:count]) or (
+                address := cls.REGISTER_ADDRESS.match(operands[-1].replace("[sp", "[x31"))) is None:
+            return {}
+        base = address.group(1)
+        holder = ("frameAt", 0) if base == "x31" else valueOf(base)
+        registers = [cls.register(operand) for operand in operands[:count]]
+        if holder[0] != "frameAt" or None in registers:
+            return {}
+        offset = holder[1] + signedOf(address.group(2) or "0")
+        pairs = [(register, slotKey(offset + 8 * index)) for index, register in enumerate(registers)]
+        return {slot: register for register, slot in pairs} if storing else dict(pairs)
 
     @classmethod
     def decode(cls, mnemonic, operandText, relocations):
@@ -1013,8 +1055,16 @@ class AArch64:
                 for index, operand in enumerate(operands[:count])}
 
     @classmethod
-    def frameAddress(cls, instruction):
-        """X86.frameAddress(): not read on AArch64, whose stack slots no callee is handed the fields of."""
+    def frameOffset(cls, instruction):
+        """X86.frameOffset(): mov x0, sp (0), add x0, x29, #k (k) and sub x0, sp, #k (-k)."""
+        operands = instruction.operands
+        if not operands or not operands[0].startswith("x") or (destination := cls.register(operands[0])) is None:
+            return None
+        if instruction.mnemonic == "mov" and len(operands) == 2 and operands[1] == "sp":
+            return destination, 0, "sp"
+        if instruction.mnemonic in ("add", "sub") and len(operands) == 3 and operands[1].startswith(("x", "sp")) and (
+                operands[2].startswith("#")) and (offset := signedOf(operands[2])) is not None:
+            return destination, offset if instruction.mnemonic == "add" else -offset, cls.register(operands[1])
         return None
 
     @classmethod
@@ -1022,21 +1072,44 @@ class AArch64:
         """X86.virtualSlot(): not read on AArch64 (ldr and blr), which VIRTUAL_RESULTS has no row of."""
         return None
 
+    # A register's address, [x0] or [x0, #k], not written back.
+    REGISTER_ADDRESS = re.compile(r"^\[(x\d+)(?:, #(-?(?:0x)?[0-9a-f]+))?\]$")
+
     @classmethod
     def frameStore(cls, instruction, valueOf):
-        """X86.frameStore(): no register holds a stack address on AArch64 (frameAddress())."""
-        return None
+        """X86.frameStore(): a store through [xN] or [xN, #k] where xN holds ("frameAt", j): j + k."""
+        memory = cls.memoryIndex(instruction)
+        if memory is None or memory != len(instruction.operands) - 1 or not (
+                cls.STORES.match(instruction.mnemonic) or cls.ATOMICS.match(instruction.mnemonic)) or (
+                address := cls.REGISTER_ADDRESS.match(instruction.operands[memory])) is None or (
+                value := valueOf(address.group(1)))[0] != "frameAt":
+            return None
+        return value[1] + signedOf(address.group(2) or "0")
 
     @classmethod
     def storeBytes(cls, instruction):
-        """X86.storeBytes(): not read on AArch64, whose slots are not keyed by offset (storedSlot())."""
-        return None
+        """X86.storeBytes(): by the width of the registers stored (strb and strh by the mnemonic), a pair's both;
+        None for an exclusive store, whose first register is its status, and any other that names none."""
+        mnemonic = instruction.mnemonic
+        memory = cls.memoryIndex(instruction)
+        if memory is None or not cls.STORES.match(mnemonic) or cls.STATUS_STORES.match(mnemonic) or memory == 0:
+            return None
+        if mnemonic.endswith("b") or mnemonic.endswith("h"):
+            return {"b": 1, "h": 2}[mnemonic[-1]] if mnemonic in ("strb", "strh", "sturb", "sturh", "stlrb",
+                                                                  "stlrh") else None
+        sizes = [cls.REGISTER_BYTES.get(operand[:1]) for operand in instruction.operands[:memory]]
+        return None if None in sizes or mnemonic not in ("str", "stur", "stp", "stnp", "stlr") else sum(sizes)
 
     @classmethod
     def storedSlot(cls, instruction, valueOf):
-        """X86.storedSlot(): AArch64's slots ([sp, #24]) are kept by their operand's text, not by an offset, so a
-        store that overlaps another's slot is not seen here."""
-        return None
+        """X86.storedSlot(): the stack pointer's offset a store's [sp, #k] names, or through a register holding a
+        stack address (frameStore())."""
+        if (offset := cls.frameStore(instruction, valueOf)) is not None:
+            return offset
+        memory = cls.memoryIndex(instruction)
+        if memory is None or not cls.STORES.match(instruction.mnemonic):
+            return None
+        return slotOffsetOf(slot) if (slot := cls.stackSlot(instruction.operands[memory])) else None
 
     @classmethod
     def parameterRegisters(cls, parameters, inMemory):
@@ -2075,10 +2148,11 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, entry=None, budget=
         written = pointerWrites(instruction, isa, destinations, reads, overwrites, kindOf, poisoned)
         poisoned = poisoned or poisons(instruction, isa, kindOf)
         loadedFields = isa.fieldLoads(instruction)
+        transfers = isa.slotTransfers(instruction, valueOf)
         sources = [*reads, *([] if overwrites else destinations)]
         defined = set()
         updates = {}
-        for key in dict.fromkeys([*destinations, *written]):
+        for key in dict.fromkeys([*destinations, *written, *transfers]):
             pointerKind = written.get(key)
             field = None
             if key in loadedFields:
@@ -2088,6 +2162,10 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, entry=None, budget=
                 field = (holder[1], holder[2] + offset) if holder[0] == "fieldAt" else (holder, offset)
             if made is not None and made[0] == key:
                 updates[key] = made[1]
+            elif key in transfers and (moved := valueOf(transfers[key]) if key.startswith("slot:") else termValue(
+                    ("slot", transfers[key]))) is not None:
+                # A register from its own slot, or a slot from its own register (Isa.slotTransfers()).
+                updates[key] = moved
             elif field is not None and field in chained:
                 updates[key] = chained[field]
             elif field is not None and field[1] in fields and pointerKind == "pointer":
@@ -2173,11 +2251,18 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, entry=None, budget=
             if loadsBase and called and (results := next((results for fragment, results in REGISTER_RESULTS
                                                           if fragment in called), None)) is not None:
                 updates |= dict(zip(isa.RESULTS, results))
-        if (frameAddress := isa.frameAddress(instruction)) is not None and frameAddress[0] in updates:
-            updates[frameAddress[0]] = ("frameAt", frameAddress[1])
+        if (frameOffset := isa.frameOffset(instruction)) is not None and frameOffset[0] in updates and (
+                frameOffset[2] == isa.STACK_POINTER or (through := valueOf(frameOffset[2]))[0] == "frameAt"):
+            # The stack pointer plus k, or a stack address plus k: the stack address past it.
+            updates[frameOffset[0]] = ("frameAt", frameOffset[1] + (0 if frameOffset[2] == isa.STACK_POINTER
+                                                                    else through[1]))
         # A stack address is the slots' while the stack pointer stays, and a callee's fields while nothing stores
         # through it or is called.
-        lost = {"frameAt"} if isa.STACK_POINTER in destinations else set()
+        stackMoved = isa.STACK_POINTER in destinations or writeback == isa.STACK_POINTER
+        lost = {"frameAt"} if stackMoved else set()
+        if stackMoved:
+            # The slots are named by their offset from the stack pointer: once it moves, none is the slot it was.
+            updates |= {key: UNKNOWN for key in values if slotOffsetOf(key) is not None and key not in updates}
         storedTo = isa.stored(instruction)
         if isCall or storedTo is not None and any(valueOf(register)[0] == "pointee" for register in storedTo[1]):
             lost.add("pointee")
@@ -2188,8 +2273,9 @@ def traceAccesses(instructions, start, calleeCheck, isa=X86, entry=None, budget=
             reach = isa.storeBytes(instruction) or POINTEE_SPAN
             updates |= {key: UNKNOWN for key in values if (slotOffset := slotOffsetOf(key)) is not None
                         and slotOffset != overlapped and slotOffset < overlapped + reach
-                        and overlapped < slotOffset + SLOT_BYTES}
-        if storedTo is not None and (storedSlot := isa.frameStore(instruction, valueOf)) is not None:
+                        and overlapped < slotOffset + SLOT_BYTES and key not in transfers}
+        if storedTo is not None and (storedSlot := isa.frameStore(instruction, valueOf)) is not None and (
+                slotKey(storedSlot) not in transfers):
             # A store through a stack address is to that slot.
             updates[slotKey(storedSlot)] = UNKNOWN
         elif storedTo is not None and storedTo[1] != [isa.STACK_POINTER] and (escapes := [

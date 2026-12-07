@@ -895,6 +895,38 @@ class SpectreSelectTest(unittest.TestCase):
         self.assertTrue(proven("  20:\tmov    %r9d,0x48(%rsp)\n"))
         self.assertTrue(proven("  20:\tmovaps %xmm0,0x30(%rsp)\n"))
 
+    def test_an_aarch64_spill_is_kept_by_its_offset_and_lost_to_what_overlaps_it(self):
+        isa = check.AArch64
+        # The mask (x2) spilled to [sp, #64], reloaded into x11 after @p between, and accessed through the base (x3).
+        def proven(between, spill="  78:\tstr\tx2, [sp, #64]\n", reload="  90:\tldr\tx11, [sp, #64]\n"):
+            text = ("  68:\tsub\tx10, x4, x9\n  6c:\tasr\tx10, x10, #63\n  70:\tmvn\tx10, x10\n"
+                    "  74:\tand\tx2, x10, x9\n" + spill + between + reload + "  94:\tldr\tw8, [x3, x11]\n"
+                    "  98:\tret\n")
+            return feeds(text, isa)
+        self.assertTrue(proven(""))
+        self.assertTrue(proven("", reload="  90:\tldur\tx11, [sp, #64]\n"))
+        # A pair's store keeps each register in its own slot, and a pair's load reads each from its own.
+        self.assertTrue(proven("", spill="  78:\tstp\tx9, x2, [sp, #56]\n"))
+        self.assertFalse(proven("", spill="  78:\tstp\tx2, x9, [sp, #56]\n"))
+        self.assertTrue(proven("", reload="  90:\tldp\tx12, x11, [sp, #56]\n"))
+        self.assertFalse(proven("", reload="  90:\tldp\tx11, x12, [sp, #56]\n"))
+        # A store that overlaps the slot's bytes writes over it, by its width; one past them does not.
+        self.assertFalse(proven("  80:\tstr\tw9, [sp, #68]\n"))
+        self.assertFalse(proven("  80:\tstp\tx9, x9, [sp, #56]\n"))
+        self.assertFalse(proven("  80:\tstr\tq0, [sp, #56]\n"))
+        self.assertFalse(proven("  80:\tstrb\tw9, [sp, #71]\n"))
+        self.assertTrue(proven("  80:\tstr\tx9, [sp, #72]\n"))
+        self.assertTrue(proven("  80:\tstr\tw9, [sp, #60]\n"))
+        # Through a register that holds a stack address, a store is to the slot it names.
+        self.assertFalse(proven("  7c:\tadd\tx5, sp, #32\n  80:\tstr\tx9, [x5, #32]\n"))
+        self.assertTrue(proven("  7c:\tadd\tx5, sp, #32\n  80:\tstr\tx9, [x5, #40]\n"))
+        # Through the frame pointer, which holds the stack pointer plus 16, the same slot.
+        self.assertTrue(proven("", spill="  78:\tadd\tx29, sp, #16\n  7a:\tstur\tx2, [x29, #48]\n"))
+        self.assertFalse(proven("", spill="  78:\tadd\tx29, sp, #16\n  7a:\tstur\tx2, [x29, #40]\n"))
+        # Once the stack pointer moves, no offset names the slot it did.
+        self.assertFalse(proven("  80:\tsub\tsp, sp, #16\n  84:\tadd\tsp, sp, #16\n"))
+        self.assertFalse(proven("  80:\tstp\tx29, x30, [sp, #-16]!\n  84:\tldp\tx29, x30, [sp], #16\n"))
+
     def test_a_calls_result_in_memory_is_known_by_its_row(self):
         # runtime::atomicMemoryOf() returns the memory's base and size in memory (rdi): the access through that base,
         # masked by that size, proves the row; the guest's own offset does not.
@@ -914,6 +946,30 @@ class SpectreSelectTest(unittest.TestCase):
                          ["f: mov (%rbx,%r10,1), %eax"])
         # Another call's result is nothing known: no size to mask by.
         self.assertFalse(verdict("_ZN7isoline7runtime5otherEv").fed)
+
+    def test_an_aarch64_calls_result_in_memory_is_known_through_the_frame_pointer(self):
+        # The AArch64 twin: the result's address (x8) is the frame pointer (x29, sp + 0x40) less 0x18, and its
+        # fields are reloaded through x29 and through sp, which name the same slots.
+        isa = check.AArch64
+        def verdict(callee, base="  8:\tldur\tx9, [x29, #-0x18]\n", size="  9:\tldr\tx12, [sp, #0x30]\n",
+                    between=""):
+            text = ("  0:\tadd\tx29, sp, #0x40\n  1:\tmov\tx19, x1\n  2:\tsub\tx8, x29, #0x18\n"
+                    f"  3:\tbl\t0x3 <x>\n\t\t0000000000000003:  R_AARCH64_CALL26\t{callee}\n" + between
+                    + "  7:\tldr\tx10, [x19]\n" + base + size + "  a:\tsub\tx12, x12, x10\n"
+                    "  b:\tbic\tx11, x10, x12, asr #63\n  e:\tldr\tw0, [x9, x11]\n  10:\tret\n")
+            entry = {register: value for register, value in check.handlerEntry(isa).items()
+                     if value not in (check.BASE, check.SIZE)}
+            code = check.parseInstructions(text, isa)
+            return check.traceAccesses(code, min(code), proving(), isa, entry, loadsBase=check.IDENTIFIED)
+        atomicMemoryOf = "_ZN7isoline7runtime14atomicMemoryOfERNS0_5StoreEj"
+        self.assertTrue(verdict(atomicMemoryOf).proves())
+        self.assertTrue(verdict(atomicMemoryOf, base="  8:\tldp\tx9, x12, [sp, #0x28]\n", size="").proves())
+        # The size's slot is the base's 8 bytes on: a load of the base's twice is no mask of it.
+        self.assertFalse(verdict(atomicMemoryOf, size="  9:\tldr\tx12, [sp, #0x28]\n").proves())
+        # Another call's result is nothing known, and a store over the field loses it.
+        self.assertFalse(verdict("_ZN7isoline7runtime5otherEv").fed)
+        self.assertFalse(verdict(atomicMemoryOf, between="  4:\tstr\tw19, [x29, #-0x14]\n").proves())
+        self.assertTrue(verdict(atomicMemoryOf, between="  4:\tstr\tw19, [x29, #-0x8]\n").proves())
 
     def test_an_unshared_memorys_span_is_identified_through_its_storage(self):
         # MemoryInstance::_memory (0x28), its vtable, and ILinearMemory::bytes() through the vtable's third slot: the
