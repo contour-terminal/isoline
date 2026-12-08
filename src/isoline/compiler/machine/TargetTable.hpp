@@ -52,9 +52,21 @@ struct TargetRow
     FrameRule frameRule {}; ///< Its backend's bound on a native frame (ITarget::frameRule()).
     /// The registers its generated code pins, which the fault handler reads from a native context.
     RegisterRoles registerRoles {};
+    /// The allocatable general registers a loop keeps free of hoisted constants: what selection's
+    /// temporaries (addresses, bounds checks, an atomic's expansion) take beyond the values the optimizer
+    /// sees (loopRegisterBudgetOf()).
+    uint8_t loopRegisterMargin = 0;
     /// The backend's target for @p description, whose architecture is the row's.
     TargetOutcome (*create)(TargetDescription const& description) = nullptr;
 };
+
+/// The general-register values a loop may keep live at once once its constants are hoisted
+/// (optimization::PassContext::loopRegisterBudget): @p target's allocatable general registers less
+/// @p row's loopRegisterMargin.
+/// @param target The target.
+/// @param row Its architecture's row.
+/// @return The budget; 0 (hoist nothing) when the margin takes every register.
+[[nodiscard]] uint32_t loopRegisterBudgetOf(ITarget const& target, TargetRow const& row) noexcept;
 
 /// Every compiled backend, in Architecture order: x86-64's (P5) and arm64's (P6), both offered.
 /// @return The rows.

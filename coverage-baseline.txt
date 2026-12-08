@@ -1281,7 +1281,8 @@ src/isoline/compiler/CompileError.cpp                     100.00 92.85
 src/isoline/compiler/CompileError.hpp                     100.00 -
 src/isoline/compiler/CompileLimits.hpp                    100.00 -
 src/isoline/compiler/CompiledCode.hpp                     100.00 -
-src/isoline/compiler/Compiler.cpp                         99.38 87.03
+# Compiler.cpp's branches lowered from 87.03 (P21b, hoisting within a register budget): the budget's side for a target without a TargetRow row, which no compiling target lacks.
+src/isoline/compiler/Compiler.cpp                         99.38 86.36
 src/isoline/compiler/Compiler.hpp                         100.00 -
 src/isoline/compiler/CompilerFeatureTable.hpp             100.00 100.00
 src/isoline/compiler/ContextLayout.hpp                    100.00 91.66
@@ -1357,12 +1358,14 @@ src/isoline/compiler/machine/ShadowStack.hpp              100.00 100.00
 src/isoline/compiler/machine/ShadowStackSamples.cpp       98.24 88.46
 src/isoline/compiler/machine/Target.hpp                   100.00 100.00
 src/isoline/compiler/machine/TargetDescription.hpp        100.00 100.00
-src/isoline/compiler/machine/TargetTable.cpp              100.00 93.33
+# TargetTable.cpp's branches lowered from 93.33 (P21b): loopRegisterBudgetOf()'s side for a target with no more allocatable registers than its margin, which neither target has.
+src/isoline/compiler/machine/TargetTable.cpp              100.00 88.23
 src/isoline/compiler/optimization/BoundsChecks.cpp        100.00 100.00
 src/isoline/compiler/optimization/ConstantFolding.cpp     97.16 91.30
 src/isoline/compiler/optimization/ControlFlow.cpp         100.00 91.81
 src/isoline/compiler/optimization/DeadCode.cpp            99.11 98.07
 src/isoline/compiler/optimization/FoldingTable.hpp        91.66 87.93
+src/isoline/compiler/optimization/LoopConstants.cpp       100.00 97.43
 src/isoline/compiler/optimization/PassTable.cpp           100.00 100.00
 src/isoline/compiler/optimization/PassTable.hpp           100.00 -
 src/isoline/compiler/optimization/Rewrite.cpp             100.00 90.67
