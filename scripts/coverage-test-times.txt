@@ -223,7 +223,6 @@
 1.02 isoline_component_text_fuzzer.replay
 # Estimated, not measured: the threads entries (P21), x86-64 ASan's local times on 2026-12-06 scaled by
 # this table's median ratio to asan-test-times.txt (0.30).
-7.01 isoline_threads_lanes_test
 5.11 isoline_spectest_test.threading
 2.37 isoline_threads_test.litmus
 2.00 isoline_test.InterpreterThreads
@@ -242,3 +241,14 @@
 12.86 isoline_benchmark_checksum_test.1
 9.55 isoline_benchmark_checksum_test.3
 5.10 isoline_benchmark_test
+# Estimated, not measured (P21b Task 20, 2026-12-08): the threads lanes entries split apart once the compiled
+# participants joined, from their local x86-64 asan measurements (scripts/asan-test-times.txt) times 0.303,
+# the ratio of this table's whole-binary isoline_threads_lanes_test (7.01 s) to asan's (23.17 s) before the
+# split.
+# To be replaced by the first CI measurement.
+40.29 isoline_threads_lanes_test
+37.17 isoline_threads_lanes_test.raceFreeModeIsScheduleIndependent
+18.81 isoline_threads_lanes_test.t1.0
+18.56 isoline_threads_lanes_test.t1.3
+18.56 isoline_threads_lanes_test.t1.2
+18.04 isoline_threads_lanes_test.t1.1

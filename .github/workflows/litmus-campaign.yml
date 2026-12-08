@@ -1,0 +1,89 @@
+name: Litmus campaign
+
+# The T3 litmus budget of the P21b campaign (docs/superpowers plan P21 D16): every litmus row
+# (tests/threads/LitmusHardware_test.cpp) at ISOLINE_LITMUS_ITERATIONS iterations on native arm64, with LSE
+# and with LL/SC, where qemu cannot show what the hardware reorders. CI's own run of the same rows takes
+# 10^6 iterations; a campaign takes 10^8. x86-64's share runs on the reference machine.
+# One job per row, so that each stays well under the 6-hour job limit; GitHub's free arm64 runners, no paid ones.
+# A branch whose workflow is not on master yet (where workflow_dispatch needs it) runs it by pushing a tag
+# litmus/<anything> at its commit, at the default budget.
+on:
+  push:
+    tags: ["litmus/*"]
+  workflow_dispatch:
+    inputs:
+      iterations:
+        description: "Iterations per row and CPU feature set"
+        required: false
+        default: "100000000"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  LLVM_VERSION: "22"
+
+jobs:
+  # One build for every row: each row job downloads it rather than building it again.
+  build:
+    name: Build (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
+        uses: ./.github/actions/install-llvm
+        # Three bounded attempts of a normally 30- to 53-second install (the action's).
+        timeout-minutes: 8
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: ninja-build
+      - name: Configure
+        run: >
+          cmake --preset clang-release
+          -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
+          -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
+          -DISOLINE_CLANG_TIDY=OFF
+          -DISOLINE_FETCH_DEPS=ON
+      - name: Build
+        run: cmake --build --preset clang-release --target isoline_threads_test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: isoline-threads-test-arm64
+          path: out/clang-release/tests/threads/isoline_threads_test
+          retention-days: 1
+
+  litmus:
+    name: Litmus ${{ matrix.row }} (arm64)
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        row:
+          - storeBufferingForbidsBothZero
+          - messagePassingForbidsStaleData
+          - loadBufferingForbidsCycle
+          - iriwForbidsDisagreement
+          - twoPlusTwoWForbidsCycle
+          - harnessSeesRelaxedStoreBuffering
+          - harnessSeesRelaxedMessagePassing
+          - harnessSeesRelaxedTwoPlusTwoW
+    steps:
+      # The test reads tests/threads/LitmusHarness.wat from the source tree, at the path the build compiled in.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: isoline-threads-test-arm64
+          path: out/clang-release/tests/threads
+      - name: Run
+        env:
+          ISOLINE_LITMUS_ITERATIONS: ${{ inputs.iterations || '100000000' }}
+        run: |
+          chmod +x out/clang-release/tests/threads/isoline_threads_test
+          out/clang-release/tests/threads/isoline_threads_test "Litmus.${{ matrix.row }}"
