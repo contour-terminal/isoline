@@ -538,6 +538,56 @@ TEST_CASE("Translation.threadsRefusedWithoutTheFeature")
     CHECK(error.feature == Feature::Threads);
 }
 
+TEST_CASE("Passes.spinLoopLoadsTheSharedBoundOnlyAtItsExit")
+{
+    // An atomic marks memory 0's bound stale rather than loading it (D4): a spin loop of atomics on a
+    // constant address loads no bound, and the plain access after it loads one, after the loop, where it is
+    // used. Loaded in the loop's own block, it would be loaded on every turn.
+    auto const translated = translateOf(moduleOf({ memoryType(Sharing::Shared) },
+                                                 code({ { 0x03, 0x40 },
+                                                        i32Const(0),
+                                                        atomic(Opcode::I32AtomicLoad),
+                                                        { 0x45, 0x0D, 0x00, 0x0B },
+                                                        localGet(0),
+                                                        plainLoad() })),
+                                        threads());
+    auto& memory = translated->memory;
+    auto const minimums = isoline::compiler::optimization::memoryMinimumBytesOf(*translated->module, memory);
+    auto const config = isoline::compiler::CompileConfig { isoline::compiler::machine::TargetDescription {},
+                                                           isoline::runtime::ExecutionMode::Production };
+    auto const cancellation = isoline::compiler::CompileCancellation {};
+    auto const interruption = isoline::compiler::CancellationInterruption { cancellation };
+    auto context = isoline::compiler::optimization::PassContext {
+        .module = *translated->module,
+        .config = config,
+        .interruption = interruption,
+        .memory = memory,
+        .verification = isoline::compiler::optimization::Verification::AfterEachPass,
+        .codeIndex = 0,
+        .memoryMinimumBytes = minimums
+    };
+    auto& function = *translated->function;
+    REQUIRE(isoline::compiler::optimization::runPasses(function, context).has_value());
+    /// The block that lists instruction @p index.
+    auto const blockOf = [&](uint32_t index) {
+        for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+            if (std::ranges::contains(
+                    function.block(isoline::compiler::intermediate::BlockId { block }).instructions, index))
+                return block;
+        FAIL("no block lists the instruction");
+        return uint32_t { 0 };
+    };
+    auto loads = std::vector<uint32_t> {};
+    for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        if (loadsMemory0Bound(function, index))
+            loads.push_back(index);
+    REQUIRE(loads.size() == 1);
+    auto const atomicLoad = instructionsOf(function, Operation::AtomicLoad).at(0);
+    CHECK(blockOf(loads[0]) != blockOf(atomicLoad));
+    auto const check = instructionsOf(function, Operation::CheckMemory).at(0);
+    CHECK(definitionOf(function, boundOf(function, check)) == loads[0]);
+}
+
 TEST_CASE("Passes.atomicNeverMovedAcrossMemoryEffects")
 {
     // The passes keep every Atomic instruction: an unused atomic load is not dead code, and two plain loads

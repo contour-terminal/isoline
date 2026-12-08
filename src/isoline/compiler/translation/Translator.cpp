@@ -9,11 +9,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <map>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
 #include <span>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -111,6 +113,10 @@ namespace
     /// emits, and each WebAssembly instruction it reads, its br_table labels each one more. It polls at the
     /// first WebAssembly instruction boundary at or past each multiple, the first before any.
     constexpr auto CancellationInterval = uint64_t { 65'536 };
+
+    /// Memory 0's bound in the context values once an operation of the Atomic set made it stale: no value's
+    /// id, loaded at its next use (Translation::memory0Bound()).
+    constexpr auto StaleBound = ValueId { std::numeric_limits<uint32_t>::max() };
 
     /// The pool entries one WebAssembly instruction may append beyond the demand it reserves: its fixed
     /// part, of which the longest (a trapping truncation's checks) takes some 40.
@@ -320,6 +326,8 @@ namespace
         [[nodiscard]] bool isShared(uint32_t memory) const noexcept;
         void reloadSharedBounds();
         void reloadSharedBoundsBesides(std::optional<uint32_t> fresh);
+        [[nodiscard]] ValueId memory0Bound();
+        void settleContext();
         void atomicPoll();
         void atomicAccess(binary::Instruction const& instruction, binary::AtomicAccessRow const& row);
         void plainAtomicAccess(binary::AtomicAccessRow const& row,
@@ -445,6 +453,7 @@ namespace
         /// The memories but memory 0 whose base and bound the current block has, by memory index: cleared at
         /// every block's start and after every call or stub, so that each value dominates its uses.
         std::pmr::map<uint32_t, MemoryValues> _memoryValues;
+        /// The context values; memory 0's bound may be StaleBound, loaded at its next use (memory0Bound()).
         std::array<ValueId, MemoryContextValues> _context {};
         uint32_t _contextCount;
         std::optional<ValueId> _storedCountdown; ///< The countdown the execution state holds, if known.
@@ -1096,21 +1105,45 @@ namespace
     void Translation::reloadSharedBoundsBesides(std::optional<uint32_t> fresh)
     {
         // The Atomic set's effect (D4): another agent's grow of a shared memory may be visible from here on,
-        // so each shared memory's bound is read again; its base never moves. Memory 0's is a context value,
-        // loaded now; another memory's is loaded again at its next use in the block. The memory @p fresh
-        // names, whose length the instruction itself just read, keeps that.
+        // so each shared memory's bound is read again before the next access that checks against it; its
+        // base never moves. Memory 0's is a context value, marked stale here and loaded at its next use
+        // (memory0Bound()); another memory's is loaded again at its next use in the block. The memory @p
+        // fresh names, whose length the instruction itself just read, keeps that.
         if (_contextCount > 1 && isShared(0) && fresh != 0U)
-        {
-            auto const& row = intermediate::ContextValueTable[std::to_underlying(ContextValue::Memory0Bound)];
-            _context[std::to_underlying(ContextValue::Memory0Bound)] =
-                emitValue(Operation::LoadContext,
-                          row.type,
-                          {},
-                          std::array { immediateOf(row.value), immediateOf(row.type) });
-        }
+            _context[std::to_underlying(ContextValue::Memory0Bound)] = StaleBound;
         std::erase_if(_memoryValues, [this, fresh](auto const& entry) {
             return entry.first != fresh && isShared(entry.first);
         });
+    }
+
+    ValueId Translation::memory0Bound()
+    {
+        // Loaded where it is next needed, not after every atomic, so that a spin loop of atomics loads
+        // nothing (D4). That is as fresh as an eager load: a grow by another agent becomes visible to this
+        // one only through a synchronizing operation (an atomic, memory.size, a call or, under an observer,
+        // a schedule point), each of which marks the bound stale, and no such operation lies between the
+        // load and the access that uses it. So the access checks against a bound read after the last
+        // synchronizing operation on its path, as with the eager load, and a grow that only a later one
+        // would show stays invisible to it either way.
+        auto& bound = _context[std::to_underlying(ContextValue::Memory0Bound)];
+        if (bound == StaleBound)
+        {
+            auto const& row = intermediate::ContextValueTable[std::to_underlying(ContextValue::Memory0Bound)];
+            bound = emitValue(Operation::LoadContext,
+                              row.type,
+                              {},
+                              std::array { immediateOf(row.value), immediateOf(row.type) });
+        }
+        return bound;
+    }
+
+    void Translation::settleContext()
+    {
+        // An edge passes its context values as arguments, so a stale bound is loaded on the edge: a block
+        // parameter holds a value. Where nothing after the edge uses it, the parameter and the load go with
+        // dead code (a spin loop's back edge, whose exit loads the bound again where it is used).
+        if (_contextCount > 1)
+            std::ignore = memory0Bound();
     }
 
     void Translation::atomicPoll()
@@ -1322,7 +1355,7 @@ namespace
         // Memory 0's are context values; another memory's are loaded once per block.
         if (memory == 0)
             return MemoryValues { .base = _context[std::to_underlying(ContextValue::Memory0Base)],
-                                  .bound = _context[std::to_underlying(ContextValue::Memory0Bound)] };
+                                  .bound = memory0Bound() };
         if (auto const found = _memoryValues.find(memory); found != _memoryValues.end())
             return found->second;
         auto const immediates = std::array { uint64_t { memory } };
@@ -1877,6 +1910,7 @@ namespace
         auto const scanned = _modified.size() - frame.modifiedBegin;
         if (auto charged = charge(frame.resultCount + scanned); !charged)
             return charged;
+        settleContext();
         _arguments.clear();
         auto const results = top(frame.resultCount);
         _arguments.insert(_arguments.end(), results.begin(), results.end());
@@ -1981,6 +2015,7 @@ namespace
 
     std::span<ValueId const> Translation::loopArguments(Frame const& frame)
     {
+        settleContext();
         _arguments.clear();
         auto const stacked = top(frame.paramCount);
         _arguments.insert(_arguments.end(), stacked.begin(), stacked.end());

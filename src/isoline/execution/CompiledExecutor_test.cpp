@@ -818,6 +818,42 @@ TEST_CASE("Contract.sharedSlotIsTheMemorysView", "[threading]")
           == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(42) } });
 }
 
+TEST_CASE("Contract.growSeenAfterASpinLoop", "[threading]")
+{
+    // Memory 0's bound is loaded where a plain access needs it after an atomic, not after every atomic (D4):
+    // an agent spinning on a flag, its bound cached by a plain load before the loop, reads past the length it
+    // started with once another thread grew the memory, wrote there and then set the flag. The atomic that
+    // saw the flag synchronizes with that store, so the grow is visible to the access after the loop, which
+    // must check against a bound loaded after it. The agent's plain store at 4 tells this thread its bound is
+    // cached; only then does it grow, so the bound the agent started with is the old one.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Spin = std::string_view { R"((module (memory 1 4 shared)
+  (func (param i32) (result i32)
+    (drop (i32.load (i32.const 8)))
+    (i32.store (i32.const 4) (i32.const 1))
+    (loop $spin (br_if $spin (i32.eqz (i32.atomic.load (i32.const 0)))))
+    (i32.load (local.get 0))))
+)" };
+    auto created = CompiledInstance::create(moduleOf(Spin), hostConfig(Production, {}));
+    REQUIRE(created.has_value());
+    auto& instance = *created;
+    auto& store = instance->store();
+    auto const address = store.moduleInstance(instance->context().moduleInstance).memories[0];
+    auto const& shared = store.memory(address).shared();
+    REQUIRE(shared != nullptr);
+    auto const page = uint32_t { 65'536 };
+    auto result = std::expected<std::vector<Value>, Abrupt> {};
+    auto agent = std::thread { [&] { result = instance->call(0, std::vector { i32(page + 4) }); } };
+    while (isoline::runtime::AtomicCell::load<std::memory_order_seq_cst, uint32_t>(shared->base() + 4) == 0)
+        std::this_thread::yield();
+    REQUIRE(shared->grow(1).has_value());
+    isoline::runtime::AtomicCell::store<std::memory_order_seq_cst, uint32_t>(shared->base() + page + 4, 42);
+    isoline::runtime::AtomicCell::store<std::memory_order_seq_cst, uint32_t>(shared->base(), 1);
+    agent.join();
+    CHECK(result == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(42) } });
+}
+
 TEST_CASE("Contract.atomicsOfEveryMemoryShape")
 {
     // An atomic on a memory64 whose static offset puts its end past 2^64 - 1 traps whatever its index; an
