@@ -55,12 +55,20 @@ BUILDS = ("coverage", "asan", "asan-arm64", "tsan", "gcc-debug", "gcc-modules", 
 #    were 259 of the 347 minutes the ASan suite took serially on x86-64.
 #  - QUICK_MAX_SECONDS: any other entry the build's table measured above this; the 19 such ASan entries were
 #    54 more minutes.
-# What remains took 34 minutes under ASan, 19 under GCC debug, 25 under MSVC and 31 under Apple Clang.
+# What remains takes 46 minutes under ASan, 23 under GCC debug, 30 under MSVC and 32 under Apple Clang (the
+# tables of 2026-12-08).
 # Entries sharing a fixture stay together: a group with one left-out member is left out whole, since ctest
 # would run the member's fixture setups anyway.
 QUICK_SKIP_EXECUTABLES = re.compile(
     r"^isoline_(hostile|differential_test|fuzz_test|benchmark|component_benchmark|timing)|memory")
 QUICK_MAX_SECONDS = 90.0
+#  - QUICK_SKIP_ENTRIES: entries, by their whole name, that are differential runs inside an executable that is
+#    not: the threads lanes' T1 parts, 1'000 programs compared on every engine (60 s each under ASan).
+#  - QUICK_KEEP_ENTRIES: entries kept whatever their measured cost, which QUICK_MAX_SECONDS would otherwise leave
+#    out: the threads lanes' rest (the generator's shapes and the lanes' own cases) and
+#    raceFreeModeIsScheduleIndependent, which the quick lane ran whole before T1 was split off (P21b Task 20).
+QUICK_SKIP_ENTRIES = re.compile(r"^isoline_threads_lanes_test\.t1\.")
+QUICK_KEEP_ENTRIES = re.compile(r"^isoline_threads_lanes_test(\.raceFreeModeIsScheduleIndependent)?$")
 
 LANES = ("full", "quick")
 
@@ -145,9 +153,12 @@ def partition(names, times, shards, groups=()):
 
 
 def isQuickSkipped(name, times):
-    """Whether the quick lane leaves out the entry @p name: by its executable, or by its measured cost."""
+    """Whether the quick lane leaves out the entry @p name: by its executable or its own name, or by its measured
+    cost unless it is one the lane keeps whatever it costs."""
     executable = name.split(".", 1)[0]
-    return QUICK_SKIP_EXECUTABLES.search(executable) is not None or times.get(name, 0.0) > QUICK_MAX_SECONDS
+    if QUICK_SKIP_EXECUTABLES.search(executable) is not None or QUICK_SKIP_ENTRIES.search(name) is not None:
+        return True
+    return QUICK_KEEP_ENTRIES.search(name) is None and times.get(name, 0.0) > QUICK_MAX_SECONDS
 
 
 def quickSelection(names, times, groups=()):
