@@ -52,16 +52,20 @@ Usage: python3 -I scripts/benchmark.py build [--jobs N] [--pace-scheduler HOST:P
        python3 -I scripts/benchmark.py merge BASE.json RERUN.json... [--json out/benchmark.json]
        python3 -I scripts/benchmark.py report [--json out/benchmark.json] [--doc docs/performance.md]
        python3 -I scripts/benchmark.py gate [--json out/benchmark.json]
-       python3 -I scripts/benchmark.py threads [--rows a,b,...] [--runs 10] [--core N] [--tree out/clang-release] [--dry-run]
+       python3 -I scripts/benchmark.py threads [--rows a,b,...] [--columns a,b,...] [--runs 10] [--core N]
+                                               [--passes 2] [--tree out/clang-release] [--dry-run]
                                                [--json out/benchmark-threads.json]
 
 `threads` runs the threads kernels (THREADS_ROWS, benchmarks/sources/threads) through each column's runner, a
-subprocess speaking the threads protocol (tests/differential/WasmtimeThreadsRunner.hpp); a column without one is
-skipped with its reason (THREADS_COLUMNS).
+subprocess speaking the threads protocol (tests/differential/WasmtimeThreadsRunner.hpp); a column without one, or
+whose host is not this one, is skipped with its reason (THREADS_COLUMNS). Each column names the one its bar is
+taken over: the interpreter's WAMR (P21a), the compiled engine's Wasmtime with explicit bounds checks, and on
+arm64 the LL/SC column's Wasmtime without LSE (P21b, D13).
 """
 
 import argparse
 import concurrent.futures
+import copy
 import dataclasses
 import functools
 import hashlib
@@ -720,6 +724,12 @@ def cellSpread(entry, runner, baseline):
     return max(times[runner].get("aa_spread", 0.0), times[baseline].get("aa_spread", 0.0))
 
 
+def underLimit(ratio, spread, limit):
+    """P4's verdict, the owner's ruling for every bar: a @p ratio meets @p limit only where it stays strictly below
+    it with its A/A @p spread added, so noise never counts in the measured runner's favour."""
+    return ratio + spread < limit
+
+
 def cellsOver(kernels, ratios, runner, baseline, limit):
     """{guest: cell} of @p ratios (ratiosOver()), P4's cell: its ratio, its A/A spread (cellSpread()) and whether
     the two together are below @p limit. A time per iteration of zero or less is a measurement error, not a
@@ -731,7 +741,7 @@ def cellsOver(kernels, ratios, runner, baseline, limit):
         if ratio is None:
             cells[guest] = {"ratio": None, "spread": spread, "met": False, "invalid": True}
         else:
-            cells[guest] = {"ratio": ratio, "spread": spread, "met": ratio + spread < limit}
+            cells[guest] = {"ratio": ratio, "spread": spread, "met": underLimit(ratio, spread, limit)}
     return cells
 
 
@@ -1974,6 +1984,10 @@ THREADS_ROWS = (
     ThreadsRow("spinlock-handoff", 4, "wall-clock", "published-only", "a spinlock passed among four agents"),
     ThreadsRow("spsc-ring", 2, "wall-clock", "blocking", "a single-producer single-consumer ring"),
 )
+# Not a row: an agent that returns at once, whose count is a column's process start (the load, the compilation, the
+# instantiation). Each single-agent row's count less it is the kernel's, as P4's counts at N less at 0 are: Wasmtime
+# compiles with Cranelift in the process, which an Isoline load does not weigh alike.
+THREADS_START = ThreadsRow("start", 1, "instructions", "start", "an agent that returns at once")
 
 
 # WAMR shares a memory only between instances of one module spawned from one parent, and only when the module
@@ -2007,15 +2021,34 @@ class ThreadsColumn:
     skipped: str = ""
     built: str = ""
     rewrite: typing.Optional[typing.Callable[[str], str]] = None
+    arguments: tuple = ()  # what follows the protocol's arguments: a participant, Wasmtime's settings
+    bar: str = ""  # the column whose figures its ratios are taken over; none for a reference column
+    machines: tuple = ()  # the hosts (platform.machine()) it runs on; every one where empty
 
+
+ISOLINE_THREADS_RUNNER = "benchmarks/isoline-threads-runner"
+ISOLINE_THREADS_BUILT = "it is built with the tests"
+WASMTIME_THREADS_RUNNER = "wasmtime-threads-runner"
+WASMTIME_THREADS_BUILT = ("it is built only in Release trees without a sanitizer, where the Wasmtime C API is fetched "
+                          "(cmake/IsolineWasmtimeThreadsRunner.cmake)")
+ARM64_MACHINES = ("aarch64", "arm64")
 
 # The threads columns. A column without a runner is skipped with its reason, never silently. The Isoline column
-# is the fast interpreter under the build's best dispatch (isoline-threads-runner's default).
+# is the fast interpreter under the build's best dispatch (isoline-threads-runner's default); the compiled
+# columns are its participants of tests/threads/CompiledFeatureSets.hpp, `compiled.llsc` on arm64 alone, where
+# taking LSE away changes the code. Their bar is Wasmtime with explicit bounds checks, as theirs are, and the
+# LL/SC column's is Wasmtime with Cranelift's has_lse off, so that both use the same instruction class (D13).
 THREADS_COLUMNS = (
-    ThreadsColumn("isoline", "benchmarks/isoline-threads-runner", built="it is built with the tests"),
-    ThreadsColumn("wasmtime", "wasmtime-threads-runner",
-                  built="it is built only in Release trees without a sanitizer, where the Wasmtime C API is fetched "
-                        "(cmake/IsolineWasmtimeThreadsRunner.cmake)"),
+    ThreadsColumn("isoline", ISOLINE_THREADS_RUNNER, built=ISOLINE_THREADS_BUILT, bar="wamr"),
+    ThreadsColumn("isoline-compiled", ISOLINE_THREADS_RUNNER, built=ISOLINE_THREADS_BUILT,
+                  arguments=("compiled",), bar="wasmtime-explicit"),
+    ThreadsColumn("isoline-compiled-llsc", ISOLINE_THREADS_RUNNER, built=ISOLINE_THREADS_BUILT,
+                  arguments=("compiled.llsc",), bar="wasmtime-explicit-nolse", machines=ARM64_MACHINES),
+    ThreadsColumn("wasmtime", WASMTIME_THREADS_RUNNER, built=WASMTIME_THREADS_BUILT),
+    ThreadsColumn("wasmtime-explicit", WASMTIME_THREADS_RUNNER, built=WASMTIME_THREADS_BUILT,
+                  arguments=("signals-based-traps=n",)),
+    ThreadsColumn("wasmtime-explicit-nolse", WASMTIME_THREADS_RUNNER, built=WASMTIME_THREADS_BUILT,
+                  arguments=("signals-based-traps=n", "cranelift.has_lse=false"), machines=ARM64_MACHINES),
     ThreadsColumn("wamr", "benchmarks/wamr/wamr-threads/isoline-threads-wamr",
                   built="it is built with ISOLINE_BENCHMARKS=ON (benchmarks/wamr, the wamr-threads variant)",
                   rewrite=wamrThreadsText),
@@ -2036,29 +2069,36 @@ def threadsColumnNamed(name):
     return column
 
 
-def threadsStanding(row):
-    """The row's standing: its own, except that a multi-agent row is published only while the WAMR column, its
-    bar's denominator, has no runner (D13)."""
-    if row.agents > 1 and not threadsColumnNamed("wamr").binary:
+def threadsStanding(row, column):
+    """The row's standing in @p column: a reference column's figures are published; a measured column's row
+    stands as the row does, except that a multi-agent row is published only while the column its bar is taken
+    over has no runner (D13: the interpreter's WAMR)."""
+    if not column.bar:
+        return "reference"
+    if row.agents > 1 and not threadsColumnNamed(column.bar).binary:
         return "published-only"
     return row.standing
 
 
-def threadsRunnerOf(column, tree):
-    """The column's runner in @p tree, or why it has none: (path, None) or (None, reason)."""
+def threadsRunnerOf(column, tree, machine=None):
+    """The column's runner in @p tree on a host of @p machine (this one's by default), or why it has none:
+    (path, None) or (None, reason)."""
     if not column.binary:
         return None, column.skipped
+    machine = machine or platform.machine()
+    if column.machines and machine not in column.machines:
+        return None, f"it runs on {', '.join(column.machines)} only, not on {machine}"
     path = pathlib.Path(tree) / column.binary
     if not path.exists():
         return None, f"{path} is not built: {column.built}"
     return path, None
 
 
-def threadsCommand(runner, row, module, seed, out=None, core=None):
-    """The protocol's command line for one run of @p row's @p module; under callgrind (writing @p out) for a row
-    counted by instructions, pinned to @p core where one is given (a wall-clock row's agents need cores of
-    their own, so it is never pinned to one)."""
-    command = [str(runner), str(module), str(row.agents), str(seed), str(THREADS_DEADLINE_MS)]
+def threadsCommand(runner, row, module, seed, out=None, core=None, arguments=()):
+    """The protocol's command line for one run of @p row's @p module, the column's @p arguments after it; under
+    callgrind (writing @p out) for a row counted by instructions, pinned to @p core where one is given (a
+    wall-clock row's agents need cores of their own, so it is never pinned to one)."""
+    command = [str(runner), str(module), str(row.agents), str(seed), str(THREADS_DEADLINE_MS), *arguments]
     if row.metric == "instructions":
         counter = INSTRUCTION_COUNTERS["callgrind"]
         command = [part.format(out=out) for part in counter.command] + command
@@ -2076,16 +2116,20 @@ def threadsTime(output):
     raise Refused("the threads runner printed no time line")
 
 
-def threadsPlan(rows, columns, tree, core=None):
-    """Every (row, column) of a run: its standing and metric, and the command, or why the column is skipped."""
+def threadsPlan(rows, columns, tree, core=None, machine=None):
+    """Every (row, column) of a run: its standing, metric and bar, and the command, or why the column is
+    skipped."""
     plan = []
     for row in rows:
         for column in columns:
-            runner, reason = threadsRunnerOf(column, tree)
+            runner, reason = threadsRunnerOf(column, tree, machine)
             module = threadsGuestDirectory(tree, column) / f"{row.name}.wasm"
+            command = None
+            if runner is not None:
+                command = threadsCommand(runner, row, module, 0, "{out}", core, column.arguments)
             plan.append({"row": row.name, "column": column.name, "agents": row.agents, "metric": row.metric,
-                         "standing": threadsStanding(row), "skipped": reason,
-                         "command": None if runner is None else threadsCommand(runner, row, module, 0, "{out}", core)})
+                         "standing": threadsStanding(row, column), "bar": column.bar or None, "skipped": reason,
+                         "command": command})
     return plan
 
 
@@ -2125,15 +2169,58 @@ def measureThreads(plan, runs, execute, readFile):
     return plan
 
 
+def threadsSelection(table, names, what):
+    """The entries of @p table named in the comma-separated @p names, every one where it is empty."""
+    if not names:
+        return table
+    wanted = names.split(",")
+    unknown = sorted(set(wanted) - {entry.name for entry in table})
+    if unknown:
+        raise Refused(f"no threads {what} is named {', '.join(unknown)}")
+    return tuple(entry for entry in table if entry.name in wanted)
+
+
+def threadsTable(passes):
+    """The table of @p passes, plans measured alike (measureThreads()): each measured cell's value in every pass,
+    a single-agent row's count less its column's start (THREADS_START); their median; and their A/A spread, the
+    gap of the fastest and slowest pass over their median. A cell with a bar has its ratio over the bar column's
+    median, the larger of the two columns' spreads, and its verdict: met where the ratio plus that spread stays below
+    1.00 (underLimit(), P4's rule, which D13 names), whatever the row's standing, which says whether the verdict
+    blocks."""
+    cells = {}
+    for plan in passes:
+        starts = {cell["column"]: cell.get("value") for cell in plan if cell["row"] == THREADS_START.name}
+        for cell in plan:
+            if cell["row"] == THREADS_START.name or "value" not in cell:
+                continue
+            value = cell["value"]
+            if cell["metric"] == "instructions":
+                if starts.get(cell["column"]) is None:
+                    raise Refused(f"{cell['column']} has no start to take from its instruction counts")
+                value -= starts[cell["column"]]
+            fields = ("row", "column", "agents", "metric", "standing", "bar")
+            entry = cells.setdefault((cell["row"], cell["column"]),
+                                     {key: cell[key] for key in fields} | {"passes": []})
+            entry["passes"].append(value)
+    for entry in cells.values():
+        entry["value"] = statistics.median(entry["passes"])
+        entry["spread"] = (max(entry["passes"]) - min(entry["passes"])) / entry["value"] if entry["value"] else 0.0
+    for entry in cells.values():
+        denominator = cells.get((entry["row"], entry["bar"]))
+        if not entry["bar"] or not denominator or not denominator["value"]:
+            continue
+        entry["ratio"] = entry["value"] / denominator["value"]
+        entry["barSpread"] = max(entry["spread"], denominator["spread"])
+        entry["met"] = underLimit(entry["ratio"], entry["barSpread"], 1.0)
+    return list(cells.values())
+
+
 def commandThreads(arguments):
-    rows = THREADS_ROWS
-    if arguments.rows:
-        wanted = arguments.rows.split(",")
-        unknown = sorted(set(wanted) - {row.name for row in THREADS_ROWS})
-        if unknown:
-            raise Refused(f"no threads row is named {', '.join(unknown)}")
-        rows = tuple(row for row in THREADS_ROWS if row.name in wanted)
-    plan = threadsPlan(rows, THREADS_COLUMNS, arguments.tree, arguments.core)
+    rows = threadsSelection(THREADS_ROWS, arguments.rows, "row")
+    if any(row.metric == "instructions" for row in rows):
+        rows = (THREADS_START, *rows)
+    columns = threadsSelection(THREADS_COLUMNS, arguments.columns, "column")
+    plan = threadsPlan(rows, columns, arguments.tree, arguments.core)
     if arguments.dry_run:
         for cell in plan:
             what = cell["skipped"] and f"skipped: {cell['skipped']}" or shlex.join(cell["command"])
@@ -2143,10 +2230,18 @@ def commandThreads(arguments):
     def execute(command):
         return subprocess.run(command, check=True, capture_output=True, text=True).stdout
 
-    compileThreadsGuests(rows, THREADS_COLUMNS, arguments.tree, execute)
-    measured = measureThreads(plan, arguments.runs, execute, lambda path: pathlib.Path(path).read_text())
+    compileThreadsGuests(rows, columns, arguments.tree, execute)
+    passes = [measureThreads(copy.deepcopy(plan), arguments.runs, execute, lambda path: pathlib.Path(path).read_text())
+              for _ in range(arguments.passes)]
+    table = threadsTable(passes)
     pathlib.Path(arguments.json).parent.mkdir(parents=True, exist_ok=True)
-    pathlib.Path(arguments.json).write_text(json.dumps({"threads": measured}, indent=2) + "\n")
+    pathlib.Path(arguments.json).write_text(json.dumps({"threads": table, "passes": passes}, indent=2) + "\n")
+    for entry in table:
+        verdict = ""
+        if "ratio" in entry:
+            verdict = f" | {entry['ratio']:.3f} over {entry['bar']} (spread {entry['barSpread']:.1%}): " \
+                      f"{'met' if entry['met'] else 'MISSED'}"
+        print(f"{entry['row']} | {entry['column']} | {entry['standing']} | {entry['value']:.6g}{verdict}")
     return 0
 
 
@@ -2224,7 +2319,9 @@ def main(argv=None):
 
     threads = commands.add_parser("threads", help="the threads kernels (D14) through their protocol runners")
     threads.add_argument("--rows", default="", help="the rows by name (default: every one)")
+    threads.add_argument("--columns", default="", help="the columns by name (default: every one)")
     threads.add_argument("--runs", type=int, default=10, help="runs per wall-clock cell, whose median is taken")
+    threads.add_argument("--passes", type=int, default=2, help="passes of the whole plan, whose spread is the A/A")
     threads.add_argument("--tree", default=str(THREADS_DEFAULT_TREE), help="the Release tree with the runners")
     threads.add_argument("--core", type=int, default=None, help="the core callgrind's runs are pinned to")
     threads.add_argument("--dry-run", action="store_true", help="print every cell's command or skip, run nothing")
