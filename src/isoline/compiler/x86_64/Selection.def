@@ -10,7 +10,7 @@
 // - RootOperation: the intermediate::Operation it selects.
 // - Pattern: what it asks of the operands (Pattern): Any, RhsConst32, RhsNonZeroConst, StoredConst,
 //   RhsSingleUseLoad, AddressAddConst, ScaledIndexAdd, CompareIntoBranch, CompareIntoSelect, NarrowMemoryCopy,
-//   NarrowSharedMemoryCopy, UnusedResultConst, UnusedResult.
+//   NarrowSharedMemoryCopy, UnusedResultConst, UnusedResult, StoredReadModifyWriteConst, StoredReadModifyWrite.
 // - Requires: the CPU feature the row needs (Sse41, Popcnt, Lzcnt, Bmi1, Bmi2), or Baseline. Every operation's last
 //   row is its baseline: Baseline and Any, which every gated or folding row falls back to.
 // - Cost: about how many instructions it emits, for the statistics.
@@ -258,6 +258,8 @@ ISOLINE_SELECTION(ClampAddress,      ClampAddress,      Any,               Basel
 ISOLINE_SELECTION(UnguardedAddress,  UnguardedAddress,  Any,               Baseline, 2,  special(UnguardedAddress))
 ISOLINE_SELECTION(CheckMemoryContained, CheckMemoryContained, Any,         Baseline, 4,  special(CheckMemory))
 ISOLINE_SELECTION(Load,              Load,              Any,               Baseline, 2,  special(Load))
+ISOLINE_SELECTION(StoreReadModifyWriteImmediate, Store, StoredReadModifyWriteConst, Baseline, 1, special(StoredReadModifyWriteImmediate))
+ISOLINE_SELECTION(StoreReadModifyWrite, Store,          StoredReadModifyWrite, Baseline, 1,  special(StoredReadModifyWrite))
 ISOLINE_SELECTION(StoreImmediate,    Store,             StoredConst,       Baseline, 1,  special(StoreImmediate))
 ISOLINE_SELECTION(Store,             Store,             Any,               Baseline, 2,  special(Store))
 ISOLINE_SELECTION(MemoryBase,        MemoryBase,        Any,               Baseline, 2,  special(MemoryBase))

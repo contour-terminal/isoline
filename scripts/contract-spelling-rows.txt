@@ -322,8 +322,8 @@ compiler/x86_64/Lowering.cpp | signatureOf | 1 | allocates (std::bad_alloc reach
 compiler/x86_64/Lowering.cpp | repMovsb | 1 | calls a function that may throw
 compiler/x86_64/Lowering.cpp | FunctionEmitter::expand | 2 | a throwing interface
 compiler/x86_64/LoweringAtomics.cpp | checkAlignment | 1 | calls a function that may throw
-compiler/x86_64/LoweringAtomics.cpp | atomicUnusedReadModifyWrite | 1 | calls a function that may throw
-compiler/x86_64/LoweringAtomics.cpp | atomicUnusedReadModifyWriteImmediate | 1 | calls a function that may throw
+compiler/x86_64/LoweringAtomics.cpp | readModifyWriteInMemory | 1 | calls a function that may throw
+compiler/x86_64/LoweringAtomics.cpp | readModifyWriteInMemoryImmediate | 1 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::readSignature | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::decide | 1 | a throwing interface
 compiler/x86_64/Selector.cpp | FunctionSelection::bind | 1 | a throwing interface
@@ -331,7 +331,7 @@ compiler/x86_64/Selector.cpp | FunctionSelection::emitEntry | 1 | allocates (std
 compiler/x86_64/Selector.cpp | FunctionSelection::foldedLoadAt | 1 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::compareFolded | 2 | a throwing interface
 compiler/x86_64/Selector.cpp | FunctionSelection::emitArithmetic | 3 | calls a function that may throw
-compiler/x86_64/Selector.cpp | FunctionSelection::emitMemory | 7 | calls a function that may throw
+compiler/x86_64/Selector.cpp | FunctionSelection::emitMemory | 9 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitState | 2 | calls a function that may throw
 compiler/x86_64/Selector.cpp | FunctionSelection::emitControl | 4 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Selector.cpp | FunctionSelection::emitSequence | 4 | calls a function that may throw
