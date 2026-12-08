@@ -503,4 +503,97 @@ inline void runConstantAddressCase(ConstantAddressCase const& row,
     CHECK(bitsOf(called->front()) == (isStore ? 7U : 0U));
 }
 
+/// One executed read-modify-write of a constant operand whose result nothing reads, compiled from
+/// WebAssembly with the passes: a lock form in memory of an imm8 where the constant fits one, of a register
+/// where it does not.
+struct ConstantOperandCase
+{
+    std::string instruction;   ///< The read-modify-write, as the text format names it.
+    std::string_view type;     ///< Its operand's type: i32 or i64.
+    AtomicOperation operation; ///< What it does.
+    uint64_t size;             ///< Its bytes.
+    int64_t operand;           ///< The constant.
+};
+
+/// The executed constant-operand cases: add, sub, and, or and xor at every width, each of a constant that
+/// fits an imm8 sign-extended to the width, of one at either end of that, and of one past it.
+inline std::vector<ConstantOperandCase> constantOperandCases()
+{
+    struct Form
+    {
+        std::string_view pattern; ///< {} for the operation's name.
+        std::string_view type;
+        uint64_t size;
+    };
+    auto const forms = std::to_array<Form>({
+        { "i32.atomic.rmw8.{}_u", "i32", 1 },
+        { "i32.atomic.rmw16.{}_u", "i32", 2 },
+        { "i32.atomic.rmw.{}", "i32", 4 },
+        { "i64.atomic.rmw32.{}_u", "i64", 4 },
+        { "i64.atomic.rmw.{}", "i64", 8 },
+    });
+    auto const operations = std::to_array<std::pair<AtomicOperation, std::string_view>>({
+        { AtomicOperation::Add, "add" },
+        { AtomicOperation::Sub, "sub" },
+        { AtomicOperation::And, "and" },
+        { AtomicOperation::Or, "or" },
+        { AtomicOperation::Xor, "xor" },
+    });
+    auto cases = std::vector<ConstantOperandCase> {};
+    for (auto const& form: forms)
+        for (auto const& [operation, name]: operations)
+            for (auto const operand: { int64_t { 1 },
+                                       int64_t { -1 },
+                                       int64_t { 127 },
+                                       int64_t { -128 },
+                                       int64_t { 128 },
+                                       int64_t { 300 } })
+                cases.push_back({ .instruction = std::vformat(form.pattern, std::make_format_args(name)),
+                                  .type = form.type,
+                                  .operation = operation,
+                                  .size = form.size,
+                                  .operand = operand });
+    return cases;
+}
+
+/// The module of @p row: one function () -> i64 that stores InitialWord at address 8, runs the
+/// read-modify-write of its constant there, drops its result, and returns the word.
+inline std::string constantOperandModule(ConstantOperandCase const& row)
+{
+    return std::format("(module (memory 1 1 shared) (func (result i64)"
+                       " (i64.atomic.store (i32.const 8) (i64.const {}))"
+                       " (drop ({} (i32.const 8) ({}.const {})))"
+                       " (i64.atomic.load (i32.const 8))))",
+                       static_cast<int64_t>(InitialWord),
+                       row.instruction,
+                       row.type,
+                       row.operand);
+}
+
+/// Compiles @p row for @p config with the passes and, where @p executes, runs it: the word it returns is
+/// expectedOf()'s for the same operation on a register operand.
+inline void runConstantOperandCase(ConstantOperandCase const& row,
+                                   compiler::CompileConfig const& config,
+                                   Execution executes)
+{
+    CAPTURE(row.instruction, row.operand);
+    auto const module = moduleOf(constantOperandModule(row));
+    if (executes == Execution::CompileOnly)
+    {
+        CHECK(compileModule(*module, config, nullptr, nullptr).has_value());
+        return;
+    }
+    auto created = CompiledInstance::create(module, config);
+    REQUIRE(created.has_value());
+    auto const called = (*created)->call(0, {});
+    REQUIRE(called.has_value());
+    REQUIRE(called->size() == 1);
+    auto const expected = expectedOf(ExecutedCase { .name = row.instruction,
+                                                    .carried = Carried::UnusedResult,
+                                                    .operation = row.operation,
+                                                    .size = row.size,
+                                                    .operand = static_cast<uint64_t>(row.operand) });
+    CHECK(bitsOf(called->front()) == expected.word);
+}
+
 } // namespace isoline::execution::testing::atomics
