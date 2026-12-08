@@ -297,7 +297,7 @@ Store::Store(Engine const& engine,
     _slicedWaitEnvironment { engine.config().waitInterruptSlice },
     _futexWaitEnvironment { options.waitEnvironment == nullptr
                                     && engine.config().features.has(Feature::Threads)
-                                ? runtime::SystemWaitEnvironment::futexForOneStore()
+                                ? runtime::SystemWaitEnvironment::futexForOneStore(engine.config().parkSpin)
                                 : nullptr },
     _sharedAllocator { engine.sharedMemoryAllocator() },
     _runtime { options.limits.value_or(engine.config().store),

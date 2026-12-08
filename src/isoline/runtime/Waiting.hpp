@@ -316,7 +316,7 @@ inline constexpr auto ParkWakeTable = std::to_array<ParkWakeRow>({
     { .wake = ParkWake::Futex,
       .name = "futex",
       .host = ParkWakeHost::Linux,
-      .wakeCalls = "fetch_add, futex(FUTEX_WAKE)" },
+      .wakeCalls = "fetch_add, load, futex(FUTEX_WAKE) when one sleeps" },
     { .wake = ParkWake::EventFd,
       .name = "eventfd",
       .host = ParkWakeHost::Linux,
@@ -335,6 +335,24 @@ enum class ParkWakeError : uint8_t
     HostResources, ///< The system refused a descriptor it needs, or the memory.
 };
 
+/// How long a parked wait spins before it first blocks on its wake seam (ParkWakeWaiter::park()), counted in
+/// the CPU's spin-wait hint (x86's pause, arm64's isb), after each of which it re-checks its record, its
+/// interrupt and a finite deadline. The unit is a hint, not a time: one hint lasts from a few to some tens of
+/// nanoseconds by core, about 2-10x apart, so one count spins for different times on different hosts. A
+/// notify that lands within the spin wakes the wait with no system call on either side; a wait that is not
+/// notified that soon has burned its core for the whole spin before it blocks.
+struct ParkSpin
+{
+    uint32_t relaxes = 0; ///< The spin-wait hints before the first block; 0 never spins, and blocks at once.
+
+    /// Whether two spins are the same.
+    [[nodiscard]] constexpr bool operator==(ParkSpin const&) const noexcept = default;
+};
+
+/// The spin a wake seam's waiter parks with unless its maker names another (EngineConfig::parkSpin): none, so
+/// that a wait blocks at once, as Wasmtime's does (its park_timeout is a futex wait).
+inline constexpr auto DefaultParkSpin = ParkSpin { 0 };
+
 /// A waiter that parks on a wake seam, and is also the store's interrupt wake (IInterruptWake), so the
 /// record's waiter and the interrupt's wake are one object: an interrupt ends a parked wait at once.
 ///
@@ -345,9 +363,12 @@ enum class ParkWakeError : uint8_t
 class ParkWakeWaiter: public IAtomicWaiter, public IInterruptWake
 {
   public:
-    /// Parks until the record leaves Queued, the interrupt, or @p deadline; it re-arms before every check, so
-    /// a wake between a check and the block is never lost. Requires that no other thread parks on it meanwhile
-    /// (checked).
+    /// Parks until the record leaves Queued, the interrupt, or @p deadline: it spins first (spin()), then
+    /// re-arms before every check, so a wake between a check and the block is never lost. A finite deadline
+    /// caps the spin too: each step after the first reads the clock. The first check measures from the
+    /// deadline's own reading, so a wait that blocks without spinning first may overshoot its deadline by the
+    /// time from that reading to the block (its stripe lock and enqueue); a wait never ends early. Requires
+    /// that no other thread parks on it meanwhile (checked).
     void park(WaitRecord& record,
               ParkDeadline const& deadline,
               Interrupter const& interrupter) noexcept final;
@@ -358,11 +379,16 @@ class ParkWakeWaiter: public IAtomicWaiter, public IInterruptWake
     /// Signals the seam: an atomic read-modify-write and one async-signal-safe system call.
     void wake() noexcept final;
 
+    /// How long park() spins before it first blocks.
+    /// @return The spin it was made with.
+    [[nodiscard]] ParkSpin spin() const noexcept { return _spin; }
+
   protected:
     /// A waiter measuring deadlines on @p clock.
     /// @param clock Referenced by park() only, so it must outlive every park, not the waiter: an Interrupter
     ///              may hold the waiter past its environment and call wake().
-    explicit ParkWakeWaiter(IMonotonicClock const& clock) noexcept;
+    /// @param spin How long park() spins before it first blocks.
+    ParkWakeWaiter(IMonotonicClock const& clock, ParkSpin spin) noexcept;
 
     /// Arms the seam before a check: what a signal after it is measured against.
     /// @return A ticket block() compares against.
@@ -376,8 +402,13 @@ class ParkWakeWaiter: public IAtomicWaiter, public IInterruptWake
     /// Signals the seam. Async-signal-safe.
     virtual void signal() noexcept = 0;
 
+    /// One step of park()'s spin: the CPU's spin-wait hint (x86's pause, arm64's isb). Virtual so that a test
+    /// can land a wake inside the spin.
+    virtual void relax() noexcept;
+
   private:
     IMonotonicClock const* _clock;
+    ParkSpin _spin;
     std::atomic<bool> _isParked { false }; ///< A thread parks on it now: what park() refuses a second one on.
 };
 
@@ -385,9 +416,9 @@ class ParkWakeWaiter: public IAtomicWaiter, public IInterruptWake
 struct ParkWakeFactory
 {
     ParkWake wake; ///< The row.
-    /// Makes a waiter of it, measuring deadlines on the clock given.
-    std::expected<std::shared_ptr<ParkWakeWaiter>, ParkWakeError> (*create)(
-        IMonotonicClock const& clock) noexcept;
+    /// Makes a waiter of it, measuring deadlines on the clock given and spinning as the spin says.
+    std::expected<std::shared_ptr<ParkWakeWaiter>, ParkWakeError> (*create)(IMonotonicClock const& clock,
+                                                                            ParkSpin spin) noexcept;
 };
 
 /// The park-wake rows this host has, one factory each: defined per host (WaitingLinux.cpp,
@@ -398,12 +429,14 @@ struct ParkWakeFactory
 /// Makes a waiter parking on @p wake.
 /// @param wake The row.
 /// @param clock What it measures deadlines on.
+/// @param spin How long its park() spins before it first blocks.
 /// @param factories The rows to make it from: this host's, unless a test names others.
 /// @return The waiter; or Unavailable where @p factories lack the row, HostResources where the system refused
 /// it.
 [[nodiscard]] std::expected<std::shared_ptr<ParkWakeWaiter>, ParkWakeError> makeParkWakeWaiter(
     ParkWake wake,
     IMonotonicClock const& clock,
+    ParkSpin spin,
     std::span<ParkWakeFactory const> factories = hostParkWakeFactories()) noexcept;
 
 /// The production wait environment: SteadyClock, paired with a ConditionWaiter that parks in slices, or with
@@ -418,19 +451,23 @@ class SystemWaitEnvironment final: public IWaitEnvironment
     /// An environment parking on @p wake's seam: one store's, as one thread parks on it at a time (checked:
     /// ParkWakeWaiter::park()).
     /// @param wake The row.
+    /// @param spin How long its waiter spins before it first blocks.
     /// @param factories The rows to make its waiter from: this host's, unless a test names others.
     /// @return The environment; or why its waiter could not be made (makeParkWakeWaiter()).
     [[nodiscard]] static std::expected<std::unique_ptr<SystemWaitEnvironment>, ParkWakeError> create(
-        ParkWake wake, std::span<ParkWakeFactory const> factories = hostParkWakeFactories()) noexcept;
+        ParkWake wake,
+        ParkSpin spin,
+        std::span<ParkWakeFactory const> factories = hostParkWakeFactories()) noexcept;
 
     /// The futex environment of one store that names none and may wait (D7): its wake ends a parked wait at
     /// the store's interrupt at once. The futex costs no descriptor; the other seams would, per store, so a
     /// store parks in slices on a condition variable where the host lacks the futex row.
+    /// @param spin How long its waiter spins before it first blocks (EngineConfig::parkSpin).
     /// @param factories The rows to look for the futex row in: this host's, unless a test names others.
     /// @return The environment, which serves the one store: one thread parks on it at a time; or null where
     /// @p factories lack the futex row or the system refused it.
     [[nodiscard]] static std::unique_ptr<SystemWaitEnvironment> futexForOneStore(
-        std::span<ParkWakeFactory const> factories = hostParkWakeFactories()) noexcept;
+        ParkSpin spin, std::span<ParkWakeFactory const> factories = hostParkWakeFactories()) noexcept;
 
     SystemWaitEnvironment(SystemWaitEnvironment const&) = delete;
     SystemWaitEnvironment(SystemWaitEnvironment&&) = delete;

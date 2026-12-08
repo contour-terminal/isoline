@@ -35,11 +35,11 @@ namespace
     constexpr auto LongestFutexWait = std::chrono::nanoseconds { std::chrono::hours { 24 } };
 
     std::expected<std::shared_ptr<ParkWakeWaiter>, ParkWakeError> createFutexParkWake(
-        IMonotonicClock const& clock) noexcept
+        IMonotonicClock const& clock, ParkSpin spin) noexcept
     {
         try
         {
-            return std::make_shared<FutexParkWake>(clock);
+            return std::make_shared<FutexParkWake>(clock, spin);
         }
         catch (std::bad_alloc const&)
         {
@@ -50,7 +50,7 @@ namespace
     }
 
     std::expected<std::shared_ptr<ParkWakeWaiter>, ParkWakeError> createEventFdParkWake(
-        IMonotonicClock const& clock) noexcept
+        IMonotonicClock const& clock, ParkSpin spin) noexcept
     {
         auto const descriptor = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
         if (descriptor < 0)
@@ -59,7 +59,10 @@ namespace
         {
             // A wake adds 1 to the eventfd's 8-byte counter; a drain reads it back to 0.
             return std::make_shared<DescriptorParkWake>(
-                clock, WakeDescriptors { .readEnd = descriptor, .writeEnd = descriptor }, uint8_t { 8 });
+                clock,
+                spin,
+                WakeDescriptors { .readEnd = descriptor, .writeEnd = descriptor },
+                uint8_t { 8 });
         }
         catch (std::bad_alloc const&)
         {
@@ -77,7 +80,8 @@ namespace
     });
 } // namespace
 
-FutexParkWake::FutexParkWake(IMonotonicClock const& clock) noexcept: ParkWakeWaiter { clock }
+FutexParkWake::FutexParkWake(IMonotonicClock const& clock, ParkSpin spin) noexcept:
+    ParkWakeWaiter { clock, spin }
 {
 }
 
@@ -98,15 +102,21 @@ void FutexParkWake::block(uint32_t ticket, std::optional<std::chrono::nanosecond
         relative.tv_nsec = static_cast<long>((sleep - seconds).count());
         bound = &relative;
     }
+    // Counted before FUTEX_WAIT compares the word: a signal either reads the count, and wakes, or bumped the
+    // word before it, which the compare sees (FutexParkWake).
+    _sleepers.fetch_add(1, std::memory_order_seq_cst);
     static_cast<void>(::syscall(SYS_futex, &_word, FUTEX_WAIT_PRIVATE, ticket, bound, nullptr, 0));
+    _sleepers.fetch_sub(1, std::memory_order_seq_cst);
 }
 
 void FutexParkWake::signal() noexcept
 {
     // async-signal-safe: begin
     auto const savedErrno = errno;
-    _word.fetch_add(1, std::memory_order_acq_rel);
-    static_cast<void>(::syscall(SYS_futex, &_word, FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr, 0));
+    _word.fetch_add(1, std::memory_order_seq_cst);
+    // No sleeper: a waiter not yet asleep sees the bumped word, so only a sleeping one needs FUTEX_WAKE.
+    if (_sleepers.load(std::memory_order_seq_cst) != 0)
+        static_cast<void>(::syscall(SYS_futex, &_word, FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr, 0));
     errno = savedErrno;
     // async-signal-safe: end
 }

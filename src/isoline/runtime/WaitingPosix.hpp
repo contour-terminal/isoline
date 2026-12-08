@@ -33,9 +33,11 @@ class DescriptorParkWake final: public ParkWakeWaiter
   public:
     /// A waiter owning @p descriptors, which are non-blocking and close-on-exec.
     /// @param clock What it measures deadlines on.
+    /// @param spin How long its park() spins before it first blocks.
     /// @param descriptors What it parks on and writes to; closed when it is destroyed.
     /// @param signalBytes What a wake writes: 8 bytes for an eventfd's counter, 1 for a pipe.
     DescriptorParkWake(IMonotonicClock const& clock,
+                       ParkSpin spin,
                        WakeDescriptors descriptors,
                        uint8_t signalBytes) noexcept;
 
@@ -61,8 +63,9 @@ class DescriptorParkWake final: public ParkWakeWaiter
 
 /// Makes a ParkWake::Pipe waiter: a pipe, both ends non-blocking and close-on-exec.
 /// @param clock What it measures deadlines on.
+/// @param spin How long its park() spins before it first blocks.
 /// @return The waiter; or HostResources when the system refused the pipe.
 [[nodiscard]] std::expected<std::shared_ptr<ParkWakeWaiter>, ParkWakeError> createPipeParkWake(
-    IMonotonicClock const& clock) noexcept;
+    IMonotonicClock const& clock, ParkSpin spin) noexcept;
 
 } // namespace isoline::runtime

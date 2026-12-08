@@ -101,6 +101,24 @@ The timeout is in nanoseconds, measured on the store's monotonic clock; a negati
 `notify` on an unshared memory wakes nobody and returns 0. A notify between the wait's compare and its park
 is not lost: it has already marked the record, and the park returns at once.
 
+What a wait costs: a wait that never times out reads no clock, and one with a timeout reads it once before it
+parks (and again only when it wakes with its record still queued). A woken wait takes its stripe lock once:
+the notify marks the record `Waking` while it wakes the waiter, under the lock, then `Notified` as its last
+touch of the record, and a wait that reads `Notified` returns without the lock. A wait that reads `Waking`,
+or wakes still queued (timed out or interrupted), takes the lock once more. The futex's wake makes no system
+call when no thread sleeps.
+
+**The park spin** (`EngineConfig::parkSpin`, a `ParkSpin`, fixed when the engine is made) is how long a wait
+on a wake seam spins before it first blocks, re-checking its record, the interrupt and a finite deadline after
+each step. A notify that lands within the spin wakes the wait with no system call on either side; a wait that
+is not notified that soon burns its core for the whole spin before it blocks. The unit is one spin-wait hint
+(x86's `pause`, arm64's `isb`), not a time: a hint lasts from a few to some tens of nanoseconds by core, about
+2-10x apart, so one count spins for different times on different hosts. `DefaultParkSpin` is 0, which never
+spins and blocks at once, as Wasmtime's waits do. A finite deadline caps the spin (each step after the first
+reads the clock). A wait that blocks without spinning measures its first block from the reading its deadline
+was computed from, so it may overshoot its timeout by the time from that reading to the block (its stripe lock
+and enqueue); no wait ends before its timeout.
+
 **The wait policy** (`StoreOptions::waitPolicy`, fixed when the store is made) decides what a wait does at all:
 
 - `WaitPolicy::Block`, the default, parks the thread;

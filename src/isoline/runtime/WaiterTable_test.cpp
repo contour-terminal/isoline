@@ -700,11 +700,11 @@ TEST_CASE("WaiterTable.notifiedWaitReturnsWithoutTheLock", "[threading]")
 TEST_CASE("WaiterTable.stressNotifyRacingWaitLosesNoWakeup", "[threading]")
 {
     // Agents wait on one address in rounds, each through a store's own system environment (the futex seam
-    // where the host has one, slices otherwise), while a notifier wakes them with counts of 0, 1 or many.
-    // Every record a notify counted returns Woken, exactly once: the notifies' sum equals the Woken outcomes.
-    // A lost wakeup leaves a forever-waiting agent parked, and the run fails on its deadline
-    // (runWaitStress()). The futex's own rows, whose notifier pauses so that its agents block, are
-    // linux/WaitingLinux_test.cpp's.
+    // where the host has one, blocking at once or spinning first, slices otherwise), while a notifier wakes
+    // them with counts of 0, 1 or many. Every record a notify counted returns Woken, exactly once: the
+    // notifies' sum equals the Woken outcomes. A lost wakeup leaves a forever-waiting agent parked, and the
+    // run fails on its deadline (runWaitStress()). The futex's own rows, whose notifier pauses so that its
+    // agents block, are linux/WaitingLinux_test.cpp's.
     constexpr auto Agents = std::size_t { 4 };
     struct Row
     {
@@ -719,28 +719,32 @@ TEST_CASE("WaiterTable.stressNotifyRacingWaitLosesNoWakeup", "[threading]")
         { "none, one, then many", { 0, 1, Many }, { -1, 50'000, -1, 1'000 } },
     });
     for (auto const& row: Rows)
-    {
-        DYNAMIC_SECTION(row.name)
+        for (auto const spin:
+             { isoline::runtime::DefaultParkSpin, isoline::runtime::ParkSpin { .relaxes = 256 } })
         {
-            auto owned = std::vector<std::unique_ptr<SystemWaitEnvironment>> {};
-            auto environments = std::vector<isoline::runtime::IWaitEnvironment*> {};
-            for (auto const index: std::views::iota(std::size_t { 0 }, Agents))
+            DYNAMIC_SECTION(row.name << ", spin " << spin.relaxes)
             {
-                static_cast<void>(index);
-                auto environment = SystemWaitEnvironment::futexForOneStore();
-                if (environment == nullptr)
-                    environment = std::make_unique<SystemWaitEnvironment>(std::chrono::microseconds { 100 });
-                environments.push_back(environment.get());
-                owned.push_back(std::move(environment));
+                auto owned = std::vector<std::unique_ptr<SystemWaitEnvironment>> {};
+                auto environments = std::vector<isoline::runtime::IWaitEnvironment*> {};
+                for (auto const index: std::views::iota(std::size_t { 0 }, Agents))
+                {
+                    static_cast<void>(index);
+                    auto environment = SystemWaitEnvironment::futexForOneStore(spin);
+                    if (environment == nullptr)
+                        environment =
+                            std::make_unique<SystemWaitEnvironment>(std::chrono::microseconds { 100 });
+                    environments.push_back(environment.get());
+                    owned.push_back(std::move(environment));
+                }
+                auto const outcome = runWaitStress(environments,
+                                                   WaitStressPlan { .counts = row.counts,
+                                                                    .timeouts = row.timeouts,
+                                                                    .rounds = 2'000,
+                                                                    .deadline = Deadline });
+                CHECK(outcome.isFinished);
+                CHECK(outcome.isWellFormed);
+                CHECK(outcome.woken == outcome.notified);
+                CHECK(outcome.waitersLeft == 0);
             }
-            auto const outcome = runWaitStress(
-                environments,
-                WaitStressPlan {
-                    .counts = row.counts, .timeouts = row.timeouts, .rounds = 2'000, .deadline = Deadline });
-            CHECK(outcome.isFinished);
-            CHECK(outcome.isWellFormed);
-            CHECK(outcome.woken == outcome.notified);
-            CHECK(outcome.waitersLeft == 0);
         }
-    }
 }

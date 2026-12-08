@@ -1328,6 +1328,13 @@ class ThreadsGroupTest(unittest.TestCase):
         self.assertIn("cranelift.has_lse=false", benchmark.threadsColumnNamed("wasmtime-explicit-nolse").arguments)
         self.assertEqual(benchmark.threadsColumnNamed("isoline-compiled-llsc").arguments, ("compiled.llsc",))
 
+    def test_spin_columns_are_their_participant_with_the_park_spin_and_its_bar(self):
+        for name, participant in (("isoline-compiled", "compiled"), ("isoline-compiled-llsc", "compiled.llsc")):
+            plain = benchmark.threadsColumnNamed(name)
+            spinning = benchmark.threadsColumnNamed(f"{name}-spin256")
+            self.assertEqual(spinning.arguments, (participant, "park-spin=256"))
+            self.assertEqual((spinning.bar, spinning.machines), (plain.bar, plain.machines))
+
     def test_wamr_kernels_define_their_memory_and_carry_an_auxiliary_stack(self):
         for row in benchmark.THREADS_ROWS:
             text = benchmark.wamrThreadsText((benchmark.THREADS_SOURCES / f"{row.name}.wat").read_text())

@@ -2038,12 +2038,18 @@ ARM64_MACHINES = ("aarch64", "arm64")
 # columns are its participants of tests/threads/CompiledFeatureSets.hpp, `compiled.llsc` on arm64 alone, where
 # taking LSE away changes the code. Their bar is Wasmtime with explicit bounds checks, as theirs are, and the
 # LL/SC column's is Wasmtime with Cranelift's has_lse off, so that both use the same instruction class (D13).
+# The -spin256 columns are the same participants with EngineConfig::parkSpin at 256 spin-wait hints instead of
+# DefaultParkSpin (none), so that a wait's spin is measured against the same bar.
 THREADS_COLUMNS = (
     ThreadsColumn("isoline", ISOLINE_THREADS_RUNNER, built=ISOLINE_THREADS_BUILT, bar="wamr"),
     ThreadsColumn("isoline-compiled", ISOLINE_THREADS_RUNNER, built=ISOLINE_THREADS_BUILT,
                   arguments=("compiled",), bar="wasmtime-explicit"),
     ThreadsColumn("isoline-compiled-llsc", ISOLINE_THREADS_RUNNER, built=ISOLINE_THREADS_BUILT,
                   arguments=("compiled.llsc",), bar="wasmtime-explicit-nolse", machines=ARM64_MACHINES),
+    ThreadsColumn("isoline-compiled-spin256", ISOLINE_THREADS_RUNNER, built=ISOLINE_THREADS_BUILT,
+                  arguments=("compiled", "park-spin=256"), bar="wasmtime-explicit"),
+    ThreadsColumn("isoline-compiled-llsc-spin256", ISOLINE_THREADS_RUNNER, built=ISOLINE_THREADS_BUILT,
+                  arguments=("compiled.llsc", "park-spin=256"), bar="wasmtime-explicit-nolse", machines=ARM64_MACHINES),
     ThreadsColumn("wasmtime", WASMTIME_THREADS_RUNNER, built=WASMTIME_THREADS_BUILT),
     ThreadsColumn("wasmtime-explicit", WASMTIME_THREADS_RUNNER, built=WASMTIME_THREADS_BUILT,
                   arguments=("signals-based-traps=n",)),
