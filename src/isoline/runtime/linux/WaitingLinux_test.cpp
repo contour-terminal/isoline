@@ -1,19 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <future>
+#include <memory>
 #include <optional>
+#include <ranges>
+#include <string_view>
+#include <vector>
 
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/InterruptWake.hpp>
 #include <isoline/runtime/Waiting.hpp>
 #include <isoline/runtime/WaitingLinux.hpp>
+#include <isoline/runtime/testing/WaitStress.hpp>
 
+using isoline::runtime::DefaultParkSpin;
 using isoline::runtime::FutexParkWake;
+using isoline::runtime::IAtomicWaiter;
+using isoline::runtime::IInterruptWake;
+using isoline::runtime::IMonotonicClock;
 using isoline::runtime::Interrupter;
+using isoline::runtime::IWaitEnvironment;
 using isoline::runtime::ParkDeadline;
+using isoline::runtime::ParkSpin;
 using isoline::runtime::steadyClock;
 using isoline::runtime::WaitRecord;
 using isoline::runtime::WaitState;
@@ -38,7 +52,7 @@ class FutexInjection final: public FutexParkWake
 {
   public:
     FutexInjection(WakeWindow window, WaitRecord& record) noexcept:
-        FutexParkWake { steadyClock() }, _window { window }, _record { &record }
+        FutexParkWake { steadyClock(), DefaultParkSpin }, _window { window }, _record { &record }
     {
     }
 
@@ -86,7 +100,103 @@ bool parksAndReturns(FutexInjection& row, WaitRecord& record)
     return returned;
 }
 
+/// The real futex row, counting its blocks: what shows that a stress run reached the blocking path, where
+/// FutexParkWake::signal()'s sleeper count decides whether a wake makes FUTEX_WAKE.
+class CountingFutex final: public FutexParkWake
+{
+  public:
+    CountingFutex(ParkSpin spin, std::atomic<uint64_t>& blocks) noexcept:
+        FutexParkWake { steadyClock(), spin }, _blocks { &blocks }
+    {
+    }
+
+  protected:
+    void block(uint32_t ticket, std::optional<std::chrono::nanoseconds> timeout) noexcept override
+    {
+        _blocks->fetch_add(1, std::memory_order_relaxed);
+        FutexParkWake::block(ticket, timeout);
+    }
+
+  private:
+    std::atomic<uint64_t>* _blocks;
+};
+
+/// One store's environment on a CountingFutex, as SystemWaitEnvironment::futexForOneStore() makes one on the
+/// futex row: its waiter is also its interrupt wake.
+class CountingFutexEnvironment final: public IWaitEnvironment
+{
+  public:
+    CountingFutexEnvironment(ParkSpin spin, std::atomic<uint64_t>& blocks):
+        _futex { std::make_shared<CountingFutex>(spin, blocks) }
+    {
+    }
+
+    [[nodiscard]] IAtomicWaiter& waiter() noexcept override { return *_futex; }
+    [[nodiscard]] IMonotonicClock const& clock() const noexcept override { return steadyClock(); }
+    [[nodiscard]] std::shared_ptr<IInterruptWake> interruptWake() const noexcept override { return _futex; }
+
+  private:
+    std::shared_ptr<CountingFutex> _futex;
+};
+
 } // namespace
+
+TEST_CASE("Wait.futexStressWithAPausingNotifierBlocksAndLosesNoWakeup", "[threading]")
+{
+    // The futex's own stress rows: the notifier pauses before one notify in two, for 20 to 200 us, so that
+    // the agents fall asleep in FUTEX_WAIT, and races their parks in between. The blocks are counted, and a
+    // run must block MinimumBlocks times at least: only a sleeping waiter reaches FutexParkWake::signal()'s
+    // FUTEX_WAKE, which its sleeper count skips where none sleeps. Without the spin and with it, which a
+    // notify within it ends without a block. These rows do not detect a signal() that reads the count before
+    // it bumps the word: their waiters are asleep long before a notify. The unpaused spin-0 rows of
+    // WaiterTable.stressNotifyRacingWaitLosesNoWakeup, which race a notify with a waiter's entry into
+    // FUTEX_WAIT, are the ones that do.
+    constexpr auto Agents = std::size_t { 4 };
+    constexpr auto MinimumBlocks = uint64_t { 200 };
+    struct Row
+    {
+        std::string_view name;
+        std::array<uint32_t, 3> counts;       ///< The notifies' counts, in turn.
+        std::array<int64_t, Agents> timeouts; ///< Each agent's timeout, in nanoseconds.
+    };
+    constexpr auto Many = static_cast<uint32_t>(Agents);
+    constexpr auto Rows = std::to_array<Row>({
+        { "one at a time, forever", { 1, 1, 1 }, { -1, -1, -1, -1 } },
+        { "none, one, then many, timeouts mixed in", { 0, 1, Many }, { -1, 50'000, -1, 1'000 } },
+    });
+    for (auto const& row: Rows)
+        for (auto const spin: { DefaultParkSpin, ParkSpin { .relaxes = 256 } })
+        {
+            DYNAMIC_SECTION(row.name << ", spin " << spin.relaxes)
+            {
+                auto blocks = std::atomic<uint64_t> { 0 };
+                auto owned = std::vector<std::unique_ptr<CountingFutexEnvironment>> {};
+                auto environments = std::vector<IWaitEnvironment*> {};
+                for (auto const index: std::views::iota(std::size_t { 0 }, Agents))
+                {
+                    static_cast<void>(index);
+                    owned.push_back(std::make_unique<CountingFutexEnvironment>(spin, blocks));
+                    environments.push_back(owned.back().get());
+                }
+                auto const outcome = isoline::runtime::testing::runWaitStress(
+                    environments,
+                    isoline::runtime::testing::WaitStressPlan {
+                        .counts = row.counts,
+                        .timeouts = row.timeouts,
+                        .rounds = 500,
+                        .pause = { .shortest = std::chrono::microseconds { 20 },
+                                   .longest = std::chrono::microseconds { 200 } },
+                        .deadline = Deadline,
+                    });
+                CHECK(outcome.isFinished);
+                CHECK(outcome.isWellFormed);
+                CHECK(outcome.woken == outcome.notified);
+                CHECK(outcome.waitersLeft == 0);
+                INFO("blocks: " << blocks.load(std::memory_order_relaxed));
+                CHECK(blocks.load(std::memory_order_relaxed) >= MinimumBlocks);
+            }
+        }
+}
 
 TEST_CASE("Wait.futexWakeInEveryWindowOfParkIsNotLost", "[threading]")
 {

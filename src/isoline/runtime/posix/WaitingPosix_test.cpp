@@ -79,7 +79,7 @@ std::vector<std::string> wakeBodies(std::string const& text)
 std::set<std::string> refusedNames(std::string const& body)
 {
     static auto const allowed = std::set<std::string> {
-        "exchange", "fetch_add", "syscall", "write", "static_cast", "if", "uint64_t",
+        "exchange", "fetch_add", "load", "syscall", "write", "static_cast", "if", "uint64_t",
     };
     static constexpr auto Denied = std::to_array<std::string_view>(
         { "lock", "mutex", "new", "malloc", "make_shared", "make_unique", "string", "stream", "vector" });
@@ -168,9 +168,10 @@ TEST_CASE("Interrupter.wakeIsAsyncSignalSafe", "[threading]")
         }
     }
 
-    // And the wakes' bodies call nothing but an atomic read-modify-write, futex(FUTEX_WAKE) through
-    // syscall(), and write(): no lock, no allocation, nothing outside POSIX's async-signal-safe list. Each
-    // saves and restores errno, as a signal handler's callee must.
+    // And the wakes' bodies call nothing but an atomic read-modify-write, a lock-free atomic load (the
+    // futex's sleeper count), futex(FUTEX_WAKE) through syscall(), and write(): no lock, no allocation,
+    // nothing outside POSIX's async-signal-safe list. Each saves and restores errno, as a signal handler's
+    // callee must.
     auto bodies = std::size_t { 0 };
     for (auto const file: { "WaitingLinux.cpp", "WaitingPosix.cpp" })
     {

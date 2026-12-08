@@ -48,7 +48,8 @@ TEST_CASE("Interrupter.interruptIsWaitFree", "[threading]")
     {
         DYNAMIC_SECTION(ParkWakeTable[static_cast<std::size_t>(factory.wake)].name)
         {
-            auto const environment = isoline::runtime::SystemWaitEnvironment::create(factory.wake);
+            auto const environment = isoline::runtime::SystemWaitEnvironment::create(
+                factory.wake, isoline::runtime::DefaultParkSpin);
             REQUIRE(environment.has_value());
             auto interrupter = Interrupter { (*environment)->interruptWake() };
             CHECK(interruptsWithoutAllocating(interrupter));
