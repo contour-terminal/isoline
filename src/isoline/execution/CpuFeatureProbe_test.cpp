@@ -9,6 +9,7 @@
 #include <ios>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <string_view>
 #include <utility>
 
@@ -55,6 +56,38 @@ class FakeCpu
   private:
     std::map<std::pair<uint32_t, uint32_t>, CpuidRegisters> _leaves;
 };
+
+/// XGETBV where CPUID.1:ECX.OSXSAVE is clear: the probe must not ask, as the real instruction would fault.
+struct NoXgetbv
+{
+    [[nodiscard]] uint64_t operator()() const noexcept
+    {
+        FAIL_CHECK("XGETBV read without OSXSAVE");
+        return 0;
+    }
+};
+
+/// XGETBV reporting a chosen XCR0.
+struct FakeXcr0
+{
+    uint64_t value;
+
+    [[nodiscard]] uint64_t operator()() const noexcept { return value; }
+};
+
+/// CPUID leaf 1's ECX bit OSXSAVE: the operating system enabled XGETBV.
+constexpr auto Osxsave = 1U << 27U;
+
+/// A CPU with every AVX row's CPUID bit set (leaf 1 AVX, leaf 7 AVX2 and AVX-512 F, BW and VL, leaf (7, 1)
+/// AVX-VNNI), and OSXSAVE where @p osxsave; XCR0 decides the rest.
+[[nodiscard]] FakeCpu everyAvxBit(bool osxsave)
+{
+    return FakeCpu {}
+        .with(0, 0, { 7, 0, 0, 0 })
+        .with(1, 0, { 0, 0, (1U << 28U) | (osxsave ? Osxsave : 0U), 0 })
+        .with(7, 0, { 1, (1U << 5U) | (1U << 16U) | (1U << 30U) | (1U << 31U), 0, 0 })
+        .with(7, 1, { 1U << 4U, 0, 0, 0 });
+}
 
 /// A probe that reports a fixed set: what the api tests inject.
 class FakeCpuFeatureProbe final: public ICpuFeatureProbe
@@ -161,8 +194,18 @@ TEST_CASE("CpuFeatureProbe.consistentWithCpuid")
     // x86-64's baseline is SSE2; no CPU this runs on lacks SSE4.1's predecessor, so the probe saw a real
     // CPUID.
     CHECK(bitOf(cpuid(1, 0)[3], 26));
-    CHECK_FALSE(features.contains(CpuFeature::Avx));
-    CHECK_FALSE(features.contains(CpuFeature::Avx2));
+    // The rows with registers beyond SSE's, where the operating system saves them: XCR0's SSE and AVX bits
+    // for AVX, AVX2 and AVX-VNNI, and AVX-512's three more for its own (OSXSAVE first, or XGETBV faults).
+    auto const xcr0 = bitOf(leaf1[2], 27) ? isoline::execution::readXcr0() : uint64_t { 0 };
+    auto const ymm = (xcr0 & 0b0000'0110U) == 0b0000'0110U;
+    auto const zmm = (xcr0 & 0b1110'0110U) == 0b1110'0110U;
+    auto const leaf71 = basic >= 7 ? cpuid(7, 1) : CpuidRegisters {};
+    CHECK(features.contains(CpuFeature::Avx) == (ymm && bitOf(leaf1[2], 28)));
+    CHECK(features.contains(CpuFeature::Avx2) == (ymm && bitOf(leaf7[1], 5)));
+    CHECK(features.contains(CpuFeature::AvxVnni) == (ymm && bitOf(leaf71[0], 4)));
+    CHECK(features.contains(CpuFeature::Avx512F) == (zmm && bitOf(leaf7[1], 16)));
+    CHECK(features.contains(CpuFeature::Avx512Bw) == (zmm && bitOf(leaf7[1], 30)));
+    CHECK(features.contains(CpuFeature::Avx512Vl) == (zmm && bitOf(leaf7[1], 31)));
 }
 
 TEST_CASE("CpuFeatureProbe.readsTheTableRows")
@@ -175,7 +218,7 @@ TEST_CASE("CpuFeatureProbe.readsTheTableRows")
                              .with(7, 0, { 0, 1U << 3U, 0, 0 })
                              .with(0x8000'0000, 0, { 0x8000'0001, 0, 0, 0 })
                              .with(0x8000'0001, 0, { 0, 0, 1U << 5U, 0 });
-        CHECK(cpuidFeaturesOf(cpu)
+        CHECK(cpuidFeaturesOf(cpu, NoXgetbv {})
               == CpuFeatures {}
                      .with(CpuFeature::Sse41)
                      .with(CpuFeature::Popcnt)
@@ -189,7 +232,24 @@ TEST_CASE("CpuFeatureProbe.readsTheTableRows")
                              .with(7, 0, { 0, ~0U, 0, 0 })
                              .with(0x8000'0000, 0, { 0x8000'0000, 0, 0, 0 })
                              .with(0x8000'0001, 0, { 0, 0, ~0U, 0 });
-        CHECK(cpuidFeaturesOf(cpu) == CpuFeatures {});
+        CHECK(cpuidFeaturesOf(cpu, NoXgetbv {}) == CpuFeatures {});
+    }
+    SECTION("a row with registers beyond SSE's needs the operating system to save them")
+    {
+        auto const avx =
+            CpuFeatures {}.with(CpuFeature::Avx).with(CpuFeature::Avx2).with(CpuFeature::AvxVnni);
+        auto const avx512 =
+            avx.with(CpuFeature::Avx512F).with(CpuFeature::Avx512Bw).with(CpuFeature::Avx512Vl);
+        // Without OSXSAVE, XGETBV is not asked (it would fault) and no such row is reported.
+        CHECK(cpuidFeaturesOf(everyAvxBit(false), NoXgetbv {}) == CpuFeatures {});
+        // XCR0 with x87 and SSE only: no ymm state, so neither AVX nor AVX-512.
+        CHECK(cpuidFeaturesOf(everyAvxBit(true), FakeXcr0 { 0b0000'0011 }) == CpuFeatures {});
+        // ymm state, but not the opmask and zmm state (an OS that predates AVX-512, or turned it off): AVX
+        // only.
+        CHECK(cpuidFeaturesOf(everyAvxBit(true), FakeXcr0 { 0b0000'0111 }) == avx);
+        // Two of AVX-512's three components are not enough.
+        CHECK(cpuidFeaturesOf(everyAvxBit(true), FakeXcr0 { 0b0110'0111 }) == avx);
+        CHECK(cpuidFeaturesOf(everyAvxBit(true), FakeXcr0 { 0b1110'0111 }) == avx512);
     }
     SECTION("a fake probe reports what it was given")
     {
@@ -337,4 +397,32 @@ TEST_CASE("CpuFeatureProbe.lseAgreesWithTheKernel")
         // row's number, not the system's answer.
         CHECK(features.contains(CpuFeature::Lse) == readProcessorFeature(34).value_or(false));
     }
+}
+
+TEST_CASE("CpuFeatureProbe.vendorAndZmmFrequency")
+{
+    using isoline::execution::cpuidVendorOf;
+    using isoline::execution::CpuVendor;
+    using isoline::execution::ZmmFrequency;
+    using isoline::execution::zmmFrequencyOf;
+    // Leaf 0's EBX, EDX, ECX spell the vendor in little-endian words.
+    auto const named = [](std::string_view name) {
+        auto words = std::array<uint32_t, 3> {};
+        for (auto const index: std::views::iota(std::size_t { 0 }, name.size()))
+            words[index / 4] |= uint32_t { static_cast<unsigned char>(name[index]) } << (8U * (index % 4));
+        return FakeCpu {}.with(0, 0, { 7, words[0], words[2], words[1] });
+    };
+    CHECK(cpuidVendorOf(named("GenuineIntel")) == CpuVendor::Intel);
+    CHECK(cpuidVendorOf(named("AuthenticAMD")) == CpuVendor::Amd);
+    CHECK(cpuidVendorOf(named("HygonGenuine")) == CpuVendor::Other);
+    CHECK(cpuidVendorOf(FakeCpu {}) == CpuVendor::Other);
+    if (isoline::HostArchitecture != Architecture::X64)
+        CHECK(isoline::execution::hostCpuVendor() == CpuVendor::Other);
+
+    // glibc's rule: Intel's AVX-512 cores lower the clock under zmm unless they have AVX-VNNI; AMD's do not.
+    auto const avx512 = CpuFeatures {}.with(CpuFeature::Avx512F).with(CpuFeature::Avx512Bw);
+    CHECK(zmmFrequencyOf(CpuVendor::Intel, avx512) == ZmmFrequency::Lowered);
+    CHECK(zmmFrequencyOf(CpuVendor::Intel, avx512.with(CpuFeature::AvxVnni)) == ZmmFrequency::Kept);
+    CHECK(zmmFrequencyOf(CpuVendor::Amd, avx512) == ZmmFrequency::Kept);
+    CHECK(zmmFrequencyOf(CpuVendor::Other, avx512) == ZmmFrequency::Kept);
 }
