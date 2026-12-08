@@ -19,6 +19,7 @@
 #include <iterator>
 #include <memory>
 #include <memory_resource>
+#include <optional>
 #include <ranges>
 #include <set>
 #include <span>
@@ -31,6 +32,7 @@
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/AtomicAccess.hpp>
+#include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/arm64/AtomicInstructions.hpp>
@@ -52,6 +54,7 @@
 #include <isoline/execution/testing/AtomicCases.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/SystemCodeMemory.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
 
 namespace arm64 = isoline::compiler::arm64;
 using arm64::AtomicInstructions;
@@ -254,6 +257,70 @@ constexpr auto AtomicRows = std::to_array<arm64::SelectionRowId>({
                        locals,
                        sets,
                        sum);
+}
+
+/// The words @p selected encodes to: allocated, lowered and encoded as Arm64Target::encode() does.
+[[nodiscard]] std::vector<uint32_t> encodedWordsOf(std::unique_ptr<arm64::testing::Selected> selected)
+{
+    auto const target = arm64::testing::targetOf(arm64::testing::descriptionOf({}));
+    auto allocationArena = isoline::compiler::testing::AllocationArena { selected->translated->memory };
+    auto const allocator =
+        isoline::compiler::registerallocation::LinearScanAllocator { isoline::compiler::CompileLimits {} };
+    auto const frame = allocator.allocate(*selected->function,
+                                          target,
+                                          selected->translated->module->frameCost(0),
+                                          arm64::testing::neverInterrupted,
+                                          *allocationArena);
+    REQUIRE(frame.has_value());
+    auto arena = std::pmr::monotonic_buffer_resource {};
+    auto buffer = isoline::compiler::machine::CodeBuffer { arena };
+    auto const labels = std::array { buffer.createLabel(), buffer.createLabel() };
+    REQUIRE(target
+                .encode(*selected->function,
+                        *frame,
+                        isoline::compiler::machine::ModuleLabels { .functions = std::span { labels }.first(1),
+                                                                   .trapExit = labels[1] },
+                        buffer,
+                        arm64::testing::neverInterrupted)
+                .has_value());
+    auto const code = std::as_bytes(buffer.bytes());
+    auto words = std::vector<uint32_t> {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, code.size() / 4))
+        words.push_back(arm64::codeWordAt(code, index * 4));
+    return words;
+}
+
+/// The polls of some encoded code, and how many of them charge a step.
+struct PollCounts
+{
+    std::size_t polls = 0;   ///< The poll fast paths: ldr, ldrb, cbnz, then the countdown's cbz.
+    std::size_t charged = 0; ///< Those whose cbz is followed by its countdown's sub #1.
+};
+
+/// The polls of @p words (FunctionLowering::poll()'s fast path), their countdown in a register or stored.
+[[nodiscard]] PollCounts pollCountsOf(std::span<uint32_t const> words)
+{
+    auto const isAt = [&](std::size_t index, Mnemonic mnemonic) {
+        return index < words.size() && arm64::mnemonicOfWord(words[index]) == mnemonic;
+    };
+    auto counts = PollCounts {};
+    for (auto const index: std::views::iota(std::size_t { 2 }, words.size()))
+    {
+        if (!isAt(index - 2, Mnemonic::LdrX) || !isAt(index - 1, Mnemonic::LdrB)
+            || !isAt(index, Mnemonic::CbnzW))
+            continue;
+        // The countdown in a register, tested right after; or stored, loaded first.
+        auto const test = isAt(index + 1, Mnemonic::CbzX) ? index + 1 : index + 2;
+        if (!isAt(test, Mnemonic::CbzX))
+            continue;
+        ++counts.polls;
+        auto const countdown = words[test] & 0x1F;
+        auto const decrement = test + 1;
+        if (isAt(decrement, Mnemonic::SubImmediateX) && (words[decrement] & 0x1F) == countdown
+            && ((words[decrement] >> 5) & 0x1F) == countdown && ((words[decrement] >> 10) & 0xFFF) == 1)
+            ++counts.charged;
+    }
+    return counts;
 }
 
 } // namespace
@@ -547,6 +614,33 @@ TEST_CASE("Arm64Atomics.llscLoopIsOnePseudo")
         CHECK(arm64::verifyExclusivePairs(bytesOf(buffer)).has_value());
     }
     CHECK(loops == 2);
+}
+
+TEST_CASE("Arm64Atomics.atomicPollChargesNoStep")
+{
+    // The Atomic poll, emitted for a store with a poll observer, charges nothing (PollSiteTable's charge
+    // column): it checks the interrupt and still tests the countdown (cbz to the slow path, the only route by
+    // which an observed store's lease of 0 reaches the observer), but never decrements it. Against the same
+    // function compiled without it, it adds one poll (ldr, ldrb, cbnz, then the countdown's cbz) and no
+    // charged one (cbz followed by its countdown's sub #1).
+    // Executed on an arm64 host: Contract.atomicPollReachesTheObserverChargingNoStep.
+    auto const bytes = arm64::testing::bytesOf(R"((module (memory 1 1 shared)
+  (func (param i32) (result i32) (i32.atomic.load (local.get 0)))))");
+    auto const pollsOf = [&](isoline::compiler::ObserverPolls observerPolls) {
+        auto options = threadsFor({});
+        options.frame = arm64::testing::FrameRewrite::None;
+        options.translation.mode = isoline::runtime::ExecutionMode::Deterministic;
+        options.translation.observerPolls = observerPolls;
+        auto const words = encodedWordsOf(arm64::testing::selectOf(bytes, options));
+        return pollCountsOf(words);
+    };
+    auto const observed = pollsOf(isoline::compiler::ObserverPolls::Emitted);
+    auto const unobserved = pollsOf(isoline::compiler::ObserverPolls::Omitted);
+    // The entry's poll, the control: it charges.
+    CHECK(unobserved.polls == 1);
+    CHECK(unobserved.charged == 1);
+    CHECK(observed.polls == unobserved.polls + 1);
+    CHECK(observed.charged == unobserved.charged);
 }
 
 TEST_CASE("Verifier.refusesSpillInsideExclusivePair")

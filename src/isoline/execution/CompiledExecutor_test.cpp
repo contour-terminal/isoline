@@ -3,18 +3,24 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <initializer_list>
+#include <limits>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <isoline/binary/Types.hpp>
@@ -22,6 +28,8 @@
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/intermediate/Function.hpp>
+#include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/registerallocation/testing/AssignmentChecker.hpp>
@@ -55,6 +63,8 @@
 #include <isoline/runtime/testing/PollCounter.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
 
+using isoline::compiler::intermediate::Function;
+using isoline::compiler::intermediate::Operation;
 using isoline::execution::CompiledExecutor;
 using isoline::execution::CompiledExecutorConfig;
 using isoline::execution::ExecutorError;
@@ -63,6 +73,7 @@ using isoline::execution::testing::HarnessLimits;
 using isoline::execution::testing::hostConfig;
 using isoline::execution::testing::hostRunsCompiledCode;
 using isoline::execution::testing::InstanceOptions;
+using isoline::execution::testing::IrRewrite;
 using isoline::execution::testing::moduleOf;
 using isoline::execution::testing::runReference;
 using isoline::runtime::Abrupt;
@@ -371,6 +382,72 @@ TEST_CASE("GuardPages.explicitAndGuardAgreeOnSelftests", "[guardpages]")
             CHECK(guarded.store().used(Limit::Steps) == explicitInstance->store().used(Limit::Steps));
             CHECK(guarded.store().chargedStackValues() == 0);
         }
+}
+
+TEST_CASE("Contract.atomicPollReachesTheObserverChargingNoStep")
+{
+    // Executed on the host's target: a loop whose every poll is rewritten into an Atomic one, the loop's back
+    // edge in the register form (Pseudo::Poll) and the entry's in the stored form (Pseudo::PollStored). An
+    // observed store lends no step, so each poll must still find the slow path, through which the observer
+    // sees it; an unobserved one charges none of them, and at a countdown of 0 goes on rather than trapping
+    // StepLimitExceeded (PollSiteTable's charge column, StepCharge::None).
+    if (!hostRunsCompiledCode())
+        SKIP("no compiled code runs on this host");
+    auto const module = moduleOf("(module (func (param i32) (loop $l (br_if $l (local.tee 0 (i32.sub "
+                                 "(local.get 0) (i32.const 1)))))))");
+    // Every poll of the operations @p polls rewritten into an Atomic one.
+    auto const rewritingPolls = [](std::initializer_list<Operation> polls) {
+        return IrRewrite { [kinds = std::vector<Operation>(polls)](Function& function) {
+            auto rewriter = isoline::compiler::intermediate::Builder { function };
+            for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+                if (std::ranges::contains(kinds, function.instruction(index).operation))
+                    rewriter.replaceImmediates(
+                        index, std::array { static_cast<uint64_t>(std::to_underlying(PollSite::Atomic)) });
+        } };
+    };
+    auto const atomicPolls = rewritingPolls({ Operation::Poll, Operation::PollStored });
+    auto const atomicBackEdges = rewritingPolls({ Operation::Poll });
+    constexpr auto Iterations = uint32_t { 100 };
+    auto const arguments = std::array { Value { I32 { .bits = Iterations } } };
+    auto const config = hostConfig(ExecutionMode::Production, {});
+    // What a run did: whether it returned, and the steps it used.
+    struct Run
+    {
+        bool returned = false;
+        uint64_t steps = 0;
+    };
+    auto const run = [&](IrRewrite const& rewrite, uint64_t maxSteps, PollCounter* observer) {
+        auto options = InstanceOptions { .observer = observer };
+        options.limits.maxSteps = maxSteps;
+        auto created = CompiledInstance::create(module, config, std::move(options), rewrite);
+        REQUIRE(created.has_value());
+        auto outcome = Run {};
+        outcome.returned = (*created)->call(0, arguments).has_value();
+        outcome.steps = (*created)->store().used(Limit::Steps);
+        return outcome;
+    };
+    auto const unlimited = std::numeric_limits<uint64_t>::max();
+
+    auto observed = PollCounter {};
+    REQUIRE(run(atomicPolls, unlimited, &observed).returned);
+    // The entry's poll, then one per back edge.
+    CHECK(observed.count(PollSite::Atomic) == Iterations);
+    CHECK(observed.count(PollSite::LoopBackEdge) == 0);
+
+    auto const plain = run({}, unlimited, nullptr);
+    auto const atomic = run(atomicPolls, unlimited, nullptr);
+    REQUIRE(plain.returned);
+    REQUIRE(atomic.returned);
+    CHECK(atomic.steps + Iterations == plain.steps);
+    // A budget of exactly what the entry charges (instantiation takes one too): every back edge's Atomic poll
+    // then meets a countdown of 0, and goes on.
+    auto const entryOnly = run(atomicBackEdges, unlimited, nullptr);
+    REQUIRE(entryOnly.returned);
+    REQUIRE(entryOnly.steps >= 1);
+    REQUIRE(entryOnly.steps < Iterations);
+    auto const exact = run(atomicBackEdges, entryOnly.steps, nullptr);
+    CHECK(exact.returned);
+    CHECK(exact.steps == entryOnly.steps);
 }
 
 TEST_CASE("Contract.exhaustsAtTheSamePointAsTheReference")
