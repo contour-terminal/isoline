@@ -76,15 +76,19 @@ enum class Pattern : uint8_t
     /// A load's or store's address a guard-page guard (checkMemoryIndex, clampAddress, unguardedAddress)
     /// gives it: register-offset, unscaled or scaled by its offset.
     GuardPageAccess,
+    /// The operand an I32 a load or an atomic load defines: a W register's write, which zeroes the upper
+    /// half. Not any I32: AAPCS64 leaves an I32 argument's upper half unspecified.
+    LoadedI32Operand,
 };
 
 /// The last Pattern enumerator.
-inline constexpr auto LastPattern = Pattern::GuardPageAccess;
+inline constexpr auto LastPattern = Pattern::LoadedI32Operand;
 
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t
 {
     Nothing,             ///< Emits nothing: a removed instruction.
+    SameRegister,        ///< Emits nothing: the result is its operand's register, which already holds it.
     Constant,            ///< An integer constant: MoveConstant, synthesized at its width.
     FloatConstant,       ///< A float constant of its type: floatConstant(), by FloatFormTable's forms.
     CompareZero,         ///< subs of the operand and #0 (form), then cset of condition: eqz.
