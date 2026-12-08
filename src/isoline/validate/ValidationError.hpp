@@ -69,8 +69,8 @@ inline constexpr auto LastValidationErrorCode = ValidationErrorCode::AtomicAlign
 /// error first. It is what validateModule() refuses by default; an engine that runs some of them validates
 /// with its own subset (api's engine rows, validateModule()'s unrunnable).
 ///
-/// Threads: both interpreters run it, and validate with no unrunnable proposal; the compiled engine enables
-/// none of it until P21b (compiler::compiledFeatures()). Removed once P21b compiles it.
+/// Threads: every engine runs it (the compiled engine since P21b, compiler::compiledFeatures()) and validates
+/// with no unrunnable proposal; it stays the refusal of a validateModule() that names no engine.
 inline constexpr auto UnrunnableProposals = FeatureSet::none().with(Feature::Threads);
 
 /// What the reference interpreter appends to an error's message.

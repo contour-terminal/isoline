@@ -12,10 +12,12 @@
 #include <initializer_list>
 #include <map>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
@@ -63,6 +65,26 @@ inline Bytes withIndices(Opcode opcode, std::initializer_list<uint32_t> indices)
     for (auto const index: indices)
         bytes = code({ bytes, encodeU32(index) });
     return bytes;
+}
+
+/// A body that runs threads instruction @p opcode once on memory 0 at @p address: the address, each operand a
+/// zero constant, the instruction with the natural alignment it must declare, its result dropped.
+/// @return The body; none when @p opcode takes no memory argument of the threads proposal.
+inline std::optional<Bytes> atomicSampleOf(Opcode opcode, uint32_t address)
+{
+    auto const operands = binary::atomicMemoryOperandsOf(opcode);
+    if (!operands)
+        return std::nullopt;
+    auto body = binary::testing::i32Const(static_cast<int32_t>(address));
+    for (auto const kind: std::span { operands->operands }.first(operands->operandCount))
+        body = code(
+            { body,
+              kind == binary::ValueKind::I64 ? binary::testing::i64Const(0) : binary::testing::i32Const(0) });
+    body = code({ body,
+                  opcodeBytes(opcode),
+                  encodeU32(binary::naturalAlignmentOf(opcode).value_or(0)),
+                  binary::testing::encodeU64(0) });
+    return operands->result ? code({ body, binary::testing::drop() }) : body;
 }
 
 /// ref.null func.
@@ -177,6 +199,12 @@ inline std::vector<OpcodeSample> everyCompiledOpcode(Placement placement = Place
                                   ? code({ i32Const(0), access(row.opcode, 0, 0), drop() })
                                   : code({ i32Const(0), value, access(row.opcode, 0, 0) });
     }
+    // Every threads instruction that takes a memory argument (atomicSampleOf()), and the fence with its
+    // reserved byte.
+    for (auto const& info: binary::OpcodeTable)
+        if (auto sample = atomicSampleOf(info.opcode, 0))
+            samples[info.opcode] = std::move(*sample);
+    samples[Opcode::AtomicFence] = code({ opcodeBytes(Opcode::AtomicFence), Bytes { 0x00 } });
     // Every numeric instruction, from its operation's operand types.
     auto const constantOf = [](intermediate::OperandType type) {
         using intermediate::OperandType;

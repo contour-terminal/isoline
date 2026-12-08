@@ -30,13 +30,17 @@
 
 #include <isoline/api/CallError.hpp>
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/IdentityOf.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/SharedMemory.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/api/testing/Contract.hpp>
+#include <isoline/api/testing/EngineRows.hpp>
 #include <isoline/api/testing/RuntimeAccess.hpp>
+#include <isoline/compiler/ObserverPolls.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/runtime/Waiting.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
@@ -58,6 +62,7 @@ using isoline::api::Instance;
 using isoline::api::InstantiateError;
 using isoline::api::InterruptState;
 using isoline::api::InvalidSharedMemory;
+using isoline::api::IPollObserver;
 using isoline::api::Limit;
 using isoline::api::Linkage;
 using isoline::api::LinkError;
@@ -65,6 +70,8 @@ using isoline::api::LinkErrorCode;
 using isoline::api::MemoryAccessError;
 using isoline::api::MemoryType;
 using isoline::api::Module;
+using isoline::api::ObserverPollsMissing;
+using isoline::api::PollSite;
 using isoline::api::Refusal;
 using isoline::api::SharedMemory;
 using isoline::api::SharedMemoryOptions;
@@ -954,4 +961,97 @@ TEST_CASE("Threads.interruptEndsAWaitOnTheStoresFutexAtOnce", "[threading][atomi
     REQUIRE(awaitWaiters(memory, 1));
     store.interrupter()->interrupt();
     CHECK(waiting.result("a guest waiting forever") == WaitResult { TrapCode::Interrupted });
+}
+
+namespace
+{
+
+/// Counts the Atomic polls a store with it as its poll observer reaches.
+class AtomicPollCounter final: public IPollObserver
+{
+  public:
+    void onPoll(PollSite site) noexcept override
+    {
+        if (site == PollSite::Atomic)
+            _count.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    /// The Atomic polls seen so far.
+    [[nodiscard]] uint64_t count() const noexcept { return _count.load(std::memory_order_relaxed); }
+
+  private:
+    std::atomic<uint64_t> _count { 0 };
+};
+
+/// The compiled engine with the threads proposal for this host, compiling the observer-only poll sites as
+/// @p observerPolls says.
+[[nodiscard]] Engine compiledThreadsEngine(isoline::compiler::ObserverPolls observerPolls)
+{
+    auto config =
+        EngineConfig { .features = isoline::api::compiledPart(FeatureSet::wasm3().with(Feature::Threads)),
+                       .engine = ExecutionEngine::Compiled };
+    config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
+    config.observerPolls = observerPolls;
+    return Engine { std::move(config) };
+}
+
+/// A module with an observer-only poll site: an atomic load before its result.
+constexpr auto AtomicGuest = std::string_view {
+    R"((module (memory 1) (func (export "f") (result i32) (i32.atomic.load (i32.const 0)))))"
+};
+
+} // namespace
+
+TEST_CASE("Store.observerRefusesModuleWithoutObserverPolls", "[atomics]")
+{
+    // P21 D10: code compiled without the Atomic poll would run past the observer unseen, so a store with a
+    // poll observer refuses it; a store without one runs the same code, and an engine that emits the sites
+    // gives code the observed store runs, its observer seeing the poll.
+    if (!isoline::execution::hostRunsCompiledCode())
+        SKIP("no compiled code runs on this host");
+    auto observer = AtomicPollCounter {};
+    auto allocator = HeapMemoryAllocator {};
+    auto const omitted = compiledThreadsEngine(isoline::compiler::ObserverPolls::Omitted);
+    auto const preparation = omitted.prepareThread();
+    REQUIRE(preparation.has_value());
+    auto const module = loadText(omitted, AtomicGuest);
+    auto observed =
+        Store { omitted, allocator, StoreOptions { .limits = std::nullopt, .observer = &observer } };
+    auto const refused = observed.instantiate(module, Imports {});
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error() == InstantiateError { ObserverPollsMissing {} });
+    // By position too: both routes make the same check.
+    auto const refusedByPosition = observed.instantiateByPosition(module, std::span<Extern const> {});
+    REQUIRE_FALSE(refusedByPosition.has_value());
+    CHECK(refusedByPosition.error() == InstantiateError { ObserverPollsMissing {} });
+    auto unobserved = Store { omitted, allocator };
+    CHECK(unobserved.instantiate(module, Imports {}).has_value());
+
+    auto const emitted = compiledThreadsEngine(isoline::compiler::ObserverPolls::Emitted);
+    auto const emittedModule = loadText(emitted, AtomicGuest);
+    auto store = Store { emitted, allocator, StoreOptions { .limits = std::nullopt, .observer = &observer } };
+    auto const instance = store.instantiate(emittedModule, Imports {});
+    REQUIRE(instance.has_value());
+    auto const function = instance->function("f");
+    REQUIRE(function.has_value());
+    auto results = std::array<Value, 1> {};
+    REQUIRE(instance->call(*function, std::span<Value const> {}, results).has_value());
+    CHECK(observer.count() == 1);
+}
+
+TEST_CASE("Store.observerAcceptsAtomicFreeModuleWithoutObserverPolls", "[atomics]")
+{
+    // A module without an observer-only site is the same code either way: an observed store runs it whatever
+    // the engine compiled, even with a shared memory, which polls nothing by being there.
+    if (!isoline::execution::hostRunsCompiledCode())
+        SKIP("no compiled code runs on this host");
+    auto observer = AtomicPollCounter {};
+    auto allocator = HeapMemoryAllocator {};
+    auto const engine = compiledThreadsEngine(isoline::compiler::ObserverPolls::Omitted);
+    auto const preparation = engine.prepareThread();
+    REQUIRE(preparation.has_value());
+    auto const module = loadText(
+        engine, R"((module (memory 1 1 shared) (func (export "f") (result i32) (i32.load (i32.const 0)))))");
+    auto store = Store { engine, allocator, StoreOptions { .limits = std::nullopt, .observer = &observer } };
+    CHECK(store.instantiate(module, Imports {}).has_value());
 }

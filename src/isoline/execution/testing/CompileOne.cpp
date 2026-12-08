@@ -175,7 +175,11 @@ std::shared_ptr<validate::ValidatedModule const> moduleOf(std::string_view wat)
 {
     auto const bytes = text::compileText(wat, text::TextLimits {});
     Require(bytes.has_value());
-    auto loaded = validate::ValidatedModule::load(*bytes, FeatureSet::all(), binary::DecodeLimits {});
+    auto loaded = validate::ValidatedModule::load(*bytes,
+                                                  FeatureSet::all(),
+                                                  binary::DecodeLimits {},
+                                                  validate::BodyOrder::InSectionOrder,
+                                                  FeatureSet::none());
     Require(loaded.has_value());
     return std::move(*loaded);
 }
@@ -261,7 +265,8 @@ std::expected<std::shared_ptr<CompiledModuleCode const>, compiler::CompileError>
     auto sealed =
         CompiledModuleCode::create(std::make_shared<compiler::CompiledCode const>(std::move(*compiled)),
                                    memory != nullptr ? *memory : systemCodeMemory(),
-                                   handler);
+                                   handler,
+                                   memorySharingOf(module.module()));
     Require(sealed.has_value());
     return std::move(*sealed);
 }
