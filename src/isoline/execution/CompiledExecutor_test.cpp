@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_adapters.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
 #include <algorithm>
@@ -25,6 +26,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/HostArchitecture.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/Compiler.hpp>
@@ -39,6 +41,7 @@
 #include <isoline/compiler/x86_64/Instructions.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/PlatformCodeMemory.hpp>
 #include <isoline/execution/StackBounds.hpp>
@@ -60,6 +63,7 @@
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/SharedBulk.hpp>
 #include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -930,22 +934,75 @@ TEST_CASE("Contract.atomicsOfEveryMemoryShape")
           == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(23) } });
 }
 
+namespace
+{
+
+/// How many times a forced tier's copy ran: the proof that compiled code reached it.
+std::size_t forcedTierCalls = 0;
+
+/// ExecutionState::sharedCopyBytes at @p Tier instead of the host's: the kernel compiled code calls.
+template <isoline::runtime::SharedCopyTier Tier>
+void sharedCopyAt(std::byte* to, std::byte const* from, uint64_t count) noexcept
+{
+    ++forcedTierCalls;
+    isoline::runtime::sharedCopyKernel(Tier, to, from, count);
+}
+
+/// Each tier's forced entry.
+struct ForcedTier
+{
+    isoline::runtime::SharedCopyTier tier;
+    decltype(isoline::compiler::ExecutionState::sharedCopyBytes) entry;
+};
+
+constexpr auto ForcedTiers = std::to_array<ForcedTier>({
+    { isoline::runtime::SharedCopyTier::Baseline, &sharedCopyAt<isoline::runtime::SharedCopyTier::Baseline> },
+    { isoline::runtime::SharedCopyTier::Wide, &sharedCopyAt<isoline::runtime::SharedCopyTier::Wide> },
+    { isoline::runtime::SharedCopyTier::Evex256, &sharedCopyAt<isoline::runtime::SharedCopyTier::Evex256> },
+    { isoline::runtime::SharedCopyTier::Evex512, &sharedCopyAt<isoline::runtime::SharedCopyTier::Evex512> },
+});
+
+} // namespace
+
 TEST_CASE("Contract.sharedCopyMatchesMemmove")
 {
     // A shared memory.copy in compiled code, executed (D5, D14): every length to 160 and past each vector
     // width, the one-granule fast path's last (BulkPollBytes) and the out-of-line path's first, both overlap
     // directions at distances below, at and above each width a kernel steps by, apart, and from several
-    // alignments; each against memmove on a mirror of the memory, the bytes around the ranges included.
+    // alignments; each against memmove on a mirror of the memory, the bytes around the ranges included. At
+    // each tier of this build's kernel the host runs: the fast path's kernel call is pointed at the tier (the
+    // rest, the out-of-line path's, at the host's), and a tier the host cannot run is named and left out.
     if (!hostRunsCompiledCode())
         SKIP("the compiled engine runs no code on this host");
     constexpr auto Shared = std::string_view { R"((module (memory 5 5 shared)
   (func (param i32 i32 i32) (memory.copy (local.get 0) (local.get 1) (local.get 2))))
 )" };
     auto const mode = GENERATE(Production, Deterministic);
+    auto const host = isoline::execution::HostCpuFeatureProbe {}.features();
+    auto const tiers = isoline::runtime::sharedCopyTiers();
+    auto const forced = GENERATE_COPY(filter(
+        [host, tiers](ForcedTier const& candidate) {
+            auto const row =
+                std::ranges::find(tiers, candidate.tier, &isoline::runtime::SharedCopyTierRow::tier);
+            if (row == tiers.end())
+                return false;
+            if (!host.containsAll(row->needs))
+            {
+                WARN(std::format("tier {} left out: this host lacks some of its features",
+                                 std::to_underlying(candidate.tier)));
+                return false;
+            }
+            return true;
+        },
+        from_range(ForcedTiers)));
+    CAPTURE(std::to_underlying(forced.tier));
     auto created = CompiledInstance::create(moduleOf(Shared), hostConfig(mode, {}));
     REQUIRE(created.has_value());
     auto& instance = **created;
     auto& store = instance.store();
+    isoline::execution::testing::ExecutorInternals::state(instance.executor(), store).sharedCopyBytes =
+        forced.entry;
+    forcedTierCalls = 0;
     auto const address = store.moduleInstance(instance.context().moduleInstance).memories[0];
     auto const& shared = store.memory(address).shared();
     REQUIRE(shared != nullptr);
@@ -993,17 +1050,26 @@ TEST_CASE("Contract.sharedCopyMatchesMemmove")
             FAIL(std::format("destination {}, source {}, {} bytes", destination, source, length));
         ++cases;
     };
+    // At the host's tier every copy; at another, only those that reach the kernel (a backward overlap), as
+    // the rest never call it.
+    auto const everyCopy = forced.tier == isoline::runtime::hostSharedCopyTier();
+    auto const checkAtTier = [&](int64_t destination, int64_t source, int64_t length) {
+        if (everyCopy || (destination > source && destination - source < length))
+            check(destination, source, length);
+    };
     for (auto const alignment: { 0, 1, 3, 8 })
         for (auto const distance: distances)
         {
             for (auto const length: lengths)
-                check(base + alignment + distance, base + alignment, length);
+                checkAtTier(base + alignment + distance, base + alignment, length);
             if (alignment == 0 || alignment == 3)
                 for (auto const length: longLengths)
-                    check(base + alignment + distance, base + alignment, length);
+                    checkAtTier(base + alignment + distance, base + alignment, length);
         }
     INFO(cases << " copies");
-    SUCCEED();
+    // x86-64's backward one-granule copies reached the forced tier (arm64's fast path calls no kernel).
+    if (isoline::HostArchitecture == isoline::compiler::machine::Architecture::X64)
+        CHECK(forcedTierCalls > 0);
 }
 
 TEST_CASE("Contract.hostInstantiatesMidCall")

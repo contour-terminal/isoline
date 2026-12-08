@@ -4,11 +4,9 @@
 // memmove does it. Machine code is outside the C++ object model, so a guest racing with it is no data race in
 // Isoline's own code. AAPCS64: x0 the destination, x1 the source, x2 the bytes.
 //
-// void isolineSharedCopyKernel(std::byte* destination, std::byte const* source, uint64_t bytes, uint32_t tier);
-// uint32_t isolineSharedCopyHostTier();
+// void isolineSharedCopyBaseline(std::byte* destination, std::byte const* source, uint64_t bytes);
 //
-// arm64 has one tier (SharedCopyTier::Baseline): the kernel ignores its tier, and isolineSharedCopyHostTier()
-// returns 0.
+// arm64 has one tier (SharedCopyTier::Baseline, runtime/SharedCopyArm64Tiers.cpp).
 //
 // 64 bytes or more: 64-byte steps through four Q registers (two ldp, two stp), forward (the destination at or
 // below the source, or apart) from the start up, backward (the destination above the source within the bytes
@@ -30,15 +28,15 @@
 #endif
 
     .text
-    .globl ISOLINE_SYMBOL(isolineSharedCopyKernel)
+    .globl ISOLINE_SYMBOL(isolineSharedCopyBaseline)
 #if defined(__ELF__)
-    .type ISOLINE_SYMBOL(isolineSharedCopyKernel), %function
-    .hidden ISOLINE_SYMBOL(isolineSharedCopyKernel)
+    .type ISOLINE_SYMBOL(isolineSharedCopyBaseline), %function
+    .hidden ISOLINE_SYMBOL(isolineSharedCopyBaseline)
 #elif defined(__APPLE__)
-    .private_extern ISOLINE_SYMBOL(isolineSharedCopyKernel)
+    .private_extern ISOLINE_SYMBOL(isolineSharedCopyBaseline)
 #endif
     .p2align 4
-ISOLINE_SYMBOL(isolineSharedCopyKernel):
+ISOLINE_SYMBOL(isolineSharedCopyBaseline):
     hint    #34
     cmp     x2, #64
     b.lo    70f
@@ -123,23 +121,7 @@ ISOLINE_SYMBOL(isolineSharedCopyKernel):
 9:
     ret
 #if defined(__ELF__)
-    .size ISOLINE_SYMBOL(isolineSharedCopyKernel), .-ISOLINE_SYMBOL(isolineSharedCopyKernel)
-#endif
-
-    .globl ISOLINE_SYMBOL(isolineSharedCopyHostTier)
-#if defined(__ELF__)
-    .type ISOLINE_SYMBOL(isolineSharedCopyHostTier), %function
-    .hidden ISOLINE_SYMBOL(isolineSharedCopyHostTier)
-#elif defined(__APPLE__)
-    .private_extern ISOLINE_SYMBOL(isolineSharedCopyHostTier)
-#endif
-    .p2align 2
-ISOLINE_SYMBOL(isolineSharedCopyHostTier):
-    hint    #34
-    mov     w0, #0
-    ret
-#if defined(__ELF__)
-    .size ISOLINE_SYMBOL(isolineSharedCopyHostTier), .-ISOLINE_SYMBOL(isolineSharedCopyHostTier)
+    .size ISOLINE_SYMBOL(isolineSharedCopyBaseline), .-ISOLINE_SYMBOL(isolineSharedCopyBaseline)
     .section .note.GNU-stack,"",%progbits
     // NT_GNU_PROPERTY_TYPE_0: GNU_PROPERTY_AARCH64_FEATURE_1_AND with BTI (1) and PAC (2).
     .section .note.gnu.property,"a",%note

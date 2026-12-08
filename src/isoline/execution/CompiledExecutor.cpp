@@ -22,6 +22,7 @@
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/RawValue.hpp>
+#include <isoline/runtime/SharedBulk.hpp>
 #include <isoline/runtime/ValueCheck.hpp>
 
 namespace isoline::execution
@@ -116,7 +117,7 @@ CompiledExecutor::StoreBinding::StoreBinding(runtime::Store& store, CompiledExec
             .copyBytes = helperEntry<RuntimeHelper::CopyBytes>(),
             .copyStored = helperEntry<RuntimeHelper::CopyStored>(),
             .sharedCopyStored = helperEntry<RuntimeHelper::SharedCopyStored>(),
-            .sharedCopyBytes = helperEntry<RuntimeHelper::SharedCopyBytes>() },
+            .sharedCopyBytes = runtime::hostSharedCopyEntry() },
     stack { *executor._stackBounds }
 {
     coverHostFunctions(state, record);

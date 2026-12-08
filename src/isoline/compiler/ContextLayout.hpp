@@ -103,10 +103,12 @@ struct ExecutionState
     /// stubOperands holds, as copyStored; its fast path copies inline (rep movsb on x86-64). After every
     /// field before the threads proposal, so that no offset before it moved.
     uint64_t (*sharedCopyStored)(ExecutionState*, InstanceContext const*) noexcept = nullptr;
-    /// The shared memory's copy kernel (runtime::sharedCopy()), which a shared memory.copy's fast path in
-    /// generated code calls, as copyBytes, where its destination overlaps its source's end: it copies from
-    /// the end down in vector steps, which a backward rep movsb, without fast-string microcode, cannot.
-    void* (*sharedCopyBytes)(void*, void const*, std::size_t) noexcept = nullptr;
+    /// The shared memory's copy kernel at the host's tier (runtime::hostSharedCopyEntry(), a
+    /// runtime::SharedCopyEntry), which a shared memory.copy's fast path in generated code calls, as
+    /// copyBytes, where its destination overlaps its source's end: it copies from the end down in vector
+    /// steps, which a backward rep movsb, without fast-string microcode, cannot. The kernel itself, not a C++
+    /// wrapper around it: the call costs one indirect call, as memmove's does.
+    void (*sharedCopyBytes)(std::byte*, std::byte const*, uint64_t) noexcept = nullptr;
 };
 
 static_assert(offsetof(ExecutionState, callDepthPadding) == offsetof(ExecutionState, callDepthLeft) + 4
