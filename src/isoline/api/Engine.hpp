@@ -32,6 +32,7 @@
 #include <isoline/platform/AlternateStack.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 
 namespace isoline::api
@@ -450,6 +451,17 @@ class Engine
     /// @throws std::bad_alloc When the host has no memory for it.
     [[nodiscard]] std::unique_ptr<IMemoryAllocator> defaultMemoryAllocator() const;
 
+    /// What reserves the shared memories of this engine's stores, and those SharedMemory::create() makes for
+    /// it unless given another: runtime::ReservedSharedMemoryAllocator over the engine's virtual memory
+    /// (EngineConfig::virtualMemory). Every reservation keeps that memory alive, so a shared memory may
+    /// outlive the engine.
+    /// @return The allocator; never null.
+    [[nodiscard]] std::shared_ptr<runtime::ISharedMemoryAllocator> const& sharedMemoryAllocator()
+        const noexcept
+    {
+        return _sharedMemoryAllocator;
+    }
+
   private:
     /// The module of @p bytes: its size checked, then decoded and validated with the engine's features and
     /// decode limits. What load(), precompile() and loadPrecompiled() share.
@@ -470,6 +482,8 @@ class Engine
     EngineIdentity _identity;                                   ///< _config's identity, computed once.
     std::shared_ptr<platform::IVirtualMemory> _virtualMemory;   ///< The config's, or the system's.
     std::shared_ptr<platform::IAlternateStack> _alternateStack; ///< The config's, or the system's.
+    /// Reserves shared memories in _virtualMemory.
+    std::shared_ptr<runtime::ISharedMemoryAllocator> _sharedMemoryAllocator;
 };
 
 } // namespace isoline::api

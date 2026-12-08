@@ -80,6 +80,9 @@ class RecordingVirtualMemory final: public IVirtualMemory
         return _inner->allocationGranularity();
     }
 
+    /// @copydoc IVirtualMemory::reservableBytes
+    [[nodiscard]] uint64_t reservableBytes() const noexcept override { return _inner->reservableBytes(); }
+
     /// @copydoc IVirtualMemory::decommitKind
     [[nodiscard]] DecommitKind decommitKind() const noexcept override { return _inner->decommitKind(); }
 

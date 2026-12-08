@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // The POSIX row of SystemVirtualMemory (Linux, macOS, FreeBSD): mmap, mprotect, madvise and munmap.
 #include <sys/mman.h>
+#include <sys/resource.h>
 
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <utility>
 
 #include <isoline/execution/PageSizeProbe.hpp>
@@ -87,6 +89,14 @@ SystemVirtualMemory::SystemVirtualMemory(DecommitKind decommit) noexcept:
     _decommit { decommit }
 {
     ISOLINE_PRECONDITION(decommitsOnThisSystem(decommit));
+}
+
+uint64_t SystemVirtualMemory::reservableBytes() const noexcept
+{
+    auto limit = rlimit {};
+    auto const limited = getrlimit(RLIMIT_AS, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY;
+    return reservableBytesUnder(limited ? std::optional { static_cast<uint64_t>(limit.rlim_cur) }
+                                        : std::nullopt);
 }
 
 std::expected<Region, VirtualMemoryFailure> SystemVirtualMemory::reserve(uint64_t bytes) noexcept

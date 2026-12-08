@@ -61,6 +61,12 @@ namespace
 } // namespace
 
 std::expected<SharedMemory, SharedMemoryError> SharedMemory::create(
+    Engine const& engine, MemoryType const& type, SharedMemoryOptions const& options) noexcept
+{
+    return create(engine, type, options, *engine.sharedMemoryAllocator());
+}
+
+std::expected<SharedMemory, SharedMemoryError> SharedMemory::create(
     Engine const& engine,
     MemoryType const& type,
     SharedMemoryOptions const& options,

@@ -18,6 +18,7 @@
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/runtime/AtomicAccess.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/ReservedSharedMemoryAllocator.hpp>
 #include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
 

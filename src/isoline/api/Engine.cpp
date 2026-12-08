@@ -40,6 +40,7 @@
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/ReservedMemoryAllocator.hpp>
+#include <isoline/runtime/ReservedSharedMemoryAllocator.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 namespace isoline::api
@@ -207,9 +208,12 @@ Engine::Engine(EngineConfig config) noexcept:
     _identity { _config.identity() },
     _virtualMemory { _config.virtualMemory != nullptr ? _config.virtualMemory
                                                       : std::make_shared<platform::SystemVirtualMemory>() },
-    _alternateStack { _config.alternateStack != nullptr ? _config.alternateStack
-                                                        : std::shared_ptr<platform::IAlternateStack> {
-                                                              platform::makeSystemAlternateStack() } }
+    _alternateStack {
+        _config.alternateStack != nullptr
+            ? _config.alternateStack
+            : std::shared_ptr<platform::IAlternateStack> { platform::makeSystemAlternateStack() }
+    },
+    _sharedMemoryAllocator { std::make_shared<runtime::ReservedSharedMemoryAllocator>(_virtualMemory) }
 {
     ISOLINE_PRECONDITION(_config.features.checkPrerequisites().has_value());
     ISOLINE_PRECONDITION(engines::rowOf(_config.engine) != nullptr);

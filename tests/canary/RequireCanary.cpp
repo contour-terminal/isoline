@@ -778,6 +778,8 @@ class RefusingProtection final: public isoline::platform::IVirtualMemory
         return _system.allocationGranularity();
     }
 
+    [[nodiscard]] uint64_t reservableBytes() const noexcept override { return _system.reservableBytes(); }
+
     [[nodiscard]] isoline::platform::DecommitKind decommitKind() const noexcept override
     {
         return _system.decommitKind();

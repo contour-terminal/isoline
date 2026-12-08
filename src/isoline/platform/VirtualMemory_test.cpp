@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <expected>
 #include <initializer_list>
+#include <limits>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <utility>
@@ -188,6 +190,19 @@ TEST_CASE("VirtualMemory.refusalsOfEveryCallCarryTheSystemCode")
     REQUIRE_FALSE(released.has_value());
     CHECK(released.error().error == VirtualMemoryError::ReleaseRefused);
     CHECK(released.error().systemCode != 0);
+}
+
+TEST_CASE("VirtualMemory.reservableBytesFollowTheHostLimit")
+{
+    // The host's address-space limit, as RLIMIT_AS or the available virtual memory reports it, capped by what
+    // a pointer addresses; without one, that whole range.
+    auto const addressSpace = uint64_t { std::numeric_limits<uintptr_t>::max() };
+    CHECK(isoline::platform::reservableBytesUnder(std::nullopt) == addressSpace);
+    CHECK(isoline::platform::reservableBytesUnder(uint64_t { 1 } << 30) == uint64_t { 1 } << 30);
+    CHECK(isoline::platform::reservableBytesUnder(std::numeric_limits<uint64_t>::max()) == addressSpace);
+    auto const reservable = isoline::platform::SystemVirtualMemory {}.reservableBytes();
+    CHECK(reservable > 0);
+    CHECK(reservable <= addressSpace);
 }
 
 TEST_CASE("VirtualMemory.branchTargetsFollowThePlatformRow")
