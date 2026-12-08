@@ -243,6 +243,54 @@ TEST_CASE("X86Atomics.storeIsXchg")
     }
 }
 
+TEST_CASE("X86Atomics.constantAddressShape")
+{
+    // The passes fold a constant address's alignment check (FoldConstants): aligned, no test is left and the
+    // access at address 0 takes the memory's base as its operand, [base], with no lea; misaligned, the
+    // function is a trap, with neither a test nor the access. A dynamic index keeps its test.
+    struct Row
+    {
+        std::string_view name;
+        std::optional<int32_t> address; ///< The constant address; none for the parameter.
+        bool hasTest;                   ///< Whether a test of the address's low bits is selected.
+        bool hasAccess;                 ///< Whether the lock xadd is.
+    };
+    auto const i32 = ValueType { isoline::binary::I32 };
+    for (auto const& row: { Row { "constant, aligned", 0, false, true },
+                            Row { "constant, misaligned", 6, false, false },
+                            Row { "dynamic", std::nullopt, true, true } })
+    {
+        INFO(row.name);
+        auto const index = row.address ? isoline::binary::testing::i32Const(*row.address) : localGet(0);
+        auto const builder = sharedModule(FuncType { .params = { i32 }, .results = { i32 } },
+                                          code({ index,
+                                                 isoline::binary::testing::i32Const(1),
+                                                 atomic(Opcode::I32AtomicReadModifyWriteAdd) }));
+        auto options = threads();
+        options.optimization = isoline::compiler::x86_64::testing::Optimization::Passes;
+        auto const names = namesOf(*selectOf(builder, options)->function);
+        INFO(joined(names));
+        CHECK(std::ranges::contains(names, std::string_view { "Test32RI" }) == row.hasTest);
+        CHECK(std::ranges::contains(names, std::string_view { "Xadd32MR" }) == row.hasAccess);
+        // A dynamic index's check computes its address; a constant one's is the base itself.
+        if (row.address)
+            CHECK_FALSE(std::ranges::contains(names, std::string_view { "Lea64RM" }));
+    }
+}
+
+TEST_CASE("X86Atomics.constantAddressesExecuted")
+{
+    // Atomics of a constant address compiled with the passes, which fold the alignment check, and run: the
+    // aligned ones access their bytes, the misaligned ones trap UnalignedAtomic (AtomicCases.hpp).
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    for (auto const& row: isoline::execution::testing::atomics::constantAddressCases())
+        isoline::execution::testing::atomics::runConstantAddressCase(
+            row,
+            hostConfig(isoline::runtime::ExecutionMode::Production, {}),
+            isoline::execution::testing::atomics::Execution::Runs);
+}
+
 TEST_CASE("X86Atomics.cmpxchg16WrapsExpected")
 {
     // i32.atomic.rmw16.cmpxchg_u compares the expected value wrapped to 16 bits (Review Focus 4): the
