@@ -346,6 +346,16 @@ namespace detail
     return row == 0 ? nullptr : &AtomicAccessTable[row - 1U];
 }
 
+/// Whether @p opcode has the Atomic poll before it (D10), an ObserverOnly site: every threads instruction
+/// but a wait, which polls at AtomicWait instead.
+/// @param opcode The instruction.
+/// @return Whether an observed body has an AtomicPoll before it.
+[[nodiscard]] constexpr bool pollsAtomic(Opcode opcode) noexcept
+{
+    return atomicAccessOf(opcode) != nullptr || opcode == Opcode::MemoryAtomicNotify
+           || opcode == Opcode::AtomicFence;
+}
+
 /// The only alignment exponent a text memory argument leaves implicit: log2 of the bytes @p opcode
 /// accesses, for a plain load or store (MemoryAccessTable), an atomic access (AtomicAccessTable), or wait
 /// and notify (AtomicSynchronizationTable).

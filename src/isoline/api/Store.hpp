@@ -74,6 +74,17 @@ struct ImportCountMismatch
     bool operator==(ImportCountMismatch const&) const = default;
 };
 
+/// A module compiled without the observer-only poll sites (EngineConfig::observerPolls Omitted) that has
+/// one, a threads instruction but a wait, instantiated in a store with a poll observer
+/// (StoreOptions::observer): the observer would never see those polls (P21 D10). Nothing was linked. An
+/// engine with ObserverPolls::Emitted compiles code that store runs; a module with no such site runs either
+/// way.
+struct ObserverPollsMissing
+{
+    /// All such refusals are equal.
+    bool operator==(ObserverPollsMissing const&) const = default;
+};
+
 /// Why Store::instantiate() or instantiateByPosition() failed: the module is of another engine;
 /// positional externs are not one per import; an import is bound to another store's entity; an import
 /// did not link (no definition, or one of another kind or type); the instance would exceed one of the
@@ -86,7 +97,8 @@ using InstantiateError = std::variant<EngineMismatch,
                                       LimitExceeded,
                                       AllocationFailure,
                                       HostMemoryExhausted,
-                                      CallError>;
+                                      CallError,
+                                      ObserverPollsMissing>;
 
 /// What is wrong with a type the host gave the store to define an entity of (InvalidType).
 enum class InvalidTypeReason : uint8_t
@@ -853,6 +865,14 @@ class Store
     /// or the store holds it as one of its own instances' memories, whose address it then records.
     /// @return Its address; LimitExceeded of Memories, AllocationFailure of Guard, or HostMemoryExhausted.
     [[nodiscard]] std::expected<MemAddr, InstantiateError> commitShared(PendingShared& pending) noexcept;
+
+    /// What every instantiation checks before it links: @p module is of the store's engine
+    /// (EngineMismatch), and its code has the observer-only poll sites the store's poll observer needs
+    /// (ObserverPollsMissing).
+    /// @param module The module.
+    /// @return Nothing; or the first refusal.
+    [[nodiscard]] std::expected<void, InstantiateError> checkInstantiable(
+        Module const& module) const noexcept;
 
     /// Drops every reserved entry whose function was not added, or whose shared memory was not imported:
     /// what a refused instantiation or define() leaves behind otherwise.

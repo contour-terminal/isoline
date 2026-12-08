@@ -226,6 +226,7 @@ using isoline::api::MismatchKind;
 using isoline::api::Module;
 using isoline::api::ModuleLevel;
 using isoline::api::ModuleTooLarge;
+using isoline::api::ObserverPollsMissing;
 using isoline::api::parseExecutionEngine;
 using isoline::api::PollSite;
 using isoline::api::PollSiteTable;
