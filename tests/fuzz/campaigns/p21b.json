@@ -1,0 +1,531 @@
+{
+    "campaign": "p21b",
+    "plan": "P21 D16: the fuzz campaign is a merge gate of P21b. It starts on 001b04dfc (Tasks 15-20 final). Tuning rounds on p21b/t21 still change atomic code generation: when they land, the final head gets a top-up run of the compiled-engine lanes (threads-t1, threads-t2, threads-t2s on both runners), recorded under topUp.",
+    "commit": "001b04dfc",
+    "gates": [
+        {
+            "run": "threads-t1",
+            "lane": "t1",
+            "runner": "ubuntu-24.04",
+            "budgetCpuHours": 100,
+            "what": "reference x compiled x86-64 (and the fast interpreter, both dispatches), under the interleaving scheduler"
+        },
+        {
+            "run": "threads-t2",
+            "lane": "t2",
+            "runner": "ubuntu-24.04",
+            "budgetCpuHours": 100,
+            "what": "reference x compiled x86-64 x Wasmtime, race-free agents on real threads (wasmtime-threads-runner)"
+        },
+        {
+            "run": "threads-t2s",
+            "lane": "t2s",
+            "runner": "ubuntu-24.04",
+            "budgetCpuHours": 100,
+            "what": "reference x compiled x86-64 x Wasmtime, one agent (the wasmtime CLI)"
+        },
+        {
+            "run": "threads-t1",
+            "lane": "t1",
+            "runner": "ubuntu-24.04-arm",
+            "budgetCpuHours": 100,
+            "what": "reference x compiled arm64 with LSE (participant compiled) and with LL/SC (compiled.llsc), every input on both, under the interleaving scheduler"
+        },
+        {
+            "run": "threads-t2s",
+            "lane": "t2s",
+            "runner": "ubuntu-24.04-arm",
+            "budgetCpuHours": 100,
+            "what": "reference x compiled arm64 with LSE and with LL/SC x Wasmtime, one agent"
+        },
+        {
+            "run": "threads-t2-tsan",
+            "lane": "t2",
+            "runner": "ubuntu-24.04",
+            "budgetCpuHours": 25,
+            "what": "lane t2 with the compiled x86-64 participant under ThreadSanitizer (clang-fuzz-tsan)"
+        },
+        {
+            "run": "litmus",
+            "lane": "t3",
+            "runner": "ubuntu-24.04-arm",
+            "budgetIterations": 100000000,
+            "what": "the T3 litmus rows, 10^8 iterations per row per CPU feature set (LSE and LL/SC), native arm64 (litmus-campaign.yml)"
+        },
+        {
+            "run": "litmus",
+            "lane": "t3",
+            "runner": "reference-machine",
+            "budgetIterations": 100000000,
+            "what": "the T3 litmus rows, 10^8 iterations per row, native x86-64 on the reference machine (clang-release isoline_threads_test, ISOLINE_LITMUS_ITERATIONS)"
+        }
+    ],
+    "runs": [
+        {
+            "name": "threads-t1-x64.01",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090053704,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090053704",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1-x64.02",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090096629,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090096629",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1-x64.03",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090110405,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090110405",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1-x64.04",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090123064,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090123064",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1-x64.05",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090135772,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090135772",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1-x64.06",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090151585,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090151585",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1-x64.07",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090163749,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090163749",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2-x64.01",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090176867,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090176867",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2s-x64.01",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090190852,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090190852",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1-arm64.01",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04-arm",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090205157,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090205157",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2s-arm64.01",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04-arm",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090220745,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090220745",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2-x64.02",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090235713,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090235713",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2s-x64.02",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090250449,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090250449",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1-arm64.02",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04-arm",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090260903,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090260903",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2s-arm64.02",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04-arm",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090275355,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090275355",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2-x64.03",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090288899,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090288899",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2s-x64.03",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090305166,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090305166",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1-arm64.03",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04-arm",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090318886,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090318886",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2s-arm64.03",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04-arm",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090330448,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090330448",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2-x64.04",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090345952,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090345952",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2s-x64.04",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090360687,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090360687",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1-arm64.04",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04-arm",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090375007,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090375007",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2s-arm64.04",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04-arm",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090387482,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090387482",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2-x64.05",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090400778,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090400778",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2s-x64.05",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090415740,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090415740",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1-arm64.05",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04-arm",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090429992,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090429992",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2s-arm64.05",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04-arm",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090443548,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090443548",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2-x64.06",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090455978,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090455978",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2s-x64.06",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090469595,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090469595",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1-arm64.06",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04-arm",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090484792,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090484792",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2s-arm64.06",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04-arm",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090499246,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090499246",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2-x64.07",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090512079,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090512079",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2s-x64.07",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090526383,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090526383",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t1-arm64.07",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04-arm",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090541823,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090541823",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2s-arm64.07",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04-arm",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090555313,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090555313",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2-tsan-x64.01",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090566084,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090566084",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "threads-t2-tsan-x64.02",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48090580039,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090580039",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "litmus-arm64.01",
+            "workflow": "litmus-campaign.yml",
+            "runner": "ubuntu-24.04-arm",
+            "trigger": "tag litmus/p21b-01 at 001b04dfc",
+            "iterations": 100000000,
+            "runId": 48090557670,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48090557670",
+            "status": "running",
+            "findings": null
+        }
+    ],
+    "topUp": {
+        "commit": null,
+        "runs": []
+    },
+    "pending": [
+        {
+            "run": "litmus (reference-machine)",
+            "reason": "x86-64's share of the T3 budget runs locally on a clang-release build at 001b04dfc; its histograms are recorded in notes when it ends"
+        }
+    ],
+    "notes": "Each fuzz run is a workflow_dispatch of fuzz.yml on p21b/t21-campaign at 001b04dfc (fuzz.yml is on master, so a dispatch may choose the runner; P21a pushed fuzz/<n>/<run> branches, which run on arm64 only). Every run is 4 processes x 14400 s on the runner's 4 cores: 16 CPU-hours, so 7 runs make a 100-CPU-hour gate (112) and 2 the TSan gate (32). The threads target compares every participant of the host (tests/differential/ThreadsRunner.cpp threadsParticipants): on arm64 the compiled engine with LSE and again without it (compiled.llsc, CompiledFeatureSets.hpp), so one arm64 run covers both rows of D16. D16 names qemu-user for the arm64 rows; native arm64 runners replace it, being real hardware rather than an emulation of it, and T1 serializes the agents either way. cpuHours and findings are filled from each run's final stats when it ends; a run counts toward its gate's budget only once it ended green."
+}
