@@ -27,6 +27,7 @@
 #include <isoline/compiler/arm64/Registers.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/compiler/intermediate/KnownBits.hpp>
 #include <isoline/compiler/intermediate/TruncationBounds.hpp>
 #include <isoline/compiler/intermediate/Verifier.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
@@ -2387,15 +2388,17 @@ namespace
             case EmitterKind::TrapIfSubject: emitTrapIf(index, Pseudo::TrapIfSubject); return;
             case EmitterKind::CheckMemory: {
                 auto const immediates = immediatesOf(index);
-                auto const check = MemoryCheck { .index = registerOf(operands[0]),
-                                                 .base = registerOf(operands[1]),
-                                                 .bound = registerOf(operands[2]),
-                                                 .offset = immediates[1],
-                                                 .size = immediates[2],
-                                                 .spectre = spectreOf(_function.instruction(index).operation),
-                                                 .address = _coverage[index] == Coverage::AddressFolded
-                                                                ? AddressUse::FoldedIntoUser
-                                                                : AddressUse::Formed };
+                auto const check = MemoryCheck {
+                    .index = registerOf(operands[0]),
+                    .base = registerOf(operands[1]),
+                    .bound = registerOf(operands[2]),
+                    .offset = immediates[1],
+                    .size = immediates[2],
+                    .spectre = spectreOf(_function.instruction(index).operation),
+                    .address = _coverage[index] == Coverage::AddressFolded ? AddressUse::FoldedIntoUser
+                                                                           : AddressUse::Formed,
+                    .indexMaximum = intermediate::knownBitsOf(_function, _definition, operands[0]).maximum
+                };
                 auto const pointer = _function.typeOf(operands[0]) == Type::I32
                                          ? checkMemory32(_writer, check)
                                          : checkMemory64(_writer, check);

@@ -212,6 +212,12 @@ class Evaluator
                 write(operands[0],
                       valueOf(operands[1]) + (valueOf(operands[2]) << (12U * valueOf(operands[3]))));
                 return;
+            case Mnemonic::AddImmediateW:
+                // A W write: the sum's low 32 bits, zero-extended.
+                write(operands[0],
+                      (valueOf(operands[1]) + (valueOf(operands[2]) << (12U * valueOf(operands[3]))))
+                          & 0xFFFF'FFFFU);
+                return;
             case Mnemonic::AddExtendedX:
                 // uxtw, the one extension the lowerings take.
                 if (valueOf(operands[3]) != 0b010)
