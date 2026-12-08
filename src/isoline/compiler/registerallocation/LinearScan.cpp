@@ -1229,6 +1229,24 @@ namespace
                 spill(newChild(Child { .reg = original.reg, .from = next, .to = original.to }));
         }
 
+        /// The loop depth of the block where @p reg is first live: its definition's, or a parameter's
+        /// block's.
+        [[nodiscard]] uint32_t definitionDepth(uint32_t reg) const noexcept
+        {
+            auto const ranges = _facts.ranges.of(reg);
+            return ranges.empty() ? 0 : _layout.loopDepth(_layout.slotOf(ranges.front().start));
+        }
+
+        /// Whether @p partner, @p reg's loop partner, is joined to it by a loop's back edge: the copy between
+        /// them in a loop, and both defined as deep in loops as it, as a value made in a loop and its
+        /// header's parameter are. A copy out of a loop, into a parameter of a block after it, runs once per
+        /// exit.
+        [[nodiscard]] bool isBackEdgePartner(uint32_t reg, uint32_t partner) const noexcept
+        {
+            auto const copyDepth = partner != None ? _facts.loopPartnerDepths[reg] : 0;
+            return copyDepth > 0 && std::min(definitionDepth(reg), definitionDepth(partner)) >= copyDepth;
+        }
+
         /// Places @p child, first live at @p position.
         [[nodiscard]] std::expected<void, CompileError> place(uint32_t child, uint32_t position)
         {
@@ -1253,6 +1271,8 @@ namespace
             auto bestFree = uint32_t { 0 };
             auto whole = std::optional<PhysicalRegister> {};
             auto wholeRank = 0;
+            auto const loopPartner = _facts.loopPartners[reg];
+            auto const loopPartnerRegister = isBackEdgePartner(reg, loopPartner) ? _hints[loopPartner] : None;
             for (auto const candidate: registers)
             {
                 auto const free =
@@ -1262,12 +1282,16 @@ namespace
                     // Free throughout, but for the child's own copies into it, which it makes no-ops: the
                     // register this one took before; then one its loop partner can keep too (no fixed operand
                     // takes it while the partner lives), so that the copy between them in the loop vanishes;
-                    // then the hint (one it is copied into, or the partner's).
-                    auto const loopPartner = _facts.loopPartners[reg];
+                    // among those, the one a back-edge partner took (isBackEdgePartner()), which makes the
+                    // copy between them one onto itself, before the hint (one it is copied into, or the
+                    // partner's): the back edge's copy runs on every iteration, and a loop-carried value
+                    // copied into a fixed operand at the exit no longer crosses its parameter's register, a
+                    // swap cycle on the back edge.
                     auto const rank =
-                        (_hints[reg] != None && registerIndex(candidate) == hint ? 4 : 0)
-                        + (loopPartner != None && !_facts.fixedWhileLive[loopPartner].contains(candidate) ? 2
+                        (_hints[reg] != None && registerIndex(candidate) == hint ? 8 : 0)
+                        + (loopPartner != None && !_facts.fixedWhileLive[loopPartner].contains(candidate) ? 4
                                                                                                           : 0)
+                        + (registerIndex(candidate) == loopPartnerRegister ? 2 : 0)
                         + (registerIndex(candidate) == hint ? 1 : 0);
                     if (!whole || rank > wholeRank)
                     {
