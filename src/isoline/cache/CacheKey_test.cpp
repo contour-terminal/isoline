@@ -255,6 +255,30 @@ TEST_CASE("CacheKey.lseInKey")
     CHECK(keyOf(withLse) != keyOf(base));
 }
 
+TEST_CASE("CacheKey.avx512InKey")
+{
+    // Code compiled for AVX-512 is other code than code compiled for AVX2 alone, and each AVX-512 feature is
+    // its own bit of the key: a blob made for a CPU with them is never served to one without (RunnableHere
+    // refuses it by the identity's features as well).
+    using isoline::compiler::machine::CpuFeature;
+    auto base = baseIdentity();
+    base.target = { .architecture = isoline::compiler::machine::Architecture::X64,
+                    .abi = isoline::compiler::machine::OperatingSystemAbi::SystemV };
+    base.target.features = base.target.features.with(CpuFeature::Avx).with(CpuFeature::Avx2);
+    auto const f = base.target.features.with(CpuFeature::Avx512F);
+    auto const fBw = f.with(CpuFeature::Avx512Bw);
+    auto const fBwVl = fBw.with(CpuFeature::Avx512Vl);
+    auto keys = std::vector<CacheKey> {};
+    for (auto const features: { base.target.features, f, fBw, fBwVl, fBwVl.with(CpuFeature::AvxVnni) })
+    {
+        auto identity = base;
+        identity.target.features = features;
+        keys.push_back(keyOf(identity));
+    }
+    std::ranges::sort(keys);
+    CHECK(std::ranges::adjacent_find(keys) == keys.end());
+}
+
 TEST_CASE("CacheKey.sourceBuildKindAndKeyIdChangeTheKey")
 {
     auto const identity = baseIdentity();
