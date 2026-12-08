@@ -1343,7 +1343,8 @@ src/isoline/compiler/machine/FaultSiteLocation.hpp        100.00 100.00
 src/isoline/compiler/machine/FoldRules.hpp                100.00 100.00
 src/isoline/compiler/machine/FrameRule.hpp                100.00 97.22
 src/isoline/compiler/machine/HostBoundary.hpp             100.00 -
-src/isoline/compiler/machine/Linearize.cpp                100.00 94.02
+# machine/Linearize.cpp's branches lowered from 94.02 (P21b, bottom-tested loops): the rotation's guards against layouts the translator does not produce (a header first or after its latch, a latch already rotated).
+src/isoline/compiler/machine/Linearize.cpp                100.00 91.86
 src/isoline/compiler/machine/Linearize.hpp                100.00 -
 src/isoline/compiler/machine/Liveness.cpp                 100.00 96.42
 src/isoline/compiler/machine/Liveness.hpp                 100.00 -
