@@ -8,6 +8,8 @@
 #include <ranges>
 #include <span>
 
+#include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/runtime/AtomicAccess.hpp>
 
 // The bulk operations on a shared memory's bytes (plan D5): memory.copy, memory.fill and memory.init, an
@@ -15,7 +17,7 @@
 // it is no data race in Isoline's own code: word-wise only where every pointer it steps through is 8-aligned,
 // byte-wise otherwise, never realigning one side against the other. sharedCopy() runs a per-target assembly
 // kernel instead where the build has one (HasSharedCopyKernel), as machine code is outside the C++ object
-// model.
+// model, at the best of its tiers the host runs (sharedCopyTiers()).
 
 namespace isoline::runtime
 {
@@ -121,18 +123,64 @@ enum class SharedCopyTier : uint8_t
     Baseline, ///< What every core of the target runs: SSE2 on x86-64, the one tier of arm64 and of the C++
               ///< steps.
     Wide,     ///< 32-byte vectors: AVX2 on x86-64.
+    Evex256,  ///< 32-byte EVEX vectors with opmask tails: AVX-512 VL on x86-64, for a core whose clock drops
+              ///< under zmm (execution::ZmmFrequency::Lowered).
+    Evex512,  ///< 64-byte zmm vectors with opmask tails: AVX-512 F and BW on x86-64.
 };
 
-/// The best tier this host runs: Wide where the build's kernel has a wide body and the CPU and OS support it
-/// (AVX2 with the OS saving YMM state), else Baseline. Decided once.
+/// The last SharedCopyTier enumerator.
+inline constexpr auto LastSharedCopyTier = SharedCopyTier::Evex512;
+
+/// A tier's kernel: copies @p bytes bytes from @p source to @p destination, overlap-safe, as memmove does.
+using SharedCopyEntry = void (*)(std::byte* destination, std::byte const* source, uint64_t bytes) noexcept;
+
+/// The widest registers a tier steps with, which decide whether a core's clock drops while it runs.
+enum class SharedCopyRegisters : uint8_t
+{
+    UpTo256, ///< xmm or ymm: no frequency licence on any core.
+    Zmm,     ///< zmm: refused where execution::ZmmFrequency is Lowered.
+};
+
+/// One tier of a build's kernel: what a CPU must have to run it, and its entry.
+struct SharedCopyTierRow
+{
+    SharedCopyTier tier = SharedCopyTier::Baseline; ///< The tier.
+    compiler::machine::CpuFeatures needs {};        ///< The features its instructions need, the OS's
+                                                    ///< state included (execution::CpuidFeatureTable's
+                                                    ///< osState).
+    SharedCopyRegisters registers = SharedCopyRegisters::UpTo256; ///< The widest registers it uses.
+    SharedCopyEntry entry = nullptr;                              ///< The kernel.
+};
+
+/// This build's kernel tiers, best first; the last needs nothing, so that every CPU of the target runs one.
+/// The x86-64 kernel's are AVX-512's two, AVX2's and SSE2's (runtime/SharedCopyX86_64Tiers.cpp); arm64's and
+/// the relaxed C++ steps' are one Baseline row each (cmake/IsolineSharedCopyKernel.cmake picks the source).
+/// @return The rows.
+[[nodiscard]] std::span<SharedCopyTierRow const> sharedCopyTiers() noexcept;
+
+/// The best of @p tiers a CPU runs: the first whose features it has, passing over a zmm row where zmm lowers
+/// its clock. Precondition (checked): the last row needs nothing and uses no zmm.
+/// @param tiers The rows, best first (sharedCopyTiers(), or a test's).
+/// @param features The CPU's features.
+/// @param zmm What zmm costs its clock.
+/// @return The row.
+[[nodiscard]] SharedCopyTierRow const& sharedCopyTierFor(std::span<SharedCopyTierRow const> tiers,
+                                                         compiler::machine::CpuFeatures features,
+                                                         execution::ZmmFrequency zmm) noexcept;
+
+/// The tier this host runs (sharedCopyTierFor() of sharedCopyTiers(), the host's probed features and its zmm
+/// rule). Decided once.
 /// @return The tier.
 [[nodiscard]] SharedCopyTier hostSharedCopyTier() noexcept;
 
-/// The per-target assembly kernel of sharedCopy() where the build has one (HasSharedCopyKernel), else
-/// relaxedSharedCopy(): overlap-safe, as memmove is.
-/// @param tier The tier it steps with, at most hostSharedCopyTier(); a kernel without a wide body, and the
-/// C++
-///             steps, ignore it.
+/// The entry of hostSharedCopyTier(): what sharedCopy() runs, and what generated code calls directly
+/// (compiler::ExecutionState::sharedCopyBytes).
+/// @return The entry.
+[[nodiscard]] SharedCopyEntry hostSharedCopyEntry() noexcept;
+
+/// The kernel of @p tier, where this build's kernel has a row of it, else its last (Baseline) row: the C++
+/// steps where the build has no kernel (HasSharedCopyKernel). Precondition: the host runs @p tier.
+/// @param tier The tier it steps with.
 /// @param destination The first byte written.
 /// @param source The first byte read.
 /// @param bytes How many bytes.
