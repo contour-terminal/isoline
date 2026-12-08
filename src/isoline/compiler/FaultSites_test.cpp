@@ -264,8 +264,9 @@ TEST_CASE("FaultSites.everyFaultingAccessHasASite")
     // Under Wasmtime's layout every guest access is one fault site and every site one guest access: in each
     // sample of every compiled instruction, in a body and in a loop, the sites are exactly as many as the
     // function's loads and stores, an atomic access's among them, each at the first byte of its own
-    // instruction, one with a memory operand. No other instruction records one (a bulk operation's stub call,
-    // a wait's and a notify's, access memory in the host).
+    // instruction, one with a memory operand; a load and a store an unshared read-modify-write folds into one
+    // instruction in memory are one site, which faults before it writes. No other instruction records one (a
+    // bulk operation's stub call, a wait's and a notify's, access memory in the host).
     for (auto const placement: { Placement::Body, Placement::InLoop })
         for (auto const& sample: everyCompiledOpcode(placement))
         {
@@ -274,8 +275,10 @@ TEST_CASE("FaultSites.everyFaultingAccessHasASite")
             auto const accesses =
                 isoline::compiler::translation::memoryAccessesOf(*selected->translated->function);
             CHECK(accesses == accessesOf(sample.info->opcode));
+            auto const folded = selected->statistics.hitsOf(SelectionRowId::StoreReadModifyWrite)
+                                + selected->statistics.hitsOf(SelectionRowId::StoreReadModifyWriteImmediate);
             auto const encoding = encodingOf(*selected);
-            REQUIRE(encoding.faultSites.size() == accesses);
+            REQUIRE(encoding.faultSites.size() == accesses - folded);
             for (auto const& site: encoding.faultSites)
             {
                 auto const entry =

@@ -419,6 +419,8 @@ ISOLINE_SOURCE_LOCAL_TABLE("compiler/optimization/StoreForwarding.cpp", KnownByt
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/Selector.cpp", UpperBoundTable, "keyed by Operation, the I32 operations a constant operand bounds; read by the selector's upperBoundOf() alone")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/Selector.cpp", LoadFormTable, "keyed by the IR Type of a load's result, with its width and extension; its rows name the instruction only the selector emits")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/Selector.cpp", StoreFormTable, "keyed by the IR Type of a stored value, with its width; its rows name the instruction only the selector emits")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/Selector.cpp", StoredOperationTable, "keyed by Operation, the add, sub, and, or and xor a store folds with the load of its first operand; read by the selector's storedReadModifyWriteOf() alone")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/LoweringAtomics.cpp", Columns, "indexed by Locking, then InMemoryOperand; member pointers to AtomicReadModifyWriteRow's in-memory columns, read by the file's inMemoryFormOf() alone")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/x86_64/Target.cpp", PseudoNameTable, "indexed by Pseudo; its rows hold the names only the file's nameOf() reports")
 ISOLINE_SOURCE_LOCAL_TABLE("execution/RuntimeStubs.cpp", FloatRoundTable, "indexed by FloatRoundOperation; its rows hold the kernel only the FloatRound stub calls")
 ISOLINE_SOURCE_LOCAL_TABLE("api/ExecutionEngines.cpp", StoreErrorOfExecutorError, "indexed by ExecutorError; the StoreError only the file's executor factory reports")

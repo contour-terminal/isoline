@@ -6,6 +6,7 @@
 #include <core/Assert.hpp>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -133,19 +134,34 @@ VirtualRegister atomicReadModifyWrite(Writer const& writer,
     return isNarrow(size) ? wrapped(writer, result, size) : result;
 }
 
-void atomicUnusedReadModifyWrite(Writer const& writer,
-                                 MachineOperand const& access,
-                                 VirtualRegister value,
-                                 binary::AtomicOperation operation,
-                                 uint64_t size)
+Mnemonic inMemoryFormOf(binary::AtomicOperation operation,
+                        Locking locking,
+                        InMemoryOperand operand,
+                        uint64_t size) noexcept
 {
-    auto const form =
-        atomicReadModifyWriteRowOf(operation).unused[static_cast<std::size_t>(std::countr_zero(size))];
+    // Each column by Locking, then by InMemoryOperand.
+    using Column = std::array<Mnemonic, 4> AtomicReadModifyWriteRow::*;
+    static constexpr auto Columns = std::to_array<std::array<Column, 2>>({
+        { &AtomicReadModifyWriteRow::plain, &AtomicReadModifyWriteRow::plainImmediate },
+        { &AtomicReadModifyWriteRow::unused, &AtomicReadModifyWriteRow::unusedImmediate },
+    });
+    auto const column = Columns[std::to_underlying(locking)][std::to_underlying(operand)];
+    return (atomicReadModifyWriteRowOf(operation).*column)[static_cast<std::size_t>(std::countr_zero(size))];
+}
+
+void readModifyWriteInMemory(Writer const& writer,
+                             MachineOperand const& access,
+                             VirtualRegister value,
+                             binary::AtomicOperation operation,
+                             uint64_t size,
+                             Locking locking)
+{
+    auto const form = inMemoryFormOf(operation, locking, InMemoryOperand::Register, size);
     Require(form != Mnemonic::Ud2);
     writer.emit(form, { access, writer.use(value) });
 }
 
-std::optional<int64_t> unusedImmediateOf(uint64_t value, uint64_t size) noexcept
+std::optional<int64_t> inMemoryImmediateOf(uint64_t value, uint64_t size) noexcept
 {
     if (size == 1)
         return static_cast<int64_t>(static_cast<int8_t>(static_cast<uint8_t>(value)));
@@ -158,14 +174,14 @@ std::optional<int64_t> unusedImmediateOf(uint64_t value, uint64_t size) noexcept
     return wrapped;
 }
 
-void atomicUnusedReadModifyWriteImmediate(Writer const& writer,
-                                          MachineOperand const& access,
-                                          int64_t operand,
-                                          binary::AtomicOperation operation,
-                                          uint64_t size)
+void readModifyWriteInMemoryImmediate(Writer const& writer,
+                                      MachineOperand const& access,
+                                      int64_t operand,
+                                      binary::AtomicOperation operation,
+                                      uint64_t size,
+                                      Locking locking)
 {
-    auto const form = atomicReadModifyWriteRowOf(operation)
-                          .unusedImmediate[static_cast<std::size_t>(std::countr_zero(size))];
+    auto const form = inMemoryFormOf(operation, locking, InMemoryOperand::Immediate, size);
     Require(form != Mnemonic::Ud2);
     writer.emit(form, { access, immediate(operand) });
 }
