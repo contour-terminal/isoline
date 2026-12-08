@@ -21,6 +21,7 @@
 #include <isoline/compiler/machine/FaultSiteLocation.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Store.hpp>
 
 namespace isoline::compiler::x86_64
@@ -2115,6 +2116,41 @@ void leaveFrame(FunctionEmitter& emitter)
     assembler.emit(Mnemonic::Ret, {});
 }
 
+namespace
+{
+    /// The site of Pseudo::Poll or Pseudo::PollStored @p instruction: its immediate, past the countdown
+    /// register @p steps when it has one.
+    [[nodiscard]] runtime::PollSite pollSiteOf(FunctionEmitter& emitter,
+                                               uint32_t instruction,
+                                               std::optional<PhysicalRegister> steps)
+    {
+        auto const operands = emitter.function().operands(instruction);
+        return static_cast<runtime::PollSite>(immediateOf(operands[steps ? 1 : 0]));
+    }
+
+    /// Whether a poll's fast path at @p site counts the countdown down: what its PollSiteTable row charges.
+    /// An Atomic poll charges nothing, so it only tests the countdown (pollSlowAtZero()); the slow path's
+    /// stub charges by the same row (StubCall::poll()).
+    [[nodiscard]] constexpr bool chargesStep(runtime::PollSite site) noexcept
+    {
+        return runtime::PollSiteTable[static_cast<std::size_t>(site)].charge != runtime::StepCharge::None;
+    }
+
+    /// The fast path of a poll that charges nothing: to @p slow when the countdown (@p steps, or the stored
+    /// one through rax) is 0, left as it is. An observed store lends 0 steps (PollGate::lend()), so its
+    /// every poll still reaches the observer; an unobserved one at 0 asks the stub, which charges nothing
+    /// and goes on.
+    void pollSlowAtZero(Assembler& assembler, std::optional<PhysicalRegister> steps, CodeLabel slow)
+    {
+        auto const countdown = steps ? operandOf(*steps) : gpr(Gpr::Rax);
+        if (!steps)
+            assembler.emit(Mnemonic::Mov64RM,
+                           { countdown, at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)) });
+        assembler.emit(Mnemonic::Test64RR, { countdown, countdown });
+        assembler.jumpTo(slow, ConditionCode::Equal);
+    }
+} // namespace
+
 void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<PhysicalRegister> steps)
 {
     // rax is what a poll clobbers (PollScratch, the Safepoint convention), so the fast path may use it; its
@@ -2127,15 +2163,21 @@ void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<Physical
                    { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
     assembler.emit(Mnemonic::Cmp8MI, { at(Gpr::Rax), immediate(0) });
     assembler.jumpTo(slow, ConditionCode::NotEqual);
-    if (steps)
-    {
-        // Decremented and tested at once: a countdown of 0 borrows, and its slow path undoes the borrow
-        // before it stores the countdown, so no reader sees it wrap.
-        assembler.emit(Mnemonic::Sub64RI8, { operandOf(*steps), immediate(1) });
-        assembler.jumpTo(exhausted, ConditionCode::Below);
-    }
+    // A site that charges nothing (an Atomic poll) goes slow at a countdown of 0 without borrowing.
+    if (!chargesStep(pollSiteOf(emitter, instruction, steps)))
+        pollSlowAtZero(assembler, steps, slow);
     else
-        chargeStoredCountdown(assembler, exhausted);
+    {
+        if (steps)
+        {
+            // Decremented and tested at once: a countdown of 0 borrows, and its slow path undoes the borrow
+            // before it stores the countdown, so no reader sees it wrap.
+            assembler.emit(Mnemonic::Sub64RI8, { operandOf(*steps), immediate(1) });
+            assembler.jumpTo(exhausted, ConditionCode::Below);
+        }
+        else
+            chargeStoredCountdown(assembler, exhausted);
+    }
     assembler.bind(resume);
     emitter.defer(OutOfLinePath { .kind = OutOfLinePath::Kind::PollSlow,
                                   .label = slow,
@@ -2148,22 +2190,28 @@ void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<Physical
 void pollSlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
 {
     auto& assembler = emitter.assembler();
-    auto const operands = emitter.function().operands(path.instruction);
-    auto const site = immediateOf(operands[path.reg ? 1 : 0]);
-    if (path.reg)
+    auto const site = pollSiteOf(emitter, path.instruction, path.reg);
+    // The borrow poll() took undone, at the entry an exhausted countdown takes; a site charging nothing took
+    // none.
+    if (chargesStep(site))
     {
-        assembler.bind(path.exhausted);
-        assembler.emit(Mnemonic::Add64RI8, { operandOf(*path.reg), immediate(1) });
+        if (path.reg)
+        {
+            assembler.bind(path.exhausted);
+            assembler.emit(Mnemonic::Add64RI8, { operandOf(*path.reg), immediate(1) });
+        }
+        else
+            undoStoredCountdown(assembler, path.exhausted);
     }
-    else
-        undoStoredCountdown(assembler, path.exhausted);
     assembler.bind(path.label);
     auto const stepsLeft = at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft));
     if (path.reg)
         assembler.emit(Mnemonic::Mov64MR, { stepsLeft, operandOf(*path.reg) });
     // The countdown is reloaded after the kept registers are restored, since it may be one of them.
-    callPollSlowKeeping(
-        emitter, pollKeptRegisters(emitter.conventions(), emitter.memory()), site, FramePhase::Body);
+    callPollSlowKeeping(emitter,
+                        pollKeptRegisters(emitter.conventions(), emitter.memory()),
+                        static_cast<int64_t>(std::to_underlying(site)),
+                        FramePhase::Body);
     if (path.reg)
         assembler.emit(Mnemonic::Mov64RM, { operandOf(*path.reg), stepsLeft });
     assembler.jumpTo(path.resume);
