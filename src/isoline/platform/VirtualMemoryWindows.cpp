@@ -96,6 +96,15 @@ SystemVirtualMemory::SystemVirtualMemory(DecommitKind decommit) noexcept:
     ISOLINE_PRECONDITION(decommitsOnThisSystem(decommit));
 }
 
+uint64_t SystemVirtualMemory::reservableBytes() const noexcept
+{
+    auto status = MEMORYSTATUSEX {};
+    status.dwLength = sizeof(status);
+    return reservableBytesUnder(GlobalMemoryStatusEx(&status) != 0
+                                    ? std::optional { uint64_t { status.ullAvailVirtual } }
+                                    : std::nullopt);
+}
+
 std::expected<Region, VirtualMemoryFailure> SystemVirtualMemory::reserve(uint64_t bytes) noexcept
 {
     detail::requireReservationSize(bytes, _allocationGranularity);
