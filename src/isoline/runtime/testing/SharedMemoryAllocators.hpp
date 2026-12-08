@@ -14,6 +14,7 @@
 
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/ReservedSharedMemoryAllocator.hpp>
 
 namespace isoline::runtime::testing
 {

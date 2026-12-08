@@ -148,6 +148,7 @@ class LoggingVirtualMemory final: public isoline::platform::IVirtualMemory
     {
         return _inner.allocationGranularity();
     }
+    [[nodiscard]] uint64_t reservableBytes() const noexcept override { return _inner.reservableBytes(); }
     [[nodiscard]] isoline::platform::DecommitKind decommitKind() const noexcept override
     {
         return _inner.decommitKind();

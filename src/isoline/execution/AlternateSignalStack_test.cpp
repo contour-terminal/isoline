@@ -141,6 +141,10 @@ TEST_CASE("AlternateSignalStack.reservationBeyondAU64IsRefused")
       public:
         [[nodiscard]] uint64_t pageSize() const noexcept override { return 4'096; }
         [[nodiscard]] uint64_t allocationGranularity() const noexcept override { return 65'536; }
+        [[nodiscard]] uint64_t reservableBytes() const noexcept override
+        {
+            return isoline::platform::reservableBytesUnder(std::nullopt);
+        }
         [[nodiscard]] isoline::platform::DecommitKind decommitKind() const noexcept override
         {
             return isoline::platform::ThisPlatform.decommit;
@@ -396,6 +400,7 @@ TEST_CASE("Contract.AlternateSignalStack.pageSizeIsAPowerOfTwo", "[.contract]")
       public:
         [[nodiscard]] uint64_t pageSize() const noexcept override { return 0; }
         [[nodiscard]] uint64_t allocationGranularity() const noexcept override { return 0; }
+        [[nodiscard]] uint64_t reservableBytes() const noexcept override { return 0; }
         [[nodiscard]] isoline::platform::DecommitKind decommitKind() const noexcept override
         {
             return isoline::platform::ThisPlatform.decommit;

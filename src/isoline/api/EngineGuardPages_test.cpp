@@ -132,6 +132,7 @@ class PageSizedMemory final: public isoline::platform::IVirtualMemory
 
     [[nodiscard]] uint64_t pageSize() const noexcept override { return _pageSize; }
     [[nodiscard]] uint64_t allocationGranularity() const noexcept override { return _pageSize; }
+    [[nodiscard]] uint64_t reservableBytes() const noexcept override { return _system.reservableBytes(); }
     [[nodiscard]] isoline::platform::DecommitKind decommitKind() const noexcept override
     {
         return _system.decommitKind();
