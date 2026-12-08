@@ -855,10 +855,11 @@ TEST_CASE("Differential.wasmtimeIsKilledBelowTheFuzzerTimeout", "[threading]")
     CHECK(processes.arguments()[3] == "2000");
 }
 
-TEST_CASE("Differential.threadsRunnerDeadlineAndOverrunAreTolerated", "[threading]")
+TEST_CASE("Differential.threadsRunnerDeadlineIsToleratedAndAnOverrunTwiceIsAFinding", "[threading]")
 {
-    // The runner's own deadline, and a kill past its grace, leave the program uncompared, as T2s tolerates
-    // Wasmtime's timeout; a crash, a failure and malformed output are findings.
+    // The runner's own deadline leaves the program uncompared, as T2s tolerates Wasmtime's timeout; a kill
+    // past its grace on the run and on its rerun (a hang), a crash, a failure and malformed output are
+    // findings.
     using isoline::differential::OracleFault;
     using isoline::differential::ProcessError;
     using isoline::differential::ProcessErrorKind;
@@ -880,7 +881,7 @@ TEST_CASE("Differential.threadsRunnerDeadlineAndOverrunAreTolerated", "[threadin
           OracleFault::Tolerated },
         { std::unexpected { ProcessError { .kind = ProcessErrorKind::TimedOut, .detail = "killed" } },
           ThreadsRunnerErrorKind::Overran,
-          OracleFault::Tolerated },
+          OracleFault::HarnessFault },
         { std::unexpected { ProcessError { .kind = ProcessErrorKind::Killed, .detail = "SIGSEGV" } },
           ThreadsRunnerErrorKind::Process,
           OracleFault::HarnessFault },
@@ -911,6 +912,104 @@ TEST_CASE("Differential.threadsRunnerDeadlineAndOverrunAreTolerated", "[threadin
         if (!outcome)
             CHECK(outcome.error().field == "runner");
     }
+}
+
+TEST_CASE("Differential.threadsT2sRerunsAWasmtimeKilledPastItsGrace", "[threading]")
+{
+    // Fuzz run 48090305166: guests Wasmtime runs in milliseconds, killed past its timeout and grace because
+    // the machine stalled. The oracle runs such a call once more, and T2s compares that run's answer as any
+    // other; killed on both runs, or crashed, or not started, Wasmtime is a finding.
+    using isoline::differential::ProcessError;
+    using isoline::differential::ProcessErrorKind;
+    using isoline::differential::ProcessResult;
+    using isoline::differential::testing::NamedModuleFiles;
+    using isoline::differential::testing::RecordedRunner;
+    using Recorded = std::expected<ProcessResult, ProcessError>;
+    auto const ended = [](ProcessErrorKind kind) {
+        return Recorded { std::unexpected { ProcessError { .kind = kind, .detail = "ended" } } };
+    };
+    auto const program = unsharedWaitOutOfBounds();
+    auto const participants = threadsParticipants();
+    auto const run = [&](std::vector<Recorded> recorded) {
+        auto processes = RecordedRunner { std::move(recorded) };
+        auto files = NamedModuleFiles {};
+        auto const oracle = WasmtimeOracle { "/tools/wasmtime", processes, files };
+        return runThreadsProgram(
+            laneOf(ThreadsLane::T2s), program, 0, participants, ThreadsOracles { .singleAgent = &oracle });
+    };
+    auto const killed = ended(ProcessErrorKind::TimedOut);
+    CHECK(run({ killed, wasmtimeTrapped("out of bounds memory access") }).has_value());
+
+    auto const diverged = run({ killed, wasmtimeTrapped("integer divide by zero") });
+    REQUIRE_FALSE(diverged.has_value());
+    CHECK(diverged.error().field == "agent 0 outcome");
+
+    for (auto const kind:
+         { ProcessErrorKind::TimedOut, ProcessErrorKind::NotStarted, ProcessErrorKind::Killed })
+    {
+        INFO(std::to_underlying(kind));
+        auto const outcome = run({ ended(kind) });
+        REQUIRE_FALSE(outcome.has_value());
+        CHECK(outcome.error().participant == "wasmtime");
+        CHECK(outcome.error().field == "oracle");
+    }
+}
+
+TEST_CASE("Differential.threadsRunnerRerunsAnOverrunAndComparesTheRerun", "[threading]")
+{
+    // A runner killed past its deadline and grace on a stalled machine runs once more, with four times them,
+    // and T2 compares that run's answer as any other: the reference's own answer passes, a changed one is a
+    // divergence of the runner's values, not of the runner.
+    using namespace std::chrono_literals;
+    using isoline::differential::ProcessError;
+    using isoline::differential::ProcessErrorKind;
+    using isoline::differential::ProcessResult;
+    using isoline::differential::testing::NamedModuleFiles;
+    using isoline::differential::testing::RecordedRunner;
+    using Recorded = std::expected<ProcessResult, ProcessError>;
+    auto const program = isoline::fuzz::generateThreadsModule({}, ThreadsShape::RaceFree);
+    auto const reference = threadsParticipants();
+    auto const& lane = laneOf(ThreadsLane::T2);
+    auto const threadsProgram = isoline::differential::ThreadsProgram { .text = program.text,
+                                                                        .bytes = program.bytes,
+                                                                        .agents = program.agents };
+    auto const observed =
+        observeThreads(reference.front(),
+                       threadsProgram,
+                       { .execution = lane.execution, .mode = lane.mode, .seed = 0, .deadline = 2s });
+    // The runner's protocol (WasmtimeThreadsRunner.hpp) of the reference's answer, its memory digest offset
+    // by
+    // @p skew.
+    auto const answerOf = [&observed](uint64_t skew) {
+        auto output = std::string {};
+        for (auto const index: std::views::iota(std::size_t { 0 }, observed.agents.size()))
+        {
+            REQUIRE_FALSE(observed.agents[index].trap.has_value());
+            output += std::format("agent {} ok", index);
+            for (auto const result: observed.agents[index].results)
+                output += std::format(" {}", result);
+            output += '\n';
+        }
+        output += std::format("memory {} {}\n", observed.memoryPages, observed.memoryDigest + skew);
+        return Recorded { ProcessResult { .exitCode = 0, .standardOutput = output, .standardError = {} } };
+    };
+    auto const killed = Recorded { std::unexpected {
+        ProcessError { .kind = ProcessErrorKind::TimedOut, .detail = "killed" } } };
+    auto const run = [&](Recorded rerun) {
+        auto processes = RecordedRunner { { killed, std::move(rerun) } };
+        auto files = NamedModuleFiles {};
+        auto const client = WasmtimeThreadsRunner { "wasmtime-threads-runner", processes, files, 2s, 3s };
+        auto outcome = runThreadsProgram(
+            lane, program, 0, std::span { reference }.first(1), ThreadsOracles { .agents = &client });
+        CHECK(client.reruns() == 1);
+        CHECK(processes.timeouts() == std::vector<std::chrono::milliseconds> { 5s, 20s });
+        return outcome;
+    };
+    CHECK(run(answerOf(0)).has_value());
+    auto const diverged = run(answerOf(1));
+    REQUIRE_FALSE(diverged.has_value());
+    CHECK(diverged.error().participant == "wasmtime-threads-runner");
+    CHECK(diverged.error().field != "runner");
 }
 
 TEST_CASE("Differential.threadsRunnerEnforcesItsDeadline", "[threading]")

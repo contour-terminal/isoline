@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -55,8 +56,9 @@ enum class ThreadsRunnerErrorKind : uint8_t
 {
     ModuleFile, ///< The module's file could not be written.
     Process,    ///< The runner could not be run: it did not start, or it crashed.
-    Overran, ///< It ran past its deadline and the grace, and was killed: a start or a compile slower than the
-             ///< grace on a loaded machine, as nothing in it should outlive its own deadline otherwise.
+    Overran,    ///< It ran past its deadline and the grace, and was killed, on the run's rerun too
+                ///< (OracleRecovery::Rerun): a hang its own deadline cannot end, as a stall of the machine
+                ///< seldom strikes twice.
     Deadline, ///< Its own deadline interrupted the agents (ThreadsRunnerDeadlineExit): no answer to compare.
     Failed,   ///< It exited with another status: the module or a call failed outside a trap.
     Unparsed, ///< It answered, but not in the protocol.
@@ -65,23 +67,43 @@ enum class ThreadsRunnerErrorKind : uint8_t
 /// The last ThreadsRunnerErrorKind, for checking ThreadsRunnerErrorRows' size.
 inline constexpr auto LastThreadsRunnerErrorKind = ThreadsRunnerErrorKind::Unparsed;
 
-/// One ThreadsRunnerErrorKind: its name, and whose fault it is.
+/// One ThreadsRunnerErrorKind: its name, whose fault it is, and what the client does about it.
 struct ThreadsRunnerErrorRow
 {
     ThreadsRunnerErrorKind kind; ///< The kind.
     std::string_view name;       ///< Its name.
     OracleFault fault;           ///< Tolerated: the program is not compared; a harness fault: a finding.
+    OracleRecovery recovery;     ///< What the client does about it before answering, as the oracle does.
 };
 
-/// Every ThreadsRunnerErrorKind, in order. Wasmtime's own deadline, and a kill on a loaded machine, are
-/// tolerated as the single-agent oracle's timeout is (OracleErrorKind::Exhausted).
+/// Every ThreadsRunnerErrorKind, in order. Wasmtime's own deadline is tolerated as the single-agent oracle's
+/// timeout is (OracleErrorKind::Exhausted); a kill past it is rerun as the oracle's is
+/// (OracleErrorKind::Overran).
 inline constexpr auto ThreadsRunnerErrorRows = std::to_array<ThreadsRunnerErrorRow>({
-    { .kind = ThreadsRunnerErrorKind::ModuleFile, .name = "module file", .fault = OracleFault::HarnessFault },
-    { .kind = ThreadsRunnerErrorKind::Process, .name = "process", .fault = OracleFault::HarnessFault },
-    { .kind = ThreadsRunnerErrorKind::Overran, .name = "overran", .fault = OracleFault::Tolerated },
-    { .kind = ThreadsRunnerErrorKind::Deadline, .name = "deadline", .fault = OracleFault::Tolerated },
-    { .kind = ThreadsRunnerErrorKind::Failed, .name = "failed", .fault = OracleFault::HarnessFault },
-    { .kind = ThreadsRunnerErrorKind::Unparsed, .name = "unparsed", .fault = OracleFault::HarnessFault },
+    { .kind = ThreadsRunnerErrorKind::ModuleFile,
+      .name = "module file",
+      .fault = OracleFault::HarnessFault,
+      .recovery = OracleRecovery::Report },
+    { .kind = ThreadsRunnerErrorKind::Process,
+      .name = "process",
+      .fault = OracleFault::HarnessFault,
+      .recovery = OracleRecovery::Report },
+    { .kind = ThreadsRunnerErrorKind::Overran,
+      .name = "overran",
+      .fault = OracleFault::HarnessFault,
+      .recovery = OracleRecovery::Rerun },
+    { .kind = ThreadsRunnerErrorKind::Deadline,
+      .name = "deadline",
+      .fault = OracleFault::Tolerated,
+      .recovery = OracleRecovery::Report },
+    { .kind = ThreadsRunnerErrorKind::Failed,
+      .name = "failed",
+      .fault = OracleFault::HarnessFault,
+      .recovery = OracleRecovery::Report },
+    { .kind = ThreadsRunnerErrorKind::Unparsed,
+      .name = "unparsed",
+      .fault = OracleFault::HarnessFault,
+      .recovery = OracleRecovery::Report },
 });
 
 static_assert(
@@ -152,19 +174,30 @@ class WasmtimeThreadsRunner
                           std::chrono::milliseconds deadline = DefaultDeadline,
                           std::chrono::milliseconds grace = DefaultGrace);
 
-    /// Runs @p program, the seed @p seed.
+    /// Runs @p program, the seed @p seed, and once more where the first run's error asks for it
+    /// (ThreadsRunnerErrorRow::recovery).
     /// @param program The program.
     /// @param seed The run's seed.
     /// @return What the runner answered; or why it has no answer.
     [[nodiscard]] std::expected<ThreadsRunnerAnswer, ThreadsRunnerError> run(ThreadsProgram const& program,
                                                                              uint64_t seed) const;
 
+    /// How many runs were run a second time (OracleRecovery::Rerun): how noisy the machine is.
+    /// @return The count, over the client's life.
+    [[nodiscard]] uint64_t reruns() const noexcept { return _reruns.load(std::memory_order_relaxed); }
+
   private:
+    /// One run of @p program, its process killed past @p killDeadline.
+    [[nodiscard]] std::expected<ThreadsRunnerAnswer, ThreadsRunnerError> attempt(
+        ThreadsProgram const& program, uint64_t seed, std::chrono::milliseconds killDeadline) const;
+
     std::filesystem::path _runner;
     IProcessRunner* _processes;
     IModuleFiles* _files;
     std::chrono::milliseconds _deadline;
     std::chrono::milliseconds _grace;
+    /// The runs rerun: a statistic, so the const run() counts it.
+    mutable std::atomic<uint64_t> _reruns { 0 };
 };
 
 } // namespace isoline::differential

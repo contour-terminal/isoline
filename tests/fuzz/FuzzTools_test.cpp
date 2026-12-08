@@ -49,6 +49,7 @@ TEST_CASE("FuzzTools.helpIsEveryToolsUsage")
             {
                 CHECK(text.contains("-help=1"));
                 CHECK(text.contains("-max_len=" + std::to_string(row.maxLength)));
+                CHECK(text.contains("-timeout=" + std::to_string(row.libFuzzerTimeout.count())));
                 CHECK(text.contains("22:00"));
                 CHECK(text.contains("Ctrl+C"));
             }

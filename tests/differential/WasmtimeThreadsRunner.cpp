@@ -162,6 +162,22 @@ WasmtimeThreadsRunner::WasmtimeThreadsRunner(std::filesystem::path runner,
 std::expected<ThreadsRunnerAnswer, ThreadsRunnerError> WasmtimeThreadsRunner::run(
     ThreadsProgram const& program, uint64_t seed) const
 {
+    auto const killDeadline = _deadline + _grace;
+    auto answer = attempt(program, seed, killDeadline);
+    if (answer
+        || ThreadsRunnerErrorRows[std::to_underlying(answer.error().kind)].recovery != OracleRecovery::Rerun)
+        return answer;
+    _reruns.fetch_add(1, std::memory_order_relaxed);
+    auto const longer = killDeadline * OracleRerunDeadlineScale;
+    return attempt(program, seed, longer).transform_error([longer](ThreadsRunnerError error) {
+        error.detail = std::format("rerun with {}: {}", longer, error.detail);
+        return error;
+    });
+}
+
+std::expected<ThreadsRunnerAnswer, ThreadsRunnerError> WasmtimeThreadsRunner::attempt(
+    ThreadsProgram const& program, uint64_t seed, std::chrono::milliseconds killDeadline) const
+{
     auto const path = _files->write(program.bytes);
     if (!path)
         return std::unexpected { ThreadsRunnerError { .kind = ThreadsRunnerErrorKind::ModuleFile,
@@ -170,7 +186,7 @@ std::expected<ThreadsRunnerAnswer, ThreadsRunnerError> WasmtimeThreadsRunner::ru
                                                         std::to_string(program.agents),
                                                         std::to_string(seed),
                                                         std::to_string(_deadline.count()) });
-    auto const ended = _processes->run(_runner, arguments, _deadline + _grace);
+    auto const ended = _processes->run(_runner, arguments, killDeadline);
     if (!ended)
         return std::unexpected { ThreadsRunnerError {
             .kind = ended.error().kind == ProcessErrorKind::TimedOut ? ThreadsRunnerErrorKind::Overran
