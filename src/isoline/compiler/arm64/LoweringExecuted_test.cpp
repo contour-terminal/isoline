@@ -439,6 +439,30 @@ TEST_CASE("Arm64Executed.resultAreaPastTheImmediateReach")
     CHECK(instance->call(1, {}) == runReference(module, 1, {}).outcome);
 }
 
+TEST_CASE("Arm64Executed.extendOfALoadedI32")
+{
+    // i64.extend_i32_u of a loaded I32 reuses the load's register (I64ExtendLoadedI32U): its W write zeroed
+    // the upper half, a sign-extending byte load's too, and an atomic load's. Of an argument it keeps its
+    // mov.
+    auto const wat = std::string_view { R"((module (memory 1) (data (i32.const 0) "\ff\ff\ff\ff")
+  (func (param i32) (result i64) (i64.extend_i32_u (i32.load (local.get 0))))
+  (func (param i32) (result i64) (i64.extend_i32_u (i32.load8_s (local.get 0))))
+  (func (param i32) (result i64) (i64.extend_i32_u (i32.atomic.load (local.get 0))))
+  (func (param i32) (result i64) (i64.extend_i32_u (local.get 0))))
+)" };
+    auto const module = moduleOf(wat);
+    auto instance = compiled(wat);
+    for (auto const function: std::views::iota(0U, 4U))
+    {
+        CAPTURE(function);
+        auto const arguments = std::vector<Value> { I32 { function == 3 ? 0xFFFF'FFFFU : 0U } };
+        auto const called = instance->call(function, arguments);
+        CHECK(called == runReference(module, function, arguments).outcome);
+        REQUIRE(called.has_value());
+        CHECK(called->front() == Value { I64 { 0xFFFF'FFFFU } });
+    }
+}
+
 TEST_CASE("Arm64Executed.cellsPastTheImmediateReach")
 {
     // 33 results back through the adapter's cells, and 33 arguments and results through a host import's:
