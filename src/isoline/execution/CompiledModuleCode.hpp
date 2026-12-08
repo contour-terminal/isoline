@@ -7,7 +7,10 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <vector>
 
+#include <isoline/binary/Module.hpp>
+#include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CompiledCode.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/execution/CodeMemory.hpp>
@@ -24,6 +27,12 @@ namespace isoline::execution
 /// @param code Compiled code.
 /// @return Whether CompiledModuleCode::create() registers it.
 [[nodiscard]] bool needsRegistration(compiler::CompiledCode const& code) noexcept;
+
+/// The sharing of each of @p module's memories, imported ones first: what CompiledModuleCode::create()
+/// registers its code's faults with.
+/// @param module The module.
+/// @return One entry per memory of its index space.
+[[nodiscard]] std::vector<binary::Sharing> memorySharingOf(binary::Module const& module);
 
 /// The unwind table of @p code, the bytes of @p compiled, the system's unwinder registers when it is sealed
 /// on a host of @p host: all of it where the host runs code of its architecture, none elsewhere. Another
@@ -71,12 +80,15 @@ class CompiledModuleCode final: public runtime::ModuleCode
     /// @param memory What seals it.
     /// @param handler The process's fault handler, which guard-page code's registration co-owns, so that it
     ///        outlives the module; ignored, and may be null, for explicit code.
+    /// @param memorySharing The sharing of each of the module's memories, imported ones first: what the
+    ///        handler tells a shared memory's faults by (CodeRegion::sharing).
     /// @return The module's code; or why the system refused to seal it, or RegistryFull when the handler
     ///         holds as much code as it may (nothing stays sealed then).
     [[nodiscard]] static std::expected<std::shared_ptr<CompiledModuleCode const>, CodeMemoryError> create(
         std::shared_ptr<compiler::CompiledCode const> code,
         ICodeMemory& memory,
-        std::shared_ptr<FaultHandler> const& handler);
+        std::shared_ptr<FaultHandler> const& handler,
+        std::vector<binary::Sharing> memorySharing);
 
     /// The module's code of @p code, already sealed as @p sealed straight from the compile's code buffer
     /// (compiler::ICodeSealer; @p code holds no bytes of its own), its guard-page code registered with
@@ -86,11 +98,13 @@ class CompiledModuleCode final: public runtime::ModuleCode
     /// @param code The compiled code's metadata.
     /// @param sealed Its code, sealed.
     /// @param handler As the other create()'s.
+    /// @param memorySharing As the other create()'s.
     /// @return The module's code; or RegistryFull when the handler holds as much code as it may.
     [[nodiscard]] static std::expected<std::shared_ptr<CompiledModuleCode const>, CodeMemoryError> create(
         std::shared_ptr<compiler::CompiledCode const> code,
         std::unique_ptr<ISealedCode> sealed,
-        std::shared_ptr<FaultHandler> const& handler);
+        std::shared_ptr<FaultHandler> const& handler,
+        std::vector<binary::Sharing> memorySharing);
 
     /// The code and its metadata.
     [[nodiscard]] compiler::CompiledCode const& compiled() const noexcept { return *_code; }
@@ -119,14 +133,17 @@ class CompiledModuleCode final: public runtime::ModuleCode
     /// What lies at @p offset of the sealed code (Require: within it).
     [[nodiscard]] void const* at(uint64_t offset) const;
 
-    /// For create() (Require: neither null; a registration exactly when needsRegistration()).
+    /// For create() (Require: neither null; a registration exactly when needsRegistration()), the
+    /// registration reading its sharing from @p memorySharing's buffer, which a move keeps.
     CompiledModuleCode(std::shared_ptr<compiler::CompiledCode const> code,
                        std::unique_ptr<ISealedCode> sealed,
+                       std::vector<binary::Sharing> memorySharing,
                        std::optional<CodeRegistration> registration);
 
   private:
     std::shared_ptr<compiler::CompiledCode const> _code; ///< The metadata, the fault sites among it.
     std::unique_ptr<ISealedCode> _sealed;                ///< The sealed bytes.
+    std::vector<binary::Sharing> _memorySharing;         ///< Each memory's sharing, the registration reads.
     std::optional<CodeRegistration> _registration;       ///< Guard-page code's registration; else none.
 };
 

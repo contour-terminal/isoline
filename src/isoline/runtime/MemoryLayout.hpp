@@ -178,10 +178,20 @@ namespace detail
         return query.layout.has_value() ? query.layout->guardBytes : 0;
     }
 
-    /// The reservation of @p query's layout; 0 in explicit mode.
+    /// The reservation a memory of @p type has under @p layout: the layout's; a shared one's covers the
+    /// memory32 index range as well, which a shared memory reserves in guard mode whatever the layout's
+    /// reservation (sharedBoundsStrategyFor(), D4).
+    [[nodiscard]] constexpr uint64_t reservationUnder(MemoryLayout const& layout,
+                                                      binary::MemoryType const& type) noexcept
+    {
+        return type.sharing == binary::Sharing::Shared ? std::max(layout.reservationBytes, Index32Range)
+                                                       : layout.reservationBytes;
+    }
+
+    /// The reservation of @p query's memory under its layout (reservationUnder()); 0 in explicit mode.
     [[nodiscard]] constexpr uint64_t reservationOf(StrategyQuery const& query) noexcept
     {
-        return query.layout.has_value() ? query.layout->reservationBytes : 0;
+        return query.layout.has_value() ? reservationUnder(*query.layout, query.type) : 0;
     }
 
     /// StrategyRule::ExplicitMode: whether there is no layout.

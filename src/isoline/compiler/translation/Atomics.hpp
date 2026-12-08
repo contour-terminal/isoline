@@ -43,7 +43,8 @@ struct AtomicCheckLoweringRow
 };
 
 /// Every check, in runtime::AtomicCheck order: alignment is checkAlignment, bounds the memory's checkMemory
-/// (whose address the access then takes), sharing the wait stub's.
+/// (whose address the access then takes; in guard mode the guard of the access's bounds strategy, which
+/// may leave the check to the access's fault), sharing the wait stub's.
 inline constexpr auto AtomicCheckLoweringTable = std::to_array<AtomicCheckLoweringRow>({
     { .check = runtime::AtomicCheck::Alignment,
       .inlineCheck = InlineCheck::Operation,
@@ -90,6 +91,19 @@ static_assert(
         return true;
     }(),
     "an atomic access makes every check of its AtomicTrapOrderTable row inline");
+
+static_assert(
+    [] {
+        constexpr auto Order =
+            runtime::AtomicTrapOrderTable[static_cast<std::size_t>(runtime::AtomicAddressUse::Access)]
+                .order();
+        auto const alignment = std::ranges::find(Order, runtime::AtomicCheck::Alignment);
+        auto const bounds = std::ranges::find(Order, runtime::AtomicCheck::Bounds);
+        return alignment != Order.end() && bounds != Order.end() && alignment < bounds;
+    }(),
+    "an atomic access checks its alignment before its bounds: guard mode leaves the bounds to the access's "
+    "fault, which comes after the inline alignment check (D9); an order with bounds first needs a slow path "
+    "that checks the bounds inline before the alignment");
 
 static_assert(std::ranges::all_of(AtomicCheckLoweringTable,
                                   [](AtomicCheckLoweringRow const& row) {

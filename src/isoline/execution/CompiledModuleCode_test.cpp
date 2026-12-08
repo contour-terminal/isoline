@@ -154,7 +154,7 @@ TEST_CASE("CompiledModuleCode.teardownOrder")
     auto log = std::vector<std::string> {};
     auto memory = RecordingCodeMemory { fake.handler, log };
     {
-        auto const module = CompiledModuleCode::create(code, memory, fake.handler);
+        auto const module = CompiledModuleCode::create(code, memory, fake.handler, {});
         REQUIRE(module.has_value());
         auto const begin = reinterpret_cast<std::uintptr_t>((*module)->at(0));
         auto const region = FaultHandlerAccess::regionAt(*fake.handler, begin);
@@ -179,9 +179,9 @@ TEST_CASE("CompiledModuleCode.fullRegistryRefusesTheCode")
     auto const code = guardCode(fake.handler);
     auto log = std::vector<std::string> {};
     auto memory = RecordingCodeMemory { fake.handler, log };
-    auto const first = CompiledModuleCode::create(code, memory, fake.handler);
+    auto const first = CompiledModuleCode::create(code, memory, fake.handler, {});
     REQUIRE(first.has_value());
-    auto const second = CompiledModuleCode::create(code, memory, fake.handler);
+    auto const second = CompiledModuleCode::create(code, memory, fake.handler, {});
     REQUIRE_FALSE(second.has_value());
     CHECK(second.error() == CodeMemoryError::RegistryFull);
     CHECK(log == std::vector<std::string> { "unmap" });
@@ -259,7 +259,7 @@ TEST_CASE("CompiledModuleCode.sealsTheLandingPadsItCarries")
         padded.branchTargets = carried;
         auto memory = isoline::execution::testing::BranchTargetReportingCodeMemory { reported };
         auto const module = CompiledModuleCode::create(
-            std::make_shared<isoline::compiler::CompiledCode const>(std::move(padded)), memory, nullptr);
+            std::make_shared<isoline::compiler::CompiledCode const>(std::move(padded)), memory, nullptr, {});
         REQUIRE(module.has_value());
         CHECK(memory.requested == std::optional { carried });
         CHECK((*module)->branchTargets() == reported);
@@ -272,7 +272,8 @@ TEST_CASE("Contract.CompiledModuleCode.guardCodeNeedsAHandler", "[.contract]")
     auto const fake = FakeHandler {};
     auto const code = guardCode(fake.handler);
     isoline::runtime::testing::endAtContractViolation();
-    std::ignore = CompiledModuleCode::create(code, isoline::execution::testing::systemCodeMemory(), nullptr);
+    std::ignore =
+        CompiledModuleCode::create(code, isoline::execution::testing::systemCodeMemory(), nullptr, {});
     FAIL("SURVIVED");
 }
 
@@ -285,7 +286,7 @@ TEST_CASE("Contract.CompiledModuleCode.registeredExactlyWhenItNeedsIt", "[.contr
         isoline::execution::SealRequest { .code = code->code });
     REQUIRE(sealed.has_value());
     isoline::runtime::testing::endAtContractViolation();
-    std::ignore = CompiledModuleCode { code, std::move(*sealed), std::nullopt };
+    std::ignore = CompiledModuleCode { code, std::move(*sealed), {}, std::nullopt };
     FAIL("SURVIVED");
 }
 
@@ -314,7 +315,8 @@ TEST_CASE("Contract.CompiledModuleCode.callTargetsAreTheTrampoline", "[.contract
     std::ignore =
         CompiledModuleCode::create(std::make_shared<isoline::compiler::CompiledCode const>(std::move(code)),
                                    isoline::execution::testing::systemCodeMemory(),
-                                   nullptr);
+                                   nullptr,
+                                   {});
     FAIL("SURVIVED");
 }
 
@@ -328,7 +330,8 @@ TEST_CASE("Contract.CompiledModuleCode.unwindTableLiesWithinTheCode", "[.contrac
     std::ignore =
         CompiledModuleCode::create(std::make_shared<isoline::compiler::CompiledCode const>(std::move(code)),
                                    isoline::execution::testing::systemCodeMemory(),
-                                   nullptr);
+                                   nullptr,
+                                   {});
     FAIL("SURVIVED");
 }
 

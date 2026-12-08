@@ -46,10 +46,9 @@ using isoline::spectest::Verdict;
 namespace
 {
 
-/// An engine that refuses threads as the unsupported proposal it is to the compiled engine until P21b
-/// (EngineRow::unrunnable), and runs everything else as the interpreter, whose executor every host has: what
-/// the cases of modules loaded only test of an engine that refuses a proposal does not depend on the host's
-/// compiled engine running code, which a host without a backend (s390x) has none of.
+/// An engine that refuses threads as an unsupported proposal (EngineRow::unrunnable), as the compiled engine
+/// did until P21b, and runs everything else as the interpreter, whose executor every host has: the cases of
+/// modules loaded only need an engine that refuses a proposal, and no shipped engine refuses one any more.
 /// @return The interpreter's row, with threads unrunnable.
 [[nodiscard]] isoline::api::engines::EngineRow threadsRefusingRow()
 {

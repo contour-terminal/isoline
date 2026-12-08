@@ -216,8 +216,8 @@ TEST_CASE("Guards.memoryIndexAtTheEdges")
 
 TEST_CASE("Guards.onlyTheGuardPageGuardsMayFault")
 {
-    // The three guards of guard pages may fault, and only loads and stores take their pointers; every other
-    // guard and use is as it was.
+    // The three guards of guard pages may fault, and only loads, stores and the atomic accesses take their
+    // pointers; every other guard and use is as it was.
     using isoline::compiler::FaultMode;
     using isoline::compiler::intermediate::FaultingRoot;
     using isoline::compiler::intermediate::GuardedUseTable;
@@ -237,8 +237,14 @@ TEST_CASE("Guards.onlyTheGuardPageGuardsMayFault")
         CHECK((row.select == IndexSelect::Dominating) == (row.operation == Operation::ClampAddress));
     }
     for (auto const& row: GuardedUseTable)
-        CHECK((row.faultingRoot == FaultingRoot::Admitted)
-              == (row.operation == Operation::Load || row.operation == Operation::Store));
+    {
+        auto const memoryAccess = row.operation == Operation::Load || row.operation == Operation::Store
+                                  || row.operation == Operation::AtomicLoad
+                                  || row.operation == Operation::AtomicStore
+                                  || row.operation == Operation::AtomicReadModifyWrite
+                                  || row.operation == Operation::AtomicCompareExchange;
+        CHECK((row.faultingRoot == FaultingRoot::Admitted) == memoryAccess);
+    }
 }
 
 TEST_CASE("Guards.onlyContainedGuardsNeedNoSelect")

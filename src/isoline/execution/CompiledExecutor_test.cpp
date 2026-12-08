@@ -1268,7 +1268,8 @@ TEST_CASE("Contract.executorDescribesItself")
                                               .unwindTableOffset = 0,
                                               .unwindTableBytes = 0 }),
         memory,
-        nullptr);
+        nullptr,
+        {});
     REQUIRE_FALSE(code.has_value());
     CHECK(code.error() == isoline::execution::CodeMemoryError::ProtectRefused);
 }

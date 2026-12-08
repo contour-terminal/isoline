@@ -17,7 +17,7 @@ lowering is in [interpreter.md](interpreter.md#shared-memories-and-atomics).
 |---|---|
 | Reference interpreter | Runs them |
 | Fast interpreter, every dispatch (switch, threaded, tail call) | Runs them |
-| Compiled engine (x86-64, arm64) | Validates them, refuses the module at load as an unsupported proposal (`isUnsupported()`), until P21b |
+| Compiled engine (x86-64, arm64) | Runs them: x86-64 with locked instructions, arm64 with LSE or the LL/SC fallback, in explicit and guard-page mode |
 
 An agent is a store on a thread of its own. A store is still used by one thread at a time
 ([embedding.md, Threads](embedding.md#threads)); what several threads share is the memory, never a store.
@@ -144,6 +144,22 @@ taken only when the store has a poll observer; a run without one takes none. A w
 `PollSite::AtomicWait` instead, one step, before its policy is applied, so a spin on a wait whose timeout is
 0 is metered as a loop is ([embedding.md, Interrupts and poll sites](embedding.md#interrupts-and-poll-sites)).
 
+**Observer polls in compiled code.** A compiled engine emits the `Atomic` poll sites only when its
+`EngineConfig::observerPolls` is `ObserverPolls::Emitted`; the default, `Omitted`, compiles none, so code that
+no observer watches pays nothing for them. The choice is part of the engine's identity and of the AOT cache key:
+an object compiled one way never loads into an engine of the other. A store with a poll observer refuses, with
+`InstantiateError` `ObserverPollsMissing`, to instantiate a module compiled without them that has such a site
+(an atomic; a module without one is the same code either way): its atomics would run past the observer unseen.
+An embedder that observes polls, as a deterministic scheduler does, builds its compiled engine with
+`ObserverPolls::Emitted`. The interpreters always lower both bodies, so the field does not apply to them.
+
+**Guard pages.** In guard-page mode a shared memory reserves the memory32 index range and the guard whatever the
+layout's reservation, so its accesses, atomic ones among them, leave the bounds check to their fault. Any fault
+at an access site anywhere in a shared memory's reservation is the guest's trap: another agent may grow the
+memory between the access and the handler's look. An embedder's `ISharedMemoryReservation` must therefore keep
+its committed pages readable and writable for its whole life (its fault contract): a reservation that protects
+or truncates committed pages would trap the guest instead of reaching the embedder's own handler.
+
 ## What a shared memory costs
 
 A shared memory reserves its **effective maximum** when it is created, and never moves: its declared maximum
@@ -213,11 +229,8 @@ outcomes against the set sequential consistency allows.
 
 ## What is left for P21b
 
-- **The compiled engine** runs atomics on x86-64 and arm64, the latter with LSE and with the LL/SC fallback,
-  and the compiled code's bound reads under concurrent grows.
-- **Guard pages** for shared memories in compiled code, every atomic a recorded fault site.
-- **Observed compiled code**: the `Atomic` polls emitted only under `ObserverPolls::Emitted`, and a store with
-  an observer refusing a module compiled without them.
+- **The threads spec suite on the compiled engine** (Task 20): its files registered for the compiled engine,
+  seeded runs on an engine with `ObserverPolls::Emitted`.
 - **`WaitPolicy::Suspend`**, which suspends a fiber instead of parking its thread, and the executor stores
   that default to it.
 - **Litmus on hardware** (lane T3): compiled code's outcome sets checked against the SC set on native x86-64

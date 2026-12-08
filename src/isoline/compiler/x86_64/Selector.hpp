@@ -15,7 +15,6 @@
 // each block top-down, in reverse postorder so that every value is defined before it is read, splitting
 // critical edges as it goes (R6): no block is added after selection.
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -327,17 +326,6 @@ struct SelectionRow
     Emission emitter;                               ///< What emits it.
 };
 
-/// The operations this target does not select yet: none since P21b's Task 16 added the threads proposal's
-/// rows (D3). An operation translation emits only behind a feature the compiler defers (CompilerFeatureTable)
-/// may be listed here until this target's rows for it land.
-inline constexpr auto UnselectedOperations = std::array<intermediate::Operation, 0> {};
-
-/// Whether this target does not select @p operation yet (UnselectedOperations).
-[[nodiscard]] constexpr bool isUnselected(intermediate::Operation operation) noexcept
-{
-    return std::ranges::contains(UnselectedOperations, operation);
-}
-
 /// Every selection row, in Selection.def's order.
 inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
 #define ISOLINE_SELECTION(rowName, rowRoot, rowPattern, rowRequires, rowCost, rowEmitter) \
@@ -390,7 +378,7 @@ inline constexpr auto RowsByOperation = [] {
 }();
 
 /// Whether @p table is in order: one row per enumerator at its index; rows grouped by root operation in
-/// Operation order; and every operation's last row its baseline, needing no feature and matching Any.
+/// Operation order; and every operation with rows, the last its baseline: needing no feature, matching Any.
 /// @param table The rows; SelectionTable by default.
 /// @param ranges Per operation, its rows in @p table; RowsByOperation by default.
 [[nodiscard]] constexpr bool isSelectionTableComplete(
@@ -406,17 +394,10 @@ inline constexpr auto RowsByOperation = [] {
             return false;
         previous = root;
     }
-    auto operation = std::size_t { 0 };
     for (auto const& range: ranges)
     {
-        // Only an operation this target does not select yet has no rows (UnselectedOperations).
         if (range.begin == range.end)
-        {
-            if (!isUnselected(static_cast<intermediate::Operation>(operation++)))
-                return false;
-            continue;
-        }
-        ++operation;
+            return false;
         auto const& baseline = table[range.end - 1];
         if (baseline.requirement.has_value() || baseline.pattern != Pattern::Any)
             return false;

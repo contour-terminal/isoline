@@ -18,6 +18,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/Features.hpp>
 #include <isoline/component/api/CallError.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
@@ -2018,4 +2019,28 @@ TEST_CASE("HostResources.reexportedHostFunctionReturningAnOwnItDoesNotHold")
         CHECK(destructor->destroyed == std::vector<uint32_t> { 5 });
     }
     CHECK(destructor->destroyed == std::vector<uint32_t> { 5 });
+}
+
+TEST_CASE("ComponentStore.coreModulesRunNoThreads")
+{
+    // A component's core modules are validated with validate::UnrunnableProposals, which holds Threads, even
+    // under an engine whose features name it: ComponentStore::instantiate() makes no ObserverPollsMissing
+    // check, as api::Store::instantiate() does, and relies on that gate to keep observer-only poll sites out
+    // of its code. Taking Threads out of UnrunnableProposals fails this case: the store must make the check
+    // first.
+    auto const engine = isoline::api::Engine { isoline::api::EngineConfig {
+        .features = isoline::FeatureSet::wasm3().with(isoline::Feature::Threads) } };
+    auto loader = isoline::component::api::EngineCoreModuleLoader { engine };
+    auto validator = isoline::component::api::EngineCoreModuleValidator { engine };
+    auto const bytes = componentText(R"((component
+            (core module $m
+              (memory 1 1 shared)
+              (func (export "f") (result i32) (i32.atomic.load (i32.const 0))))))");
+    auto const loaded = isoline::component::api::Component::load(
+        engine, bytes, isoline::component::api::ComponentConfig {}, loader, validator);
+    REQUIRE_FALSE(loaded.has_value());
+    auto const* const refused = std::get_if<isoline::component::validate::ValidationError>(&loaded.error());
+    REQUIRE(refused != nullptr);
+    CHECK(refused->code == isoline::component::validate::ValidationErrorCode::CoreModuleRefused);
+    CHECK(isoline::component::validate::specMessage(*refused) == "unsupported proposal threads");
 }
