@@ -221,6 +221,8 @@ namespace
         {
             case Pseudo::MoveConstant: expandMoveConstant(assembler, operands, memory); return;
             case Pseudo::AllocateStack: expandAllocateStack(assembler, operands, memory); return;
+            case Pseudo::ExclusiveReadModifyWrite:
+            case Pseudo::ExclusiveCompareExchange: expandExclusiveLoop(assembler, pseudo, operands); return;
             case Pseudo::Entry:
             case Pseudo::LoadIncomingGeneral:
             case Pseudo::LoadIncomingFloat:

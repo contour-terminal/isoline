@@ -31,6 +31,7 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
@@ -39,6 +40,7 @@
 #include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
+#include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/testing/AllocationArena.hpp>
@@ -304,6 +306,68 @@ TEST_CASE("Arm64Target.refusesCodeWithoutTheLandingPadsItsRowAsks")
     CHECK(encoded.error().pass == "landing-pads");
     // The diagnostic names the word: the entry's, the function's first.
     CHECK(encoded.error().codeOffset == uint64_t { 0 });
+}
+
+TEST_CASE("Arm64Target.refusesAnExclusivePairItsLoopDidNotEmit")
+{
+    // A stray ldaxr in a function, never closed by its stlxr: encode() verifies every function's exclusive
+    // pairs (verifyExclusivePairs()) and refuses the code, naming the first word inside the open pair.
+    using isoline::binary::testing::code;
+    using isoline::binary::testing::localGet;
+    using isoline::compiler::arm64::GeneralRegister;
+    using isoline::compiler::machine::MachineOperand;
+    using isoline::compiler::machine::RegisterName;
+    using isoline::compiler::machine::RegisterOperand;
+    auto const module = isoline::compiler::translation::testing::oneFunction(
+        isoline::binary::FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } },
+        {},
+        code({ localGet(0) }));
+    auto selected = isoline::compiler::arm64::testing::selectOf(module, {});
+    auto& function = *selected->function;
+    auto const physical = [](GeneralRegister reg, isoline::compiler::machine::OperandRole role) {
+        return MachineOperand { RegisterOperand {
+            .name = RegisterName::of(isoline::compiler::arm64::physical(reg)), .role = role } };
+    };
+    auto const stray = std::array {
+        physical(GeneralRegister::X16, isoline::compiler::machine::OperandRole::Def),
+        MachineOperand { isoline::compiler::machine::MemoryOperand {
+            .base = RegisterName::of(isoline::compiler::arm64::physical(GeneralRegister::X17)) } },
+    };
+    std::ignore = function.append(isoline::compiler::machine::BlockId { 0 },
+                                  std::to_underlying(isoline::compiler::arm64::Mnemonic::LdaxrX),
+                                  stray);
+    auto const target = isoline::compiler::arm64::testing::targetOf(
+        isoline::compiler::arm64::testing::descriptionOf(CpuFeatures {}));
+    auto allocationArena = isoline::compiler::testing::AllocationArena { selected->translated->memory };
+    auto const frame =
+        isoline::compiler::registerallocation::LinearScanAllocator {
+            isoline::compiler::CompileLimits {}
+        }.allocate(function,
+                   target,
+                   selected->translated->module->frameCost(0),
+                   isoline::compiler::arm64::testing::neverInterrupted,
+                   *allocationArena);
+    REQUIRE(frame.has_value());
+    auto arena = std::pmr::monotonic_buffer_resource {};
+    auto buffer = isoline::compiler::machine::CodeBuffer { arena };
+    auto const functions = std::vector { buffer.createLabel(), buffer.createLabel() };
+    auto const labels =
+        isoline::compiler::machine::ModuleLabels { .functions = std::span { functions }.first(1),
+                                                   .trapExit = functions[1] };
+    auto const encoded =
+        target.encode(function, *frame, labels, buffer, isoline::compiler::arm64::testing::neverInterrupted);
+    REQUIRE_FALSE(encoded.has_value());
+    CHECK(encoded.error().code == CompileErrorCode::InternalVerificationFailed);
+    CHECK(encoded.error().pass == "exclusive-pairs");
+    // The diagnostic names the first word the open pair cannot hold: the one after the stray ldaxr (the
+    // function's only code, from offset 0).
+    auto const offset = encoded.error().codeOffset;
+    REQUIRE(offset.has_value());
+    REQUIRE(*offset >= 4);
+    REQUIRE(*offset + 4 <= buffer.bytes().size());
+    CHECK(isoline::compiler::arm64::mnemonicOfWord(isoline::compiler::arm64::codeWordAt(
+              std::as_bytes(buffer.bytes()), static_cast<std::size_t>(*offset - 4)))
+          == isoline::compiler::arm64::Mnemonic::LdaxrX);
 }
 
 TEST_CASE("Arm64Target.branchTargetsAreTheEmittedRows")

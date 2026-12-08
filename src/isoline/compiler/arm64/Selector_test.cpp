@@ -19,10 +19,12 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/Features.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/arm64/Selector.hpp>
@@ -45,6 +47,7 @@ using isoline::binary::testing::i32Const;
 using isoline::binary::testing::i64Const;
 using isoline::binary::testing::localGet;
 using isoline::compiler::CompileErrorCode;
+using isoline::compiler::arm64::AtomicInstructions;
 using isoline::compiler::arm64::ConditionCode;
 using isoline::compiler::arm64::EmitterKind;
 using isoline::compiler::arm64::encodingRow;
@@ -505,6 +508,20 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::RefFunc: return { { "MoveConstant" }, { "OrrShiftedX" } };
         case EmitterKind::RefIsNull: return { { "AndsImmediateX" }, { "CsincW" } };
         case EmitterKind::CallIndirect: return { { "CallDispatched" }, { "RestoreInstanceContext" } };
+        case EmitterKind::CheckAlignment: return { { "AndsImmediateW" }, { "TrapIf" } };
+        case EmitterKind::AtomicLoad: return { { "LdarB", "LdarH", "LdarW", "LdarX" } };
+        case EmitterKind::AtomicStore: return { { "StlrB", "StlrH", "StlrW", "StlrX" } };
+        case EmitterKind::AtomicReadModifyWrite:
+            if (static_cast<AtomicInstructions>(emitter.parameter) == AtomicInstructions::Exclusive)
+                return { { "ExclusiveReadModifyWrite" } };
+            return { { "LdaddalB", "LdaddalH", "LdaddalW", "LdaddalX", "LdclralB", "LdclralH", "LdclralW",
+                       "LdclralX", "LdsetalB", "LdsetalH", "LdsetalW", "LdsetalX", "LdeoralB", "LdeoralH",
+                       "LdeoralW", "LdeoralX", "SwpalB",   "SwpalH",   "SwpalW",   "SwpalX" } };
+        case EmitterKind::AtomicCompareExchange:
+            if (static_cast<AtomicInstructions>(emitter.parameter) == AtomicInstructions::Exclusive)
+                return { { "ExclusiveCompareExchange" } };
+            return { { "CasalB", "CasalH", "CasalW", "CasalX" } };
+        case EmitterKind::SharedMemorySize: return { { "AddImmediateX" }, { "LdarX" } };
         case EmitterKind::Switch: return { { "Switch" } };
         case EmitterKind::Return: return { { "Return" } };
         case EmitterKind::Trap: return { { "Trap" } };
@@ -560,9 +577,16 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::LoadGlobal:
         case EmitterKind::StoreGlobal:
         case EmitterKind::CallIndirect:
+        case EmitterKind::CheckAlignment:
+        case EmitterKind::AtomicLoad:
+        case EmitterKind::AtomicStore:
+        case EmitterKind::SharedMemorySize:
         case EmitterKind::Switch:
         case EmitterKind::Return:
         case EmitterKind::Trap: return emitters::special(emitter.kind);
+        case EmitterKind::AtomicReadModifyWrite:
+        case EmitterKind::AtomicCompareExchange:
+            return emitters::atomic(emitter.kind, static_cast<AtomicInstructions>(emitter.parameter));
         case EmitterKind::Load:
         case EmitterKind::Store:
             return emitters::access(emitter.kind,
@@ -716,6 +740,26 @@ std::vector<Example> frameExamples()
 
 /// One example per row of the memories', the tables', the references' and the globals' (P6 Task 11), as
 /// text: every load and store form, both addressings, both address types, the passes' guards.
+/// Every atomic access of a shared memory, each width and operation once, a fence and memory.size.
+constexpr auto EveryAtomic = std::string_view { R"((module (memory 1 1 shared)
+  (func (param i32)
+    (drop (i32.atomic.load8_u (local.get 0))) (drop (i32.atomic.load16_u (local.get 0)))
+    (drop (i32.atomic.load (local.get 0))) (drop (i64.atomic.load offset=8 (local.get 0)))
+    (i32.atomic.store8 (local.get 0) (i32.const 1)) (i32.atomic.store16 (local.get 0) (i32.const 1))
+    (i32.atomic.store offset=3 (local.get 0) (i32.const 1)) (i64.atomic.store (local.get 0) (i64.const 1))
+    (drop (i32.atomic.rmw8.add_u (local.get 0) (i32.const 1)))
+    (drop (i32.atomic.rmw16.sub_u (local.get 0) (i32.const 1)))
+    (drop (i32.atomic.rmw.and (local.get 0) (i32.const 1)))
+    (drop (i64.atomic.rmw.or (local.get 0) (i64.const 1)))
+    (drop (i64.atomic.rmw32.xor_u (local.get 0) (i64.const 1)))
+    (drop (i64.atomic.rmw8.xchg_u (local.get 0) (i64.const 1)))
+    (drop (i32.atomic.rmw8.cmpxchg_u (local.get 0) (i32.const 1) (i32.const 2)))
+    (drop (i32.atomic.rmw16.cmpxchg_u (local.get 0) (i32.const 1) (i32.const 2)))
+    (drop (i32.atomic.rmw.cmpxchg (local.get 0) (i32.const 1) (i32.const 2)))
+    (drop (i64.atomic.rmw.cmpxchg (local.get 0) (i64.const 1) (i64.const 2)))
+    (atomic.fence) (drop (memory.size))))
+)" };
+
 std::vector<Example> memoryExamples()
 {
     auto const unclamped = SelectionOptions { .spectre = isoline::compiler::SpectreGuard::Disabled };
@@ -803,6 +847,14 @@ std::vector<Example> memoryExamples()
                        {},
                        R"((module (type $t (func)) (table 1 funcref)
   (func (param i32) (call_indirect (type $t) (local.get 0)))))" });
+    // The threads proposal's accesses of a shared memory, every width and operation: the LL/SC loops at the
+    // baseline, FEAT_LSE's forms with Lse; an offset that is not a multiple of the width adds before its tst.
+    auto threads = SelectionOptions {};
+    threads.translation.features = isoline::compiler::compiledFeatures().with(isoline::Feature::Threads);
+    auto threadsWithLse = threads;
+    threadsWithLse.features = AllFeatures;
+    for (auto const& options: { threads, threadsWithLse })
+        result.push_back({ "atomics", {}, options, EveryAtomic });
     return result;
 }
 
@@ -888,18 +940,13 @@ TEST_CASE("Arm64Selector.tableIsComplete")
 {
     STATIC_CHECK(isSelectionTableComplete());
     CHECK(SelectionRowCount == SelectionTable.size());
-    // Every selected operation has rows, its baseline last (Task 11 emptied the table of pending operations).
+    // Every operation has rows, its baseline last (Task 11 emptied the table of pending operations, P21 Task
+    // 17 selects the threads proposal's: arm64 leaves no operation unselected).
     for (auto const operation:
          std::views::iota(std::size_t { 0 }, isoline::compiler::intermediate::OperationCount))
     {
         auto const& range = RowsByOperation[operation];
         INFO(isoline::compiler::intermediate::nameOf(static_cast<Operation>(operation)));
-        // An operation this target does not select yet has none (UnselectedOperations), and only one.
-        if (isoline::compiler::arm64::isUnselected(static_cast<Operation>(operation)))
-        {
-            CHECK(range.begin == range.end);
-            continue;
-        }
         REQUIRE(range.begin != range.end);
         CHECK(SelectionTable[range.end - 1].requirement == MachineCpuFeatures {});
         CHECK(SelectionTable[range.end - 1].pattern == isoline::compiler::arm64::Pattern::Any);
