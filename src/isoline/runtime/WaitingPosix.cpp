@@ -50,9 +50,10 @@ namespace
 } // namespace
 
 DescriptorParkWake::DescriptorParkWake(IMonotonicClock const& clock,
+                                       ParkSpin spin,
                                        WakeDescriptors descriptors,
                                        uint8_t signalBytes) noexcept:
-    ParkWakeWaiter { clock }, _descriptors { descriptors }, _signalBytes { signalBytes }
+    ParkWakeWaiter { clock, spin }, _descriptors { descriptors }, _signalBytes { signalBytes }
 {
 }
 
@@ -103,8 +104,8 @@ void DescriptorParkWake::signal() noexcept
     // async-signal-safe: end
 }
 
-std::expected<std::shared_ptr<ParkWakeWaiter>, ParkWakeError> createPipeParkWake(
-    IMonotonicClock const& clock) noexcept
+std::expected<std::shared_ptr<ParkWakeWaiter>, ParkWakeError> createPipeParkWake(IMonotonicClock const& clock,
+                                                                                 ParkSpin spin) noexcept
 {
     auto ends = std::array<int, 2> { -1, -1 };
     if (::pipe(ends.data()) != 0)
@@ -114,7 +115,7 @@ std::expected<std::shared_ptr<ParkWakeWaiter>, ParkWakeError> createPipeParkWake
         return refuseClosing(descriptors); // uncovered(host-refusal)
     try
     {
-        return std::make_shared<DescriptorParkWake>(clock, descriptors, uint8_t { 1 });
+        return std::make_shared<DescriptorParkWake>(clock, spin, descriptors, uint8_t { 1 });
     }
     catch (std::bad_alloc const&)
     {

@@ -1328,6 +1328,24 @@ class ThreadsGroupTest(unittest.TestCase):
         self.assertIn("cranelift.has_lse=false", benchmark.threadsColumnNamed("wasmtime-explicit-nolse").arguments)
         self.assertEqual(benchmark.threadsColumnNamed("isoline-compiled-llsc").arguments, ("compiled.llsc",))
 
+    def test_spin_columns_are_their_participant_with_the_park_spin_and_its_bar(self):
+        for name, participant in (("isoline-compiled", "compiled"), ("isoline-compiled-llsc", "compiled.llsc")):
+            plain = benchmark.threadsColumnNamed(name)
+            spinning = benchmark.threadsColumnNamed(f"{name}-spin256")
+            self.assertEqual(spinning.arguments, (participant, "park-spin=256"))
+            self.assertEqual((spinning.bar, spinning.machines), (plain.bar, plain.machines))
+            self.assertEqual(spinning.rows, benchmark.THREADS_WAIT_ROWS)
+
+    def test_spin_columns_measure_the_wait_rows_alone(self):
+        with tempfile.TemporaryDirectory() as tree:
+            plan = benchmark.threadsPlan(benchmark.THREADS_ROWS, benchmark.THREADS_COLUMNS, tree)
+            spinRows = {cell["row"] for cell in plan if cell["column"].endswith("-spin256")}
+            self.assertEqual(spinRows, set(benchmark.THREADS_WAIT_ROWS))
+            plainRows = {cell["row"] for cell in plan if cell["column"] == "isoline-compiled"}
+            self.assertEqual(plainRows, {row.name for row in benchmark.THREADS_ROWS})
+            for name in benchmark.THREADS_WAIT_ROWS:
+                self.assertIn(name, {row.name for row in benchmark.THREADS_ROWS})
+
     def test_wamr_kernels_define_their_memory_and_carry_an_auxiliary_stack(self):
         for row in benchmark.THREADS_ROWS:
             text = benchmark.wamrThreadsText((benchmark.THREADS_SOURCES / f"{row.name}.wat").read_text())
@@ -1342,7 +1360,8 @@ class ThreadsGroupTest(unittest.TestCase):
     def test_plan_skips_with_a_reason_and_forms_the_protocol(self):
         with tempfile.TemporaryDirectory() as tree:
             plan = benchmark.threadsPlan(benchmark.THREADS_ROWS, benchmark.THREADS_COLUMNS, tree)
-            self.assertEqual(len(plan), len(benchmark.THREADS_ROWS) * len(benchmark.THREADS_COLUMNS))
+            self.assertEqual(len(plan), sum(len(column.rows) or len(benchmark.THREADS_ROWS)
+                                            for column in benchmark.THREADS_COLUMNS))
             for cell in plan:
                 self.assertTrue(cell["skipped"], cell)  # nothing is built in an empty tree
                 self.assertIsNone(cell["command"])
@@ -1448,7 +1467,9 @@ class ThreadsGroupTest(unittest.TestCase):
     def test_dry_run_runs_nothing(self):
         with tempfile.TemporaryDirectory() as tree, contextlib.redirect_stdout(io.StringIO()) as printed:
             self.assertEqual(benchmark.main(["threads", "--dry-run", "--tree", tree, "--rows", "spsc-ring"]), 0)
-        self.assertEqual(len(printed.getvalue().splitlines()), len(benchmark.THREADS_COLUMNS))
+        # Every column but the spin columns, which measure the wait rows alone.
+        self.assertEqual(len(printed.getvalue().splitlines()),
+                         sum(1 for column in benchmark.THREADS_COLUMNS if not column.rows))
         self.assertIn("skipped", printed.getvalue())
 
     def test_columns_select_and_an_unknown_one_is_refused(self):

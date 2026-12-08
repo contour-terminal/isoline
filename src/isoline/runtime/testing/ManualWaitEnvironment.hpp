@@ -223,7 +223,7 @@ class SeamWaitEnvironment final: public IWaitEnvironment
         ParkWake wake)
     {
         auto environment = std::unique_ptr<SeamWaitEnvironment> { new SeamWaitEnvironment {} };
-        auto waiter = makeParkWakeWaiter(wake, environment->_clock);
+        auto waiter = makeParkWakeWaiter(wake, environment->_clock, DefaultParkSpin);
         if (!waiter)
             return std::unexpected { waiter.error() };
         environment->_waiter = std::move(*waiter);

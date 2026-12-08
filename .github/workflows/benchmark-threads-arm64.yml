@@ -67,6 +67,14 @@ jobs:
           --columns isoline-compiled,isoline-compiled-llsc,wasmtime-explicit,wasmtime-explicit-nolse
           --rows wait-notify-pingpong,spsc-ring,contended-counter,spinlock-handoff
           --json out/threads-arm64-threaded.json
+      - name: Wait/notify park spin (wall clock)
+        # EngineConfig::parkSpin: none (DefaultParkSpin) against 256 spin-wait hints, each against its bar, over
+        # 31 passes, so that the ratio's spread decides the default.
+        run: >
+          python3 -I scripts/benchmark.py threads --passes 31 --runs 10
+          --columns isoline-compiled,isoline-compiled-spin256,isoline-compiled-llsc,isoline-compiled-llsc-spin256,wasmtime-explicit,wasmtime-explicit-nolse
+          --rows wait-notify-pingpong
+          --json out/threads-arm64-park-spin.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

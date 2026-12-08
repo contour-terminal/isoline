@@ -70,6 +70,8 @@ struct ThreadsRunConfig
     runtime::ExecutionMode mode = runtime::ExecutionMode::Deterministic; ///< What the code is lowered for.
     uint64_t seed = 0;                                           ///< The scheduler's seed, under Interleaved.
     std::chrono::milliseconds deadline = DefaultThreadsDeadline; ///< How long it may take on the wall clock.
+    runtime::ParkSpin parkSpin =
+        runtime::DefaultParkSpin; ///< How long a wait spins first (EngineConfig::parkSpin).
 };
 
 /// Runs @p program on @p participant as @p config says: a shared memory of one page, ThreadsMaximumPages at

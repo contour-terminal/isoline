@@ -190,6 +190,14 @@ struct EngineConfig
     /// when a parked wait sees an interrupt, not what code runs.
     std::chrono::nanoseconds waitInterruptSlice = DefaultWaitInterruptSlice;
 
+    /// How long a guest's memory.atomic.wait spins before it first blocks, in a store that parks on its own
+    /// futex (StoreOptions::waitEnvironment null, on a host with the futex row): a count of the CPU's
+    /// spin-wait hint (ParkSpin, whose time per count varies about 2-10x between cores). A notify landing
+    /// within the spin wakes the wait with no system call on either side; a wait not notified that soon burns
+    /// its core for the spin first. DefaultParkSpin, none, blocks at once. No part of the identity: it
+    /// decides how a parked wait sleeps, not what code runs.
+    ParkSpin parkSpin = DefaultParkSpin;
+
     /// What a module this configuration loads depends on: the engine, the mode, the features and, for
     /// the interpreter alone, the dispatch, for the compiled engine alone the target (this host's
     /// architecture and ABI, and cpuFeatures), the Spectre guard, the compile limits and the guard-page
