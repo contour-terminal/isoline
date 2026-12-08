@@ -153,9 +153,25 @@ namespace
 std::optional<VirtualRegister> checkMemory32(Writer const& writer, MemoryCheck const& check)
 {
     // An I32 index is its low 32 bits, zero-extended (uxtw), whatever its register's high half holds; the end
-    // stays below 2^33 + 8 and never wraps (offset < 2^32, size ≤ 8).
-    auto const reach = constantOf(writer, check.offset + check.size);
+    // stays below 2^33 + 8 and never wraps (offset < 2^32, size ≤ 8). A W add reads those bits alone too, and
+    // writes the high half 0: where the index's bound keeps the sum below 2^32 it is the same end, without
+    // the reach in a register of its own. The span is tested against 2^32 − 1 before it is subtracted from
+    // it, which an encodable span alone (at most 0xFFF000) would leave to the immediate's range.
+    constexpr auto WordOnes = uint64_t { std::numeric_limits<uint32_t>::max() };
+    auto const span = check.offset + check.size;
     auto const end = writer.create(RegisterClass::General);
+    if (auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(span));
+        encoded && encoded->sign == ImmediateSign::AsIs && span <= WordOnes
+        && check.indexMaximum <= WordOnes - span)
+    {
+        writer.emit(Mnemonic::AddImmediateW,
+                    { writer.def(end),
+                      writer.use(check.index),
+                      immediate(encoded->immediate12),
+                      immediate(encoded->shift == ImmediateShift::Lsl12 ? 1 : 0) });
+        return boundedPointer(writer, check, end);
+    }
+    auto const reach = constantOf(writer, span);
     writer.emit(
         Mnemonic::AddExtendedX,
         { writer.def(end), writer.use(reach), writer.use(check.index), immediate(UnsignedExtendWord) });
