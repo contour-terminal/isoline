@@ -437,10 +437,12 @@ if(isolineSharedCopyKernel)
     endif()
     set(isolineHasSharedCopyKernelValue true)
     message(STATUS "[isoline] shared copy kernel: ${isolineSharedCopyKernel} (${isolineSharedCopyKernelAbi})")
-    # Only the source that calls the kernel declares it; no header carries the macro.
-    set_property(SOURCE runtime/SharedBulk.cpp APPEND PROPERTY COMPILE_DEFINITIONS ISOLINE_HAS_SHARED_COPY_KERNEL=1)
+    # The kernel's tiers, best first (runtime/SharedBulk.hpp, sharedCopyTiers()): its companion source, which
+    # alone declares its entries, one per tier. Both x86-64 sources share SharedCopyX86_64Tiers.cpp.
+    string(REGEX REPLACE "[.](S|asm)$" "Tiers.cpp" isolineSharedCopyTiers "${isolineSharedCopyKernel}")
 else()
     set(isolineHasSharedCopyKernelValue false)
+    set(isolineSharedCopyTiers runtime/SharedCopyPortableTiers.cpp)
     set(isolineSharedCopyKernel "none, relaxed C++ steps")
     message(STATUS "[isoline] shared copy kernel: none (relaxed C++ steps)")
 endif()
@@ -448,12 +450,14 @@ endif()
 # are the engine's on another target, and hashed into the build identity there.
 set(isolineOtherThreadsSources
     runtime/WaitingLinux.cpp runtime/WaitingOtherPosix.cpp runtime/WaitingPosix.cpp runtime/WaitingWindows.cpp
-    runtime/SharedCopyArm64.S runtime/SharedCopyX86_64.S runtime/SharedCopyX86_64.asm)
-list(REMOVE_ITEM isolineOtherThreadsSources ${isolineParkWakeRows})
+    runtime/SharedCopyArm64.S runtime/SharedCopyX86_64.S runtime/SharedCopyX86_64.asm
+    runtime/SharedCopyArm64Tiers.cpp runtime/SharedCopyX86_64Tiers.cpp runtime/SharedCopyPortableTiers.cpp)
+list(REMOVE_ITEM isolineOtherThreadsSources ${isolineParkWakeRows} ${isolineSharedCopyTiers})
 if(isolineHasSharedCopyKernelValue)
     list(REMOVE_ITEM isolineOtherThreadsSources ${isolineSharedCopyKernel})
 endif()
 isoline_build_identity_alternatives(TARGET isoline_core FILES ${isolineOtherThreadsSources})
+target_sources(isoline_core PRIVATE ${isolineSharedCopyTiers})
 configure_file(runtime/AtomicSupport.hpp.in "${PROJECT_BINARY_DIR}/include/isoline/runtime/AtomicSupport.hpp" @ONLY)
 target_sources(isoline_core
     PRIVATE

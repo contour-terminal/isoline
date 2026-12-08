@@ -396,12 +396,6 @@ void* copyBytes(void* to, void const* from, std::size_t count) noexcept
     return std::memmove(to, from, count);
 }
 
-void* sharedCopyBytes(void* to, void const* from, std::size_t count) noexcept
-{
-    runtime::sharedCopy(static_cast<std::byte*>(to), static_cast<std::byte const*>(from), count);
-    return to;
-}
-
 uint64_t memoryCopyStored(ExecutionState* state, InstanceContext const* context) noexcept
 {
     auto const& operands = state->stubOperands;
