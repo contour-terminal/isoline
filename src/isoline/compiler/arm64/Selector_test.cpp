@@ -997,23 +997,29 @@ TEST_CASE("Arm64Selector.extendOfALoadedI32ReusesItsRegister")
     // A W register's write zeroes its upper half, so i64.extend_i32_u of an I32 a load wrote is that register
     // (I64ExtendLoadedI32U, no mov); of an argument, whose upper half AAPCS64 leaves unspecified, it is the
     // mov.
+    /// How the extend makes its I64: the I32's own register, or a mov (OrrW) into one.
+    enum class Extension : uint8_t
+    {
+        Reused,
+        Moved,
+    };
     struct Row
     {
         std::string_view wat;
         isoline::compiler::arm64::SelectionRowId row;
-        bool isMoved;
+        Extension extension;
     };
     for (
         auto const& row: std::to_array<Row>({
             { R"((module (memory 1) (func (param i32) (result i64) (i64.extend_i32_u (i32.load (local.get 0))))))",
               isoline::compiler::arm64::SelectionRowId::I64ExtendLoadedI32U,
-              false },
+              Extension::Reused },
             { R"((module (memory 1) (func (param i32) (result i64) (i64.extend_i32_u (i32.load16_s (local.get 0))))))",
               isoline::compiler::arm64::SelectionRowId::I64ExtendLoadedI32U,
-              false },
+              Extension::Reused },
             { R"((module (memory 1) (func (param i32) (result i64) (i64.extend_i32_u (local.get 0)))))",
               isoline::compiler::arm64::SelectionRowId::I64ExtendI32U,
-              true },
+              Extension::Moved },
         }))
     {
         CAPTURE(row.wat);
@@ -1022,7 +1028,7 @@ TEST_CASE("Arm64Selector.extendOfALoadedI32ReusesItsRegister")
         auto const names = namesOf(*selected->function);
         INFO(joined(names));
         CHECK(selected->statistics.hitsOf(row.row) == 1);
-        CHECK(contains(names, "OrrW") == row.isMoved);
+        CHECK(contains(names, "OrrW") == (row.extension == Extension::Moved));
     }
 }
 
