@@ -23,7 +23,6 @@
 #include <utility>
 #include <vector>
 
-#include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/Compiler.hpp>
@@ -65,10 +64,6 @@
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
-#include <isoline/text/TextLimits.hpp>
-#include <isoline/text/TopLevel.hpp>
-#include <isoline/validate/ValidatedModule.hpp>
-#include <isoline/validate/Validator.hpp>
 
 using isoline::compiler::intermediate::Function;
 using isoline::compiler::intermediate::Operation;
@@ -802,17 +797,7 @@ TEST_CASE("Contract.sharedSlotIsTheMemorysView", "[threading]")
   (func (param i32) (result i32) (i32.atomic.load (local.get 0)))
   (func (result i32) (memory.size)))
 )" };
-    // Validated as the compiled engine validates it, with every proposal runnable: the default refuses
-    // Threads (validate::UnrunnableProposals), which the compiled engine now runs.
-    auto const bytes = isoline::text::compileText(Shared, isoline::text::TextLimits {});
-    REQUIRE(bytes.has_value());
-    auto module = isoline::validate::ValidatedModule::load(*bytes,
-                                                           isoline::FeatureSet::all(),
-                                                           isoline::binary::DecodeLimits {},
-                                                           isoline::validate::BodyOrder::InSectionOrder,
-                                                           isoline::FeatureSet::none());
-    REQUIRE(module.has_value());
-    auto created = CompiledInstance::create(std::move(*module), hostConfig(Deterministic, {}));
+    auto created = CompiledInstance::create(moduleOf(Shared), hostConfig(Deterministic, {}));
     REQUIRE(created.has_value());
     auto& instance = *created;
     auto& store = instance->store();
@@ -829,6 +814,39 @@ TEST_CASE("Contract.sharedSlotIsTheMemorysView", "[threading]")
     CHECK(instance->call(1, {}) == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(2) } });
     CHECK(instance->call(0, std::vector { i32(page) })
           == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(42) } });
+}
+
+TEST_CASE("Contract.atomicsOfEveryMemoryShape")
+{
+    // An atomic on a memory64 whose static offset puts its end past 2^64 - 1 traps whatever its index; an
+    // unshared memory's atomics are its plain loads and stores; and an atomic on a shared memory reloads the
+    // shared bounds only, an unshared memory's kept.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Shapes = std::string_view { R"((module
+  (memory $shared 1 1 shared)
+  (memory $unshared 1)
+  (memory $wide i64 1)
+  (func (param i64) (result i32) (i32.atomic.load $wide offset=0xfffffffffffffffc (local.get 0)))
+  (func (param i32) (result i32) (i32.atomic.rmw.add $unshared (local.get 0) (i32.const 5)))
+  (func (param i32) (result i32)
+    (i32.add (i32.load $unshared (local.get 0))
+             (i32.add (i32.atomic.rmw.add $shared (local.get 0) (i32.const 3))
+                      (i32.load $unshared (local.get 0))))))
+)" };
+    auto created = CompiledInstance::create(moduleOf(Shapes), hostConfig(Deterministic, {}));
+    REQUIRE(created.has_value());
+    auto& instance = *created;
+    CHECK(trapOf(instance->call(0, std::vector { Value { isoline::runtime::I64 { .bits = 0 } } }))
+          == TrapCode::OutOfBoundsMemoryAccess);
+    CHECK(instance->call(1, std::vector { i32(8) })
+          == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(0) } });
+    CHECK(instance->call(1, std::vector { i32(8) })
+          == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(5) } });
+    CHECK(instance->call(2, std::vector { i32(8) })
+          == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(20) } });
+    CHECK(instance->call(2, std::vector { i32(8) })
+          == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(23) } });
 }
 
 TEST_CASE("Contract.hostInstantiatesMidCall")
