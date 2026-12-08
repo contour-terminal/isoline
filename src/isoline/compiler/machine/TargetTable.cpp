@@ -29,6 +29,7 @@ namespace
           .guardPages = GuardPageOffer::Offered,
           .frameRule = x86_64::X64FrameRule,
           .registerRoles = x86_64::X64RegisterRoles,
+          .loopRegisterMargin = x86_64::LoopRegisterMargin,
           .create = [](TargetDescription const& description) -> TargetOutcome {
               return x86_64::X64Target::create(description).transform([](x86_64::X64Target target) {
                   return std::unique_ptr<ITarget const> { std::make_unique<x86_64::X64Target>(
@@ -40,6 +41,7 @@ namespace
           .guardPages = GuardPageOffer::Offered,
           .frameRule = arm64::FrameRuleRow,
           .registerRoles = arm64::Arm64RegisterRoles,
+          .loopRegisterMargin = arm64::LoopRegisterMargin,
           .create = [](TargetDescription const& description) -> TargetOutcome {
               return arm64::Arm64Target::create(description).transform([](arm64::Arm64Target target) {
                   return std::unique_ptr<ITarget const> { std::make_unique<arm64::Arm64Target>(
@@ -55,6 +57,12 @@ namespace
                                       }),
                   "TargetTable holds at most one row per Architecture, in enumerator order");
 } // namespace
+
+uint32_t loopRegisterBudgetOf(ITarget const& target, TargetRow const& row) noexcept
+{
+    auto const registers = static_cast<uint32_t>(target.allocatable(RegisterClass::General).size());
+    return registers > row.loopRegisterMargin ? registers - row.loopRegisterMargin : 0;
+}
 
 std::span<TargetRow const> targetRows() noexcept
 {

@@ -47,10 +47,11 @@ enum class Pass : uint8_t
     EliminateBoundsChecks,   ///< Removes the memory checks a constant or a dominating check proves.
     ForwardStoredValues,     ///< Replaces a load by the value its block stored or loaded at its address.
     EliminateDeadCode,       ///< Removes unused Pure and ReadsContext instructions and unused parameters.
+    HoistLoopConstants,      ///< Moves the integer constants a loop defines out of it.
 };
 
 /// The last Pass enumerator.
-inline constexpr auto LastPass = Pass::EliminateDeadCode;
+inline constexpr auto LastPass = Pass::HoistLoopConstants;
 
 /// When the pass manager verifies the function (intermediate::verify()).
 ///
@@ -83,10 +84,12 @@ enum class PassStatistic : uint8_t
     /// checkMemoryIndex a dominating checkMemoryIndex of the same index proved, become clampAddress
     /// (SpectreGuard::Enabled) or unguardedAddress (Disabled) of its own address.
     IndexChecksProvedByDominator,
+    /// integer constant HoistLoopConstants moved out of a loop.
+    LoopConstantsHoisted,
 };
 
 /// The last PassStatistic enumerator.
-inline constexpr auto LastPassStatistic = PassStatistic::IndexChecksProvedByDominator;
+inline constexpr auto LastPassStatistic = PassStatistic::LoopConstantsHoisted;
 
 /// How many PassStatistic enumerators there are.
 inline constexpr auto PassStatisticCount = std::size_t { std::to_underlying(LastPassStatistic) } + 1;
@@ -108,6 +111,7 @@ inline constexpr auto PassStatisticTable = std::to_array<PassStatisticRow>({
     { .statistic = PassStatistic::LoadsForwarded, .name = "loads-forwarded" },
     { .statistic = PassStatistic::ChecksWidened, .name = "checks-widened" },
     { .statistic = PassStatistic::IndexChecksProvedByDominator, .name = "index-checks-proved-by-dominator" },
+    { .statistic = PassStatistic::LoopConstantsHoisted, .name = "loop-constants-hoisted" },
 });
 
 static_assert(
@@ -158,6 +162,10 @@ struct PassContext
     /// Per memory of the module's index space, imports first, its page size's log2
     /// (memoryPageSizeLog2sOf()): what the verifier holds the guard-page guards to. Empty admits none.
     std::span<uint8_t const> memoryPageSizeLog2s {};
+    /// The most general-register values a loop may keep live at once once its constants are hoisted
+    /// (HoistLoopConstants): the target's allocatable general registers less its margin
+    /// (machine::loopRegisterBudgetOf()). 0 hoists nothing.
+    uint32_t loopRegisterBudget = 0;
     PassStatistics statistics {}; ///< What the passes counted; runPasses() adds to it.
 };
 
@@ -239,11 +247,18 @@ PassOutcome forwardStoredValues(intermediate::Function& function, PassContext& c
 /// a loop goes too.
 PassOutcome eliminateDeadCode(intermediate::Function& function, PassContext& context);
 
+/// Moves each integer constant a loop block lists to the end of the block that immediately dominates its
+/// innermost loop's header, ahead of that block's terminator: out of the loop, still dominating every use, so
+/// that no iteration materializes it again. A loop takes only as many as keep its register pressure within
+/// PassContext::loopRegisterBudget. One loop level per run. Counts each constant in PassStatistics.
+PassOutcome hoistLoopConstants(intermediate::Function& function, PassContext& context);
+
 /// Every pass in the order the compiler runs them (the plan's Decisions): trivial parameters first, so that
 /// folding sees through them; folding before control-flow simplification, which removes what folding
 /// disconnected; stored values forwarded after bounds checks, which give the accesses of one address one
 /// guarded address; dead code after both, which leave dead index computations and addresses; and control
-/// flow again, to merge what dead code emptied.
+/// flow again, to merge what dead code emptied; loop constants last, over the blocks and loops that are
+/// final.
 inline constexpr auto PassTable = std::to_array<PassRow>({
     { .pass = Pass::RemoveTrivialParameters,
       .name = "remove-trivial-parameters",
@@ -254,6 +269,7 @@ inline constexpr auto PassTable = std::to_array<PassRow>({
     { .pass = Pass::ForwardStoredValues, .name = "forward-stored-values", .run = forwardStoredValues },
     { .pass = Pass::EliminateDeadCode, .name = "eliminate-dead-code", .run = eliminateDeadCode },
     { .pass = Pass::SimplifyControlFlow, .name = "simplify-control-flow", .run = simplifyControlFlow },
+    { .pass = Pass::HoistLoopConstants, .name = "hoist-loop-constants", .run = hoistLoopConstants },
 });
 
 static_assert(

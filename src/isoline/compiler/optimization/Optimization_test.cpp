@@ -138,8 +138,12 @@ struct Passes
                              .interruption = interruption,
                              .memory = memory,
                              .verification = verification,
-                             .codeIndex = 0 };
+                             .codeIndex = 0,
+                             .loopRegisterBudget = loopRegisterBudget };
     }
+
+    /// What every run's HoistLoopConstants may keep live in a loop (PassContext::loopRegisterBudget).
+    uint32_t loopRegisterBudget = 0;
 
     /// Runs @p rows over @p function, verifying after each against @p memoryMinimumBytes; the run must
     /// succeed.
@@ -423,14 +427,15 @@ std::string textOf(optimization::FoldResult const& result)
 TEST_CASE("Optimization.passTableOrder")
 {
     // The plan's Decisions: trivial parameters, folding, control flow, bounds checks, stored values, dead
-    // code, control flow.
+    // code, control flow; then loop constants, over the final blocks.
     auto const order = std::to_array({ Pass::RemoveTrivialParameters,
                                        Pass::FoldConstants,
                                        Pass::SimplifyControlFlow,
                                        Pass::EliminateBoundsChecks,
                                        Pass::ForwardStoredValues,
                                        Pass::EliminateDeadCode,
-                                       Pass::SimplifyControlFlow });
+                                       Pass::SimplifyControlFlow,
+                                       Pass::HoistLoopConstants });
     REQUIRE(PassTable.size() == order.size());
     for (auto const [position, pass]: core::views::enumerate(order))
     {
@@ -1521,8 +1526,11 @@ TEST_CASE("Optimization.passesKeepEveryGuard")
                                    : IndexFolded::No);
                 auto const counted = Passes {}.run(fixture.function, rows, minimums);
                 CHECK(signatureOf(fixture.function) == expected);
+                // What the checks' passes count; a loop's constants leaving it are no guard's business.
                 for (auto const& statistic: PassStatisticTable)
                 {
+                    if (statistic.statistic == PassStatistic::LoopConstantsHoisted)
+                        continue;
                     INFO(statistic.name);
                     CHECK(counted.count(statistic.statistic) == expectedCounts.count(statistic.statistic));
                 }
@@ -2349,4 +2357,127 @@ TEST_CASE("Optimization.deadFaultingLoadIsKept")
     INFO(text);
     CHECK(text.contains("unguarded_address"));
     CHECK(text.contains(" = load "));
+}
+
+TEST_CASE("Optimization.loopThatCallsHoistsNoConstants")
+{
+    // A loop that makes a call keeps its constants, whatever the budget: one live across the call would be
+    // reloaded or held in a callee-saved register, which costs what materializing it again saves. The same
+    // loop without the call takes its constant.
+    enum class Body : uint8_t
+    {
+        Computes,
+        Calls,
+    };
+    struct Row
+    {
+        std::string_view name;
+        Body body;
+        uint32_t hoisted;
+    };
+    auto const rows = std::to_array<Row>({
+        { .name = "no call", .body = Body::Computes, .hoisted = 1 },
+        { .name = "a call", .body = Body::Calls, .hoisted = 0 },
+    });
+    for (auto const& row: rows)
+    {
+        CAPTURE(row.name);
+        auto fixture = Fixture {};
+        auto& builder = fixture.builder;
+        auto const loop = builder.createBlock();
+        auto const exit = builder.createBlock();
+        auto const start = builder.addParameter(fixture.entry, Type::I32);
+        builder.jump(loop, std::array { start });
+        builder.switchTo(loop);
+        auto const counter = builder.addParameter(loop, Type::I32);
+        if (row.body == Body::Calls)
+            std::ignore = builder.emit(Operation::CallStub, {}, {}, std::array { uint64_t { 0 } });
+        auto const next = fixture.emit(
+            Operation::I32Sub, Type::I32, std::array { counter, fixture.constant(Type::I32, 1) });
+        builder.branch(next, loop, std::array { next }, exit, {});
+        builder.switchTo(exit);
+        builder.ret({});
+
+        auto passes = Passes {};
+        passes.loopRegisterBudget = 8;
+        auto const statistics = passes.run(fixture.function, rowOf(Pass::HoistLoopConstants));
+        CHECK(statistics.count(PassStatistic::LoopConstantsHoisted) == row.hoisted);
+    }
+}
+
+TEST_CASE("Optimization.hoistsLoopConstants")
+{
+    // An integer constant a loop block lists moves out of its innermost loop, to the end of the block that
+    // immediately dominates the loop's header, ahead of its terminator: the inner loop's to the outer loop's
+    // header, the outer loop's to the entry. A constant in no loop, and a float constant, stay. Each loop
+    // takes only what keeps its register pressure within the budget, outermost first: both loops' pressure
+    // is 2 (the inner loop's step and constant, live together into its add), so 4 takes both constants, 3
+    // only the outer loop's (which is then live across the inner loop too), and 2 or 0 none.
+    struct Row
+    {
+        uint32_t budget;
+        uint32_t hoisted;
+        std::vector<Operation> entry;
+        std::vector<Operation> outer;
+        std::vector<Operation> inner;
+    };
+    auto const add = std::vector { Operation::I32Add, Operation::Branch };
+    auto const keptAdd = std::vector { Operation::I32Const, Operation::I32Add, Operation::Branch };
+    auto const entryKept = std::vector { Operation::I32Const, Operation::I32Add, Operation::Jump };
+    auto const entryTook =
+        std::vector { Operation::I32Const, Operation::I32Add, Operation::I64Const, Operation::Jump };
+    auto const outerKept = std::vector { Operation::I64Const, Operation::Jump };
+    auto const outerTook = std::vector { Operation::I32Const, Operation::Jump };
+    auto const outerEmpty = std::vector { Operation::Jump };
+    auto const rows = std::to_array<Row>({
+        { .budget = 8, .hoisted = 2, .entry = entryTook, .outer = outerTook, .inner = add },
+        { .budget = 4, .hoisted = 2, .entry = entryTook, .outer = outerTook, .inner = add },
+        { .budget = 3, .hoisted = 1, .entry = entryTook, .outer = outerEmpty, .inner = keptAdd },
+        { .budget = 2, .hoisted = 0, .entry = entryKept, .outer = outerKept, .inner = keptAdd },
+        { .budget = 0, .hoisted = 0, .entry = entryKept, .outer = outerKept, .inner = keptAdd },
+    });
+    for (auto const& row: rows)
+    {
+        CAPTURE(row.budget);
+        auto fixture = Fixture {};
+        auto& builder = fixture.builder;
+        auto const outer = builder.createBlock();
+        auto const inner = builder.createBlock();
+        auto const latch = builder.createBlock();
+        auto const exit = builder.createBlock();
+        auto const start = builder.addParameter(fixture.entry, Type::I32);
+        auto const outside = fixture.constant(Type::I32, 9);
+        builder.jump(
+            outer, std::array { fixture.emit(Operation::I32Add, Type::I32, std::array { start, outside }) });
+        builder.switchTo(outer);
+        auto const counter = builder.addParameter(outer, Type::I32);
+        std::ignore = fixture.constant(Type::I64, 5);
+        builder.jump(inner, std::array { counter });
+        builder.switchTo(inner);
+        auto const step = builder.addParameter(inner, Type::I32);
+        auto const next =
+            fixture.emit(Operation::I32Add, Type::I32, std::array { step, fixture.constant(Type::I32, 1) });
+        builder.branch(next, inner, std::array { next }, latch, {});
+        builder.switchTo(latch);
+        std::ignore = fixture.constant(Type::F32, 0);
+        builder.branch(next, outer, std::array { next }, exit, {});
+        builder.switchTo(exit);
+        builder.ret({});
+
+        auto passes = Passes {};
+        passes.loopRegisterBudget = row.budget;
+        auto const statistics = passes.run(fixture.function, rowOf(Pass::HoistLoopConstants));
+        CHECK(statistics.count(PassStatistic::LoopConstantsHoisted) == row.hoisted);
+        auto const& function = fixture.function;
+        auto const operationsOf = [&](BlockId block) {
+            auto operations = std::vector<Operation> {};
+            for (auto const index: function.block(block).instructions)
+                operations.push_back(function.instruction(index).operation);
+            return operations;
+        };
+        CHECK(operationsOf(fixture.entry) == row.entry);
+        CHECK(operationsOf(outer) == row.outer);
+        CHECK(operationsOf(inner) == row.inner);
+        CHECK(operationsOf(latch) == std::vector { Operation::F32Const, Operation::Branch });
+    }
 }
