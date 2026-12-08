@@ -59,11 +59,19 @@ enum class Pattern : uint8_t
     NarrowSharedMemoryCopy,
     /// An atomic read-modify-write whose result nothing reads, of an operation with a lock form in memory of
     /// a constant (AtomicReadModifyWriteRow::unusedImmediate) and its operand a constant that fits its imm8
-    /// (unusedImmediateOf()).
+    /// (inMemoryImmediateOf()).
     UnusedResultConst,
     /// An atomic read-modify-write whose result nothing reads, of an operation with a lock form in memory for
     /// it (AtomicReadModifyWriteRow::unused): an add, a sub, an and, an or or a xor.
     UnusedResult,
+    /// A store of an add, sub, and, or or xor (StoredOperationTable) of one use whose first operand is a load
+    /// of one use of the same address, memory and width, all three in the block with nothing between the load
+    /// and the store that a load may not pass, and whose second operand is a constant that fits an imm8
+    /// (inMemoryImmediateOf()): the three are one plain instruction in memory (AtomicReadModifyWriteRow's
+    /// plainImmediate). An unshared memory's read-modify-write, as translation lowers it, or `m[i] += c`.
+    StoredReadModifyWriteConst,
+    /// The same of any second operand, in a register (AtomicReadModifyWriteRow's plain).
+    StoredReadModifyWrite,
     /// The function's entry: the FunctionEntry poll first in the entry block, or the frame's charge first or
     /// right after it. Both run in the prologue, before the frame is allocated (enterFrame()).
     FunctionEntry,
@@ -117,9 +125,13 @@ enum class EmitterKind : uint8_t
     CheckAlignment,    ///< checkAlignment().
     AtomicStore,       ///< atomicStore(): xchg.
     AtomicReadModifyWrite,       ///< atomicReadModifyWrite(): lock xadd, xchg, or Pseudo::AtomicLoop.
-    AtomicUnusedReadModifyWrite, ///< atomicUnusedReadModifyWrite(): lock add, sub, and, or or xor in memory.
-    /// atomicUnusedReadModifyWriteImmediate(): the same of an imm8.
+    AtomicUnusedReadModifyWrite, ///< readModifyWriteInMemory(): lock add, sub, and, or or xor in memory.
+    /// readModifyWriteInMemoryImmediate(): the same of an imm8.
     AtomicUnusedReadModifyWriteImmediate,
+    /// readModifyWriteInMemory() without the lock: a store of a load's add, sub, and, or or xor, folded.
+    StoredReadModifyWrite,
+    /// readModifyWriteInMemoryImmediate() without the lock: the same of an imm8.
+    StoredReadModifyWriteImmediate,
     AtomicCompareExchange, ///< atomicCompareExchange(): lock cmpxchg.
     Fence,                 ///< Its form alone: mfence.
     CheckTable,            ///< checkTable() on the table's view.
