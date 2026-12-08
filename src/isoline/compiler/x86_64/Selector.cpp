@@ -680,6 +680,19 @@ namespace
                             match.widenings[static_cast<std::size_t>(position)] = widening;
                     return match;
                 }
+                case Pattern::UnusedResultConst: {
+                    auto const immediates = _function.immediates(instruction.immediates);
+                    auto const operation = static_cast<binary::AtomicOperation>(immediates[2]);
+                    auto const result = _function.operands(instruction.results)[0];
+                    auto const constant = constantOf(operands[1]);
+                    if (_uses[std::to_underlying(result)] != 0 || !constant
+                        || atomicReadModifyWriteRowOf(operation)
+                                   .unusedImmediate[static_cast<std::size_t>(std::countr_zero(immediates[1]))]
+                               == Mnemonic::Ud2
+                        || !unusedImmediateOf(*constant, immediates[1]))
+                        return std::nullopt;
+                    return Match { .immediate = operands[1] };
+                }
                 case Pattern::UnusedResult: {
                     auto const immediates = _function.immediates(instruction.immediates);
                     auto const operation = static_cast<binary::AtomicOperation>(immediates[2]);
@@ -1809,6 +1822,16 @@ namespace
                                             registerOf(operands[1]),
                                             static_cast<binary::AtomicOperation>(immediates[2]),
                                             immediates[1]);
+                return;
+            case EmitterKind::AtomicUnusedReadModifyWriteImmediate: {
+                auto const operand = unusedImmediateOf(*constantOf(operands[1]), immediates[1]);
+                Require(operand.has_value()); // UnusedResultConst matched it
+                atomicUnusedReadModifyWriteImmediate(_writer,
+                                                     accessAt(operands[0], immediates[0]),
+                                                     *operand,
+                                                     static_cast<binary::AtomicOperation>(immediates[2]),
+                                                     immediates[1]);
+            }
                 return;
             case EmitterKind::AtomicCompareExchange:
                 define(index,

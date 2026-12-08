@@ -96,13 +96,20 @@ namespace
 
 /// Every encoding row the atomics added: what llvm-mc's agreement must hold.
 constexpr auto AtomicMnemonics = std::to_array<Mnemonic>({
-    Mnemonic::Xadd64MR,    Mnemonic::Xadd32MR,    Mnemonic::Xadd16MR,    Mnemonic::Xadd8MR,
-    Mnemonic::Cmpxchg64MR, Mnemonic::Cmpxchg32MR, Mnemonic::Cmpxchg16MR, Mnemonic::Cmpxchg8MR,
-    Mnemonic::Xchg64MR,    Mnemonic::Xchg32MR,    Mnemonic::Xchg16MR,    Mnemonic::Xchg8MR,
-    Mnemonic::LockAnd64MR, Mnemonic::LockAnd32MR, Mnemonic::LockAnd16MR, Mnemonic::LockAnd8MR,
-    Mnemonic::LockOr64MR,  Mnemonic::LockOr32MR,  Mnemonic::LockOr16MR,  Mnemonic::LockOr8MR,
-    Mnemonic::LockXor64MR, Mnemonic::LockXor32MR, Mnemonic::LockXor16MR, Mnemonic::LockXor8MR,
-    Mnemonic::Mfence,      Mnemonic::RepMovsb,
+    Mnemonic::Xadd64MR,     Mnemonic::Xadd32MR,     Mnemonic::Xadd16MR,     Mnemonic::Xadd8MR,
+    Mnemonic::Cmpxchg64MR,  Mnemonic::Cmpxchg32MR,  Mnemonic::Cmpxchg16MR,  Mnemonic::Cmpxchg8MR,
+    Mnemonic::Xchg64MR,     Mnemonic::Xchg32MR,     Mnemonic::Xchg16MR,     Mnemonic::Xchg8MR,
+    Mnemonic::LockAnd64MR,  Mnemonic::LockAnd32MR,  Mnemonic::LockAnd16MR,  Mnemonic::LockAnd8MR,
+    Mnemonic::LockOr64MR,   Mnemonic::LockOr32MR,   Mnemonic::LockOr16MR,   Mnemonic::LockOr8MR,
+    Mnemonic::LockXor64MR,  Mnemonic::LockXor32MR,  Mnemonic::LockXor16MR,  Mnemonic::LockXor8MR,
+    Mnemonic::LockAdd64MR,  Mnemonic::LockAdd32MR,  Mnemonic::LockAdd16MR,  Mnemonic::LockAdd8MR,
+    Mnemonic::LockSub64MR,  Mnemonic::LockSub32MR,  Mnemonic::LockSub16MR,  Mnemonic::LockSub8MR,
+    Mnemonic::LockAdd64MI8, Mnemonic::LockAdd32MI8, Mnemonic::LockAdd16MI8, Mnemonic::LockAdd8MI,
+    Mnemonic::LockSub64MI8, Mnemonic::LockSub32MI8, Mnemonic::LockSub16MI8, Mnemonic::LockSub8MI,
+    Mnemonic::LockAnd64MI8, Mnemonic::LockAnd32MI8, Mnemonic::LockAnd16MI8, Mnemonic::LockAnd8MI,
+    Mnemonic::LockOr64MI8,  Mnemonic::LockOr32MI8,  Mnemonic::LockOr16MI8,  Mnemonic::LockOr8MI,
+    Mnemonic::LockXor64MI8, Mnemonic::LockXor32MI8, Mnemonic::LockXor16MI8, Mnemonic::LockXor8MI,
+    Mnemonic::Mfence,       Mnemonic::RepMovsb,
 });
 
 /// Every selection row the atomics added.
@@ -110,6 +117,7 @@ constexpr auto AtomicRows = std::to_array<SelectionRowId>({
     SelectionRowId::CheckAlignment,
     SelectionRowId::AtomicLoad,
     SelectionRowId::AtomicStore,
+    SelectionRowId::AtomicUnusedReadModifyWriteImmediate,
     SelectionRowId::AtomicUnusedReadModifyWrite,
     SelectionRowId::AtomicReadModifyWrite,
     SelectionRowId::AtomicCompareExchange,
@@ -209,8 +217,13 @@ TEST_CASE("X86Atomics.everySelectionRowExecuted")
                 hits.insert(atomicRow);
         runExecutedCase(row, hostConfig(isoline::runtime::ExecutionMode::Production, {}));
     }
+    // The cases' operands are parameters: a constant's row runs in unusedConstantOperandsExecuted, which
+    // compiles the same operations of constants from WebAssembly (and Selector.everyRowIsExercised selects
+    // it).
     for (auto const atomicRow: AtomicRows)
     {
+        if (atomicRow == SelectionRowId::AtomicUnusedReadModifyWriteImmediate)
+            continue;
         INFO("row never executed: " << SelectionTable[static_cast<std::size_t>(atomicRow)].name);
         CHECK(hits.contains(atomicRow));
     }
@@ -294,8 +307,8 @@ TEST_CASE("X86Atomics.constantAddressesExecuted")
 TEST_CASE("X86Atomics.cmpxchg16WrapsExpected")
 {
     // i32.atomic.rmw16.cmpxchg_u compares the expected value wrapped to 16 bits (Review Focus 4): the
-    // expected value reaches cmpxchg's rax through movzx, which the cmpxchg then reads. (Executed with high
-    // bits set by everySelectionRowExecuted's "compare-exchange, equal" cases.)
+    // expected value reaches cmpxchg's rax through movzx into rax, which the cmpxchg then reads. (Executed
+    // with high bits set by everySelectionRowExecuted's "compare-exchange, equal" cases.)
     auto const i32 = ValueType { isoline::binary::I32 };
     auto const selected =
         selectOf(sharedModule(FuncType { .params = { i32, i32, i32 }, .results = { i32 } },
@@ -307,24 +320,45 @@ TEST_CASE("X86Atomics.cmpxchg16WrapsExpected")
     auto const& function = *selected->function;
     auto const names = namesOf(function);
     INFO(joined(names));
-    auto wrap = std::optional<isoline::compiler::machine::VirtualRegister> {};
-    auto compared = std::optional<isoline::compiler::machine::VirtualRegister> {};
+    // The movzx writes rax itself, and the cmpxchg right after it reads and writes it: no copy between.
+    auto const rax = isoline::compiler::x86_64::physical(isoline::compiler::x86_64::Gpr::Rax);
+    auto const registerOf = [](isoline::compiler::machine::MachineOperand const& operand) {
+        return std::get<isoline::compiler::machine::RegisterOperand>(operand);
+    };
+    auto previous = std::optional<uint32_t> {};
+    auto isChecked = false;
     for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
         for (auto const index: function.instructions(isoline::compiler::machine::BlockId { block }))
         {
-            auto const& instruction = function.instruction(index);
-            auto const operands = function.operands(index);
-            auto const virtualOf = [](isoline::compiler::machine::MachineOperand const& operand) {
-                return std::get<isoline::compiler::machine::RegisterOperand>(operand).name.virtualRegister();
-            };
-            if (instruction.opcode == isoline::compiler::x86_64::opcodeOf(Mnemonic::Movzx32R16))
-                wrap = virtualOf(operands[0]);
-            if (instruction.opcode == isoline::compiler::x86_64::opcodeOf(Mnemonic::Cmpxchg16MR))
-                compared = virtualOf(operands[2]);
+            if (function.instruction(index).opcode
+                == isoline::compiler::x86_64::opcodeOf(Mnemonic::Cmpxchg16MR))
+            {
+                REQUIRE(previous.has_value());
+                REQUIRE(function.instruction(*previous).opcode
+                        == isoline::compiler::x86_64::opcodeOf(Mnemonic::Movzx32R16));
+                auto const wrap = registerOf(function.operands(*previous)[0]);
+                CHECK(wrap.name.physicalRegister() == rax);
+                CHECK(wrap.role == isoline::compiler::machine::OperandRole::Def);
+                auto const compared = registerOf(function.operands(index)[2]);
+                CHECK(compared.name.physicalRegister() == rax);
+                CHECK(compared.role == isoline::compiler::machine::OperandRole::UseDef);
+                isChecked = true;
+            }
+            previous = index;
         }
-    REQUIRE(wrap.has_value());
-    REQUIRE(compared.has_value());
-    CHECK(*wrap == *compared);
+    CHECK(isChecked);
+    // Allocated: the movzx into rax, the cmpxchg, at most one move of the result out (none where the result
+    // stays in rax); no copy into rax.
+    auto const encoded = namesOf(isoline::compiler::x86_64::testing::encodedOf(*selected));
+    INFO(joined(encoded));
+    auto const at = std::ranges::find(encoded, std::string_view { "Cmpxchg16MR" });
+    REQUIRE(at != encoded.end());
+    REQUIRE(at != encoded.begin());
+    REQUIRE(std::next(at) != encoded.end());
+    CHECK(*std::prev(at) == "Movzx32R16");
+    CHECK(*std::next(at) != "Mov32RR");
+    if (*std::next(at) == "Mov64RR")
+        CHECK((std::next(at, 2) == encoded.end() || *std::next(at, 2) != "Mov64RR"));
 }
 
 TEST_CASE("X86Atomics.cmpxchgPinsRax")
@@ -387,6 +421,121 @@ TEST_CASE("X86Atomics.unusedOrUsesLockOr")
         CHECK(std::ranges::contains(traced, row.compareExchange));
         CHECK(std::ranges::contains(traced, std::string_view { "Jcc.ne" }));
     }
+}
+
+TEST_CASE("X86Atomics.unusedResultsLockInMemory")
+{
+    // A read-modify-write whose result no one reads is one locked instruction in memory: an add or a sub too,
+    // which need no xadd's register copy (nor a sub its neg); of an imm8 where its operand is a constant that
+    // sign-extends from one at the width, so that no register holds it. A read result keeps lock xadd.
+    auto const i32 = ValueType { isoline::binary::I32 };
+    auto const i64 = ValueType { isoline::binary::I64 };
+    struct Row
+    {
+        Opcode opcode;
+        ValueType value;
+        std::optional<int64_t> constant; ///< The operand's constant; none for a parameter.
+        std::string_view form;
+    };
+    auto const constOf = [](ValueType type, int64_t value) {
+        return type == ValueType { isoline::binary::I32 }
+                   ? isoline::binary::testing::i32Const(static_cast<int32_t>(value))
+                   : isoline::binary::testing::i64Const(value);
+    };
+    for (auto const& row: {
+             Row { Opcode::I32AtomicReadModifyWriteAdd, i32, std::nullopt, "LockAdd32MR" },
+             Row { Opcode::I64AtomicReadModifyWriteSub, i64, std::nullopt, "LockSub64MR" },
+             Row { Opcode::I32AtomicReadModifyWrite8AddU, i32, std::nullopt, "LockAdd8MR" },
+             Row { Opcode::I32AtomicReadModifyWrite16SubU, i32, std::nullopt, "LockSub16MR" },
+             Row { Opcode::I32AtomicReadModifyWriteAdd, i32, 1, "LockAdd32MI8" },
+             Row { Opcode::I32AtomicReadModifyWriteAdd, i32, -128, "LockAdd32MI8" },
+             Row { Opcode::I32AtomicReadModifyWriteAdd, i32, 128, "LockAdd32MR" },
+             Row { Opcode::I64AtomicReadModifyWriteSub, i64, 127, "LockSub64MI8" },
+             Row { Opcode::I64AtomicReadModifyWriteOr, i64, -1, "LockOr64MI8" },
+             Row { Opcode::I64AtomicReadModifyWrite32AndU, i64, 0xFFFF'FF80, "LockAnd32MI8" },
+             Row { Opcode::I32AtomicReadModifyWrite16XorU, i32, 0xFF80, "LockXor16MI8" },
+             Row { Opcode::I32AtomicReadModifyWrite16XorU, i32, 0x80, "LockXor16MR" },
+             Row { Opcode::I32AtomicReadModifyWrite8AddU, i32, 255, "LockAdd8MI" },
+         })
+    {
+        CAPTURE(row.form, row.constant.value_or(0));
+        auto const params =
+            row.constant ? std::vector<ValueType> { i32 } : std::vector<ValueType> { i32, row.value };
+        auto const operand = row.constant ? constOf(row.value, *row.constant) : localGet(1);
+        auto const selected =
+            selectOf(sharedModule(FuncType { .params = params, .results = {} },
+                                  code({ localGet(0), operand, atomic(row.opcode), { 0x1A } })),
+                     threads());
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(std::ranges::contains(names, row.form));
+        for (auto const absent:
+             { "Xadd32MR", "Xadd64MR", "Xadd16MR", "Xadd8MR", "Neg32R", "Neg64R", "atomic-loop" })
+            CHECK_FALSE(std::ranges::contains(names, std::string_view { absent }));
+        if (row.form.contains("MI"))
+        {
+            // The constant folded into the instruction: nothing materializes it.
+            CHECK(selected->statistics.hitsOf(SelectionRowId::AtomicUnusedReadModifyWriteImmediate) == 1);
+            CHECK(selected->statistics.hitsOf(SelectionRowId::I32Const) == 0);
+            CHECK(selected->statistics.hitsOf(SelectionRowId::I64Const) == 0);
+        }
+    }
+    // A read result keeps lock xadd, its constant in a register.
+    auto const used = selectOf(sharedModule(FuncType { .params = { i32 }, .results = { i32 } },
+                                            code({ localGet(0),
+                                                   isoline::binary::testing::i32Const(1),
+                                                   atomic(Opcode::I32AtomicReadModifyWriteAdd) })),
+                               threads());
+    auto const usedNames = namesOf(*used->function);
+    INFO(joined(usedNames));
+    CHECK(std::ranges::contains(usedNames, std::string_view { "Xadd32MR" }));
+    CHECK_FALSE(std::ranges::contains(usedNames, std::string_view { "LockAdd32MI8" }));
+}
+
+TEST_CASE("X86Atomics.unusedImmediateOf")
+{
+    // The imm8 a constant stands as at each width: the byte itself for a byte; for a wider access the value
+    // wrapped to the width, only where it sign-extends from a byte.
+    using isoline::compiler::x86_64::unusedImmediateOf;
+    struct Row
+    {
+        uint64_t value;
+        uint64_t size;
+        std::optional<int64_t> imm8;
+    };
+    for (auto const& row: std::to_array<Row>({
+             { 0x80, 1, -128 },
+             { 0x12C, 1, 0x2C },
+             { 0xFFFF'FFFF'FFFF'FFFF, 1, -1 },
+             { 0x7F, 2, 127 },
+             { 0x80, 2, std::nullopt },
+             { 0xFF80, 2, -128 },
+             { 0x1'FF80, 2, -128 },
+             { 0xFF7F, 2, std::nullopt },
+             { 0xFFFF'FFFF, 4, -1 },
+             { 0x8000'0000, 4, std::nullopt },
+             { 0xFFFF'FFFF'0000'0001, 4, 1 },
+             { 0xFFFF'FFFF, 8, std::nullopt },
+             { 0xFFFF'FFFF'FFFF'FF80, 8, -128 },
+             { 0x7F, 8, 127 },
+         }))
+    {
+        CAPTURE(row.value, row.size);
+        CHECK(unusedImmediateOf(row.value, row.size) == row.imm8);
+    }
+}
+
+TEST_CASE("X86Atomics.unusedConstantOperandsExecuted")
+{
+    // A read-modify-write of a constant, its result dropped, at every width and operation, compiled with the
+    // passes and run: the word holds what a register operand would have left (AtomicCases.hpp).
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    for (auto const& row: isoline::execution::testing::atomics::constantOperandCases())
+        isoline::execution::testing::atomics::runConstantOperandCase(
+            row,
+            hostConfig(isoline::runtime::ExecutionMode::Production, {}),
+            isoline::execution::testing::atomics::Execution::Runs);
 }
 
 TEST_CASE("X86Atomics.atomicPollChargesNoStep")
