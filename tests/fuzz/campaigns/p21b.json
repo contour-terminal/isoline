@@ -71,7 +71,8 @@
             "url": "https://github.com/contour-terminal/isoline/actions/runs/48090053704",
             "status": "running",
             "cpuHours": null,
-            "findings": null
+            "findings": null,
+            "attempt": 2
         },
         {
             "name": "threads-t1-x64.02",
@@ -83,7 +84,8 @@
             "url": "https://github.com/contour-terminal/isoline/actions/runs/48090096629",
             "status": "running",
             "cpuHours": null,
-            "findings": null
+            "findings": null,
+            "attempt": 3
         },
         {
             "name": "threads-t1-x64.03",
@@ -107,7 +109,8 @@
             "url": "https://github.com/contour-terminal/isoline/actions/runs/48090123064",
             "status": "running",
             "cpuHours": null,
-            "findings": null
+            "findings": null,
+            "attempt": 2
         },
         {
             "name": "threads-t1-x64.05",
@@ -119,7 +122,8 @@
             "url": "https://github.com/contour-terminal/isoline/actions/runs/48090135772",
             "status": "running",
             "cpuHours": null,
-            "findings": null
+            "findings": null,
+            "attempt": 3
         },
         {
             "name": "threads-t1-x64.06",
@@ -215,7 +219,8 @@
             "url": "https://github.com/contour-terminal/isoline/actions/runs/48090250449",
             "status": "running",
             "cpuHours": null,
-            "findings": null
+            "findings": null,
+            "attempt": 3
         },
         {
             "name": "threads-t1-arm64.02",
@@ -455,7 +460,8 @@
             "url": "https://github.com/contour-terminal/isoline/actions/runs/48090526383",
             "status": "running",
             "cpuHours": null,
-            "findings": null
+            "findings": null,
+            "attempt": 2
         },
         {
             "name": "threads-t1-arm64.07",
@@ -503,7 +509,8 @@
             "url": "https://github.com/contour-terminal/isoline/actions/runs/48090580039",
             "status": "running",
             "cpuHours": null,
-            "findings": null
+            "findings": null,
+            "attempt": 3
         },
         {
             "name": "litmus-arm64.01",
@@ -513,19 +520,45 @@
             "iterations": 100000000,
             "runId": 48090557670,
             "url": "https://github.com/contour-terminal/isoline/actions/runs/48090557670",
-            "status": "running",
-            "findings": null
+            "status": "passed",
+            "findings": 0,
+            "result": "all 8 row jobs green; both CPU feature sets ran (compiled: LSE, compiled.llsc: LL/SC), so the runners have LSE",
+            "histograms": [
+                "litmus 2+2W on compiled: 100000000 iterations: 1,2: 49420978; 2,1: 49673116; 2,2: 905906",
+                "litmus 2+2W on compiled.llsc: 100000000 iterations: 1,2: 48746767; 2,1: 49014152; 2,2: 2239081",
+                "litmus IRIW on compiled: 100000000 iterations: 0,0,0,0: 32777967; 0,0,0,1: 11304442; 0,0,1,0: 182640; 0,0,1,1: 12103741; 0,1,0,0: 12320210; 0,1,0,1: 14; 0,1,1,0: 4301647; 0,1,1,1: 7213331; 1,0,0,0: 156966; 1,0,0,1: 2794137; 1,0,1,1: 61114; 1,1,0,0: 11665571; 1,1,0,1: 4774821; 1,1,1,0: 24152; 1,1,1,1: 319247",
+                "litmus IRIW on compiled.llsc: 100000000 iterations: 0,0,0,0: 21407426; 0,0,0,1: 7784894; 0,0,1,0: 466218; 0,0,1,1: 11438408; 0,1,0,0: 7265035; 0,1,0,1: 18; 0,1,1,0: 4813050; 0,1,1,1: 9958463; 1,0,0,0: 647819; 1,0,0,1: 4547620; 1,0,1,1: 802370; 1,1,0,0: 11801725; 1,1,0,1: 6434844; 1,1,1,0: 550002; 1,1,1,1: 12082108",
+                "litmus LB on compiled: 100000000 iterations: 0,0: 6723258; 0,1: 46942709; 1,0: 46334033",
+                "litmus LB on compiled.llsc: 100000000 iterations: 0,0: 10680204; 0,1: 45239313; 1,0: 44080483",
+                "litmus MP on compiled: 100000000 iterations: 0,0: 60308829; 0,1: 7297391; 1,1: 32393780",
+                "litmus MP on compiled.llsc: 100000000 iterations: 0,0: 50391184; 0,1: 1098296; 1,1: 48510520",
+                "litmus SB on compiled: 100000000 iterations: 0,1: 38557565; 1,0: 38826372; 1,1: 22616063",
+                "litmus SB on compiled.llsc: 100000000 iterations: 0,1: 38038260; 1,0: 36732494; 1,1: 25229246"
+            ]
+        },
+        {
+            "name": "litmus-x64.01",
+            "workflow": null,
+            "runner": "reference-machine",
+            "trigger": "local: ISOLINE_LITMUS_ITERATIONS=100000000 out/clang-release/tests/threads/isoline_threads_test 'Litmus.*' at 001b04dfc, 2026-12-08",
+            "iterations": 100000000,
+            "status": "passed",
+            "findings": 0,
+            "result": "9 test cases: 7 passed, 2 skipped (the plain MP and 2+2W controls, which x86-64's TSO cannot show); 76139 assertions passed; 86 s",
+            "histograms": [
+                "litmus MP on compiled: 100000000 iterations: 0,0: 48563611; 0,1: 3855390; 1,1: 47580999",
+                "litmus SB (plain): 100000000 iterations: 0,0: 2009777; 0,1: 43972603; 1,0: 53970075; 1,1: 47545",
+                "litmus 2+2W on compiled: 100000000 iterations: 1,2: 42693020; 2,1: 41504015; 2,2: 15802965",
+                "litmus SB on compiled: 100000000 iterations: 0,1: 41226868; 1,0: 46652038; 1,1: 12121094",
+                "litmus IRIW on compiled: 100000000 iterations: 0,0,0,0: 16427518; 0,0,0,1: 5742874; 0,0,1,0: 882179; 0,0,1,1: 16210345; 0,1,0,0: 4897542; 0,1,0,1: 293; 0,1,1,0: 4795266; 0,1,1,1: 4231393; 1,0,0,0: 1819819; 1,0,0,1: 3429542; 1,0,1,1: 1659851; 1,1,0,0: 16800705; 1,1,0,1: 4297324; 1,1,1,0: 2252717; 1,1,1,1: 16552632",
+                "litmus LB on compiled: 100000000 iterations: 0,0: 3247853; 0,1: 49801047; 1,0: 46951100"
+            ]
         }
     ],
     "topUp": {
         "commit": null,
         "runs": []
     },
-    "pending": [
-        {
-            "run": "litmus (reference-machine)",
-            "reason": "x86-64's share of the T3 budget runs locally on a clang-release build at 001b04dfc; its histograms are recorded in notes when it ends"
-        }
-    ],
-    "notes": "Each fuzz run is a workflow_dispatch of fuzz.yml on p21b/t21-campaign at 001b04dfc (fuzz.yml is on master, so a dispatch may choose the runner; P21a pushed fuzz/<n>/<run> branches, which run on arm64 only). Every run is 4 processes x 14400 s on the runner's 4 cores: 16 CPU-hours, so 7 runs make a 100-CPU-hour gate (112) and 2 the TSan gate (32). The threads target compares every participant of the host (tests/differential/ThreadsRunner.cpp threadsParticipants): on arm64 the compiled engine with LSE and again without it (compiled.llsc, CompiledFeatureSets.hpp), so one arm64 run covers both rows of D16. D16 names qemu-user for the arm64 rows; native arm64 runners replace it, being real hardware rather than an emulation of it, and T1 serializes the agents either way. cpuHours and findings are filled from each run's final stats when it ends; a run counts toward its gate's budget only once it ended green."
+    "pending": [],
+    "notes": "Each fuzz run is a workflow_dispatch of fuzz.yml on p21b/t21-campaign at 001b04dfc (fuzz.yml is on master, so a dispatch may choose the runner; P21a pushed fuzz/<n>/<run> branches, which run on arm64 only). Every run is 4 processes x 14400 s on the runner's 4 cores: 16 CPU-hours, so 7 runs make a 100-CPU-hour gate (112) and 2 the TSan gate (32). The threads target compares every participant of the host (tests/differential/ThreadsRunner.cpp threadsParticipants): on arm64 the compiled engine with LSE and again without it (compiled.llsc, CompiledFeatureSets.hpp), so one arm64 run covers both rows of D16. D16 names qemu-user for the arm64 rows; native arm64 runners replace it, being real hardware rather than an emulation of it, and T1 serializes the agents either way. cpuHours and findings are filled from each run's final stats when it ends; a run counts toward its gate's budget only once it ended green. A run with an attempt above 1 was rerun (gh run rerun --failed, same run ID) after its LLVM install failed: the install action's 30-second bound on apt-get install, with 37 runners fetching at once; no fuzzing had started."
 }
