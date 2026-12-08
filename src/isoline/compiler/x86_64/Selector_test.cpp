@@ -1280,10 +1280,10 @@ TEST_CASE("Selector.anIndexClampWithoutOffsetCopiesTheIndexWhole")
 
 TEST_CASE("Selector.aSwitchOnABoundedIndexNeedsNoGuard")
 {
-    // br_table of four targets and a fallback, on an index its operation bounds by four (UpperBoundTable),
-    // four being the fallback's entry, the last of the table's five: the switch goes without a guard; an
-    // index that may pass four, or that nothing bounds, keeps the clamp, or without Spectre mitigations the
-    // compare and branch.
+    // br_table of four targets and a fallback, on an index its operations bound by four
+    // (intermediate::knownBitsOf()), four being the fallback's entry, the last of the table's five: the switch
+    // goes without a guard; an index that may pass four, or that nothing bounds, keeps the clamp, or without
+    // Spectre mitigations the compare and branch.
     auto const i32 = isoline::binary::I32;
     using isoline::compiler::x86_64::SwitchGuard;
     struct Row
