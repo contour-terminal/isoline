@@ -16,11 +16,14 @@
 #include <isoline/HostTarget.hpp>
 #include <isoline/api/RunnableHere.hpp>
 #include <isoline/api/detail/PrecompiledCode.hpp>
+#include <isoline/binary/AtomicAccess.hpp>
+#include <isoline/binary/Module.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CodeMap.hpp>
 #include <isoline/compiler/CompiledCode.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
+#include <isoline/compiler/ObserverPolls.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
@@ -485,6 +488,18 @@ ExecutionEngineChoice bestExecutionEngineFor(std::optional<compiler::machine::Ar
                                        .compiledUnavailable = std::nullopt };
     return ExecutionEngineChoice { .engine = ExecutionEngine::Interpreter,
                                    .compiledUnavailable = usable.error().reason };
+}
+
+bool lacksObserverPolls(EngineIdentity const& identity, binary::Module const& module) noexcept
+{
+    if (engineUseOf(identity.engine).compile != CompileUse::Compiled
+        || identity.observerPolls == compiler::ObserverPolls::Emitted)
+        return false;
+    return std::ranges::any_of(module.code, [](binary::Function const& function) {
+        return std::ranges::any_of(function.body, [](binary::Instruction const& instruction) {
+            return binary::pollsAtomic(instruction.opcode);
+        });
+    });
 }
 
 } // namespace isoline::api::engines
