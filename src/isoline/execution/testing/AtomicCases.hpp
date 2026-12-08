@@ -11,11 +11,13 @@
 #include <array>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <ranges>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -399,6 +401,106 @@ inline void runExecutedCase(ExecutedCase const& row, compiler::CompileConfig con
     auto const peeked = instance.call(1, std::array { runtime::Value { runtime::I32 { .bits = 8 } } });
     REQUIRE(peeked.has_value());
     CHECK(bitsOf(peeked->front()) == expected.word);
+}
+
+/// Whether a case runs where it is compiled: only where the host runs the target's code.
+enum class Execution : uint8_t
+{
+    CompileOnly, ///< Compiled, not run: another target's code.
+    Runs,        ///< Compiled and called.
+};
+
+/// One executed atomic of a constant address, compiled from WebAssembly with the passes, which fold its
+/// alignment check: an aligned address runs the access, a misaligned one is the UnalignedAtomic trap.
+struct ConstantAddressCase
+{
+    std::string_view instruction; ///< The atomic, as the text format names it.
+    std::string_view operands;    ///< What it takes after its address, in the text format.
+    uint64_t size;                ///< Its bytes.
+    uint32_t address;             ///< The constant address.
+    uint32_t offset;              ///< Its static offset.
+};
+
+/// The executed constant-address cases: a load, a store, a read-modify-write and a compare-exchange at
+/// every width above a byte, each aligned, misaligned by its address and misaligned by its offset; a byte
+/// at an odd address, which is always aligned.
+inline std::vector<ConstantAddressCase> constantAddressCases()
+{
+    struct Form
+    {
+        std::string_view instruction;
+        std::string_view operands;
+        uint64_t size;
+    };
+    auto const forms = std::to_array<Form>({
+        { "i64.atomic.load16_u", "", 2 },
+        { "i64.atomic.store32", "(i64.const 5)", 4 },
+        { "i64.atomic.rmw.add", "(i64.const 1)", 8 },
+        { "i64.atomic.rmw32.cmpxchg_u", "(i64.const 0) (i64.const 9)", 4 },
+    });
+    auto cases = std::vector<ConstantAddressCase> {};
+    for (auto const& form: forms)
+    {
+        auto const size = static_cast<uint32_t>(form.size);
+        for (auto const [address, offset]: { std::pair { 2 * size, 0U },
+                                             std::pair { size + 1, 0U },
+                                             std::pair { size, 1U },
+                                             std::pair { size + 1, size - 1 } })
+            cases.push_back({ .instruction = form.instruction,
+                              .operands = form.operands,
+                              .size = form.size,
+                              .address = address,
+                              .offset = offset });
+    }
+    cases.push_back({ .instruction = "i64.atomic.rmw8.add_u",
+                      .operands = "(i64.const 1)",
+                      .size = 1,
+                      .address = 3,
+                      .offset = 0 });
+    return cases;
+}
+
+/// The module of @p row: one function () -> i64 of the atomic at its constant address, its result
+/// extended to i64, or 7 after a store.
+inline std::string constantAddressModule(ConstantAddressCase const& row)
+{
+    auto const isStore = row.instruction.contains("store");
+    return std::format("(module (memory 1 1 shared) (func (result i64) ({} offset={} (i32.const {}) {}){}))",
+                       row.instruction,
+                       row.offset,
+                       row.address,
+                       row.operands,
+                       isStore ? " (i64.const 7)" : "");
+}
+
+/// Compiles @p row for @p config with the passes and, where @p executes, runs it: a misaligned address
+/// traps UnalignedAtomic, an aligned one returns what the zeroed bytes held (7 after a store).
+inline void runConstantAddressCase(ConstantAddressCase const& row,
+                                   compiler::CompileConfig const& config,
+                                   Execution executes)
+{
+    CAPTURE(row.instruction, row.address, row.offset);
+    auto const module = moduleOf(constantAddressModule(row));
+    if (executes == Execution::CompileOnly)
+    {
+        CHECK(compileModule(*module, config, nullptr, nullptr).has_value());
+        return;
+    }
+    auto created = CompiledInstance::create(module, config);
+    REQUIRE(created.has_value());
+    auto const called = (*created)->call(0, {});
+    if ((row.address + row.offset) % row.size != 0)
+    {
+        REQUIRE_FALSE(called.has_value());
+        auto const* trap = std::get_if<runtime::Trap>(&called.error());
+        REQUIRE(trap != nullptr);
+        CHECK(trap->code == TrapCode::UnalignedAtomic);
+        return;
+    }
+    REQUIRE(called.has_value());
+    REQUIRE(called->size() == 1);
+    auto const isStore = row.instruction.contains("store");
+    CHECK(bitsOf(called->front()) == (isStore ? 7U : 0U));
 }
 
 } // namespace isoline::execution::testing::atomics
