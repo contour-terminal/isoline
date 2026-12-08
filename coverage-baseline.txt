@@ -1586,7 +1586,8 @@ src/isoline/reference/Simd.cpp                            100.00 72.72
 src/isoline/runtime/Abrupt.hpp                            100.00 -
 src/isoline/runtime/AtomicAccess.cpp                      100.00 -
 src/isoline/runtime/AtomicAccess.hpp                      100.00 100.00
-src/isoline/runtime/AtomicExecution.cpp                   100.00 93.02
+# runtime/AtomicExecution.cpp's branches lowered from 93.02 (P21b, a wait's and a notify's address checks folded at compile time): the covered checks left, the same three uncovered branches are a larger share.
+src/isoline/runtime/AtomicExecution.cpp                   100.00 91.42
 src/isoline/runtime/AtomicExecution.hpp                   100.00 -
 src/isoline/runtime/AtomicKernels.hpp                     97.77 90.00
 src/isoline/runtime/AtomicTrapOrder.hpp                   100.00 100.00
