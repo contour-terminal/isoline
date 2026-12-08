@@ -1,0 +1,75 @@
+name: Benchmark threads arm64
+
+# The compiled engine's threads bar on arm64 (docs/superpowers plan P21 D13): each threads row of
+# benchmarks/sources/threads through scripts/benchmark.py's `threads` group, the compiled engine with LSE against
+# Wasmtime with explicit bounds checks, and its LL/SC lowering (`compiled.llsc`) against Wasmtime with Cranelift's
+# has_lse off, natively on GitHub's free arm64 runners, which have LSE. Single-agent rows are counted by callgrind,
+# less each column's start; threaded rows are timed by wall clock. Both run two passes, whose spread is the A/A:
+# an instruction count drifts too (about 0.04 % run to run), which one pass would report as zero. The start's
+# subtraction leaves each column's compile of the kernel's own body in its count, Cranelift's above Isoline's: a
+# bias toward Isoline well below 0.5 %, which matters only to a ratio that close to 1.00.
+# A branch whose workflow is not on master yet (where workflow_dispatch needs it) runs it by pushing a tag
+# bench-threads-arm64/<anything> at its commit; delete the tag once the run is done (git push --delete), as the
+# workflow, reading the repository only, leaves it behind.
+on:
+  push:
+    tags: ["bench-threads-arm64/*"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  LLVM_VERSION: "22"
+
+jobs:
+  threads:
+    name: Threads bar (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install LLVM ${{ env.LLVM_VERSION }}, Ninja and Valgrind
+        uses: ./.github/actions/install-llvm
+        # Three bounded attempts of a normally 30- to 53-second install (the action's).
+        timeout-minutes: 8
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: ninja-build valgrind
+      - name: Fetch the Wasmtime C API
+        run: python3 -I scripts/fetch-tools.py --tool wasmtime-c-api
+      - name: Configure
+        run: >
+          cmake --preset clang-release
+          -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
+          -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
+          -DISOLINE_CLANG_TIDY=OFF
+          -DISOLINE_FETCH_DEPS=ON
+      - name: Build the runners
+        run: cmake --build --preset clang-release --target isoline isoline-threads-runner wasmtime-threads-runner
+      - name: Host
+        run: |
+          lscpu
+          grep -m1 -o -w atomics /proc/cpuinfo || echo "no LSE"
+      - name: Single-agent rows (instructions)
+        run: >
+          python3 -I scripts/benchmark.py threads --passes 2
+          --columns isoline-compiled,isoline-compiled-llsc,wasmtime-explicit,wasmtime-explicit-nolse
+          --rows atomic-counter,atomic-cas-loop,atomic-load-acquire-loop,shared-array-sum,shared-memory-copy,shared-memory-copy-backward,unshared-atomics
+          --json out/threads-arm64-single.json
+      - name: Threaded rows (wall clock)
+        run: >
+          python3 -I scripts/benchmark.py threads --passes 2 --runs 10
+          --columns isoline-compiled,isoline-compiled-llsc,wasmtime-explicit,wasmtime-explicit-nolse
+          --rows wait-notify-pingpong,spsc-ring,contended-counter,spinlock-handoff
+          --json out/threads-arm64-threaded.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: benchmark-threads-arm64
+          path: out/threads-arm64-*.json
+          retention-days: 14
