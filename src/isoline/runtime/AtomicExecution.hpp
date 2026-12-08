@@ -9,6 +9,7 @@
 
 #include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/runtime/AtomicKernels.hpp>
 #include <isoline/runtime/AtomicTrapOrder.hpp>
 #include <isoline/runtime/Segment.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -66,17 +67,33 @@ class MemoryInstance;
 /// The effective address of a threads instruction of @p width bytes at @p address + @p offset in @p memory,
 /// checked in @p use's AtomicTrapOrderTable order: alignment on the effective address (base plus offset, as
 /// the spec text and Wasmtime check it), sharing where @p use checks it, and bounds.
+/// Inline, so that a caller naming its @p use by a constant folds the AtomicTrapOrderTable row into its
+/// checks: a wait or notify stub then makes them in a few instructions, not by walking the table.
 /// @param use The kind of instruction.
 /// @param memory The memory it accesses.
 /// @param address The operand address.
 /// @param offset The memory argument's offset.
 /// @param width The bytes it accesses, a power of two.
 /// @return The effective address, or the trap of the first check that fails.
-[[nodiscard]] std::expected<uint64_t, Trap> checkAtomicAddress(AtomicAddressUse use,
-                                                               AtomicMemory const& memory,
-                                                               uint64_t address,
-                                                               uint64_t offset,
-                                                               uint32_t width) noexcept;
+[[nodiscard]] constexpr std::expected<uint64_t, Trap> checkAtomicAddress(AtomicAddressUse use,
+                                                                         AtomicMemory const& memory,
+                                                                         uint64_t address,
+                                                                         uint64_t offset,
+                                                                         uint32_t width) noexcept
+{
+    // Wrapping: a memory64 address and offset may overflow, which only bounds fail on. The low bits, and
+    // with them the alignment, are the true sum's.
+    auto const effective = address + offset;
+    auto const beyond = effective < address || effective > memory.length || memory.length - effective < width;
+    if (auto const failed = firstFailedAtomicCheck(
+            use,
+            AtomicAddressFacts { .effective = effective,
+                                 .width = width,
+                                 .sharing = memory.sharing,
+                                 .extent = beyond ? AtomicExtent::Beyond : AtomicExtent::Within }))
+        return trap(*failed);
+    return effective;
+}
 
 /// The operands of an atomic access after its address, bottom first, as raw bits of its value type: none for
 /// a load, the value for a store or a read-modify-write, expected then replacement for a compare-exchange.
