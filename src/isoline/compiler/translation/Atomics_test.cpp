@@ -310,6 +310,21 @@ TEST_CASE("Translation.atomicDoesNotInvalidateUnsharedBound")
     CHECK_FALSE(hasAtomicEffect(function));
 }
 
+TEST_CASE("Translation.plainOperationOnlyOfAnArithmeticReadModifyWrite")
+{
+    // An arithmetic read-modify-write's plain operation is its integer operation at the access's type; an
+    // exchange writes its operand as it is, and the other operations read or write without computing: none.
+    using isoline::compiler::translation::plainOperationOf;
+    using IrType = isoline::compiler::intermediate::Type;
+    CHECK(plainOperationOf(AtomicOperation::Sub, IrType::I32) == Operation::I32Sub);
+    CHECK(plainOperationOf(AtomicOperation::Xor, IrType::I64) == Operation::I64Xor);
+    for (auto const operation: { AtomicOperation::Exchange,
+                                 AtomicOperation::Load,
+                                 AtomicOperation::Store,
+                                 AtomicOperation::CompareExchange })
+        CHECK_FALSE(plainOperationOf(operation, IrType::I32).has_value());
+}
+
 TEST_CASE("Translation.unsharedAtomicIsPlain")
 {
     // Every atomic access row: on an unshared memory its alignment check, its bounds check, then plain loads
