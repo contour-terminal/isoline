@@ -854,6 +854,49 @@ TEST_CASE("Contract.growSeenAfterASpinLoop", "[threading]")
     CHECK(result == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(42) } });
 }
 
+TEST_CASE("Contract.sharedBoundAfterBranchesOnAnAtomic")
+{
+    // Branches on an atomic's result, whose edges each load the bound the atomic marked stale: a switch to
+    // two blocks, and an unlikely br_if, whose edge is a cold block of its own. Each path's plain access
+    // checks against a bound its own path loaded: it reads in bounds and traps one byte past them.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Switch = std::string_view { R"((module (memory 1 1 shared) (data (i32.const 4) "\07")
+  (func (param i32 i32) (result i32)
+    (i32.atomic.store (i32.const 0) (local.get 0))
+    (block $b1
+      (block $b0
+        (br_table $b0 $b1 (i32.atomic.load (i32.const 0))))
+      (return (i32.add (i32.const 10) (i32.load8_u (local.get 1)))))
+    (i32.add (i32.const 20) (i32.load8_u (local.get 1)))))
+)" };
+    constexpr auto ColdBranch = std::string_view { R"((module (memory 1 1 shared) (data (i32.const 4) "\07")
+  (func (param i32 i32) (result i32)
+    (i32.atomic.store (i32.const 0) (local.get 0))
+    (block $b
+      (@metadata.code.branch_hint "\00")
+      (br_if $b (i32.atomic.load (i32.const 0)))
+      (return (i32.add (i32.const 10) (i32.load8_u (local.get 1)))))
+    (i32.add (i32.const 20) (i32.load8_u (local.get 1)))))
+)" };
+    auto const page = uint32_t { 65'536 };
+    for (auto const wat: { Switch, ColdBranch })
+    {
+        INFO(wat);
+        auto const instance = compiled(wat, {}, Production);
+        CHECK(instance->call(0, std::vector { i32(0), i32(4) })
+              == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(17) } });
+        CHECK(instance->call(0, std::vector { i32(1), i32(4) })
+              == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(27) } });
+        CHECK(instance->call(0, std::vector { i32(5), i32(page - 1) })
+              == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(20) } });
+        CHECK(trapOf(instance->call(0, std::vector { i32(0), i32(page) }))
+              == TrapCode::OutOfBoundsMemoryAccess);
+        CHECK(trapOf(instance->call(0, std::vector { i32(1), i32(page) }))
+              == TrapCode::OutOfBoundsMemoryAccess);
+    }
+}
+
 TEST_CASE("Contract.atomicsOfEveryMemoryShape")
 {
     // An atomic on a memory64 whose static offset puts its end past 2^64 - 1 traps whatever its index; an

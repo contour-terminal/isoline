@@ -354,7 +354,8 @@ namespace
         [[nodiscard]] Outcome branchTable(binary::Instruction const& instruction);
         void emitReturn();
         [[nodiscard]] Outcome fillEdge(BlockId edge, uint32_t depth);
-        /// fillEdge()'s edge itself, without keeping what the path after it knows of the stored countdown.
+        /// fillEdge()'s edge itself, without keeping what the path after it knows of the stored countdown and
+        /// the context values.
         [[nodiscard]] Outcome fillEdgeBlock(BlockId edge, uint32_t depth);
         [[nodiscard]] Outcome forwardEdge(Frame& frame,
                                           BranchKind kind,
@@ -1863,10 +1864,14 @@ namespace
     Translation::Outcome Translation::fillEdge(BlockId edge, uint32_t depth)
     {
         // The edge is a path of its own: a countdown it stores (a return's) is not stored on the path that
-        // goes on after it, whichever branch made the edge (br_if, br_table, br to a loop).
+        // goes on after it, whichever branch made the edge (br_if, br_table, br to a loop), and neither is a
+        // context value it defines (a loop edge's poll, a forward edge's settled bound): defined in the edge
+        // block, it dominates neither the continuation nor a sibling edge of the same br_table.
         auto const stored = _storedCountdown;
+        auto const context = _context;
         auto const filled = fillEdgeBlock(edge, depth);
         _storedCountdown = stored;
+        _context = context;
         return filled;
     }
 
@@ -1880,17 +1885,14 @@ namespace
             case ConstructKind::Loop: {
                 if (auto charged = charge(uint64_t { frame.paramCount } + setOf(frame).size()); !charged)
                     return charged;
-                // The path after the edge keeps its own context values: the edge's poll changes them on the
-                // edge.
-                auto const context = _context;
+                // The edge's poll changes the context values on the edge only (fillEdge restores them).
                 _context[0] = emitValue(Operation::Poll,
                                         Type::I64,
-                                        std::array { context[0] },
+                                        std::array { _context[0] },
                                         std::array { immediateOf(runtime::PollSite::LoopBackEdge) });
                 if (reloadsSharedBounds(runtime::PollSite::LoopBackEdge, _input.observerPolls))
                     reloadSharedBounds();
                 _builder.jump(BlockId { frame.label }, loopArguments(frame));
-                _context = context;
                 return {};
             }
             case ConstructKind::Block:

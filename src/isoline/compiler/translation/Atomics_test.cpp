@@ -14,12 +14,14 @@
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/AtomicAccess.hpp>
+#include <isoline/binary/BranchHints.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -42,6 +44,7 @@ using isoline::binary::Sharing;
 using isoline::binary::testing::Bytes;
 using isoline::binary::testing::code;
 using isoline::binary::testing::drop;
+using isoline::binary::testing::encodeName;
 using isoline::binary::testing::encodeU32;
 using isoline::binary::testing::i32Const;
 using isoline::binary::testing::localGet;
@@ -130,6 +133,29 @@ bool loadsMemory0Bound(Function const& function, uint32_t index)
     auto const& instruction = function.instruction(index);
     return instruction.operation == Operation::LoadContext
            && immediatesOf(function, index)[0] == std::to_underlying(ContextValue::Memory0Bound);
+}
+
+/// Runs the passes over @p translated's function, verifying it after each pass.
+/// @return What runPasses() returns; the function is rewritten in place.
+isoline::compiler::optimization::PassOutcome runVerifiedPasses(Translated& translated)
+{
+    REQUIRE(translated.function.has_value());
+    auto& memory = translated.memory;
+    auto const minimums = isoline::compiler::optimization::memoryMinimumBytesOf(*translated.module, memory);
+    auto const config = isoline::compiler::CompileConfig { isoline::compiler::machine::TargetDescription {},
+                                                           isoline::runtime::ExecutionMode::Production };
+    auto const cancellation = isoline::compiler::CompileCancellation {};
+    auto const interruption = isoline::compiler::CancellationInterruption { cancellation };
+    auto context = isoline::compiler::optimization::PassContext {
+        .module = *translated.module,
+        .config = config,
+        .interruption = interruption,
+        .memory = memory,
+        .verification = isoline::compiler::optimization::Verification::AfterEachPass,
+        .codeIndex = 0,
+        .memoryMinimumBytes = minimums
+    };
+    return isoline::compiler::optimization::runPasses(*translated.function, context);
 }
 
 /// The polls of @p function at @p site.
@@ -551,23 +577,8 @@ TEST_CASE("Passes.spinLoopLoadsTheSharedBoundOnlyAtItsExit")
                                                         localGet(0),
                                                         plainLoad() })),
                                         threads());
-    auto& memory = translated->memory;
-    auto const minimums = isoline::compiler::optimization::memoryMinimumBytesOf(*translated->module, memory);
-    auto const config = isoline::compiler::CompileConfig { isoline::compiler::machine::TargetDescription {},
-                                                           isoline::runtime::ExecutionMode::Production };
-    auto const cancellation = isoline::compiler::CompileCancellation {};
-    auto const interruption = isoline::compiler::CancellationInterruption { cancellation };
-    auto context = isoline::compiler::optimization::PassContext {
-        .module = *translated->module,
-        .config = config,
-        .interruption = interruption,
-        .memory = memory,
-        .verification = isoline::compiler::optimization::Verification::AfterEachPass,
-        .codeIndex = 0,
-        .memoryMinimumBytes = minimums
-    };
+    REQUIRE(runVerifiedPasses(*translated).has_value());
     auto& function = *translated->function;
-    REQUIRE(isoline::compiler::optimization::runPasses(function, context).has_value());
     /// The block that lists instruction @p index.
     auto const blockOf = [&](uint32_t index) {
         for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
@@ -588,6 +599,55 @@ TEST_CASE("Passes.spinLoopLoadsTheSharedBoundOnlyAtItsExit")
     CHECK(definitionOf(function, boundOf(function, check)) == loads[0]);
 }
 
+TEST_CASE("Passes.branchTableEdgesKeepTheBoundTheyLoad")
+{
+    // `switch (atomic_load(&state))` to two blocks: each target's edge block settles the stale bound for its
+    // arguments. The bound one edge loads dominates neither its sibling edge nor the code after the blocks,
+    // so the sibling and each plain access load their own.
+    auto const translated = translateOf(moduleOf({ memoryType(Sharing::Shared) },
+                                                 code({ { 0x02, 0x40, 0x02, 0x40 },
+                                                        i32Const(0),
+                                                        atomic(Opcode::I32AtomicLoad),
+                                                        { 0x0E, 0x01, 0x00, 0x01, 0x0B },
+                                                        localGet(0),
+                                                        plainLoad(),
+                                                        drop(),
+                                                        { 0x0B },
+                                                        localGet(0),
+                                                        plainLoad() })),
+                                        threads());
+    auto const verified = runVerifiedPasses(*translated);
+    INFO((verified.has_value() ? std::string {} : isoline::compiler::describe(verified.error())));
+    CHECK(verified.has_value());
+}
+
+TEST_CASE("Passes.coldBranchEdgeKeepsTheBoundItLoads")
+{
+    // An unlikely br_if to a block after an atomic: its edge is a cold block of its own, which settles the
+    // stale bound for its arguments. The access on the fall-through path is not dominated by that load and
+    // loads its own. The br_if is at offset 9: the locals declaration (1 byte), block (2), i32.const 0 (2),
+    // i32.atomic.load (4).
+    auto builder = moduleOf({ memoryType(Sharing::Shared) },
+                            code({ { 0x02, 0x40 },
+                                   i32Const(0),
+                                   atomic(Opcode::I32AtomicLoad),
+                                   { 0x0D, 0x00 },
+                                   localGet(0),
+                                   plainLoad(),
+                                   drop(),
+                                   { 0x0B },
+                                   localGet(0),
+                                   plainLoad() }));
+    auto section = encodeName(isoline::binary::BranchHintSectionName);
+    section.insert(section.end(), { 0x01, 0x00, 0x01, 0x09, 0x01, 0x00 });
+    builder.rawSection(0, std::move(section));
+    auto const translated = translateOf(builder, threads());
+    REQUIRE(translated->module->module().branchHints.size() == 1);
+    auto const verified = runVerifiedPasses(*translated);
+    INFO((verified.has_value() ? std::string {} : isoline::compiler::describe(verified.error())));
+    CHECK(verified.has_value());
+}
+
 TEST_CASE("Passes.atomicNeverMovedAcrossMemoryEffects")
 {
     // The passes keep every Atomic instruction: an unused atomic load is not dead code, and two plain loads
@@ -604,23 +664,8 @@ TEST_CASE("Passes.atomicNeverMovedAcrossMemoryEffects")
                                                         plainLoad(),
                                                         { 0x6A } })),
                                         threads());
-    auto& memory = translated->memory;
-    auto const minimums = isoline::compiler::optimization::memoryMinimumBytesOf(*translated->module, memory);
-    auto const config = isoline::compiler::CompileConfig { isoline::compiler::machine::TargetDescription {},
-                                                           isoline::runtime::ExecutionMode::Production };
-    auto const cancellation = isoline::compiler::CompileCancellation {};
-    auto const interruption = isoline::compiler::CancellationInterruption { cancellation };
-    auto context = isoline::compiler::optimization::PassContext {
-        .module = *translated->module,
-        .config = config,
-        .interruption = interruption,
-        .memory = memory,
-        .verification = isoline::compiler::optimization::Verification::AfterEachPass,
-        .codeIndex = 0,
-        .memoryMinimumBytes = minimums
-    };
+    REQUIRE(runVerifiedPasses(*translated).has_value());
     auto& function = *translated->function;
-    REQUIRE(isoline::compiler::optimization::runPasses(function, context).has_value());
     CHECK(instructionsOf(function, Operation::AtomicLoad).size() == 1);
     CHECK(instructionsOf(function, Operation::Fence).size() == 1);
     CHECK(instructionsOf(function, Operation::Load).size() == 2);
