@@ -78,6 +78,7 @@ enum class Alternative : std::uint8_t
     InvalidType,
     ForeignHandle,
     StoreDeleted,
+    ObserverPollsMissing,
 };
 
 /// A visitor of every alternative of the API's error variants, each spelled by its name.
@@ -117,6 +118,10 @@ struct AlternativeOf
     Alternative operator()(InvalidType const&) const noexcept { return Alternative::InvalidType; }
     Alternative operator()(ForeignHandle const&) const noexcept { return Alternative::ForeignHandle; }
     Alternative operator()(StoreDeleted const&) const noexcept { return Alternative::StoreDeleted; }
+    Alternative operator()(ObserverPollsMissing const&) const noexcept
+    {
+        return Alternative::ObserverPollsMissing;
+    }
 };
 
 } // namespace

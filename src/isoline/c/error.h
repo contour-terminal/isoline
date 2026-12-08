@@ -98,8 +98,11 @@ enum isoline_error_code_enum
     ISOLINE_ERROR_REENTRANT_CALL = 30,
     /** A module the compiled engine's compiler refused: a feature it defers, or past one of its caps. */
     ISOLINE_ERROR_COMPILE_REFUSED = 31,
+    /** A module whose code lacks the observer-only poll sites it has, instantiated in a store with a poll
+        observer. */
+    ISOLINE_ERROR_OBSERVER_POLLS_MISSING = 32,
     /** The highest code. */
-    ISOLINE_ERROR_LAST = ISOLINE_ERROR_COMPILE_REFUSED
+    ISOLINE_ERROR_LAST = ISOLINE_ERROR_OBSERVER_POLLS_MISSING
 };
 
 /**

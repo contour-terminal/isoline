@@ -57,7 +57,8 @@ static_assert(
                                      compileLimits,
                                      target,
                                      guardLayout,
-                                     dispatch] = IdentityInputs {};
+                                     dispatch,
+                                     observerPolls] = IdentityInputs {};
         return true;
     }(),
     "IdentityInputs has exactly the fields EngineConfig::identity() sets");
@@ -71,6 +72,7 @@ static_assert(std::is_same_v<decltype(IdentityInputs::target), compiler::machine
 static_assert(std::is_same_v<decltype(IdentityInputs::guardLayout),
                              decltype(engines::guardPageLayoutOf(std::declval<EngineConfig const&>()))>);
 static_assert(std::is_same_v<decltype(IdentityInputs::dispatch), decltype(EngineConfig::dispatch)>);
+static_assert(std::is_same_v<decltype(IdentityInputs::observerPolls), decltype(EngineConfig::observerPolls)>);
 
 IdentityInputs EngineConfig::identityInputs() const noexcept
 {
@@ -85,6 +87,7 @@ IdentityInputs EngineConfig::identityInputs() const noexcept
         .target = hostTarget(cpuFeatures.value_or(compiler::machine::CpuFeatures {})),
         .guardLayout = engines::guardPageLayoutOf(*this),
         .dispatch = dispatch,
+        .observerPolls = observerPolls,
     };
 }
 
