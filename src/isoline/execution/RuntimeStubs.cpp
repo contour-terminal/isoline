@@ -73,7 +73,8 @@ namespace
         StubCall(ExecutionState& state, RuntimeStub stub) noexcept:
             _state { &state },
             _record { static_cast<ExecutorRecord*>(state.executorState) },
-            _settles { rowOf(stub).settles }
+            _declared { rowOf(stub).settles },
+            _settles { settlesOn(_declared, *_record->gate) }
         {
             ISOLINE_PRECONDITION(_record != nullptr);
             if (_settles == Settles::Yes)
@@ -105,11 +106,15 @@ namespace
             return _record->store->moduleInstance(context.moduleInstance);
         }
 
-        /// Polls at @p site through the gate, the budget settled: the store's own order, observer included.
+        /// Polls at @p site through the gate: the store's own order, observer included. Settled, it polls the
+        /// store's budget; still lent (Settles::WhenObserved on an unobserved store), it counts down the lent
+        /// countdown, as generated code's own polls do.
         [[nodiscard]] std::expected<void, runtime::Trap> poll(runtime::PollSite site) const noexcept
         {
-            ISOLINE_PRECONDITION(_settles == Settles::Yes);
+            ISOLINE_PRECONDITION(_declared != Settles::No);
             auto& gate = *_record->gate;
+            if (_settles == Settles::No)
+                return gate.poll(site, _state->stepsLeft);
             auto steps = gate.reload();
             auto polled = gate.poll(site, steps);
             gate.commit(steps);
@@ -150,9 +155,19 @@ namespace
         }
 
       private:
+        /// Whether a stub whose row says @p declared settles on @p gate's store: Settles::WhenObserved
+        /// resolved to Yes on an observed store and to No on any other.
+        [[nodiscard]] static Settles settlesOn(Settles declared, runtime::PollGate const& gate) noexcept
+        {
+            if (declared == Settles::WhenObserved)
+                return gate.isObserved() ? Settles::Yes : Settles::No;
+            return declared;
+        }
+
         ExecutionState* _state;
         ExecutorRecord* _record;
-        Settles _settles;
+        Settles _declared; ///< What the stub's row says.
+        Settles _settles;  ///< Whether this call settles: Yes or No, WhenObserved resolved.
     };
 
     /// The Ref a word of generated code's holds: kind | heap.kind << 8 | address << 32 (P5 Decision "Types").
@@ -611,6 +626,10 @@ namespace
             runtime::checkAtomicAddress(runtime::AtomicAddressUse::Wait, view, address, offset, width);
         if (!effective)
             return call.finish(std::unexpected { effective.error() });
+        // D7 step 2: the AtomicWait poll, a wait's only one, stays on every wait. Its row settles only on an
+        // observed store (Settles::WhenObserved): the poll is all a wait charges, and on an unobserved store
+        // it counts down the lent countdown as generated code's polls do, so the settle and the lend are
+        // dropped.
         if (auto const polled = call.poll(runtime::PollSite::AtomicWait); !polled)
             return call.finish(std::unexpected { polled.error() });
         // The wait's checks trap on an unshared memory before this, so it has a shared one.
