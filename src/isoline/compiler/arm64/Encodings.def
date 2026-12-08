@@ -60,6 +60,8 @@ ISOLINE_ARM64_ENCODING(OrrW,           0x2A000000, (Destination, FirstSource, Se
 ISOLINE_ARM64_ENCODING(OrrX,           0xAA000000, (Destination, FirstSource, SecondSource), (ZeroX, ZeroX, ZeroX), X64, Overwritten, Canonical, None, "orr {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(EorW,           0x4A000000, (Destination, FirstSource, SecondSource), (ZeroW, ZeroW, ZeroW), W32, Overwritten, Canonical, None, "eor {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(EorX,           0xCA000000, (Destination, FirstSource, SecondSource), (ZeroX, ZeroX, ZeroX), X64, Overwritten, Canonical, None, "eor {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(OrnW,           0x2A200000, (Destination, FirstSource, SecondSource), (ZeroW, ZeroW, ZeroW), W32, Overwritten, Canonical, None, "orn {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(OrnX,           0xAA200000, (Destination, FirstSource, SecondSource), (ZeroX, ZeroX, ZeroX), X64, Overwritten, Canonical, None, "orn {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(AndsW,          0x6A000000, (Destination, FirstSource, SecondSource), (ZeroW, ZeroW, ZeroW), W32, Overwritten, Canonical, None, "ands {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(AndsX,          0xEA000000, (Destination, FirstSource, SecondSource), (ZeroX, ZeroX, ZeroX), X64, Overwritten, Canonical, None, "ands {0}, {1}, {2}")
 
@@ -236,6 +238,52 @@ ISOLINE_ARM64_ENCODING(LdpD,           0x6D400000, (Transfer, SecondTransfer, Im
 ISOLINE_ARM64_ENCODING(LdpDPreIndex,   0x6DC00000, (Transfer, SecondTransfer, Immediate7), (FloatD, FloatD, PreIndex8), None, Overwritten, Canonical, None, "ldp {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(LdpDPostIndex,  0x6CC00000, (Transfer, SecondTransfer, Immediate7), (FloatD, FloatD, PostIndex8), None, Overwritten, Canonical, None, "ldp {0}, {1}, {2}")
 
+// Atomics (the threads proposal, P21 D3): the acquire loads and release stores (ldar, stlr), the exclusive pair
+// an LL/SC loop is made of (ldaxr opens the exclusive monitor, stlxr writes its status to Ws: 0 on success),
+// and FEAT_LSE's acquire-release read-modify-writes (CpuFeature::Lse), each of the byte, halfword, word and
+// doubleword at [Xn]: the base alone, which these forms take without an offset. stlxr's status register
+// (Status) is written, casal's comparand (Comparand) is read and then holds what memory held.
+ISOLINE_ARM64_ENCODING(LdarB,          0x08DFFC00, (Transfer, FirstSource), (ZeroW, Base1), None, Overwritten, Canonical, None, "ldarb {0}, {1}")
+ISOLINE_ARM64_ENCODING(LdarH,          0x48DFFC00, (Transfer, FirstSource), (ZeroW, Base2), None, Overwritten, Canonical, None, "ldarh {0}, {1}")
+ISOLINE_ARM64_ENCODING(LdarW,          0x88DFFC00, (Transfer, FirstSource), (ZeroW, Base4), None, Overwritten, Canonical, None, "ldar {0}, {1}")
+ISOLINE_ARM64_ENCODING(LdarX,          0xC8DFFC00, (Transfer, FirstSource), (ZeroX, Base8), None, Overwritten, Canonical, None, "ldar {0}, {1}")
+ISOLINE_ARM64_ENCODING(StlrB,          0x089FFC00, (Transfer, FirstSource), (ZeroW, Base1), None, Overwritten, Canonical, None, "stlrb {0}, {1}")
+ISOLINE_ARM64_ENCODING(StlrH,          0x489FFC00, (Transfer, FirstSource), (ZeroW, Base2), None, Overwritten, Canonical, None, "stlrh {0}, {1}")
+ISOLINE_ARM64_ENCODING(StlrW,          0x889FFC00, (Transfer, FirstSource), (ZeroW, Base4), None, Overwritten, Canonical, None, "stlr {0}, {1}")
+ISOLINE_ARM64_ENCODING(StlrX,          0xC89FFC00, (Transfer, FirstSource), (ZeroX, Base8), None, Overwritten, Canonical, None, "stlr {0}, {1}")
+ISOLINE_ARM64_ENCODING(LdaxrB,         0x085FFC00, (Transfer, FirstSource), (ZeroW, Base1), None, Overwritten, Canonical, None, "ldaxrb {0}, {1}")
+ISOLINE_ARM64_ENCODING(LdaxrH,         0x485FFC00, (Transfer, FirstSource), (ZeroW, Base2), None, Overwritten, Canonical, None, "ldaxrh {0}, {1}")
+ISOLINE_ARM64_ENCODING(LdaxrW,         0x885FFC00, (Transfer, FirstSource), (ZeroW, Base4), None, Overwritten, Canonical, None, "ldaxr {0}, {1}")
+ISOLINE_ARM64_ENCODING(LdaxrX,         0xC85FFC00, (Transfer, FirstSource), (ZeroX, Base8), None, Overwritten, Canonical, None, "ldaxr {0}, {1}")
+ISOLINE_ARM64_ENCODING(StlxrB,         0x0800FC00, (Status, Transfer, FirstSource), (ZeroW, ZeroW, Base1), None, Overwritten, Canonical, None, "stlxrb {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(StlxrH,         0x4800FC00, (Status, Transfer, FirstSource), (ZeroW, ZeroW, Base2), None, Overwritten, Canonical, None, "stlxrh {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(StlxrW,         0x8800FC00, (Status, Transfer, FirstSource), (ZeroW, ZeroW, Base4), None, Overwritten, Canonical, None, "stlxr {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(StlxrX,         0xC800FC00, (Status, Transfer, FirstSource), (ZeroW, ZeroX, Base8), None, Overwritten, Canonical, None, "stlxr {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(LdaddalB,       0x38E00000, (SecondSource, Transfer, FirstSource), (ZeroW, ZeroW, Base1), None, Overwritten, Canonical, None, "ldaddalb {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(LdaddalH,       0x78E00000, (SecondSource, Transfer, FirstSource), (ZeroW, ZeroW, Base2), None, Overwritten, Canonical, None, "ldaddalh {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(LdaddalW,       0xB8E00000, (SecondSource, Transfer, FirstSource), (ZeroW, ZeroW, Base4), None, Overwritten, Canonical, None, "ldaddal {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(LdaddalX,       0xF8E00000, (SecondSource, Transfer, FirstSource), (ZeroX, ZeroX, Base8), None, Overwritten, Canonical, None, "ldaddal {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(LdclralB,       0x38E01000, (SecondSource, Transfer, FirstSource), (ZeroW, ZeroW, Base1), None, Overwritten, Canonical, None, "ldclralb {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(LdclralH,       0x78E01000, (SecondSource, Transfer, FirstSource), (ZeroW, ZeroW, Base2), None, Overwritten, Canonical, None, "ldclralh {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(LdclralW,       0xB8E01000, (SecondSource, Transfer, FirstSource), (ZeroW, ZeroW, Base4), None, Overwritten, Canonical, None, "ldclral {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(LdclralX,       0xF8E01000, (SecondSource, Transfer, FirstSource), (ZeroX, ZeroX, Base8), None, Overwritten, Canonical, None, "ldclral {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(LdeoralB,       0x38E02000, (SecondSource, Transfer, FirstSource), (ZeroW, ZeroW, Base1), None, Overwritten, Canonical, None, "ldeoralb {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(LdeoralH,       0x78E02000, (SecondSource, Transfer, FirstSource), (ZeroW, ZeroW, Base2), None, Overwritten, Canonical, None, "ldeoralh {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(LdeoralW,       0xB8E02000, (SecondSource, Transfer, FirstSource), (ZeroW, ZeroW, Base4), None, Overwritten, Canonical, None, "ldeoral {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(LdeoralX,       0xF8E02000, (SecondSource, Transfer, FirstSource), (ZeroX, ZeroX, Base8), None, Overwritten, Canonical, None, "ldeoral {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(LdsetalB,       0x38E03000, (SecondSource, Transfer, FirstSource), (ZeroW, ZeroW, Base1), None, Overwritten, Canonical, None, "ldsetalb {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(LdsetalH,       0x78E03000, (SecondSource, Transfer, FirstSource), (ZeroW, ZeroW, Base2), None, Overwritten, Canonical, None, "ldsetalh {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(LdsetalW,       0xB8E03000, (SecondSource, Transfer, FirstSource), (ZeroW, ZeroW, Base4), None, Overwritten, Canonical, None, "ldsetal {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(LdsetalX,       0xF8E03000, (SecondSource, Transfer, FirstSource), (ZeroX, ZeroX, Base8), None, Overwritten, Canonical, None, "ldsetal {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(SwpalB,         0x38E08000, (SecondSource, Transfer, FirstSource), (ZeroW, ZeroW, Base1), None, Overwritten, Canonical, None, "swpalb {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(SwpalH,         0x78E08000, (SecondSource, Transfer, FirstSource), (ZeroW, ZeroW, Base2), None, Overwritten, Canonical, None, "swpalh {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(SwpalW,         0xB8E08000, (SecondSource, Transfer, FirstSource), (ZeroW, ZeroW, Base4), None, Overwritten, Canonical, None, "swpal {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(SwpalX,         0xF8E08000, (SecondSource, Transfer, FirstSource), (ZeroX, ZeroX, Base8), None, Overwritten, Canonical, None, "swpal {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(CasalB,         0x08E0FC00, (Comparand, Transfer, FirstSource), (ZeroW, ZeroW, Base1), None, Overwritten, Canonical, None, "casalb {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(CasalH,         0x48E0FC00, (Comparand, Transfer, FirstSource), (ZeroW, ZeroW, Base2), None, Overwritten, Canonical, None, "casalh {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(CasalW,         0x88E0FC00, (Comparand, Transfer, FirstSource), (ZeroW, ZeroW, Base4), None, Overwritten, Canonical, None, "casal {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(CasalX,         0xC8E0FC00, (Comparand, Transfer, FirstSource), (ZeroX, ZeroX, Base8), None, Overwritten, Canonical, None, "casal {0}, {1}, {2}")
+
 // Branches: to a block (fixups Branch26, Branch19 and Branch14), through a register, and adr's
 // PC-relative address of a constant displacement (the jump table directly after its dispatch).
 ISOLINE_ARM64_ENCODING(B,              0x14000000, (Immediate26), (Label), None, Overwritten, Canonical, None, "b {0}")
@@ -315,7 +363,7 @@ ISOLINE_ARM64_ENCODING(FmovDImmediate, 0x1E601000, (Destination, FloatImmediate)
 ISOLINE_ARM64_ENCODING(CntEightBytes,  0x0E205800, (Destination, FirstSource), (Vector8B, Vector8B), None, Overwritten, Canonical, None, "cnt {0}, {1}")
 ISOLINE_ARM64_ENCODING(AddvEightBytes, 0x0E31B800, (Destination, FirstSource), (FloatB, Vector8B), None, Overwritten, Canonical, None, "addv {0}, {1}")
 
-// Hints and barriers. The HINT-space rows (NOPs on a core without the feature) are Aliased: llvm-mc names
+// Hints and barriers (clrex clears the exclusive monitor, dmb ish is atomic.fence). The HINT-space rows (NOPs on a core without the feature) are Aliased: llvm-mc names
 // them only without -M no-aliases.
 ISOLINE_ARM64_ENCODING(BtiC,           0xD503201F, (fixed(HintNumber, 34)), (), None, Overwritten, Aliased, None, "bti c")
 ISOLINE_ARM64_ENCODING(BtiJ,           0xD503201F, (fixed(HintNumber, 36)), (), None, Overwritten, Aliased, None, "bti j")
@@ -323,6 +371,8 @@ ISOLINE_ARM64_ENCODING(Paciasp,        0xD503201F, (fixed(HintNumber, 25)), (), 
 ISOLINE_ARM64_ENCODING(Autiasp,        0xD503201F, (fixed(HintNumber, 29)), (), None, Overwritten, Aliased, None, "autiasp")
 ISOLINE_ARM64_ENCODING(Csdb,           0xD503201F, (fixed(HintNumber, 20)), (), None, Overwritten, Aliased, None, "csdb")
 ISOLINE_ARM64_ENCODING(Isb,            0xD5033FDF, (), (), None, Overwritten, Canonical, None, "isb sy")
+ISOLINE_ARM64_ENCODING(Clrex,          0xD5033F5F, (), (), None, Overwritten, Aliased, None, "clrex")
+ISOLINE_ARM64_ENCODING(DmbIsh,         0xD5033BBF, (), (), None, Overwritten, Canonical, None, "dmb ish")
 ISOLINE_ARM64_ENCODING(Brk,            0xD4200000, (Immediate16), (Immediate), None, Overwritten, Canonical, None, "brk {0}")
 
 // clang-format on

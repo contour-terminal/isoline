@@ -221,6 +221,13 @@ namespace
                                   .displacement = 0 } });
             return values;
         }
+        if (field == Field::FirstSource)
+        {
+            // [base] alone: every base, sp among them.
+            for (auto const base: std::views::iota(uint32_t { 0 }, uint32_t { RegistersPerFile }))
+                values.push_back({ .operand = MemoryOperand { .base = baseOf(base) } });
+            return values;
+        }
         auto offsets = std::span<int64_t const> { ScaledOffsetUnits };
         if (field == Field::Immediate9)
             offsets = UnscaledOffsets;
@@ -259,29 +266,38 @@ namespace
     }
 
     /// Whether the architecture calls @p sample constrained unpredictable, which llvm-mc warns of: a pair
-    /// load of one register twice, or write-back into a base that is one of its General transfer registers
-    /// (sp excepted). Registers compare by file and number, so d3 is never the base x3.
+    /// load of one register twice, write-back into a base that is one of its General transfer registers
+    /// (sp excepted), or an stlxr whose status register is its transfer register or its base (sp excepted).
+    /// Registers compare by file and number, so d3 is never the base x3.
     bool isUnpredictable(EncodingRow const& row, EncodingSample const& sample)
     {
         auto transfers = std::array<std::optional<RegisterName>, 2> {};
         auto base = std::optional<RegisterName> {};
+        auto status = std::optional<uint32_t> {};
         auto writesBack = false;
         for (auto const index: std::views::iota(std::size_t { 0 }, row.slots.size()))
         {
             auto const field = operandField(row, index);
-            if (field == Field::Transfer || field == Field::SecondTransfer)
+            if (field == Field::Status)
+                status = numberOf(sample.operands[index]);
+            else if (field == Field::Transfer || field == Field::SecondTransfer)
                 transfers[field == Field::Transfer ? 0 : 1] =
                     std::get<RegisterOperand>(sample.operands[index]).name;
             else if (row.slots[index].role == OperandRole::Memory)
             {
                 base = std::get<MemoryOperand>(sample.operands[index]).base;
-                writesBack = row.slots[index].addressForm != AddressForm::Offset;
+                writesBack = row.slots[index].addressForm == AddressForm::PreIndex
+                             || row.slots[index].addressForm == AddressForm::PostIndex;
             }
         }
         auto const isLoad = (row.baseWord & (uint32_t { 1 } << 22)) != 0; // L, of the pair rows
         if (transfers[1] && isLoad && transfers[0] == transfers[1])
             return true;
         auto const stackPointer = generalName(std::to_underlying(GeneralRegister::StackPointer));
+        if (status
+            && ((transfers[0] && transfers[0]->number == *status)
+                || (base && *base != stackPointer && base->number == *status)))
+            return true;
         return writesBack && base && *base != stackPointer
                && std::ranges::any_of(transfers, [&](auto const& transfer) { return transfer == base; });
     }
@@ -364,6 +380,7 @@ namespace
         {
             case AddressForm::PreIndex: return std::format("[{}, #{}]!", base, address.displacement);
             case AddressForm::PostIndex: return std::format("[{}], #{}", base, address.displacement);
+            case AddressForm::Base: return std::format("[{}]", base);
             case AddressForm::Offset: break;
         }
         // llvm-mc prints a zero offset too under -M no-aliases.

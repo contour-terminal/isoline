@@ -849,6 +849,7 @@ if(ISOLINE_TESTING)
     set(isolineTestAreas
         "AlternateSignalStack"
         "AlternateStack"
+        "Arm64Atomics"
         "Arm64Conventions"
         "Arm64Encoder|300"
         "Arm64EncodingSamples"

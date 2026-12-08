@@ -85,10 +85,21 @@ enum class Pseudo : uint8_t
     CallStub,
     /// x27 from its General Use, after a call that may have set another instance's.
     RestoreInstanceContext,
+    /// An atomic read-modify-write without FEAT_LSE, as one LL/SC loop expanded after register allocation
+    /// (expandExclusiveLoop()), so that no spill, reload or move falls between its ldaxr and stlxr: a General
+    /// Early Def (what memory held, zero-extended), the address (a General Use, [Xn]), the operand (a General
+    /// Use), then the binary::AtomicOperation and the width in bytes (Immediates). x16 holds the value stored
+    /// and w17 the status: the scratch pair, which no allocation reaches.
+    ExclusiveReadModifyWrite,
+    /// An atomic compare-exchange without FEAT_LSE, as one LL/SC loop expanded after register allocation: a
+    /// General Early Def (what memory held, zero-extended), the address, the expected and the replacement
+    /// value (General Uses), then the width in bytes (an Immediate). x16 holds the expected value wrapped to
+    /// the width, w17 the status; a mismatch leaves through clrex.
+    ExclusiveCompareExchange,
 };
 
 /// The last Pseudo enumerator.
-inline constexpr auto LastPseudo = Pseudo::RestoreInstanceContext;
+inline constexpr auto LastPseudo = Pseudo::ExclusiveCompareExchange;
 
 /// How many pseudo-instructions there are.
 inline constexpr auto PseudoCount = static_cast<std::size_t>(LastPseudo) + 1;
@@ -138,11 +149,12 @@ struct OpcodeConstraints
     uint8_t count = 0;                                                          ///< How many operands.
 };
 
-/// Whether @p row loads into its transfer registers (ldr, ldur, ldp, …) rather than storing them or testing
-/// one (str, cbz, tbz): by its llvm-mc spelling, which the encoding oracle checks the row's word against.
+/// Whether @p row loads into its transfer registers (ldr, ldur, ldp, ldar, ldaxr, the LSE ld… forms and swp)
+/// rather than storing them or testing one (str, stlr, stlxr, cbz, tbz, casal's new value): by its llvm-mc
+/// spelling, which the encoding oracle checks the row's word against.
 [[nodiscard]] constexpr bool isLoad(EncodingRow const& row) noexcept
 {
-    return row.llvmTemplate.starts_with("ld");
+    return row.llvmTemplate.starts_with("ld") || row.llvmTemplate.starts_with("swp");
 }
 
 /// What @p row does with the register of its explicit operand @p operand, by the field it goes into.
@@ -157,6 +169,8 @@ struct OpcodeConstraints
         case Field::Transfer:
         case Field::SecondTransfer:
             return isLoad(row) ? machine::OperandRole::Def : machine::OperandRole::Use;
+        case Field::Status: return machine::OperandRole::Def;
+        case Field::Comparand: return machine::OperandRole::UseDef;
         default: return machine::OperandRole::Use;
     }
 }
@@ -230,14 +244,16 @@ static_assert(
         {
             auto const hasMemory = std::ranges::any_of(
                 row.slots, [](OperandSlot const& slot) { return slot.role == OperandRole::Memory; });
-            if (hasMemory && !isLoad(row) && !row.llvmTemplate.starts_with("st"))
+            if (hasMemory && !isLoad(row) && !row.llvmTemplate.starts_with("st")
+                && !row.llvmTemplate.starts_with("cas"))
                 return false;
             if (!hasMemory && isLoad(row))
                 return false;
         }
         return true;
     }(),
-    "every EncodingTable row with a memory operand must load (ld…) or store (st…), and only those load");
+    "every EncodingTable row with a memory operand must load (ld…, swp…), store (st…) or compare and swap "
+    "(cas…), and only the loads load");
 
 /// Where a call's operands lie, by position: its leading operands, then one per argument register of its
 /// convention (General, then Float when the call passes floats), the result area's pointer (x8) when its
@@ -427,6 +443,18 @@ namespace pseudoRows
     inline constexpr auto CallStub =
         detail::callRows<StubLayout.size()>(StubLayout, std::array { detail::NotRead }, Host);
     inline constexpr auto RestoreInstanceContext = std::to_array({ detail::general(OperandRole::Use) });
+    // The loop writes its result before it reads its operands again, on a retry: Early, so that it shares
+    // no register with them.
+    inline constexpr auto ExclusiveReadModifyWrite = std::to_array({ detail::general(OperandRole::Early),
+                                                                     detail::general(OperandRole::Use),
+                                                                     detail::general(OperandRole::Use),
+                                                                     detail::NotRead,
+                                                                     detail::NotRead });
+    inline constexpr auto ExclusiveCompareExchange = std::to_array({ detail::general(OperandRole::Early),
+                                                                     detail::general(OperandRole::Use),
+                                                                     detail::general(OperandRole::Use),
+                                                                     detail::general(OperandRole::Use),
+                                                                     detail::NotRead });
 } // namespace pseudoRows
 
 /// One pseudo-instruction: its name and what it asks of its operands.
@@ -465,6 +493,12 @@ inline constexpr auto PseudoTable = std::to_array<PseudoRow>({
     { .pseudo = Pseudo::RestoreInstanceContext,
       .name = "RestoreInstanceContext",
       .constraints = pseudoRows::RestoreInstanceContext },
+    { .pseudo = Pseudo::ExclusiveReadModifyWrite,
+      .name = "ExclusiveReadModifyWrite",
+      .constraints = pseudoRows::ExclusiveReadModifyWrite },
+    { .pseudo = Pseudo::ExclusiveCompareExchange,
+      .name = "ExclusiveCompareExchange",
+      .constraints = pseudoRows::ExclusiveCompareExchange },
 });
 
 static_assert(

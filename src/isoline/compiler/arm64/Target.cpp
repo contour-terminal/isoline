@@ -195,8 +195,16 @@ std::expected<void, CompileError> Arm64Target::encode(machine::MachineFunction c
     auto const body = emitFunction(function, *order, *layout, assembler, memory, bodyLowering);
     // The layout sized the function by the encoder's own expansion: the bytes must agree.
     Require(body.bytes == layout->codeBytes && buffer.offset() - start == sizing.offset());
-    return verifyFunctionHardening(
-        function, blockLabels, assembler.boundOffsets(), start, buffer, _hardening, memory);
+    if (auto hardened = verifyFunctionHardening(
+            function, blockLabels, assembler.boundOffsets(), start, buffer, _hardening, memory);
+        !hardened)
+        return hardened;
+    // Every LL/SC loop's exclusive pair holds its own instructions alone (Lowering.hpp's atomics section).
+    if (auto const paired = verifyExclusivePairs(buffer.bytes().subspan(start)); !paired)
+        return std::unexpected { CompileError { .code = CompileErrorCode::InternalVerificationFailed,
+                                                .pass = "exclusive-pairs",
+                                                .codeOffset = paired.error().offset } };
+    return {};
 }
 
 } // namespace isoline::compiler::arm64
