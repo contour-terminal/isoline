@@ -132,6 +132,12 @@ inline constexpr auto SeedWriterOperands = std::to_array<FuzzToolOperand>({
       .help = "The target's -max_len in bytes (262144 for both): a longer seed is an error, not written." },
 });
 
+/// The -timeout every documented command line gives libFuzzer, unless a target's row gives its own
+/// (FuzzToolRow::libFuzzerTimeout): the usage text's, and CI's (fuzz.yml). A target that runs an engine or a
+/// process under a deadline of its own keeps that deadline below its -timeout, so that a hang is a divergence
+/// naming what hung, not libFuzzer's anonymous timeout.
+inline constexpr auto DocumentedLibFuzzerTimeout = std::chrono::seconds { 10 };
+
 /// One fuzz tool: what it does and what it takes, which its usage text says.
 struct FuzzToolRow
 {
@@ -145,6 +151,8 @@ struct FuzzToolRow
     std::size_t maxLength;        ///< A fuzz target's -max_len in bytes, as CI runs it; 0 for a writer.
     std::string_view seeds;       ///< How a fuzz target's generated seeds are written, or empty.
     std::string_view environment; ///< The environment it reads, or empty.
+    /// A fuzz target's -timeout, as its usage text and CI give it.
+    std::chrono::seconds libFuzzerTimeout = DocumentedLibFuzzerTimeout;
 };
 
 /// Every fuzz tool. Adding one is adding a row, and its executable in tests/fuzz/CMakeLists.txt.
@@ -228,7 +236,9 @@ inline constexpr auto FuzzTools = std::to_array<FuzzToolRow>({
       .seeds = "",
       .environment =
           "ISOLINE_FUZZ_LANE=t1|t2|t2s runs that one lane; unset, every lane. ISOLINE_WASMTIME and "
-          "ISOLINE_WASMTIME_THREADS_RUNNER add Wasmtime to T2s and T2." },
+          "ISOLINE_WASMTIME_THREADS_RUNNER add Wasmtime to T2s and T2.",
+      // Room for a Wasmtime run killed at its deadline and its rerun at four times that (OracleRecovery).
+      .libFuzzerTimeout = std::chrono::seconds { 30 } },
     { .tool = FuzzTool::ModuleWriter,
       .kind = FuzzToolKind::Writer,
       .name = "isoline-fuzz-module",
@@ -258,11 +268,6 @@ static_assert(meta::firstMisplacedRow<LastFuzzTool>(FuzzTools, &FuzzToolRow::too
               "FuzzTools must hold one row per FuzzTool, at the index of its enumerator");
 static_assert(meta::firstRepeatedKey(FuzzTools, &FuzzToolRow::name) == meta::NoRepeatedKey,
               "FuzzTools must name each executable once");
-
-/// The -timeout every documented command line gives libFuzzer: the usage text's, and CI's (fuzz.yml). A
-/// target that runs an engine or a process under a deadline of its own keeps that deadline below this one, so
-/// that a hang is a divergence naming what hung, not libFuzzer's anonymous timeout.
-inline constexpr auto DocumentedLibFuzzerTimeout = std::chrono::seconds { 10 };
 
 /// One libFuzzer flag a person running a campaign wants, for a fuzz target's usage text.
 struct LibFuzzerFlagRow

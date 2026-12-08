@@ -386,6 +386,23 @@ std::expected<OracleResult, OracleError> WasmtimeOracle::call(std::span<std::byt
                                                               std::string_view name,
                                                               std::span<runtime::Value const> args) const
 {
+    auto const deadline = std::chrono::milliseconds { _timeout + _grace };
+    auto answer = run(module, name, args, deadline);
+    if (answer || OracleErrorRows[std::to_underlying(answer.error().kind)].recovery != OracleRecovery::Rerun)
+        return answer;
+    _reruns.fetch_add(1, std::memory_order_relaxed);
+    auto const longer = deadline * OracleRerunDeadlineScale;
+    return run(module, name, args, longer).transform_error([longer](OracleError error) {
+        error.detail = std::format("rerun with {}: {}", longer, error.detail);
+        return error;
+    });
+}
+
+std::expected<OracleResult, OracleError> WasmtimeOracle::run(std::span<std::byte const> module,
+                                                             std::string_view name,
+                                                             std::span<runtime::Value const> args,
+                                                             std::chrono::milliseconds deadline) const
+{
     // Every proposal Isoline knows, the ones no engine of Isoline runs yet (threads) too: Wasmtime runs them.
     auto const loaded = validate::ValidatedModule::load(module,
                                                         FeatureSet::all(),
@@ -420,9 +437,11 @@ std::expected<OracleResult, OracleError> WasmtimeOracle::call(std::span<std::byt
         arguments.push_back(std::move(*text));
     }
 
-    auto const ran = _runner->run(_wasmtime, arguments, _timeout + _grace);
+    auto const ran = _runner->run(_wasmtime, arguments, deadline);
     if (!ran)
-        return std::unexpected { OracleError { .kind = OracleErrorKind::Process,
+        return std::unexpected { OracleError { .kind = ran.error().kind == ProcessErrorKind::TimedOut
+                                                           ? OracleErrorKind::Overran
+                                                           : OracleErrorKind::Process,
                                                .detail = ran.error().detail } };
     if (ran->exitCode == CannotExecute || (ran->exitCode != 0 && linesOf(ran->standardError).empty()))
         return std::unexpected { OracleError {
