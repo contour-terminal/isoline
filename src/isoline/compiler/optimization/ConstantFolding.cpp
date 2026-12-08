@@ -2,6 +2,7 @@
 #include <core/Assert.hpp>
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <memory_resource>
@@ -110,6 +111,10 @@ namespace
                         if (foldTrapIf(block, position, index) == BlockEnd::Ended)
                             return {};
                         break;
+                    case Operation::CheckAlignment:
+                        if (foldCheckAlignment(block, position, index) == BlockEnd::Ended)
+                            return {};
+                        break;
                     case Operation::Branch: foldBranch(index); break;
                     case Operation::Switch: foldSwitch(index); break;
                     default:
@@ -146,6 +151,31 @@ namespace
                 return BlockEnd::Continues;
             auto const code = static_cast<runtime::TrapCode>(_function.immediates(instruction.immediates)[0]);
             endWithTrap(block, position, code);
+            return BlockEnd::Ended;
+        }
+
+        /// Folds checkAlignment at @p position of @p block on a constant index: the effective address is
+        /// known, so an aligned one needs no check and goes, and a misaligned one always traps
+        /// UnalignedAtomic and ends the block. Only the low bits of index + offset decide, as in the emitted
+        /// check, so a memory64 sum past 2^64 - 1 folds as it would test. Translation puts the check first
+        /// among an atomic's checks (runtime::AtomicTrapOrderTable), so its trap stays the first.
+        /// @return Whether it ended the block.
+        BlockEnd foldCheckAlignment(BlockId block, std::size_t position, uint32_t index)
+        {
+            auto const& instruction = _function.instruction(index);
+            auto const address = constant(_function.operands(instruction.operands)[0]);
+            if (!address)
+                return BlockEnd::Continues;
+            auto const immediates = _function.immediates(instruction.immediates);
+            auto const offset = immediates[1];
+            auto const span = immediates[2];
+            Require(std::has_single_bit(span));
+            if (((*address + offset) & (span - 1)) == 0)
+            {
+                _function.remove(index);
+                return BlockEnd::Continues;
+            }
+            endWithTrap(block, position, runtime::TrapCode::UnalignedAtomic);
             return BlockEnd::Ended;
         }
 

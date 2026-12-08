@@ -471,6 +471,68 @@ TEST_CASE("Arm64Atomics.lseRowsNeedLse")
     CHECK_FALSE(std::ranges::contains(withLse, std::string_view { "ExclusiveCompareExchange" }));
 }
 
+TEST_CASE("Arm64Atomics.constantAddressShape")
+{
+    // The passes fold a constant address's alignment check (FoldConstants): aligned, no tst is left and the
+    // access takes the memory's base as its [Xn], with no add or sub of #0 to copy it; misaligned, the
+    // function is a trap, with neither a tst nor the access. A dynamic index keeps its tst. With FEAT_LSE and
+    // with the LL/SC loop alike.
+    struct Row
+    {
+        std::string_view name;
+        std::string_view index; ///< The address operand.
+        bool hasTest;           ///< Whether a tst of the address's low bits is selected.
+        bool hasAccess;         ///< Whether the read-modify-write is.
+    };
+    auto const lse = CpuFeatures {}.with(CpuFeature::Lse);
+    for (auto const features: { CpuFeatures {}, lse })
+        for (auto const& row: { Row { "constant, aligned", "(i32.const 0)", false, true },
+                                Row { "constant, misaligned", "(i32.const 2)", false, false },
+                                Row { "dynamic", "(local.get 0)", true, true } })
+        {
+            CAPTURE(row.name, features.contains(CpuFeature::Lse));
+            auto const bytes =
+                arm64::testing::bytesOf(std::format("(module (memory 1 1 shared) (func (param i32) (result "
+                                                    "i32) (i32.atomic.rmw.add {} (i32.const 1))))",
+                                                    row.index));
+            auto options = threadsFor(features);
+            options.optimization = arm64::testing::Optimization::Passes;
+            auto const names = arm64::testing::namesOf(*arm64::testing::selectOf(bytes, options)->function);
+            auto listing = std::string {};
+            for (auto const name: names)
+                listing += std::format("{} ", name);
+            INFO(listing);
+            CHECK(std::ranges::contains(names, std::string_view { "AndsImmediateW" }) == row.hasTest);
+            CHECK((std::ranges::contains(names, std::string_view { "LdaddalW" })
+                   || std::ranges::contains(names, std::string_view { "ExclusiveReadModifyWrite" }))
+                  == row.hasAccess);
+            // A dynamic index's checked pointer is moved back by its bias; a constant one's is the base.
+            if (row.index.starts_with("(i32.const"))
+            {
+                CHECK_FALSE(std::ranges::contains(names, std::string_view { "AddImmediateX" }));
+                CHECK_FALSE(std::ranges::contains(names, std::string_view { "SubImmediateX" }));
+            }
+        }
+}
+
+TEST_CASE("Arm64Atomics.constantAddressesExecuted")
+{
+    // Atomics of a constant address compiled with the passes, which fold the alignment check, with FEAT_LSE
+    // and without, and where the host runs them called: the aligned ones access their bytes, the misaligned
+    // ones trap UnalignedAtomic (AtomicCases.hpp).
+    using isoline::execution::testing::atomics::Execution;
+    auto const host = isoline::execution::HostCpuFeatureProbe {}.features();
+    for (auto const features: { CpuFeatures {}, CpuFeatures {}.with(CpuFeature::Lse) })
+    {
+        auto const executes =
+            runsArm64() && host.containsAll(features) ? Execution::Runs : Execution::CompileOnly;
+        auto const config = isoline::execution::testing::configFor(
+            Architecture::Arm64, isoline::runtime::ExecutionMode::Production, features);
+        for (auto const& row: isoline::execution::testing::atomics::constantAddressCases())
+            isoline::execution::testing::atomics::runConstantAddressCase(row, config, executes);
+    }
+}
+
 TEST_CASE("Arm64Atomics.llscReadModifyWritesMatchTheirOperation")
 {
     if (!runsArm64())
