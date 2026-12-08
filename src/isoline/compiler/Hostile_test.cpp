@@ -378,6 +378,39 @@ void append(Bytes& body, Bytes const& piece)
     return validated(builder);
 }
 
+/// 50'000 i64 locals, each incremented inside a loop after a br_table of 65'520 labels to one block, and all
+/// of them summed after the loop: every one is live across the switch, whose block is its edge block's
+/// predecessor once per label. A liveness that walked each label would push 3 × 10⁹ predecessors.
+[[nodiscard]] std::shared_ptr<ValidatedModule const> localsAcrossASwitch()
+{
+    constexpr auto Locals = uint32_t { 50'000 };
+    constexpr auto Labels = uint32_t { 65'520 };
+    using isoline::binary::testing::localGet;
+    using isoline::binary::testing::localSet;
+    // loop, block, local.get 0, br_table 0 … 0, end
+    auto body = Bytes { 0x03, 0x40, 0x02, 0x40, 0x20, 0x00, 0x0E };
+    append(body, isoline::binary::testing::encodeU32(Labels));
+    body.insert(body.end(), Labels + 1, 0x00);
+    body.push_back(0x0B);
+    for (auto const local: std::views::iota(uint32_t { 1 }, Locals + 1))
+    {
+        append(body, localGet(local));
+        append(body, { 0x42, 0x01, 0x7C }); // i64.const 1, i64.add
+        append(body, localSet(local));
+    }
+    append(body, { 0x20, 0x00, 0x0D, 0x00, 0x0B }); // local.get 0, br_if 0, end
+    append(body, localGet(1));
+    for (auto const local: std::views::iota(uint32_t { 2 }, Locals + 1))
+    {
+        append(body, localGet(local));
+        body.push_back(0x7C);
+    }
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = { I32 }, .results = { I64 } })
+        .function(0, std::vector(Locals, I64), std::move(body));
+    return validated(builder);
+}
+
 /// 100'000 nested loops around 50'000 distinct local.sets: 5 × 10⁹ loop parameters, uncapped.
 [[nodiscard]] std::shared_ptr<ValidatedModule const> loopsAroundSets()
 {
@@ -468,6 +501,10 @@ constexpr auto HostileShapes = std::array {
     HostileShape { .entry = "locals_across_a_loop",
                    .name = "50'000 locals live across a loop",
                    .make = &localsAcrossALoop,
+                   .defaultRefusal = PastTheBudget },
+    HostileShape { .entry = "locals_across_a_switch",
+                   .name = "50'000 locals live across a loop's br_table of 65'520 labels to one block",
+                   .make = &localsAcrossASwitch,
                    .defaultRefusal = PastTheBudget },
     HostileShape { .entry = "loops_around_sets",
                    .name = "100'000 nested loops around 50'000 local.sets",

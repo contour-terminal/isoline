@@ -314,6 +314,11 @@ inline constexpr auto Arm64RegisterRoles = machine::RegisterRoles {
     .framePointer = std::to_underlying(registerWithRole(RegisterRole::FramePointer)),
 };
 
+/// The allocatable general registers a loop keeps free of hoisted constants (machine::TargetRow's
+/// loopRegisterMargin): the temporaries selection adds beyond the values the optimizer counts (an address and
+/// its bounds check, an LL/SC loop's status and loaded value, a constant LSE operand).
+inline constexpr auto LoopRegisterMargin = uint8_t { 6 };
+
 static_assert(Arm64RegisterRoles
                   == machine::RegisterRoles { .executionState = 28,
                                               .instanceContext = 27,
