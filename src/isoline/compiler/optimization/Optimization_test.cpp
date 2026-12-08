@@ -423,14 +423,15 @@ std::string textOf(optimization::FoldResult const& result)
 TEST_CASE("Optimization.passTableOrder")
 {
     // The plan's Decisions: trivial parameters, folding, control flow, bounds checks, stored values, dead
-    // code, control flow.
+    // code, control flow; then loop constants, over the final blocks.
     auto const order = std::to_array({ Pass::RemoveTrivialParameters,
                                        Pass::FoldConstants,
                                        Pass::SimplifyControlFlow,
                                        Pass::EliminateBoundsChecks,
                                        Pass::ForwardStoredValues,
                                        Pass::EliminateDeadCode,
-                                       Pass::SimplifyControlFlow });
+                                       Pass::SimplifyControlFlow,
+                                       Pass::HoistLoopConstants });
     REQUIRE(PassTable.size() == order.size());
     for (auto const [position, pass]: core::views::enumerate(order))
     {
@@ -1521,8 +1522,11 @@ TEST_CASE("Optimization.passesKeepEveryGuard")
                                    : IndexFolded::No);
                 auto const counted = Passes {}.run(fixture.function, rows, minimums);
                 CHECK(signatureOf(fixture.function) == expected);
+                // What the checks' passes count; a loop's constants leaving it are no guard's business.
                 for (auto const& statistic: PassStatisticTable)
                 {
+                    if (statistic.statistic == PassStatistic::LoopConstantsHoisted)
+                        continue;
                     INFO(statistic.name);
                     CHECK(counted.count(statistic.statistic) == expectedCounts.count(statistic.statistic));
                 }
@@ -2349,4 +2353,51 @@ TEST_CASE("Optimization.deadFaultingLoadIsKept")
     INFO(text);
     CHECK(text.contains("unguarded_address"));
     CHECK(text.contains(" = load "));
+}
+
+TEST_CASE("Optimization.hoistsLoopConstants")
+{
+    // An integer constant a loop block lists moves out of its innermost loop, to the end of the block that
+    // immediately dominates the loop's header, ahead of its terminator: the inner loop's to the outer loop's
+    // header, the outer loop's to the entry. A constant in no loop, and a float constant, stay.
+    auto fixture = Fixture {};
+    auto& builder = fixture.builder;
+    auto const outer = builder.createBlock();
+    auto const inner = builder.createBlock();
+    auto const latch = builder.createBlock();
+    auto const exit = builder.createBlock();
+    auto const start = builder.addParameter(fixture.entry, Type::I32);
+    auto const outside = fixture.constant(Type::I32, 9);
+    builder.jump(outer,
+                 std::array { fixture.emit(Operation::I32Add, Type::I32, std::array { start, outside }) });
+    builder.switchTo(outer);
+    auto const counter = builder.addParameter(outer, Type::I32);
+    std::ignore = fixture.constant(Type::I64, 5);
+    builder.jump(inner, std::array { counter });
+    builder.switchTo(inner);
+    auto const step = builder.addParameter(inner, Type::I32);
+    auto const next =
+        fixture.emit(Operation::I32Add, Type::I32, std::array { step, fixture.constant(Type::I32, 1) });
+    builder.branch(next, inner, std::array { next }, latch, {});
+    builder.switchTo(latch);
+    std::ignore = fixture.constant(Type::F32, 0);
+    builder.branch(next, outer, std::array { next }, exit, {});
+    builder.switchTo(exit);
+    builder.ret({});
+
+    auto passes = Passes {};
+    auto const statistics = passes.run(fixture.function, rowOf(Pass::HoistLoopConstants));
+    CHECK(statistics.count(PassStatistic::LoopConstantsHoisted) == 2);
+    auto const& function = fixture.function;
+    auto const operationsOf = [&](BlockId block) {
+        auto operations = std::vector<Operation> {};
+        for (auto const index: function.block(block).instructions)
+            operations.push_back(function.instruction(index).operation);
+        return operations;
+    };
+    CHECK(operationsOf(fixture.entry)
+          == std::vector { Operation::I32Const, Operation::I32Add, Operation::I64Const, Operation::Jump });
+    CHECK(operationsOf(outer) == std::vector { Operation::I32Const, Operation::Jump });
+    CHECK(operationsOf(inner) == std::vector { Operation::I32Add, Operation::Branch });
+    CHECK(operationsOf(latch) == std::vector { Operation::F32Const, Operation::Branch });
 }
