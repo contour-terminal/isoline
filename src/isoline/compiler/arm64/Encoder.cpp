@@ -117,6 +117,13 @@ namespace
             return std::unexpected { base.error() };
         assembly.word |= placeInto(fieldRow(Field::FirstSource), *base);
         auto const hasIndex = address->index.kind != RegisterKind::None;
+        if (field == Field::FirstSource)
+        {
+            // [base] alone: the form has neither an offset nor an index.
+            if (hasIndex || address->extension != IndexExtension::None || address->displacement != 0)
+                return std::unexpected { EncodeError::OperandMismatch };
+            return {};
+        }
         if (field != Field::SecondSource)
         {
             if (hasIndex || address->extension != IndexExtension::None)

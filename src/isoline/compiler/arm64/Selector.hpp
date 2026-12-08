@@ -36,6 +36,7 @@
 #include <type_traits>
 
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/arm64/AtomicInstructions.hpp>
 #include <isoline/compiler/arm64/DivisionOverflow.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
@@ -151,6 +152,15 @@ enum class EmitterKind : uint8_t
     LoadGlobal,        ///< A global's cell read.
     StoreGlobal,       ///< A global's cell written.
     CallIndirect,      ///< A call through checkDispatch's row (Pseudo::CallDispatched).
+    CheckAlignment,    ///< checkAlignment(): tst of the address's low bits, UnalignedAtomic on ne.
+    AtomicLoad,        ///< atomicLoad(): ldar.
+    AtomicStore,       ///< atomicStore(): stlr.
+    /// atomicReadModifyWrite() by the parameter's AtomicInstructions: an LSE form, or the LL/SC loop.
+    AtomicReadModifyWrite,
+    /// atomicCompareExchange() by the parameter's AtomicInstructions: casal, or the LL/SC loop.
+    AtomicCompareExchange,
+    Fence,            ///< dmb ish (form).
+    SharedMemorySize, ///< A shared memory's length, ldar of its view's bytes.
     // The control group, which starts here, branches; every kind before it computes a value.
     Jump,           ///< b (form), its arguments the edge's.
     Branch,         ///< cbnz (form) of the condition to the first target, b to the second.
@@ -188,7 +198,7 @@ struct Emission
     Mnemonic alternate = Mnemonic::Brk;      ///< A second form: the negated immediate's, the second step's.
     ConditionCode condition = ConditionCode::Equal; ///< A comparison's condition: when its result is 1.
     uint8_t parameter = 0; ///< A ShiftDirection, an extension's top bit, a DivisionOverflow, a
-                           ///< DivisionResult or an AccessAddress.
+                           ///< DivisionResult, an AccessAddress or an AtomicInstructions.
 
     /// Whether both emit alike.
     [[nodiscard]] constexpr bool operator==(Emission const&) const noexcept = default;
@@ -269,6 +279,12 @@ namespace emitters
         return Emission { .kind = EmitterKind::DivideByConstant, .parameter = static_cast<uint8_t>(result) };
     }
 
+    /// An atomic read-modify-write or compare-exchange of @p kind, made of @p instructions.
+    constexpr Emission atomic(EmitterKind kind, AtomicInstructions instructions) noexcept
+    {
+        return Emission { .kind = kind, .parameter = static_cast<uint8_t>(instructions) };
+    }
+
     /// A memory access of @p kind (Load or Store), addressed as @p address says.
     constexpr Emission access(EmitterKind kind, AccessAddress address) noexcept
     {
@@ -281,6 +297,7 @@ namespace requirements
 {
     inline constexpr auto Baseline = machine::CpuFeatures {};                             ///< Every arm64.
     inline constexpr auto Cssc = machine::CpuFeatures {}.with(machine::CpuFeature::Cssc); ///< FEAT_CSSC.
+    inline constexpr auto Lse = machine::CpuFeatures {}.with(machine::CpuFeature::Lse);   ///< FEAT_LSE.
 } // namespace requirements
 
 /// How many rows Selection.def has, counted before SelectionRowId so that its underlying type can follow the
@@ -324,26 +341,6 @@ struct SelectionRow
     Emission emitter;                 ///< What emits it.
 };
 
-/// The operations this target does not select yet: the threads proposal's (D3), which translation emits
-/// only for a feature the compiler defers (CompilerFeatureTable's Threads row), so no compile reaches this
-/// selector with one. SelectionTable has no rows for them; P21b's arm64 task (Task 17) adds the rows and
-/// removes the operations here, independently of the other target.
-inline constexpr auto UnselectedOperations = std::to_array<intermediate::Operation>({
-    intermediate::Operation::CheckAlignment,
-    intermediate::Operation::AtomicLoad,
-    intermediate::Operation::AtomicStore,
-    intermediate::Operation::AtomicReadModifyWrite,
-    intermediate::Operation::AtomicCompareExchange,
-    intermediate::Operation::Fence,
-    intermediate::Operation::SharedMemorySize,
-});
-
-/// Whether this target does not select @p operation yet (UnselectedOperations).
-[[nodiscard]] constexpr bool isUnselected(intermediate::Operation operation) noexcept
-{
-    return std::ranges::contains(UnselectedOperations, operation);
-}
-
 /// Every selection row, in Selection.def's order.
 inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
 #define ISOLINE_ARM64_SELECTION(rowName, rowRoot, rowPattern, rowRequires, rowCost, rowEmitter) \
@@ -359,6 +356,7 @@ inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
                        using enum ConditionCode;                                                \
                        using enum ShiftDirection;                                               \
                        using enum DivisionOverflow;                                             \
+                       using enum AtomicInstructions;                                           \
                        return rowEmitter;                                                       \
                    }() },
 #include <isoline/compiler/arm64/Selection.def>
@@ -408,7 +406,7 @@ using RowRanges = std::array<RowRange, intermediate::OperationCount>;
 inline constexpr auto RowsByOperation = rowsByOperation(SelectionTable);
 
 /// Whether @p table is in order and complete: one row per enumerator at its index; rows grouped by root
-/// operation in Operation order; every operation with rows, its last row its baseline (needing no feature,
+/// operation in Operation order; every operation has rows, its last row its baseline (needing no feature,
 /// matching Any).
 /// @param table The rows; SelectionTable by default.
 /// @param ranges Per operation, its rows in @p table; RowsByOperation by default.
@@ -425,17 +423,10 @@ inline constexpr auto RowsByOperation = rowsByOperation(SelectionTable);
             return false;
         previous = root;
     }
-    auto operation = std::size_t { 0 };
     for (auto const& range: ranges)
     {
-        // Only an operation this target does not select yet has no rows (UnselectedOperations).
         if (range.begin == range.end)
-        {
-            if (!isUnselected(static_cast<intermediate::Operation>(operation++)))
-                return false;
-            continue;
-        }
-        ++operation;
+            return false;
         auto const& baseline = table[range.end - 1];
         if (baseline.requirement != machine::CpuFeatures {} || baseline.pattern != Pattern::Any)
             return false;

@@ -86,10 +86,11 @@ enum class CpuFeature : uint8_t
     Avx,    ///< AVX (VEX encodings).
     Avx2,   ///< AVX2.
     Cssc,   ///< arm64 FEAT_CSSC: the general-register cnt and ctz.
+    Lse,    ///< arm64 FEAT_LSE: the atomic read-modify-write, swap and compare-and-swap instructions.
 };
 
 /// The last CpuFeature enumerator.
-inline constexpr auto LastCpuFeature = CpuFeature::Cssc;
+inline constexpr auto LastCpuFeature = CpuFeature::Lse;
 
 /// How many CpuFeature enumerators there are.
 inline constexpr auto CpuFeatureCount = static_cast<std::size_t>(LastCpuFeature) + 1;
@@ -169,6 +170,7 @@ inline constexpr auto CpuFeatureTable = std::to_array<CpuFeatureRow>({
     { .feature = CpuFeature::Avx, .architecture = Architecture::X64, .name = "AVX" },
     { .feature = CpuFeature::Avx2, .architecture = Architecture::X64, .name = "AVX2" },
     { .feature = CpuFeature::Cssc, .architecture = Architecture::Arm64, .name = "CSSC" },
+    { .feature = CpuFeature::Lse, .architecture = Architecture::Arm64, .name = "LSE" },
 });
 
 static_assert(

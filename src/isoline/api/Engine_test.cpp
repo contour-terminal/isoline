@@ -1191,6 +1191,36 @@ TEST_CASE("Engine.refusesCsscTheCpuLacks")
                                      : hostUnavailability()));
 }
 
+TEST_CASE("Engine.lseModuleRefusedOnCpuWithoutLse")
+{
+    // A configuration naming FEAT_LSE, the atomics' single instructions, on a CPU without it (a Cortex-A53)
+    // is refused as missing a feature before any code is compiled or run: never a SIGILL at the first atomic.
+    using isoline::api::CpuFeature;
+    using isoline::api::CpuFeatures;
+    auto config = compiledConfig();
+    config.cpuFeatures = CpuFeatures {}.with(CpuFeature::Lse);
+    auto const withoutLse = CpuFeatures {}.with(CpuFeature::Cssc);
+    auto const checked =
+        isoline::api::engines::checkCompiledHost(config,
+                                                 isoline::compiler::machine::targetRows(),
+                                                 isoline::compiler::machine::Architecture::Arm64,
+                                                 Pinned,
+                                                 withoutLse);
+    REQUIRE_FALSE(checked.has_value());
+    CHECK(checked.error().reason == isoline::api::EngineUnavailableReason::MissingCpuFeatures);
+    CHECK(isoline::api::engines::checkCompiledHost(config,
+                                                   isoline::compiler::machine::targetRows(),
+                                                   isoline::compiler::machine::Architecture::Arm64,
+                                                   Pinned,
+                                                   withoutLse.with(CpuFeature::Lse))
+              .has_value());
+    config.cpuProbe = std::make_shared<FakeCpu>(withoutLse);
+    auto const loaded = Engine { config }.load(addModuleBytes());
+    CHECK(unavailableOf(loaded)
+          == (hostRunsCompiledCode() ? isoline::api::EngineUnavailableReason::MissingCpuFeatures
+                                     : hostUnavailability()));
+}
+
 TEST_CASE("Engine.compiledRefusalsAreValues")
 {
     if (!hostRunsCompiledCode())
