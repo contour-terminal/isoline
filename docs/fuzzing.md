@@ -156,9 +156,16 @@ interpreter and on the interpreter under each dispatch, in each of three lanes (
   accesses in its own region, makes only commutative read-modify-writes on cells of one operation each, waits
   only in barriers whose timeout is infinite, and drops every schedule-dependent value. Where
   `ISOLINE_WASMTIME_THREADS_RUNNER` names Wasmtime's runner process (built in Release configurations only), it
-  compares Wasmtime too.
+  compares Wasmtime too. A runner killed past its deadline and grace is run once more with four times them, as
+  `t2s` does with Wasmtime below (`stat::wasmtime_threads_runner_reruns` counts these reruns).
 - `t2s` runs one agent with the unrestricted generator on production code, and compares everything exactly;
-  where `ISOLINE_WASMTIME` names Wasmtime, its results and traps too.
+  where `ISOLINE_WASMTIME` names Wasmtime, its results and traps too. A Wasmtime process killed past its
+  deadline (its own 2 s timeout and a 3 s grace) is run once more with four times the deadline, as a stalled
+  machine is the likelier cause, and that run's answer is compared; killed again, it is a finding. The
+  final statistics count these reruns as `stat::wasmtime_oracle_reruns`.
+
+The target takes `-timeout=30`, not the other targets' 10, so that the rerun ends before libFuzzer's
+timeout does.
 
 `ISOLINE_FUZZ_LANE=t1`, `t2` or `t2s` runs that one lane; unset, every lane runs. Why the lanes compare what
 they do, and the memory model they hold the engines to, is in [threads.md](threads.md#determinism-and-the-lanes).

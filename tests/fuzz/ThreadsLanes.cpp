@@ -61,7 +61,8 @@ namespace
         auto const answer = oracle.call(program.bytes, ThreadsAgentExport, arguments);
         if (!answer)
         {
-            // Wasmtime's own limits and timeouts are tolerated, as the corpus replay tolerates them. Every
+            // Wasmtime's own limits and timeouts are tolerated, as the corpus replay tolerates them. A kill
+            // past the deadline the oracle has rerun already, so one here struck twice: a finding. Every
             // program of the lane is eligible by construction, so an ineligible one is the harness's fault.
             auto const fault = differential::OracleErrorRows[std::to_underlying(answer.error().kind)].fault;
             if (fault == differential::OracleFault::Tolerated
@@ -142,7 +143,8 @@ std::expected<void, differential::Divergence> runThreadsProgram(
         auto const answer = oracles.agents->run(threadsProgram, seed);
         if (!answer)
         {
-            // Its own deadline, and a kill on a loaded machine, are tolerated as T2s tolerates Wasmtime's.
+            // Its own deadline is tolerated as T2s tolerates Wasmtime's timeout. A kill past it the client
+            // has rerun already, so one here struck twice: a finding.
             if (answer.error().fault() == differential::OracleFault::Tolerated)
                 return {};
             return std::unexpected { differential::Divergence { .participant = "wasmtime-threads-runner",
