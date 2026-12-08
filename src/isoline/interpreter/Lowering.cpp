@@ -1065,7 +1065,7 @@ namespace
             auto const base = homed(address);
             for (auto const index: std::views::iota(0U, operands))
                 Require(homed(popped.at(index)) == base + 1 + index);
-            if (pollsAtomic(instruction.opcode))
+            if (binary::pollsAtomic(instruction.opcode))
                 emitAtomicPoll();
             if (named)
                 emit(operation, { base }, { instruction.c, *named });

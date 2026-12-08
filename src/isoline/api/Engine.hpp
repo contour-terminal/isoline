@@ -121,6 +121,13 @@ struct EngineConfig
     /// default, as Wasmtime's dynamic heaps are. The interpreters ignore it.
     compiler::SpectreGuard spectre = compiler::SpectreGuard::Enabled;
 
+    /// Whether the compiled engine's code has the poll sites a store polls only when it has a poll observer
+    /// (P21 D10: the Atomic poll before every threads instruction but a wait). Omitted by default, which
+    /// production code pays nothing for; a store with a poll observer then refuses a module that has such a
+    /// site (InstantiateError's ObserverPollsMissing). Part of the engine's identity. The interpreters
+    /// ignore it.
+    compiler::ObserverPolls observerPolls = compiler::ObserverPolls::Omitted;
+
     /// Where the compiled engine seals its code for running, once per module; when null, the one
     /// codeMemoryFactory builds over virtualMemory, once, in the engine's constructor. Must be usable from
     /// every thread loading on the engine. The interpreters ignore it.

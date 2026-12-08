@@ -219,6 +219,9 @@ std::string describe(api::InstantiateError const& error)
             [](api::CallError const& call) {
                 return std::format("its start function failed: {}", describe(call));
             },
+            [](api::ObserverPollsMissing const&) {
+                return std::string { "its code lacks the poll sites the store's poll observer needs" };
+            },
         },
         error);
 }

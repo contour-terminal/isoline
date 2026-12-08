@@ -93,24 +93,14 @@ struct LoweringError
     return (bodyUnits(function) * MaxWordsPerBodyUnit) + FunctionOverheadWords;
 }
 
-/// Whether @p opcode has the Atomic poll before it (D10), an ObserverOnly site: every threads instruction
-/// but a wait, which polls at AtomicWait instead.
-/// @param opcode The instruction.
-/// @return Whether an observed body has an AtomicPoll before it.
-[[nodiscard]] constexpr bool pollsAtomic(binary::Opcode opcode) noexcept
-{
-    return binary::atomicAccessOf(opcode) != nullptr || opcode == binary::Opcode::MemoryAtomicNotify
-           || opcode == binary::Opcode::AtomicFence;
-}
-
-/// The Atomic poll sites of @p function (pollsAtomic()): where it has any, it has an observed body.
+/// The Atomic poll sites of @p function (binary::pollsAtomic()): where it has any, it has an observed body.
 /// @param function A decoded function.
 /// @return How many of its instructions have the Atomic poll before them.
 [[nodiscard]] constexpr uint64_t atomicPollSites(binary::Function const& function) noexcept
 {
     return static_cast<uint64_t>(
         std::ranges::count_if(function.body, [](binary::Instruction const& instruction) {
-            return pollsAtomic(instruction.opcode);
+            return binary::pollsAtomic(instruction.opcode);
         }));
 }
 

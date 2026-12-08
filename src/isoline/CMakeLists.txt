@@ -216,6 +216,7 @@ target_sources(isoline_identity
             api/IdentityOf.hpp
             compiler/CompileLimits.hpp
             compiler/CompilerFeatureTable.hpp
+            compiler/ObserverPolls.hpp
             compiler/SpectreGuard.hpp
             compiler/machine/TargetDescription.hpp
             execution/CpuFeatureProbe.hpp
