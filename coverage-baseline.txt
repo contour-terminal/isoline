@@ -1054,7 +1054,6 @@ exclude src/isoline/compiler/x86_64/Selector.cpp pattern-without-case matches() 
 exclude src/isoline/compiler/x86_64/Selector.cpp result-register-of-another-row emitReturn()'s position of a result register the internal convention returns no result in: assignCall() places results only in that row's registers (its Require)
 exclude src/isoline/compiler/x86_64/Selector.cpp sequence-without-case emitSequence() of a Sequence without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/compiler/x86_64/Selector.cpp stored-immediate-without-case immediateValueOf() of a StoredImmediate without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
-exclude src/isoline/compiler/x86_64/Selector.cpp upper-bound-without-case upperBoundOf() of an UpperBound without a case: the switch names every enumerator and returns in each, and -Wswitch makes a new one without a case a build error
 exclude src/isoline/component/api/ComponentStore.cpp exhaustive-switch hostFailureText()'s fall-through after a switch over every HostFailureKind
 exclude src/isoline/component/api/ComponentStore.cpp host-memory std::bad_alloc or std::length_error while resolving or instantiating: the host out of memory, which no test injects into the linker's or the store's containers
 exclude src/isoline/component/api/Linker.cpp handle-measure an own or borrow the arena refuses at its caps: a handle type holds no other type, so its depth and size are the least, within any cap
@@ -1328,6 +1327,7 @@ src/isoline/compiler/intermediate/Function.cpp            100.00 83.44
 src/isoline/compiler/intermediate/Function.hpp            100.00 85.71
 src/isoline/compiler/intermediate/Guards.hpp              99.12 98.38
 src/isoline/compiler/intermediate/Interruption.hpp        100.00 100.00
+src/isoline/compiler/intermediate/KnownBits.cpp           100.00 93.75
 src/isoline/compiler/intermediate/MemoryStretches.cpp     100.00 100.00
 src/isoline/compiler/intermediate/MemoryStretches.hpp     100.00 -
 src/isoline/compiler/intermediate/Operation.hpp           97.26 93.75
