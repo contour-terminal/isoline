@@ -25,11 +25,16 @@
 #include "ThreadsGenerator.hpp"
 #include "ThreadsLanes.hpp"
 #include "testing/ThreadsCorpus.hpp"
+#include <DifferentialRunner.hpp>
 #include <ProcessRunner.hpp>
 #include <ThreadsObservation.hpp>
 #include <ThreadsRunner.hpp>
 #include <WasmtimeOracle.hpp>
 #include <WasmtimeThreadsRunner.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/testing/EnvironmentNumber.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
 #include <testing/RecordedRunner.hpp>
 #include <testing/ScratchDirectory.hpp>
 
@@ -67,11 +72,18 @@ namespace
     return ThreadsLanes[std::to_underlying(lane)];
 }
 
-/// Runs corpus inputs [@p first, @p last) in @p lane on every engine; every one must agree.
+/// Runs corpus inputs [@p first, @p last) in @p lane on every engine; every one must agree. Where CMake
+/// splits a case into ctest entries (isolineThreadsLanesApartCases), each entry takes every
+/// ISOLINE_FUZZ_SEED_PARTS-th input from the ISOLINE_FUZZ_SEED_PART-th; unset, every input.
 void requireLaneAgrees(ThreadsLane lane, uint64_t first, uint64_t last, ThreadsOracles const& oracles = {})
 {
+    auto const parts = isoline::execution::testing::numberFromEnvironment("ISOLINE_FUZZ_SEED_PARTS", 1);
+    auto const part = isoline::execution::testing::numberFromEnvironment("ISOLINE_FUZZ_SEED_PART", 0);
+    REQUIRE(part < parts);
     for (auto const index: std::views::iota(first, last))
     {
+        if (index % parts != part)
+            continue;
         auto const input = threadsCorpusInput(index);
         auto const outcome = runThreadsLane(splitDifferentialInput(input), laneOf(lane), oracles);
         if (!outcome)
@@ -303,10 +315,11 @@ constexpr auto GrowWhileParkedRows = std::to_array<std::string_view>({
 
 } // namespace
 
-TEST_CASE("Differential.threadsT1ReferenceVsInterpreter", "[threading]")
+TEST_CASE("Differential.threadsT1EveryEngineMatchesReference", "[threading]")
 {
-    // 1,000 module and seed pairs under the interleaving scheduler: every interpreter dispatch observes
-    // exactly what the reference does, the schedule-dependent values and the steps included.
+    // 1,000 module and seed pairs under the interleaving scheduler: every interpreter dispatch, and the
+    // compiled engine under each CPU feature set the host has, observes exactly what the reference does, the
+    // schedule-dependent values and the steps included.
     requireLaneAgrees(ThreadsLane::T1, 0, 1'000);
 }
 
@@ -413,7 +426,10 @@ TEST_CASE("Differential.growWhileParkedSameOnEveryEngine", "[threading]")
                                                        everyThreadsField(),
                                                        participant.name);
                 INFO("row " << rowIndex << ", seed " << seed);
-                CHECK_FALSE(divergence.has_value());
+                if (divergence)
+                    FAIL_CHECK(divergence->participant << " differs in " << divergence->field << ": expected "
+                                                       << divergence->expected << ", actual "
+                                                       << divergence->actual);
             }
         }
         INFO("row " << rowIndex);
@@ -429,8 +445,32 @@ TEST_CASE("Differential.growWhileParkedSameOnEveryEngine", "[threading]")
             isoline::fuzz::generateThreadsModule(split.moduleEntropy, ThreadsShape::GrowWhileParked);
         auto const outcome = runThreadsProgram(row, program, split.seed, participants);
         INFO("corpus input " << index);
-        CHECK(outcome.has_value());
+        if (!outcome)
+            FAIL_CHECK(outcome.error().participant << " differs in " << outcome.error().field << ": expected "
+                                                   << outcome.error().expected << ", actual "
+                                                   << outcome.error().actual);
     }
+}
+
+TEST_CASE("Differential.threadsParticipantsRunEveryCompiledFeatureSet", "[threading]")
+{
+    // The lanes compare the compiled engine under each CPU feature set the host has: its own, and on an
+    // arm64 host with LSE also without it, whose atomics are the LL/SC loops (D16).
+    auto const participants = threadsParticipants();
+    auto compiled = std::vector<std::string_view> {};
+    for (auto const& participant: participants)
+        if (participant.engine == isoline::runtime::ExecutionEngine::Compiled)
+            compiled.push_back(participant.name);
+    if (!isoline::differential::hasCompiledEngine())
+    {
+        CHECK(compiled.empty());
+        return;
+    }
+    auto const host = isoline::execution::HostCpuFeatureProbe {}.features();
+    auto expected = std::vector<std::string_view> { "compiled" };
+    if (host.contains(isoline::compiler::machine::CpuFeature::Lse))
+        expected.emplace_back("compiled.llsc");
+    CHECK(compiled == expected);
 }
 
 TEST_CASE("Differential.injectedDivergenceIsFound", "[threading]")
