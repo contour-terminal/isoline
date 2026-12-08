@@ -335,7 +335,7 @@ TEST_CASE("Arm64Encoder.everyRegisterSlotRefusesTheOther31")
             }
         }
     }
-    CHECK(slots == 399); // every General and memory slot of the 238 rows
+    CHECK(slots == 513); // every General and memory slot of the 282 rows
 }
 
 TEST_CASE("Arm64Encoder.rowsDecodeUnambiguously")
@@ -357,6 +357,10 @@ TEST_CASE("Arm64Encoder.rowsDecodeUnambiguously")
             nested.emplace(EncodingTable[first].name, EncodingTable[second].name);
         }
     CHECK(nested.size() == 16);
+    // The static_assert's own check, at run time too; and a pattern twice, which it refuses.
+    CHECK(isoline::compiler::arm64::areRowsUnambiguous(RowPatterns, 0, EncodingTable.size()));
+    auto const twice = std::array { RowPatterns[0], RowPatterns[0] };
+    CHECK_FALSE(isoline::compiler::arm64::areRowsUnambiguous(twice, 0, twice.size()));
     for (auto const& [narrow, wide]: nested)
     {
         INFO(narrow << " within " << wide);
@@ -551,6 +555,14 @@ TEST_CASE("Arm64Encoder.wellFormedRefusesBrokenRows")
     }
     CHECK(arm64::isUnambiguous(arm64::patternOf(add), arm64::patternOf(encodingRow(Mnemonic::SubX))));
     CHECK_FALSE(arm64::isUnambiguous(arm64::patternOf(add), arm64::patternOf(add)));
+    // Nested either way round is unambiguous; overlapping without either fixing the other's bits is not.
+    constexpr auto Wide = arm64::RowPattern { .mask = 0xF0, .value = 0x10 };
+    constexpr auto Narrow = arm64::RowPattern { .mask = 0xFF, .value = 0x12 };
+    constexpr auto Beside = arm64::RowPattern { .mask = 0x0F, .value = 0x02 };
+    CHECK(arm64::isUnambiguous(Narrow, Wide));
+    CHECK(arm64::isUnambiguous(Wide, Narrow));
+    CHECK_FALSE(arm64::isUnambiguous(Wide, Beside));
+    CHECK_FALSE(arm64::isUnambiguous(Beside, Wide));
 }
 
 TEST_CASE("Arm64Encoder.fieldsAdmitTheirRolesAlone")
@@ -640,6 +652,18 @@ TEST_CASE("Arm64Encoder.refusesOperandsOfAnotherKind")
     displaced.displacement = 8;
     CHECK(refusalOf(Mnemonic::LdrXRegister, GeneralRegister::X0, MachineOperand { displaced })
           == EncodeError::OperandMismatch);
+    // A base-only address ([Xn], the exclusive and acquire-release forms) with a displacement, or an index.
+    CHECK(refusalOf(Mnemonic::LdaxrX, GeneralRegister::X0, memory(GeneralRegister::X1, 8))
+          == EncodeError::OperandMismatch);
+    CHECK(refusalOf(Mnemonic::LdarW,
+                    GeneralRegister::X0,
+                    indexed(GeneralRegister::X1, GeneralRegister::X2, 0, IndexExtension::None))
+          == EncodeError::OperandMismatch);
+    auto extended = std::get<MemoryOperand>(memory(GeneralRegister::X1, 0));
+    extended.extension = IndexExtension::SignExtend32;
+    CHECK(refusalOf(Mnemonic::LdaxrX, GeneralRegister::X0, MachineOperand { extended })
+          == EncodeError::OperandMismatch);
+    CHECK(encoded(Mnemonic::LdaxrX, GeneralRegister::X0, memory(GeneralRegister::X1, 0)).has_value());
     // immediateFieldValue() of a field no immediate goes into.
     auto const& add = isoline::compiler::arm64::encodingRow(Mnemonic::AddImmediateX);
     for (auto const field: { Field::Destination, Field::Immediate19 })
@@ -712,7 +736,8 @@ TEST_CASE("Arm64Encoder.hintRowsAreAliased")
 {
     // llvm-mc spells a HINT-space row `hint #n` under -M no-aliases, which only echoes the number the encoder
     // wrote: every such row is disassembled with its aliases. So is a register offset, whose S bit only the
-    // alias shows; no other row is.
+    // alias shows, and clrex, whose CRm it would echo; no other row is (an atomic's second source is a value,
+    // its address the base alone).
     auto hints = 0;
     auto registerOffsets = 0;
     for (auto const& row: EncodingTable)
@@ -724,13 +749,16 @@ TEST_CASE("Arm64Encoder.hintRowsAreAliased")
         };
         auto const isHint = uses(Field::HintNumber, FieldBinding::Fixed);
         auto const isRegisterOffset =
-            std::ranges::any_of(
-                row.slots,
-                [](auto const& slot) { return slot.role == isoline::compiler::arm64::OperandRole::Memory; })
+            std::ranges::any_of(row.slots,
+                                [](auto const& slot) {
+                                    return slot.role == isoline::compiler::arm64::OperandRole::Memory
+                                           && slot.addressForm != isoline::compiler::arm64::AddressForm::Base;
+                                })
             && uses(Field::SecondSource, FieldBinding::Operand);
         if (isHint)
             CHECK(row.spelling == OracleSpelling::Aliased);
-        CHECK((row.spelling == OracleSpelling::Aliased) == (isHint || isRegisterOffset));
+        CHECK((row.spelling == OracleSpelling::Aliased)
+              == (isHint || isRegisterOffset || row.name == "Clrex"));
         hints += isHint ? 1 : 0;
         registerOffsets += isRegisterOffset ? 1 : 0;
     }

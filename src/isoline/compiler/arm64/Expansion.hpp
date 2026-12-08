@@ -287,9 +287,16 @@ void allocateStack(IAssembler& assembler,
                    std::pmr::memory_resource& memory,
                    UnwindRecording recording);
 
+/// Expands an LL/SC loop's pseudo-instruction, Pseudo::ExclusiveReadModifyWrite or
+/// Pseudo::ExclusiveCompareExchange, its operands allocated (LoweringAtomics.cpp): nothing but the loop's own
+/// instructions between its ldaxr and its stlxr, x16 and w17 its own registers.
+void expandExclusiveLoop(IAssembler& assembler,
+                         Pseudo pseudo,
+                         std::span<machine::MachineOperand const> operands);
+
 /// Expands the pseudo-instructions that need the frame, the module's labels or out-of-line paths: the
 /// frame's, the poll's, the calls', the traps' and the switch's (Lowering.hpp's FunctionLowering). The
-/// frame-free ones (MoveConstant, AllocateStack) emitBody() expands itself.
+/// frame-free ones (MoveConstant, AllocateStack, the LL/SC loops) emitBody() expands itself.
 class IPseudoExpander
 {
   public:

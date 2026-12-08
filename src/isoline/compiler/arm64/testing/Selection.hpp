@@ -53,7 +53,8 @@ inline CompileCancellation const neverCancelled {};
 inline CancellationInterruption const neverInterrupted { neverCancelled };
 
 /// Every CPU feature an arm64 selection row requires.
-inline constexpr auto AllFeatures = machine::CpuFeatures {}.with(machine::CpuFeature::Cssc);
+inline constexpr auto AllFeatures =
+    machine::CpuFeatures {}.with(machine::CpuFeature::Cssc).with(machine::CpuFeature::Lse);
 
 /// The arm64 target of @p description, for the verifier and the register allocator (Require: it serves it).
 [[nodiscard]] inline Arm64Target targetOf(machine::TargetDescription description)

@@ -203,6 +203,7 @@ ISOLINE_LAST_ENUMERATOR(cli::LastDirectoryRole, "the user directory rows are key
 
 // isoline::compiler::arm64
 ISOLINE_ENUM_TABLE(compiler::arm64::FieldTable, compiler::arm64::LastField, compiler::arm64::FieldRow::field)
+ISOLINE_KEYED_TABLE(compiler::arm64::AtomicOperationTable, "one row per read-modify-write AtomicOperation, Add to Exchange, a subset: Load, Store and CompareExchange have none")
 ISOLINE_KEYED_TABLE(compiler::arm64::LabelFieldTable, "one row per label field, a subset of Field")
 ISOLINE_KEYED_TABLE(compiler::arm64::OffsetFieldTable, "one row per offset field, a subset of Field")
 ISOLINE_ENUM_TABLE(compiler::arm64::IndexExtensionTable, compiler::machine::IndexExtension::SignExtend32, compiler::arm64::IndexExtensionRow::extension)
@@ -434,6 +435,7 @@ ISOLINE_SOURCE_LOCAL_TABLE("compiler/arm64/Encoder.cpp", Names, "indexed by Enco
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/arm64/EncodingSamples.cpp", FieldSampleTable, "keyed by Field, a subset: the immediate fields' sampled values, which only the file's sample generator reads")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/arm64/Expansion.cpp", SlotAccessTable, "keyed by RegisterClass; its rows name the spill slot's load and store, which only the file's expansions emit")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/arm64/Lowering.cpp", OverflowCheckFormTable, "indexed by OperandWidth; its rows name the overflow check's forms only the file's lowering emits")
+ISOLINE_SOURCE_LOCAL_TABLE("compiler/arm64/LoweringAtomics.cpp", ExclusiveRoleTable, "keyed by Mnemonic, a subset: the rows an exclusive pair admits, which only the file's pair check (verifyExclusivePairs()) reads")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/arm64/LoweringFrame.cpp", SaveFormTable, "keyed by RegisterClass; its rows name the saves and restores only the file's frame lowering emits")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/arm64/LoweringMemory.cpp", SubjectTrapCodes, "a set of TrapCode, searched by it, no row struct: the traps whose subject is the guarded index")
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/arm64/Selector.cpp", ContextValueTable, "indexed by ContextValue; its rows say where the selector's loadContext and storeContext find each value")

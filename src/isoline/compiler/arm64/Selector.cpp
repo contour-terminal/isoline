@@ -1347,6 +1347,13 @@ namespace
                 case EmitterKind::LoadGlobal:
                 case EmitterKind::StoreGlobal:
                 case EmitterKind::CallIndirect:
+                case EmitterKind::CheckAlignment:
+                case EmitterKind::AtomicLoad:
+                case EmitterKind::AtomicStore:
+                case EmitterKind::AtomicReadModifyWrite:
+                case EmitterKind::AtomicCompareExchange:
+                case EmitterKind::Fence:
+                case EmitterKind::SharedMemorySize:
                 case EmitterKind::Switch:
                 case EmitterKind::Return:
                 case EmitterKind::Trap:
@@ -1796,6 +1803,34 @@ namespace
             }
         }
 
+        /// The start of the access memory pointer @p pointer was checked for, in a register: the pointer less
+        /// its bias, by a sub immediate of its own (the bias a constant of the compiler's, never the guest's,
+        /// so a pointer its clamp left 0 still reaches below 0). A checked pointer's bias is its check's end,
+        /// at least the access's width; an InBoundsAddress's is 0, and its sub of #0 is then a plain copy.
+        [[nodiscard]] VirtualRegister startOf(ValueId pointer)
+        {
+            auto const bias = pointerBiasOf(pointer);
+            auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(bias));
+            Require(encoded.has_value() && encoded->sign == ImmediateSign::AsIs); // bias <= MaximumCheckSpan
+            auto const start = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::SubImmediateX,
+                         { _writer.def(start),
+                           use(pointer),
+                           immediate(encoded->immediate12),
+                           immediate(encoded->shift == ImmediateShift::Lsl12 ? 1 : 0) });
+            return start;
+        }
+
+        /// The atomic access of the instruction at @p index: its start in a register (startOf()), and its
+        /// width (its size immediate). A shared memory's atomics are checked by checkMemory, never a
+        /// guard-page guard.
+        [[nodiscard]] AtomicAccess atomicAccessOf(uint32_t index)
+        {
+            auto const pointer = operandsOf(index)[0];
+            Require(!_indexed[std::to_underlying(pointer)].has_value());
+            return AtomicAccess { .address = startOf(pointer), .bytes = immediatesOf(index)[1] };
+        }
+
         /// The address of the access at @p index as its row's @p address says: [pointer, #−bias], or the
         /// [base, index] of the checkMemory that left it its address (uxtw for a 32-bit memory's index). A
         /// bias past ldur's and stur's reach (a check widened over a window of accesses, up to
@@ -1809,16 +1844,7 @@ namespace
                 auto const bias = pointerBiasOf(pointer);
                 if (bias <= UnscaledReach)
                     return _writer.at(registerOf(pointer), -static_cast<int64_t>(bias));
-                auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(bias));
-                Require(encoded.has_value()
-                        && encoded->sign == ImmediateSign::AsIs); // bias <= MaximumCheckSpan
-                auto const start = _writer.create(RegisterClass::General);
-                _writer.emit(Mnemonic::SubImmediateX,
-                             { _writer.def(start),
-                               use(pointer),
-                               immediate(encoded->immediate12),
-                               immediate(encoded->shift == ImmediateShift::Lsl12 ? 1 : 0) });
-                return _writer.at(start);
+                return _writer.at(startOf(pointer));
             }
             auto const check = definitionOf(pointer);
             Require(check.has_value() && _coverage[*check] == Coverage::AddressFolded);
@@ -2367,6 +2393,47 @@ namespace
                                  pointerAt(InstanceContextField::Memories, immediatesOf(index)[0]),
                                  layoutOf(field).offset,
                                  layoutOf(field).size));
+            }
+                return;
+            case EmitterKind::CheckAlignment: {
+                auto const immediates = immediatesOf(index);
+                checkAlignment(_writer, registerOf(operands[0]), immediates[1], immediates[2]);
+            }
+                return;
+            case EmitterKind::AtomicLoad: atomicLoad(_writer, atomicAccessOf(index), resultOf(index)); return;
+            case EmitterKind::AtomicStore:
+                atomicStore(_writer, atomicAccessOf(index), registerOf(operands[1]));
+                return;
+            case EmitterKind::AtomicReadModifyWrite:
+                atomicReadModifyWrite(_writer,
+                                      atomicAccessOf(index),
+                                      static_cast<binary::AtomicOperation>(immediatesOf(index)[2]),
+                                      static_cast<AtomicInstructions>(emitter.parameter),
+                                      registerOf(operands[1]),
+                                      resultOf(index));
+                return;
+            case EmitterKind::AtomicCompareExchange:
+                atomicCompareExchange(_writer,
+                                      atomicAccessOf(index),
+                                      static_cast<AtomicInstructions>(emitter.parameter),
+                                      registerOf(operands[1]),
+                                      registerOf(operands[2]),
+                                      resultOf(index));
+                return;
+            case EmitterKind::Fence: _writer.emit(emitter.form, {}); return;
+            case EmitterKind::SharedMemorySize: {
+                // A sequentially consistent read of the length the shared memory's view embeds (P21 D4):
+                // ldar of its address.
+                auto const& bytes = layoutOf(MemoryViewField::Bytes);
+                Require(bytes.size == 8);
+                auto const view = pointerAt(InstanceContextField::Memories, immediatesOf(index)[0]);
+                auto const address = _writer.create(RegisterClass::General);
+                _writer.emit(Mnemonic::AddImmediateX,
+                             { _writer.def(address),
+                               _writer.use(view),
+                               immediate(static_cast<int64_t>(bytes.offset)),
+                               immediate(0) });
+                atomicLoad(_writer, AtomicAccess { .address = address, .bytes = 8 }, resultOf(index));
             }
                 return;
             case EmitterKind::CheckTable: {

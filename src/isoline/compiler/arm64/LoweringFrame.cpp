@@ -996,6 +996,8 @@ void FunctionLowering::expand(IAssembler& assembler,
         // uncovered-begin(frame-free-pseudo)
         case Pseudo::MoveConstant:
         case Pseudo::AllocateStack:
+        case Pseudo::ExclusiveReadModifyWrite:
+        case Pseudo::ExclusiveCompareExchange:
             Require(false); // emitBody() expands the frame-free ones
             return;
             // uncovered-end(frame-free-pseudo)

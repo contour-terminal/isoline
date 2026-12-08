@@ -14,6 +14,7 @@
 // review).
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -32,8 +33,9 @@
 namespace isoline::compiler::arm64
 {
 
-/// An instruction form of the encoding table: one enumerator per row of Encodings.def, in its order.
-enum class Mnemonic : uint8_t
+/// An instruction form of the encoding table: one enumerator per row of Encodings.def, in its order. The
+/// atomics took the table past 256 rows, so its type is 16 bits.
+enum class Mnemonic : uint16_t
 {
 #define ISOLINE_ARM64_ENCODING(                                                         \
     mnemonic, baseWord, rowFields, rowRoles, width, destination, spelling, alias, text) \
@@ -171,7 +173,8 @@ inline constexpr auto LastMnemonic = static_cast<Mnemonic>(MnemonicCount - 1);
         case OperandRole::Memory:
             return (field == Field::Immediate12 && slot.addressForm == AddressForm::Offset)
                    || field == Field::Immediate9 || field == Field::Immediate7
-                   || (field == Field::SecondSource && slot.addressForm == AddressForm::Offset);
+                   || (field == Field::SecondSource && slot.addressForm == AddressForm::Offset)
+                   || (field == Field::FirstSource && slot.addressForm == AddressForm::Base);
     }
     return false; // uncovered(role-without-case)
 }
@@ -307,16 +310,52 @@ inline constexpr auto RowPatterns = [] {
     return patterns;
 }();
 
-static_assert(
-    [] {
-        for (auto const first: std::views::iota(std::size_t { 0 }, MnemonicCount))
-            for (auto const second: std::views::iota(first + 1, MnemonicCount))
-                if (!isUnambiguous(RowPatterns[first], RowPatterns[second]))
-                    return false;
-        return true;
-    }(),
-    "Any two rows of EncodingTable must match disjoint words, or one strictly more specific ones than the "
-    "other");
+/// The row @p word decodes to: the most specific row whose pattern it matches (RowPatterns).
+/// @param word An encoded instruction.
+/// @return Its row; none for a word of no row (data, say a jump table's entry).
+[[nodiscard]] constexpr std::optional<Mnemonic> mnemonicOfWord(uint32_t word) noexcept
+{
+    auto found = std::optional<Mnemonic> {};
+    auto fixedBits = 0;
+    for (auto const index: std::views::iota(std::size_t { 0 }, MnemonicCount))
+    {
+        auto const& pattern = RowPatterns[index];
+        if ((word & pattern.mask) != pattern.value || std::popcount(pattern.mask) <= fixedBits)
+            continue;
+        found = static_cast<Mnemonic>(index);
+        fixedBits = std::popcount(pattern.mask);
+    }
+    return found;
+}
+
+/// Whether every pattern from @p begin to @p end is unambiguous against every one after it (isUnambiguous()).
+/// @param patterns The rows' patterns: RowPatterns, or a test's.
+/// @param begin The first pattern checked.
+/// @param end One past the last pattern checked.
+/// @return Whether none of them is ambiguous against a later one.
+[[nodiscard]] constexpr bool areRowsUnambiguous(std::span<RowPattern const> patterns,
+                                                std::size_t begin,
+                                                std::size_t end) noexcept
+{
+    for (auto const first: std::views::iota(begin, end))
+    {
+        auto const pattern = patterns[first];
+        for (auto const& other: patterns.subspan(first + 1))
+            if (!isUnambiguous(pattern, other))
+                return false;
+    }
+    return true;
+}
+
+// In two halves by pairs, each its own constant evaluation's step budget: the table's rows outgrew one.
+/// The row that splits EncodingTable's pairs in two: about Count·(1 − 1/√2) rows hold the first half.
+inline constexpr auto UnambiguityHalf = MnemonicCount * 29 / 100;
+static_assert(areRowsUnambiguous(RowPatterns, 0, UnambiguityHalf),
+              "Any two rows of EncodingTable must match disjoint words, or one strictly more specific ones "
+              "than the other");
+static_assert(areRowsUnambiguous(RowPatterns, UnambiguityHalf, MnemonicCount),
+              "Any two rows of EncodingTable must match disjoint words, or one strictly more specific ones "
+              "than the other");
 
 /// arm64's condition codes, by their encoding: what a Condition operand's Immediate holds.
 enum class ConditionCode : uint8_t

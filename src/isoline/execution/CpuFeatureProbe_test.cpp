@@ -28,6 +28,7 @@ using isoline::execution::HostCpuFeatureProbe;
 using isoline::execution::ICpuFeatureProbe;
 using isoline::execution::operatingSystemFeaturesOf;
 using isoline::execution::readHardwareCapabilityWord;
+using isoline::execution::readProcessorFeature;
 using isoline::execution::readSysctlFlag;
 
 namespace
@@ -117,6 +118,19 @@ struct FakeSysctls
     }
 };
 
+/// A system's processor features: the one number that is present, or none at all (Linux, FreeBSD, macOS).
+struct FakeProcessorFeatures
+{
+    std::optional<uint32_t> present;
+
+    [[nodiscard]] std::optional<bool> operator()(uint32_t feature) const noexcept
+    {
+        if (!present)
+            return std::nullopt;
+        return *present == feature;
+    }
+};
+
 } // namespace
 
 TEST_CASE("CpuFeatureProbe.consistentWithCpuid")
@@ -189,27 +203,48 @@ TEST_CASE("CpuFeatureProbe.readsTheArm64Rows")
 {
     auto const noWords = FakeWords {};
     auto const noSysctls = FakeSysctls {};
+    auto const noFeatures = FakeProcessorFeatures {};
     SECTION("a hardware-capability bit: HWCAP2_CSSC, bit 34 of AT_HWCAP2, and nothing else")
     {
         auto const cssc = FakeWords { .values = std::array<uint64_t, 2> { 0, uint64_t { 1 } << 34U } };
-        CHECK(operatingSystemFeaturesOf(cssc, noSysctls) == CpuFeatures {}.with(CpuFeature::Cssc));
-        auto const others =
-            FakeWords { .values = std::array<uint64_t, 2> { ~uint64_t { 0 }, ~(uint64_t { 1 } << 34U) } };
-        CHECK(operatingSystemFeaturesOf(others, noSysctls) == CpuFeatures {});
+        CHECK(operatingSystemFeaturesOf(cssc, noSysctls, noFeatures)
+              == CpuFeatures {}.with(CpuFeature::Cssc));
+        auto const others = FakeWords { .values = std::array<uint64_t, 2> { ~(uint64_t { 1 } << 8U),
+                                                                            ~(uint64_t { 1 } << 34U) } };
+        CHECK(operatingSystemFeaturesOf(others, noSysctls, noFeatures) == CpuFeatures {});
     }
     SECTION("macOS's sysctl names, read where there are no words")
     {
         auto const cssc = FakeSysctls { .present = "hw.optional.arm.FEAT_CSSC" };
-        CHECK(operatingSystemFeaturesOf(noWords, cssc) == CpuFeatures {}.with(CpuFeature::Cssc));
-        CHECK(operatingSystemFeaturesOf(noWords, FakeSysctls { .present = "hw.optional.arm.FEAT_LSE" })
-              == CpuFeatures {});
+        CHECK(operatingSystemFeaturesOf(noWords, cssc, noFeatures) == CpuFeatures {}.with(CpuFeature::Cssc));
+        CHECK(operatingSystemFeaturesOf(
+                  noWords, FakeSysctls { .present = "hw.optional.arm.FEAT_LSE" }, noFeatures)
+              == CpuFeatures {}.with(CpuFeature::Lse));
         // Where the words exist, they decide: the sysctl is not asked.
         auto const zeros = FakeWords { .values = std::array<uint64_t, 2> {} };
-        CHECK(operatingSystemFeaturesOf(zeros, cssc) == CpuFeatures {});
+        CHECK(operatingSystemFeaturesOf(zeros, cssc, noFeatures) == CpuFeatures {});
     }
-    SECTION("a system with neither (Windows) reports none")
+    SECTION("HWCAP_ATOMICS: bit 8 of AT_HWCAP, and nothing else")
     {
-        CHECK(operatingSystemFeaturesOf(noWords, noSysctls) == CpuFeatures {});
+        auto const lse = FakeWords { .values = std::array<uint64_t, 2> { uint64_t { 1 } << 8U, 0 } };
+        CHECK(operatingSystemFeaturesOf(lse, noSysctls, noFeatures) == CpuFeatures {}.with(CpuFeature::Lse));
+        auto const others = FakeWords { .values = std::array<uint64_t, 2> { ~(uint64_t { 1 } << 8U), 0 } };
+        CHECK(operatingSystemFeaturesOf(others, noSysctls, noFeatures) == CpuFeatures {});
+    }
+    SECTION("Windows' processor features, read where there are neither words nor sysctls")
+    {
+        // PF_ARM_V81_ATOMIC_INSTRUCTIONS_AVAILABLE is 34; Windows names no CSSC feature.
+        auto const atomics = FakeProcessorFeatures { .present = 34 };
+        CHECK(operatingSystemFeaturesOf(noWords, noSysctls, atomics) == CpuFeatures {}.with(CpuFeature::Lse));
+        auto const other = FakeProcessorFeatures { .present = 33 };
+        CHECK(operatingSystemFeaturesOf(noWords, noSysctls, other) == CpuFeatures {});
+        // Where the words exist, they decide: the processor features are not asked.
+        auto const zeros = FakeWords { .values = std::array<uint64_t, 2> {} };
+        CHECK(operatingSystemFeaturesOf(zeros, noSysctls, atomics) == CpuFeatures {});
+    }
+    SECTION("a system with none of the three reports none")
+    {
+        CHECK(operatingSystemFeaturesOf(noWords, noSysctls, noFeatures) == CpuFeatures {});
     }
 }
 
@@ -223,6 +258,7 @@ TEST_CASE("CpuFeatureProbe.readersBelongToTheirSystems")
     auto const hasSysctls = isArm64 && SystemName == "Darwin";
     CHECK(readHardwareCapabilityWord(HardwareCapabilityWord::Hwcap).has_value() == hasWords);
     CHECK(readSysctlFlag("hw.optional.arm.FEAT_LSE").has_value() == hasSysctls);
+    CHECK(readProcessorFeature(34).has_value() == (isArm64 && SystemName == "Windows"));
 }
 
 TEST_CASE("CpuFeatureProbe.arm64AgreesWithTheKernel")
@@ -263,5 +299,42 @@ TEST_CASE("CpuFeatureProbe.arm64AgreesWithTheKernel")
         CHECK(features.contains(CpuFeature::Cssc) == bitOf(*word, 34));
     }
     else
-        CHECK(features == CpuFeatures {}); // Windows: IsProcessorFeaturePresent names none of them
+        CHECK_FALSE(features.contains(CpuFeature::Cssc)); // Windows: IsProcessorFeaturePresent names no CSSC
+}
+
+TEST_CASE("CpuFeatureProbe.lseAgreesWithTheKernel")
+{
+    // FEAT_LSE as the operating system reports it: under qemu-user, `max` reports it and `cortex-a53` does
+    // not (scripts/arm64-cross.sh), so both of the probe's answers are executed.
+    if (isoline::HostArchitecture != Architecture::Arm64)
+        SKIP("the host is no arm64");
+    constexpr auto SystemName = std::string_view { ISOLINE_TEST_SYSTEM_NAME };
+    INFO("system " << SystemName);
+    auto const features = HostCpuFeatureProbe {}.features();
+    if (SystemName == "Linux")
+    {
+        // The kernel's (or qemu's) AT_HWCAP (type 16), read apart from getauxval(): HWCAP_ATOMICS is bit 8.
+        constexpr auto HardwareCapabilities = uint64_t { 16 };
+        auto const vector = auxiliaryVector();
+        REQUIRE(vector.contains(HardwareCapabilities));
+        auto const word = vector.at(HardwareCapabilities);
+        INFO("AT_HWCAP " << word);
+        CHECK(features.contains(CpuFeature::Lse) == bitOf(word, 8));
+    }
+    else if (SystemName == "Darwin")
+        CHECK(features.contains(CpuFeature::Lse)); // every Apple Silicon chip has LSE
+    else if (SystemName == "FreeBSD")
+    {
+        // Unproven: no CI row runs FreeBSD. HWCAP_ATOMICS is bit 8 of AT_HWCAP, as on Linux.
+        auto const word = readHardwareCapabilityWord(HardwareCapabilityWord::Hwcap);
+        REQUIRE(word.has_value());
+        CHECK(features.contains(CpuFeature::Lse) == bitOf(*word, 8));
+    }
+    else
+    {
+        // Unproven: no CI row runs Windows on arm64, and this compares the probe with the reader it uses
+        // itself (IsProcessorFeaturePresent(PF_ARM_V81_ATOMIC_INSTRUCTIONS_AVAILABLE), 34), so it pins the
+        // row's number, not the system's answer.
+        CHECK(features.contains(CpuFeature::Lse) == readProcessorFeature(34).value_or(false));
+    }
 }

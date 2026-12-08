@@ -124,7 +124,9 @@ with no more tests at once than `MemAvailable` holds such caps (fewer when `ISOL
 `pauth-impdef` keeps PAC's semantics but replaces QARMA5, which costs hundreds of host instructions per
 `paciasp`. Under `max`, qemu
 10.2 reports PAC, BTI and CSSC (`HWCAP2_CSSC`, bit 34), so `max` is the one place CSSC code executes:
-none of the CI hardware has it.
+none of the CI hardware has it. It reports FEAT_LSE too (`HWCAP_ATOMICS`, bit 8 of `AT_HWCAP`), which
+`cortex-a53` lacks: the threads proposal's atomics select LSE's single instructions under `max` and the
+LL/SC loops of ldaxr and stlxr under `cortex-a53`, and the `Arm64Atomics` cases run those loops on both.
 
 To see what an emulated CPU reports without configuring or building anything, `--probe` prints the same
 lines (qemu version, `QEMU_CPU`, `AT_HWCAP`, `AT_HWCAP2`) and exits. It needs qemu and the sysroot, not the
@@ -140,7 +142,10 @@ lane whose PAC or BTI went missing fails instead of skipping. Unset, as in a nat
 the CPU reports. The native arm64 CI row (GitHub's Cobalt 100 runners) exports `pac`: its VM's kernel reports
 PAC but not BTI, so PAC is proven on silicon there and BTI under `max` only.
 
-How each system reports CSSC (`execution/CpuFeatureProbe.hpp`'s `Arm64FeatureTable`) is proven unevenly.
+How each system reports CSSC (`execution/CpuFeatureProbe.hpp`'s `Arm64FeatureTable`) is proven unevenly;
+LSE, the table's other row, is checked against each system's own report on every arm64 CI row
+(`CpuFeatureProbe.lseAgreesWithTheKernel`), and Windows reads it through `IsProcessorFeaturePresent`
+(`PF_ARM_V81_ATOMIC_INSTRUCTIONS_AVAILABLE`, 34), its one reader.
 Linux's `HWCAP2_CSSC` bit is checked against the auxiliary vector under qemu `max` and `cortex-a53`. macOS's
 `hw.optional.arm.FEAT_CSSC` follows Apple's `FEAT_` naming convention: the macos-15 job proves the reader through
 the `FEAT_LSE` control, but no CI Mac has CSSC, so the name itself is confirmed by convention only. FreeBSD's
