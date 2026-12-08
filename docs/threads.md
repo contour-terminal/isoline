@@ -50,7 +50,9 @@ race in C++. So on a shared memory, and only there:
 - `memory.copy`, `memory.fill` and `memory.init` copy in relaxed words when both sides are 8-aligned and in
   relaxed bytes otherwise, in the direction the overlap requires, or through a per-target assembly kernel
   (`runtime/SharedCopyX86_64.S`, `SharedCopyArm64.S`, `SharedCopyX86_64.asm`), which is outside the C++
-  object model.
+  object model. Compiled x86-64 code copies one granule forward by `rep movsb` inline, and backward through
+  the kernel's vector steps: a backward `rep movsb` has no fast-string microcode and moves about a byte a
+  cycle.
 
 Every access Isoline makes to shared bytes is therefore a naturally aligned, always lock-free (1, 2, 4 or 8 bytes)
 relaxed or seq_cst atomic, or a kernel. For same-size accesses that is race-free C++. A guest can also mix sizes

@@ -71,9 +71,10 @@ enum class Pseudo : uint8_t
     /// memory.copy of operands below 2^32 of which either memory is shared: CopyMemory's operands and checks,
     /// then two Defs fixed to rdi and rsi, which rep movsb takes (Windows x64 keeps them across a call, so
     /// its clobbers do not cover them). A copy of one granule within both memories, a step left and no
-    /// interrupt raised copies by rep movsb inline, backwards under std where its destination overlaps its
-    /// source's end, cld after; every other goes out of line, through sharedCopyStored. memmove's bytes could
-    /// race another thread's access; rep movsb's are the machine's own (D5).
+    /// interrupt raised copies by rep movsb inline, or, where its destination overlaps its source's end,
+    /// through ExecutionState::sharedCopyBytes, the vector kernel, from the end down; every other goes out of
+    /// line, through sharedCopyStored. memmove's bytes could race another thread's access; rep movsb's and
+    /// the kernel's are the machine's own (D5).
     SharedCopyMemory,
     /// An atomic and, or or xor whose result is read (atomicLoop()): its binary::AtomicOperation and its
     /// access's size (Immediates), the access's memory operand, the operand (a Use), what the bytes held (a
