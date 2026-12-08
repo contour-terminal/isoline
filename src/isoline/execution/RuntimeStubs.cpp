@@ -29,6 +29,7 @@
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Segment.hpp>
+#include <isoline/runtime/SharedBulk.hpp>
 #include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/Waiting.hpp>
@@ -393,6 +394,12 @@ StubResult memoryCopy(ExecutionState* state,
 void* copyBytes(void* to, void const* from, std::size_t count) noexcept
 {
     return std::memmove(to, from, count);
+}
+
+void* sharedCopyBytes(void* to, void const* from, std::size_t count) noexcept
+{
+    runtime::sharedCopy(static_cast<std::byte*>(to), static_cast<std::byte const*>(from), count);
+    return to;
 }
 
 uint64_t memoryCopyStored(ExecutionState* state, InstanceContext const* context) noexcept

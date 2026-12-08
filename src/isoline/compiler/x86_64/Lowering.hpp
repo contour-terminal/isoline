@@ -1262,7 +1262,8 @@ void pollSlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 /// memory.copy of operands below 2^32 (Pseudo::CopyMemory, Pseudo::SharedCopyMemory): its count of 1 to
 /// BulkPollBytes bytes, no interrupt raised, both ranges within their memories, then its granule's step taken
 /// from the stored countdown, and the copy through ExecutionState::copyBytes, or a shared one's by rep movsb
-/// (backwards under std and cld after, where the destination starts within the source); the same checks in
+/// (through ExecutionState::sharedCopyBytes, the vector kernel, where the destination starts within the
+/// source, which must copy from the end down); the same checks in
 /// the same order as the MemoryCopy stub's one-granule path, which every copy that fails one of them takes
 /// out of line (copyMemorySlowPath()). Under SpectreGuard::Enabled a mispredicted range check copies no
 /// bytes: the count is clamped to 0. Where the memories' declared minimum has an offset span

@@ -51266,8 +51266,6 @@ f0 44 30 25 08 00 00 00	lock xor byte ptr [rip + 8], r12b	LockXor8MR
 f0 40 30 35 00 00 01 00	lock xor byte ptr [rip + 65536], sil	LockXor8MR
 0f ae f0	mfence	Mfence
 f3 a4	rep movsb byte ptr es:[rdi], byte ptr [rsi]	RepMovsb
-fd	std	Std
-fc	cld	Cld
 48 0f 40 c0	cmovo rax, rax	Cmovcc64RR
 48 0f 41 c9	cmovno rcx, rcx	Cmovcc64RR
 48 0f 42 d2	cmovb rdx, rdx	Cmovcc64RR

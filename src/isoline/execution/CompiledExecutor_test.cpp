@@ -9,7 +9,9 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
+#include <format>
 #include <functional>
 #include <initializer_list>
 #include <limits>
@@ -847,6 +849,82 @@ TEST_CASE("Contract.atomicsOfEveryMemoryShape")
           == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(20) } });
     CHECK(instance->call(2, std::vector { i32(8) })
           == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(23) } });
+}
+
+TEST_CASE("Contract.sharedCopyMatchesMemmove")
+{
+    // A shared memory.copy in compiled code, executed (D5, D14): every length to 160 and past each vector
+    // width, the one-granule fast path's last (BulkPollBytes) and the out-of-line path's first, both overlap
+    // directions at distances below, at and above each width a kernel steps by, apart, and from several
+    // alignments; each against memmove on a mirror of the memory, the bytes around the ranges included.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Shared = std::string_view { R"((module (memory 5 5 shared)
+  (func (param i32 i32 i32) (memory.copy (local.get 0) (local.get 1) (local.get 2))))
+)" };
+    auto const mode = GENERATE(Production, Deterministic);
+    auto created = CompiledInstance::create(moduleOf(Shared), hostConfig(mode, {}));
+    REQUIRE(created.has_value());
+    auto& instance = **created;
+    auto& store = instance.store();
+    auto const address = store.moduleInstance(instance.context().moduleInstance).memories[0];
+    auto const& shared = store.memory(address).shared();
+    REQUIRE(shared != nullptr);
+    // One test thread and no agent: the bytes are read and written directly.
+    auto const memory = std::span { shared->base(), shared->sizeBytes() };
+    auto mirror = std::vector<std::byte>(memory.size());
+    for (auto const index: std::views::iota(std::size_t { 0 }, mirror.size()))
+        mirror[index] = static_cast<std::byte>(((index * 37U) + (index >> 8U) + 11U) & 0xFFU);
+    std::ranges::copy(mirror, memory.begin());
+
+    constexpr auto Margin = int64_t { 256 };
+    auto lengths = std::vector<int64_t> {};
+    for (auto const length: std::views::iota(int64_t { 0 }, int64_t { 161 }))
+        lengths.push_back(length);
+    for (auto const length: { 255, 256, 257, 1023, 1024, 1025, 4103, 49'152 })
+        lengths.push_back(length);
+    constexpr auto Granule = static_cast<int64_t>(isoline::runtime::BulkPollBytes);
+    auto const longLengths = std::to_array<int64_t>({ Granule - 1, Granule, Granule + 1, 70'001 });
+    auto distances = std::vector<int64_t> { 0, 1024, -1024, 80'000, -80'000 };
+    for (auto const width: { 1, 2, 4, 8, 16, 32, 64, 128 })
+        for (auto const distance: { width - 1, width, width + 1 })
+            if (distance != 0)
+            {
+                distances.push_back(distance);
+                distances.push_back(-distance);
+            }
+    auto const base = int64_t { 4096 } + 90'000;
+    auto cases = std::size_t { 0 };
+    auto const check = [&](int64_t destination, int64_t source, int64_t length) {
+        REQUIRE(instance
+                    .call(0,
+                          std::vector { i32(static_cast<uint32_t>(destination)),
+                                        i32(static_cast<uint32_t>(source)),
+                                        i32(static_cast<uint32_t>(length)) })
+                    .has_value());
+        std::memmove(mirror.data() + destination, mirror.data() + source, static_cast<std::size_t>(length));
+        auto const first = std::max<int64_t>(0, std::min(destination, source) - Margin);
+        auto const last =
+            std::min(static_cast<int64_t>(memory.size()), std::max(destination, source) + length + Margin);
+        auto const window = [&](auto const& range) {
+            return std::span { range }.subspan(static_cast<std::size_t>(first),
+                                               static_cast<std::size_t>(last - first));
+        };
+        if (!std::ranges::equal(window(memory), window(mirror)))
+            FAIL(std::format("destination {}, source {}, {} bytes", destination, source, length));
+        ++cases;
+    };
+    for (auto const alignment: { 0, 1, 3, 8 })
+        for (auto const distance: distances)
+        {
+            for (auto const length: lengths)
+                check(base + alignment + distance, base + alignment, length);
+            if (alignment == 0 || alignment == 3)
+                for (auto const length: longLengths)
+                    check(base + alignment + distance, base + alignment, length);
+        }
+    INFO(cases << " copies");
+    SUCCEED();
 }
 
 TEST_CASE("Contract.hostInstantiatesMidCall")
