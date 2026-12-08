@@ -44,6 +44,7 @@
 #include <isoline/compiler/x86_64/Lowering.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
+#include <isoline/execution/testing/AtomicCases.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
@@ -53,7 +54,6 @@
 
 using isoline::Feature;
 using isoline::binary::AddressType;
-using isoline::binary::AtomicOperation;
 using isoline::binary::FuncType;
 using isoline::binary::Limits;
 using isoline::binary::MemoryType;
@@ -66,11 +66,8 @@ using isoline::binary::testing::encodeU32;
 using isoline::binary::testing::localGet;
 using isoline::binary::testing::ModuleBuilder;
 using isoline::compiler::intermediate::BlockId;
-using isoline::compiler::intermediate::Extension;
 using isoline::compiler::intermediate::Function;
 using isoline::compiler::intermediate::Operation;
-using isoline::compiler::intermediate::Type;
-using isoline::compiler::intermediate::ValueId;
 using isoline::compiler::translation::testing::access;
 using isoline::compiler::translation::testing::opcodeBytes;
 using isoline::compiler::x86_64::AtomicWidthTable;
@@ -84,6 +81,12 @@ using isoline::compiler::x86_64::testing::selectOf;
 using isoline::execution::testing::CompiledInstance;
 using isoline::execution::testing::hostConfig;
 using isoline::execution::testing::hostRunsCompiledCode;
+using isoline::execution::testing::atomics::bitsOf;
+using isoline::execution::testing::atomics::carrierModule;
+using isoline::execution::testing::atomics::executedCases;
+using isoline::execution::testing::atomics::rewriteOf;
+using isoline::execution::testing::atomics::runExecutedCase;
+using isoline::execution::testing::atomics::validatedOf;
 using isoline::runtime::I32;
 using isoline::runtime::I64;
 using isoline::runtime::Trap;
@@ -153,305 +156,6 @@ std::vector<std::string_view> selectedNamesOf(ModuleBuilder const& builder)
     return namesOf(*selected->function);
 }
 
-/// The value bits of @p value, an I32 or an I64.
-uint64_t bitsOf(Value const& value)
-{
-    if (auto const* i64 = std::get_if<I64>(&value))
-        return i64->bits;
-    return std::get<I32>(value).bits;
-}
-
-// The executed rows (everySelectionRowExecuted): a module of three functions, the carrier's IR rewritten.
-
-/// What a carrier is rewritten into.
-enum class Carried : uint8_t
-{
-    Load,             ///< atomicLoad.
-    Store,            ///< atomicStore.
-    ReadModifyWrite,  ///< atomicReadModifyWrite, its result returned.
-    UnusedResult,     ///< atomicReadModifyWrite, its result unread (the function returns its operand).
-    CompareExchange,  ///< atomicCompareExchange.
-    Alignment,        ///< checkAlignment of the address, then the operand returned.
-    Fence,            ///< fence, then the operand returned.
-    SharedMemorySize, ///< sharedMemorySize, as memory.size's bytes.
-};
-
-/// One executed case: the carrier's rewrite, its arguments, and what it must leave.
-struct ExecutedCase
-{
-    std::string_view name;
-    Carried carried;
-    AtomicOperation operation = AtomicOperation::Load; ///< A read-modify-write's.
-    uint64_t size = 8;                                 ///< The access's bytes.
-    uint32_t address = 8;                              ///< The carrier's address.
-    uint64_t offset = 0;                               ///< An alignment check's offset.
-    uint64_t operand = 0;                              ///< The second argument.
-    uint64_t replacement = 0;                          ///< The third argument.
-};
-
-/// The word at address 8 before each case.
-constexpr auto InitialWord = uint64_t { 0x8877'6655'4433'2211 };
-
-/// A value with bits set in every byte, so that a narrow access that read or wrote past its width shows.
-constexpr auto WideOperand = uint64_t { 0x0102'0304'0506'0708 };
-
-/// The low @p size bytes of @p value.
-constexpr uint64_t wrapped(uint64_t value, uint64_t size) noexcept
-{
-    return size == 8 ? value : value & ((uint64_t { 1 } << (size * 8)) - 1);
-}
-
-/// What a case's carrier returns, or its trap, and the word at address 8 after it.
-struct Outcome
-{
-    std::expected<uint64_t, TrapCode> result;
-    uint64_t word = InitialWord;
-};
-
-/// What @p row must give: computed here, independently of the code.
-Outcome expectedOf(ExecutedCase const& row)
-{
-    auto const old = wrapped(InitialWord, row.size);
-    auto const mask = wrapped(~uint64_t { 0 }, row.size);
-    auto const written = [&](uint64_t value) {
-        return (InitialWord & ~mask) | wrapped(value, row.size);
-    };
-    switch (row.carried)
-    {
-        case Carried::Load: return Outcome { .result = old };
-        case Carried::Store: return Outcome { .result = row.operand, .word = written(row.operand) };
-        case Carried::ReadModifyWrite:
-        case Carried::UnusedResult: {
-            auto const value = [&]() -> uint64_t {
-                switch (row.operation)
-                {
-                    case AtomicOperation::Add: return old + row.operand;
-                    case AtomicOperation::Sub: return old - row.operand;
-                    case AtomicOperation::And: return old & row.operand;
-                    case AtomicOperation::Or: return old | row.operand;
-                    case AtomicOperation::Xor: return old ^ row.operand;
-                    default: return row.operand;
-                }
-            }();
-            return Outcome { .result = row.carried == Carried::UnusedResult ? row.operand : old,
-                             .word = written(value) };
-        }
-        case Carried::CompareExchange:
-            return Outcome { .result = old,
-                             .word = wrapped(row.operand, row.size) == old ? written(row.replacement)
-                                                                           : InitialWord };
-        case Carried::Alignment:
-            if ((row.address + row.offset) % row.size != 0)
-                return Outcome { .result = std::unexpected { TrapCode::UnalignedAtomic } };
-            return Outcome { .result = row.operand };
-        case Carried::Fence: return Outcome { .result = row.operand };
-        case Carried::SharedMemorySize: return Outcome { .result = 1 };
-    }
-    return Outcome { .result = 0 };
-}
-
-/// Whether a carrier stores rather than loads.
-constexpr bool storesIn(Carried carried) noexcept
-{
-    return carried == Carried::Store || carried == Carried::Alignment || carried == Carried::Fence;
-}
-
-/// The module of @p row: setup (i32 i64) stores a word, peek (i32) -> i64 loads one, and the carrier
-/// (i32 i64 i64) -> i64: an i64.load32_s of its address, an i64.store32 of its operand there then the
-/// operand, or memory.size, which the rewrite finds by those (no other function has one).
-ModuleBuilder carrierModule(Carried carried)
-{
-    auto const i32 = ValueType { isoline::binary::I32 };
-    auto const i64 = ValueType { isoline::binary::I64 };
-    auto body = Bytes {};
-    if (carried == Carried::SharedMemorySize)
-        body = code({ opcodeBytes(Opcode::MemorySize), { 0x00 }, opcodeBytes(Opcode::I64ExtendI32U) });
-    else if (storesIn(carried))
-        body = code({ localGet(0), localGet(1), access(Opcode::I64Store32, 0, 0), localGet(1) });
-    else
-        body = code({ localGet(0), access(Opcode::I64Load32S, 0, 0) });
-    auto builder = ModuleBuilder {};
-    builder.type(FuncType { .params = { i32, i64 }, .results = {} })
-        .type(FuncType { .params = { i32 }, .results = { i64 } })
-        .type(FuncType { .params = { i32, i64, i64 }, .results = { i64 } })
-        .function(0, {}, code({ localGet(0), localGet(1), access(Opcode::I64Store, 0, 0) }))
-        .function(1, {}, code({ localGet(0), access(Opcode::I64Load, 0, 0) }))
-        .function(2, {}, std::move(body))
-        .memory(Limits { .min = 1, .max = 1, .addressType = AddressType::I32 });
-    return builder;
-}
-
-/// The instruction of @p function that @p matches, if any.
-template <typename Match>
-std::optional<uint32_t> findInstruction(Function const& function, Match const& matches)
-{
-    for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
-        if (matches(function.instruction(index), function.immediates(function.instruction(index).immediates)))
-            return index;
-    return std::nullopt;
-}
-
-/// The rewrite of @p row's carrier into its atomic operation; a function without the carrier stays as it is.
-std::function<void(Function&)> rewriteOf(ExecutedCase const& row)
-{
-    return [row](Function& function) {
-        auto builder = isoline::compiler::intermediate::Builder { function };
-        auto const parameters = function.operands(function.block(BlockId { 0 }).parameters);
-        auto const operand = parameters.size() > 1 ? parameters[1] : ValueId {};
-        auto const toI64 = static_cast<uint64_t>(std::to_underlying(Type::I64));
-        if (row.carried == Carried::SharedMemorySize)
-        {
-            auto const bound = findInstruction(function, [](auto const& instruction, auto immediates) {
-                return (instruction.operation == Operation::LoadContext
-                        && immediates[0]
-                               == std::to_underlying(
-                                   isoline::compiler::intermediate::ContextValue::Memory0Bound))
-                       || (instruction.operation == Operation::MemoryBound && immediates[0] == 0);
-            });
-            if (!bound)
-                return;
-            function.instruction(*bound).operation = Operation::SharedMemorySize;
-            builder.replaceImmediates(*bound, std::array { uint64_t { 0 } });
-            return;
-        }
-        if (storesIn(row.carried))
-        {
-            auto const store = findInstruction(function, [](auto const& instruction, auto immediates) {
-                return instruction.operation == Operation::Store && immediates[1] == 4;
-            });
-            if (!store)
-                return;
-            auto& instruction = function.instruction(*store);
-            switch (row.carried)
-            {
-                case Carried::Store:
-                    instruction.operation = Operation::AtomicStore;
-                    builder.replaceImmediates(*store, std::array { uint64_t { 0 }, row.size });
-                    break;
-                case Carried::Alignment:
-                    instruction.operation = Operation::CheckAlignment;
-                    builder.replaceOperands(*store, std::array { parameters[0] });
-                    builder.replaceImmediates(*store, std::array { uint64_t { 0 }, row.offset, row.size });
-                    break;
-                default:
-                    instruction.operation = Operation::Fence;
-                    builder.replaceOperands(*store, std::span<ValueId const> {});
-                    builder.replaceImmediates(*store, std::span<uint64_t const> {});
-                    break;
-            }
-            return;
-        }
-        auto const load = findInstruction(function, [](auto const& instruction, auto immediates) {
-            return instruction.operation == Operation::Load
-                   && immediates[2] == std::to_underlying(Extension::Sign);
-        });
-        if (!load)
-            return;
-        auto const pointer = function.operands(function.instruction(*load).operands)[0];
-        switch (row.carried)
-        {
-            case Carried::Load:
-                function.instruction(*load).operation = Operation::AtomicLoad;
-                builder.replaceImmediates(
-                    *load,
-                    std::array {
-                        uint64_t { 0 }, row.size, uint64_t { std::to_underlying(Extension::Zero) }, toI64 });
-                break;
-            case Carried::CompareExchange:
-                function.instruction(*load).operation = Operation::AtomicCompareExchange;
-                builder.replaceOperands(*load, std::array { pointer, operand, parameters[2] });
-                builder.replaceImmediates(*load, std::array { uint64_t { 0 }, row.size, toI64 });
-                break;
-            default: {
-                function.instruction(*load).operation = Operation::AtomicReadModifyWrite;
-                builder.replaceOperands(*load, std::array { pointer, operand });
-                builder.replaceImmediates(
-                    *load,
-                    std::array {
-                        uint64_t { 0 }, row.size, uint64_t { std::to_underlying(row.operation) }, toI64 });
-                if (row.carried != Carried::UnusedResult)
-                    break;
-                // Its result unread: the function returns the operand instead.
-                auto const ret = findInstruction(function, [](auto const& instruction, auto) {
-                    return instruction.operation == Operation::Return;
-                });
-                REQUIRE(ret.has_value());
-                builder.replaceOperands(*ret, std::array { operand });
-            }
-            break;
-        }
-    };
-}
-
-/// The validated module @p builder builds.
-std::shared_ptr<isoline::validate::ValidatedModule const> validatedOf(ModuleBuilder const& builder)
-{
-    auto module = isoline::validate::ValidatedModule::load(
-        builder.build(), isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
-    REQUIRE(module.has_value());
-    return std::move(*module);
-}
-
-/// The executed cases: every read-modify-write at every width, the compare-exchange matching (its expected
-/// value's high bits set, which the wrap drops) and not, the store and load at every width, the alignment
-/// check passing and trapping, the fence and the size.
-std::vector<ExecutedCase> executedCases()
-{
-    auto cases = std::vector<ExecutedCase> {};
-    for (auto const& width: AtomicWidthTable)
-    {
-        auto const size = uint64_t { width.size };
-        cases.push_back({ .name = "load", .carried = Carried::Load, .size = size });
-        cases.push_back({ .name = "store", .carried = Carried::Store, .size = size, .operand = WideOperand });
-        for (auto const operation: { AtomicOperation::Add,
-                                     AtomicOperation::Sub,
-                                     AtomicOperation::And,
-                                     AtomicOperation::Or,
-                                     AtomicOperation::Xor,
-                                     AtomicOperation::Exchange })
-        {
-            cases.push_back({ .name = "read-modify-write",
-                              .carried = Carried::ReadModifyWrite,
-                              .operation = operation,
-                              .size = size,
-                              .operand = WideOperand });
-            cases.push_back({ .name = "unused read-modify-write",
-                              .carried = Carried::UnusedResult,
-                              .operation = operation,
-                              .size = size,
-                              .operand = WideOperand });
-        }
-        auto const highBits = size == 8 ? uint64_t { 0 } : uint64_t { 0xdead } << (size * 8);
-        cases.push_back({ .name = "compare-exchange, equal",
-                          .carried = Carried::CompareExchange,
-                          .size = size,
-                          .operand = wrapped(InitialWord, size) | highBits,
-                          .replacement = WideOperand });
-        cases.push_back({ .name = "compare-exchange, unequal",
-                          .carried = Carried::CompareExchange,
-                          .size = size,
-                          .operand = wrapped(InitialWord, size) ^ 1,
-                          .replacement = WideOperand });
-        cases.push_back(
-            { .name = "alignment, aligned", .carried = Carried::Alignment, .size = size, .operand = 7 });
-        cases.push_back({ .name = "alignment, by the offset",
-                          .carried = Carried::Alignment,
-                          .size = size,
-                          .address = 9,
-                          .offset = size - 1,
-                          .operand = 7 });
-        if (size > 1)
-            cases.push_back({ .name = "alignment, misaligned",
-                              .carried = Carried::Alignment,
-                              .size = size,
-                              .address = 9,
-                              .operand = 7 });
-    }
-    cases.push_back({ .name = "fence", .carried = Carried::Fence, .operand = 7 });
-    cases.push_back({ .name = "memory size", .carried = Carried::SharedMemorySize });
-    return cases;
-}
-
 /// The cached agreement of llvm-mc with every sample, tests/encoding/x86_64.golden.
 std::set<std::string> goldenLines()
 {
@@ -497,7 +201,6 @@ TEST_CASE("X86Atomics.everySelectionRowExecuted")
     auto hits = std::set<SelectionRowId> {};
     for (auto const& row: executedCases())
     {
-        CAPTURE(row.name, std::to_underlying(row.operation), row.size, row.address, row.offset);
         auto const builder = carrierModule(row.carried);
         auto options = SelectionOptions {};
         options.translation.codeIndex = 2;
@@ -506,37 +209,7 @@ TEST_CASE("X86Atomics.everySelectionRowExecuted")
         for (auto const atomicRow: AtomicRows)
             if (selected->statistics.hitsOf(atomicRow) != 0)
                 hits.insert(atomicRow);
-        auto created = CompiledInstance::create(validatedOf(builder),
-                                                hostConfig(isoline::runtime::ExecutionMode::Production, {}),
-                                                {},
-                                                rewriteOf(row));
-        REQUIRE(created.has_value());
-        auto& instance = **created;
-        REQUIRE(
-            instance
-                .call(0, std::array { Value { I32 { .bits = 8 } }, Value { I64 { .bits = InitialWord } } })
-                .has_value());
-        auto const called = instance.call(2,
-                                          std::array { Value { I32 { .bits = row.address } },
-                                                       Value { I64 { .bits = row.operand } },
-                                                       Value { I64 { .bits = row.replacement } } });
-        auto const expected = expectedOf(row);
-        if (!expected.result)
-        {
-            REQUIRE_FALSE(called.has_value());
-            auto const* trap = std::get_if<Trap>(&called.error());
-            REQUIRE(trap != nullptr);
-            CHECK(trap->code == expected.result.error());
-        }
-        else
-        {
-            REQUIRE(called.has_value());
-            REQUIRE(called->size() == 1);
-            CHECK(bitsOf(called->front()) == *expected.result);
-        }
-        auto const peeked = instance.call(1, std::array { Value { I32 { .bits = 8 } } });
-        REQUIRE(peeked.has_value());
-        CHECK(bitsOf(peeked->front()) == expected.word);
+        runExecutedCase(row, hostConfig(isoline::runtime::ExecutionMode::Production, {}));
     }
     for (auto const atomicRow: AtomicRows)
     {

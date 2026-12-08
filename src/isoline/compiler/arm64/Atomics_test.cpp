@@ -1,0 +1,612 @@
+// SPDX-License-Identifier: Apache-2.0
+// arm64's atomics (P21 Task 17): FEAT_LSE's single instructions where the CPU has them, an LL/SC loop of
+// ldaxr and stlxr everywhere else, each loop one pseudo-instruction expanded after register allocation so
+// that nothing lands inside its exclusive pair. The loops run where the host runs arm64 code (natively, or
+// under qemu-user: scripts/arm64-cross.sh --cpu cortex-a53 for a CPU without FEAT_LSE).
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <bit>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <fstream>
+#include <initializer_list>
+#include <iterator>
+#include <memory>
+#include <memory_resource>
+#include <ranges>
+#include <set>
+#include <span>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <isoline/Features.hpp>
+#include <isoline/binary/AtomicAccess.hpp>
+#include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
+#include <isoline/compiler/arm64/AtomicInstructions.hpp>
+#include <isoline/compiler/arm64/Encoder.hpp>
+#include <isoline/compiler/arm64/Expansion.hpp>
+#include <isoline/compiler/arm64/Instructions.hpp>
+#include <isoline/compiler/arm64/Lowering.hpp>
+#include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/arm64/Selector.hpp>
+#include <isoline/compiler/arm64/testing/Selection.hpp>
+#include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/MachineFunction.hpp>
+#include <isoline/compiler/machine/MachineVerifier.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/registerallocation/LinearScan.hpp>
+#include <isoline/compiler/testing/AllocationArena.hpp>
+#include <isoline/execution/CodeMemory.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/execution/testing/AtomicCases.hpp>
+#include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/execution/testing/SystemCodeMemory.hpp>
+
+namespace arm64 = isoline::compiler::arm64;
+using arm64::AtomicInstructions;
+using arm64::EmitterKind;
+using arm64::GeneralRegister;
+using arm64::Mnemonic;
+using arm64::Pseudo;
+using isoline::binary::AtomicOperation;
+using isoline::compiler::machine::Architecture;
+using isoline::compiler::machine::CpuFeature;
+using isoline::compiler::machine::CpuFeatures;
+using isoline::compiler::machine::Immediate;
+using isoline::compiler::machine::MachineOperand;
+using isoline::compiler::machine::RegisterName;
+using isoline::compiler::machine::RegisterOperand;
+using isoline::execution::testing::atomics::carrierModule;
+using isoline::execution::testing::atomics::executedCases;
+using isoline::execution::testing::atomics::rewriteOf;
+using isoline::execution::testing::atomics::runExecutedCase;
+using isoline::execution::testing::atomics::validatedOf;
+using isoline::execution::testing::atomics::wrapped;
+
+namespace
+{
+
+/// @p reg as an operand.
+[[nodiscard]] MachineOperand general(GeneralRegister reg)
+{
+    return MachineOperand { RegisterOperand { .name = RegisterName::of(arm64::physical(reg)) } };
+}
+
+/// @p value as an operand.
+[[nodiscard]] MachineOperand immediate(int64_t value)
+{
+    return MachineOperand { Immediate { .value = value } };
+}
+
+/// @p code's bytes, as verifyExclusivePairs() reads them.
+[[nodiscard]] std::vector<uint8_t> bytesOf(isoline::compiler::machine::CodeBuffer const& code)
+{
+    auto const bytes = code.bytes();
+    return { bytes.begin(), bytes.end() };
+}
+
+/// The LL/SC loop of @p pseudo with @p operands, expanded alone: its words.
+[[nodiscard]] std::vector<uint8_t> loopOf(Pseudo pseudo, std::initializer_list<MachineOperand> operands)
+{
+    auto arena = std::pmr::monotonic_buffer_resource {};
+    auto buffer = isoline::compiler::machine::CodeBuffer { arena };
+    auto assembler = arm64::BufferAssembler { buffer, {}, arena };
+    arm64::expandExclusiveLoop(assembler, pseudo, std::span { operands.begin(), operands.size() });
+    REQUIRE(buffer.resolve().has_value());
+    return bytesOf(buffer);
+}
+
+/// The word of @p mnemonic with @p operands.
+[[nodiscard]] std::vector<uint8_t> wordOf(Mnemonic mnemonic, std::initializer_list<MachineOperand> operands)
+{
+    auto arena = std::pmr::monotonic_buffer_resource {};
+    auto buffer = isoline::compiler::machine::CodeBuffer { arena };
+    auto assembler = arm64::BufferAssembler { buffer, {}, arena };
+    assembler.emit(mnemonic, std::span { operands.begin(), operands.size() });
+    return bytesOf(buffer);
+}
+
+/// One LL/SC loop as a function of AAPCS64, (address, value or expected, replacement) → what memory held:
+/// the pseudo-instruction expanded with x3 its result, x0 the address, x1 and x2 its values, sealed.
+class ExclusiveLoop
+{
+  public:
+    /// The read-modify-write @p operation of @p bytes.
+    ExclusiveLoop(AtomicOperation operation, uint64_t bytes):
+        ExclusiveLoop(Pseudo::ExclusiveReadModifyWrite,
+                      { general(GeneralRegister::X3),
+                        general(GeneralRegister::X0),
+                        general(GeneralRegister::X1),
+                        immediate(std::to_underlying(operation)),
+                        immediate(static_cast<int64_t>(bytes)) })
+    {
+    }
+
+    /// The compare-exchange of @p bytes.
+    explicit ExclusiveLoop(uint64_t bytes):
+        ExclusiveLoop(Pseudo::ExclusiveCompareExchange,
+                      { general(GeneralRegister::X3),
+                        general(GeneralRegister::X0),
+                        general(GeneralRegister::X1),
+                        general(GeneralRegister::X2),
+                        immediate(static_cast<int64_t>(bytes)) })
+    {
+    }
+
+    /// Runs the loop on @p address.
+    uint64_t operator()(void* address, uint64_t value, uint64_t replacement = 0) const
+    {
+        using Function = uint64_t (*)(void*, uint64_t, uint64_t);
+        auto const function =
+            reinterpret_cast<Function>(reinterpret_cast<std::uintptr_t>(_sealed->code().data()));
+        return function(address, value, replacement);
+    }
+
+    /// Context-synchronizes the calling thread, so a thread other than its builder may run the loop.
+    void synchronizeThisThread() const noexcept { _sealed->synchronizeThisThread(); }
+
+  private:
+    ExclusiveLoop(Pseudo pseudo, std::initializer_list<MachineOperand> operands)
+    {
+        auto code = std::vector<std::byte> {};
+        auto const append = [&](std::vector<uint8_t> const& words) {
+            std::ranges::copy(std::as_bytes(std::span { words }), std::back_inserter(code));
+        };
+        append(loopOf(pseudo, operands));
+        append(wordOf(
+            Mnemonic::OrrX,
+            { general(GeneralRegister::X0), general(GeneralRegister::Zero), general(GeneralRegister::X3) }));
+        append(wordOf(Mnemonic::Ret, {}));
+        auto sealed = isoline::execution::testing::systemCodeMemory().seal({ .code = code });
+        REQUIRE(sealed.has_value());
+        (*sealed)->synchronizeThisThread();
+        _sealed = std::move(*sealed);
+    }
+
+    std::unique_ptr<isoline::execution::ISealedCode> _sealed;
+};
+
+/// What @p operation writes, @p old and @p value its operands.
+[[nodiscard]] constexpr uint64_t applied(AtomicOperation operation, uint64_t old, uint64_t value) noexcept
+{
+    switch (operation)
+    {
+        case AtomicOperation::Add: return old + value;
+        case AtomicOperation::Sub: return old - value;
+        case AtomicOperation::And: return old & value;
+        case AtomicOperation::Or: return old | value;
+        case AtomicOperation::Xor: return old ^ value;
+        case AtomicOperation::Exchange: return value;
+        default: return old;
+    }
+}
+
+/// Every read-modify-write operation.
+constexpr auto ReadModifyWrites = std::to_array({ AtomicOperation::Add,
+                                                  AtomicOperation::Sub,
+                                                  AtomicOperation::And,
+                                                  AtomicOperation::Or,
+                                                  AtomicOperation::Xor,
+                                                  AtomicOperation::Exchange });
+
+/// Every width.
+constexpr auto Widths = std::to_array<uint64_t>({ 1, 2, 4, 8 });
+
+/// Whether the host runs arm64 code; the tests that execute skip where it does not.
+[[nodiscard]] bool runsArm64() noexcept
+{
+    return isoline::execution::testing::hostRuns(Architecture::Arm64);
+}
+
+/// Every selection row the atomics added.
+constexpr auto AtomicRows = std::to_array<arm64::SelectionRowId>({
+    arm64::SelectionRowId::CheckAlignment,
+    arm64::SelectionRowId::AtomicLoad,
+    arm64::SelectionRowId::AtomicStore,
+    arm64::SelectionRowId::AtomicReadModifyWriteLse,
+    arm64::SelectionRowId::AtomicReadModifyWrite,
+    arm64::SelectionRowId::AtomicCompareExchangeLse,
+    arm64::SelectionRowId::AtomicCompareExchange,
+    arm64::SelectionRowId::Fence,
+    arm64::SelectionRowId::SharedMemorySize,
+});
+
+/// The options selecting a module of the threads proposal for @p features.
+[[nodiscard]] arm64::testing::SelectionOptions threadsFor(CpuFeatures features)
+{
+    auto options = arm64::testing::SelectionOptions { .features = features };
+    options.translation.features = isoline::compiler::compiledFeatures().with(isoline::Feature::Threads);
+    return options;
+}
+
+/// A module whose function keeps @p live i64 values live across a read-modify-write and a narrow
+/// compare-exchange: more than arm64 has registers for.
+[[nodiscard]] std::string pressureModule(int live)
+{
+    auto locals = std::string {};
+    auto sets = std::string {};
+    auto sum = std::string { "(local.get 2)" };
+    for (auto const index: std::views::iota(0, live))
+    {
+        locals += " i64";
+        sets += std::format("(local.set {} (i64.mul (local.get 1) (i64.const {})))\n", index + 2, index + 3);
+        if (index > 0)
+            sum = std::format("(i64.add {} (local.get {}))", sum, index + 2);
+    }
+    return std::format(R"((module (memory 1 1 shared)
+  (func (param i32 i64) (result i64) (local{})
+    {}
+    (drop (i64.atomic.rmw.add (local.get 0) (local.get 1)))
+    (drop (i32.atomic.rmw8.cmpxchg_u (local.get 0) (i32.const 1) (i32.const 2)))
+    {}))
+)",
+                       locals,
+                       sets,
+                       sum);
+}
+
+} // namespace
+
+TEST_CASE("Arm64Atomics.everyRowEncodesAsLlvmMc")
+{
+    // Every atomic row is in the cached agreement with llvm-mc (tests/encoding/arm64.golden, which
+    // Arm64Encoder.matchesTheCachedAgreement checks line by line and the oracle refreshes): its word
+    // disassembled as the text it is meant to be.
+    auto stream = std::ifstream { ISOLINE_SOURCE_DIR "/tests/encoding/arm64.golden" };
+    REQUIRE(stream.is_open());
+    auto rows = std::vector<std::string> {};
+    for (auto line = std::string {}; std::getline(stream, line);)
+    {
+        // hex, intended text, row, and `aliased` for a row read with its aliases.
+        auto const row = line.find('\t', line.find('\t') + 1) + 1;
+        rows.push_back(line.substr(row, line.find('\t', row) - row));
+    }
+    constexpr auto Atomic = std::to_array<std::string_view>({
+        "Ldar",
+        "Stlr",
+        "Ldaxr",
+        "Stlxr",
+        "Ldaddal",
+        "Ldclral",
+        "Ldsetal",
+        "Ldeoral",
+        "Swpal",
+        "Casal",
+    });
+    auto atomicRows = 0;
+    for (auto const index: std::views::iota(std::size_t { 0 }, arm64::MnemonicCount))
+    {
+        auto const name = arm64::EncodingTable[index].name;
+        auto const isAtomic =
+            std::ranges::any_of(Atomic, [&](auto prefix) { return name.starts_with(prefix); })
+            || name == "Clrex" || name == "DmbIsh";
+        if (!isAtomic)
+            continue;
+        INFO(name);
+        ++atomicRows;
+        CHECK(std::ranges::contains(rows, name));
+    }
+    // ldar, stlr, ldaxr, stlxr, five read-modify-writes and casal at four widths each, clrex and dmb ish.
+    CHECK(atomicRows == (10 * 4) + 2);
+}
+
+TEST_CASE("Arm64Atomics.everySelectionRowExecuted")
+{
+    // Every atomic selection row runs, once with FEAT_LSE's rows and once with their LL/SC baselines: each
+    // case's carrier rewritten into its atomic operation (execution/testing/AtomicCases.hpp), selected,
+    // compiled through Arm64Target::encode() on every host, and where the host runs arm64 code called, its
+    // result, its trap and the word it leaves compared with what the operation means. The LSE run needs a CPU
+    // with FEAT_LSE (qemu's max, Apple Silicon); cortex-a53 runs the baselines alone.
+    auto const lse = CpuFeatures {}.with(CpuFeature::Lse);
+    auto const host = isoline::execution::HostCpuFeatureProbe {}.features();
+    auto hits = std::set<arm64::SelectionRowId> {};
+    auto executed = 0;
+    auto executedWithLse = std::size_t { 0 };
+    for (auto const features: { CpuFeatures {}, lse })
+    {
+        auto const executes = runsArm64() && host.containsAll(features);
+        auto const config = isoline::execution::testing::configFor(
+            Architecture::Arm64, isoline::runtime::ExecutionMode::Production, features);
+        for (auto const& row: executedCases())
+        {
+            CAPTURE(
+                features.contains(CpuFeature::Lse), row.name, std::to_underlying(row.operation), row.size);
+            auto const builder = carrierModule(row.carried);
+            auto options = arm64::testing::SelectionOptions { .features = features,
+                                                              .frame = arm64::testing::FrameRewrite::None };
+            options.translation.codeIndex = 2;
+            options.rewrite = rewriteOf(row);
+            auto const selected = arm64::testing::selectOf(builder, options);
+            for (auto const atomicRow: AtomicRows)
+                if (selected->statistics.hitsOf(atomicRow) != 0)
+                    hits.insert(atomicRow);
+            if (executes)
+            {
+                runExecutedCase(row, config);
+                ++executed;
+                if (features.contains(CpuFeature::Lse))
+                    ++executedWithLse;
+            }
+            else
+                CHECK(isoline::execution::testing::compileModule(
+                          *validatedOf(builder), config, nullptr, nullptr, rewriteOf(row))
+                          .has_value());
+        }
+    }
+    for (auto const atomicRow: AtomicRows)
+    {
+        INFO("row never selected: " << arm64::SelectionTable[std::to_underlying(atomicRow)].name);
+        CHECK(hits.contains(atomicRow));
+    }
+    // On an arm64 host the baselines run at least.
+    CHECK((executed > 0) == runsArm64());
+    // Where the host has FEAT_LSE, its half ran every case too, not compiled them alone.
+    if (runsArm64() && host.contains(CpuFeature::Lse))
+        REQUIRE(executedWithLse == executedCases().size());
+}
+
+TEST_CASE("Arm64Atomics.lseRowsNeedLse")
+{
+    // Every LSE row requires FEAT_LSE and is followed by its operation's LL/SC baseline, which requires
+    // nothing; so a CPU without FEAT_LSE never selects an instruction it would fault on.
+    auto const lse = CpuFeatures {}.with(CpuFeature::Lse);
+    auto lseRows = 0;
+    for (auto const& row: arm64::SelectionTable)
+    {
+        if (row.emitter.kind != EmitterKind::AtomicReadModifyWrite
+            && row.emitter.kind != EmitterKind::AtomicCompareExchange)
+            continue;
+        INFO(row.name);
+        auto const instructions = static_cast<AtomicInstructions>(row.emitter.parameter);
+        if (instructions == AtomicInstructions::LargeSystemExtensions)
+        {
+            ++lseRows;
+            CHECK(row.requirement == lse);
+            auto const& next = arm64::SelectionTable[std::to_underlying(row.row) + 1];
+            CHECK(next.root == row.root);
+            CHECK(static_cast<AtomicInstructions>(next.emitter.parameter) == AtomicInstructions::Exclusive);
+        }
+        else
+            CHECK(row.requirement == CpuFeatures {});
+    }
+    CHECK(lseRows == 2);
+    // Selected: the LL/SC pseudo-instructions without FEAT_LSE, its instructions with it.
+    auto const bytes = arm64::testing::bytesOf(pressureModule(1));
+    auto const baseline = arm64::testing::namesOf(*arm64::testing::selectOf(bytes, threadsFor({}))->function);
+    CHECK(std::ranges::contains(baseline, std::string_view { "ExclusiveReadModifyWrite" }));
+    CHECK(std::ranges::contains(baseline, std::string_view { "ExclusiveCompareExchange" }));
+    CHECK_FALSE(std::ranges::contains(baseline, std::string_view { "LdaddalX" }));
+    CHECK_FALSE(std::ranges::contains(baseline, std::string_view { "CasalB" }));
+    auto const withLse = arm64::testing::namesOf(*arm64::testing::selectOf(bytes, threadsFor(lse))->function);
+    CHECK(std::ranges::contains(withLse, std::string_view { "LdaddalX" }));
+    CHECK(std::ranges::contains(withLse, std::string_view { "CasalB" }));
+    CHECK_FALSE(std::ranges::contains(withLse, std::string_view { "ExclusiveReadModifyWrite" }));
+    CHECK_FALSE(std::ranges::contains(withLse, std::string_view { "ExclusiveCompareExchange" }));
+}
+
+TEST_CASE("Arm64Atomics.llscReadModifyWritesMatchTheirOperation")
+{
+    if (!runsArm64())
+        SKIP("the host runs no arm64 code");
+    constexpr auto Initial = uint64_t { 0x8899'AABB'CCDD'EEFF };
+    constexpr auto Value = uint64_t { 0x0123'4567'89AB'CDEF };
+    for (auto const operation: ReadModifyWrites)
+        for (auto const bytes: Widths)
+        {
+            INFO(std::to_underlying(operation) << " of " << bytes << " bytes");
+            auto const loop = ExclusiveLoop { operation, bytes };
+            auto memory = std::array<uint64_t, 2> { Initial, Initial };
+            // The result is what memory held, zero-extended; the bytes past the width are untouched.
+            CHECK(loop(memory.data(), Value) == wrapped(Initial, bytes));
+            auto const written = wrapped(applied(operation, Initial, Value), bytes);
+            CHECK(memory[0] == ((Initial & ~wrapped(~uint64_t { 0 }, bytes)) | written));
+            CHECK(memory[1] == Initial);
+        }
+}
+
+TEST_CASE("Arm64Atomics.llscCmpxchg8WrapsExpected")
+{
+    // i32.atomic.rmw8.cmpxchg_u compares memory with the expected value wrapped to its width: an expected
+    // value with bits past the byte still matches. casalb compares the low byte itself; the LL/SC loop's
+    // subs compares whole registers, so its uxtb is what wraps.
+    if (!runsArm64())
+        SKIP("the host runs no arm64 code");
+    for (auto const bytes: Widths)
+    {
+        INFO(bytes << " bytes");
+        auto const loop = ExclusiveLoop { bytes };
+        constexpr auto Held = uint64_t { 0x8899'AABB'CCDD'EE2A };
+        constexpr auto Replacement = uint64_t { 0x1122'3344'5566'7777 };
+        auto memory = Held;
+        // The expected value's bits past the width are not compared.
+        auto const expected = wrapped(Held, bytes) | (bytes == 8 ? 0 : ~wrapped(~uint64_t { 0 }, bytes));
+        CHECK(loop(&memory, expected, Replacement) == wrapped(Held, bytes));
+        CHECK(memory == ((Held & ~wrapped(~uint64_t { 0 }, bytes)) | wrapped(Replacement, bytes)));
+        // A mismatch writes nothing, and still gives what memory held.
+        memory = Held;
+        CHECK(loop(&memory, Held + 1, Replacement) == wrapped(Held, bytes));
+        CHECK(memory == Held);
+    }
+}
+
+TEST_CASE("Arm64Atomics.llscLoopRetriesOnContention", "[threading]")
+{
+    // Four threads add to one doubleword and subtract from the word beside it in the same granule: every
+    // stlxr another thread's store defeats retries, so no update is lost. Bounded: a loop that livelocks (the
+    // bug this hunts) fails the case by name at the deadline, its threads detached with the state they share,
+    // rather than hanging into the suite's timeout.
+    if (!runsArm64())
+        SKIP("the host runs no arm64 code");
+    static constexpr auto Threads = 4;
+    static constexpr auto Rounds = 20'000;
+    constexpr auto Deadline = std::chrono::seconds { 60 };
+    // What the threads share, kept alive by each of them should the case give up on them. The loops are built
+    // here, on the main thread: their construction asserts, and Catch2's assertions are not thread-safe.
+    struct Shared
+    {
+        alignas(16) std::array<uint64_t, 2> memory {};
+        ExclusiveLoop add { AtomicOperation::Add, 8 };
+        ExclusiveLoop sub { AtomicOperation::Sub, 4 };
+        std::atomic<bool> start { false };
+        std::atomic<int> finished { 0 };
+    };
+    auto const shared = std::make_shared<Shared>();
+    auto threads = std::vector<std::thread> {};
+    for ([[maybe_unused]] auto const thread: std::views::iota(0, Threads))
+        threads.emplace_back([shared] {
+            auto const& add = shared->add;
+            auto const& sub = shared->sub;
+            add.synchronizeThisThread();
+            sub.synchronizeThisThread();
+            while (!shared->start.load())
+                std::this_thread::yield();
+            for ([[maybe_unused]] auto const round: std::views::iota(0, Rounds))
+            {
+                (void) add(shared->memory.data(), 1);
+                (void) sub(shared->memory.data() + 1, 3);
+            }
+            shared->finished.fetch_add(1);
+        });
+    shared->start.store(true);
+    auto const until = std::chrono::steady_clock::now() + Deadline;
+    while (shared->finished.load() < Threads && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for(std::chrono::milliseconds { 10 });
+    if (shared->finished.load() < Threads)
+    {
+        for (auto& thread: threads)
+            thread.detach();
+        FAIL("an LL/SC loop did not finish within the deadline: it livelocks");
+    }
+    for (auto& thread: threads)
+        thread.join();
+    constexpr auto Updates = uint64_t { Threads } * uint64_t { Rounds };
+    CHECK(shared->memory[0] == Updates);
+    // The word wraps below 0, and the word above it is untouched.
+    CHECK(shared->memory[1] == wrapped(uint64_t { 0 } - (3 * Updates), 4));
+}
+
+TEST_CASE("Arm64Atomics.llscLoopIsOnePseudo")
+{
+    // Under more live values than registers, each LL/SC loop is still one instruction through register
+    // allocation (its spills and reloads around it, never within), with a result apart from its inputs and
+    // the scratch pair; expanded, its exclusive pair holds its own instructions alone.
+    auto selected = arm64::testing::selectOf(arm64::testing::bytesOf(pressureModule(40)), threadsFor({}));
+    auto const names = arm64::testing::namesOf(*selected->function);
+    CHECK(std::ranges::count(names, std::string_view { "ExclusiveReadModifyWrite" }) == 1);
+    CHECK(std::ranges::count(names, std::string_view { "ExclusiveCompareExchange" }) == 1);
+    for (auto const name: { "LdaxrB", "LdaxrX", "StlxrB", "StlxrX" })
+        CHECK_FALSE(std::ranges::contains(names, std::string_view { name }));
+    auto const target = arm64::testing::targetOf(arm64::testing::descriptionOf({}));
+    auto& function = *selected->function;
+    auto allocationArena = isoline::compiler::testing::AllocationArena { selected->translated->memory };
+    auto const allocator =
+        isoline::compiler::registerallocation::LinearScanAllocator { isoline::compiler::CompileLimits {} };
+    auto const frame = allocator.allocate(function,
+                                          target,
+                                          selected->translated->module->frameCost(0),
+                                          arm64::testing::neverInterrupted,
+                                          *allocationArena);
+    REQUIRE(frame.has_value());
+    CHECK(frame->spillBytes > 0);
+    REQUIRE(isoline::compiler::machine::verifyAllocatedMachineFunction(function, target).has_value());
+    auto loops = 0;
+    for (auto const& instruction: arm64::testing::instructionsOf(function))
+    {
+        if (instruction.name != "ExclusiveReadModifyWrite" && instruction.name != "ExclusiveCompareExchange")
+            continue;
+        ++loops;
+        auto const registerOf = [&](std::size_t index) {
+            return std::get<RegisterOperand>(instruction.operands[index]).name;
+        };
+        auto const inputs =
+            instruction.name == "ExclusiveCompareExchange" ? std::size_t { 4 } : std::size_t { 3 };
+        for (auto const input: std::views::iota(std::size_t { 1 }, inputs))
+            CHECK(registerOf(0) != registerOf(input));
+        for (auto const scratch: { GeneralRegister::X16, GeneralRegister::X17 })
+            CHECK(registerOf(0) != RegisterName::of(arm64::physical(scratch)));
+        auto arena = std::pmr::monotonic_buffer_resource {};
+        auto buffer = isoline::compiler::machine::CodeBuffer { arena };
+        auto assembler = arm64::BufferAssembler { buffer, {}, arena };
+        arm64::expandExclusiveLoop(assembler,
+                                   instruction.name == "ExclusiveCompareExchange"
+                                       ? Pseudo::ExclusiveCompareExchange
+                                       : Pseudo::ExclusiveReadModifyWrite,
+                                   instruction.operands);
+        REQUIRE(buffer.resolve().has_value());
+        CHECK(arm64::verifyExclusivePairs(bytesOf(buffer)).has_value());
+    }
+    CHECK(loops == 2);
+}
+
+TEST_CASE("Verifier.refusesSpillInsideExclusivePair")
+{
+    // The check encode() runs over each function's words: an exclusive pair holds its loop's own
+    // instructions alone, since any other memory access (a spill, a reload) may clear the monitor and make
+    // the loop retry forever.
+    auto const loop = loopOf(Pseudo::ExclusiveReadModifyWrite,
+                             { general(GeneralRegister::X3),
+                               general(GeneralRegister::X0),
+                               general(GeneralRegister::X1),
+                               immediate(std::to_underlying(AtomicOperation::Add)),
+                               immediate(8) });
+    CHECK(arm64::verifyExclusivePairs(loop).has_value());
+    auto const exchange = loopOf(Pseudo::ExclusiveCompareExchange,
+                                 { general(GeneralRegister::X3),
+                                   general(GeneralRegister::X0),
+                                   general(GeneralRegister::X1),
+                                   general(GeneralRegister::X2),
+                                   immediate(1) });
+    CHECK(arm64::verifyExclusivePairs(exchange).has_value());
+    auto const spill = wordOf(Mnemonic::StrX,
+                              { general(GeneralRegister::X5),
+                                MachineOperand { isoline::compiler::machine::MemoryOperand {
+                                    .base = RegisterName::of(arm64::physical(GeneralRegister::StackPointer)),
+                                    .displacement = 8 } } });
+    REQUIRE(spill.size() == 4);
+    SECTION("a spill after the ldaxr")
+    {
+        auto spilled = loop;
+        spilled.insert(spilled.begin() + 4, spill.begin(), spill.end());
+        auto const verified = arm64::verifyExclusivePairs(spilled);
+        REQUIRE_FALSE(verified.has_value());
+        CHECK(verified.error().offset == 4);
+    }
+    SECTION("a spill outside the pair")
+    {
+        auto spilled = spill;
+        spilled.insert(spilled.end(), loop.begin(), loop.end());
+        spilled.insert(spilled.end(), spill.begin(), spill.end());
+        CHECK(arm64::verifyExclusivePairs(spilled).has_value());
+    }
+    SECTION("an ldaxr never closed")
+    {
+        auto const open = std::vector<uint8_t>(loop.begin(), loop.begin() + 4);
+        auto const verified = arm64::verifyExclusivePairs(open);
+        REQUIRE_FALSE(verified.has_value());
+        CHECK(verified.error().offset == 0);
+    }
+    SECTION("an ldaxr inside an open pair")
+    {
+        auto nested = std::vector<uint8_t>(loop.begin(), loop.begin() + 4);
+        nested.insert(nested.end(), loop.begin(), loop.end());
+        auto const verified = arm64::verifyExclusivePairs(nested);
+        REQUIRE_FALSE(verified.has_value());
+        CHECK(verified.error().offset == 4);
+    }
+    SECTION("an stlxr never opened")
+    {
+        auto const stray = std::vector<uint8_t>(loop.begin() + 8, loop.end());
+        CHECK_FALSE(arm64::verifyExclusivePairs(stray).has_value());
+    }
+}

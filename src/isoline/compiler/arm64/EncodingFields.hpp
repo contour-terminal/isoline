@@ -57,10 +57,12 @@ enum class Field : uint8_t
     BitfieldTopBit,      ///< imms, bits 10–15: sbfm's and ubfm's top source bit.
     FloatImmediate,      ///< imm8, bits 13–20: fmov's float immediate (VFPExpandImm).
     IndexScaled,         ///< S, bit 12: a register-offset index scaled by the access size.
+    Status,              ///< Rs, bits 16–20, written: stlxr's status (0 when the store succeeded).
+    Comparand,           ///< Rs, bits 16–20, read and written: casal's expected value, then what memory held.
 };
 
 /// The last Field enumerator.
-inline constexpr auto LastField = Field::IndexScaled;
+inline constexpr auto LastField = Field::Comparand;
 
 /// What values a field's operand may take: its range check in the encoder.
 enum class FieldRange : uint8_t
@@ -149,6 +151,8 @@ inline constexpr auto FieldTable = std::to_array<FieldRow>({
     contiguousField(Field::BitfieldTopBit, 10, 6, FieldRange::OperandBits),
     contiguousField(Field::FloatImmediate, 13, 8, FieldRange::Unsigned),
     contiguousField(Field::IndexScaled, 12, 1, FieldRange::Unsigned),
+    contiguousField(Field::Status, 16, 5, FieldRange::Register),
+    contiguousField(Field::Comparand, 16, 5, FieldRange::Register),
 });
 
 /// The row of @p field.
@@ -358,6 +362,8 @@ enum class AddressForm : uint8_t
     Offset,    ///< [base, offset]: no write-back.
     PreIndex,  ///< [base, offset]!: the base is updated before the access.
     PostIndex, ///< [base], offset: the base is updated after it.
+    Base,      ///< [base]: no offset at all (ldar, stlr, the exclusive pair, the LSE forms): its field is the
+               ///< base's own (Field::FirstSource).
 };
 
 /// Whether llvm-mc is asked to disassemble a row with or without its aliases (scripts/check-encodings.py).
@@ -366,8 +372,8 @@ enum class OracleSpelling : uint8_t
     Canonical, ///< With -M no-aliases: llvm-mc spells the instruction itself.
     /// Without -M no-aliases, for a row whose meaning llvm-mc shows only through an alias: a HINT-space row,
     /// which -M no-aliases spells `hint #n` (echoing the number the encoder wrote, where only `paciasp` names
-    /// what the row means), and a register offset, whose X index -M no-aliases prints as `lsl #size` whether
-    /// the S bit scales it or not.
+    /// what the row means), a register offset, whose X index -M no-aliases prints as `lsl #size` whether
+    /// the S bit scales it or not, and clrex, which it spells with the CRm the encoder fixed (`clrex #15`).
     Aliased,
 };
 
@@ -427,6 +433,8 @@ namespace fields
     ISOLINE_ARM64_FIELD(BitfieldRotation)
     ISOLINE_ARM64_FIELD(BitfieldTopBit)
     ISOLINE_ARM64_FIELD(FloatImmediate)
+    ISOLINE_ARM64_FIELD(Status)
+    ISOLINE_ARM64_FIELD(Comparand)
 #undef ISOLINE_ARM64_FIELD
 
     /// @p use holding @p value, which the row fixes: no operand goes there.
@@ -481,6 +489,10 @@ namespace roles
     inline constexpr auto Offset8 = memory(8, AddressForm::Offset);       ///< A doubleword at [base, offset].
     inline constexpr auto PreIndex8 = memory(8, AddressForm::PreIndex);   ///< Doublewords at [base, offset]!.
     inline constexpr auto PostIndex8 = memory(8, AddressForm::PostIndex); ///< Doublewords at [base], offset.
+    inline constexpr auto Base1 = memory(1, AddressForm::Base);           ///< A byte at [base].
+    inline constexpr auto Base2 = memory(2, AddressForm::Base);           ///< A halfword at [base].
+    inline constexpr auto Base4 = memory(4, AddressForm::Base);           ///< A word at [base].
+    inline constexpr auto Base8 = memory(8, AddressForm::Base);           ///< A doubleword at [base].
 } // namespace roles
 
 /// The operand width a row's sf bit (Field::SixtyFourBit) selects: the Width column.

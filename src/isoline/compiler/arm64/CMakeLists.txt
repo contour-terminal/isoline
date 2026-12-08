@@ -14,6 +14,7 @@ target_sources(isoline_core
         Hardening.cpp
         Immediates.cpp
         Lowering.cpp
+        LoweringAtomics.cpp
         LoweringFrame.cpp
         LoweringMemory.cpp
         Registers.cpp
@@ -23,6 +24,7 @@ target_sources(isoline_core
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
+            AtomicInstructions.hpp
             BranchLayout.hpp
             DivisionOverflow.hpp
             Encoder.hpp

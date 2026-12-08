@@ -143,16 +143,25 @@ struct Arm64FeatureRow
     uint8_t bit;                           ///< Its bit in that word.
     char const* sysctlName;                ///< macOS's sysctl for it, which reads 1 where the CPU has it: a C
                                            ///< string, as sysctlbyname() takes it.
+    /// Windows' IsProcessorFeaturePresent() feature for it (a PF_ARM_… number); none where Windows names
+    /// none.
+    std::optional<uint32_t> processorFeature = std::nullopt;
 };
 
-/// Every arm64 CpuFeature, from Linux's uapi asm/hwcap.h (whose bits FreeBSD's follow) and Apple's
-/// hw.optional.arm sysctls. Windows reports none of them (IsProcessorFeaturePresent has no CSSC flag), so
-/// there the set is empty.
+/// Every arm64 CpuFeature, from Linux's uapi asm/hwcap.h (whose bits FreeBSD's follow), Apple's
+/// hw.optional.arm sysctls and Windows' PF_ARM_… processor features (winnt.h; IsProcessorFeaturePresent has
+/// no CSSC flag).
 inline constexpr auto Arm64FeatureTable = std::to_array<Arm64FeatureRow>({
     { .feature = compiler::machine::CpuFeature::Cssc,
       .word = HardwareCapabilityWord::Hwcap2,
       .bit = 34,
       .sysctlName = "hw.optional.arm.FEAT_CSSC" },
+    // HWCAP_ATOMICS; PF_ARM_V81_ATOMIC_INSTRUCTIONS_AVAILABLE.
+    { .feature = compiler::machine::CpuFeature::Lse,
+      .word = HardwareCapabilityWord::Hwcap,
+      .bit = 8,
+      .sysctlName = "hw.optional.arm.FEAT_LSE",
+      .processorFeature = 34 },
 });
 
 static_assert(
@@ -186,19 +195,26 @@ template <typename Reports>
 }
 
 /// The features an operating system reports by Arm64FeatureTable: a row's bit of its hardware-capability
-/// word where the system has the words (Linux, FreeBSD), otherwise its sysctl (macOS), otherwise none
-/// (Windows).
+/// word where the system has the words (Linux, FreeBSD), otherwise its sysctl (macOS), otherwise its
+/// processor feature (Windows), otherwise none.
 /// @param readWord A word's value, or nullopt: a callable of a HardwareCapabilityWord.
 /// @param readFlag A sysctl's flag, or nullopt: a callable of its name.
+/// @param readProcessorFeature A processor feature's presence, or nullopt: a callable of its number.
 /// @return The features.
-template <typename ReadWord, typename ReadFlag>
-[[nodiscard]] compiler::machine::CpuFeatures operatingSystemFeaturesOf(ReadWord const& readWord,
-                                                                       ReadFlag const& readFlag) noexcept
+template <typename ReadWord, typename ReadFlag, typename ReadProcessorFeature>
+[[nodiscard]] compiler::machine::CpuFeatures operatingSystemFeaturesOf(
+    ReadWord const& readWord,
+    ReadFlag const& readFlag,
+    ReadProcessorFeature const& readProcessorFeature) noexcept
 {
-    return arm64FeaturesOf([&readWord, &readFlag](Arm64FeatureRow const& row) noexcept {
+    return arm64FeaturesOf([&](Arm64FeatureRow const& row) noexcept {
         if (auto const word = readWord(row.word))
             return ((*word >> row.bit) & 1U) != 0;
-        return readFlag(row.sysctlName).value_or(false);
+        if (auto const flag = readFlag(row.sysctlName))
+            return *flag;
+        if (row.processorFeature)
+            return readProcessorFeature(*row.processorFeature).value_or(false);
+        return false;
     });
 }
 
@@ -214,5 +230,11 @@ template <typename ReadWord, typename ReadFlag>
 /// @return Whether it reads 1; nullopt on a build without sysctls for it, or for a name the kernel does not
 /// know.
 [[nodiscard]] std::optional<bool> readSysctlFlag(char const* name) noexcept;
+
+/// Whether the running system reports processor feature @p feature: IsProcessorFeaturePresent() on arm64
+/// Windows (CpuFeatureProbeArm64Windows.cpp; ProcessorFeaturesNone.cpp elsewhere).
+/// @param feature A PF_ARM_… number, such as 34 (PF_ARM_V81_ATOMIC_INSTRUCTIONS_AVAILABLE).
+/// @return Whether it is present; nullopt on a build without processor features.
+[[nodiscard]] std::optional<bool> readProcessorFeature(uint32_t feature) noexcept;
 
 } // namespace isoline::execution
