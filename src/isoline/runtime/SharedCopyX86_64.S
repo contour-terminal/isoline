@@ -135,12 +135,13 @@ ISOLINE_SYMBOL(isolineSharedCopyKernel):
     jmp     99f
 
     // Backward: rdx counts the bytes not yet copied, all below it.
+    // Each loop is entered past its test, which it repeats at its foot, so that a step costs one branch.
 40:
     test    %ecx, %ecx
     jz      50f
-41:
     cmp     $128, %rdx
     jb      49f
+41:
     vmovdqu -128(%rsi,%rdx), %ymm0
     vmovdqu -96(%rsi,%rdx), %ymm1
     vmovdqu -64(%rsi,%rdx), %ymm2
@@ -150,12 +151,14 @@ ISOLINE_SYMBOL(isolineSharedCopyKernel):
     vmovdqu %ymm2, -64(%rdi,%rdx)
     vmovdqu %ymm3, -32(%rdi,%rdx)
     sub     $128, %rdx
-    jmp     41b
+    cmp     $128, %rdx
+    jae     41b
 49:
     vzeroupper
 50:
     cmp     $64, %rdx
     jbe     70f
+51:
     movdqu  -64(%rsi,%rdx), %xmm0
     movdqu  -48(%rsi,%rdx), %xmm1
     movdqu  -32(%rsi,%rdx), %xmm2
@@ -165,7 +168,8 @@ ISOLINE_SYMBOL(isolineSharedCopyKernel):
     movdqu  %xmm2, -32(%rdi,%rdx)
     movdqu  %xmm3, -16(%rdi,%rdx)
     sub     $64, %rdx
-    jmp     50b
+    cmp     $64, %rdx
+    ja      51b
 
     // At most 64 bytes, every one loaded before any is stored.
 70:

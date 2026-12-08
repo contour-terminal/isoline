@@ -5,6 +5,8 @@
 // rewriting a plain module's IR into the atomic operations before selection (IrRewrite): on x86-64 an atomic
 // of an unshared memory runs as it does on a shared one, one agent observing it.
 
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -100,7 +102,7 @@ constexpr auto AtomicMnemonics = std::to_array<Mnemonic>({
     Mnemonic::LockAnd64MR, Mnemonic::LockAnd32MR, Mnemonic::LockAnd16MR, Mnemonic::LockAnd8MR,
     Mnemonic::LockOr64MR,  Mnemonic::LockOr32MR,  Mnemonic::LockOr16MR,  Mnemonic::LockOr8MR,
     Mnemonic::LockXor64MR, Mnemonic::LockXor32MR, Mnemonic::LockXor16MR, Mnemonic::LockXor8MR,
-    Mnemonic::Mfence,      Mnemonic::RepMovsb,    Mnemonic::Std,         Mnemonic::Cld,
+    Mnemonic::Mfence,      Mnemonic::RepMovsb,
 });
 
 /// Every selection row the atomics added.
@@ -370,11 +372,79 @@ TEST_CASE("X86Atomics.atomicPollChargesNoStep")
     }
 }
 
+TEST_CASE("X86Atomics.backwardSharedCopyPassesTheHostsArguments")
+{
+    // rep movsb's (rdi, rsi, rcx) moved into the host's (destination, source, count) before the backward
+    // kernel's call: System V's are rdi and rsi already, Win64's rcx is the count's own register, moved
+    // first.
+    using isoline::compiler::x86_64::Gpr;
+    using Move = std::pair<Gpr, Gpr>; // (to, from)
+    struct Row
+    {
+        isoline::compiler::machine::OperatingSystemAbi abi;
+        std::vector<Move> moves;
+    };
+    auto const rows = std::to_array<Row>({
+        { .abi = isoline::compiler::machine::OperatingSystemAbi::SystemV,
+          .moves = { { Gpr::Rdx, Gpr::Rcx } } },
+        { .abi = isoline::compiler::machine::OperatingSystemAbi::Windows,
+          .moves = { { Gpr::R8, Gpr::Rcx }, { Gpr::Rcx, Gpr::Rdi }, { Gpr::Rdx, Gpr::Rsi } } },
+    });
+    auto const i32 = ValueType { isoline::binary::I32 };
+    auto const memoryCopy = Bytes { 0xFC, 0x0A, 0x00, 0x00 };
+    auto const kernelAt = static_cast<int64_t>(
+        isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::SharedCopyBytes).offset);
+    for (auto const& row: rows)
+    {
+        CAPTURE(std::to_underlying(row.abi));
+        auto options = threads();
+        options.abi = row.abi;
+        auto const selected =
+            selectOf(sharedModule(FuncType { .params = { i32, i32, i32 }, .results = {} },
+                                  code({ localGet(0), localGet(1), localGet(2), memoryCopy })),
+                     options);
+        auto const encoding = isoline::compiler::x86_64::testing::encodingOf(*selected);
+        auto const decodedAt = [&](std::size_t index) {
+            auto decoded = isoline::compiler::x86_64::decodeInstruction(
+                std::span { encoding.bytes }.subspan(encoding.trace[index].offset));
+            REQUIRE(decoded.has_value());
+            return *decoded;
+        };
+        auto const call = std::ranges::find_if(
+            std::views::iota(std::size_t { 0 }, encoding.trace.size()), [&](std::size_t index) {
+                if (encoding.trace[index].mnemonic != Mnemonic::Call64M)
+                    return false;
+                auto const decoded = decodedAt(index);
+                auto const* target = std::get_if<isoline::compiler::machine::MemoryOperand>(
+                    &decoded.explicitOperands().front());
+                return target != nullptr && target->displacement == kernelAt;
+            });
+        REQUIRE(call != std::views::iota(std::size_t { 0 }, encoding.trace.size()).end());
+        REQUIRE(*call > row.moves.size());
+        auto const first = *call - row.moves.size();
+        CHECK(encoding.trace[first - 1].mnemonic != Mnemonic::Mov64RR);
+        for (auto const& [index, move]: core::views::enumerate(row.moves))
+        {
+            CAPTURE(index);
+            REQUIRE(encoding.trace[first + index].mnemonic == Mnemonic::Mov64RR);
+            auto const decoded = decodedAt(first + index);
+            auto const operands = decoded.explicitOperands();
+            auto const registerOf = [&](std::size_t slot) {
+                return std::get<isoline::compiler::machine::RegisterOperand>(operands[slot])
+                    .name.physicalRegister();
+            };
+            CHECK(registerOf(0) == isoline::compiler::x86_64::physical(move.first));
+            CHECK(registerOf(1) == isoline::compiler::x86_64::physical(move.second));
+        }
+    }
+}
+
 TEST_CASE("X86Atomics.sharedCopyIsRepMovsb")
 {
     // A shared memory.copy copies by rep movsb inline (D5): memmove's bytes could race another thread's
     // access, the machine's own cannot tear below a byte. Where the destination starts within the source it
-    // copies backwards under std, and cld restores the direction flag the ABI wants 0.
+    // calls the vector kernel (sharedCopyBytes), which copies from the end down: a backward rep movsb under
+    // std has no fast-string microcode and moves about a byte a cycle.
     auto const i32 = ValueType { isoline::binary::I32 };
     auto const memoryCopy = Bytes { 0xFC, 0x0A, 0x00, 0x00 };
     auto const selected = selectOf(sharedModule(FuncType { .params = { i32, i32, i32 }, .results = {} },
@@ -384,10 +454,7 @@ TEST_CASE("X86Atomics.sharedCopyIsRepMovsb")
     auto const encoding = isoline::compiler::x86_64::testing::encodingOf(*selected);
     auto const names = namesOf(std::span<isoline::compiler::x86_64::TraceEntry const> { encoding.trace });
     INFO(joined(names));
-    auto const backwards = std::to_array<std::string_view>({ "Std", "RepMovsb", "Cld" });
-    CHECK(isoline::compiler::x86_64::testing::findRun(names, backwards).has_value());
-    CHECK(std::ranges::count(names, std::string_view { "RepMovsb" }) == 2);
-    CHECK(std::ranges::count(names, std::string_view { "Std" }) == 1);
+    CHECK(std::ranges::count(names, std::string_view { "RepMovsb" }) == 1);
     // A copy onto itself skips both directions.
     auto const ontoItself = std::to_array<std::string_view>({ "Sub64RR", "Jcc.e", "Cmp64RR", "Jcc.ae" });
     CHECK(isoline::compiler::x86_64::testing::findRun(names, ontoItself).has_value());
@@ -413,12 +480,16 @@ TEST_CASE("X86Atomics.sharedCopyIsRepMovsb")
                                 helperAt(isoline::compiler::ExecutionStateField::SharedCopyStored)));
     CHECK_FALSE(
         std::ranges::contains(calledHelpers, helperAt(isoline::compiler::ExecutionStateField::CopyStored)));
+    // Its backward copy calls the shared kernel, never memmove.
+    CHECK(std::ranges::contains(calledHelpers,
+                                helperAt(isoline::compiler::ExecutionStateField::SharedCopyBytes)));
+    CHECK_FALSE(
+        std::ranges::contains(calledHelpers, helperAt(isoline::compiler::ExecutionStateField::CopyBytes)));
 
     if (!hostRunsCompiledCode())
         SKIP("the code is x86-64's");
     // Executed: an unshared memory's copies rewritten into the shared stub's, a backward one and then a
-    // forward one in one call. Had the backward copy left the direction flag set, the forward one would run
-    // down from its start and leave other bytes.
+    // forward one in one call.
     auto const i64 = ValueType { isoline::binary::I64 };
     auto builder = ModuleBuilder {};
     builder.type(FuncType { .params = { i32, i64 }, .results = {} })

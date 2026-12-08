@@ -89,11 +89,12 @@ forward_rep:
 
     ; Backward: rdx counts the bytes not yet copied, all below it.
 backward:
+    ; Each loop is entered past its test, which it repeats at its foot, so that a step costs one branch.
     test    ecx, ecx
     jz      backward64
-backward128:
     cmp     rdx, 128
     jb      backward128_done
+backward128:
     vmovdqu ymm0, ymmword ptr [rsi + rdx - 128]
     vmovdqu ymm1, ymmword ptr [rsi + rdx - 96]
     vmovdqu ymm2, ymmword ptr [rsi + rdx - 64]
@@ -103,12 +104,14 @@ backward128:
     vmovdqu ymmword ptr [rdi + rdx - 64], ymm2
     vmovdqu ymmword ptr [rdi + rdx - 32], ymm3
     sub     rdx, 128
-    jmp     backward128
+    cmp     rdx, 128
+    jae     backward128
 backward128_done:
     vzeroupper
 backward64:
     cmp     rdx, 64
     jbe     short_copy
+backward64_step:
     movdqu  xmm0, xmmword ptr [rsi + rdx - 64]
     movdqu  xmm1, xmmword ptr [rsi + rdx - 48]
     movdqu  xmm2, xmmword ptr [rsi + rdx - 32]
@@ -118,7 +121,8 @@ backward64:
     movdqu  xmmword ptr [rdi + rdx - 32], xmm2
     movdqu  xmmword ptr [rdi + rdx - 16], xmm3
     sub     rdx, 64
-    jmp     backward64
+    cmp     rdx, 64
+    ja      backward64_step
 
     ; At most 64 bytes, every one loaded before any is stored.
 short_copy:
