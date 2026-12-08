@@ -4,6 +4,8 @@
 // that nothing lands inside its exclusive pair. The loops run where the host runs arm64 code (natively, or
 // under qemu-user: scripts/arm64-cross.sh --cpu cortex-a53 for a CPU without FEAT_LSE).
 
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -35,6 +37,7 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
+#include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/arm64/AtomicInstructions.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
@@ -599,6 +602,73 @@ TEST_CASE("Arm64Atomics.loopsEndInTheirOwnBranch")
         }
         CHECK(backwardBs == row.backwardJumps);
         CHECK(conditionalThenB == 0);
+    }
+}
+
+TEST_CASE("Arm64Atomics.backEdgePollsLoadTheFlagOnce")
+{
+    // A loop's back-edge poll tests the interrupt flag at an address a register holds
+    // (Operation::InterruptFlagAddress): ldrb w16, [xN], N not x16. A loop that calls nothing leaves the
+    // address with its constants (HoistLoopConstants), so no ldr from the execution state's flag field stays
+    // between its header and its back edge; a loop around a call hoists nothing, and loads it where it polls.
+    struct Row
+    {
+        std::string_view name;
+        std::size_t addressLoads; ///< ldr xN, [x28, #InterruptFlag] within the loop.
+    };
+    auto const config = isoline::execution::testing::configFor(Architecture::Arm64,
+                                                               isoline::runtime::ExecutionMode::Production,
+                                                               CpuFeatures {}.with(CpuFeature::Lse));
+    auto const cases = isoline::execution::testing::loops::loopCases();
+    constexpr auto FlagWord =
+        isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::InterruptFlag).offset / 8;
+    for (auto const& row: std::to_array<Row>(
+             { { "counting down", 0 }, { "a window of atomic words", 0 }, { "a loop around a call", 1 } }))
+    {
+        CAPTURE(row.name);
+        auto const found =
+            std::ranges::find(cases, row.name, &isoline::execution::testing::loops::LoopCase::name);
+        REQUIRE(found != cases.end());
+        auto const compiled = isoline::execution::testing::compileModule(
+            *isoline::execution::testing::moduleOf(found->module), config);
+        REQUIRE(compiled.has_value());
+        auto const& compiledCode = (*compiled)->compiled();
+        auto const bytes =
+            std::as_bytes(std::span { compiledCode.code }).subspan(compiledCode.functionOffsets.front());
+        auto words = std::vector<uint32_t> {};
+        for (auto const index: std::views::iota(std::size_t { 0 }, bytes.size() / 4))
+        {
+            auto word = uint32_t { 0 };
+            for (auto const byte: std::views::iota(std::size_t { 0 }, std::size_t { 4 }))
+                word |= std::to_integer<uint32_t>(bytes[(4 * index) + byte]) << (8 * byte);
+            if (word == 0xD65F'03C0U || word == 0xD65F'0BFFU) // ret, retaa
+                break;
+            words.push_back(word);
+        }
+        // The loop: from the target of the one backward cbz, cbnz or b.cond to it.
+        auto loop = std::optional<std::pair<std::size_t, std::size_t>> {};
+        for (auto const [at, word]: core::views::enumerate(words))
+        {
+            auto const compareBranch = (word & 0x7E00'0000U) == 0x3400'0000U;
+            auto const conditional = (word & 0xFF00'0010U) == 0x5400'0000U;
+            auto const displacement = std::bit_cast<int32_t>((word >> 5) << 13) >> 13; // imm19, signed
+            if ((compareBranch || conditional) && displacement < 0)
+                loop = std::pair { static_cast<std::size_t>(static_cast<int64_t>(at) + displacement),
+                                   static_cast<std::size_t>(at) };
+        }
+        REQUIRE(loop.has_value());
+        auto const body = std::span { words }.subspan(loop->first, loop->second - loop->first + 1);
+        auto const isAddressLoad = [&](uint32_t word) { // ldr xN, [x28, #InterruptFlag]
+            return (word & 0xFFC0'03E0U) == (0xF940'0000U | (28U << 5))
+                   && ((word >> 10) & 0xFFFU) == FlagWord;
+        };
+        auto const isFlagLoad = [](uint32_t word) { // ldrb w16, [xN], N not x16
+            return (word & 0xFFFF'FC1FU) == 0x3940'0010U && ((word >> 5) & 0x1FU) != 16;
+        };
+        auto const addressLoads = static_cast<std::size_t>(std::ranges::count_if(body, isAddressLoad));
+        auto const flagLoads = static_cast<std::size_t>(std::ranges::count_if(body, isFlagLoad));
+        CHECK(addressLoads == row.addressLoads);
+        CHECK(flagLoads == 1U);
     }
 }
 

@@ -394,6 +394,7 @@ namespace
         void emitEffect(Operation operation,
                         std::span<ValueId const> operands,
                         std::span<uint64_t const> immediates = {});
+        [[nodiscard]] ValueId emitPoll(runtime::PollSite site, ValueId countdown);
         [[nodiscard]] ValueId constant(Type type, uint64_t bits);
         [[nodiscard]] ValueId zeroOf(Type type, binary::HeapType const& heap);
         void loadContext();
@@ -1154,10 +1155,7 @@ namespace
         // check reads the bound after its poll (D4).
         if (!emitsPoll(runtime::PollSite::Atomic, _input.observerPolls))
             return;
-        _context[0] = emitValue(Operation::Poll,
-                                Type::I64,
-                                std::array { _context[0] },
-                                std::array { immediateOf(runtime::PollSite::Atomic) });
+        _context[0] = emitPoll(runtime::PollSite::Atomic, _context[0]);
         if (reloadsSharedBounds(runtime::PollSite::Atomic, _input.observerPolls))
             reloadSharedBounds();
     }
@@ -1886,10 +1884,7 @@ namespace
                 if (auto charged = charge(uint64_t { frame.paramCount } + setOf(frame).size()); !charged)
                     return charged;
                 // The edge's poll changes the context values on the edge only (fillEdge restores them).
-                _context[0] = emitValue(Operation::Poll,
-                                        Type::I64,
-                                        std::array { _context[0] },
-                                        std::array { immediateOf(runtime::PollSite::LoopBackEdge) });
+                _context[0] = emitPoll(runtime::PollSite::LoopBackEdge, _context[0]);
                 if (reloadsSharedBounds(runtime::PollSite::LoopBackEdge, _input.observerPolls))
                     reloadSharedBounds();
                 _builder.jump(BlockId { frame.label }, loopArguments(frame));
@@ -2089,6 +2084,15 @@ namespace
                                  std::span<uint64_t const> immediates)
     {
         std::ignore = _builder.emit(operation, {}, operands, immediates);
+    }
+
+    /// A poll at @p site on @p countdown: the interrupt flag's address, then the poll on both.
+    /// @return The countdown after the poll.
+    ValueId Translation::emitPoll(runtime::PollSite site, ValueId countdown)
+    {
+        auto const flag = emitValue(Operation::InterruptFlagAddress, Type::Pointer, {});
+        return emitValue(
+            Operation::Poll, Type::I64, std::array { countdown, flag }, std::array { immediateOf(site) });
     }
 
     ValueId Translation::constant(Type type, uint64_t bits)

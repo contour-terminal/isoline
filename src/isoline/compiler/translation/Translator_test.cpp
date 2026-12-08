@@ -196,8 +196,9 @@ TEST_CASE("Translator.loopHeaderHasParametersOnlyForAssignedLocals")
                  + "]\n"
                    "  return\n"
                    "b3():\n"
-                   "  v6 = poll v4 [site=1]\n"
-                   "  jump b1(v5, v6)\n");
+                   "  v6 = interrupt_flag_address\n"
+                   "  v7 = poll v4, v6 [site=1]\n"
+                   "  jump b1(v5, v7)\n");
 }
 
 TEST_CASE("Translator.trivialMergeHasNoParameter")
@@ -297,8 +298,9 @@ TEST_CASE("Translator.stepCountdownIsALoopParameter")
                         "  v2 = load_context [field=step_countdown, type=i64]\n"
                         "  jump b2()\n"
                         "b2():\n"
-                        "  v3 = poll v2 [site=1]\n"
-                        "  jump b1(v3)\n"));
+                        "  v3 = interrupt_flag_address\n"
+                        "  v4 = poll v2, v3 [site=1]\n"
+                        "  jump b1(v4)\n"));
 }
 
 TEST_CASE("Translator.anEdgeStoresTheCountdownForItselfAlone")

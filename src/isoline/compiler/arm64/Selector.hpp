@@ -115,16 +115,18 @@ enum class EmitterKind : uint8_t
     /// A 32-bit unsigned division by a nonzero constant as its plan multiplies
     /// (machine/ConstantDivision.hpp): divideUnsignedByConstant(), the parameter a DivisionResult.
     DivideByConstant,
-    TruncateChecked,  ///< NaN and the root's bounds trapped, then the truncating conversion (form).
-    CopySign,         ///< The magnitude's and the sign's bits through General registers: copySign().
-    CanonicalizeNan,  ///< A NaN replaced by the canonical NaN of its width: canonicalizeNan().
-    Select,           ///< A comparison of the condition with #0, then a conditional select by type.
-    CompareSelect,    ///< The folded comparison's flags, then a conditional select by type.
-    LoadContext,      ///< A context value: the step countdown, memory 0's base or bound.
-    StoreContext,     ///< The step countdown stored.
-    TrapCountdown,    ///< The step countdown stored for the block's trap sites after it: on arm64, before
-                      ///< them, as StoreContext does, rather than on each one's trap path as x86-64 does.
-    Poll,             ///< Pseudo::Poll on the countdown's copy, which it defines.
+    TruncateChecked, ///< NaN and the root's bounds trapped, then the truncating conversion (form).
+    CopySign,        ///< The magnitude's and the sign's bits through General registers: copySign().
+    CanonicalizeNan, ///< A NaN replaced by the canonical NaN of its width: canonicalizeNan().
+    Select,          ///< A comparison of the condition with #0, then a conditional select by type.
+    CompareSelect,   ///< The folded comparison's flags, then a conditional select by type.
+    LoadContext,     ///< A context value: the step countdown, memory 0's base or bound.
+    StoreContext,    ///< The step countdown stored.
+    TrapCountdown,   ///< The step countdown stored for the block's trap sites after it: on arm64, before
+                     ///< them, as StoreContext does, rather than on each one's trap path as x86-64 does.
+    /// The interrupt flag's address, loaded from the execution state.
+    InterruptFlagAddress,
+    Poll,             ///< Pseudo::Poll on the countdown's copy, which it defines, and the flag's address.
     PollStored,       ///< Pseudo::PollStored.
     EntryPoll,        ///< The FunctionEntry poll, run by the prologue: Pseudo::Entry's.
     EnterFrame,       ///< The call depth, then the stack values, each trapping CallStackExhausted.
