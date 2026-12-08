@@ -89,7 +89,7 @@ jobs:
   # One row per Linux architecture and shard: x86-64, and arm64 natively on GitHub's Cobalt 100 runners (PAC;
   # weak memory ordering and instruction-cache rules that qemu cannot show). The rows are scripts/ci-plan.py's
   # (MATRICES["asan"]): the full lane's as above, the quick lane's four x86-64 shards of the quick share
-  # (scripts/ctest-shards.py --lane quick), about 34 minutes of tests in all.
+  # (scripts/ctest-shards.py --lane quick), about 46 minutes of tests in all.
   linux-clang-asan:
     name: Linux Clang (ASan + UBSan, shard ${{ matrix.shard }}/${{ matrix.shards }})${{ matrix.suffix }}
     runs-on: ${{ matrix.runner }}

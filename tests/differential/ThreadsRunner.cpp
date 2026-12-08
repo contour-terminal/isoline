@@ -19,14 +19,22 @@
 #include <vector>
 
 #include "DifferentialRunner.hpp"
+#include "ThreadsSettle.hpp"
+#include <CompiledFeatureSets.hpp>
 #include <InterleavingScheduler.hpp>
 #include <isoline/Features.hpp>
 #include <isoline/api/CallError.hpp>
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/IdentityOf.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/SharedMemory.hpp>
 #include <isoline/api/Store.hpp>
+#include <isoline/compiler/ObserverPolls.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -35,6 +43,29 @@ namespace isoline::differential
 
 namespace
 {
+
+    /// The engine configuration @p participant runs a program under @p config with: the threads proposal
+    /// on wasm3 (the part the compiler compiles, for the compiled engine), and for compiled code its CPU
+    /// features, the observer's poll sites under the interleaving scheduler, which observes every atomic
+    /// (D10), and in Deterministic mode the native stack the store's default limits need.
+    [[nodiscard]] api::EngineConfig engineConfigOf(ThreadsParticipant const& participant,
+                                                   ThreadsRunConfig const& config)
+    {
+        auto engineConfig = api::EngineConfig { .features = FeatureSet::wasm3().with(Feature::Threads),
+                                                .engine = participant.engine,
+                                                .dispatch = participant.dispatch,
+                                                .mode = config.mode };
+        if (participant.engine != runtime::ExecutionEngine::Compiled)
+            return engineConfig;
+        engineConfig.features = api::compiledPart(engineConfig.features);
+        engineConfig.cpuFeatures = participant.cpuFeatures;
+        if (config.execution == ThreadsExecution::Interleaved)
+            engineConfig.observerPolls = compiler::ObserverPolls::Emitted;
+        if (auto const rule = execution::hostFrameRule();
+            rule && config.mode == runtime::ExecutionMode::Deterministic)
+            engineConfig.nativeStackBytes = execution::requiredNativeStack(*rule, runtime::StoreLimits {});
+        return engineConfig;
+    }
 
     /// Calls agent @p agent's export in @p instance and records how it ended in @p store.
     /// Asserts nothing: it runs on an agent's thread.
@@ -68,32 +99,50 @@ namespace
     {
         std::deque<api::Store> stores;
         std::vector<api::Instance> instances;
+        /// The stack of the thread each agent's call runs on: the build's host-stack row, and for compiled
+        /// code the native stack its executor is granted besides, which the thread must hold (in
+        /// Deterministic mode what the default limits' deepest call needs).
+        std::size_t stackBytes = runtime::testing::SmallStackBytes;
+
+        /// Calls agent @p agent on a thread of stackBytes (callAgent()), which the caller waits for: neither
+        /// a scheduler's thread nor a std::thread has a stack of a size the caller chooses.
+        /// @return What the agent did; nothing where no thread of stackBytes could start, which is the
+        /// harness's failure (settleThreadsRun()), never the engine's.
+        [[nodiscard]] std::optional<AgentObservation> call(std::size_t agent) const
+        {
+            auto observation = AgentObservation {};
+            auto const ran = runtime::testing::runOnSmallStack(stackBytes, [&] {
+                observation = callAgent(stores[agent], instances[agent], static_cast<uint32_t>(agent));
+            });
+            if (!ran)
+                return std::nullopt;
+            return observation;
+        }
     };
 
     /// Runs every agent of @p agents under the interleaving scheduler of @p seed.
     [[nodiscard]] std::pair<std::vector<AgentObservation>, RunFailure> runInterleaved(
         testing::InterleavingScheduler& scheduler, Agents& agents, std::chrono::milliseconds deadline)
     {
-        auto observations = std::vector<AgentObservation>(agents.instances.size());
+        auto calls = std::vector<std::optional<AgentObservation>>(agents.instances.size());
         auto programs = std::vector<testing::AgentProgram> {};
         for (auto const agent: std::views::iota(std::size_t { 0 }, agents.instances.size()))
             programs.push_back(testing::AgentProgram { [&, agent](testing::InterleavingScheduler& running) {
                 running.enlist(agents.stores[agent].interrupter());
-                observations[agent] =
-                    callAgent(agents.stores[agent], agents.instances[agent], static_cast<uint32_t>(agent));
+                calls[agent] = agents.call(agent);
                 return testing::AgentObservation {};
             } });
         auto const run = scheduler.run(programs, deadline);
         if (run)
-            return { std::move(observations), RunFailure::None };
+            return settleThreadsRun(calls, RunFailure::None);
         switch (run.error())
         {
-            case testing::SchedulerError::Deadlock: return { std::move(observations), RunFailure::Deadlock };
+            case testing::SchedulerError::Deadlock: return settleThreadsRun(calls, RunFailure::Deadlock);
             case testing::SchedulerError::DeadlineExceeded:
-                return { std::move(observations), RunFailure::Deadline };
+                return settleThreadsRun(calls, RunFailure::Deadline);
             case testing::SchedulerError::AgentThrew: break;
         }
-        return { std::move(observations), RunFailure::Harness };
+        return settleThreadsRun(calls, RunFailure::Harness);
     }
 
     /// Runs every agent of @p agents on a thread of its own, all at once; past @p deadline every store is
@@ -102,7 +151,7 @@ namespace
         Agents& agents, std::chrono::milliseconds deadline)
     {
         auto const count = agents.instances.size();
-        auto observations = std::vector<AgentObservation>(count);
+        auto calls = std::vector<std::optional<AgentObservation>>(count);
         auto mutex = std::mutex {};
         auto changed = std::condition_variable {};
         auto finished = std::size_t { 0 };
@@ -110,8 +159,7 @@ namespace
         threads.reserve(count);
         for (auto const agent: std::views::iota(std::size_t { 0 }, count))
             threads.emplace_back([&, agent] {
-                observations[agent] =
-                    callAgent(agents.stores[agent], agents.instances[agent], static_cast<uint32_t>(agent));
+                calls[agent] = agents.call(agent);
                 auto const lock = std::scoped_lock { mutex };
                 ++finished;
                 changed.notify_all();
@@ -128,7 +176,7 @@ namespace
         }
         for (auto& thread: threads)
             thread.join();
-        return { std::move(observations), failure };
+        return settleThreadsRun(calls, failure);
     }
 
 } // namespace
@@ -144,6 +192,13 @@ std::vector<ThreadsParticipant> threadsParticipants()
         participants.push_back({ .name = interpreterParticipant(dispatch).name,
                                  .engine = runtime::ExecutionEngine::Interpreter,
                                  .dispatch = dispatch });
+    if (!hasCompiledEngine())
+        return participants;
+    for (auto const& set: testing::compiledFeatureSetsOf(execution::HostCpuFeatureProbe {}.features()))
+        participants.push_back({ .name = set.name,
+                                 .engine = runtime::ExecutionEngine::Compiled,
+                                 .dispatch = api::bestDispatch(),
+                                 .cpuFeatures = set.features });
     return participants;
 }
 
@@ -153,11 +208,7 @@ ThreadsObservation observeThreads(ThreadsParticipant const& participant,
 {
     auto observation = ThreadsObservation {};
     observation.failure = RunFailure::Harness;
-    auto const engine =
-        api::Engine { api::EngineConfig { .features = FeatureSet::wasm3().with(Feature::Threads),
-                                          .engine = participant.engine,
-                                          .dispatch = participant.dispatch,
-                                          .mode = config.mode } };
+    auto const engine = api::Engine { engineConfigOf(participant, config) };
     auto rewritten = std::vector<std::byte> {};
     auto bytes = program.bytes;
     if (participant.rewrite != nullptr)
@@ -190,6 +241,8 @@ ThreadsObservation observeThreads(ThreadsParticipant const& participant,
     }
     auto allocator = api::HeapMemoryAllocator {};
     auto agents = Agents {};
+    if (participant.engine == runtime::ExecutionEngine::Compiled)
+        agents.stackBytes += static_cast<std::size_t>(engine.config().nativeStackBytes);
     for ([[maybe_unused]] auto const agent: std::views::iota(0U, program.agents))
     {
         auto& store = agents.stores.emplace_back(engine, allocator, options);

@@ -11,6 +11,7 @@
 
 #include "ThreadsObservation.hpp"
 #include <isoline/api/Types.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 
@@ -25,13 +26,18 @@ struct ThreadsParticipant
     std::string_view name;           ///< Its name in a Divergence: "reference", "interpreter.switch".
     runtime::ExecutionEngine engine; ///< The engine.
     api::Dispatch dispatch;          ///< The interpreter's dispatch; the reference ignores it.
+    /// The CPU features the compiled engine's code may use: the host's, or the host's without one whose
+    /// lowering has a fallback (arm64's LL/SC loops for LSE). The interpreters ignore them.
+    compiler::machine::CpuFeatures cpuFeatures {};
     /// The module's text as this participant runs it: null for every real engine, which runs the program's
     /// bytes; a test engine's injected divergence otherwise (Differential.injectedDivergenceIsFound).
     std::string (*rewrite)(std::string_view text) = nullptr;
 };
 
-/// The engines of the build that run threads: the reference, then the interpreter under each of its
-/// dispatches. The compiled engine defers the proposal to P21b.
+/// The engines of the build that run threads: the reference, the interpreter under each of its dispatches,
+/// and, where the host runs compiled code, the compiled engine under each of the host's CPU feature sets
+/// (testing::CompiledFeatureRows): "compiled" with every feature the host has, and, on an arm64 host with
+/// LSE, "compiled.llsc" without it, whose atomics are the LL/SC loops.
 /// @return They, the reference first.
 [[nodiscard]] std::vector<ThreadsParticipant> threadsParticipants();
 
