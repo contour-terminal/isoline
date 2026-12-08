@@ -28,6 +28,7 @@
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/PollGate.hpp>
 #include <isoline/runtime/RawValue.hpp>
+#include <isoline/runtime/SharedBulk.hpp>
 #include <isoline/runtime/Store.hpp>
 
 namespace isoline::execution
@@ -175,15 +176,6 @@ compiler::StubResult memoryCopy(compiler::ExecutionState* state,
 /// @param count How many.
 /// @return @p to.
 void* copyBytes(void* to, void const* from, std::size_t count) noexcept;
-
-/// ExecutionState::sharedCopyBytes: runtime::sharedCopy(), the per-target kernel at the host's tier, which a
-/// shared memory.copy's fast path in generated code calls once its checks passed inline, where the copy must
-/// run from the end down (its destination overlaps its source's end).
-/// @param to Where the bytes go.
-/// @param from Where they come from; the ranges may overlap.
-/// @param count How many.
-/// @return @p to.
-void* sharedCopyBytes(void* to, void const* from, std::size_t count) noexcept;
 
 /// ExecutionState::copyStored: memoryCopy() on the five operands ExecutionState::stubOperands holds, which
 /// generated code stores where its inline checks send the copy out of line.
@@ -388,7 +380,8 @@ enum class RuntimeHelper : uint8_t
     CopyBytes,        ///< ExecutionState::copyBytes: copyBytes().
     CopyStored,       ///< ExecutionState::copyStored: memoryCopyStored().
     SharedCopyStored, ///< ExecutionState::sharedCopyStored: sharedMemoryCopyStored().
-    SharedCopyBytes,  ///< ExecutionState::sharedCopyBytes: sharedCopyBytes().
+    SharedCopyBytes,  ///< ExecutionState::sharedCopyBytes: runtime::sharedCopy(), which runs the kernel entry
+                      ///< the state holds (runtime::hostSharedCopyEntry()).
 };
 
 /// The last RuntimeHelper enumerator, for checking RuntimeHelperTable's size.
@@ -418,7 +411,7 @@ inline constexpr auto RuntimeHelperTable = std::to_array<RuntimeHelperRow>({
       HelperEntry { std::in_place_index<2>, &sharedMemoryCopyStored } },
     { RuntimeHelper::SharedCopyBytes,
       "sharedCopyBytes",
-      HelperEntry { std::in_place_index<3>, &sharedCopyBytes } },
+      HelperEntry { std::in_place_index<3>, &runtime::sharedCopy } },
 });
 
 static_assert(
@@ -442,7 +435,7 @@ template <RuntimeHelper Helper>
 static_assert(helperEntry<RuntimeHelper::CopyBytes>() == &copyBytes
                   && helperEntry<RuntimeHelper::CopyStored>() == &memoryCopyStored
                   && helperEntry<RuntimeHelper::SharedCopyStored>() == &sharedMemoryCopyStored
-                  && helperEntry<RuntimeHelper::SharedCopyBytes>() == &sharedCopyBytes,
+                  && helperEntry<RuntimeHelper::SharedCopyBytes>() == &runtime::sharedCopy,
               "each helper's entry is its alternative of HelperEntry, in RuntimeHelper's order");
 
 /// Every stub's entry, by RuntimeStub: what ExecutionState::stubs points at. Built once, and fixed for the

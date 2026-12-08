@@ -133,6 +133,7 @@ ISOLINE_ENUM_TABLE(runtime::MaximumClampTable, runtime::LastMaximumClamp, runtim
 ISOLINE_ENUM_TABLE(runtime::MemoryLayoutTable, runtime::LastLayoutRow, runtime::MemoryLayoutRow::row)
 ISOLINE_ENUM_TABLE(runtime::ParkWakeTable, runtime::LastParkWake, runtime::ParkWakeRow::wake)
 ISOLINE_ENUM_TABLE(runtime::PollSiteTable, runtime::LastPollSite, runtime::PollSiteRow::site)
+ISOLINE_LAST_ENUMERATOR(runtime::LastSharedCopyTier, "no table is indexed by it: each build's tier rows (the per-target *Tiers.cpp) are a subset, best first")
 ISOLINE_ENUM_TABLE(runtime::StepChargeTable, runtime::LastStepCharge, runtime::StepChargeRow::charge)
 ISOLINE_ENUM_TABLE(runtime::RankTable, validate::LastHeapRank, runtime::RankRow::rank)
 ISOLINE_ENUM_TABLE(runtime::ReferenceTable, runtime::LastRefKind, runtime::ReferenceRow::kind)
