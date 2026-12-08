@@ -46,6 +46,7 @@
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
 #include <isoline/execution/testing/AtomicCases.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/execution/testing/LoopCases.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/validate/Validator.hpp>
@@ -536,6 +537,67 @@ TEST_CASE("X86Atomics.unusedConstantOperandsExecuted")
             row,
             hostConfig(isoline::runtime::ExecutionMode::Production, {}),
             isoline::execution::testing::atomics::Execution::Runs);
+}
+
+TEST_CASE("X86Atomics.loopsExecuted")
+{
+    // Loops whose shape the code generator changes (latches before their headers, a counter's branch on its
+    // own flags, hoisted constants within the register budget, an unshared memory's read-modify-writes),
+    // compiled with the passes and run: each returns what it computes (LoopCases.hpp).
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    for (auto const& row: isoline::execution::testing::loops::loopCases())
+        isoline::execution::testing::loops::runLoopCase(
+            row,
+            hostConfig(isoline::runtime::ExecutionMode::Production, {}),
+            isoline::execution::testing::atomics::Execution::Runs);
+}
+
+TEST_CASE("X86Atomics.loopCountersBranchOnTheirOwnFlags")
+{
+    // A counter's sub (or add) sets ZF by its result, so the branch on it that follows needs no test of its
+    // own (ConditionFlags::ZeroOfCondition): no test r32, r32 right after an add, sub, and, or or xor of the
+    // same register. The loop's back edge is its jcc, the latch before the header
+    // (machine::latchesBeforeHeaders()): no jmp jumps back within the body. Every loop case, compiled for
+    // x86-64 on any host.
+    auto const config = isoline::execution::testing::configFor(
+        isoline::compiler::machine::Architecture::X64, isoline::runtime::ExecutionMode::Production, {});
+    for (auto const& row: isoline::execution::testing::loops::loopCases())
+    {
+        CAPTURE(row.name);
+        auto const compiled = isoline::execution::testing::compileModule(
+            *isoline::execution::testing::moduleOf(row.module), config);
+        REQUIRE(compiled.has_value());
+        auto const& compiledCode = (*compiled)->compiled();
+        auto const code = std::as_bytes(std::span { compiledCode.code });
+        auto offset = uint64_t { compiledCode.functionOffsets.front() };
+        auto previous = std::string {};
+        auto redundantTests = 0;
+        auto backwardJumps = 0;
+        while (offset < code.size())
+        {
+            auto const instruction = isoline::compiler::x86_64::disassembleAt(code, offset);
+            REQUIRE(instruction.has_value());
+            auto const& text = instruction->text;
+            if (text == "ret")
+                break;
+            if (text.starts_with("test ") && !previous.empty())
+            {
+                // test esi, esi after sub esi, 1: the register both name.
+                auto const tested = text.substr(5, text.find(',') - 5);
+                for (auto const mnemonic: { "add ", "sub ", "and ", "or ", "xor " })
+                    if (previous.starts_with(mnemonic)
+                        && previous.substr(std::string_view { mnemonic }.size()).starts_with(tested + ","))
+                        ++redundantTests;
+            }
+            if (text.starts_with("jmp ") && instruction->target && *instruction->target < offset)
+                ++backwardJumps;
+            previous = text;
+            offset += instruction->length;
+        }
+        CHECK(redundantTests == 0);
+        CHECK(backwardJumps == 0);
+    }
 }
 
 TEST_CASE("X86Atomics.atomicPollChargesNoStep")
