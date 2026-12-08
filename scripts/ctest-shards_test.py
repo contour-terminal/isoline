@@ -131,6 +131,14 @@ class CtestShardsTest(unittest.TestCase):
                                 "isoline_fuzz_tools_test", "spec.interpreter.i32"])
         self.assertEqual(sorted(kept + leftOut), sorted(names))
 
+    def test_theQuickLaneLeavesOutTheThreadsLanesT1PartsAndKeepsTheRest(self):
+        names = ["isoline_threads_lanes_test.t1.0", "isoline_threads_lanes_test.t1.3",
+                 "isoline_threads_lanes_test.raceFreeModeIsScheduleIndependent", "isoline_threads_lanes_test"]
+        slow = ctestShards.QUICK_MAX_SECONDS * 2
+        times = {name: slow for name in names[2:]} | {name: ctestShards.QUICK_MAX_SECONDS / 2 for name in names[:2]}
+        kept, leftOut = ctestShards.quickSelection(names, times)
+        self.assertEqual((kept, leftOut), (names[2:], names[:2]))
+
     def test_theQuickLaneKeepsOrLeavesOutAFixtureGroupWhole(self):
         names = ["part.0", "part.1", "merge", "other"]
         groups = [["part.0", "part.1", "merge"]]
