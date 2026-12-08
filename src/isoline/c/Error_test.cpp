@@ -176,6 +176,9 @@ TEST_CASE("ErrorRows.eachErrorHasItsCode", "[c-api]")
         expect("EngineMismatch",
                api::InstantiateError { api::EngineMismatch {} },
                ISOLINE_ERROR_ENGINE_MISMATCH),
+        expect("ObserverPollsMissing",
+               api::InstantiateError { api::ObserverPollsMissing {} },
+               ISOLINE_ERROR_OBSERVER_POLLS_MISSING),
         expect("ImportCountMismatch",
                api::InstantiateError { api::ImportCountMismatch { .expected = 2, .given = 1 } },
                ISOLINE_ERROR_IMPORT_COUNT_MISMATCH),
@@ -336,11 +339,13 @@ TEST_CASE("ErrorRows.codesAreUniqueAndStable", "[c-api]")
         { 29, "embedder" },
         { 30, "reentrant_call" },
         { 31, "compile_refused" },
+        { 32, "observer_polls_missing" },
     });
     STATIC_CHECK(Published.size() == ISOLINE_ERROR_LAST);
     STATIC_CHECK(ISOLINE_ERROR_DECODE == 7);
     STATIC_CHECK(ISOLINE_ERROR_REENTRANT_CALL == 30);
     STATIC_CHECK(ISOLINE_ERROR_COMPILE_REFUSED == 31);
+    STATIC_CHECK(ISOLINE_ERROR_OBSERVER_POLLS_MISSING == 32);
     for (auto const& row: Published)
     {
         INFO(row.name);
