@@ -628,6 +628,18 @@ namespace
             return index;
         }
 
+        /// Whether a load or an atomic load of an I32 defines @p value: a W register's write, which zeroed
+        /// the register's upper half.
+        [[nodiscard]] bool isLoadedI32(ValueId value) const noexcept
+        {
+            auto const definition = definitionOf(value);
+            if (!definition)
+                return false;
+            auto const& defined = _function.instruction(*definition);
+            return (defined.operation == Operation::Load || defined.operation == Operation::AtomicLoad)
+                   && defined.type == intermediate::Type::I32;
+        }
+
         /// The constant @p value is, if an integer constant defines it: its bits, zero above an I32's.
         [[nodiscard]] std::optional<uint64_t> constantOf(ValueId value) const noexcept
         {
@@ -866,6 +878,10 @@ namespace
                         return std::nullopt;
                     return Match {};
                 }
+                case Pattern::LoadedI32Operand:
+                    if (!isLoadedI32(operands[0]))
+                        return std::nullopt;
+                    return Match {};
             }
             return std::nullopt; // uncovered(pattern-without-case)
         }
@@ -1283,6 +1299,7 @@ namespace
                     break;
                 // uncovered-begin(flags-of-a-non-comparison)
                 case EmitterKind::Nothing:
+                case EmitterKind::SameRegister:
                 case EmitterKind::Constant:
                 case EmitterKind::FloatConstant:
                 case EmitterKind::Unary:
@@ -2068,6 +2085,7 @@ namespace
         switch (emitter.kind)
         {
             case EmitterKind::Nothing: return;
+            case EmitterKind::SameRegister: define(index, registerOf(operands[0])); return;
             case EmitterKind::Constant:
                 _writer.emit(Pseudo::MoveConstant,
                              { _writer.def(resultOf(index)),

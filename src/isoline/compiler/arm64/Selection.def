@@ -194,6 +194,7 @@ ISOLINE_ARM64_SELECTION(I32TruncF32U,       I32TruncF32U,      Any,             
 ISOLINE_ARM64_SELECTION(I32TruncF64S,       I32TruncF64S,      Any,                    Baseline, 11, of(TruncateChecked, FcvtzsWD))
 ISOLINE_ARM64_SELECTION(I32TruncF64U,       I32TruncF64U,      Any,                    Baseline, 11, of(TruncateChecked, FcvtzuWD))
 ISOLINE_ARM64_SELECTION(I64ExtendI32S,      I64ExtendI32S,     Any,                    Baseline, 1,  extend(SbfmX, 31))
+ISOLINE_ARM64_SELECTION(I64ExtendLoadedI32U, I64ExtendI32U,     LoadedI32Operand,       Baseline, 0,  special(SameRegister))
 ISOLINE_ARM64_SELECTION(I64ExtendI32U,      I64ExtendI32U,     Any,                    Baseline, 1,  of(Move, OrrW))
 ISOLINE_ARM64_SELECTION(I64TruncF32S,       I64TruncF32S,      Any,                    Baseline, 11, of(TruncateChecked, FcvtzsXS))
 ISOLINE_ARM64_SELECTION(I64TruncF32U,       I64TruncF32U,      Any,                    Baseline, 11, of(TruncateChecked, FcvtzuXS))
