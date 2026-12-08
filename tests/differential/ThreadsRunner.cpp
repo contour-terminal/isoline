@@ -14,6 +14,7 @@
 #include <span>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -145,38 +146,61 @@ namespace
         return settleThreadsRun(calls, RunFailure::Harness);
     }
 
-    /// Runs every agent of @p agents on a thread of its own, all at once; past @p deadline every store is
-    /// interrupted.
-    [[nodiscard]] std::pair<std::vector<AgentObservation>, RunFailure> runOnThreads(
-        Agents& agents, std::chrono::milliseconds deadline)
+    /// What runOnThreads() observed: its agents' and its failure (settleThreadsRun()), and its wall clock.
+    struct ThreadsRun
+    {
+        std::vector<AgentObservation> agents;  ///< By agent index.
+        RunFailure failure = RunFailure::None; ///< Whether the run ended as its programs did.
+        std::chrono::nanoseconds wallClock {}; ///< From the agents' release to the last one's end.
+    };
+
+    /// Runs every agent of @p agents on a thread of its own, every one started first and then released at
+    /// once, as wasmtime-threads-runner does; past @p deadline every store is interrupted.
+    [[nodiscard]] ThreadsRun runOnThreads(Agents& agents, std::chrono::milliseconds deadline)
     {
         auto const count = agents.instances.size();
         auto calls = std::vector<std::optional<AgentObservation>>(count);
         auto mutex = std::mutex {};
         auto changed = std::condition_variable {};
+        auto isReleased = false;
+        auto ready = std::size_t { 0 };
         auto finished = std::size_t { 0 };
         auto threads = std::vector<std::thread> {};
         threads.reserve(count);
         for (auto const agent: std::views::iota(std::size_t { 0 }, count))
             threads.emplace_back([&, agent] {
+                {
+                    auto lock = std::unique_lock { mutex };
+                    ++ready;
+                    changed.notify_all();
+                    changed.wait(lock, [&] { return isReleased; });
+                }
                 calls[agent] = agents.call(agent);
                 auto const lock = std::scoped_lock { mutex };
                 ++finished;
                 changed.notify_all();
             });
         auto failure = RunFailure::None;
+        auto wallClock = std::chrono::nanoseconds {};
         {
             auto lock = std::unique_lock { mutex };
+            changed.wait(lock, [&] { return ready == count; });
+            auto const start = std::chrono::steady_clock::now();
+            isReleased = true;
+            changed.notify_all();
             if (!changed.wait_for(lock, deadline, [&] { return finished == count; }))
             {
                 failure = RunFailure::Deadline;
                 for (auto const& store: agents.stores)
                     store.interrupter()->interrupt();
+                changed.wait(lock, [&] { return finished == count; });
             }
+            wallClock = std::chrono::steady_clock::now() - start;
         }
         for (auto& thread: threads)
             thread.join();
-        return settleThreadsRun(calls, failure);
+        auto [observations, settled] = settleThreadsRun(calls, failure);
+        return ThreadsRun { .agents = std::move(observations), .failure = settled, .wallClock = wallClock };
     }
 
 } // namespace
@@ -252,11 +276,16 @@ ThreadsObservation observeThreads(ThreadsParticipant const& participant,
         agents.instances.push_back(*instance);
     }
 
-    auto [agentObservations, failure] = config.execution == ThreadsExecution::Interleaved
-                                            ? runInterleaved(*scheduler, agents, config.deadline)
-                                            : runOnThreads(agents, config.deadline);
-    observation.agents = std::move(agentObservations);
-    observation.failure = failure;
+    if (config.execution == ThreadsExecution::Interleaved)
+        std::tie(observation.agents, observation.failure) =
+            runInterleaved(*scheduler, agents, config.deadline);
+    else
+    {
+        auto run = runOnThreads(agents, config.deadline);
+        observation.agents = std::move(run.agents);
+        observation.failure = run.failure;
+        observation.agentsWallClock = run.wallClock;
+    }
     // The program's own memory, where it defines one, shared or not; the host's otherwise.
     auto contents = std::vector<std::byte> {};
     auto const& instance = agents.instances.front();
