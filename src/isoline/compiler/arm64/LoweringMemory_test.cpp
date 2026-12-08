@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <limits>
 #include <map>
 #include <memory_resource>
 #include <optional>
@@ -764,6 +765,65 @@ TEST_CASE("Arm64Memory.callIndirectChecksInTheReferenceOrder")
     CHECK(std::ranges::count(names, std::string_view { "Csdb" }) == 4);
     CHECK(positionOf(selection.instructions, "CallDispatched")
           > positionOf(selection.instructions, "TrapIf"));
+}
+
+TEST_CASE("Arm64Memory.aBoundedIndexEndsWithOneWAdd")
+{
+    // checkMemory32 of an index whose bound keeps index + offset + size below 2^32 forms the end with one W
+    // add of the encodable span: no reach in a register (no MoveConstant, no extended add). The W add reads
+    // the index's low 32 bits alone and zero-extends, so every edge row keeps its outcome with its register's
+    // high bits set. A bound the sum may wrap past, or a span no add immediate encodes, keeps the extended
+    // add.
+    constexpr auto Base = uint64_t { 0x10'0000 };
+    constexpr auto Ones32 = uint64_t { std::numeric_limits<uint32_t>::max() };
+    for (auto const& edge: isoline::compiler::intermediate::testing::MemoryGuardEdges)
+    {
+        if (edge.indexType != Type::I32)
+            continue;
+        auto const low = edge.index & Ones32;
+        auto const span = edge.offset + edge.size;
+        for (auto const maximum: { low, Ones32 - span + 1, Ones32 })
+        {
+            INFO("index " << edge.index << " offset " << edge.offset << " size " << edge.size << " maximum "
+                          << maximum);
+            if (maximum < low)
+                continue; // no bound of this index
+            auto scratch = Scratch {};
+            auto const index = scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
+            auto const base = scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
+            auto const bound = scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
+            auto const pointer = arm64::checkMemory32(scratch.writer,
+                                                      arm64::MemoryCheck { .index = index,
+                                                                           .base = base,
+                                                                           .bound = bound,
+                                                                           .offset = edge.offset,
+                                                                           .size = edge.size,
+                                                                           .spectre = SpectreGuard::Enabled,
+                                                                           .indexMaximum = maximum });
+            REQUIRE(pointer.has_value());
+            auto const names = namesOf(scratch.function);
+            INFO(joined(names));
+            auto const wAdd = span <= 0xFF'F000 && maximum + span <= Ones32;
+            CHECK(std::ranges::contains(names, std::string_view { "AddImmediateW" }) == wAdd);
+            CHECK(std::ranges::contains(names, std::string_view { "AddExtendedX" }) == !wAdd);
+            auto const evaluation = evaluate(scratch.function,
+                                             scratch.block,
+                                             { { std::to_underlying(index), edge.index | (Ones32 << 32) },
+                                               { std::to_underlying(base), Base },
+                                               { std::to_underlying(bound), edge.bound } });
+            CHECK(evaluation.misunderstood == 0);
+            if (edge.outcome == EdgeOutcome::Traps)
+            {
+                CHECK(evaluation.trap == TrapCode::OutOfBoundsMemoryAccess);
+                CHECK(evaluation.valueOf(*pointer) == 0);
+            }
+            else
+            {
+                CHECK_FALSE(evaluation.trap.has_value());
+                CHECK(evaluation.valueOf(*pointer) - edge.size == Base + edge.fits);
+            }
+        }
+    }
 }
 
 TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")
