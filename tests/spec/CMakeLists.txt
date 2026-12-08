@@ -80,9 +80,9 @@ set(specFeatures_threads all)
 # The suite sources whose scripts that start threads run again under so many seeds, their threads interleaved
 # by the deterministic scheduler (D15): what each litmus `either` set must hold under too.
 set(specSeeds_threads 64)
-# The suite sources the compiled engine does not run, and why: it compiles no atomics before P21b, so the
-# threads suite's modules would not even compile there.
-set(specUncompiled_threads "the compiled engine runs atomics from P21b")
+# The suite sources the compiled engine does not run, and why: it runs atomics since P21b Task 18, and P21b
+# Task 20 registers the threads suite for it, its seeded runs on an engine that emits the observer polls.
+set(specUncompiled_threads "P21b Task 20 registers the threads suite on the compiled engine")
 
 # The bound of one spec file's test: four times the slowest one under ASan (return_call_ref, 30 s), so that a
 # hang fails instead of running to the preset's limit; ISOLINE_TEST_TIMEOUT_FACTOR multiplies it under an

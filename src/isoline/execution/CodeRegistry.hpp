@@ -24,6 +24,7 @@
 #include <span>
 #include <vector>
 
+#include <isoline/binary/Types.hpp>
 #include <isoline/compiler/FaultSite.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 
@@ -48,12 +49,25 @@ struct CodeRegion
     /// thread runs the code (the registry's contract, above).
     std::span<compiler::FaultSite const> sites {};
     runtime::MemoryLayout layout {}; ///< The layout its code relies on.
+    /// Its module's memories' sharing, by memory index, imported ones first; a memory past its end is
+    /// unshared. Kept alive and unchanged like the sites. A fault in a shared memory's committed bytes is a
+    /// grow another thread raced the access with, and so the guest's trap (classifyFault()).
+    std::span<binary::Sharing const> sharing {};
 
     /// Whether both describe the same code.
     [[nodiscard]] bool operator==(CodeRegion const& other) const noexcept
     {
         return begin == other.begin && end == other.end && sites.data() == other.sites.data()
-               && sites.size() == other.sites.size() && layout == other.layout;
+               && sites.size() == other.sites.size() && layout == other.layout
+               && sharing.data() == other.sharing.data() && sharing.size() == other.sharing.size();
+    }
+
+    /// Whether memory @p memory is shared.
+    /// @param memory The memory's index.
+    /// @return Whether sharing names it Shared.
+    [[nodiscard]] bool isShared(uint32_t memory) const noexcept
+    {
+        return memory < sharing.size() && sharing[memory] == binary::Sharing::Shared;
     }
 };
 
@@ -150,6 +164,8 @@ class CodeRegistry
         std::atomic<std::size_t> siteCount { 0 };                  ///< CodeRegion::sites' size.
         std::atomic<uint64_t> reservationBytes { 0 };              ///< CodeRegion::layout's.
         std::atomic<uint64_t> guardBytes { 0 };                    ///< CodeRegion::layout's.
+        std::atomic<binary::Sharing const*> sharing { nullptr };   ///< CodeRegion::sharing's data.
+        std::atomic<std::size_t> sharingCount { 0 };               ///< CodeRegion::sharing's size.
     };
 
     // find() runs in a signal handler: every field it reads is a lock-free atomic.
@@ -158,6 +174,7 @@ class CodeRegistry
     static_assert(std::atomic<compiler::FaultSite const*>::is_always_lock_free);
     static_assert(std::atomic<std::size_t>::is_always_lock_free);
     static_assert(std::atomic<uint64_t>::is_always_lock_free);
+    static_assert(std::atomic<binary::Sharing const*>::is_always_lock_free);
 
     /// Writes @p region into slot @p index, the writers' mutex held: an empty region (CodeRegion {}) empties
     /// it.

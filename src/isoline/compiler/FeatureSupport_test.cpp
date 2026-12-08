@@ -47,18 +47,17 @@ using isoline::validate::ValidatedModule;
 namespace
 {
 
-/// The features P21 defers to P21b, which compiles threads.
+/// The features P21b compiles: threads.
 constexpr auto P21bFeatures = FeatureSet::none().with(Feature::Threads);
 
-/// The features the compiler defers: P5's to P5b, as the plan's Decisions list them, and P21b's.
+/// The features the compiler defers: P5's to P5b, as the plan's Decisions list them.
 constexpr auto DeferredFeatures = FeatureSet::none()
                                       .with(Feature::Simd)
                                       .with(Feature::RelaxedSimd)
                                       .with(Feature::TailCall)
                                       .with(Feature::TypedFunctionReferences)
                                       .with(Feature::ExceptionHandling)
-                                      .with(Feature::WideArithmetic)
-                                      .with(Feature::Threads);
+                                      .with(Feature::WideArithmetic);
 
 /// (ref null 0): a nullable reference to the module's first type.
 constexpr auto RefNullType0 = concreteRef(0, Nullable::Yes);
@@ -119,12 +118,12 @@ TEST_CASE("FeatureSupport.tableIsComplete")
         if (row.support == CompilerSupport::Deferred)
         {
             deferred = deferred.with(row.feature);
-            CHECK(row.plan == (P21bFeatures.has(row.feature) ? "P21b" : "P5b"));
+            CHECK(row.plan == "P5b");
         }
         else
         {
             compiled = compiled.with(row.feature);
-            CHECK(row.plan == "P5");
+            CHECK(row.plan == (P21bFeatures.has(row.feature) ? "P21b" : "P5"));
         }
     }
     CHECK(deferred == DeferredFeatures);
@@ -335,12 +334,11 @@ TEST_CASE("FeatureSupport.checkValueType")
           == std::unexpected { unsupported(Feature::ExceptionHandling, 0) });
 }
 
-TEST_CASE("FeatureSupport.refusesASharedMemory")
+TEST_CASE("FeatureSupport.acceptsASharedMemory")
 {
-    // A shared memory needs threads, which the compiler defers to P21b: a module that only declares or
-    // imports one, no atomic instruction anywhere, is refused all the same (Position::SharedMemory), as an
-    // unpositioned use; an unshared memory is not. Validated past UnrunnableProposals, so that the refusal
-    // is checkModule()'s own, whatever an engine's validation refuses first.
+    // A shared memory needs threads, which P21b compiles: a module that declares or imports one, no atomic
+    // instruction anywhere, is accepted as an unshared memory is (Position::SharedMemory refuses nothing the
+    // compiler lowers). Validated past UnrunnableProposals, so that the answer is checkModule()'s own.
     auto const shared = isoline::binary::MemoryType { .limits = Limits { .min = 1, .max = 2 },
                                                       .sharing = isoline::binary::Sharing::Shared };
     auto const unshared = isoline::binary::MemoryType { .limits = Limits { .min = 1, .max = 2 } };
@@ -348,17 +346,13 @@ TEST_CASE("FeatureSupport.refusesASharedMemory")
     {
         auto builder = ModuleBuilder {};
         builder.type(FuncType {}).memory(shared);
-        auto const checked = checkModule(*validatedUnrunnable(builder));
-        REQUIRE_FALSE(checked.has_value());
-        CHECK(checked.error() == unsupported(Feature::Threads, std::nullopt));
+        CHECK(checkModule(*validatedUnrunnable(builder)).has_value());
     }
     SECTION("imported")
     {
         auto builder = ModuleBuilder {};
         builder.type(FuncType {}).importMemory("m", "memory", shared);
-        auto const checked = checkModule(*validatedUnrunnable(builder));
-        REQUIRE_FALSE(checked.has_value());
-        CHECK(checked.error() == unsupported(Feature::Threads, std::nullopt));
+        CHECK(checkModule(*validatedUnrunnable(builder)).has_value());
     }
     SECTION("unshared, defined and imported")
     {
@@ -370,16 +364,15 @@ TEST_CASE("FeatureSupport.refusesASharedMemory")
 
 TEST_CASE("FeatureSupport.checkOpcodeWithin")
 {
-    // checkOpcode() against the features translation is told it lowers: a threads instruction is refused
-    // under compiledFeatures() and lowered once Threads is among them; an instruction of no proposal is
-    // lowered under none.
+    // checkOpcode() against the features translation is told it lowers: a threads instruction is lowered
+    // under compiledFeatures(), which holds Threads since P21b, and refused without it; an instruction of no
+    // proposal is lowered under none.
     for (auto const opcode: { Opcode::I32AtomicLoad, Opcode::AtomicFence, Opcode::MemoryAtomicWait32 })
     {
-        CHECK(isoline::compiler::checkOpcodeWithin(opcode, 3, compiledFeatures())
+        CHECK(isoline::compiler::checkOpcodeWithin(opcode, 3, compiledFeatures().without(Feature::Threads))
               == std::unexpected { unsupported(Feature::Threads, 3) });
-        CHECK(isoline::compiler::checkOpcodeWithin(opcode, 3, compiledFeatures().with(Feature::Threads))
-                  .has_value());
-        CHECK(checkOpcode(opcode, 3) == std::unexpected { unsupported(Feature::Threads, 3) });
+        CHECK(isoline::compiler::checkOpcodeWithin(opcode, 3, compiledFeatures()).has_value());
+        CHECK(checkOpcode(opcode, 3).has_value());
     }
     CHECK(isoline::compiler::checkOpcodeWithin(Opcode::I32Add, 0, FeatureSet::none()).has_value());
     CHECK(isoline::compiler::checkOpcodeWithin(Opcode::ReturnCall, 0, FeatureSet::none())

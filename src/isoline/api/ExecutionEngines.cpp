@@ -303,8 +303,7 @@ namespace
         { .engine = runtime::ExecutionEngine::Compiled,
           .name = "compiled",
           .dispatchRows = runtime::DispatchRows::Kept,
-          // Threads until P21b compiles atomics.
-          .unrunnable = validate::UnrunnableProposals,
+          .unrunnable = FeatureSet::none(),
           // Every engine refuses exactly the same modules: the compiled one decodes and validates only with
           // features it compiles (P5 Decision "Scope of the compiled language"). In Deterministic mode the
           // engine's own store limits must fit its grant, so that its stores' static limits fire first.
@@ -444,7 +443,10 @@ CodeOutcome sealedCodeOf(SealedCodeInput input)
         input.sealed = std::move(*sealed);
         std::vector<std::byte> {}.swap(input.code->code);
     }
-    return execution::CompiledModuleCode::create(std::move(input.code), std::move(input.sealed), handler)
+    return execution::CompiledModuleCode::create(std::move(input.code),
+                                                 std::move(input.sealed),
+                                                 handler,
+                                                 execution::memorySharingOf(input.module.module()))
         .transform_error(&unavailableOf)
         .and_then([&](std::shared_ptr<execution::CompiledModuleCode const> code) -> CodeOutcome {
             if (input.profiler != nullptr)

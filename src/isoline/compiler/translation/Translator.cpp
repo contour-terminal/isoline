@@ -1147,21 +1147,25 @@ namespace
         auto const [checks, count] = accessChecks();
         for (auto const check: std::span { checks }.first(count))
         {
-            storeCountdownForTrap();
             if (check == Operation::CheckAlignment)
             {
+                storeCountdownForTrap();
                 emitEffect(Operation::CheckAlignment, std::array { index }, immediates);
                 continue;
             }
             if (intermediate::staticEndOverflows(offset, width))
             {
                 // No index fits: a memory64 access past 2^64 - 1 traps, its other checks made.
+                storeCountdownForTrap();
                 _builder.trap(runtime::TrapCode::OutOfBoundsMemoryAccess);
                 _reach = Reach::Unreachable;
                 return;
             }
-            auto const [base, bound] = memoryValues(memory);
-            address = emitValue(check, Type::Pointer, std::array { index, base, bound }, immediates);
+            // The bounds check, as the access's strategy guards it: in guard mode the access itself may be
+            // the trap site, a fault in the guard pages or past a shared memory's committed length (D4).
+            // Checked for alignment first, an atomic never straddles a page, so no store of it tears: it is
+            // guarded as the least demanding access, a load.
+            address = guardedAccess(memory, offset, width, AccessKind::Load, index);
         }
         auto const type = row.value.kind == binary::ValueKind::I64 ? Type::I64 : Type::I32;
         auto const operands = std::span { values }.first(operandCount);
@@ -1226,43 +1230,49 @@ namespace
             emitEffect(
                 Operation::Store, std::array { address, value }, std::array { uint64_t { memory }, width });
         };
-        if (row.operation == binary::AtomicOperation::Store)
-        {
-            store(values[0]);
-            return;
-        }
-        auto const old = emitValue(
-            Operation::Load,
-            type,
-            std::array { address },
-            std::array {
-                uint64_t { memory }, width, immediateOf(intermediate::Extension::Zero), immediateOf(type) });
-        _stack.push_back(old);
+        // What the access reads, pushed as its result: every operation but a store reads first.
+        auto const loaded = [&] {
+            auto const old = emitValue(Operation::Load,
+                                       type,
+                                       std::array { address },
+                                       std::array { uint64_t { memory },
+                                                    width,
+                                                    immediateOf(intermediate::Extension::Zero),
+                                                    immediateOf(type) });
+            _stack.push_back(old);
+            return old;
+        };
+        // What the bytes held, and the replacement written where they equal the expected value, wrapped to
+        // the width as the bytes read are (Review Focus 4); else what they held, written back.
+        auto const compareExchange = [&] {
+            auto const old = loaded();
+            auto expected = values[0];
+            if (width < (type == Type::I64 ? uint64_t { 8 } : uint64_t { 4 }))
+                expected =
+                    emitValue(type == Type::I64 ? Operation::I64And : Operation::I32And,
+                              type,
+                              std::array { expected, constant(type, (uint64_t { 1 } << (8 * width)) - 1) });
+            auto const isEqual = emitValue(type == Type::I64 ? Operation::I64Eq : Operation::I32Eq,
+                                           Type::I32,
+                                           std::array { old, expected });
+            store(emitValue(Operation::Select, type, std::array { values[1], old, isEqual }));
+        };
         switch (row.operation)
         {
-            case binary::AtomicOperation::Load: return;
-            case binary::AtomicOperation::Exchange: store(values[0]); return;
-            case binary::AtomicOperation::CompareExchange: {
-                // The expected value wrapped to the width, as the bytes read are (Review Focus 4).
-                auto expected = values[0];
-                if (width < (type == Type::I64 ? uint64_t { 8 } : uint64_t { 4 }))
-                    expected = emitValue(
-                        type == Type::I64 ? Operation::I64And : Operation::I32And,
-                        type,
-                        std::array { expected, constant(type, (uint64_t { 1 } << (8 * width)) - 1) });
-                auto const isEqual = emitValue(type == Type::I64 ? Operation::I64Eq : Operation::I32Eq,
-                                               Type::I32,
-                                               std::array { old, expected });
-                store(emitValue(Operation::Select, type, std::array { values[1], old, isEqual }));
+            case binary::AtomicOperation::Store: store(values[0]); return;
+            case binary::AtomicOperation::Load: loaded(); return;
+            case binary::AtomicOperation::Exchange:
+                loaded();
+                store(values[0]);
                 return;
-            }
-            case binary::AtomicOperation::Store: return;
+            case binary::AtomicOperation::CompareExchange: compareExchange(); return;
             case binary::AtomicOperation::Add:
             case binary::AtomicOperation::Sub:
             case binary::AtomicOperation::And:
             case binary::AtomicOperation::Or:
             case binary::AtomicOperation::Xor: break;
         }
+        auto const old = loaded();
         auto const operation = plainOperationOf(row.operation, type);
         Require(operation.has_value());
         store(emitValue(*operation, type, std::array { old, values[0] }));
@@ -2164,11 +2174,22 @@ std::expected<intermediate::Function, CompileError> translate(TranslationInput c
 
 uint64_t memoryAccessesOf(intermediate::Function const& function) noexcept
 {
+    using intermediate::Operation;
+    auto const sitesOf = [](Operation operation) -> uint64_t {
+        switch (operation)
+        {
+            case Operation::Load:
+            case Operation::Store:
+            case Operation::AtomicLoad:
+            case Operation::AtomicStore: return 1;
+            case Operation::AtomicReadModifyWrite:
+            case Operation::AtomicCompareExchange: return 2;
+            default: return 0;
+        }
+    };
     auto accesses = uint64_t { 0 };
     for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
-        if (auto const operation = function.instruction(index).operation;
-            operation == intermediate::Operation::Load || operation == intermediate::Operation::Store)
-            ++accesses;
+        accesses += sitesOf(function.instruction(index).operation);
     return accesses;
 }
 

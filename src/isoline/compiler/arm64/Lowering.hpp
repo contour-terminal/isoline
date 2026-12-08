@@ -1176,6 +1176,10 @@ struct AtomicAccess
 {
     machine::VirtualRegister address {}; ///< Its start: [Xn].
     uint64_t bytes = 0;                  ///< Its width: 1, 2, 4 or 8.
+    /// Whether it may fault in the guard pages or past a shared memory's committed length: MayFault where a
+    /// guard-page guard left its address, so that each instruction reaching it records a fault site.
+    FaultMode faultMode = FaultMode::CannotFault;
+    uint32_t memory = 0; ///< The memory it accesses: what a fault site names.
 };
 
 /// The trap UnalignedAtomic unless @p index + @p offset is a multiple of @p span (a power of two): its low

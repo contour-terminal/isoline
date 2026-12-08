@@ -259,6 +259,12 @@ TEST_CASE("Translation.schedulePointPollInvalidatesSharedBoundWhenEmitted")
         translateOf(moduleOf({ memoryType(Sharing::Unshared) }, body), threads(ObserverPolls::Emitted));
     auto const backEdge = pollsAt(*unshared->function, PollSite::LoopBackEdge).at(0);
     CHECK_FALSE(loadsMemory0Bound(*unshared->function, backEdge + 1));
+    // Nor without a memory: the schedule point has no bound to load again.
+    auto const memoryless =
+        translateOf(moduleOf({}, code({ { 0x03, 0x40 }, localGet(0), { 0x0D, 0x00, 0x0B }, i32Const(0) })),
+                    threads(ObserverPolls::Emitted));
+    auto const memorylessBackEdge = pollsAt(*memoryless->function, PollSite::LoopBackEdge).at(0);
+    CHECK(memoryless->function->instruction(memorylessBackEdge + 1).operation != Operation::LoadContext);
     // Every schedule point reloads under Emitted, and only those.
     for (auto const& row: isoline::runtime::PollSiteTable)
         CHECK(reloadsSharedBounds(row.site, ObserverPolls::Emitted)
@@ -503,12 +509,15 @@ TEST_CASE("Translation.sharedBulkOperationsCallTheSharedStubs")
     }
 }
 
-TEST_CASE("Translation.threadsRefusedWhileNoTargetSelectsThem")
+TEST_CASE("Translation.threadsRefusedWithoutTheFeature")
 {
-    // A compile lowers compiledFeatures() only: until the targets select the atomics, a threads instruction
-    // and a shared memory are refused UnsupportedFeature.
+    // A compile lowers the features it is told to only: compiledFeatures() holds Threads since P21b, and
+    // without it a threads instruction and a shared memory are refused UnsupportedFeature.
+    auto const module =
+        moduleOf({ memoryType(Sharing::Shared) }, code({ localGet(0), atomic(Opcode::I32AtomicLoad) }));
+    CHECK_FALSE(translateOf(module)->error.has_value());
     auto const translated = translateOf(
-        moduleOf({ memoryType(Sharing::Shared) }, code({ localGet(0), atomic(Opcode::I32AtomicLoad) })));
+        module, Options { .features = isoline::compiler::compiledFeatures().without(Feature::Threads) });
     auto const error = refusalOf(*translated);
     CHECK(error.code == isoline::compiler::CompileErrorCode::UnsupportedFeature);
     CHECK(error.feature == Feature::Threads);

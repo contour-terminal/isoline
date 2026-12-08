@@ -464,8 +464,9 @@ TEST_CASE("MemoryTranslation.everyCompiledOpcodeTranslates")
         CHECK(translated->function.has_value());
         ++translatedCount;
     }
-    // Every row of a compiled feature: 172 of the MVP, 5 + 8 + 9 + 7 of four proposals.
-    CHECK(translatedCount == 201);
+    // Every row of a compiled feature: 172 of the MVP, 5 + 8 + 9 + 7 of four proposals, and the 67 of
+    // threads (63 atomic accesses, notify, two waits and the fence).
+    CHECK(translatedCount == 268);
 }
 
 TEST_CASE("MemoryTranslation.wideIndirectCallsRefuseAtThePoolCap", "[.hostile]")
