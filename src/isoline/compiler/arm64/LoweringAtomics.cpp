@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -97,10 +98,13 @@ namespace
     /// Whether an instruction may stand inside an exclusive pair, as its LL/SC loop's own.
     enum class ExclusiveRole : uint8_t
     {
-        Outside, ///< Never inside a pair: a load, a store, a call, any other branch, any other row.
-        Opens,   ///< ldaxr: the pair's start.
-        Closes,  ///< stlxr: the pair's end.
-        Within,  ///< The loops' operations, their compare and its conditional branch.
+        Outside,  ///< Never inside a pair: a load, a store, a call, any other branch, any other row.
+        Opens,    ///< ldaxr: the pair's start.
+        Closes,   ///< stlxr: the pair's end.
+        Within,   ///< The loops' operations, their compare and its conditional branch.
+        Abandons, ///< clrex: the compare-exchange's mismatch exit, which clears the monitor and then Leaves.
+        Leaves,   ///< b: only right after Abandons, out of the pair; the words after it are the pair's still,
+                  ///< reached by the conditional branch with the monitor open.
     };
 
     /// One row of the instructions an exclusive pair admits.
@@ -134,6 +138,8 @@ namespace
         { .mnemonic = Mnemonic::SubsW, .role = ExclusiveRole::Within },
         { .mnemonic = Mnemonic::SubsX, .role = ExclusiveRole::Within },
         { .mnemonic = Mnemonic::BCond, .role = ExclusiveRole::Within },
+        { .mnemonic = Mnemonic::Clrex, .role = ExclusiveRole::Abandons },
+        { .mnemonic = Mnemonic::B, .role = ExclusiveRole::Leaves },
     });
 
     /// What @p mnemonic may do in an exclusive pair.
@@ -157,11 +163,28 @@ namespace
         for (auto const& row: ExclusiveRoleTable)
         {
             auto const& pattern = RowPatterns[std::to_underlying(row.mnemonic)];
-            if (row.role != ExclusiveRole::Within && (word & pattern.mask) == pattern.value)
+            if ((row.role == ExclusiveRole::Opens || row.role == ExclusiveRole::Closes)
+                && (word & pattern.mask) == pattern.value)
                 return row.role;
         }
         return ExclusiveRole::Outside;
     }
+
+    /// Where the b in @p word at byte @p at lands, in bytes from the code's start: its imm26 counts words.
+    [[nodiscard]] int64_t branchTargetOf(uint32_t word, std::size_t at) noexcept
+    {
+        constexpr auto Immediate26Shift = 6U; // the bits above imm26, shifted out and back to sign-extend it
+        constexpr auto WordBytes = int64_t { 4 };
+        auto const words = static_cast<int32_t>(word << Immediate26Shift) >> Immediate26Shift;
+        return static_cast<int64_t>(at) + (int64_t { words } * WordBytes);
+    }
+
+    /// A b leaving an open pair: where it stands and where it lands.
+    struct PairExit
+    {
+        std::size_t at = 0; ///< The b's offset.
+        int64_t target = 0; ///< Its target's offset.
+    };
 
     /// The LL/SC read-modify-write loop: ldaxr into the result, the operation into x16 (the operand itself
     /// for an exchange), stlxr of x16 with its status in w17, and back while it failed.
@@ -193,9 +216,9 @@ namespace
     }
 
     /// The LL/SC compare-exchange loop: the expected value wrapped to the width into x16 (uxtb, uxth), then
-    /// ldaxr into the result, its compare with x16 and out on a mismatch, stlxr of the replacement with its
-    /// status in w17, and back while it failed; clrex where the loop leaves, which a mismatch needs and a
-    /// success makes no difference to.
+    /// ldaxr into the result and its compare with x16; on a match stlxr of the replacement with its status
+    /// in w17, and back while it failed; on a mismatch clrex, for the monitor the ldaxr left open, and out.
+    /// The match branches over the mismatch exit, so that a success runs no clrex and no branch past it.
     void expandCompareExchange(IAssembler& assembler, std::span<MachineOperand const> operands)
     {
         Require(operands.size() == 6);
@@ -215,21 +238,24 @@ namespace
             compared = reg(LoopValue);
         }
         auto const loop = assembler.label();
+        auto const store = assembler.label();
         auto const exit = assembler.label();
         assembler.bind(loop);
         assembler.emit(forms.exclusiveLoad, std::to_array({ result, memory }));
         assembler.emit(isDoubleword ? Mnemonic::SubsX : Mnemonic::SubsW,
                        std::to_array({ reg(GeneralRegister::Zero), result, compared }));
         assembler.branchTo(Mnemonic::BCond,
-                           std::to_array({ immediate(std::to_underlying(ConditionCode::NotEqual)),
+                           std::to_array({ immediate(std::to_underlying(ConditionCode::Equal)),
                                            MachineOperand { machine::LabelOperand {} } }),
-                           exit);
+                           store);
+        assembler.emit(Mnemonic::Clrex, std::span<MachineOperand const> {});
+        assembler.branchTo(Mnemonic::B, std::to_array({ MachineOperand { machine::LabelOperand {} } }), exit);
+        assembler.bind(store);
         assembler.emit(forms.exclusiveStore, std::to_array({ reg(LoopStatus), replacement, memory }));
         assembler.branchTo(Mnemonic::CbnzW,
                            std::to_array({ reg(LoopStatus), MachineOperand { machine::LabelOperand {} } }),
                            loop);
         assembler.bind(exit);
-        assembler.emit(Mnemonic::Clrex, std::span<MachineOperand const> {});
     }
 } // namespace
 
@@ -351,8 +377,18 @@ void expandExclusiveLoop(IAssembler& assembler, Pseudo pseudo, std::span<Machine
 
 std::expected<void, ExclusivePairFailure> verifyExclusivePairs(std::span<uint8_t const> code)
 {
+    return verifyExclusivePairs(code, [](std::size_t) { return std::optional<int64_t> {}; });
+}
+
+std::expected<void, ExclusivePairFailure> verifyExclusivePairs(
+    std::span<uint8_t const> code, std::function<std::optional<int64_t>(std::size_t)> const& targetOf)
+{
     constexpr auto WordBytes = std::size_t { 4 };
     auto open = std::optional<uint64_t> {};
+    auto isAbandoned = false; // the word before was an open pair's clrex, so this one must leave
+    // The open pair's b with the nearest forward target: it must land beyond the stlxr that closes the pair,
+    // which is not known until then. A backward one is judged at once.
+    auto nearestExit = std::optional<PairExit> {};
     for (auto const offset: std::views::iota(std::size_t { 0 }, code.size() / WordBytes))
     {
         auto const at = offset * WordBytes;
@@ -362,6 +398,9 @@ std::expected<void, ExclusivePairFailure> verifyExclusivePairs(std::span<uint8_t
         // the whole decode runs only within a pair.
         auto const role = open ? exclusiveRoleOfWord(word) : pairEndOfWord(word);
         auto const failure = std::unexpected { ExclusivePairFailure { .offset = at } };
+        if (isAbandoned != (role == ExclusiveRole::Leaves))
+            return failure;
+        isAbandoned = role == ExclusiveRole::Abandons;
         switch (role)
         {
             case ExclusiveRole::Opens:
@@ -372,9 +411,23 @@ std::expected<void, ExclusivePairFailure> verifyExclusivePairs(std::span<uint8_t
             case ExclusiveRole::Closes:
                 if (!open)
                     return failure;
+                if (nearestExit && std::cmp_less_equal(nearestExit->target, at))
+                    return std::unexpected { ExclusivePairFailure { .offset = nearestExit->at } };
                 open.reset();
+                nearestExit.reset();
                 break;
-            case ExclusiveRole::Within: break;
+            case ExclusiveRole::Leaves: {
+                // Out of the pair: before its ldaxr, or beyond its stlxr. Landing inside it would run the
+                // pair's rest with the monitor cleared, where the stlxr always fails and the loop never ends.
+                auto const target = targetOf(at).value_or(branchTargetOf(word, at));
+                if (std::cmp_greater_equal(target, *open) && std::cmp_less_equal(target, at))
+                    return failure;
+                if (std::cmp_greater(target, at) && (!nearestExit || target < nearestExit->target))
+                    nearestExit = PairExit { .at = at, .target = target };
+                break;
+            }
+            case ExclusiveRole::Within:
+            case ExclusiveRole::Abandons: break;
             case ExclusiveRole::Outside:
                 if (open)
                     return failure;
