@@ -49,6 +49,10 @@ enum class Settles : uint8_t
 {
     No,  ///< A leaf: it neither polls nor charges, so the lease stays lent.
     Yes, ///< It settles the lease first and lends it again before it returns.
+    /// It polls, but charges nothing else and calls nothing that polls: it settles only on an observed store,
+    /// whose polls go through Store::poll(). On any other the poll counts down the lent countdown itself, as
+    /// generated code's own polls do (PollGate's Direct path), so the lease stays lent.
+    WhenObserved,
 };
 
 /// The executor's per-store record, which ExecutionState::executorState points at: what the stubs reach the
@@ -351,8 +355,8 @@ inline constexpr auto RuntimeStubTable = std::to_array<RuntimeStubRow>({
     { compiler::RuntimeStub::TableSet, "TableSet", Settles::No, &tableSet },
     { compiler::RuntimeStub::CallHost, "CallHost", Settles::Yes, &callHost },
     { compiler::RuntimeStub::FloatRound, "FloatRound", Settles::No, &floatRound },
-    { compiler::RuntimeStub::AtomicWait32, "AtomicWait32", Settles::Yes, &atomicWait32 },
-    { compiler::RuntimeStub::AtomicWait64, "AtomicWait64", Settles::Yes, &atomicWait64 },
+    { compiler::RuntimeStub::AtomicWait32, "AtomicWait32", Settles::WhenObserved, &atomicWait32 },
+    { compiler::RuntimeStub::AtomicWait64, "AtomicWait64", Settles::WhenObserved, &atomicWait64 },
     { compiler::RuntimeStub::AtomicNotify, "AtomicNotify", Settles::No, &atomicNotify },
     { compiler::RuntimeStub::SharedMemoryFill, "SharedMemoryFill", Settles::Yes, &sharedMemoryFill },
     { compiler::RuntimeStub::SharedMemoryCopy, "SharedMemoryCopy", Settles::Yes, &sharedMemoryCopy },

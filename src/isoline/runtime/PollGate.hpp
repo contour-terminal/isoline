@@ -142,6 +142,11 @@ class PollGate
         return {};
     }
 
+    /// Whether the store has a poll observer, so that every poll goes through Store::poll(), the budget
+    /// settled: what a stub that only polls settles for (execution::Settles::WhenObserved).
+    /// @return Whether it has one.
+    [[nodiscard]] bool isObserved() const noexcept { return _path == PollPath::ThroughStore; }
+
   private:
     /// poll() on an observed store, or an interrupted one, out of line (PollGate.cpp).
     [[nodiscard]] std::expected<void, Trap> pollApart(PollSite site, uint64_t& stepsLeft) noexcept;
