@@ -43,6 +43,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <initializer_list>
 #include <memory_resource>
 #include <optional>
@@ -1218,11 +1219,18 @@ struct ExclusivePairFailure
 
 /// Checks that every exclusive pair in @p code holds only its LL/SC loop's own instructions: between an ldaxr
 /// and the stlxr that closes it only the register operations, the compare and the conditional branch the
-/// loops are made of (no load, store, call or other branch, which could clear the exclusive monitor), no
-/// ldaxr inside another pair, no stlxr outside one, and no pair left open at the end.
+/// loops are made of, and the compare-exchange's mismatch exit, clrex followed at once by a b out of the pair
+/// (landing before its ldaxr or beyond its stlxr; no load, store, call or other branch, which could clear the
+/// exclusive monitor), no ldaxr inside another pair, no stlxr outside one, and no pair left open at the end.
 /// @param code The instruction words, little-endian (a function's emitted code; its jump-table entries match
 ///             no exclusive form).
+/// @param targetOf Where the b at an offset of @p code lands, as an offset of it: what a fixup will write
+///                 into a word not resolved yet (CodeBuffer::fixupTarget()); none to read the word's imm26.
 /// @return Nothing; or the first failure.
+[[nodiscard]] std::expected<void, ExclusivePairFailure> verifyExclusivePairs(
+    std::span<uint8_t const> code, std::function<std::optional<int64_t>(std::size_t)> const& targetOf);
+
+/// verifyExclusivePairs() of resolved @p code: every b's target read from its word's imm26.
 [[nodiscard]] std::expected<void, ExclusivePairFailure> verifyExclusivePairs(std::span<uint8_t const> code);
 
 /// The registers the Ref cell sequences name (refWordFromCellOf(), refWordToCellOf()).

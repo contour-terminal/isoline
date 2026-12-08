@@ -291,6 +291,10 @@ class CodeBuffer
     /// @return It; none while it is not bound.
     [[nodiscard]] std::optional<uint64_t> labelOffset(CodeLabel label) const noexcept;
 
+    /// Where the fixup whose field starts at @p site lands, before resolve() writes it into the bytes.
+    /// @return The offset of the label it names; none where no fixup starts there or its label is not bound.
+    [[nodiscard]] std::optional<uint64_t> fixupTarget(uint64_t site) const noexcept;
+
     /// Appends @p bytes.
     void emit(std::span<uint8_t const> bytes);
 
