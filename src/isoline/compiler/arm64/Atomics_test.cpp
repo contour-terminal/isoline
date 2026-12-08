@@ -53,6 +53,7 @@
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/testing/AtomicCases.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
+#include <isoline/execution/testing/LoopCases.hpp>
 #include <isoline/execution/testing/SystemCodeMemory.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 
@@ -530,6 +531,74 @@ TEST_CASE("Arm64Atomics.constantAddressesExecuted")
             Architecture::Arm64, isoline::runtime::ExecutionMode::Production, features);
         for (auto const& row: isoline::execution::testing::atomics::constantAddressCases())
             isoline::execution::testing::atomics::runConstantAddressCase(row, config, executes);
+    }
+}
+
+TEST_CASE("Arm64Atomics.loopsExecuted")
+{
+    // Loops whose shape the code generator changes (latches before their headers, hoisted constants within
+    // the register budget, an unshared memory's read-modify-writes), with FEAT_LSE and without, compiled with
+    // the passes and, where the host runs them, called: each returns what it computes (LoopCases.hpp).
+    using isoline::execution::testing::atomics::Execution;
+    auto const host = isoline::execution::HostCpuFeatureProbe {}.features();
+    for (auto const features: { CpuFeatures {}, CpuFeatures {}.with(CpuFeature::Lse) })
+    {
+        auto const executes =
+            runsArm64() && host.containsAll(features) ? Execution::Runs : Execution::CompileOnly;
+        auto const config = isoline::execution::testing::configFor(
+            Architecture::Arm64, isoline::runtime::ExecutionMode::Production, features);
+        for (auto const& row: isoline::execution::testing::loops::loopCases())
+            isoline::execution::testing::loops::runLoopCase(row, config, executes);
+    }
+}
+
+TEST_CASE("Arm64Atomics.loopsEndInTheirOwnBranch")
+{
+    // A loop's latch lies before its header (machine::latchesBeforeHeaders()): the counter's cbnz is the back
+    // edge, so no b jumps back within the body (one jumps forward into the loop, once per entry), and no
+    // conditional branch is followed by a b. Out-of-line paths after the body's ret return by a b of their
+    // own and are not the loop's.
+    auto const config = isoline::execution::testing::configFor(Architecture::Arm64,
+                                                               isoline::runtime::ExecutionMode::Production,
+                                                               CpuFeatures {}.with(CpuFeature::Lse));
+    for (auto const& row: isoline::execution::testing::loops::loopCases())
+    {
+        CAPTURE(row.name);
+        auto const compiled = isoline::execution::testing::compileModule(
+            *isoline::execution::testing::moduleOf(row.module), config);
+        REQUIRE(compiled.has_value());
+        auto const& compiledCode = (*compiled)->compiled();
+        auto const words =
+            std::as_bytes(std::span { compiledCode.code }).subspan(compiledCode.functionOffsets.front());
+        auto const wordAt = [&](std::size_t at) {
+            auto word = uint32_t { 0 };
+            for (auto const byte: std::views::iota(std::size_t { 0 }, std::size_t { 4 }))
+                word |= std::to_integer<uint32_t>(words[at + byte]) << (8 * byte);
+            return word;
+        };
+        auto const isB = [](uint32_t word) {
+            return (word & 0xFC00'0000U) == 0x1400'0000U;
+        };
+        auto const isConditional = [](uint32_t word) {
+            return (word & 0x7E00'0000U) == 0x3400'0000U || (word & 0xFF00'0010U) == 0x5400'0000U;
+        };
+        auto const isRet = [](uint32_t word) {
+            return word == 0xD65F'03C0U || word == 0xD65F'0BFFU;
+        };
+        auto backwardBs = 0;
+        auto conditionalThenB = 0;
+        for (auto const index: std::views::iota(std::size_t { 0 }, words.size() / 4))
+        {
+            auto const word = wordAt(4 * index);
+            if (isRet(word))
+                break;
+            if (isB(word) && (word & 0x0200'0000U) != 0)
+                ++backwardBs;
+            if (index != 0 && isB(word) && isConditional(wordAt(4 * (index - 1))))
+                ++conditionalThenB;
+        }
+        CHECK(backwardBs == 0);
+        CHECK(conditionalThenB == 0);
     }
 }
 
