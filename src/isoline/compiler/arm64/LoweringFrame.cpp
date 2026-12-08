@@ -47,6 +47,9 @@ namespace
     constexpr auto Scratch = FirstScratch;      ///< x16.
     constexpr auto SecondValue = SecondScratch; ///< x17.
     constexpr auto WordBytes = int64_t { 8 };   ///< A slot's bytes.
+    /// Where a Pseudo::Poll's site immediate is: after its countdown and the interrupt flag's address
+    /// (pseudoRows::PollLayout); a Pseudo::PollStored's is its first operand.
+    constexpr auto PollSiteAfterRegisters = std::size_t { 2 };
 
     [[nodiscard]] MachineOperand operandOf(PhysicalRegister reg) noexcept
     {
@@ -700,19 +703,29 @@ void FunctionLowering::leaveFrame(IAssembler& assembler)
 
 void FunctionLowering::poll(IAssembler& assembler,
                             uint32_t instruction,
-                            std::optional<PhysicalRegister> steps)
+                            std::optional<PollRegisters> registers)
 {
-    // ldr x16, [x28, #InterruptFlag]; ldrb w16, [x16]; cbnz w16, slow; then the countdown tested before it
-    // is decremented (P6 Decision "Interrupt flag"): cbz, sub. x16 and x17 are no allocatable register. A
-    // site that charges no step (runtime::StepCharge::None, the Atomic poll) still tests the countdown, which
-    // an observed store lends as 0 so that its every poll reaches the observer, but decrements nothing.
+    // ldrb w16, [xFlag]; cbnz w16, slow; then the countdown tested before it is decremented (P6 Decision
+    // "Interrupt flag"): cbz, sub. The flag's address is an operand (Operation::InterruptFlagAddress), which
+    // a loop keeps in a register; a stored poll loads it into x16 first (ldr x16, [x28, #InterruptFlag]). x16
+    // and x17 are no allocatable register. A site that charges no step (runtime::StepCharge::None, the Atomic
+    // poll) still tests the countdown, which an observed store lends as 0 so that its every poll reaches the
+    // observer, but decrements nothing.
     auto const operands = _function->operands(instruction);
-    auto const site = static_cast<std::size_t>(immediateOf(operands[steps ? 1 : 0]));
+    auto const site = static_cast<std::size_t>(immediateOf(operands[registers ? PollSiteAfterRegisters : 0]));
     auto const charges = runtime::PollSiteTable[site].charge != runtime::StepCharge::None;
     auto const slow = assembler.label();
     auto const resume = assembler.label();
-    emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
-    emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(Scratch) });
+    auto const steps = registers.transform([](PollRegisters const& both) { return both.steps; });
+    if (registers)
+        emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(registers->flag) });
+    // uncovered-begin(stored-poll-only-at-entry)
+    else
+    {
+        emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
+        emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(Scratch) });
+    }
+    // uncovered-end(stored-poll-only-at-entry)
     branch(assembler, Mnemonic::CbnzW, { reg(Scratch), label() }, slow);
     if (steps)
     {
@@ -747,7 +760,7 @@ void FunctionLowering::poll(IAssembler& assembler,
 void FunctionLowering::pollSlowPath(IAssembler& assembler, OutOfLinePath const& path)
 {
     auto const operands = _function->operands(path.instruction);
-    auto const site = immediateOf(operands[path.reg ? 1 : 0]);
+    auto const site = immediateOf(operands[path.reg ? PollSiteAfterRegisters : 0]);
     // The poll clobbers nothing (the Safepoint convention): every allocatable register the host call would
     // clobber is kept below the frame around it, in pairs. A failed status leaves for the pending exit, which
     // restores sp from the frame pointer.
@@ -1013,7 +1026,11 @@ void FunctionLowering::expand(IAssembler& assembler,
         case Pseudo::Entry: return; // the prologue ran it before the frame
         case Pseudo::LoadIncomingGeneral:
         case Pseudo::LoadIncomingFloat: loadIncoming(assembler, operands, pseudo); return;
-        case Pseudo::Poll: poll(assembler, instruction, physicalOf(operands[0])); return;
+        case Pseudo::Poll:
+            poll(assembler,
+                 instruction,
+                 PollRegisters { .steps = physicalOf(operands[0]), .flag = physicalOf(operands[1]) });
+            return;
         // uncovered-begin(stored-poll-only-at-entry)
         case Pseudo::PollStored: poll(assembler, instruction, std::nullopt); return;
         // uncovered-end(stored-poll-only-at-entry)

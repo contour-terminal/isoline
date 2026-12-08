@@ -1312,9 +1312,10 @@ TEST_CASE("Optimization.simplifiesControlFlow")
         builder.branch(
             input, polling, std::array { fixture.constant(Type::I64, 9) }, relaying, std::array { input });
         builder.switchTo(polling);
+        auto const flag = fixture.emit(Operation::InterruptFlagAddress, Type::Pointer, {});
         std::ignore = builder.emit(Operation::Poll,
                                    std::array { Type::I64 },
-                                   std::array { countdown },
+                                   std::array { countdown, flag },
                                    std::array { uint64_t { std::to_underlying(PollSite::LoopBackEdge) } });
         builder.jump(exit, {});
         builder.switchTo(relaying);
@@ -2575,6 +2576,56 @@ TEST_CASE("Optimization.loopConstantsWalkEachPredecessorOnce")
         INFO(counting.questions() << " steps");
         CHECK(context.statistics.count(PassStatistic::LoopConstantsHoisted) == 1);
         CHECK(counting.questions() < 4 * (uint64_t { labels } + (uint64_t { 16 } * Values)));
+    }
+}
+
+TEST_CASE("Optimization.loopConstantsKeepOneFlagAddress")
+{
+    // A loop of two back edges, each its own poll and so its own interrupt flag address: both move to the
+    // block before the loop, where one is kept and both polls read it, the other's uses rewritten. One
+    // register serves both, so a budget that leaves the loop room for one constant moves both.
+    for (auto const budget: { uint32_t { 4 }, uint32_t { 64 } })
+    {
+        CAPTURE(budget);
+        auto fixture = Fixture {};
+        auto& builder = fixture.builder;
+        auto const loop = builder.createBlock();
+        auto const first = builder.createBlock();
+        auto const second = builder.createBlock();
+        auto const exit = builder.createBlock();
+        auto const start = builder.addParameter(fixture.entry, Type::I32);
+        builder.jump(loop, std::array { start, fixture.constant(Type::I64, 9) });
+        builder.switchTo(loop);
+        auto const counter = builder.addParameter(loop, Type::I32);
+        auto const countdown = builder.addParameter(loop, Type::I64);
+        auto const cases = std::array { BranchTo { first, {} }, BranchTo { second, {} } };
+        builder.switchOn(counter, cases, BranchTo { exit, {} });
+        for (auto const latch: { first, second })
+        {
+            builder.switchTo(latch);
+            auto const flag = fixture.emit(Operation::InterruptFlagAddress, Type::Pointer, {});
+            auto const polled =
+                builder.emit(Operation::Poll,
+                             std::array { Type::I64 },
+                             std::array { countdown, flag },
+                             std::array { uint64_t { std::to_underlying(PollSite::LoopBackEdge) } })[0];
+            builder.jump(loop, std::array { counter, polled });
+        }
+        builder.switchTo(exit);
+        builder.ret({});
+
+        auto passes = Passes {};
+        passes.loopRegisterBudget = budget;
+        auto const statistics = passes.run(fixture.function, rowOf(Pass::HoistLoopConstants));
+        auto const& function = fixture.function;
+        CHECK(statistics.count(PassStatistic::LoopConstantsHoisted) == 1);
+        auto const flags = listed(function, Operation::InterruptFlagAddress);
+        REQUIRE(flags.size() == 1);
+        auto const kept = function.operands(function.instruction(flags.front()).results).front();
+        auto const polls = listed(function, Operation::Poll);
+        REQUIRE(polls.size() == 2);
+        for (auto const poll: polls)
+            CHECK(function.operands(function.instruction(poll).operands)[1] == kept);
     }
 }
 

@@ -535,9 +535,10 @@ struct GuardedLoad
                          {},
                          std::array<uint64_t, 2> { std::to_underlying(ContextValue::StepCountdown),
                                                    std::to_underlying(Type::I64) })[0];
+        auto const flag = builder.emit(Operation::InterruptFlagAddress, std::array { Type::Pointer }, {})[0];
         auto const polled = builder.emit(Operation::Poll,
                                          std::array { Type::I64 },
-                                         std::array { countdown },
+                                         std::array { countdown, flag },
                                          std::array { uint64_t { 1 } })[0];
         auto const storeCountdown = [&] {
             std::ignore =

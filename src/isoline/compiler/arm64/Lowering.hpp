@@ -345,7 +345,13 @@ class FunctionLowering final: public IPseudoExpander
     void nativeStackCheck(IAssembler& assembler);
     void buildFrame(IAssembler& assembler);
     void leaveFrame(IAssembler& assembler);
-    void poll(IAssembler& assembler, uint32_t instruction, std::optional<machine::PhysicalRegister> steps);
+    /// A Pseudo::Poll's registers: its countdown, decremented in place, and the interrupt flag's address.
+    struct PollRegisters
+    {
+        machine::PhysicalRegister steps; ///< The countdown.
+        machine::PhysicalRegister flag;  ///< The interrupt flag's address (Operation::InterruptFlagAddress).
+    };
+    void poll(IAssembler& assembler, uint32_t instruction, std::optional<PollRegisters> registers);
     void pollSlowPath(IAssembler& assembler, OutOfLinePath const& path);
     void entrySlowPath(IAssembler& assembler, OutOfLinePath const& path);
     void trapSite(IAssembler& assembler,

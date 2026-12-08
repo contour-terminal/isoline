@@ -843,6 +843,71 @@ TEST_CASE("X86Atomics.loopCountersBranchOnTheirOwnFlags")
     }
 }
 
+TEST_CASE("X86Atomics.backEdgePollsLoadTheFlagOnce")
+{
+    // A loop's back-edge poll compares the interrupt flag at an address a register holds
+    // (Operation::InterruptFlagAddress): cmp byte ptr [reg], 0, once per poll. A loop that calls nothing
+    // leaves the address with its constants (HoistLoopConstants), so no mov from the execution state's flag
+    // field ([r15], its first) stays between its header and its back edge; a loop around a call hoists
+    // nothing, and loads it where it polls.
+    static_assert(isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::InterruptFlag).offset
+                  == 0);
+    struct Row
+    {
+        std::string_view name;
+        std::size_t addressLoads; ///< mov reg, qword ptr [r15] within the loop.
+    };
+    auto const config = isoline::execution::testing::configFor(
+        isoline::compiler::machine::Architecture::X64, isoline::runtime::ExecutionMode::Production, {});
+    auto const cases = isoline::execution::testing::loops::loopCases();
+    for (auto const& row: std::to_array<Row>(
+             { { "counting down", 0 }, { "a window of atomic words", 0 }, { "a loop around a call", 1 } }))
+    {
+        CAPTURE(row.name);
+        auto const found =
+            std::ranges::find(cases, row.name, &isoline::execution::testing::loops::LoopCase::name);
+        REQUIRE(found != cases.end());
+        auto const compiled = isoline::execution::testing::compileModule(
+            *isoline::execution::testing::moduleOf(found->module), config);
+        REQUIRE(compiled.has_value());
+        auto const& compiledCode = (*compiled)->compiled();
+        auto const code = std::as_bytes(std::span { compiledCode.code });
+        auto offset = uint64_t { compiledCode.functionOffsets.front() };
+        // Each instruction up to the ret, and the loop: from the target of the one backward jcc to it.
+        auto texts = std::vector<std::pair<uint64_t, std::string>> {};
+        auto loop = std::optional<std::pair<uint64_t, uint64_t>> {};
+        while (offset < code.size())
+        {
+            auto const instruction = isoline::compiler::x86_64::disassembleAt(code, offset);
+            REQUIRE(instruction.has_value());
+            if (instruction->text == "ret")
+                break;
+            if (instruction->text.starts_with("j") && !instruction->text.starts_with("jmp ")
+                && instruction->target && *instruction->target < offset)
+                loop = std::pair { *instruction->target, offset };
+            texts.emplace_back(offset, instruction->text);
+            offset += instruction->length;
+        }
+        REQUIRE(loop.has_value());
+        auto listing = std::string {};
+        auto addressLoads = std::size_t { 0 };
+        auto flagCompares = std::size_t { 0 };
+        for (auto const& [at, text]: texts)
+        {
+            if (at < loop->first || at > loop->second)
+                continue;
+            listing += text + "; ";
+            if (text.starts_with("mov ") && text.ends_with("qword ptr [r15]"))
+                ++addressLoads;
+            if (text.starts_with("cmp byte ptr [") && text.ends_with("], 0"))
+                ++flagCompares;
+        }
+        INFO(listing);
+        CHECK(addressLoads == row.addressLoads);
+        CHECK(flagCompares == 1U);
+    }
+}
+
 TEST_CASE("X86Atomics.atomicPollChargesNoStep")
 {
     // The Atomic poll, emitted for a store with a poll observer, charges nothing (PollSiteTable's charge
