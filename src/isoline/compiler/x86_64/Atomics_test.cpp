@@ -97,20 +97,93 @@ namespace
 
 /// Every encoding row the atomics added: what llvm-mc's agreement must hold.
 constexpr auto AtomicMnemonics = std::to_array<Mnemonic>({
-    Mnemonic::Xadd64MR,     Mnemonic::Xadd32MR,     Mnemonic::Xadd16MR,     Mnemonic::Xadd8MR,
-    Mnemonic::Cmpxchg64MR,  Mnemonic::Cmpxchg32MR,  Mnemonic::Cmpxchg16MR,  Mnemonic::Cmpxchg8MR,
-    Mnemonic::Xchg64MR,     Mnemonic::Xchg32MR,     Mnemonic::Xchg16MR,     Mnemonic::Xchg8MR,
-    Mnemonic::LockAnd64MR,  Mnemonic::LockAnd32MR,  Mnemonic::LockAnd16MR,  Mnemonic::LockAnd8MR,
-    Mnemonic::LockOr64MR,   Mnemonic::LockOr32MR,   Mnemonic::LockOr16MR,   Mnemonic::LockOr8MR,
-    Mnemonic::LockXor64MR,  Mnemonic::LockXor32MR,  Mnemonic::LockXor16MR,  Mnemonic::LockXor8MR,
-    Mnemonic::LockAdd64MR,  Mnemonic::LockAdd32MR,  Mnemonic::LockAdd16MR,  Mnemonic::LockAdd8MR,
-    Mnemonic::LockSub64MR,  Mnemonic::LockSub32MR,  Mnemonic::LockSub16MR,  Mnemonic::LockSub8MR,
-    Mnemonic::LockAdd64MI8, Mnemonic::LockAdd32MI8, Mnemonic::LockAdd16MI8, Mnemonic::LockAdd8MI,
-    Mnemonic::LockSub64MI8, Mnemonic::LockSub32MI8, Mnemonic::LockSub16MI8, Mnemonic::LockSub8MI,
-    Mnemonic::LockAnd64MI8, Mnemonic::LockAnd32MI8, Mnemonic::LockAnd16MI8, Mnemonic::LockAnd8MI,
-    Mnemonic::LockOr64MI8,  Mnemonic::LockOr32MI8,  Mnemonic::LockOr16MI8,  Mnemonic::LockOr8MI,
-    Mnemonic::LockXor64MI8, Mnemonic::LockXor32MI8, Mnemonic::LockXor16MI8, Mnemonic::LockXor8MI,
-    Mnemonic::Mfence,       Mnemonic::RepMovsb,
+    Mnemonic::Xadd64MR,
+    Mnemonic::Xadd32MR,
+    Mnemonic::Xadd16MR,
+    Mnemonic::Xadd8MR,
+    Mnemonic::Cmpxchg64MR,
+    Mnemonic::Cmpxchg32MR,
+    Mnemonic::Cmpxchg16MR,
+    Mnemonic::Cmpxchg8MR,
+    Mnemonic::Xchg64MR,
+    Mnemonic::Xchg32MR,
+    Mnemonic::Xchg16MR,
+    Mnemonic::Xchg8MR,
+    Mnemonic::LockAnd64MR,
+    Mnemonic::LockAnd32MR,
+    Mnemonic::LockAnd16MR,
+    Mnemonic::LockAnd8MR,
+    Mnemonic::LockOr64MR,
+    Mnemonic::LockOr32MR,
+    Mnemonic::LockOr16MR,
+    Mnemonic::LockOr8MR,
+    Mnemonic::LockXor64MR,
+    Mnemonic::LockXor32MR,
+    Mnemonic::LockXor16MR,
+    Mnemonic::LockXor8MR,
+    Mnemonic::LockAdd64MR,
+    Mnemonic::LockAdd32MR,
+    Mnemonic::LockAdd16MR,
+    Mnemonic::LockAdd8MR,
+    Mnemonic::LockSub64MR,
+    Mnemonic::LockSub32MR,
+    Mnemonic::LockSub16MR,
+    Mnemonic::LockSub8MR,
+    Mnemonic::LockAdd64MI8,
+    Mnemonic::LockAdd32MI8,
+    Mnemonic::LockAdd16MI8,
+    Mnemonic::LockAdd8MI,
+    Mnemonic::LockSub64MI8,
+    Mnemonic::LockSub32MI8,
+    Mnemonic::LockSub16MI8,
+    Mnemonic::LockSub8MI,
+    Mnemonic::LockAnd64MI8,
+    Mnemonic::LockAnd32MI8,
+    Mnemonic::LockAnd16MI8,
+    Mnemonic::LockAnd8MI,
+    Mnemonic::LockOr64MI8,
+    Mnemonic::LockOr32MI8,
+    Mnemonic::LockOr16MI8,
+    Mnemonic::LockOr8MI,
+    Mnemonic::LockXor64MI8,
+    Mnemonic::LockXor32MI8,
+    Mnemonic::LockXor16MI8,
+    Mnemonic::LockXor8MI,
+    Mnemonic::Mfence,
+    Mnemonic::RepMovsb,
+    // An unshared memory's read-modify-write in memory, without lock (the forms the integer ALU lacked).
+    Mnemonic::Add16MR,
+    Mnemonic::Add8MR,
+    Mnemonic::Add16MI8,
+    Mnemonic::Add8MI,
+    Mnemonic::Sub16MR,
+    Mnemonic::Sub8MR,
+    Mnemonic::Sub16MI8,
+    Mnemonic::Sub8MI,
+    Mnemonic::And64MR,
+    Mnemonic::And32MR,
+    Mnemonic::And16MR,
+    Mnemonic::And8MR,
+    Mnemonic::And64MI8,
+    Mnemonic::And32MI8,
+    Mnemonic::And16MI8,
+    Mnemonic::And8MI,
+    Mnemonic::Or64MR,
+    Mnemonic::Or32MR,
+    Mnemonic::Or16MR,
+    Mnemonic::Or8MR,
+    Mnemonic::Or64MI8,
+    Mnemonic::Or32MI8,
+    Mnemonic::Or16MI8,
+    Mnemonic::Or8MI,
+    Mnemonic::Xor64MR,
+    Mnemonic::Xor32MR,
+    Mnemonic::Xor16MR,
+    Mnemonic::Xor8MR,
+    Mnemonic::Xor64MI8,
+    Mnemonic::Xor32MI8,
+    Mnemonic::Xor16MI8,
+    Mnemonic::Xor8MI,
 });
 
 /// Every selection row the atomics added.
@@ -145,6 +218,16 @@ ModuleBuilder sharedModule(FuncType type, Bytes body)
 {
     auto builder = isoline::compiler::translation::testing::oneFunction(std::move(type), {}, std::move(body));
     builder.memory(sharedMemory());
+    return builder;
+}
+
+/// A module of an unshared memory and one function of @p type and @p body.
+ModuleBuilder unsharedModule(FuncType type, Bytes body)
+{
+    auto builder = isoline::compiler::translation::testing::oneFunction(std::move(type), {}, std::move(body));
+    auto memory = sharedMemory();
+    memory.sharing = Sharing::Unshared;
+    builder.memory(memory);
     return builder;
 }
 
@@ -493,11 +576,171 @@ TEST_CASE("X86Atomics.unusedResultsLockInMemory")
     CHECK_FALSE(std::ranges::contains(usedNames, std::string_view { "LockAdd32MI8" }));
 }
 
-TEST_CASE("X86Atomics.unusedImmediateOf")
+TEST_CASE("X86Atomics.unsharedReadModifyWritesFoldInMemory")
+{
+    // An unshared memory's read-modify-write, translated to a load, an operation and a store of one address,
+    // is one plain instruction in memory, without lock: of a register, or of an imm8 where the operand is a
+    // constant that sign-extends from one at the width. A read result, or a load or a write between, keeps
+    // the three.
+    auto const i32 = ValueType { isoline::binary::I32 };
+    auto const i64 = ValueType { isoline::binary::I64 };
+    auto const constOf = [](ValueType type, int64_t value) {
+        return type == ValueType { isoline::binary::I32 }
+                   ? isoline::binary::testing::i32Const(static_cast<int32_t>(value))
+                   : isoline::binary::testing::i64Const(value);
+    };
+    struct Row
+    {
+        Opcode opcode;
+        ValueType value;
+        std::optional<int64_t> constant; ///< The operand's constant; none for a parameter.
+        std::string_view form;
+    };
+    for (auto const& row: {
+             Row { Opcode::I32AtomicReadModifyWriteAdd, i32, std::nullopt, "Add32MR" },
+             Row { Opcode::I64AtomicReadModifyWriteSub, i64, std::nullopt, "Sub64MR" },
+             Row { Opcode::I32AtomicReadModifyWrite8AddU, i32, std::nullopt, "Add8MR" },
+             Row { Opcode::I32AtomicReadModifyWrite16SubU, i32, std::nullopt, "Sub16MR" },
+             Row { Opcode::I64AtomicReadModifyWrite32AndU, i64, std::nullopt, "And32MR" },
+             Row { Opcode::I64AtomicReadModifyWriteOr, i64, std::nullopt, "Or64MR" },
+             Row { Opcode::I32AtomicReadModifyWriteXor, i32, std::nullopt, "Xor32MR" },
+             Row { Opcode::I32AtomicReadModifyWriteAdd, i32, 1, "Add32MI8" },
+             Row { Opcode::I32AtomicReadModifyWriteAdd, i32, -128, "Add32MI8" },
+             Row { Opcode::I32AtomicReadModifyWriteAdd, i32, 128, "Add32MR" },
+             Row { Opcode::I64AtomicReadModifyWriteSub, i64, 127, "Sub64MI8" },
+             Row { Opcode::I64AtomicReadModifyWriteOr, i64, -1, "Or64MI8" },
+             Row { Opcode::I64AtomicReadModifyWrite32AndU, i64, 0xFFFF'FF80, "And32MI8" },
+             Row { Opcode::I32AtomicReadModifyWrite16XorU, i32, 0xFF80, "Xor16MI8" },
+             Row { Opcode::I32AtomicReadModifyWrite16XorU, i32, 0x80, "Xor16MR" },
+             Row { Opcode::I32AtomicReadModifyWrite8AddU, i32, 255, "Add8MI" },
+         })
+    {
+        CAPTURE(row.form, row.constant.value_or(0));
+        auto const params =
+            row.constant ? std::vector<ValueType> { i32 } : std::vector<ValueType> { i32, row.value };
+        auto const operand = row.constant ? constOf(row.value, *row.constant) : localGet(1);
+        auto const selected =
+            selectOf(unsharedModule(FuncType { .params = params, .results = {} },
+                                    code({ localGet(0), operand, atomic(row.opcode), { 0x1A } })),
+                     threads());
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(std::ranges::contains(names, row.form));
+        CHECK(selected->statistics.hitsOf(SelectionRowId::Store) == 0);
+        CHECK(selected->statistics.hitsOf(SelectionRowId::Load) == 0);
+        CHECK_FALSE(
+            std::ranges::any_of(names, [](std::string_view name) { return name.starts_with("Lock"); }));
+        if (row.form.contains("MI"))
+        {
+            // The constant folded into the instruction: nothing materializes it.
+            CHECK(selected->statistics.hitsOf(SelectionRowId::StoreReadModifyWriteImmediate) == 1);
+            CHECK(selected->statistics.hitsOf(SelectionRowId::I32Const) == 0);
+            CHECK(selected->statistics.hitsOf(SelectionRowId::I64Const) == 0);
+        }
+        else
+            CHECK(selected->statistics.hitsOf(SelectionRowId::StoreReadModifyWrite) == 1);
+    }
+    // What keeps the load, the operation and the store apart.
+    auto const kept = [&](std::string_view name, FuncType type, Bytes body) {
+        CAPTURE(name);
+        auto const selected = selectOf(unsharedModule(std::move(type), std::move(body)), threads());
+        INFO(joined(namesOf(*selected->function)));
+        CHECK(selected->statistics.hitsOf(SelectionRowId::StoreReadModifyWrite) == 0);
+        CHECK(selected->statistics.hitsOf(SelectionRowId::StoreReadModifyWriteImmediate) == 0);
+    };
+    // A read result: the load has a second use.
+    kept("a read result",
+         FuncType { .params = { i32 }, .results = { i32 } },
+         code({ localGet(0),
+                isoline::binary::testing::i32Const(1),
+                atomic(Opcode::I32AtomicReadModifyWriteAdd) }));
+    // Plain WebAssembly's loads and stores, the store given the load's address as one would be once their
+    // checks merge: m[p] += 1 folds as the unshared atomic does; a store to another address, a load of
+    // another width, or a store between the load and the store keep the three apart.
+    using isoline::compiler::translation::testing::access;
+    auto const sharedAddress = [](isoline::compiler::intermediate::Function& function) {
+        auto load = std::optional<uint32_t> {};
+        auto store = std::optional<uint32_t> {};
+        for (auto const index: function.block(isoline::compiler::intermediate::BlockId { 0 }).instructions)
+        {
+            auto const operation = function.instruction(index).operation;
+            if (operation == isoline::compiler::intermediate::Operation::Load && !load)
+                load = index;
+            if (operation == isoline::compiler::intermediate::Operation::Store)
+                store = index;
+        }
+        REQUIRE(load.has_value());
+        REQUIRE(store.has_value());
+        function.operands(function.instruction(*store).operands)[0] =
+            function.operands(function.instruction(*load).operands)[0];
+    };
+    enum class Address : uint8_t
+    {
+        Own,    ///< The store's own check.
+        Loaded, ///< The load's.
+    };
+    auto const plain = [&](std::string_view name, Address address, Bytes body) {
+        CAPTURE(name);
+        auto options = threads();
+        if (address == Address::Loaded)
+            options.rewrite = sharedAddress;
+        auto const selected = selectOf(
+            unsharedModule(FuncType { .params = { i32, i32 }, .results = {} }, std::move(body)), options);
+        INFO(joined(namesOf(*selected->function)));
+        return selected->statistics.hitsOf(SelectionRowId::StoreReadModifyWriteImmediate);
+    };
+    auto const one = isoline::binary::testing::i32Const(1);
+    auto const add = Bytes { 0x6A };
+    CHECK(plain("m[p] += 1",
+                Address::Loaded,
+                code({ localGet(0),
+                       localGet(0),
+                       access(Opcode::I32Load, 0, 0),
+                       one,
+                       add,
+                       access(Opcode::I32Store, 0, 0) }))
+          == 1);
+    CHECK(plain("another address",
+                Address::Own,
+                code({ localGet(0),
+                       localGet(0),
+                       access(Opcode::I32Load, 0, 0),
+                       one,
+                       add,
+                       access(Opcode::I32Store, 0, 4) }))
+          == 0);
+    CHECK(plain("another width",
+                Address::Loaded,
+                code({ localGet(0),
+                       localGet(0),
+                       access(Opcode::I32Load8U, 0, 0),
+                       one,
+                       add,
+                       access(Opcode::I32Store, 0, 0) }))
+          == 0);
+    CHECK(plain("a store between",
+                Address::Loaded,
+                code({ localGet(0),
+                       localGet(0),
+                       access(Opcode::I32Load, 0, 0),
+                       localGet(1),
+                       one,
+                       access(Opcode::I32Store, 0, 0),
+                       one,
+                       add,
+                       access(Opcode::I32Store, 0, 0) }))
+          == 0);
+    // An exchange has no operation; a compare-exchange a select.
+    kept("an exchange",
+         FuncType { .params = { i32, i32 }, .results = {} },
+         code({ localGet(0), localGet(1), atomic(Opcode::I32AtomicReadModifyWriteExchange), { 0x1A } }));
+}
+
+TEST_CASE("X86Atomics.inMemoryImmediateOf")
 {
     // The imm8 a constant stands as at each width: the byte itself for a byte; for a wider access the value
     // wrapped to the width, only where it sign-extends from a byte.
-    using isoline::compiler::x86_64::unusedImmediateOf;
+    using isoline::compiler::x86_64::inMemoryImmediateOf;
     struct Row
     {
         uint64_t value;
@@ -522,7 +765,7 @@ TEST_CASE("X86Atomics.unusedImmediateOf")
          }))
     {
         CAPTURE(row.value, row.size);
-        CHECK(unusedImmediateOf(row.value, row.size) == row.imm8);
+        CHECK(inMemoryImmediateOf(row.value, row.size) == row.imm8);
     }
 }
 
