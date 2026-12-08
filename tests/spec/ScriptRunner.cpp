@@ -47,6 +47,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
+#include <isoline/compiler/ObserverPolls.hpp>
 #include <isoline/component/Limits.hpp>
 #include <isoline/component/api/CallError.hpp>
 #include <isoline/component/api/Component.hpp>
@@ -458,6 +459,19 @@ namespace
                                             .engine = runtime::ExecutionEngine::Reference };
     }
 
+    /// The engine configuration of every agent of a run under @p options: engineConfigOf()'s, with the
+    /// compiled engine's observer-only poll sites when the run is interleaved, so that its scheduler switches
+    /// agents before each atomic in compiled code as it does in the interpreters' (P21 D10).
+    /// @param options How the run goes.
+    /// @return The configuration.
+    [[nodiscard]] isoline::api::EngineConfig agentConfigOf(ScriptOptions const& options)
+    {
+        auto config = engineConfigOf(options.features, options.engine, options.faultHandler);
+        if (options.schedule == ThreadSchedule::Interleaved)
+            config.observerPolls = compiler::ObserverPolls::Emitted;
+        return config;
+    }
+
     class Agent;
 
     /// The threads a run of consecutive Thread commands starts under ThreadSchedule::Interleaved: one
@@ -553,8 +567,7 @@ namespace
               isoline::testing::InterleavingScheduler* scheduler):
             _context { context },
             _thread { thread },
-            _config { engineConfigOf(
-                context.options.features, context.options.engine, context.options.faultHandler) },
+            _config { agentConfigOf(context.options) },
             _executor { makeExecutor(context.options.engine, _config, _limits, _stackBounds) },
             _boundsEngine { boundsEngineOf(_config) },
             _allocator { _boundsEngine ? _boundsEngine->defaultMemoryAllocator()
@@ -585,6 +598,17 @@ namespace
         {
             // Never leave a thread running: an agent that ended early still joins what it started.
             joinAll();
+        }
+
+        /// The stack its thread needs: the build's host-stack row for the interpreters' nesting, and for
+        /// compiled code the native stack its executor is granted besides (in Deterministic mode, what the
+        /// default limits' deepest call needs, engineConfigOf()), which the thread must hold.
+        [[nodiscard]] std::size_t stackBytes() const noexcept
+        {
+            auto bytes = runtime::testing::SmallStackBytes;
+            if (_config.engine == runtime::ExecutionEngine::Compiled)
+                bytes += static_cast<std::size_t>(_config.nativeStackBytes);
+            return bytes;
         }
 
         /// The interrupter of its store, which another agent may use to stop it.
@@ -1160,6 +1184,12 @@ namespace
                 return std::unexpected { harnessFailure(
                     std::format("the engine refused the module: {}", describeRefusal(loadError))) };
             }
+            // The refusal Store::instantiate() makes (P21 D10): an interleaved run's scheduler, the store's
+            // poll observer, would never see the atomics of compiled code made without its poll sites.
+            if (_store.isObserved()
+                && isoline::api::engines::lacksObserverPolls(_config.identity(), module->module()))
+                return std::unexpected { harnessFailure("the store's poll observer needs the compiled code's "
+                                                        "poll sites (ObserverPollsMissing)") };
             auto const instance =
                 runtime::instantiate(_store, *_executor, std::move(module), std::move(*code), *imports);
             if (instance)
@@ -1701,7 +1731,7 @@ namespace
                                                   nestingBelow(_context.commands, ordinal)) };
         }
 
-        /// Runs @p agent's commands [first, end) on a stack of the build's host-stack row, which holds as
+        /// Runs @p agent's commands [first, end) on a stack of its own (Agent::stackBytes()), which holds as
         /// many nested invocations as the store admits: a std::thread's size cannot be chosen, and a
         /// platform's default (512 KiB for a macOS secondary thread) is smaller than a debug build's row.
         /// The calling thread only waits for it.
@@ -1712,7 +1742,7 @@ namespace
                                                                 std::size_t end)
         {
             auto thrown = std::exception_ptr {};
-            auto const ran = runtime::testing::runOnSmallStack(runtime::testing::SmallStackBytes, [&] {
+            auto const ran = runtime::testing::runOnSmallStack(agent.stackBytes(), [&] {
                 try
                 {
                     agent.run(first, end);

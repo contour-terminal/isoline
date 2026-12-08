@@ -10,9 +10,11 @@
 
 #include <isoline/Features.hpp>
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/EngineIdentity.hpp>
 #include <isoline/api/EngineUse.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
+#include <isoline/binary/Module.hpp>
 #include <isoline/compiler/CompiledCode.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/CodeMemory.hpp>
@@ -91,6 +93,16 @@ struct EngineRow
 /// @param config An engine's configuration.
 /// @return The layout, or std::nullopt.
 [[nodiscard]] std::optional<runtime::MemoryLayout> guardPageLayoutOf(EngineConfig const& config) noexcept;
+
+/// Whether a store with a poll observer must refuse @p module, loaded by an engine of @p identity
+/// (ObserverPollsMissing, P21 D10): its code is compiled without the observer-only poll sites, and the
+/// module has one, a threads instruction but a wait (binary::pollsAtomic()). The interpreters lower an
+/// observed body for every function with one, so only compiled code can lack them. Store::instantiate()
+/// refuses by it, and so does a test tool that instantiates through the engine's row itself.
+/// @param identity The identity of the engine that made the module's code.
+/// @param module The module.
+/// @return Whether an observed store must refuse it.
+[[nodiscard]] bool lacksObserverPolls(EngineIdentity const& identity, binary::Module const& module) noexcept;
 
 /// How the compiled engine reports a compile error at the API: a spent budget as CompileLimitExceeded, the
 /// host's memory as HostMemoryExhausted, every other refusal as CompileRefused.

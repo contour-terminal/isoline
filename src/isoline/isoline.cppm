@@ -302,6 +302,7 @@ using isoline::api::engines::EngineUseTable;
 using isoline::api::engines::ExecutorOutcome;
 using isoline::api::engines::ExecutorRequest;
 using isoline::api::engines::guardPageLayoutOf;
+using isoline::api::engines::lacksObserverPolls;
 using isoline::api::engines::loadErrorOf;
 using isoline::api::engines::profilerSinkOf;
 using isoline::api::engines::rowNamed;
