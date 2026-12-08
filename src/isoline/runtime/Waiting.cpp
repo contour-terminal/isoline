@@ -24,15 +24,13 @@ namespace isoline::runtime
 
 namespace
 {
-    /// Whether a parked wait is done: its record left the queue, its store was interrupted, or its deadline
-    /// passed on @p clock. What every waiter re-checks after any wake.
-    [[nodiscard]] bool parkDone(WaitRecord const& record,
-                                MonotonicTime until,
-                                Interrupter const& interrupter,
-                                MonotonicTime now) noexcept
+    /// Whether a parked wait is over without asking its clock: its record left the queue (a notify is
+    /// waking it, or woke it), or its store was interrupted. What every waiter checks first after any wake,
+    /// so that a notified wait reads no clock.
+    [[nodiscard]] bool parkEnded(WaitRecord const& record, Interrupter const& interrupter) noexcept
     {
         return record.state.load(std::memory_order_acquire) != WaitState::Queued
-               || interrupter.state() == InterruptState::Interrupted || now >= until;
+               || interrupter.state() == InterruptState::Interrupted;
     }
 
     /// The time @p duration after @p from, saturating at MonotonicForever.
@@ -41,6 +39,15 @@ namespace
         return waitDeadline(from, duration.count());
     }
 } // namespace
+
+ParkDeadline parkDeadline(IMonotonicClock const& clock, int64_t timeoutNanoseconds) noexcept
+{
+    // A wait that never times out has no deadline to measure, so it reads no clock (D7's timeouts).
+    if (timeoutNanoseconds < 0)
+        return ParkDeadline {};
+    auto const now = clock.now();
+    return ParkDeadline { .until = waitDeadline(now, timeoutNanoseconds), .readAt = now };
+}
 
 MonotonicTime SteadyClock::now() const noexcept
 {
@@ -73,15 +80,19 @@ ConditionWaiter::ConditionWaiter(IConditionClock const& clock, std::chrono::nano
     ISOLINE_PRECONDITION(slice.count() > 0);
 }
 
-void ConditionWaiter::park(WaitRecord& record, MonotonicTime until, Interrupter const& interrupter) noexcept
+void ConditionWaiter::park(WaitRecord& record,
+                           ParkDeadline const& deadline,
+                           Interrupter const& interrupter) noexcept
 {
+    // Every slice is measured from a fresh reading, a deadline or none: the slices are what let an interrupt
+    // end the wait without a wake seam.
     auto lock = std::unique_lock { _mutex };
-    while (true)
+    while (!parkEnded(record, interrupter))
     {
         auto const now = _clock.now();
-        if (parkDone(record, until, interrupter, now))
+        if (now >= deadline.until)
             return;
-        _clock.waitUntil(_condition, lock, std::min(until, after(now, _slice)));
+        _clock.waitUntil(_condition, lock, std::min(deadline.until, after(now, _slice)));
     }
 }
 
@@ -99,21 +110,32 @@ ParkWakeWaiter::ParkWakeWaiter(IMonotonicClock const& clock) noexcept: _clock { 
 {
 }
 
-void ParkWakeWaiter::park(WaitRecord& record, MonotonicTime until, Interrupter const& interrupter) noexcept
+void ParkWakeWaiter::park(WaitRecord& record,
+                          ParkDeadline const& deadline,
+                          Interrupter const& interrupter) noexcept
 {
     auto const anotherParks = _isParked.exchange(true, std::memory_order_acquire);
     ISOLINE_INVARIANT(!anotherParks);
+    // The clock is read only for a finite deadline, and not before the first block: the deadline's own
+    // reading stands in for it there, so a wait that is notified reads its clock at most once
+    // (parkDeadline()).
+    auto reading = std::optional { deadline.readAt };
     while (true)
     {
         // Armed before the check: a signal after it changes what block() compares against, so it returns.
         auto const ticket = arm();
-        auto const now = _clock->now();
-        if (parkDone(record, until, interrupter, now))
+        if (parkEnded(record, interrupter))
             break;
         auto timeout = std::optional<std::chrono::nanoseconds> {};
-        if (until != MonotonicForever)
+        if (deadline.isFinite())
+        {
+            auto const now = reading ? *reading : _clock->now();
+            if (now >= deadline.until)
+                break;
             timeout = std::chrono::nanoseconds { static_cast<int64_t>(std::min<uint64_t>(
-                until.nanoseconds - now.nanoseconds, std::numeric_limits<int64_t>::max())) };
+                deadline.until.nanoseconds - now.nanoseconds, std::numeric_limits<int64_t>::max())) };
+            reading.reset();
+        }
         block(ticket, timeout);
     }
     _isParked.store(false, std::memory_order_release);

@@ -178,7 +178,7 @@ class InterleavingScheduler final: public runtime::IPollObserver, public runtime
       public:
         explicit Waiter(InterleavingScheduler& scheduler) noexcept: _scheduler { &scheduler } {}
         void park(runtime::WaitRecord& record,
-                  runtime::MonotonicTime until,
+                  runtime::ParkDeadline const& deadline,
                   runtime::Interrupter const& interrupter) noexcept override;
         void unpark(runtime::WaitRecord& record) noexcept override;
 
