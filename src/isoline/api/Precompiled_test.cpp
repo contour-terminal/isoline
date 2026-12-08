@@ -30,6 +30,7 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/detail/PrecompiledCode.hpp>
 #include <isoline/api/testing/CompiledEngineDoubles.hpp>
+#include <isoline/api/testing/EngineRows.hpp>
 #include <isoline/cache/BuildIdentity.hpp>
 #include <isoline/cache/CacheKey.hpp>
 #include <isoline/cache/Envelope.hpp>
@@ -44,6 +45,7 @@
 #include <isoline/object/Payload.hpp>
 #include <isoline/object/PayloadError.hpp>
 #include <isoline/object/testing/CompiledSamples.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -321,6 +323,102 @@ TEST_CASE("Precompiled.matchesAFreshLoad")
         }
     }
     CHECK(trapsChecked == expectedTraps.size());
+}
+
+TEST_CASE("Cache.roundTripsAtomicCode")
+{
+    // Compiled atomics survive the AOT object: their traps (an atomic past the length, an unaligned one), the
+    // wait and notify stubs they call and the shared memory they reach run from a sealed object as from a
+    // fresh load, under the identity that names Threads and the observer polls. In explicit mode both traps
+    // are inline checks; in guard mode the one past the length is a fault site, which the sealed object's
+    // registration must name as a shared memory's; with the observer polls emitted, the code polls.
+    requireCompiledHost();
+    enum class Mode : uint8_t
+    {
+        Explicit,
+        GuardPages,
+        ObserverPollsEmitted,
+    };
+    auto const mode = GENERATE(Mode::Explicit, Mode::GuardPages, Mode::ObserverPollsEmitted);
+    CAPTURE(std::to_underlying(mode));
+    auto config = compiledConfig();
+    if (mode == Mode::GuardPages)
+    {
+        isoline::execution::testing::requireGuardPageCode();
+        config.guardPages = isoline::api::GuardPageMode {
+            .layout = isoline::runtime::layoutOf(isoline::runtime::LayoutRow::WasmtimeParity,
+                                                 uint64_t { 1 } << 20,
+                                                 isoline::platform::SystemVirtualMemory {}.pageSize()),
+            .faultHandler = isoline::api::testing::sharedFaultHandler(),
+        };
+    }
+    if (mode == Mode::ObserverPollsEmitted)
+        config.observerPolls = isoline::compiler::ObserverPolls::Emitted;
+    static constexpr auto Atomics = std::string_view { R"((module (memory 1 2 shared)
+  (func (export "add") (result i32) (drop (i32.atomic.rmw.add (i32.const 8) (i32.const 5)))
+                                    (i32.atomic.rmw.add (i32.const 8) (i32.const 2)))
+  (func (export "exchange") (result i64) (drop (i64.atomic.rmw.cmpxchg (i32.const 16) (i64.const 0) (i64.const 9)))
+                                         (i64.atomic.load (i32.const 16)))
+  (func (export "notify") (result i32) (memory.atomic.notify (i32.const 8) (i32.const 1)))
+  (func (export "notEqual") (result i32) (memory.atomic.wait32 (i32.const 8) (i32.const 1) (i64.const 0)))
+  (func (export "grown") (result i32) (drop (memory.grow (i32.const 1)))
+                                      (i32.atomic.store (i32.const 65536) (i32.const 3))
+                                      (i32.atomic.load (i32.const 65536)))
+  (func (export "outside") (result i32) (i32.atomic.load (i32.const 131072)))
+  (func (export "unaligned") (result i32) (i32.atomic.load (i32.const 2))))
+)" };
+    auto const engine = Engine { std::move(config) };
+    REQUIRE(engine.config().features.has(isoline::Feature::Threads));
+    auto const bytes = wasmOf(Atomics);
+    auto const sealed = sealCore(engine.identity(), bytes, precompiled(engine, bytes));
+    auto const verified = isoline::cache::verifyObject(
+        sealingKey(), std::vector<std::byte> { sealed.bytes().begin(), sealed.bytes().end() }, {});
+    REQUIRE(verified.has_value());
+    CHECK(verified->view().identity == engine.identity());
+    auto const loaded = engine.loadPrecompiled(*verified, CallerModuleBytes {});
+    REQUIRE(loaded.has_value());
+    auto const fresh = engine.load(bytes);
+    REQUIRE(fresh.has_value());
+
+    auto allocator = isoline::api::HeapMemoryAllocator {};
+    auto store = isoline::api::Store { engine, allocator };
+    auto loadedInstance = store.instantiate(*loaded, isoline::api::Imports {});
+    auto freshInstance = store.instantiate(*fresh, isoline::api::Imports {});
+    REQUIRE(loadedInstance.has_value());
+    REQUIRE(freshInstance.has_value());
+    auto const trapOf = [](auto const& outcome) -> std::optional<isoline::runtime::TrapCode> {
+        if (outcome.has_value())
+            return std::nullopt;
+        auto const* const trap = std::get_if<isoline::runtime::Trap>(&outcome.error().detail);
+        return trap == nullptr ? std::nullopt : std::optional { trap->code };
+    };
+    using isoline::api::I32;
+    using isoline::api::I64;
+    using isoline::api::Value;
+    auto const expected = std::to_array<std::pair<std::string_view, std::optional<Value>>>({
+        { "add", Value { I32 { 5 } } },
+        { "exchange", Value { I64 { 9 } } },
+        { "notify", Value { I32 { 0 } } },
+        { "notEqual", Value { I32 { 1 } } },
+        { "grown", Value { I32 { 3 } } },
+        { "outside", std::nullopt },
+        { "unaligned", std::nullopt },
+    });
+    for (auto const& [name, value]: expected)
+    {
+        CAPTURE(name);
+        auto const fromLoaded = resultsOf(*loadedInstance, name, 1);
+        auto const fromFresh = resultsOf(*freshInstance, name, 1);
+        CHECK(fromLoaded == fromFresh);
+        if (value)
+        {
+            REQUIRE(fromLoaded.has_value());
+            CHECK(fromLoaded->front() == *value);
+        }
+    }
+    CHECK(trapOf(resultsOf(*loadedInstance, "outside", 1))
+          == isoline::runtime::TrapCode::OutOfBoundsMemoryAccess);
+    CHECK(trapOf(resultsOf(*loadedInstance, "unaligned", 1)) == isoline::runtime::TrapCode::UnalignedAtomic);
 }
 
 TEST_CASE("Precompiled.refusesAnotherIdentity")

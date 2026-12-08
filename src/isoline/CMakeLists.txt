@@ -866,6 +866,7 @@ if(ISOLINE_TESTING)
         "BranchHints"
         "Bulk|interpreter"
         "ByteReader"
+        "Cache"
         "CallingConvention"
         "Calls|300|interpreter"
         "ChainAction"
