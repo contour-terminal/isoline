@@ -30,6 +30,7 @@
 #include <isoline/runtime/MemoryView.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/RawValue.hpp>
+#include <isoline/runtime/ReservedSharedMemoryAllocator.hpp>
 #include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/StableVector.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -478,9 +479,15 @@ struct StoreServices
     /// calls through them; omitted otherwise, so that the interpreters' stores allocate none.
     DispatchRows dispatchRows = DispatchRows::Omitted;
 
-    /// Reserves the address space of every shared memory the store defines: the operating system's,
-    /// unless an embedder or a test stands in another. Referenced, so it must outlive the store; never null
-    /// (checked).
+    /// Reserves the address space of every shared memory the store defines. Referenced, so it must outlive
+    /// the store; never null (checked).
+    ///
+    /// Wired with a global by default, a documented exception to configuration at construction: the default
+    /// is the bare runtime::Store's, the tests' and CompileOne's (some 180 constructions), and is
+    /// reservedSharedMemoryAllocator(), over a process-wide SystemVirtualMemory that bypasses
+    /// EngineConfig::virtualMemory. Every api path injects its engine's allocator
+    /// (Engine::sharedMemoryAllocator()), so no embedder's store reaches the default. Follow-up: make the
+    /// field required and give the tests a runtime::testing helper.
     ISharedMemoryAllocator* sharedAllocator = &reservedSharedMemoryAllocator();
 
     /// The limits of every shared memory the store defines (SharedMemoryLimitTable). Its maxBytes does not

@@ -299,6 +299,7 @@ Store::Store(Engine const& engine,
                                     && engine.config().features.has(Feature::Threads)
                                 ? runtime::SystemWaitEnvironment::futexForOneStore()
                                 : nullptr },
+    _sharedAllocator { engine.sharedMemoryAllocator() },
     _runtime { options.limits.value_or(engine.config().store),
                runtime::StoreServices { .allocator = allocator,
                                         // The engine's, never sized from an override: every memory is
@@ -306,6 +307,7 @@ Store::Store(Engine const& engine,
                                         .guardPageLayout = engines::guardPageLayoutOf(engine.config()),
                                         .pollObserver = options.observer,
                                         .dispatchRows = engines::rowOf(engine.config().engine)->dispatchRows,
+                                        .sharedAllocator = _sharedAllocator.get(),
                                         .waitEnvironment = waitEnvironmentOf(
                                             options, _futexWaitEnvironment.get(), _slicedWaitEnvironment),
                                         .waitPolicy = options.waitPolicy } },

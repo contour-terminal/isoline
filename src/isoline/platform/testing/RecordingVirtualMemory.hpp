@@ -46,22 +46,24 @@ struct RecordedCall
     std::optional<VirtualMemoryFailure> failure = std::nullopt;
 };
 
-/// A call to refuse: the @p call-th call, counted from 1 over every call, fails with @p failure.
+/// Calls to refuse: the @p call-th call, counted from 1 over every call, and the @p calls - 1 after it, fail
+/// with @p failure.
 struct CallRefusal
 {
     std::size_t call = 1;            ///< Which call, 1 for the first.
     VirtualMemoryFailure failure {}; ///< What it fails with.
+    std::size_t calls = 1;           ///< How many calls in a row, from it on, are refused.
 };
 
 /// Wraps any IVirtualMemory: records every call, the (region, protection) transitions among them and
-/// their results, and refuses the one call it is configured to. Every call, refused or not, checks
+/// their results, and refuses the calls it is configured to. Every call, refused or not, checks
 /// the interface's preconditions first; release() also checks that its region is a whole reservation
 /// this memory made, which the system can tell on Windows only.
 class RecordingVirtualMemory final: public IVirtualMemory
 {
   public:
     /// @param inner The memory calls are passed on to; must outlive this.
-    /// @param refusal The call to refuse instead of passing it on, if any.
+    /// @param refusal The calls to refuse instead of passing them on, if any.
     RecordingVirtualMemory(IVirtualMemory& inner, std::optional<CallRefusal> refusal) noexcept:
         _inner { &inner }, _refusal { refusal }
     {
@@ -79,6 +81,9 @@ class RecordingVirtualMemory final: public IVirtualMemory
     {
         return _inner->allocationGranularity();
     }
+
+    /// @copydoc IVirtualMemory::reservableBytes
+    [[nodiscard]] uint64_t reservableBytes() const noexcept override { return _inner->reservableBytes(); }
 
     /// @copydoc IVirtualMemory::decommitKind
     [[nodiscard]] DecommitKind decommitKind() const noexcept override { return _inner->decommitKind(); }
@@ -139,7 +144,7 @@ class RecordingVirtualMemory final: public IVirtualMemory
     {
         ++_callCount;
         _takenRefusal = std::nullopt;
-        if (_refusal && _refusal->call == _callCount)
+        if (_refusal && _callCount >= _refusal->call && _callCount - _refusal->call < _refusal->calls)
             _takenRefusal = _refusal->failure;
         return _takenRefusal.has_value();
     }
@@ -168,7 +173,7 @@ class RecordingVirtualMemory final: public IVirtualMemory
     void record(RecordedCall const& call) noexcept { _calls.push_back(call); }
 
     IVirtualMemory* _inner;                            ///< The wrapped memory.
-    std::optional<CallRefusal> _refusal;               ///< The call to refuse.
+    std::optional<CallRefusal> _refusal;               ///< The calls to refuse.
     std::size_t _callCount = 0;                        ///< Calls seen so far.
     std::optional<VirtualMemoryFailure> _takenRefusal; ///< The current call's refusal, if it is refused.
     std::vector<Region> _reservations;                 ///< Reservations made and not yet released.

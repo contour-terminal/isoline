@@ -21,8 +21,8 @@
 #include <isoline/runtime/AtomicAccess.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/ReservedSharedMemoryAllocator.hpp>
 #include <isoline/runtime/SharedLinearMemory.hpp>
-#include <isoline/runtime/SharedMemoryReservation.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/testing/SharedMemoryAllocators.hpp>
 
@@ -417,17 +417,6 @@ TEST_CASE("SharedMemoryLimitTable.rowsReadTheirOptions")
     CHECK(fields.size() == SharedMemoryLimitTable.size());
     CHECK(limitValue(SharedMemoryOptions {}, SharedMemoryLimit::Waiters) == 65'536);
     CHECK(limitValue(SharedMemoryOptions {}, SharedMemoryLimit::Bytes) == uint64_t { 1 } << 32);
-}
-
-TEST_CASE("SharedLinearMemory.reservableBytesFollowTheHostLimit")
-{
-    // The host's address-space limit, as RLIMIT_AS or the available virtual memory reports it, capped by what
-    // a pointer addresses; without one, that whole range.
-    auto const addressSpace = uint64_t { std::numeric_limits<uintptr_t>::max() };
-    CHECK(isoline::runtime::reservableBytesUnder(std::nullopt) == addressSpace);
-    CHECK(isoline::runtime::reservableBytesUnder(uint64_t { 1 } << 30) == uint64_t { 1 } << 30);
-    CHECK(isoline::runtime::reservableBytesUnder(std::numeric_limits<uint64_t>::max()) == addressSpace);
-    CHECK(reservedSharedMemoryAllocator().reservableBytes() <= addressSpace);
 }
 
 TEST_CASE("SharedLinearMemory.commitRefusalIsReported")

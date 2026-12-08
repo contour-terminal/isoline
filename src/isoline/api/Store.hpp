@@ -962,6 +962,9 @@ class Store
     /// features include Threads and the host has the futex row (runtime::SystemWaitEnvironment::
     /// futexForOneStore()); null otherwise. Declared before _runtime, which refers to it.
     std::unique_ptr<runtime::SystemWaitEnvironment> _futexWaitEnvironment;
+    /// Reserves its shared memories: its engine's (Engine::sharedMemoryAllocator()), held so that it outlives
+    /// the store whatever becomes of the engine. Declared before _runtime, which refers to it.
+    std::shared_ptr<runtime::ISharedMemoryAllocator> _sharedAllocator;
     runtime::Store _runtime; ///< The store proper.
     /// Where its threads' stacks end, which its executor refers to: its engine's, else the system's.
     std::shared_ptr<execution::IStackBounds const> _stackBounds;

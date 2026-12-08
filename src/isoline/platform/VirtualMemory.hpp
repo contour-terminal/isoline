@@ -8,6 +8,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
+#include <optional>
 #include <ranges>
 #include <utility>
 
@@ -232,6 +234,18 @@ struct VirtualMemoryFailure
                                                    VirtualMemoryFailure const&) noexcept = default;
 };
 
+/// What IVirtualMemory::reservableBytes() reports under a host's address-space limit (RLIMIT_AS, the
+/// available virtual memory): the limit, capped by what a pointer addresses; that whole range without one.
+/// SystemVirtualMemory's decision, kept apart from its system calls so that a test can give it a limit the
+/// test host does not have.
+/// @param addressSpaceLimit The host's limit in bytes, if it sets one.
+/// @return The reservable bytes.
+[[nodiscard]] constexpr uint64_t reservableBytesUnder(std::optional<uint64_t> addressSpaceLimit) noexcept
+{
+    auto const addressSpace = uint64_t { std::numeric_limits<uintptr_t>::max() };
+    return std::min(addressSpaceLimit.value_or(addressSpace), addressSpace);
+}
+
 /// The process's address space: reserving, protecting (committing and decommitting) and releasing
 /// pages. Every mapping Isoline makes goes through it, so a test can inject a refusal or record the
 /// transitions.
@@ -251,6 +265,11 @@ class IVirtualMemory
     /// How protect(…, Protection::None) decommits pages: the platform row's mechanism.
     /// @return It.
     [[nodiscard]] virtual DecommitKind decommitKind() const noexcept = 0;
+
+    /// The most address space one reservation may take: the host's cap (RLIMIT_AS, the available virtual
+    /// memory, a 32-bit address space), which clamps a shared memory's maximum (D4).
+    /// @return The reservable bytes; the whole range a pointer addresses where the host sets no cap.
+    [[nodiscard]] virtual uint64_t reservableBytes() const noexcept = 0;
 
     /// Reserves @p bytes of address space, inaccessible (Protection::None), committing nothing.
     /// @param bytes The size, a non-zero multiple of allocationGranularity() (checked).
@@ -342,6 +361,9 @@ class SystemVirtualMemory final: public IVirtualMemory
 
     /// @copydoc IVirtualMemory::allocationGranularity
     [[nodiscard]] uint64_t allocationGranularity() const noexcept override { return _allocationGranularity; }
+
+    /// @copydoc IVirtualMemory::reservableBytes
+    [[nodiscard]] uint64_t reservableBytes() const noexcept override;
 
     /// @copydoc IVirtualMemory::reserve
     [[nodiscard]] std::expected<Region, VirtualMemoryFailure> reserve(uint64_t bytes) noexcept override;

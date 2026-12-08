@@ -239,23 +239,4 @@ class ISharedMemoryAllocator
         uint64_t bytes) noexcept = 0;
 };
 
-/// The default shared memory allocator: address space from the operating system, reserved inaccessible
-/// (mmap with PROT_NONE, VirtualAlloc with MEM_RESERVE) and committed in whole host pages as a memory grows
-/// (mprotect, MEM_COMMIT), zeroed by the system. Stateless, so one instance serves every store.
-class ReservedSharedMemoryAllocator final: public ISharedMemoryAllocator
-{
-  public:
-    /// @copydoc ISharedMemoryAllocator::reservableBytes
-    [[nodiscard]] uint64_t reservableBytes() const noexcept override;
-
-    /// @copydoc ISharedMemoryAllocator::reserve
-    [[nodiscard]] std::expected<std::unique_ptr<ISharedMemoryReservation>, Refusal> reserve(
-        uint64_t bytes) noexcept override;
-};
-
-/// The process's ReservedSharedMemoryAllocator: what a store reserves its shared memories through unless
-/// its StoreServices name another. It holds no state, so sharing it couples nothing.
-/// @return The allocator.
-[[nodiscard]] ISharedMemoryAllocator& reservedSharedMemoryAllocator() noexcept;
-
 } // namespace isoline::runtime

@@ -74,14 +74,25 @@ class SharedMemory
     ///               bounds strategy decides the reservation.
     /// @param type Its type: shared, with a maximum and a page size custom-page-sizes admits.
     /// @param options Its limits: the bytes it may reach, the agents that may wait on it at once.
-    /// @param allocator What reserves its address space: the operating system's unless an embedder or a test
-    ///                  stands in another; referenced during the call only.
+    /// @param allocator What reserves its address space: an embedder's or a test's; referenced during the
+    ///                  call only. Its reservations keep runtime::ISharedMemoryReservation's fault contract:
+    ///                  committed pages stay readable and writable, and every fault at a guest access in
+    ///                  the reservation is the guest's trap, never the embedder's handler's.
     /// @return The memory; or why not (SharedMemoryError).
     [[nodiscard]] static std::expected<SharedMemory, SharedMemoryError> create(
         Engine const& engine,
         MemoryType const& type,
-        SharedMemoryOptions const& options = {},
-        ISharedMemoryAllocator& allocator = runtime::reservedSharedMemoryAllocator()) noexcept;
+        SharedMemoryOptions const& options,
+        ISharedMemoryAllocator& allocator) noexcept;
+
+    /// As create() with an allocator, reserving through @p engine's (Engine::sharedMemoryAllocator()), over
+    /// its virtual memory.
+    /// @param engine As above.
+    /// @param type As above.
+    /// @param options As above.
+    /// @return As above.
+    [[nodiscard]] static std::expected<SharedMemory, SharedMemoryError> create(
+        Engine const& engine, MemoryType const& type, SharedMemoryOptions const& options = {}) noexcept;
 
     /// The handle of @p memory: what callerSharedMemory() makes of its caller's shared memory.
     /// @param memory The memory (checked: not null).
