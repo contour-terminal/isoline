@@ -439,7 +439,7 @@ std::vector<Example> examples()
                       isoline::binary::testing::encodeU32(alignment),
                       isoline::binary::testing::encodeU32(0) });
     };
-    auto const shared = [i32](Bytes body) {
+    auto const withMemory = [i32](Bytes body, isoline::binary::Sharing sharing) {
         auto builder = isoline::compiler::translation::testing::oneFunction(
             isoline::binary::FuncType { .params = { i32, i32, i32 }, .results = { i32 } },
             {},
@@ -448,8 +448,11 @@ std::vector<Example> examples()
             .limits = isoline::binary::Limits { .min = 1,
                                                 .max = 2,
                                                 .addressType = isoline::binary::AddressType::I32 },
-            .sharing = isoline::binary::Sharing::Shared });
+            .sharing = sharing });
         return builder;
+    };
+    auto const shared = [&](Bytes body) {
+        return withMemory(std::move(body), isoline::binary::Sharing::Shared);
     };
     for (auto const& [name, body]: std::to_array<std::pair<std::string_view, Bytes>>({
              { "an atomic load", code({ localGet(0), atomic(Opcode::I32AtomicLoad) }) },
@@ -485,6 +488,25 @@ std::vector<Example> examples()
          }))
         result.push_back(
             Example { .name = std::string { name }, .module = shared(body), .options = threads });
+    // An unshared memory's read-modify-write is a load, an operation and a store, folded into one plain
+    // instruction in memory.
+    for (auto const& [name, body]: std::to_array<std::pair<std::string_view, Bytes>>({
+             { "an unshared atomic xor, of no use",
+               code({ localGet(0),
+                      localGet(1),
+                      atomic(Opcode::I32AtomicReadModifyWriteXor),
+                      { 0x1A },
+                      localGet(1) }) },
+             { "an unshared atomic add of a constant, of no use",
+               code({ localGet(0),
+                      isoline::binary::testing::i32Const(1),
+                      atomic(Opcode::I32AtomicReadModifyWriteAdd),
+                      { 0x1A },
+                      localGet(1) }) },
+         }))
+        result.push_back(Example { .name = std::string { name },
+                                   .module = withMemory(body, isoline::binary::Sharing::Unshared),
+                                   .options = threads });
     return result;
 }
 
