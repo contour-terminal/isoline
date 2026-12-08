@@ -36,6 +36,7 @@ target_sources(isoline_core
         optimization/ConstantFolding.cpp
         optimization/ControlFlow.cpp
         optimization/DeadCode.cpp
+        optimization/LoopConstants.cpp
         optimization/PassTable.cpp
         optimization/Rewrite.cpp
         optimization/StoreForwarding.cpp
