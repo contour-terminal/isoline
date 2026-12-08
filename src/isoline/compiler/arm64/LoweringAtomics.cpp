@@ -55,10 +55,18 @@ namespace
         return RegisterOperand { .name = RegisterName::of(physical(GeneralRegister::Zero)), .role = role };
     }
 
-    /// The [Xn] of the address register @p address names.
-    [[nodiscard]] MachineOperand baseOf(MachineOperand const& address)
+    /// The [Xn] of @p access, a fault site where it may fault: the countdown named to the block's trap sites
+    /// recorded with it (Writer::trapCountdownName()), as a plain access's (indexedAccess()).
+    [[nodiscard]] MachineOperand accessOf(Writer const& writer, AtomicAccess const& access)
     {
-        return MemoryOperand { .base = std::get<RegisterOperand>(address).name };
+        auto operand = std::get<MemoryOperand>(writer.at(access.address));
+        if (access.faultMode == FaultMode::MayFault)
+        {
+            operand.faultMode = FaultMode::MayFault;
+            operand.memory = access.memory;
+            operand.countdown = writer.trapCountdownName();
+        }
+        return operand;
     }
 
     /// The row of read-modify-write operation @p operation in AtomicOperationTable: Add is its first.
@@ -159,9 +167,9 @@ namespace
     /// for an exchange), stlxr of x16 with its status in w17, and back while it failed.
     void expandReadModifyWrite(IAssembler& assembler, std::span<MachineOperand const> operands)
     {
-        Require(operands.size() == 5);
+        Require(operands.size() == 6);
         auto const& result = operands[0];
-        auto const memory = baseOf(operands[1]);
+        auto const& memory = operands[5];
         auto const& value = operands[2];
         auto const operation =
             static_cast<binary::AtomicOperation>(std::get<machine::Immediate>(operands[3]).value);
@@ -190,9 +198,9 @@ namespace
     /// success makes no difference to.
     void expandCompareExchange(IAssembler& assembler, std::span<MachineOperand const> operands)
     {
-        Require(operands.size() == 5);
+        Require(operands.size() == 6);
         auto const& result = operands[0];
-        auto const memory = baseOf(operands[1]);
+        auto const& memory = operands[5];
         auto const& expected = operands[2];
         auto const& replacement = operands[3];
         auto const& forms =
@@ -263,14 +271,12 @@ void checkAlignment(Writer const& writer, VirtualRegister index, uint64_t offset
 
 void atomicLoad(Writer const& writer, AtomicAccess const& access, VirtualRegister result)
 {
-    writer.emit(atomicWidthForms(access.bytes).acquireLoad,
-                { writer.def(result), writer.at(access.address) });
+    writer.emit(atomicWidthForms(access.bytes).acquireLoad, { writer.def(result), accessOf(writer, access) });
 }
 
 void atomicStore(Writer const& writer, AtomicAccess const& access, VirtualRegister value)
 {
-    writer.emit(atomicWidthForms(access.bytes).releaseStore,
-                { writer.use(value), writer.at(access.address) });
+    writer.emit(atomicWidthForms(access.bytes).releaseStore, { writer.use(value), accessOf(writer, access) });
 }
 
 void atomicReadModifyWrite(Writer const& writer,
@@ -288,7 +294,8 @@ void atomicReadModifyWrite(Writer const& writer,
                       writer.use(access.address),
                       writer.use(value),
                       immediate(std::to_underlying(operation)),
-                      immediate(static_cast<int64_t>(access.bytes)) });
+                      immediate(static_cast<int64_t>(access.bytes)),
+                      accessOf(writer, access) });
         return;
     }
     auto const& row = atomicOperationForms(operation);
@@ -303,7 +310,7 @@ void atomicReadModifyWrite(Writer const& writer,
                     { writer.def(operand), zeroRegister(machine::OperandRole::Use), writer.use(value) });
     }
     writer.emit(row.lse[static_cast<std::size_t>(std::countr_zero(access.bytes))],
-                { writer.use(operand), writer.def(result), writer.at(access.address) });
+                { writer.use(operand), writer.def(result), accessOf(writer, access) });
 }
 
 void atomicCompareExchange(Writer const& writer,
@@ -321,7 +328,8 @@ void atomicCompareExchange(Writer const& writer,
                       writer.use(access.address),
                       writer.use(expected),
                       writer.use(replacement),
-                      immediate(static_cast<int64_t>(access.bytes)) });
+                      immediate(static_cast<int64_t>(access.bytes)),
+                      accessOf(writer, access) });
         return;
     }
     // casal compares memory with its first register's low bytes and leaves in it what memory held: a copy of
@@ -329,7 +337,7 @@ void atomicCompareExchange(Writer const& writer,
     writer.emit(Mnemonic::OrrX,
                 { writer.def(result), zeroRegister(machine::OperandRole::Use), writer.use(expected) });
     writer.emit(forms.compareAndSwap,
-                { writer.useDef(result), writer.use(replacement), writer.at(access.address) });
+                { writer.useDef(result), writer.use(replacement), accessOf(writer, access) });
 }
 
 void expandExclusiveLoop(IAssembler& assembler, Pseudo pseudo, std::span<MachineOperand const> operands)

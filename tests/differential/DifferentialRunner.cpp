@@ -546,7 +546,8 @@ namespace
         auto sealed = execution::CompiledModuleCode::create(
             std::make_shared<compiler::CompiledCode const>(std::move(*compiled)),
             execution::testing::systemCodeMemory(),
-            bounds.handler);
+            bounds.handler,
+            execution::memorySharingOf(module.module()));
         if (!sealed)
             return std::unexpected { LoweringRefusal::Refused };
         return std::shared_ptr<runtime::ModuleCode const> { std::move(*sealed) };

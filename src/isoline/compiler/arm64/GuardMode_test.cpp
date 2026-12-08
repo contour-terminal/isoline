@@ -19,6 +19,9 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/binary/AtomicAccess.hpp>
+#include <isoline/binary/Opcode.hpp>
+#include <isoline/binary/Types.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
@@ -606,4 +609,61 @@ TEST_CASE("Arm64GuardMode.offsetsFoldIntoTheScaledForm")
     CHECK(addsTheIndex == folded);
     if (!folded) // the offset added to the sum: add (immediate) or add (shifted register)
         CHECK(((before & 0xff00'0000U) == 0x9100'0000U || (before & 0xff20'0000U) == 0x8b00'0000U));
+}
+
+namespace
+{
+
+/// A module of one function that runs threads instruction @p opcode once on a shared memory, at address 0,
+/// its operands zero, its result dropped.
+[[nodiscard]] std::string sharedAtomicWat(isoline::binary::Opcode opcode)
+{
+    auto const operands = isoline::binary::atomicMemoryOperandsOf(opcode);
+    REQUIRE(operands.has_value());
+    auto access =
+        std::format("({} (i32.const 0)", isoline::binary::OpcodeTable[std::to_underlying(opcode)].text);
+    for (auto const kind: std::span { operands->operands }.first(operands->operandCount))
+        access += kind == isoline::binary::ValueKind::I64 ? " (i64.const 0)" : " (i32.const 0)";
+    access += ")";
+    if (operands->result)
+        access = std::format("(drop {})", access);
+    return std::format("(module (memory 1 1 shared) (func {}))", access);
+}
+
+} // namespace
+
+TEST_CASE("Arm64GuardMode.everyAtomicIsAFaultSite")
+{
+    // Under guard pages every atomic access of a shared memory is checked by its fault: each instruction that
+    // reaches its bytes records a site of memory 0, an LL/SC loop's ldaxr and stlxr both (two sites, a load
+    // and a store), FEAT_LSE's single instruction once, ldar and stlr once. Under both strategies, and with
+    // and without FEAT_LSE.
+    using isoline::binary::AtomicOperation;
+    using isoline::compiler::machine::CpuFeature;
+    using isoline::compiler::machine::CpuFeatures;
+    auto const layout = GENERATE(CappedLayout, WholeLayout);
+    auto const features = GENERATE(CpuFeatures {}, CpuFeatures {}.with(CpuFeature::Lse));
+    CAPTURE(layout.reservationBytes, features.contains(CpuFeature::Lse));
+    for (auto const& row: isoline::binary::AtomicAccessTable)
+    {
+        INFO(isoline::binary::OpcodeTable[std::to_underlying(row.opcode)].text);
+        auto options = guardPages(layout);
+        options.features = features;
+        auto const encoded = encodedOf(sharedAtomicWat(row.opcode), options);
+        auto const isPlain =
+            row.operation == AtomicOperation::Load || row.operation == AtomicOperation::Store;
+        auto const isExclusive = !isPlain && !features.contains(CpuFeature::Lse);
+        REQUIRE(encoded.sites.size() == (isExclusive ? 2U : 1U));
+        auto loads = 0;
+        for (auto const& site: encoded.sites)
+        {
+            CHECK(site.memory == 0);
+            CHECK(site.trap == TrapCode::OutOfBoundsMemoryAccess);
+            auto const word = wordAt(encoded.code, site.codeOffset);
+            CHECK(isLoadOrStore(word));
+            loads += isLoad(word) ? 1 : 0;
+        }
+        if (isExclusive)
+            CHECK(loads == 1);
+    }
 }

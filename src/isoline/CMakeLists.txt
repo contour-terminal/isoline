@@ -923,6 +923,7 @@ if(ISOLINE_TESTING)
         "FloatEnvironment"
         "Function"
         "FunctionArena"
+        "GuardMode"
         "Guards"
         "HardwareCapabilities"
         "HeapMemoryAllocator"

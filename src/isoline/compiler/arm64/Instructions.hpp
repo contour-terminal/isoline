@@ -87,14 +87,16 @@ enum class Pseudo : uint8_t
     RestoreInstanceContext,
     /// An atomic read-modify-write without FEAT_LSE, as one LL/SC loop expanded after register allocation
     /// (expandExclusiveLoop()), so that no spill, reload or move falls between its ldaxr and stlxr: a General
-    /// Early Def (what memory held, zero-extended), the address (a General Use, [Xn]), the operand (a General
-    /// Use), then the binary::AtomicOperation and the width in bytes (Immediates). x16 holds the value stored
-    /// and w17 the status: the scratch pair, which no allocation reaches.
+    /// Early Def (what memory held, zero-extended), the address (a General Use), the operand (a General
+    /// Use), the binary::AtomicOperation and the width in bytes (Immediates), then the access, [Xn] of the
+    /// address (a Memory operand, which in guard mode may fault: ldaxr and stlxr each record a site). x16
+    /// holds the value stored and w17 the status: the scratch pair, which no allocation reaches.
     ExclusiveReadModifyWrite,
     /// An atomic compare-exchange without FEAT_LSE, as one LL/SC loop expanded after register allocation: a
     /// General Early Def (what memory held, zero-extended), the address, the expected and the replacement
-    /// value (General Uses), then the width in bytes (an Immediate). x16 holds the expected value wrapped to
-    /// the width, w17 the status; a mismatch leaves through clrex.
+    /// value (General Uses), the width in bytes (an Immediate), then the access, as
+    /// ExclusiveReadModifyWrite's. x16 holds the expected value wrapped to the width, w17 the status; a
+    /// mismatch leaves through clrex.
     ExclusiveCompareExchange,
 };
 
@@ -304,6 +306,12 @@ namespace detail
         return ofClass(role, machine::RegisterClass::General);
     }
 
+    /// A memory operand, its registers read: an access a pseudo-instruction's expansion makes.
+    inline constexpr auto MemoryRow =
+        machine::OperandConstraint { .role = machine::OperandRole::Use,
+                                     .registerClass = machine::RegisterClass::General,
+                                     .memory = machine::AllowsMemory::Yes };
+
     /// An operand of @p role fixed to @p reg.
     constexpr machine::OperandConstraint fixedTo(machine::OperandRole role,
                                                  machine::PhysicalRegister reg) noexcept
@@ -449,12 +457,14 @@ namespace pseudoRows
                                                                      detail::general(OperandRole::Use),
                                                                      detail::general(OperandRole::Use),
                                                                      detail::NotRead,
-                                                                     detail::NotRead });
+                                                                     detail::NotRead,
+                                                                     detail::MemoryRow });
     inline constexpr auto ExclusiveCompareExchange = std::to_array({ detail::general(OperandRole::Early),
                                                                      detail::general(OperandRole::Use),
                                                                      detail::general(OperandRole::Use),
                                                                      detail::general(OperandRole::Use),
-                                                                     detail::NotRead });
+                                                                     detail::NotRead,
+                                                                     detail::MemoryRow });
 } // namespace pseudoRows
 
 /// One pseudo-instruction: its name and what it asks of its operands.

@@ -70,11 +70,12 @@ MemoryRequirements memoryRequirementsFor(std::optional<MemoryLayout> const& layo
     auto const reliance = BoundsStrategyTable[std::to_underlying(strategy)].reliance;
     // Absent only in explicit mode, whose strategy relies on nothing.
     auto const chosen = layout.value_or(MemoryLayout {});
-    // Well-formed: reservation + guard is a u64.
+    // Well-formed: reservation + guard is a u64, and so is 2^32 + guard, a shared memory's least reservation.
     return MemoryRequirements {
         .guardBytes = reliance == MemoryReliance::Nothing ? 0 : chosen.guardBytes,
-        .reachBytes =
-            reliance == MemoryReliance::GuardAndReach ? chosen.reservationBytes + chosen.guardBytes : 0,
+        .reachBytes = reliance == MemoryReliance::GuardAndReach
+                          ? detail::reservationUnder(chosen, type) + chosen.guardBytes
+                          : 0,
     };
 }
 

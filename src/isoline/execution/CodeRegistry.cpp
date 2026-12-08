@@ -108,6 +108,8 @@ void CodeRegistry::write(uint32_t index, CodeRegion const& region) noexcept
     slot.siteCount.store(region.sites.size(), std::memory_order_relaxed);
     slot.reservationBytes.store(region.layout.reservationBytes, std::memory_order_relaxed);
     slot.guardBytes.store(region.layout.guardBytes, std::memory_order_relaxed);
+    slot.sharing.store(region.sharing.data(), std::memory_order_relaxed);
+    slot.sharingCount.store(region.sharing.size(), std::memory_order_relaxed);
     slot.sequence.store(sequence + 2, std::memory_order_release);
 }
 
@@ -126,6 +128,8 @@ std::optional<CodeRegion> CodeRegistry::read(Slot const& slot) noexcept
             .layout = runtime::MemoryLayout { .reservationBytes =
                                                   slot.reservationBytes.load(std::memory_order_relaxed),
                                               .guardBytes = slot.guardBytes.load(std::memory_order_relaxed) },
+            .sharing = std::span { slot.sharing.load(std::memory_order_relaxed),
+                                   slot.sharingCount.load(std::memory_order_relaxed) },
         };
         // The fields' reads complete before the sequence is read again: an unchanged one means none was torn.
         std::atomic_thread_fence(std::memory_order_acquire);

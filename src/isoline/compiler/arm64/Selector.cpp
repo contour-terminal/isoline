@@ -1821,14 +1821,28 @@ namespace
             return start;
         }
 
-        /// The atomic access of the instruction at @p index: its start in a register (startOf()), and its
-        /// width (its size immediate). A shared memory's atomics are checked by checkMemory, never a
-        /// guard-page guard.
+        /// The atomic access of the instruction at @p index: its start in a register, and its width (its size
+        /// immediate). A checkMemory's pointer starts where startOf() says; a guard-page guard's address
+        /// (IndexedAddress) at base + uxtw(index) + offset, summed into a register, as an atomic takes [Xn]
+        /// alone, and the access may fault there.
         [[nodiscard]] AtomicAccess atomicAccessOf(uint32_t index)
         {
             auto const pointer = operandsOf(index)[0];
-            Require(!_indexed[std::to_underlying(pointer)].has_value());
-            return AtomicAccess { .address = startOf(pointer), .bytes = immediatesOf(index)[1] };
+            auto const immediates = immediatesOf(index);
+            auto const& indexed = _indexed[std::to_underlying(pointer)];
+            if (!indexed)
+                return AtomicAccess { .address = startOf(pointer), .bytes = immediates[1] };
+            auto const sum = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::AddExtendedX,
+                         { _writer.def(sum),
+                           _writer.use(indexed->base),
+                           _writer.use(indexed->index),
+                           immediate(UnsignedExtendWord) });
+            return AtomicAccess { .address =
+                                      indexed->offset == 0 ? sum : addConstant(_writer, sum, indexed->offset),
+                                  .bytes = immediates[1],
+                                  .faultMode = FaultMode::MayFault,
+                                  .memory = static_cast<uint32_t>(immediates[0]) };
         }
 
         /// The address of the access at @p index as its row's @p address says: [pointer, #−bias], or the
