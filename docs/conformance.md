@@ -139,8 +139,8 @@ every file runs: each pins 0 skips in `tests/spec/files.txt`. CTest registers ea
 interpreter (`spec.threads.<path>`) and on the fast interpreter under each dispatch
 (`spec.interpreter.<switch|threaded|tailcall>.threads.<path>`), 68 tests, and every one of them passes
 `--seeds 64`, so a script that starts threads runs on real threads and then under the scheduler (above). The
-compiled engine registers none until it runs atomics in P21b (`specUncompiled_threads` in
-`tests/spec/CMakeLists.txt`). [threads.md](threads.md) says what the suite holds the engines to.
+compiled engine, which runs atomics since P21b Task 18, registers none until P21b Task 20 does
+(`specUncompiled_threads` in `tests/spec/CMakeLists.txt`). [threads.md](threads.md) says what the suite holds the engines to.
 
 Every `.wast` file of the pinned `wasm3` `test/core` and `test/custom` trees has a row in
 `tests/spec/files.txt`: a row that imports it, or an `exclude` row with its reason. Checked against a

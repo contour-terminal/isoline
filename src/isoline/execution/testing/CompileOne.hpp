@@ -55,7 +55,7 @@ namespace isoline::execution::testing
 {
 
 /// The validated module of the WebAssembly text @p wat (Require: it compiles and validates with every
-/// feature).
+/// feature), every proposal runnable, as the compiled engine validates it.
 [[nodiscard]] std::shared_ptr<validate::ValidatedModule const> moduleOf(std::string_view wat);
 
 /// A compile for @p architecture and this host's ABI, in @p mode, with @p features: what a backend's own

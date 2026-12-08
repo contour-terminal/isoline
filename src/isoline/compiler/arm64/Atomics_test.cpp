@@ -110,6 +110,13 @@ namespace
     return bytesOf(buffer);
 }
 
+/// The memory operand an exclusive pseudo-instruction's ldaxr and stlxr access: [@p base], no displacement.
+[[nodiscard]] MachineOperand addressIn(GeneralRegister base)
+{
+    return MachineOperand { isoline::compiler::machine::MemoryOperand {
+        .base = RegisterName::of(arm64::physical(base)) } };
+}
+
 /// The word of @p mnemonic with @p operands.
 [[nodiscard]] std::vector<uint8_t> wordOf(Mnemonic mnemonic, std::initializer_list<MachineOperand> operands)
 {
@@ -132,7 +139,8 @@ class ExclusiveLoop
                         general(GeneralRegister::X0),
                         general(GeneralRegister::X1),
                         immediate(std::to_underlying(operation)),
-                        immediate(static_cast<int64_t>(bytes)) })
+                        immediate(static_cast<int64_t>(bytes)),
+                        addressIn(GeneralRegister::X0) })
     {
     }
 
@@ -143,7 +151,8 @@ class ExclusiveLoop
                         general(GeneralRegister::X0),
                         general(GeneralRegister::X1),
                         general(GeneralRegister::X2),
-                        immediate(static_cast<int64_t>(bytes)) })
+                        immediate(static_cast<int64_t>(bytes)),
+                        addressIn(GeneralRegister::X0) })
     {
     }
 
@@ -653,14 +662,16 @@ TEST_CASE("Verifier.refusesSpillInsideExclusivePair")
                                general(GeneralRegister::X0),
                                general(GeneralRegister::X1),
                                immediate(std::to_underlying(AtomicOperation::Add)),
-                               immediate(8) });
+                               immediate(8),
+                               addressIn(GeneralRegister::X0) });
     CHECK(arm64::verifyExclusivePairs(loop).has_value());
     auto const exchange = loopOf(Pseudo::ExclusiveCompareExchange,
                                  { general(GeneralRegister::X3),
                                    general(GeneralRegister::X0),
                                    general(GeneralRegister::X1),
                                    general(GeneralRegister::X2),
-                                   immediate(1) });
+                                   immediate(1),
+                                   addressIn(GeneralRegister::X0) });
     CHECK(arm64::verifyExclusivePairs(exchange).has_value());
     auto const spill = wordOf(Mnemonic::StrX,
                               { general(GeneralRegister::X5),

@@ -12,6 +12,7 @@
 #include <isoline/compiler/FaultSite.hpp>
 #include <isoline/compiler/machine/FaultSiteLocation.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
 
 namespace isoline::execution
@@ -40,20 +41,18 @@ namespace
         return a > std::numeric_limits<uint64_t>::max() - b ? std::numeric_limits<uint64_t>::max() : a + b;
     }
 
-    /// Whether @p address lies in what memory @p view's code may fault on under @p layout: past its
+    /// Whether @p address lies in what unshared memory @p view's code may fault on under @p layout: past its
     /// accessible bytes, up to max(reservation, bytes) + guard. A fault anywhere else is no out-of-bounds
     /// access the site may make. A fault inside the accessible bytes is not the guest's either (a truncated
     /// file behind a provided memory, a host's own write tracking by page protection), so it chains. The
     /// slack of MaximumAccessBytes − 1 below the end admits an access that straddles it, whose fault address
     /// may be its first byte (arm64 reports a straddling access imprecisely).
-    [[nodiscard]] bool isWithinReach(std::uintptr_t address,
-                                     runtime::MemoryView const& view,
-                                     runtime::MemoryLayout const& layout) noexcept
+    [[nodiscard]] bool isWithinUnsharedReach(std::uintptr_t address,
+                                             runtime::MemoryView const& view,
+                                             runtime::MemoryLayout const& layout) noexcept
     {
-        // view.bytes is a plain read of a field a grow writes. Exact because guard mode admits no shared
-        // memory that another thread grows: the faulting thread is the only one that grows this memory, and
-        // it is not growing it while it faults. Shared growable memories (the threads proposal) must revisit
-        // this.
+        // view.bytes is a plain read of a field a grow writes. Exact because the memory is unshared: the
+        // faulting thread is the only one that grows it, and it is not growing it while it faults.
         auto const base = reinterpret_cast<std::uintptr_t>(view.base);
         if (view.base == nullptr || address < base)
             return false;
@@ -63,6 +62,25 @@ namespace
                                         ? view.bytes - (runtime::MaximumAccessBytes - 1U)
                                         : uint64_t { 0 };
         return offset >= firstFaultable && offset < reach;
+    }
+
+    /// Whether @p address lies in what shared memory @p view's code may fault on under @p layout: anywhere in
+    /// its reservation, max(reservation, the memory32 index range) + guard (runtime::reservationBytes(),
+    /// D4), its committed bytes included. Its length is not read: another thread may grow the memory
+    /// between the access and this read, committing the very page the access faulted on, and the access
+    /// then still happened before the grow, so it is the guest's trap. Committed pages fault on no account of
+    /// the host's: runtime::ISharedMemoryReservation's fault contract keeps them readable and writable for
+    /// the reservation's life, an embedder's reservation included, so every fault in it is the guest's.
+    [[nodiscard]] bool isWithinSharedReach(std::uintptr_t address,
+                                           runtime::MemoryView const& view,
+                                           runtime::MemoryLayout const& layout) noexcept
+    {
+        auto const base = reinterpret_cast<std::uintptr_t>(view.base);
+        if (view.base == nullptr || address < base)
+            return false;
+        auto const reach =
+            saturatingSum(std::max(layout.reservationBytes, runtime::Memory32IndexBytes), layout.guardBytes);
+        return uint64_t { address - base } < reach;
     }
 
     /// The site of @p region at @p pc, if one starts there.
@@ -131,7 +149,12 @@ FaultDecision classifyFault(platform::IFaultContext const& context,
     // instance of that module whenever its code runs, so the index is within its memories. An instance
     // register that is not that module's would be a compiler or trampoline bug this read does not catch.
     auto const* const view = instance->memories[site->memory];
-    if (view == nullptr || !isWithinReach(context.faultAddress(), *view, region->layout))
+    if (view == nullptr)
+        return ChainFault {};
+    auto const withinReach = region->isShared(site->memory)
+                                 ? isWithinSharedReach(context.faultAddress(), *view, region->layout)
+                                 : isWithinUnsharedReach(context.faultAddress(), *view, region->layout);
+    if (!withinReach)
         return ChainFault {};
     return TrapAtFault { .resume = state->faultResume,
                          .trap = site->trap,

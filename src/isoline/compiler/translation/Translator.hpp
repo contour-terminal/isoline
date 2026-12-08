@@ -148,9 +148,11 @@ struct TranslationInput
 [[nodiscard]] std::expected<intermediate::Function, CompileError> translate(
     TranslationInput const& input, std::pmr::memory_resource& memory);
 
-/// The guest memory accesses of a function translate() returned: its loads and stores, one per scalar load or
-/// store of linear memory it translated (dead code emits none), before any pass. What the artifact cap allows
-/// a fault site for (CompileLimits::artifactBytesPerMemoryAccess), in either bounds mode.
+/// The guest memory accesses of a function translate() returned, before any pass, as the fault sites they
+/// may record: one per load and store (a scalar access, or an atomic one of an unshared memory), one per
+/// atomic load and store of a shared memory, and two per read-modify-write and compare-exchange of one,
+/// whose loop may load before it writes (dead code emits none). What the artifact cap allows a fault site
+/// for (CompileLimits::artifactBytesPerMemoryAccess), in either bounds mode.
 /// @param function The function as translated.
 /// @return How many.
 [[nodiscard]] uint64_t memoryAccessesOf(intermediate::Function const& function) noexcept;
