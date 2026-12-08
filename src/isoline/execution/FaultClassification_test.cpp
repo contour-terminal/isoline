@@ -271,6 +271,12 @@ TEST_CASE("FaultClassification.aSharedMemorysFaultTrapsAnywhereInItsReservation"
         guest.context.accessedAddress = MemoryZeroBase + 16;
         CHECK(guest.chains());
     }
+    SECTION("a view without a base reaches nothing")
+    {
+        guest.context.accessedAddress = MemoryOneBase + 16;
+        guest.memoryOne.base = nullptr;
+        CHECK(guest.chains());
+    }
 }
 
 TEST_CASE("FaultClassification.sentSignalAtASiteChains")

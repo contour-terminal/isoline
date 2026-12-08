@@ -15,6 +15,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -32,8 +33,10 @@
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/WaiterTable.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
 
 using isoline::compiler::ExecutionState;
@@ -999,5 +1002,59 @@ TEST_CASE("RuntimeStubs.atomicStubsCheckInTrapOrder")
             CHECK(result.status == isoline::compiler::StubSucceeded);
             CHECK(result.value == 0);
         }
+    }
+}
+
+TEST_CASE("RuntimeStubs.sharedStubsRun", "[threading]")
+{
+    // On a shared memory: memory.init and memory.fill write in relaxed steps (D5) and trap past its length,
+    // and a wait polls before it parks, so that an interrupt pending fails its poll, and one made while it
+    // is parked wakes it with the trap.
+    constexpr auto SharedModule = std::string_view { R"((module
+  (memory 1 1 shared)
+  (data "abcdefgh"))
+)" };
+    constexpr auto Past = uint64_t { 65'536 };
+    constexpr auto Forever = static_cast<uint64_t>(-1);
+    auto instance = instanceOf(SharedModule);
+    auto& store = instance->store();
+    auto const& shared = store.memory(store.moduleInstance(0).memories[0]).shared();
+    REQUIRE(shared != nullptr);
+    SECTION("init and fill write, and trap past the length")
+    {
+        CHECK(runStub(*instance, RuntimeStub::SharedMemoryInit, { 0, 0, 10, 2, 4 }).status == StubSucceeded);
+        CHECK(runStub(*instance, RuntimeStub::SharedMemoryFill, { 0, 30, 0x41, 2 }).status == StubSucceeded);
+        auto const text = [&](std::size_t offset, std::size_t size) {
+            return std::string { reinterpret_cast<char const*>(shared->base() + offset), size };
+        };
+        CHECK(text(10, 4) == "cdef");
+        CHECK(text(30, 2) == "AA");
+        CHECK(runStub(*instance, RuntimeStub::SharedMemoryInit, { 0, 0, Past - 1, 0, 2 }).status == Pending);
+        CHECK(pendingTrapOf(*instance) == TrapCode::OutOfBoundsMemoryAccess);
+        CHECK(runStub(*instance, RuntimeStub::SharedMemoryFill, { 0, Past - 1, 0x41, 2 }).status == Pending);
+        CHECK(pendingTrapOf(*instance) == TrapCode::OutOfBoundsMemoryAccess);
+    }
+    SECTION("a wait whose values differ, or whose timeout is none, does not park")
+    {
+        CHECK(runStub(*instance, RuntimeStub::AtomicWait32, { 0, 0, 0, 1, Forever }).value == 1);
+        CHECK(runStub(*instance, RuntimeStub::AtomicWait32, { 0, 0, 0, 0, 0 }).value == 2);
+    }
+    SECTION("an interrupt pending fails the wait's poll")
+    {
+        store.interrupter()->interrupt();
+        CHECK(runStub(*instance, RuntimeStub::AtomicWait32, { 0, 0, 0, 0, Forever }).status == Pending);
+        CHECK(pendingTrapOf(*instance) == TrapCode::Interrupted);
+    }
+    SECTION("an interrupt made while the wait is parked wakes it with the trap")
+    {
+        auto interrupter = std::thread { [&] {
+            while (shared->waiters().waiters() == 0)
+                std::this_thread::yield();
+            store.interrupter()->interrupt();
+        } };
+        auto const result = runStub(*instance, RuntimeStub::AtomicWait32, { 0, 0, 0, 0, Forever });
+        interrupter.join();
+        CHECK(result.status == Pending);
+        CHECK(pendingTrapOf(*instance) == TrapCode::Interrupted);
     }
 }
