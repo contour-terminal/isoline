@@ -39,14 +39,14 @@ namespace
 /// How long one interleaving may take: far beyond any.
 constexpr auto RunDeadline = std::chrono::milliseconds { 60'000 };
 
-/// The module of a litmus agent: its body as `run`, on env.mem.
+/// The module of a litmus agent: its body as `run`, on env.mem, its slot at 0.
 [[nodiscard]] std::string moduleTextOf(LitmusAgent const& agent)
 {
     auto results = std::string {};
     for ([[maybe_unused]] auto const result: std::views::iota(0U, agent.results))
         results += " i32";
     return std::format(R"((module (import "env" "mem" (memory 1 1 shared))
-        (func (export "run") {} {})))",
+        (func (export "run") {} (local $slot i32) {})))",
                        agent.results == 0 ? std::string {} : std::format("(result{})", results),
                        agent.body);
 }
@@ -94,8 +94,8 @@ TEST_CASE("Litmus.exhaustiveOutcomesEqualScSet", "[threading][atomics]")
             auto interleavings = 0;
             while (!scheduler.exhausted())
             {
-                for (auto const address: std::views::iota(0U, 4U))
-                    REQUIRE(memory.atomicStore<uint32_t>(uint64_t { address } * 4, 0).has_value());
+                for (auto const address: { isoline::testing::LitmusX, isoline::testing::LitmusY })
+                    REQUIRE(memory.atomicStore<uint32_t>(address, 0).has_value());
                 auto const observed = scheduler.run(programs, RunDeadline);
                 REQUIRE(observed.has_value());
                 auto outcome = std::vector<uint32_t> {};
