@@ -100,9 +100,13 @@ struct ExecutionState
     /// validation admits under enforced CET (it admits a target found on the shadow stack, and pops past it).
     std::uintptr_t faultResume = 0;
     /// memory.copy's out-of-line path of a shared memory: the SharedMemoryCopy stub on the operands
-    /// stubOperands holds, as copyStored; its fast path copies inline (rep movsb on x86-64). Last, so that
-    /// no offset before it moved with the threads proposal.
+    /// stubOperands holds, as copyStored; its fast path copies inline (rep movsb on x86-64). After every
+    /// field before the threads proposal, so that no offset before it moved.
     uint64_t (*sharedCopyStored)(ExecutionState*, InstanceContext const*) noexcept = nullptr;
+    /// The shared memory's copy kernel (runtime::sharedCopy()), which a shared memory.copy's fast path in
+    /// generated code calls, as copyBytes, where its destination overlaps its source's end: it copies from
+    /// the end down in vector steps, which a backward rep movsb, without fast-string microcode, cannot.
+    void* (*sharedCopyBytes)(void*, void const*, std::size_t) noexcept = nullptr;
 };
 
 static_assert(offsetof(ExecutionState, callDepthPadding) == offsetof(ExecutionState, callDepthLeft) + 4
@@ -261,10 +265,11 @@ enum class ExecutionStateField : uint8_t
     StubOperands,
     FaultResume,
     SharedCopyStored,
+    SharedCopyBytes,
 };
 
 /// The last ExecutionStateField enumerator.
-inline constexpr auto LastExecutionStateField = ExecutionStateField::SharedCopyStored;
+inline constexpr auto LastExecutionStateField = ExecutionStateField::SharedCopyBytes;
 
 /// A field of InstanceContext, in declaration order.
 enum class InstanceContextField : uint8_t
@@ -462,6 +467,11 @@ inline constexpr auto ExecutionStateLayout = std::to_array<ContextLayoutRow<Exec
       .offset = offsetof(ExecutionState, sharedCopyStored),
       .size = sizeof(decltype(ExecutionState::sharedCopyStored)),
       .alignment = alignof(decltype(ExecutionState::sharedCopyStored)) },
+    { .field = ExecutionStateField::SharedCopyBytes,
+      .name = "sharedCopyBytes",
+      .offset = offsetof(ExecutionState, sharedCopyBytes),
+      .size = sizeof(decltype(ExecutionState::sharedCopyBytes)),
+      .alignment = alignof(decltype(ExecutionState::sharedCopyBytes)) },
 });
 
 /// InstanceContext's fields.

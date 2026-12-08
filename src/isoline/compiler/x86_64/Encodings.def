@@ -227,11 +227,9 @@ ISOLINE_ENCODING(LockXor32MR, ModRmRegister, HexF0,   W0, (0x31),             Re
 ISOLINE_ENCODING(LockXor16MR, ModRmRegister, Hex66F0, W0, (0x31),             Register, None, (use(M16), use(G16)),                            "lock xor {0}, {1}")
 ISOLINE_ENCODING(LockXor8MR,  ModRmRegister, HexF0,   W0, (0x30),             Register, None, (use(M8), use(G8)),                              "lock xor {0}, {1}")
 ISOLINE_ENCODING(Mfence,      ZeroOperands,  None,    W0, (0x0f, 0xae, 0xf0), None,     None, (),                                              "mfence")
-// memory.copy within a shared memory's granule (D5): rep movsb of rcx bytes from [rsi] to [rdi], forward, or
-// backward between std and cld, which leaves the direction flag clear again, as both host conventions keep it.
+// memory.copy within a shared memory's granule (D5): rep movsb of rcx bytes from [rsi] to [rdi], forward only;
+// a backward copy calls the vector kernel (std; rep movsb has no fast-string microcode and moves a byte a cycle).
 ISOLINE_ENCODING(RepMovsb,    ZeroOperands,  HexF3,   W0, (0xa4),             None,     None, (implicitUseDef(Gpr::Rdi), implicitUseDef(Gpr::Rsi), implicitUseDef(Gpr::Rcx)), "rep movsb byte ptr es:[rdi], byte ptr [rsi]")
-ISOLINE_ENCODING(Std,         ZeroOperands,  None,    W0, (0xfd),             None,     None, (),                                              "std")
-ISOLINE_ENCODING(Cld,         ZeroOperands,  None,    W0, (0xfc),             None,     None, (),                                              "cld")
 
 // Conditional moves, sets and branches: the condition code (ConditionCode) adds to the opcode's last byte.
 ISOLINE_ENCODING(Cmovcc64RR, ConditionRegisterModRm, None, W1, (0x0f, 0x40), Register, None,       (use(Condition), useDef(G64), use(G64)), "cmov{0} {1}, {2}")
