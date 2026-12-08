@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <expected>
 #include <filesystem>
 #include <format>
@@ -18,6 +19,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "FuzzTargets.hpp"
@@ -39,8 +41,11 @@ constexpr auto RunDeadline = std::chrono::seconds { 2 };
 /// grace, and a slow start became a hard divergence.
 constexpr auto WasmtimeGrace = std::chrono::seconds { 3 };
 
-static_assert(RunDeadline + WasmtimeGrace < isoline::fuzz::DocumentedLibFuzzerTimeout,
-              "a Wasmtime process must be killed before libFuzzer's -timeout names the input a timeout");
+static_assert(
+    (RunDeadline + WasmtimeGrace) * (1 + isoline::differential::OracleRerunDeadlineScale)
+        < isoline::fuzz::fuzzToolRow(isoline::fuzz::FuzzTool::ThreadsFuzzer).libFuzzerTimeout,
+    "a Wasmtime process or the threads runner (both RunDeadline and WasmtimeGrace), and its rerun, must be "
+    "killed before libFuzzer's -timeout names the input a timeout");
 
 /// What every input runs with: set once, at initialization.
 struct Configuration
@@ -54,6 +59,16 @@ struct Configuration
 };
 
 auto configuration = Configuration {};
+
+/// Prints how many Wasmtime calls and threads-runner runs were rerun after a kill past their deadline, beside
+/// libFuzzer's final statistics: a count that climbs names a noisy machine.
+void printOracleReruns()
+{
+    if (configuration.singleAgent)
+        std::println(stderr, "stat::wasmtime_oracle_reruns: {}", configuration.singleAgent->reruns());
+    if (configuration.agents)
+        std::println(stderr, "stat::wasmtime_threads_runner_reruns: {}", configuration.agents->reruns());
+}
 
 std::expected<void, std::string> initialize()
 {
@@ -80,6 +95,7 @@ std::expected<void, std::string> initialize()
     if (runner && !runner->empty())
         configuration.agents.emplace(
             *runner, *configuration.processes, *configuration.files, RunDeadline, WasmtimeGrace);
+    std::ignore = std::atexit(&printOracleReruns);
     for (auto const* const row: configuration.lanes)
         std::println(stderr, "isoline_threads_fuzzer: lane {}: {}", row->name, row->reason);
     std::println(stderr,
