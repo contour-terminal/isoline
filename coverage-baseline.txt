@@ -973,6 +973,13 @@
 # Requires and invariants. FeatureSupport.cpp's position-feature-compiled exclusion left with its marker: threads
 # compiled, checkPosition()'s success is taken.
 #
+# P21b Task 20 lowered src/isoline/api/Store.cpp's branch entry from 96.00 to 95.90 (234 of 244), by hand, no branch
+# losing its coverage: lacksObserverPolls() moved to api/ExecutionEngines.cpp (engines::lacksObserverPolls(), which the
+# spec runner refuses by too), taking six covered branches with it, while the same ten stay uncovered: the failing sides
+# of Requires, preconditions and an invariant, and two switches' tails. ExecutionEngines.cpp's branches rose with them,
+# 95.58 to 95.94. runtime/WaiterTable.cpp measured 92.50 in the same run and stays at 90.00: its branches follow which
+# side of a wait/notify race a thread lands on, so a higher floor would be a flaky one.
+#
 
 exclude src/isoline/api/Engine.cpp prepare-out-of-memory std::bad_alloc while prepareThread() allocates the token or the registry's entry: no test makes the heap refuse those few bytes
 exclude src/isoline/c/Error.cpp immortal-error-lifetime the immortal error's holder: constinit, so its constructor runs at compile time, and its destructor, which destroys nothing, runs at exit after the profile is written
@@ -1165,7 +1172,7 @@ src/isoline/api/Engine.hpp                                100.00 -
 src/isoline/api/EngineChoice.cpp                          100.00 89.65
 src/isoline/api/EngineIdentity.hpp                        100.00 -
 src/isoline/api/EngineUse.hpp                             100.00 100.00
-src/isoline/api/ExecutionEngines.cpp                      100.00 95.58
+src/isoline/api/ExecutionEngines.cpp                      100.00 95.94
 src/isoline/api/Extern.cpp                                100.00 66.66
 src/isoline/api/Extern.hpp                                100.00 -
 src/isoline/api/FaultHandlers.hpp                         100.00 -
@@ -1178,7 +1185,7 @@ src/isoline/api/Module.hpp                                100.00 -
 src/isoline/api/RunnableHere.cpp                          100.00 100.00
 src/isoline/api/SharedMemory.cpp                          100.00 96.77
 src/isoline/api/SharedMemory.hpp                          100.00 -
-src/isoline/api/Store.cpp                                 100.00 96.00
+src/isoline/api/Store.cpp                                 100.00 95.90
 src/isoline/api/Store.hpp                                 100.00 100.00
 src/isoline/binary/AtomicAccess.hpp                       100.00 100.00
 src/isoline/binary/BodyUnits.hpp                          100.00 -

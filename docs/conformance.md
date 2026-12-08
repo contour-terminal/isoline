@@ -137,10 +137,13 @@ the `wasm3` file that supersedes it.
 and the threads cases of `core/binary`, `core/exports`, `core/memory` and `core/ref_null`. Every command of
 every file runs: each pins 0 skips in `tests/spec/files.txt`. CTest registers each file on the reference
 interpreter (`spec.threads.<path>`) and on the fast interpreter under each dispatch
-(`spec.interpreter.<switch|threaded|tailcall>.threads.<path>`), 68 tests, and every one of them passes
-`--seeds 64`, so a script that starts threads runs on real threads and then under the scheduler (above). The
-compiled engine, which runs atomics since P21b Task 18, registers none until P21b Task 20 does
-(`specUncompiled_threads` in `tests/spec/CMakeLists.txt`). [threads.md](threads.md) says what the suite holds the engines to.
+(`spec.interpreter.<switch|threaded|tailcall>.threads.<path>`), 68 tests, and on the compiled engine as every
+other suite is (`spec.compiled.<production|deterministic>.threads.<path>`, on guard pages of each layout and
+through sealed objects besides), 153 more; every one of them passes `--seeds 64`, so a script that starts
+threads runs on real threads and then under the scheduler (above), whose seeded runs compile the observer's
+poll sites in (P21 D10). A thread runs compiled code on a stack that holds its executor's native grant too:
+in the deterministic mode, what the default limits' deepest call needs. [threads.md](threads.md) says what the
+suite holds the engines to.
 
 Every `.wast` file of the pinned `wasm3` `test/core` and `test/custom` trees has a row in
 `tests/spec/files.txt`: a row that imports it, or an `exclude` row with its reason. Checked against a
