@@ -67,6 +67,7 @@ using isoline::compiler::translation::testing::Bytes;
 using isoline::compiler::translation::testing::ModuleBuilder;
 using isoline::compiler::x86_64::Assembler;
 using isoline::compiler::x86_64::CallConventions;
+using isoline::compiler::x86_64::ConditionFlags;
 using isoline::compiler::x86_64::FloatWidth;
 using isoline::compiler::x86_64::FunctionEmitter;
 using isoline::compiler::x86_64::IntegerWidth;
@@ -2074,7 +2075,7 @@ TEST_CASE("Lowering.branchesFallThroughWhereTheyCan")
         auto assembler = Assembler { buffer, blockLabels, &trace };
         auto const frame = FrameLayout { .totalBytes = 16 };
         auto emitter = FunctionEmitter { assembler, function, frame, systemV(), labels, memory };
-        emitter.expand(branch, next);
+        emitter.expand(branch, next, ConditionFlags::Unknown);
         auto const traced = namesOf(std::span<x64::TraceEntry const> { trace });
         CHECK(Names { traced.begin(), traced.end() } == names);
     }
