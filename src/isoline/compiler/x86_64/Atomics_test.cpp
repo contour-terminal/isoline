@@ -13,6 +13,8 @@
 #include <cstdint>
 #include <expected>
 #include <fstream>
+#include <initializer_list>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -44,7 +46,9 @@
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/testing/PollCounter.hpp>
 #include <isoline/validate/Validator.hpp>
 
 using isoline::Feature;
@@ -664,6 +668,113 @@ TEST_CASE("X86Atomics.unusedOrUsesLockOr")
         CHECK(std::ranges::contains(traced, row.compareExchange));
         CHECK(std::ranges::contains(traced, std::string_view { "Jcc.ne" }));
     }
+}
+
+TEST_CASE("X86Atomics.atomicPollChargesNoStep")
+{
+    // The Atomic poll, emitted for a store with a poll observer, charges nothing (PollSiteTable's charge
+    // column): it checks the interrupt and leaves the countdown alone, so an observed run takes the steps an
+    // unobserved one does. Against the same function compiled without it, it adds one interrupt check and no
+    // countdown decrement, nor the borrow's undo.
+    auto const i32 = ValueType { isoline::binary::I32 };
+    auto const builder = sharedModule(FuncType { .params = { i32 }, .results = { i32 } },
+                                      code({ localGet(0), atomic(Opcode::I32AtomicLoad) }));
+    auto const encodedNames = [&](isoline::compiler::ObserverPolls observerPolls) {
+        auto options = threads();
+        options.translation.observerPolls = observerPolls;
+        auto const selected = selectOf(builder, options);
+        auto const trace = isoline::compiler::x86_64::testing::encodedOf(*selected);
+        return namesOf(std::span<isoline::compiler::x86_64::TraceEntry const> { trace });
+    };
+    auto const observed = encodedNames(isoline::compiler::ObserverPolls::Emitted);
+    auto const unobserved = encodedNames(isoline::compiler::ObserverPolls::Omitted);
+    INFO("observed: " << joined(observed));
+    INFO("unobserved: " << joined(unobserved));
+    auto const countOf = [](std::span<std::string_view const> names, std::string_view name) {
+        return std::ranges::count(names, name);
+    };
+    CHECK(countOf(observed, "Cmp8MI") == countOf(unobserved, "Cmp8MI") + 1);
+    for (auto const name: std::to_array<std::string_view>({ "Sub64RI8", "Sub64MI8", "Add64RI8", "Add64MI8" }))
+    {
+        INFO(name);
+        CHECK(countOf(observed, name) == countOf(unobserved, name));
+    }
+}
+
+TEST_CASE("X86Atomics.atomicPollReachesTheObserverChargingNoStep")
+{
+    // Executed: a loop whose every poll is rewritten into an Atomic one, the loop's back edge in the register
+    // form (Pseudo::Poll) and the entry's in the stored form (Pseudo::PollStored). An observed store lends no
+    // step, so each poll must still find the slow path, through which the observer sees it; an unobserved one
+    // charges none of them, and at a countdown of 0 goes on rather than trapping StepLimitExceeded.
+    if (!hostRunsCompiledCode())
+        SKIP("the code is x86-64's");
+    auto const i32 = ValueType { isoline::binary::I32 };
+    auto builder = ModuleBuilder {};
+    // (loop $l (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
+    builder.type(FuncType { .params = { i32 }, .results = {} })
+        .function(
+            0, {}, code({ { 0x03, 0x40, 0x20, 0x00, 0x41, 0x01, 0x6B, 0x22, 0x00, 0x0D, 0x00, 0x0B } }));
+    auto const module = validatedOf(builder);
+    // Every poll rewritten into an Atomic one, or only those of the form Pseudo::Poll takes (the back
+    // edge's).
+    auto const rewritingPolls = [](std::initializer_list<Operation> polls) {
+        return [kinds = std::vector<Operation>(polls)](Function& function) {
+            auto rewriter = isoline::compiler::intermediate::Builder { function };
+            for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+                if (std::ranges::contains(kinds, function.instruction(index).operation))
+                    rewriter.replaceImmediates(index,
+                                               std::array { static_cast<uint64_t>(
+                                                   std::to_underlying(isoline::runtime::PollSite::Atomic)) });
+        };
+    };
+    auto const atomicPolls =
+        isoline::execution::testing::IrRewrite { rewritingPolls({ Operation::Poll, Operation::PollStored }) };
+    auto const atomicBackEdges =
+        isoline::execution::testing::IrRewrite { rewritingPolls({ Operation::Poll }) };
+    constexpr auto Iterations = uint32_t { 100 };
+    auto const arguments = std::array { Value { I32 { .bits = Iterations } } };
+    auto const config = hostConfig(isoline::runtime::ExecutionMode::Production, {});
+    // What a run did: whether it returned, and the steps it used.
+    struct Run
+    {
+        bool returned = false;
+        uint64_t steps = 0;
+    };
+    auto const run = [&](isoline::execution::testing::IrRewrite const& rewrite,
+                         uint64_t maxSteps,
+                         isoline::runtime::testing::PollCounter* observer) {
+        auto options = isoline::execution::testing::InstanceOptions { .observer = observer };
+        options.limits.maxSteps = maxSteps;
+        auto created = CompiledInstance::create(module, config, std::move(options), rewrite);
+        REQUIRE(created.has_value());
+        auto outcome = Run {};
+        outcome.returned = (*created)->call(0, arguments).has_value();
+        outcome.steps = (*created)->store().used(isoline::runtime::Limit::Steps);
+        return outcome;
+    };
+    auto const unlimited = std::numeric_limits<uint64_t>::max();
+
+    auto observed = isoline::runtime::testing::PollCounter {};
+    REQUIRE(run(atomicPolls, unlimited, &observed).returned);
+    // The entry's poll, then one per back edge.
+    CHECK(observed.count(isoline::runtime::PollSite::Atomic) == Iterations);
+    CHECK(observed.count(isoline::runtime::PollSite::LoopBackEdge) == 0);
+
+    auto const plain = run({}, unlimited, nullptr);
+    auto const atomic = run(atomicPolls, unlimited, nullptr);
+    REQUIRE(plain.returned);
+    REQUIRE(atomic.returned);
+    CHECK(atomic.steps + Iterations == plain.steps);
+    // A budget of exactly what the entry charges (instantiation takes one too): every back edge's Atomic poll
+    // then meets a countdown of 0, and goes on.
+    auto const entryOnly = run(atomicBackEdges, unlimited, nullptr);
+    REQUIRE(entryOnly.returned);
+    REQUIRE(entryOnly.steps >= 1);
+    REQUIRE(entryOnly.steps < Iterations);
+    auto const exact = run(atomicBackEdges, entryOnly.steps, nullptr);
+    CHECK(exact.returned);
+    CHECK(exact.steps == entryOnly.steps);
 }
 
 TEST_CASE("X86Atomics.sharedCopyIsRepMovsb")
