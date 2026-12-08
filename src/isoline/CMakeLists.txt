@@ -134,13 +134,6 @@ message(STATUS "[isoline] platform row: ${ISOLINE_PLATFORM_SYSTEM}, ${ISOLINE_PL
 set_property(GLOBAL PROPERTY ISOLINE_PLATFORM_ROW "${ISOLINE_PLATFORM_SYSTEM}|${ISOLINE_PLATFORM_ARCHITECTURE}")
 message(STATUS "[isoline] float control row: ${isolineFloatControl} (${isolineFloatEnvironmentPinning})")
 message(STATUS "[isoline] host target: ${ISOLINE_HOST_ARCHITECTURE}, ${ISOLINE_HOST_OPERATING_SYSTEM_ABI}")
-# The default shared memory allocator's reservation (runtime/LinearMemory.hpp's ReservedSharedMemoryAllocator):
-# VirtualAlloc on Windows, mmap everywhere else. Replaced by P7's IVirtualMemory rows once they land.
-if(WIN32)
-    set(isolineSharedMemoryReservation runtime/SharedMemoryReservationWindows.cpp)
-else()
-    set(isolineSharedMemoryReservation runtime/SharedMemoryReservationPosix.cpp)
-endif()
 # The park-wake rows a wait parks on so that an interrupt ends it at once (runtime/Waiting.hpp's ParkWakeTable,
 # D7): the futex, the eventfd and the pipe on Linux, the pipe on every other POSIX system, none on Windows,
 # whose waits park in slices.
@@ -451,13 +444,12 @@ else()
     set(isolineSharedCopyKernel "none, relaxed C++ steps")
     message(STATUS "[isoline] shared copy kernel: none (relaxed C++ steps)")
 endif()
-# The shared memory reservation's, the park-wake and the shared copy kernel's rows this build does not select
+# The park-wake and the shared copy kernel's rows this build does not select
 # are the engine's on another target, and hashed into the build identity there.
 set(isolineOtherThreadsSources
-    runtime/SharedMemoryReservationPosix.cpp runtime/SharedMemoryReservationWindows.cpp
     runtime/WaitingLinux.cpp runtime/WaitingOtherPosix.cpp runtime/WaitingPosix.cpp runtime/WaitingWindows.cpp
     runtime/SharedCopyArm64.S runtime/SharedCopyX86_64.S runtime/SharedCopyX86_64.asm)
-list(REMOVE_ITEM isolineOtherThreadsSources ${isolineSharedMemoryReservation} ${isolineParkWakeRows})
+list(REMOVE_ITEM isolineOtherThreadsSources ${isolineParkWakeRows})
 if(isolineHasSharedCopyKernelValue)
     list(REMOVE_ITEM isolineOtherThreadsSources ${isolineSharedCopyKernel})
 endif()
@@ -493,7 +485,6 @@ target_sources(isoline_core
         reference/ReferenceInterpreter.cpp
         reference/Simd.cpp
         ${isolineFloatControl}
-        ${isolineSharedMemoryReservation}
         ${isolineParkWakeRows}
         runtime/AtomicAccess.cpp
         runtime/AtomicExecution.cpp
@@ -507,6 +498,7 @@ target_sources(isoline_core
         runtime/LinearMemory.cpp
         runtime/MemoryLayout.cpp
         runtime/ReservedMemoryAllocator.cpp
+        runtime/ReservedSharedMemoryAllocator.cpp
         runtime/PollGate.cpp
         runtime/SharedBulk.cpp
         runtime/SharedLinearMemory.cpp
@@ -584,10 +576,10 @@ target_sources(isoline_core
             runtime/PollGate.hpp
             runtime/RawValue.hpp
             runtime/ReservedMemoryAllocator.hpp
+            runtime/ReservedSharedMemoryAllocator.hpp
             runtime/Segment.hpp
             runtime/SharedBulk.hpp
             runtime/SharedLinearMemory.hpp
-            runtime/SharedMemoryReservation.hpp
             runtime/StableVector.hpp
             runtime/Store.hpp
             runtime/Trap.hpp
@@ -991,6 +983,7 @@ if(ISOLINE_TESTING)
         "ReallocatingMemoryAllocator"
         "ReferenceAtomics"
         "ReferenceInterpreter|300"
+        "ReservedSharedMemory"
         "Registers"
         "Relaxed"
         "Rewrite"
@@ -1274,8 +1267,8 @@ if(ISOLINE_TESTING)
     math(EXPR isolineThreadingTestTimeout "${isolineTestDefaultTimeout} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
     set_tests_properties(isoline_test.threading PROPERTIES LABELS "unit;threading"
                          TIMEOUT ${isolineThreadingTestTimeout})
-    # The system shared memory allocator under an address-space limit (runtime/posix/
-    # SharedMemoryReservationPosix_test.cpp), set by the native row of the memory cap (cmake/
+    # The system virtual memory under an address-space limit (runtime/posix/
+    # ReservedSharedMemoryAllocatorPosix_test.cpp), set by the native row of the memory cap (cmake/
     # IsolineCappedTest.cmake): only there, since a sanitizer reserves its shadow past any such limit and a
     # cross build's prlimit would cap the emulator.
     if(isolineMemoryCapKind STREQUAL "native")

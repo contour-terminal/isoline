@@ -1085,6 +1085,10 @@ class CountingVirtualMemory final: public isoline::platform::IVirtualMemory
 
     [[nodiscard]] uint64_t pageSize() const noexcept override { return Granule; }
     [[nodiscard]] uint64_t allocationGranularity() const noexcept override { return Granule; }
+    [[nodiscard]] uint64_t reservableBytes() const noexcept override
+    {
+        return isoline::platform::reservableBytesUnder(std::nullopt);
+    }
     [[nodiscard]] isoline::platform::DecommitKind decommitKind() const noexcept override
     {
         return isoline::platform::ThisPlatform.decommit;
