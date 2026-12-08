@@ -127,6 +127,27 @@ TEST_CASE("CodeBuffer.labelsAreBoundOnce")
     CHECK(buffer.resolve().has_value());
 }
 
+TEST_CASE("CodeBuffer.fixupTargetIsKnownBeforeResolution")
+{
+    // A fixup's target is its label's offset once that is bound, before resolve() writes it: where a fixup's
+    // field starts, nowhere else.
+    auto arena = Arena {};
+    auto buffer = CodeBuffer { arena.memory };
+    auto const back = buffer.createLabel();
+    auto const forward = buffer.createLabel();
+    buffer.bind(back);
+    buffer.emitLittleEndian(0x90, 1);
+    jumpTo(buffer, back);    // its field at 2
+    jumpTo(buffer, forward); // its field at 7
+    CHECK(buffer.fixupTarget(2) == 0);
+    CHECK(buffer.fixupTarget(7) == std::nullopt); // not bound yet
+    buffer.bind(forward);
+    CHECK(buffer.fixupTarget(7) == 11);
+    CHECK(buffer.fixupTarget(1) == std::nullopt);
+    CHECK(buffer.fixupTarget(3) == std::nullopt);
+    CHECK(buffer.fixupTarget(11) == std::nullopt);
+}
+
 TEST_CASE("CodeBuffer.outOfRangeFixupIsRefused")
 {
     // (amended for P6, 2026-11-26: F3) Rel32 takes exactly ±2 GiB: both ends resolve, one past either is
