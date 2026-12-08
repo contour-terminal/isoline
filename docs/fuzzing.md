@@ -163,6 +163,11 @@ interpreter and on the interpreter under each dispatch, in each of three lanes (
 `ISOLINE_FUZZ_LANE=t1`, `t2` or `t2s` runs that one lane; unset, every lane runs. Why the lanes compare what
 they do, and the memory model they hold the engines to, is in [threads.md](threads.md#determinism-and-the-lanes).
 
+A run of `t1` in `clang-fuzz-asan` longer than a few minutes takes `ASAN_OPTIONS=malloc_context_size=8`, as
+`fuzz.yml` gives it. ASan keeps every allocation stack it records, and under the interleaving scheduler the
+scheduler allocates with compiled code, at an address new for every module, within 12 frames: at ASan's default
+depth a process passes 2 GB after some two hours.
+
 ## Seeds and committed inputs
 
 A run starts from directories of inputs. libFuzzer adds what it finds to the first one, its corpus, and only
