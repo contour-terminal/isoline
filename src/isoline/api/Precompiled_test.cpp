@@ -787,6 +787,14 @@ TEST_CASE("Precompiled.describeNamesTheMissingCpuFeatures")
     CHECK_FALSE(text.contains("BMI"));
 }
 
+TEST_CASE("Precompiled.describeNamesTheMissingAvx512Features")
+{
+    auto const missing = CpuFeatures {}.with(CpuFeature::Avx512F).with(CpuFeature::Avx512Bw);
+    auto const text = isoline::api::describe(LoadError {
+        PrecompiledRefused { .reason = PrecompiledRefusal::MissingCpuFeatures, .missing = missing } });
+    CHECK(text.contains("AVX512F, AVX512BW"));
+}
+
 TEST_CASE("RunnableHere.rows")
 {
     using isoline::compiler::machine::Architecture;
@@ -896,7 +904,27 @@ TEST_CASE("RunnableHere.rows")
                                               .features = CpuFeatures {}.with(CpuFeature::Popcnt) },
                   .pageSize = host.pageSize,
                   .compiledFeatures = host.compiledFeatures },
-              PrecompiledRefused { .reason = PrecompiledRefusal::MissingCpuFeatures, .missing = lzcnt } });
+              PrecompiledRefused { .reason = PrecompiledRefusal::MissingCpuFeatures, .missing = lzcnt } },
+        // Code compiled for AVX-512 (its features in the key, as every CpuFeature's are) on a CPU, or an OS,
+        // without it: refused, naming what is missing, whatever else the host has.
+        Row { "AVX-512 code on a CPU with AVX2 only",
+              changed(good,
+                      [](EngineIdentity& identity) {
+                          identity.target.features = identity.target.features.with(CpuFeature::Avx512F)
+                                                         .with(CpuFeature::Avx512Bw)
+                                                         .with(CpuFeature::Avx512Vl);
+                      }),
+              isoline::api::HostFacts {
+                  .host = TargetDescription { .architecture = Architecture::X64,
+                                              .abi = OperatingSystemAbi::SystemV,
+                                              .features = host.host.features.with(CpuFeature::Avx)
+                                                              .with(CpuFeature::Avx2)
+                                                              .with(CpuFeature::Avx512F) },
+                  .pageSize = host.pageSize,
+                  .compiledFeatures = host.compiledFeatures },
+              PrecompiledRefused {
+                  .reason = PrecompiledRefusal::MissingCpuFeatures,
+                  .missing = CpuFeatures {}.with(CpuFeature::Avx512Bw).with(CpuFeature::Avx512Vl) } });
     CAPTURE(row.name);
     auto const checked = isoline::api::checkIdentityRunnableHere(row.identity, row.host);
     if (!row.expected)
