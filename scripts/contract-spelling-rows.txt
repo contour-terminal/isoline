@@ -279,6 +279,7 @@ compiler/machine/MachineFunction.cpp | MachineFunction::setMovesBefore | 2 | all
 compiler/machine/MachineVerifier.cpp | operandsKeepTheirRows | 1 | a throwing interface
 compiler/machine/TargetTable.cpp | createTarget | 1 | calls a function that may throw
 compiler/optimization/ConstantFolding.cpp | Folding::foldBranch | 1 | a throwing interface
+compiler/optimization/ConstantFolding.cpp | Folding::foldCheckAlignment | 1 | calls a function that may throw
 compiler/optimization/ControlFlow.cpp | Threading::redirect | 1 | a throwing interface
 compiler/optimization/Rewrite.cpp | Substitution::replace | 2 | a throwing interface
 compiler/optimization/Rewrite.cpp | dropParameters | 3 | a throwing interface
