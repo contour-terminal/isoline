@@ -537,6 +537,10 @@ struct Shape
 
 } // namespace
 
+/// What the swept passes' HoistLoopConstants may keep live in a loop: enough that it hoists, so that its own
+/// questions are asked and stopped at too.
+constexpr auto SweptLoopRegisterBudget = uint32_t { 8 };
+
 TEST_CASE("CompileCancellation.stopsThePassesAtEveryQuestion")
 {
     // Each run optimizes the function afresh, from its translation: passes stopped midway leave it half
@@ -560,7 +564,8 @@ TEST_CASE("CompileCancellation.stopsThePassesAtEveryQuestion")
                                                  .memory = translated->memory,
                                                  .verification = Verification::AtEnd,
                                                  .codeIndex = 0,
-                                                 .memoryMinimumBytes = minimums };
+                                                 .memoryMinimumBytes = minimums,
+                                                 .loopRegisterBudget = SweptLoopRegisterBudget };
                     return outcomeOf(runPasses(*translated->function, context, PassTable));
                 },
                 swept);
