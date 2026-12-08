@@ -1096,6 +1096,25 @@ enum class FramePhase : uint8_t
 /// How many FramePhase enumerators there are.
 inline constexpr auto FramePhaseCount = std::size_t { std::to_underlying(FramePhase::Body) } + 1;
 
+/// What the condition flags hold where the encoder expands a pseudo-instruction.
+enum class ConditionFlags : uint8_t
+{
+    Unknown,         ///< Nothing the expansion may use: a Branch tests its condition (test r32, r32).
+    ZeroOfCondition, ///< ZF is set iff the low 32 bits of the Branch's condition are zero: the instruction
+                     ///< just before, in the same block and without a move between, wrote that register
+                     ///< and set ZF by it (ZeroFlagWriters).
+};
+
+/// The instructions whose ZF tells whether the 32-bit result they write to their first operand, a register,
+/// is zero (Intel SDM Vol. 2: add, sub, and, or and xor set ZF by their result). A Branch on that register
+/// right after one needs no test of its own: a loop's counter (`sub esi, 1; jne`) is the case.
+inline constexpr auto ZeroFlagWriters = std::to_array<Mnemonic>({
+    Mnemonic::Add32RR, Mnemonic::Add32RM,  Mnemonic::Add32RI,  Mnemonic::Add32RI8, Mnemonic::Sub32RR,
+    Mnemonic::Sub32RM, Mnemonic::Sub32RI,  Mnemonic::Sub32RI8, Mnemonic::And32RR,  Mnemonic::And32RM,
+    Mnemonic::And32RI, Mnemonic::And32RI8, Mnemonic::Or32RR,   Mnemonic::Or32RM,   Mnemonic::Or32RI,
+    Mnemonic::Or32RI8, Mnemonic::Xor32RR,  Mnemonic::Xor32RM,  Mnemonic::Xor32RI,  Mnemonic::Xor32RI8,
+});
+
 /// What the encode-time sequences of one function share.
 class FunctionEmitter
 {
@@ -1134,7 +1153,9 @@ class FunctionEmitter
     void prologue();
 
     /// Expands the pseudo-instruction at @p instruction, whose next block in the layout is @p next.
-    void expand(uint32_t instruction, std::optional<machine::BlockId> next);
+    /// @param flags What the condition flags hold as it starts: a Branch whose condition's zero flag they
+    ///              already hold branches on them without a test.
+    void expand(uint32_t instruction, std::optional<machine::BlockId> next, ConditionFlags flags);
 
     /// Emits every deferred path and trap site, after the body: the body's in the function's range, then the
     /// pre-frame range (FramePhase::PreFrame) with the entry poll's slow path and the pre-frame exits, left

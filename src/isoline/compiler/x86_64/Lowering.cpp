@@ -2770,7 +2770,7 @@ namespace
     }
 } // namespace
 
-void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockId> next)
+void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockId> next, ConditionFlags flags)
 {
     auto const operands = _function->operands(instruction);
     auto const pseudo = pseudoOf(_function->instruction(instruction).opcode);
@@ -2779,7 +2779,8 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
     switch (*pseudo)
     {
         case Pseudo::Branch:
-            assembler.emit(Mnemonic::Test32RR, { operands[0], operands[0] });
+            if (flags != ConditionFlags::ZeroOfCondition)
+                assembler.emit(Mnemonic::Test32RR, { operands[0], operands[0] });
             branchTo(assembler, ConditionCode::NotEqual, operands[1], operands[2], next);
             return;
         case Pseudo::CompareBranch:
