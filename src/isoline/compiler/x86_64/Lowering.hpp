@@ -1284,8 +1284,9 @@ void copyMemorySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 // Atomics of a shared memory (the threads proposal, D3: the C++11 sequentially consistent mapping;
 // LoweringAtomics.cpp). A load is a plain mov or movzx (selection's Load emitter), a store an xchg, an add a
 // lock xadd, a sub a lock xadd of the negated operand, an exchange an xchg, a compare-exchange a lock cmpxchg
-// with the expected value in rax, and an and, or or xor a lock cmpxchg loop (Pseudo::AtomicLoop), or a lock
-// and, or or xor where nothing reads its result. atomic.fence is mfence.
+// with the expected value in rax, and an and, or or xor a lock cmpxchg loop (Pseudo::AtomicLoop). Where
+// nothing reads its result, an add, sub, and, or or xor is that one instruction under lock in memory, of a
+// register or of a constant that fits a sign-extended imm8. atomic.fence is mfence.
 
 /// How an atomic read-modify-write lowers.
 enum class AtomicLowering : uint8_t
@@ -1306,33 +1307,53 @@ struct AtomicReadModifyWriteRow
     /// Its lock form in memory by access width (AtomicWidthTable's order), for when nothing reads its result;
     /// Ud2 for none.
     std::array<Mnemonic, 4> unused { Mnemonic::Ud2, Mnemonic::Ud2, Mnemonic::Ud2, Mnemonic::Ud2 };
+    /// The same of a constant, its imm8 sign-extended to the width (unusedImmediateOf()); Ud2 for none.
+    std::array<Mnemonic, 4> unusedImmediate { Mnemonic::Ud2, Mnemonic::Ud2, Mnemonic::Ud2, Mnemonic::Ud2 };
 };
 
 /// Every read-modify-write, in binary::AtomicOperation order from Add.
 inline constexpr auto AtomicReadModifyWriteTable = std::to_array<AtomicReadModifyWriteRow>({
-    { .operation = binary::AtomicOperation::Add, .lowering = AtomicLowering::ExchangeAdd },
-    { .operation = binary::AtomicOperation::Sub, .lowering = AtomicLowering::NegatedExchangeAdd },
+    { .operation = binary::AtomicOperation::Add,
+      .lowering = AtomicLowering::ExchangeAdd,
+      .unused = { Mnemonic::LockAdd8MR, Mnemonic::LockAdd16MR, Mnemonic::LockAdd32MR, Mnemonic::LockAdd64MR },
+      .unusedImmediate = { Mnemonic::LockAdd8MI,
+                           Mnemonic::LockAdd16MI8,
+                           Mnemonic::LockAdd32MI8,
+                           Mnemonic::LockAdd64MI8 } },
+    { .operation = binary::AtomicOperation::Sub,
+      .lowering = AtomicLowering::NegatedExchangeAdd,
+      .unused = { Mnemonic::LockSub8MR, Mnemonic::LockSub16MR, Mnemonic::LockSub32MR, Mnemonic::LockSub64MR },
+      .unusedImmediate = { Mnemonic::LockSub8MI,
+                           Mnemonic::LockSub16MI8,
+                           Mnemonic::LockSub32MI8,
+                           Mnemonic::LockSub64MI8 } },
     { .operation = binary::AtomicOperation::And,
       .lowering = AtomicLowering::CompareExchangeLoop,
       .loop32 = Mnemonic::And32RR,
       .loop64 = Mnemonic::And64RR,
-      .unused = { Mnemonic::LockAnd8MR,
-                  Mnemonic::LockAnd16MR,
-                  Mnemonic::LockAnd32MR,
-                  Mnemonic::LockAnd64MR } },
+      .unused = { Mnemonic::LockAnd8MR, Mnemonic::LockAnd16MR, Mnemonic::LockAnd32MR, Mnemonic::LockAnd64MR },
+      .unusedImmediate = { Mnemonic::LockAnd8MI,
+                           Mnemonic::LockAnd16MI8,
+                           Mnemonic::LockAnd32MI8,
+                           Mnemonic::LockAnd64MI8 } },
     { .operation = binary::AtomicOperation::Or,
       .lowering = AtomicLowering::CompareExchangeLoop,
       .loop32 = Mnemonic::Or32RR,
       .loop64 = Mnemonic::Or64RR,
-      .unused = { Mnemonic::LockOr8MR, Mnemonic::LockOr16MR, Mnemonic::LockOr32MR, Mnemonic::LockOr64MR } },
+      .unused = { Mnemonic::LockOr8MR, Mnemonic::LockOr16MR, Mnemonic::LockOr32MR, Mnemonic::LockOr64MR },
+      .unusedImmediate = { Mnemonic::LockOr8MI,
+                           Mnemonic::LockOr16MI8,
+                           Mnemonic::LockOr32MI8,
+                           Mnemonic::LockOr64MI8 } },
     { .operation = binary::AtomicOperation::Xor,
       .lowering = AtomicLowering::CompareExchangeLoop,
       .loop32 = Mnemonic::Xor32RR,
       .loop64 = Mnemonic::Xor64RR,
-      .unused = { Mnemonic::LockXor8MR,
-                  Mnemonic::LockXor16MR,
-                  Mnemonic::LockXor32MR,
-                  Mnemonic::LockXor64MR } },
+      .unused = { Mnemonic::LockXor8MR, Mnemonic::LockXor16MR, Mnemonic::LockXor32MR, Mnemonic::LockXor64MR },
+      .unusedImmediate = { Mnemonic::LockXor8MI,
+                           Mnemonic::LockXor16MI8,
+                           Mnemonic::LockXor32MI8,
+                           Mnemonic::LockXor64MI8 } },
     { .operation = binary::AtomicOperation::Exchange, .lowering = AtomicLowering::Exchange },
 });
 
@@ -1423,17 +1444,34 @@ void atomicStore(Writer const& writer,
                                                              binary::AtomicOperation operation,
                                                              uint64_t size);
 
-/// An atomic and, or or xor whose result nothing reads: its lock form in memory (AtomicReadModifyWriteRow's
-/// unused column, Require: it has one).
+/// An atomic add, sub, and, or or xor whose result nothing reads: its lock form in memory
+/// (AtomicReadModifyWriteRow's unused column, Require: it has one).
 void atomicUnusedReadModifyWrite(Writer const& writer,
                                  machine::MachineOperand const& access,
                                  machine::VirtualRegister value,
                                  binary::AtomicOperation operation,
                                  uint64_t size);
 
+/// The imm8 that stands for the constant @p value in an access of @p size bytes: its low byte for a byte
+/// access, whose imm8 is the whole operand; for a wider one the value wrapped to the width, where
+/// sign-extending a byte gives it back.
+/// @param value The operand's bits, as its IR constant holds them.
+/// @param size The access's bytes: 1, 2, 4 or 8.
+/// @return The imm8, sign-extended; none where the value needs more.
+[[nodiscard]] std::optional<int64_t> unusedImmediateOf(uint64_t value, uint64_t size) noexcept;
+
+/// An atomic add, sub, and, or or xor of a constant whose result nothing reads: its lock form in memory with
+/// an imm8 (AtomicReadModifyWriteRow's unusedImmediate column, Require: it has one).
+/// @param operand The imm8, unusedImmediateOf()'s.
+void atomicUnusedReadModifyWriteImmediate(Writer const& writer,
+                                          machine::MachineOperand const& access,
+                                          int64_t operand,
+                                          binary::AtomicOperation operation,
+                                          uint64_t size);
+
 /// An atomic compare-exchange of @p size bytes at @p access: lock cmpxchg of @p replacement with @p expected
-/// wrapped to the width in rax (Review Focus 4), which then holds what the bytes held, zero-extended: the
-/// result.
+/// wrapped to the width into rax (Review Focus 4), which then holds what the bytes held, zero-extended: the
+/// result, moved out of rax into a new register.
 [[nodiscard]] machine::VirtualRegister atomicCompareExchange(Writer const& writer,
                                                              machine::MachineOperand const& access,
                                                              machine::VirtualRegister expected,
