@@ -165,10 +165,10 @@ void InterleavingScheduler::onPoll(runtime::PollSite site) noexcept
 }
 
 void InterleavingScheduler::Waiter::park(runtime::WaitRecord& record,
-                                         runtime::MonotonicTime until,
+                                         runtime::ParkDeadline const& deadline,
                                          runtime::Interrupter const& interrupter) noexcept
 {
-    _scheduler->park(record, until, interrupter);
+    _scheduler->park(record, deadline.until, interrupter);
 }
 
 void InterleavingScheduler::Waiter::unpark(runtime::WaitRecord& record) noexcept

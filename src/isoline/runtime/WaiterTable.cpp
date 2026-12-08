@@ -75,47 +75,56 @@ std::expected<WaitOutcome, Trap> WaiterTable::wait(uint64_t address,
 {
     ISOLINE_PRECONDITION((expected.widthBytes == 4 || expected.widthBytes == 8)
                          && address % expected.widthBytes == 0);
-    auto const now = context.clock.now();
-    auto const deadline = waitDeadline(now, timeoutNanoseconds);
+    auto const deadline = parkDeadline(context.clock, timeoutNanoseconds);
     auto& stripe = _stripes[stripeOf(address)];
     auto record = WaitRecord { .address = address, .waiter = &context.waiter };
-    auto lock = std::unique_lock { stripe.lock };
-    if (context.interrupter.state() == InterruptState::Interrupted)
-        return trap(TrapCode::Interrupted);
-    if (!holds(_base + address, expected))
-        return WaitOutcome::NotEqual;
-    // A deadline already passed (a timeout of 0) times out on the compare alone: it never queues, so it is
-    // no waiter for the limit to refuse.
-    if (deadline <= now)
-        return WaitOutcome::TimedOut;
-    // Admitted by a compare-exchange, never by an increment taken back: a refused agent's transient count
-    // would refuse another agent, of a store with a higher limit, that the queued records leave room for.
-    auto queued = _waiters.load(std::memory_order_acquire);
-    while (true)
     {
-        if (queued >= context.maxWaiters)
-            return trap(TrapCode::WaiterLimitExceeded);
-        if (_waiters.compare_exchange_weak(
-                queued, queued + 1, std::memory_order_acq_rel, std::memory_order_acquire))
-            break;
+        auto const lock = std::lock_guard { stripe.lock };
+        if (context.interrupter.state() == InterruptState::Interrupted)
+            return trap(TrapCode::Interrupted);
+        if (!holds(_base + address, expected))
+            return WaitOutcome::NotEqual;
+        // A deadline already passed (a timeout of 0) times out on the compare alone: it never queues, so it
+        // is no waiter for the limit to refuse.
+        if (deadline.until <= deadline.readAt)
+            return WaitOutcome::TimedOut;
+        // Admitted by a compare-exchange, never by an increment taken back: a refused agent's transient count
+        // would refuse another agent, of a store with a higher limit, that the queued records leave room for.
+        auto queued = _waiters.load(std::memory_order_acquire);
+        while (true)
+        {
+            if (queued >= context.maxWaiters)
+                return trap(TrapCode::WaiterLimitExceeded);
+            if (_waiters.compare_exchange_weak(
+                    queued, queued + 1, std::memory_order_acq_rel, std::memory_order_acquire))
+                break;
+        }
+        enqueue(stripe, record);
     }
-    enqueue(stripe, record);
-    lock.unlock();
 
-    // A notify between the unlock and the park has already set Notified, and park() returns at once.
+    // A notify between the unlock and the park has already set Waking, and may have set Notified too: either
+    // way park() returns at once.
     context.waiter.park(record, deadline, context.interrupter);
 
-    // Decided under the lock, so that a notify racing the timeout either dequeued the record first (and
-    // counted it) or finds it gone; the interrupt first, even over a notify that counted it.
-    lock.lock();
-    auto const state = record.state.load(std::memory_order_acquire);
-    if (state == WaitState::Queued)
+    // A notified wait is decided without the lock (D7 step 6): Notified is the notify's last touch of the
+    // record, so nothing reads it once the wait returns. Any other state takes the lock once more. Queued
+    // (timed out, or interrupted) leaves the list under it, so that a notify racing the timeout either
+    // dequeued the record first, and counted it, or finds it gone. Waking means a notify is still waking
+    // the record under the lock, which it holds until it set Notified: taking the lock waits that out.
+    auto state = record.state.load(std::memory_order_acquire);
+    if (state != WaitState::Notified)
     {
-        unlink(stripe, record);
-        // Nothing reads it again, the record ending with this call: the store keeps WaitRecord::state's
-        // invariant that a record off its stripe's list is not Queued.
-        record.state.store(WaitState::Removed, std::memory_order_release);
+        auto const lock = std::lock_guard { stripe.lock };
+        state = record.state.load(std::memory_order_acquire);
+        if (state == WaitState::Queued)
+        {
+            unlink(stripe, record);
+            // Nothing reads it again, the record ending with this call: the store keeps WaitRecord::state's
+            // invariant that a record off its stripe's list is not Queued.
+            record.state.store(WaitState::Removed, std::memory_order_release);
+        }
     }
+    // The interrupt first, even over a notify that counted the record.
     if (context.interrupter.state() == InterruptState::Interrupted)
         return trap(TrapCode::Interrupted);
     if (state == WaitState::Notified)
@@ -135,9 +144,13 @@ uint32_t WaiterTable::notify(uint64_t address, uint32_t count) noexcept
         if (record->address == address)
         {
             unlink(stripe, *record);
-            record->state.store(WaitState::Notified, std::memory_order_release);
-            // Under the lock: the waiter cannot decide, and pop the record off its stack, until this returns.
+            // Waking while the record is read, Notified once it is not: a woken wait returns as soon as it
+            // reads Notified, without the lock, so that store is the notify's last touch of the record (or
+            // of its waiter, which may end with the wait's store). A wait that wakes earlier reads Waking,
+            // and waits for the lock, which this holds until then.
+            record->state.store(WaitState::Waking, std::memory_order_release);
             record->waiter->unpark(*record);
+            record->state.store(WaitState::Notified, std::memory_order_release);
             ++woken;
         }
         record = next;

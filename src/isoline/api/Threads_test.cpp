@@ -372,10 +372,10 @@ class CountingWaitEnvironment final: public isoline::runtime::IWaitEnvironment
     {
       public:
         void park(isoline::runtime::WaitRecord& record,
-                  isoline::runtime::MonotonicTime until,
+                  isoline::runtime::ParkDeadline const& deadline,
                   isoline::api::Interrupter const& interrupter) noexcept override
         {
-            _inner.park(record, until, interrupter);
+            _inner.park(record, deadline, interrupter);
         }
         void unpark(isoline::runtime::WaitRecord& record) noexcept override
         {
