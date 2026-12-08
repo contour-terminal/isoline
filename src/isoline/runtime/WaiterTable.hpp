@@ -38,11 +38,13 @@ class WaiterTable
     ~WaiterTable() = default;
 
     /// Steps 4 to 6 of D7, after the executor's bounds, alignment and sharing checks, its poll and its wait
-    /// policy. Under the stripe's lock: an interrupted store traps without parking; the value is loaded
-    /// sequentially consistent and compared; the waiter limit is checked; the record is queued. Then the lock
-    /// drops and the thread parks (IAtomicWaiter::park()). Under the lock again the outcome is decided,
-    /// the interrupt first: an interrupted wait leaves the list, if still in it, and traps, even when a
-    /// notify woke it too.
+    /// policy. The deadline is read off the clock before the lock, and not at all for a negative timeout
+    /// (parkDeadline()). Under the stripe's lock: an interrupted store traps without parking; the value is
+    /// loaded sequentially consistent and compared; the waiter limit is checked; the record is queued. Then
+    /// the lock drops and the thread parks (IAtomicWaiter::park()). The outcome is decided the interrupt
+    /// first: an interrupted wait leaves the list, if still in it, and traps, even when a notify woke it too.
+    /// A wait a notify finished with (WaitState::Notified) decides without the lock, so it takes it once;
+    /// any other takes it again, to leave the list or to wait for the notify still waking it.
     ///
     /// Precondition (checked): @p expected is 4 or 8 bytes wide and @p address a multiple of that.
     /// @param address The effective address, within the memory's length.

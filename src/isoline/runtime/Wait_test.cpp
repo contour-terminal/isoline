@@ -49,6 +49,7 @@ using isoline::runtime::Interrupter;
 using isoline::runtime::IWaitEnvironment;
 using isoline::runtime::MonotonicForever;
 using isoline::runtime::MonotonicTime;
+using isoline::runtime::ParkDeadline;
 using isoline::runtime::ParkWake;
 using isoline::runtime::ParkWakeFactory;
 using isoline::runtime::ParkWakeTable;
@@ -172,12 +173,14 @@ class HoldingEnvironment final: public IWaitEnvironment
       public:
         explicit Holding(HoldingEnvironment& owner) noexcept: _owner { &owner } {}
 
-        void park(WaitRecord& record, MonotonicTime until, Interrupter const& interrupter) noexcept override
+        void park(WaitRecord& record,
+                  ParkDeadline const& deadline,
+                  Interrupter const& interrupter) noexcept override
         {
             _owner->held.store(true, std::memory_order_release);
             while (!_owner->released.load(std::memory_order_acquire))
                 std::this_thread::yield();
-            _owner->_inner.waiter().park(record, until, interrupter);
+            _owner->_inner.waiter().park(record, deadline, interrupter);
         }
 
         void unpark(WaitRecord& record) noexcept override { _owner->_inner.waiter().unpark(record); }
@@ -267,7 +270,7 @@ TEST_CASE("Wait.conditionWaiterWakeBetweenCheckAndSleepIsNotLost", "[threading]"
     auto waiter = ConditionWaiter { clock, std::chrono::hours { 1 } };
     record.waiter = &waiter;
     auto const interrupter = Interrupter {};
-    auto parked = std::async(std::launch::async, [&] { waiter.park(record, MonotonicForever, interrupter); });
+    auto parked = std::async(std::launch::async, [&] { waiter.park(record, ParkDeadline {}, interrupter); });
     CHECK(parked.wait_for(Deadline) == std::future_status::ready);
     // A lost wake is woken again, so the parked thread ends before the test does.
     while (parked.wait_for(std::chrono::milliseconds { 10 }) != std::future_status::ready)
@@ -415,6 +418,9 @@ TEST_CASE("Wait.trapPolicyTraps", "[threading]")
 TEST_CASE("Wait.deadlineSaturates", "[threading]")
 {
     STATIC_CHECK(waitDeadline(MonotonicTime { 10 }, -1) == MonotonicForever);
+    // At run time too: parkDeadline() never asks it of a negative timeout, which has no deadline to measure.
+    for (auto const never: { int64_t { -1 }, std::numeric_limits<int64_t>::min() })
+        CHECK(waitDeadline(MonotonicTime { 10 }, never) == MonotonicForever);
     STATIC_CHECK(waitDeadline(MonotonicTime { 10 }, 0) == MonotonicTime { 10 });
     STATIC_CHECK(waitDeadline(MonotonicTime { 10 }, 5) == MonotonicTime { 15 });
     STATIC_CHECK(waitDeadline(MonotonicTime { MonotonicForever.nanoseconds - 10 }, 9)
