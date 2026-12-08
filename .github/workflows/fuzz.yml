@@ -188,6 +188,14 @@ jobs:
         # outlived its module. At 12 frames the same replay stays flat at 70 MB (at 20 it still grows, by about
         # 7 KB per input), and at 520 MB with ASan's default quarantine.
         #
+        # Lane t1 of the threads target keeps them 8 deep. Under the interleaving scheduler compiled code polls
+        # the observer (ObserverPolls::Emitted), and what the scheduler allocates there has compiled code 9 to
+        # 12 frames up its stack: at the default 30 frames, every process of the P21b campaign's first runs
+        # passed 2 GB after some 117'000 inputs with 62 MB of live heap. A replay of random inputs outside
+        # libFuzzer recorded 122'122 stacks for 1'500 inputs at 12 frames and 325'711 for 4'500 (6 KB per
+        # input), grew at 9 frames too, and at 8 stayed at about 5'000 however many inputs came. Lanes t2 and
+        # t2s poll no observer, and their depot stays flat at the default.
+        #
         # The guard-page lanes run the plain build with -handle_segv=0
         # -handle_bus=0, so that libFuzzer leaves the guests' faults to Isoline's handler, which chains every
         # other to the default action: a crash libFuzzer still reports, but writes no crash file for. So each
@@ -204,6 +212,7 @@ jobs:
           # A push of fuzz/<anything>/<run> names its run last.
           if [ -z "$RUNS" ]; then RUNS="${GITHUB_REF_NAME##*/}"; fi
           differentialAsan="malloc_context_size=12"
+          interleavedAsan="malloc_context_size=8"
           table=(
             "differential|isoline_differential_fuzzer|differential|8192|deterministic|$differentialAsan|clang-fuzz-asan|"
             "differential-production|isoline_differential_fuzzer|differential|8192|production|$differentialAsan|clang-fuzz-asan|"
@@ -214,7 +223,7 @@ jobs:
             "text|isoline_text_fuzzer|text|262144|||clang-fuzz-asan|"
             "disassembler|isoline_disassembler_fuzzer|disassembler|4096|||clang-fuzz-asan|"
             "object|isoline_object_fuzzer|object|1048576|||clang-fuzz-asan|"
-            "threads-t1|isoline_threads_fuzzer|threads|4096|t1||clang-fuzz-asan|"
+            "threads-t1|isoline_threads_fuzzer|threads|4096|t1|$interleavedAsan|clang-fuzz-asan|"
             "threads-t2|isoline_threads_fuzzer|threads|4096|t2||clang-fuzz-asan|"
             "threads-t2s|isoline_threads_fuzzer|threads|4096|t2s||clang-fuzz-asan|"
             "threads-t2-tsan|isoline_threads_fuzzer|threads|4096|t2||clang-fuzz-tsan|"
