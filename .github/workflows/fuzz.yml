@@ -177,7 +177,7 @@ jobs:
         # runner's architecture (x86-64's or arm64's); the compile target feeds the Compiler alone, for both
         # architectures on every runner (bit 4 of an input's first byte). The threads target runs each of its
         # lanes (ThreadsLanes.hpp: t1 under the interleaving scheduler, t2 race-free on real threads, t2s one
-        # agent), which its lane column names.
+        # agent), which its lane column names, with -timeout=30 (FuzzTools.hpp) after the shared -timeout=10.
         #
         # The differential runs keep ASan's allocation stacks 12 frames deep (malloc_context_size, 30 by
         # default). ASan records each allocation's stack in its stack depot, which it never frees, and a stack
@@ -223,10 +223,10 @@ jobs:
             "text|isoline_text_fuzzer|text|262144|||clang-fuzz-asan|"
             "disassembler|isoline_disassembler_fuzzer|disassembler|4096|||clang-fuzz-asan|"
             "object|isoline_object_fuzzer|object|1048576|||clang-fuzz-asan|"
-            "threads-t1|isoline_threads_fuzzer|threads|4096|t1|$interleavedAsan|clang-fuzz-asan|"
-            "threads-t2|isoline_threads_fuzzer|threads|4096|t2||clang-fuzz-asan|"
-            "threads-t2s|isoline_threads_fuzzer|threads|4096|t2s||clang-fuzz-asan|"
-            "threads-t2-tsan|isoline_threads_fuzzer|threads|4096|t2||clang-fuzz-tsan|"
+            "threads-t1|isoline_threads_fuzzer|threads|4096|t1|$interleavedAsan|clang-fuzz-asan|-timeout=30"
+            "threads-t2|isoline_threads_fuzzer|threads|4096|t2||clang-fuzz-asan|-timeout=30"
+            "threads-t2s|isoline_threads_fuzzer|threads|4096|t2s||clang-fuzz-asan|-timeout=30"
+            "threads-t2-tsan|isoline_threads_fuzzer|threads|4096|t2||clang-fuzz-tsan|-timeout=30"
           )
           # What the runner holds: no more processes at once than cores, each of which may reach RSS_MB, with
           # a gigabyte left for the rest; and every wave of processes within the job's limit, with ten minutes

@@ -244,7 +244,7 @@ namespace
                             tool.inputs,
                             tool.name,
                             tool.maxLength,
-                            DocumentedLibFuzzerTimeout.count(),
+                            tool.libFuzzerTimeout.count(),
                             corpusOf(tool));
         text +=
             std::format("\nA campaign (docs/fuzzing.md has the budgets; never locally from 22:00 to 08:00):\n"
@@ -252,7 +252,7 @@ namespace
                         "-max_len={} -print_final_stats=1\n      -artifact_prefix=out/fuzz/{}-findings/ {}\n",
                         tool.name,
                         CampaignSeconds,
-                        DocumentedLibFuzzerTimeout.count(),
+                        tool.libFuzzerTimeout.count(),
                         tool.maxLength,
                         tool.inputs,
                         corpusOf(tool));

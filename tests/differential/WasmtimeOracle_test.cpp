@@ -188,13 +188,6 @@ TEST_CASE("WasmtimeOracle.reportsAProcessThatFailed")
         REQUIRE_FALSE(result.has_value());
         CHECK(result.error().kind == OracleErrorKind::Process);
     }
-    SECTION("it runs past the deadline")
-    {
-        auto const result = callRecorded(
-            std::unexpected { ProcessError { .kind = ProcessErrorKind::TimedOut, .detail = "killed" } });
-        REQUIRE_FALSE(result.has_value());
-        CHECK(result.error().kind == OracleErrorKind::Process);
-    }
     SECTION("it crashes")
     {
         auto const result = callRecorded(
@@ -218,6 +211,56 @@ TEST_CASE("WasmtimeOracle.reportsAProcessThatFailed")
     }
 }
 
+TEST_CASE("WasmtimeOracle.rerunsAKillPastTheDeadline")
+{
+    // A kill past the timeout and the grace may be the machine's stall rather than Wasmtime's hang: the call
+    // runs once more with four times the deadline, and that run's answer is the call's. A stall seldom
+    // strikes twice; a hang always does, and is then the harness's fault, as a hang must be found.
+    using namespace std::chrono_literals;
+    auto const killed = std::expected<ProcessResult, ProcessError> { std::unexpected {
+        ProcessError { .kind = ProcessErrorKind::TimedOut, .detail = "killed" } } };
+    auto const answered = std::expected<ProcessResult, ProcessError> { ProcessResult {
+        .exitCode = 0, .standardOutput = "0\n", .standardError = {} } };
+    auto const call = [](RecordedRunner& runner) {
+        auto files = NamedModuleFiles {};
+        auto const oracle = WasmtimeOracle { "/tools/wasmtime", runner, files, 2s, 3s };
+        auto result = oracle.call(compiled(ScalarModule),
+                                  "f",
+                                  { { runtime::I32 {}, runtime::I64 {}, runtime::F32 {}, runtime::F64 {} } });
+        return std::pair { std::move(result), oracle.reruns() };
+    };
+    SECTION("a stall, then an answer: the rerun's answer is compared")
+    {
+        auto runner = RecordedRunner { { killed, answered } };
+        auto const [result, reruns] = call(runner);
+        REQUIRE(result.has_value());
+        CHECK(std::holds_alternative<std::vector<runtime::Value>>(*result));
+        CHECK(reruns == 1);
+        CHECK(runner.timeouts() == std::vector<std::chrono::milliseconds> { 5s, 20s });
+    }
+    SECTION("a hang, on both runs: a finding")
+    {
+        auto runner = RecordedRunner { { killed } };
+        auto const [result, reruns] = call(runner);
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error().kind == OracleErrorKind::Overran);
+        CHECK(result.error().detail.contains("rerun"));
+        CHECK(OracleErrorRows[std::to_underlying(result.error().kind)].fault == OracleFault::HarnessFault);
+        CHECK(reruns == 1);
+        CHECK(runner.timeouts() == std::vector<std::chrono::milliseconds> { 5s, 20s });
+    }
+    SECTION("a crash: no rerun")
+    {
+        auto runner = RecordedRunner { std::unexpected {
+            ProcessError { .kind = ProcessErrorKind::Killed, .detail = "signal 11" } } };
+        auto const [result, reruns] = call(runner);
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error().kind == OracleErrorKind::Process);
+        CHECK(reruns == 0);
+        CHECK(runner.timeouts().size() == 1);
+    }
+}
+
 TEST_CASE("WasmtimeOracle.givesWasmtimeADeadlinePastItsOwnTimeout")
 {
     auto runner =
@@ -238,15 +281,16 @@ TEST_CASE("WasmtimeOracle.namesEveryFaultOfTheHarness")
     REQUIRE(OracleErrorRows.size() == std::to_underlying(LastOracleErrorKind) + 1);
     for (auto const index: std::views::iota(std::size_t { 0 }, OracleErrorRows.size()))
         CHECK(std::to_underlying(OracleErrorRows[index].kind) == index);
-    auto const faults = std::vector<OracleErrorKind> { OracleErrorKind::ModuleFile,
-                                                       OracleErrorKind::Process,
-                                                       OracleErrorKind::Rejected,
-                                                       OracleErrorKind::UnmappedTrap,
-                                                       OracleErrorKind::Unparsed };
+    auto const faults =
+        std::vector<OracleErrorKind> { OracleErrorKind::ModuleFile,   OracleErrorKind::Process,
+                                       OracleErrorKind::Overran,      OracleErrorKind::Rejected,
+                                       OracleErrorKind::UnmappedTrap, OracleErrorKind::Unparsed };
     for (auto const& row: OracleErrorRows)
     {
         INFO(row.name);
         CHECK((row.fault == OracleFault::HarnessFault) == std::ranges::contains(faults, row.kind));
+        // Only a kill past the deadline may be the machine's: every other error is answered as it is.
+        CHECK((row.recovery == OracleRecovery::Rerun) == (row.kind == OracleErrorKind::Overran));
     }
 }
 

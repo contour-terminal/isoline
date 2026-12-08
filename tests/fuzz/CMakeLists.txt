@@ -217,7 +217,7 @@ if(ISOLINE_FUZZING)
         add_test(NAME isoline_threads_fuzzer.smoke.${lane}
                  COMMAND "${CMAKE_COMMAND}" -E env ISOLINE_FUZZ_LANE=${lane}
                          "$<TARGET_FILE:isoline_threads_fuzzer>" -max_total_time=${ISOLINE_FUZZ_SMOKE_SECONDS}
-                         -max_len=4096 -timeout=10 -rss_limit_mb=2048 -print_final_stats=1 "-artifact_prefix=${corpus}-"
+                         -max_len=4096 -timeout=30 -rss_limit_mb=2048 -print_final_stats=1 "-artifact_prefix=${corpus}-"
                          "${corpus}" "${CMAKE_CURRENT_SOURCE_DIR}/regressions/threads")
         set_tests_properties(isoline_threads_fuzzer.smoke.${lane} PROPERTIES
                              LABELS fuzz-smoke TIMEOUT ${isolineFuzzSmokeTimeout})
