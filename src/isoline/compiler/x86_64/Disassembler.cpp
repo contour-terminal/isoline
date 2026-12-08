@@ -209,8 +209,9 @@ namespace
         for (auto const& row: PrefixTable)
         {
             auto const legacy = std::span { row.legacy }.first(row.legacyBytes);
+            // Not std::ranges::starts_with, which libstdc++ 14 lacks.
             if (row.kind == PrefixKind::Legacy && legacy.size() > prefixes.opcodeStart
-                && std::ranges::starts_with(bytes, legacy))
+                && bytes.size() >= legacy.size() && std::ranges::equal(bytes.first(legacy.size()), legacy))
             {
                 prefixes.prefix = row.prefix;
                 prefixes.opcodeStart = legacy.size();
