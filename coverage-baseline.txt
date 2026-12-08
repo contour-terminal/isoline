@@ -1476,7 +1476,8 @@ src/isoline/execution/CompiledExecutor.cpp                99.55 80.00
 src/isoline/execution/CompiledExecutor.hpp                100.00 -
 src/isoline/execution/CompiledModuleCode.cpp              100.00 70.23
 src/isoline/execution/CompiledModuleCode.hpp              100.00 -
-src/isoline/execution/CpuFeatureProbe.hpp                 100.00 100.00
+# execution/CpuFeatureProbe.hpp's branches lowered from 100.00 (P21b, the AVX-512 probe): the host instantiation of cpuidVendorOf() never falls through its rows on a host whose vendor has one; the tests' stand-ins take that side.
+src/isoline/execution/CpuFeatureProbe.hpp                 100.00 94.44
 src/isoline/execution/CpuFeatureProbeX86_64.cpp           100.00 -
 src/isoline/execution/CpuidGnu.cpp                        100.00 -
 src/isoline/execution/FaultClassification.cpp             98.83 96.15
