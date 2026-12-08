@@ -823,7 +823,8 @@ struct IndexedOperand
                                            uint32_t memory,
                                            uint8_t size);
 
-/// inBoundsAddress: @p base + @p offset, a pointer of bias 0 (no index the guest chose reaches it).
+/// inBoundsAddress: @p base + @p offset, a pointer of bias 0 (no index the guest chose reaches it): @p base
+/// itself for an offset of 0, which an access then takes as [Xn] with no copy.
 [[nodiscard]] machine::VirtualRegister inBoundsAddress(Writer const& writer,
                                                        machine::VirtualRegister base,
                                                        uint64_t offset);
