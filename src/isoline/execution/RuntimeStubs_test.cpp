@@ -190,6 +190,9 @@ TEST_CASE("RuntimeStubs.tableIsComplete")
                             RuntimeStub::CallHost })
         CHECK(rowOf(stub).settles == Settles::Yes);
     CHECK(rowOf(RuntimeStub::FloatRound).settles == Settles::No);
+    // What only polls settles only where its poll goes through the store.
+    for (auto const stub: { RuntimeStub::AtomicWait32, RuntimeStub::AtomicWait64 })
+        CHECK(rowOf(stub).settles == Settles::WhenObserved);
 }
 
 TEST_CASE("RuntimeStubs.boundaryTypesAreWordSized")
@@ -1056,5 +1059,60 @@ TEST_CASE("RuntimeStubs.sharedStubsRun", "[threading]")
         interrupter.join();
         CHECK(result.status == Pending);
         CHECK(pendingTrapOf(*instance) == TrapCode::Interrupted);
+    }
+}
+
+TEST_CASE("RuntimeStubs.waitPollsTheLeaseUnlessObserved", "[threading]")
+{
+    // A wait's AtomicWait poll (D7 step 2) settles the lease only on an observed store, whose polls go
+    // through Store::poll(); on any other it counts down the lent countdown, as generated code's own polls
+    // do, and the store's budget stays lent: its steps taken are not written back until generated code
+    // settles. The wait compares unequal, so it never parks.
+    constexpr auto SharedModule = std::string_view { "(module (memory 1 1 shared))" };
+    constexpr auto Forever = static_cast<uint64_t>(-1);
+    auto const unequal = std::vector<uint64_t> { 0, 0, 0, 1, Forever };
+    struct Row
+    {
+        std::string_view name;
+        bool isObserved;     ///< Whether the store has a poll observer.
+        uint64_t stepsLent;  ///< The countdown generated code holds at the call (unobserved only).
+        uint64_t status;     ///< What the stub returns.
+        uint64_t stepsLeft;  ///< The countdown after it.
+        uint64_t stepsTaken; ///< The store's steps taken after it.
+    };
+    auto const rows = std::to_array<Row>({
+        { "unobserved: the lent countdown, nothing settled", false, 6, StubSucceeded, 5, 0 },
+        { "unobserved, no step left: the step limit", false, 0, Pending, 0, 0 },
+        { "observed: through the store, a step charged", true, 0, StubSucceeded, 0, 1 },
+    });
+    for (auto const& row: rows)
+    {
+        DYNAMIC_SECTION(row.name)
+        {
+            auto polls = PollCounter {};
+            auto instance = instanceOf(SharedModule,
+                                       InstanceOptions { .limits = harnessLimitsWith([](StoreLimits& limits) {
+                                                             limits.maxSteps = 10;
+                                                         }),
+                                                         .observer = row.isObserved ? &polls : nullptr });
+            auto result = isoline::compiler::StubResult {};
+            auto stepsLeft = uint64_t { 0 };
+            auto stepsTaken = uint64_t { 0 };
+            instance->lent([&](ExecutionState& state, InstanceContext const& context) {
+                if (!row.isObserved)
+                    state.stepsLeft = row.stepsLent;
+                result = callStub(rowOf(RuntimeStub::AtomicWait32).entry, state, context, unequal);
+                stepsLeft = state.stepsLeft;
+                stepsTaken = instance->store().used(isoline::runtime::Limit::Steps);
+            });
+            CHECK(result.status == row.status);
+            CHECK(stepsLeft == row.stepsLeft);
+            CHECK(stepsTaken == row.stepsTaken);
+            if (row.status == StubSucceeded)
+                CHECK(result.value == 1);
+            else
+                CHECK(pendingTrapOf(*instance) == TrapCode::StepLimitExceeded);
+            CHECK(polls.count(PollSite::AtomicWait) == (row.isObserved ? 1U : 0U));
+        }
     }
 }
