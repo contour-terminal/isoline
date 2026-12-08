@@ -298,7 +298,6 @@
 1.01 spec.compiled.production.wasm3.core.float_exprs
 # Estimated, not measured: the threads entries (P21), x86-64 ASan's local times on 2026-12-06 scaled by
 # this table's median ratio to asan-test-times.txt (0.36).
-8.40 isoline_threads_lanes_test
 6.13 isoline_spectest_test.threading
 2.84 isoline_threads_test.litmus
 2.40 isoline_test.InterpreterThreads
@@ -312,3 +311,15 @@
 # from isoline_test.Hostile, which ran it too.
 19.65 isoline_test.Hostile.cancelsFromAnotherThread
 8.42 isoline_test.threading
+# Estimated, not measured (P21b Task 20, 2026-12-08): the threads lanes entries split apart once the compiled
+# participants joined, from their local x86-64 asan measurements (scripts/asan-test-times.txt) times 0.363,
+# the ratio of this table's whole-binary isoline_threads_lanes_test (8.40 s) to asan's (23.17 s) before the
+# split; the entries that run the compiled participants times 1.95 more, since arm64 runs two of them
+# (compiled and compiled.llsc) where x86-64 runs one, and the one cost x86-64 asan 457 of the binary's 480 s.
+# To be replaced by the first CI measurement.
+94.14 isoline_threads_lanes_test
+44.55 isoline_threads_lanes_test.raceFreeModeIsScheduleIndependent
+43.95 isoline_threads_lanes_test.t1.0
+43.38 isoline_threads_lanes_test.t1.3
+43.36 isoline_threads_lanes_test.t1.2
+42.16 isoline_threads_lanes_test.t1.1
