@@ -1806,10 +1806,13 @@ namespace
         /// The start of the access memory pointer @p pointer was checked for, in a register: the pointer less
         /// its bias, by a sub immediate of its own (the bias a constant of the compiler's, never the guest's,
         /// so a pointer its clamp left 0 still reaches below 0). A checked pointer's bias is its check's end,
-        /// at least the access's width; an InBoundsAddress's is 0, and its sub of #0 is then a plain copy.
+        /// at least the access's width; an InBoundsAddress's is 0, which starts where it points: its own
+        /// register, with no copy.
         [[nodiscard]] VirtualRegister startOf(ValueId pointer)
         {
             auto const bias = pointerBiasOf(pointer);
+            if (bias == 0)
+                return registerOf(pointer);
             auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(bias));
             Require(encoded.has_value() && encoded->sign == ImmediateSign::AsIs); // bias <= MaximumCheckSpan
             auto const start = _writer.create(RegisterClass::General);
