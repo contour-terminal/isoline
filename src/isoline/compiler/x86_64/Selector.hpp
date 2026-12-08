@@ -57,8 +57,12 @@ enum class Pattern : uint8_t
     /// A SharedMemoryCopy stub call (either memory shared) whose operands lie below 2^32, as
     /// NarrowMemoryCopy.
     NarrowSharedMemoryCopy,
+    /// An atomic read-modify-write whose result nothing reads, of an operation with a lock form in memory of
+    /// a constant (AtomicReadModifyWriteRow::unusedImmediate) and its operand a constant that fits its imm8
+    /// (unusedImmediateOf()).
+    UnusedResultConst,
     /// An atomic read-modify-write whose result nothing reads, of an operation with a lock form in memory for
-    /// it (AtomicReadModifyWriteRow::unused): an and, an or or a xor.
+    /// it (AtomicReadModifyWriteRow::unused): an add, a sub, an and, an or or a xor.
     UnusedResult,
     /// The function's entry: the FunctionEntry poll first in the entry block, or the frame's charge first or
     /// right after it. Both run in the prologue, before the frame is allocated (enterFrame()).
@@ -113,44 +117,46 @@ enum class EmitterKind : uint8_t
     CheckAlignment,    ///< checkAlignment().
     AtomicStore,       ///< atomicStore(): xchg.
     AtomicReadModifyWrite,       ///< atomicReadModifyWrite(): lock xadd, xchg, or Pseudo::AtomicLoop.
-    AtomicUnusedReadModifyWrite, ///< atomicUnusedReadModifyWrite(): lock and, or or xor in memory.
-    AtomicCompareExchange,       ///< atomicCompareExchange(): lock cmpxchg.
-    Fence,                       ///< Its form alone: mfence.
-    CheckTable,                  ///< checkTable() on the table's view.
-    LoadTableElement,            ///< loadRef().
-    StoreTableElement,           ///< storeRef().
-    TableSize,                   ///< A table's size through its view.
-    CheckDispatch,               ///< checkDispatch() on the store's dispatch view.
-    LoadDispatchType,            ///< A dispatch row's TypeId.
-    TypeId,                      ///< A module type's TypeId.
-    RefNull,                     ///< A null Ref's word.
-    RefFunc,                     ///< A function's Ref word, from its address.
-    RefIsNull,                   ///< Whether a Ref's kind is Null.
-    LoadGlobal,                  ///< A global's cell read.
-    StoreGlobal,                 ///< A global's cell written.
-    LoadContext,                 ///< A context value: the step countdown, memory 0's base or bound.
-    TrapCountdown,    ///< The step countdown named to the trap sites after it (Writer::trapsStore()).
-    StoreContext,     ///< The step countdown stored.
-    Poll,             ///< The Poll pseudo-instruction on a copy of the countdown.
-    PollStored,       ///< The PollStored pseudo-instruction.
-    EnterFrame,       ///< chargeFrame().
-    LeaveFrame,       ///< releaseFrame().
-    Call,             ///< callDirect().
-    CallIndirect,     ///< callIndirect().
-    CallImport,       ///< callImport().
-    CallStub,         ///< callStub().
-    CopyMemory,       ///< Pseudo::CopyMemory: memory.copy's checks inline, its stub out of line.
-    SharedCopyMemory, ///< Pseudo::SharedCopyMemory: a shared memory.copy's checks and rep movsb inline.
-    TrapIf,           ///< test, a trap on non-zero.
-    TrapIfSubject,    ///< test, a trap on non-zero naming the element index.
-    Jump,             ///< jmp, its arguments the edge's.
-    Branch,           ///< The Branch pseudo-instruction.
-    CompareBranch,    ///< The CompareBranch pseudo-instruction on the folded comparison.
-    Switch,           ///< The Switch pseudo-instruction.
-    Return,           ///< The results to their registers or the result area; the Return pseudo-instruction.
-    Trap,             ///< The Trap pseudo-instruction.
-    EntryPoll,        ///< The FunctionEntry poll, run by the prologue: the Entry pseudo-instruction's.
-    EntryCharge,      ///< The frame's charge, run by the prologue: the Entry pseudo-instruction's.
+    AtomicUnusedReadModifyWrite, ///< atomicUnusedReadModifyWrite(): lock add, sub, and, or or xor in memory.
+    /// atomicUnusedReadModifyWriteImmediate(): the same of an imm8.
+    AtomicUnusedReadModifyWriteImmediate,
+    AtomicCompareExchange, ///< atomicCompareExchange(): lock cmpxchg.
+    Fence,                 ///< Its form alone: mfence.
+    CheckTable,            ///< checkTable() on the table's view.
+    LoadTableElement,      ///< loadRef().
+    StoreTableElement,     ///< storeRef().
+    TableSize,             ///< A table's size through its view.
+    CheckDispatch,         ///< checkDispatch() on the store's dispatch view.
+    LoadDispatchType,      ///< A dispatch row's TypeId.
+    TypeId,                ///< A module type's TypeId.
+    RefNull,               ///< A null Ref's word.
+    RefFunc,               ///< A function's Ref word, from its address.
+    RefIsNull,             ///< Whether a Ref's kind is Null.
+    LoadGlobal,            ///< A global's cell read.
+    StoreGlobal,           ///< A global's cell written.
+    LoadContext,           ///< A context value: the step countdown, memory 0's base or bound.
+    TrapCountdown,         ///< The step countdown named to the trap sites after it (Writer::trapsStore()).
+    StoreContext,          ///< The step countdown stored.
+    Poll,                  ///< The Poll pseudo-instruction on a copy of the countdown.
+    PollStored,            ///< The PollStored pseudo-instruction.
+    EnterFrame,            ///< chargeFrame().
+    LeaveFrame,            ///< releaseFrame().
+    Call,                  ///< callDirect().
+    CallIndirect,          ///< callIndirect().
+    CallImport,            ///< callImport().
+    CallStub,              ///< callStub().
+    CopyMemory,            ///< Pseudo::CopyMemory: memory.copy's checks inline, its stub out of line.
+    SharedCopyMemory,      ///< Pseudo::SharedCopyMemory: a shared memory.copy's checks and rep movsb inline.
+    TrapIf,                ///< test, a trap on non-zero.
+    TrapIfSubject,         ///< test, a trap on non-zero naming the element index.
+    Jump,                  ///< jmp, its arguments the edge's.
+    Branch,                ///< The Branch pseudo-instruction.
+    CompareBranch,         ///< The CompareBranch pseudo-instruction on the folded comparison.
+    Switch,                ///< The Switch pseudo-instruction.
+    Return,      ///< The results to their registers or the result area; the Return pseudo-instruction.
+    Trap,        ///< The Trap pseudo-instruction.
+    EntryPoll,   ///< The FunctionEntry poll, run by the prologue: the Entry pseudo-instruction's.
+    EntryCharge, ///< The frame's charge, run by the prologue: the Entry pseudo-instruction's.
 };
 
 /// The lowering sequences a Sequence row emits.

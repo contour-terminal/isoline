@@ -9,6 +9,8 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <optional>
 #include <utility>
 #include <variant>
 
@@ -143,16 +145,49 @@ void atomicUnusedReadModifyWrite(Writer const& writer,
     writer.emit(form, { access, writer.use(value) });
 }
 
+std::optional<int64_t> unusedImmediateOf(uint64_t value, uint64_t size) noexcept
+{
+    if (size == 1)
+        return static_cast<int64_t>(static_cast<int8_t>(static_cast<uint8_t>(value)));
+    auto const bits = size * 8;
+    auto const shift = 64 - bits;
+    // The value wrapped to the width, sign-extended from its top bit.
+    auto const wrapped = static_cast<int64_t>(value << shift) >> shift;
+    if (wrapped < std::numeric_limits<int8_t>::min() || wrapped > std::numeric_limits<int8_t>::max())
+        return std::nullopt;
+    return wrapped;
+}
+
+void atomicUnusedReadModifyWriteImmediate(Writer const& writer,
+                                          MachineOperand const& access,
+                                          int64_t operand,
+                                          binary::AtomicOperation operation,
+                                          uint64_t size)
+{
+    auto const form = atomicReadModifyWriteRowOf(operation)
+                          .unusedImmediate[static_cast<std::size_t>(std::countr_zero(size))];
+    Require(form != Mnemonic::Ud2);
+    writer.emit(form, { access, immediate(operand) });
+}
+
 VirtualRegister atomicCompareExchange(Writer const& writer,
                                       MachineOperand const& access,
                                       VirtualRegister expected,
                                       VirtualRegister replacement,
                                       uint64_t size)
 {
-    // The expected value wrapped to the width: a narrow cmpxchg compares the low bytes of rax only, and on a
-    // mismatch loads only those, so a wrapped one leaves rax zero-extended either way.
-    auto const old = wrapped(writer, expected, size);
-    writer.emit(atomicWidthOf(size).compareExchange, { access, writer.use(replacement), writer.useDef(old) });
+    // The expected value wrapped to the width straight into rax: a narrow cmpxchg compares the low bytes of
+    // rax only, and on a mismatch loads only those, so a wrapped one leaves rax zero-extended either way. rax
+    // is named physically rather than through a fixed virtual operand, whose copies in and out would each add
+    // a move to the wrap's: the wrap is the copy in, and one move takes the result out, whole, as rax already
+    // holds it zero-extended, so that the allocator drops it where it gives the result rax.
+    auto const rax = physicalOperand(Gpr::Rax);
+    auto const& width = atomicWidthOf(size);
+    writer.emit(width.wrap, { asRole(rax, machine::OperandRole::Def), writer.use(expected) });
+    writer.emit(width.compareExchange,
+                { access, writer.use(replacement), asRole(rax, machine::OperandRole::UseDef) });
+    auto const old = writer.general();
+    writer.emit(Mnemonic::Mov64RR, { writer.def(old), rax });
     return old;
 }
 
