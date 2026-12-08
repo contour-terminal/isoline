@@ -1306,13 +1306,27 @@ class ThreadsGroupTest(unittest.TestCase):
             self.assertIn(row.metric, ("instructions", "wall-clock"))
             self.assertEqual(row.metric == "instructions", row.agents == 1, row.name)
 
-    def test_contended_rows_are_published_only_and_two_agent_rows_block_with_wamr(self):
-        standings = {row.name: benchmark.threadsStanding(row) for row in benchmark.THREADS_ROWS}
-        self.assertEqual(standings["contended-counter"], "published-only")
-        self.assertEqual(standings["spinlock-handoff"], "published-only")
-        self.assertEqual(standings["wait-notify-pingpong"], "blocking")
-        self.assertEqual(standings["spsc-ring"], "blocking")
-        self.assertEqual(standings["atomic-counter"], "blocking")
+    def test_contended_rows_are_published_only_and_two_agent_rows_block_with_their_bar(self):
+        for name in ("isoline", "isoline-compiled", "isoline-compiled-llsc"):
+            column = benchmark.threadsColumnNamed(name)
+            standings = {row.name: benchmark.threadsStanding(row, column) for row in benchmark.THREADS_ROWS}
+            self.assertEqual(standings["contended-counter"], "published-only", name)
+            self.assertEqual(standings["spinlock-handoff"], "published-only", name)
+            self.assertEqual(standings["wait-notify-pingpong"], "blocking", name)
+            self.assertEqual(standings["spsc-ring"], "blocking", name)
+            self.assertEqual(standings["atomic-counter"], "blocking", name)
+        reference = benchmark.threadsColumnNamed("wasmtime-explicit")
+        self.assertEqual(benchmark.threadsStanding(benchmark.THREADS_ROWS[0], reference), "reference")
+
+    def test_every_bar_names_a_column_and_compiled_bars_are_wasmtime_with_explicit_checks(self):
+        names = {column.name for column in benchmark.THREADS_COLUMNS}
+        for column in benchmark.THREADS_COLUMNS:
+            if column.bar:
+                self.assertIn(column.bar, names, column.name)
+                self.assertEqual(column.machines, benchmark.threadsColumnNamed(column.bar).machines, column.name)
+        self.assertIn("signals-based-traps=n", benchmark.threadsColumnNamed("wasmtime-explicit").arguments)
+        self.assertIn("cranelift.has_lse=false", benchmark.threadsColumnNamed("wasmtime-explicit-nolse").arguments)
+        self.assertEqual(benchmark.threadsColumnNamed("isoline-compiled-llsc").arguments, ("compiled.llsc",))
 
     def test_wamr_kernels_define_their_memory_and_carry_an_auxiliary_stack(self):
         for row in benchmark.THREADS_ROWS:
@@ -1346,6 +1360,29 @@ class ThreadsGroupTest(unittest.TestCase):
             self.assertEqual(pinnedCells[("spsc-ring", "wasmtime")]["command"], ring["command"])
             self.assertTrue(cells[("atomic-counter", "wamr")]["skipped"])
 
+    def test_plan_passes_each_columns_arguments_and_skips_another_hosts_columns(self):
+        with tempfile.TemporaryDirectory() as tree:
+            (pathlib.Path(tree) / "wasmtime-threads-runner").write_text("")
+            (pathlib.Path(tree) / "benchmarks").mkdir()
+            (pathlib.Path(tree) / "benchmarks" / "isoline-threads-runner").write_text("")
+            for machine, arm64 in (("x86_64", False), ("aarch64", True)):
+                plan = benchmark.threadsPlan(benchmark.THREADS_ROWS, benchmark.THREADS_COLUMNS, tree,
+                                             machine=machine)
+                cells = {(cell["row"], cell["column"]): cell for cell in plan}
+                compiled = cells[("spsc-ring", "isoline-compiled")]
+                self.assertEqual(compiled["command"][-1], "compiled")
+                self.assertEqual(compiled["bar"], "wasmtime-explicit")
+                self.assertEqual(cells[("spsc-ring", "wasmtime-explicit")]["command"][-1], "signals-based-traps=n")
+                self.assertEqual(cells[("spsc-ring", "wasmtime")]["command"][-1], str(benchmark.THREADS_DEADLINE_MS))
+                for name in ("isoline-compiled-llsc", "wasmtime-explicit-nolse"):
+                    self.assertEqual(cells[("spsc-ring", name)]["skipped"] is None, arm64, (machine, name))
+                if arm64:
+                    self.assertEqual(cells[("spsc-ring", "wasmtime-explicit-nolse")]["command"][-2:],
+                                     ["signals-based-traps=n", "cranelift.has_lse=false"])
+                    counter = cells[("atomic-counter", "isoline-compiled-llsc")]["command"]
+                    self.assertEqual(counter[0], "valgrind")
+                    self.assertEqual(counter[-1], "compiled.llsc")
+
     def test_measurement_takes_the_median_time_and_callgrind_count(self):
         plan = [
             {"row": "spsc-ring", "column": "wasmtime", "metric": "wall-clock", "skipped": None,
@@ -1368,11 +1405,59 @@ class ThreadsGroupTest(unittest.TestCase):
         self.assertNotIn("value", measured[2])
         self.assertNotIn("{out}", " ".join(commands[-1]))
 
+    def test_table_takes_the_start_from_counts_and_judges_each_bar_by_p4s_rule(self):
+        def cell(row, column, metric, value, bar=None, standing="blocking"):
+            return {"row": row, "column": column, "agents": 1, "metric": metric, "standing": standing, "bar": bar,
+                    "skipped": None, "value": value}
+
+        def plan(compiled, wasmtime, ring, ringBar):
+            return [cell("start", "isoline-compiled", "instructions", 1_000, standing="start"),
+                    cell("start", "wasmtime-explicit", "instructions", 5_000, standing="start"),
+                    cell("atomic-counter", "isoline-compiled", "instructions", compiled, "wasmtime-explicit"),
+                    cell("atomic-counter", "wasmtime-explicit", "instructions", wasmtime, standing="reference"),
+                    cell("spsc-ring", "isoline-compiled", "wall-clock", ring, "wasmtime-explicit"),
+                    cell("spsc-ring", "wasmtime-explicit", "wall-clock", ringBar, standing="reference"),
+                    {key: value for key, value in cell("atomic-counter", "wamr", "instructions", None).items()
+                     if key != "value"} | {"skipped": "no runner"}]
+
+        def compiledOf(table, row):
+            return next(entry for entry in table if entry["row"] == row and entry["column"] == "isoline-compiled")
+
+        passes = [plan(2_900, 7_000, 0.90, 1.0), plan(2_900, 7_000, 0.92, 1.0)]
+        table = {(entry["row"], entry["column"]): entry for entry in benchmark.threadsTable(passes)}
+        self.assertNotIn(("start", "isoline-compiled"), table)
+        self.assertNotIn(("atomic-counter", "wamr"), table)
+        counter = table[("atomic-counter", "isoline-compiled")]
+        self.assertEqual(counter["value"], 1_900)
+        self.assertEqual(table[("atomic-counter", "wasmtime-explicit")]["value"], 2_000)
+        self.assertAlmostEqual(counter["ratio"], 0.95)
+        self.assertTrue(counter["met"])
+        ring = table[("spsc-ring", "isoline-compiled")]
+        self.assertAlmostEqual(ring["value"], 0.91)
+        self.assertAlmostEqual(ring["barSpread"], 0.02 / 0.91)
+        self.assertTrue(ring["met"])
+        # A ratio of exactly 1.00 misses, and the spread counts against the measured runner, never for it.
+        even = benchmark.threadsTable([plan(3_000, 7_000, 1.0, 1.0)])
+        self.assertFalse(compiledOf(even, "atomic-counter")["met"])
+        noisy = benchmark.threadsTable([plan(2_900, 7_000, 0.95, 1.0), plan(2_900, 7_000, 1.03, 1.0)])
+        self.assertAlmostEqual(compiledOf(noisy, "spsc-ring")["ratio"], 0.99)
+        self.assertFalse(compiledOf(noisy, "spsc-ring")["met"])
+        with self.assertRaises(benchmark.Refused):
+            benchmark.threadsTable([plan(3_000, 7_000, 1.0, 1.0)[2:]])
+
     def test_dry_run_runs_nothing(self):
         with tempfile.TemporaryDirectory() as tree, contextlib.redirect_stdout(io.StringIO()) as printed:
             self.assertEqual(benchmark.main(["threads", "--dry-run", "--tree", tree, "--rows", "spsc-ring"]), 0)
         self.assertEqual(len(printed.getvalue().splitlines()), len(benchmark.THREADS_COLUMNS))
         self.assertIn("skipped", printed.getvalue())
+
+    def test_columns_select_and_an_unknown_one_is_refused(self):
+        with tempfile.TemporaryDirectory() as tree, contextlib.redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(benchmark.main(["threads", "--dry-run", "--tree", tree, "--rows", "spsc-ring",
+                                             "--columns", "isoline-compiled,wasmtime-explicit"]), 0)
+        self.assertEqual(len(printed.getvalue().splitlines()), 2)
+        with tempfile.TemporaryDirectory() as tree, contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(benchmark.main(["threads", "--dry-run", "--tree", tree, "--columns", "nothing"]), 1)
 
 
 def aaOf(first, second):
