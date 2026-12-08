@@ -402,8 +402,8 @@ namespace pseudoRows
                                                     .arguments = Host.integerArguments.size(),
                                                     .resultPointer = 0,
                                                     .results = Host.integerResults.size() };
-    /// Poll's: its countdown and site, the Safepoint's clobbers.
-    inline constexpr auto PollLayout = CallLayout { .lead = 2 };
+    /// Poll's: its countdown, the interrupt flag's address and its site, the Safepoint's clobbers.
+    inline constexpr auto PollLayout = CallLayout { .lead = 3 };
     /// PollStored's: its site, the Safepoint's clobbers.
     inline constexpr auto PollStoredLayout = CallLayout { .lead = 1 };
 
@@ -416,7 +416,10 @@ namespace pseudoRows
     inline constexpr auto LoadIncomingFloat =
         std::to_array({ detail::ofClass(OperandRole::Def, machine::RegisterClass::Float), detail::NotRead });
     inline constexpr auto Poll = detail::callRows<PollLayout.size()>(
-        PollLayout, std::array { detail::general(OperandRole::UseDef), detail::NotRead }, Safepoint);
+        PollLayout,
+        std::array {
+            detail::general(OperandRole::UseDef), detail::general(OperandRole::Use), detail::NotRead },
+        Safepoint);
     inline constexpr auto PollStored = detail::callRows<PollStoredLayout.size()>(
         PollStoredLayout, std::array { detail::NotRead }, Safepoint);
     // A trap site's last row: the step countdown its trap path stores, when the selection named one

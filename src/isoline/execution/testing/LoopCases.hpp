@@ -2,10 +2,10 @@
 #pragma once
 
 // The executed loop cases every backend runs: loops whose shape the code generator changes (latch
-// rotation, a counter's branch on its own flags, constants hoisted under a register budget, a
-// read-modify-write of an unshared memory, accesses whose index's known bits drop a check), compiled from
-// WebAssembly with the passes, called, and their result compared with what the loop computes, worked out
-// here independently of the code. Test support.
+// rotation, a counter's branch on its own flags, constants and the interrupt flag's address hoisted under a
+// register budget, a read-modify-write of an unshared memory, accesses whose index's known bits drop a
+// check), compiled from WebAssembly with the passes, called, and their result compared with what the loop
+// computes, worked out here independently of the code. Test support.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -179,6 +179,16 @@ inline std::vector<LoopCase> loopCases()
                     " (local.get 1)))",
           .argument = 300,
           .expected = uint64_t { 300 } * 301 / 2 },
+        // A loop around a call, which hoists nothing: its poll loads the interrupt flag's address where it
+        // polls.
+        { .name = "a loop around a call",
+          .module = "(module (func (param i32) (result i64) (local i64)"
+                    " (loop $next (local.set 1 (i64.add (local.get 1) (call $three)))"
+                    " (br_if $next (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))"
+                    " (local.get 1))"
+                    " (func $three (result i64) (i64.const 3)))",
+          .argument = 500,
+          .expected = 1500 },
     };
     for (auto const width: { 2U, 12U, 40U })
         cases.push_back(pressureCase(width, 100));

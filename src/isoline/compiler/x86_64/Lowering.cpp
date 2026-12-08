@@ -2120,14 +2120,18 @@ void leaveFrame(FunctionEmitter& emitter)
 
 namespace
 {
+    /// Where a Pseudo::Poll's site immediate is: after its countdown and the interrupt flag's address
+    /// (Pseudos::PollLayout); a Pseudo::PollStored's is its first operand.
+    constexpr auto PollSiteAfterRegisters = std::size_t { 2 };
+
     /// The site of Pseudo::Poll or Pseudo::PollStored @p instruction: its immediate, past the countdown
-    /// register @p steps when it has one.
+    /// register @p steps and the flag's when it has them.
     [[nodiscard]] runtime::PollSite pollSiteOf(FunctionEmitter& emitter,
                                                uint32_t instruction,
                                                std::optional<PhysicalRegister> steps)
     {
         auto const operands = emitter.function().operands(instruction);
-        return static_cast<runtime::PollSite>(immediateOf(operands[steps ? 1 : 0]));
+        return static_cast<runtime::PollSite>(immediateOf(operands[steps ? PollSiteAfterRegisters : 0]));
     }
 
     /// Whether a poll's fast path at @p site counts the countdown down: what its PollSiteTable row charges.
@@ -2153,17 +2157,24 @@ namespace
     }
 } // namespace
 
-void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<PhysicalRegister> steps)
+void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<PollRegisters> registers)
 {
     // rax is what a poll clobbers (PollScratch, the Safepoint convention), so the fast path may use it; its
-    // slow path keeps every other register the host call clobbers.
+    // slow path keeps every other register the host call clobbers. A poll on the countdown has the flag's
+    // address in a register (Operation::InterruptFlagAddress), which a loop keeps; a stored poll loads it.
     auto& assembler = emitter.assembler();
     auto const slow = assembler.label();
     auto const resume = assembler.label();
     auto const exhausted = assembler.label();
-    assembler.emit(Mnemonic::Mov64RM,
-                   { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
-    assembler.emit(Mnemonic::Cmp8MI, { at(Gpr::Rax), immediate(0) });
+    auto const steps = registers.transform([](PollRegisters const& both) { return both.steps; });
+    if (registers)
+        assembler.emit(Mnemonic::Cmp8MI, { at(static_cast<Gpr>(registers->flag.number)), immediate(0) });
+    else
+    {
+        assembler.emit(Mnemonic::Mov64RM,
+                       { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
+        assembler.emit(Mnemonic::Cmp8MI, { at(Gpr::Rax), immediate(0) });
+    }
     assembler.jumpTo(slow, ConditionCode::NotEqual);
     // A site that charges nothing (an Atomic poll) goes slow at a countdown of 0 without borrowing.
     if (!chargesStep(pollSiteOf(emitter, instruction, steps)))
@@ -2825,7 +2836,11 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
                            { operands[0], at(Gpr::Rsp, offset) });
         }
             return;
-        case Pseudo::Poll: poll(*this, instruction, registerOf(operands[0])); return;
+        case Pseudo::Poll:
+            poll(*this,
+                 instruction,
+                 PollRegisters { .steps = registerOf(operands[0]), .flag = registerOf(operands[1]) });
+            return;
         case Pseudo::PollStored: poll(*this, instruction, std::nullopt); return;
         case Pseudo::CallDirect: {
             auto const codeIndex = static_cast<std::size_t>(immediateOf(operands[0]));
