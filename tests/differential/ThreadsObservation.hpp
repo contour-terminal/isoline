@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -72,8 +73,11 @@ struct ThreadsObservation
     uint64_t memoryPages = 0;              ///< The shared memory's pages at the end.
     uint64_t memoryDigest = 0;             ///< A digest of its bytes at the end.
     RunFailure failure = RunFailure::None; ///< Whether the run ended as its programs did.
-
-    bool operator==(ThreadsObservation const&) const = default;
+    /// The agents' wall clock under ThreadsExecution::RealThreads, from their release at once to the last
+    /// one's end (zero under Interleaved): what the threads benchmarks time, the load, compile and
+    /// instantiation left out as Wasmtime's runner leaves them. No ThreadsField names it, so no lane compares
+    /// it.
+    std::chrono::nanoseconds agentsWallClock {};
 };
 
 /// Each thing a threads lane may compare.
