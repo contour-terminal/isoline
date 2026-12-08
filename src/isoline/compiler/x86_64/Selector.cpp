@@ -2108,6 +2108,14 @@ namespace
             }
                 return;
             case EmitterKind::TrapCountdown: _writer.trapsStore(registerOf(operands[0])); return;
+            case EmitterKind::InterruptFlagAddress: {
+                auto const flag = _writer.general();
+                _writer.emit(
+                    Mnemonic::Mov64RM,
+                    { _writer.def(flag), at(Gpr::R15, layoutOf(ExecutionStateField::InterruptFlag).offset) });
+                define(index, flag);
+            }
+                return;
             case EmitterKind::StoreContext:
                 Require(static_cast<intermediate::ContextValue>(immediates[0])
                         == intermediate::ContextValue::StepCountdown);
@@ -2136,6 +2144,7 @@ namespace
                 {
                     steps = copyOf(operands[0], Type::I64);
                     pollOperands.push_back(_writer.useDef(*steps));
+                    pollOperands.push_back(_writer.use(registerOf(operands[1])));
                 }
                 pollOperands.push_back(immediate(static_cast<int64_t>(immediates[0])));
                 // Its slow path keeps what the host call would clobber (pollSlowPath()): a loop's values

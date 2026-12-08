@@ -266,11 +266,14 @@ ISOLINE_OPERATION(LoadContext, "load_context", None, FromImmediate, ReadsContext
 ISOLINE_OPERATION(StoreContext, "store_context", Any, None, Poll, Context)
 ISOLINE_OPERATION(TrapCountdown, "trap_countdown", I64, None, Poll, None)
 
-// The execution budget: poll(countdown) at a PollSite returns the countdown after it; pollStored polls
-// the countdown the execution state holds, where a function's entry finds it (its caller stored it before
-// the call), and leaves it there; enterFrame and leaveFrame charge and release a frame of `frameCost`
-// stack values, after the call depth.
-ISOLINE_OPERATION(Poll, "poll", I64, I64, Poll, PollSite)
+// The execution budget: poll(countdown, flag) at a PollSite tests the store's interrupt flag, whose address
+// interruptFlagAddress is, and returns the countdown after it; pollStored polls the countdown the execution
+// state holds, where a function's entry finds it (its caller stored it before the call), and leaves it there;
+// enterFrame and leaveFrame charge and release a frame of `frameCost` stack values, after the call depth. The
+// flag's address is the same for the whole of an execution, so interruptFlagAddress is pure: a loop's leaves
+// it with its constants (HoistLoopConstants), and its polls test the flag with one load.
+ISOLINE_OPERATION(InterruptFlagAddress, "interrupt_flag_address", None, Pointer, Pure, None)
+ISOLINE_OPERATION(Poll, "poll", CountdownFlag, I64, Poll, PollSite)
 ISOLINE_OPERATION(PollStored, "poll_stored", None, None, Poll, PollSite)
 ISOLINE_OPERATION(EnterFrame, "enter_frame", None, None, Poll, FrameCost)
 ISOLINE_OPERATION(LeaveFrame, "leave_frame", None, None, Poll, FrameCost)

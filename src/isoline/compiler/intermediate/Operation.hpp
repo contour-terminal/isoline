@@ -209,10 +209,11 @@ enum class OperandSignature : uint8_t
     PointerVariadic,   ///< A Pointer, then any number of values.
     ConditionVariadic, ///< An I32 condition or index, then any number of values.
     CompareExchange,   ///< A Pointer, then the expected and the replacement value (I32 or I64 each).
+    CountdownFlag,     ///< The step countdown (I64), then the interrupt flag's address (Pointer).
 };
 
 /// The last OperandSignature enumerator, for checking OperandSignatureTable's size.
-inline constexpr auto LastOperandSignature = OperandSignature::CompareExchange;
+inline constexpr auto LastOperandSignature = OperandSignature::CountdownFlag;
 
 /// One operand list: its fixed operands' types, and whether further values follow.
 ///
@@ -284,6 +285,9 @@ inline constexpr auto OperandSignatureTable = std::to_array<OperandSignatureRow>
     { .signature = OperandSignature::CompareExchange,
       .types = { OperandType::Pointer, OperandType::Integer, OperandType::Integer },
       .count = 3 },
+    { .signature = OperandSignature::CountdownFlag,
+      .types = { OperandType::I64, OperandType::Pointer },
+      .count = 2 },
 });
 
 /// What results an operation has.

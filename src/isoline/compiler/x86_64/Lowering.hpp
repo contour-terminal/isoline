@@ -1271,10 +1271,19 @@ void entrySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 /// back to the n pushes, the pops in reverse, pop rbp, ret.
 void leaveFrame(FunctionEmitter& emitter);
 
-/// The poll fast path (P5 Decision "Poll fast path"): load the interrupt flag's address, cmp byte [flag], 0,
-/// jne slow, test steps, steps, je slow, dec steps; the slow path (pollSlowPath()) out of line.
-/// @param steps The countdown's register; none for pollStored, whose countdown is in the execution state.
-void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<machine::PhysicalRegister> steps);
+/// A Pseudo::Poll's registers: its countdown, decremented in place, and the interrupt flag's address.
+struct PollRegisters
+{
+    machine::PhysicalRegister steps; ///< The countdown.
+    machine::PhysicalRegister
+        flag; ///< The interrupt flag's address (intermediate::Operation::InterruptFlagAddress).
+};
+
+/// The poll fast path (P5 Decision "Poll fast path"): cmp byte [flag], 0, jne slow, then the countdown
+/// decremented and tested; the slow path (pollSlowPath()) out of line. pollStored loads the flag's address
+/// into rax first, and charges the countdown the execution state holds.
+/// @param registers The countdown's and the flag address's registers; none for pollStored.
+void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<PollRegisters> registers);
 
 /// A poll's slow path: the countdown stored, callStub(PollSlow) with the poll site, a failed status to the
 /// trap exit, the countdown reloaded, back to the fast path's end.

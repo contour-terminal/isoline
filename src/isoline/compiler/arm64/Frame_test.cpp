@@ -194,25 +194,34 @@ struct Disassembly
 
 TEST_CASE("Arm64Lowering.pollTestsBeforeDecrement")
 {
-    // A loop's poll on the countdown's register (Deterministic): the interrupt flag's address, its byte,
+    // A loop's poll on the countdown's register (Deterministic): the interrupt flag's byte at the address a
+    // register holds (Operation::InterruptFlagAddress, loaded from the execution state ahead of the loop),
     // cbnz to the slow path; then the countdown tested (cbz) before it is decremented (sub #1), so that it
     // never wraps.
     auto const code = compiled("(module (func (loop $l (br $l))))");
     auto const function = functionOf(code, 0);
     INFO(function.text());
-    auto const poll = std::to_array(
-        { Mnemonic::LdrX, Mnemonic::LdrB, Mnemonic::CbnzW, Mnemonic::CbzX, Mnemonic::SubImmediateX });
+    auto const poll =
+        std::to_array({ Mnemonic::LdrB, Mnemonic::CbnzW, Mnemonic::CbzX, Mnemonic::SubImmediateX });
     auto const at = function.find(poll);
     REQUIRE(at.has_value());
     // The countdown cbz tests is the one sub decrements, by one.
-    auto const test = function.words[*at + 3];
-    auto const decrement = function.words[*at + 4];
+    auto const test = function.words[*at + 2];
+    auto const decrement = function.words[*at + 3];
     CHECK(registerAt(test, 0) == registerAt(decrement, 0));
     CHECK(registerAt(decrement, 5) == registerAt(decrement, 0));
     CHECK(((decrement >> 10) & 0xFFF) == 1);
-    // The flag is the execution state's (x28), read through x16.
-    CHECK(registerAt(function.words[*at], 5) == 28);
-    CHECK(registerAt(function.words[*at + 1], 5) == 16);
+    // The byte is read into x16 from an allocatable register, which an ldr from the execution state (x28)
+    // set before it.
+    auto const flag = registerAt(function.words[*at], 5);
+    CHECK(registerAt(function.words[*at], 0) == 16);
+    CHECK(flag != 16);
+    auto const loadsTheAddress =
+        std::ranges::any_of(std::views::iota(std::size_t { 0 }, *at), [&](std::size_t index) {
+            return function.rows[index] == Mnemonic::LdrX && registerAt(function.words[index], 5) == 28
+                   && registerAt(function.words[index], 0) == flag;
+        });
+    CHECK(loadsTheAddress);
     SECTION("the entry poll too, on the stored countdown")
     {
         auto const entry = std::to_array({ Mnemonic::LdrX,

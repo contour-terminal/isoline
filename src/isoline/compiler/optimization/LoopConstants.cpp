@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <expected>
 #include <limits>
@@ -18,10 +19,11 @@
 
 // Hoists the integer constants a loop defines out of it, so that a loop's body does not materialize them
 // again on every iteration: an atomic's operand on arm64, whose LSE forms take no immediate, an x86 lock
-// xadd's, a loop's step. A constant is pure and depends on nothing, so it moves to the end of the block that
-// immediately dominates its innermost loop's header, ahead of that block's terminator: outside the loop, and
-// dominating every block of it, so every use stays dominated. One level per run: a constant of a nested loop
-// leaves only the innermost loop around it, whose header then runs it once per iteration of its parent.
+// xadd's, a loop's step; and the interrupt flag's address, which its back edge's poll would otherwise load
+// before it loads the flag. A constant is pure and depends on nothing, so it moves to the end of the block
+// that immediately dominates its innermost loop's header, ahead of that block's terminator: outside the loop,
+// and dominating every block of it, so every use stays dominated. One level per run: a constant of a nested
+// loop leaves only the innermost loop around it, whose header then runs it once per iteration of its parent.
 //
 // A hoisted constant is live across the whole loop, so hoisting is limited by register pressure: a loop
 // takes no more constants than keep its pressure within PassContext::loopRegisterBudget (the target's
@@ -60,10 +62,48 @@ using intermediate::ValueId;
 
 namespace
 {
-    /// Whether @p operation is an integer constant: what the pass moves.
-    [[nodiscard]] constexpr bool isIntegerConstant(Operation operation) noexcept
+    /// What becomes of a second copy of a moved operation that moves to the same block.
+    enum class Copies : uint8_t
     {
-        return operation == Operation::I32Const || operation == Operation::I64Const;
+        Distinct, ///< Each is moved: copies differ (an integer constant's value).
+        Shared,   ///< The first is kept and the others' uses use it: every copy is the same value.
+    };
+
+    /// One operation the pass moves, the round it is taken in (a loop's allowance goes to the earlier rounds
+    /// first), and what becomes of its copies.
+    struct LoopConstantRow
+    {
+        Operation operation; ///< The operation.
+        uint8_t round;       ///< Its round.
+        Copies copies;       ///< Its copies.
+    };
+
+    /// The operations the pass moves. The interrupt flag's address, the same for the whole of an execution
+    /// (Operations.def), first: hoisted, it saves its back edge's poll a load every iteration, where an
+    /// integer constant often encodes as its user's immediate anyway. A loop polls once per back edge, and an
+    /// observer adds an atomic's polls: one address per block they move to serves them all, in one register.
+    constexpr auto LoopConstantTable = std::to_array<LoopConstantRow>({
+        { .operation = Operation::I32Const, .round = 1, .copies = Copies::Distinct },
+        { .operation = Operation::I64Const, .round = 1, .copies = Copies::Distinct },
+        { .operation = Operation::InterruptFlagAddress, .round = 0, .copies = Copies::Shared },
+    });
+
+    static_assert(intermediate::isInOperationOrder(LoopConstantTable, &LoopConstantRow::operation),
+                  "LoopConstantTable must follow Operations.def's order");
+
+    static_assert(
+        std::ranges::count(LoopConstantTable, Copies::Shared, &LoopConstantRow::copies) == 1,
+        "hoistLoopConstants keeps one shared value per block: a second shared operation needs one per "
+        "operation");
+
+    /// How many rounds the pass takes constants in.
+    constexpr auto LoopConstantRounds = uint8_t { 2 };
+
+    /// The row of @p operation; none if the pass moves no such operation.
+    [[nodiscard]] constexpr LoopConstantRow const* loopConstantRowOf(Operation operation) noexcept
+    {
+        auto const row = std::ranges::find(LoopConstantTable, operation, &LoopConstantRow::operation);
+        return row == LoopConstantTable.end() ? nullptr : &*row;
     }
 
     /// Whether a value of @p type takes a general register: what the budget counts.
@@ -364,6 +404,90 @@ namespace
         BlockId to;           ///< The block that immediately dominates its innermost loop's header.
         uint32_t instruction; ///< The constant.
     };
+
+    /// The constants taken out of the loops, and what becomes of each: moved, or, a second copy of the
+    /// Copies::Shared operation to the same block, replaced by the first.
+    class Taking
+    {
+      public:
+        Taking(Function const& function, std::pmr::memory_resource& memory):
+            _function { &function },
+            _hoists { &memory },
+            _sharedAt(function.blockCount(), ValueId { Unnumbered }, &memory),
+            _paidShared(function.blockCount(), Payment::Unpaid, &memory),
+            _substitution { function.valueCount(), memory }
+        {
+        }
+
+        /// Whether the loop @p header heads may take anything more on an allowance of @p left.
+        [[nodiscard]] bool takesMore(BlockId header, uint32_t left) const noexcept
+        {
+            return left != 0 || _paidShared[std::to_underlying(header)] == Payment::Paid;
+        }
+
+        /// Takes @p instruction, of a block of the loop @p header heads, out of it in @p round, to @p target,
+        /// if its allowance @p left has room.
+        /// @return Whether it was taken: its block no longer lists it.
+        [[nodiscard]] bool take(
+            uint32_t instruction, uint8_t round, BlockId header, BlockId target, uint32_t& left)
+        {
+            auto const& taken = _function->instruction(instruction);
+            auto const* const row = loopConstantRowOf(taken.operation);
+            if (row == nullptr || row->round != round)
+                return false;
+            // A loop pays one register for a shared value live across it, however many copies it had.
+            auto& paid = _paidShared[std::to_underlying(header)];
+            if (row->copies == Copies::Distinct || paid == Payment::Unpaid)
+            {
+                if (left == 0)
+                    return false;
+                --left;
+            }
+            if (row->copies == Copies::Distinct)
+            {
+                _hoists.push_back(Hoist { .to = target, .instruction = instruction });
+                return true;
+            }
+            paid = Payment::Paid;
+            auto const value = _function->operands(taken.results).front();
+            if (auto& shared = _sharedAt[std::to_underlying(target)]; shared != ValueId { Unnumbered })
+                _substitution.replace(value, shared);
+            else
+            {
+                shared = value;
+                _hoists.push_back(Hoist { .to = target, .instruction = instruction });
+            }
+            return true;
+        }
+
+        /// Places every moved constant ahead of its target's terminator, which is all an insertion there
+        /// shifts, and points every use of a replaced copy at the copy kept.
+        /// @return How many it moved.
+        std::size_t place(Function& function)
+        {
+            for (auto const& hoist: _hoists)
+            {
+                auto& to = function.block(hoist.to).instructions;
+                to.insert(to.end() - 1, hoist.instruction);
+            }
+            _substitution.applyTo(function);
+            return _hoists.size();
+        }
+
+      private:
+        /// Whether a loop's allowance paid for the shared value live across it.
+        enum class Payment : uint8_t
+        {
+            Unpaid,
+            Paid,
+        };
+
+        Function const* _function;
+        std::pmr::vector<Hoist> _hoists;
+        std::pmr::vector<ValueId> _sharedAt;   ///< Per target, the value of its kept shared copy.
+        std::pmr::vector<Payment> _paidShared; ///< Per header, whether its loop paid for the shared value.
+        Substitution _substitution;            ///< The copies replaced by the one kept.
+    };
 } // namespace
 
 PassOutcome hoistLoopConstants(Function& function, PassContext& context)
@@ -414,7 +538,7 @@ PassOutcome hoistLoopConstants(Function& function, PassContext& context)
     auto hoistedAcross = std::pmr::vector<uint32_t>(blockCount, 0, &context.memory);
     auto constantsOf = std::pmr::vector<uint32_t>(blockCount, 0, &context.memory);
     auto const isConstant = [&](uint32_t instruction) {
-        return isIntegerConstant(function.instruction(instruction).operation);
+        return loopConstantRowOf(function.instruction(instruction).operation) != nullptr;
     };
     for (auto const index: std::views::iota(uint32_t { 0 }, blockCount))
         if (auto const header = loops->innermostLoop(BlockId { index });
@@ -436,40 +560,31 @@ PassOutcome hoistLoopConstants(Function& function, PassContext& context)
         allowance[std::to_underlying(header)] = taken;
         hoistedAcross[std::to_underlying(header)] = across + taken;
     }
-    auto hoists = std::pmr::vector<Hoist> { &context.memory };
-    // Every loop block's constants taken out first, then placed: a target in an outer loop is not scanned
-    // again with what it received, whatever the order of the blocks.
-    for (auto const index: std::views::iota(uint32_t { 0 }, blockCount))
-    {
-        auto const block = BlockId { index };
-        auto const header = loops->innermostLoop(block);
-        if (!header || !tree->isReachable(block))
-            continue;
-        // A natural loop's header is dominated by its immediate dominator from outside the loop; the entry,
-        // which none dominates, heads no loop (a jump back to it would need a predecessor before the start).
-        auto const target = tree->immediateDominator(*header);
-        auto& left = allowance[std::to_underlying(*header)];
-        if (!target || left == 0)
-            continue;
-        auto& instructions = function.block(block).instructions;
-        if (auto stepped = poll.step(instructions.size()); !stepped)
-            return stepped;
-        auto const takes = [&](uint32_t instruction) {
-            if (left == 0 || !isConstant(instruction))
-                return false;
-            --left;
-            hoists.push_back(Hoist { .to = *target, .instruction = instruction });
-            return true;
-        };
-        std::erase_if(instructions, takes);
-    }
-    // Each ahead of its target's terminator, which is all an insertion there shifts.
-    for (auto const& hoist: hoists)
-    {
-        auto& to = function.block(hoist.to).instructions;
-        to.insert(to.end() - 1, hoist.instruction);
-    }
-    context.statistics.add(PassStatistic::LoopConstantsHoisted, hoists.size());
+    auto taking = Taking { function, context.memory };
+    // Every loop block's constants taken out first, round by round (LoopConstantTable), then placed: a target
+    // in an outer loop is not scanned again with what it received, whatever the order of the blocks.
+    for (auto const round: std::views::iota(uint8_t { 0 }, LoopConstantRounds))
+        for (auto const index: std::views::iota(uint32_t { 0 }, blockCount))
+        {
+            auto const block = BlockId { index };
+            auto const header = loops->innermostLoop(block);
+            if (!header || !tree->isReachable(block))
+                continue;
+            // A natural loop's header is dominated by its immediate dominator from outside the loop; the
+            // entry, which none dominates, heads no loop (a jump back to it would need a predecessor before
+            // the start).
+            auto const target = tree->immediateDominator(*header);
+            auto& left = allowance[std::to_underlying(*header)];
+            if (!target || !taking.takesMore(*header, left))
+                continue;
+            auto& instructions = function.block(block).instructions;
+            if (auto stepped = poll.step(instructions.size()); !stepped)
+                return stepped;
+            std::erase_if(instructions, [&](uint32_t instruction) {
+                return taking.take(instruction, round, *header, *target, left);
+            });
+        }
+    context.statistics.add(PassStatistic::LoopConstantsHoisted, taking.place(function));
     return {};
 }
 

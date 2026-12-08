@@ -449,6 +449,7 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::StoreContext: return { { "StrX" } };
         // The trap sites after it name the countdown: their trap paths store it.
         case EmitterKind::TrapCountdown: return { { "TrapIf", "TrapIfSubject", "TrapIfZero", "Trap" } };
+        case EmitterKind::InterruptFlagAddress: return { { "LdrX" } };
         case EmitterKind::Poll: return { { "Poll" } };
         case EmitterKind::PollStored: return { { "PollStored" } };
         case EmitterKind::EntryPoll:
@@ -549,6 +550,7 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::LoadContext:
         case EmitterKind::StoreContext:
         case EmitterKind::TrapCountdown:
+        case EmitterKind::InterruptFlagAddress:
         case EmitterKind::Poll:
         case EmitterKind::PollStored:
         case EmitterKind::EntryPoll:
@@ -1636,7 +1638,9 @@ TEST_CASE("Arm64Instructions.callRowsAtRunTime")
     auto const stub = arm64::detail::callRows<rows::StubLayout.size()>(rows::StubLayout, lead, rows::Host);
     CHECK(std::ranges::equal(stub, rows::CallStub));
     // A layout without argument positions passes none of its row's argument registers.
-    auto const pollLead = std::array { arm64::detail::general(OperandRole::UseDef), arm64::detail::NotRead };
+    auto const pollLead = std::array { arm64::detail::general(OperandRole::UseDef),
+                                       arm64::detail::general(OperandRole::Use),
+                                       arm64::detail::NotRead };
     auto const poll =
         arm64::detail::callRows<rows::PollLayout.size()>(rows::PollLayout, pollLead, rows::Host);
     CHECK(std::ranges::equal(poll, rows::Poll));
