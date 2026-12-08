@@ -802,8 +802,8 @@ struct GuardedAddress
                                                     uint64_t offset,
                                                     SpectreGuard spectre);
 
-/// inBoundsAddress: @p base + @p offset: lea when the offset fits a signed 32-bit displacement, else mov
-/// imm64 and add.
+/// inBoundsAddress: @p base + @p offset: @p base itself for an offset of 0 (an access takes [base], with no
+/// copy), lea when the offset fits a signed 32-bit displacement, else mov imm64 and add.
 [[nodiscard]] machine::VirtualRegister inBoundsAddress(Writer const& writer,
                                                        machine::VirtualRegister base,
                                                        uint64_t offset);
