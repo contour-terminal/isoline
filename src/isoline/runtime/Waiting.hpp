@@ -82,7 +82,8 @@ static_assert(meta::firstMisplacedRow<LastWaitOutcome>(WaitOutcomeTable, &WaitOu
 enum class WaitState : uint8_t
 {
     Queued,   ///< In its stripe's list: a notify may wake it.
-    Notified, ///< A notify dequeued it and woke it.
+    Waking,   ///< A notify dequeued it and is waking its waiter, under the stripe's lock: it still reads it.
+    Notified, ///< A notify dequeued it and woke it, and no longer reads it: the wait may return.
     Removed,  ///< The wait dequeued it itself, timed out or interrupted.
 };
 
@@ -111,6 +112,19 @@ inline constexpr auto MonotonicForever = MonotonicTime { std::numeric_limits<uin
     return MonotonicTime { now.nanoseconds + timeout };
 }
 
+/// When a parked wait gives up, and the clock's reading that deadline was computed from: the reading a
+/// waiter's first check measures against, so that a wait reads its clock once before it parks, and not at all
+/// when it never times out.
+struct ParkDeadline
+{
+    MonotonicTime until = MonotonicForever; ///< The deadline; MonotonicForever never passes.
+    MonotonicTime readAt {};                ///< The reading until was computed from; unread (0) when forever.
+
+    /// Whether the wait ever times out.
+    /// @return Whether until is not MonotonicForever.
+    [[nodiscard]] constexpr bool isFinite() const noexcept { return until != MonotonicForever; }
+};
+
 /// The value a wait expects to read, and how wide it is.
 struct ExpectedValue
 {
@@ -128,6 +142,13 @@ class IMonotonicClock
     /// @return The time since the clock's epoch.
     [[nodiscard]] virtual MonotonicTime now() const noexcept = 0;
 };
+
+/// The deadline of a wait of @p timeoutNanoseconds that begins now: waitDeadline() of one reading of
+/// @p clock, and no reading at all for a negative timeout, which waits forever.
+/// @param clock The clock the wait's waiter is paired with.
+/// @param timeoutNanoseconds The wait's i64 timeout; negative waits forever.
+/// @return The deadline and the reading it was computed from.
+[[nodiscard]] ParkDeadline parkDeadline(IMonotonicClock const& clock, int64_t timeoutNanoseconds) noexcept;
 
 class IAtomicWaiter;
 
@@ -152,15 +173,20 @@ class IAtomicWaiter
     virtual ~IAtomicWaiter() = default;
 
     /// Parks the calling thread. Returns once @p record's state is no longer Queued, @p interrupter was
-    /// interrupted, or @p until has passed on the paired clock; a slice that ends or a spurious wake
-    /// re-checks all three and parks again, so it never returns on a slice alone.
+    /// interrupted, or @p deadline has passed on the paired clock; a slice that ends or a spurious wake
+    /// re-checks all three and parks again, so it never returns on a slice alone. The clock is read only for
+    /// a finite deadline, and only once the record and the interrupter are checked.
     /// @param record The wait's record, queued.
-    /// @param until The deadline, on the clock the environment pairs with this waiter.
+    /// @param deadline The deadline, on the clock the environment pairs with this waiter, and the reading it
+    ///                 was computed from, which the first check may measure against instead of the clock.
     /// @param interrupter The parking store's interrupter.
-    virtual void park(WaitRecord& record, MonotonicTime until, Interrupter const& interrupter) noexcept = 0;
+    virtual void park(WaitRecord& record,
+                      ParkDeadline const& deadline,
+                      Interrupter const& interrupter) noexcept = 0;
 
     /// Wakes the thread parked on @p record. Called by a notify under the stripe's lock, after it set the
-    /// record's state to Notified, and returns before the lock drops, so the record is alive throughout.
+    /// record's state to Waking, and returns before the notify sets it to Notified and the lock drops, so the
+    /// record is alive throughout.
     /// @param record The record notified.
     virtual void unpark(WaitRecord& record) noexcept = 0;
 };
@@ -244,7 +270,9 @@ class ConditionWaiter final: public IAtomicWaiter
     /// @param slice The longest it parks before re-checking the interrupt; positive (checked).
     ConditionWaiter(IConditionClock const& clock, std::chrono::nanoseconds slice) noexcept;
 
-    void park(WaitRecord& record, MonotonicTime until, Interrupter const& interrupter) noexcept override;
+    void park(WaitRecord& record,
+              ParkDeadline const& deadline,
+              Interrupter const& interrupter) noexcept override;
     void unpark(WaitRecord& record) noexcept override;
 
   private:
@@ -317,10 +345,12 @@ enum class ParkWakeError : uint8_t
 class ParkWakeWaiter: public IAtomicWaiter, public IInterruptWake
 {
   public:
-    /// Parks until the record leaves Queued, the interrupt, or @p until; it re-arms before every check, so a
-    /// wake between a check and the block is never lost. Requires that no other thread parks on it meanwhile
+    /// Parks until the record leaves Queued, the interrupt, or @p deadline; it re-arms before every check, so
+    /// a wake between a check and the block is never lost. Requires that no other thread parks on it meanwhile
     /// (checked).
-    void park(WaitRecord& record, MonotonicTime until, Interrupter const& interrupter) noexcept final;
+    void park(WaitRecord& record,
+              ParkDeadline const& deadline,
+              Interrupter const& interrupter) noexcept final;
 
     /// Signals the seam.
     void unpark(WaitRecord& record) noexcept final;

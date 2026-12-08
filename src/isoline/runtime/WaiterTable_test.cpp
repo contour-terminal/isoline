@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -22,6 +23,7 @@
 #include <isoline/runtime/WaiterTable.hpp>
 #include <isoline/runtime/Waiting.hpp>
 #include <isoline/runtime/testing/ManualWaitEnvironment.hpp>
+#include <isoline/runtime/testing/WaitStress.hpp>
 
 using isoline::runtime::atomicStore;
 using isoline::runtime::ExpectedValue;
@@ -29,6 +31,8 @@ using isoline::runtime::IAtomicWaiter;
 using isoline::runtime::Interrupter;
 using isoline::runtime::InterruptState;
 using isoline::runtime::MonotonicTime;
+using isoline::runtime::ParkDeadline;
+using isoline::runtime::SystemWaitEnvironment;
 using isoline::runtime::Trap;
 using isoline::runtime::TrapCode;
 using isoline::runtime::WaitContext;
@@ -39,7 +43,9 @@ using isoline::runtime::waitResultCode;
 using isoline::runtime::WaitState;
 using isoline::runtime::testing::ManualWaitEnvironment;
 using isoline::runtime::testing::ManualWaiter;
+using isoline::runtime::testing::runWaitStress;
 using isoline::runtime::testing::SliceWaitEnvironment;
+using isoline::runtime::testing::WaitStressPlan;
 
 namespace
 {
@@ -337,12 +343,14 @@ class HoldingWaiter final: public IAtomicWaiter
   public:
     explicit HoldingWaiter(ManualWaiter& inner) noexcept: _inner { &inner } {}
 
-    void park(WaitRecord& record, MonotonicTime until, Interrupter const& interrupter) noexcept override
+    void park(WaitRecord& record,
+              ParkDeadline const& deadline,
+              Interrupter const& interrupter) noexcept override
     {
         held.store(true, std::memory_order_release);
         while (!released.load(std::memory_order_acquire))
             std::this_thread::yield();
-        _inner->park(record, until, interrupter);
+        _inner->park(record, deadline, interrupter);
     }
 
     void unpark(WaitRecord& record) noexcept override { _inner->unpark(record); }
@@ -359,7 +367,9 @@ class HoldingWaiter final: public IAtomicWaiter
 class SlowUnparkWaiter final: public IAtomicWaiter
 {
   public:
-    void park(WaitRecord& record, MonotonicTime /*until*/, Interrupter const& interrupter) noexcept override
+    void park(WaitRecord& record,
+              ParkDeadline const& /*deadline*/,
+              Interrupter const& interrupter) noexcept override
     {
         while (record.state.load(std::memory_order_acquire) == WaitState::Queued
                && interrupter.state() == InterruptState::Running)
@@ -373,6 +383,72 @@ class SlowUnparkWaiter final: public IAtomicWaiter
     }
 
     std::atomic<bool> returned { false }; ///< unpark() returned.
+};
+
+/// A clock standing still that counts how often it is read.
+class CountingClock final: public isoline::runtime::IMonotonicClock
+{
+  public:
+    [[nodiscard]] MonotonicTime now() const noexcept override
+    {
+        _reads.fetch_add(1, std::memory_order_acq_rel);
+        return MonotonicTime { 1'000 };
+    }
+
+    /// How often now() was read.
+    [[nodiscard]] uint32_t reads() const noexcept { return _reads.load(std::memory_order_acquire); }
+
+  private:
+    mutable std::atomic<uint32_t> _reads { 0 };
+};
+
+/// A waiter that spins on the record and reads no clock: what leaves every clock read to the table. It
+/// returns once the notify is done with the record (Notified), not while it is Waking, as a thread woken by a
+/// system call typically does: what makes the table's lock-free decision deterministic to test.
+class SpinningWaiter final: public IAtomicWaiter
+{
+  public:
+    void park(WaitRecord& record,
+              ParkDeadline const& /*deadline*/,
+              Interrupter const& interrupter) noexcept override
+    {
+        while (isPending(record.state.load(std::memory_order_acquire))
+               && interrupter.state() == InterruptState::Running)
+            std::this_thread::yield();
+    }
+
+    /// Whether the record is still queued, or its notify still reads it.
+    [[nodiscard]] static bool isPending(WaitState state) noexcept
+    {
+        return state == WaitState::Queued || state == WaitState::Waking;
+    }
+
+    void unpark(WaitRecord& /*record*/) noexcept override {}
+};
+
+/// A waiter that spins on the record, and whose unpark() holds until released: a notify of a second record
+/// stays inside its stripe's lock until then.
+class LatchedUnparkWaiter final: public IAtomicWaiter
+{
+  public:
+    void park(WaitRecord& record,
+              ParkDeadline const& /*deadline*/,
+              Interrupter const& interrupter) noexcept override
+    {
+        while (record.state.load(std::memory_order_acquire) == WaitState::Queued
+               && interrupter.state() == InterruptState::Running)
+            std::this_thread::yield();
+    }
+
+    void unpark(WaitRecord& /*record*/) noexcept override
+    {
+        entered.store(true, std::memory_order_release);
+        while (!released.load(std::memory_order_acquire))
+            std::this_thread::yield();
+    }
+
+    std::atomic<bool> entered { false };  ///< unpark() began.
+    std::atomic<bool> released { false }; ///< unpark() may return.
 };
 
 } // namespace
@@ -548,4 +624,123 @@ TEST_CASE("WaiterTable.timeoutLeavesTheOthersQueued", "[threading]")
     CHECK(lastResult.wait_for(std::chrono::milliseconds { 20 }) == std::future_status::timeout);
     CHECK(memory.table.notify(Address, 1) == 1);
     CHECK(endsWith(lastResult, WaitOutcome::Woken));
+}
+
+TEST_CASE("WaiterTable.readsTheClockOnlyForAFiniteTimeout", "[threading]")
+{
+    // The deadline is read off the clock once for a finite timeout, and never for a negative one: a wait
+    // that never times out has nothing to measure (D7's timeouts, parkDeadline()).
+    struct Row
+    {
+        std::string_view name;
+        uint32_t value;      ///< What the wait expects.
+        int64_t timeout;     ///< Its timeout.
+        WaitOutcome outcome; ///< What it returns; a Woken one is notified.
+        uint32_t clockReads; ///< How often it reads the clock.
+    };
+    constexpr auto Rows = std::to_array<Row>({
+        { "forever, notified", Held, -1, WaitOutcome::Woken, 0 },
+        { "finite, notified", Held, 1'000'000'000'000, WaitOutcome::Woken, 1 },
+        { "zero: times out on the compare", Held, 0, WaitOutcome::TimedOut, 1 },
+        { "forever, not equal", Held + 1, -1, WaitOutcome::NotEqual, 0 },
+        { "finite, not equal", Held + 1, 5, WaitOutcome::NotEqual, 1 },
+    });
+    for (auto const& row: Rows)
+    {
+        DYNAMIC_SECTION(row.name)
+        {
+            auto memory = Memory {};
+            auto clock = CountingClock {};
+            auto waiter = SpinningWaiter {};
+            auto agent = Agent { waiter, clock, 65'536 };
+            auto result = std::async(std::launch::async, [&] {
+                return memory.table.wait(Address,
+                                         ExpectedValue { .value = row.value, .widthBytes = 4 },
+                                         row.timeout,
+                                         agent.context);
+            });
+            if (row.outcome == WaitOutcome::Woken)
+            {
+                REQUIRE(eventually([&] { return memory.table.waiters() == 1; }));
+                CHECK(memory.table.notify(Address, 1) == 1);
+            }
+            CHECK(endsWith(result, row.outcome));
+            CHECK(clock.reads() == row.clockReads);
+            CHECK(memory.table.waiters() == 0);
+        }
+    }
+}
+
+TEST_CASE("WaiterTable.notifiedWaitReturnsWithoutTheLock", "[threading]")
+{
+    // A wait a notify finished with (Notified) decides without its stripe's lock: it returns while the same
+    // notify is still inside the lock, waking the next record. Were it to take the lock again, it would wait
+    // for that unpark to return.
+    auto memory = Memory {};
+    auto clock = CountingClock {};
+    auto spinning = SpinningWaiter {};
+    auto latched = LatchedUnparkWaiter {};
+    auto first = Agent { spinning, clock, 65'536 };
+    auto second = Agent { latched, clock, 65'536 };
+    auto firstResult = waitAsync(memory, first, -1);
+    REQUIRE(eventually([&] { return memory.table.waiters() == 1; }));
+    auto secondResult = waitAsync(memory, second, -1);
+    REQUIRE(eventually([&] { return memory.table.waiters() == 2; }));
+    auto notified = std::async(std::launch::async, [&] { return memory.table.notify(Address, 2); });
+    REQUIRE(eventually([&] { return latched.entered.load(std::memory_order_acquire); }));
+    // The notify is inside the second record's unpark, under the lock; the first wait returns all the same.
+    CHECK(firstResult.wait_for(std::chrono::seconds { 5 }) == std::future_status::ready);
+    latched.released.store(true, std::memory_order_release);
+    CHECK(endsWith(firstResult, WaitOutcome::Woken));
+    CHECK(endsWith(secondResult, WaitOutcome::Woken));
+    REQUIRE(notified.wait_for(Deadline) == std::future_status::ready);
+    CHECK(notified.get() == 2);
+}
+
+TEST_CASE("WaiterTable.stressNotifyRacingWaitLosesNoWakeup", "[threading]")
+{
+    // Agents wait on one address in rounds, each through a store's own system environment (the futex seam
+    // where the host has one, slices otherwise), while a notifier wakes them with counts of 0, 1 or many.
+    // Every record a notify counted returns Woken, exactly once: the notifies' sum equals the Woken outcomes.
+    // A lost wakeup leaves a forever-waiting agent parked, and the run fails on its deadline
+    // (runWaitStress()). The futex's own rows, whose notifier pauses so that its agents block, are
+    // linux/WaitingLinux_test.cpp's.
+    constexpr auto Agents = std::size_t { 4 };
+    struct Row
+    {
+        std::string_view name;
+        std::array<uint32_t, 3> counts;       ///< The notifies' counts, in turn.
+        std::array<int64_t, Agents> timeouts; ///< Each agent's timeout, in nanoseconds.
+    };
+    constexpr auto Many = static_cast<uint32_t>(Agents);
+    constexpr auto Rows = std::to_array<Row>({
+        { "one at a time, forever", { 1, 1, 1 }, { -1, -1, -1, -1 } },
+        { "many at once, timeouts mixed in", { Many, Many, Many }, { -1, 20'000, 0, -1 } },
+        { "none, one, then many", { 0, 1, Many }, { -1, 50'000, -1, 1'000 } },
+    });
+    for (auto const& row: Rows)
+    {
+        DYNAMIC_SECTION(row.name)
+        {
+            auto owned = std::vector<std::unique_ptr<SystemWaitEnvironment>> {};
+            auto environments = std::vector<isoline::runtime::IWaitEnvironment*> {};
+            for (auto const index: std::views::iota(std::size_t { 0 }, Agents))
+            {
+                static_cast<void>(index);
+                auto environment = SystemWaitEnvironment::futexForOneStore();
+                if (environment == nullptr)
+                    environment = std::make_unique<SystemWaitEnvironment>(std::chrono::microseconds { 100 });
+                environments.push_back(environment.get());
+                owned.push_back(std::move(environment));
+            }
+            auto const outcome = runWaitStress(
+                environments,
+                WaitStressPlan {
+                    .counts = row.counts, .timeouts = row.timeouts, .rounds = 2'000, .deadline = Deadline });
+            CHECK(outcome.isFinished);
+            CHECK(outcome.isWellFormed);
+            CHECK(outcome.woken == outcome.notified);
+            CHECK(outcome.waitersLeft == 0);
+        }
+    }
 }

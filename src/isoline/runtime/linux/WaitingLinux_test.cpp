@@ -13,7 +13,7 @@
 
 using isoline::runtime::FutexParkWake;
 using isoline::runtime::Interrupter;
-using isoline::runtime::MonotonicForever;
+using isoline::runtime::ParkDeadline;
 using isoline::runtime::steadyClock;
 using isoline::runtime::WaitRecord;
 using isoline::runtime::WaitState;
@@ -79,7 +79,7 @@ class FutexInjection final: public FutexParkWake
 bool parksAndReturns(FutexInjection& row, WaitRecord& record)
 {
     auto const interrupter = Interrupter {};
-    auto parked = std::async(std::launch::async, [&] { row.park(record, MonotonicForever, interrupter); });
+    auto parked = std::async(std::launch::async, [&] { row.park(record, ParkDeadline {}, interrupter); });
     auto const returned = parked.wait_for(Deadline) == std::future_status::ready;
     while (parked.wait_for(std::chrono::milliseconds { 10 }) != std::future_status::ready)
         row.wake();
