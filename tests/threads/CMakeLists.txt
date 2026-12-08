@@ -9,7 +9,7 @@ target_include_directories(isoline_threads_testing PUBLIC "${CMAKE_CURRENT_SOURC
 target_link_libraries(isoline_threads_testing PUBLIC isoline::core Threads::Threads)
 isoline_apply_target_policy(isoline_threads_testing)
 
-add_executable(isoline_threads_test InterleavingScheduler_test.cpp Litmus_test.cpp)
+add_executable(isoline_threads_test CompiledThreads_test.cpp InterleavingScheduler_test.cpp Litmus_test.cpp)
 target_link_libraries(isoline_threads_test PRIVATE isoline_threads_testing isoline::text Catch2::Catch2WithMain)
 isoline_apply_target_policy(isoline_threads_test TEST)
 # Every case drives several threads, so the TSan gate (ctest -L threading) runs them all. The litmus rows run
