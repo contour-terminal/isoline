@@ -703,7 +703,12 @@ void FunctionLowering::poll(IAssembler& assembler,
                             std::optional<PhysicalRegister> steps)
 {
     // ldr x16, [x28, #InterruptFlag]; ldrb w16, [x16]; cbnz w16, slow; then the countdown tested before it
-    // is decremented (P6 Decision "Interrupt flag"): cbz, sub. x16 and x17 are no allocatable register.
+    // is decremented (P6 Decision "Interrupt flag"): cbz, sub. x16 and x17 are no allocatable register. A
+    // site that charges no step (runtime::StepCharge::None, the Atomic poll) still tests the countdown, which
+    // an observed store lends as 0 so that its every poll reaches the observer, but decrements nothing.
+    auto const operands = _function->operands(instruction);
+    auto const site = static_cast<std::size_t>(immediateOf(operands[steps ? 1 : 0]));
+    auto const charges = runtime::PollSiteTable[site].charge != runtime::StepCharge::None;
     auto const slow = assembler.label();
     auto const resume = assembler.label();
     emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
@@ -712,19 +717,23 @@ void FunctionLowering::poll(IAssembler& assembler,
     if (steps)
     {
         branch(assembler, Mnemonic::CbzX, { operandOf(*steps), label() }, slow);
-        emit(assembler,
-             Mnemonic::SubImmediateX,
-             { operandOf(*steps), operandOf(*steps), immediate(1), immediate(0) });
+        if (charges)
+            emit(assembler,
+                 Mnemonic::SubImmediateX,
+                 { operandOf(*steps), operandOf(*steps), immediate(1), immediate(0) });
     }
     // uncovered-begin(stored-poll-only-at-entry)
     else
     {
         emit(assembler, Mnemonic::LdrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
         branch(assembler, Mnemonic::CbzX, { reg(SecondValue), label() }, slow);
-        emit(assembler,
-             Mnemonic::SubImmediateX,
-             { reg(SecondValue), reg(SecondValue), immediate(1), immediate(0) });
-        emit(assembler, Mnemonic::StrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
+        if (charges)
+        {
+            emit(assembler,
+                 Mnemonic::SubImmediateX,
+                 { reg(SecondValue), reg(SecondValue), immediate(1), immediate(0) });
+            emit(assembler, Mnemonic::StrX, { reg(SecondValue), stateAt(ExecutionStateField::StepsLeft) });
+        }
     }
     // uncovered-end(stored-poll-only-at-entry)
     assembler.bind(resume);
