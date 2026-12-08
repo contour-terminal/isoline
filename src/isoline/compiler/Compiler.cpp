@@ -637,6 +637,9 @@ std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const
                                                        .memoryMinimumBytes = input.memoryMinimumBytes };
     return translated.and_then([&](intermediate::Function& function) {
         auto const memoryAccesses = translation::memoryAccessesOf(function);
+        auto const* const row = machine::targetRowOf(input.targetRows, input.config.target.architecture);
+        auto const loopRegisterBudget =
+            row != nullptr ? machine::loopRegisterBudgetOf(input.target, *row) : 0;
         auto passes = optimization::PassContext { .module = input.module,
                                                   .config = input.config,
                                                   .interruption = interruption,
@@ -644,7 +647,8 @@ std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const
                                                   .verification = input.verification,
                                                   .codeIndex = input.codeIndex,
                                                   .memoryMinimumBytes = input.memoryMinimumBytes,
-                                                  .memoryPageSizeLog2s = input.memoryPageSizeLog2s };
+                                                  .memoryPageSizeLog2s = input.memoryPageSizeLog2s,
+                                                  .loopRegisterBudget = loopRegisterBudget };
         return optimization::runPasses(function, passes, optimization::PassTable)
             .and_then([&] { return input.target.select(function, selection); })
             .and_then(
