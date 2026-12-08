@@ -965,6 +965,60 @@ TEST_CASE("Optimization.foldsConstantAlignmentChecks")
     }
 }
 
+TEST_CASE("Optimization.foldsAlignmentChecksByKnownBits")
+{
+    // A checkAlignment of an index whose bits below the span are known 0 (intermediate::knownBitsOf()) knows
+    // its effective address's low bits: the offset's. Aligned, it goes; misaligned, it always traps. An index
+    // with too few known zeros keeps its check.
+    enum class Folded : uint8_t
+    {
+        Kept,    ///< The check stays.
+        Removed, ///< The address is aligned.
+        Traps,   ///< The address is misaligned: the block ends with the trap.
+    };
+    struct Row
+    {
+        std::string_view name;
+        Operation shift;              ///< The shift of the parameter, by shiftBy.
+        uint64_t shiftBy;             ///< The shift's count.
+        std::optional<uint64_t> mask; ///< The and of the shifted index with this constant, if any.
+        uint64_t offset;
+        uint64_t span;
+        Folded folded;
+    };
+    auto const rows = std::to_array<Row>({
+        { "(i << 2) & 252, four bytes", Operation::I32Shl, 2, 252, 0, 4, Folded::Removed },
+        { "i << 3, eight bytes", Operation::I32Shl, 3, std::nullopt, 0, 8, Folded::Removed },
+        { "i << 3, offset 4 of four bytes", Operation::I32Shl, 3, std::nullopt, 4, 4, Folded::Removed },
+        { "i << 2, offset 2", Operation::I32Shl, 2, std::nullopt, 2, 4, Folded::Traps },
+        { "i << 1, four bytes", Operation::I32Shl, 1, std::nullopt, 0, 4, Folded::Kept },
+        { "i & -4, four bytes", Operation::I32Shl, 0, 0xFFFF'FFFC, 0, 4, Folded::Removed },
+        { "i >> 2, four bytes", Operation::I32ShrU, 2, std::nullopt, 0, 4, Folded::Kept },
+    });
+    auto passes = Passes {};
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto fixture = Fixture {};
+        auto& builder = fixture.builder;
+        auto const parameter = builder.addParameter(fixture.entry, Type::I32);
+        auto index = fixture.emit(
+            row.shift, Type::I32, std::array { parameter, fixture.constant(Type::I32, row.shiftBy) });
+        if (row.mask)
+            index = fixture.emit(
+                Operation::I32And, Type::I32, std::array { index, fixture.constant(Type::I32, *row.mask) });
+        std::ignore = builder.emit(Operation::CheckAlignment,
+                                   {},
+                                   std::array { index },
+                                   std::array { uint64_t { 0 }, row.offset, row.span });
+        builder.ret({});
+        passes.run(fixture.function, rowOf(Pass::FoldConstants));
+        auto const& function = fixture.function;
+        CHECK(countOf(function, Operation::CheckAlignment) == (row.folded == Folded::Kept ? 1U : 0U));
+        CHECK(countOf(function, Operation::Trap) == (row.folded == Folded::Traps ? 1U : 0U));
+    }
+}
+
 TEST_CASE("Optimization.pollsSurviveEveryPass")
 {
     // Review Focus 4: an empty loop, a loop of dead pure code and a br_table loop keep one LoopBackEdge poll

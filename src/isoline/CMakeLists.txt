@@ -935,6 +935,7 @@ if(ISOLINE_TESTING)
         "InterpreterThreads|interpreter"
         "Interrupt"
         "Interrupter"
+        "KnownBits"
         "KnownStackBounds"
         "JitMemory"
         "Limits"

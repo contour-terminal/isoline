@@ -22,6 +22,7 @@ target_sources(isoline_core
         WindowsUnwind.cpp
         intermediate/Dominators.cpp
         intermediate/Function.cpp
+        intermediate/KnownBits.cpp
         intermediate/MemoryStretches.cpp
         intermediate/Printer.cpp
         intermediate/Verifier.cpp
@@ -80,6 +81,7 @@ target_sources(isoline_core
             intermediate/Function.hpp
             intermediate/Guards.hpp
             intermediate/Interruption.hpp
+            intermediate/KnownBits.hpp
             intermediate/MemoryStretches.hpp
             intermediate/Operation.hpp
             intermediate/Operations.def
