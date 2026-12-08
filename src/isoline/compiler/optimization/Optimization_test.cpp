@@ -36,6 +36,7 @@
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/intermediate/Printer.hpp>
 #include <isoline/compiler/intermediate/Verifier.hpp>
+#include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 #include <isoline/compiler/intermediate/testing/GuardEdges.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/optimization/FoldingTable.hpp>
@@ -2213,20 +2214,36 @@ TEST_CASE("Optimization.timingCatchesAQuadraticPass", "[.timing]")
 
 TEST_CASE("Optimization.linearOnLongChains", "[.perf]")
 {
-    // A 1'000'000-instruction straight line through every pass in a release build, without the verifier as a
-    // release compile runs them: under 2 s, for a chain that folds away and one that stays.
+    // A straight line of 250'000 and of 1'000'000 instructions through every pass, without the verifier as a
+    // release compile runs them, for a chain that folds away and one that stays: the work the passes poll
+    // for (one question per poll, at every step) grows with the chain, quadrupling at most a little. Counted,
+    // not timed, so that a loaded machine cannot fail it; everyPassIsLinear times them.
+    auto const sizes = std::to_array<uint32_t>({ 250'000, 1'000'000 });
     for (auto const builder: { constantChain, parameterChain })
     {
-        auto fixture = Fixture {};
-        builder(fixture, 1'000'000);
-        auto passes = Passes {};
-        auto context = passes.contextFor(fixture.memory, Verification::AtEnd);
-        auto const start = std::chrono::steady_clock::now();
-        auto const ran = runPasses(fixture.function, context);
-        auto const seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-        REQUIRE(ran.has_value());
-        INFO("all passes: " << seconds << " s, " << instructionsOf(fixture.function) << " instructions left");
-        CHECK(seconds < 2.0);
+        auto questions = std::array<uint64_t, sizes.size()> {};
+        for (auto const [position, size]: core::views::enumerate(sizes))
+        {
+            auto fixture = Fixture {};
+            builder(fixture, size);
+            auto passes = Passes {};
+            auto const counting = isoline::compiler::intermediate::testing::StoppingInterruption {
+                std::numeric_limits<uint64_t>::max(), 1
+            };
+            auto context = PassContext { .module = *passes.module,
+                                         .config = passes.config,
+                                         .interruption = counting,
+                                         .memory = fixture.memory,
+                                         .verification = Verification::AtEnd };
+            auto const ran = runPasses(fixture.function, context);
+            REQUIRE(ran.has_value());
+            questions[position] = counting.questions();
+            INFO(size << " instructions: " << questions[position] << " steps, "
+                      << instructionsOf(fixture.function) << " instructions left");
+            CHECK(questions[position] >= size);
+        }
+        INFO(questions[0] << " steps at " << sizes[0] << ", " << questions[1] << " at " << sizes[1]);
+        CHECK(static_cast<double>(questions[1]) / static_cast<double>(questions[0]) < 4.5);
     }
 }
 
