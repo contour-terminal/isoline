@@ -1102,6 +1102,8 @@ VirtualRegister guardAddress(Writer const& writer,
 
 VirtualRegister inBoundsAddress(Writer const& writer, VirtualRegister base, uint64_t offset)
 {
+    if (offset == 0)
+        return base;
     return effectiveAddress(writer, base, std::nullopt, offset);
 }
 
