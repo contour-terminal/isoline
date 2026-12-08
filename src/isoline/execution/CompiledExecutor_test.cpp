@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/Compiler.hpp>
@@ -52,16 +53,22 @@
 #include <isoline/platform/UnwindRegistration.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/platform/testing/RecordingInstructionCache.hpp>
+#include <isoline/runtime/AtomicAccess.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
+#include <isoline/text/TextLimits.hpp>
+#include <isoline/text/TopLevel.hpp>
+#include <isoline/validate/ValidatedModule.hpp>
+#include <isoline/validate/Validator.hpp>
 
 using isoline::compiler::intermediate::Function;
 using isoline::compiler::intermediate::Operation;
@@ -782,6 +789,46 @@ TEST_CASE("Contract.growthOutsideTheExecutorIsSeen")
         CHECK(trapOf(instance->call(0, std::vector { i32((3 * page) - 3) }))
               == TrapCode::OutOfBoundsMemoryAccess);
     }
+}
+
+TEST_CASE("Contract.sharedSlotIsTheMemorysView", "[threading]")
+{
+    // M8: a shared memory's InstanceContext slot is the view its SharedLinearMemory embeds, the one view
+    // every store sharing it points at (prepareInstance()), and compiled code reaches the memory through it:
+    // a grow and a store made on the memory itself, past the instance, are what its next calls see.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Shared = std::string_view { R"((module (memory (export "m") 1 4 shared)
+  (func (param i32) (result i32) (i32.atomic.load (local.get 0)))
+  (func (result i32) (memory.size)))
+)" };
+    // Validated as the compiled engine validates it, with every proposal runnable: the default refuses
+    // Threads (validate::UnrunnableProposals), which the compiled engine now runs.
+    auto const bytes = isoline::text::compileText(Shared, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto module = isoline::validate::ValidatedModule::load(*bytes,
+                                                           isoline::FeatureSet::all(),
+                                                           isoline::binary::DecodeLimits {},
+                                                           isoline::validate::BodyOrder::InSectionOrder,
+                                                           isoline::FeatureSet::none());
+    REQUIRE(module.has_value());
+    auto created = CompiledInstance::create(std::move(*module), hostConfig(Deterministic, {}));
+    REQUIRE(created.has_value());
+    auto& instance = *created;
+    auto& store = instance->store();
+    auto const address = store.moduleInstance(instance->context().moduleInstance).memories[0];
+    auto const& shared = store.memory(address).shared();
+    REQUIRE(shared != nullptr);
+    CHECK(instance->context().memory0 == &shared->view());
+    CHECK(instance->context().memories[0] == &shared->view());
+
+    auto const page = uint32_t { 65'536 };
+    CHECK(trapOf(instance->call(0, std::vector { i32(page) })) == TrapCode::OutOfBoundsMemoryAccess);
+    REQUIRE(shared->grow(1).has_value());
+    isoline::runtime::AtomicCell::store<std::memory_order_seq_cst, uint32_t>(shared->base() + page, 42);
+    CHECK(instance->call(1, {}) == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(2) } });
+    CHECK(instance->call(0, std::vector { i32(page) })
+          == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(42) } });
 }
 
 TEST_CASE("Contract.hostInstantiatesMidCall")
