@@ -772,6 +772,61 @@ TEST_CASE("Differential.threadsRunMeetsTheCallersDeadline", "[threading]")
     CHECK(elapsed < std::chrono::seconds { 5 });
 }
 
+TEST_CASE("Differential.threadsRunTimesItsAgents", "[threading]")
+{
+    // On real threads the observation carries the agents' wall clock, from their release to the last one's
+    // end, which isoline-threads-runner reports as the benchmarks' time; an agent waiting out a 20 ms timeout
+    // spans at least that. The setup before the release is not in it: each agent's instantiation runs a start
+    // function that waits out 300 ms, which a clock started before the instantiations would count. The
+    // interleaving scheduler's run is no time anyone measures: zero.
+    using namespace std::chrono_literals;
+    auto const agent = std::string_view { R"(
+  (func (export "agent") (param $id i32) (result i64 i64 i64 i64 i64)
+    i32.const 0
+    i32.const 0
+    i64.const 20000000
+    memory.atomic.wait32
+    drop
+    i64.const 0
+    i64.const 0
+    i64.const 0
+    i64.const 0
+    i64.const 0))
+)" };
+    auto const memory = std::string { R"((module
+  (import "env" "mem" (memory 1 4 shared)))" };
+    auto const delayed = memory + R"(
+  (func $setup
+    i32.const 0
+    i32.const 0
+    i64.const 300000000
+    memory.atomic.wait32
+    drop)
+  (start $setup))" + std::string { agent };
+    auto const bytes = compileThreadsText(delayed);
+    auto const program = ThreadsProgram { .text = delayed, .bytes = bytes, .agents = 2 };
+    auto const reference = threadsParticipants().front();
+    auto const started = std::chrono::steady_clock::now();
+    auto const real =
+        observeThreads(reference,
+                       program,
+                       ThreadsRunConfig { .execution = ThreadsExecution::RealThreads,
+                                          .mode = isoline::runtime::ExecutionMode::Production });
+    auto const elapsed = std::chrono::steady_clock::now() - started;
+    REQUIRE(real.failure == isoline::differential::RunFailure::None);
+    REQUIRE(elapsed >= 600ms + 20ms);
+    CHECK(real.agentsWallClock >= 20ms);
+    CHECK(real.agentsWallClock < 300ms);
+    auto const plain = memory + std::string { agent };
+    auto const plainBytes = compileThreadsText(plain);
+    auto const interleaved =
+        observeThreads(reference,
+                       ThreadsProgram { .text = plain, .bytes = plainBytes, .agents = 2 },
+                       ThreadsRunConfig { .execution = ThreadsExecution::Interleaved });
+    REQUIRE(interleaved.failure == isoline::differential::RunFailure::None);
+    CHECK(interleaved.agentsWallClock == std::chrono::nanoseconds { 0 });
+}
+
 TEST_CASE("Differential.wasmtimeIsKilledBelowTheFuzzerTimeout", "[threading]")
 {
     // Both Wasmtime participants are killed at their deadline plus the grace they are given, so that a fuzzer
