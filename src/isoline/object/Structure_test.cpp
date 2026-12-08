@@ -642,6 +642,14 @@ constexpr auto Defects = std::to_array<DefectRow>({
       },
       "frames",
       PayloadError::FrameMismatch },
+    { "an entry past every frame's start",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          code.adapterOffsets.back() = code.frames.back().functionOffset + 1;
+      },
+      "frames",
+      PayloadError::FrameMismatch },
     { "trap exit past the trampoline's frame",
       X64,
       SystemV,

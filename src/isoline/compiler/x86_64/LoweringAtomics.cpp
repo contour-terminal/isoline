@@ -121,19 +121,12 @@ VirtualRegister atomicReadModifyWrite(Writer const& writer,
                       writer.early(scratch) });
         return old;
     }
+    // The rest are one locked instruction on a copy: xchg, or xadd of the operand or of its negation.
     auto const result = copied(writer, value, size);
-    switch (row.lowering)
-    {
-        case AtomicLowering::NegatedExchangeAdd:
-            writer.emit(size == 8 ? Mnemonic::Neg64R : Mnemonic::Neg32R, { writer.useDef(result) });
-            writer.emit(width.exchangeAdd, { access, writer.useDef(result) });
-            break;
-        case AtomicLowering::ExchangeAdd:
-            writer.emit(width.exchangeAdd, { access, writer.useDef(result) });
-            break;
-        case AtomicLowering::Exchange: writer.emit(width.exchange, { access, writer.useDef(result) }); break;
-        case AtomicLowering::CompareExchangeLoop: break; // above
-    }
+    if (row.lowering == AtomicLowering::NegatedExchangeAdd)
+        writer.emit(size == 8 ? Mnemonic::Neg64R : Mnemonic::Neg32R, { writer.useDef(result) });
+    writer.emit(row.lowering == AtomicLowering::Exchange ? width.exchange : width.exchangeAdd,
+                { access, writer.useDef(result) });
     // A narrow form wrote the register's low bytes only.
     return isNarrow(size) ? wrapped(writer, result, size) : result;
 }
