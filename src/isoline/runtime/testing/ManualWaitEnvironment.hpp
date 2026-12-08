@@ -48,12 +48,14 @@ class ManualWaiter final: public IAtomicWaiter
     /// @param clock Referenced; it must outlive the waiter.
     explicit ManualWaiter(IMonotonicClock const& clock) noexcept: _clock { clock } {}
 
-    void park(WaitRecord& record, MonotonicTime until, Interrupter const& interrupter) noexcept override
+    void park(WaitRecord& record,
+              ParkDeadline const& deadline,
+              Interrupter const& interrupter) noexcept override
     {
         _parks.fetch_add(1, std::memory_order_acq_rel);
         auto lock = std::unique_lock { _mutex };
         while (record.state.load(std::memory_order_acquire) == WaitState::Queued
-               && interrupter.state() == InterruptState::Running && _clock.now() < until)
+               && interrupter.state() == InterruptState::Running && _clock.now() < deadline.until)
             _condition.wait(lock);
     }
 
