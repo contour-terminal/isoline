@@ -941,6 +941,35 @@ TEST_CASE("Threads.onlyAStoreWithThreadsMakesAFutex")
     CHECK(isoline::api::testing::RuntimeAccess::futexWaitEnvironmentOf(givenStore) == nullptr);
 }
 
+TEST_CASE("Threads.storesFutexSpinsAsTheEngineSays")
+{
+    // EngineConfig::parkSpin reaches the waiter of a store's own futex environment: by default none
+    // (DefaultParkSpin), so a wait blocks at once, and otherwise as many spin-wait hints as it says.
+    CHECK(EngineConfig {}.parkSpin == isoline::api::DefaultParkSpin);
+    CHECK(isoline::api::DefaultParkSpin.relaxes == 0);
+    if (!hostParksOnTheFutex())
+        SKIP("this host has no futex row: a store's own environment parks in slices, and never spins");
+    for (auto const spin: { isoline::api::DefaultParkSpin, isoline::api::ParkSpin { .relaxes = 256 } })
+    {
+        DYNAMIC_SECTION("spin " << spin.relaxes)
+        {
+            auto config = EngineConfig { .features = FeatureSet::wasm3().with(Feature::Threads),
+                                         .engine = ExecutionEngine::Reference };
+            config.parkSpin = spin;
+            auto const engine = Engine { config };
+            auto allocator = HeapMemoryAllocator {};
+            auto const store = Store { engine, allocator };
+            auto const* const environment =
+                isoline::api::testing::RuntimeAccess::futexWaitEnvironmentOf(store);
+            REQUIRE(environment != nullptr);
+            auto const waiter =
+                std::dynamic_pointer_cast<isoline::runtime::ParkWakeWaiter>(environment->interruptWake());
+            REQUIRE(waiter != nullptr);
+            CHECK(waiter->spin() == spin);
+        }
+    }
+}
+
 TEST_CASE("Threads.interruptEndsAWaitOnTheStoresFutexAtOnce", "[threading][atomics]")
 {
     // Where the host has the futex row, a store's own wait environment parks on it (A1-M8): an interrupt ends

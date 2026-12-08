@@ -102,9 +102,11 @@ using runtime::IMemoryAllocator;
 using runtime::MemoryRequest;
 
 // --- Shared memories and waiting (the threads proposal) ---
+using runtime::DefaultParkSpin;
 using runtime::DefaultWaitInterruptSlice;
 using runtime::ISharedMemoryAllocator;
 using runtime::IWaitEnvironment;
+using runtime::ParkSpin;
 using runtime::SharedMemoryOptions;
 using runtime::SystemWaitEnvironment;
 using runtime::WaitPolicy;

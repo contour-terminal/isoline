@@ -56,6 +56,7 @@ namespace
                                                 .engine = participant.engine,
                                                 .dispatch = participant.dispatch,
                                                 .mode = config.mode };
+        engineConfig.parkSpin = config.parkSpin;
         if (participant.engine != runtime::ExecutionEngine::Compiled)
             return engineConfig;
         engineConfig.features = api::compiledPart(engineConfig.features);
