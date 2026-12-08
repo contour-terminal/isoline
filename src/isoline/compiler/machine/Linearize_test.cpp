@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
 #include <span>
+#include <string_view>
 #include <vector>
 
 #include <isoline/compiler/CompileError.hpp>
@@ -22,12 +24,14 @@ using isoline::compiler::machine::BlockId;
 using isoline::compiler::machine::BlockOrder;
 using isoline::compiler::machine::EdgeTo;
 using isoline::compiler::machine::Hotness;
+using isoline::compiler::machine::latchesBeforeHeaders;
 using isoline::compiler::machine::linearize;
 using isoline::compiler::machine::loopEndPositions;
 using isoline::compiler::machine::MachineFunction;
 using isoline::compiler::machine::RegisterClass;
 using isoline::compiler::machine::verifyContiguousLoops;
 using isoline::compiler::machine::verifyLayoutCoversItsSuccessors;
+using isoline::compiler::machine::testing::FakeOpcode;
 using isoline::compiler::machine::testing::LoopsOf;
 using isoline::compiler::machine::testing::terminate;
 
@@ -251,5 +255,80 @@ TEST_CASE("Linearize.verifierAsksAtEveryHeaderAndItsSort")
         auto const verified = verifyContiguousLoops(*order, analysis.loops, stopping);
         REQUIRE_FALSE(verified.has_value());
         CHECK(verified.error().code == CompileErrorCode::Cancelled);
+    }
+}
+
+TEST_CASE("Linearize.latchesMoveBeforeTheirHeaders")
+{
+    // A latch whose layout predecessor branches to it and to the block after it moves to just before its
+    // header: the predecessor's branch becomes the back edge, the exit test at the loop's bottom. Otherwise
+    // the layout stays. Target-independent: the jump is the fake target's.
+    struct Row
+    {
+        std::string_view name;
+        std::vector<ShapeBlock> shape;
+        std::vector<uint32_t> layout;
+        std::vector<uint32_t> rotated;
+    };
+    auto const rows = std::to_array<Row>({
+        // 0 → 1; 1 (header, exit test) → 2, 3; 2 (latch) → 1; 3 returns.
+        { .name = "exit test on top",
+          .shape = { { { 1 } }, { { 2, 3 } }, { { 1 } }, { {} } },
+          .layout = { 0, 1, 2, 3 },
+          .rotated = { 0, 2, 1, 3 } },
+        // 0 → 1; 1 (header) → 2; 2 (exit test) → 3, 4; 3 (latch) → 1; 4 returns: the latch before 1.
+        { .name = "exit test inside",
+          .shape = { { { 1 } }, { { 2 } }, { { 3, 4 } }, { { 1 } }, { {} } },
+          .layout = { 0, 1, 2, 3, 4 },
+          .rotated = { 0, 3, 1, 2, 4 } },
+        // 0 → 1; 1 → 2, 3; 2 (latch) → 1; 3 returns; laid out 0, 1, 3, 2: the latch's predecessor does
+        // not branch to the block after it (there is none), so nothing moves.
+        { .name = "latch last",
+          .shape = { { { 1 } }, { { 2, 3 } }, { { 1 } }, { {} } },
+          .layout = { 0, 1, 3, 2 },
+          .rotated = { 0, 1, 3, 2 } },
+        // 0 → 1; 1 → 2, 3; 2 → 1, 3 (a conditional latch); 3 returns: no unconditional jump, no rotation.
+        { .name = "conditional latch",
+          .shape = { { { 1 } }, { { 2, 3 } }, { { 1, 3 } }, { {} } },
+          .layout = { 0, 1, 2, 3 },
+          .rotated = { 0, 1, 2, 3 } },
+        // 0 → 1; 1 (outer header) → 2; 2 (inner header) → 3; 3 → 4, 5; 4 (inner latch) → 2; 5 → 6, 7;
+        // 6 (outer latch) → 1; 7 returns: the inner loop's exit is the outer exit test, and both rotate.
+        { .name = "nested",
+          .shape = { { { 1 } },
+                     { { 2 } },
+                     { { 3 } },
+                     { { 4, 5 } },
+                     { { 2 } },
+                     { { 6, 7 } },
+                     { { 1 } },
+                     { {} } },
+          .layout = { 0, 1, 2, 3, 4, 5, 6, 7 },
+          .rotated = { 0, 6, 1, 4, 2, 3, 5, 7 } },
+        // 0 → 1; 1 → 2, 3; 2 (latch) → 1; 3 → 4, 5; 4 (latch) → 3; 5 returns: the first loop exits into the
+        // second's header, and both rotate (the first loop's exit then jumps, once).
+        { .name = "loops in sequence",
+          .shape = { { { 1 } }, { { 2, 3 } }, { { 1 } }, { { 4, 5 } }, { { 3 } }, { {} } },
+          .layout = { 0, 1, 2, 3, 4, 5 },
+          .rotated = { 0, 2, 1, 4, 3, 5 } },
+        // 0 → 0, 1: the entry heads the loop and stays first.
+        { .name = "entry header",
+          .shape = { { { 0, 1 } }, { {} } },
+          .layout = { 0, 1 },
+          .rotated = { 0, 1 } },
+    });
+    for (auto const& row: rows)
+    {
+        CAPTURE(row.name);
+        std::pmr::monotonic_buffer_resource memory;
+        auto const function = functionOf(row.shape, memory);
+        auto const analysis = LoopsOf { function, memory };
+        auto const layout = orderOf(row.layout, static_cast<uint32_t>(row.shape.size()), memory);
+        auto const rotated =
+            latchesBeforeHeaders(function,
+                                 analysis.graph,
+                                 layout,
+                                 isoline::compiler::machine::testing::opcodeOf(FakeOpcode::Jump));
+        CHECK(numbersOf(rotated) == row.rotated);
     }
 }

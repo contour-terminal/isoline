@@ -263,72 +263,10 @@ namespace
         return std::get<machine::LabelOperand>(operands[0]).block;
     }
 
-    /// What a latch rotation (latchesBeforeHeaders()) does with a block.
-    enum class Rotation : uint8_t
+    /// The register @p operand names.
+    [[nodiscard]] machine::RegisterName registerNameOf(machine::MachineOperand const& operand) noexcept
     {
-        None,     ///< It keeps its place, and takes part in no rotation.
-        Involved, ///< It keeps its place, as the header, or the block before or after the latch of one.
-        Moved,    ///< It is a latch, moved to just before its header.
-    };
-
-    /// @p layout with loop latches rotated: a latch (a block that ends in a jump back to an earlier block,
-    /// its header) whose layout predecessor ends in a two-way branch to it and to the block after it moves to
-    /// just before its header. It then falls through into the header, and its predecessor branches back to it
-    /// and falls through to the block after it: a loop pays one jump per entry instead of one per iteration.
-    /// The allocation is done and every move is an instruction's, so the encoder may order blocks as it
-    /// likes; the entry stays first. A block takes part in one rotation at most.
-    /// @param function The machine function, allocated.
-    /// @param graph Its control-flow graph.
-    /// @param layout Its blocks in their linearized order.
-    /// @param memory What the result allocates from.
-    /// @return The blocks in the order the encoder emits them.
-    [[nodiscard]] std::pmr::vector<machine::BlockId> latchesBeforeHeaders(
-        machine::MachineFunction const& function,
-        intermediate::ControlFlowGraph const& graph,
-        std::span<machine::BlockId const> layout,
-        std::pmr::memory_resource& memory)
-    {
-        auto const blockCount = function.blockCount();
-        auto positions = std::pmr::vector<std::size_t>(blockCount, layout.size(), &memory);
-        for (auto const [position, block]: core::views::enumerate(layout))
-            positions[std::to_underlying(block)] = static_cast<std::size_t>(position);
-        auto rotations = std::pmr::vector<Rotation>(blockCount, Rotation::None, &memory);
-        auto latchOf = std::pmr::vector<std::optional<machine::BlockId>>(blockCount, std::nullopt, &memory);
-        auto const isFree = [&](machine::BlockId block) {
-            return rotations[std::to_underlying(block)] == Rotation::None;
-        };
-        for (auto const position: std::views::iota(std::size_t { 1 }, layout.size()))
-        {
-            auto const latch = layout[position];
-            auto const instructions = function.instructions(latch);
-            if (instructions.empty() || position + 1 >= layout.size()
-                || mnemonicOf(function.instruction(instructions.back()).opcode) != Mnemonic::Jmp)
-                continue;
-            auto const header = jumpTargetOf(function.operands(instructions.back()));
-            auto const headerPosition = positions[std::to_underlying(header)];
-            auto const before = layout[position - 1];
-            auto const after = layout[position + 1];
-            auto const branches = graph.successors(before);
-            if (headerPosition == 0 || headerPosition >= position || branches.size() != 2
-                || !std::ranges::contains(branches, latch) || !std::ranges::contains(branches, after)
-                || !std::ranges::all_of(std::array { latch, header, before, after }, isFree))
-                continue;
-            latchOf[std::to_underlying(header)] = latch;
-            for (auto const block: { header, before, after })
-                rotations[std::to_underlying(block)] = Rotation::Involved;
-            rotations[std::to_underlying(latch)] = Rotation::Moved;
-        }
-        auto order = std::pmr::vector<machine::BlockId> { &memory };
-        order.reserve(layout.size());
-        for (auto const block: layout)
-        {
-            if (rotations[std::to_underlying(block)] == Rotation::Moved)
-                continue;
-            if (auto const latch = latchOf[std::to_underlying(block)])
-                order.push_back(*latch);
-            order.push_back(block);
-        }
-        return order;
+        return std::get<machine::RegisterOperand>(operand).name;
     }
 
     /// Per block, where its code starts in @p layout: at the block itself, or, for one that emits nothing
@@ -397,7 +335,8 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
     auto assembler = Assembler { buffer, blockLabels, trace, constantLabels };
     auto emitter = FunctionEmitter { assembler, function, frame, conventions, labels, memory };
     emitter.prologue();
-    auto const blocks = latchesBeforeHeaders(function, graph, order->blocks(), memory);
+    auto const rotated = machine::latchesBeforeHeaders(function, graph, *order, opcodeOf(Mnemonic::Jmp));
+    auto const blocks = rotated.blocks();
     auto const codeStarts = codeStartsOf(function, blocks, memory);
     auto copies = SlotCopies {};
     for (auto const [position, block]: core::views::enumerate(blocks))
@@ -407,12 +346,16 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
                               : std::nullopt;
         assembler.bind(blockLabels[std::to_underlying(block)]);
         copies.forget();
+        // The register whose 32-bit zero ZF holds, set by the instruction just emitted (ZeroFlagWriters).
+        auto zeroFlagOf = std::optional<machine::RegisterName> {};
         for (auto const index: function.instructions(block))
         {
             if (auto polled =
                     poll.step(1 + function.movesBefore(index).size() + function.operands(index).size());
                 !polled)
                 return polled;
+            if (!function.movesBefore(index).empty())
+                zeroFlagOf.reset();
             for (auto const& move: function.movesBefore(index))
             {
                 if (copies.isRedundant(move))
@@ -424,7 +367,13 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
             auto const mnemonic = mnemonicOf(opcode);
             if (!mnemonic)
             {
-                emitter.expand(index, next);
+                auto const operands = function.operands(index);
+                auto const flags = pseudoOf(opcode) == Pseudo::Branch && zeroFlagOf
+                                           && registerNameOf(operands[0]) == *zeroFlagOf
+                                       ? ConditionFlags::ZeroOfCondition
+                                       : ConditionFlags::Unknown;
+                emitter.expand(index, next, flags);
+                zeroFlagOf.reset();
                 if (!std::ranges::contains(BranchOnlyPseudos, pseudoOf(function.instruction(index).opcode)))
                     copies.forget();
                 continue;
@@ -439,6 +388,9 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
                 continue;
             copies.observe(*mnemonic, operands);
             assembler.emit(*mnemonic, operands.first(formRow(encodingRow(*mnemonic).form).count));
+            zeroFlagOf = std::ranges::contains(ZeroFlagWriters, *mnemonic)
+                             ? std::optional { registerNameOf(operands[0]) }
+                             : std::nullopt;
         }
     }
     if (auto finished = emitter.finish(poll); !finished)
