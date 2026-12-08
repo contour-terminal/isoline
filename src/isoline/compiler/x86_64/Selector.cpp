@@ -20,6 +20,7 @@
 #include <isoline/binary/Module.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/compiler/intermediate/KnownBits.hpp>
 #include <isoline/compiler/machine/FoldRules.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/meta/Check.hpp>
@@ -40,22 +41,6 @@ using machine::VirtualRegister;
 
 namespace
 {
-    /// How an operation's result is bounded above by a constant operand: the rows of UpperBoundTable.
-    enum class UpperBound : uint8_t
-    {
-        Mask,      ///< x & c is at most c, either operand the constant.
-        Remainder, ///< x rem_u c is below c, the right operand a nonzero constant.
-        Shift,     ///< x >> c (unsigned) is at most 2^32 - 1 >> (c mod 32), the right operand the constant.
-    };
-
-    /// Each I32 operation whose result a constant operand bounds above, the bound its computation keeps
-    /// whatever its other operand, speculated or not: what lets a switch on it go without a guard.
-    constexpr auto UpperBoundTable = std::to_array<std::pair<Operation, UpperBound>>({
-        { Operation::I32And, UpperBound::Mask },
-        { Operation::I32RemU, UpperBound::Remainder },
-        { Operation::I32ShrU, UpperBound::Shift },
-    });
-
     /// How many units of work selection does between polls of its cancellation: each instruction it handles,
     /// and each of its operands and immediates (a switch's targets among them) one more.
     constexpr auto CancellationInterval = uint64_t { 65'536 };
@@ -429,35 +414,12 @@ namespace
             return _function.immediates(instruction.immediates)[0];
         }
 
-        /// The most @p value can be, by the operation that defines it (UpperBoundTable); none if unknown.
-        [[nodiscard]] std::optional<uint64_t> upperBoundOf(ValueId value) const noexcept
+        /// The most @p value can be, by the operations that define it (intermediate::knownBitsOf()): a bound
+        /// their computation keeps whatever their other operands, speculated or not, since every rule reads
+        /// only constants besides the operations themselves.
+        [[nodiscard]] uint64_t upperBoundOf(ValueId value) const noexcept
         {
-            auto const definition = definitionOf(value);
-            if (!definition)
-                return std::nullopt;
-            auto const& instruction = _function.instruction(*definition);
-            auto const row = std::ranges::find(
-                UpperBoundTable, instruction.operation, &std::pair<Operation, UpperBound>::first);
-            if (row == UpperBoundTable.end())
-                return std::nullopt;
-            auto const operands = _function.operands(instruction.operands);
-            auto const right =
-                constantOf(operands[1]).transform([](uint64_t bits) { return bits & 0xFFFF'FFFFU; });
-            switch (row->second)
-            {
-                case UpperBound::Mask:
-                    if (auto const left = constantOf(operands[0]); left)
-                        return *left & 0xFFFF'FFFFU;
-                    return right;
-                case UpperBound::Remainder:
-                    if (!right || *right == 0)
-                        return std::nullopt;
-                    return *right - 1;
-                case UpperBound::Shift:
-                    return right.transform(
-                        [](uint64_t shift) { return uint64_t { 0xFFFF'FFFFU } >> (shift % 32); });
-            }
-            return std::nullopt; // uncovered(upper-bound-without-case)
+            return intermediate::knownBitsOf(_function, _definition, value).maximum;
         }
 
         /// Whether @p value is a constant that is nonzero in its type's width.
@@ -2295,7 +2257,7 @@ namespace
                 auto const count = static_cast<uint64_t>(labels.size() - 1);
                 switchOperands.push_back(immediate(static_cast<int64_t>(count)));
                 auto const guard = [&] {
-                    if (auto const bound = upperBoundOf(operands[0]); bound && *bound <= count)
+                    if (upperBoundOf(operands[0]) <= count)
                         return SwitchGuard::Bounded;
                     return spectre == SpectreGuard::Enabled ? SwitchGuard::Clamp : SwitchGuard::Branch;
                 }();
