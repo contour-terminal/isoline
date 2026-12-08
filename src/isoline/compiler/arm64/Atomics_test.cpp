@@ -714,4 +714,101 @@ TEST_CASE("Verifier.refusesSpillInsideExclusivePair")
         auto const stray = std::vector<uint8_t>(loop.begin() + 8, loop.end());
         CHECK_FALSE(arm64::verifyExclusivePairs(stray).has_value());
     }
+    // The compare-exchange's mismatch exit, clrex and then b, stands inside its pair; either alone does not.
+    // Its words: uxtb, ldaxrb, subs, b.eq, clrex, b, stlxrb, cbnz.
+    auto const clrex = std::vector<uint8_t>(exchange.begin() + 16, exchange.begin() + 20);
+    auto const branch = std::vector<uint8_t>(exchange.begin() + 20, exchange.begin() + 24);
+    SECTION("a b inside a pair, not after clrex")
+    {
+        auto broken = loop;
+        broken.insert(broken.begin() + 4, branch.begin(), branch.end());
+        auto const verified = arm64::verifyExclusivePairs(broken);
+        REQUIRE_FALSE(verified.has_value());
+        CHECK(verified.error().offset == 4);
+    }
+    SECTION("a clrex inside a pair, not followed by b")
+    {
+        auto broken = loop;
+        broken.insert(broken.begin() + 4, clrex.begin(), clrex.end());
+        auto const verified = arm64::verifyExclusivePairs(broken);
+        REQUIRE_FALSE(verified.has_value());
+        CHECK(verified.error().offset == 8);
+    }
+    SECTION("a mismatch exit's b landing inside its pair")
+    {
+        // ldaxrb at 4, the b at 20, stlxrb at 24: the b's imm26 retargeted, in words from the b.
+        auto const retargeted = [&](int32_t words) {
+            auto bytes = exchange;
+            auto const word = (uint32_t { bytes[20] } | (uint32_t { bytes[21] } << 8U)
+                               | (uint32_t { bytes[22] } << 16U) | (uint32_t { bytes[23] } << 24U))
+                              & ~0x03FF'FFFFU;
+            auto const encoded = word | (static_cast<uint32_t>(words) & 0x03FF'FFFFU);
+            for (auto const index: std::views::iota(0U, 4U))
+                bytes[20 + index] = static_cast<uint8_t>(encoded >> (index * 8U));
+            return arm64::verifyExclusivePairs(bytes);
+        };
+        CHECK(retargeted(3).has_value());        // past the cbnz: the emitted exit
+        CHECK(retargeted(-5).has_value());       // the uxtb before the pair
+        for (auto const words: { 1, 0, -1, -4 }) // the stlxrb, the b itself, the clrex, the ldaxrb
+        {
+            CAPTURE(words);
+            auto const verified = retargeted(words);
+            REQUIRE_FALSE(verified.has_value());
+            CHECK(verified.error().offset == 20);
+        }
+    }
+    SECTION("clrex and b outside a pair")
+    {
+        auto outside = clrex;
+        outside.insert(outside.end(), branch.begin(), branch.end());
+        outside.insert(outside.end(), branch.begin(), branch.end());
+        outside.insert(outside.end(), loop.begin(), loop.end());
+        CHECK(arm64::verifyExclusivePairs(outside).has_value());
+    }
+}
+
+TEST_CASE("Arm64Atomics.compareExchangeSuccessRunsNoClrex")
+{
+    // The LL/SC compare-exchange clears the monitor only where a mismatch leaves it open: the match branches
+    // over the clrex and its b to the stlxr, and a success falls out of the cbnz past both, so that it runs
+    // ldaxr, subs, b.eq, stlxr and cbnz alone.
+    auto const loop = loopOf(Pseudo::ExclusiveCompareExchange,
+                             { general(GeneralRegister::X3),
+                               general(GeneralRegister::X0),
+                               general(GeneralRegister::X1),
+                               general(GeneralRegister::X2),
+                               immediate(4),
+                               addressIn(GeneralRegister::X0) });
+    auto words = std::vector<uint32_t> {};
+    for (auto const at: std::views::iota(std::size_t { 0 }, loop.size() / 4)
+                            | std::views::transform([](auto i) { return i * 4; }))
+        words.push_back(uint32_t { loop[at] } | (uint32_t { loop[at + 1] } << 8U)
+                        | (uint32_t { loop[at + 2] } << 16U) | (uint32_t { loop[at + 3] } << 24U));
+    auto names = std::vector<Mnemonic> {};
+    for (auto const word: words)
+    {
+        auto const mnemonic = arm64::mnemonicOfWord(word);
+        REQUIRE(mnemonic.has_value());
+        names.push_back(*mnemonic);
+    }
+    CHECK(names
+          == std::vector { Mnemonic::LdaxrW,
+                           Mnemonic::SubsW,
+                           Mnemonic::BCond,
+                           Mnemonic::Clrex,
+                           Mnemonic::B,
+                           Mnemonic::StlxrW,
+                           Mnemonic::CbnzW });
+    REQUIRE(words.size() == 7);
+    // Each branch's target, in words from the loop's start: imm19 at bit 5 (b.cond, cbnz), imm26 (b).
+    auto const targetOf = [&](std::size_t index, unsigned bits, unsigned shift) {
+        auto const field = (words[index] >> shift) & ((1U << bits) - 1U);
+        auto const signedField =
+            static_cast<int64_t>(field) - ((field >> (bits - 1U)) != 0 ? (int64_t { 1 } << bits) : 0);
+        return static_cast<int64_t>(index) + signedField;
+    };
+    CHECK((words[2] & 0xFU) == std::to_underlying(arm64::ConditionCode::Equal));
+    CHECK(targetOf(2, 19, 5) == 5); // b.eq to the stlxr
+    CHECK(targetOf(4, 26, 0) == 7); // the mismatch's b past the loop
+    CHECK(targetOf(6, 19, 5) == 0); // cbnz back to the ldaxr
 }

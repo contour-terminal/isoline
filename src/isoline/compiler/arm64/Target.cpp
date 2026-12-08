@@ -200,7 +200,13 @@ std::expected<void, CompileError> Arm64Target::encode(machine::MachineFunction c
         !hardened)
         return hardened;
     // Every LL/SC loop's exclusive pair holds its own instructions alone (Lowering.hpp's atomics section).
-    if (auto const paired = verifyExclusivePairs(buffer.bytes().subspan(start)); !paired)
+    // Its branches are not resolved yet: a b's target is its fixup's label.
+    auto const targetOf = [&buffer, start](std::size_t at) {
+        return buffer.fixupTarget(start + at).transform([start](uint64_t target) {
+            return static_cast<int64_t>(target) - static_cast<int64_t>(start);
+        });
+    };
+    if (auto const paired = verifyExclusivePairs(buffer.bytes().subspan(start), targetOf); !paired)
         return std::unexpected { CompileError { .code = CompileErrorCode::InternalVerificationFailed,
                                                 .pass = "exclusive-pairs",
                                                 .codeOffset = paired.error().offset } };
