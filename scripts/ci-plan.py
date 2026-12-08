@@ -48,8 +48,8 @@ MSVC_ARM64 = {"arch": "arm64", "runner": "windows-11-arm", "suffix": " ARM64", "
 
 # One entry per sharded job: its rows in each lane. Shard counts are sized from the measured tables
 # (scripts/<build>-test-times.txt): the full lane's as the jobs' comments derive them, the quick lane's so that
-# a shard's quick share takes about 10 minutes of tests (34 minutes under ASan on x86-64: four shards; 19
-# under GCC debug: two; 25 under MSVC on x64: two; 31 under Apple Clang: three).
+# a shard's quick share takes about 10 minutes of tests (46 minutes under ASan on x86-64: four shards; 23
+# under GCC debug: two; 30 under MSVC on x64: two; 32 under Apple Clang: three; the tables of 2026-12-08).
 MATRICES = {
     "asan": {
         "full": shardRows(10, lane="full", **ASAN_X64) + shardRows(17, lane="full", **ASAN_ARM64),

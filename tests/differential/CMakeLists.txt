@@ -58,7 +58,7 @@ isoline_apply_target_policy(isoline_threads_runner_standin TEST)
 
 add_executable(isoline_differential_test
                CorpusReplay_test.cpp DifferentialRunner_test.cpp ProcessRunner_test.cpp WasmtimeOracle_test.cpp
-               WorkBudget_test.cpp)
+               ThreadsSettle_test.cpp WorkBudget_test.cpp)
 target_link_libraries(isoline_differential_test PRIVATE isoline_differential core::platform Catch2::Catch2WithMain)
 # The tests read their modules from the source tree: tests/spec's binaries, the edge modules, the
 # regressions, and the corpus under out/.

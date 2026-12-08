@@ -162,10 +162,43 @@ add_executable(isoline_threads_lanes_test ThreadsGenerator_test.cpp ThreadsLanes
 target_link_libraries(isoline_threads_lanes_test PRIVATE isoline_fuzz Catch2::Catch2WithMain)
 add_dependencies(isoline_threads_lanes_test isoline_threads_runner_standin)
 isoline_apply_target_policy(isoline_threads_lanes_test TEST)
-add_test(NAME isoline_threads_lanes_test COMMAND isoline_threads_lanes_test)
+# The cases that take minutes under a sanitizer once the compiled participants joined (one per CPU feature set,
+# two on arm64), run apart as isoline_fuzz_test's are (one row each: the case, the entry's name, and how many
+# entries <name>.<part> its inputs are split into, which requireLaneAgrees() reads as ISOLINE_FUZZ_SEED_PART of
+# ISOLINE_FUZZ_SEED_PARTS); isoline_threads_lanes_test runs the rest. T1's 1'000 inputs took 253 s whole under
+# x86-64 ASan (2026-12-08), so four parts; raceFreeModeIsScheduleIndependent 86 s.
+set(isolineThreadsLanesApartCases
+    "Differential.threadsT1EveryEngineMatchesReference|t1|4"
+    "ModuleGenerator.raceFreeModeIsScheduleIndependent|raceFreeModeIsScheduleIndependent|1")
+set(isolineThreadsLanesEnvironment
+    "ISOLINE_THREADS_RUNNER_STANDIN=$<TARGET_FILE:isoline_threads_runner_standin>;${ISOLINE_EMULATED_CHILD_ENVIRONMENT}")
+set(isolineThreadsLanesApart)
+foreach(row IN LISTS isolineThreadsLanesApartCases)
+    string(REPLACE "|" ";" fields "${row}")
+    list(GET fields 0 case)
+    list(GET fields 1 name)
+    list(GET fields 2 parts)
+    string(APPEND isolineThreadsLanesApart " ~\"${case}\"")
+    if(parts EQUAL 1)
+        add_test(NAME isoline_threads_lanes_test.${name} COMMAND isoline_threads_lanes_test "${case}")
+        set_tests_properties(isoline_threads_lanes_test.${name} PROPERTIES
+                             LABELS "unit;threading" TIMEOUT ${isolineFuzzTestTimeout}
+                             ENVIRONMENT "${isolineThreadsLanesEnvironment}")
+    else()
+        math(EXPR lastPart "${parts} - 1")
+        foreach(part RANGE ${lastPart})
+            add_test(NAME isoline_threads_lanes_test.${name}.${part} COMMAND isoline_threads_lanes_test "${case}")
+            set_tests_properties(isoline_threads_lanes_test.${name}.${part} PROPERTIES
+                                 LABELS "unit;threading" TIMEOUT ${isolineFuzzTestTimeout}
+                                 ENVIRONMENT "${isolineThreadsLanesEnvironment};ISOLINE_FUZZ_SEED_PART=${part};ISOLINE_FUZZ_SEED_PARTS=${parts}")
+        endforeach()
+    endif()
+endforeach()
+string(STRIP "${isolineThreadsLanesApart}" isolineThreadsLanesApart)
+add_test(NAME isoline_threads_lanes_test COMMAND isoline_threads_lanes_test "${isolineThreadsLanesApart}")
 set_tests_properties(isoline_threads_lanes_test PROPERTIES
                      LABELS "unit;threading" TIMEOUT ${isolineFuzzTestTimeout}
-                     ENVIRONMENT "ISOLINE_THREADS_RUNNER_STANDIN=$<TARGET_FILE:isoline_threads_runner_standin>;${ISOLINE_EMULATED_CHILD_ENVIRONMENT}")
+                     ENVIRONMENT "${isolineThreadsLanesEnvironment}")
 # Lane T2 against Wasmtime (Differential.threadsT2RaceFreeMatchesWasmtime), where the build has the runner
 # (cmake/IsolineWasmtimeThreadsRunner.cmake); the case skips, naming why, everywhere else.
 if(TARGET wasmtime-threads-runner)
