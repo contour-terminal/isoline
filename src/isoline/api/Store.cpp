@@ -24,9 +24,13 @@
 
 #include <isoline/api/CallError.hpp>
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/EngineUse.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
+#include <isoline/binary/AtomicAccess.hpp>
+#include <isoline/binary/Module.hpp>
+#include <isoline/compiler/ObserverPolls.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/HostFunction.hpp>
@@ -169,7 +173,33 @@ namespace
     {
         return checkDefinable(std::span { &type, 1 });
     }
+
+    /// Whether a store with a poll observer must refuse @p module, loaded by an engine of @p identity
+    /// (ObserverPollsMissing, P21 D10): its code is compiled without the observer-only poll sites, and the
+    /// module has one, a threads instruction but a wait (binary::pollsAtomic()). The interpreters lower an
+    /// observed body for every function with one, so only compiled code can lack them.
+    [[nodiscard]] bool lacksObserverPolls(EngineIdentity const& identity,
+                                          binary::Module const& module) noexcept
+    {
+        if (engines::engineUseOf(identity.engine).compile != engines::CompileUse::Compiled
+            || identity.observerPolls == compiler::ObserverPolls::Emitted)
+            return false;
+        return std::ranges::any_of(module.code, [](binary::Function const& function) {
+            return std::ranges::any_of(function.body, [](binary::Instruction const& instruction) {
+                return binary::pollsAtomic(instruction.opcode);
+            });
+        });
+    }
 } // namespace
+
+std::expected<void, InstantiateError> Store::checkInstantiable(Module const& module) const noexcept
+{
+    if (module.engine() != _identity)
+        return std::unexpected { InstantiateError { EngineMismatch {} } };
+    if (_runtime.isObserved() && lacksObserverPolls(_identity, module.validated()->module()))
+        return std::unexpected { InstantiateError { ObserverPollsMissing {} } };
+    return {};
+}
 
 CallFailure CallError::failure() const noexcept
 {
@@ -299,8 +329,8 @@ std::shared_ptr<Interrupter> const& Store::interrupter() const noexcept
 std::expected<Instance, InstantiateError> Store::instantiate(Module const& module,
                                                              Imports const& imports) noexcept
 {
-    if (module.engine() != _identity)
-        return std::unexpected { InstantiateError { EngineMismatch {} } };
+    if (auto const instantiable = checkInstantiable(module); !instantiable)
+        return std::unexpected { instantiable.error() };
 
     // Everything that allocates before the store changes: the externs, the definitions' lookup, the
     // host functions' entries. Running out of memory here refuses the instantiation, and the entries
@@ -381,8 +411,8 @@ std::expected<Instance, InstantiateError> Store::instantiate(Module const& modul
 std::expected<Instance, InstantiateError> Store::instantiateByPosition(
     Module const& module, std::span<Extern const> imports) noexcept
 {
-    if (module.engine() != _identity)
-        return std::unexpected { InstantiateError { EngineMismatch {} } };
+    if (auto const instantiable = checkInstantiable(module); !instantiable)
+        return std::unexpected { instantiable.error() };
     auto const expected = module.imports().size();
     if (imports.size() != expected)
         return std::unexpected { InstantiateError {

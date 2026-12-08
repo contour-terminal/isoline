@@ -9,6 +9,7 @@
 #include <isoline/Features.hpp>
 #include <isoline/api/EngineIdentity.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/ObserverPolls.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/interpreter/DispatchKind.hpp>
@@ -32,6 +33,8 @@ struct IdentityInputs
     std::optional<runtime::MemoryLayout> guardLayout {};
     /// The interpreter's dispatch.
     interpreter::Dispatch dispatch = interpreter::Dispatch::Switch;
+    /// Whether the compiled engine emits the observer-only poll sites.
+    compiler::ObserverPolls observerPolls = compiler::ObserverPolls::Omitted;
 };
 
 /// The canonical target of the interpreted engines, whose code depends on no target: every interpreting

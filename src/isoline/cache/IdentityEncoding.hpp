@@ -12,12 +12,12 @@
 namespace isoline::cache
 {
 
-/// The bytes of @p identity, as a cache key hashes them and an object's envelope carries them: every field
-/// of the identity, one row each (the engine, the mode, the features, the Spectre guard, each compile limit,
-/// the target's architecture, ABI and CPU features, the guard-page layout, the dispatch), in the order of
-/// the encoding's row table, each a one-byte field id and its value as an unsigned LEB128. A bit set is its
-/// bits; an optional value is a presence byte (0 or 1) and, when present, its LEB128 members. One identity
-/// has one encoding, and two identities differing in any field have different ones.
+/// The bytes of @p identity, as a cache key hashes them and an object's envelope carries them: every field of the
+/// identity, one row each (the engine, the mode, the features, the Spectre guard, each compile limit, the target's
+/// architecture, ABI and CPU features, the guard-page layout, the dispatch, the observer polls), in the order of
+/// the encoding's row table, each a one-byte field id and its value as an unsigned LEB128. A bit set is its bits;
+/// an optional value is a presence byte (0 or 1) and, when present, its LEB128 members. One identity has one
+/// encoding, and two identities differing in any field have different ones.
 /// @param identity The identity, as api::identityOf() built it.
 /// @return Its bytes.
 [[nodiscard]] std::vector<std::byte> encodeIdentity(api::EngineIdentity const& identity);
@@ -35,7 +35,7 @@ namespace isoline::cache
 ///         value that is no enumerator or holds a bit no feature names, a varint that is overlong or does not
 ///         fit its field, a byte after the last field, a feature set without its prerequisites, an ill-formed
 ///         layout, or an identity api::identityOf() would not build (an interpreting engine with a target, a
-///         layout, a guard, caps or a dispatch it does not depend on).
+///         layout, a guard, caps, a dispatch or observer polls it does not depend on).
 [[nodiscard]] std::expected<api::EngineIdentity, ObjectError> decodeIdentity(
     std::span<std::byte const> bytes);
 

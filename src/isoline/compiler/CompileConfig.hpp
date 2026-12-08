@@ -8,6 +8,7 @@
 
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/ObserverPolls.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
@@ -62,19 +63,6 @@ class CompileCancellation
     /// Set by the first poll() that answers Cancelled, from a const poll: what the compile observed, not
     /// what it is configured with.
     mutable std::atomic<bool> _isStopped { false };
-};
-
-/// Whether compiled code emits the poll sites a store polls only when it has a poll observer
-/// (runtime::PollEmission::ObserverOnly: the Atomic poll before every atomic instruction but a wait, D10).
-enum class ObserverPolls : uint8_t
-{
-    /// Not emitted: production code, which pays nothing for them. A store with a poll observer must refuse a
-    /// module compiled so when the module has such a site (InstantiateError::ObserverPollsMissing, D10); one
-    /// without is the same code either way.
-    Omitted,
-    /// Emitted, for a store with a poll observer (a deterministic scheduler). Every schedule-point poll then
-    /// also reloads the shared memories' bounds, as an atomic does (D4), since another agent may run there.
-    Emitted,
 };
 
 /// How a module is compiled: for which target, in which execution mode, with which guard, bounds mode and

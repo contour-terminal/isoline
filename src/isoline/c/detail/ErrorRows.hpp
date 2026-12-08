@@ -149,6 +149,9 @@ inline constexpr auto ErrorCodeRows = std::to_array<ErrorCodeRow>({
     { .code = ISOLINE_ERROR_EMBEDDER, .name = "embedder", .family = DetailFamily::None },
     { .code = ISOLINE_ERROR_REENTRANT_CALL, .name = "reentrant_call", .family = DetailFamily::None },
     { .code = ISOLINE_ERROR_COMPILE_REFUSED, .name = "compile_refused", .family = DetailFamily::None },
+    { .code = ISOLINE_ERROR_OBSERVER_POLLS_MISSING,
+      .name = "observer_polls_missing",
+      .family = DetailFamily::None },
 });
 
 static_assert(
@@ -585,6 +588,17 @@ struct ErrorRow<api::EngineMismatch>
     {
         return { .code = ISOLINE_ERROR_ENGINE_MISMATCH,
                  .message = "the module was loaded by an engine of another identity than the store's" };
+    }
+};
+
+template <>
+struct ErrorRow<api::ObserverPollsMissing>
+{
+    static auto report(api::ObserverPollsMissing const& /*error*/) -> ErrorReport
+    {
+        return { .code = ISOLINE_ERROR_OBSERVER_POLLS_MISSING,
+                 .message = "the module's code lacks the observer-only poll sites the store's poll observer "
+                            "needs" };
     }
 };
 
