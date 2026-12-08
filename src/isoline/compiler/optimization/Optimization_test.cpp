@@ -901,6 +901,65 @@ bool hasCycle(Function const& function)
 
 } // namespace
 
+TEST_CASE("Optimization.foldsConstantAlignmentChecks")
+{
+    // A checkAlignment of a constant index knows its effective address: aligned, it goes; misaligned, it ends
+    // its block with UnalignedAtomic, before any check after it (AtomicTrapOrderTable puts alignment
+    // first). Only index + offset's low bits decide, as in the emitted test, so a memory64 sum past 2^64 - 1
+    // folds as it would run. A dynamic index keeps its check.
+    enum class Folded : uint8_t
+    {
+        Kept,    ///< The check stays: its index is no constant.
+        Removed, ///< The address is aligned.
+        Traps,   ///< The address is misaligned: the block ends with the trap.
+    };
+    struct Row
+    {
+        std::string_view name;
+        std::optional<uint64_t> index; ///< The constant index; none for a parameter.
+        Type type;
+        uint64_t offset;
+        uint64_t span;
+        Folded folded;
+    };
+    constexpr auto Max64 = std::numeric_limits<uint64_t>::max();
+    auto const rows = std::to_array<Row>({
+        { "aligned index, no offset", 0, Type::I32, 0, 4, Folded::Removed },
+        { "aligned by the offset", 6, Type::I32, 2, 8, Folded::Removed },
+        { "aligned index, misaligned offset", 8, Type::I32, 2, 4, Folded::Traps },
+        { "misaligned index", 2, Type::I32, 0, 4, Folded::Traps },
+        { "misaligned by one byte of eight", 7, Type::I32, 0, 8, Folded::Traps },
+        { "a byte is always aligned", 3, Type::I32, 0, 1, Folded::Removed },
+        { "memory64 sum wrapping 2^64", Max64 - 3, Type::I64, 4, 8, Folded::Removed },
+        { "memory64 high index, misaligned", Max64, Type::I64, 0, 2, Folded::Traps },
+        { "dynamic index", std::nullopt, Type::I32, 0, 4, Folded::Kept },
+    });
+    auto passes = Passes {};
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto fixture = Fixture {};
+        auto& builder = fixture.builder;
+        auto const parameter = builder.addParameter(fixture.entry, row.type);
+        auto const index = row.index ? fixture.constant(row.type, *row.index) : parameter;
+        std::ignore = builder.emit(Operation::CheckAlignment,
+                                   {},
+                                   std::array { index },
+                                   std::array { uint64_t { 0 }, row.offset, row.span });
+        builder.ret({});
+        passes.run(fixture.function, rowOf(Pass::FoldConstants));
+        auto const& function = fixture.function;
+        CHECK(countOf(function, Operation::CheckAlignment) == (row.folded == Folded::Kept ? 1U : 0U));
+        CHECK(countOf(function, Operation::Return) == (row.folded == Folded::Traps ? 0U : 1U));
+        REQUIRE(countOf(function, Operation::Trap) == (row.folded == Folded::Traps ? 1U : 0U));
+        if (row.folded == Folded::Traps)
+        {
+            auto const& trap = function.instruction(listed(function, Operation::Trap)[0]);
+            CHECK(function.immediates(trap.immediates)[0] == std::to_underlying(TrapCode::UnalignedAtomic));
+        }
+    }
+}
+
 TEST_CASE("Optimization.pollsSurviveEveryPass")
 {
     // Review Focus 4: an empty loop, a loop of dead pure code and a br_table loop keep one LoopBackEdge poll

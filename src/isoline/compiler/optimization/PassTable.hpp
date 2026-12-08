@@ -199,7 +199,9 @@ PassOutcome removeTrivialParameters(intermediate::Function& function, PassContex
 /// Replaces each operation of FoldingTable whose operands are all constants by the constant its kernel
 /// computes, through numerics:: as both interpreters do, and a kernel's trap by a trap terminator ending the
 /// block; removes a trapIf or trapIfSubject on zero, turns a trapIf on another constant into a trap
-/// terminator, and a branch or switch on a constant into a jump to the target it takes. Blocks that no
+/// terminator, a checkAlignment of a constant index into nothing when index + offset is aligned and into an
+/// UnalignedAtomic trap terminator when it is not, and a branch or switch on a constant into a jump to the
+/// target it takes. Blocks that no
 /// longer reach are removed. Float arithmetic runs in the host's floating-point environment, which the
 /// compile pins (runtime::FloatEnvironmentScope, P5 Task 15).
 PassOutcome foldConstants(intermediate::Function& function, PassContext& context);
