@@ -7,9 +7,9 @@
 // memory, through the threads lanes' own harness (observeThreads(), ThreadsExecution::RealThreads). It speaks
 // the protocol of wasmtime-threads-runner (tests/differential/WasmtimeThreadsRunner.hpp), so that
 // benchmark.py drives every column alike: by agent index `agent <index> ok <r0> .. <r4>` or `agent <index>
-// trap <message>`, then `memory <pages> <FNV-1a 64>` and `time <nanoseconds>`. The time is the whole run's:
-// the load, the instantiation of every agent and the agents themselves, which on the kernels' millions of
-// iterations is the agents' time to well below their noise, and errs against Isoline where it is not.
+// trap <message>`, then `memory <pages> <FNV-1a 64>` and `time <nanoseconds>`. The time is the agents' own,
+// from their release at once to the last one's end (ThreadsObservation::agentsWallClock), the span Wasmtime's
+// runner times: the load, compile and instantiation stay out of it on both sides.
 //
 // [participant] names one of threadsParticipants() ("interpreter.tailcall", "reference", ...); by default the
 // interpreter under the build's best dispatch, the one the bar measures.
@@ -123,9 +123,7 @@ int main(int argc, char** argv)
                                            .mode = runtime::ExecutionMode::Production,
                                            .seed = *seed,
                                            .deadline = std::chrono::milliseconds { *deadline } };
-    auto const start = std::chrono::steady_clock::now();
     auto const observation = observeThreads(*participant, program, config);
-    auto const wallClock = std::chrono::nanoseconds { std::chrono::steady_clock::now() - start };
 
     switch (observation.failure)
     {
@@ -150,6 +148,6 @@ int main(int argc, char** argv)
         std::println();
     }
     std::println("memory {} {}", observation.memoryPages, observation.memoryDigest);
-    std::println("time {}", wallClock.count());
+    std::println("time {}", observation.agentsWallClock.count());
     return exitWith(ThreadsRunnerExit::Answered);
 }
