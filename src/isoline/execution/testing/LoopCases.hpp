@@ -3,8 +3,9 @@
 
 // The executed loop cases every backend runs: loops whose shape the code generator changes (latch
 // rotation, a counter's branch on its own flags, constants hoisted under a register budget, a
-// read-modify-write of an unshared memory), compiled from WebAssembly with the passes, called, and their
-// result compared with what the loop computes, worked out here independently of the code. Test support.
+// read-modify-write of an unshared memory, accesses whose index's known bits drop a check), compiled from
+// WebAssembly with the passes, called, and their result compared with what the loop computes, worked out
+// here independently of the code. Test support.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -145,6 +146,21 @@ inline std::vector<LoopCase> loopCases()
           .argument = 6,
           // 3 · 6, then 0 − 6 as an i64, then 6 ^ 5 ^ 4 ^ 3 ^ 2 ^ 1 = 7.
           .expected = 18 + (uint64_t { 0 } - 6) + 7 },
+        // A window of a shared memory's words, each stored and loaded again atomically: the index's low bits
+        // are known 0, so no alignment check stays, and its bound keeps the end below 2^32, so arm64 forms
+        // it with one W add; the window's last word ends at the memory's last byte, which its bounds check
+        // admits. Returns 1 + 2 + ... + 20000.
+        { .name = "a window of atomic words",
+          .module = "(module (memory 1 1 shared) (func (param i32) (result i64) (local i64)"
+                    " (loop $next"
+                    " (i32.atomic.store (i32.and (i32.shl (local.get 0) (i32.const 2)) (i32.const 0xFFFC))"
+                    " (local.get 0))"
+                    " (local.set 1 (i64.add (local.get 1) (i64.extend_i32_u (i32.atomic.load (i32.and"
+                    " (i32.shl (local.get 0) (i32.const 2)) (i32.const 0xFFFC))))))"
+                    " (br_if $next (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))"
+                    " (local.get 1)))",
+          .argument = 20000,
+          .expected = uint64_t { 20000 } * 20001 / 2 },
         // A loop with a second exit, a br_if out of its body ahead of its latch: the rotated latch keeps the
         // early exit's branch where it was. Exits when the counter reaches 17: 84 iterations of 2 each.
         { .name = "several exits",
