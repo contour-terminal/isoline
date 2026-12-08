@@ -17,7 +17,7 @@ lowering is in [interpreter.md](interpreter.md#shared-memories-and-atomics).
 |---|---|
 | Reference interpreter | Runs them |
 | Fast interpreter, every dispatch (switch, threaded, tail call) | Runs them |
-| Compiled engine (x86-64, arm64) | Runs them: x86-64 with locked instructions, arm64 with LSE or the LL/SC fallback, in explicit and guard-page mode |
+| Compiled engine (x86-64, arm64) | Runs them: x86-64 with lock-prefixed instructions and `cmpxchg` loops, arm64 with LSE or its LL/SC fallback, in explicit and guard-page mode |
 
 An agent is a store on a thread of its own. A store is still used by one thread at a time
 ([embedding.md, Threads](embedding.md#threads)); what several threads share is the memory, never a store.
@@ -212,6 +212,41 @@ picks the body set by whether it has an observer.
 | **T1**, exact | any program, under the scheduler | everything: each agent's results or trap, wait outcomes, the final memory and the step counts |
 | **T2**, real threads | race-free programs on real threads, production code, no observer; also under ThreadSanitizer | what no schedule changes: final memory, each agent's results and traps |
 | **T2s**, one agent | any program, one agent, production code, no observer | everything, step counts included, across the engines and against Wasmtime |
+| **T3**, litmus | the litmus rows on real threads, compiled production code, native hardware only | each outcome against the set sequential consistency allows |
+
+Every lane runs on the reference, the fast interpreter under each dispatch, and the compiled engine
+(`threadsParticipants()`) under each CPU feature set the host has (`tests/threads/CompiledFeatureSets.hpp`):
+its own, and on arm64 with LSE also without it, so that the LL/SC loops run on any arm64 host. Under the
+scheduler the compiled code has the observer's poll sites (`ObserverPolls::Emitted`), so it switches agents
+before each atomic as the interpreters do; on real threads it is production code. A deterministic agent's
+thread holds its executor's whole native grant (the default limits' deepest call).
+
+**T3** (`tests/threads/LitmusHardware_test.cpp`) runs each row through an in-guest, litmus7-style harness
+(`tests/threads/LitmusHarness.wat`): every agent loops over the iterations inside the guest, each iteration on
+a slot of its own, a sense-reversing spin barrier between two of them (parking once it spun long, on a loaded
+host), and agent 0 counts each outcome into a histogram in the shared memory at the end of each batch, so no
+host call sits between two iterations. CI runs 10^6 iterations per row and feature set wherever the tests run
+natively (`isoline_threads_test.litmus-hardware`; never under qemu, whose TCG does not model weak ordering);
+a campaign sets `ISOLINE_LITMUS_ITERATIONS` to 10^8, on native arm64 through `.github/workflows/litmus-campaign.yml`.
+The budget's wall-clock deadline scales with the iterations (10 minutes per 10^7), so a loaded campaign host
+is not cut short.
+
+Not every row can fail on every target through the hardware; where it cannot, it guards against the compiler
+alone (a seq-cst access lowered as a plain one, or two accesses reordered):
+
+| Row | Can fail through the hardware on | Control |
+|---|---|---|
+| SB | x86-64 and arm64: a store buffer lets a load pass an earlier store, unless the seq-cst store drains it | `Litmus.harnessSeesRelaxedStoreBuffering` |
+| MP | arm64: plain loads, and plain stores, reorder; x86-64's TSO keeps both in order | `Litmus.harnessSeesRelaxedMessagePassing` (arm64) |
+| LB | in principle arm64, which allows a load to be satisfied after a later store; not observed on the cores CI runs | none: it guards the compiler |
+| IRIW | arm64 only if it lost multi-copy atomicity, which ARMv8 forbids; never x86-64 | none: it guards the compiler |
+| 2+2W | arm64: plain stores to two locations reorder; x86-64's TSO keeps them in order | `Litmus.harnessSeesRelaxedTwoPlusTwoW` (arm64) |
+
+Each control runs its row with plain accesses (`plainVariantOf()`), which nothing orders, and must show an
+outcome sequential consistency forbids within the budget: were the agents never running together, or the
+barrier ordering the bodies, the rows could not fail, and their passing would prove nothing. A value that does
+not fit an outcome's two bits (a wrong offset or width) is counted apart (`outOfRange`) and fails the row, never
+folded into another outcome.
 
 A **race-free** program keeps each agent's plain accesses in its own region, makes only commutative
 read-modify-writes on cells of one operation each, waits only in barriers whose timeout is infinite, and
@@ -229,10 +264,6 @@ outcomes against the set sequential consistency allows.
 
 ## What is left for P21b
 
-- **The threads spec suite on the compiled engine** (Task 20): its files registered for the compiled engine,
-  seeded runs on an engine with `ObserverPolls::Emitted`.
 - **`WaitPolicy::Suspend`**, which suspends a fiber instead of parking its thread, and the executor stores
   that default to it.
-- **Litmus on hardware** (lane T3): compiled code's outcome sets checked against the SC set on native x86-64
-  and arm64.
 - The compiled lanes' fuzz campaign and the Wasmtime bar for compiled threads code.
