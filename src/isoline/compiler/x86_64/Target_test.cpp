@@ -100,7 +100,8 @@ TEST_CASE("Target.constraintsFollowTheEncodingTable")
     REQUIRE(windows.has_value());
     CHECK(windows->constraints(opcodeOf(Pseudo::CallStub)).size() == 1 + 4 + 1 + 1);
     CHECK(target->constraints(opcodeOf(Pseudo::CallStub)).size() == 1 + 6 + 1 + 2);
-    CHECK(target->constraints(opcodeOf(Pseudo::Poll)).size() == 2 + 1);
+    // The countdown, the interrupt flag's address and the site, then the clobbers.
+    CHECK(target->constraints(opcodeOf(Pseudo::Poll)).size() == 3 + 1);
 }
 
 TEST_CASE("Target.allocatesAndEncodesEveryOpcodeOnItsRegisterFile")

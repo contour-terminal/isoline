@@ -758,6 +758,7 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/x86_64/Lowering.cpp`: `CopyMemoryTable`, keyed by Pseudo, its two memory.copy pseudo-instructions; its rows name the copy and the helper only the file's copyMemory() emits
 - `compiler/x86_64/Lowering.cpp`: `CounterFormTable`, keyed by IntegerWidth and CounterAdjustment together; its rows name the in-place forms only the file's counterStepOf() picks
 - `compiler/arm64/Lowering.hpp`: `Columns`, indexed by AccessForm; member pointers of the LoadForm or StoreForm that mnemonicOf<Form>() is instantiated for, so no namespace-scope table can hold both
+- `compiler/optimization/LoopConstants.cpp`: `LoopConstantTable`, keyed by Operation, a subset in its order: what the loop-constant pass moves and in which round; read by the file's loopConstantRoundOf() alone
 - `compiler/optimization/StoreForwarding.cpp`: `KnownBytesTable`, indexed by Effect; its rows say what an instruction does to the bytes only the file's pass knows
 - `compiler/optimization/StoreForwarding.cpp`: `KnownBytesExceptions`, keyed by Operation, a few Poll rows and a global's store; read by the file's knownBytesAfter() alone
 - `compiler/x86_64/Selector.cpp`: `LoadFormTable`, keyed by the IR Type of a load's result, with its width and extension; its rows name the instruction only the selector emits

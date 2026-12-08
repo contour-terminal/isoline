@@ -78,12 +78,14 @@ struct Fixture
     [[nodiscard]] uint32_t last() const { return function.instructionCount() - 1; }
 };
 
-/// poll(@p countdown) at a loop's back edge, in the current block.
+/// poll(@p countdown, flag) at a loop's back edge, in the current block, after the flag's address.
 ValueId poll(Fixture& fixture, ValueId countdown)
 {
+    auto const flag =
+        fixture.builder.emit(Operation::InterruptFlagAddress, std::array { Type::Pointer }, {})[0];
     return fixture.builder.emit(Operation::Poll,
                                 std::array { Type::I64 },
-                                std::array { countdown },
+                                std::array { countdown, flag },
                                 std::array { uint64_t { std::to_underlying(PollSite::LoopBackEdge) } })[0];
 }
 

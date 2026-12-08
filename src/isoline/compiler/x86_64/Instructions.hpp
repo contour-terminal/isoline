@@ -311,8 +311,9 @@ struct PseudoConstraints
     static constexpr auto StubLayout = CallLayout { .lead = 1,
                                                     .arguments = Host.integerArguments.size(),
                                                     .results = Host.integerResults.size() };
-    /// Poll's layout: its countdown and site, the host convention's clobbers.
-    static constexpr auto PollLayout = CallLayout { .lead = 2, .arguments = 0, .results = 0 };
+    /// Poll's layout: its countdown, the interrupt flag's address and its site, the host convention's
+    /// clobbers.
+    static constexpr auto PollLayout = CallLayout { .lead = 3, .arguments = 0, .results = 0 };
     /// PollStored's layout: its site, the host convention's clobbers.
     static constexpr auto PollStoredLayout = CallLayout { .lead = 1, .arguments = 0, .results = 0 };
 
@@ -362,11 +363,13 @@ struct PseudoConstraints
         std::to_array({ machine::OperandConstraint { .role = machine::OperandRole::Def,
                                                      .registerClass = machine::RegisterClass::Float },
                         detail::NotRead });
-    static constexpr auto Poll = detail::callRows<PollLayout.size()>(
-        std::array { detail::general(machine::OperandRole::UseDef), detail::NotRead },
-        Host,
-        detail::Positions::None,
-        detail::Positions::None);
+    static constexpr auto Poll =
+        detail::callRows<PollLayout.size()>(std::array { detail::general(machine::OperandRole::UseDef),
+                                                         detail::general(machine::OperandRole::Use),
+                                                         detail::NotRead },
+                                            Host,
+                                            detail::Positions::None,
+                                            detail::Positions::None);
     static constexpr auto PollStored = detail::callRows<PollStoredLayout.size()>(
         std::array { detail::NotRead }, Host, detail::Positions::None, detail::Positions::None);
     static constexpr auto CallDirect = detail::callRows<DirectLayout.size()>(std::array { detail::NotRead },
