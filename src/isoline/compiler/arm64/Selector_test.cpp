@@ -411,7 +411,8 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
     auto const alternate = encodingRow(emitter.alternate).name;
     switch (emitter.kind)
     {
-        case EmitterKind::Nothing: return {};
+        case EmitterKind::Nothing:
+        case EmitterKind::SameRegister: return {};
         case EmitterKind::Constant: return { { "MoveConstant" } };
         case EmitterKind::FloatConstant:
             return { { "FmovSImmediate", "FmovDImmediate", "FmovSW", "FmovDX" } };
@@ -536,6 +537,7 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
     switch (emitter.kind)
     {
         case EmitterKind::Nothing: return emitters::nothing();
+        case EmitterKind::SameRegister:
         case EmitterKind::Constant:
         case EmitterKind::FloatConstant:
         case EmitterKind::CopySign:
@@ -786,6 +788,9 @@ std::vector<Example> memoryExamples()
     constexpr auto AtOffsetZero = std::string_view { R"((module (memory 1)
   (func (param i32) (drop (i32.load (local.get 0))) (i64.store (local.get 0) (i64.const 1))))
 )" };
+    constexpr auto ExtendedLoad = std::string_view { R"((module (memory 1)
+  (func (param i32) (result i64) (i64.extend_i32_u (i32.load (local.get 0)))))
+)" };
     // Guard pages: a capped layout checks the index (checkMemoryIndex), and a dominated access reuses its
     // clamped index (clampAddress); a layout whose reservation holds every index checks none
     // (unguardedAddress).
@@ -813,6 +818,7 @@ std::vector<Example> memoryExamples()
                        R"((module (memory 1) (func (param i32) (i32.store (local.get 0) (i32.const 1)))))" });
     result.push_back({ "every access", {}, {}, EveryAccess });
     result.push_back({ "accesses at offset 0, unclamped", {}, unclamped, AtOffsetZero });
+    result.push_back({ "an extend of a loaded i32", {}, {}, ExtendedLoad });
     result.push_back(
         { "a memory64 access",
           {},
@@ -983,6 +989,40 @@ TEST_CASE("Arm64Selector.tableIsComplete")
         for (auto const index: std::views::iota(std::size_t { 0 }, broken.size()))
             broken[index].row = static_cast<isoline::compiler::arm64::SelectionRowId>(index);
         CHECK_FALSE(isSelectionTableComplete(broken, rowsByOperation(broken)));
+    }
+}
+
+TEST_CASE("Arm64Selector.extendOfALoadedI32ReusesItsRegister")
+{
+    // A W register's write zeroes its upper half, so i64.extend_i32_u of an I32 a load wrote is that register
+    // (I64ExtendLoadedI32U, no mov); of an argument, whose upper half AAPCS64 leaves unspecified, it is the
+    // mov.
+    struct Row
+    {
+        std::string_view wat;
+        isoline::compiler::arm64::SelectionRowId row;
+        bool isMoved;
+    };
+    for (
+        auto const& row: std::to_array<Row>({
+            { R"((module (memory 1) (func (param i32) (result i64) (i64.extend_i32_u (i32.load (local.get 0))))))",
+              isoline::compiler::arm64::SelectionRowId::I64ExtendLoadedI32U,
+              false },
+            { R"((module (memory 1) (func (param i32) (result i64) (i64.extend_i32_u (i32.load16_s (local.get 0))))))",
+              isoline::compiler::arm64::SelectionRowId::I64ExtendLoadedI32U,
+              false },
+            { R"((module (memory 1) (func (param i32) (result i64) (i64.extend_i32_u (local.get 0)))))",
+              isoline::compiler::arm64::SelectionRowId::I64ExtendI32U,
+              true },
+        }))
+    {
+        CAPTURE(row.wat);
+        auto const selected =
+            selectOf(isoline::compiler::arm64::testing::bytesOf(row.wat), SelectionOptions {});
+        auto const names = namesOf(*selected->function);
+        INFO(joined(names));
+        CHECK(selected->statistics.hitsOf(row.row) == 1);
+        CHECK(contains(names, "OrrW") == row.isMoved);
     }
 }
 
