@@ -5,22 +5,44 @@
 ; no data race in Isoline's own code. runtime/SharedCopyX86_64.S is the same kernel in GNU syntax, and its
 ; comment describes the copy's shape; this one follows it step for step.
 ;
-; void isolineSharedCopyKernel(std::byte* destination, std::byte const* source, uint64_t bytes, uint32_t tier);
-; uint32_t isolineSharedCopyHostTier();
+; One entry per tier, each void(std::byte* destination, std::byte const* source, uint64_t bytes):
+; isolineSharedCopyEvex512, isolineSharedCopyEvex256, isolineSharedCopyAvx2 and isolineSharedCopySse2
+; (runtime/SharedCopyX86_64Tiers.cpp).
 ;
-; Win64: rcx, rdx, r8, r9. rdi, rsi and rbx are callee-saved, so the prologues save them, with unwind data, and
-; the kernel moves its arguments into rep movsb's places (rdi the destination, rsi the source, rdx the bytes,
-; ecx the tier). Only xmm0 to xmm3 and ymm0 to ymm3 are used, which Win64 leaves volatile.
+; Win64: rcx, rdx, r8. rdi and rsi are callee-saved, so the SSE2 and AVX2 body's prologue saves them, with unwind
+; data, and moves its arguments into rep movsb's places (rdi the destination, rsi the source, rdx the bytes, ecx
+; the tier its entry put in r9d). It uses only xmm0 to xmm3 and ymm0 to ymm3, which Win64 leaves volatile. The
+; AVX-512 bodies are leaves that keep the arguments where they arrive (rcx, rdx, r8), use rax, r9, r10, k1, and
+; r0 to r3 and r16 to r20 of their width, all volatile, and so need no unwind data.
 
 REP_MOVSB_BYTES EQU 65536
+; Where an AVX-512 tier's forward copy hands over to rep movsb (SharedCopyX86_64.S says why).
+EVEX_REP_MOVSB_BYTES EQU 67108864
 
-.code
+; A code segment of its own, 64-byte aligned, so that ALIGN 32 and ALIGN 64 hold (.code's _TEXT is aligned to 16,
+; and ml64 refuses a larger ALIGN in it); its section is .text$mn, as .code's, so the linker merges the two.
+ISOLINE_TEXT SEGMENT ALIGN(64) EXECUTE READ ALIAS(".text$mn") 'CODE'
 
-PUBLIC isolineSharedCopyKernel
-PUBLIC isolineSharedCopyHostTier
+PUBLIC isolineSharedCopySse2
+PUBLIC isolineSharedCopyAvx2
+PUBLIC isolineSharedCopyEvex256
+PUBLIC isolineSharedCopyEvex512
+
+; The SSE2 and AVX2 tiers' entries: the tier (0 or 1) in the fourth argument's register, then the body.
+ALIGN 16
+isolineSharedCopySse2 PROC
+    xor     r9d, r9d
+    jmp     isolineSharedCopySse2Avx2
+isolineSharedCopySse2 ENDP
 
 ALIGN 16
-isolineSharedCopyKernel PROC FRAME
+isolineSharedCopyAvx2 PROC
+    mov     r9d, 1
+    jmp     isolineSharedCopySse2Avx2
+isolineSharedCopyAvx2 ENDP
+
+ALIGN 16
+isolineSharedCopySse2Avx2 PROC FRAME
     push    rdi
     .pushreg rdi
     push    rsi
@@ -178,43 +200,131 @@ done:
     pop     rsi
     pop     rdi
     ret
-isolineSharedCopyKernel ENDP
+isolineSharedCopySse2Avx2 ENDP
 
-; AVX2 needs the CPU's AVX (CPUID.1:ECX.28) and OSXSAVE (ECX.27), the OS saving XMM and YMM state (XCR0 bits 1
-; and 2), and the CPU's AVX2 (CPUID.(7,0):EBX.5). Leaf 7 exists only where leaf 0 reports a maximum of at least 7:
-; above the maximum, a CPU answers with the data of its highest basic leaf.
-ALIGN 16
-isolineSharedCopyHostTier PROC FRAME
-    push    rbx
-    .pushreg rbx
-    .endprolog
-    xor     eax, eax
-    cpuid
-    cmp     eax, 7
-    jb      baseline
-    mov     eax, 1
-    cpuid
-    mov     r8d, ecx
-    and     r8d, 18000000h
-    cmp     r8d, 18000000h
-    jne     baseline
-    xor     ecx, ecx
-    xgetbv
-    and     eax, 6
-    cmp     eax, 6
-    jne     baseline
-    mov     eax, 7
-    xor     ecx, ecx
-    cpuid
-    test    ebx, 20h
-    jz      baseline
-    mov     eax, 1
-    pop     rbx
+; An AVX-512 tier (runtime/SharedCopyX86_64.S describes its shape): entry, in vectors of vbytes bytes in the vreg
+; registers (operand size vptr), whose opmask kmovop moves from kmask (rax, or its low half). The parameters avoid
+; MASM's operators (WIDTH, MASK).
+EVEX_COPY MACRO entry, vreg, vbytes, vptr, kmovop, kmask
+    LOCAL upto4, four, longer, fwloop, fwdone, backward, bwloop, bwdone
+ALIGN 32
+entry PROC
+    cmp     r8, vbytes
+    ja      upto4
+    ; Up to one vector: an opmask of the low bits of the length (bzhi keeps all 64 where it is 64).
+    mov     rax, -1
+    bzhi    rax, rax, r8
+    kmovop  k1, kmask
+    vmovdqu8 vreg&0{k1}{z}, vptr ptr [rdx]
+    vmovdqu8 vptr ptr [rcx]{k1}, vreg&0
+    vzeroupper
     ret
-baseline:
-    xor     eax, eax
-    pop     rbx
+upto4:
+    cmp     r8, 4 * vbytes
+    ja      longer
+    cmp     r8, 2 * vbytes
+    ja      four
+    ; Up to two vectors: the first and the last, overlapping.
+    vmovdqu64 vreg&0, vptr ptr [rdx]
+    vmovdqu64 vreg&1, vptr ptr [rdx + r8 - vbytes]
+    vmovdqu64 vptr ptr [rcx], vreg&0
+    vmovdqu64 vptr ptr [rcx + r8 - vbytes], vreg&1
+    vzeroupper
     ret
-isolineSharedCopyHostTier ENDP
+four:
+    ; Up to four vectors: the first two and the last two, overlapping.
+    vmovdqu64 vreg&0, vptr ptr [rdx]
+    vmovdqu64 vreg&1, vptr ptr [rdx + vbytes]
+    vmovdqu64 vreg&2, vptr ptr [rdx + r8 - 2 * vbytes]
+    vmovdqu64 vreg&3, vptr ptr [rdx + r8 - vbytes]
+    vmovdqu64 vptr ptr [rcx], vreg&0
+    vmovdqu64 vptr ptr [rcx + vbytes], vreg&1
+    vmovdqu64 vptr ptr [rcx + r8 - 2 * vbytes], vreg&2
+    vmovdqu64 vptr ptr [rcx + r8 - vbytes], vreg&3
+    vzeroupper
+    ret
+longer:
+    ; Backward when the destination lies above the source within the bytes copied.
+    mov     rax, rcx
+    sub     rax, rdx
+    cmp     rax, r8
+    jb      backward
+    ; Forward: the first vector and the last four first, then aligned four-vector steps from r9 up.
+    cmp     r8, EVEX_REP_MOVSB_BYTES
+    jae     isolineSharedCopySse2
+    vmovdqu64 vreg&16, vptr ptr [rdx]
+    vmovdqu64 vreg&17, vptr ptr [rdx + r8 - vbytes]
+    vmovdqu64 vreg&18, vptr ptr [rdx + r8 - 2 * vbytes]
+    vmovdqu64 vreg&19, vptr ptr [rdx + r8 - 3 * vbytes]
+    vmovdqu64 vreg&20, vptr ptr [rdx + r8 - 4 * vbytes]
+    mov     r9, rcx
+    and     r9, vbytes - 1
+    neg     r9
+    add     r9, vbytes
+    lea     r10, [r8 - 4 * vbytes]
+    cmp     r9, r10
+    jae     fwdone
+    ALIGN 64
+fwloop:
+    vmovdqu64 vreg&0, vptr ptr [rdx + r9]
+    vmovdqu64 vreg&1, vptr ptr [rdx + r9 + vbytes]
+    vmovdqu64 vreg&2, vptr ptr [rdx + r9 + 2 * vbytes]
+    vmovdqu64 vreg&3, vptr ptr [rdx + r9 + 3 * vbytes]
+    vmovdqa64 vptr ptr [rcx + r9], vreg&0
+    vmovdqa64 vptr ptr [rcx + r9 + vbytes], vreg&1
+    vmovdqa64 vptr ptr [rcx + r9 + 2 * vbytes], vreg&2
+    vmovdqa64 vptr ptr [rcx + r9 + 3 * vbytes], vreg&3
+    add     r9, 4 * vbytes
+    cmp     r9, r10
+    jb      fwloop
+fwdone:
+    vmovdqu64 vptr ptr [rcx + r8 - vbytes], vreg&17
+    vmovdqu64 vptr ptr [rcx + r8 - 2 * vbytes], vreg&18
+    vmovdqu64 vptr ptr [rcx + r8 - 3 * vbytes], vreg&19
+    vmovdqu64 vptr ptr [rcx + r8 - 4 * vbytes], vreg&20
+    vmovdqu64 vptr ptr [rcx], vreg&16
+    vzeroupper
+    ret
+backward:
+    ; Backward: the last vector and the first four first, then aligned four-vector steps ending at r9, down.
+    vmovdqu64 vreg&16, vptr ptr [rdx + r8 - vbytes]
+    vmovdqu64 vreg&17, vptr ptr [rdx]
+    vmovdqu64 vreg&18, vptr ptr [rdx + vbytes]
+    vmovdqu64 vreg&19, vptr ptr [rdx + 2 * vbytes]
+    vmovdqu64 vreg&20, vptr ptr [rdx + 3 * vbytes]
+    lea     r9, [rcx + r8]
+    and     r9, vbytes - 1
+    neg     r9
+    add     r9, r8
+    cmp     r9, 4 * vbytes
+    jbe     bwdone
+    ALIGN 64
+bwloop:
+    vmovdqu64 vreg&0, vptr ptr [rdx + r9 - 4 * vbytes]
+    vmovdqu64 vreg&1, vptr ptr [rdx + r9 - 3 * vbytes]
+    vmovdqu64 vreg&2, vptr ptr [rdx + r9 - 2 * vbytes]
+    vmovdqu64 vreg&3, vptr ptr [rdx + r9 - vbytes]
+    vmovdqa64 vptr ptr [rcx + r9 - 4 * vbytes], vreg&0
+    vmovdqa64 vptr ptr [rcx + r9 - 3 * vbytes], vreg&1
+    vmovdqa64 vptr ptr [rcx + r9 - 2 * vbytes], vreg&2
+    vmovdqa64 vptr ptr [rcx + r9 - vbytes], vreg&3
+    sub     r9, 4 * vbytes
+    cmp     r9, 4 * vbytes
+    ja      bwloop
+bwdone:
+    vmovdqu64 vptr ptr [rcx], vreg&17
+    vmovdqu64 vptr ptr [rcx + vbytes], vreg&18
+    vmovdqu64 vptr ptr [rcx + 2 * vbytes], vreg&19
+    vmovdqu64 vptr ptr [rcx + 3 * vbytes], vreg&20
+    vmovdqu64 vptr ptr [rcx + r8 - vbytes], vreg&16
+    vzeroupper
+    ret
+entry ENDP
+ENDM
+
+EVEX_COPY isolineSharedCopyEvex512, zmm, 64, zmmword, kmovq, rax
+EVEX_COPY isolineSharedCopyEvex256, ymm, 32, ymmword, kmovd, eax
+
+ISOLINE_TEXT ENDS
 
 END

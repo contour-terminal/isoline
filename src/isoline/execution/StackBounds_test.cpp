@@ -254,8 +254,8 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
     {
         auto status = uint64_t { 0 };
         auto depth = std::size_t { 0 };
-        auto from = std::vector<uint8_t>(65'536, 7);
-        auto to = std::vector<uint8_t>(65'536);
+        auto from = std::vector<std::byte>(65'536, std::byte { 7 });
+        auto to = std::vector<std::byte>(65'536);
         instance.lent(
             [&](isoline::compiler::ExecutionState& state, isoline::compiler::InstanceContext const& context) {
                 state.stubOperands = { 0, 0, 100, 0, 65'536 };
@@ -272,7 +272,7 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
                             status = std::get<2>(row.entry)(&state, &context);
                             break;
                         case isoline::execution::RuntimeHelper::SharedCopyBytes:
-                            std::ignore = std::get<3>(row.entry)(to.data(), from.data(), from.size());
+                            std::get<3>(row.entry)(to.data(), from.data(), from.size());
                             break;
                     }
                 });

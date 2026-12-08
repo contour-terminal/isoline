@@ -1623,6 +1623,7 @@ src/isoline/runtime/ReservedSharedMemoryAllocator.cpp     92.59 84.00
 src/isoline/runtime/Segment.hpp                           99.01 100.00
 src/isoline/runtime/SharedBulk.cpp                        100.00 50.00
 src/isoline/runtime/SharedBulk.hpp                        100.00 100.00
+src/isoline/runtime/SharedCopyX86_64Tiers.cpp             100.00 -
 src/isoline/runtime/SharedLinearMemory.cpp                97.93 78.00
 src/isoline/runtime/SharedLinearMemory.hpp                100.00 100.00
 src/isoline/runtime/StableVector.hpp                      100.00 100.00
