@@ -1021,6 +1021,7 @@ if(ISOLINE_TESTING)
         "StableVector"
         "StackBounds"
         "StackMaps"
+        "StagedFeatures"
         "Store"
         "StoreForwarding"
         "Structure"
