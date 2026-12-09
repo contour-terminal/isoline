@@ -1056,14 +1056,20 @@ if(ISOLINE_TESTING)
     # under two ABIs and two modes, sum to some 900 s under ASan, almost all of it the twelve of the three 1 MiB
     # JavaScript engines: in six parts, two of those twelve each, every part took about 150 s beside the others.
     # arm64's own sweeps took 80 s (encoding's) and 26 s (selection's) under ASan beside the asan suite, and
-    # twice that on an arm64 runner, which left their area at its 300 s bound. A row whose case is tagged
-    # [threading] or [atomics] ends in `threading`: its entry carries the threading label too, which the TSan gate
-    # selects (ctest -L threading), and isoline_test.threading leaves the case to it, so that it runs once per
-    # lane. Hostile.cancelsFromAnotherThread, four compiles of a 200'000-instruction function, took about
-    # 70 % of isoline_test.threading (29 of 42 s under ASan, 35 of 50 s under TSan, locally), which put that
-    # entry at 61-98 % of its 120 s on green CI runs and past it on a slow runner. Alone it takes 30-33 s locally
-    # under ASan and TSan and an estimated 83 s on arm64 ASan, the slowest, which a runner 1.45-1.7 times slower
-    # puts past 120 s; 300 s, as its sibling sweeps have, is tighter than the Hostile area's 600 s it ran under.
+    # twice that on an arm64 runner, which left their area at its 300 s bound. A row ends in the labels its entry
+    # carries besides unit: `interpreter` for a case of the interpreter's own areas, which `ctest -L interpreter`
+    # selects as it does their area, and `threading` for a case tagged [threading] or [atomics], which the TSan
+    # gate selects (ctest -L threading); isoline_test.threading leaves such a case to its entry, so that it runs
+    # once per lane. Hostile.cancelsFromAnotherThread, four compiles of a 200'000-instruction function, took
+    # about 70 % of isoline_test.threading (29 of 42 s under ASan, 35 of 50 s under TSan, locally), which put
+    # that entry at 61-98 % of its 120 s on green CI runs and past it on a slow runner. Alone it takes 30-33 s
+    # locally under ASan and TSan and an estimated 83 s on arm64 ASan, the slowest, which a runner 1.45-1.7 times
+    # slower puts past 120 s; 300 s, as its sibling sweeps have, is tighter than the Hostile area's 600 s it ran
+    # under. InterpreterThreads.everyRowMatchesReference, every atomic access row through each of the
+    # interpreter's three dispatches, is CPU-bound and took 38 % of isoline_test.threading (6.6 of 17.4 s under
+    # ASan, locally). At nice 19 beside a loaded host's compiles it starved, 17-32 s a dispatch (71 s wall for
+    # 18 s of CPU, alone), which put that entry at 73-98 % of its 120 s. Its own entry keeps the 120 s both
+    # entries it ran in have.
     set(isolineTestAreaCases
         "Arm64Target|compilesEveryGuestUnderEveryAbiAndMode|600|6"
         "Arm64Target|stopsEncodingAtEveryQuestion|300"
@@ -1073,18 +1079,20 @@ if(ISOLINE_TESTING)
         "CompileCancellation|stopsSelectionAtEveryQuestion|300"
         "CompileCancellation|stopsAllocationAtEveryQuestion|300"
         "CompileCancellation|stopsEncodingAtEveryQuestion|600"
-        "Hostile|cancelsFromAnotherThread|300|threading")
+        "Hostile|cancelsFromAnotherThread|300|threading"
+        "InterpreterThreads|everyRowMatchesReference|120|interpreter|threading")
     set(isolineThreadingApart "")
     foreach(row IN LISTS isolineTestAreaCases)
-        if(row MATCHES "^([A-Za-z0-9]+)\\|([A-Za-z0-9]+)\\|([0-9]+)(\\|([1-9][0-9]*))?(\\|(threading))?$")
+        if(row MATCHES "^([A-Za-z0-9]+)\\|([A-Za-z0-9]+)\\|([0-9]+)(\\|([1-9][0-9]*))?((\\|(interpreter|threading))*)$")
             set(area "${CMAKE_MATCH_1}")
             set(case "${CMAKE_MATCH_2}")
             math(EXPR timeout "${CMAKE_MATCH_3} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
             set(parts "${CMAKE_MATCH_5}")
-            set(labels unit ${CMAKE_MATCH_7})
+            string(REGEX MATCHALL "[a-z]+" rowLabels "${CMAKE_MATCH_6}")
+            set(labels unit ${rowLabels})
         else()
-            message(FATAL_ERROR
-                    "isolineTestAreaCases: expected '<area>|<case>|<seconds>[|<parts>][|threading]', got '${row}'")
+            message(FATAL_ERROR "isolineTestAreaCases: expected "
+                                "'<area>|<case>|<seconds>[|<parts>][|interpreter][|threading]', got '${row}'")
         endif()
         string(APPEND isolineTestAreaApart_${area} " ~\"${area}.${case}\"")
         if("threading" IN_LIST labels)
