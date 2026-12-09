@@ -834,13 +834,14 @@ if(ISOLINE_TESTING)
     target_compile_definitions(isoline_test
                                PRIVATE ISOLINE_TEST_COMPILED_ARCHITECTURES="${isolineCompiledArchitectureList}")
     isoline_apply_target_policy(isoline_test TEST)
-    # The unit run, one test per area: an area is the part of a case's name before its first dot, and
-    # isoline_test.<area> runs every case of it ("<area>.*"), so that the areas run in parallel and each has a
-    # bound of its own. A row is the area, then its TIMEOUT in seconds when it is not the default, a bound
-    # that turns a hang (an interrupt test whose poll went missing) into a failure; ISOLINE_TEST_TIMEOUT_FACTOR
-    # multiplies each under an emulator. Then a label besides unit, when it has one: interpreter for the
-    # interpreter's own areas (src/isoline/interpreter), which `ctest -L interpreter` selects with the spec
-    # suite on that engine. isoline_test.areas checks that every case belongs to a row's area.
+    # The unit run, one test per area: an area is the part of a case's name before its first dot (letters,
+    # digits and underscores: X86_64Encoder), and isoline_test.<area> runs every case of it ("<area>.*"), so
+    # that the areas run in parallel and each has a bound of its own. A row is the area, then its TIMEOUT in
+    # seconds when it is not the default, a bound that turns a hang (an interrupt test whose poll went
+    # missing) into a failure; ISOLINE_TEST_TIMEOUT_FACTOR multiplies each under an emulator. Then a label
+    # besides unit, when it has one: interpreter for the interpreter's own areas (src/isoline/interpreter),
+    # which `ctest -L interpreter` selects with the spec suite on that engine. isoline_test.areas checks that
+    # every case belongs to a row's area.
     # The hidden cases run apart: the [.contract] ones in tests/CMakeLists.txt, the [perf] ones below. So do
     # the [memory] cases (growth past a store's budgets, hostile deltas), under a hard memory cap, so that a
     # broken bound fails small instead of starving a shared machine.
@@ -1008,6 +1009,7 @@ if(ISOLINE_TESTING)
         "SharedMemoryLimitTable"
         "Simd|300|interpreter"
         "SimdKernels"
+        "SimdTierTable"
         "SlotCodec|interpreter"
         "SlotCopies"
         "SmallStackThread"
@@ -1049,7 +1051,8 @@ if(ISOLINE_TESTING)
         "Wait"
         "WaiterTable"
         "WindowsUnwind"
-        "X86Atomics")
+        "X86Atomics"
+        "X86_64Selector")
     # The cases of an area that run an entry each, side by side, as the compiler's hostile cases do: a row is
     # the area, the case's name past the area's dot, the entry's TIMEOUT in seconds, and, for a case that
     # splits its own work, how many parts it runs in. Each runs as isoline_test.<area>.<case>, a split one as
@@ -1086,9 +1089,11 @@ if(ISOLINE_TESTING)
         "CompileCancellation|stopsEncodingAtEveryQuestion|600"
         "Hostile|cancelsFromAnotherThread|300|threading"
         "InterpreterThreads|everyRowMatchesReference|120|interpreter|threading")
+    # An area's name, and a case's past its area's dot: letters, digits and underscores.
+    set(isolineTestName "[A-Za-z][A-Za-z0-9_]*")
     set(isolineThreadingApart "")
     foreach(row IN LISTS isolineTestAreaCases)
-        if(row MATCHES "^([A-Za-z0-9]+)\\|([A-Za-z0-9]+)\\|([0-9]+)(\\|([1-9][0-9]*))?((\\|(interpreter|threading))*)$")
+        if(row MATCHES "^(${isolineTestName})\\|(${isolineTestName})\\|([0-9]+)(\\|([1-9][0-9]*))?((\\|(interpreter|threading))*)$")
             set(area "${CMAKE_MATCH_1}")
             set(case "${CMAKE_MATCH_2}")
             math(EXPR timeout "${CMAKE_MATCH_3} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
@@ -1119,7 +1124,7 @@ if(ISOLINE_TESTING)
     endforeach()
     set(isolineTestAreaNames)
     foreach(row IN LISTS isolineTestAreas)
-        if(row MATCHES "^([A-Za-z][A-Za-z0-9]*)(\\|([0-9]+))?(\\|(interpreter))?$")
+        if(row MATCHES "^(${isolineTestName})(\\|([0-9]+))?(\\|(interpreter))?$")
             set(area "${CMAKE_MATCH_1}")
             set(timeout "${CMAKE_MATCH_3}")
             set(labels unit ${CMAKE_MATCH_5})

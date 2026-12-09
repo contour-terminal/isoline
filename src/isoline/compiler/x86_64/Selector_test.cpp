@@ -539,10 +539,11 @@ TEST_CASE("Selector.standsInATableOfTheSameShape")
     rerooted.front().root = rerooted.back().root;
     CHECK_FALSE(isSelectionTableShaped(rerooted));
     auto ungated = std::vector<SelectionRow>(SelectionTable.begin(), SelectionTable.end());
-    auto const gated =
-        std::ranges::find_if(ungated, [](SelectionRow const& row) { return row.requirement.has_value(); });
+    auto const gated = std::ranges::find_if(ungated, [](SelectionRow const& row) {
+        return row.requirement != isoline::compiler::machine::CpuFeatures {};
+    });
     REQUIRE(gated != ungated.end());
-    gated->requirement.reset();
+    gated->requirement = isoline::compiler::machine::CpuFeatures {};
     CHECK_FALSE(isSelectionTableShaped(ungated));
     auto recosted = std::vector<SelectionRow>(SelectionTable.begin(), SelectionTable.end());
     ++recosted.back().cost;
@@ -581,7 +582,8 @@ TEST_CASE("Selector.tableIsComplete")
     emptied[0].end = emptied[0].begin;
     CHECK_FALSE(isSelectionTableComplete(SelectionTable, emptied));
     auto gated = std::vector<SelectionRow>(SelectionTable.begin(), SelectionTable.end());
-    gated[ranges[0].end - 1U].requirement = isoline::compiler::machine::CpuFeature::Sse41;
+    gated[ranges[0].end - 1U].requirement =
+        isoline::compiler::machine::CpuFeatures {}.with(isoline::compiler::machine::CpuFeature::Sse41);
     CHECK_FALSE(isSelectionTableComplete(gated, ranges));
     auto names = std::set<std::string_view> {};
     for (auto const& row: SelectionTable)
@@ -597,7 +599,7 @@ TEST_CASE("Selector.tableIsComplete")
         INFO(isoline::compiler::intermediate::nameOf(static_cast<Operation>(operation)));
         REQUIRE(range.begin < range.end);
         auto const& baseline = SelectionTable[range.end - 1];
-        CHECK_FALSE(baseline.requirement.has_value());
+        CHECK(baseline.requirement == isoline::compiler::machine::CpuFeatures {});
         CHECK(baseline.pattern == Pattern::Any);
         for (auto const index: std::views::iota(range.begin, range.end))
             CHECK(SelectionTable[index].root == static_cast<Operation>(operation));
@@ -1450,6 +1452,41 @@ TEST_CASE("Selector.featureGatedRowsFallBack")
     // Without SSE4.1, a rounding calls the FloatRound stub.
     auto const baseline = selectOf(moduleOf(f32, f32, code({ localGet(0), { 0x8D, 0x1A } })));
     CHECK(std::ranges::contains(namesOf(*baseline->function), std::string_view { "call-stub" }));
+}
+
+TEST_CASE("X86_64Selector.requiresIsASubsetTest")
+{
+    // D25: a row applies when every feature of its Requires set is the target's, not one of them.
+    // f32.nearest's SSE4.1 row, made to require {AVX, FMA} in a table of the test's own, is skipped under
+    // {AVX} alone and under {FMA} alone, and taken under both: a subset test, not an overlap.
+    using isoline::compiler::machine::CpuFeature;
+    using isoline::compiler::machine::CpuFeatures;
+    auto table = std::vector<SelectionRow>(SelectionTable.begin(), SelectionTable.end());
+    auto& gated = table[static_cast<std::size_t>(SelectionRowId::F32NearestSse41)];
+    gated.requirement = CpuFeatures {}.with(CpuFeature::Avx).with(CpuFeature::Fma);
+    auto const f32 = isoline::binary::F32;
+    auto const module = moduleOf(f32, f32, code({ localGet(0), { 0x90, 0x1A } }));
+    struct Case
+    {
+        CpuFeatures features {};
+        SelectionRowId selected = SelectionRowId::F32Nearest;
+    };
+    auto const avx = CpuFeatures {}.with(CpuFeature::Avx);
+    auto const fma = CpuFeatures {}.with(CpuFeature::Fma);
+    for (auto const& entry: { Case { avx, SelectionRowId::F32Nearest },
+                              Case { fma, SelectionRowId::F32Nearest },
+                              Case { AllFeatures.with(CpuFeature::Avx), SelectionRowId::F32Nearest },
+                              Case { avx.with(CpuFeature::Fma), SelectionRowId::F32NearestSse41 },
+                              Case { AllFeatures.with(CpuFeature::Avx).with(CpuFeature::Fma),
+                                     SelectionRowId::F32NearestSse41 } })
+    {
+        auto const selected =
+            selectOf(module, SelectionOptions { .features = entry.features, .table = table });
+        CHECK(selected->statistics.hitsOf(entry.selected) == 1);
+        CHECK(selected->statistics.hitsOf(SelectionRowId::F32Nearest)
+                  + selected->statistics.hitsOf(SelectionRowId::F32NearestSse41)
+              == 1);
+    }
 }
 
 TEST_CASE("Selector.spectreGuardFollowsConfig")

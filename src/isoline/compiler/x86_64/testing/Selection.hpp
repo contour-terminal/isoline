@@ -81,10 +81,12 @@ enum class MemoryMinimums : uint8_t
 /// How a test selects.
 struct SelectionOptions
 {
-    Removal removal = Removal::None;                    ///< Whether unused instructions are removed first.
-    Optimization optimization = Optimization::None;     ///< Whether the passes run first.
-    machine::CpuFeatures features {};                   ///< The target's features.
-    SpectreGuard spectre = SpectreGuard::Enabled;       ///< The guard.
+    Removal removal = Removal::None;                ///< Whether unused instructions are removed first.
+    Optimization optimization = Optimization::None; ///< Whether the passes run first.
+    machine::CpuFeatures features {};               ///< The target's features.
+    std::span<SelectionRow const> table =
+        SelectionTable;                           ///< The rows selected by: SelectionTable, or a test's.
+    SpectreGuard spectre = SpectreGuard::Enabled; ///< The guard.
     MemoryMinimums minimums = MemoryMinimums::Declared; ///< Whether selection is told the minimums.
     machine::OperatingSystemAbi abi = machine::OperatingSystemAbi::SystemV; ///< The host ABI.
     translation::testing::Options translation {};                           ///< How the function translates.
@@ -185,7 +187,7 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
                 function.remove(index);
         }
     }
-    auto selector = Selector { options.features, selected->target->conventions(), SelectionTable };
+    auto selector = Selector { options.features, selected->target->conventions(), options.table };
     auto function = selector.select(*selected->translated->function, context);
     REQUIRE(function.has_value());
     auto const verified = machine::verifyMachineFunction(*function, *selected->target);
