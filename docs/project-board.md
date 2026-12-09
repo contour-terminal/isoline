@@ -13,7 +13,10 @@ says how the board is organized, what keeps it current, and what a maintainer se
 | A task of a phase | an issue of type **Task**, a **sub-issue** of its phase |
 | An order between tasks | the native **blocked by** link (an issue's *Relationships*) |
 | An area | the repository's labels: `engine: compiler`, `backend: arm64`, `spec: wasi`, … |
+| Triage | the labels `help wanted` and `good first issue`: on the issue only, never copied onto its pull request |
 | A release | a milestone; milestones mean nothing else |
+| A step only a maintainer can do | marked **Maintainer only** in the task's issue ([CONTRIBUTING.md](../CONTRIBUTING.md#picking-up-work-from-any-machine)) |
+| A ruling on a phase's decisions | made on the task's issue, recorded as one file per ruling (P5b: [design/rulings/p5b/](design/rulings/p5b/README.md)) |
 
 A task is one pull request into `master`. Unfinished work merges switched off: a feature lands as a deferred
 row of its support table (for the compiler, `CompilerFeatureTable` in

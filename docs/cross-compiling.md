@@ -126,6 +126,14 @@ with no more tests at once than `MemAvailable` holds such caps (fewer when `ISOL
 10.2 reports PAC, BTI and CSSC (`HWCAP2_CSSC`, bit 34), so `max` is the one place CSSC code executes:
 none of the CI hardware has it.
 
+To see what an emulated CPU reports without configuring or building anything, `--probe` prints the same
+lines (qemu version, `QEMU_CPU`, `AT_HWCAP`, `AT_HWCAP2`) and exits. It needs qemu and the sysroot, not the
+binfmt registration:
+
+```sh
+scripts/arm64-cross.sh --cpu max --probe
+```
+
 Each CPU also exports `ISOLINE_EXPECT_ARM64_HARDENING`: `pac-bti` under `max`, `none` under `cortex-a53`
 (`scripts/arm64-podman.sh` passes the same). The `Arm64Hardening` cases then require what it promises, so a
 lane whose PAC or BTI went missing fails instead of skipping. Unset, as in a native run, they adapt to what

@@ -26,12 +26,14 @@ It keeps the reference interpreter's semantics: the same results, traps, poll si
 
 **Tech stack.**
 - C++23, CMake ≥ 3.25 + Ninja, Catch2 v3, core-cpp (vendored), libFuzzer.
-- Pinned tools from `scripts/tools.lock`:
+- Pinned tools from `scripts/tools.lock`, which holds every tool's version and every pinned tool flag
+  (`wasmtime.flags.*`); where this page and the lock disagree, the lock wins. `scripts/fetch-tools.py --tool <name>`
+  downloads one and prints its path:
   - `wasm-tools`;
   - Wasmtime, as both oracle and performance reference;
   - `llvm-mc`, with `-mattr=+ssse3,+sse4.2,+avx2,+fma,+avxvnni,+avx512f,+avx512vl,+avx512bw,+avx512dq,+avx512vbmi,+avx512bitalg,+avx512vnni` for x86-64 and `+neon` for arm64;
-  - Intel SDE (D27), pinned in Task 0 Step 7;
-  - wasi-sdk, bumped in Task 0 if it cannot emit `exnref`, tail calls or wide arithmetic.
+  - Intel SDE (D27), pinned by Task 0a (`sde.*`; `scripts/fetch-tools.py --tool sde`);
+  - wasi-sdk, bumped by Task 0a if it cannot emit `exnref`, tail calls or wide arithmetic.
 
 ## Phase names used here
 
@@ -76,7 +78,8 @@ The repository's docs name work by roadmap row. The rows this note refers to, ro
   `benchmark-threads-arm64.yml` once P21b lands it). The final measurements of a gate and the ≥ 100-CPU-hour fuzz
   dispatches are maintainer steps; a contributor brings the gate PR to the point where they are the only open items.
 - **Decisions are settled.** A contributor who finds one wrong raises it on the task's issue; the owner rules
-  there, and the ruling is appended to the Rulings log below by the PR that applies it.
+  there, and the PR that applies the ruling adds it as one file in [`rulings/p5b/`](rulings/p5b/README.md)
+  (the Rulings log below is the history up to 2026-12-09).
 
 ## Decisions
 
@@ -265,13 +268,13 @@ Each PR adds its `CompiledCode` members as P8 payload rows and sets `ObjectForma
 
 - **Cells:** (guest, architecture), for each guest using a P5b feature. *Amended 2026-12-08:* SIMD guests on x86-64 have two cells, one per tier (D28).
 - **Rule (P4's):** ratio plus A/A spread ≤ 1.00 against Wasmtime at the lock's pin, with all features on, Production mode, Spectre on in both, and P5's flag-table row.
-- **Baseline.** P5b measures against the same like-for-like baseline P5 uses: Wasmtime with explicit bounds checks (`-O memory-reservation=0 -O memory-guard-size=0 -O signals-based-traps=n`). P5 itself is currently at 1.74× Wasmtime by instructions and still in tuning; P5b's cells are judged on their own, and the no-regression rule below covers P5's.
-- **Machines:** the reference machine for x86-64. For arm64, Task 0 names one machine per cell, either the owner's Apple Silicon or `ubuntu-24.04-arm` (A/A rule), and the cell is always measured there. An unmeasured cell counts as not met. *Amended 2026-12-09:* every arm64 cell is measured on Linux arm64 CI (Rulings log).
-- **Frozen kernels.** Task 0 freezes the `.wat` kernel sources and records their hashes in `benchmarks/guests.lock`. Tuning never edits a kernel.
+- **Baseline.** P5b measures against the same like-for-like baseline P5 uses: the `wasmtime` runner row of `scripts/benchmark.py` (explicit bounds checks, signals-based traps kept on because Wasmtime refuses heap Spectre masking without them), with `wasmtime.flags.p5b-features` of `scripts/tools.lock` added. Those two are the source of truth for the flags; this page does not repeat them. P5 itself is currently at 1.74× Wasmtime by instructions and still in tuning; P5b's cells are judged on their own, and the no-regression rule below covers P5's.
+- **Machines:** the reference machine for x86-64 (an AMD Ryzen 9 9950X3D: Zen 5, Linux). For arm64, Task 0b names one machine per cell, either the owner's Apple Silicon or `ubuntu-24.04-arm` (A/A rule), and the cell is always measured there. An unmeasured cell counts as not met. *Amended 2026-12-09:* every arm64 cell is measured on Linux arm64 CI (Rulings log).
+- **Frozen kernels.** Task 0b freezes the `.wat` kernel sources and records their hashes in `benchmarks/guests.lock`. Tuning never edits a kernel.
 - **Floor:** each feature guest runs no slower compiled than on the fast interpreter.
 - **No regression** on existing cells, judged by `baseline-instructions.json`.
 - A miss is tuned within the PR (owner rulings of 2026-11-28 and 2026-11-30). Arm64 cells blocking is stricter than P20 D13; the owner may relax it.
-- **Guests** (pinned in Task 0):
+- **Guests** (pinned in Task 0b):
   - `.wat` kernels in `benchmarks/sources/{simd,exceptions,tailcall,references,wide}/`:
     - SIMD: `simd-matmul-f32`, `simd-mandelbrot`, `simd-memchr`, `simd-fir`, `simd-transpose-shuffle`, `simd-relaxed-madd`, `simd-relaxed-dot`;
     - exceptions: `eh-deep-throw`, `eh-no-throw`;
@@ -356,7 +359,7 @@ Each PR adds its `CompiledCode` members as P8 payload rows and sets `ObjectForma
   - `f32x4`/`f64x2` `abs`/`neg`: 1 with a pool constant; a broadcast would only shrink the pool.
   - Deterministic NaN canonicalization: 2 under AVX (`vcmpunordps`, `vblendvps`), 2 with a k-mask.
   - `i8x16` shifts: AVX-512 has no byte shifts (GFNI would; open question for the owner, not planned).
-- Every "pays" row is kept only if its executed corner tests pass (Review Focus 6 and 11). A row whose instruction's corner semantics turn out not to match (`vrangeps` is the riskiest) is dropped and its operation keeps the AVX2 sequence; the PR description records it.
+- Every "pays" row is kept only if its executed corner tests pass (the phase issue's *Review focus* 6 and 11: vector float corners, the AVX-512 tier). A row whose instruction's corner semantics turn out not to match (`vrangeps` is the riskiest) is dropped and its operation keeps the AVX2 sequence; the PR description records it.
 - *Rejected:* 256/512-bit lowering of 128-bit operations (no gain, licence-1 risk on Intel); masking every comparison into k-registers (Wasm masks are v128 values, so a k-mask costs a `vpmovm2*` back).
 
 ### D24: An EVEX encoder in the existing data-driven style
@@ -395,16 +398,16 @@ Each PR adds its `CompiledCode` members as P8 payload rows and sets `ObjectForma
 - **Executed tests** iterate `SimdTierTable`. Each row runs every operation's kernel test with the probe masked to that tier; a tier the host lacks is `SKIP`ped with the missing features named, and the skip count is printed. The reference host (Zen 5: F, VL, BW, DQ, VBMI, BITALG, VNNI, AVX-VNNI, GFNI) executes every tier, so no row is ever skipped locally.
 - **Scan tests** on the generated code of each masked tier: no EVEX (`62` prefix) below the AVX-512 tier, no EVEX with `L'L ≠ 00` anywhere, no xmm16–31 or k-register in code for a tier without `Avx512F`.
 - **Differential fuzzing under a forced tier.** Lane 1 runs at each of SSE2, SSE4.1, AVX2 and AVX-512 full; lane 2 at AVX2 and AVX-512 full, with the reference fixed at the choice index each tier's production row records (D14). Hours per D21.
-- **Intel SDE: yes.** On the Zen 5 host a leaked EVEX instruction in AVX2-tier code still runs, so only SDE's chip check (`sde64 -hsw`) can prove that tier clean by execution; `sde64 -icx` executes the AVX-512 tier on CI runners without AVX-512 (GitHub's x64 runners vary between EPYC without AVX-512 and parts with it). One CI job, `x86-simd-tiers-sde`, runs the `[simd]`-tagged executed tests and `spec simd/* relaxed-simd/*` under both, Release build only. SDE is pinned in `scripts/tools.lock` (Task 0 Step 7) and downloaded, cached, never vendored. If Task 0 finds its licence forbids CI download, the job is dropped and the scan tests carry the AVX2-tier proof alone; the owner is told.
+- **Intel SDE: yes.** On the Zen 5 host a leaked EVEX instruction in AVX2-tier code still runs, so only SDE's chip check (`sde64 -hsw`) can prove that tier clean by execution; `sde64 -icx` executes the AVX-512 tier on CI runners without AVX-512 (GitHub's x64 runners vary between EPYC without AVX-512 and parts with it). One CI job, `x86-simd-tiers-sde`, runs the `[simd]`-tagged executed tests and `spec simd/* relaxed-simd/*` under both, Release build only. SDE is pinned in `scripts/tools.lock` (`sde.*`, by Task 0a; `scripts/fetch-tools.py --tool sde` fetches it) and downloaded, cached, never vendored. If Task 0a finds its licence forbids CI download, the job is dropped and the scan tests carry the AVX2-tier proof alone; the owner is told.
 
 ### D28: AVX-512 performance cells
 
 (added 2026-12-08).
 - Each SIMD guest gets two x86-64 cells on the reference machine (Zen 5), both blocking under D20's rule:
   - **AVX-512 tier:** Isoline at full features against Wasmtime at its host defaults. Wasmtime's `cranelift-native` already enables `has_avx512{f,vl,dq,bitalg,vbmi,vnni}` on this host, so this is Cranelift's AVX-512 lowering.
-  - **AVX2 tier:** Isoline with the probe masked to the AVX2 tier against Wasmtime with its `has_avx512*` and `has_avxvnni` Cranelift flags off (spelling pinned in Task 0 Step 7). This keeps the bar for the many x86 machines without AVX-512.
+  - **AVX2 tier:** Isoline with the probe masked to the AVX2 tier against Wasmtime with its `has_avx512*` and `has_avx_vnni` Cranelift flags off: the row `wasmtime.flags.avx2-tier` of `scripts/tools.lock`, which is the source of truth (Cranelift has no `has_avx512bw`). This keeps the bar for the many x86 machines without AVX-512.
 - **What Cranelift does** (wasmtime `9b997f9b8f`, `cranelift/codegen/src/isa/x64/lower.isle`): AVX-512 in seven lowerings only — `vpsraq` (`i64x2.shr_s`), `vpmullq` (`i64x2.mul`), `vpabsq` (`i64x2.abs`), `vpopcntb` (`i8x16.popcnt`), `vcvtudq2ps` (`f32x4.convert_i32x4_u`), `vpermi2b` (two-source shuffles), and EVEX `vpdpbusd` for the widening i8 dot tree when the VEX AVX-VNNI form is absent. It allocates xmm0–15 only, uses no k-registers, no `vpternlog`, no `vrange`/`vfixupimm`, no `vcvttp*2udq`, no EVEX splats and no rotates. The bar is therefore Cranelift's set; D23's other rows and D26's registers are where Isoline may exceed it.
-- **Kernels.** Three `.wat` kernels join D20's SIMD set, frozen with hashes in Task 0 Step 7 before Task 23a: `simd-i64-arith` (`i64x2.mul`/`abs`/`shr_s`), `simd-popcount` (`i8x16.popcnt` + `bitmask`), `simd-convert-unsigned` (`convert_i32x4_u`, `trunc_sat_*_u`). Sightglass `blake3-simd` and `intgemm-simd` measure D23's fusion rows and D26's registers.
+- **Kernels.** Three `.wat` kernels join D20's SIMD set, frozen with hashes in Task 0b before Task 23a: `simd-i64-arith` (`i64x2.mul`/`abs`/`shr_s`), `simd-popcount` (`i8x16.popcnt` + `bitmask`), `simd-convert-unsigned` (`convert_i32x4_u`, `trunc_sat_*_u`). Sightglass `blake3-simd` and `intgemm-simd` measure D23's fusion rows and D26's registers.
 
 
 ### D29: Owner rulings on the AVX-512 open questions
@@ -466,8 +469,9 @@ src/isoline/cache/* (P8 rows)     docs/compiler.md, conformance.md, embedding.md
 | P5b-b: exceptions and stack maps | 10–16 | 17 | `ExceptionHandling` |
 | P5b-c: SIMD and relaxed SIMD | 18–27, 23a–23d | 28 | `Simd`, `RelaxedSimd` |
 
-The plan's Task 0 is split: its Steps 1, 2 and 5 and Step 7's pins (Intel SDE, Wasmtime's AVX-512 flags, the D24 `-mattr` set) are
-Task 0a; Step 3 and Step 7's kernels are Task 0b; Step 4 is Task 0c; Step 6 and Step 7's relaxed-result checks are part of Task 19.
+The preparation is split by subject: Task 0a pins the toolchain (wasi-sdk, Wasmtime and its flags, `llvm-mc` and the
+D10/D24 `-mattr` sets, Intel SDE); Task 0b builds and freezes the guests, D28's AVX-512 kernels included; Task 0c checks
+the hardware (CPUID, CET, GCS, BTI). The transcription of the relaxed-SIMD results and their checks are part of Task 19.
 Two prerequisites come with the move to trunk: landing Tasks 2–5 on `master` in one PR (Task 5 is in progress on the same
 branch), and staging a feature row per target.
 
@@ -508,7 +512,9 @@ branch), and staging a feature row per target.
 
 ## Rulings log
 
-Rulings made while executing the plan, oldest first. New rulings are appended here by the PR that applies them.
+Rulings made up to 2026-12-09, oldest first, kept here as history. **New rulings no longer go here:** each is a file
+of its own, `YYYY-MM-DD-<slug>.md` in [`rulings/p5b/`](rulings/p5b/README.md), added by the PR that applies it, so
+that tasks running in parallel never edit the same list. The README there gives the entry format.
 
 - **2026-11-30, Task 1 on master first.** Null normalization touches only the runtime and the interpreters, and
   P20 depends on the same rule, so it merged ahead of the rest (PR #28).
