@@ -4,20 +4,29 @@
 # compared exactly (DifferentialRunner.hpp), and Wasmtime is the oracle of results and traps
 # (WasmtimeOracle.hpp). Runtime level: it links the engines, not the api.
 
-# The platform's half of ProcessRunner, of ThreadsCpuClock, and of the child that ends abnormally for its
-# test: one row per platform.
+# The platform's half of ProcessRunner, and of the child that ends abnormally for its test: one row per
+# platform.
 # The platform's half of runtime/testing/SmallStackThread.hpp too, which runs the compiled participant on the
 # stack its grant needs.
 if(WIN32)
     set(isolineProcessRunnerSource ProcessRunnerWindows.cpp)
-    set(isolineThreadsCpuClockSource ThreadsCpuClockWindows.cpp)
     set(isolineChildAbortSource testing/ChildAbortWindows.cpp)
     set(isolineSmallStackThreadSource "${PROJECT_SOURCE_DIR}/src/isoline/runtime/testing/SmallStackThreadWindows.cpp")
 else()
     set(isolineProcessRunnerSource ProcessRunnerPosix.cpp)
-    set(isolineThreadsCpuClockSource ThreadsCpuClockPosix.cpp)
     set(isolineChildAbortSource testing/ChildAbortPosix.cpp)
     set(isolineSmallStackThreadSource "${PROJECT_SOURCE_DIR}/src/isoline/runtime/testing/SmallStackThreadPosix.cpp")
+endif()
+
+# The platform's half of ThreadsCpuClock, which reads another thread's CPU time: by a thread handle on Windows,
+# by the thread's Mach port on macOS (which has no pthread_getcpuclockid()), by its CPU-time clock id on every
+# other POSIX system. One row per platform.
+if(WIN32)
+    set(isolineThreadsCpuClockSource ThreadsCpuClockWindows.cpp)
+elseif(ISOLINE_TARGET_APPLE)
+    set(isolineThreadsCpuClockSource ThreadsCpuClockMacOS.cpp)
+else()
+    set(isolineThreadsCpuClockSource ThreadsCpuClockPosix.cpp)
 endif()
 
 add_library(isoline_differential STATIC

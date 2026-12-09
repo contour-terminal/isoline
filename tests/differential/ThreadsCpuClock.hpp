@@ -12,7 +12,7 @@
 // scheduler of a loaded machine decides; the process's CPU time also counts every other thread of the process
 // (libFuzzer's, the sanitizer's, whatever runs beside the agents). The agents' own CPU time counts only their
 // work, user and kernel mode alike. The platform's half is CMake-selected (ThreadsCpuClockPosix.cpp,
-// ThreadsCpuClockWindows.cpp).
+// ThreadsCpuClockMacOS.cpp, ThreadsCpuClockWindows.cpp).
 namespace isoline::differential
 {
 
