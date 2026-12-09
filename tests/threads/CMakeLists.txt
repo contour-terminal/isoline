@@ -27,9 +27,11 @@ add_test(NAME isoline_threads_test.litmus COMMAND isoline_threads_test "Litmus.*
 set_tests_properties(isoline_threads_test.litmus PROPERTIES LABELS "unit;threading" TIMEOUT ${isolineLitmusTimeout})
 # The T3 rows (D16): compiled code on real threads, ISOLINE_LITMUS_ITERATIONS iterations a row (10^6 unless set),
 # on native hardware only, as qemu's TCG does not model weak ordering and an emulated run would prove nothing.
-# Their spin barrier parks on a loaded host, which may take minutes for 10^6 iterations; bounded by 20.
+# Their spin barrier parks on a loaded host, which may take minutes for 10^6 iterations; bounded by 20. A host
+# that runs no compiled code (hostRunsCompiledCode(): MSVC's arm64, whose float row is portable) skips every
+# row, which Catch2 reports with exit code 4: a skip, not a failure.
 if(NOT CMAKE_CROSSCOMPILING_EMULATOR)
     add_test(NAME isoline_threads_test.litmus-hardware COMMAND isoline_threads_test "[hardware]")
     set_tests_properties(isoline_threads_test.litmus-hardware PROPERTIES LABELS "unit;threading;litmus"
-                         TIMEOUT 1200 RUN_SERIAL TRUE)
+                         TIMEOUT 1200 RUN_SERIAL TRUE SKIP_RETURN_CODE 4)
 endif()
