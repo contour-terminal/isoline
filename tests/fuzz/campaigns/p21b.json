@@ -1486,11 +1486,77 @@
             "stopped": "2026-12-09T13:40:08Z",
             "notFindings": "threads-t2-slow-unit-5e2bbebe\u2026, -6de0eb3e\u2026 and threads-t2s-slow-unit-e8efb535\u2026: libFuzzer's slow-unit reports from processes starved under SCHED_IDLE; the slot script counted the t2s one as a unit, but it is no divergence",
             "counted": "none: the local SCHED_IDLE CPU time (t1 0.476, t2 0.133, t2s 0.137 CPU-h) is dropped by the controller's ruling; the x86-64 top-up runs on CI at the head that carries the harness fix"
+        },
+        "localFinal": {
+            "runner": "reference-machine",
+            "commit": "9a9a554d6d161dee0ba12901411927c9b67ea68e",
+            "why": "controller ruling 2026-12-09 ~16:30 CET: CI again ran only ~10 jobs at a time with PR #107's full CI queued, so 8 more 4-hour runs would starve it overnight; the harness fix (9a9a554d6: a CPU-time guard, a run a guard ended is never compared) makes a starved local run valid, so the x86-64 top-up runs locally at the new p21b/final head (review fixes, Mull tests, the harness fix, rebased onto master)",
+            "worktree": "~/projects/isoline-p21b-fuzz, detached at 9a9a554d6; state in out/fuzz-local2",
+            "toolchain": "clang 22.1.8 (Fedora 22.1.8-4.fc44), CMake 4.3.0, Ninja 1.13.2; Wasmtime 50.0.3 and its C API (scripts/fetch-tools.py, as fuzz.yml pins it)",
+            "build": [
+                "taskset -c 0-5,7-21,23-31 nice -n 19 cmake --preset clang-fuzz-asan -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22 -DISOLINE_FETCH_DEPS=ON",
+                "taskset -c 0-5,7-21,23-31 nice -n 19 cmake --build out/clang-fuzz-asan -j16 --target isoline_threads_fuzzer (0 warnings; fuzz.yml builds the whole preset, the target is the same)",
+                "taskset -c 0-5,7-21,23-31 nice -n 19 cmake --preset clang-release -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22 -DISOLINE_FETCH_DEPS=ON",
+                "taskset -c 0-5,7-21,23-31 nice -n 19 cmake --build --preset clang-release -j16 --target wasmtime-threads-runner (0 warnings)",
+                "rebuilt at 9a9a554d6 by out/fuzz-local2/launch.sh: isoline_threads_fuzzer relinked (88 steps), wasmtime-threads-runner unchanged; 0 warnings"
+            ],
+            "command": "ASAN_OPTIONS=<asan> ISOLINE_FUZZ_LANE=<lane> ISOLINE_FUZZ_LAST_INPUT=out/fuzz-local2/last/<run>.<slot>.<n>-last-input [ISOLINE_WASMTIME=<wasmtime 50.0.3>] [ISOLINE_WASMTIME_THREADS_RUNNER=out/clang-release/wasmtime-threads-runner, t2 only] chrt --idle 0 taskset -c 0-5,7-21,23-31 nice -n 19 out/clang-fuzz-asan/tests/fuzz/isoline_threads_fuzzer -max_total_time=<claim, at most 14400> -rss_limit_mb=2048 -malloc_limit_mb=2048 -timeout=10 -max_len=4096 -print_final_stats=1 -reload=60 -timeout=30 -artifact_prefix=out/fuzz-local2/artifacts/<run>- out/fuzz-local2/corpus/<run> tests/fuzz/regressions/threads out/fuzz-local2/seeds/threads",
+            "rows": [
+                {
+                    "run": "threads-t1",
+                    "lane": "t1",
+                    "asan": "malloc_context_size=8",
+                    "budgetCpuHours": 100,
+                    "budgetRule": "84 once threads-t1-x64.final.01 (48308895695) ends green, else 100 (budgetcut.sh)"
+                },
+                {
+                    "run": "threads-t2",
+                    "lane": "t2",
+                    "asan": "",
+                    "budgetCpuHours": 16,
+                    "when": "22:30-08:00 CET only (#113: the Wasmtime runner's wall-clock kill)"
+                },
+                {
+                    "run": "threads-t2s",
+                    "lane": "t2s",
+                    "asan": "",
+                    "budgetCpuHours": 16,
+                    "when": "22:30-08:00 CET only"
+                }
+            ],
+            "corpora": "carried over from out/fuzz-local (t1 2543, t2 1196, t2s 1317 units), plus the committed tests/fuzz/regressions/threads at 9a9a554d6",
+            "schedule": "threads-t1 x6 from 2026-12-09T15:43:50Z; 22:30-08:00 CET 20 processes (t1 +10, t2 x2, t2s x2), the night slots ending their last session by 08:00",
+            "memory": "a guard checks MemAvailable every 5 s: below 16 GB it holds new sessions and ends the running ones with SIGINT (libFuzzer prints its final stats and exits, releasing its memory); at >= 24 GB it lifts the hold. Not SIGSTOP: a stopped process keeps its up to 2 GB, and on SIGCONT libFuzzer's wall-clock -timeout=30 alarm and t2s's Wasmtime deadline would report the pause as a finding",
+            "accounting": "per session, cpuSeconds = user+sys time of the fuzzer and its children (bash times around the session), countedSeconds = min(cpuSeconds, wall seconds, the claim); a run's cpuHours is the sum of countedSeconds / 3600. Held time is not fuzzed; under SCHED_IDLE a process gets only the CPU others leave, so wall time would overcount)",
+            "findingRule": "a session that writes a crash/timeout/oom/leak unit or exits non-zero (other than our SIGINT) stops its run; libFuzzer's slow-unit reports are logged, not findings",
+            "started": "2026-12-09T15:43:50Z",
+            "status": "running",
+            "sessionsFile": "out/fuzz-local2/sessions.tsv in the worktree",
+            "runs": [
+                {
+                    "run": "threads-t1",
+                    "cpuHours": null,
+                    "findings": null,
+                    "status": "running"
+                },
+                {
+                    "run": "threads-t2",
+                    "cpuHours": null,
+                    "findings": null,
+                    "status": "from 22:30 CET"
+                },
+                {
+                    "run": "threads-t2s",
+                    "cpuHours": null,
+                    "findings": null,
+                    "status": "from 22:30 CET"
+                }
+            ]
         }
     },
     "pending": [
         "topUp CI runs on c67f05af2 (threads-t1 arm64 x7, threads-t2s arm64 x1, threads-t1-x64.final.01): fill cpuHours, findings and status when each ends",
-        "x86-64 top-up on CI once p21b/final moves past ca851c69e (review fixes, Mull tests, the harness fix): threads-t1 x6, threads-t2 x1, threads-t2s x1 on ubuntu-24.04",
+        "topUp.localFinal at 9a9a554d6: threads-t1 84 or 100, threads-t2 16, threads-t2s 16 CPU-hours; fill from out/fuzz-local2/sessions.tsv when they end",
         "findings/p21b-threads-t1-crash-173661d2\u2026 and p21b-threads-t2-crash-0df1a63c\u2026: harness artefacts; keep as regressions of the fix if its author wants them"
     ],
     "notes": "Each fuzz run is a workflow_dispatch of fuzz.yml on p21b/t21-campaign at 001b04dfc (fuzz.yml is on master, so a dispatch may choose the runner; P21a pushed fuzz/<n>/<run> branches, which run on arm64 only). Every run is 4 processes x 14400 s on the runner's 4 cores: 16 CPU-hours, so 7 runs make a 100-CPU-hour gate (112) and 2 the TSan gate (32). The threads target compares every participant of the host (tests/differential/ThreadsRunner.cpp threadsParticipants): on arm64 the compiled engine with LSE and again without it (compiled.llsc, CompiledFeatureSets.hpp), so one arm64 run covers both rows of D16. D16 names qemu-user for the arm64 rows; native arm64 runners replace it, being real hardware rather than an emulation of it, and T1 serializes the agents either way. cpuHours and findings are filled from each run's final stats when it ends; a run counts toward its gate's budget only once it ended green. A run with an attempt above 1 was rerun (gh run rerun --failed, same run ID) after its LLVM install failed: the install action's 30-second bound on apt-get install, with 37 runners fetching at once; no fuzzing had started. Accounting (filled 2026-12-09 from each run's log, gh run view --log, last attempt): the Fuzz step prints each process's last 30 lines as it ends, and libFuzzer (-print_final_stats=1) ends a process that reached -max_total_time with 'Done N runs in S second(s)'; processSeconds is that S. A process that died has no Done line: its seconds are the time from the Fuzz step's start (every process starts with it, 4 processes on 4 cores) to the step's report of its end, to the second. cpuHours is the sum of processSeconds / 3600; executions is the sum of stat::number_of_executed_units. findings lists every unit libFuzzer wrote (Test unit written to ...), with its cause. countsTowardGate: a run counts only when it ended green, and no threads-t1 run at 001b04dfc counts at all: by the controller's ruling of 2026-12-09, the t1 budget counts only from the final head (c67f05af2), whose malloc_context_size=8 the earlier t1 runs lacked; the green ones (x64 .04/.06/.07, arm64 all but .06) peaked at 1712-1971 MB and finished under the limit only because they ran fewer inputs (x64 6-7 exec/s against 12-15 for the runs that died). Top-up on the reference machine (topUp.local), two deviations accepted by the controller on 2026-12-09: (1) low memory ends sessions instead of pausing them: below 16 GB available the guard holds new sessions and ends the running ones with SIGINT (libFuzzer prints its final stats and exits), lifting the hold at >= 24 GB; not SIGSTOP, because a stopped process keeps its up to 2 GB resident, so a pause frees nothing, and on SIGCONT libFuzzer's wall-clock -timeout=30 alarm and t2s's Wasmtime deadline would report the pause as a finding. (2) A local session counts its CPU time, user+sys of the fuzzer and its children, capped at its wall time: the processes run under SCHED_IDLE on a shared machine, where wall time would count the time others held the cores (at the start, load 45-56, each process got 6-30 % of a core). Ruling on the t1 x64 budget: if threads-t1-x64.final.01 (CI, 48308895695) ends green, the local threads-t1 budget is 84 CPU-hours (16 + 84 = 100); until then it runs toward 100. Ruling of 2026-12-09 (after the harness fix 369373df3): the CI runs at c67f05af2 count toward the final gates, because the engine code is identical and the harness change alters only starved or hung runs, which CI never hit; the local top-up's hours do not count, and its two divergences are harness artefacts.",
