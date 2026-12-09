@@ -2526,6 +2526,157 @@ void copyMemorySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
     assembler.jumpTo(path.resume);
 }
 
+namespace
+{
+    /// The registers Pseudo::FillMemory's constraints fix its value to (its destination and count are
+    /// CopyDestination's and CopyCount's).
+    constexpr auto FillValue = Gpr::R11;
+
+    /// A memory.fill pseudo-instruction's helpers: the fill its fast path calls, and the stub its out-of-line
+    /// path calls on ExecutionState::stubOperands.
+    struct FillMemoryRow
+    {
+        Pseudo pseudo;            ///< The pseudo-instruction.
+        ExecutionStateField fill; ///< The fill its fast path calls.
+        ExecutionStateField
+            stored; ///< The helper its out-of-line path calls on ExecutionState::stubOperands.
+    };
+
+    /// The memory.fill pseudo-instructions.
+    constexpr auto FillMemoryTable = std::to_array<FillMemoryRow>({
+        { .pseudo = Pseudo::FillMemory,
+          .fill = ExecutionStateField::FillBytes,
+          .stored = ExecutionStateField::FillStored },
+        { .pseudo = Pseudo::SharedFillMemory,
+          .fill = ExecutionStateField::SharedFillBytes,
+          .stored = ExecutionStateField::SharedFillStored },
+    });
+
+    /// The row of the memory.fill pseudo-instruction at @p instruction.
+    [[nodiscard]] FillMemoryRow const& fillMemoryRowOf(FunctionEmitter& emitter,
+                                                       uint32_t instruction) noexcept
+    {
+        auto const opcode = emitter.function().instruction(instruction).opcode;
+        auto const row = std::ranges::find_if(FillMemoryTable, [opcode](FillMemoryRow const& candidate) {
+            return opcodeOf(candidate.pseudo) == opcode;
+        });
+        ISOLINE_INVARIANT(row != FillMemoryTable.end()); // only a memory.fill pseudo-instruction reaches it
+        return *row;
+    }
+
+    /// Pseudo::FillMemory's range of @p operands against its memory's bytes, the view in @p view: past them
+    /// to @p slow, the count clamped under the guard.
+    void checkFillRange(FunctionEmitter& emitter,
+                        std::span<MachineOperand const> operands,
+                        Gpr view,
+                        CodeLabel slow)
+    {
+        auto& assembler = emitter.assembler();
+        auto const scratch = copyRegistersOf(emitter).scratch;
+        assembler.emit(Mnemonic::Lea64RM, { gpr(scratch), sumOf(CopyDestination, CopyCount) });
+        assembler.emit(Mnemonic::Cmp64RM, { gpr(scratch), at(view, offsetOf(MemoryViewField::Bytes)) });
+        assembler.jumpTo(slow, ConditionCode::Above);
+        clampCopyCount(assembler, operands[1]);
+    }
+} // namespace
+
+void fillMemory(FunctionEmitter& emitter, uint32_t instruction)
+{
+    // As copyMemory(): every register the host convention clobbers but the operands' is free here, and the
+    // checks use its integer argument registers, which the call then takes.
+    auto& assembler = emitter.assembler();
+    auto const operands = emitter.function().operands(instruction);
+    auto const memory = static_cast<uint64_t>(immediateOf(operands[0]));
+    auto const slow = assembler.label();
+    auto const resume = assembler.label();
+    auto const exhausted = assembler.label();
+    auto const registers = copyRegistersOf(emitter);
+    auto const scratch = registers.scratch;
+    auto const view = registers.destinationView;
+    // One granule: count - 1 below BulkPollBytes (a count of 0 wraps past it).
+    assembler.emit(Mnemonic::Lea64RM, { gpr(scratch), at(CopyCount, -1) });
+    assembler.emit(Mnemonic::Cmp64RI,
+                   { gpr(scratch), immediate(static_cast<int64_t>(runtime::BulkPollBytes - 1)) });
+    assembler.jumpTo(slow, ConditionCode::Above);
+    assembler.emit(Mnemonic::Mov64RM,
+                   { gpr(scratch), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
+    assembler.emit(Mnemonic::Cmp8MI, { at(scratch), immediate(0) });
+    assembler.jumpTo(slow, ConditionCode::NotEqual);
+    loadMemoryView(assembler, memory, view);
+    // An end below the offset span reaches no bound, as a copy's (copyMemory()): under the guard the offset
+    // and the count are then masked, which changes neither; any other fill is checked out of line.
+    auto const span = immediateOf(operands[2]);
+    auto const pastSpan =
+        span > 0 ? std::optional { std::pair { assembler.label(), assembler.label() } } : std::nullopt;
+    if (pastSpan)
+    {
+        assembler.emit(Mnemonic::Lea64RM, { gpr(scratch), sumOf(CopyDestination, CopyCount) });
+        assembler.emit(Mnemonic::Test64RI, { gpr(scratch), immediate(-span) });
+        assembler.jumpTo(pastSpan->first, ConditionCode::NotEqual);
+        if (std::holds_alternative<machine::ConstantOperand>(operands[1]))
+        {
+            assembler.emit(Mnemonic::And32RI, { gpr(CopyDestination), immediate(span - 1) });
+            assembler.emit(Mnemonic::And32RI,
+                           { gpr(CopyCount), immediate(static_cast<int64_t>(CopyCountSpan - 1)) });
+        }
+        assembler.bind(pastSpan->second);
+    }
+    else
+        checkFillRange(emitter, operands, view, slow);
+    // The granule's step, last: a countdown of 0 borrows, and the out-of-line path undoes the borrow.
+    chargeStoredCountdown(assembler, exhausted);
+    // (base + destination, the byte zero-extended, count): the fill's arguments in the host's order. The
+    // destination's register is the first argument's, which the view may not be (it is the fourth's).
+    auto const to = hostArgument(emitter, 0);
+    auto const value = hostArgument(emitter, 1);
+    auto const count = hostArgument(emitter, 2);
+    assembler.emit(Mnemonic::Mov64RM, { gpr(to), at(view, offsetOf(MemoryViewField::Base)) });
+    assembler.emit(Mnemonic::Add64RR, { gpr(to), gpr(CopyDestination) });
+    assembler.emit(Mnemonic::Movzx32R8, { gpr(value), gpr(FillValue) });
+    assembler.emit(Mnemonic::Mov64RR, { gpr(count), gpr(CopyCount) });
+    assembler.emit(Mnemonic::Call64M, { at(Gpr::R15, offsetOf(fillMemoryRowOf(emitter, instruction).fill)) });
+    assembler.bind(resume);
+    emitter.defer(OutOfLinePath { .kind = OutOfLinePath::Kind::FillMemory,
+                                  .label = slow,
+                                  .resume = resume,
+                                  .exhausted = exhausted,
+                                  .pastSpan = pastSpan,
+                                  .instruction = instruction });
+}
+
+void fillMemorySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
+{
+    auto& assembler = emitter.assembler();
+    auto const operands = emitter.function().operands(path.instruction);
+    if (path.pastSpan)
+    {
+        assembler.bind(path.pastSpan->first);
+        auto const view = copyRegistersOf(emitter).destinationView;
+        checkFillRange(emitter, operands, view, path.label);
+        assembler.jumpTo(path.pastSpan->second);
+    }
+    undoStoredCountdown(assembler, path.exhausted);
+    assembler.bind(path.label);
+    // The stub's operands, in RuntimeStub::MemoryFill's order: the memory, the destination, the value and the
+    // count, which the out-of-line call reads from the execution state.
+    auto const operand = [](std::size_t index) {
+        return at(Gpr::R15,
+                  offsetOf(ExecutionStateField::StubOperands)
+                      + static_cast<int64_t>(index * sizeof(uint64_t)));
+    };
+    assembler.emit(Mnemonic::Mov64MI32, { operand(0), operands[0] });
+    assembler.emit(Mnemonic::Mov64MR, { operand(1), gpr(CopyDestination) });
+    assembler.emit(Mnemonic::Mov64MR, { operand(2), gpr(FillValue) });
+    assembler.emit(Mnemonic::Mov64MR, { operand(3), gpr(CopyCount) });
+    assembler.emit(Mnemonic::Mov64RR, { gpr(hostArgument(emitter, 0)), gpr(Gpr::R15) });
+    assembler.emit(Mnemonic::Mov64RR, { gpr(hostArgument(emitter, 1)), gpr(Gpr::R14) });
+    assembler.emit(Mnemonic::Call64M,
+                   { at(Gpr::R15, offsetOf(fillMemoryRowOf(emitter, path.instruction).stored)) });
+    assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::Rax), gpr(Gpr::Rax) });
+    assembler.jumpTo(emitter.pendingExit(FramePhase::Body), ConditionCode::NotEqual);
+    assembler.jumpTo(path.resume);
+}
+
 void trapSite(FunctionEmitter& emitter,
               TrapCode code,
               std::optional<PhysicalRegister> subject,
@@ -2848,6 +2999,8 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
             return;
         case Pseudo::CopyMemory:
         case Pseudo::SharedCopyMemory: copyMemory(*this, instruction); return;
+        case Pseudo::FillMemory:
+        case Pseudo::SharedFillMemory: fillMemory(*this, instruction); return;
         case Pseudo::AtomicLoop: atomicLoop(*this, instruction); return;
     }
 }
@@ -2867,6 +3020,7 @@ std::expected<void, CompileError> FunctionEmitter::finish(CancellationPoll& poll
                 break;
             case OutOfLinePath::Kind::PollSlow: pollSlowPath(*this, path); break;
             case OutOfLinePath::Kind::CopyMemory: copyMemorySlowPath(*this, path); break;
+            case OutOfLinePath::Kind::FillMemory: fillMemorySlowPath(*this, path); break;
             case OutOfLinePath::Kind::EntryPoll: break; // last, a frame of its own (below)
             case OutOfLinePath::Kind::HostCall: hostCallPath(*this, path); break;
             case OutOfLinePath::Kind::JumpTable: {

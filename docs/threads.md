@@ -60,9 +60,11 @@ race in C++. So on a shared memory, and only there:
   zmm, by glibc's rule (`execution::ZmmFrequencyTable`: Intel without AVX-VNNI, that is before Sapphire
   Rapids). The choice is the runtime's, not the compiled code's: generated code calls the kernel through
   `ExecutionState`, so an artifact compiled on one host copies at the best tier of the host it runs on.
-  `memory.fill` reaches the fill kernel per granule from its stub, on a shared memory and an unshared one alike
-  (an unshared memory takes `std::memset` only where the build has no fill kernel); arm64 has none yet, so a
-  shared memory there still fills in relaxed steps.
+  `memory.fill` reaches the fill kernel on a shared memory and an unshared one alike (an unshared memory takes
+  `std::memset` only where the build has no fill kernel): compiled x86-64 code checks one granule inline and
+  calls it through `ExecutionState::sharedFillBytes` (`fillBytes`), as a copy does; anything else, and arm64's
+  code, through the stub, per granule. arm64 has no fill kernel yet, so a shared memory there still fills in
+  relaxed steps.
 
 Every access Isoline makes to shared bytes is therefore a naturally aligned, always lock-free (1, 2, 4 or 8 bytes)
 relaxed or seq_cst atomic, or a kernel. For same-size accesses that is race-free C++. A guest can also mix sizes

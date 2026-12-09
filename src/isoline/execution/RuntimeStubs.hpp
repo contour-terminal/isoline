@@ -316,6 +316,16 @@ compiler::StubResult sharedMemoryCopy(compiler::ExecutionState* state,
 uint64_t sharedMemoryCopyStored(compiler::ExecutionState* state,
                                 compiler::InstanceContext const* context) noexcept;
 
+/// ExecutionState::fillStored: memoryFill() on the four operands ExecutionState::stubOperands holds (memory,
+/// destination, value, count), which generated code stores where its inline checks send the fill out of line.
+/// @return The stub's status alone (StubResult::status): StubSucceeded, or its Abrupt left pending.
+uint64_t memoryFillStored(compiler::ExecutionState* state, compiler::InstanceContext const* context) noexcept;
+
+/// ExecutionState::sharedFillStored: sharedMemoryFill() on the stored operands, as memoryFillStored().
+/// @return The stub's status alone (StubResult::status): StubSucceeded, or its Abrupt left pending.
+uint64_t sharedMemoryFillStored(compiler::ExecutionState* state,
+                                compiler::InstanceContext const* context) noexcept;
+
 /// SharedMemoryInit: memory.init of a shared memory (runtime::copySegmentToShared()); a dropped segment is
 /// empty.
 compiler::StubResult sharedMemoryInit(compiler::ExecutionState* state,
@@ -370,7 +380,8 @@ static_assert(
 /// A helper generated code calls through a field of ExecutionState of its own, outside the stubs' shape:
 /// memory.copy's fast path calls memmove, and its slow path a stub whose operands it stored. Each runs on the
 /// stub reserve as a stub does (StackBounds.stubReserveCoversEveryStub measures them too). A shared memory's
-/// fast path calls the shared copy kernel where it copies backward.
+/// fast path calls the shared copy kernel where it copies backward. memory.fill's fast path calls the fill
+/// at the host's tier, and its slow path a stub whose operands it stored, alike.
 enum class RuntimeHelper : uint8_t
 {
     CopyBytes,        ///< ExecutionState::copyBytes: copyBytes().
@@ -378,17 +389,27 @@ enum class RuntimeHelper : uint8_t
     SharedCopyStored, ///< ExecutionState::sharedCopyStored: sharedMemoryCopyStored().
     SharedCopyBytes,  ///< ExecutionState::sharedCopyBytes: runtime::sharedCopy(), which runs the kernel entry
                       ///< the state holds (runtime::hostSharedCopyEntry()).
+    FillStored,       ///< ExecutionState::fillStored: memoryFillStored().
+    SharedFillStored, ///< ExecutionState::sharedFillStored: sharedMemoryFillStored().
+    FillBytes,        ///< ExecutionState::fillBytes: runtime::unsharedFill(), which runs the entry the state
+                      ///< holds (runtime::hostUnsharedFillEntry()).
+    SharedFillBytes,  ///< ExecutionState::sharedFillBytes: runtime::sharedFill(), likewise
+                      ///< (runtime::hostSharedFillEntry()).
 };
 
 /// The last RuntimeHelper enumerator, for checking RuntimeHelperTable's size.
-inline constexpr auto LastRuntimeHelper = RuntimeHelper::SharedCopyBytes;
+inline constexpr auto LastRuntimeHelper = RuntimeHelper::SharedFillBytes;
 
 /// A helper's entry: the type of its ExecutionState field, at the index of its RuntimeHelper (two fields of
 /// one type are two alternatives, so a row names its alternative by index).
 using HelperEntry = std::variant<decltype(compiler::ExecutionState::copyBytes),
                                  decltype(compiler::ExecutionState::copyStored),
                                  decltype(compiler::ExecutionState::sharedCopyStored),
-                                 decltype(compiler::ExecutionState::sharedCopyBytes)>;
+                                 decltype(compiler::ExecutionState::sharedCopyBytes),
+                                 decltype(compiler::ExecutionState::fillStored),
+                                 decltype(compiler::ExecutionState::sharedFillStored),
+                                 decltype(compiler::ExecutionState::fillBytes),
+                                 decltype(compiler::ExecutionState::sharedFillBytes)>;
 
 /// One runtime helper.
 struct RuntimeHelperRow
@@ -408,6 +429,14 @@ inline constexpr auto RuntimeHelperTable = std::to_array<RuntimeHelperRow>({
     { RuntimeHelper::SharedCopyBytes,
       "sharedCopyBytes",
       HelperEntry { std::in_place_index<3>, &runtime::sharedCopy } },
+    { RuntimeHelper::FillStored, "fillStored", HelperEntry { std::in_place_index<4>, &memoryFillStored } },
+    { RuntimeHelper::SharedFillStored,
+      "sharedFillStored",
+      HelperEntry { std::in_place_index<5>, &sharedMemoryFillStored } },
+    { RuntimeHelper::FillBytes, "fillBytes", HelperEntry { std::in_place_index<6>, &runtime::unsharedFill } },
+    { RuntimeHelper::SharedFillBytes,
+      "sharedFillBytes",
+      HelperEntry { std::in_place_index<7>, &runtime::sharedFill } },
 });
 
 static_assert(
@@ -431,7 +460,11 @@ template <RuntimeHelper Helper>
 static_assert(helperEntry<RuntimeHelper::CopyBytes>() == &copyBytes
                   && helperEntry<RuntimeHelper::CopyStored>() == &memoryCopyStored
                   && helperEntry<RuntimeHelper::SharedCopyStored>() == &sharedMemoryCopyStored
-                  && helperEntry<RuntimeHelper::SharedCopyBytes>() == &runtime::sharedCopy,
+                  && helperEntry<RuntimeHelper::SharedCopyBytes>() == &runtime::sharedCopy
+                  && helperEntry<RuntimeHelper::FillStored>() == &memoryFillStored
+                  && helperEntry<RuntimeHelper::SharedFillStored>() == &sharedMemoryFillStored
+                  && helperEntry<RuntimeHelper::FillBytes>() == &runtime::unsharedFill
+                  && helperEntry<RuntimeHelper::SharedFillBytes>() == &runtime::sharedFill,
               "each helper's entry is its alternative of HelperEntry, in RuntimeHelper's order");
 
 /// Every stub's entry, by RuntimeStub: what ExecutionState::stubs points at. Built once, and fixed for the

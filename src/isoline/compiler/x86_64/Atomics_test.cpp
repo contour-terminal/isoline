@@ -1073,3 +1073,70 @@ TEST_CASE("X86Atomics.sharedCopyIsRepMovsb")
     REQUIRE(trap != nullptr);
     CHECK(trap->code == TrapCode::OutOfBoundsMemoryAccess);
 }
+
+TEST_CASE("X86Atomics.fillCallsTheFillInline")
+{
+    // memory.fill of a 32-bit memory checks its one granule inline and calls the fill at the host's tier
+    // directly (ExecutionState::sharedFillBytes, the fill kernel, for a shared memory; fillBytes for an
+    // unshared one), the byte zero-extended into the second argument; anything else takes the stub out of
+    // line, on the stored operands. Never the other kind of memory's helpers.
+    auto const i32 = ValueType { isoline::binary::I32 };
+    auto const memoryFill = Bytes { 0xFC, 0x0B, 0x00 };
+    auto const body = code({ localGet(0), localGet(1), localGet(2), memoryFill });
+    auto const type = FuncType { .params = { i32, i32, i32 }, .results = {} };
+    auto const helperAt = [](isoline::compiler::ExecutionStateField field) {
+        return static_cast<int64_t>(isoline::compiler::layoutOf(field).offset);
+    };
+    using isoline::compiler::ExecutionStateField;
+    struct Row
+    {
+        std::string_view name;
+        bool shared;
+        SelectionRowId row;
+        ExecutionStateField fill;
+        ExecutionStateField stored;
+        ExecutionStateField otherFill;
+        ExecutionStateField otherStored;
+    };
+    for (auto const& row: { Row { "shared",
+                                  true,
+                                  SelectionRowId::SharedFillMemory,
+                                  ExecutionStateField::SharedFillBytes,
+                                  ExecutionStateField::SharedFillStored,
+                                  ExecutionStateField::FillBytes,
+                                  ExecutionStateField::FillStored },
+                            Row { "unshared",
+                                  false,
+                                  SelectionRowId::FillMemory,
+                                  ExecutionStateField::FillBytes,
+                                  ExecutionStateField::FillStored,
+                                  ExecutionStateField::SharedFillBytes,
+                                  ExecutionStateField::SharedFillStored } })
+    {
+        CAPTURE(row.name);
+        auto const selected =
+            selectOf(row.shared ? sharedModule(type, body) : unsharedModule(type, body), threads());
+        CHECK(selected->statistics.hitsOf(row.row) == 1);
+        auto const encoding = isoline::compiler::x86_64::testing::encodingOf(*selected);
+        auto calledHelpers = std::vector<int64_t> {};
+        for (auto const& entry: encoding.trace)
+        {
+            if (entry.mnemonic != Mnemonic::Call64M)
+                continue;
+            auto const decoded = isoline::compiler::x86_64::decodeInstruction(
+                std::span { encoding.bytes }.subspan(entry.offset));
+            REQUIRE(decoded.has_value());
+            auto const* target =
+                std::get_if<isoline::compiler::machine::MemoryOperand>(&decoded->explicitOperands().front());
+            REQUIRE(target != nullptr);
+            calledHelpers.push_back(target->displacement);
+        }
+        CHECK(std::ranges::count(calledHelpers, helperAt(row.fill)) == 1);
+        CHECK(std::ranges::count(calledHelpers, helperAt(row.stored)) == 1);
+        CHECK_FALSE(std::ranges::contains(calledHelpers, helperAt(row.otherFill)));
+        CHECK_FALSE(std::ranges::contains(calledHelpers, helperAt(row.otherStored)));
+        auto const names = namesOf(std::span<isoline::compiler::x86_64::TraceEntry const> { encoding.trace });
+        INFO(joined(names));
+        CHECK(std::ranges::contains(names, std::string_view { "Movzx32R8" }));
+    }
+}

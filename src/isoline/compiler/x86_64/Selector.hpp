@@ -57,6 +57,11 @@ enum class Pattern : uint8_t
     /// A SharedMemoryCopy stub call (either memory shared) whose operands lie below 2^32, as
     /// NarrowMemoryCopy.
     NarrowSharedMemoryCopy,
+    /// A MemoryFill stub call whose operands lie below 2^32: its memory a constant, its offset, value and
+    /// count narrow, as NarrowMemoryCopy's.
+    NarrowMemoryFill,
+    /// A SharedMemoryFill stub call whose operands lie below 2^32, as NarrowMemoryFill.
+    NarrowSharedMemoryFill,
     /// An atomic read-modify-write whose result nothing reads, of an operation with a lock form in memory of
     /// a constant (AtomicReadModifyWriteRow::unusedImmediate) and its operand a constant that fits its imm8
     /// (inMemoryImmediateOf()).
@@ -159,16 +164,18 @@ enum class EmitterKind : uint8_t
     CallStub,              ///< callStub().
     CopyMemory,            ///< Pseudo::CopyMemory: memory.copy's checks inline, its stub out of line.
     SharedCopyMemory,      ///< Pseudo::SharedCopyMemory: a shared memory.copy's checks and rep movsb inline.
-    TrapIf,                ///< test, a trap on non-zero.
-    TrapIfSubject,         ///< test, a trap on non-zero naming the element index.
-    Jump,                  ///< jmp, its arguments the edge's.
-    Branch,                ///< The Branch pseudo-instruction.
-    CompareBranch,         ///< The CompareBranch pseudo-instruction on the folded comparison.
-    Switch,                ///< The Switch pseudo-instruction.
-    Return,      ///< The results to their registers or the result area; the Return pseudo-instruction.
-    Trap,        ///< The Trap pseudo-instruction.
-    EntryPoll,   ///< The FunctionEntry poll, run by the prologue: the Entry pseudo-instruction's.
-    EntryCharge, ///< The frame's charge, run by the prologue: the Entry pseudo-instruction's.
+    FillMemory, ///< Pseudo::FillMemory: memory.fill's checks and fill call inline, its stub out of line.
+    SharedFillMemory, ///< Pseudo::SharedFillMemory: a shared memory.fill's, through the fill kernel.
+    TrapIf,           ///< test, a trap on non-zero.
+    TrapIfSubject,    ///< test, a trap on non-zero naming the element index.
+    Jump,             ///< jmp, its arguments the edge's.
+    Branch,           ///< The Branch pseudo-instruction.
+    CompareBranch,    ///< The CompareBranch pseudo-instruction on the folded comparison.
+    Switch,           ///< The Switch pseudo-instruction.
+    Return,           ///< The results to their registers or the result area; the Return pseudo-instruction.
+    Trap,             ///< The Trap pseudo-instruction.
+    EntryPoll,        ///< The FunctionEntry poll, run by the prologue: the Entry pseudo-instruction's.
+    EntryCharge,      ///< The frame's charge, run by the prologue: the Entry pseudo-instruction's.
 };
 
 /// The lowering sequences a Sequence row emits.

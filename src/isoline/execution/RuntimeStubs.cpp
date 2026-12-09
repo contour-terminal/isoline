@@ -729,6 +729,18 @@ uint64_t sharedMemoryCopyStored(ExecutionState* state, InstanceContext const* co
         .status;
 }
 
+uint64_t memoryFillStored(ExecutionState* state, InstanceContext const* context) noexcept
+{
+    auto const& operands = state->stubOperands;
+    return memoryFill(state, context, operands[0], operands[1], operands[2], operands[3]).status;
+}
+
+uint64_t sharedMemoryFillStored(ExecutionState* state, InstanceContext const* context) noexcept
+{
+    auto const& operands = state->stubOperands;
+    return sharedMemoryFill(state, context, operands[0], operands[1], operands[2], operands[3]).status;
+}
+
 StubResult sharedMemoryInit(ExecutionState* state,
                             InstanceContext const* context,
                             uint64_t segment,

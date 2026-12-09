@@ -26,6 +26,10 @@ ExecutionState stubOperands 120 40
 ExecutionState faultResume 160 8
 ExecutionState sharedCopyStored 168 8
 ExecutionState sharedCopyBytes 176 8
+ExecutionState fillStored 184 8
+ExecutionState sharedFillStored 192 8
+ExecutionState fillBytes 200 8
+ExecutionState sharedFillBytes 208 8
 InstanceContext memory0 0 8
 InstanceContext memories 8 8
 InstanceContext tables 16 8
