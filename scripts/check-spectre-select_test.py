@@ -2,9 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """The Spectre select check's decisions, on disassembly fixtures: no compiler or object needed."""
 
+import contextlib
 import importlib.util
+import io
 import pathlib
 import sys
+import types
 import unittest
 
 _spec = importlib.util.spec_from_file_location(
@@ -491,6 +494,75 @@ class SpectreSelectTest(unittest.TestCase):
                          ["switch I32Store: no sign select feeds an access: the Spectre mask was folded or lost"])
         self.assertEqual(check.loopFindings("switch", lambda section: "", lambda: [""], [(1, "I32Load")], 3),
                          ["switch: no table of 3 operation entries in the object"])
+
+
+class FakeObjdump:
+    """Disassemblers by path, each answering objdump -f with its architecture line and every other listing with
+    @p listing: what main() runs in place of subprocess.run()."""
+
+    def __init__(self, architectures, listing=""):
+        self.architectures = architectures  # tool -> the architecture objdump -f names
+        self.listing = listing
+        self.calls = []
+
+    def __call__(self, command, **_):
+        tool, *arguments = command
+        self.calls.append(command)
+        if arguments[0] == "-f":
+            # A GNU objdump built without the object's target names a generic format and an unknown architecture.
+            architecture = self.architectures[tool]
+            format = "elf64-little" if architecture == "UNKNOWN!" else "elf64-littleaarch64"
+            text = (f"{arguments[-1]}:     file format {format}\n"
+                    f"architecture: {architecture}, flags 0x00000011:\n")
+        else:
+            text = self.listing
+        return types.SimpleNamespace(stdout=text, stderr="", returncode=0)
+
+
+def runMain(objdump, which, dispatches="tailcall"):
+    """main() over one object of each dispatch named, with @p objdump and @p which: (status, stdout, stderr)."""
+    objects = ";".join(f"/build/{check.DISPATCH_OBJECTS[name]}.cpp.o" for name in dispatches.split(";"))
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        status = check.main(["--dispatches", dispatches, "--object", objects, "--objdump", "gnu-objdump"],
+                            execute=objdump, which=which)
+    return status, out.getvalue(), err.getvalue()
+
+
+class DisassemblerTest(unittest.TestCase):
+    """isoline#125: a disassembler that cannot read the objects must fail the check, never pass it."""
+
+    def test_an_object_no_disassembler_reads_fails(self):
+        objdump = FakeObjdump({"gnu-objdump": "UNKNOWN!"})
+        status, out, err = runMain(objdump, which=lambda name: None)
+        self.assertEqual(status, 1)
+        self.assertNotIn("feed their accesses", out)
+        self.assertIn("UNKNOWN!", err)
+        self.assertIn("gnu-objdump", err)
+
+    def test_llvm_objdump_reads_what_the_requested_one_cannot(self):
+        objdump = FakeObjdump({"gnu-objdump": "UNKNOWN!", "/usr/bin/llvm-objdump": "aarch64"})
+        which = {"llvm-objdump": "/usr/bin/llvm-objdump"}.get
+        self.assertEqual(check.chooseDisassembler("gnu-objdump", "/build/TailCallMemory.cpp.o", objdump, which),
+                         ("/usr/bin/llvm-objdump", check.AArch64))
+        # The requested disassembler keeps its place where it reads the object.
+        objdump.architectures["gnu-objdump"] = "aarch64"
+        self.assertEqual(check.chooseDisassembler("gnu-objdump", "/build/TailCallMemory.cpp.o", objdump, which),
+                         ("gnu-objdump", check.AArch64))
+
+    def test_the_run_says_which_disassembler_it_used(self):
+        objdump = FakeObjdump({"gnu-objdump": "UNKNOWN!", "/usr/bin/llvm-objdump": "aarch64"})
+        _, out, _ = runMain(objdump, which={"llvm-objdump": "/usr/bin/llvm-objdump"}.get)
+        self.assertIn("/usr/bin/llvm-objdump", out)
+        self.assertTrue(all(call[0] == "/usr/bin/llvm-objdump" for call in objdump.calls[2:]))
+
+    def test_an_object_whose_disassembly_has_no_functions_fails(self):
+        # Read, but its symbol table lists no function: nothing would be traced, so nothing is proven.
+        objdump = FakeObjdump({"gnu-objdump": "aarch64"}, listing="")
+        status, out, err = runMain(objdump, which=lambda name: None)
+        self.assertEqual(status, 1)
+        self.assertNotIn("feed their accesses", out)
+        self.assertIn("no functions", err)
 
 
 if __name__ == "__main__":

@@ -42,11 +42,17 @@ Usage: check-spectre-select.py --dispatches NAME... --object OBJECT... [--objdum
                                [--operations Operations.def]
 The dispatches are the build's (switch, threaded, tailcall: ISOLINE_INTERPRETER_DISPATCH_NAMES), each checked in
 its object (DISPATCH_OBJECTS); the objects may be a library's whole list ($<TARGET_OBJECTS:...>).
+
+A check that cannot see the code fails, never passes (isoline#125): where --objdump cannot read the objects'
+architecture (GNU objdump of one target prints "architecture: UNKNOWN!" for another's), the disassemblers of
+FALLBACK_DISASSEMBLERS on PATH are tried; where none reads it, or a dispatch's object lists no function, the check
+fails with the reason.
 """
 
 import argparse
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 
@@ -1072,11 +1078,41 @@ class ObjectCode:
         return Place((path, section), instructions, offset, self.functionAt(path, section, offset))
 
 
+# The disassemblers tried after --objdump, by name on PATH, where it cannot read the objects' architecture: LLVM's
+# reads every target's objects, GNU's only its own target's.
+FALLBACK_DISASSEMBLERS = ("llvm-objdump",)
+
+
+def isaOf(header):
+    """The ISA of an object whose objdump -f is @p header; None where it names neither (an architecture the
+    disassembler cannot read: "UNKNOWN!")."""
+    return next((isa for marker, isa in ISAS.items() if marker in header), None)
+
+
+def architectureLine(header):
+    """The architecture line of objdump -f's @p header, for a message: what the disassembler made of the object."""
+    return next((line.strip() for line in header.splitlines() if line.strip().startswith("architecture")),
+                "no architecture line")
+
+
+def chooseDisassembler(requested, path, execute, which):
+    """The disassembler that reads @p path's architecture: @p requested where it does, else the first of
+    FALLBACK_DISASSEMBLERS that @p which finds and that does; (tool, isa), or (None, None) where none does."""
+    candidates = [requested] + [found for found in map(which, FALLBACK_DISASSEMBLERS) if found and found != requested]
+    for tool in candidates:
+        isa = isaOf(execute([tool, "-f", path], capture_output=True, text=True, check=False).stdout)
+        if isa is not None:
+            return tool, isa
+    return None, None
+
+
 # Each dispatch's object, by the file stem of its source: what --dispatches names is checked in it.
 DISPATCH_OBJECTS = {"tailcall": "TailCallMemory", "threaded": "ThreadedDispatch", "switch": "SwitchDispatch"}
 
 
-def main(argv=None):
+def main(argv=None, execute=subprocess.run, which=shutil.which):
+    """Checks the objects the command line @p argv names, running each disassembler through @p execute (as
+    subprocess.run) and finding FALLBACK_DISASSEMBLERS through @p which (as shutil.which)."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dispatches", required=True, nargs="+")
     parser.add_argument("--object", required=True, nargs="+")
@@ -1092,8 +1128,9 @@ def main(argv=None):
     def objectNamed(stem):
         found = [path for path in objects if pathlib.Path(path).name.startswith(f"{stem}.")]
         return found[0] if len(found) == 1 else None
+    tool = arguments.objdump
     def run(*command):
-        return subprocess.run([arguments.objdump, *command], capture_output=True, text=True, check=False)
+        return execute([tool, *command], capture_output=True, text=True, check=False)
     def objdump(*command):
         return run(*command).stdout
     codes = {}
@@ -1122,15 +1159,32 @@ def main(argv=None):
     if missing:
         print(f"check-spectre-select: no one object of {', '.join(missing)} among {objects}", file=sys.stderr)
         return 2
+    # Every object is one build's, of one target: the disassembler that reads the first reads them all.
+    first = next(iter(paths.values()))
+    chosen, _ = chooseDisassembler(arguments.objdump, first, execute, which)
+    if chosen is None:
+        tried = ", ".join([arguments.objdump, *FALLBACK_DISASSEMBLERS])
+        print(f"check-spectre-select: no disassembler reads {first} (tried {tried}): {arguments.objdump} says "
+              f"\"{architectureLine(run('-f', first).stdout)}\"; the check cannot see the code, so it fails",
+              file=sys.stderr)
+        return 1
+    tool = chosen
+    if tool != arguments.objdump:
+        print(f"check-spectre-select: {arguments.objdump} cannot read {first}'s architecture: disassembled by {tool}")
     count = len(rows)
     problems = []
     checked = []
     for dispatch, path in paths.items():
         header = run("-f", path).stdout
-        isa = next((isa for marker, isa in ISAS.items() if marker in header), None)
+        isa = isaOf(header)
         if isa is None:
-            print(f"check-spectre-select: {dispatch}: an object of neither {' nor '.join(ISAS)}, not checked")
-            continue
+            print(f"check-spectre-select: {dispatch}: {tool} cannot read {path} (\"{architectureLine(header)}\"), "
+                  "so the check cannot see its code", file=sys.stderr)
+            return 1
+        if not codeOfObject(path, isa).symbolTable(path):
+            print(f"check-spectre-select: {dispatch}: {tool} lists no functions of {path}, so the check cannot see "
+                  "its code", file=sys.stderr)
+            return 1
         if dispatch == "tailcall":
             problems += findings(codeOfObject(path, isa), operations, isa)
             checked.append(dispatch)
@@ -1143,8 +1197,7 @@ def main(argv=None):
     functionsChecked = 0
     if checked:
         first = paths[checked[0]]
-        header = run("-f", first).stdout
-        isa = next(isa for marker, isa in ISAS.items() if marker in header)
+        isa = isaOf(run("-f", first).stdout)
         code = codeOfObject(first, isa)
         sections = set().union(*(code.sectionNames(path) for path in objects))
         functionProblems, functionsChecked = functionFindings(code, sections, isa)
@@ -1157,7 +1210,7 @@ def main(argv=None):
         return 1
     print(f"check-spectre-select: {len(operations)} masked rows under {', '.join(checked)} and {functionsChecked} "
           "access functions feed their accesses from a sign select, every access through the base masked where "
-          "the base is an argument")
+          f"the base is an argument (disassembled by {tool})")
     return 0
 
 
