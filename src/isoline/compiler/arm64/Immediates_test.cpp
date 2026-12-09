@@ -7,15 +7,18 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
 #include <set>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <isoline/compiler/arm64/Immediates.hpp>
+#include <isoline/compiler/arm64/testing/VectorModifiedImmediates.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 
 using isoline::compiler::arm64::ArithmeticImmediate;
@@ -285,6 +288,66 @@ TEST_CASE("Immediates.tableMatchesDecodeBitMasks")
     }
     CHECK(LogicalImmediateCount64 == 5'334);
     CHECK(LogicalImmediateCount32 == 1'302);
+}
+
+TEST_CASE("Arm64Immediates.modifiedImmediatesRoundTrip")
+{
+    // D11: VectorModifiedImmediates.def is re-derived here from decodeVectorModifiedImmediate()
+    // (AdvSIMDExpandImm) alone, as its generator derives it (each value at the first form writing it), and
+    // must equal it row for row. Every row decodes to its value and encodes back to its own fields; every
+    // form writes some value first.
+    namespace arm64 = isoline::compiler::arm64;
+    auto const derived = arm64::testing::deriveVectorModifiedImmediates();
+    auto const checkedIn = arm64::vectorModifiedImmediates();
+    CHECK(derived.size() == arm64::VectorModifiedImmediateCount);
+    CHECK(checkedIn.size() == derived.size());
+    CHECK(std::ranges::equal(derived, checkedIn));
+    CHECK(arm64::VectorModifiedImmediateCount == 5'078);
+    CHECK(std::ranges::adjacent_find(
+              checkedIn, std::ranges::greater_equal {}, &arm64::VectorModifiedImmediateRow::value)
+          == checkedIn.end());
+    auto forms = std::set<arm64::VectorImmediateForm> {};
+    for (auto const& row: checkedIn)
+    {
+        CAPTURE(row.value);
+        CHECK(arm64::decodeVectorModifiedImmediate(row.encoding) == row.value);
+        CHECK(arm64::encodeVectorModifiedImmediate(row.value) == row.encoding);
+        auto const form = arm64::vectorImmediateFormOf(row.encoding);
+        REQUIRE(form.has_value());
+        forms.insert(form->form);
+    }
+    CHECK(forms.size() == arm64::VectorImmediateFormTable.size());
+    // D11's two: zero is movi .4s, #0; all ones is mvni .4s, #0. The ARM ARM's expansions of each form.
+    CHECK(arm64::encodeVectorModifiedImmediate(0)
+          == arm64::VectorModifiedImmediate { .op = 0, .cmode = 0b0000, .imm8 = 0 });
+    CHECK(arm64::encodeVectorModifiedImmediate(~uint64_t { 0 })
+          == arm64::VectorModifiedImmediate { .op = 1, .cmode = 0b0000, .imm8 = 0 });
+    using Known = std::tuple<uint8_t, uint8_t, uint8_t, uint64_t>;
+    for (auto const& [op, cmode, imm8, value]: std::to_array<Known>({
+             { 0, 0b0010, 0x12, 0x0000'1200'0000'1200 },        // movi .4s, #0x12, lsl #8
+             { 0, 0b0110, 0xAB, 0xAB00'0000'AB00'0000 },        // movi .4s, #0xab, lsl #24
+             { 0, 0b1010, 0xFF, 0xFF00'FF00'FF00'FF00 },        // movi .8h, #0xff, lsl #8
+             { 1, 0b1000, 0x01, 0xFFFE'FFFE'FFFE'FFFE },        // mvni .8h, #1
+             { 0, 0b1100, 0x12, 0x0000'12FF'0000'12FF },        // movi .4s, #0x12, msl #8
+             { 0, 0b1101, 0x12, 0x0012'FFFF'0012'FFFF },        // movi .4s, #0x12, msl #16
+             { 1, 0b1101, 0x12, 0xFFED'0000'FFED'0000 },        // mvni .4s, #0x12, msl #16
+             { 0, 0b1110, 0x5A, 0x5A5A'5A5A'5A5A'5A5A },        // movi .16b, #0x5a
+             { 1, 0b1110, 0b1000'0001, 0xFF00'0000'0000'00FF }, // movi .2d, byte mask
+             { 0, 0b1111, 0x70, 0x3F80'0000'3F80'0000 },        // fmov .4s, #1.0
+             { 1, 0b1111, 0x84, 0xC004'0000'0000'0000 },        // fmov .2d, #-2.5
+         }))
+    {
+        CAPTURE(op, cmode, imm8);
+        CHECK(arm64::decodeVectorModifiedImmediate({ .op = op, .cmode = cmode, .imm8 = imm8 }) == value);
+    }
+    // orr and bic (an odd cmode below 0b1100) write no constant, nor do fields past their widths; a value no
+    // form writes is the constant pool's.
+    CHECK_FALSE(arm64::decodeVectorModifiedImmediate({ .op = 0, .cmode = 0b0001, .imm8 = 1 }).has_value());
+    CHECK_FALSE(arm64::decodeVectorModifiedImmediate({ .op = 1, .cmode = 0b1011, .imm8 = 1 }).has_value());
+    CHECK_FALSE(arm64::decodeVectorModifiedImmediate({ .op = 2, .cmode = 0b0000, .imm8 = 0 }).has_value());
+    CHECK_FALSE(arm64::decodeVectorModifiedImmediate({ .op = 0, .cmode = 16, .imm8 = 0 }).has_value());
+    CHECK_FALSE(arm64::encodeVectorModifiedImmediate(0x0102'0304'0506'0708).has_value());
+    CHECK_FALSE(arm64::encodeVectorModifiedImmediate(0x0000'0001'0000'0002).has_value());
 }
 
 TEST_CASE("Immediates.decodeBitMasksOnKnownEncodings")
