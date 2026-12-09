@@ -231,6 +231,32 @@ class SpectreSelectTest(unittest.TestCase):
         self.assertIn("MemoryFill: an access through the memory's base no sign select masks, at "
                       "1b: memset without every address and its count masked", problems)
 
+    def test_the_runtimes_bulk_kernel_entries_are_bulk_calls(self):
+        # unsharedFill(), sharedFill() and sharedCopy() reach the host tier's assembly kernel through a table of
+        # function pointers no trace follows: the call is the access, held to memset's and memmove's rule.
+        unsharedFill = "_ZN7isoline7runtime12unsharedFillEPSt4bytehm"
+        sharedFill = "_ZN7isoline7runtime10sharedFillEPSt4bytehm"
+        sharedCopy = "_ZN7isoline7runtime10sharedCopyEPSt4bytePKS1_m"
+        call = "  1b:\tcall   20 <x>\n\t\t\t1c: R_X86_64_PLT32\t{}-0x4\n"
+        destination = "  10:\tcmovs  %r11,%rdi\n  14:\tadd    %rcx,%rdi\n"
+        count = "  17:\tand    %rdi,%rdx\n"
+        source = "  18:\tlea    (%rdi,%rdx,1),%rsi\n"
+        for fill in (unsharedFill, sharedFill):
+            self.assertTrue(feeds(destination + count + call.format(fill)), fill)
+            self.assertFalse(feeds(destination + call.format(fill)), fill)
+        self.assertFalse(feeds(destination + count + call.format(sharedCopy)))
+        self.assertTrue(feeds(destination + count + source + call.format(sharedCopy)))
+        # Through memory 0's base, an unmasked destination is an unmasked access, as memset's is.
+        sections = {check.handlerSection(4): "  10:\tmov    %rcx,%rdi\n" + count + call.format(unsharedFill)
+                    + "  20:\tjmp    *%rax\n"}
+        problems = check.findings(lambda section: sections.get(section, ""), [(4, "MemoryFillMemory0")])
+        self.assertIn(f"MemoryFillMemory0: an access through the memory's base no sign select masks, at "
+                      f"1b: {unsharedFill} without every address and its count masked", problems)
+        # Clang's AArch64 memory.fill.memory0: the sign spread masks the count and the offset added to the base.
+        self.assertTrue(feeds("  70:\tasr\tx10, x10, #63\n  78:\tand\tx2, x10, x9\n  7c:\tand\tx24, x10, x8\n"
+                              "  c4:\tadd\tx0, x19, x24\n  cc:\tbl\t0xcc <x>\n"
+                              f"\t\t00000000000000cc:  R_AARCH64_CALL26\t{unsharedFill}\n", check.AArch64))
+
     def test_an_access_call_proves_its_row_by_its_address_argument(self):
         call = "  1b:\tcall   20 <x>\n\t\t\t1c: R_X86_64_PLT32\t{}-0x4\n  20:\tjmp    *%rax\n"
         execute = "_ZN7isoline7runtime19executeAtomicAccessERKNS_6binary15AtomicAccessRowERKNS0_12AtomicMemoryEmRKSt5arrayImLm3EE"
