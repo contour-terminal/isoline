@@ -387,7 +387,7 @@ ThreadsObservation observeThreads(ThreadsParticipant const& participant,
     }
 
     auto const processCpu = ProcessCpuClock {};
-    auto const& budgetClock = config.budgetClock != nullptr ? *config.budgetClock : processCpu;
+    auto const& budgetClock = config.guard.budgetClock != nullptr ? *config.guard.budgetClock : processCpu;
     if (config.execution == ThreadsExecution::Interleaved)
         std::tie(observation.agents, observation.failure) =
             runInterleaved(*scheduler, agents, config.guard, budgetClock);
