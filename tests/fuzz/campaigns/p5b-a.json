@@ -1,49 +1,314 @@
 {
     "campaign": "p5b-a",
-    "plan": "P5b D21: the fuzz campaign gates the merge of P5b-a part 1 (Tasks 3-5: typed function references and wide arithmetic in compiled code, tail-call groundwork with no feature flip), for that PR's features. The fuzzed compiler is final at e5f0e6d59 (Task 4); the later fix round changes only tests and a signature. A later commit that changes typed-reference or wide-arithmetic code generation gets a top-up run of the compiled lanes (differential and differential-production on both runners) on that head, recorded under topUp. The AVX-512 tier split of D21's 2026-12-08 amendment is P5b-c's (SIMD), not this PR's.",
+    "plan": "P5b D21: the fuzz campaign gates the merge of P5b-a part 1 (Tasks 1-5) for the feature rows it flips to Compiled: WideArithmetic alone. TypedFunctionReferences stays Staged (every engine narrows to compiledFeatures(), so embedders cannot reach it) and gets its campaign at Task 7's flip, with TailCall (D2); the compiled generator mode follows the Compiled rows, so it includes typed references from that flip on. The fuzzed compiler is final at e5f0e6d59 (Task 4); Task 4's fix round only refactors ConstantFolding::constantOperands(), with no change of behaviour. A later commit that changes wide-arithmetic code generation gets a top-up run of the compiled lanes (differential and differential-production on both runners) on that head, recorded under topUp. The AVX-512 tier split of D21's 2026-12-08 amendment is P5b-c's (SIMD), not this PR's.",
     "commit": "e5f0e6d59",
-    "status": "blocked",
+    "status": "running",
+    "feature": "WideArithmetic",
     "gates": [
         {
             "run": "differential",
             "lane": "deterministic",
             "runner": "ubuntu-24.04",
             "budgetCpuHours": 100,
-            "what": "lane 1: reference x compiled x86-64 (compiled.deterministic), modules in the harness's generator mode or the compiled one, NanPolicy::Raw, every observable compared exactly"
+            "what": "lane 1: reference x compiled x86-64 (compiled.deterministic), modules in the harness's generator mode or the compiled one, NanPolicy::Raw, every observable compared exactly",
+            "feature": "WideArithmetic"
         },
         {
             "run": "differential-production",
             "lane": "production",
             "runner": "ubuntu-24.04",
             "budgetCpuHours": 100,
-            "what": "lane 2: reference x compiled x86-64 (compiled.production), modules in the compiled generator mode with NanPolicy::Canonicalize"
+            "what": "lane 2: reference x compiled x86-64 (compiled.production), modules in the compiled generator mode with NanPolicy::Canonicalize",
+            "feature": "WideArithmetic"
         },
         {
             "run": "differential",
             "lane": "deterministic",
             "runner": "ubuntu-24.04-arm",
             "budgetCpuHours": 100,
-            "what": "lane 1: reference x compiled arm64 (compiled.deterministic) on native arm64 runners"
+            "what": "lane 1: reference x compiled arm64 (compiled.deterministic) on native arm64 runners",
+            "feature": "WideArithmetic"
         },
         {
             "run": "compile",
             "lane": null,
             "runner": "ubuntu-24.04",
             "budgetCpuHours": 10,
-            "what": "isoline_compile_fuzzer: the compiler alone, for x86-64 and arm64 (bit 4 of an input's first byte), generated and raw modules"
+            "what": "isoline_compile_fuzzer: the compiler alone, for x86-64 and arm64 (bit 4 of an input's first byte), generated and raw modules",
+            "feature": "WideArithmetic"
         }
     ],
-    "runs": [],
+    "runs": [
+        {
+            "name": "differential-x64.01",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48307377611,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48307377611",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "differential-x64.02",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48307392179,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48307392179",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "differential-x64.03",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48307397742,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48307397742",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "differential-x64.04",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48307402947,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48307402947",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "differential-x64.05",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48307407778,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48307407778",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "differential-x64.06",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48307413066,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48307413066",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "differential-x64.07",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48307418531,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48307418531",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "differential-production-x64.01",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48307423108,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48307423108",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "differential-production-x64.02",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48307428533,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48307428533",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "differential-production-x64.03",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48307433185,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48307433185",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "differential-production-x64.04",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48307437637,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48307437637",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "differential-production-x64.05",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48307443635,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48307443635",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "differential-production-x64.06",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48307449383,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48307449383",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "differential-production-x64.07",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48307453779,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48307453779",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "differential-arm64.01",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04-arm",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48307459158,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48307459158",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "differential-arm64.02",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04-arm",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48307464692,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48307464692",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "differential-arm64.03",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04-arm",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48307469627,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48307469627",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "differential-arm64.04",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04-arm",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48307475290,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48307475290",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "differential-arm64.05",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04-arm",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48307482417,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48307482417",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "differential-arm64.06",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04-arm",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48307489568,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48307489568",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "differential-arm64.07",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04-arm",
+            "seconds": 14400,
+            "processes": 4,
+            "runId": 48307495762,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48307495762",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        },
+        {
+            "name": "compile-x64.01",
+            "workflow": "fuzz.yml",
+            "runner": "ubuntu-24.04",
+            "seconds": 9000,
+            "processes": 4,
+            "runId": 48307502032,
+            "url": "https://github.com/contour-terminal/isoline/actions/runs/48307502032",
+            "status": "running",
+            "cpuHours": null,
+            "findings": null
+        }
+    ],
     "topUp": {
         "commit": null,
         "runs": []
     },
-    "pending": [
-        "differential x86-64: 7 runs x 16 CPU-hours",
-        "differential-production x86-64: 7 runs x 16 CPU-hours",
-        "differential arm64: 7 runs x 16 CPU-hours",
-        "compile x86-64: 1 run, 4 processes x 9000 s (10 CPU-hours)"
-    ],
-    "blocker": "At e5f0e6d59 no lane runs a typed function reference on the compiled participant. TypedFunctionReferences is CompilerSupport::Staged (CompilerFeatureTable.hpp), and CompiledGeneratorFeatures (tests/fuzz/ModuleGenerator.hpp) drops every row that is not Compiled, so GeneratorMode::Compiled never emits call_ref, ref.as_non_null, br_on_null, br_on_non_null or a concrete reference type. GeneratorMode::Harness emits them, but every harness-mode module defines tags (ExceptionHandling) and a v128 global (Simd), both Deferred, so the compiled participant refuses it and the run is Inconclusive for it (FuzzTargets.hpp: the compiled mode exists 'so that the compiled participant runs on half of them rather than refusing nearly all'). The compile target's generated inputs use the same compiled mode; only its raw inputs, validated under FeatureSet::all(), could reach the compiler with a typed reference, from empty seeds. Wide arithmetic is Compiled and is in GeneratorFeatures, so both lanes and the compile target do exercise it. Nothing was dispatched: a campaign at this commit would gate wide arithmetic only, and a generator change that brings typed references into the compiled mode changes the fuzzed binary, so its campaign must run on that commit.",
-    "notes": "Lane mapping (docs/fuzzing.md, 'Lanes' and the campaign paragraph): D21's lane 1 is the differential target's deterministic lane, fuzz.yml run 'differential'; lane 2 is its production lane, run 'differential-production'. Each fuzz run is a workflow_dispatch of fuzz.yml on p5b/a-campaign: 4 processes x 14400 s on the runner's 4 cores, 16 CPU-hours, so 7 runs make a 100-CPU-hour gate (112). cpuHours and findings are filled from each run's final stats when it ends; a run counts toward its gate's budget only once it ended green. A run with an attempt above 1 was rerun (gh run rerun --failed, same run ID) after its LLVM install failed, before any fuzzing started. P21b's top-up has CI priority: at most enough runs are dispatched at once that 25 of the organization's 60 concurrent job slots stay free for it."
+    "pending": [],
+    "ruling": "2026-12-09, controller: dispatch all 22 runs at e5f0e6d59; the campaign gates WideArithmetic only, the one feature row Tasks 1-5 flip to Compiled. The generator is not widened to Staged rows now (that would change the fuzz binary and is no gate). Why: the gate rides the row that flips. Cost if wrong: typed-reference codegen bugs surface at Task 7 rather than now. Finding that led to it: At e5f0e6d59 no lane runs a typed function reference on the compiled participant. TypedFunctionReferences is CompilerSupport::Staged (CompilerFeatureTable.hpp), and CompiledGeneratorFeatures (tests/fuzz/ModuleGenerator.hpp) drops every row that is not Compiled, so GeneratorMode::Compiled never emits call_ref, ref.as_non_null, br_on_null, br_on_non_null or a concrete reference type. GeneratorMode::Harness emits them, but every harness-mode module defines tags (ExceptionHandling) and a v128 global (Simd), both Deferred, so the compiled participant refuses it and the run is Inconclusive for it (FuzzTargets.hpp: the compiled mode exists 'so that the compiled participant runs on half of them rather than refusing nearly all'). The compile target's generated inputs use the same compiled mode; only its raw inputs, validated under FeatureSet::all(), could reach the compiler with a typed reference, from empty seeds. Wide arithmetic is Compiled and is in GeneratorFeatures, so both lanes and the compile target do exercise it. Nothing was dispatched: a campaign at this commit would gate wide arithmetic only, and a generator change that brings typed references into the compiled mode changes the fuzzed binary, so its campaign must run on that commit.",
+    "notes": "Lane mapping (docs/fuzzing.md, 'Lanes' and the campaign paragraph): D21's lane 1 is the differential target's deterministic lane, fuzz.yml run 'differential'; lane 2 is its production lane, run 'differential-production'. Each fuzz run is a workflow_dispatch of fuzz.yml on p5b/a-campaign: 4 processes x 14400 s on the runner's 4 cores, 16 CPU-hours, so 7 runs make a 100-CPU-hour gate (112). cpuHours and findings are filled from each run's final stats when it ends; a run counts toward its gate's budget only once it ended green. A run with an attempt above 1 was rerun (gh run rerun --failed, same run ID) after its LLVM install failed, before any fuzzing started. The 22 runs were dispatched 2026-12-09 12:59-13:02 UTC with the organization idle (1 job in progress), so 37 slots stayed free. P21b's top-up has CI priority: at most enough runs are dispatched at once that 25 of the organization's 60 concurrent job slots stay free for it."
 }
