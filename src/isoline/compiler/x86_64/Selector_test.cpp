@@ -483,6 +483,8 @@ std::vector<Example> examples()
                       localGet(1) }) },
              { "a shared memory.copy",
                code({ localGet(0), localGet(1), localGet(2), { 0xFC, 0x0A, 0x00, 0x00 }, localGet(1) }) },
+             { "a shared memory.fill",
+               code({ localGet(0), localGet(1), localGet(2), { 0xFC, 0x0B, 0x00 }, localGet(1) }) },
              { "a shared memory's size",
                code({ isoline::compiler::translation::testing::opcodeBytes(Opcode::MemorySize), { 0x00 } }) },
          }))
