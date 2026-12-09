@@ -1759,7 +1759,7 @@
             {
                 "run": "threads-t2 / threads-t2s",
                 "runner": "ubuntu-24.04",
-                "gate": "met at 001b04dfc (112 / 96 CPU-hours counted); their final-head top-up (16 each) is held with the local lanes"
+                "gate": "threads-t2: met at 001b04dfc (112 CPU-hours counted); threads-t2s: open, 96 of 100 counted at 001b04dfc (one run lost two processes to the stall). Both final-head top-ups (16 CPU-hours each) are held with the local lanes, and the t2s one closes its gate"
             }
         ]
     },
