@@ -39,6 +39,10 @@ wit-bindgen.sha256.aarch64-linux = 1f9b4fb9f3af15374e2a2d026f6a1fcd8b48f37655f59
 wit-bindgen.sha256.aarch64-macos = cccbf4b17e00c11b020b389ddfcd4d3a214bc072295566263fc8b358b336815a
 wit-bindgen.sha256.x86_64-windows = 213393e4a8b4875a3f19856e943e43067d0315141fca5743e4cfb7795bc9af14
 
+# wasi-sdk's clang (34.0 is clang 23.1.0) also builds P5b's guests: checked on 2026-12-09 that it emits exnref
+# (`-fwasm-exceptions -mllvm -wasm-use-legacy-eh=false`: try_table, throw_ref, catch_ref, and no legacy try/catch),
+# return_call (`-mtail-call`), i64.add128/sub128/mul_wide_{s,u} (`-mwide-arithmetic`) and the relaxed SIMD
+# instructions (`-mrelaxed-simd`), and that an exnref C++ program links (`-lunwind`) and runs under the Wasmtime below.
 wasi-sdk.version = 34.0
 wasi-sdk.url = https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/{archive}
 wasi-sdk.archive.x86_64-linux = wasi-sdk-{version}-x86_64-linux.tar.gz
@@ -180,6 +184,17 @@ wasmtime.sha256.aarch64-linux = c6aabff1e38536c05b0cb90d60a6a93770f3c49bacd5f788
 wasmtime.sha256.aarch64-macos = b16fc3c60341fb20b85adb3ba04549eeb3e99b9e56a6d317a142584c07a505d4
 wasmtime.sha256.x86_64-windows = d1e3fbca4af955381104065afc5147770a58d02abb768cba547909c8bf0b455a
 
+# P5b's performance baseline (D20): this release with every P5b feature on, added to the `wasmtime` runner row of
+# scripts/benchmark.py (P5's like-for-like Production flags). 50.0.3 enables all six by default; the cells name them
+# so that a later pin's defaults cannot move the baseline. Checked on 2026-12-09: each `-W <feature>=n` refuses a
+# module using the feature, and this row accepts all of them.
+wasmtime.flags.p5b-features = -W simd=y,relaxed-simd=y,exceptions=y,tail-call=y,function-references=y,wide-arithmetic=y
+# D28's AVX2-tier cells: Cranelift's AVX-512 and AVX-VNNI settings off on an AVX-512 host (`wasmtime settings`
+# spells them; Cranelift has no has_avx512bw). All seven are needed: with has_avx512f off alone, Cranelift still
+# emits vpmullq, vpopcntb and vpermi2b. Checked on 2026-12-09 by `wasmtime compile` + `objdump -d` on the Zen 5
+# reference machine: host defaults emit vpmullq, vpopcntb, vpabsq, vpsraq, vcvtudq2ps and vpermi2b; this row, none.
+wasmtime.flags.avx2-tier = -C cranelift-has_avx512f=false -C cranelift-has_avx512vl=false -C cranelift-has_avx512dq=false -C cranelift-has_avx512bitalg=false -C cranelift-has_avx512vbmi=false -C cranelift-has_avx512vnni=false -C cranelift-has_avx_vnni=false
+
 # The encoding oracles' disassembler and assembler (scripts/check-encodings.py, tests/encoding): only bin/llvm-mc
 # of the LLVM release is extracted. 22.1.8 is the LLVM the lint lanes pin (one LLVM release for the repository's
 # LLVM tools), and the one tests/encoding/x86_64.golden, arm64.golden and arm64-sequences.golden were checked with. arm64's
@@ -194,6 +209,18 @@ llvm-mc.archive.x86_64-linux = LLVM-{version}-Linux-X64.tar.xz
 llvm-mc.executable.x86_64-linux = LLVM-{version}-Linux-X64/bin/llvm-mc
 llvm-mc.members.x86_64-linux = LLVM-{version}-Linux-X64/bin/llvm-mc
 llvm-mc.sha256.x86_64-linux = df0e1ecf16caf3489a272a5eea4eec9b0d82878f6477fa309504f918a0006384
+
+# Intel SDE (P5b D27, D29): the x86-simd-tiers-sde job runs the [simd] tests under `sde64 -hsw` (its chip check
+# aborts on any EVEX instruction, which the AVX2 tier must not contain) and `sde64 -icx` (the AVX-512 tier on a
+# runner without AVX-512). Downloaded and cached, never committed. The mirror id 924984 is Intel's for this release
+# (downloadmirror.intel.com serves it without the download page's click-through). The SHA-256 is the one Intel's
+# download page (intel.com/content/www/us/en/download/684897) lists for the asset, verified by
+# scripts/fetch-tools.py on 2026-12-09.
+sde.version = 10.13.1
+sde.url = https://downloadmirror.intel.com/924984/{archive}
+sde.archive.x86_64-linux = sde-external-{version}-2026-07-28-lin.tar.xz
+sde.executable.x86_64-linux = sde-external-{version}-2026-07-28-lin/sde64
+sde.sha256.x86_64-linux = 94e97d623fec54385686e1e7ba65ebc9941748c05ee451423948334892bf2b50
 
 # The C API of the same Wasmtime release, for the threads oracle and benchmarks (benchmarks/WasmtimeThreadsRunner.cpp):
 # several stores, each on its own thread, import one shared memory, which the CLI cannot do without wasi-threads.
