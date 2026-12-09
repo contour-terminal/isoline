@@ -42,9 +42,17 @@ phase's gate, such as a performance bar or a fuzz campaign, is attached to that 
 | **In Review** | a ready (non-draft) pull request closes it | the automation |
 | **Done** | closed | the project's built-in workflow |
 
-Nobody needs to set a status by hand, nor add an issue to the board. Moving an issue by hand is allowed; the
-automation only acts on the next event that concerns the issue, and the sweep never moves an issue out of In
-Progress, In Review or Done.
+Nobody needs to set a status by hand, nor add an issue to the board. Moving an issue by hand is allowed, under
+one precedence:
+
+- **No Status, Todo, Blocked**: the sweep corrects these to the Status the issue's state calls for, so an assigned
+  issue parked in Todo by hand returns to In Progress at the next sweep.
+- **In Progress, In Review, Done**: the sweep never touches these. A Status set here by hand stays until the
+  next event that concerns the issue.
+
+To keep an issue off the board, archive its item; do not delete it. The sweep adds every open issue of the
+repository that is not on the board, so a deleted item comes back, while an archived one still counts as on
+the board.
 
 ## The automation
 
