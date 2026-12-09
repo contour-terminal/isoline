@@ -4,26 +4,26 @@
 # compared exactly (DifferentialRunner.hpp), and Wasmtime is the oracle of results and traps
 # (WasmtimeOracle.hpp). Runtime level: it links the engines, not the api.
 
-# The platform's half of ProcessRunner, of ProcessCpuClock, and of the child that ends abnormally for its
+# The platform's half of ProcessRunner, of ThreadsCpuClock, and of the child that ends abnormally for its
 # test: one row per platform.
 # The platform's half of runtime/testing/SmallStackThread.hpp too, which runs the compiled participant on the
 # stack its grant needs.
 if(WIN32)
     set(isolineProcessRunnerSource ProcessRunnerWindows.cpp)
-    set(isolineProcessCpuClockSource ProcessCpuClockWindows.cpp)
+    set(isolineThreadsCpuClockSource ThreadsCpuClockWindows.cpp)
     set(isolineChildAbortSource testing/ChildAbortWindows.cpp)
     set(isolineSmallStackThreadSource "${PROJECT_SOURCE_DIR}/src/isoline/runtime/testing/SmallStackThreadWindows.cpp")
 else()
     set(isolineProcessRunnerSource ProcessRunnerPosix.cpp)
-    set(isolineProcessCpuClockSource ProcessCpuClockPosix.cpp)
+    set(isolineThreadsCpuClockSource ThreadsCpuClockPosix.cpp)
     set(isolineChildAbortSource testing/ChildAbortPosix.cpp)
     set(isolineSmallStackThreadSource "${PROJECT_SOURCE_DIR}/src/isoline/runtime/testing/SmallStackThreadPosix.cpp")
 endif()
 
 add_library(isoline_differential STATIC
             Arguments.cpp Comparison.cpp Corpus.cpp DifferentialRunner.cpp ProcessRunner.cpp Reach.cpp
-            ${isolineProcessRunnerSource} ${isolineProcessCpuClockSource} RecordingHost.cpp ThreadsObservation.cpp
-            ThreadsRunner.cpp WasmtimeOracle.cpp WasmtimeThreadsRunner.cpp WorkBudget.cpp
+            ${isolineProcessRunnerSource} RecordingHost.cpp ThreadsCpuClock.cpp ${isolineThreadsCpuClockSource}
+            ThreadsObservation.cpp ThreadsRunner.cpp WasmtimeOracle.cpp WasmtimeThreadsRunner.cpp WorkBudget.cpp
             ${isolineSmallStackThreadSource})
 target_include_directories(isoline_differential PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 # The build WorkBudget.hpp's BuildCosts row is looked up by: a sanitizer without a row does not compile.
@@ -60,8 +60,8 @@ target_link_libraries(isoline_threads_runner_standin PRIVATE isoline_differentia
 isoline_apply_target_policy(isoline_threads_runner_standin TEST)
 
 add_executable(isoline_differential_test
-               CorpusReplay_test.cpp DifferentialRunner_test.cpp ProcessCpuClock_test.cpp ProcessRunner_test.cpp
-               WasmtimeOracle_test.cpp ThreadsSettle_test.cpp WorkBudget_test.cpp)
+               CorpusReplay_test.cpp DifferentialRunner_test.cpp ProcessRunner_test.cpp WasmtimeOracle_test.cpp
+               ThreadsCpuClock_test.cpp ThreadsSettle_test.cpp WorkBudget_test.cpp)
 target_link_libraries(isoline_differential_test PRIVATE isoline_differential core::platform Catch2::Catch2WithMain)
 # The tests read their modules from the source tree: tests/spec's binaries, the edge modules, the
 # regressions, and the corpus under out/.

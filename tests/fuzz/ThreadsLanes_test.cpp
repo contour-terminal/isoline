@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +19,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -887,6 +889,82 @@ TEST_CASE("Differential.threadsGuardEndingsAreNeverCompared")
         CHECK((row.verdict == RunVerdict::Hung)
               == (row.failure == RunFailure::Deadline || row.failure == RunFailure::Budget));
     }
+}
+
+TEST_CASE("Differential.threadsBudgetCountsTheAgentsOwnThreads", "[threading]")
+{
+    // P21b's campaign at nice 10 under load: runs of a few milliseconds spent "2 s of CPU time" in a process
+    // whose budget counted every thread of it. The budget counts the run's agents' threads alone: another
+    // thread of the process that works all through the run spends none of it.
+    using namespace std::chrono_literals;
+    auto const engines = referenceAnd("stalled", &stalledHalfASecond);
+    auto const program = idleAgents();
+    auto const threadsProgram =
+        ThreadsProgram { .text = program.text, .bytes = program.bytes, .agents = program.agents };
+    auto isDone = std::atomic<bool> { false };
+    auto busy = std::thread { [&] {
+        while (!isDone.load(std::memory_order_relaxed))
+        {
+        }
+    } };
+    auto const observed =
+        observeThreads(engines.back(),
+                       threadsProgram,
+                       ThreadsRunConfig { .execution = ThreadsExecution::RealThreads,
+                                          .mode = isoline::runtime::ExecutionMode::Production,
+                                          .guard = { .budget = 200ms, .deadline = 30s } });
+    isDone.store(true, std::memory_order_relaxed);
+    busy.join();
+    CHECK(observed.failure == isoline::differential::RunFailure::None);
+}
+
+TEST_CASE("Differential.threadsRunLeavesNoThreadBehind", "[threading]")
+{
+    // Every thread a run starts - the scheduler's, the agents', the budget's watch - has ended when
+    // observeThreads() returns, in every execution and whether or not a guard ended the run: a thread that
+    // outlived its input would run beside the next one. Counted where the platform lists a process's threads.
+    using namespace std::chrono_literals;
+    auto const tasks = std::filesystem::path { "/proc/self/task" };
+    if (!std::filesystem::is_directory(tasks))
+        SKIP("the platform lists no process's threads");
+    auto const threadCount = [&] {
+        return std::ranges::distance(std::filesystem::directory_iterator { tasks }, std::default_sentinel);
+    };
+    // A joined thread leaves the list a moment after its join returns, once the kernel has torn it down: a
+    // thread that outlived its run would not leave it at all.
+    auto const settledCount = [&](std::ptrdiff_t expected) {
+        auto const end = std::chrono::steady_clock::now() + 2s;
+        auto count = threadCount();
+        while (count != expected && std::chrono::steady_clock::now() < end)
+        {
+            std::this_thread::sleep_for(1ms);
+            count = threadCount();
+        }
+        return count;
+    };
+    auto const reference = threadsParticipants().front();
+    auto const spinning = ThreadsParticipant { .name = "spins-forever",
+                                               .engine = reference.engine,
+                                               .dispatch = reference.dispatch,
+                                               .rewrite = &spinsForever };
+    auto const program = idleAgents();
+    auto const threadsProgram =
+        ThreadsProgram { .text = program.text, .bytes = program.bytes, .agents = program.agents };
+    auto const before = threadCount();
+    for (auto const& participant: { reference, spinning })
+        for (auto const execution: { ThreadsExecution::Interleaved, ThreadsExecution::RealThreads })
+        {
+            INFO(participant.name << (execution == ThreadsExecution::Interleaved ? ", interleaved"
+                                                                                 : ", real threads"));
+            auto const observed = observeThreads(
+                participant,
+                threadsProgram,
+                ThreadsRunConfig { .execution = execution, .guard = { .budget = 100ms, .deadline = 30s } });
+            CHECK(observed.failure
+                  == (participant.rewrite == nullptr ? isoline::differential::RunFailure::None
+                                                     : isoline::differential::RunFailure::Budget));
+            CHECK(settledCount(before) == before);
+        }
 }
 
 TEST_CASE("Differential.threadsRunTimesItsAgents", "[threading]")

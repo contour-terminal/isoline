@@ -20,7 +20,7 @@
 #include <vector>
 
 #include "DifferentialRunner.hpp"
-#include "ProcessCpuClock.hpp"
+#include "ThreadsCpuClock.hpp"
 #include "ThreadsSettle.hpp"
 #include <CompiledFeatureSets.hpp>
 #include <InterleavingScheduler.hpp>
@@ -101,8 +101,11 @@ namespace
     /// The agents' stores and instances, made on the calling thread before any agent runs.
     struct Agents
     {
-        std::deque<api::Store> stores;
-        std::vector<api::Instance> instances;
+        /// What the threads each agent's call runs on spend, every one enlisted for the call: the run's
+        /// budget clock, unless a test gives another (ThreadsGuard::budgetClock). Outlives the agents.
+        ThreadsCpuClock* cpu;
+        std::deque<api::Store> stores {};
+        std::vector<api::Instance> instances {};
         /// The stack of the thread each agent's call runs on: the build's host-stack row, and for compiled
         /// code the native stack its executor is granted besides, which the thread must hold (in
         /// Deterministic mode what the default limits' deepest call needs).
@@ -116,6 +119,7 @@ namespace
         {
             auto observation = AgentObservation {};
             auto const ran = runtime::testing::runOnSmallStack(stackBytes, [&] {
+                auto const enlisted = cpu->enlist();
                 observation = callAgent(stores[agent], instances[agent], static_cast<uint32_t>(agent));
             });
             if (!ran)
@@ -374,7 +378,8 @@ ThreadsObservation observeThreads(ThreadsParticipant const& participant,
         options.waitEnvironment = &*scheduler;
     }
     auto allocator = api::HeapMemoryAllocator {};
-    auto agents = Agents {};
+    auto agentsCpu = ThreadsCpuClock {};
+    auto agents = Agents { .cpu = &agentsCpu };
     if (participant.engine == runtime::ExecutionEngine::Compiled)
         agents.stackBytes += static_cast<std::size_t>(engine.config().nativeStackBytes);
     for ([[maybe_unused]] auto const agent: std::views::iota(0U, program.agents))
@@ -386,8 +391,7 @@ ThreadsObservation observeThreads(ThreadsParticipant const& participant,
         agents.instances.push_back(*instance);
     }
 
-    auto const processCpu = ProcessCpuClock {};
-    auto const& budgetClock = config.guard.budgetClock != nullptr ? *config.guard.budgetClock : processCpu;
+    auto const& budgetClock = config.guard.budgetClock != nullptr ? *config.guard.budgetClock : agentsCpu;
     if (config.execution == ThreadsExecution::Interleaved)
         std::tie(observation.agents, observation.failure) =
             runInterleaved(*scheduler, agents, config.guard, budgetClock);
