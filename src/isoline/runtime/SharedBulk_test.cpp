@@ -450,8 +450,9 @@ void skipUnlessHostRuns(SharedBulkTier tier)
 /// Runs @p tier's fill over the memset-equivalence table, or skips (skipUnlessHostRuns()). Each fill runs on
 /// a patterned buffer and is checked, whole, against memset on another: every byte inside the range, and none
 /// outside it, the value changing with each case.
-/// - every length 0 to 600 at every destination alignment mod 64;
-/// - page-sized lengths and lengths of 64 KiB and more, at alignments 0 to 63 in steps of 7.
+/// - every length 0 to 600 at every destination alignment mod 64, the value running through every byte;
+/// - page-sized lengths, the benchmark's 48 KiB and lengths of 64 KiB and more, at alignments 0 to 63 in
+///   steps of 7, each with 0x00, 0xFF and a value of its own.
 void checkTierMatchesMemset(SharedBulkTier tier)
 {
     skipUnlessHostRuns(tier);
@@ -474,9 +475,10 @@ void checkTierMatchesMemset(SharedBulkTier tier)
     for (auto const bytes: std::views::iota(std::size_t { 0 }, std::size_t { 601 }))
         for (auto const alignment: std::views::iota(std::size_t { 0 }, std::size_t { 64 }))
             check(small, 64 + alignment, static_cast<uint8_t>((bytes * 7U) + alignment + 1U), bytes);
-    for (auto const bytes: { 4095U, 4096U, 4097U, 65535U, 65536U, 65537U, 131073U })
+    for (auto const bytes: { 4095U, 4096U, 4097U, 49152U, 65535U, 65536U, 65537U, 131073U })
         for (auto const alignment: { 0U, 7U, 14U, 21U, 28U, 35U, 42U, 49U, 56U, 63U })
-            check(large, alignment, static_cast<uint8_t>(bytes + alignment), bytes);
+            for (auto const value: { 0x00U, 0xFFU, bytes + alignment })
+                check(large, alignment, static_cast<uint8_t>(value), bytes);
     INFO(cases << " fills");
     SUCCEED();
 }
@@ -854,8 +856,8 @@ TEST_CASE("SharedBulk.unsharedFillMatchesMemset", "[atomics]")
         CAPTURE(bytes);
         CHECK(unshared == expected);
         CHECK(shared == expected);
-        // The two stand-ins of a build without a fill kernel (arm64, the portable build), which a host with
-        // one never reaches through its tier rows.
+        // The two stand-ins of a build without a fill kernel (the portable build), which a host with one
+        // never reaches through its tier rows.
         auto relaxed = std::vector<std::byte>(70'000, std::byte { 0x11 });
         auto plain = relaxed;
         isoline::runtime::relaxedSharedFill(relaxed.data() + 3, 0xC3, bytes);
