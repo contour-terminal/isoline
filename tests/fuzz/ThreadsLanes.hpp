@@ -2,7 +2,6 @@
 #pragma once
 
 #include <array>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -117,7 +116,8 @@ struct ThreadsOracles
 /// @param seed The run's seed: the scheduler's under T1.
 /// @param participants The engines, the reference first.
 /// @param oracles Wasmtime, where the run has it.
-/// @param deadline How long each engine's run may take on the wall clock.
+/// @param guard What ends each engine's run that does not end by itself. A run it ends is a hang of that
+///              engine, the reference's too, and nothing of it is compared (RunVerdict::Hung).
 /// @return Nothing, or the first divergence.
 [[nodiscard]] std::expected<void, differential::Divergence> runThreadsProgram(
     ThreadsLaneRow const& row,
@@ -125,19 +125,19 @@ struct ThreadsOracles
     uint64_t seed,
     std::span<differential::ThreadsParticipant const> participants,
     ThreadsOracles const& oracles = {},
-    std::chrono::milliseconds deadline = differential::DefaultThreadsDeadline);
+    differential::ThreadsGuard const& guard = {});
 
 /// Generates the program of @p input in @p row's lane (threadsShapeFor()) and runs it on every engine of
 /// the build (runThreadsProgram()).
 /// @param input The input, split as the differential target splits it.
 /// @param row The lane.
 /// @param oracles Wasmtime, where the run has it.
-/// @param deadline How long each engine's run may take on the wall clock.
+/// @param guard What ends each engine's run that does not end by itself (runThreadsProgram()).
 /// @return Nothing, or the first divergence.
 [[nodiscard]] std::expected<void, differential::Divergence> runThreadsLane(
     DifferentialInput const& input,
     ThreadsLaneRow const& row,
     ThreadsOracles const& oracles = {},
-    std::chrono::milliseconds deadline = differential::DefaultThreadsDeadline);
+    differential::ThreadsGuard const& guard = {});
 
 } // namespace isoline::fuzz
