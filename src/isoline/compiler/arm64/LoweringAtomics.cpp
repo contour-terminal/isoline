@@ -244,6 +244,7 @@ namespace
         assembler.emit(forms.exclusiveLoad, std::to_array({ result, memory }));
         assembler.emit(isDoubleword ? Mnemonic::SubsX : Mnemonic::SubsW,
                        std::to_array({ reg(GeneralRegister::Zero), result, compared }));
+        // b.eq: Equal is condition 0, as eq's encoding is, so its operand is the immediate 0.
         assembler.branchTo(Mnemonic::BCond,
                            std::to_array({ immediate(std::to_underlying(ConditionCode::Equal)),
                                            MachineOperand { machine::LabelOperand {} } }),
