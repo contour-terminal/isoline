@@ -164,7 +164,9 @@ enum class RuntimeStub : uint8_t
     AtomicWait64, ///< memory.atomic.wait64: as AtomicWait32, of an I64 expected value.
     /// memory.atomic.notify: (memory, address, offset, count) → the waiters woken; 0 on an unshared memory.
     AtomicNotify,
-    SharedMemoryFill, ///< memory.fill of a shared memory: MemoryFill's operands, in relaxed steps (D5).
+    /// memory.fill of a shared memory: MemoryFill's operands, each granule through the fill kernel at the
+    /// host's tier (x86-64's), or in relaxed steps where the build has none (runtime::sharedFill(), D5).
+    SharedMemoryFill,
     /// memory.copy of which either memory is shared: MemoryCopy's operands, each granule through the copy
     /// kernel at the host's tier (x86-64's or arm64's), or in relaxed steps where the build has none
     /// (runtime::sharedCopy(), D5). No target's inline memory.copy takes it: that would memmove shared bytes.
