@@ -7,13 +7,16 @@ name: Project status
 # ISOLINE_PROJECT_OWNER, by default contour-terminal) the project. Where any of them is missing — a fork, or before
 # the App is set up — the job passes with a notice and does nothing.
 #
-# Pull requests arrive through pull_request_target, so that a fork's pull request moves its issues too: such a
-# run has the App's secret, and therefore runs only the base branch's script. It never checks out, builds or
-# runs the pull request's code; it reads the pull request through the API alone.
+# Pull requests arrive through pull_request, not pull_request_target: GitHub blocks pull_request_target by default
+# in public repositories since 2 December 2026, and such a run ends in startup_failure before any job starts. A
+# pull request from this repository's branches has the App's secret; one from a fork, or from Dependabot, has not,
+# so its run passes with the notice and moves nothing (nor does GitHub run pull_request for a pull request with a
+# merge conflict). The job checks out the base branch's script, never the pull request's, and reads the pull
+# request through the API alone.
 on:
   issues:
     types: [assigned, unassigned, reopened, closed]
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, ready_for_review, converted_to_draft, closed]
   # The sweep: a blocker closed elsewhere (another repository, or a missed event) unblocks its dependents.
   schedule:
@@ -51,10 +54,12 @@ jobs:
           else
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
-      # The base branch's commit, as pull_request_target's default checkout is: never the pull request's head.
+      # The base branch's latest commit, as pull_request_target checked out: never the pull request's head or merge
+      # commit (pull_request's default). An event without a pull request checks out its own commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.config.outputs.configured == 'true'
         with:
+          ref: ${{ github.event.pull_request.base.ref }}
           persist-credentials: false
           sparse-checkout: scripts/project-status.py
           sparse-checkout-cone-mode: false

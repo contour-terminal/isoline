@@ -62,8 +62,10 @@ next event that concerns the issue, and the sweep only ever moves an issue betwe
 The script's `TRANSITIONS` and `ROUTES` tables are the source of truth for these rows; its self-test
 (`project-status-selftest`, label `lint`) checks every row, and that each trigger of the workflow has its
 route. Only issues already on the board are moved, and a run that finds nothing to change writes nothing.
-Pull requests arrive through `pull_request_target`, so that a fork's pull request moves its issues as well;
-the job checks out the base branch's script only and never runs the pull request's code.
+Pull requests arrive through `pull_request`: GitHub blocks `pull_request_target` by default in public
+repositories since 2 December 2026. A pull request from a fork, or from Dependabot, gets no secrets, so its run
+passes with a notice and moves nothing; nor does GitHub run the workflow for a pull request with a merge
+conflict. The job checks out the base branch's script only and never runs the pull request's code.
 
 To see what a sweep would change, with your own token (it needs the `project` scope:
 `gh auth refresh -s project`):

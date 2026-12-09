@@ -123,9 +123,9 @@ class RouteTest(unittest.TestCase):
 
     def test_aMergedPullRequestRunsNothing(self):
         merged = {"action": "closed", "pull_request": {"merged": True}}
-        self.assertEqual(ps.route("pull_request_target", merged), ())
+        self.assertEqual(ps.route("pull_request", merged), ())
         unmerged = {"action": "closed", "pull_request": {"merged": False}}
-        self.assertEqual(ps.route("pull_request_target", unmerged), ("pull-request-withdrawn",))
+        self.assertEqual(ps.route("pull_request", unmerged), ("pull-request-withdrawn",))
 
     def test_aReopenedIssueSweepsAfterwards(self):
         self.assertEqual(ps.route("issues", {"action": "reopened"}), ("reopened", ps.SWEEP))
@@ -147,7 +147,7 @@ class RouteTest(unittest.TestCase):
         for event in ("schedule", "workflow_dispatch"):
             self.assertRegex(text, rf"(?m)^  {event}:")
             triggers.add((event, None))
-        self.assertEqual(triggers, set(ps.ROUTES) - {("pull_request_target", "merged")})
+        self.assertEqual(triggers, set(ps.ROUTES) - {("pull_request", "merged")})
 
 
 def projectResponse(options=ps.STATUSES, field=True, project=True, owner=True):
@@ -284,22 +284,22 @@ class RunTest(unittest.TestCase):
                              9: {"status": TODO, "inProject": False, "prs": [False]},
                              10: {"status": DONE, "inProject": True, "state": "CLOSED", "prs": [False]}},
                             pullRequests={"PR-1": [7, 8, 9, 10]})
-        self.run_(github, "pull_request_target", pullRequestEvent("opened", "PR-1"))
+        self.run_(github, "pull_request", pullRequestEvent("opened", "PR-1"))
         self.assertEqual(github.writes, [(7, IN_REVIEW), (8, IN_REVIEW)])
 
     def test_aDraftPullRequestLeavesTheIssueInProgress(self):
         github = FakeGitHub({7: {"status": IN_PROGRESS, "inProject": True, "prs": [True]}},
                             pullRequests={"PR-1": [7]})
-        self.assertEqual(self.run_(github, "pull_request_target", pullRequestEvent("opened", "PR-1")), (0, []))
+        self.assertEqual(self.run_(github, "pull_request", pullRequestEvent("opened", "PR-1")), (0, []))
 
     def test_aPullRequestClosedUnmergedReturnsTheIssueToInProgress(self):
         github = FakeGitHub({7: {"status": IN_REVIEW, "inProject": True, "prs": []}}, pullRequests={"PR-1": [7]})
-        self.run_(github, "pull_request_target", pullRequestEvent("closed", "PR-1"))
+        self.run_(github, "pull_request", pullRequestEvent("closed", "PR-1"))
         self.assertEqual(github.writes, [(7, IN_PROGRESS)])
 
     def test_aMergedPullRequestQueriesNothingBeyondTheProject(self):
         github = FakeGitHub({7: {"status": IN_REVIEW, "inProject": True, "prs": []}}, pullRequests={})
-        self.assertEqual(self.run_(github, "pull_request_target", pullRequestEvent("closed", "PR-1", merged=True)),
+        self.assertEqual(self.run_(github, "pull_request", pullRequestEvent("closed", "PR-1", merged=True)),
                          (0, []))
 
     def test_theSweepBlocksAndUnblocksAcrossPages(self):
