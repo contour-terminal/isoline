@@ -6,7 +6,6 @@
 #include <cstdint>
 #include <expected>
 #include <optional>
-#include <span>
 #include <vector>
 
 #include <isoline/platform/Platform.hpp>
@@ -69,9 +68,11 @@ class RecordingVirtualMemory final: public IVirtualMemory
     {
     }
 
-    /// The calls seen so far, in order.
+    /// The calls seen so far, in order: a copy, which later calls leave as it is. A view of the record would
+    /// dangle once the next call grows it - after the fourth call already where the standard library grows
+    /// a vector by half (MSVC's), and a test reads what it took before the calls it then makes.
     /// @return Them.
-    [[nodiscard]] std::span<RecordedCall const> calls() const noexcept { return _calls; }
+    [[nodiscard]] std::vector<RecordedCall> calls() const { return _calls; }
 
     /// @copydoc IVirtualMemory::pageSize
     [[nodiscard]] uint64_t pageSize() const noexcept override { return _inner->pageSize(); }
