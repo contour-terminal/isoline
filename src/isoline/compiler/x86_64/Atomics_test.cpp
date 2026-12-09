@@ -36,6 +36,7 @@
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
+#include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
 #include <isoline/compiler/translation/testing/Translation.hpp>
 #include <isoline/compiler/x86_64/Disassembler.hpp>
@@ -48,6 +49,7 @@
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/LoopCases.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/validate/Validator.hpp>
 
@@ -1203,5 +1205,155 @@ TEST_CASE("X86Atomics.fillCallsTheFillInline")
         auto const names = namesOf(std::span<isoline::compiler::x86_64::TraceEntry const> { encoding.trace });
         INFO(joined(names));
         CHECK(std::ranges::contains(names, std::string_view { "Movzx32R8" }));
+    }
+}
+
+namespace
+{
+
+/// An atomic @p opcode of memory 0 at @p offset, naturally aligned.
+Bytes atomicAt(Opcode opcode, uint32_t offset)
+{
+    auto const alignment = isoline::binary::naturalAlignmentOf(opcode).value_or(0);
+    return code({ opcodeBytes(opcode), encodeU32(alignment), encodeU32(offset) });
+}
+
+/// The instructions of @p function named @p name, by their indices.
+std::vector<uint32_t> instructionsNamed(isoline::compiler::machine::MachineFunction const& function,
+                                        std::string_view name)
+{
+    auto found = std::vector<uint32_t> {};
+    for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+        for (auto const index: function.instructions(isoline::compiler::machine::BlockId { block }))
+            if (isoline::compiler::x86_64::testing::opcodeName(function.instruction(index).opcode) == name)
+                found.push_back(index);
+    return found;
+}
+
+} // namespace
+
+TEST_CASE("X86Atomics.alignmentCheckAddsTheOffsetsLowBits")
+{
+    // checkAlignment() tests the effective address's low bits: the offset's low bits added to the index where
+    // they are not zero (lea), the sum's low bits tested (test #span-1), and a trap of UnalignedAtomic where
+    // any is set. A byte is always aligned.
+    struct Row
+    {
+        Opcode opcode;   ///< A load of a dynamic address.
+        ValueType value; ///< Its result type.
+        uint32_t offset; ///< Its offset immediate.
+        uint64_t span;   ///< Its width.
+    };
+    auto const i32 = ValueType { isoline::binary::I32 };
+    auto const i64 = ValueType { isoline::binary::I64 };
+    auto const immediateOf = [](isoline::compiler::machine::MachineOperand const& operand) {
+        return std::get<isoline::compiler::machine::Immediate>(operand).value;
+    };
+    for (auto const& row: std::to_array<Row>({
+             { Opcode::I32AtomicLoad, i32, 0, 4 },
+             { Opcode::I32AtomicLoad, i32, 4, 4 },
+             { Opcode::I32AtomicLoad, i32, 6, 4 },
+             { Opcode::I32AtomicLoad16U, i32, 1, 2 },
+             { Opcode::I64AtomicLoad, i64, 4, 8 },
+             { Opcode::I64AtomicLoad, i64, 16, 8 },
+             { Opcode::I32AtomicLoad8U, i32, 3, 1 },
+         }))
+    {
+        CAPTURE(isoline::binary::opcodeInfo(row.opcode).text, row.offset);
+        auto const selected = selectOf(sharedModule(FuncType { .params = { i32 }, .results = { row.value } },
+                                                    code({ localGet(0), atomicAt(row.opcode, row.offset) })),
+                                       threads());
+        auto const& function = *selected->function;
+        INFO(joined(namesOf(function)));
+        auto const low = row.offset % row.span;
+        auto const adds = instructionsNamed(function, "Lea32RM");
+        CHECK(adds.size() == (low != 0 ? 1U : 0U));
+        for (auto const add: adds)
+            CHECK(std::cmp_equal(
+                std::get<isoline::compiler::machine::MemoryOperand>(function.operands(add)[1]).displacement,
+                low));
+        auto const tests = instructionsNamed(function, "Test32RI");
+        REQUIRE(tests.size() == (row.span > 1 ? 1U : 0U));
+        for (auto const test: tests)
+            CHECK(immediateOf(function.operands(test)[1]) == static_cast<int64_t>(row.span - 1));
+        auto const unalignedTraps =
+            std::ranges::count_if(instructionsNamed(function, "trap-if"), [&](uint32_t const trap) {
+                return immediateOf(function.operands(trap)[1])
+                       == static_cast<int64_t>(
+                           std::to_underlying(isoline::runtime::TrapCode::UnalignedAtomic));
+            });
+        CHECK(unalignedTraps == (row.span > 1 ? 1 : 0));
+    }
+}
+
+TEST_CASE("X86Atomics.readModifyWriteResultWidths")
+{
+    // xadd and xchg write their register at the access's width: a narrow one its low bytes alone, so that its
+    // result is wrapped right after (movzx); a 32-bit one zero-extends the register and a 64-bit one writes
+    // it whole, so that theirs is the register as it is, with no move of it after.
+    struct Row
+    {
+        Opcode opcode;         ///< A read-modify-write whose result is used.
+        ValueType value;       ///< Its value type.
+        std::string_view form; ///< Its locked instruction.
+        std::string_view wrap; ///< The wrap that follows it; none if empty.
+    };
+    auto const i32 = ValueType { isoline::binary::I32 };
+    auto const i64 = ValueType { isoline::binary::I64 };
+    for (auto const& row: std::to_array<Row>({
+             { Opcode::I32AtomicReadModifyWrite8AddU, i32, "Xadd8MR", "Movzx32R8" },
+             { Opcode::I32AtomicReadModifyWrite16ExchangeU, i32, "Xchg16MR", "Movzx32R16" },
+             { Opcode::I32AtomicReadModifyWriteAdd, i32, "Xadd32MR", "" },
+             { Opcode::I64AtomicReadModifyWrite32AddU, i64, "Xadd32MR", "" },
+             { Opcode::I64AtomicReadModifyWriteExchange, i64, "Xchg64MR", "" },
+             { Opcode::I64AtomicReadModifyWriteSub, i64, "Xadd64MR", "" },
+         }))
+    {
+        CAPTURE(isoline::binary::opcodeInfo(row.opcode).text);
+        auto const names =
+            selectedNamesOf(sharedModule(FuncType { .params = { i32, row.value }, .results = { row.value } },
+                                         code({ localGet(0), localGet(1), atomic(row.opcode) })));
+        INFO(joined(names));
+        auto const at = std::ranges::find(names, row.form);
+        REQUIRE(at != names.end());
+        REQUIRE(std::next(at) != names.end());
+        auto const after = *std::next(at);
+        if (row.wrap.empty())
+            CHECK_FALSE((after == "Mov32RR" || after == "Mov64RR"));
+        else
+            CHECK(after == row.wrap);
+    }
+}
+
+TEST_CASE("X86Atomics.loopRetriesItsCompareExchange")
+{
+    // and, or and xor have no locked form that gives the old value: a loop copies what the bytes held,
+    // computes into the copy, and lock cmpxchg writes it where the bytes still hold the old value; jne back
+    // to the copy where another agent wrote them in between, which reloaded the old value.
+    struct Row
+    {
+        Opcode opcode;              ///< A read-modify-write whose result is used.
+        ValueType value;            ///< Its value type.
+        std::string_view operation; ///< The loop's operation.
+        std::string_view exchange;  ///< Its compare-exchange.
+    };
+    auto const i32 = ValueType { isoline::binary::I32 };
+    auto const i64 = ValueType { isoline::binary::I64 };
+    for (auto const& row: std::to_array<Row>({
+             { Opcode::I32AtomicReadModifyWrite8AndU, i32, "And32RR", "Cmpxchg8MR" },
+             { Opcode::I32AtomicReadModifyWriteOr, i32, "Or32RR", "Cmpxchg32MR" },
+             { Opcode::I64AtomicReadModifyWriteXor, i64, "Xor64RR", "Cmpxchg64MR" },
+         }))
+    {
+        CAPTURE(isoline::binary::opcodeInfo(row.opcode).text);
+        auto selected =
+            selectOf(sharedModule(FuncType { .params = { i32, row.value }, .results = { row.value } },
+                                  code({ localGet(0), localGet(1), atomic(row.opcode) })),
+                     threads());
+        auto const encoded = namesOf(isoline::compiler::x86_64::testing::encodedOf(*selected));
+        INFO(joined(encoded));
+        auto const loop =
+            std::to_array<std::string_view>({ "Mov64RR", row.operation, row.exchange, "Jcc.ne" });
+        CHECK(isoline::compiler::x86_64::testing::findRun(encoded, loop).has_value());
     }
 }
