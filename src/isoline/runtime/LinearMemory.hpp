@@ -181,12 +181,13 @@ class HeapMemoryAllocator final: public IMemoryAllocator
 /// its start as the memory grows. Its base never moves, so every agent of every store may keep it.
 ///
 /// The fault contract: committed bytes stay readable and writable for the reservation's whole life, and a
-/// fault at a guest access site anywhere in its reach is the guest's trap (OutOfBoundsMemoryAccess), never
-/// passed on to another handler. The engine relies on it: another agent may grow the memory between an
-/// access and the fault handler's look, so the handler cannot tell a committed page from one past the length
-/// (execution/FaultClassification.cpp). An embedder's reservation must therefore not protect, truncate or
-/// unmap committed pages to observe accesses (dirty tracking, a shared file that another process shrinks):
-/// such a fault would trap the guest instead of reaching the embedder's handler.
+/// fault at a guest access site anywhere in the reservation (reservedBytes() from base()) is the guest's
+/// trap (OutOfBoundsMemoryAccess), never passed on to another handler. The engine relies on it: another
+/// agent may grow the memory between an access and the fault handler's look, so the handler cannot tell a
+/// committed page from one past the length (execution/FaultClassification.cpp). An embedder's reservation
+/// must therefore not protect, truncate or unmap committed pages to observe accesses (dirty tracking, a
+/// shared file that another process shrinks): such a fault would trap the guest instead of reaching the
+/// embedder's handler.
 class ISharedMemoryReservation
 {
   public:

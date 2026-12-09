@@ -64,7 +64,8 @@ race in C++. So on a shared memory, and only there:
   `std::memset` only where the build has no fill kernel): compiled x86-64 code checks one granule inline and
   calls it through `ExecutionState::sharedFillBytes` (`fillBytes`), as a copy does; anything else, and arm64's
   code, through the stub, per granule. arm64's fill kernel (`runtime/SharedCopyArm64.S`) has the copy's one
-  tier: 128-byte steps of `stp` from a broadcast Q register.
+  tier: 128-byte steps of `stp` from a broadcast Q register. [compiler.md](compiler.md#bulk-memory) has the
+  tiers and the inline granule.
 
 Every access Isoline makes to shared bytes is therefore a naturally aligned, always lock-free (1, 2, 4 or 8 bytes)
 relaxed or seq_cst atomic, or a kernel. For same-size accesses that is race-free C++. A guest can also mix sizes
@@ -99,9 +100,7 @@ unaligned and out of bounds traps `unaligned atomic` on every engine. The propos
 
 ## Waiting and notifying
 
-A wait reads its value and parks under one of 64 stripe locks of its memory's `WaiterTable`, chosen by its
-address. Its record lives on the waiting thread's stack, so a wait allocates nothing. Agents waiting on one
-address are woken first come, first woken. A wait ends:
+A wait ends:
 
 | Outcome | Result | When |
 |---|---|---|
@@ -110,34 +109,86 @@ address are woken first come, first woken. A wait ends:
 | `TimedOut` | 2 | its timeout passed first |
 
 The timeout is in nanoseconds, measured on the store's monotonic clock; a negative one waits forever.
-`notify` on an unshared memory wakes nobody and returns 0. A notify between the wait's compare and its park
-is not lost: it has already marked the record, and the park returns at once.
+`notify` on an unshared memory wakes nobody and returns 0. Every engine runs the same path: the interpreters
+call it, and compiled code calls it through its `AtomicWait32`, `AtomicWait64` and `AtomicNotify` stubs
+([compiler.md](compiler.md#shared-memories-and-atomics-p21b)).
+
+**The waiter table.** Each shared memory has a `WaiterTable` of 64 stripes (`WaiterTable::StripeCount`), each a
+lock and an intrusive FIFO list, chosen by a hash of the address (`stripeOf()`); a wait and a notify take one
+stripe's lock, so agents waiting on unrelated addresses rarely meet. A wait reads its value under that lock with
+a seq_cst load, and on a match enqueues its record (`WaitRecord`), which lives on the waiting thread's stack: a
+wait allocates nothing. Agents waiting on one address are woken first come, first woken. Past
+`SharedMemoryOptions::maxWaiters` records on the memory, the wait traps `WaiterLimitExceeded` instead.
+
+**The notify order.** A record is in one of four states (`WaitState`): `Queued` on its list, `Waking`,
+`Notified`, or `Removed` by its own wait. Under the stripe lock, a notify takes each matching record off the
+list in FIFO order, up to its count, and for each
+
+1. stores `Waking` (release): the notify still reads the record;
+2. calls the record's waiter's `unpark`, which returns before the lock drops;
+3. stores `Notified` (release), its last touch of the record.
+
+The waiter parked the record, so a notify from any store, or from the host (`SharedMemory::notify`), wakes it
+through the waiter that parked it. A wait that reads `Notified` (acquire) returns `Woken` without taking the
+lock again: nothing reads its record after that store, so it may leave the stack frame at once. A wait that
+reads `Waking`, or wakes still `Queued` (timed out or interrupted), takes the lock once more: `Waking` means a
+notify is still in steps 1–3 and holds the lock until it is done, and a `Queued` record leaves the list under
+it, so a notify racing the timeout either dequeued it first, and counted it, or finds it gone. A notify between
+the wait's unlock and its park has already set `Waking` or `Notified`, so the park returns at once: no wakeup is
+lost. The order is always stripe lock, then waiter, never the reverse, so the two cannot deadlock. `notify`'s
+critical section is bounded by `maxWaiters`, so it is no poll site.
 
 What a wait costs: a wait that never times out reads no clock, and one with a timeout reads it once before it
-parks (and again only when it wakes with its record still queued). A woken wait takes its stripe lock once:
-the notify marks the record `Waking` while it wakes the waiter, under the lock, then `Notified` as its last
-touch of the record, and a wait that reads `Notified` returns without the lock. A wait that reads `Waking`,
-or wakes still queued (timed out or interrupted), takes the lock once more. The futex's wake makes no system
-call when no thread sleeps.
+parks (and again only when it wakes with its record still queued). A woken wait takes its stripe lock once.
+
+**The futex.** On Linux a store parks on a futex of its own (*Interrupts and the slice*, below,
+`FutexParkWake`). Its word is bumped by every wake, and beside it is a count of the threads asleep on it. A
+waiter counts itself a sleeper (`fetch_add`, seq_cst) before `FUTEX_WAIT` compares the word; a wake bumps the
+word (seq_cst), then reads the count (seq_cst), and calls `FUTEX_WAKE` only when a thread sleeps. Either the
+wake sees the sleeper, or the bump came first and the kernel's compare sees it, so a wake that finds no
+sleeper makes no system call and loses nothing. The two sides form a Dekker pair: each stores, then reads the
+other's. All three operations are seq_cst for that reason, and the source says so where they are: relaxing
+any lets arm64 move a store after the next load and lose a wakeup, which neither x86-64 (whose locked
+instructions are full fences) nor qemu-user (which runs arm64's atomics as x86's locked instructions) can show;
+only native arm64 hardware can. The stress rows `WaiterTable.stressNotifyRacingWaitLosesNoWakeup` and
+`Wait.futexStressWithAPausingNotifierBlocksAndLosesNoWakeup` race notifies with waiters entering the block,
+and catch the wake's two steps swapped.
 
 **The park spin** (`EngineConfig::parkSpin`, a `ParkSpin`, fixed when the engine is made) is how long a wait
-on a wake seam spins before it first blocks, re-checking its record, the interrupt and a finite deadline after
-each step. A notify that lands within the spin wakes the wait with no system call on either side; a wait that
-is not notified that soon burns its core for the whole spin before it blocks. The unit is one spin-wait hint
-(x86's `pause`, arm64's `isb`), not a time: a hint lasts from a few to some tens of nanoseconds by core, about
-2-10x apart, so one count spins for different times on different hosts. `DefaultParkSpin` is 0, which never
-spins and blocks at once, as Wasmtime's waits do. A finite deadline caps the spin (every 32nd step,
-`ParkSpinClockStride`, reads the clock, so a spin may run up to 31 steps past its deadline). A wait that blocks without spinning measures its first block from the reading its deadline
-was computed from, so it may overshoot its timeout by the time from that reading to the block (its stripe lock
-and enqueue); no wait ends before its timeout.
+spins before it first blocks, re-checking its record, the interrupt and a finite deadline after each step. It
+applies to a store that parks on its own futex (no `StoreOptions::waitEnvironment`, on a host with the futex
+row); an embedder that makes its own environment passes it to `SystemWaitEnvironment::create(wake, spin)`.
+The unit is one spin-wait hint (x86's `pause`, arm64's `isb`), not a time: a hint lasts from a few to some
+tens of nanoseconds by core, about 2-10x apart, so one count spins for different times on different hosts.
+`DefaultParkSpin` is 0: a wait never spins and blocks at once, as Wasmtime's waits do (its `park_timeout` is a
+futex wait). It is no part of the engine's identity, as it decides how a parked wait sleeps, not what code
+runs.
+
+To enable it, give the engine a count:
+
+```cpp
+using namespace isoline::api;
+auto const engine = Engine { EngineConfig { .features = FeatureSet::all(), .parkSpin = ParkSpin { .relaxes = 256 } } };
+```
+
+What it buys, and costs: a notify that lands within the spin wakes the wait with no system call on either
+side, so a tight handoff between two agents gets much faster. At 256, `wait-notify-pingpong` ran 14–15× faster
+than at 0 on both architectures (2.75 ms against 41.56 ms on x86-64; 20.53 ms against 283.04 ms on arm64,
+[performance.md](performance.md#threads)). A wait that is not notified that soon burns its core for the whole
+spin before it blocks, which is time another thread could have run in; on an oversubscribed host, a spinning
+waiter may even delay the agent that would notify it. A finite deadline caps the spin (every 32nd step,
+`ParkSpinClockStride`, reads the clock, so a spin may run up to 31 steps past its deadline). A wait that blocks
+without spinning measures its first block from the reading its deadline was computed from, so it may
+overshoot its timeout by the time from that reading to the block (its stripe lock and enqueue); no wait ends
+before its timeout.
 
 **The wait policy** (`StoreOptions::waitPolicy`, fixed when the store is made) decides what a wait does at all:
 
 - `WaitPolicy::Block`, the default, parks the thread;
 - `WaitPolicy::Trap` traps `WaitNotAllowed` before it compares, for a store on a thread that must never park.
 
-A store that suspends a fiber instead of parking its thread (`Suspend`) is P21b's; the policy has no such
-enumerator yet, so it cannot be asked for before it behaves.
+A store that suspends a fiber instead of parking its thread (`Suspend`) waits for P12's fibers; the policy
+has no such enumerator yet, so it cannot be asked for before it behaves.
 
 **The wait environment** (`StoreOptions::waitEnvironment`) is what a store parks through and the clock its
 deadlines are measured on, injected as one so the two cannot be mismatched. By default the store makes its
@@ -187,7 +238,8 @@ An embedder that observes polls, as a deterministic scheduler does, builds its c
 
 **Guard pages.** In guard-page mode a shared memory reserves the memory32 index range and the guard whatever the
 layout's reservation, so its accesses, atomic ones among them, leave the bounds check to their fault. Any fault
-at an access site anywhere in a shared memory's reservation is the guest's trap: another agent may grow the
+at an access site anywhere in a shared memory's reservation (`ISharedMemoryReservation::reservedBytes()` from
+its `base()`) is the guest's trap: another agent may grow the
 memory between the access and the handler's look. An embedder's `ISharedMemoryReservation` must therefore keep
 its committed pages readable and writable for its whole life (its fault contract): a reservation that protects
 or truncates committed pages would trap the guest instead of reaching the embedder's own handler.
@@ -294,8 +346,10 @@ litmus `either` set must hold in both ([conformance.md](conformance.md#the-runne
 enumerates every schedule of store buffering, message passing, load buffering, IRIW and 2+2W and checks the
 outcomes against the set sequential consistency allows.
 
-## What is left for P21b
+## What is left
 
 - **`WaitPolicy::Suspend`**, which suspends a fiber instead of parking its thread, and the executor stores
-  that default to it.
-- The compiled lanes' fuzz campaign and the Wasmtime bar for compiled threads code.
+  that default to it. It is built on P12's fibers, after P12.
+- Further performance work on the threads rows, among them the rows at parity with Wasmtime and the
+  documented exceptions ([performance.md](performance.md#threads)), is tracked in
+  [isoline#65](https://github.com/contour-terminal/isoline/issues/65).
