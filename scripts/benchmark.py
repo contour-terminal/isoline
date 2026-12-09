@@ -1978,6 +1978,7 @@ THREADS_ROWS = (
     ThreadsRow("shared-memory-copy", 1, "instructions", "blocking", "memory.copy forward on a shared memory (D5)"),
     ThreadsRow("shared-memory-copy-backward", 1, "instructions", "blocking",
                "an overlapping memory.copy copied from the end down (D5)"),
+    ThreadsRow("shared-memory-fill", 1, "instructions", "blocking", "memory.fill on a shared memory (D5)"),
     ThreadsRow("unshared-atomics", 1, "instructions", "blocking", "atomics on an unshared memory, lowered plain (D3)"),
     ThreadsRow("wait-notify-pingpong", 2, "wall-clock", "blocking", "wait/notify round trips"),
     ThreadsRow("contended-counter", 4, "wall-clock", "published-only", "four agents on one counter"),

@@ -53,13 +53,16 @@ race in C++. So on a shared memory, and only there:
   object model. Compiled x86-64 code copies one granule forward by `rep movsb` inline, and backward through
   the kernel's vector steps: a backward `rep movsb` has no fast-string microcode and moves about a byte a
   cycle.
-- the x86-64 kernel has four tiers, each a row of `runtime/SharedCopyX86_64Tiers.cpp` naming the CPU features
-  it needs, and the runtime runs the best one the host has, decided once from the CPU feature probe (CPUID,
+- the x86-64 kernels (a copy and a fill) have four tiers, each a row of `runtime/SharedCopyX86_64Tiers.cpp`
+  naming the CPU features it needs, and the runtime runs the best one the host has, decided once from the CPU feature probe (CPUID,
   and XGETBV for the state the operating system saves): AVX-512 in 64-byte zmm steps with opmask tails, the
   same in 32-byte EVEX steps, AVX2, and SSE2. The zmm row is passed over on a core whose clock drops under
   zmm, by glibc's rule (`execution::ZmmFrequencyTable`: Intel without AVX-VNNI, that is before Sapphire
   Rapids). The choice is the runtime's, not the compiled code's: generated code calls the kernel through
   `ExecutionState`, so an artifact compiled on one host copies at the best tier of the host it runs on.
+  `memory.fill` reaches the fill kernel per granule from its stub, on a shared memory and an unshared one alike
+  (an unshared memory takes `std::memset` only where the build has no fill kernel); arm64 has none yet, so a
+  shared memory there still fills in relaxed steps.
 
 Every access Isoline makes to shared bytes is therefore a naturally aligned, always lock-free (1, 2, 4 or 8 bytes)
 relaxed or seq_cst atomic, or a kernel. For same-size accesses that is race-free C++. A guest can also mix sizes

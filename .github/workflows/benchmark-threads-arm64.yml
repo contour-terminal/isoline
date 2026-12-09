@@ -59,7 +59,7 @@ jobs:
         run: >
           python3 -I scripts/benchmark.py threads --passes 2
           --columns isoline-compiled,isoline-compiled-llsc,wasmtime-explicit,wasmtime-explicit-nolse
-          --rows atomic-counter,atomic-cas-loop,atomic-load-acquire-loop,shared-array-sum,shared-memory-copy,shared-memory-copy-backward,unshared-atomics
+          --rows atomic-counter,atomic-cas-loop,atomic-load-acquire-loop,shared-array-sum,shared-memory-copy,shared-memory-copy-backward,shared-memory-fill,unshared-atomics
           --json out/threads-arm64-single.json
       - name: Threaded rows (wall clock)
         run: >

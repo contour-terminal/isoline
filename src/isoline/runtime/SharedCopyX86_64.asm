@@ -27,6 +27,10 @@ PUBLIC isolineSharedCopySse2
 PUBLIC isolineSharedCopyAvx2
 PUBLIC isolineSharedCopyEvex256
 PUBLIC isolineSharedCopyEvex512
+PUBLIC isolineSharedFillSse2
+PUBLIC isolineSharedFillAvx2
+PUBLIC isolineSharedFillEvex256
+PUBLIC isolineSharedFillEvex512
 
 ; The SSE2 and AVX2 tiers' entries: the tier (0 or 1) in the fourth argument's register, then the body.
 ALIGN 16
@@ -324,6 +328,130 @@ ENDM
 
 EVEX_COPY isolineSharedCopyEvex512, zmm, 64, zmmword, kmovq, rax
 EVEX_COPY isolineSharedCopyEvex256, ymm, 32, ymmword, kmovd, eax
+
+; A fill tier (runtime/SharedCopyX86_64.S describes its shape): entry sets r8 bytes from rcx to the low byte of
+; edx, in vectors of vbytes bytes in the vreg registers (operand size vptr), stored by storeu (any address) and
+; storea (an aligned one). kind is sse2, avx2 or evex: how the byte is broadcast, how a fill of one vector or less
+; is stored (scalar halves, or one opmask store whose mask kmovop moves from kmask), and whether the exits run
+; vzeroupper. A leaf on rax, r9, r10, k1 and vreg0, all volatile.
+FILL MACRO entry, kind, vreg, vbytes, vptr, storeu, storea, kmovop, kmask
+    LOCAL upto4, four, longer, steps, last4, done, halves8, halves4, halves2, single, scalardone, below16
+ALIGN 32
+entry PROC
+IFIDN <kind>, <evex>
+    vpbroadcastb vreg&0, edx
+ELSE
+    movzx   eax, dl
+    imul    eax, eax, 01010101h
+    movd    xmm0, eax
+    pshufd  xmm0, xmm0, 0
+IFIDN <kind>, <avx2>
+    vpbroadcastd ymm0, xmm0
+ENDIF
+ENDIF
+    cmp     r8, vbytes
+    ja      upto4
+IFIDN <kind>, <evex>
+    ; Up to one vector: one store under an opmask of the low bits of the length.
+    mov     rax, -1
+    bzhi    rax, rax, r8
+    kmovop  k1, kmask
+    vmovdqu8 vptr ptr [rcx]{k1}, vreg&0
+    vzeroupper
+    ret
+ELSE
+    ; Up to one vector: two overlapping halves of the largest power of two that fits.
+    mov     r9d, eax
+    shl     rax, 32
+    or      rax, r9
+IFIDN <kind>, <avx2>
+    cmp     r8, 16
+    jb      below16
+    vmovdqu xmmword ptr [rcx], xmm0
+    vmovdqu xmmword ptr [rcx + r8 - 16], xmm0
+    vzeroupper
+    ret
+below16:
+ENDIF
+    cmp     r8, 8
+    jb      halves4
+    mov     qword ptr [rcx], rax
+    mov     qword ptr [rcx + r8 - 8], rax
+    jmp     scalardone
+halves4:
+    cmp     r8, 4
+    jb      halves2
+    mov     dword ptr [rcx], eax
+    mov     dword ptr [rcx + r8 - 4], eax
+    jmp     scalardone
+halves2:
+    cmp     r8, 2
+    jb      single
+    mov     word ptr [rcx], ax
+    mov     word ptr [rcx + r8 - 2], ax
+    jmp     scalardone
+single:
+    test    r8, r8
+    jz      scalardone
+    mov     byte ptr [rcx], al
+scalardone:
+IFIDN <kind>, <avx2>
+    vzeroupper
+ENDIF
+    ret
+ENDIF
+upto4:
+    cmp     r8, 4 * vbytes
+    ja      longer
+    cmp     r8, 2 * vbytes
+    ja      four
+    ; Up to two vectors: the first and the last, overlapping.
+    storeu  vptr ptr [rcx], vreg&0
+    storeu  vptr ptr [rcx + r8 - vbytes], vreg&0
+    jmp     done
+four:
+    ; Up to four vectors: the first two and the last two, overlapping.
+    storeu  vptr ptr [rcx], vreg&0
+    storeu  vptr ptr [rcx + vbytes], vreg&0
+    storeu  vptr ptr [rcx + r8 - 2 * vbytes], vreg&0
+    storeu  vptr ptr [rcx + r8 - vbytes], vreg&0
+    jmp     done
+longer:
+    ; Longer: the first vector, aligned four-vector steps from r9 on, then the last four.
+    storeu  vptr ptr [rcx], vreg&0
+    mov     r9, rcx
+    and     r9, vbytes - 1
+    neg     r9
+    add     r9, vbytes
+    lea     r10, [r8 - 4 * vbytes]
+    cmp     r9, r10
+    jae     last4
+    ALIGN 64
+steps:
+    storea  vptr ptr [rcx + r9], vreg&0
+    storea  vptr ptr [rcx + r9 + vbytes], vreg&0
+    storea  vptr ptr [rcx + r9 + 2 * vbytes], vreg&0
+    storea  vptr ptr [rcx + r9 + 3 * vbytes], vreg&0
+    add     r9, 4 * vbytes
+    cmp     r9, r10
+    jb      steps
+last4:
+    storeu  vptr ptr [rcx + r8 - 4 * vbytes], vreg&0
+    storeu  vptr ptr [rcx + r8 - 3 * vbytes], vreg&0
+    storeu  vptr ptr [rcx + r8 - 2 * vbytes], vreg&0
+    storeu  vptr ptr [rcx + r8 - vbytes], vreg&0
+done:
+IFDIF <kind>, <sse2>
+    vzeroupper
+ENDIF
+    ret
+entry ENDP
+ENDM
+
+FILL isolineSharedFillSse2, sse2, xmm, 16, xmmword, movdqu, movdqa, kmovd, eax
+FILL isolineSharedFillAvx2, avx2, ymm, 32, ymmword, vmovdqu, vmovdqa, kmovd, eax
+FILL isolineSharedFillEvex256, evex, ymm, 32, ymmword, vmovdqu64, vmovdqa64, kmovd, eax
+FILL isolineSharedFillEvex512, evex, zmm, 64, zmmword, vmovdqu64, vmovdqa64, kmovq, rax
 
 ISOLINE_TEXT ENDS
 

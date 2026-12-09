@@ -17,7 +17,7 @@
 // it is no data race in Isoline's own code: word-wise only where every pointer it steps through is 8-aligned,
 // byte-wise otherwise, never realigning one side against the other. sharedCopy() runs a per-target assembly
 // kernel instead where the build has one (HasSharedCopyKernel), as machine code is outside the C++ object
-// model, at the best of its tiers the host runs (sharedCopyTiers()).
+// model, at the best of its tiers the host runs (sharedBulkTiers()).
 
 namespace isoline::runtime
 {
@@ -117,8 +117,20 @@ void relaxedSharedWriteWith(Steps const& steps,
 /// @param bytes How many bytes.
 void relaxedSharedCopy(std::byte* destination, std::byte const* source, uint64_t bytes) noexcept;
 
-/// The vector width a per-target copy kernel steps with, each tier one the host must run.
-enum class SharedCopyTier : uint8_t
+/// relaxedSharedFillWith() through the relaxed steps: the portable fill of a shared memory.
+/// @param destination The first byte written.
+/// @param value The byte.
+/// @param bytes How many bytes.
+void relaxedSharedFill(std::byte* destination, uint8_t value, uint64_t bytes) noexcept;
+
+/// std::memset as a SharedFillEntry: the unshared fill of a build without a fill kernel.
+/// @param destination The first byte written.
+/// @param value The byte.
+/// @param bytes How many bytes.
+void memsetFill(std::byte* destination, uint8_t value, uint64_t bytes) noexcept;
+
+/// The vector width a per-target bulk kernel (copy and fill) steps with, each tier one the host must run.
+enum class SharedBulkTier : uint8_t
 {
     Baseline, ///< What every core of the target runs: SSE2 on x86-64, the one tier of arm64 and of the C++
               ///< steps.
@@ -128,55 +140,81 @@ enum class SharedCopyTier : uint8_t
     Evex512,  ///< 64-byte zmm vectors with opmask tails: AVX-512 F and BW on x86-64.
 };
 
-/// The last SharedCopyTier enumerator.
-inline constexpr auto LastSharedCopyTier = SharedCopyTier::Evex512;
+/// The last SharedBulkTier enumerator.
+inline constexpr auto LastSharedBulkTier = SharedBulkTier::Evex512;
 
-/// A tier's kernel: copies @p bytes bytes from @p source to @p destination, overlap-safe, as memmove does.
+/// A tier's copy: copies @p bytes bytes from @p source to @p destination, overlap-safe, as memmove does.
 using SharedCopyEntry = void (*)(std::byte* destination, std::byte const* source, uint64_t bytes) noexcept;
 
+/// A tier's fill: sets @p bytes bytes from @p destination to @p value, as memset does.
+using SharedFillEntry = void (*)(std::byte* destination, uint8_t value, uint64_t bytes) noexcept;
+
 /// The widest registers a tier steps with, which decide whether a core's clock drops while it runs.
-enum class SharedCopyRegisters : uint8_t
+enum class SharedBulkRegisters : uint8_t
 {
     UpTo256, ///< xmm or ymm: no frequency licence on any core.
     Zmm,     ///< zmm: refused where execution::ZmmFrequency is Lowered.
 };
 
-/// One tier of a build's kernel: what a CPU must have to run it, and its entry.
-struct SharedCopyTierRow
+/// One tier of a build's kernels: what a CPU must have to run it, and its entries.
+struct SharedBulkTierRow
 {
-    SharedCopyTier tier = SharedCopyTier::Baseline; ///< The tier.
+    SharedBulkTier tier = SharedBulkTier::Baseline; ///< The tier.
     compiler::machine::CpuFeatures needs {};        ///< The features its instructions need, the OS's
                                                     ///< state included (execution::CpuidFeatureTable's
                                                     ///< osState).
-    SharedCopyRegisters registers = SharedCopyRegisters::UpTo256; ///< The widest registers it uses.
-    SharedCopyEntry entry = nullptr;                              ///< The kernel.
+    SharedBulkRegisters registers = SharedBulkRegisters::UpTo256; ///< The widest registers it uses.
+    SharedCopyEntry copy = nullptr;                               ///< memory.copy on a shared memory.
+    SharedFillEntry fill = nullptr;                               ///< memory.fill on a shared memory.
+    /// memory.fill on an unshared memory: the fill kernel where the build has one, else std::memset (which
+    /// a shared memory may not use: it is no kernel outside the C++ object model, D5).
+    SharedFillEntry unsharedFill = nullptr;
 };
 
 /// This build's kernel tiers, best first; the last needs nothing, so that every CPU of the target runs one.
+/// The relaxed C++ steps stand in for a kernel the build lacks (relaxedSharedCopy(), relaxedSharedFill()).
 /// The x86-64 kernel's are AVX-512's two, AVX2's and SSE2's (runtime/SharedCopyX86_64Tiers.cpp); arm64's and
 /// the relaxed C++ steps' are one Baseline row each (cmake/IsolineSharedCopyKernel.cmake picks the source).
 /// @return The rows.
-[[nodiscard]] std::span<SharedCopyTierRow const> sharedCopyTiers() noexcept;
+[[nodiscard]] std::span<SharedBulkTierRow const> sharedBulkTiers() noexcept;
 
 /// The best of @p tiers a CPU runs: the first whose features it has, passing over a zmm row where zmm lowers
 /// its clock. Precondition (checked): the last row needs nothing and uses no zmm.
-/// @param tiers The rows, best first (sharedCopyTiers(), or a test's).
+/// @param tiers The rows, best first (sharedBulkTiers(), or a test's).
 /// @param features The CPU's features.
 /// @param zmm What zmm costs its clock.
 /// @return The row.
-[[nodiscard]] SharedCopyTierRow const& sharedCopyTierFor(std::span<SharedCopyTierRow const> tiers,
+[[nodiscard]] SharedBulkTierRow const& sharedBulkTierFor(std::span<SharedBulkTierRow const> tiers,
                                                          compiler::machine::CpuFeatures features,
                                                          execution::ZmmFrequency zmm) noexcept;
 
-/// The tier this host runs (sharedCopyTierFor() of sharedCopyTiers(), the host's probed features and its zmm
+/// The tier this host runs (sharedBulkTierFor() of sharedBulkTiers(), the host's probed features and its zmm
 /// rule). Decided once.
 /// @return The tier.
-[[nodiscard]] SharedCopyTier hostSharedCopyTier() noexcept;
+[[nodiscard]] SharedBulkTier hostSharedBulkTier() noexcept;
 
-/// The entry of hostSharedCopyTier(): what sharedCopy() runs, and what generated code calls directly
+/// The copy of hostSharedBulkTier(): what sharedCopy() runs, and what generated code calls directly
 /// (compiler::ExecutionState::sharedCopyBytes).
 /// @return The entry.
 [[nodiscard]] SharedCopyEntry hostSharedCopyEntry() noexcept;
+
+/// The fill of hostSharedBulkTier(): what sharedFill() runs, and what generated code calls directly
+/// (compiler::ExecutionState::sharedFillBytes).
+/// @return The entry.
+[[nodiscard]] SharedFillEntry hostSharedFillEntry() noexcept;
+
+/// The unshared fill of hostSharedBulkTier(): what unsharedFill() runs, and what generated code calls
+/// directly (compiler::ExecutionState::fillBytes).
+/// @return The entry.
+[[nodiscard]] SharedFillEntry hostUnsharedFillEntry() noexcept;
+
+/// The fill of @p tier, where this build's kernels have a row of it, else their last (Baseline) row's.
+/// Precondition: the host runs @p tier.
+/// @param tier The tier it steps with.
+/// @param destination The first byte written.
+/// @param value The byte.
+/// @param bytes How many bytes.
+void sharedFillKernel(SharedBulkTier tier, std::byte* destination, uint8_t value, uint64_t bytes) noexcept;
 
 /// The kernel of @p tier, where this build's kernel has a row of it, else its last (Baseline) row: the C++
 /// steps where the build has no kernel (HasSharedCopyKernel). Precondition: the host runs @p tier.
@@ -184,7 +222,7 @@ struct SharedCopyTierRow
 /// @param destination The first byte written.
 /// @param source The first byte read.
 /// @param bytes How many bytes.
-void sharedCopyKernel(SharedCopyTier tier,
+void sharedCopyKernel(SharedBulkTier tier,
                       std::byte* destination,
                       std::byte const* source,
                       uint64_t bytes) noexcept;
@@ -196,11 +234,19 @@ void sharedCopyKernel(SharedCopyTier tier,
 /// @param bytes How many bytes.
 void sharedCopy(std::byte* destination, std::byte const* source, uint64_t bytes) noexcept;
 
-/// memory.fill on a shared memory (relaxedSharedFillWith(), through the relaxed steps).
+/// memory.fill on a shared memory: through the fill kernel at the host's tier where the build has one, else
+/// in relaxed steps (relaxedSharedFill()).
 /// @param destination The first byte written.
 /// @param value The byte.
 /// @param bytes How many bytes.
 void sharedFill(std::byte* destination, uint8_t value, uint64_t bytes) noexcept;
+
+/// memory.fill on an unshared memory's bytes: the fill kernel at the host's tier where the build has one,
+/// else std::memset (the host row's unsharedFill).
+/// @param destination The first byte written.
+/// @param value The byte.
+/// @param bytes How many bytes.
+void unsharedFill(std::byte* destination, uint8_t value, uint64_t bytes) noexcept;
 
 /// memory.init, an active data segment, or a host's write to a shared memory (relaxedSharedWriteWith(),
 /// through the relaxed steps).

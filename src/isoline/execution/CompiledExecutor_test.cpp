@@ -898,7 +898,7 @@ namespace
 std::size_t forcedTierCalls = 0;
 
 /// ExecutionState::sharedCopyBytes at @p Tier instead of the host's: the kernel compiled code calls.
-template <isoline::runtime::SharedCopyTier Tier>
+template <isoline::runtime::SharedBulkTier Tier>
 void sharedCopyAt(std::byte* to, std::byte const* from, uint64_t count) noexcept
 {
     ++forcedTierCalls;
@@ -908,15 +908,15 @@ void sharedCopyAt(std::byte* to, std::byte const* from, uint64_t count) noexcept
 /// Each tier's forced entry.
 struct ForcedTier
 {
-    isoline::runtime::SharedCopyTier tier;
+    isoline::runtime::SharedBulkTier tier;
     decltype(isoline::compiler::ExecutionState::sharedCopyBytes) entry;
 };
 
 constexpr auto ForcedTiers = std::to_array<ForcedTier>({
-    { isoline::runtime::SharedCopyTier::Baseline, &sharedCopyAt<isoline::runtime::SharedCopyTier::Baseline> },
-    { isoline::runtime::SharedCopyTier::Wide, &sharedCopyAt<isoline::runtime::SharedCopyTier::Wide> },
-    { isoline::runtime::SharedCopyTier::Evex256, &sharedCopyAt<isoline::runtime::SharedCopyTier::Evex256> },
-    { isoline::runtime::SharedCopyTier::Evex512, &sharedCopyAt<isoline::runtime::SharedCopyTier::Evex512> },
+    { isoline::runtime::SharedBulkTier::Baseline, &sharedCopyAt<isoline::runtime::SharedBulkTier::Baseline> },
+    { isoline::runtime::SharedBulkTier::Wide, &sharedCopyAt<isoline::runtime::SharedBulkTier::Wide> },
+    { isoline::runtime::SharedBulkTier::Evex256, &sharedCopyAt<isoline::runtime::SharedBulkTier::Evex256> },
+    { isoline::runtime::SharedBulkTier::Evex512, &sharedCopyAt<isoline::runtime::SharedBulkTier::Evex512> },
 });
 
 } // namespace
@@ -936,11 +936,11 @@ TEST_CASE("Contract.sharedCopyMatchesMemmove")
 )" };
     auto const mode = GENERATE(Production, Deterministic);
     auto const host = isoline::execution::HostCpuFeatureProbe {}.features();
-    auto const tiers = isoline::runtime::sharedCopyTiers();
+    auto const tiers = isoline::runtime::sharedBulkTiers();
     auto const forced = GENERATE_COPY(filter(
         [host, tiers](ForcedTier const& candidate) {
             auto const row =
-                std::ranges::find(tiers, candidate.tier, &isoline::runtime::SharedCopyTierRow::tier);
+                std::ranges::find(tiers, candidate.tier, &isoline::runtime::SharedBulkTierRow::tier);
             if (row == tiers.end())
                 return false;
             if (!host.containsAll(row->needs))
@@ -1009,7 +1009,7 @@ TEST_CASE("Contract.sharedCopyMatchesMemmove")
     };
     // At the host's tier every copy; at another, only those that reach the kernel (a backward overlap), as
     // the rest never call it.
-    auto const everyCopy = forced.tier == isoline::runtime::hostSharedCopyTier();
+    auto const everyCopy = forced.tier == isoline::runtime::hostSharedBulkTier();
     auto const checkAtTier = [&](int64_t destination, int64_t source, int64_t length) {
         if (everyCopy || (destination > source && destination - source < length))
             check(destination, source, length);
