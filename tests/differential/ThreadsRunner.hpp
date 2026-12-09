@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <core/Clock.hpp>
+
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -63,13 +66,31 @@ struct ThreadsProgram
 /// -timeout, so that a hang is RunFailure::Deadline, naming the engine, rather than libFuzzer's timeout.
 inline constexpr auto DefaultThreadsDeadline = std::chrono::milliseconds { 30'000 };
 
+/// What ends a run that does not end by itself, and so names the engine that hung rather than leaving it to
+/// libFuzzer's anonymous -timeout. Neither guard's ending is ever compared (RunVerdict::Hung): where it cut
+/// the agents off is the machine's to decide.
+struct ThreadsGuard
+{
+    /// How much of the process's CPU time the run may spend (RunFailure::Budget); none, no limit. It counts
+    /// only work, so a machine that starves the process stretches a run on the wall clock without spending
+    /// it: what guards a run that spins.
+    std::optional<std::chrono::milliseconds> budget = std::nullopt;
+    /// How long the run may take on the wall clock (RunFailure::Deadline): what guards a run blocked where no
+    /// CPU time passes, an agent waiting forever for a wake-up that was lost. A starved machine stretches
+    /// every run on it, so a fuzzer gives it all the room its -timeout leaves.
+    std::chrono::milliseconds deadline = DefaultThreadsDeadline;
+};
+
 /// How one run goes.
 struct ThreadsRunConfig
 {
     ThreadsExecution execution = ThreadsExecution::Interleaved;          ///< How the agents take turns.
     runtime::ExecutionMode mode = runtime::ExecutionMode::Deterministic; ///< What the code is lowered for.
-    uint64_t seed = 0;                                           ///< The scheduler's seed, under Interleaved.
-    std::chrono::milliseconds deadline = DefaultThreadsDeadline; ///< How long it may take on the wall clock.
+    uint64_t seed = 0;     ///< The scheduler's seed, under Interleaved.
+    ThreadsGuard guard {}; ///< What ends it if it does not end by itself.
+    /// The clock guard.budget is measured on: the process's CPU time (ProcessCpuClock) where null; a test's
+    /// own clock otherwise.
+    core::IClock const* budgetClock = nullptr;
     runtime::ParkSpin parkSpin =
         runtime::DefaultParkSpin; ///< How long a wait spins first (EngineConfig::parkSpin).
 };

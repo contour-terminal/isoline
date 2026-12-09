@@ -144,7 +144,7 @@ int main(int argc, char** argv)
     auto const config = ThreadsRunConfig { .execution = ThreadsExecution::RealThreads,
                                            .mode = runtime::ExecutionMode::Production,
                                            .seed = *seed,
-                                           .deadline = std::chrono::milliseconds { *deadline },
+                                           .guard = { .deadline = std::chrono::milliseconds { *deadline } },
                                            .parkSpin = *parkSpin };
     auto const observation = observeThreads(*participant, program, config);
 
@@ -154,6 +154,7 @@ int main(int argc, char** argv)
         case RunFailure::Deadline:
             std::println(stderr, "isoline-threads-runner: past the deadline of {} ms", *deadline);
             return exitWith(ThreadsRunnerExit::Deadline);
+        case RunFailure::Budget: return fail("the run spent a CPU-time budget it was never given");
         case RunFailure::Deadlock: return fail("every agent left waited with no deadline");
         case RunFailure::Harness: return fail("the module did not load, or an agent could not be set up");
     }
