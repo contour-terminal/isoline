@@ -37,11 +37,16 @@ math(EXPR isolineFuzzTestTimeout "900 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 # canonicalizedModulesAgreeExactlyInLane2 compiles each of its 1'000 modules: 930 s on arm64 under ASan
 # whole, so four parts. canonicalizesBeforeEverySink generates and validates its 10'000 modules: 471 s on arm64
 # under ASan whole (2026-12-04), and once past its 600-second timeout, so five parts.
+# unambiguousRelaxedOperandsHaveOneResult runs the reference twice on each of its 5'000 SIMD modules: 384 s on
+# x86-64 under ASan whole, on a loaded machine (2026-12-09), so four parts; canonicalizeCoversVectorLanes
+# generates and validates them, 112 s, so two.
 set(isolineFuzzTestApartCases
     "ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows|900|1"
     "ModuleGenerator.canonicalizeLeavesNoNaNPayloads|900|1"
     "ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2|900|4"
-    "ModuleGenerator.canonicalizesBeforeEverySink|600|5")
+    "ModuleGenerator.canonicalizesBeforeEverySink|600|5"
+    "ModuleGenerator.canonicalizeCoversVectorLanes|600|2"
+    "ModuleGenerator.unambiguousRelaxedOperandsHaveOneResult|900|4")
 set(isolineFuzzTestApart)
 foreach(row IN LISTS isolineFuzzTestApartCases)
     string(REPLACE "|" ";" fields "${row}")
