@@ -916,7 +916,7 @@ TEST_CASE("Verifier.refusesSpillInsideExclusivePair")
     SECTION("a word of no row inside a pair")
     {
         // Data, say: it decodes to no row, so it is no loop's own.
-        auto const data = std::array<uint8_t, 4> {};
+        auto const data = std::vector<uint8_t>(4);
         REQUIRE_FALSE(arm64::mnemonicOfWord(0).has_value());
         auto broken = loop;
         broken.insert(broken.begin() + 4, data.begin(), data.end());
