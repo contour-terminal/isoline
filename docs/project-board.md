@@ -53,7 +53,7 @@ Progress, In Review or Done.
 
 | Event | Change |
 | --- | --- |
-| any event below on an open issue, or on a pull request that closes it | first, *adopt*: an issue not on the board, or on it without a Status, is added with the Status its state calls for (In Review while a ready pull request closes it, In Progress while it is assigned or any pull request closes it, else Todo, or Blocked while a blocker is open) |
+| any event below on an open issue, or on a pull request that closes it | first, *adopt*: an issue of this repository not on the board, or any issue on it without a Status, gets the Status its state calls for (In Review while a ready pull request closes it, In Progress while it is assigned or any pull request closes it, else Todo, or Blocked while a blocker is open), and is added to the board first where it is not there yet. Another repository's issue a pull request closes (`Closes other-org/repo#5`) is never added; one somebody put on the board moves like this repository's own |
 | an issue is opened | adopt it: Todo, or Blocked while a blocker is open |
 | an issue is assigned | Todo or Blocked → In Progress |
 | an issue's last assignee is removed, and no open pull request closes it | In Progress → Todo, or Blocked while a blocker is open |

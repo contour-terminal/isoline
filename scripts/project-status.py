@@ -6,10 +6,13 @@ Run by .github/workflows/project-status.yml on an issue's or a pull request's ev
 hand. What an event does to an issue is a row of TRANSITIONS: the statuses it moves an issue from, the facts
 that must hold, and the status it moves the issue to. Which transitions an event runs is a row of ROUTES.
 
-  adopt             an open issue the project does not hold, or holds without a status, is added to it with the
-                    status its state calls for (CURRENT): In Review while a ready pull request closes it, In
+  adopt             an open issue of the repository that the project does not hold, or an open issue the project
+                    holds without a status, is given the status its state calls for (CURRENT), added to the
+                    project first where it is not there yet: In Review while a ready pull request closes it, In
                     Progress while it is assigned or any pull request closes it, else Todo (Blocked while a
                     blocker is open). Every event on an open issue, or on a pull request, adopts its issues first.
+                    Another repository's issue, which a pull request may close, is never added; one somebody put
+                    on the board moves like the repository's own.
   assigned          Todo, Blocked -> In Progress.
   unassigned        In Progress -> Todo (Blocked while a blocker is open), once nobody is assigned and no open
                     pull request closes the issue.
@@ -34,7 +37,7 @@ The project's Status field and its options are looked up by name.
 Usage: python3 -I scripts/project-status.py --owner <login> --number <project> [--repository <owner>/<name>]
                                             [--dry-run]
        reading the event as GitHub Actions passes it (GITHUB_EVENT_NAME, GITHUB_EVENT_PATH; without them it
-       sweeps), the repository whose open issues the sweep adopts from --repository or GITHUB_REPOSITORY, and the
+       sweeps), the repository whose issues it adopts from --repository or GITHUB_REPOSITORY, and the
        token from GH_TOKEN: a GitHub App's installation token in CI, `gh auth token` by hand.
 """
 
@@ -89,6 +92,8 @@ class Facts:
     assignees: int = 0
     openPullRequests: int = 0  # open pull requests that close it, drafts included
     readyPullRequests: int = 0  # the open ones that are not drafts
+    isHeld: bool = True  # the project holds it, with a status or without one
+    isLocal: bool = True  # an issue of the repository the run adopts for (--repository)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -102,6 +107,11 @@ class Transition:
 
 def isOpen(facts):
     return facts.isOpen
+
+
+def isAdoptable(facts):
+    """Open, and on the board already or the repository's own: no transition adds another repository's issue."""
+    return facts.isOpen and (facts.isHeld or facts.isLocal)
 
 
 def isUnclaimed(facts):
@@ -118,13 +128,13 @@ def isBackInProgress(facts):
 
 
 TRANSITIONS = {
-    ADOPT: Transition(frozenset({None}), isOpen, CURRENT),
+    ADOPT: Transition(frozenset({None}), isAdoptable, CURRENT),
     "assigned": Transition(frozenset({TODO, BLOCKED}), isOpen, IN_PROGRESS),
     "unassigned": Transition(frozenset({IN_PROGRESS}), isUnclaimed, READY),
-    "reopened": Transition(ANY_STATUS, isOpen, READY),
+    "reopened": Transition(ANY_STATUS, isAdoptable, READY),
     "pull-request-ready": Transition(frozenset({TODO, BLOCKED, IN_PROGRESS}), isInReview, IN_REVIEW),
     "pull-request-withdrawn": Transition(frozenset({IN_REVIEW}), isBackInProgress, IN_PROGRESS),
-    SWEEP: Transition(frozenset({None, TODO, BLOCKED}), isOpen, CURRENT),
+    SWEEP: Transition(frozenset({None, TODO, BLOCKED}), isAdoptable, CURRENT),
 }
 
 # (event name, action) -> the transitions it runs, in order. An issue's transition applies to the event's issue,
@@ -228,14 +238,17 @@ def itemStatus(item):
     return value.get("name") if value else None
 
 
-def issueFacts(issue, status):
-    """The Facts of an ISSUE_FIELDS node whose project item holds @p status."""
+def issueFacts(issue, item, repository):
+    """The Facts of an ISSUE_FIELDS node whose project item is @p item (None: the project does not hold it), on a
+    run that adopts for the owner/name @p repository (GitHub's names ignore case)."""
     pullRequests = issue["closedByPullRequestsReferences"]["nodes"]
-    return Facts(status=status, isOpen=issue["state"] == "OPEN",
+    return Facts(status=itemStatus(item) if item else None, isOpen=issue["state"] == "OPEN",
                  hasOpenBlocker=any(blocker["state"] == "OPEN" for blocker in issue["blockedBy"]["nodes"]),
                  assignees=issue["assignees"]["totalCount"],
                  openPullRequests=sum(1 for pr in pullRequests if pr["state"] == "OPEN"),
-                 readyPullRequests=sum(1 for pr in pullRequests if pr["state"] == "OPEN" and not pr["isDraft"]))
+                 readyPullRequests=sum(1 for pr in pullRequests if pr["state"] == "OPEN" and not pr["isDraft"]),
+                 isHeld=item is not None,
+                 isLocal=issue["repository"]["nameWithOwner"].casefold() == repository.casefold())
 
 
 @dataclasses.dataclass(frozen=True)
@@ -249,12 +262,11 @@ class Subject:
     facts: Facts
 
 
-def issueSubject(issue, projectId):
-    """The Subject of an ISSUE_FIELDS node; its itemId is None, and its status None, where the project does not
-    hold the issue."""
+def issueSubject(issue, projectId, repository):
+    """The Subject of an ISSUE_FIELDS node on a run that adopts for @p repository; its itemId is None, and its
+    status None, where the project does not hold the issue."""
     item = next((item for item in issue["projectItems"]["nodes"] if item["project"]["id"] == projectId), None)
-    return Subject(issue["number"], issue["id"], item["id"] if item else None,
-                   issueFacts(issue, itemStatus(item) if item else None))
+    return Subject(issue["number"], issue["id"], item["id"] if item else None, issueFacts(issue, item, repository))
 
 
 def splitRepository(text):
@@ -274,6 +286,7 @@ fragment IssueFields on Issue {{
   id
   number
   state
+  repository {{ nameWithOwner }}
   assignees {{ totalCount }}
   blockedBy(first: {PAGE}) {{ nodes {{ state }} }}
   closedByPullRequestsReferences(first: {PAGE}, includeClosedPrs: false) {{ nodes {{ state isDraft }} }}
@@ -368,16 +381,17 @@ def loadProject(graphql, owner, number):
 def issueSubjects(graphql, project, event, repository):
     """The event's issue."""
     data = graphql(ISSUE_QUERY, id=event["issue"]["node_id"], statusField=STATUS_FIELD)
-    return [issueSubject(data["node"], project.id)]
+    return [issueSubject(data["node"], project.id, repository)]
 
 
 def pullRequestSubjects(graphql, project, event, repository):
     """The issues the event's pull request closes."""
     data = graphql(PULL_REQUEST_QUERY, id=event["pull_request"]["node_id"], statusField=STATUS_FIELD)
-    return [issueSubject(issue, project.id) for issue in data["node"]["closingIssuesReferences"]["nodes"]]
+    return [issueSubject(issue, project.id, repository)
+            for issue in data["node"]["closingIssuesReferences"]["nodes"]]
 
 
-def projectSubjects(graphql, project):
+def projectSubjects(graphql, project, repository):
     """Every issue the project holds (its pull requests and draft issues are no subjects)."""
     subjects = []
     after = None
@@ -386,7 +400,7 @@ def projectSubjects(graphql, project):
         for item in items["nodes"]:
             issue = item.get("content") or {}
             if "number" in issue:
-                subjects.append(Subject(issue["number"], issue["id"], item["id"], issueFacts(issue, itemStatus(item))))
+                subjects.append(Subject(issue["number"], issue["id"], item["id"], issueFacts(issue, item, repository)))
         if not items["pageInfo"]["hasNextPage"]:
             return subjects
         after = items["pageInfo"]["endCursor"]
@@ -394,15 +408,13 @@ def projectSubjects(graphql, project):
 
 def repositorySubjects(graphql, project, repository):
     """Every open issue of @p repository that the project does not hold."""
-    if repository is None:
-        raise ProjectError("the sweep adopts the repository's open issues: give --repository or GITHUB_REPOSITORY")
     owner, name = splitRepository(repository)
     subjects = []
     after = None
     while True:
         issues = graphql(REPOSITORY_ISSUES_QUERY, owner=owner, name=name, after=after,
                          statusField=STATUS_FIELD)["repository"]["issues"]
-        subjects += [subject for subject in (issueSubject(issue, project.id) for issue in issues["nodes"])
+        subjects += [subject for subject in (issueSubject(issue, project.id, repository) for issue in issues["nodes"])
                      if subject.itemId is None]
         if not issues["pageInfo"]["hasNextPage"]:
             return subjects
@@ -411,7 +423,7 @@ def repositorySubjects(graphql, project, repository):
 
 def sweepSubjects(graphql, project, event, repository):
     """The sweep's issues: the project's, then the repository's open ones the project does not hold."""
-    return projectSubjects(graphql, project) + repositorySubjects(graphql, project, repository)
+    return projectSubjects(graphql, project, repository) + repositorySubjects(graphql, project, repository)
 
 
 # Whose issues an event's transitions move, by event name; the sweep's are always sweepSubjects().
@@ -425,7 +437,9 @@ def subjectsOf(transition, eventName):
 
 def run(graphql, owner, number, eventName, event, dryRun=False, out=print, repository=None):
     """Runs the event's transitions on the project, adding an issue it holds not yet before its first status;
-    returns the number of issues whose status changed."""
+    returns the number of issues whose status changed. @p repository (owner/name) is the one whose issues it adds."""
+    if repository is None:
+        raise ProjectError("the board adopts only the repository's issues: give --repository or GITHUB_REPOSITORY")
     project = loadProject(graphql, owner, number)
     changed = 0
     for transition in route(eventName, event):
@@ -451,7 +465,7 @@ def main():
     parser.add_argument("--owner", required=True, help="the project's owner: an organization or a user")
     parser.add_argument("--number", required=True, type=int, help="the project's number")
     parser.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY"),
-                        help="the owner/name repository whose open issues the sweep adopts "
+                        help="the owner/name repository whose issues it adopts "
                              "(default: GITHUB_REPOSITORY)")
     parser.add_argument("--dry-run", action="store_true", help="print the changes, write none")
     arguments = parser.parse_args()
