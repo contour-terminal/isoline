@@ -318,6 +318,9 @@ namespace
         [[nodiscard]] Outcome enter();
         [[nodiscard]] Outcome translateInstruction(uint32_t index);
         [[nodiscard]] Outcome numeric(binary::Instruction const& instruction, Operation operation);
+        [[nodiscard]] Outcome wideNumeric(binary::Instruction const& instruction,
+                                          Operation operation,
+                                          uint32_t count);
         void checkDivision(NumericCheck check, ValueId lhs, ValueId rhs);
         void checkTruncation(Operation operation, ValueId operand);
         [[nodiscard]] Outcome call(binary::Instruction const& instruction);
@@ -777,6 +780,9 @@ namespace
     Translation::Outcome Translation::numeric(binary::Instruction const& instruction, Operation operation)
     {
         auto const& row = intermediate::operationRow(operation);
+        auto const count = intermediate::operandSignatureRow(row.operands).count;
+        if (row.result == intermediate::ResultRule::Multiple)
+            return wideNumeric(instruction, operation, count);
         auto const resultType = intermediate::fixedTypeOf(row.result);
         Require(resultType.has_value());
         if (row.immediates == intermediate::ImmediateSchema::Value)
@@ -784,7 +790,6 @@ namespace
             _stack.push_back(emitValue(operation, *resultType, {}, std::array { instruction.c }));
             return {};
         }
-        auto const count = intermediate::operandSignatureRow(row.operands).count;
         auto operands = std::array<ValueId, 2> {};
         std::ranges::copy(top(count), operands.begin());
         auto const used = std::span { operands }.first(count);
@@ -801,6 +806,26 @@ namespace
             result = emitValue(Operation::CanonicalizeNan, *resultType, std::array { result });
         _stack.resize(_stack.size() - count);
         _stack.push_back(result);
+        return {};
+    }
+
+    Translation::Outcome Translation::wideNumeric(binary::Instruction const& instruction,
+                                                  Operation operation,
+                                                  uint32_t count)
+    {
+        // Its results are its instruction's, as the signature pushes them: a 128-bit value's low half, then
+        // its high half. No check precedes it: wide arithmetic traps nowhere.
+        _resultScratch.clear();
+        for (auto const kind:
+             binary::signatureInfo(binary::opcodeInfo(instruction.opcode).signature).resultKinds())
+        {
+            auto const type = irTypeOf(binary::ValueType { .kind = kind }, _input.codeIndex);
+            Require(type.has_value()); // a numeric result is a number
+            _resultScratch.push_back(*type);
+        }
+        auto const results = _builder.emit(operation, _resultScratch, top(count));
+        _stack.resize(_stack.size() - count);
+        _stack.insert(_stack.end(), results.begin(), results.end());
         return {};
     }
 

@@ -952,7 +952,9 @@ struct EdgeTally
 };
 
 /// The digest ModuleGenerator.rareEdgesGenerateAsBefore pins: of the generator's modules before the edge
-/// seeds were added (AccessEdges).
+/// seeds were added (AccessEdges). GeneratorMode::Compiled's candidates are the compiled engine's features
+/// (CompiledGeneratorFeatures), so a feature whose row flips to Compiled changes that mode's draws and this
+/// digest with them.
 constexpr auto RareEdgesDigest = uint64_t { 0x0FF8'9BE6'F4B3'937C };
 
 /// Whether @p call trapped out of bounds of a memory.

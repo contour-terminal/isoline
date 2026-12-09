@@ -166,9 +166,9 @@ endfunction()
 
 # The modules the object route leaves outside it, per file (`<source> <path> <count>`; derived files have the
 # source `derived/<source>`; a file without a row has none): `--via-object` falls back to the engine's own code for
-# a module the object route's api::Engine cannot decode or validate (typed references the compiler compiles where
-# no value of a concrete type occurs), and the runner fails on any count but the pinned one, so the fallback cannot
-# widen unseen. Every row must name a file the object route runs.
+# a module the object route's api::Engine cannot decode or validate (a Staged feature's, which the compiler compiles
+# but the engine does not offer: typed references where no value of a concrete type occurs, wide arithmetic), and
+# the runner fails on any count but the pinned one, so the fallback cannot widen unseen. Every row must name a file the object route runs.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS object-outside.txt)
 file(STRINGS object-outside.txt specObjectOutsideRows REGEX "^[^#]" ENCODING UTF-8)
 foreach(entry IN LISTS specObjectOutsideRows)

@@ -291,6 +291,7 @@ ISOLINE_ENUM_TABLE(compiler::optimization::PassStatisticTable, compiler::optimiz
 ISOLINE_KEYED_TABLE(compiler::optimization::PassTable, "the pipeline, in the order its passes run; a pass runs more than once")
 ISOLINE_LAST_ENUMERATOR(compiler::optimization::LastPass, "PassTable is keyed by Pass, in run order; its check walks every Pass through Last")
 ISOLINE_KEYED_TABLE(compiler::optimization::FoldingTable, "one row per foldable operation, a subset of Operation; FoldingRowIndex spreads them")
+ISOLINE_KEYED_TABLE(compiler::optimization::WideFoldingTable, "one row per wide-arithmetic operation, a subset of Operation")
 ISOLINE_KEYED_TABLE(compiler::translation::MemoryAccessTable, "one row per scalar load or store, a subset of Opcode")
 ISOLINE_KEYED_TABLE(compiler::translation::StubCallTable, "one row per instruction that runs as a runtime stub, a subset of Opcode")
 ISOLINE_ENUM_TABLE(compiler::translation::AtomicCheckLoweringTable, runtime::LastAtomicCheck, compiler::translation::AtomicCheckLoweringRow::check)

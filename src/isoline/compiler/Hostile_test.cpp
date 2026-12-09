@@ -936,6 +936,19 @@ std::vector<WeightProbe> const& weightProbes()
           "branches",
           "block local.get 0 br_if 0 local.get 1 local.set 0 end",
           20'000 },
+        // Wide arithmetic: each instruction two results, its carry chain or its product in fixed registers.
+        { CompileWeightClass::Plain,
+          "wide arithmetic",
+          "local.get 2 local.get 2 local.get 2 local.get 2 i64.add128 i64.mul_wide_u local.get 2 local.get 2 "
+          "i64.sub128 i64.mul_wide_s i64.xor local.set 2",
+          20'000 },
+        // Wide arithmetic of constants: each instruction folds, its high half a constant listed after it
+        // (ConstantFolding's split), which an add and an xor of a parameter read, so that it survives.
+        { CompileWeightClass::Plain,
+          "wide arithmetic of constants",
+          "i64.const -1 i64.const 0 i64.const 1 i64.const 0 i64.add128 local.get 2 i64.add i64.const -1 "
+          "i64.const 3 i64.mul_wide_u local.get 2 i64.xor i64.add i64.add i64.add local.set 2",
+          20'000 },
         { CompileWeightClass::Plain,
           "ifs",
           "local.get 0 if local.get 1 local.set 0 else local.get 0 local.set 1 end",

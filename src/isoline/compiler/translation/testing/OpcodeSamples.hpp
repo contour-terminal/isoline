@@ -12,6 +12,7 @@
 #include <initializer_list>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -85,6 +86,28 @@ inline std::optional<Bytes> atomicSampleOf(Opcode opcode, uint32_t address)
                   encodeU32(binary::naturalAlignmentOf(opcode).value_or(0)),
                   binary::testing::encodeU64(0) });
     return operands->result ? code({ body, binary::testing::drop() }) : body;
+}
+
+/// A module whose function 0 applies @p info's numeric instruction to its parameters, one per operand of
+/// its signature, and drops each of its results: an instruction of several results (wide arithmetic) on
+/// values no constant folding computes.
+inline ModuleBuilder ofParameters(binary::OpcodeInfo const& info)
+{
+    auto const& signature = binary::signatureInfo(info.signature);
+    auto type = FuncType {};
+    auto body = Bytes {};
+    auto const params = signature.paramKinds();
+    for (auto const position: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(params.size())))
+    {
+        type.params.push_back(binary::ValueType { .kind = params[position] });
+        body = code({ body, binary::testing::localGet(position) });
+    }
+    body = code({ body, opcodeBytes(info.opcode) });
+    for ([[maybe_unused]] auto const result: signature.resultKinds())
+        body = code({ body, binary::testing::drop() });
+    auto builder = ModuleBuilder {};
+    builder.type(std::move(type)).function(0, {}, std::move(body));
+    return builder;
 }
 
 /// ref.null func.
@@ -212,7 +235,7 @@ inline std::vector<OpcodeSample> everyCompiledOpcode(Placement placement = Place
         if (auto sample = atomicSampleOf(info.opcode, 0))
             samples[info.opcode] = std::move(*sample);
     samples[Opcode::AtomicFence] = code({ opcodeBytes(Opcode::AtomicFence), Bytes { 0x00 } });
-    // Every numeric instruction, from its operation's operand types.
+    // Every numeric instruction, from its operation's operand types and its signature's results.
     auto const constantOf = [](intermediate::OperandType type) {
         using intermediate::OperandType;
         switch (type)
@@ -239,7 +262,10 @@ inline std::vector<OpcodeSample> everyCompiledOpcode(Placement placement = Place
             auto const& row = intermediate::operationRow(*operation);
             for (auto const operand: intermediate::operandSignatureRow(row.operands).fixed())
                 body = code({ body, constantOf(operand) });
-            body = code({ body, opcodeBytes(info.opcode), drop() });
+            body = code({ body, opcodeBytes(info.opcode) });
+            // One drop per result: wide arithmetic pushes two.
+            for ([[maybe_unused]] auto const resultKind: binary::signatureInfo(info.signature).resultKinds())
+                body = code({ body, drop() });
         }
         if (placement == Placement::InLoop)
             body =

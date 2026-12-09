@@ -145,9 +145,15 @@ TEST_CASE("Function.operationTableIsComplete")
         auto const fixedType = std::ranges::count(schema.fixed, ImmediateField::Type);
         CHECK((row.result == ResultRule::FromImmediate) == (fixedType == 1));
         CHECK(std::ranges::count(schema.repeated, ImmediateField::Type) == 0);
-        // Any number of results only for what takes any number of operands.
-        if (row.result == ResultRule::Multiple)
-            CHECK(operands.tail == OperandTail::Variadic);
+        // Any number of results only for what takes any number of operands, or for a WebAssembly instruction
+        // of a fixed list that pushes more than one: wide arithmetic's two halves.
+        if (row.result == ResultRule::Multiple && operands.tail != OperandTail::Variadic)
+        {
+            auto const instruction =
+                std::ranges::find(isoline::binary::OpcodeTable, row.text, &isoline::binary::OpcodeInfo::text);
+            REQUIRE(instruction != isoline::binary::OpcodeTable.end());
+            CHECK(isoline::binary::signatureInfo(instruction->signature).resultCount > 1);
+        }
         // A terminator defines nothing; an operation with targets is a terminator whose operands go on.
         if (isTerminator(row.operation))
             CHECK(row.result == ResultRule::None);
@@ -195,15 +201,17 @@ TEST_CASE("Function.operationTableIsComplete")
         REQUIRE(operands.count == signature.paramCount);
         for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { operands.count }))
             CHECK(operands.types[position] == operandTypeOf(signature.params[position]));
-        REQUIRE(signature.resultCount == 1);
-        CHECK(found->result == resultRuleOf(signature.results[0]));
+        if (signature.resultCount == 1)
+            CHECK(found->result == resultRuleOf(signature.results[0]));
+        else
+            CHECK(found->result == ResultRule::Multiple); // wide arithmetic's halves, typed by the signature
         auto const text = std::string_view { info.text };
         auto const traps = text.contains(".div_") || text.contains(".rem_")
                            || (text.contains(".trunc_f") && !text.contains("_sat_"));
         CHECK((found->effect == Effect::MayTrap) == traps);
         CHECK((found->effect == Effect::Pure) == !traps);
     }
-    CHECK(numeric == 140);
+    CHECK(numeric == 144);
 }
 
 TEST_CASE("Function.buildsBlockParameters")

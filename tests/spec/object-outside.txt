@@ -14,5 +14,6 @@ wasm3 core/ref_is_null 2
 wasm3 core/table 6
 wasm3 core/type-equivalence 7
 wasm3 core/unreached-valid 2
+wide-arithmetic core/wide-arithmetic 2
 derived/wasm3 core/instance 3
 derived/wasm3 core/table 4

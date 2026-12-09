@@ -473,8 +473,8 @@ TEST_CASE("Translator.truncationChecksMatchTheReference")
 
 TEST_CASE("Translator.everyNumericOperationTranslates")
 {
-    // Every opcode of NumericRunTable but the constants, in a function of its operand types: it
-    // translates to its operation and verifies, in both modes.
+    // Every opcode of NumericRunTable but the constants, in a function of its operand types and its
+    // signature's results: it translates to its operation and verifies, in both modes.
     auto const operandTypeOf = [](isoline::compiler::intermediate::OperandType type) {
         using isoline::compiler::intermediate::OperandType;
         switch (type)
@@ -484,17 +484,6 @@ TEST_CASE("Translator.everyNumericOperationTranslates")
             case OperandType::F32: return F32;
             case OperandType::F64: return isoline::binary::F64;
             default: FAIL("not a numeric operand"); return I32;
-        }
-    };
-    auto const resultTypeOf = [](isoline::compiler::intermediate::Type type) {
-        using isoline::compiler::intermediate::Type;
-        switch (type)
-        {
-            case Type::I32: return I32;
-            case Type::I64: return I64;
-            case Type::F32: return F32;
-            case Type::F64: return isoline::binary::F64;
-            default: FAIL("not a numeric result"); return I32;
         }
     };
     auto count = 0;
@@ -517,7 +506,9 @@ TEST_CASE("Translator.everyNumericOperationTranslates")
                 type.params.push_back(operandTypeOf(operand));
                 body = code({ body, localGet(static_cast<uint32_t>(position)) });
             }
-            type.results.push_back(resultTypeOf(*isoline::compiler::intermediate::fixedTypeOf(row.result)));
+            // Its results as its signature pushes them: one, or wide arithmetic's two halves.
+            for (auto const kind: isoline::binary::signatureInfo(info.signature).resultKinds())
+                type.results.push_back(isoline::binary::ValueType { .kind = kind });
             body = info.prefix == isoline::binary::NoPrefix
                        ? code({ body, { static_cast<uint8_t>(info.code) } })
                        : code({ body, { info.prefix }, encodeU32(info.code) });

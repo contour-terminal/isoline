@@ -55,9 +55,9 @@ lowers to and every `PollSite`, that each kind of branch reaches a loop, that th
 and the bound on the output.
 
 Two generator modes and a NaN policy serve the compiled engine. `GeneratorMode::Compiled` keeps a module within
-`CompiledGeneratorFeatures`, `GeneratorFeatures` without every feature the compiler defers (no vector, tag,
-exception, tail call, typed reference or wide arithmetic), so that the compiled participant runs it rather than
-refusing it. `NanPolicy::Canonicalize` canonicalizes a float only where it reaches a sink, and only when its bits
+`CompiledGeneratorFeatures`, `GeneratorFeatures` without every feature the compiler does not yet offer (no
+vector, tag, exception, tail call, typed reference or wide arithmetic), so that the compiled participant runs it
+rather than refusing it. `NanPolicy::Canonicalize` canonicalizes a float only where it reaches a sink, and only when its bits
 may be an engine's (a NaN-producing operation's result, or a block's): a store, a `global.set` or `local.set`
 (so every local holds exact bits), a call's argument, a return or a branch out of the function, a
 reinterpretation, and copysign's sign. Seven instructions leave the value unless it is a NaN, and the positive

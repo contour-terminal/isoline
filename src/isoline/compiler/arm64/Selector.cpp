@@ -1312,6 +1312,8 @@ namespace
                 case EmitterKind::ShiftedRegister:
                 case EmitterKind::MultiplyAccumulate:
                 case EmitterKind::Multiply:
+                case EmitterKind::CarryChain:
+                case EmitterKind::WideProduct:
                 case EmitterKind::ShiftImmediate:
                 case EmitterKind::RotateLeft:
                 case EmitterKind::RotateImmediate:
@@ -2167,6 +2169,32 @@ namespace
                                use(operands[0]),
                                use(operands[1]),
                                zeroRegister(machine::OperandRole::Use) });
+                return;
+            case EmitterKind::CarryChain: {
+                // The high halves are read after the low result is written: each is a use of the second
+                // instruction, so the allocator keeps it out of the low result's register.
+                auto const halves = std::array { _writer.create(RegisterClass::General),
+                                                 _writer.create(RegisterClass::General) };
+                _writer.emit(emitter.form, { _writer.def(halves[0]), use(operands[0]), use(operands[2]) });
+                _writer.emit(emitter.alternate,
+                             { _writer.def(halves[1]), use(operands[1]), use(operands[3]) });
+                defineAll(index, halves);
+            }
+                return;
+            case EmitterKind::WideProduct: {
+                // Both factors are read again by the high half's instruction, so the low result's register
+                // holds neither.
+                auto const halves = std::array { _writer.create(RegisterClass::General),
+                                                 _writer.create(RegisterClass::General) };
+                _writer.emit(emitter.form,
+                             { _writer.def(halves[0]),
+                               use(operands[0]),
+                               use(operands[1]),
+                               zeroRegister(machine::OperandRole::Use) });
+                _writer.emit(emitter.alternate,
+                             { _writer.def(halves[1]), use(operands[0]), use(operands[1]) });
+                defineAll(index, halves);
+            }
                 return;
             case EmitterKind::ShiftImmediate: {
                 // Wasm masks the amount to the width; then lsl #k is ubfm #(-k mod w), #(w-1-k), and lsr or

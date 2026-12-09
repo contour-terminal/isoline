@@ -114,6 +114,8 @@ enum class EmitterKind : uint8_t
     FloatBinaryMemory, ///< Two-address float op of a register and the folded load's memory operand.
     Rounding,          ///< roundss/roundsd with its mode (SSE4.1).
     RoundingStub,      ///< callStub(FloatRound) with its operation (baseline).
+    CarryChain,        ///< carryChain(): form on the low halves, alternate (adc, sbb) on the high ones.
+    WideProduct,       ///< wideProduct(): the one-operand form, the full product in rdx:rax.
     Sequence,          ///< A lowering sequence (Lowering.hpp), by its Sequence.
     Select,            ///< test, cmovne.
     CompareSelect,     ///< The folded comparison's cmp, cmovcc.
@@ -277,6 +279,12 @@ namespace emitters
         return Emission {
             .kind = EmitterKind::CompareImmediate, .form = form, .alternate = imm8, .condition = condition
         };
+    }
+
+    /// CarryChain of @p low on the low halves, then @p high on the high ones, which reads the carry.
+    constexpr Emission carryChain(Mnemonic low, Mnemonic high) noexcept
+    {
+        return Emission { .kind = EmitterKind::CarryChain, .form = low, .alternate = high };
     }
 
     /// TestZero of @p form.

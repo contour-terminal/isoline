@@ -2547,4 +2547,4 @@ b75b870ec0ad12f2e21d09ece46225e5ac7812a0b4fc8e6e7e4418c5fe2395bc  wasm3/custom/n
 b75b870ec0ad12f2e21d09ece46225e5ac7812a0b4fc8e6e7e4418c5fe2395bc  wasm3/custom/name/name_annot/name_annot.1.wasm
 c9a8ad6cc444a3618c7a538f517b9eea552f9702dd20661b9af76fd78fa096b7  wasm3/custom/name/name_annot/name_annot.5.wasm
 refused 0  wasm3/custom/name/name_annot/name_annot.6.wasm
-refused 0  wide-arithmetic/core/wide-arithmetic/wide-arithmetic.0.wasm
+26cdb8d7ad736252d4d69a5d3324851999128221a9d94f9bd40363b9a950211b  wide-arithmetic/core/wide-arithmetic/wide-arithmetic.0.wasm

@@ -71,6 +71,10 @@ ISOLINE_ENCODING(Sub64RI,  ModRmImmediate, None, W1, (0x81), Digit5,   Bits32, (
 ISOLINE_ENCODING(Sub32RI,  ModRmImmediate, None, W0, (0x81), Digit5,   Bits32, (useDef(G32), use(U32)), "sub {0}, {1}")
 ISOLINE_ENCODING(Sub64RI8, ModRmImmediate, None, W1, (0x83), Digit5,   Bits8,  (useDef(G64), use(S8)),  "sub {0}, {1}")
 ISOLINE_ENCODING(Sub32RI8, ModRmImmediate, None, W0, (0x83), Digit5,   Bits8,  (useDef(G32), use(S8)),  "sub {0}, {1}")
+// Add with carry and subtract with borrow: the high halves of a 128-bit add and sub, which read the carry
+// the low halves' add or sub left (P5b Decision D9).
+ISOLINE_ENCODING(Adc64RR,  ModRmRegister,  None, W1, (0x11), Register, None,  (useDef(G64), use(G64)), "adc {0}, {1}")
+ISOLINE_ENCODING(Sbb64RR,  ModRmRegister,  None, W1, (0x19), Register, None,  (useDef(G64), use(G64)), "sbb {0}, {1}")
 // The counters' sub in memory (as add above).
 ISOLINE_ENCODING(Sub64MR,  ModRmRegister,  None, W1, (0x29), Register, None,  (use(M64), use(G64)), "sub {0}, {1}")
 ISOLINE_ENCODING(Sub32MR,  ModRmRegister,  None, W0, (0x29), Register, None,  (use(M32), use(G32)), "sub {0}, {1}")
@@ -104,13 +108,16 @@ ISOLINE_ENCODING(Test64RI, ModRmImmediate, None, W1, (0xf7), Digit0,   Bits32, (
 ISOLINE_ENCODING(Test32RI, ModRmImmediate, None, W0, (0xf7), Digit0,   Bits32, (use(G32), use(U32)), "test {0}, {1}")
 ISOLINE_ENCODING(Test64MR, ModRmRegister,  None, W1, (0x85), Register, None,  (use(M64), use(G64)), "test {0}, {1}")
 
-// Multiplication, division and their sign extension of rax into rdx.
+// Multiplication (one-operand mul and imul a full 128-bit product, in rdx:rax), division and their sign
+// extension of rax into rdx.
 ISOLINE_ENCODING(Imul64RR,  RegisterModRm,          None, W1, (0x0f, 0xaf), Register, None,  (useDef(G64), use(G64)),        "imul {0}, {1}")
 ISOLINE_ENCODING(Imul32RR,  RegisterModRm,          None, W0, (0x0f, 0xaf), Register, None,  (useDef(G32), use(G32)),        "imul {0}, {1}")
 ISOLINE_ENCODING(Imul64RM,  RegisterModRm,          None, W1, (0x0f, 0xaf), Register, None,  (useDef(G64), use(M64)),        "imul {0}, {1}")
 ISOLINE_ENCODING(Imul32RM,  RegisterModRm,          None, W0, (0x0f, 0xaf), Register, None,  (useDef(G32), use(M32)),        "imul {0}, {1}")
 ISOLINE_ENCODING(Imul64RRI, RegisterModRmImmediate, None, W1, (0x69),       Register, Bits32, (def(G64), use(G64), use(S32)), "imul {0}, {1}, {2}")
 ISOLINE_ENCODING(Imul32RRI, RegisterModRmImmediate, None, W0, (0x69),       Register, Bits32, (def(G32), use(G32), use(U32)), "imul {0}, {1}, {2}")
+ISOLINE_ENCODING(Mul64R,    ModRmOnly,              None, W1, (0xf7),       Digit4,   None,  (use(G64), implicitUseDef(Gpr::Rax), implicitDef(Gpr::Rdx)), "mul {0}")
+ISOLINE_ENCODING(Imul64R,   ModRmOnly,              None, W1, (0xf7),       Digit5,   None,  (use(G64), implicitUseDef(Gpr::Rax), implicitDef(Gpr::Rdx)), "imul {0}")
 ISOLINE_ENCODING(Div64R,    ModRmOnly,              None, W1, (0xf7),       Digit6,   None,  (use(G64), implicitUseDef(Gpr::Rax), implicitUseDef(Gpr::Rdx)), "div {0}")
 ISOLINE_ENCODING(Div32R,    ModRmOnly,              None, W0, (0xf7),       Digit6,   None,  (use(G32), implicitUseDef(Gpr::Rax), implicitUseDef(Gpr::Rdx)), "div {0}")
 ISOLINE_ENCODING(Idiv64R,   ModRmOnly,              None, W1, (0xf7),       Digit7,   None,  (use(G64), implicitUseDef(Gpr::Rax), implicitUseDef(Gpr::Rdx)), "idiv {0}")

@@ -873,6 +873,26 @@ VirtualRegister divideUnsigned(
     return result == DivisionResult::Quotient ? quotient : remainder;
 }
 
+RegisterPair carryChain(
+    Writer const& writer, Mnemonic low, Mnemonic high, RegisterPair const& lhs, RegisterPair const& rhs)
+{
+    // The copies first, so that low and high are adjacent: a mov writes no flags, but nothing need lie
+    // between them at all.
+    auto const result = RegisterPair { .low = copyInteger(writer, IntegerWidth::Bits64, lhs.low),
+                                       .high = copyInteger(writer, IntegerWidth::Bits64, lhs.high) };
+    writer.emit(low, { writer.useDef(result.low), writer.use(rhs.low) });
+    writer.emit(high, { writer.useDef(result.high), writer.use(rhs.high) });
+    return result;
+}
+
+RegisterPair wideProduct(Writer const& writer, Mnemonic form, VirtualRegister a, VirtualRegister b)
+{
+    auto const result =
+        RegisterPair { .low = copyInteger(writer, IntegerWidth::Bits64, a), .high = writer.general() };
+    writer.emit(form, { writer.use(b), writer.useDef(result.low), writer.def(result.high) });
+    return result;
+}
+
 namespace
 {
     /// The 32-bit immediate field holding the 32-bit @p value, sign-extended as the encoder reads it.

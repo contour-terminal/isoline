@@ -29,7 +29,7 @@ struct NumericRun
 };
 
 /// Every numeric opcode the compiler translates one to one, the constants included: the MVP's and sign
-/// extension's run, then the saturating truncations.
+/// extension's run, then the saturating truncations, then wide arithmetic.
 inline constexpr auto NumericRunTable = std::to_array<NumericRun>({
     { .first = binary::Opcode::I32Const,
       .last = binary::Opcode::I64Extend32S,
@@ -37,6 +37,9 @@ inline constexpr auto NumericRunTable = std::to_array<NumericRun>({
     { .first = binary::Opcode::I32TruncSatF32S,
       .last = binary::Opcode::I64TruncSatF64U,
       .operation = intermediate::Operation::I32TruncSatF32S },
+    { .first = binary::Opcode::I64Add128,
+      .last = binary::Opcode::I64MulWideU,
+      .operation = intermediate::Operation::I64Add128 },
 });
 
 namespace detail

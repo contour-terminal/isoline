@@ -1055,6 +1055,7 @@ if(ISOLINE_TESTING)
         "Views"
         "Wait"
         "WaiterTable"
+        "WideArithmetic"
         "WindowsUnwind"
         "X86Atomics"
         "X86_64Encoder|300"
