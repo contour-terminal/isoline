@@ -1809,9 +1809,9 @@
                     "status": "from 22:30 CET"
                 }
             ],
-            "countedAt": "3ea65ddebbd93bb326e7c672027400d2b0be9cc7",
+            "countedAt": "f75c2568431fe63e4daf6f716cfad11537d44bf5",
             "fuzzedAt": "c7ef32c6736fbc0725feed13192a07730cdb7794",
-            "headMapping": "p21b/final fast-forwarded c7ef32c67 -> 3ea65ddeb (one commit, 'read a thread's CPU time on macOS through its Mach thread port'): ThreadsCpuClockMacOS.cpp is new, tests/differential/CMakeLists.txt selects it for ISOLINE_TARGET_APPLE only (Linux still builds ThreadsCpuClockPosix.cpp), and ThreadsCpuClock.hpp changes one comment line. The Linux fuzzer is unchanged, so by the controller's ruling the hours fuzzed at c7ef32c67 count for 3ea65ddeb; the local lanes were neither restarted nor rebuilt",
+            "headMapping": "p21b/final fast-forwarded c7ef32c67 -> 3ea65ddeb (one commit, 'read a thread's CPU time on macOS through its Mach thread port'): ThreadsCpuClockMacOS.cpp is new, tests/differential/CMakeLists.txt selects it for ISOLINE_TARGET_APPLE only (Linux still builds ThreadsCpuClockPosix.cpp), and ThreadsCpuClock.hpp changes one comment line. The Linux fuzzer is unchanged, so by the controller's ruling the hours fuzzed at c7ef32c67 count for 3ea65ddeb; the local lanes were neither restarted nor rebuilt; then f75c25684 (one line of src/isoline/compiler/arm64/Atomics_test.cpp, a GCC 14 warning fix, test-only): by the same ruling the hours fuzzed at c7ef32c67 count for f75c25684, with no restart or rebuild",
             "schedule": "threads-t1 x6 from 2026-12-09T18:54:29Z; from 22:30 CET 20 processes (t1 16, t2s 4); once t2s has its budget and its slots have ended, t1 takes its 4 slots (t1 20) until t1 reaches 84; every night slot ends its last session by 08:00 CET (controller ruling: at ~59 % of a core, 14 t1 slots would end ~05:30-06:00; the extra slots buy margin before Thursday's merge and displace only P5b's SCHED_IDLE builds)"
         }
     },
