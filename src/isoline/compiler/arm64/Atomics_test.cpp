@@ -28,6 +28,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -59,6 +60,8 @@
 #include <isoline/execution/testing/LoopCases.hpp>
 #include <isoline/execution/testing/SystemCodeMemory.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 
 namespace arm64 = isoline::compiler::arm64;
 using arm64::AtomicInstructions;
@@ -1012,4 +1015,253 @@ TEST_CASE("Arm64Atomics.compareExchangeSuccessRunsNoClrex")
     CHECK(targetOf(2, 19, 5) == 5); // b.eq to the stlxr
     CHECK(targetOf(4, 26, 0) == 7); // the mismatch's b past the loop
     CHECK(targetOf(6, 19, 5) == 0); // cbnz back to the ldaxr
+}
+
+namespace
+{
+
+/// The rows @p code's words decode to, one per word.
+[[nodiscard]] std::vector<Mnemonic> mnemonicsOf(std::span<uint8_t const> code)
+{
+    auto mnemonics = std::vector<Mnemonic> {};
+    for (auto const at: std::views::iota(std::size_t { 0 }, code.size() / 4)
+                            | std::views::transform([](std::size_t index) { return index * 4; }))
+    {
+        auto const mnemonic =
+            arm64::mnemonicOfWord(uint32_t { code[at] } | (uint32_t { code[at + 1] } << 8U)
+                                  | (uint32_t { code[at + 2] } << 16U) | (uint32_t { code[at + 3] } << 24U));
+        REQUIRE(mnemonic.has_value());
+        mnemonics.push_back(*mnemonic);
+    }
+    return mnemonics;
+}
+
+/// @p names, one line, for a failure's message.
+[[nodiscard]] std::string listingOf(std::span<std::string_view const> names)
+{
+    auto listing = std::string {};
+    for (auto const name: names)
+        listing += std::format("{} ", name);
+    return listing;
+}
+
+/// One width of an atomic read-modify-write: its WebAssembly spelling and its exclusive pair.
+struct AtomicWidthRow
+{
+    uint64_t bytes;          ///< 1, 2, 4 or 8.
+    std::string_view value;  ///< The value type its instructions take and give.
+    std::string_view prefix; ///< Its read-modify-writes' spelling before the operation.
+    std::string_view suffix; ///< After it: a narrow one zero-extends.
+    std::size_t lseColumn;   ///< Its column of a FEAT_LSE row: B, H, W, X.
+    Mnemonic exclusiveLoad;  ///< The LL/SC loop's ldaxr.
+    Mnemonic exclusiveStore; ///< Its stlxr.
+};
+
+/// Every width, narrowest first.
+constexpr auto AtomicWidthRows = std::to_array<AtomicWidthRow>({
+    { 1, "i32", "i32.atomic.rmw8", "_u", 0, Mnemonic::LdaxrB, Mnemonic::StlxrB },
+    { 2, "i32", "i32.atomic.rmw16", "_u", 1, Mnemonic::LdaxrH, Mnemonic::StlxrH },
+    { 4, "i32", "i32.atomic.rmw", "", 2, Mnemonic::LdaxrW, Mnemonic::StlxrW },
+    { 8, "i64", "i64.atomic.rmw", "", 3, Mnemonic::LdaxrX, Mnemonic::StlxrX },
+});
+
+/// What one read-modify-write lowers to, written out apart from Lowering.hpp's AtomicOperationTable.
+struct ReadModifyWriteLoweringRow
+{
+    AtomicOperation operation;           ///< The read-modify-write.
+    std::string_view name;               ///< Its WebAssembly spelling.
+    std::array<std::string_view, 4> lse; ///< Its FEAT_LSE instruction at 1, 2, 4 and 8 bytes.
+    std::array<std::string_view, 2>
+        lseOperand; ///< What its operand becomes first, at W and X; none if empty.
+    std::optional<std::array<Mnemonic, 2>> step; ///< Its LL/SC loop's operation at W and X; none for xchg.
+};
+
+/// Every read-modify-write: sub adds the negated operand, and clears the complemented one.
+constexpr auto ReadModifyWriteLoweringRows = std::to_array<ReadModifyWriteLoweringRow>({
+    { AtomicOperation::Add,
+      "add",
+      { "LdaddalB", "LdaddalH", "LdaddalW", "LdaddalX" },
+      {},
+      std::array { Mnemonic::AddW, Mnemonic::AddX } },
+    { AtomicOperation::Sub,
+      "sub",
+      { "LdaddalB", "LdaddalH", "LdaddalW", "LdaddalX" },
+      { "SubW", "SubX" },
+      std::array { Mnemonic::SubW, Mnemonic::SubX } },
+    { AtomicOperation::And,
+      "and",
+      { "LdclralB", "LdclralH", "LdclralW", "LdclralX" },
+      { "OrnW", "OrnX" },
+      std::array { Mnemonic::AndW, Mnemonic::AndX } },
+    { AtomicOperation::Or,
+      "or",
+      { "LdsetalB", "LdsetalH", "LdsetalW", "LdsetalX" },
+      {},
+      std::array { Mnemonic::OrrW, Mnemonic::OrrX } },
+    { AtomicOperation::Xor,
+      "xor",
+      { "LdeoralB", "LdeoralH", "LdeoralW", "LdeoralX" },
+      {},
+      std::array { Mnemonic::EorW, Mnemonic::EorX } },
+    { AtomicOperation::Exchange, "xchg", { "SwpalB", "SwpalH", "SwpalW", "SwpalX" }, {}, std::nullopt },
+});
+
+} // namespace
+
+TEST_CASE("Arm64Atomics.readModifyWriteSequences")
+{
+    // Every read-modify-write at every width, as a host that runs no arm64 code checks it: with FEAT_LSE its
+    // one instruction at the width, after the operand's negation (sub) or complement (and) at W or X width;
+    // without, its LL/SC loop expanded alone: ldaxr, the operation into x16 at W or X width (none for an
+    // exchange), stlxr, and cbnz back.
+    auto const lse = CpuFeatures {}.with(CpuFeature::Lse);
+    for (auto const& operation: ReadModifyWriteLoweringRows)
+        for (auto const& width: AtomicWidthRows)
+        {
+            CAPTURE(operation.name, width.bytes);
+            auto const registerColumn = width.bytes == 8 ? std::size_t { 1 } : std::size_t { 0 };
+            auto const bytes = arm64::testing::bytesOf(
+                std::format("(module (memory 1 1 shared) (func (param i32 {0}) (result {0}) "
+                            "({1}.{2}{3} (local.get 0) (local.get 1))))",
+                            width.value,
+                            width.prefix,
+                            operation.name,
+                            width.suffix));
+            auto const selected = arm64::testing::selectOf(bytes, threadsFor(lse));
+            auto const names = arm64::testing::namesOf(*selected->function);
+            INFO(listingOf(names));
+            auto expected = std::vector<std::string_view> {};
+            if (!operation.lseOperand[registerColumn].empty())
+                expected.push_back(operation.lseOperand[registerColumn]);
+            expected.push_back(operation.lse[width.lseColumn]);
+            CHECK_FALSE(std::ranges::search(names, expected).empty());
+            auto loop = std::vector { width.exclusiveLoad };
+            if (operation.step)
+                loop.push_back((*operation.step)[registerColumn]);
+            loop.push_back(width.exclusiveStore);
+            loop.push_back(Mnemonic::CbnzW);
+            CHECK(mnemonicsOf(loopOf(Pseudo::ExclusiveReadModifyWrite,
+                                     { general(GeneralRegister::X3),
+                                       general(GeneralRegister::X0),
+                                       general(GeneralRegister::X1),
+                                       immediate(std::to_underlying(operation.operation)),
+                                       immediate(static_cast<int64_t>(width.bytes)),
+                                       addressIn(GeneralRegister::X0) }))
+                  == loop);
+        }
+}
+
+TEST_CASE("Arm64Atomics.compareExchangeSequences")
+{
+    // A compare-exchange at every width, as a host that runs no arm64 code checks it: with FEAT_LSE the
+    // expected value copied into the result by orr, which casal at the width then compares and overwrites;
+    // without, its LL/SC loop expanded alone: a narrow expected value wrapped into x16 by ubfm, ldaxr, subs
+    // at W or X width, b.eq to the stlxr, the mismatch's clrex and b out, stlxr, and cbnz back.
+    auto const lse = CpuFeatures {}.with(CpuFeature::Lse);
+    constexpr auto CompareAndSwaps =
+        std::to_array<std::string_view>({ "CasalB", "CasalH", "CasalW", "CasalX" });
+    for (auto const& width: AtomicWidthRows)
+    {
+        CAPTURE(width.bytes);
+        auto const bytes = arm64::testing::bytesOf(
+            std::format("(module (memory 1 1 shared) (func (param i32 {0} {0}) (result {0}) "
+                        "({1}.cmpxchg{2} (local.get 0) (local.get 1) (local.get 2))))",
+                        width.value,
+                        width.prefix,
+                        width.suffix));
+        auto const selected = arm64::testing::selectOf(bytes, threadsFor(lse));
+        auto const names = arm64::testing::namesOf(*selected->function);
+        INFO(listingOf(names));
+        CHECK_FALSE(
+            std::ranges::search(
+                names, std::to_array({ std::string_view { "OrrX" }, CompareAndSwaps[width.lseColumn] }))
+                .empty());
+        auto loop = std::vector<Mnemonic> {};
+        if (width.bytes < 4)
+            loop.push_back(Mnemonic::UbfmW);
+        std::ranges::copy(std::to_array({ width.exclusiveLoad,
+                                          width.bytes == 8 ? Mnemonic::SubsX : Mnemonic::SubsW,
+                                          Mnemonic::BCond,
+                                          Mnemonic::Clrex,
+                                          Mnemonic::B,
+                                          width.exclusiveStore,
+                                          Mnemonic::CbnzW }),
+                          std::back_inserter(loop));
+        CHECK(mnemonicsOf(loopOf(Pseudo::ExclusiveCompareExchange,
+                                 { general(GeneralRegister::X3),
+                                   general(GeneralRegister::X0),
+                                   general(GeneralRegister::X1),
+                                   general(GeneralRegister::X2),
+                                   immediate(static_cast<int64_t>(width.bytes)),
+                                   addressIn(GeneralRegister::X0) }))
+              == loop);
+    }
+}
+
+TEST_CASE("Arm64Atomics.alignmentCheckAddsTheOffsetsLowBits")
+{
+    // checkAlignment() tests the effective address's low bits, as a host that runs no arm64 code checks it:
+    // the offset's low bits added to the index at W width where they are not zero (add #low), the sum's low
+    // bits tested (ands wzr, #span-1), and a trap of UnalignedAtomic where any is set. A byte is always
+    // aligned.
+    struct Row
+    {
+        std::string_view instruction; ///< A load of a dynamic address.
+        std::string_view value;       ///< Its result type.
+        uint64_t offset;              ///< Its offset immediate.
+        uint64_t span;                ///< Its width.
+    };
+    auto const immediateOf = [](MachineOperand const& operand) {
+        return std::get<Immediate>(operand).value;
+    };
+    for (auto const& row: std::to_array<Row>({
+             { "i32.atomic.load", "i32", 0, 4 },
+             { "i32.atomic.load", "i32", 4, 4 },
+             { "i32.atomic.load", "i32", 6, 4 },
+             { "i32.atomic.load16_u", "i32", 1, 2 },
+             { "i64.atomic.load", "i64", 4, 8 },
+             { "i64.atomic.load", "i64", 16, 8 },
+             { "i32.atomic.load8_u", "i32", 3, 1 },
+         }))
+    {
+        CAPTURE(row.instruction, row.offset);
+        auto const bytes = arm64::testing::bytesOf(std::format(
+            "(module (memory 1 1 shared) (func (param i32) (result {}) ({} offset={} (local.get 0))))",
+            row.value,
+            row.instruction,
+            row.offset));
+        auto const selected = arm64::testing::selectOf(bytes, threadsFor({}));
+        auto const instructions = arm64::testing::instructionsOf(*selected->function);
+        auto names = std::vector<std::string_view> {};
+        for (auto const& instruction: instructions)
+            names.push_back(instruction.name);
+        INFO(listingOf(names));
+        auto const named = [&](std::string_view name) {
+            return instructions
+                   | std::views::filter([name](auto const& instruction) { return instruction.name == name; });
+        };
+        auto const low = row.offset % row.span;
+        auto const adds = std::ranges::to<std::vector>(named("AddImmediateW"));
+        CHECK(adds.size() == (low != 0 ? 1U : 0U));
+        for (auto const& add: adds)
+            CHECK(immediateOf(add.operands[2]) == static_cast<int64_t>(low));
+        auto const tests = std::ranges::to<std::vector>(named("AndsImmediateW"));
+        REQUIRE(tests.size() == (row.span > 1 ? 1U : 0U));
+        for (auto const& test: tests)
+            CHECK(immediateOf(test.operands[2]) == static_cast<int64_t>(row.span - 1));
+        auto const unalignedTraps = std::ranges::count_if(named("TrapIf"), [&](auto const& trap) {
+            return immediateOf(trap.operands[1])
+                   == static_cast<int64_t>(std::to_underlying(isoline::runtime::TrapCode::UnalignedAtomic));
+        });
+        CHECK(unalignedTraps == (row.span > 1 ? 1 : 0));
+    }
+}
+
+TEST_CASE("Contract.Arm64Atomics.operationFormsOfACompareExchange", "[.contract]")
+{
+    // A compare-exchange has no read-modify-write forms: its row would lie one past AtomicOperationTable's
+    // end.
+    isoline::runtime::testing::endAtContractViolation();
+    std::ignore = arm64::atomicOperationForms(AtomicOperation::CompareExchange);
+    FAIL("SURVIVED: the read-modify-write forms of a compare-exchange");
 }
