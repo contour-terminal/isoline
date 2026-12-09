@@ -253,6 +253,11 @@ scheduler the compiled code has the observer's poll sites (`ObserverPolls::Emitt
 before each atomic as the interpreters do; on real threads it is production code. A deterministic agent's
 thread holds its executor's whole native grant (the default limits' deepest call).
 
+What a lane compares is the programs' alone, never the machine's: a run that does not end by itself is ended
+by its guard (`ThreadsGuard`), a budget of the process's CPU time and a wall-clock deadline for a run blocked
+without spending any, and such a run is reported as that engine's hang with nothing of it compared, since
+where the guard cut the agents off depends on how fast the machine ran them.
+
 **T3** (`tests/threads/LitmusHardware_test.cpp`) runs each row through an in-guest, litmus7-style harness
 (`tests/threads/LitmusHarness.wat`): every agent loops over the iterations inside the guest, each iteration on
 a slot of its own, a sense-reversing spin barrier between two of them (parking once it spun long, on a loaded

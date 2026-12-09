@@ -62,9 +62,48 @@ enum class RunFailure : uint8_t
 {
     None,     ///< It did.
     Deadlock, ///< Every agent left waited with no deadline: the scheduler ended the run.
-    Deadline, ///< The run outlasted its deadline: its stores were interrupted.
+    Deadline, ///< The run outlasted its deadline on the wall clock (ThreadsGuard): its stores were
+              ///< interrupted.
     Harness,  ///< An agent's store, instance or call could not be made: the harness's fault.
+    Budget,   ///< The run spent its budget of the process's CPU time (ThreadsGuard): its stores were
+              ///< interrupted.
 };
+
+/// The last RunFailure enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastRunFailure = RunFailure::Budget;
+
+/// What a lane makes of a run that ended as a RunFailure says.
+enum class RunVerdict : uint8_t
+{
+    /// It is a value like any other field: the program's own ending (or the harness's, which names the
+    /// participant), the same on every engine.
+    Compared,
+    /// A guard ended it (ThreadsGuard): where the guard cut the agents off, and so every value read after,
+    /// is the machine's to decide, not the program's. The lanes compare none of it and report the participant
+    /// as hung.
+    Hung,
+};
+
+/// One RunFailure: its name, and what a lane makes of it.
+struct RunFailureRow
+{
+    RunFailure failure;    ///< The failure, at its enumerator's index.
+    std::string_view name; ///< Its name in a Divergence.
+    RunVerdict verdict;    ///< What a lane makes of it.
+};
+
+/// Every RunFailure, in order. Adding a guard is adding a row: the lanes follow.
+inline constexpr auto RunFailureRows = std::to_array<RunFailureRow>({
+    { .failure = RunFailure::None, .name = "none", .verdict = RunVerdict::Compared },
+    { .failure = RunFailure::Deadlock, .name = "deadlock", .verdict = RunVerdict::Compared },
+    { .failure = RunFailure::Deadline, .name = "past its wall-clock deadline", .verdict = RunVerdict::Hung },
+    { .failure = RunFailure::Harness, .name = "harness", .verdict = RunVerdict::Compared },
+    { .failure = RunFailure::Budget, .name = "past its CPU-time budget", .verdict = RunVerdict::Hung },
+});
+
+static_assert(meta::firstMisplacedRow<LastRunFailure>(RunFailureRows, &RunFailureRow::failure)
+                  == meta::NoMisplacedRow,
+              "RunFailureRows must hold one row per RunFailure, at the index of its enumerator");
 
 /// What one participant observed of one run of a threads program.
 struct ThreadsObservation

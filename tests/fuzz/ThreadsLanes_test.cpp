@@ -734,10 +734,13 @@ TEST_CASE("Differential.threadsT2sUnsharedWaitOutOfBoundsMatchesWasmtime", "[thr
     CHECK(outcome.has_value());
 }
 
-TEST_CASE("Differential.threadsRunMeetsTheCallersDeadline", "[threading]")
+namespace
 {
-    // An agent that never wakes is RunFailure::Deadline by the caller's deadline, well before the default
-    // one or a fuzzer's -timeout: the divergence names the engine that hung.
+
+/// A threads program of two agents that each do nothing but return zeros, its `nop` the line a test-only
+/// engine rewrites (ThreadsParticipant::rewrite).
+[[nodiscard]] isoline::fuzz::ThreadsModule idleAgents()
+{
     auto const text = std::string_view { R"((module
   (import "env" "mem" (memory 1 4 shared))
   (func (export "agent") (param $id i32) (result i64 i64 i64 i64 i64)
@@ -748,28 +751,142 @@ TEST_CASE("Differential.threadsRunMeetsTheCallersDeadline", "[threading]")
     i64.const 0
     i64.const 0))
 )" };
-    auto const program = isoline::fuzz::ThreadsModule { .shape = ThreadsShape::RaceFree,
-                                                        .agents = 2,
-                                                        .text = std::string { text },
-                                                        .bytes = compileThreadsText(text) };
+    return isoline::fuzz::ThreadsModule { .shape = ThreadsShape::RaceFree,
+                                          .agents = 2,
+                                          .text = std::string { text },
+                                          .bytes = compileThreadsText(text) };
+}
+
+/// A test-only engine: the reference, but each agent first waits out a timeout of 500 ms on a cell no one
+/// notifies, and drops what the wait returned. It computes what the reference does, every field T2 compares
+/// alike, and spends half a second of the wall clock doing nothing: what a machine that starves the process
+/// does to every engine's run.
+[[nodiscard]] std::string stalledHalfASecond(std::string_view text)
+{
+    return replaceInstruction(
+        text, "nop", "i32.const 0\ni32.const 0\ni64.const 500000000\nmemory.atomic.wait32\ndrop");
+}
+
+/// A test-only engine: the reference, but each agent first spins forever, spending CPU time.
+[[nodiscard]] std::string spinsForever(std::string_view text)
+{
+    return replaceInstruction(text, "nop", "loop\nbr 0\nend");
+}
+
+/// The reference, and a test-only engine of it named @p name that rewrites the program by @p rewrite.
+[[nodiscard]] std::array<ThreadsParticipant, 2> referenceAnd(std::string_view name,
+                                                             std::string (*rewrite)(std::string_view text))
+{
     auto const reference = threadsParticipants().front();
-    auto const engines = std::to_array<ThreadsParticipant>(
-        { reference,
-          { .name = "waits-forever",
-            .engine = reference.engine,
-            .dispatch = reference.dispatch,
-            .rewrite = [](std::string_view original) {
-                return replaceInstruction(
-                    original, "nop", "i32.const 0\ni32.const 0\ni64.const -1\nmemory.atomic.wait32\ndrop");
-            } } });
+    return { reference,
+             ThreadsParticipant { .name = name,
+                                  .engine = reference.engine,
+                                  .dispatch = reference.dispatch,
+                                  .rewrite = rewrite } };
+}
+
+} // namespace
+
+TEST_CASE("Differential.threadsRunMeetsTheCallersDeadline", "[threading]")
+{
+    // An agent that never wakes is RunFailure::Deadline by the caller's deadline, well before the default
+    // one or a fuzzer's -timeout: the divergence names the engine that hung.
+    auto const engines = referenceAnd("waits-forever", [](std::string_view original) {
+        return replaceInstruction(
+            original, "nop", "i32.const 0\ni32.const 0\ni64.const -1\nmemory.atomic.wait32\ndrop");
+    });
     auto const started = std::chrono::steady_clock::now();
-    auto const outcome = runThreadsProgram(
-        laneOf(ThreadsLane::T2), program, 0, engines, {}, std::chrono::milliseconds { 300 });
+    auto const outcome = runThreadsProgram(laneOf(ThreadsLane::T2),
+                                           idleAgents(),
+                                           0,
+                                           engines,
+                                           {},
+                                           { .deadline = std::chrono::milliseconds { 300 } });
     auto const elapsed = std::chrono::steady_clock::now() - started;
     REQUIRE_FALSE(outcome.has_value());
     CHECK(outcome.error().participant == "waits-forever");
     CHECK(outcome.error().field.ends_with("failure"));
+    CHECK(outcome.error().actual == "a hang: past its wall-clock deadline");
     CHECK(elapsed < std::chrono::seconds { 5 });
+}
+
+TEST_CASE("Differential.threadsGuardCountsWorkNotWallTime", "[threading]")
+{
+    // P21b's campaign: under SCHED_IDLE, runs of a few milliseconds took up to 19 s on the wall clock, past
+    // the fuzzer's 2 s deadline, so the guard cut one engine's agents off and the lane compared where (the
+    // failure, or, both cut off, the memory). An engine whose agents stall half a second without working
+    // stands for that machine: a guard of 300 ms of CPU time lets it end, and it agrees with the reference.
+    using namespace std::chrono_literals;
+    auto const engines = referenceAnd("stalled", &stalledHalfASecond);
+    auto const started = std::chrono::steady_clock::now();
+    auto const outcome = runThreadsProgram(
+        laneOf(ThreadsLane::T2), idleAgents(), 0, engines, {}, { .budget = 300ms, .deadline = 30s });
+    INFO((outcome ? std::string {} : outcome.error().field + ": " + outcome.error().actual));
+    CHECK(outcome.has_value());
+    CHECK(std::chrono::steady_clock::now() - started >= 500ms);
+}
+
+TEST_CASE("Differential.threadsGuardEndsASpinningRunOnItsBudget", "[threading]")
+{
+    // An engine whose agents spin forever spends CPU time: its budget ends the run long before the wall-clock
+    // deadline, under the interleaving scheduler and on real threads alike, and the lane reports it hung.
+    using namespace std::chrono_literals;
+    auto const engines = referenceAnd("spins-forever", &spinsForever);
+    for (auto const lane: { ThreadsLane::T1, ThreadsLane::T2 })
+    {
+        INFO(laneOf(lane).name);
+        auto const started = std::chrono::steady_clock::now();
+        auto const outcome = runThreadsProgram(
+            laneOf(lane), idleAgents(), 0, engines, {}, { .budget = 300ms, .deadline = 30s });
+        REQUIRE_FALSE(outcome.has_value());
+        CHECK(outcome.error().participant == "spins-forever");
+        CHECK(outcome.error().field == "failure");
+        CHECK(outcome.error().actual == "a hang: past its CPU-time budget");
+        CHECK(std::chrono::steady_clock::now() - started < 10s);
+    }
+}
+
+TEST_CASE("Differential.threadsGuardedRunIsAHangNeverAComparison", "[threading]")
+{
+    // Where a guard cut the agents off is the machine's to decide, so nothing of such a run is compared: a
+    // reference that hangs is reported hung itself, not as a divergence of the next engine in its failure,
+    // and two runs that both hang are never compared by the memory they were cut off with.
+    using namespace std::chrono_literals;
+    auto const reference = threadsParticipants().front();
+    auto const spinning = ThreadsParticipant { .name = "reference-spins-forever",
+                                               .engine = reference.engine,
+                                               .dispatch = reference.dispatch,
+                                               .rewrite = &spinsForever };
+    auto const spinningAgain = ThreadsParticipant { .name = "spins-forever",
+                                                    .engine = reference.engine,
+                                                    .dispatch = reference.dispatch,
+                                                    .rewrite = &spinsForever };
+    for (auto const& engines:
+         { std::to_array({ spinning, reference }), std::to_array({ spinning, spinningAgain }) })
+        for (auto const lane: { ThreadsLane::T1, ThreadsLane::T2 })
+        {
+            INFO(laneOf(lane).name << ", then " << engines.back().name);
+            auto const outcome = runThreadsProgram(
+                laneOf(lane), idleAgents(), 0, engines, {}, { .budget = 200ms, .deadline = 30s });
+            REQUIRE_FALSE(outcome.has_value());
+            CHECK(outcome.error().participant == "reference-spins-forever");
+            CHECK(outcome.error().field == "failure");
+            CHECK(outcome.error().actual.starts_with("a hang: "));
+        }
+}
+
+TEST_CASE("Differential.threadsGuardEndingsAreNeverCompared")
+{
+    // Exactly the guards' endings are hangs: the programs' own endings, and the harness's, are compared.
+    using isoline::differential::RunFailure;
+    using isoline::differential::RunFailureRows;
+    using isoline::differential::RunVerdict;
+    for (auto const& row: RunFailureRows)
+    {
+        INFO(row.name);
+        CHECK((row.verdict == RunVerdict::Hung)
+              == (row.failure == RunFailure::Deadline || row.failure == RunFailure::Budget));
+    }
 }
 
 TEST_CASE("Differential.threadsRunTimesItsAgents", "[threading]")
@@ -973,10 +1090,10 @@ TEST_CASE("Differential.threadsRunnerRerunsAnOverrunAndComparesTheRerun", "[thre
     auto const threadsProgram = isoline::differential::ThreadsProgram { .text = program.text,
                                                                         .bytes = program.bytes,
                                                                         .agents = program.agents };
-    auto const observed =
-        observeThreads(reference.front(),
-                       threadsProgram,
-                       { .execution = lane.execution, .mode = lane.mode, .seed = 0, .deadline = 2s });
+    auto const observed = observeThreads(
+        reference.front(),
+        threadsProgram,
+        { .execution = lane.execution, .mode = lane.mode, .seed = 0, .guard = { .deadline = 2s } });
     // The runner's protocol (WasmtimeThreadsRunner.hpp) of the reference's answer, its memory digest offset
     // by
     // @p skew.
