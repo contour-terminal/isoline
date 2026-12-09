@@ -9,7 +9,6 @@
 83.07 isoline_benchmark_javascript_test.1
 83.07 isoline_benchmark_javascript_test.2
 83.07 isoline_benchmark_javascript_test.3
-82.91 isoline_benchmark_test
 82.51 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 78.95 isoline_hostile.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 68.16 install-core-cpp
@@ -227,3 +226,12 @@
 # from isoline_test.Hostile, which ran it too.
 10.49 isoline_test.Hostile.cancelsFromAnotherThread
 4.49 isoline_test.threading
+# Estimated, not measured: BenchmarkGuests.checksumsAgreeAcrossEngines split out of isoline_benchmark_test
+# into five parts by guest (2026-12-09), with the P5b guests and run(0) it gained: that entry's time here
+# scaled by each new entry's local ASan time over the old entry's (365 s).
+32.63 isoline_benchmark_checksum_test.0
+26.02 isoline_benchmark_checksum_test.4
+21.69 isoline_benchmark_checksum_test.2
+14.49 isoline_benchmark_checksum_test.1
+10.76 isoline_benchmark_checksum_test.3
+5.75 isoline_benchmark_test

@@ -70,9 +70,9 @@ is calls, the back-edge poll and ratelimit's stores. All of it is deferred to is
 
 ## The guests
 
-`benchmarks/guests/` holds 28 guests, each exporting `run(i32 iterations) -> i64 checksum` and importing
+`benchmarks/guests/` holds 48 guests, each exporting `run(i32 iterations) -> i64 checksum` and importing
 nothing: the 19 Sightglass `shootout-*` kernels, 6 micro-kernels (`loop`, `call`, `call_indirect`, `memory`,
-`float`, `simd`) and 3 JavaScript guests (`js-*`). The kernels' sources are in `benchmarks/sources/`
+`float`, `simd`), 3 JavaScript guests (`js-*`), and the 20 guests of P5b's cells (below). The kernels' sources are in `benchmarks/sources/`
 (`PROVENANCE.md` there has each one's licence chain), rebuilt freestanding against
 `benchmarks/shim/benchmark.h`: a bump allocator over a static arena, the `mem*` and `str*` functions, no
 output, and a defined checksum. The JavaScript guests are not: they are QuickJS-ng with one benchmark each,
@@ -83,8 +83,29 @@ wasi-sdk and a pinned feature list (the MVP, mutable globals, sign extension, sa
 memory; SIMD for the SIMD guest alone; reference types for the JavaScript guests, whose `libc.a` members encode
 `call_indirect`'s table index in that form), validates each with wasm-tools and pins its SHA-256 in
 `benchmarks/guests.lock`, which `benchmark.py` and the `isoline_benchmark_test` suite check. That suite also
-runs every guest on every engine of the build and compares the checksums, and loads every non-SIMD guest under
-the features of Contour's WAMR build.
+runs every guest's `run(0)` and `run(3)` on every engine of the build and compares the checksums, and loads every
+guest built within the features of Contour's WAMR build under them.
+
+P5b's guests (`docs/design/p5b-compiler-language-completion.md` D20, D28, D29) measure the compiled engine's
+P5b features against Wasmtime:
+
+- the `.wat` kernels of `benchmarks/sources/{simd,exceptions,tailcall,references,wide}/`, assembled by the pinned
+  wasm-tools, each naming its features on a `;; build-guests: features = ...` line;
+- `eh-cxx-expressions`, C++ exceptions in Wasm's exnref form with wasi-sdk's libc++abi and libunwind;
+- `sightglass-blake3-simd` and `sightglass-intgemm-simd`, Sightglass's SIMD benchmarks, built from their
+  libraries at pinned commits.
+
+Their relaxed SIMD kernels take only operands for which every lowering gives the same result, so their checksums
+agree on every engine. Every guest built from a kernel in `benchmarks/sources/` is frozen: the lock records the
+kernel's SHA-256 (`<guest>.wasm.source-sha256`). `isoline_benchmark_test` and `benchmark.py` check it, so a kernel
+is never tuned in place. Each runner row of `benchmark.py` names the features it runs: Isoline's interpreters
+and Wasmtime run every P5b guest. The compiled engine runs none until each P5b gate (Tasks 9, 17, 28) adds its
+features to `COMPILED_FEATURES`, and WAMR runs none. P5b's groups (`simd`, `exceptions`, `tailcall`,
+`references`, `wide`, `sightglass`) are measured only where `--guests` names them.
+
+CI's *The benchmark guests match their sources* job runs `benchmarks/build-guests.sh --check`. It rebuilds every
+guest with the pinned toolchain and compares each, and the lock, byte for byte. The build passes `--no-wasm-opt`,
+because clang otherwise runs any `wasm-opt` it finds on the `PATH` over its output.
 
 ## The runners
 

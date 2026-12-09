@@ -8,11 +8,13 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include <isoline/Features.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/FaultHandler.hpp>
@@ -73,6 +75,12 @@ struct GuestRunFailure
 /// @param error The error.
 /// @return Its name: load, instantiate, export, call or prepare.
 [[nodiscard]] std::string_view nameOf(GuestRunError error) noexcept;
+
+/// The features isoline-benchmark constructs its engines with: WebAssembly 3.0 and wide arithmetic, every
+/// feature a guest of the lock is built with (WasmToolsFeatureTable), as P5b's cells run "with all features
+/// on" (docs/design/p5b-compiler-language-completion.md D20). configuredForEngine() narrows the compiled
+/// engine to what it compiles.
+inline constexpr auto BenchmarkFeatures = FeatureSet::wasm3().with(Feature::WideArithmetic);
 
 /// @p config readied for its engine as an embedder readies it: an engine that compiles (its row's
 /// api::engines::CompileUse) is given the language subset it compiles (compiler::compiledFeatures()) and the
@@ -152,12 +160,17 @@ inline constexpr auto BoundsTable = std::to_array<BoundsRow>({
                                                                       GuestRunRequest const& request,
                                                                       core::IClock const& clock);
 
-/// One guest of benchmarks/guests.lock: its file, its pinned SHA-256, and the features it was built with.
+/// One guest of benchmarks/guests.lock: its file, its pinned SHA-256, the features it was built with, and the
+/// kernel it was built from, frozen by its SHA-256.
 struct GuestRow
 {
-    std::string file;     ///< Its file name in benchmarks/guests, e.g. shootout-fib2.wasm.
-    std::string sha256;   ///< The SHA-256 of its bytes, in lowercase hex.
-    std::string features; ///< The wasm-tools feature list it validates under, as build-guests.sh wrote it.
+    std::string file {};     ///< Its file name in benchmarks/guests, e.g. shootout-fib2.wasm.
+    std::string sha256 {};   ///< The SHA-256 of its bytes, in lowercase hex.
+    std::string features {}; ///< The wasm-tools feature list it validates under, as build-guests.sh wrote it.
+    /// The kernel it was built from, relative to benchmarks/ (sources/...); empty for a guest built from no
+    /// kernel there (the QuickJS guests).
+    std::string source {};
+    std::string sourceSha256 {}; ///< The SHA-256 of that kernel, in lowercase hex; empty where source is.
 };
 
 /// Why a guest lock was refused.
@@ -167,17 +180,43 @@ struct GuestLockError
     std::string reason;   ///< What is wrong with it.
 };
 
-/// Parses benchmarks/guests.lock: `<guest>.wasm = <sha256>` and `<guest>.wasm.features = <list>` rows;
-/// '#' starts a comment.
+/// Parses benchmarks/guests.lock: per guest a `<guest>.wasm = <sha256>` row, a `<guest>.wasm.features =
+/// <list>` row, and for a guest built from a kernel `<guest>.wasm.source = <path>` and
+/// `<guest>.wasm.source-sha256 = <sha256>` rows; '#' starts a comment.
 /// @param text The lock's contents.
-/// @return Its guests in the order of their hash rows, each with its features, or the first line at fault:
-/// one
-///         that is no row, a hash that is not 64 hex digits, or a guest without both rows.
+/// @return Its guests in the order of their hash rows, each with its attributes, or the first line at fault:
+/// one that is no row, a hash that is not 64 hex digits, an attribute of no guest, a guest without its
+/// features row, or one with a source but no source hash, or the reverse.
 [[nodiscard]] std::expected<std::vector<GuestRow>, GuestLockError> parseGuestLock(std::string_view text);
 
-/// Whether a guest was built with SIMD: its feature list names simd, and Contour's WAMR runs no SIMD.
+/// A feature as wasm-tools names it in a guest's feature list, and the Isoline feature it is: none for the
+/// MVP and the parts of it Isoline has no switch for.
+struct WasmToolsFeatureRow
+{
+    std::string_view name;          ///< wasm-tools's name (`wasm-tools validate --features`).
+    std::optional<Feature> feature; ///< Isoline's, where it has one.
+};
+
+/// Every feature a guest's feature list may name. Adding a guest that uses another feature is adding a row.
+inline constexpr auto WasmToolsFeatureTable = std::to_array<WasmToolsFeatureRow>({
+    { .name = "mvp", .feature = std::nullopt },
+    { .name = "mutable-global", .feature = std::nullopt },
+    { .name = "sign-extension", .feature = Feature::SignExtension },
+    { .name = "saturating-float-to-int", .feature = Feature::NonTrappingFloatToInt },
+    { .name = "bulk-memory", .feature = Feature::BulkMemory },
+    { .name = "multi-value", .feature = Feature::MultiValue },
+    { .name = "reference-types", .feature = Feature::ReferenceTypes },
+    { .name = "simd", .feature = Feature::Simd },
+    { .name = "relaxed-simd", .feature = Feature::RelaxedSimd },
+    { .name = "exceptions", .feature = Feature::ExceptionHandling },
+    { .name = "tail-call", .feature = Feature::TailCall },
+    { .name = "function-references", .feature = Feature::TypedFunctionReferences },
+    { .name = "wide-arithmetic", .feature = Feature::WideArithmetic },
+});
+
+/// The Isoline features a guest was built with: its feature list, by WasmToolsFeatureTable.
 /// @param row The guest.
-/// @return Whether its features include simd.
-[[nodiscard]] bool usesSimd(GuestRow const& row) noexcept;
+/// @return The features, or what names a feature the table has no row for.
+[[nodiscard]] std::expected<FeatureSet, std::string> featuresOf(GuestRow const& row);
 
 } // namespace isoline::benchmarks

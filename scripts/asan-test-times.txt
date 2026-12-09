@@ -20,7 +20,6 @@
 53.46 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.3
 53.46 isoline_fuzz_test.ModuleGenerator.canonicalizesBeforeEverySink.4
 263.58 isoline_hostile.eachWeightClassStaysWithinItsWeight.float_operation
-245.87 isoline_benchmark_test
 236.80 isoline_hostile.eachWeightClassStaysWithinItsWeight.plain
 235.79 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.switch_loops.Deterministic
 235.79 isoline_hostile.arm64.hostileShapesStayWithinTheBudgetUnpadded.switch_loops.Production
@@ -458,3 +457,12 @@
 # from isoline_test.Hostile, which ran it too.
 54.17 isoline_test.Hostile.cancelsFromAnotherThread
 23.21 isoline_test.threading
+# Estimated, not measured: BenchmarkGuests.checksumsAgreeAcrossEngines split out of isoline_benchmark_test
+# into five parts by guest (2026-12-09), with the P5b guests and run(0) it gained: that entry's time here
+# scaled by each new entry's local ASan time over the old entry's (365 s).
+96.77 isoline_benchmark_checksum_test.0
+77.18 isoline_benchmark_checksum_test.4
+64.31 isoline_benchmark_checksum_test.2
+42.96 isoline_benchmark_checksum_test.1
+31.92 isoline_benchmark_checksum_test.3
+17.04 isoline_benchmark_test

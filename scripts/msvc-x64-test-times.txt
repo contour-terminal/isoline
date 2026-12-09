@@ -45,7 +45,6 @@
 74.75 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.3
 72.66 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.memory_access
 68.96 isoline_text_memory_test
-65.72 isoline_benchmark_test
 64.66 isoline_hostile.eachWeightClassStaysWithinItsWeight.float_rounding
 62.42 isoline_hostile.eachWeightClassStaysWithinItsWeight.call_indirect
 60.61 isoline_test.Lowering
@@ -268,3 +267,12 @@
 # from isoline_test.Hostile, which ran it too.
 25.26 isoline_test.Hostile.cancelsFromAnotherThread
 10.83 isoline_test.threading
+# Estimated, not measured: BenchmarkGuests.checksumsAgreeAcrossEngines split out of isoline_benchmark_test
+# into five parts by guest (2026-12-09), with the P5b guests and run(0) it gained: that entry's time here
+# scaled by each new entry's local ASan time over the old entry's (365 s).
+25.87 isoline_benchmark_checksum_test.0
+20.63 isoline_benchmark_checksum_test.4
+17.19 isoline_benchmark_checksum_test.2
+11.48 isoline_benchmark_checksum_test.1
+8.53 isoline_benchmark_checksum_test.3
+4.55 isoline_benchmark_test

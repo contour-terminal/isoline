@@ -54,6 +54,11 @@ def fakeCommandOf(runner, guest, iterations, invocations):
     return [runner.name, guest.file, str(iterations)]
 
 
+# How many guests benchmarks/guests.lock pins: the 19 shootout guests, 6 micro-kernels, 3 JavaScript guests and the
+# 20 of P5b.
+COMMITTED_GUESTS = 48
+
+
 def guest(file, features="mvp,bulk-memory"):
     return benchmark.Guest(file, "0" * 64, features)
 
@@ -208,8 +213,9 @@ class BenchmarkTest(unittest.TestCase):
         self.assertTrue(verdict["met"])
         self.assertEqual(set(benchmark.ratiosOver(kernels, "isoline-interpreter-tailcall", "wamr-contour")),
                          {"k0", "k1"})
-        self.assertFalse(benchmark.runnerNamed("wamr-contour").simd)
-        self.assertFalse(benchmark.runnerNamed("wamr-default").simd)
+        simd = benchmark.Guest("micro-simd.wasm", "0" * 64, "mvp,simd")
+        self.assertFalse(benchmark.runnerNamed("wamr-contour").runs(simd))
+        self.assertFalse(benchmark.runnerNamed("wamr-default").runs(simd))
         # measureGuest leaves the WAMR runners out of the SIMD guest.
         clock = FakeClock()
         executor = FakeExecutor(clock, {"isoline-interpreter-tailcall": 0.001, "wamr-contour": 0.001})
@@ -377,8 +383,18 @@ class BenchmarkTest(unittest.TestCase):
                             f"a.wasm = {digest}\na.wasm.features = mvp\n")
             with self.assertRaisesRegex(benchmark.Refused, "in no guest group"):
                 benchmark.checkGuests(lock, directory)
+            # A frozen kernel is checked against its SHA-256: an edited one is refused.
+            (directory / "a.wasm").unlink()
+            (directory / "kernel.wat").write_text("(module)\n")
+            kernelDigest = hashlib.sha256(b"(module)\n").hexdigest()
+            lock.write_text(f"micro-a.wasm = {digest}\nmicro-a.wasm.features = mvp\n"
+                            f"micro-a.wasm.source = kernel.wat\nmicro-a.wasm.source-sha256 = {kernelDigest}\n")
+            self.assertEqual(len(benchmark.checkGuests(lock, directory, directory)), 1)
+            (directory / "kernel.wat").write_text("(module (func))\n")
+            with self.assertRaisesRegex(benchmark.Refused, "is not the kernel"):
+                benchmark.checkGuests(lock, directory, directory)
         # The committed guests hold to their lock.
-        self.assertEqual(len(benchmark.checkGuests()), 28)
+        self.assertEqual(len(benchmark.checkGuests()), COMMITTED_GUESTS)
 
     def test_guest_groups(self):
         # Every guest is in the group its prefix names; the JavaScript guests are information only: no run takes
@@ -398,6 +414,25 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(names("js-json.wasm,shootout-fib2"), ["shootout-fib2", "js-json"])
         committed = {g.group for g in benchmark.checkGuests()}
         self.assertEqual(committed, {group.name for group in benchmark.GUEST_GROUPS})
+
+    def test_runners_run_the_guests_their_features_hold(self):
+        # A P5b guest runs on Isoline's interpreters and on Wasmtime; not on WAMR, and not on the compiled engine
+        # before its gate; an MVP guest runs everywhere. P5b's groups are taken only where --guests names them.
+        p5b = guest("tailcall-mutual.wasm", "mvp,bulk-memory,tail-call")
+        mvp = guest("shootout-fib2.wasm")
+        self.assertEqual([r.name for r in benchmark.RUNNERS if not r.runs(mvp)], [])
+        running = {r.name for r in benchmark.RUNNERS if r.runs(p5b)}
+        self.assertIn("isoline-interpreter-tailcall", running)
+        self.assertIn("isoline-reference", running)
+        self.assertIn("wasmtime", running)
+        self.assertNotIn("isoline-compiled", running)
+        self.assertNotIn("wamr-contour", running)
+        self.assertNotIn("wasmtime-guard-parity", running)
+        self.assertEqual(p5b.group, "tailcall")
+        self.assertEqual(benchmark.guestGroupOf("simd-fir.wasm").selection, "on-request")
+        # Every committed guest's features are known to the runners' sets.
+        for committed in benchmark.checkGuests():
+            self.assertLessEqual(set(committed.features.split(",")), benchmark.EVERY_FEATURE, committed.file)
 
     def test_instruction_rows_count_the_round_trip_with_its_guest(self):
         # Counting the JavaScript guests leaves the round trip alone; a selection with micro-loop counts it.
@@ -477,7 +512,7 @@ class BenchmarkTest(unittest.TestCase):
                          ["/guard:cf", "/OPT:REF", "/OPT:ICF", "/CETCOMPAT"])
         self.assertIn("wasi-sdk", recorded["guest_compiler"])
         self.assertEqual(recorded["wamr"]["commit"], "25bd7eb63e828e4bd242cc9b38d260b4b31c6605")
-        self.assertEqual(len(recorded["guests"]), 28)
+        self.assertEqual(len(recorded["guests"]), COMMITTED_GUESTS)
 
     def test_checksums_must_agree(self):
         clock = FakeClock()
@@ -1024,7 +1059,8 @@ class BenchmarkTest(unittest.TestCase):
         # the capped layout's 32 MiB reserved, nothing more for growth, the same guard.
         for layout in ("parity", "capped"):
             guard = benchmark.runnerNamed(f"isoline-compiled-guard-{layout}")
-            self.assertEqual((guard.kind, guard.build, guard.roles, guard.simd), ("isoline", "clang", ("engine",), False))
+            self.assertEqual((guard.kind, guard.build, guard.roles, guard.features),
+                             ("isoline", "clang", ("engine",), benchmark.COMPILED_FEATURES))
             self.assertEqual(guard.arguments, ("--engine", "compiled", "--bounds", f"guard-{layout}"))
             wasmtime = benchmark.runnerNamed(f"wasmtime-guard-{layout}")
             self.assertEqual((wasmtime.kind, wasmtime.roles), ("wasmtime", ("baseline",)))
@@ -1132,7 +1168,7 @@ class BenchmarkTest(unittest.TestCase):
             benchmark.runnerNamed(bar.against)
         # The compiled engine does not compile SIMD before P5b, so it has no SIMD cell; it is no dispatch row.
         compiled = benchmark.runnerNamed("isoline-compiled")
-        self.assertFalse(compiled.simd)
+        self.assertFalse(compiled.runs(benchmark.Guest("micro-simd.wasm", "0" * 64, "mvp,simd")))
         self.assertNotIn("blocking", compiled.roles)
         self.assertNotIn("published", compiled.roles)
 

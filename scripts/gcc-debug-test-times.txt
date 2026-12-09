@@ -36,7 +36,6 @@
 53.39 isoline_test.Arm64Target.compilesEveryGuestUnderEveryAbiAndMode.4
 52.08 isoline_hostile.manyTinyFunctionsStayWithinTheArtifactCap
 49.42 isoline_hostile.eachWeightClassStaysWithinItsWeight.float_rounding
-46.88 isoline_benchmark_test
 45.98 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.float_operation
 45.47 isoline_hostile.eachWeightClassStaysWithinItsWeight.call_indirect
 42.15 isoline_timing
@@ -218,3 +217,12 @@
 # from isoline_test.Hostile, which ran it too.
 12.78 isoline_test.Hostile.cancelsFromAnotherThread
 5.48 isoline_test.threading
+# Estimated, not measured: BenchmarkGuests.checksumsAgreeAcrossEngines split out of isoline_benchmark_test
+# into five parts by guest (2026-12-09), with the P5b guests and run(0) it gained: that entry's time here
+# scaled by each new entry's local ASan time over the old entry's (365 s).
+18.45 isoline_benchmark_checksum_test.0
+14.72 isoline_benchmark_checksum_test.4
+12.26 isoline_benchmark_checksum_test.2
+8.19 isoline_benchmark_checksum_test.1
+6.09 isoline_benchmark_checksum_test.3
+3.25 isoline_benchmark_test

@@ -6,7 +6,6 @@
 159.61 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 122.00 install-core-cpp
 107.18 isoline_fuzz_test
-87.95 isoline_benchmark_test
 87.80 isoline_lowering_bounds_test
 87.20 isoline_hostile.eachWeightClassStaysWithinItsWeight.float_operation
 # Estimated, not measured: ModuleGenerator.canonicalizesBeforeEverySink split into 5 parts by seed on
@@ -295,3 +294,12 @@
 # from isoline_test.Hostile, which ran it too.
 14.86 isoline_test.Hostile.cancelsFromAnotherThread
 6.37 isoline_test.threading
+# Estimated, not measured: BenchmarkGuests.checksumsAgreeAcrossEngines split out of isoline_benchmark_test
+# into five parts by guest (2026-12-09), with the P5b guests and run(0) it gained: that entry's time here
+# scaled by each new entry's local ASan time over the old entry's (365 s).
+34.62 isoline_benchmark_checksum_test.0
+27.61 isoline_benchmark_checksum_test.4
+23.01 isoline_benchmark_checksum_test.2
+15.37 isoline_benchmark_checksum_test.1
+11.42 isoline_benchmark_checksum_test.3
+6.09 isoline_benchmark_test
