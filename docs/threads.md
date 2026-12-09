@@ -66,6 +66,12 @@ race in C++. So on a shared memory, and only there:
   code, through the stub, per granule. arm64's fill kernel (`runtime/SharedCopyArm64.S`) has the copy's one
   tier: 128-byte steps of `stp` from a broadcast Q register. [compiler.md](compiler.md#bulk-memory) has the
   tiers and the inline granule.
+- every tier the host runs is checked against `memmove` and `memset`, and flush against inaccessible pages, so
+  that a load or store a byte outside its range faults (`SharedBulk.*`). A hosted runner may lack AVX-512, so
+  the full lane runs the GNU assembler's AVX-512 tiers under Intel SDE as Sapphire Rapids and Ice Lake server
+  (`linux-avx512-sde`), and fails if one skips. The MASM twins of the EVEX bodies (`SharedCopyX86_64.asm`)
+  run under no CI lane: they are verified locally only, the real `ml64.exe` under wine against `memmove` and
+  `memset`.
 
 Every access Isoline makes to shared bytes is therefore a naturally aligned, always lock-free (1, 2, 4 or 8 bytes)
 relaxed or seq_cst atomic, or a kernel. For same-size accesses that is race-free C++. A guest can also mix sizes
