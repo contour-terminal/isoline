@@ -1290,6 +1290,7 @@ set(isolineContractRows
     "Contract.Arm64Conventions.conventionRowOfAnotherArchitecture|found != ConventionRows\\.end\\(\\)"
     "Contract.Immediates.synthesisOfAValuePastTheWidth|\\(value & ~maskOf\\(width\\)\\) == 0"
     "Contract.Arm64Encoder.faultingAccessWithAVirtualCountdown|address->countdown\\.kind != RegisterKind::Virtual"
+    "Contract.Arm64Atomics.operationFormsOfACompareExchange|operation >= binary::AtomicOperation::Add && index < AtomicOperationTable\\.size\\(\\)"
     "Contract.BranchLayout.branchToABlockLeftOut|order\\.position\\(site\\.target\\)\\.has_value\\(\\)"
     "Contract.BranchLayout.conditionIsAnImmediate|condition != nullptr"
     "Contract.BranchLayout.farBranchToALabelNeverBound|index < labelOffsets\\.size\\(\\) && labelOffsets\\[index\\] != Unbound"
