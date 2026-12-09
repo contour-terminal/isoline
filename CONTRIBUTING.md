@@ -18,6 +18,40 @@ Thank you for your interest in Isoline. This page says how a change gets in, and
 Security issues are the exception: **never report a vulnerability in a public issue.** Follow
 [SECURITY.md](SECURITY.md) instead.
 
+## Picking up work, from any machine
+
+Everything needed to take a task lives on GitHub and in this repository; nothing depends on one machine.
+
+1. **Find a task.** The project [Isoline](https://github.com/orgs/contour-terminal/projects/3) holds every
+   phase (a *Feature* issue) and its tasks (*Task* sub-issues). Its **Ready to take** view lists the tasks
+   that are open and unblocked, with nobody assigned. How the board works:
+   [docs/project-board.md](docs/project-board.md).
+2. **Claim it** by assigning yourself: `gh issue edit N --add-assignee @me`. The Status follows by itself:
+   assigned is *In Progress*, a ready pull request is *In Review*, merged is *Done*. Without write access to
+   the repository, comment on the issue instead and a maintainer assigns it to you.
+3. **Branch from it:** `gh issue develop N --checkout` creates a branch off `master` and links it to the
+   issue.
+4. **One pull request per task**, into `master`, with `Closes #N` in its description and every commit signed
+   off ([Commit messages](#commit-messages)). A draft keeps the task *In Progress*; marking it ready moves it
+   to *In Review*. Unfinished functionality merges switched
+   off, as a deferred row of its feature table, and the pull request that switches it on carries the
+   phase's gate, such as a performance bar or a fuzz campaign
+   ([docs/project-board.md](docs/project-board.md#how-the-work-is-shaped)).
+5. **Pass what CI enforces.** The ruleset requires *clang-format*, *Linux Clang (ASan + UBSan, clang-tidy)*,
+   *Linux GCC (gcc-debug)*, *Windows MSVC* and *macOS Apple Clang*, and one approving review. The quick lane
+   runs these on every push; [docs/ci.md](docs/ci.md) says what the `ci:full` label adds and when a change
+   needs it. Locally, the default preset under [Building and testing](#building-and-testing) runs the tests
+   and clang-tidy, `clang-format` 22 checks the formatting ([Coding standard](#coding-standard)), and
+   `ctest --preset clang-asan -L lint` runs the repository's own checks alone.
+
+Setting up a machine: CMake 3.25 or newer, Ninja, and a C++23 compiler. CI builds with Clang 22 and GCC 14;
+README.md's [Building](README.md#building) has the full requirements. The presets in
+[CMakePresets.json](CMakePresets.json) are the only build configurations, so there is nothing else to set.
+`scripts/fetch-tools.py` downloads the pinned external tools of [scripts/tools.lock](scripts/tools.lock),
+each checked against its SHA-256: wasm-tools, Wasmtime, the WASI SDK and others. A build never needs them.
+They serve the tooling that produces committed test inputs, the differential oracle and the CI lanes, and a
+configure picks up a tool already fetched.
+
 ## Coding standard
 
 The coding standard is written down once, and these files are the source of truth:

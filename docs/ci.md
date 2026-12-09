@@ -35,6 +35,9 @@ and the runners stay free for the other pull requests' runs.
 CodeQL runs on master pushes and weekly, not on pull requests. The arm64 benchmark keeps its own
 trigger: it is a merge bar for changes to the compiler (docs/performance.md).
 
+The Project status workflow builds and tests nothing: it keeps the Status of the project board's issues
+current (docs/project-board.md).
+
 ## The full lane
 
 A break that only the full lane catches lands on master and is fixed forward. The nightly run's
