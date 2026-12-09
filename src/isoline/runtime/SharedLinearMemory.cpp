@@ -91,6 +91,10 @@ std::expected<std::shared_ptr<SharedLinearMemory>, Refusal> SharedLinearMemory::
     // The allocator's contract, not the guest's: a reservation of the bytes asked for.
     auto& granted = *reservation;
     ISOLINE_INVARIANT(granted != nullptr && granted->reservedBytes() >= reservationSize);
+    // An embedder's reservation may be anywhere: refused, rather than checked, where it misses the alignment
+    // an aligned guest atomic needs to stay aligned on the host.
+    if (reinterpret_cast<uintptr_t>(granted->base()) % SharedReservationAlignment != 0)
+        return std::unexpected { Refusal::Embedder };
     if (auto const committed = granted->commit(initialBytes); !committed)
         return std::unexpected { committed.error() };
     try

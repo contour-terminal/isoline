@@ -118,7 +118,8 @@ class SharedLinearMemory
     /// @param allocator What reserves its address space; referenced during the call only.
     /// @return The memory; or why not: Limit when the budget is below its minimum, HostMemory when the
     ///         reservable address space is, or the reservation or the commit fails, TypeMaximum when its
-    ///         minimum is past its address type's reach, or the allocator's Embedder.
+    ///         minimum is past its address type's reach, or Embedder, the allocator's, or for a reservation
+    ///         whose base is not aligned to SharedReservationAlignment.
     [[nodiscard]] static std::expected<std::shared_ptr<SharedLinearMemory>, Refusal> create(
         binary::MemoryType const& type,
         uint64_t budgetBytes,

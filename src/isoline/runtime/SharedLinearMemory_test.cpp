@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <future>
 #include <limits>
 #include <memory>
@@ -15,6 +16,7 @@
 #include <set>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <isoline/binary/Types.hpp>
@@ -31,6 +33,7 @@ using isoline::binary::MemoryType;
 using isoline::binary::Sharing;
 using isoline::runtime::BoundsCheck;
 using isoline::runtime::HeapMemoryAllocator;
+using isoline::runtime::ISharedMemoryReservation;
 using isoline::runtime::Limit;
 using isoline::runtime::limitValue;
 using isoline::runtime::MaximumClamp;
@@ -44,6 +47,7 @@ using isoline::runtime::SharedLinearMemory;
 using isoline::runtime::SharedMemoryLimit;
 using isoline::runtime::SharedMemoryLimitTable;
 using isoline::runtime::SharedMemoryOptions;
+using isoline::runtime::SharedReservationAlignment;
 using isoline::runtime::Store;
 using isoline::runtime::StoreLimits;
 using isoline::runtime::StoreServices;
@@ -80,6 +84,60 @@ std::shared_ptr<SharedLinearMemory> makeShared(MemoryType const& type,
     REQUIRE(memory.has_value());
     return *memory;
 }
+
+/// The system's shared memory allocator, whose reservations start @p offset bytes past the system's: an
+/// embedder's reservation whose base misses SharedReservationAlignment.
+class OffsetSharedMemoryAllocator final: public isoline::runtime::ISharedMemoryAllocator
+{
+  public:
+    /// @param offset How far past the system's base each reservation starts.
+    explicit OffsetSharedMemoryAllocator(uint64_t offset) noexcept: _offset { offset } {}
+
+    [[nodiscard]] uint64_t reservableBytes() const noexcept override
+    {
+        return reservedSharedMemoryAllocator().reservableBytes();
+    }
+
+    [[nodiscard]] std::expected<std::unique_ptr<ISharedMemoryReservation>, Refusal> reserve(
+        uint64_t bytes) noexcept override
+    {
+        return reservedSharedMemoryAllocator()
+            .reserve(bytes + _offset)
+            .transform([this](std::unique_ptr<ISharedMemoryReservation> inner)
+                           -> std::unique_ptr<ISharedMemoryReservation> {
+                return std::make_unique<Reservation>(_offset, std::move(inner));
+            });
+    }
+
+  private:
+    /// A reservation @p offset bytes into another.
+    class Reservation final: public ISharedMemoryReservation
+    {
+      public:
+        Reservation(uint64_t offset, std::unique_ptr<ISharedMemoryReservation> inner) noexcept:
+            _offset { offset }, _inner { std::move(inner) }
+        {
+        }
+
+        [[nodiscard]] std::byte* base() const noexcept override { return _inner->base() + _offset; }
+
+        [[nodiscard]] uint64_t reservedBytes() const noexcept override
+        {
+            return _inner->reservedBytes() - _offset;
+        }
+
+        [[nodiscard]] std::expected<void, Refusal> commit(uint64_t bytes) noexcept override
+        {
+            return _inner->commit(bytes + _offset);
+        }
+
+      private:
+        uint64_t _offset;
+        std::unique_ptr<ISharedMemoryReservation> _inner;
+    };
+
+    uint64_t _offset;
+};
 
 /// Whether the @p count bytes of @p memory from @p offset on are all zero, read through its primitives.
 bool zeroed(SharedLinearMemory const& memory, uint64_t offset, std::size_t count)
@@ -383,6 +441,29 @@ TEST_CASE("SharedLinearMemory.reservationFailureIsHostMemory")
     REQUIRE_FALSE(memory.has_value());
     CHECK(memory.error() == Refusal::HostMemory);
     REQUIRE(allocator.reservations().size() == 1);
+}
+
+TEST_CASE("SharedLinearMemory.aMisalignedReservationIsRefused")
+{
+    // An embedder's reservation whose base misses SharedReservationAlignment would make an aligned guest
+    // atomic a misaligned host one: refused as the embedder's, before anything is committed. Off by a byte,
+    // by the widest atomic's 8 and by half the alignment; at the alignment itself, accepted.
+    for (auto const offset: { uint64_t { 1 }, uint64_t { 8 }, SharedReservationAlignment / 2 })
+    {
+        CAPTURE(offset);
+        auto allocator = OffsetSharedMemoryAllocator { offset };
+        auto const refused = SharedLinearMemory::create(sharedType(1, 4),
+                                                        std::numeric_limits<uint64_t>::max(),
+                                                        SharedBoundsStrategy {},
+                                                        SharedMemoryOptions {},
+                                                        allocator);
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error() == Refusal::Embedder);
+    }
+    auto aligned = OffsetSharedMemoryAllocator { SharedReservationAlignment };
+    auto const memory = makeShared(sharedType(1, 4), aligned);
+    CHECK(reinterpret_cast<uintptr_t>(memory->base()) % SharedReservationAlignment == 0);
+    CHECK(zeroed(*memory, 0, PageBytes));
 }
 
 TEST_CASE("SharedLinearMemory.minimumPastTheTypeReachIsTypeMaximum")
