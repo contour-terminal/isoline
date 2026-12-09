@@ -121,12 +121,12 @@ ROUTES = {
     ("issues", "unassigned"): ("unassigned",),
     ("issues", "reopened"): ("reopened", SWEEP),
     ("issues", "closed"): (SWEEP,),
-    ("pull_request_target", "opened"): ("pull-request-ready",),
-    ("pull_request_target", "reopened"): ("pull-request-ready",),
-    ("pull_request_target", "ready_for_review"): ("pull-request-ready",),
-    ("pull_request_target", "converted_to_draft"): ("pull-request-withdrawn",),
-    ("pull_request_target", "closed"): ("pull-request-withdrawn",),
-    ("pull_request_target", "merged"): (),
+    ("pull_request", "opened"): ("pull-request-ready",),
+    ("pull_request", "reopened"): ("pull-request-ready",),
+    ("pull_request", "ready_for_review"): ("pull-request-ready",),
+    ("pull_request", "converted_to_draft"): ("pull-request-withdrawn",),
+    ("pull_request", "closed"): ("pull-request-withdrawn",),
+    ("pull_request", "merged"): (),
     ("schedule", None): (SWEEP,),
     ("workflow_dispatch", None): (SWEEP,),
 }
@@ -144,7 +144,7 @@ def decide(transition, facts):
 def routeKey(eventName, event):
     """The ROUTES key of an event: its name and action, a closed pull request's action `merged` if it was."""
     action = event.get("action")
-    if eventName == "pull_request_target" and action == "closed" and event["pull_request"].get("merged"):
+    if eventName == "pull_request" and action == "closed" and event["pull_request"].get("merged"):
         action = "merged"
     return (eventName, action)
 
@@ -335,7 +335,7 @@ def projectSubjects(graphql, project):
 
 
 # Whose issues an event's transitions move, by event name; the sweep's are always the project's.
-EVENT_SUBJECTS = {"issues": issueSubjects, "pull_request_target": pullRequestSubjects}
+EVENT_SUBJECTS = {"issues": issueSubjects, "pull_request": pullRequestSubjects}
 
 
 def run(graphql, owner, number, eventName, event, dryRun=False, out=print):
