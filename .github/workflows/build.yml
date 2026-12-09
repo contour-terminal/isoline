@@ -941,6 +941,75 @@ jobs:
       # The build, the guard-page build and its release replay, and three waves of five-minute runs.
       timeout-minutes: 60
 
+  # The AVX-512 tiers of the shared bulk kernels (runtime/SharedCopyX86_64Tiers.cpp) under Intel SDE, which
+  # emulates them on a runner without AVX-512: whether a hosted runner has it is luck, and a case of a tier the
+  # host lacks SKIPs. Sapphire Rapids (-spr) has AVX-512 and AVX-VNNI, so zmm keeps the clock and the host tier is
+  # Evex512; Ice Lake server (-icx) lacks AVX-VNNI, so the host tier is Evex256. Every SharedBulk case runs under
+  # each, and the job fails if any Evex case skips. SDE is pinned in scripts/tools.lock (P5b, #105), downloaded and
+  # cached, never committed. SDE's Pin injector attaches to the process it launches with ptrace, which Ubuntu's
+  # default kernel.yama.ptrace_scope of 1 refuses, so the job lowers it to 0 first. Linux only: the MASM twins of
+  # the EVEX bodies (SharedCopyX86_64.asm), which the Windows build assembles, run under no SDE lane, as a Windows
+  # runner with SDE would cost an MSVC build per run; they are verified locally (ml64.exe under wine, against
+  # memmove and memset) and on AVX-512 hardware (docs/threads.md).
+  linux-avx512-sde:
+    name: Linux x86-64 AVX-512 tiers (Intel SDE)
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
+        uses: ./.github/actions/install-llvm
+        # Three bounded attempts of a normally 30- to 53-second install (the action's).
+        timeout-minutes: 8
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: ninja-build
+      - name: Key the pinned SDE
+        id: sde-key
+        run: |
+          set -euo pipefail
+          echo "version=$(python3 -I scripts/fetch-tools.py --tool sde --print-version)" >> "$GITHUB_OUTPUT"
+      - name: Restore the pinned SDE
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/isoline-tools/sde-${{ steps.sde-key.outputs.version }}-x86_64-linux
+          key: sde-${{ hashFiles('scripts/tools.lock') }}
+      - name: Fetch the pinned SDE, and let it trace what it launches
+        run: |
+          set -euo pipefail
+          echo "SDE=$(python3 -I scripts/fetch-tools.py --tool sde)" >> "$GITHUB_ENV"
+          sudo sysctl -w kernel.yama.ptrace_scope=0
+      - name: Configure
+        # clang-tidy runs in the ASan job already.
+        run: >
+          cmake --preset clang-release
+          -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
+          -DISOLINE_CLANG_TIDY=OFF
+          -DISOLINE_FETCH_DEPS=ON
+      - name: Build
+        run: cmake --build --preset clang-release --target isoline_test
+      - name: The shared bulk kernels under Sapphire Rapids and Ice Lake server, no Evex case skipped
+        run: |
+          set -euo pipefail
+          for chip in spr icx; do
+            echo "::group::sde64 -$chip"
+            "$SDE" "-$chip" -- out/clang-release/src/isoline/isoline_test "SharedBulk.*" \
+              --reporter console::out=-::colour-mode=none --reporter "junit::out=sde-$chip.xml"
+            echo "::endgroup::"
+            python3 -I - "sde-$chip.xml" "$chip" <<'EOF'
+          import sys
+          import xml.etree.ElementTree as tree
+          report, chip = sys.argv[1], sys.argv[2]
+          evex = [case for case in tree.parse(report).iter("testcase") if "Evex" in case.get("name", "")]
+          skipped = [case.get("name") for case in evex if case.find("skipped") is not None]
+          if not evex or skipped:
+              sys.exit(f"sde64 -{chip}: {len(evex)} Evex cases ran; skipped: {', '.join(skipped) or 'none'}")
+          print(f"sde64 -{chip}: {len(evex)} Evex cases ran, none skipped")
+          EOF
+          done
+
   # arm64 from an x86-64 host, as a developer runs it locally (docs/cross-compiling.md): the cross toolchain
   # and sysroot, and the suite under qemu on the baseline ARMv8.0 core, where PAC and BTI are NOPs. The
   # sysroot is cached by the script that pins its image; the oracle is target-independent and runs above.
@@ -1988,8 +2057,8 @@ jobs:
     if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && github.event_name == 'schedule' }}
     needs: [plan, linux-clang-asan-result, linux-shadow-stack, linux-clang-tsan, linux-gcc-result, linux-gcc-cxx26,
             linux-gcc-s390x-qemu, linux-clang-coverage, linux-clang-libcxx-hardened, linux-clang-release-perf-arm64,
-            linux-clang-differential, linux-encoding-oracle, linux-clang-fuzz-smoke, linux-arm64-qemu-smoke,
-            macos-clang-result, macos-hardened-jit, macos-x86_64-compile, linux-arm64-clang, freebsd,
+            linux-clang-differential, linux-encoding-oracle, linux-avx512-sde, linux-clang-fuzz-smoke,
+            linux-arm64-qemu-smoke, macos-clang-result, macos-hardened-jit, macos-x86_64-compile, linux-arm64-clang, freebsd,
             windows-msvc-result, linux-clang-modules, linux-gcc-modules, windows-msvc-modules, windows-cfg-cet,
             windows-arm64-compile, clang-format, vendor-check, extension-guests]
     runs-on: ubuntu-24.04
