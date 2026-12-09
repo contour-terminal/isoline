@@ -4,7 +4,7 @@
 // memory, as memmove does it. Machine code is outside the C++ object model, so a guest racing with it is no data
 // race in Isoline's own code. runtime/SharedCopyX86_64.asm is the same kernel for MASM.
 //
-// One entry per tier (SharedCopyTier), each void(std::byte* destination, std::byte const* source,
+// One entry per tier (SharedBulkTier), each void(std::byte* destination, std::byte const* source,
 // uint64_t bytes); runtime/SharedCopyX86_64Tiers.cpp names the features each needs, and the runtime picks the
 // best the host runs once:
 //     isolineSharedCopyEvex512   64-byte zmm steps, opmask tails (AVX-512 F, BW; BMI2)
@@ -51,17 +51,22 @@
 // (256 MiB: 10.9 against 7.0 GB/s), measured on a Ryzen 9 9950X3D (avx512-report.md).
 #define EVEX_REP_MOVSB_BYTES 67108864
 
-// The arguments' registers (see above), and the SSE2 and AVX2 body's tier argument.
+// The arguments' registers (see above), the SSE2 and AVX2 body's tier argument, and a fill's byte (its
+// second argument, where a copy's source is).
 #if defined(_WIN32)
     #define DST %rcx
     #define SRC %rdx
     #define LEN %r8
     #define TIER_ARGUMENT %r9d
+    #define VALUE %edx
+    #define VALUE_BYTE %dl
 #else
     #define DST %rdi
     #define SRC %rsi
     #define LEN %rdx
     #define TIER_ARGUMENT %ecx
+    #define VALUE %esi
+    #define VALUE_BYTE %sil
 #endif
 
 #if defined(__APPLE__)
@@ -411,6 +416,132 @@ ISOLINE_SYMBOL(\name):
 
     EVEX_COPY isolineSharedCopyEvex512, zmm, 64, kmovq, rax
     EVEX_COPY isolineSharedCopyEvex256, ymm, 32, kmovd, eax
+
+    // A fill tier: \name sets LEN bytes from DST to VALUE's low byte, in vectors of \width bytes in the \reg
+    // registers, stored by \storeu (any address) and \storea (a \width-aligned one). \kind is sse2, avx2 or
+    // evex: how the byte is broadcast, how a fill of one vector or less is stored (scalar halves, or one opmask
+    // store whose mask \kmov moves from \mask), and whether the exits run vzeroupper.
+    .macro FILL name, kind, reg, width, storeu, storea, kmov=none, mask=none
+    ISOLINE_FUNCTION(\name)
+    .p2align 5
+ISOLINE_SYMBOL(\name):
+    endbr64
+    .ifc \kind,evex
+    vpbroadcastb VALUE, %\reg\()0
+    .else
+    movzbl  VALUE_BYTE, %eax
+    imul    $0x01010101, %eax, %eax
+    movd    %eax, %xmm0
+    pshufd  $0, %xmm0, %xmm0
+    .ifc \kind,avx2
+    vpbroadcastd %xmm0, %ymm0
+    .endif
+    .endif
+    cmp     $\width, LEN
+    ja      20f
+    .ifc \kind,evex
+    // Up to one vector: one store under an opmask of LEN's low bits.
+    mov     $-1, %rax
+    bzhi    LEN, %rax, %rax
+    \kmov   %\mask, %k1
+    vmovdqu8 %\reg\()0, (DST){%k1}
+    vzeroupper
+    ret
+    .else
+    // Up to one vector: two overlapping halves of the largest power of two that fits.
+    mov     %eax, %r9d
+    shl     $32, %rax
+    or      %r9, %rax
+    .ifc \kind,avx2
+    cmp     $16, LEN
+    jb      12f
+    vmovdqu %xmm0, (DST)
+    vmovdqu %xmm0, -16(DST,LEN)
+    vzeroupper
+    ret
+12:
+    .endif
+    cmp     $8, LEN
+    jb      13f
+    mov     %rax, (DST)
+    mov     %rax, -8(DST,LEN)
+    jmp     19f
+13:
+    cmp     $4, LEN
+    jb      14f
+    mov     %eax, (DST)
+    mov     %eax, -4(DST,LEN)
+    jmp     19f
+14:
+    cmp     $2, LEN
+    jb      15f
+    mov     %ax, (DST)
+    mov     %ax, -2(DST,LEN)
+    jmp     19f
+15:
+    test    LEN, LEN
+    jz      19f
+    mov     %al, (DST)
+19:
+    .ifc \kind,avx2
+    vzeroupper
+    .endif
+    ret
+    .endif
+20:
+    cmp     $(4 * \width), LEN
+    ja      40f
+    cmp     $(2 * \width), LEN
+    ja      30f
+    // Up to two vectors: the first and the last, overlapping.
+    \storeu %\reg\()0, (DST)
+    \storeu %\reg\()0, -\width(DST,LEN)
+    jmp     49f
+30:
+    // Up to four vectors: the first two and the last two, overlapping.
+    \storeu %\reg\()0, (DST)
+    \storeu %\reg\()0, \width(DST)
+    \storeu %\reg\()0, -2*\width(DST,LEN)
+    \storeu %\reg\()0, -\width(DST,LEN)
+    jmp     49f
+40:
+    // Longer: the first vector; four-vector steps at \width-aligned addresses from the first aligned one on,
+    // while a whole step lies before the last four vectors; then the last four, overlapping the steps.
+    \storeu %\reg\()0, (DST)
+    mov     DST, %r9
+    and     $(\width - 1), %r9
+    neg     %r9
+    add     $\width, %r9
+    lea     -4*\width(LEN), %r10
+    cmp     %r10, %r9
+    jae     48f
+    .p2align 6
+41:
+    \storea %\reg\()0, (DST,%r9)
+    \storea %\reg\()0, \width(DST,%r9)
+    \storea %\reg\()0, 2*\width(DST,%r9)
+    \storea %\reg\()0, 3*\width(DST,%r9)
+    add     $(4 * \width), %r9
+    cmp     %r10, %r9
+    jb      41b
+48:
+    \storeu %\reg\()0, -4*\width(DST,LEN)
+    \storeu %\reg\()0, -3*\width(DST,LEN)
+    \storeu %\reg\()0, -2*\width(DST,LEN)
+    \storeu %\reg\()0, -\width(DST,LEN)
+49:
+    .ifnc \kind,sse2
+    vzeroupper
+    .endif
+    ret
+    ISOLINE_FUNCTION_END(\name)
+    .endm
+
+    FILL isolineSharedFillSse2, sse2, xmm, 16, movdqu, movdqa
+    FILL isolineSharedFillAvx2, avx2, ymm, 32, vmovdqu, vmovdqa
+    FILL isolineSharedFillEvex256, evex, ymm, 32, vmovdqu64, vmovdqa64, kmovd, eax
+    FILL isolineSharedFillEvex512, evex, zmm, 64, vmovdqu64, vmovdqa64, kmovq, rax
+
 
 #if defined(__ELF__)
     .section .note.GNU-stack,"",@progbits

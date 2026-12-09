@@ -263,9 +263,15 @@ template <RangeWidth Width = RangeWidth::Wide, typename T, GranulePoll Poll>
                           poll,
                           // By value: a captured local's address would keep it in memory, granules or not.
                           [target, destination, &value](uint64_t offset, uint64_t size) {
-                              std::ranges::fill(target.subspan(static_cast<std::size_t>(destination + offset),
-                                                               static_cast<std::size_t>(size)),
-                                                value);
+                              auto const items =
+                                  target.subspan(static_cast<std::size_t>(destination + offset),
+                                                 static_cast<std::size_t>(size));
+                              // A memory's bytes through the fill kernel at the host's tier (unsharedFill());
+                              // a table's elements item by item.
+                              if constexpr (std::same_as<std::remove_const_t<T>, std::byte>)
+                                  unsharedFill(items.data(), std::to_integer<uint8_t>(value), items.size());
+                              else
+                                  std::ranges::fill(items, value);
                           });
 }
 

@@ -437,7 +437,7 @@ if(isolineSharedCopyKernel)
     endif()
     set(isolineHasSharedCopyKernelValue true)
     message(STATUS "[isoline] shared copy kernel: ${isolineSharedCopyKernel} (${isolineSharedCopyKernelAbi})")
-    # The kernel's tiers, best first (runtime/SharedBulk.hpp, sharedCopyTiers()): its companion source, which
+    # The kernel's tiers, best first (runtime/SharedBulk.hpp, sharedBulkTiers()): its companion source, which
     # alone declares its entries, one per tier. Both x86-64 sources share SharedCopyX86_64Tiers.cpp.
     string(REGEX REPLACE "[.](S|asm)$" "Tiers.cpp" isolineSharedCopyTiers "${isolineSharedCopyKernel}")
 else()
