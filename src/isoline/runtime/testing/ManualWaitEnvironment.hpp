@@ -53,6 +53,7 @@ class ManualWaiter final: public IAtomicWaiter
               Interrupter const& interrupter) noexcept override
     {
         _parks.fetch_add(1, std::memory_order_acq_rel);
+        _parks.notify_all();
         auto lock = std::unique_lock { _mutex };
         while (record.state.load(std::memory_order_acquire) == WaitState::Queued
                && interrupter.state() == InterruptState::Running && _clock.now() < deadline.until)
@@ -77,6 +78,16 @@ class ManualWaiter final: public IAtomicWaiter
     /// The parks begun.
     /// @return Their number.
     [[nodiscard]] uint32_t parks() const noexcept { return _parks.load(std::memory_order_acquire); }
+
+    /// Blocks until @p count parks have begun, as parks() counts them: on the count itself, not by yielding,
+    /// so that the thread to park need not share the CPU with a waiting test to get there.
+    /// @param count The parks to wait for.
+    void awaitParks(uint32_t count) const noexcept
+    {
+        for (auto parks = _parks.load(std::memory_order_acquire); parks < count;
+             parks = _parks.load(std::memory_order_acquire))
+            _parks.wait(parks, std::memory_order_acquire);
+    }
 
     /// The unparks a notify called.
     /// @return Their number.
