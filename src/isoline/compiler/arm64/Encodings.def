@@ -54,6 +54,10 @@ ISOLINE_ARM64_ENCODING(SubW,           0x4B000000, (Destination, FirstSource, Se
 ISOLINE_ARM64_ENCODING(SubX,           0xCB000000, (Destination, FirstSource, SecondSource), (ZeroX, ZeroX, ZeroX), X64, Overwritten, Canonical, None, "sub {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(SubsW,          0x6B000000, (Destination, FirstSource, SecondSource), (ZeroW, ZeroW, ZeroW), W32, Overwritten, Canonical, None, "subs {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(SubsX,          0xEB000000, (Destination, FirstSource, SecondSource), (ZeroX, ZeroX, ZeroX), X64, Overwritten, Canonical, None, "subs {0}, {1}, {2}")
+// Add with carry and subtract with carry (the borrow inverted): the high halves of a 128-bit add and sub,
+// which read the carry the low halves' adds or subs left (P5b Decision D9).
+ISOLINE_ARM64_ENCODING(AdcX,           0x9A000000, (Destination, FirstSource, SecondSource), (ZeroX, ZeroX, ZeroX), X64, Overwritten, Canonical, None, "adc {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(SbcX,           0xDA000000, (Destination, FirstSource, SecondSource), (ZeroX, ZeroX, ZeroX), X64, Overwritten, Canonical, None, "sbc {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(AndW,           0x0A000000, (Destination, FirstSource, SecondSource), (ZeroW, ZeroW, ZeroW), W32, Overwritten, Canonical, None, "and {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(AndX,           0x8A000000, (Destination, FirstSource, SecondSource), (ZeroX, ZeroX, ZeroX), X64, Overwritten, Canonical, None, "and {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(OrrW,           0x2A000000, (Destination, FirstSource, SecondSource), (ZeroW, ZeroW, ZeroW), W32, Overwritten, Canonical, None, "orr {0}, {1}, {2}")
@@ -106,6 +110,9 @@ ISOLINE_ARM64_ENCODING(MaddW,          0x1B000000, (Destination, FirstSource, Se
 ISOLINE_ARM64_ENCODING(MaddX,          0x9B000000, (Destination, FirstSource, SecondSource, Addend), (ZeroX, ZeroX, ZeroX, ZeroX), X64, Overwritten, Canonical, None, "madd {0}, {1}, {2}, {3}")
 ISOLINE_ARM64_ENCODING(MsubW,          0x1B008000, (Destination, FirstSource, SecondSource, Addend), (ZeroW, ZeroW, ZeroW, ZeroW), W32, Overwritten, Canonical, None, "msub {0}, {1}, {2}, {3}")
 ISOLINE_ARM64_ENCODING(MsubX,          0x9B008000, (Destination, FirstSource, SecondSource, Addend), (ZeroX, ZeroX, ZeroX, ZeroX), X64, Overwritten, Canonical, None, "msub {0}, {1}, {2}, {3}")
+// The high 64 bits of the 128-bit product of two X registers, unsigned and signed (Ra the zero register).
+ISOLINE_ARM64_ENCODING(UmulhX,         0x9BC07C00, (Destination, FirstSource, SecondSource), (ZeroX, ZeroX, ZeroX), X64, Overwritten, Canonical, None, "umulh {0}, {1}, {2}")
+ISOLINE_ARM64_ENCODING(SmulhX,         0x9B407C00, (Destination, FirstSource, SecondSource), (ZeroX, ZeroX, ZeroX), X64, Overwritten, Canonical, None, "smulh {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(UmaddlX,        0x9BA00000, (Destination, FirstSource, SecondSource, Addend), (ZeroX, ZeroW, ZeroW, ZeroX), X64, Overwritten, Canonical, None, "umaddl {0}, {1}, {2}, {3}")
 ISOLINE_ARM64_ENCODING(UdivW,          0x1AC00800, (Destination, FirstSource, SecondSource), (ZeroW, ZeroW, ZeroW), W32, Overwritten, Canonical, None, "udiv {0}, {1}, {2}")
 ISOLINE_ARM64_ENCODING(UdivX,          0x9AC00800, (Destination, FirstSource, SecondSource), (ZeroX, ZeroX, ZeroX), X64, Overwritten, Canonical, None, "udiv {0}, {1}, {2}")

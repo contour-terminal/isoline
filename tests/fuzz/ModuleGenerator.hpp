@@ -93,7 +93,7 @@ enum class GeneratorMode : uint8_t
     /// interpreter share their numeric kernels, so only the oracle checks those.
     Oracle,
     /// The differential harness with the compiled engine: as Harness, within CompiledGeneratorFeatures, so
-    /// no vector, tag, exception, tail call, typed reference or wide arithmetic.
+    /// no vector, tag, exception, tail call or typed reference.
     Compiled,
 };
 

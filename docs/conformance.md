@@ -453,8 +453,8 @@ failed command, fails the file. In Deterministic mode the runner grants each out
 `requiredNativeStack()` of the default store limits and runs the script on a thread that holds it.
 
 **Implementation limits.** The compiled engine compiles the subset `compiler::compiledFeatures()` names: every
-feature of the table above but 128-bit SIMD, relaxed SIMD, tail calls, typed function references, exception
-handling and wide arithmetic, which roadmap row P5b completes. An embedder's `api::Engine` of the compiled
+feature of the table above but 128-bit SIMD, relaxed SIMD, tail calls, typed function references and
+exception handling, which roadmap row P5b completes. An embedder's `api::Engine` of the compiled
 engine is constructed with features within that subset (checked), so it decodes and validates exactly the
 modules the other engines do with those features. Its own caps are `compiler::CompileLimits`, each refused with
 a named `CompileRefused`: `maxFunctionInstructions` of 4'000'000 IR instructions per function, the block
@@ -471,8 +471,8 @@ units of calls, and refuses a larger one `BudgetExceeded` before any of its work
 
 | Mode | Commands passed | Skipped: the GC cut's | Skipped: deferred to P5b | Failed |
 |---|---|---|---|---|
-| Production | 39'472 | 36 | 25'172 | 0 |
-| Deterministic | 39'472 | 36 | 25'172 | 0 |
+| Production | 39'573 | 36 | 25'071 | 0 |
+| Deterministic | 39'573 | 36 | 25'071 | 0 |
 
 **On guard pages.** The compiled engine runs the whole suite, the derived scripts included, with its bounds
 checks left to guard pages too (spec §7, opt-in): CTest registers
@@ -488,10 +488,10 @@ the same steps; the totals are the explicit run's, command for command, with no 
 
 | Layout | Mode | Commands passed | Skipped: the GC cut's | Skipped: deferred to P5b | Failed | Derived commands |
 |---|---|---|---|---|---|---|
-| `parity` | Production | 39'472 | 36 | 25'172 | 0 | 627 |
-| `parity` | Deterministic | 39'472 | 36 | 25'172 | 0 | 627 |
-| `capped` | Production | 39'472 | 36 | 25'172 | 0 | 627 |
-| `capped` | Deterministic | 39'472 | 36 | 25'172 | 0 | 627 |
+| `parity` | Production | 39'573 | 36 | 25'071 | 0 | 627 |
+| `parity` | Deterministic | 39'573 | 36 | 25'071 | 0 | 627 |
+| `capped` | Production | 39'573 | 36 | 25'071 | 0 | 627 |
+| `capped` | Deterministic | 39'573 | 36 | 25'071 | 0 | 627 |
 
 ThreadSanitizer's run excludes the `guardpages` label (sanitizer jobs do not run guard mode); AddressSanitizer's
 runs them with Isoline's handler allowed over its own. The guard rows run wherever the suite runs compiled code
@@ -548,11 +548,12 @@ commands in each mode, none skipped:
 | `wasm3 custom/name/name_annot` | 7 |
 
 **Uncovered in scope.** Every other file with deferred skips is about a deferred proposal as a whole (SIMD,
-relaxed SIMD, tail calls, exception handling, wide arithmetic), except one, which no stripping keeps
-meaningful: `compact-imports core/compact-import-section/imports-compact` (a compact import group's items are
-named by position, so dropping its tags renumbers every later import). Typed function references compile on
-both targets (P5b Task 3): their files run whole, and only `return_call_ref`, a tail call, still skips; the
-derived scripts above stay until the feature's row flips with tail calls' (Decision D2).
+relaxed SIMD, tail calls, exception handling), except one, which no stripping keeps meaningful:
+`compact-imports core/compact-import-section/imports-compact` (a compact import group's items are named by
+position, so dropping its tags renumbers every later import). Typed function references compile on both targets
+(P5b Task 3): their files run whole, and only `return_call_ref`, a tail call, still skips; the derived scripts
+above stay until the feature's row flips with tail calls' (Decision D2). Wide arithmetic compiles on both
+targets and its row is `Compiled` (P5b Task 4): `wide-arithmetic core/wide-arithmetic` runs whole.
 
 ### Through objects
 

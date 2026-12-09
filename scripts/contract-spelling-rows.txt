@@ -248,6 +248,7 @@ compiler/intermediate/Function.cpp | Function::removeBlocks | 3 | allocates (std
 compiler/intermediate/Function.cpp | Function::compact | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Function.cpp | Builder::replaceOperands | 1 | a throwing interface
 compiler/intermediate/Function.cpp | Builder::replaceImmediates | 1 | a throwing interface
+compiler/intermediate/Function.cpp | Builder::splitLastResult | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Function.cpp | Builder::append | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/intermediate/Verifier.cpp | Verification::singleResultType | 1 | a throwing interface
 compiler/intermediate/Verifier.cpp | Verification::checkCountdown | 2 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -274,6 +275,7 @@ compiler/machine/MachineFunction.cpp | MachineFunction::setMovesBefore | 2 | all
 compiler/machine/MachineVerifier.cpp | operandsKeepTheirRows | 1 | a throwing interface
 compiler/machine/TargetTable.cpp | createTarget | 1 | calls a function that may throw
 compiler/optimization/ConstantFolding.cpp | Folding::foldBranch | 1 | a throwing interface
+compiler/optimization/ConstantFolding.cpp | Folding::foldWide | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/optimization/ControlFlow.cpp | Threading::redirect | 1 | a throwing interface
 compiler/optimization/Rewrite.cpp | Substitution::replace | 2 | a throwing interface
 compiler/optimization/Rewrite.cpp | dropParameters | 3 | a throwing interface
@@ -287,6 +289,7 @@ compiler/registerallocation/ParallelMoves.cpp | sequentializeParallelMoves | 6 |
 compiler/translation/LoopAssignments.cpp | Assignment::close | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/translation/Translator.cpp | Translation::run | 1 | a throwing interface
 compiler/translation/Translator.cpp | Translation::numeric | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/translation/Translator.cpp | Translation::wideNumeric | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/translation/Translator.cpp | Translation::checkTruncation | 1 | a throwing interface
 compiler/translation/Translator.cpp | Translation::memoryInstruction | 1 | a throwing interface
 compiler/translation/Translator.cpp | Translation::beginElse | 1 | allocates (std::bad_alloc reaches the P17 boundary)

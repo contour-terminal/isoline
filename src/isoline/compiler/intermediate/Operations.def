@@ -165,6 +165,12 @@ ISOLINE_OPERATION(I64TruncSatF32S, "i64.trunc_sat_f32_s", F32, I64, Pure, None)
 ISOLINE_OPERATION(I64TruncSatF32U, "i64.trunc_sat_f32_u", F32, I64, Pure, None)
 ISOLINE_OPERATION(I64TruncSatF64S, "i64.trunc_sat_f64_s", F64, I64, Pure, None)
 ISOLINE_OPERATION(I64TruncSatF64U, "i64.trunc_sat_f64_u", F64, I64, Pure, None)
+// Wide arithmetic (P5b Decision D9): two 128-bit values, or two I64 multiplied in full, to a 128-bit value,
+// each value its low half, then its high half; the results are modulo 2^128 and nothing traps.
+ISOLINE_OPERATION(I64Add128, "i64.add128", I64I64I64I64, Multiple, Pure, None)
+ISOLINE_OPERATION(I64Sub128, "i64.sub128", I64I64I64I64, Multiple, Pure, None)
+ISOLINE_OPERATION(I64MulWideS, "i64.mul_wide_s", I64I64, Multiple, Pure, None)
+ISOLINE_OPERATION(I64MulWideU, "i64.mul_wide_u", I64I64, Multiple, Pure, None)
 
 // Parametric: select's operands are its two values, then the I32 condition.
 ISOLINE_OPERATION(Select, "select", Select, SameAsOperand0, Pure, None)

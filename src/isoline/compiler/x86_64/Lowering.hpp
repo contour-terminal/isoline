@@ -699,6 +699,33 @@ enum class DivisionResult : uint8_t
                                                       machine::VirtualRegister a,
                                                       machine::VirtualRegister b);
 
+/// A 128-bit value in two General registers: its low half and its high half.
+struct RegisterPair
+{
+    machine::VirtualRegister low {};  ///< The low 64 bits.
+    machine::VirtualRegister high {}; ///< The high 64 bits.
+};
+
+/// i64.add128 or i64.sub128 (P5b Decision D9): one flags chain. Both of @p lhs's halves are copied first,
+/// then
+/// @p low (add, sub) of the low halves sets the carry and @p high (adc, sbb) of the high halves reads it, the
+/// two adjacent: nothing between them writes the flags, and the register allocator places only moves there
+/// (spills, reloads and copies, none of which writes them).
+/// @param low The low halves' form: Add64RR or Sub64RR.
+/// @param high The high halves' form: Adc64RR or Sbb64RR.
+/// @return The result's halves.
+[[nodiscard]] RegisterPair carryChain(
+    Writer const& writer, Mnemonic low, Mnemonic high, RegisterPair const& lhs, RegisterPair const& rhs);
+
+/// i64.mul_wide_s or i64.mul_wide_u (D9): @p a copied into rax, then the one-operand @p form (imul, mul) of
+/// @p b, which leaves the full product's low half in rax and its high half in rdx.
+/// @param form Imul64R or Mul64R.
+/// @return The product's halves.
+[[nodiscard]] RegisterPair wideProduct(Writer const& writer,
+                                       Mnemonic form,
+                                       machine::VirtualRegister a,
+                                       machine::VirtualRegister b);
+
 /// div_u or rem_u of a 32-bit @p a by a constant, as @p plan computes it (machine/ConstantDivision.hpp): in
 /// 64-bit registers from a's zero-extension (a itself when the block last wrote it with a 32-bit form,
 /// Writer::highHalfOf()), with no divide, no fixed register and no trap (the divisor is

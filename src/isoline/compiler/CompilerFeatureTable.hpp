@@ -29,7 +29,8 @@ struct CompilerFeatureRow
 {
     Feature feature;         ///< The feature; equal to the row's index.
     CompilerSupport support; ///< Whether it is compiled.
-    std::string_view plan;   ///< The plan that compiles it: "P5", or the roadmap row it is deferred to.
+    std::string_view
+        plan; ///< The plan that compiles it: "P5" or "P5b", or the roadmap row it is deferred to.
 };
 
 /// Every Feature's support by the compiler, in enumerator order. The deferred ones are P5b's
@@ -51,7 +52,7 @@ inline constexpr auto CompilerFeatureTable = std::to_array<CompilerFeatureRow>({
     { .feature = Feature::Memory64, .support = CompilerSupport::Compiled, .plan = "P5" },
     { .feature = Feature::BranchHinting, .support = CompilerSupport::Compiled, .plan = "P5" },
     { .feature = Feature::Annotations, .support = CompilerSupport::Compiled, .plan = "P5" },
-    { .feature = Feature::WideArithmetic, .support = CompilerSupport::Deferred, .plan = "P5b" },
+    { .feature = Feature::WideArithmetic, .support = CompilerSupport::Compiled, .plan = "P5b" },
     { .feature = Feature::CompactImports, .support = CompilerSupport::Compiled, .plan = "P5" },
     { .feature = Feature::CustomPageSizes, .support = CompilerSupport::Compiled, .plan = "P5" },
     { .feature = Feature::Threads, .support = CompilerSupport::Deferred, .plan = "P21b" },

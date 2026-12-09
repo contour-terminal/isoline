@@ -336,6 +336,19 @@ class Builder
     /// @param immediates Its new immediates.
     void replaceImmediates(uint32_t index, std::span<uint64_t const> immediates);
 
+    /// Moves the last result of the instruction at @p index, which defines more than one, to a new
+    /// instruction of @p operation over @p immediates, with no operands: for a pass that splits an
+    /// instruction of several results, such as wide arithmetic folded into two constants. The value keeps its
+    /// ID, so its uses stay as they are. The new instruction is listed in no block yet: the caller lists it
+    /// after @p index's, before any use of the value (Function::block()).
+    /// @param index An instruction of the function, of more than one result (Require).
+    /// @param operation The new instruction's operation, of one result of the value's type.
+    /// @param immediates Its immediates, laid out as operation's row says.
+    /// @return The new instruction's index.
+    [[nodiscard]] uint32_t splitLastResult(uint32_t index,
+                                           Operation operation,
+                                           std::span<uint64_t const> immediates);
+
     /// Ends the current block by returning @p values.
     void ret(std::span<ValueId const> values);
 

@@ -23,6 +23,7 @@
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
@@ -2253,4 +2254,73 @@ TEST_CASE("TypedReferences.dispatchClampHoldsUnderSpectre")
                 else
                     CHECK(evaluation.valueOf(pointer) == rowOf(address));
             }
+}
+
+TEST_CASE("Lowering.carryChainUnbroken")
+{
+    // add128 and sub128 are one flags chain each (P5b Decision D9): add then adc, sub then sbb, with no
+    // instruction that writes the flags between them. Where values live across them press the halves out of
+    // their registers, only moves (copies, spills, reloads) may come between: nothing the allocator places
+    // there breaks the carry.
+    REQUIRE(isoline::compiler::translatedFeatures().has(isoline::Feature::WideArithmetic));
+    using isoline::binary::Opcode;
+    using isoline::binary::testing::i64Const;
+    using isoline::binary::testing::localSet;
+    auto const i64 = isoline::binary::I64;
+    struct Chain
+    {
+        Opcode opcode;         ///< The instruction.
+        std::string_view low;  ///< The row of its low halves, which sets the carry.
+        std::string_view high; ///< The row of its high halves, which reads it.
+    };
+    auto unpressedStores = std::ptrdiff_t { 0 };
+    for (auto const& chain: { Chain { Opcode::I64Add128, "Add64RR", "Adc64RR" },
+                              Chain { Opcode::I64Sub128, "Sub64RR", "Sbb64RR" } })
+        for (auto const live: { std::size_t { 0 }, std::size_t { 24 } })
+        {
+            INFO(isoline::binary::opcodeInfo(chain.opcode).text << " with " << live << " values live across");
+            // live values (local.get 0 xor'd with distinct constants), then the instruction of the four
+            // parameters; the high half set aside, the low xor'd down through the values, the high pushed
+            // back.
+            auto body = Bytes {};
+            for (auto const value: std::views::iota(std::size_t { 1 }, live + 1))
+                body = code(
+                    { body, localGet(0), i64Const(static_cast<int64_t>(value * 0x9E37'79B9)), { 0x85 } });
+            body = code({ body,
+                          localGet(0),
+                          localGet(1),
+                          localGet(2),
+                          localGet(3),
+                          isoline::compiler::translation::testing::opcodeBytes(chain.opcode),
+                          localSet(4) });
+            for ([[maybe_unused]] auto const value: std::views::iota(std::size_t { 0 }, live))
+                body = code({ body, { 0x85 } });
+            body = code({ body, localGet(4) });
+            auto builder = ModuleBuilder {};
+            builder.type(FuncType { .params = { i64, i64, i64, i64 }, .results = { i64, i64 } });
+            builder.function(0, { i64 }, body);
+            auto const names = encodedNamesOf(builder);
+            INFO(joined(names));
+            auto chains = std::size_t { 0 };
+            for (auto const position: std::views::iota(std::size_t { 0 }, names.size()))
+            {
+                if (names[position] != chain.high)
+                    continue;
+                ++chains;
+                // Back from the high half's row, past moves only, to the low half's.
+                auto const before = std::views::reverse(std::span { names }.first(position));
+                auto const setter = std::ranges::find_if(before, [](std::string_view row) {
+                    return !row.starts_with("Mov") && !row.starts_with("Xchg");
+                });
+                REQUIRE(setter != before.end());
+                CHECK(*setter == chain.low);
+            }
+            CHECK(chains == 1);
+            // The pressure is real: the values live across spill, past the stores the function makes anyway.
+            auto const stores = std::ranges::count(names, std::string_view { "Mov64MR" });
+            if (live == 0)
+                unpressedStores = stores;
+            else
+                CHECK(stores > unpressedStores);
+        }
 }
