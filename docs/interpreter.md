@@ -464,7 +464,10 @@ spills that compute from them. A select on the trap's path, one on equality or a
 memories, `std::min()`), or one whose value no access reads proves nothing. A callee proves it from the arguments
 the caller tainted: GCC 14 calls `storeLittleEndian()` out of line with the masked address, and GCC's switch hands
 `runOutOfLine<Id>()` to the `runStep()` it jumps to; a callee outside a section of its own (an ordinary function,
-`storeReference()`) is read by its symbol, in its section's whole disassembly. How a path goes on, in an object
+`storeReference()`) is read by its symbol, in its section's whole disassembly. A bulk call is the access itself,
+proven only where every address it is handed and its count are masked: `memset`, `memmove` and `memcpy`, and the
+runtime's entries to its bulk kernels, `unsharedFill()`, `sharedFill()` and `sharedCopy()`, which reach the host
+tier's assembly kernel through a table of function pointers no trace follows. How a path goes on, in an object
 whose branches await their relocations:
 
 - **A branch by relocation against a function symbol is a tail call**, conditional or not (`jmp callThrough`,
