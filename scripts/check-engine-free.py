@@ -61,6 +61,8 @@ AllowedOwners = (
     ("isoline::execution::operatingSystemFeaturesOf", "the CPU feature probe's arm64 reader"),
     ("isoline::execution::readHardwareCapabilityWord", "the CPU feature probe's arm64 seam (auxiliary vector)"),
     ("isoline::execution::readSysctlFlag", "the CPU feature probe's arm64 seam (sysctl)"),
+    ("isoline::execution::readProcessorFeature",
+     "the CPU feature probe's arm64 seam (Windows IsProcessorFeaturePresent)"),
     ("isoline::execution::@anonymous::auxiliaryVectorTypeOf",
      "the CPU feature probe's arm64 seam (auxiliary vector), a constexpr helper a debug build emits"),
     ("isoline::execution::IPageSizeProbe", "isoline_identity's page-size probe (P8 D1)"),
