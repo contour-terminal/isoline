@@ -540,6 +540,7 @@ give instances on several threads one shared memory; otherwise they are publishe
 | `shared-array-sum` | 1 | plain loads of a shared memory: the bound read at every access | instructions | blocking | 0.562 / 0.570 / 0.614: met |
 | `shared-memory-copy` | 1 | `memory.copy` of a shared memory: the shared copy kernel | instructions | blocking | 0.115 / 0.116 / 0.116: met |
 | `shared-memory-copy-backward` | 1 | an overlapping copy whose destination lies above its source | instructions | blocking | 0.954 / 0.959 / 0.962: met |
+| `shared-memory-fill` | 1 | `memory.fill` of a shared memory: the shared fill kernel | instructions | blocking | added in P21b, after this run: not in it |
 | `unshared-atomics` | 1 | atomics on an unshared memory, lowered as plain accesses | instructions | blocking | 0.489 / 0.437 / 0.495: met |
 | `wait-notify-pingpong` | 2 | the round trip of a wait woken by a notify | wall clock | blocking | 0.926 / 0.861 (A / B, 101 runs a pass), A/A spread 5.2 %: **met** (P4's 2 % rule alone could not decide it; Isoline's slower pass median 45.91 ms is below WAMR's faster pass median 49.60 ms by 7.4 %, more than its own 5.2 % spread, and below WAMR at every quartile of both passes) |
 | `spsc-ring` | 2 | a single-producer, single-consumer ring | wall clock | blocking | 0.132 / 0.130 (A / B), A/A spread 1.9 %: met |

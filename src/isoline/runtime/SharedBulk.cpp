@@ -2,6 +2,7 @@
 #include <isoline/runtime/SharedBulk.hpp>
 
 #include <algorithm>
+#include <cstring>
 
 #include <isoline/meta/Check.hpp>
 
@@ -11,14 +12,22 @@ namespace isoline::runtime
 namespace
 {
     /// The row this host runs, decided once.
-    [[nodiscard]] SharedCopyTierRow const& hostSharedCopyRow() noexcept
+    [[nodiscard]] SharedBulkTierRow const& hostSharedBulkRow() noexcept
     {
-        static auto const& row = []() noexcept -> SharedCopyTierRow const& {
+        static auto const& row = []() noexcept -> SharedBulkTierRow const& {
             auto const features = execution::HostCpuFeatureProbe {}.features();
-            return sharedCopyTierFor(
-                sharedCopyTiers(), features, execution::zmmFrequencyOf(execution::hostCpuVendor(), features));
+            return sharedBulkTierFor(
+                sharedBulkTiers(), features, execution::zmmFrequencyOf(execution::hostCpuVendor(), features));
         }();
         return row;
+    }
+
+    /// The row of @p tier in this build's tiers, else their last.
+    [[nodiscard]] SharedBulkTierRow const& rowOf(SharedBulkTier tier) noexcept
+    {
+        auto const tiers = sharedBulkTiers();
+        auto const found = std::ranges::find(tiers, tier, &SharedBulkTierRow::tier);
+        return found != tiers.end() ? *found : tiers.back();
     }
 } // namespace
 
@@ -27,47 +36,75 @@ void relaxedSharedCopy(std::byte* destination, std::byte const* source, uint64_t
     relaxedSharedCopyWith(RelaxedSharedSteps {}, destination, source, bytes);
 }
 
-SharedCopyTierRow const& sharedCopyTierFor(std::span<SharedCopyTierRow const> tiers,
+SharedBulkTierRow const& sharedBulkTierFor(std::span<SharedBulkTierRow const> tiers,
                                            compiler::machine::CpuFeatures features,
                                            execution::ZmmFrequency zmm) noexcept
 {
     ISOLINE_PRECONDITION(!tiers.empty() && tiers.back().needs == compiler::machine::CpuFeatures {}
-                         && tiers.back().registers != SharedCopyRegisters::Zmm);
-    auto const runs = [&](SharedCopyTierRow const& row) {
+                         && tiers.back().registers != SharedBulkRegisters::Zmm);
+    auto const runs = [&](SharedBulkTierRow const& row) {
         return features.containsAll(row.needs)
-               && (row.registers != SharedCopyRegisters::Zmm || zmm == execution::ZmmFrequency::Kept);
+               && (row.registers != SharedBulkRegisters::Zmm || zmm == execution::ZmmFrequency::Kept);
     };
     return *std::ranges::find_if(tiers, runs);
 }
 
-SharedCopyTier hostSharedCopyTier() noexcept
+SharedBulkTier hostSharedBulkTier() noexcept
 {
-    return hostSharedCopyRow().tier;
+    return hostSharedBulkRow().tier;
 }
 
 SharedCopyEntry hostSharedCopyEntry() noexcept
 {
-    return hostSharedCopyRow().entry;
+    return hostSharedBulkRow().copy;
 }
 
-void sharedCopyKernel(SharedCopyTier tier,
+SharedFillEntry hostSharedFillEntry() noexcept
+{
+    return hostSharedBulkRow().fill;
+}
+
+SharedFillEntry hostUnsharedFillEntry() noexcept
+{
+    return hostSharedBulkRow().unsharedFill;
+}
+
+void sharedCopyKernel(SharedBulkTier tier,
                       std::byte* destination,
                       std::byte const* source,
                       uint64_t bytes) noexcept
 {
-    auto const tiers = sharedCopyTiers();
-    auto const found = std::ranges::find(tiers, tier, &SharedCopyTierRow::tier);
-    (found != tiers.end() ? *found : tiers.back()).entry(destination, source, bytes);
+    rowOf(tier).copy(destination, source, bytes);
+}
+
+void sharedFillKernel(SharedBulkTier tier, std::byte* destination, uint8_t value, uint64_t bytes) noexcept
+{
+    rowOf(tier).fill(destination, value, bytes);
 }
 
 void sharedCopy(std::byte* destination, std::byte const* source, uint64_t bytes) noexcept
 {
-    hostSharedCopyRow().entry(destination, source, bytes);
+    hostSharedBulkRow().copy(destination, source, bytes);
+}
+
+void relaxedSharedFill(std::byte* destination, uint8_t value, uint64_t bytes) noexcept
+{
+    relaxedSharedFillWith(RelaxedSharedSteps {}, destination, value, bytes);
+}
+
+void memsetFill(std::byte* destination, uint8_t value, uint64_t bytes) noexcept
+{
+    std::memset(destination, value, static_cast<std::size_t>(bytes));
 }
 
 void sharedFill(std::byte* destination, uint8_t value, uint64_t bytes) noexcept
 {
-    relaxedSharedFillWith(RelaxedSharedSteps {}, destination, value, bytes);
+    hostSharedBulkRow().fill(destination, value, bytes);
+}
+
+void unsharedFill(std::byte* destination, uint8_t value, uint64_t bytes) noexcept
+{
+    hostSharedBulkRow().unsharedFill(destination, value, bytes);
 }
 
 void sharedWrite(std::byte* destination, std::span<std::byte const> source) noexcept

@@ -6,7 +6,7 @@
 //
 // void isolineSharedCopyBaseline(std::byte* destination, std::byte const* source, uint64_t bytes);
 //
-// arm64 has one tier (SharedCopyTier::Baseline, runtime/SharedCopyArm64Tiers.cpp).
+// arm64 has one tier (SharedBulkTier::Baseline, runtime/SharedCopyArm64Tiers.cpp).
 //
 // 64 bytes or more: 64-byte steps through four Q registers (two ldp, two stp), forward (the destination at or
 // below the source, or apart) from the start up, backward (the destination above the source within the bytes
