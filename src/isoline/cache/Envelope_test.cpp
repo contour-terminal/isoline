@@ -271,7 +271,7 @@ TEST_CASE("Envelope.layoutIsThePublishedTable")
     CHECK(rowOf(EnvelopeField::PayloadLength).offset == 144);
 
     CHECK(std::ranges::equal(bytes.first(8), isoline::cache::ObjectMagic));
-    CHECK(readField(bytes, EnvelopeField::Version) == 1);
+    CHECK(readField(bytes, EnvelopeField::Version) == 2);
     CHECK(std::ranges::equal(bytes.subspan(16, 8), key.id()));
     CHECK(std::ranges::equal(bytes.subspan(24, 32), sealed.view().key.value));
     CHECK(readField(bytes, EnvelopeField::SourceKind) == 0);
@@ -508,7 +508,7 @@ TEST_CASE("Envelope.refusesUnknownVersionAndSource")
     auto const embedded = isoline::cache::sealObject(key, embeddedContents());
 
     auto version = copyOf(core);
-    writeField(version, EnvelopeField::Version, 2);
+    writeField(version, EnvelopeField::Version, isoline::cache::ObjectFormatVersion + 1);
     remac(version, key);
     CHECK(errorOf(isoline::cache::verifyObject(key, version, ObjectLimits {}))
           == ObjectError::UnsupportedFormatVersion);

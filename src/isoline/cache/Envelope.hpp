@@ -22,9 +22,10 @@
 namespace isoline::cache
 {
 
-/// The format version this build writes and reads (D7). Any change to the envelope bumps it; an object of
-/// another version is refused, never migrated.
-inline constexpr auto ObjectFormatVersion = std::uint32_t { 1 };
+/// The format version this build writes and reads (D7). Any change to the envelope, or to the payload's
+/// sections (object::PayloadSections; P5b Decision D19), bumps it; an object of another version is refused,
+/// never migrated.
+inline constexpr auto ObjectFormatVersion = std::uint32_t { 2 };
 
 /// The fixed fields of an object's envelope (D7), in the order they lie in it. The enumerators are the rows
 /// of EnvelopeFields, in the same order; adding a field is adding an enumerator here and a row there (and
