@@ -109,6 +109,17 @@ struct ExecutionState
     /// steps, which a backward rep movsb, without fast-string microcode, cannot. The kernel itself, not a C++
     /// wrapper around it: the call costs one indirect call, as memmove's does.
     void (*sharedCopyBytes)(std::byte*, std::byte const*, uint64_t) noexcept = nullptr;
+    /// memory.fill's out-of-line path of an unshared memory: the MemoryFill stub on the operands
+    /// stubOperands holds (memory, destination, value, count), as copyStored.
+    uint64_t (*fillStored)(ExecutionState*, InstanceContext const*) noexcept = nullptr;
+    /// memory.fill's out-of-line path of a shared memory: the SharedMemoryFill stub, as fillStored.
+    uint64_t (*sharedFillStored)(ExecutionState*, InstanceContext const*) noexcept = nullptr;
+    /// The unshared memory's fill at the host's tier (runtime::hostUnsharedFillEntry()), which a
+    /// memory.fill's fast path in generated code calls once its checks passed inline, with the byte
+    /// zero-extended.
+    void (*fillBytes)(std::byte*, uint8_t, uint64_t) noexcept = nullptr;
+    /// The shared memory's fill kernel at the host's tier (runtime::hostSharedFillEntry()), as fillBytes.
+    void (*sharedFillBytes)(std::byte*, uint8_t, uint64_t) noexcept = nullptr;
 };
 
 static_assert(offsetof(ExecutionState, callDepthPadding) == offsetof(ExecutionState, callDepthLeft) + 4
@@ -267,10 +278,14 @@ enum class ExecutionStateField : uint8_t
     FaultResume,
     SharedCopyStored,
     SharedCopyBytes,
+    FillStored,
+    SharedFillStored,
+    FillBytes,
+    SharedFillBytes,
 };
 
 /// The last ExecutionStateField enumerator.
-inline constexpr auto LastExecutionStateField = ExecutionStateField::SharedCopyBytes;
+inline constexpr auto LastExecutionStateField = ExecutionStateField::SharedFillBytes;
 
 /// A field of InstanceContext, in declaration order.
 enum class InstanceContextField : uint8_t
@@ -473,6 +488,26 @@ inline constexpr auto ExecutionStateLayout = std::to_array<ContextLayoutRow<Exec
       .offset = offsetof(ExecutionState, sharedCopyBytes),
       .size = sizeof(decltype(ExecutionState::sharedCopyBytes)),
       .alignment = alignof(decltype(ExecutionState::sharedCopyBytes)) },
+    { .field = ExecutionStateField::FillStored,
+      .name = "fillStored",
+      .offset = offsetof(ExecutionState, fillStored),
+      .size = sizeof(decltype(ExecutionState::fillStored)),
+      .alignment = alignof(decltype(ExecutionState::fillStored)) },
+    { .field = ExecutionStateField::SharedFillStored,
+      .name = "sharedFillStored",
+      .offset = offsetof(ExecutionState, sharedFillStored),
+      .size = sizeof(decltype(ExecutionState::sharedFillStored)),
+      .alignment = alignof(decltype(ExecutionState::sharedFillStored)) },
+    { .field = ExecutionStateField::FillBytes,
+      .name = "fillBytes",
+      .offset = offsetof(ExecutionState, fillBytes),
+      .size = sizeof(decltype(ExecutionState::fillBytes)),
+      .alignment = alignof(decltype(ExecutionState::fillBytes)) },
+    { .field = ExecutionStateField::SharedFillBytes,
+      .name = "sharedFillBytes",
+      .offset = offsetof(ExecutionState, sharedFillBytes),
+      .size = sizeof(decltype(ExecutionState::sharedFillBytes)),
+      .alignment = alignof(decltype(ExecutionState::sharedFillBytes)) },
 });
 
 /// InstanceContext's fields.

@@ -300,6 +300,8 @@ ISOLINE_SELECTION(CallIndirect,      CallIndirect,      Any,               Basel
 ISOLINE_SELECTION(CallImport,        CallImport,        Any,               Baseline, 12, special(CallImport))
 ISOLINE_SELECTION(CopyMemory,        CallStub,          NarrowMemoryCopy,  Baseline, 26, special(CopyMemory))
 ISOLINE_SELECTION(SharedCopyMemory,  CallStub,          NarrowSharedMemoryCopy, Baseline, 30, special(SharedCopyMemory))
+ISOLINE_SELECTION(FillMemory,        CallStub,          NarrowMemoryFill,  Baseline, 24, special(FillMemory))
+ISOLINE_SELECTION(SharedFillMemory,  CallStub,          NarrowSharedMemoryFill, Baseline, 24, special(SharedFillMemory))
 ISOLINE_SELECTION(CallStub,          CallStub,          Any,               Baseline, 8,  special(CallStub))
 ISOLINE_SELECTION(TrapIf,            TrapIf,            Any,               Baseline, 2,  special(TrapIf))
 ISOLINE_SELECTION(TrapIfSubject,     TrapIfSubject,     Any,               Baseline, 2,  special(TrapIfSubject))

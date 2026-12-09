@@ -1397,7 +1397,8 @@ src/isoline/compiler/x86_64/EncodingSamples.cpp           100.00 97.40
 src/isoline/compiler/x86_64/EncodingSamples.hpp           100.00 -
 src/isoline/compiler/x86_64/InstructionText.cpp           100.00 96.82
 src/isoline/compiler/x86_64/Instructions.hpp              100.00 97.61
-src/isoline/compiler/x86_64/Lowering.cpp                  99.56 91.00
+# x86_64/Lowering.cpp's branches lowered from 91.00 (P21b, the inline copy and fill): the host's tier decides a copy's transfer (the coverage host's calls the kernel), FillMemoryTable's invariant, and a masked fill of a value that is not a constant.
+src/isoline/compiler/x86_64/Lowering.cpp                  99.56 90.72
 src/isoline/compiler/x86_64/Lowering.hpp                  100.00 100.00
 src/isoline/compiler/x86_64/LoweringAtomics.cpp           100.00 78.94
 src/isoline/compiler/x86_64/Registers.hpp                 100.00 91.66
