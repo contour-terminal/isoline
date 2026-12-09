@@ -57,6 +57,8 @@ DECISIONS = (
     ("reopened", facts(IN_PROGRESS, assignees=1), TODO),
     ("reopened", facts(TODO), None),
     ("reopened", facts(DONE, isOpen=False), None),
+    ("reopened", facts(None, isHeld=False, isLocal=False), None),
+    ("reopened", facts(DONE, isLocal=False), TODO),
     ("pull-request-ready", facts(TODO, openPullRequests=1, readyPullRequests=1), IN_REVIEW),
     ("pull-request-ready", facts(BLOCKED, openPullRequests=1, readyPullRequests=1), IN_REVIEW),
     ("pull-request-ready", facts(IN_PROGRESS, openPullRequests=1, readyPullRequests=1), IN_REVIEW),
@@ -69,11 +71,26 @@ DECISIONS = (
     ("pull-request-withdrawn", facts(IN_REVIEW, openPullRequests=1, readyPullRequests=1), None),  # another one
     ("pull-request-withdrawn", facts(IN_REVIEW, isOpen=False), None),  # merged: Done is the project's
     ("pull-request-withdrawn", facts(TODO), None),
+    ("adopt", facts(None), TODO),
+    ("adopt", facts(None, hasOpenBlocker=True), BLOCKED),
+    ("adopt", facts(None, assignees=1, hasOpenBlocker=True), IN_PROGRESS),
+    ("adopt", facts(None, openPullRequests=1), IN_PROGRESS),  # a draft pull request closes it
+    ("adopt", facts(None, assignees=1, openPullRequests=1, readyPullRequests=1), IN_REVIEW),
+    ("adopt", facts(TODO, assignees=1), None),  # the project holds it with a status: another row's
+    ("adopt", facts(None, isOpen=False), None),
+    ("adopt", facts(None, isHeld=False, isLocal=False, readyPullRequests=1), None),  # `Closes other/repo#9`
+    ("adopt", facts(None, isLocal=False, readyPullRequests=1), IN_REVIEW),  # on the board already, by hand
     ("sweep", facts(TODO, hasOpenBlocker=True), BLOCKED),
     ("sweep", facts(BLOCKED), TODO),
     ("sweep", facts(TODO), None),
     ("sweep", facts(BLOCKED, hasOpenBlocker=True), None),
     ("sweep", facts(BLOCKED, isOpen=False), None),
+    ("sweep", facts(None, isHeld=False, isLocal=False), None),
+    ("sweep", facts(TODO, isLocal=False, assignees=1), IN_PROGRESS),
+    ("sweep", facts(None), TODO),  # outside the project, or without a status: adopted
+    ("sweep", facts(TODO, assignees=1), IN_PROGRESS),  # an assignment whose event run was lost
+    ("sweep", facts(BLOCKED, assignees=1, hasOpenBlocker=True), IN_PROGRESS),
+    ("sweep", facts(TODO, openPullRequests=1, readyPullRequests=1), IN_REVIEW),
 )
 
 
@@ -87,10 +104,23 @@ class DecisionTest(unittest.TestCase):
         self.assertEqual({transition for transition, _, _ in DECISIONS}, set(ps.TRANSITIONS))
 
     def test_theSweepNeverTouchesWorkInFlightOrDone(self):
-        for status in (None, IN_PROGRESS, IN_REVIEW, DONE):
+        for status in (IN_PROGRESS, IN_REVIEW, DONE):
             for blocked in (False, True):
-                with self.subTest(status=status, blocked=blocked):
-                    self.assertIsNone(ps.decide(ps.SWEEP, facts(status, hasOpenBlocker=blocked)))
+                for assignees in (0, 1):
+                    with self.subTest(status=status, blocked=blocked, assignees=assignees):
+                        issue = facts(status, hasOpenBlocker=blocked, assignees=assignees)
+                        self.assertIsNone(ps.decide(ps.SWEEP, issue))
+
+    def test_anIssueTheEventsMissedIsRepairedByTheSweep(self):
+        """Whatever status an event's transitions and adoption would give an issue that starts outside the
+        project, the sweep gives it too: a lost event run costs the board at most one sweep's delay."""
+        for assignees in (0, 1):
+            for blocked in (False, True):
+                for pullRequests, ready in ((0, 0), (1, 0), (1, 1)):
+                    issue = facts(None, assignees=assignees, hasOpenBlocker=blocked,
+                                  openPullRequests=pullRequests, readyPullRequests=ready)
+                    with self.subTest(facts=issue):
+                        self.assertEqual(ps.decide(ps.SWEEP, issue), ps.decide("adopt", issue))
 
     def test_everyTransitionIsIdempotent(self):
         """Whatever a transition moves an issue to, running it again on the result moves it nowhere."""
@@ -98,15 +128,26 @@ class DecisionTest(unittest.TestCase):
             for status in ALL:
                 for blocked in (False, True):
                     for ready in (0, 1):
-                        issue = facts(status, hasOpenBlocker=blocked, openPullRequests=ready, readyPullRequests=ready)
-                        target = ps.decide(transition, issue)
-                        if target is None:
-                            continue
-                        with self.subTest(transition=transition, facts=issue):
-                            self.assertIn(target, ps.STATUSES)
-                            self.assertNotEqual(target, status)
-                            moved = dataclasses.replace(issue, status=target)
-                            self.assertIsNone(ps.decide(transition, moved))
+                        for assignees in (0, 1):
+                            issue = facts(status, hasOpenBlocker=blocked, assignees=assignees,
+                                          openPullRequests=ready, readyPullRequests=ready)
+                            target = ps.decide(transition, issue)
+                            if target is None:
+                                continue
+                            with self.subTest(transition=transition, facts=issue):
+                                self.assertIn(target, ps.STATUSES)
+                                self.assertNotEqual(target, status)
+                                moved = dataclasses.replace(issue, status=target)
+                                self.assertIsNone(ps.decide(transition, moved))
+
+    def test_noTransitionAddsAnotherRepositorysIssue(self):
+        for transition in ps.TRANSITIONS:
+            for assignees in (0, 1):
+                for ready in (0, 1):
+                    issue = facts(None, isHeld=False, isLocal=False, assignees=assignees, openPullRequests=ready,
+                                  readyPullRequests=ready)
+                    with self.subTest(transition=transition, facts=issue):
+                        self.assertIsNone(ps.decide(transition, issue))
 
     def test_aClosedIssueNeverMoves(self):
         for transition in ps.TRANSITIONS:
@@ -125,10 +166,23 @@ class RouteTest(unittest.TestCase):
         merged = {"action": "closed", "pull_request": {"merged": True}}
         self.assertEqual(ps.route("pull_request", merged), ())
         unmerged = {"action": "closed", "pull_request": {"merged": False}}
-        self.assertEqual(ps.route("pull_request", unmerged), ("pull-request-withdrawn",))
+        self.assertEqual(ps.route("pull_request", unmerged), ("adopt", "pull-request-withdrawn"))
 
     def test_aReopenedIssueSweepsAfterwards(self):
         self.assertEqual(ps.route("issues", {"action": "reopened"}), ("reopened", ps.SWEEP))
+
+    def test_everyEventOnAnOpenIssueAdoptsItFirst(self):
+        """An issue or pull request event first puts its open issues on the board; only a closing one cannot."""
+        for key, transitions in ps.ROUTES.items():
+            with self.subTest(key=key):
+                if key in {("issues", "closed"), ("pull_request", "merged"), ("issues", "reopened")} \
+                        or key[0] in {"schedule", "workflow_dispatch"}:
+                    self.assertNotIn("adopt", transitions)
+                else:
+                    self.assertEqual(transitions[0], "adopt")
+
+    def test_anOpenedIssueIsAdopted(self):
+        self.assertEqual(ps.route("issues", {"action": "opened"}), ("adopt",))
 
     def test_theScheduleAndADispatchSweep(self):
         self.assertEqual(ps.route("schedule", {}), (ps.SWEEP,))
@@ -189,7 +243,9 @@ class FakeGitHub:
     queries from that state and applies its mutations to it."""
 
     def __init__(self, issues, pullRequests=None, pageSize=100):
-        self.issues = issues  # number -> dict(status=..., inProject=..., state=..., blockers=[...], prs=[...])
+        # number -> dict(status=..., inProject=..., state=..., assignees=..., blockers=[...], prs=[...],
+        #                repository=... (default org/repo, the run's own))
+        self.issues = issues
         self.pullRequests = pullRequests or {}
         self.pageSize = pageSize
         self.writes = []
@@ -198,7 +254,8 @@ class FakeGitHub:
         issue = self.issues[number]
         items = [{"id": f"ITEM-{number}", "project": {"id": "PROJECT"},
                   "status": {"name": issue["status"]} if issue.get("status") else None}] if issue["inProject"] else []
-        return {"number": number, "state": issue.get("state", "OPEN"),
+        return {"id": f"ISSUE-{number}", "number": number, "state": issue.get("state", "OPEN"),
+                "repository": {"nameWithOwner": issue.get("repository", "org/repo")},
                 "assignees": {"totalCount": issue.get("assignees", 0)},
                 "blockedBy": {"nodes": [{"state": state} for state in issue.get("blockers", ())]},
                 "closedByPullRequestsReferences": {"nodes": [{"state": "OPEN", "isDraft": draft}
@@ -223,6 +280,23 @@ class FakeGitHub:
             end = start + len(page)
             return {"node": {"items": {"nodes": nodes,
                                        "pageInfo": {"hasNextPage": end < len(held), "endCursor": str(end)}}}}
+        if query is ps.REPOSITORY_ISSUES_QUERY:
+            assert (variables["owner"], variables["name"]) == ("org", "repo"), variables
+            open_ = [number for number, issue in sorted(self.issues.items())
+                     if issue.get("state", "OPEN") == "OPEN" and issue.get("repository", "org/repo") == "org/repo"]
+            start = int(variables["after"] or 0)
+            page = open_[start:start + self.pageSize]
+            end = start + len(page)
+            return {"repository": {"issues": {"nodes": [self.issueNode(number) for number in page],
+                                              "pageInfo": {"hasNextPage": end < len(open_), "endCursor": str(end)}}}}
+        if query is ps.ADD_ITEM:
+            assert variables["project"] == "PROJECT", variables
+            number = int(variables["content"].removeprefix("ISSUE-"))
+            assert not self.issues[number]["inProject"], f"#{number} is in the project already"
+            self.issues[number]["inProject"] = True
+            self.issues[number]["status"] = None
+            self.writes.append((number, "added"))
+            return {"addProjectV2ItemById": {"item": {"id": f"ITEM-{number}"}}}
         if query is ps.SET_STATUS:
             self.assertSetStatus(variables)
             number = int(variables["item"].removeprefix("ITEM-"))
@@ -247,7 +321,7 @@ def pullRequestEvent(action, nodeId, merged=False):
 class RunTest(unittest.TestCase):
     def run_(self, github, eventName, event, dryRun=False):
         lines = []
-        changed = ps.run(github, "org", 3, eventName, event, dryRun, out=lines.append)
+        changed = ps.run(github, "org", 3, eventName, event, dryRun, out=lines.append, repository="org/repo")
         return changed, lines
 
     def test_assigningAnIssueStartsIt(self):
@@ -262,10 +336,30 @@ class RunTest(unittest.TestCase):
         self.assertEqual(self.run_(github, "issues", issueEvent("assigned", 7)), (0, []))
         self.assertEqual(github.writes, [(7, IN_PROGRESS)])
 
-    def test_anIssueOutsideTheProjectIsLeftAlone(self):
+    def test_anAssignedIssueOutsideTheProjectIsAddedInProgress(self):
         github = FakeGitHub({7: {"status": None, "inProject": False, "assignees": 1}})
+        changed, lines = self.run_(github, "issues", issueEvent("assigned", 7))
+        self.assertEqual((changed, github.writes), (1, [(7, "added"), (7, IN_PROGRESS)]))
+        self.assertEqual(lines, ["#7: not in the project -> In Progress (adopt)"])
         self.assertEqual(self.run_(github, "issues", issueEvent("assigned", 7)), (0, []))
-        self.assertEqual(github.writes, [])
+
+    def test_anOpenedIssueIsAddedReadyToTake(self):
+        github = FakeGitHub({7: {"status": None, "inProject": False}, 8: {"inProject": False, "blockers": ["OPEN"]}})
+        self.run_(github, "issues", issueEvent("opened", 7))
+        self.run_(github, "issues", issueEvent("opened", 8))
+        self.assertEqual(github.writes, [(7, "added"), (7, TODO), (8, "added"), (8, BLOCKED)])
+
+    def test_anItemWithoutAStatusGetsOneWithoutBeingAddedAgain(self):
+        github = FakeGitHub({7: {"status": None, "inProject": True, "assignees": 1}})
+        changed, lines = self.run_(github, "issues", issueEvent("assigned", 7))
+        self.assertEqual((changed, github.writes), (1, [(7, IN_PROGRESS)]))
+        self.assertEqual(lines, ["#7: no status -> In Progress (adopt)"])
+
+    def test_aDryRunAddsNothing(self):
+        github = FakeGitHub({7: {"status": None, "inProject": False, "assignees": 1}})
+        changed, lines = self.run_(github, "issues", issueEvent("assigned", 7), dryRun=True)
+        self.assertEqual((changed, github.writes), (1, []))
+        self.assertEqual(lines, ["#7: not in the project -> In Progress (adopt) [dry run]"])
 
     def test_aDryRunWritesNothing(self):
         github = FakeGitHub({7: {"status": TODO, "inProject": True, "assignees": 1}})
@@ -285,7 +379,25 @@ class RunTest(unittest.TestCase):
                              10: {"status": DONE, "inProject": True, "state": "CLOSED", "prs": [False]}},
                             pullRequests={"PR-1": [7, 8, 9, 10]})
         self.run_(github, "pull_request", pullRequestEvent("opened", "PR-1"))
-        self.assertEqual(github.writes, [(7, IN_REVIEW), (8, IN_REVIEW)])
+        self.assertEqual(github.writes, [(9, "added"), (9, IN_REVIEW), (7, IN_REVIEW), (8, IN_REVIEW)])
+
+    def test_aPullRequestClosingAnotherRepositorysIssueAddsNothing(self):
+        """`Closes other/repo#9` is among a pull request's closing issues: the board takes only org/repo's."""
+        github = FakeGitHub({7: {"inProject": False, "prs": [False]},
+                             9: {"inProject": False, "prs": [False], "repository": "other/repo"}},
+                            pullRequests={"PR-1": [7, 9]})
+        changed, lines = self.run_(github, "pull_request", pullRequestEvent("opened", "PR-1"))
+        self.assertEqual((changed, github.writes), (1, [(7, "added"), (7, IN_REVIEW)]))
+        self.assertEqual(lines, ["#7: not in the project -> In Review (adopt)"])
+
+    def test_anotherRepositorysIssueOnTheBoardMovesAsBefore(self):
+        """Another repository's issue someone put on the board moves like the repository's own: only adding one
+        is the repository's alone."""
+        github = FakeGitHub({8: {"status": TODO, "inProject": True, "prs": [False], "repository": "other/repo"},
+                             9: {"status": None, "inProject": True, "prs": [True], "repository": "Other/Repo"}},
+                            pullRequests={"PR-1": [8, 9]})
+        self.run_(github, "pull_request", pullRequestEvent("opened", "PR-1"))
+        self.assertEqual(github.writes, [(9, IN_PROGRESS), (8, IN_REVIEW)])
 
     def test_aDraftPullRequestLeavesTheIssueInProgress(self):
         github = FakeGitHub({7: {"status": IN_PROGRESS, "inProject": True, "prs": [True]}},
@@ -309,11 +421,41 @@ class RunTest(unittest.TestCase):
                              4: {"status": IN_REVIEW, "inProject": True},
                              5: {"status": DONE, "inProject": True, "state": "CLOSED"},
                              6: {"status": BLOCKED, "inProject": True, "blockers": ["OPEN"]},
-                             7: {"status": BLOCKED, "inProject": False}},
+                             7: {"status": None, "inProject": False},
+                             8: {"status": TODO, "inProject": True, "assignees": 1, "repository": "other/repo"}},
                             pageSize=2)
         changed, _ = self.run_(github, "schedule", {})
-        self.assertEqual((changed, github.writes), (2, [(1, BLOCKED), (2, TODO)]))
+        self.assertEqual((changed, github.writes), (4, [(1, BLOCKED), (2, TODO), (8, IN_PROGRESS), (7, "added"),
+                                                        (7, TODO)]))
         self.assertEqual(self.run_(github, "schedule", {}), (0, []))
+
+    def test_theSweepAdoptsTheRepositorysOpenIssuesAcrossPages(self):
+        github = FakeGitHub({1: {"inProject": False},
+                             2: {"inProject": False, "assignees": 1},
+                             3: {"inProject": False, "prs": [False]},
+                             4: {"inProject": False, "state": "CLOSED"},
+                             5: {"status": TODO, "inProject": True},
+                             6: {"inProject": False, "blockers": ["OPEN"]}},
+                            pageSize=2)
+        changed, lines = self.run_(github, "schedule", {})
+        self.assertEqual(github.writes, [(1, "added"), (1, TODO), (2, "added"), (2, IN_PROGRESS),
+                                         (3, "added"), (3, IN_REVIEW), (6, "added"), (6, BLOCKED)])
+        self.assertEqual((changed, len(lines)), (4, 4))
+        self.assertEqual(self.run_(github, "schedule", {}), (0, []))
+
+    def test_theSweepStartsAnAssignedIssueWhoseEventWasLost(self):
+        github = FakeGitHub({7: {"status": TODO, "inProject": True, "assignees": 1},
+                             8: {"status": BLOCKED, "inProject": True, "prs": [False], "blockers": ["OPEN"]}})
+        self.run_(github, "schedule", {})
+        self.assertEqual(github.writes, [(7, IN_PROGRESS), (8, IN_REVIEW)])
+
+    def test_aRunWithoutARepositoryIsAnError(self):
+        """Without the repository a run cannot tell which issues it may add: it stops before any request."""
+        for eventName, event in (("schedule", {}), ("issues", issueEvent("assigned", 7))):
+            github = FakeGitHub({7: {"status": TODO, "inProject": True, "assignees": 1}})
+            with self.subTest(eventName=eventName), self.assertRaisesRegex(ps.ProjectError, "--repository"):
+                ps.run(github, "org", 3, eventName, event, out=lambda line: None)
+            self.assertEqual(github.writes, [])
 
     def test_aReopenedIssueIsReadyAndBlocksItsDependents(self):
         github = FakeGitHub({1: {"status": DONE, "inProject": True},
@@ -326,6 +468,16 @@ class RunTest(unittest.TestCase):
                              2: {"status": BLOCKED, "inProject": True, "blockers": ["CLOSED"]}})
         self.run_(github, "issues", issueEvent("closed", 1))
         self.assertEqual(github.writes, [(2, TODO)])
+
+
+class RepositoryTest(unittest.TestCase):
+    def test_aRepositoryIsOwnerSlashName(self):
+        self.assertEqual(ps.splitRepository("contour-terminal/isoline"), ("contour-terminal", "isoline"))
+
+    def test_anythingElseIsAnError(self):
+        for text in ("isoline", "a/b/c", "/isoline", "contour-terminal/"):
+            with self.subTest(text=text), self.assertRaisesRegex(ps.ProjectError, "owner/name"):
+                ps.splitRepository(text)
 
 
 class MainTest(unittest.TestCase):

@@ -36,14 +36,23 @@ phase's gate, such as a performance bar or a fuzz campaign, is attached to that 
 
 | Status | Means | Set by |
 | --- | --- | --- |
-| **Todo** | open, and no blocked-by issue is open | the project when an issue is added; the automation |
+| **Todo** | open, and no blocked-by issue is open | the automation, which also puts every open issue on the board |
 | **Blocked** | open, and a blocked-by issue is still open | the automation |
 | **In Progress** | someone is assigned and working on it | the automation, on assignment |
 | **In Review** | a ready (non-draft) pull request closes it | the automation |
 | **Done** | closed | the project's built-in workflow |
 
-Nobody needs to set a status by hand. Moving an issue by hand is allowed; the automation only acts on the
-next event that concerns the issue, and the sweep only ever moves an issue between Todo and Blocked.
+Nobody needs to set a status by hand, nor add an issue to the board. Moving an issue by hand is allowed, under
+one precedence:
+
+- **No Status, Todo, Blocked**: the sweep corrects these to the Status the issue's state calls for, so an assigned
+  issue parked in Todo by hand returns to In Progress at the next sweep.
+- **In Progress, In Review, Done**: the sweep never touches these. A Status set here by hand stays until the
+  next event that concerns the issue.
+
+To keep an issue off the board, archive its item; do not delete it. The sweep adds every open issue of the
+repository that is not on the board, so a deleted item comes back, while an archived one still counts as on
+the board.
 
 ## The automation
 
@@ -52,16 +61,20 @@ next event that concerns the issue, and the sweep only ever moves an issue betwe
 
 | Event | Change |
 | --- | --- |
+| any event below on an open issue, or on a pull request that closes it | first, *adopt*: an issue of this repository not on the board, or any issue on it without a Status, gets the Status its state calls for (In Review while a ready pull request closes it, In Progress while it is assigned or any pull request closes it, else Todo, or Blocked while a blocker is open), and is added to the board first where it is not there yet. Another repository's issue a pull request closes (`Closes other-org/repo#5`) is never added; one somebody put on the board moves like this repository's own |
+| an issue is opened | adopt it: Todo, or Blocked while a blocker is open |
 | an issue is assigned | Todo or Blocked → In Progress |
 | an issue's last assignee is removed, and no open pull request closes it | In Progress → Todo, or Blocked while a blocker is open |
 | a pull request is opened, reopened or marked ready, and is not a draft | each issue it closes (`Closes #N`): Todo, Blocked or In Progress → In Review |
 | a pull request is turned into a draft, or closed unmerged | each issue it closes: In Review → In Progress, unless another ready pull request closes it |
 | an issue is reopened | → Todo, or Blocked while a blocker is open |
-| an issue is closed; every 30 minutes; a manual run | the sweep: each open issue in Todo or Blocked becomes Blocked if a blocked-by issue is open, else Todo |
+| an issue is closed; every 30 minutes; a manual run | the sweep: each open issue of the board in Todo or Blocked, or without a Status, and each open issue of the repository not on the board, gets the Status its state calls for, as *adopt* gives it. So a blocker closed elsewhere unblocks, and an assignment or a pull request whose event run was lost or delayed reaches the board at the next sweep |
 
 The script's `TRANSITIONS` and `ROUTES` tables are the source of truth for these rows; its self-test
 (`project-status-selftest`, label `lint`) checks every row, and that each trigger of the workflow has its
-route. Only issues already on the board are moved, and a run that finds nothing to change writes nothing.
+route. Putting issues on the board is the script's own: GitHub's API can neither set nor read back the
+project's built-in *Auto-add* workflow, so the board no longer depends on it. A run that finds nothing to change
+writes nothing.
 Pull requests arrive through `pull_request`: GitHub blocks `pull_request_target` by default in public
 repositories since 2 December 2026. A pull request from a fork, or from Dependabot, gets no secrets, so its run
 passes with a notice and moves nothing; nor does GitHub run the workflow for a pull request with a merge
@@ -71,7 +84,8 @@ To see what a sweep would change, with your own token (it needs the `project` sc
 `gh auth refresh -s project`):
 
 ```sh
-GH_TOKEN=$(gh auth token) python3 -I scripts/project-status.py --owner contour-terminal --number 3 --dry-run
+GH_TOKEN=$(gh auth token) python3 -I scripts/project-status.py --owner contour-terminal --number 3 \
+    --repository contour-terminal/isoline --dry-run
 ```
 
 ## One-time setup
@@ -94,9 +108,12 @@ their links; do them on the web:
 
 - **Roadmap**: group by *Parent issue*. **By area**: group by *Labels*.
 - **Workflows** (the project's ⋯ menu → *Workflows*):
-  - *Auto-add to project*: on, for `contour-terminal/isoline`, filter `is:issue`.
+  - *Auto-add to project*: not needed. The automation adds every open issue itself (*adopt*); turning it on
+    does no harm.
   - *Auto-add sub-issues to project*: on.
-  - *Item added to project*: on, Status **Todo**.
+  - *Item added to project*: **off**. It sets Todo on its own, after the item is added, and can overwrite the
+    Status *adopt* has just set: an assigned issue added In Progress would fall back to Todo. An item that
+    arrives without a Status, added by hand or by *Auto-add sub-issues*, gets one from the sweep.
   - *Item closed* and *Pull request merged*: on, Status **Done**.
   - *Auto-archive items*: on, filter `is:closed updated:<@today-14d`.
   - *Item reopened* and *Pull request linked to issue*: **off**. The automation sets those statuses itself.

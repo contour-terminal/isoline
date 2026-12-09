@@ -89,7 +89,8 @@ UI_STEPS = (
     ("By area", "Group by: Labels."),
     (None, "Auto-add to project: on, repository contour-terminal/isoline, filter `is:issue`."),
     (None, "Auto-add sub-issues to project: on (a phase's new tasks join it)."),
-    (None, "Item added to project: on, set Status Todo (the next sweep makes a blocked issue Blocked)."),
+    (None, "Item added to project: off (it can overwrite the Status the automation sets on adding an issue; "
+           "the sweep gives an item without one its Status)."),
     (None, "Item closed: on, set Status Done."),
     (None, "Pull request merged: on, set Status Done."),
     (None, "Item reopened: off (the automation sets Todo or Blocked instead)."),
