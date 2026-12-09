@@ -580,3 +580,43 @@ Rulings made while executing the plan, oldest first. New rulings are appended he
   generator's feature set) and Task 3's (a translation reservation ceiling) become backlog issues; the first blocks
   Task 9 — why: Task 9's flips would otherwise regenerate the committed regression inputs differently — cost if
   wrong: Task 9 waits on a fuzz-harness change.
+- **2026-12-09, Task 0c: where CET, GCS and BTI are executed.** Finding, on `master` at 1d0aeacc6. Tasks 6, 7, 14
+  and 15 put their hardening tests where the table says they run, and skip them elsewhere:
+
+  | Hardening | Executed on | Skips on |
+  |---|---|---|
+  | CET shadow stack (x86-64) | the reference machine (`clang-cet` preset, `GLIBC_TUNABLES=glibc.cpu.hwcaps=SHSTK`), `windows-cfg-cet` (29 of 31 runs sampled), and `linux-shadow-stack` when its runner has CET_SS | `linux-shadow-stack` and `windows-cfg-cet` on a runner without CET_SS (16 of 30 and 2 of 31 sampled runs), and every build without `ISOLINE_SHADOW_STACK` |
+  | GCS (arm64) | qemu-user ≥ 10.1 `-cpu max` under `glibc.cpu.aarch64_gcs=3`, locally (`arm64-cross.sh --cpu max` tree) and in `linux-arm64-clang`'s Fedora-container step: emulation, not proof | real hardware everywhere: no hosted runner has FEAT_GCS, and neither the reference machine nor any CI arm64 runner does |
+  | BTI (arm64) | qemu `-cpu max`, locally and in CI's cross job (its BTI tests force `QEMU_CPU=max`) | `ubuntu-24.04-arm` (no `HWCAP2_BTI`), qemu `cortex-a53` |
+
+  - **The reference machine is an AMD Ryzen 9 9950X3D (Zen 5, family 26 model 68).** CPUID has SSSE3, SSE4.1,
+    SSE4.2, FMA, AVX, AVX2, AVX512F/DQ/BW/VL, AVX512_VBMI, AVX512_VNNI, AVX512_BITALG, GFNI, AVX-VNNI (7.1:EAX[4])
+    and CET_SS. It has no CET_IBT. XCR0 is 0x2e7, so x87, SSE, AVX, opmask, ZMM_Hi256 and Hi16_ZMM are enabled.
+    D27's "every tier runs locally" holds.
+  - **CET runs locally.** The machine has kernel 7.2.13 (`user_shstk`) and glibc 2.43. On a `clang-cet` build,
+    `isoline_shadow_stack_enforcement` answers `enforceable` and `enforced` under the preset's tunable;
+    `enforced` fails without it. `ctest --preset clang-cet -R shadowStack` passes. Of `isoline_test
+    "[shadow-stack]"`, 5 cases pass and 1 skips, the `[gcs]` one. A standalone probe confirms the enforcement:
+    with the tunable, a forged return address faults `SEGV_CPERR`, and without it the return lands.
+  - **CET in CI varies with the runner.** In the 34 full-lane Build runs among the last 100 (2026-12-02 to
+    12-09), `linux-shadow-stack`'s probe said "enforceable" on 14 of 30 ubuntu-24.04 runners, and "the processor
+    implements no shadow stack" on the other 16, where the job skips visibly. `windows-cfg-cet` was enforceable
+    on 29 of 31. `linux-arm64-clang` reported no GCS on all 28 runs that reached its probe. A CET test of Tasks 6
+    and 14 is therefore *required* only where the probe says enforceable, and gives a visible skip elsewhere, as
+    P7's probe-then-require rule already arranges.
+  - **qemu `-cpu max` provides GCS and BTI.** With qemu 10.2.2, the guest's `AT_HWCAP` is 0x1effffffb, so
+    `HWCAP_GCS` (bit 32) and PACA are set, and its `AT_HWCAP2` is 0xbff47fc77fff, so `HWCAP2_BTI` (bit 17) is
+    set. `cortex-a53` gives 0x8fb and 0, neither.
+    - The Isoline binaries below are the P5b branch's cross tree at e5f0e6d59 (`clang-aarch64-cross-release`,
+      trixie sysroot), whose platform code is master's.
+    - Under `glibc.cpu.aarch64_gcs=3`, `isoline_shadow_stack_enforcement` answers `enforced` and
+      `isoline_test "[gcs]"` passes. A standalone probe confirms the enforcement: its forged return faults
+      `SEGV_CPERR`.
+    - Under `=1`, glibc refuses the probe ("not GCS compatible"), because the toolchain's crt objects are not
+      GCS-marked.
+    - `isoline_branch_target_probe` gives `padless` SIGILL and `padded` lands, and `Arm64Hardening*` passes with
+      `ISOLINE_EXPECT_ARM64_HARDENING=pac-bti`.
+  - **Remaining.** GCS and BTI on real hardware are not executed anywhere today. Both need an arm64 runner with
+    FEAT_GCS and FEAT_BTI, and for GCS also glibc ≥ 2.41 and a GCS-aware `libgcc_s` (GCC 15+). Until then the
+    `[gcs]` cases and the BTI pads are proved by qemu emulation only, and `linux-arm64-clang` keeps its visible
+    skip.
