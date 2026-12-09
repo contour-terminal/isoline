@@ -181,14 +181,15 @@ TEST_CASE("Function.operationTableIsComplete")
                     CHECK(fields[index + 1] == ImmediateField::ArgumentCount);
                 }
 
-    // One row per scalar numeric WebAssembly instruction the compiler compiles, named as the text format
+    // One row per scalar numeric WebAssembly instruction the compiler compiles (staged ones included: wide
+    // arithmetic compiles on both targets before its row is offered), named as the text format
     // names it, with the instruction's operand and result types; the trapping ones, and only they, MayTrap.
     auto numeric = std::size_t { 0 };
     for (auto const& info: isoline::binary::OpcodeTable)
     {
         using isoline::binary::OpcodeSignature;
         if (info.signature == OpcodeSignature::Special || info.signature == OpcodeSignature::None
-            || !isoline::compiler::compiledFeatures().includes(info.required))
+            || !isoline::compiler::moduleFeatures().includes(info.required))
             continue;
         INFO(info.text);
         ++numeric;
