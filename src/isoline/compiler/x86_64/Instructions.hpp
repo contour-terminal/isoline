@@ -134,7 +134,8 @@ inline constexpr auto MachineOpcodeCount = MnemonicCount + PseudoCount;
     return static_cast<Pseudo>(opcode - MnemonicCount);
 }
 
-/// The most operands an encoding row's machine instruction has: three explicit, two implicit.
+/// The most operands an encoding row's machine instruction has: four explicit (a VEX blend's), or three
+/// explicit and two implicit (div's).
 inline constexpr auto MaximumMnemonicOperands = std::size_t { 5 };
 
 /// An encoding row's operand constraints, by machine operand position.
@@ -150,28 +151,35 @@ struct MnemonicConstraints
     return kind == OperandKind::Vector ? machine::RegisterClass::Float : machine::RegisterClass::General;
 }
 
+/// What a memory slot of @p kind allows: any memory operand, or one proven 16-byte aligned (M128A).
+[[nodiscard]] constexpr machine::AllowsMemory allowedMemoryOf(OperandKind kind) noexcept
+{
+    return kind == OperandKind::Memory128Aligned ? machine::AllowsMemory::Aligned16
+                                                 : machine::AllowsMemory::Yes;
+}
+
 /// The constraints of @p row's machine instruction: each explicit register its role and class, a memory
-/// operand a memory-capable Use, an immediate, condition or label a row that is not read; then each implicit
-/// register but the stack pointer, fixed to it.
+/// operand a memory-capable Use (one proven aligned where the slot is M128A), an immediate, condition or
+/// label a row that is not read; then each implicit register but the stack pointer, fixed to it.
 [[nodiscard]] constexpr MnemonicConstraints constraintsOf(EncodingRow const& row) noexcept
 {
     auto constraints = MnemonicConstraints {};
     for (auto const& slot: row.slots)
     {
-        if (slot.placement == Placement::Implicit && slot.fixed == Gpr::Rsp)
+        if (slot.placement == Placement::Implicit && slot.fixed == physical(Gpr::Rsp))
             continue;
         auto& constraint = constraints.rows[constraints.count++];
         if (slot.placement == Placement::Implicit)
             constraint = machine::OperandConstraint { .role = slot.role,
-                                                      .registerClass = machine::RegisterClass::General,
-                                                      .fixed = static_cast<uint8_t>(*slot.fixed) };
+                                                      .registerClass = slot.fixed->registerClass,
+                                                      .fixed = slot.fixed->number };
         else if (isRegisterKind(slot.kind))
             constraint =
                 machine::OperandConstraint { .role = slot.role, .registerClass = registerClassOf(slot.kind) };
         else if (isMemoryKind(slot.kind))
             constraint = machine::OperandConstraint { .role = machine::OperandRole::Use,
                                                       .registerClass = machine::RegisterClass::General,
-                                                      .memory = machine::AllowsMemory::Yes };
+                                                      .memory = allowedMemoryOf(slot.kind) };
     }
     return constraints;
 }

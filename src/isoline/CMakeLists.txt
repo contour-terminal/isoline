@@ -1052,6 +1052,7 @@ if(ISOLINE_TESTING)
         "WaiterTable"
         "WindowsUnwind"
         "X86Atomics"
+        "X86_64Encoder|300"
         "X86_64Selector")
     # The cases of an area that run an entry each, side by side, as the compiler's hostile cases do: a row is
     # the area, the case's name past the area's dot, the entry's TIMEOUT in seconds, and, for a case that

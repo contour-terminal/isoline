@@ -113,6 +113,11 @@ ARM64_NORMALIZATION = [
 # The arm64 extensions llvm-mc reads the samples with.
 ARM64_EXTENSIONS = "-mattr=+v8.5a,+pauth,+bti,+cssc,+gcs"
 
+# The x86-64 extensions llvm-mc reads the samples with: P5b D10's set, which Task 0a pinned (the design's
+# Rulings log, 2026-12-09). llvm-mc 22 decodes every row without them; they keep the oracle's reading
+# independent of what its disassembler happens to accept unasked.
+X86_64_EXTENSIONS = "-mattr=+ssse3,+sse4.2,+avx2,+fma"
+
 
 @dataclasses.dataclass(frozen=True)
 class Architecture:
@@ -131,7 +136,8 @@ class Architecture:
 
 # The architectures, by --architecture.
 ARCHITECTURES = {
-    "x86_64": Architecture(disassemble=["-triple=x86_64", "--output-asm-variant=1"], assemble=["-triple=x86_64"],
+    "x86_64": Architecture(disassemble=["-triple=x86_64", X86_64_EXTENSIONS, "--output-asm-variant=1"],
+                           assemble=["-triple=x86_64", X86_64_EXTENSIONS],
                            assemblyPrefix=".intel_syntax noprefix\n", fenceBytes="0xcc", fenceText="int3",
                            normalization=NORMALIZATION, unprinted=UNPRINTED_PREFIXES, prefixLines=PREFIX_LINES),
     # The encoding table, read without aliases. The extensions are the rows' (PAC, BTI, CSSC's abs and cnt), and

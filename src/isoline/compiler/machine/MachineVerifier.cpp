@@ -34,6 +34,19 @@ namespace
                                                 .pass = "machine-verifier" } };
     }
 
+    /// The alignment in bytes a memory operand must be proven to have where @p memory stands.
+    [[nodiscard]] constexpr uint32_t alignmentAskedBy(AllowsMemory memory) noexcept
+    {
+        return memory == AllowsMemory::Aligned16 ? 16 : 1;
+    }
+
+    /// The alignment in bytes @p operand is proven to have: a constant-pool slot's for a constant; none for a
+    /// memory operand, whose address is computed at run time and carries no proof of one.
+    [[nodiscard]] constexpr uint32_t provenAlignmentOf(MachineOperand const& operand) noexcept
+    {
+        return std::holds_alternative<ConstantOperand>(operand) ? ConstantSlotBytes : 1;
+    }
+
     /// Whether @p operand keeps @p row.
     [[nodiscard]] bool keeps(MachineOperand const& operand, OperandConstraint const& row) noexcept
     {
@@ -46,9 +59,14 @@ namespace
                 return false;
             return !row.fixed || reg->name.kind != RegisterKind::Physical || reg->name.number == *row.fixed;
         }
+        // A memory operand, or a constant's rip-relative one, where the row allows memory at an alignment
+        // the operand is proven to have.
         if (std::holds_alternative<MemoryOperand>(operand))
-            return row.memory == AllowsMemory::Yes;
-        return true; // immediates, labels, stubs and constants: the row at their position is not read
+            return row.memory != AllowsMemory::No
+                   && provenAlignmentOf(operand) >= alignmentAskedBy(row.memory);
+        if (std::holds_alternative<ConstantOperand>(operand))
+            return provenAlignmentOf(operand) >= alignmentAskedBy(row.memory);
+        return true; // immediates, labels and stubs: the row at their position is not read
     }
 
     /// What a check of the verifier comes to: kept, broken, or stopped by the poll.

@@ -80,6 +80,15 @@ namespace
         { "o", "no", "b", "ae", "e", "ne", "be", "a", "s", "ns", "p", "np", "l", "ge", "le", "g" });
     static_assert(ConditionSuffixes.size() == ConditionCodeCount);
 
+    /// The comparison predicates llvm-mc spells inside cmpps's and vcmpps's mnemonic, by value: cmpps takes
+    /// the first PredicateCount, vcmpps all of them.
+    constexpr auto PredicateNames = std::to_array<std::string_view>(
+        { "eq",    "lt",     "le",     "unord",    "neq",    "nlt",    "nle",    "ord",
+          "eq_uq", "nge",    "ngt",    "false",    "neq_oq", "ge",     "gt",     "true",
+          "eq_os", "lt_oq",  "le_oq",  "unord_s",  "neq_us", "nlt_uq", "nle_uq", "ord_s",
+          "eq_us", "nge_uq", "ngt_uq", "false_os", "neq_os", "ge_oq",  "gt_oq",  "true_us" });
+    static_assert(PredicateNames.size() == VexPredicateCount && PredicateCount <= VexPredicateCount);
+
     std::string_view registerNameOf(OperandKind kind, RegisterName const& name)
     {
         auto const number = static_cast<std::size_t>(name.number) % RegistersPerFile;
@@ -100,7 +109,8 @@ namespace
             case OperandKind::Memory16: return "word ptr ";
             case OperandKind::Memory32: return "dword ptr ";
             case OperandKind::Memory64: return "qword ptr ";
-            case OperandKind::Memory128: return "xmmword ptr ";
+            case OperandKind::Memory128:
+            case OperandKind::Memory128Aligned: return "xmmword ptr ";
             default: return "";
         }
     }
@@ -157,6 +167,9 @@ namespace
         {
             case OperandKind::Condition:
                 return std::string { ConditionSuffixes[static_cast<std::size_t>(value)] };
+            case OperandKind::Predicate:
+            case OperandKind::VexPredicate:
+                return std::string { PredicateNames[static_cast<std::size_t>(value)] };
             case OperandKind::Unsigned8:
             case OperandKind::Rounding: return std::format("{}", static_cast<uint64_t>(value) & 0xffU);
             case OperandKind::Unsigned32:

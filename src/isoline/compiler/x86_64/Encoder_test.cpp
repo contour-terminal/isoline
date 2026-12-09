@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -9,6 +10,7 @@
 #include <initializer_list>
 #include <limits>
 #include <memory_resource>
+#include <optional>
 #include <ranges>
 #include <set>
 #include <string>
@@ -50,6 +52,8 @@ using isoline::compiler::x86_64::Mnemonic;
 using isoline::compiler::x86_64::MnemonicCount;
 using isoline::compiler::x86_64::physical;
 using isoline::compiler::x86_64::RegistersPerFile;
+using isoline::compiler::x86_64::SampleBreadth;
+using isoline::compiler::x86_64::sampleBreadthOf;
 using isoline::compiler::x86_64::sampleLine;
 using isoline::compiler::x86_64::samplesFor;
 using isoline::compiler::x86_64::Xmm;
@@ -150,16 +154,100 @@ EncodingSample sampleOf(Mnemonic mnemonic, uint32_t distance, Operands... operan
     return sample;
 }
 
-/// The lines of the cached agreement, tests/encoding/x86_64.golden.
-std::vector<std::string> goldenLines()
+/// The row named @p name; none where the table has no such row.
+std::optional<Mnemonic> mnemonicNamed(std::string_view name)
 {
-    auto stream = std::ifstream { ISOLINE_SOURCE_DIR "/tests/encoding/x86_64.golden" };
-    REQUIRE(stream.good());
-    auto lines = std::vector<std::string> {};
-    auto line = std::string {};
-    while (std::getline(stream, line))
-        lines.push_back(line);
+    auto const found = std::ranges::find(EncodingTable, name, &isoline::compiler::x86_64::EncodingRow::name);
+    if (found == EncodingTable.end())
+        return std::nullopt;
+    return found->mnemonic;
+}
+
+/// The XMM registers every vector role of a row is sampled with: both ends of each half of the file, so that
+/// a dropped or uninverted REX.R, X or B, or VEX.R, X, B or vvvv bit, names another register (D24's 128-bit
+/// half); and xmm10, which a swap of a field's low bits (ModRM's, vvvv's, /is4's) turns into another
+/// register, as it turns none of the other four.
+constexpr auto RoleRegisters = std::to_array<uint32_t>({ 0, 7, 8, 10, 15 });
+
+/// Whether @p row has an XMM register among its explicit operands.
+bool isVectorRow(isoline::compiler::x86_64::EncodingRow const& row)
+{
+    return std::ranges::any_of(explicitSlots(row), [](isoline::compiler::x86_64::OperandSlot const& slot) {
+        return slot.kind == isoline::compiler::x86_64::OperandKind::Vector;
+    });
+}
+
+/// Whether @p row is encoded with a VEX prefix.
+bool isVexRow(isoline::compiler::x86_64::EncodingRow const& row)
+{
+    return isoline::compiler::x86_64::prefixRow(row.prefix).kind
+           == isoline::compiler::x86_64::PrefixKind::Vex;
+}
+
+/// The lines of the cached agreement, tests/encoding/x86_64.golden, read once for every case that checks
+/// against it.
+std::vector<std::string> const& goldenLines()
+{
+    static auto const lines = [] {
+        auto stream = std::ifstream { ISOLINE_SOURCE_DIR "/tests/encoding/x86_64.golden" };
+        REQUIRE(stream.good());
+        auto read = std::vector<std::string> {};
+        auto line = std::string {};
+        while (std::getline(stream, line))
+            read.push_back(line);
+        return read;
+    }();
     return lines;
+}
+
+/// goldenLines() as a set, built once: what a case looks a sample's line up in.
+std::set<std::string> const& goldenSet()
+{
+    static auto const lines = std::set<std::string> { goldenLines().begin(), goldenLines().end() };
+    return lines;
+}
+
+/// The instruction @p intelTemplate names: its first word, without a predicate spelled in it (cmp{2}ps is
+/// cmpps).
+std::string instructionWordOf(std::string_view intelTemplate)
+{
+    auto word = std::string { intelTemplate.substr(0, intelTemplate.find(' ')) };
+    if (auto const open = word.find('{'); open != std::string::npos)
+        word.erase(open, word.find('}', open) - open + 1);
+    return word;
+}
+
+/// Whether @p row's samples put each of RoleRegisters in each of its vector roles, and llvm-mc agreed with
+/// every sample: its line is in @p golden, the cached agreement (scripts/check-encodings.py writes it only
+/// then).
+void checkSampledAndAgreed(isoline::compiler::x86_64::EncodingRow const& row,
+                           std::set<std::string> const& golden)
+{
+    INFO(row.name);
+    auto const slots = explicitSlots(row);
+    auto const samples = samplesFor(row.mnemonic);
+    REQUIRE_FALSE(samples.empty());
+    for (auto const slot: std::views::iota(std::size_t { 0 }, slots.size()))
+    {
+        if (slots[slot].kind != isoline::compiler::x86_64::OperandKind::Vector)
+            continue;
+        INFO("slot " << slot);
+        auto seen = std::set<uint32_t> {};
+        for (auto const& sample: samples)
+            seen.insert(std::get<RegisterOperand>(sample.operands[slot]).name.number);
+        for (auto const reg: RoleRegisters)
+            CHECK(seen.contains(reg));
+    }
+    for (auto const& sample: samples)
+    {
+        auto const line = sampleLine(sample);
+        REQUIRE(line.has_value());
+        if (!golden.contains(*line))
+        {
+            INFO(*line);
+            CHECK(golden.contains(*line));
+        }
+    }
 }
 
 } // namespace
@@ -250,6 +338,20 @@ TEST_CASE("EncodingSamples.intendedTextNamesEveryOperand")
 
 TEST_CASE("EncodingSamples.coverEverySlotValue")
 {
+    // The XMM rows P5's generated code selects, sampled at full breadth, are legacy SSE rows, and they are
+    // the only rows of the XMM file sampled so.
+    for (auto const& row: EncodingTable)
+    {
+        auto const selected = row.mnemonic >= isoline::compiler::x86_64::SelectedVectorRowsFrom
+                              && row.mnemonic <= isoline::compiler::x86_64::SelectedVectorRowsThrough;
+        INFO(row.name);
+        if (selected)
+        {
+            CHECK(isVectorRow(row));
+            CHECK_FALSE(isVexRow(row));
+        }
+        CHECK((sampleBreadthOf(row.mnemonic) == SampleBreadth::Every) == (selected || !isVectorRow(row)));
+    }
     // Each register in each register slot, and every base, index, scale and rip in each memory slot.
     for (auto const& row: EncodingTable)
     {
@@ -262,10 +364,16 @@ TEST_CASE("EncodingSamples.coverEverySlotValue")
             INFO("slot " << slot);
             if (isRegisterKind(kind))
             {
+                // A narrowly sampled vector slot takes SampleVectorRegisters (vexRowsMatchLlvmMc and
+                // everyVectorRowExercised check which), any other every register.
                 auto seen = std::set<uint32_t> {};
                 for (auto const& sample: samples)
                     seen.insert(std::get<RegisterOperand>(sample.operands[slot]).name.number);
-                CHECK(seen.size() == RegistersPerFile);
+                CHECK(seen.size()
+                      == (kind == isoline::compiler::x86_64::OperandKind::Vector
+                                  && sampleBreadthOf(row.mnemonic) == SampleBreadth::Vector
+                              ? isoline::compiler::x86_64::SampleVectorRegisters.size()
+                              : RegistersPerFile));
             }
             if (isMemoryKind(kind))
             {
@@ -316,7 +424,7 @@ TEST_CASE("Encoder.matchesTheCachedAgreement")
     // Every sample's hex, intended text and row equal tests/encoding/x86_64.golden, line by line: the cached
     // agreement of llvm-mc (scripts/check-encodings.py) with the intended text, which an offline run cannot
     // ask llvm-mc for.
-    auto const golden = goldenLines();
+    auto const& golden = goldenLines();
     auto rows = std::set<std::string> {};
     auto line = std::size_t { 0 };
     for (auto const& row: EncodingTable)
@@ -377,6 +485,14 @@ TEST_CASE("Encoder.refusesUnencodable")
           == EncodeError::ImmediateOutOfRange);
     CHECK(refusalOf(Mnemonic::Jcc, int64_t { 16 }, MachineOperand { LabelOperand {} })
           == EncodeError::ImmediateOutOfRange);
+    // A comparison predicate past cmpps's eight, or past vcmpps's 32; a blend's fourth register no XMM one.
+    CHECK(refusalOf(Mnemonic::CmppsRRI, Xmm::Xmm0, Xmm::Xmm1, int64_t { 8 })
+          == EncodeError::ImmediateOutOfRange);
+    CHECK(bytesOf(Mnemonic::VcmppsRRRI, Xmm::Xmm0, Xmm::Xmm1, Xmm::Xmm2, int64_t { 31 }) == "c5 f0 c2 c2 1f");
+    CHECK(refusalOf(Mnemonic::VcmppsRRRI, Xmm::Xmm0, Xmm::Xmm1, Xmm::Xmm2, int64_t { 32 })
+          == EncodeError::ImmediateOutOfRange);
+    CHECK(refusalOf(Mnemonic::VpblendvbRRRR, Xmm::Xmm0, Xmm::Xmm1, Xmm::Xmm2, Gpr::Rax)
+          == EncodeError::OperandMismatch);
 
     // Operands of the wrong count, kind or class; a virtual register; a label no label stands for.
     CHECK(refusalOf(Mnemonic::Add64RR, Gpr::Rax) == EncodeError::OperandMismatch);
@@ -477,15 +593,32 @@ TEST_CASE("Encoder.wellFormedRefusesBrokenRows")
     broken = encodingRow(Mnemonic::Neg64R);
     broken.modRm = ModRm::Register;
     CHECK_FALSE(isWellFormed(broken));
-    // A VEX.vvvv operand under a prefix that is no VEX, and one that is no general register.
+    // A VEX.vvvv operand under a prefix that is no VEX, and one that is no register.
     auto const& andn = encodingRow(Mnemonic::Andn64RRR);
     broken = andn;
     broken.prefix = isoline::compiler::x86_64::Prefix::None;
     CHECK_FALSE(isWellFormed(broken));
-    auto vectorVex = std::to_array({ andn.slots[0], andn.slots[1], andn.slots[2] });
-    vectorVex[1].kind = isoline::compiler::x86_64::OperandKind::Vector;
+    auto memoryVex = std::to_array({ andn.slots[0], andn.slots[1], andn.slots[2] });
+    memoryVex[1].kind = isoline::compiler::x86_64::OperandKind::Memory32;
     broken = andn;
-    broken.slots = vectorVex;
+    broken.slots = memoryVex;
+    CHECK_FALSE(isWellFormed(broken));
+    // A register in the immediate under a prefix that is no VEX, and one that is no XMM register; an implicit
+    // xmm0 whose kind is a general register's.
+    auto const& blend = encodingRow(Mnemonic::VpblendvbRRRR);
+    broken = blend;
+    broken.prefix = isoline::compiler::x86_64::Prefix::Hex66;
+    CHECK_FALSE(isWellFormed(broken));
+    auto generalIs4 = std::to_array({ blend.slots[0], blend.slots[1], blend.slots[2], blend.slots[3] });
+    generalIs4[3].kind = isoline::compiler::x86_64::OperandKind::General64;
+    broken = blend;
+    broken.slots = generalIs4;
+    CHECK_FALSE(isWellFormed(broken));
+    auto const& legacyBlend = encodingRow(Mnemonic::PblendvbRR);
+    auto generalXmm0 = std::to_array({ legacyBlend.slots[0], legacyBlend.slots[1], legacyBlend.slots[2] });
+    generalXmm0[2].kind = isoline::compiler::x86_64::OperandKind::General64;
+    broken = legacyBlend;
+    broken.slots = generalXmm0;
     CHECK_FALSE(isWellFormed(broken));
 }
 
@@ -503,7 +636,9 @@ TEST_CASE("Encoder.rolesSpellTheirSlots")
         { roles::implicitUse(Gpr::Rcx), roles::implicitDef(Gpr::Rdx), roles::implicitUseDef(Gpr::Rax) });
     for (auto const& slot: implicit)
         CHECK(slot.placement == Placement::Implicit);
-    CHECK(implicit[1].fixed == Gpr::Rdx);
+    CHECK(implicit[1].fixed == physical(Gpr::Rdx));
+    CHECK(roles::implicitUse(Xmm::Xmm0).fixed == physical(Xmm::Xmm0));
+    CHECK(roles::implicitUse(Xmm::Xmm0).kind == OperandKind::Vector);
     CHECK(roles::slots(roles::use(roles::G8), roles::use(roles::S8)).size() == 2);
     CHECK(isoline::compiler::x86_64::opcodeBytes(0x0f, 0x3a, 0x0a).count == 3);
     CHECK(isoline::compiler::x86_64::formRow(isoline::compiler::x86_64::Form::ConditionModRm).count == 2);
@@ -562,4 +697,113 @@ TEST_CASE("Encoder.refusesOperandsOfAnotherKind")
     CHECK(refusalOf(Mnemonic::Setcc8R, Gpr::Rax, Gpr::Rax) == EncodeError::OperandMismatch); // a condition
     CHECK(isoline::compiler::x86_64::immediateWidthOf(isoline::compiler::x86_64::OperandKind::General64)
           == isoline::compiler::x86_64::Immediate::None);
+}
+
+TEST_CASE("X86_64Encoder.vexRowsMatchLlvmMc")
+{
+    // Hand-checked anchors (llvm-mc 22.1.8 --show-encoding): xmm8 and above in ModRM.reg (VEX.R, inverted),
+    // in vvvv (inverted) and in ModRM.rm (VEX.B); the two-byte C5 form wherever map 0F, W0 and no X or B
+    // allow it, the three-byte C4 form otherwise; W1; an index and a base above r7 (VEX.X, VEX.B); and the
+    // fourth register of a blend in the immediate's high nibble.
+    auto const anchored = [](std::string_view name, auto... operands) {
+        auto const mnemonic = mnemonicNamed(name);
+        INFO(name);
+        REQUIRE(mnemonic.has_value());
+        return bytesOf(*mnemonic, operands...);
+    };
+    CHECK(anchored("VaddpsRRR", Xmm::Xmm9, Xmm::Xmm2, Xmm::Xmm3) == "c5 68 58 cb");
+    CHECK(anchored("VaddpsRRR", Xmm::Xmm1, Xmm::Xmm10, Xmm::Xmm3) == "c5 a8 58 cb");
+    CHECK(anchored("VaddpsRRR", Xmm::Xmm1, Xmm::Xmm2, Xmm::Xmm11) == "c4 c1 68 58 cb");
+    CHECK(anchored("VaddpsRRR", Xmm::Xmm15, Xmm::Xmm15, Xmm::Xmm15) == "c4 41 00 58 ff");
+    CHECK(anchored("VpadddRRM", Xmm::Xmm1, Xmm::Xmm2, mem(Gpr::R9, Gpr::R10, 8, 8))
+          == "c4 81 69 fe 4c d1 08");
+    CHECK(anchored("VpinsrqRRRI", Xmm::Xmm1, Xmm::Xmm2, Gpr::Rax, int64_t { 1 }) == "c4 e3 e9 22 c8 01");
+    CHECK(anchored("VpblendvbRRRR", Xmm::Xmm1, Xmm::Xmm2, Xmm::Xmm3, Xmm::Xmm12) == "c4 e3 69 4c cb c0");
+    CHECK(anchored("Vfmadd231pdRRR", Xmm::Xmm8, Xmm::Xmm15, Xmm::Xmm7) == "c4 62 81 b8 c7");
+    CHECK(anchored("VpsrldRRI", Xmm::Xmm15, Xmm::Xmm8, int64_t { 7 }) == "c4 c1 01 72 d0 07");
+    CHECK(anchored("VmovdXR", Xmm::Xmm8, Gpr::R9) == "c4 41 79 6e c1");
+
+    // Every VEX row of the XMM file: xmm0, 7, 8, 10 and 15 in every vector role, and llvm-mc's agreement
+    // with every sample. The agreement is the cached one here; `ctest -L oracle` (encoding-oracle.x86_64)
+    // asks llvm-mc itself, under the -mattr set Task 0a pinned. everyVectorRowExercised checks the legacy
+    // rows.
+    auto vexRows = std::size_t { 0 };
+    for (auto const& row: EncodingTable)
+        if (isVexRow(row) && isVectorRow(row))
+        {
+            ++vexRows;
+            checkSampledAndAgreed(row, goldenSet());
+        }
+    CHECK(vexRows > 0);
+}
+
+TEST_CASE("X86_64Encoder.everyVectorRowExercised")
+{
+    // Every legacy SSE row of the XMM file is exercised by the oracle: sampled with xmm0, 7, 8, 10 and 15 in
+    // each vector role, every sample in llvm-mc's agreement (vexRowsMatchLlvmMc checks the VEX rows).
+    using isoline::compiler::x86_64::OperandKind;
+    // ModRM.rm's kind, a 16-byte memory operand's whatever its alignment: a legacy row's VEX form takes the
+    // same operand, at any address but for the aligned moves (alignedMemoryIsTheSdmsRule).
+    auto const rmKindOf = [](isoline::compiler::x86_64::EncodingRow const& row) {
+        auto const& form = isoline::compiler::x86_64::formRow(row.form);
+        for (auto const index: std::views::iota(std::size_t { 0 }, std::size_t { form.count }))
+            if (form.fields[index] == isoline::compiler::x86_64::Field::ModRmRm)
+                return std::optional { row.slots[index].kind == OperandKind::Memory128Aligned
+                                           ? OperandKind::Memory128
+                                           : row.slots[index].kind };
+        return std::optional<OperandKind> {};
+    };
+    auto legacyRows = std::size_t { 0 };
+    for (auto const& row: EncodingTable)
+    {
+        if (!isVectorRow(row) || isVexRow(row))
+            continue;
+        ++legacyRows;
+        checkSampledAndAgreed(row, goldenSet());
+        // D10: under AVX every XMM row selects its VEX form, so every legacy row has one: the same
+        // instruction with a `v` before its mnemonic, taking ModRM.rm of the same kind.
+        auto const word = "v" + instructionWordOf(row.intelTemplate);
+        auto const twin =
+            std::ranges::find_if(EncodingTable, [&](isoline::compiler::x86_64::EncodingRow const& vex) {
+                return isVexRow(vex) && instructionWordOf(vex.intelTemplate) == word
+                       && rmKindOf(vex) == rmKindOf(row);
+            });
+        INFO(row.name << " has no VEX form " << word);
+        CHECK(twin != EncodingTable.end());
+    }
+    CHECK(legacyRows > 0);
+}
+
+TEST_CASE("X86_64Encoder.alignedMemoryIsTheSdmsRule")
+{
+    // Intel SDM vol. 1, 14.9: a legacy SSE instruction's 16-byte memory operand must be 16-byte aligned, or
+    // the instruction raises #GP, but for the instructions that take any address; a VEX one's may lie
+    // anywhere, but for the explicitly aligned moves. Each such row's operand is M128A where it must be
+    // aligned and M128 where it need not be, which the machine verifier reads. The SDM's two lists are
+    // spelled here, by instruction, rather than read from the table, so that a row of the wrong kind fails.
+    using isoline::compiler::x86_64::OperandKind;
+    constexpr auto UnalignedLegacy = std::to_array<std::string_view>(
+        { "movups", "movupd", "movdqu", "lddqu", "pcmpestri", "pcmpestrm", "pcmpistri", "pcmpistrm" });
+    constexpr auto AlignedVex = std::to_array<std::string_view>(
+        { "vmovaps", "vmovapd", "vmovdqa", "vmovntps", "vmovntpd", "vmovntdq", "vmovntdqa" });
+    auto aligned = std::size_t { 0 };
+    auto unalignedLegacy = std::size_t { 0 };
+    for (auto const& row: EncodingTable)
+    {
+        auto const wide = std::ranges::find_if(explicitSlots(row), [](auto const& slot) {
+            return slot.kind == OperandKind::Memory128 || slot.kind == OperandKind::Memory128Aligned;
+        });
+        if (wide == explicitSlots(row).end())
+            continue;
+        auto const word = instructionWordOf(row.intelTemplate);
+        auto const mustAlign = isVexRow(row) ? std::ranges::contains(AlignedVex, word)
+                                             : !std::ranges::contains(UnalignedLegacy, word);
+        INFO(row.name);
+        CHECK((wide->kind == OperandKind::Memory128Aligned) == mustAlign);
+        aligned += mustAlign ? 1 : 0;
+        unalignedLegacy += !isVexRow(row) && !mustAlign ? 1 : 0;
+    }
+    // movaps, movdqa and the packed rows, legacy and VEX's aligned moves; movups and movdqu, both ways.
+    CHECK(aligned == 122);
+    CHECK(unalignedLegacy == 4);
 }

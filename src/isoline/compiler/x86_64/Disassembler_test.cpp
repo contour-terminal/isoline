@@ -162,6 +162,16 @@ TEST_CASE("Disassembler.refusesWhatTheTableDoesNotHold")
     CHECK(decoded("c4 e3 fb f0 c0 00") == "rorx rax, rax, 0");
     CHECK(decoded("c4 e3 f3 f0 c0 00") == std::unexpected { DecodeFailure::NoRow }); // rorx reads no vvvv
     CHECK(decoded("c4 e2 fb f0 c0 00") == std::unexpected { DecodeFailure::NoRow }); // VEX map 0F 38: no row
+    // VEX's two-byte form, and its three-byte one of the same instruction; L = 1 (256 bits) is no row's.
+    CHECK(decoded("c5 68 58 cb") == "vaddps xmm9, xmm2, xmm3");
+    CHECK(decoded("c4 c1 68 58 cb") == "vaddps xmm1, xmm2, xmm11");
+    CHECK(decoded("c5") == std::unexpected { DecodeFailure::Truncated });
+    CHECK(decoded("c5 ec 58 cb") == std::unexpected { DecodeFailure::NoRow });
+    // A predicate past cmpps's eight, and a blend's register nibble with its low bits set: no encoder's.
+    CHECK(decoded("0f c2 c1 07") == "cmpordps xmm0, xmm1");
+    CHECK(decoded("0f c2 c1 08") == std::unexpected { DecodeFailure::UnencodableOperand });
+    CHECK(decoded("c4 e3 69 4c cb c0") == "vpblendvb xmm1, xmm2, xmm3, xmm12");
+    CHECK(decoded("c4 e3 69 4c cb c1") == std::unexpected { DecodeFailure::UnencodableOperand });
     CHECK(decoded("48 8b 04 25 00 00 00 00")
           == std::unexpected { DecodeFailure::UnencodableOperand }); // absolute
 }

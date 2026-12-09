@@ -124,8 +124,10 @@ enum class OperandRole : uint8_t
 /// Whether an operand position may take a memory operand (a spill slot) in place of a register.
 enum class AllowsMemory : uint8_t
 {
-    No,  ///< It must be a register.
-    Yes, ///< A register or a memory operand.
+    No,        ///< It must be a register.
+    Yes,       ///< A register or a memory operand.
+    Aligned16, ///< A register or a memory operand proven 16-byte aligned: x86-64's legacy SSE packed operand
+               ///< and VEX's aligned moves, which raise #GP at any other address (Intel SDM vol. 1, 14.9).
 };
 
 /// What an instruction asks of one operand: its role, its register class, a fixed register if the

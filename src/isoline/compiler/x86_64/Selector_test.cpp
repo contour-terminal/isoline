@@ -1489,6 +1489,64 @@ TEST_CASE("X86_64Selector.requiresIsASubsetTest")
     }
 }
 
+TEST_CASE("X86_64Selector.anAlignedSlotTakesOnlyAProvenAlignment")
+{
+    // A legacy SSE packed operand (M128A) raises #GP at an address not 16-byte aligned, so the machine
+    // verifier takes there only a memory operand whose alignment is proven: not a computed address, and not a
+    // constant-pool slot while slots are 8-byte aligned (ConstantSlotBytes; Task 21 aligns V128's to 16). The
+    // same operand stands in the unaligned move's M128 slot, and in the VEX form's.
+    using isoline::compiler::machine::ConstantOperand;
+    using isoline::compiler::machine::MachineFunction;
+    using isoline::compiler::machine::MachineOperand;
+    using isoline::compiler::machine::MemoryOperand;
+    using isoline::compiler::machine::RegisterClass;
+    using isoline::compiler::machine::RegisterOperand;
+    auto const target = isoline::compiler::x86_64::X64Target::create(
+        isoline::compiler::x86_64::testing::descriptionOf(SelectionOptions { .features = AllFeatures }));
+    REQUIRE(target.has_value());
+    /// The memory operand a case puts in the row's memory slot.
+    enum class Address : uint8_t
+    {
+        Computed, ///< A base register's address.
+        Constant, ///< A constant-pool slot's.
+    };
+    // Whether the verifier takes @p mnemonic's row with each register operand a fresh register of its class
+    // and role, and an @p address in its memory slot.
+    auto const verifies = [&](Mnemonic mnemonic, Address address) {
+        auto arena = std::pmr::monotonic_buffer_resource {};
+        auto function = MachineFunction { arena };
+        auto const entry = function.createBlock(isoline::compiler::machine::Hotness::Normal);
+        auto const memory =
+            address == Address::Constant
+                ? MachineOperand { ConstantOperand { .slot = 0 } }
+                : MachineOperand { MemoryOperand {
+                      .base = function.name(function.createVirtualRegister(RegisterClass::General)) } };
+        auto operands = std::vector<MachineOperand> {};
+        for (auto const& constraint: isoline::compiler::x86_64::constraintsOf(mnemonic))
+            if (constraint.memory == isoline::compiler::machine::AllowsMemory::No)
+                operands.emplace_back(RegisterOperand {
+                    .name = function.name(function.createVirtualRegister(constraint.registerClass)),
+                    .role = constraint.role });
+            else
+                operands.push_back(memory);
+        std::ignore = function.append(entry, isoline::compiler::x86_64::opcodeOf(mnemonic), operands);
+        return isoline::compiler::machine::verifyMachineFunction(function, *target).has_value();
+    };
+    for (auto const address: { Address::Computed, Address::Constant })
+    {
+        INFO("address " << (address == Address::Computed ? "computed" : "constant"));
+        CHECK_FALSE(verifies(Mnemonic::MovapsRM, address));
+        CHECK_FALSE(verifies(Mnemonic::MovapsMR, address));
+        CHECK_FALSE(verifies(Mnemonic::AndpsRM, address));
+        CHECK_FALSE(verifies(Mnemonic::PadddRM, address));
+        CHECK_FALSE(verifies(Mnemonic::VmovapsRM, address));
+        CHECK(verifies(Mnemonic::MovupsRM, address));
+        CHECK(verifies(Mnemonic::MovdquMR, address));
+        CHECK(verifies(Mnemonic::VandpsRRM, address));
+        CHECK(verifies(Mnemonic::VmovupsRM, address));
+    }
+}
+
 TEST_CASE("Selector.spectreGuardFollowsConfig")
 {
     // checkMemory's cmova replaces the effective pointer (base + index + offset, a lea) by 0, after the

@@ -3,11 +3,12 @@
 
 // The machine verifier: what a selected function must be for the layers below selection to take it. Each
 // register operand has the role and class its opcode's constraint row gives, and a fixed physical register
-// where the row fixes one; a memory operand stands only where the row allows one; every edge passes one
-// argument of the right class per parameter of its target; no value is defined in two blocks; and every
-// physical register read outside the entry block follows a definition of it in its block (physical
-// registers are block-local). A failure is a compiler bug (in the selector, or a pass after it), refused as
-// InternalVerificationFailed, never run.
+// where the row fixes one; a memory operand stands only where the row allows one, and where the row asks for
+// a 16-byte-aligned one only if its alignment is proven (a constant-pool slot's, ConstantSlotBytes); every
+// edge passes one argument of the right class per parameter of its target; no value is defined in two
+// blocks; and every physical register read outside the entry block follows a definition of it in its block
+// (physical registers are block-local). A failure is a compiler bug (in the selector, or a pass after it),
+// refused as InternalVerificationFailed, never run.
 // The layout's contiguity is checked by verifyContiguousLoops(), which linearize() and computeLiveIntervals()
 // run.
 

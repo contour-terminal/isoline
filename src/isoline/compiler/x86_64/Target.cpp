@@ -246,7 +246,7 @@ namespace
                        std::span<uint64_t const> constants,
                        std::span<machine::CodeLabel const> labels)
     {
-        constexpr auto ConstantBytes = uint32_t { 8 };
+        constexpr auto ConstantBytes = machine::ConstantSlotBytes;
         if (constants.empty())
             return;
         constexpr auto Ret = uint64_t { 0xC3 };
