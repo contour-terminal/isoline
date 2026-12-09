@@ -620,3 +620,41 @@ Rulings made while executing the plan, oldest first. New rulings are appended he
     FEAT_GCS and FEAT_BTI, and for GCS also glibc ≥ 2.41 and a GCS-aware `libgcc_s` (GCC 15+). Until then the
     `[gcs]` cases and the BTI pads are proved by qemu emulation only, and `linux-arm64-clang` keeps its visible
     skip.
+
+- **2026-12-09, Task 0a: the pins hold, one is added.** Finding: wasi-sdk 34.0 (clang 23.1.0), Wasmtime 50.0.3 and
+  `llvm-mc` 22.1.8 already do everything P5b asks of them, so none is bumped. Intel SDE 10.13.1 is pinned
+  (`sde.*` in `scripts/tools.lock`). Details:
+  - wasi-sdk emits exnref (`-fwasm-exceptions -mllvm -wasm-use-legacy-eh=false`: `try_table`, `throw_ref`,
+    `catch_ref`, no legacy `try`), `return_call` (`-mtail-call`), `i64.add128`/`sub128`/`mul_wide_{s,u}`
+    (`-mwide-arithmetic`) and the relaxed SIMD instructions (`-mrelaxed-simd`). An exnref C++ program links with
+    `-lunwind` and runs under the pinned Wasmtime.
+  - Wasmtime 50.0.3 enables all six P5b features by default. They are pinned explicitly anyway
+    (`wasmtime.flags.p5b-features`), on top of the `wasmtime` row of `scripts/benchmark.py`:
+    `-W timeout=86400s -O memory-reservation=0 -O memory-guard-size=0`. That row deliberately keeps signals-based
+    traps on, because Wasmtime refuses heap Spectre masking without them. D20's
+    `-O signals-based-traps=n` is therefore not P5's row: the row in `benchmark.py` wins.
+  - D28's AVX2-tier flags are pinned in `wasmtime.flags.avx2-tier`:
+    `-C cranelift-has_avx512{f,vl,dq,bitalg,vbmi,vnni}=false -C cranelift-has_avx_vnni=false`.
+    The setting is spelled `has_avx_vnni`, and Cranelift has no `has_avx512bw`.
+    All seven are needed: `has_avx512f=false` alone still emits `vpmullq`, `vpopcntb` and `vpermi2b`. Checked by
+    disassembly on the Zen 5 reference machine: with the host defaults, Cranelift emits `vpmullq`, `vpopcntb`,
+    `vpabsq`, `vpsraq`, `vcvtudq2ps` and `vpermi2b`; with the row, it emits none of them and no `62` prefix.
+    `i32x4.relaxed_dot_i8x16_i7x16_add_s` lowers to `vpmaddubsw`+`vpmaddwd` in both cells, so D28's `vpdpbusd` was
+    not observed in 50.0.3.
+  - `llvm-mc` 22.1.8 accepts D10's and D24's `-mattr` sets without a warning. For x86-64 they change nothing:
+    every D10/D24 instruction, including xmm16–31, `{k1}{z}`, `{1to4}` and GFNI, assembles and disassembles
+    identically without them. There is one trap for Task 20/23a's intended texts: `vpdpbusd xmm, xmm, xmm` assembles
+    as EVEX even under `+avxvnni`. The VEX form must be written `{vex} vpdpbusd`, which is also how the
+    disassembler prints it. D29's GFNI rows add `+gfni` to the set, for the record.
+  - For arm64, `+neon` is the default and is appended to `check-encodings.py`'s `+v8.5a,+pauth,+bti,+cssc,+gcs`,
+    not substituted for it: `+neon` alone refuses `sdot` (FEAT_DotProd), which v8.5a includes.
+  - Intel SDE's licence allows CI download. The kit ships under the Intel Simplified Software License (February
+    2020 text in `Licenses/LICENSE.pdf`; the manual says "free of charge for any type of use"). The licence permits
+    use and unmodified redistribution, so a cached copy is allowed too. `downloadmirror.intel.com/924984/` serves
+    the asset without the download page's click-through, and its SHA-256 is the one that page lists.
+    `x86-simd-tiers-sde` therefore stays.
+  - On this AVX-512 host, `sde64 -hsw` aborts an EVEX `vpermi2b` with "Executed instruction not valid for
+    specified chip (HASWELL)" (exit 1). It runs a VEX-only sample. `sde64 -icx` runs a
+    `vpermi2b`/`vpopcntb`/`vpdpbusd` (EVEX) sample with the native result. All of this ran under SELinux enforcing
+    with `yama.ptrace_scope` 0. The CI job must check that scope on its runner, or set it, because the kit's
+    README asks for it on Ubuntu.
