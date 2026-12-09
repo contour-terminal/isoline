@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string_view>
 #include <thread>
 #include <vector>
@@ -273,6 +274,11 @@ TEST_CASE("WaiterTable.notifyRacingTimeoutWakesExactlyOnce", "[threading]")
     // So rounds begin only within a time budget, and at least MinimumRounds of them. Each thread hands a
     // round on by blocking on a gate (std::atomic::wait), never by yielding until it opens: a yielding
     // thread burns the core it shares with the thread it waits for.
+    //
+    // Which side wins leans on the host: moving the clock at once wins all but a few rounds in 100,000 on a
+    // busy host, the notifier still waking up. So every other round this thread moves the clock only once the
+    // notifier has begun its notify, which then wins most: each side wins rounds whatever the load, and the
+    // rounds go on past the budget until each has.
     static constexpr auto Rounds = 100'000;
     static constexpr auto MinimumRounds = 1'000;
     static constexpr auto Budget = std::chrono::seconds { 2 };
@@ -281,6 +287,7 @@ TEST_CASE("WaiterTable.notifyRacingTimeoutWakesExactlyOnce", "[threading]")
     auto agent = Agent { environment };
     auto started = std::atomic<int> { -1 };    // The round the waiter may begin.
     auto racing = std::atomic<int> { -1 };     // The round the notifier may race in.
+    auto notifying = std::atomic<int> { -1 };  // The round the notifier began its notify in.
     auto waited = std::atomic<int> { -1 };     // The last round the waiter finished.
     auto notified = std::atomic<int> { -1 };   // The last round the notifier finished.
     auto rounds = std::atomic<int> { Rounds }; // The rounds run: fewer once the budget is spent.
@@ -314,14 +321,19 @@ TEST_CASE("WaiterTable.notifyRacingTimeoutWakesExactlyOnce", "[threading]")
             awaitRound(racing, round);
             if (round == rounds.load(std::memory_order_acquire))
                 return;
+            openRound(notifying, round);
             counts[static_cast<std::size_t>(round)] = memory.table.notify(Address, 1);
             openRound(notified, round);
         }
     });
+    // Rounds won by each side so far: the budget ends the rounds only once each side has won one.
+    auto wokenSoFar = std::size_t { 0 };
+    auto timedOutSoFar = std::size_t { 0 };
     auto const spent = std::chrono::steady_clock::now() + Budget;
     for (auto const round: std::views::iota(0, Rounds))
     {
-        if (round >= MinimumRounds && std::chrono::steady_clock::now() > spent)
+        if (round >= MinimumRounds && std::chrono::steady_clock::now() > spent && wokenSoFar > 0
+            && timedOutSoFar > 0)
         {
             // Opens the round to both threads, which end at it.
             rounds.store(round, std::memory_order_release);
@@ -334,9 +346,15 @@ TEST_CASE("WaiterTable.notifyRacingTimeoutWakesExactlyOnce", "[threading]")
         // clock moves below.
         environment.manualWaiter().awaitParks(static_cast<uint32_t>(round) + 1);
         openRound(racing, round);
+        if (round % 2 == 1)
+            awaitRound(notifying, round);
         environment.advance(1);
         awaitRound(waited, round);
         awaitRound(notified, round);
+        // The waiter wrote the outcome before it opened `waited`, which this thread acquired.
+        auto const& outcome = outcomes[static_cast<std::size_t>(round)];
+        wokenSoFar += outcome == WaitOutcome::Woken ? 1 : 0;
+        timedOutSoFar += outcome == WaitOutcome::TimedOut ? 1 : 0;
     }
     REQUIRE(waiter.wait_for(Deadline) == std::future_status::ready);
     REQUIRE(notifier.wait_for(Deadline) == std::future_status::ready);
@@ -345,8 +363,15 @@ TEST_CASE("WaiterTable.notifyRacingTimeoutWakesExactlyOnce", "[threading]")
                || (outcomes[round] == WaitOutcome::TimedOut && counts[round] == 0);
     };
     auto const run = static_cast<std::size_t>(rounds.load(std::memory_order_acquire));
-    CAPTURE(run);
+    auto const ran = std::span { outcomes }.first(run);
+    // The race happened: over the rounds, each side won some. A case whose clock always ran first, or whose
+    // notify always did, would pass the check above without racing at all.
+    auto const woken = std::ranges::count(ran, std::optional { WaitOutcome::Woken });
+    auto const timedOut = std::ranges::count(ran, std::optional { WaitOutcome::TimedOut });
+    CAPTURE(run, woken, timedOut);
     CHECK(std::ranges::all_of(std::views::iota(std::size_t { 0 }, run), exactlyOnce));
+    CHECK(woken > 0);
+    CHECK(timedOut > 0);
     CHECK(memory.table.waiters() == 0);
 }
 
