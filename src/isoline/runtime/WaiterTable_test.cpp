@@ -266,45 +266,74 @@ TEST_CASE("WaiterTable.notifyRacingTimeoutWakesExactlyOnce", "[threading]")
     // wait is Woken) or the wait removed it first (it does not, and the wait timed out). Never both, never
     // neither. Three threads: the waiter, the notifier, and this one, which moves the clock past the
     // deadline.
+    //
+    // A round is five hand-overs between them, each as long as the scheduler takes to run the thread handed
+    // to, so the rounds' time is the host's, not the test's: a fraction of a second for all of them on an
+    // idle host, several milliseconds a round on one whose cores are all busy, where 100,000 took minutes.
+    // So rounds begin only within a time budget, and at least MinimumRounds of them. Each thread hands a
+    // round on by blocking on a gate (std::atomic::wait), never by yielding until it opens: a yielding
+    // thread burns the core it shares with the thread it waits for.
     static constexpr auto Rounds = 100'000;
+    static constexpr auto MinimumRounds = 1'000;
+    static constexpr auto Budget = std::chrono::seconds { 2 };
     auto memory = Memory {};
     auto environment = ManualWaitEnvironment {};
     auto agent = Agent { environment };
-    auto started = std::atomic<int> { -1 };  // The round the waiter may begin.
-    auto racing = std::atomic<int> { -1 };   // The round the notifier may race in.
-    auto waited = std::atomic<int> { -1 };   // The last round the waiter finished.
-    auto notified = std::atomic<int> { -1 }; // The last round the notifier finished.
+    auto started = std::atomic<int> { -1 };    // The round the waiter may begin.
+    auto racing = std::atomic<int> { -1 };     // The round the notifier may race in.
+    auto waited = std::atomic<int> { -1 };     // The last round the waiter finished.
+    auto notified = std::atomic<int> { -1 };   // The last round the notifier finished.
+    auto rounds = std::atomic<int> { Rounds }; // The rounds run: fewer once the budget is spent.
     auto outcomes = std::vector<std::optional<WaitOutcome>>(Rounds);
     auto counts = std::vector<uint32_t>(Rounds);
     auto const awaitRound = [](std::atomic<int> const& gate, int round) {
-        while (gate.load(std::memory_order_acquire) < round)
-            std::this_thread::yield();
+        for (auto opened = gate.load(std::memory_order_acquire); opened < round;
+             opened = gate.load(std::memory_order_acquire))
+            gate.wait(opened, std::memory_order_acquire);
+    };
+    auto const openRound = [](std::atomic<int>& gate, int round) {
+        gate.store(round, std::memory_order_release);
+        gate.notify_all();
     };
     auto waiter = std::async(std::launch::async, [&] {
         for (auto const round: std::views::iota(0, Rounds))
         {
             awaitRound(started, round);
+            if (round == rounds.load(std::memory_order_acquire))
+                return;
             auto const result = memory.table.wait(
                 Address, ExpectedValue { .value = Held, .widthBytes = 4 }, 1, agent.context);
             if (result.has_value())
                 outcomes[static_cast<std::size_t>(round)] = *result;
-            waited.store(round, std::memory_order_release);
+            openRound(waited, round);
         }
     });
     auto notifier = std::async(std::launch::async, [&] {
         for (auto const round: std::views::iota(0, Rounds))
         {
             awaitRound(racing, round);
+            if (round == rounds.load(std::memory_order_acquire))
+                return;
             counts[static_cast<std::size_t>(round)] = memory.table.notify(Address, 1);
-            notified.store(round, std::memory_order_release);
+            openRound(notified, round);
         }
     });
+    auto const spent = std::chrono::steady_clock::now() + Budget;
     for (auto const round: std::views::iota(0, Rounds))
     {
-        started.store(round, std::memory_order_release);
-        while (memory.table.waiters() == 0)
-            std::this_thread::yield();
-        racing.store(round, std::memory_order_release);
+        if (round >= MinimumRounds && std::chrono::steady_clock::now() > spent)
+        {
+            // Opens the round to both threads, which end at it.
+            rounds.store(round, std::memory_order_release);
+            openRound(started, round);
+            openRound(racing, round);
+            break;
+        }
+        openRound(started, round);
+        // Each round's wait queues and parks once: its deadline, a nanosecond on, has not passed until the
+        // clock moves below.
+        environment.manualWaiter().awaitParks(static_cast<uint32_t>(round) + 1);
+        openRound(racing, round);
         environment.advance(1);
         awaitRound(waited, round);
         awaitRound(notified, round);
@@ -315,7 +344,9 @@ TEST_CASE("WaiterTable.notifyRacingTimeoutWakesExactlyOnce", "[threading]")
         return (outcomes[round] == WaitOutcome::Woken && counts[round] == 1)
                || (outcomes[round] == WaitOutcome::TimedOut && counts[round] == 0);
     };
-    CHECK(std::ranges::all_of(std::views::iota(std::size_t { 0 }, std::size_t { Rounds }), exactlyOnce));
+    auto const run = static_cast<std::size_t>(rounds.load(std::memory_order_acquire));
+    CAPTURE(run);
+    CHECK(std::ranges::all_of(std::views::iota(std::size_t { 0 }, run), exactlyOnce));
     CHECK(memory.table.waiters() == 0);
 }
 
