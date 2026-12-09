@@ -22,8 +22,9 @@ register's taint with it: a sign select (a conditional select on the sign, or th
 taints the register it writes, an instruction that computes a register from a tainted one taints it, one that
 computes it from none clears it, and a spill to the stack and its reload keep it. The row passes where, on one
 of those paths, a tainted register forms the address of a memory access (a load's or a store's memory operand,
-or the destination or source of a memset, memmove or memcpy call). A select on the trap's path, or one whose
-value no access reads, proves nothing and is not counted.
+or the destination or source of a bulk call: memset, memmove, memcpy, or the runtime's entries to its bulk
+kernels, BULK_CALLS). A select on the trap's path, or one whose value no access reads, proves nothing and is not
+counted.
 
 A branch by relocation against a function symbol is a tail call; one against a section symbol or a *.cold part
 (GCC's hot/cold split, between .text and .text.unlikely) stays in the function and is followed into that section of
@@ -86,10 +87,16 @@ INLINE_ATOMICS_INCLUDE = "isoline/interpreter/InlineAtomics.def"
 INLINE_ATOMIC = re.compile(r"^ISOLINE_INTERPRETER_INLINE_ATOMIC\((\w+), (\w+),", re.MULTILINE)
 INLINE_ATOMIC_SHARING = re.compile(r"ISOLINE_INTERPRETER_INLINE_ATOMIC_WIDTHS\((\w+),")
 INLINE_ATOMIC_WIDTH = re.compile(r"Sharing##Stem##(\d+), [^,]*, (\w+), \d+, Immediates, (\w+),")
-# The C library's bulk functions, the arguments that are addresses (memset's destination, memmove's and memcpy's
-# destination and source) and the count, by argument position: a call proves its mask only where every one of them
-# is tainted, the count too, which bounds how far past the masked address it writes or reads.
-BULK_CALLS = {"memset": ((0,), 2), "memmove": ((0, 1), 2), "memcpy": ((0, 1), 2)}
+# The bulk functions, the arguments that are addresses (a fill's destination, a copy's destination and source) and
+# the count, by argument position: a call proves its mask only where every one of them is tainted, the count too,
+# which bounds how far past the masked address it writes or reads. The C library's, and the runtime's entries to its
+# bulk kernels (runtime/SharedBulk.hpp), by their mangled names: unsharedFill() (memory.fill on an unshared memory),
+# sharedFill() and sharedCopy() each call the host tier's assembly kernel through a table of function pointers no
+# trace follows, as memset's own code is not traced, so the call is the access.
+BULK_CALLS = {"memset": ((0,), 2), "memmove": ((0, 1), 2), "memcpy": ((0, 1), 2),
+              "_ZN7isoline7runtime12unsharedFillEPSt4bytehm": ((0,), 2),
+              "_ZN7isoline7runtime10sharedFillEPSt4bytehm": ((0,), 2),
+              "_ZN7isoline7runtime10sharedCopyEPSt4bytePKS1_m": ((0, 1), 2)}
 # The runtime functions that access a guest memory at an effective address their caller checked, by a fragment of
 # their mangled name, and that address's argument position: the atomic rows run their access out of line,
 # runtime::executeAtomicAccess() through a table of kernels no trace follows, Store::atomicWait() reading the value
