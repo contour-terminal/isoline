@@ -1008,6 +1008,7 @@ if(ISOLINE_TESTING)
         "SpillSlots"
         "StableVector"
         "StackBounds"
+        "StagedFeatures"
         "Store"
         "StoreForwarding"
         "Structure"

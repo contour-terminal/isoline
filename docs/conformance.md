@@ -563,7 +563,10 @@ and, on guard pages, `spec.compiled-object-guard.*`, label `object`): each modul
 an object under a fixed test key, then verified, or accepted from the trusted channel, and loaded back from
 the object's bytes, with the same skips and the same assertions as a fresh compile. The object format is
 version 1 (`cache::ObjectFormatVersion`; [cache.md](cache.md)): a change to the format bumps it, an object of
-another version is a miss, and nothing is migrated.
+another version is a miss, and nothing is migrated. A module of a `Staged` feature (typed function references,
+wide arithmetic) stays outside the route: the engine does not offer the feature, so it precompiles no such
+module, and the runner falls back to its own compile, as many times per file as `tests/spec/object-outside.txt`
+pins. No object carries a staged feature's code (`StagedFeatures.*`, the landing gate of P5b Tasks 2–5).
 
 ## The GC cut
 
