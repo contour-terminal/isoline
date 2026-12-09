@@ -77,7 +77,9 @@ class SharedMemory
     /// @param allocator What reserves its address space: an embedder's or a test's; referenced during the
     ///                  call only. Its reservations keep runtime::ISharedMemoryReservation's fault contract:
     ///                  committed pages stay readable and writable, and every fault at a guest access in
-    ///                  the reservation is the guest's trap, never the embedder's handler's.
+    ///                  the reservation is the guest's trap, never the embedder's handler's; and their base
+    ///                  is aligned to runtime::SharedReservationAlignment (4 KiB), or they are refused with
+    ///                  Embedder.
     /// @return The memory; or why not (SharedMemoryError).
     [[nodiscard]] static std::expected<SharedMemory, SharedMemoryError> create(
         Engine const& engine,
