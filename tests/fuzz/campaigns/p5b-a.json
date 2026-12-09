@@ -1,0 +1,49 @@
+{
+    "campaign": "p5b-a",
+    "plan": "P5b D21: the fuzz campaign gates the merge of P5b-a part 1 (Tasks 3-5: typed function references and wide arithmetic in compiled code, tail-call groundwork with no feature flip), for that PR's features. The fuzzed compiler is final at e5f0e6d59 (Task 4); the later fix round changes only tests and a signature. A later commit that changes typed-reference or wide-arithmetic code generation gets a top-up run of the compiled lanes (differential and differential-production on both runners) on that head, recorded under topUp. The AVX-512 tier split of D21's 2026-12-08 amendment is P5b-c's (SIMD), not this PR's.",
+    "commit": "e5f0e6d59",
+    "status": "blocked",
+    "gates": [
+        {
+            "run": "differential",
+            "lane": "deterministic",
+            "runner": "ubuntu-24.04",
+            "budgetCpuHours": 100,
+            "what": "lane 1: reference x compiled x86-64 (compiled.deterministic), modules in the harness's generator mode or the compiled one, NanPolicy::Raw, every observable compared exactly"
+        },
+        {
+            "run": "differential-production",
+            "lane": "production",
+            "runner": "ubuntu-24.04",
+            "budgetCpuHours": 100,
+            "what": "lane 2: reference x compiled x86-64 (compiled.production), modules in the compiled generator mode with NanPolicy::Canonicalize"
+        },
+        {
+            "run": "differential",
+            "lane": "deterministic",
+            "runner": "ubuntu-24.04-arm",
+            "budgetCpuHours": 100,
+            "what": "lane 1: reference x compiled arm64 (compiled.deterministic) on native arm64 runners"
+        },
+        {
+            "run": "compile",
+            "lane": null,
+            "runner": "ubuntu-24.04",
+            "budgetCpuHours": 10,
+            "what": "isoline_compile_fuzzer: the compiler alone, for x86-64 and arm64 (bit 4 of an input's first byte), generated and raw modules"
+        }
+    ],
+    "runs": [],
+    "topUp": {
+        "commit": null,
+        "runs": []
+    },
+    "pending": [
+        "differential x86-64: 7 runs x 16 CPU-hours",
+        "differential-production x86-64: 7 runs x 16 CPU-hours",
+        "differential arm64: 7 runs x 16 CPU-hours",
+        "compile x86-64: 1 run, 4 processes x 9000 s (10 CPU-hours)"
+    ],
+    "blocker": "At e5f0e6d59 no lane runs a typed function reference on the compiled participant. TypedFunctionReferences is CompilerSupport::Staged (CompilerFeatureTable.hpp), and CompiledGeneratorFeatures (tests/fuzz/ModuleGenerator.hpp) drops every row that is not Compiled, so GeneratorMode::Compiled never emits call_ref, ref.as_non_null, br_on_null, br_on_non_null or a concrete reference type. GeneratorMode::Harness emits them, but every harness-mode module defines tags (ExceptionHandling) and a v128 global (Simd), both Deferred, so the compiled participant refuses it and the run is Inconclusive for it (FuzzTargets.hpp: the compiled mode exists 'so that the compiled participant runs on half of them rather than refusing nearly all'). The compile target's generated inputs use the same compiled mode; only its raw inputs, validated under FeatureSet::all(), could reach the compiler with a typed reference, from empty seeds. Wide arithmetic is Compiled and is in GeneratorFeatures, so both lanes and the compile target do exercise it. Nothing was dispatched: a campaign at this commit would gate wide arithmetic only, and a generator change that brings typed references into the compiled mode changes the fuzzed binary, so its campaign must run on that commit.",
+    "notes": "Lane mapping (docs/fuzzing.md, 'Lanes' and the campaign paragraph): D21's lane 1 is the differential target's deterministic lane, fuzz.yml run 'differential'; lane 2 is its production lane, run 'differential-production'. Each fuzz run is a workflow_dispatch of fuzz.yml on p5b/a-campaign: 4 processes x 14400 s on the runner's 4 cores, 16 CPU-hours, so 7 runs make a 100-CPU-hour gate (112). cpuHours and findings are filled from each run's final stats when it ends; a run counts toward its gate's budget only once it ended green. A run with an attempt above 1 was rerun (gh run rerun --failed, same run ID) after its LLVM install failed, before any fuzzing started. P21b's top-up has CI priority: at most enough runs are dispatched at once that 25 of the organization's 60 concurrent job slots stay free for it."
+}
