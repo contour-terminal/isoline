@@ -318,7 +318,8 @@ ISOLINE_LAST_ENUMERATOR(compiler::x86_64::LastSequence, "Sequence indexes no tab
 // isoline::execution
 ISOLINE_ENUM_TABLE(execution::RuntimeStubTable, compiler::LastRuntimeStub, execution::RuntimeStubRow::stub)
 ISOLINE_ENUM_TABLE(execution::RuntimeHelperTable, execution::LastRuntimeHelper, execution::RuntimeHelperRow::helper)
-ISOLINE_KEYED_TABLE(execution::CpuidFeatureTable, "one row per x86-64 CpuFeature CPUID reports, in enumerator order, each with the state (XCR0) the operating system must save for it")
+ISOLINE_KEYED_TABLE(execution::CpuidFeatureTable, "one row per x86-64 CpuFeature, in enumerator order, each with the state (XCR0) the operating system must save for it: the arm64 ones between them have no row")
+ISOLINE_ENUM_TABLE(execution::OsStateTable, execution::LastOsState, execution::OsStateRow::state)
 ISOLINE_KEYED_TABLE(execution::CpuVendorTable, "one row per vendor a rule names, a subset of CpuVendor: Other, the vendor no signature names, has none")
 ISOLINE_KEYED_TABLE(execution::ZmmFrequencyTable, "one row per vendor whose cores may lower their clock under zmm, a subset of CpuVendor")
 ISOLINE_KEYED_TABLE(execution::Arm64FeatureTable, "one row per arm64 CpuFeature an operating system reports, in enumerator order")

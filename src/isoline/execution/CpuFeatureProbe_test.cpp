@@ -193,17 +193,21 @@ TEST_CASE("CpuFeatureProbe.consistentWithCpuid")
     auto const extended = cpuid(0x8000'0000, 0)[0];
     auto const leaf81 = extended >= 0x8000'0001 ? cpuid(0x8000'0001, 0) : CpuidRegisters {};
     CHECK(features.contains(CpuFeature::Lzcnt) == bitOf(leaf81[2], 5));
+    CHECK(features.contains(CpuFeature::Ssse3) == bitOf(leaf1[2], 9));
     // x86-64's baseline is SSE2; no CPU this runs on lacks SSE4.1's predecessor, so the probe saw a real
     // CPUID.
     CHECK(bitOf(cpuid(1, 0)[3], 26));
     // The rows with registers beyond SSE's, where the operating system saves them: XCR0's SSE and AVX bits
-    // for AVX, AVX2 and AVX-VNNI, and AVX-512's three more for its own (OSXSAVE first, or XGETBV faults).
+    // for AVX, AVX2, FMA and AVX-VNNI, and AVX-512's three more for its own (OSXSAVE first, or XGETBV
+    // faults); AVX2 and FMA beside AVX only.
     auto const xcr0 = bitOf(leaf1[2], 27) ? readXcr0() : uint64_t { 0 };
     auto const ymm = (xcr0 & 0b0000'0110U) == 0b0000'0110U;
     auto const zmm = (xcr0 & 0b1110'0110U) == 0b1110'0110U;
     auto const leaf71 = basic >= 7 ? cpuid(7, 1) : CpuidRegisters {};
-    CHECK(features.contains(CpuFeature::Avx) == (ymm && bitOf(leaf1[2], 28)));
-    CHECK(features.contains(CpuFeature::Avx2) == (ymm && bitOf(leaf7[1], 5)));
+    auto const avx = ymm && bitOf(leaf1[2], 28);
+    CHECK(features.contains(CpuFeature::Avx) == avx);
+    CHECK(features.contains(CpuFeature::Avx2) == (avx && bitOf(leaf7[1], 5)));
+    CHECK(features.contains(CpuFeature::Fma) == (avx && bitOf(leaf1[2], 12)));
     CHECK(features.contains(CpuFeature::AvxVnni) == (ymm && bitOf(leaf71[0], 4)));
     CHECK(features.contains(CpuFeature::Avx512F) == (zmm && bitOf(leaf7[1], 16)));
     CHECK(features.contains(CpuFeature::Avx512Bw) == (zmm && bitOf(leaf7[1], 30)));
@@ -267,6 +271,62 @@ TEST_CASE("CpuFeatureProbe.readsTheTableRows")
         auto const fake = FakeCpuFeatureProbe { CpuFeatures {}.with(CpuFeature::Sse41) };
         ICpuFeatureProbe const& probe = fake;
         CHECK(probe.features() == CpuFeatures {}.with(CpuFeature::Sse41));
+    }
+}
+
+TEST_CASE("CpuFeatureProbe.avxNeedsTheOsToSaveYmm")
+{
+    // D10: AVX, AVX2 and FMA only where the CPU has them and the operating system saves the YMM state: CPUID
+    // reports OSXSAVE (leaf 1, ECX bit 27), and XGETBV's XCR0 has bits 1 (SSE) and 2 (AVX). XGETBV faults
+    // without OSXSAVE, so it is not run then. SSSE3 needs nothing of the operating system.
+    constexpr auto Leaf1 = (1U << 9U) | (1U << 12U) | (1U << 28U); // SSSE3, FMA, AVX
+    constexpr auto Leaf7 = 1U << 5U;                               // AVX2
+    auto const cpuOf = [](uint32_t leaf1, uint32_t leaf7) {
+        return FakeCpu {}
+            .with(0, 0, { 7, 0, 0, 0 })
+            .with(1, 0, { 0, 0, leaf1, 0 })
+            .with(7, 0, { 0, leaf7, 0, 0 });
+    };
+    auto const ssse3 = CpuFeatures {}.with(CpuFeature::Ssse3);
+    auto const all = ssse3.with(CpuFeature::Avx).with(CpuFeature::Avx2).with(CpuFeature::Fma);
+    SECTION("without OSXSAVE, XGETBV is not run and nothing needing the YMM state is reported")
+    {
+        CHECK(cpuidFeaturesOf(cpuOf(Leaf1, Leaf7), NoXgetbv {}) == ssse3);
+    }
+    SECTION("XCR0 without the AVX state, or without the SSE state")
+    {
+        for (auto const xcr0: { uint64_t { 0b001 }, uint64_t { 0b011 }, uint64_t { 0b101 } })
+        {
+            INFO("XCR0 " << xcr0);
+            auto reads = 0;
+            auto const xgetbv = [&reads, xcr0]() noexcept {
+                ++reads;
+                return xcr0;
+            };
+            CHECK(cpuidFeaturesOf(cpuOf(Leaf1 | Osxsave, Leaf7), xgetbv) == ssse3);
+            CHECK(reads == 1);
+        }
+    }
+    SECTION("XCR0 with both, beside other state: every feature the CPU has")
+    {
+        for (auto const xcr0: { uint64_t { 0b111 }, uint64_t { 0b1110'0111 } })
+        {
+            INFO("XCR0 " << xcr0);
+            CHECK(cpuidFeaturesOf(cpuOf(Leaf1 | Osxsave, Leaf7), [xcr0]() noexcept { return xcr0; }) == all);
+        }
+        // And none the CPU lacks, whatever the operating system saves.
+        CHECK(cpuidFeaturesOf(cpuOf(Osxsave, 0), []() noexcept { return uint64_t { 0b111 }; })
+              == CpuFeatures {});
+    }
+    SECTION("AVX2 and FMA only beside AVX, whose VEX encoding they are: a hypervisor may mask AVX alone")
+    {
+        auto const ymm = []() noexcept {
+            return uint64_t { 0b111 };
+        };
+        CHECK(cpuidFeaturesOf(cpuOf((Leaf1 & ~(1U << 28U)) | Osxsave, Leaf7), ymm) == ssse3);
+        CHECK(cpuidFeaturesOf(cpuOf((1U << 28U) | Osxsave, 0), ymm) == CpuFeatures {}.with(CpuFeature::Avx));
+        CHECK(cpuidFeaturesOf(cpuOf((1U << 28U) | Osxsave, Leaf7), ymm)
+              == CpuFeatures {}.with(CpuFeature::Avx).with(CpuFeature::Avx2));
     }
 }
 

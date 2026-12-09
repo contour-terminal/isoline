@@ -56,6 +56,7 @@ AllowedOwners = (
     ("isoline::execution::hostCpuVendor", "the CPU feature probe's x86-64 vendor reader"),
     ("isoline::execution::zmmFrequencyOf", "the CPU feature probe's zmm rule, a constexpr reader"),
     ("isoline::execution::CpuidFeatureTable", "the CPU feature probe's x86-64 table"),
+    ("isoline::execution::OsStateTable", "the CPU feature probe's x86-64 table of the state the OS saves"),
     ("isoline::execution::arm64FeaturesOf", "the CPU feature probe's arm64 table reader"),
     ("isoline::execution::Arm64FeatureTable", "the CPU feature probe's arm64 table"),
     ("isoline::execution::operatingSystemFeaturesOf", "the CPU feature probe's arm64 reader"),

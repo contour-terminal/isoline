@@ -5,8 +5,9 @@
 // features its compiled code may use, and a load checks them against the running CPU through an injected
 // ICpuFeatureProbe, so that code needing a feature the CPU lacks is refused rather than met with SIGILL. The
 // platform's half of HostCpuFeatureProbe is CMake-selected by the target architecture and operating system
-// (cmake/IsolineCpuFeatureProbe.cmake): CPUID on x86-64 (CpuFeatureProbeX86_64.cpp, with CpuidGnu.cpp or
-// CpuidMsvc.cpp by the compiler's frontend), what the operating system reports on arm64
+// (cmake/IsolineCpuFeatureProbe.cmake): CPUID on x86-64, with XGETBV's XCR0 for the register state the
+// operating system saves (CpuFeatureProbeX86_64.cpp, with CpuidGnu.cpp or CpuidMsvc.cpp by the compiler's
+// frontend), what the operating system reports on arm64
 // (CpuFeatureProbeArm64{Linux,FreeBSD,MacOS,Windows}.cpp, read by Arm64FeatureTable), and the empty set on an
 // architecture without a compiler (CpuFeatureProbePortable.cpp).
 
@@ -40,8 +41,9 @@ class ICpuFeatureProbe
     ICpuFeatureProbe& operator=(ICpuFeatureProbe&&) = default;
 };
 
-/// The running CPU: CPUID on x86-64 (CpuidFeatureTable); what the operating system reports on arm64
-/// (Arm64FeatureTable); the empty set on an architecture without a compiler. Stateless.
+/// The running CPU: CPUID on x86-64, where the operating system saves each feature's state
+/// (CpuidFeatureTable); what the operating system reports on arm64 (Arm64FeatureTable); the empty set on an
+/// architecture without a compiler. Stateless.
 class HostCpuFeatureProbe final: public ICpuFeatureProbe
 {
   public:
@@ -57,21 +59,48 @@ enum class CpuidRegister : uint8_t
     Edx,
 };
 
-/// The state components (XCR0 bits) the operating system must save for a feature's registers to survive a
-/// context switch: XGETBV(0) reports which it does, once CPUID.1:ECX.OSXSAVE says it may be asked.
-namespace OsState
+/// The register state a feature's instructions need the operating system to save across a context switch,
+/// which it reports in XCR0 (read by XGETBV, which exists where CPUID reports OSXSAVE). A CPU may implement
+/// an instruction set whose registers the operating system does not save: using them would then corrupt
+/// another thread's state, or fault.
+enum class OsState : uint8_t
 {
-    /// None: the feature uses only the general and the SSE registers, which every x86-64 system saves.
-    inline constexpr auto None = uint64_t { 0 };
-    /// SSE (bit 1) and AVX (bit 2): the xmm registers and the ymm registers' upper halves.
-    inline constexpr auto Ymm = uint64_t { 0b0000'0110 };
-    /// Ymm and AVX-512's three (bits 5 to 7): the opmask registers, the zmm registers' upper halves, and
+    None, ///< Nothing beyond the baseline's: the general and the SSE registers.
+    Ymm,  ///< The SSE and AVX state, XCR0 bits 1 and 2: what every VEX-encoded vector instruction needs.
+    /// Ymm and AVX-512's three (XCR0 bits 5 to 7): the opmask registers, the zmm registers' upper halves, and
     /// zmm16 to zmm31.
-    inline constexpr auto Zmm = uint64_t { 0b1110'0110 };
-} // namespace OsState
+    Zmm,
+};
 
-/// Where CPUID reports one CPU feature: a bit of a register of a leaf and subleaf, and the state the
-/// operating system must save for it.
+/// The last OsState enumerator.
+inline constexpr auto LastOsState = OsState::Zmm;
+
+/// The XCR0 bits one OsState needs.
+struct OsStateRow
+{
+    OsState state;     ///< The state; equal to the row's index.
+    uint64_t xcr0Mask; ///< The bits of XCR0 that must all be set.
+};
+
+/// Every OsState's XCR0 bits, in enumerator order (Intel SDM vol. 1, 13.3).
+inline constexpr auto OsStateTable = std::to_array<OsStateRow>({
+    { .state = OsState::None, .xcr0Mask = 0 },
+    { .state = OsState::Ymm, .xcr0Mask = 0b0000'0110 },
+    { .state = OsState::Zmm, .xcr0Mask = 0b1110'0110 },
+});
+
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        for (auto const& row: OsStateTable)
+            if (std::to_underlying(row.state) != index++)
+                return false;
+        return index == std::to_underlying(LastOsState) + std::size_t { 1 };
+    }(),
+    "OsStateTable must hold one row per OsState, at the index of its enumerator");
+
+/// Where CPUID reports one CPU feature: a bit of a register of a leaf and subleaf, the register state the
+/// operating system must save for it to be usable, and the features it is usable only beside.
 struct CpuidFeatureRow
 {
     compiler::machine::CpuFeature feature; ///< The feature.
@@ -79,37 +108,64 @@ struct CpuidFeatureRow
     uint32_t subleaf;                      ///< Its subleaf (ECX).
     CpuidRegister reg;                     ///< The register holding the bit.
     uint8_t bit;                           ///< The bit.
-    uint64_t osState = OsState::None;      ///< The XCR0 bits that must all be set (OsState).
+    OsState state;                         ///< What the operating system must save (D10: AVX, AVX2 and FMA
+                                           ///< only where XCR0 shows the YMM state enabled; AVX-512 only
+                                           ///< where it shows the zmm state too).
+    /// The features it is reported only beside: AVX2's and FMA's VEX encodings are AVX's, which a hypervisor
+    /// may mask while leaving their own bits set. Each is a feature that needs none itself, so that one pass
+    /// over the probed set closes it.
+    compiler::machine::CpuFeatures prerequisites {};
 };
 
+/// The prerequisites of AVX2 and FMA: AVX, whose VEX encoding theirs is.
+inline constexpr auto BesideAvx = compiler::machine::CpuFeatures {}.with(compiler::machine::CpuFeature::Avx);
+
 /// Every feature HostCpuFeatureProbe reports on x86-64, from the Intel SDM's CPUID tables (Vol. 2A, CPUID;
-/// and AMD's for LZCNT, its ABM bit). A feature with registers beyond SSE's is reported only where the
-/// operating system also saves them (Intel SDM Vol. 1, 13.3 and 15.2: OSXSAVE, then XGETBV): a CPU that has
-/// AVX-512 under a system that does not save zmm state cannot use it. A subleaf past leaf 7's highest reads
-/// as zeros (Intel SDM, CPUID leaf 07H), so AVX-VNNI's row needs no guard of its own.
+/// and AMD's for LZCNT, its ABM bit): one row per x86-64 CpuFeature. A feature with registers beyond SSE's
+/// is reported only where the operating system also saves them (Intel SDM Vol. 1, 13.3 and 15.2: OSXSAVE,
+/// then XGETBV): a CPU that has AVX-512 under a system that does not save zmm state cannot use it. A subleaf
+/// past leaf 7's highest reads as zeros (Intel SDM, CPUID leaf 07H), so AVX-VNNI's row needs no guard of its
+/// own.
 inline constexpr auto CpuidFeatureTable = std::to_array<CpuidFeatureRow>({
-    { compiler::machine::CpuFeature::Sse41, 1, 0, CpuidRegister::Ecx, 19 },
-    { compiler::machine::CpuFeature::Sse42, 1, 0, CpuidRegister::Ecx, 20 },
-    { compiler::machine::CpuFeature::Popcnt, 1, 0, CpuidRegister::Ecx, 23 },
-    { compiler::machine::CpuFeature::Lzcnt, 0x8000'0001, 0, CpuidRegister::Ecx, 5 },
-    { compiler::machine::CpuFeature::Bmi1, 7, 0, CpuidRegister::Ebx, 3 },
-    { compiler::machine::CpuFeature::Bmi2, 7, 0, CpuidRegister::Ebx, 8 },
-    { compiler::machine::CpuFeature::Avx, 1, 0, CpuidRegister::Ecx, 28, OsState::Ymm },
-    { compiler::machine::CpuFeature::Avx2, 7, 0, CpuidRegister::Ebx, 5, OsState::Ymm },
-    { compiler::machine::CpuFeature::Avx512F, 7, 0, CpuidRegister::Ebx, 16, OsState::Zmm },
-    { compiler::machine::CpuFeature::Avx512Bw, 7, 0, CpuidRegister::Ebx, 30, OsState::Zmm },
-    { compiler::machine::CpuFeature::Avx512Vl, 7, 0, CpuidRegister::Ebx, 31, OsState::Zmm },
-    { compiler::machine::CpuFeature::AvxVnni, 7, 1, CpuidRegister::Eax, 4, OsState::Ymm },
+    { compiler::machine::CpuFeature::Sse41, 1, 0, CpuidRegister::Ecx, 19, OsState::None, {} },
+    { compiler::machine::CpuFeature::Sse42, 1, 0, CpuidRegister::Ecx, 20, OsState::None, {} },
+    { compiler::machine::CpuFeature::Popcnt, 1, 0, CpuidRegister::Ecx, 23, OsState::None, {} },
+    { compiler::machine::CpuFeature::Lzcnt, 0x8000'0001, 0, CpuidRegister::Ecx, 5, OsState::None, {} },
+    { compiler::machine::CpuFeature::Bmi1, 7, 0, CpuidRegister::Ebx, 3, OsState::None, {} },
+    { compiler::machine::CpuFeature::Bmi2, 7, 0, CpuidRegister::Ebx, 8, OsState::None, {} },
+    { compiler::machine::CpuFeature::Avx, 1, 0, CpuidRegister::Ecx, 28, OsState::Ymm, {} },
+    { compiler::machine::CpuFeature::Avx2, 7, 0, CpuidRegister::Ebx, 5, OsState::Ymm, BesideAvx },
+    { compiler::machine::CpuFeature::Avx512F, 7, 0, CpuidRegister::Ebx, 16, OsState::Zmm, {} },
+    { compiler::machine::CpuFeature::Avx512Bw, 7, 0, CpuidRegister::Ebx, 30, OsState::Zmm, {} },
+    { compiler::machine::CpuFeature::Avx512Vl, 7, 0, CpuidRegister::Ebx, 31, OsState::Zmm, {} },
+    { compiler::machine::CpuFeature::AvxVnni, 7, 1, CpuidRegister::Eax, 4, OsState::Ymm, {} },
+    { compiler::machine::CpuFeature::Ssse3, 1, 0, CpuidRegister::Ecx, 9, OsState::None, {} },
+    { compiler::machine::CpuFeature::Fma, 1, 0, CpuidRegister::Ecx, 12, OsState::Ymm, BesideAvx },
 });
 
 static_assert(
     [] {
-        for (auto const index: std::views::iota(std::size_t { 1 }, CpuidFeatureTable.size()))
-            if (CpuidFeatureTable[index - 1].feature >= CpuidFeatureTable[index].feature)
+        auto features = compiler::machine::CpuFeatures {};
+        for (auto const index: std::views::iota(std::size_t { 0 }, CpuidFeatureTable.size()))
+        {
+            if (index > 0 && CpuidFeatureTable[index - 1].feature >= CpuidFeatureTable[index].feature)
                 return false;
-        return true;
+            features = features.with(CpuidFeatureTable[index].feature);
+        }
+        // A prerequisite needs none itself: one pass of cpuidFeaturesOf() closes the probed set.
+        for (auto const& row: CpuidFeatureTable)
+            for (auto const& prerequisite: CpuidFeatureTable)
+                if (row.prerequisites.contains(prerequisite.feature)
+                    && prerequisite.prerequisites != compiler::machine::CpuFeatures {})
+                    return false;
+        return features == compiler::machine::featuresOf(compiler::machine::Architecture::X64);
     }(),
-    "CpuidFeatureTable must hold at most one row per CpuFeature, in enumerator order");
+    "CpuidFeatureTable must hold one row per x86-64 CpuFeature, in enumerator order, each prerequisite one "
+    "that needs none");
+
+/// Where CPUID reports that the operating system enabled XGETBV (and XSAVE): leaf 1, ECX bit 27, OSXSAVE.
+/// XGETBV is an invalid opcode without it, so XCR0 is read only where it is set.
+inline constexpr auto OsxsaveBit = uint8_t { 27 };
 
 /// What CPUID returns for one leaf and subleaf, by CpuidRegister.
 using CpuidRegisters = std::array<uint32_t, 4>;
@@ -128,34 +184,40 @@ using CpuidRegisters = std::array<uint32_t, 4>;
 [[nodiscard]] uint64_t readXcr0() noexcept;
 
 /// The features @p read reports by CpuidFeatureTable: each row's bit, of a leaf the CPU has (leaf 0's and
-/// 0x8000'0000's EAX name the highest basic and extended leaf), where the operating system saves the row's
-/// state (@p readXcr0's bits, asked only where CPUID.1:ECX.OSXSAVE says the system enabled XGETBV).
+/// 0x8000'0000's EAX name the highest basic and extended leaf), where the operating system saves the
+/// row's register state (XCR0, read through @p readXcr0 only where CPUID reports OSXSAVE, holds its
+/// OsStateTable bits) and every one of its prerequisites is reported too.
 /// @param read CPUID, or a test's stand-in.
-/// @param readXcr0 XGETBV(0), or a test's stand-in.
+/// @param readXcr0 XGETBV of XCR0, or a test's stand-in; called at most once, and never without OSXSAVE.
 /// @return The features.
 template <typename Read, typename ReadXcr0>
 [[nodiscard]] compiler::machine::CpuFeatures cpuidFeaturesOf(Read const& read,
                                                              ReadXcr0 const& readXcr0) noexcept
 {
     constexpr auto ExtendedLeaves = uint32_t { 0x8000'0000 };
-    constexpr auto OsxsaveBit = 27U;
     auto const highestBasic = read(0, 0)[0];
     auto const highestExtended = read(ExtendedLeaves, 0)[0];
     auto const osxsave =
-        highestBasic >= 1
-        && ((read(1, 0)[static_cast<std::size_t>(CpuidRegister::Ecx)] >> OsxsaveBit) & 1U) != 0;
-    auto const savedState = osxsave ? uint64_t { readXcr0() } : uint64_t { 0 };
+        highestBasic >= 1 && ((read(1, 0)[std::to_underlying(CpuidRegister::Ecx)] >> OsxsaveBit) & 1U) != 0;
+    auto const xcr0 = osxsave ? uint64_t { readXcr0() } : uint64_t { 0 };
     auto features = compiler::machine::CpuFeatures {};
     for (auto const& row: CpuidFeatureTable)
     {
         auto const highest = row.leaf >= ExtendedLeaves ? highestExtended : highestBasic;
-        if (row.leaf > highest || (savedState & row.osState) != row.osState)
+        if (row.leaf > highest)
+            continue;
+        auto const mask = OsStateTable[std::to_underlying(row.state)].xcr0Mask;
+        if ((xcr0 & mask) != mask)
             continue;
         auto const word = read(row.leaf, row.subleaf)[static_cast<std::size_t>(row.reg)];
         if (((word >> row.bit) & 1U) != 0)
             features = features.with(row.feature);
     }
-    return features;
+    auto withoutPrerequisites = compiler::machine::CpuFeatures {};
+    for (auto const& row: CpuidFeatureTable)
+        if (!features.containsAll(row.prerequisites))
+            withoutPrerequisites = withoutPrerequisites.with(row.feature);
+    return features.without(withoutPrerequisites);
 }
 
 /// The vendor CPUID's leaf 0 names (EBX, EDX, ECX spell "GenuineIntel", "AuthenticAMD"), as far as a rule of

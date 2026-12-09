@@ -93,10 +93,12 @@ enum class CpuFeature : uint8_t
     Avx512Vl, ///< AVX-512 VL: the EVEX encodings at 128 and 256 bits, masks on xmm and ymm included.
     AvxVnni,  ///< AVX-VNNI: VEX-encoded VNNI; on Intel, also the mark of a core that keeps its clock under
               ///< zmm.
+    Ssse3,    ///< SSSE3: pshufb, pabs, palignr, pmaddubsw, pmulhrsw (P5b, D10).
+    Fma, ///< FMA3: vfmadd and vfnmadd, rounded once; VEX-encoded, so it needs the YMM state AVX does (D10).
 };
 
 /// The last CpuFeature enumerator.
-inline constexpr auto LastCpuFeature = CpuFeature::AvxVnni;
+inline constexpr auto LastCpuFeature = CpuFeature::Fma;
 
 /// How many CpuFeature enumerators there are.
 inline constexpr auto CpuFeatureCount = static_cast<std::size_t>(LastCpuFeature) + 1;
@@ -181,6 +183,8 @@ inline constexpr auto CpuFeatureTable = std::to_array<CpuFeatureRow>({
     { .feature = CpuFeature::Avx512Bw, .architecture = Architecture::X64, .name = "AVX512BW" },
     { .feature = CpuFeature::Avx512Vl, .architecture = Architecture::X64, .name = "AVX512VL" },
     { .feature = CpuFeature::AvxVnni, .architecture = Architecture::X64, .name = "AVX-VNNI" },
+    { .feature = CpuFeature::Ssse3, .architecture = Architecture::X64, .name = "SSSE3" },
+    { .feature = CpuFeature::Fma, .architecture = Architecture::X64, .name = "FMA" },
 });
 
 static_assert(
