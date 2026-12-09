@@ -564,6 +564,26 @@ TEST_CASE("BranchLayout.selfCopiesEmitNothing")
     checkEncodingAgrees(function, layout);
 }
 
+TEST_CASE("BranchLayout.registerListsEmitTheirExplicitOperands")
+{
+    // tbl v0.16b, { v30.16b, v31.16b }, v2.16b: v31 is an operand of the machine instruction, a fixed Use
+    // (constraintsOf()), but no operand of the word, which names it through v30.
+    auto function = Function {};
+    auto const block = function.block();
+    auto const vector = [](FloatRegister reg) {
+        return MachineOperand { RegisterOperand { .name = RegisterName::of(physical(reg)) } };
+    };
+    std::ignore = function.function.append(block,
+                                           opcodeOf(Mnemonic::TblTwoRegisters),
+                                           std::to_array({ vector(FloatRegister::V0),
+                                                           vector(FloatRegister::V30),
+                                                           vector(FloatRegister::V2),
+                                                           vector(FloatRegister::V31) }));
+    auto const layout = function.layout();
+    CHECK(layout.codeBytes == 4);
+    checkEncodingAgrees(function, layout);
+}
+
 TEST_CASE("BranchLayout.everyRelaxableBranchInvertsToItsPair")
 {
     // Each relaxable row's relaxed form starts with its inverse: the pair named here, of the same operand

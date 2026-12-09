@@ -77,6 +77,14 @@ namespace
         return reg->name.number;
     }
 
+    /// The VectorImmediate field's value of @p encoding: imm8, cmode above it, op above that (its FieldTable
+    /// runs place them).
+    uint64_t packedFieldOf(VectorModifiedImmediate encoding)
+    {
+        return uint64_t { encoding.imm8 } | (uint64_t { encoding.cmode } << 8)
+               | (uint64_t { encoding.op } << 12);
+    }
+
     /// The bits of the row's operand width; 64 for a row without one.
     uint32_t operandBitsOf(EncodingRow const& row)
     {
@@ -257,6 +265,18 @@ std::expected<uint64_t, EncodeError> immediateFieldValue(EncodingRow const& row,
             if (value < 0 || std::cmp_greater_equal(value, ConditionCodeCount))
                 return std::unexpected { EncodeError::UnknownCondition };
             return static_cast<uint64_t>(value);
+        case FieldRange::RightShift: {
+            auto const lanes = int64_t { 1 } << bits; // the lane's bits: a shift of 1 … lanes
+            if (value < 1 || value > lanes)
+                return std::unexpected { EncodeError::ImmediateOutOfRange };
+            return static_cast<uint64_t>(lanes - value);
+        }
+        case FieldRange::VectorImmediate: {
+            auto const encoded = encodeVectorModifiedImmediate(static_cast<uint64_t>(value));
+            if (!encoded)
+                return std::unexpected { EncodeError::ImmediateOutOfRange };
+            return packedFieldOf(*encoded);
+        }
         case FieldRange::Register:
         case FieldRange::Displacement: break;
     }

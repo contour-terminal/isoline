@@ -11,8 +11,9 @@
 // What an opcode asks of its operands (constraintsOf()), which the machine verifier and the register
 // allocator read, follows from the rows too: an encoding row's register slots give each operand its class,
 // and the field it goes into its role (a destination written, a source read, a load's transfer register
-// written and a store's read); a memory slot is a Use of its base. A pseudo-instruction's are its PseudoTable
-// row's.
+// written and a store's read); a memory slot is a Use of its base. A register list (tbl's table of two) is
+// fixed to RegisterListBase, and each register after its first is an operand of its own after the explicit
+// ones, which the word names through the first. A pseudo-instruction's are its PseudoTable row's.
 
 #include <algorithm>
 #include <array>
@@ -140,9 +141,39 @@ inline constexpr auto MachineOpcodeCount = MnemonicCount + PseudoCount;
 
 static_assert(MachineOpcodeCount <= UINT16_MAX, "every machine opcode fits a MachineInstruction's opcode");
 
-/// The most operands an opcode's constraints describe: an encoding row's explicit operands (arm64 names every
-/// register an instruction reads or writes in its word, so none is implicit).
+/// How many operands @p row's machine instruction has: its explicit operands, then each register of a
+/// register list after its first (tbl's v<n + 1>, which the word names through v<n>), the only registers
+/// arm64 reads or writes that its word does not name.
+[[nodiscard]] constexpr std::size_t constrainedOperandsOf(EncodingRow const& row) noexcept
+{
+    auto count = row.slots.size();
+    for (auto const& slot: row.slots)
+        count += std::max(viewRow(slot.view).registers, uint8_t { 1 }) - std::size_t { 1 };
+    return count;
+}
+
+/// The most operands an opcode's constraints describe: an encoding row's explicit operands and its register
+/// list's further registers (constrainedOperandsOf()).
 inline constexpr auto MaximumConstrainedOperands = MaximumExplicitOperands;
+
+static_assert(std::ranges::all_of(EncodingTable,
+                                  [](EncodingRow const& row) {
+                                      return constrainedOperandsOf(row) <= MaximumConstrainedOperands;
+                                  }),
+              "every EncodingTable row's operands, a register list's further registers among them, must fit "
+              "MaximumConstrainedOperands");
+
+/// The register a register list's first register is fixed to: no allocator places a value in consecutive
+/// registers, so a list (tbl's table of two) sits at the Float file's end, v30 and v31, each of them fixed.
+inline constexpr auto RegisterListBase = physical(FloatRegister::V30);
+
+static_assert(std::ranges::all_of(RegisterViewTable,
+                                  [](RegisterViewRow const& view) {
+                                      return view.registers <= 1
+                                             || std::size_t { RegisterListBase.number } + view.registers
+                                                    <= RegistersPerFile;
+                                  }),
+              "every register list must fit the Float file from RegisterListBase");
 
 /// An opcode's operand constraints, by machine operand position.
 struct OpcodeConstraints
@@ -150,14 +181,6 @@ struct OpcodeConstraints
     std::array<machine::OperandConstraint, MaximumConstrainedOperands> rows {}; ///< The first count used.
     uint8_t count = 0;                                                          ///< How many operands.
 };
-
-/// Whether @p row loads into its transfer registers (ldr, ldur, ldp, ldar, ldaxr, the LSE ld… forms and swp)
-/// rather than storing them or testing one (str, stlr, stlxr, cbz, tbz, casal's new value): by its llvm-mc
-/// spelling, which the encoding oracle checks the row's word against.
-[[nodiscard]] constexpr bool isLoad(EncodingRow const& row) noexcept
-{
-    return row.llvmTemplate.starts_with("ld") || row.llvmTemplate.starts_with("swp");
-}
 
 /// What @p row does with the register of its explicit operand @p operand, by the field it goes into.
 [[nodiscard]] constexpr machine::OperandRole registerRoleOf(EncodingRow const& row,
@@ -170,7 +193,10 @@ struct OpcodeConstraints
                                                            : machine::OperandRole::Def;
         case Field::Transfer:
         case Field::SecondTransfer:
-            return isLoad(row) ? machine::OperandRole::Def : machine::OperandRole::Use;
+            if (!isLoad(row))
+                return machine::OperandRole::Use;
+            return row.destination == DestinationUse::Kept ? machine::OperandRole::UseDef
+                                                           : machine::OperandRole::Def;
         case Field::Status: return machine::OperandRole::Def;
         case Field::Comparand: return machine::OperandRole::UseDef;
         default: return machine::OperandRole::Use;
@@ -218,7 +244,8 @@ static_assert(
 /// The constraints of @p row's machine instruction, by its slots' kinds: each register slot its role and
 /// class; a memory slot a memory-capable Use, whose base the instruction reads (a pre- or post-index form's
 /// write-back is the prologue's and epilogue's, which the encoder emits, never the selector); an immediate,
-/// condition or label a row that is not read.
+/// condition or label a row that is not read. A register list's slot is fixed to RegisterListBase, and each
+/// register after its first follows the explicit operands, fixed to the next register, in the slot's role.
 [[nodiscard]] constexpr OpcodeConstraints constraintsOf(EncodingRow const& row) noexcept
 {
     auto constraints = OpcodeConstraints {};
@@ -236,7 +263,17 @@ static_assert(
                                              .registerClass = kind == SlotKind::Float
                                                                   ? machine::RegisterClass::Float
                                                                   : machine::RegisterClass::General };
+        if (viewRow(row.slots[index].view).registers > 1)
+            constraint.fixed = RegisterListBase.number;
     }
+    for (auto const index: std::views::iota(std::size_t { 0 }, row.slots.size()))
+        for (auto const offset: std::views::iota(
+                 uint8_t { 1 }, std::max(viewRow(row.slots[index].view).registers, uint8_t { 1 })))
+            constraints.rows[constraints.count++] =
+                machine::OperandConstraint { .role = registerRoleOf(row, index),
+                                             .registerClass = RegisterListBase.registerClass,
+                                             .fixed =
+                                                 static_cast<uint8_t>(RegisterListBase.number + offset) };
     return constraints;
 }
 

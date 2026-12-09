@@ -783,6 +783,9 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/x86_64/Selector.hpp`: `ranges`, the working copy of a consteval spread that becomes RowsByOperation
 - `compiler/arm64/Encoder.cpp`: `Names`, indexed by EncodeError, no row struct; local to describe(), the messages it returns
 - `compiler/arm64/EncodingSamples.cpp`: `FieldSampleTable`, keyed by Field, a subset: the immediate fields' sampled values, which only the file's sample generator reads
+- `compiler/arm64/EncodingSamples.cpp`: `SamplingBreadthTable`, indexed by Breadth, a source-local enum: each run of rows' cap, which only the file's sample generator reads
+- `compiler/arm64/EncodingSamples.cpp`: `BareImmediateFields`, a set of Field, searched by it, no row struct: the lane fields llvm-mc spells without a #, which only the file's intended texts render
+- `compiler/arm64/EncodingSamples.cpp`: `VectorImmediateSpellingTable`, indexed by VectorImmediateForm; how llvm-mc spells each form, which only the file's intended texts render
 - `compiler/arm64/Expansion.cpp`: `SlotAccessTable`, keyed by RegisterClass; its rows name the spill slot's load and store, which only the file's expansions emit
 - `compiler/arm64/Lowering.cpp`: `OverflowCheckFormTable`, indexed by OperandWidth; its rows name the overflow check's forms only the file's lowering emits
 - `compiler/arm64/LoweringAtomics.cpp`: `ExclusiveRoleTable`, keyed by Mnemonic, a subset: the rows an exclusive pair admits, which only the file's pair check (verifyExclusivePairs()) reads

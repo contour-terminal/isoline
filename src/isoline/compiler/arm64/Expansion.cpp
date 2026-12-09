@@ -817,7 +817,8 @@ void emitBody(machine::MachineFunction const& function,
                 emitConditional(index, *mnemonic, operands);
                 continue;
             }
-            assembler.emit(*mnemonic, operands);
+            // A register list's further registers are operands the word does not name (constraintsOf()).
+            assembler.emit(*mnemonic, operands.first(encodingRow(*mnemonic).slots.size()));
         }
         emitHeld();
     }
