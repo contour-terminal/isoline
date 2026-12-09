@@ -27,20 +27,22 @@ using isoline::compiler::machine::CpuFeature;
 using isoline::compiler::machine::CpuFeatures;
 using isoline::runtime::AtomicWidth;
 using isoline::runtime::HasSharedCopyKernel;
-using isoline::runtime::hostSharedCopyTier;
+using isoline::runtime::hostSharedBulkTier;
 using isoline::runtime::relaxedSharedCopy;
 using isoline::runtime::relaxedSharedCopyWith;
+using isoline::runtime::relaxedSharedFill;
 using isoline::runtime::relaxedSharedFillWith;
 using isoline::runtime::RelaxedSharedSteps;
 using isoline::runtime::relaxedSharedWriteWith;
+using isoline::runtime::SharedBulkRegisters;
+using isoline::runtime::SharedBulkTier;
+using isoline::runtime::sharedBulkTierFor;
+using isoline::runtime::SharedBulkTierRow;
+using isoline::runtime::sharedBulkTiers;
 using isoline::runtime::sharedCopy;
 using isoline::runtime::sharedCopyKernel;
-using isoline::runtime::SharedCopyRegisters;
-using isoline::runtime::SharedCopyTier;
-using isoline::runtime::sharedCopyTierFor;
-using isoline::runtime::SharedCopyTierRow;
-using isoline::runtime::sharedCopyTiers;
 using isoline::runtime::sharedFill;
+using isoline::runtime::sharedFillKernel;
 using isoline::runtime::sharedPlainLoad;
 using isoline::runtime::sharedPlainStore;
 using isoline::runtime::sharedVectorLoad;
@@ -393,14 +395,14 @@ namespace
 {
 
 /// A tier's name, as a skip and a failure name it.
-[[nodiscard]] std::string_view nameOf(SharedCopyTier tier) noexcept
+[[nodiscard]] std::string_view nameOf(SharedBulkTier tier) noexcept
 {
     switch (tier)
     {
-        case SharedCopyTier::Baseline: return "Baseline";
-        case SharedCopyTier::Wide: return "Wide";
-        case SharedCopyTier::Evex256: return "Evex256";
-        case SharedCopyTier::Evex512: return "Evex512";
+        case SharedBulkTier::Baseline: return "Baseline";
+        case SharedBulkTier::Wide: return "Wide";
+        case SharedBulkTier::Evex256: return "Evex256";
+        case SharedBulkTier::Evex512: return "Evex512";
     }
     return "?";
 }
@@ -424,18 +426,12 @@ namespace
     return bytes;
 }
 
-/// Runs @p tier's kernel over the memmove-equivalence table, or skips, saying why, where this build's kernel
-/// has no row of it or the host lacks a feature it needs. Each copy runs on a patterned buffer and is
-/// checked, whole, against memmove on another: every byte inside the range, and none outside it.
-/// - every length 0 to 300, at distances below, at and above each width a kernel moves at once (a word, xmm,
-///   ymm, zmm, and the 128- and 256-byte steps), both directions, from an aligned start and an unaligned one;
-/// - every destination alignment mod 64, at distances 1, 63, 64 and 65 both ways and apart, over the lengths
-///   around each width;
-/// - page-sized lengths and lengths of 64 KiB and more, around rep movsb's thresholds, both ways and apart.
-void checkTierMatchesMemmove(SharedCopyTier tier)
+/// Skips the running case, saying why, unless this build's kernels have a row of @p tier and the host has
+/// every feature it needs.
+void skipUnlessHostRuns(SharedBulkTier tier)
 {
-    auto const tiers = sharedCopyTiers();
-    auto const row = std::ranges::find(tiers, tier, &SharedCopyTierRow::tier);
+    auto const tiers = sharedBulkTiers();
+    auto const row = std::ranges::find(tiers, tier, &SharedBulkTierRow::tier);
     if (row == tiers.end())
         SKIP(std::format("this build's kernel has no {} tier ({})",
                          nameOf(tier),
@@ -444,6 +440,53 @@ void checkTierMatchesMemmove(SharedCopyTier tier)
     if (!host.containsAll(row->needs))
         SKIP(std::format(
             "this host lacks {} for the {} tier", namesOf(row->needs.without(host)), nameOf(tier)));
+}
+
+/// Runs @p tier's fill over the memset-equivalence table, or skips (skipUnlessHostRuns()). Each fill runs on
+/// a patterned buffer and is checked, whole, against memset on another: every byte inside the range, and none
+/// outside it, the value changing with each case.
+/// - every length 0 to 600 at every destination alignment mod 64;
+/// - page-sized lengths and lengths of 64 KiB and more, at alignments 0 to 63 in steps of 7.
+void checkTierMatchesMemset(SharedBulkTier tier)
+{
+    skipUnlessHostRuns(tier);
+    auto cases = std::size_t { 0 };
+    auto const small = patterned(1024);
+    auto const large = patterned(140'000);
+    auto const check = [&](std::vector<std::byte> const& original,
+                           std::size_t destination,
+                           uint8_t value,
+                           std::size_t bytes) {
+        auto kernel = original;
+        sharedFillKernel(tier, kernel.data() + destination, value, bytes);
+        auto expected = original;
+        std::memset(expected.data() + destination, value, bytes);
+        ++cases;
+        if (kernel != expected)
+            FAIL(std::format(
+                "tier {}, destination {}, value {}, {} bytes", nameOf(tier), destination, value, bytes));
+    };
+    for (auto const bytes: std::views::iota(std::size_t { 0 }, std::size_t { 601 }))
+        for (auto const alignment: std::views::iota(std::size_t { 0 }, std::size_t { 64 }))
+            check(small, 64 + alignment, static_cast<uint8_t>((bytes * 7U) + alignment + 1U), bytes);
+    for (auto const bytes: { 4095U, 4096U, 4097U, 65535U, 65536U, 65537U, 131073U })
+        for (auto const alignment: { 0U, 7U, 14U, 21U, 28U, 35U, 42U, 49U, 56U, 63U })
+            check(large, alignment, static_cast<uint8_t>(bytes + alignment), bytes);
+    INFO(cases << " fills");
+    SUCCEED();
+}
+
+/// Runs @p tier's kernel over the memmove-equivalence table, or skips, saying why, where this build's kernel
+/// has no row of it or the host lacks a feature it needs. Each copy runs on a patterned buffer and is
+/// checked, whole, against memmove on another: every byte inside the range, and none outside it.
+/// - every length 0 to 300, at distances below, at and above each width a kernel moves at once (a word, xmm,
+///   ymm, zmm, and the 128- and 256-byte steps), both directions, from an aligned start and an unaligned one;
+/// - every destination alignment mod 64, at distances 1, 63, 64 and 65 both ways and apart, over the lengths
+///   around each width;
+/// - page-sized lengths and lengths of 64 KiB and more, around rep movsb's thresholds, both ways and apart.
+void checkTierMatchesMemmove(SharedBulkTier tier)
+{
+    skipUnlessHostRuns(tier);
     auto cases = std::size_t { 0 };
     auto const small = patterned(1024);
     auto const page = patterned(4096);
@@ -530,31 +573,82 @@ void checkTierMatchesMemmove(SharedCopyTier tier)
 }
 
 /// A tier row of a test's own table: entries that are never called.
-[[nodiscard]] SharedCopyTierRow rowOf(SharedCopyTier tier, CpuFeatures needs, SharedCopyRegisters registers)
+[[nodiscard]] SharedBulkTierRow rowOf(SharedBulkTier tier, CpuFeatures needs, SharedBulkRegisters registers)
 {
-    return { .tier = tier, .needs = needs, .registers = registers, .entry = &relaxedSharedCopy };
+    return { .tier = tier,
+             .needs = needs,
+             .registers = registers,
+             .copy = &relaxedSharedCopy,
+             .fill = &relaxedSharedFill,
+             .unsharedFill = &relaxedSharedFill };
 }
 
 } // namespace
 
 TEST_CASE("SharedBulk.kernelMatchesMemmove.Baseline", "[atomics]")
 {
-    checkTierMatchesMemmove(SharedCopyTier::Baseline);
+    checkTierMatchesMemmove(SharedBulkTier::Baseline);
 }
 
 TEST_CASE("SharedBulk.kernelMatchesMemmove.Wide", "[atomics]")
 {
-    checkTierMatchesMemmove(SharedCopyTier::Wide);
+    checkTierMatchesMemmove(SharedBulkTier::Wide);
 }
 
 TEST_CASE("SharedBulk.kernelMatchesMemmove.Evex256", "[atomics]")
 {
-    checkTierMatchesMemmove(SharedCopyTier::Evex256);
+    checkTierMatchesMemmove(SharedBulkTier::Evex256);
 }
 
 TEST_CASE("SharedBulk.kernelMatchesMemmove.Evex512", "[atomics]")
 {
-    checkTierMatchesMemmove(SharedCopyTier::Evex512);
+    checkTierMatchesMemmove(SharedBulkTier::Evex512);
+}
+
+TEST_CASE("SharedBulk.fillMatchesMemset.Baseline", "[atomics]")
+{
+    checkTierMatchesMemset(SharedBulkTier::Baseline);
+}
+
+TEST_CASE("SharedBulk.fillMatchesMemset.Wide", "[atomics]")
+{
+    checkTierMatchesMemset(SharedBulkTier::Wide);
+}
+
+TEST_CASE("SharedBulk.fillMatchesMemset.Evex256", "[atomics]")
+{
+    checkTierMatchesMemset(SharedBulkTier::Evex256);
+}
+
+TEST_CASE("SharedBulk.fillMatchesMemset.Evex512", "[atomics]")
+{
+    checkTierMatchesMemset(SharedBulkTier::Evex512);
+}
+
+TEST_CASE("SharedBulk.unsharedFillMatchesMemset", "[atomics]")
+{
+    // The host's unshared fill (the kernel at its tier, or std::memset), and the shared one, as memory.fill's
+    // engines reach them.
+    for (auto const bytes: { 0U, 1U, 63U, 64U, 65U, 257U, 4097U, 65536U })
+    {
+        auto unshared = std::vector<std::byte>(70'000, std::byte { 0x11 });
+        auto shared = unshared;
+        auto expected = unshared;
+        isoline::runtime::unsharedFill(unshared.data() + 3, 0xC3, bytes);
+        sharedFill(shared.data() + 3, 0xC3, bytes);
+        std::memset(expected.data() + 3, 0xC3, bytes);
+        CAPTURE(bytes);
+        CHECK(unshared == expected);
+        CHECK(shared == expected);
+        // The two stand-ins of a build without a fill kernel (arm64, the portable build), which a host with
+        // one never reaches through its tier rows.
+        auto relaxed = std::vector<std::byte>(70'000, std::byte { 0x11 });
+        auto plain = relaxed;
+        isoline::runtime::relaxedSharedFill(relaxed.data() + 3, 0xC3, bytes);
+        isoline::runtime::memsetFill(plain.data() + 3, 0xC3, bytes);
+        CHECK(relaxed == expected);
+        CHECK(plain == expected);
+    }
 }
 
 TEST_CASE("SharedBulk.tierSelection", "[atomics]")
@@ -568,73 +662,73 @@ TEST_CASE("SharedBulk.tierSelection", "[atomics]")
         std::string_view name;
         CpuFeatures features;
         ZmmFrequency zmm;
-        SharedCopyTier expected;
+        SharedBulkTier expected;
     };
     auto const rows = std::to_array<Row>({
-        { "nothing: SSE2", CpuFeatures {}, ZmmFrequency::Kept, SharedCopyTier::Baseline },
+        { "nothing: SSE2", CpuFeatures {}, ZmmFrequency::Kept, SharedBulkTier::Baseline },
         { "AVX2 without AVX",
           CpuFeatures {}.with(CpuFeature::Avx2),
           ZmmFrequency::Kept,
-          SharedCopyTier::Baseline },
-        { "AVX2", avx2, ZmmFrequency::Kept, SharedCopyTier::Wide },
-        { "AVX-512 F, BW, VL; zmm keeps the clock", avx512Vl, ZmmFrequency::Kept, SharedCopyTier::Evex512 },
+          SharedBulkTier::Baseline },
+        { "AVX2", avx2, ZmmFrequency::Kept, SharedBulkTier::Wide },
+        { "AVX-512 F, BW, VL; zmm keeps the clock", avx512Vl, ZmmFrequency::Kept, SharedBulkTier::Evex512 },
         { "AVX-512 F, BW, VL; zmm lowers the clock",
           avx512Vl,
           ZmmFrequency::Lowered,
-          SharedCopyTier::Evex256 },
-        { "AVX-512 F, BW without VL", avx512, ZmmFrequency::Kept, SharedCopyTier::Evex512 },
+          SharedBulkTier::Evex256 },
+        { "AVX-512 F, BW without VL", avx512, ZmmFrequency::Kept, SharedBulkTier::Evex512 },
         { "AVX-512 F, BW without VL; zmm lowers the clock",
           avx512,
           ZmmFrequency::Lowered,
-          SharedCopyTier::Wide },
+          SharedBulkTier::Wide },
         { "AVX-512 without BMI2",
           avx512Vl.without(CpuFeatures {}.with(CpuFeature::Bmi2)),
           ZmmFrequency::Kept,
-          SharedCopyTier::Wide },
+          SharedBulkTier::Wide },
         { "AVX-512 without BW",
           avx512Vl.without(CpuFeatures {}.with(CpuFeature::Avx512Bw)),
           ZmmFrequency::Kept,
-          SharedCopyTier::Wide },
+          SharedBulkTier::Wide },
     });
     SECTION("a test's table of the x86-64 rows' shape")
     {
         auto const evex = avx512;
-        auto const tiers = std::to_array<SharedCopyTierRow>({
-            rowOf(SharedCopyTier::Evex512, evex, SharedCopyRegisters::Zmm),
-            rowOf(SharedCopyTier::Evex256, evex.with(CpuFeature::Avx512Vl), SharedCopyRegisters::UpTo256),
-            rowOf(SharedCopyTier::Wide, avx2, SharedCopyRegisters::UpTo256),
-            rowOf(SharedCopyTier::Baseline, CpuFeatures {}, SharedCopyRegisters::UpTo256),
+        auto const tiers = std::to_array<SharedBulkTierRow>({
+            rowOf(SharedBulkTier::Evex512, evex, SharedBulkRegisters::Zmm),
+            rowOf(SharedBulkTier::Evex256, evex.with(CpuFeature::Avx512Vl), SharedBulkRegisters::UpTo256),
+            rowOf(SharedBulkTier::Wide, avx2, SharedBulkRegisters::UpTo256),
+            rowOf(SharedBulkTier::Baseline, CpuFeatures {}, SharedBulkRegisters::UpTo256),
         });
         for (auto const& row: rows)
         {
             CAPTURE(row.name);
-            CHECK(sharedCopyTierFor(tiers, row.features, row.zmm).tier == row.expected);
+            CHECK(sharedBulkTierFor(tiers, row.features, row.zmm).tier == row.expected);
         }
     }
     SECTION("this build's table")
     {
-        auto const tiers = sharedCopyTiers();
+        auto const tiers = sharedBulkTiers();
         REQUIRE_FALSE(tiers.empty());
         CHECK(tiers.back().needs == CpuFeatures {});
-        CHECK(tiers.back().registers == SharedCopyRegisters::UpTo256);
+        CHECK(tiers.back().registers == SharedBulkRegisters::UpTo256);
         if (tiers.size() == 1)
         {
             // arm64's kernel and the C++ steps: one tier for every CPU.
             for (auto const& row: rows)
-                CHECK(sharedCopyTierFor(tiers, row.features, row.zmm).tier == SharedCopyTier::Baseline);
+                CHECK(sharedBulkTierFor(tiers, row.features, row.zmm).tier == SharedBulkTier::Baseline);
             return;
         }
         REQUIRE(tiers.size() == 4);
         for (auto const& row: rows)
         {
             CAPTURE(row.name);
-            CHECK(sharedCopyTierFor(tiers, row.features, row.zmm).tier == row.expected);
+            CHECK(sharedBulkTierFor(tiers, row.features, row.zmm).tier == row.expected);
         }
     }
     SECTION("the host's tier is the best it runs")
     {
         auto const host = isoline::execution::HostCpuFeatureProbe {}.features();
         auto const zmm = isoline::execution::zmmFrequencyOf(isoline::execution::hostCpuVendor(), host);
-        CHECK(hostSharedCopyTier() == sharedCopyTierFor(sharedCopyTiers(), host, zmm).tier);
+        CHECK(hostSharedBulkTier() == sharedBulkTierFor(sharedBulkTiers(), host, zmm).tier);
     }
 }

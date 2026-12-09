@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// The arm64 kernel's one tier (runtime/SharedCopyArm64.S): Q-register steps, which every arm64 core runs.
+// The arm64 kernels' one tier: the copy in Q-register steps (runtime/SharedCopyArm64.S), which every arm64
+// core runs; no fill kernel, so a shared memory fills in relaxed steps and an unshared one through
+// std::memset.
 
 #include <array>
 
@@ -14,15 +16,17 @@ namespace isoline::runtime
 
 namespace
 {
-    constexpr auto Tiers = std::to_array<SharedCopyTierRow>({
-        { .tier = SharedCopyTier::Baseline,
+    constexpr auto Tiers = std::to_array<SharedBulkTierRow>({
+        { .tier = SharedBulkTier::Baseline,
           .needs = compiler::machine::CpuFeatures {},
-          .registers = SharedCopyRegisters::UpTo256,
-          .entry = &isolineSharedCopyBaseline },
+          .registers = SharedBulkRegisters::UpTo256,
+          .copy = &isolineSharedCopyBaseline,
+          .fill = &relaxedSharedFill,
+          .unsharedFill = &memsetFill },
     });
 } // namespace
 
-std::span<SharedCopyTierRow const> sharedCopyTiers() noexcept
+std::span<SharedBulkTierRow const> sharedBulkTiers() noexcept
 {
     return Tiers;
 }

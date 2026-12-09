@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// The one tier of a build without a shared copy kernel: the relaxed C++ steps (relaxedSharedCopy()).
+// The one tier of a build without bulk kernels: the relaxed C++ steps for a shared memory
+// (relaxedSharedCopy(), relaxedSharedFill()), std::memset for an unshared one.
 
 #include <array>
 
@@ -10,15 +11,17 @@ namespace isoline::runtime
 
 namespace
 {
-    constexpr auto Tiers = std::to_array<SharedCopyTierRow>({
-        { .tier = SharedCopyTier::Baseline,
+    constexpr auto Tiers = std::to_array<SharedBulkTierRow>({
+        { .tier = SharedBulkTier::Baseline,
           .needs = compiler::machine::CpuFeatures {},
-          .registers = SharedCopyRegisters::UpTo256,
-          .entry = &relaxedSharedCopy },
+          .registers = SharedBulkRegisters::UpTo256,
+          .copy = &relaxedSharedCopy,
+          .fill = &relaxedSharedFill,
+          .unsharedFill = &memsetFill },
     });
 } // namespace
 
-std::span<SharedCopyTierRow const> sharedCopyTiers() noexcept
+std::span<SharedBulkTierRow const> sharedBulkTiers() noexcept
 {
     return Tiers;
 }

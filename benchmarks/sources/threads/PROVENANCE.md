@@ -1,10 +1,10 @@
 # Provenance of the threads benchmark guests
 
 The guests here are small WebAssembly text kernels written for Isoline (`atomic-counter`, `atomic-cas-loop`,
-`atomic-load-acquire-loop`, `shared-array-sum`, `shared-memory-copy`, `unshared-atomics`,
-`wait-notify-pingpong`, `contended-counter`, `spinlock-handoff`, `spsc-ring`, and `start`, an agent that returns at
-once, whose instruction count is a column's process start, which `benchmark.py` takes from each single-agent
-row's). Isoline's own text format builds them. They reproduce no third-party code and are under Apache-2.0.
+`atomic-load-acquire-loop`, `shared-array-sum`, `shared-memory-copy`, `shared-memory-copy-backward`,
+`shared-memory-fill`, `unshared-atomics`, `wait-notify-pingpong`, `contended-counter`, `spinlock-handoff`,
+`spsc-ring`, and `start`, an agent that returns at once, whose instruction count is a column's process start,
+which `benchmark.py` takes from each single-agent row's). Isoline's own text format builds them. They reproduce no third-party code and are under Apache-2.0.
 
 ## What they are measured against
 
