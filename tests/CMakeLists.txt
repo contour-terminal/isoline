@@ -651,6 +651,13 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME ci-plan-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/ci-plan_test.py")
     set_tests_properties(ci-plan-selftest PROPERTIES LABELS lint)
+    # The project board's automation (docs/project-board.md): the Status transitions, their routes and whole runs,
+    # and the project's setup plan, each against a fake GitHub: offline.
+    add_test(NAME project-status-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/project-status_test.py")
+    add_test(NAME project-setup-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/project-setup_test.py")
+    set_tests_properties(project-status-selftest project-setup-selftest PROPERTIES LABELS lint)
     # The quick lane's clang-tidy selection: a change selects every unit that includes it, at any depth.
     add_test(NAME tidy-selection-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/tidy-selection_test.py")
