@@ -913,6 +913,17 @@ TEST_CASE("Verifier.refusesSpillInsideExclusivePair")
         REQUIRE_FALSE(verified.has_value());
         CHECK(verified.error().offset == 4);
     }
+    SECTION("a word of no row inside a pair")
+    {
+        // Data, say: it decodes to no row, so it is no loop's own.
+        auto const data = std::array<uint8_t, 4> {};
+        REQUIRE_FALSE(arm64::mnemonicOfWord(0).has_value());
+        auto broken = loop;
+        broken.insert(broken.begin() + 4, data.begin(), data.end());
+        auto const verified = arm64::verifyExclusivePairs(broken);
+        REQUIRE_FALSE(verified.has_value());
+        CHECK(verified.error().offset == 4);
+    }
     SECTION("an stlxr never opened")
     {
         auto const stray = std::vector<uint8_t>(loop.begin() + 8, loop.end());
@@ -922,6 +933,17 @@ TEST_CASE("Verifier.refusesSpillInsideExclusivePair")
     // Its words: uxtb, ldaxrb, subs, b.eq, clrex, b, stlxrb, cbnz.
     auto const clrex = std::vector<uint8_t>(exchange.begin() + 16, exchange.begin() + 20);
     auto const branch = std::vector<uint8_t>(exchange.begin() + 20, exchange.begin() + 24);
+    // A b of @p words from itself: the mismatch exit's, retargeted.
+    auto const branchOf = [&](int32_t words) {
+        auto bytes = branch;
+        auto const word = (uint32_t { bytes[0] } | (uint32_t { bytes[1] } << 8U)
+                           | (uint32_t { bytes[2] } << 16U) | (uint32_t { bytes[3] } << 24U))
+                          & ~0x03FF'FFFFU;
+        auto const encoded = word | (static_cast<uint32_t>(words) & 0x03FF'FFFFU);
+        for (auto const index: std::views::iota(0U, 4U))
+            bytes[index] = static_cast<uint8_t>(encoded >> (index * 8U));
+        return bytes;
+    };
     SECTION("a b inside a pair, not after clrex")
     {
         auto broken = loop;
@@ -943,12 +965,7 @@ TEST_CASE("Verifier.refusesSpillInsideExclusivePair")
         // ldaxrb at 4, the b at 20, stlxrb at 24: the b's imm26 retargeted, in words from the b.
         auto const retargeted = [&](int32_t words) {
             auto bytes = exchange;
-            auto const word = (uint32_t { bytes[20] } | (uint32_t { bytes[21] } << 8U)
-                               | (uint32_t { bytes[22] } << 16U) | (uint32_t { bytes[23] } << 24U))
-                              & ~0x03FF'FFFFU;
-            auto const encoded = word | (static_cast<uint32_t>(words) & 0x03FF'FFFFU);
-            for (auto const index: std::views::iota(0U, 4U))
-                bytes[20 + index] = static_cast<uint8_t>(encoded >> (index * 8U));
+            std::ranges::copy(branchOf(words), bytes.begin() + 20);
             return arm64::verifyExclusivePairs(bytes);
         };
         CHECK(retargeted(3).has_value());        // past the cbnz: the emitted exit
@@ -960,6 +977,47 @@ TEST_CASE("Verifier.refusesSpillInsideExclusivePair")
             REQUIRE_FALSE(verified.has_value());
             CHECK(verified.error().offset == 20);
         }
+    }
+    // ldaxrb at 0, then clrex and b twice, at 4, 8, 12 and 16, then stlxrb at 20.
+    auto const twoExits = [&](int32_t first, int32_t second) {
+        auto words = std::vector<uint8_t>(exchange.begin() + 4, exchange.begin() + 8);
+        for (auto const exit: { first, second })
+        {
+            words.insert(words.end(), clrex.begin(), clrex.end());
+            auto const b = branchOf(exit);
+            words.insert(words.end(), b.begin(), b.end());
+        }
+        words.insert(words.end(), exchange.begin() + 24, exchange.begin() + 28);
+        return arm64::verifyExclusivePairs(words);
+    };
+    SECTION("two exits of a pair, the later one landing inside it")
+    {
+        // Both past the stlxrb verify; the second on it is refused, though the first lands past it: the
+        // nearest forward target is the one judged.
+        CHECK(twoExits(4, 3).has_value());
+        auto const verified = twoExits(4, 1);
+        REQUIRE_FALSE(verified.has_value());
+        CHECK(verified.error().offset == 16);
+    }
+    SECTION("two exits of a pair landing on its stlxr")
+    {
+        // The first exit found is the one reported.
+        auto const verified = twoExits(3, 1);
+        REQUIRE_FALSE(verified.has_value());
+        CHECK(verified.error().offset == 8);
+    }
+    SECTION("two compare-exchange loops in a row")
+    {
+        // Each pair's exit is its own: the first's, landing past the first pair, says nothing of the second.
+        auto twice = exchange;
+        twice.insert(twice.end(), exchange.begin(), exchange.end());
+        CHECK(arm64::verifyExclusivePairs(twice).has_value());
+        // The second's exit retargeted onto its own stlxrb (at 32 + 24, the b at 32 + 20): refused.
+        auto const inside = branchOf(1);
+        std::ranges::copy(inside, twice.begin() + 32 + 20);
+        auto const verified = arm64::verifyExclusivePairs(twice);
+        REQUIRE_FALSE(verified.has_value());
+        CHECK(verified.error().offset == 32 + 20);
     }
     SECTION("clrex and b outside a pair")
     {
