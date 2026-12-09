@@ -548,14 +548,128 @@ give instances on several threads one shared memory; otherwise they are publishe
 | `spinlock-handoff` | 4 | a spinlock passed among the agents | wall clock | published | 0.116 / 0.115 (A / B) |
 
 The contended rows are published only: their time measures the cache-coherence fabric more than the engine,
-and their spread is too wide for a bar. Wasmtime 50.0.3, with threads and shared memory on, is published beside
-each row as information until the compiled engine runs atomics (P21b), when it becomes that engine's bar.
+and their spread is too wide for a bar. Wasmtime 50.0.3, with threads and shared memory on, is the compiled
+engine's bar (below), not the interpreter's.
+
+**These interpreter counts predate the start subtraction.** They are P21a's whole-process counts. Since P21b,
+`benchmark.py threads` subtracts each column's start from every instruction column, the count of
+`benchmarks/sources/threads/start.wat`, an agent that returns at once, so a re-measured interpreter row reads
+about 3.4 M instructions lower than the table above. The ratios over WAMR were not re-measured.
+
+**The compiled bar (P21b, blocking).** The compiled engine against Wasmtime 50.0.3 with threads and shared
+memory on, both with explicit bounds checks (Wasmtime's runner with `signals-based-traps=n`), on each blocking
+row: a row is met where its ratio plus its A/A spread is below 1.00 (P4's rule). The columns are
+`isoline-compiled` over `wasmtime-explicit`, and on arm64 also `isoline-compiled-llsc` (the host's features
+without LSE) over `wasmtime-explicit-nolse` (Cranelift's `has_lse=false`), so that each pair runs the same
+instruction class. Both bars block, as the interpreter's does:
+
+- **Instructions** for the single-agent rows: callgrind over the whole process, less each column's start
+  (Isoline 3.89 M and Wasmtime 5.66 M on x86-64, 2.78 M and 4.89 M on arm64). The counts are deterministic, so
+  their A/A spread is 0 or close to it. On x86-64 valgrind hides AVX-512 from CPUID, so callgrind counts the
+  AVX2 bulk kernels on both sides; the copy and fill rows are therefore also timed.
+- **Wall clock** for the rows with several agents: the median of the runs of a pass, over two passes (31 for
+  `wait-notify-pingpong`), whose spread is the A/A.
+
+x86-64 is measured on the reference machine (AMD Ryzen 9 9950X3D, Zen 5; single-agent rows on core 6,
+threaded rows under `taskset -c 6,22`); arm64 natively on GitHub's free `ubuntu-24.04-arm` runner (a
+Neoverse-N2 with LSE) by `.github/workflows/benchmark-threads-arm64.yml`, triggered by `workflow_dispatch` or a
+`bench-threads-arm64/*` tag. Each figure is the last measurement of its row during P21b's tuning, taken from
+its run's JSON; the run is named below each table.
+
+The **guard pages** column is information only (D13): the compiled engine's guard-page layouts have no
+threads column in `benchmark.py` yet, so no row has an Isoline figure there (—). The one guard-page figure
+measured is Wasmtime's own default, guard pages, on `shared-array-sum` (x86-64, one pass): 158,782,000
+instructions, which Isoline's explicit checks beat too (158,480,000 then, 0.998).
+
+*x86-64:*
+
+| Row | Agents | Metric | Isoline | Wasmtime | Ratio | A/A | Verdict | Guard pages |
+|---|---|---|---|---|---|---|---|---|
+| `atomic-counter` | 1 | instructions | 70,415,999 | 80,575,988 | 0.874 | 0 | met | — |
+| `atomic-cas-loop` | 1 | instructions | 130,712,213 | 190,970,195 | 0.684 | 0 | met | — |
+| `atomic-load-acquire-loop` | 1 | instructions | 170,544,373 | 220,815,393 | 0.772 | 0 | met | — |
+| `shared-array-sum` | 1 | instructions | 158,559,188 | 222,120,676 | 0.714 | 0 | met | — (Wasmtime: 158,782,000) |
+| `shared-memory-copy` | 1 | instructions | 656,928,062 | 657,464,491 | 0.999 | 0 | met | — |
+| | | wall clock | 4.901 ms | 7.310 ms | 0.670 | | (information) | |
+| `shared-memory-copy-backward` | 1 | instructions | 86.66 M | 95.31 M | 0.909 | 0 | met | — |
+| | | wall clock | 3.489 ms | 3.432 ms | 1.017 | < 0.3 % | **exception** (below) | |
+| `shared-memory-fill` | 1 | instructions | 55.3 M | 985.4 M | 0.056 | 0 | met | — |
+| | | wall clock | 3.117 ms | 3.126 ms | 0.997 | | (information) | |
+| `unshared-atomics` | 1 | instructions | 70,483,896 | 80,551,186 | 0.875 | 0 | met | — |
+| `wait-notify-pingpong` | 2 | wall clock | 41.56 ms | 42.00 ms | 0.989 | 28.0 % | **at parity** (below) | — |
+| `spsc-ring` | 2 | wall clock | 23.12 ms | 28.32 ms | 0.816 | 17.8 % | met | — |
+| `contended-counter` | 4 | wall clock | 49.74 ms | 49.39 ms | 1.007 | 6.6 % | published | — |
+| `spinlock-handoff` | 4 | wall clock | 27.02 ms | 15.03 ms | 1.797 | 19.5 % | published | — |
+
+Runs: the atomic, `shared-array-sum`, `shared-memory-copy` (instructions) and `unshared-atomics` rows, and the
+threaded rows but `wait-notify-pingpong`, in tuning round 5 (two passes, the box loaded by other builds, which
+is most of the threaded rows' spread). The copy-backward, fill and copy wall-clock rows with the AVX-512 tiers
+(median of 31 runs, interleaved, core 6; the wall clock on the host's `Evex512` tier, the instructions on the
+AVX2 tier under valgrind). `shared-memory-fill` counted by `perf stat -e instructions:u` instead, which sees
+the `Evex512` tier: 28.3 M against 29.2 M, 0.970. `wait-notify-pingpong` with the wait path P21b ships, 31 passes at
+`parkSpin` 0; a repeat read 0.985 (28.1 %).
+
+*arm64 (Neoverse-N2):*
+
+| Row | Agents | Metric | LSE: ratio (A/A) | LL/SC: ratio (A/A) | Verdict | Guard pages |
+|---|---|---|---|---|---|---|
+| `atomic-counter` | 1 | instructions | 0.9983 (0.08 %) | 0.9987 (0.01 %) | met | — |
+| `atomic-cas-loop` | 1 | instructions | 0.9988 (0.05 %) | 0.9995 (0.02 %) | met | — |
+| `atomic-load-acquire-loop` | 1 | instructions | 0.904 (0) | 0.904 (0.02 %) | met | — |
+| `shared-array-sum` | 1 | instructions | 0.940 (0.01 %) | 0.940 (0.01 %) | met | — |
+| `shared-memory-copy` | 1 | instructions | 0.790 (0) | 0.790 (0.08 %) | met | — |
+| `shared-memory-copy-backward` | 1 | instructions | 0.693 (0.03 %) | 0.693 (0.04 %) | met | — |
+| `shared-memory-fill` | 1 | instructions | — | — | not measured | — |
+| `unshared-atomics` | 1 | instructions | 1.282 (0.03 %) | 0.899 (0.01 %) | LL/SC met; LSE an **exception** (below) | — |
+| `wait-notify-pingpong` | 2 | wall clock | 0.990 (3.2 %) | 0.989 (3.7 %) | **at parity** (below) | — |
+| `spsc-ring` | 2 | wall clock | 0.934 (10.6 %) | 1.061 (6.0 %) | not met: the runner's spread (below) | — |
+| `contended-counter` | 4 | wall clock | 1.024 (3.0 %) | 0.970 (5.5 %) | published | — |
+| `spinlock-handoff` | 4 | wall clock | 1.478 (10.8 %) | 1.110 (14.6 %) | published | — |
+
+Runs: the single-agent rows in run 48203029401 (the last round's code; `atomic-counter` 70,430,930 against
+70,552,115 instructions with LSE, 100,443,750 against 100,577,810 with LL/SC). `wait-notify-pingpong` in run
+48143805655, 31 passes at `parkSpin` 0 (283.04 against 286.01 ms with LSE, 283.42 against 286.50 ms with
+LL/SC). The other threaded rows in run 48170746815. `shared-memory-fill` was added with the x86-64 fill
+kernels; arm64 has none, and no arm64 run measured the row. A/A spreads of the single-agent rows are the larger
+of the two columns' passes.
+
+**The documented exceptions.** Each row below misses `ratio + A/A < 1.00` with its reason; the owner accepted
+each (2026-12-08 and 2026-12-09), and further work on each is tracked in
+[isoline#65](https://github.com/contour-terminal/isoline/issues/65).
+
+- **arm64 `unshared-atomics` with LSE: 1.28 by instructions (1.42 when the owner ruled), 2.25× faster by wall
+  clock.** An atomic on an unshared memory runs as a plain access (*Atomics on an unshared memory*,
+  [threads.md](threads.md#the-memory-model)), so Isoline emits `ldr; add; str`, where Wasmtime keeps `ldaddal`.
+  The plain form takes more instructions and runs faster: 17.94 ms against Wasmtime's 40.33 ms (three passes
+  of 15 runs each, all within 0.02 ms). The only form that nears the instruction bar, a relaxed `stadd`, read
+  1.140 and ran 38.59 ms, 2.15× slower than plain, and still missed. The instruction metric rewards the slower
+  code here, so wall clock decides this row (owner, 2026-12-08). The LL/SC column, where Wasmtime also loops,
+  is met.
+- **`wait-notify-pingpong`: at parity, 0.99 on both architectures.** With `parkSpin` 0, the default, both
+  engines block in the futex at every round trip, and Isoline's median is 1 % below Wasmtime's; the row misses
+  only by its run-to-run spread (3–4 % on arm64, 28 % on the loaded x86-64 box). What remains in user space is
+  the stripe lock. With `parkSpin` at 256, the row runs 14–15× faster (0.066 on x86-64, 0.072 on arm64, where it
+  is met by a wide margin), which is why the spin is the embedder's to choose ([threads.md](threads.md#waiting-and-notifying)).
+- **x86-64 `shared-memory-copy-backward`: 1.017 by wall clock, the instructions met (0.909).** Per call the
+  copy is cheaper than Wasmtime's (128 B: 3.39 against 3.70 ns), and the kernel alone ties glibc's `memmove`
+  (3.215 against 3.214 ms in one process). The residual follows the benchmark's shape: the guest's byte store
+  to the copy's first source byte, just before the copy, a store-to-load forwarding interaction with the
+  copy's first wide load. With that store moved elsewhere the row ties, 0.999.
+
+**arm64 `spsc-ring`** is not an exception but unresolved: the free runner's wall-clock spread (6–15 % on every
+column, Wasmtime's included) is wider than the gap either way. In a five-pass run (48135566604, an earlier
+round) it read 1.097 (13.8 %) with LSE and 0.896 (14.8 %) with LL/SC, and Isoline's fastest pass beat
+Wasmtime's median: no code gap is shown, and ratio plus spread below 1.00 is out of reach for any row within
+about 10 % of parity on that runner.
 
 **No regression without threads.** The rows without shared memories must not regress against
 `benchmarks/baseline-instructions.json` by P4's noise rule: what "an unshared memory pays nothing" means in
 numbers. Result: met. No kernel went up against the baseline on any dispatch (tail-call: 20 kernels moved, every
 one down, from -1.0 % to -12.1 %; switch and threaded: 51 moved, every one down), before and after the inline
-atomics.
+atomics. P21b holds the compiled engine to the same rule, on explicit checks and on both guard-page layouts
+(`benchmark.py instructions --compare`): nothing went up, and 15 rows went down by 1.06 % to 4.84 %, from the
+loop rotation, the loop constants and the shorter poll (shootout-minicsv −3.2 %, −4.8 % on guard parity;
+xchacha20 −2.5 %; host-to-guest-call −2.8 %).
 
 **`Wait.interruptLatencyP99`.** The time from `Store::interrupt()` to the end of a guest's parked
 `memory.atomic.wait`, over 1,000 rounds on real threads, for each wake seam of `ParkWakeTable` and for the
