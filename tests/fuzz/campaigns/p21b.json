@@ -1808,7 +1808,10 @@
                     "findings": null,
                     "status": "from 22:30 CET"
                 }
-            ]
+            ],
+            "countedAt": "3ea65ddebbd93bb326e7c672027400d2b0be9cc7",
+            "fuzzedAt": "c7ef32c6736fbc0725feed13192a07730cdb7794",
+            "headMapping": "p21b/final fast-forwarded c7ef32c67 -> 3ea65ddeb (one commit, 'read a thread's CPU time on macOS through its Mach thread port'): ThreadsCpuClockMacOS.cpp is new, tests/differential/CMakeLists.txt selects it for ISOLINE_TARGET_APPLE only (Linux still builds ThreadsCpuClockPosix.cpp), and ThreadsCpuClock.hpp changes one comment line. The Linux fuzzer is unchanged, so by the controller's ruling the hours fuzzed at c7ef32c67 count for 3ea65ddeb; the local lanes were neither restarted nor rebuilt"
         }
     },
     "pending": [
