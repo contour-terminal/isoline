@@ -4,12 +4,14 @@
 # Builds the aarch64 cross tree once and runs its tests under qemu-user on one emulated CPU: the local
 # route to executing arm64 code on an x86-64 Linux host (docs/cross-compiling.md).
 #
-# Usage: scripts/arm64-cross.sh [--cpu max|cortex-a53] [--preset <preset>] [-- <ctest arguments>]
+# Usage: scripts/arm64-cross.sh [--cpu max|cortex-a53] [--preset <preset>] [--probe] [-- <ctest arguments>]
 #
 #   --cpu      the emulated CPU (default max): max is every extension qemu implements (PAC, BTI, CSSC,
 #              FEAT_AFP, ...), with pauth-impdef so that PAC costs a few host instructions, not QARMA5's
 #              hundreds; cortex-a53 is a baseline ARMv8.0 core, on which the hint-space instructions are NOPs
 #   --preset   the configure, build and test preset (default clang-aarch64-cross-release)
+#   --probe    print what the guest CPU reports (the lines below) and exit: no configure, build or test,
+#              and no binfmt registration needed, only qemu and the sysroot
 #
 # Prints the qemu version, QEMU_CPU, ISOLINE_EXPECT_ARM64_HARDENING and the guest's AT_HWCAP and AT_HWCAP2,
 # then exits with ctest's status.
@@ -26,12 +28,14 @@ set -eu
 
 cpu=max
 preset=clang-aarch64-cross-release
+probe=no
 while [ $# -gt 0 ]; do
     case "$1" in
         --cpu) [ $# -ge 2 ] || { echo "arm64-cross: --cpu needs a value" >&2; exit 2; }; cpu="$2"; shift 2 ;;
         --preset) [ $# -ge 2 ] || { echo "arm64-cross: --preset needs a value" >&2; exit 2; }; preset="$2"; shift 2 ;;
         --) shift; break ;;
-        -h|--help) sed -n '4,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --probe) probe=yes; shift ;;
+        -h|--help) sed -n '4,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "arm64-cross: unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -46,7 +50,7 @@ case "$cpu" in
 esac
 
 binfmt="${ISOLINE_BINFMT_PATH:-/proc/sys/fs/binfmt_misc/qemu-aarch64}"
-if [ ! -e "$binfmt" ]; then
+if [ "$probe" = no ] && [ ! -e "$binfmt" ]; then
     echo "arm64-cross: $binfmt is absent: aarch64 programs a test starts would not run. Install" \
          "qemu-user-static-aarch64 (Fedora) or qemu-user-static (Debian, Ubuntu), which registers it." >&2
     exit 1
@@ -67,6 +71,7 @@ echo "arm64-cross: $("$qemu" --version | head -n 1)"
 echo "arm64-cross: QEMU_CPU=$QEMU_CPU ISOLINE_EXPECT_ARM64_HARDENING=$ISOLINE_EXPECT_ARM64_HARDENING"
 # The guest's hardware capabilities, as glibc's loader reports them for any program of the sysroot.
 LD_SHOW_AUXV=1 "$qemu" "$sysroot/usr/bin/true" | grep -E '^AT_HWCAP2?:' | sed 's/^/arm64-cross: /'
+[ "$probe" = no ] || exit 0
 
 cd "$source"
 # A configured tree keeps the sysroot it was configured with; the tests must load the one checked above.
