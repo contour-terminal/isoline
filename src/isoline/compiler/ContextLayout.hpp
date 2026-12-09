@@ -19,6 +19,7 @@
 #include <utility>
 
 #include <isoline/binary/Types.hpp>
+#include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -53,6 +54,21 @@ struct PendingAbrupt
     uint64_t subjectBits = 0; ///< The subject, zero-extended: an element index, for one.
 };
 
+/// Where an exception's unwinding resumes generated code (P5b D15): the catching frame's registers and its
+/// clause's landing pad, and the frames left on the way. The unwinder writes it to ExecutionState::resume and
+/// its stub returns StubStatus::Resume; generated code then pops physicalFrames return addresses off the
+/// shadow stack, sets the frame and stack pointers, and jumps to the landing pad.
+struct ResumeTarget
+{
+    std::uintptr_t framePointer = 0; ///< The catching frame's frame pointer.
+    std::uintptr_t stackPointer = 0; ///< Its stack pointer at the landing pad.
+    std::uintptr_t landingPad = 0;   ///< The landing pad's address.
+    /// The native frames left, a Discarded site's among them: how many return addresses the shadow stack
+    /// pops (CET's incssp, GCS's gcspopm).
+    uint32_t physicalFrames = 0;
+    uint32_t logicalFrames = 0; ///< The Wasm frames left, whose depth and stack charge were released.
+};
+
 struct InstanceContext;
 
 /// How many operand words a stub that generated code calls out of line reads from
@@ -78,8 +94,8 @@ struct ExecutionState
     void const* const* stubs = nullptr;              ///< The runtime stubs' entries, by their table's row.
     runtime::DispatchView const* dispatch = nullptr; ///< The store's dispatch rows.
     PendingAbrupt pending {};                        ///< What a trap exit leaves pending.
-    /// The host-call scratch: max(params, results) of the widest host function of the store
-    /// (execution::coverHostFunctions()), which the CallHost stub requires.
+    /// The host-call scratch: max(params, results) of the widest host function of the store, and the params
+    /// of its widest tag (execution::coverHostScratch()), which the CallHost and Throw stubs require.
     runtime::RawValue* hostScratch = nullptr;
     uint32_t hostScratchCapacity = 0; ///< How many values hostScratch holds.
     /// The executor's per-store record: the store, the executor, the poll gate, a stub's full Abrupt,
@@ -120,6 +136,16 @@ struct ExecutionState
     void (*fillBytes)(std::byte*, uint8_t, uint64_t) noexcept = nullptr;
     /// The shared memory's fill kernel at the host's tier (runtime::hostSharedFillEntry()), as fillBytes.
     void (*sharedFillBytes)(std::byte*, uint8_t, uint64_t) noexcept = nullptr;
+    /// The frame pointer of the generated code that called a Settles::Yes stub last, CallHost included (P5b
+    /// D17): where the unwinder's walk of the frame-pointer chain will start. Nothing writes it yet: P5b Task
+    /// 14 will have generated code write it before each such call, and every entry adapter save the outer one
+    /// and restore it on every exit, so that a walk after a nested invocation returned still starts at the
+    /// outer exit.
+    std::uintptr_t exitFramePointer = 0;
+    /// The return address of that call, to be written with exitFramePointer (P5b Task 14): the first site the
+    /// walk will look up.
+    std::uintptr_t exitReturnAddress = 0;
+    ResumeTarget resume {}; ///< Where a stub that returned StubStatus::Resume sends generated code.
 };
 
 static_assert(offsetof(ExecutionState, callDepthPadding) == offsetof(ExecutionState, callDepthLeft) + 4
@@ -139,6 +165,9 @@ struct InstanceContext
     runtime::TypeId const* typeIds = nullptr;             ///< Every type's TypeId, by type index.
     runtime::FuncAddr const* functions = nullptr;         ///< Every function's address, by function index.
     uint32_t moduleInstance = 0;                          ///< The instance's address in its store.
+    /// Every tag's address, by tag index: what a throw allocates by, and what the unwinder matches a catch
+    /// clause's tag through, each frame through its own instance's (P5b D15).
+    runtime::TagAddr const* tags = nullptr;
 };
 
 /// A runtime routine generated code calls (callStub's `stub` immediate), by its row in the execution
@@ -184,22 +213,29 @@ enum class RuntimeStub : uint8_t
     /// (runtime::sharedCopy(), D5). No target's inline memory.copy takes it: that would memmove shared bytes.
     SharedMemoryCopy,
     SharedMemoryInit, ///< memory.init of a shared memory: MemoryInit's operands, in relaxed steps (D5).
+    /// throw: (tag) → an exception of the tag, its payload read from ExecutionState::hostScratch, unwound.
+    Throw,
+    ThrowReference, ///< throw_ref: (the exnref's word) → its exception unwound; a null traps.
 };
 
 /// The last RuntimeStub enumerator, for checking RuntimeStubTable's size.
-inline constexpr auto LastRuntimeStub = RuntimeStub::SharedMemoryInit;
+inline constexpr auto LastRuntimeStub = RuntimeStub::ThrowReference;
 
 /// What every runtime stub returns: its status, and its value for a stub that has one (memory.grow's old
 /// size, table.get's element, FloatRound's bits); 0 when it has none. A stub is a non-member function
 /// `StubResult stub(ExecutionState*, InstanceContext*, uint64_t...)`, its operands each one 64-bit word
 /// (RuntimeStub's order), so that one host-call shape serves every stub (P5 Decision "Calling conventions
 /// are rows", I8): two words, which System V returns in rax:rdx and Microsoft x64 through a hidden pointer.
-/// A status other than StubSucceeded means the stub left PendingKind::StubAbrupt pending: generated code
-/// then leaves through the trap exit without writing pending itself.
+/// A status other than StubSucceeded means that the stub left PendingKind::StubAbrupt pending, and generated
+/// code leaves through the trap exit without writing pending itself: every lowering takes any status but
+/// StubSucceeded so. execution::StubStatus::Resume, an exception caught in a compiled frame, is reserved for
+/// P5b Task 13's unwinder, which must not return it before both targets' lowerings test for it.
 struct StubResult
 {
-    uint64_t status = 0; ///< StubSucceeded, or anything else when the stub left its Abrupt pending.
-    uint64_t value = 0;  ///< The stub's value; 0 when it has none.
+    /// StubSucceeded; anything else is the trap exit (execution::StubStatus::Pending; Resume once both
+    /// targets test for it).
+    uint64_t status = 0;
+    uint64_t value = 0; ///< The stub's value; 0 when it has none.
 };
 
 /// The status of a stub that succeeded.
@@ -260,6 +296,19 @@ enum class PendingAbruptField : uint8_t
 /// The last PendingAbruptField enumerator.
 inline constexpr auto LastPendingAbruptField = PendingAbruptField::SubjectBits;
 
+/// A field of ResumeTarget, in declaration order.
+enum class ResumeTargetField : uint8_t
+{
+    FramePointer,
+    StackPointer,
+    LandingPad,
+    PhysicalFrames,
+    LogicalFrames,
+};
+
+/// The last ResumeTargetField enumerator.
+inline constexpr auto LastResumeTargetField = ResumeTargetField::LogicalFrames;
+
 /// A field of ExecutionState, in declaration order.
 enum class ExecutionStateField : uint8_t
 {
@@ -286,10 +335,13 @@ enum class ExecutionStateField : uint8_t
     SharedFillStored,
     FillBytes,
     SharedFillBytes,
+    ExitFramePointer,
+    ExitReturnAddress,
+    Resume,
 };
 
 /// The last ExecutionStateField enumerator.
-inline constexpr auto LastExecutionStateField = ExecutionStateField::SharedFillBytes;
+inline constexpr auto LastExecutionStateField = ExecutionStateField::Resume;
 
 /// A field of InstanceContext, in declaration order.
 enum class InstanceContextField : uint8_t
@@ -301,10 +353,11 @@ enum class InstanceContextField : uint8_t
     TypeIds,
     Functions,
     ModuleInstance,
+    Tags,
 };
 
 /// The last InstanceContextField enumerator.
-inline constexpr auto LastInstanceContextField = InstanceContextField::ModuleInstance;
+inline constexpr auto LastInstanceContextField = InstanceContextField::Tags;
 
 /// A field of runtime::MemoryView, in declaration order.
 enum class MemoryViewField : uint8_t
@@ -393,6 +446,36 @@ inline constexpr auto PendingAbruptLayout = std::to_array<ContextLayoutRow<Pendi
       .offset = offsetof(PendingAbrupt, subjectBits),
       .size = sizeof(decltype(PendingAbrupt::subjectBits)),
       .alignment = alignof(decltype(PendingAbrupt::subjectBits)) },
+});
+
+/// ResumeTarget's fields: what generated code reads of ExecutionState::resume where a stub returned
+/// StubStatus::Resume.
+inline constexpr auto ResumeTargetLayout = std::to_array<ContextLayoutRow<ResumeTargetField>>({
+    { .field = ResumeTargetField::FramePointer,
+      .name = "framePointer",
+      .offset = offsetof(ResumeTarget, framePointer),
+      .size = sizeof(decltype(ResumeTarget::framePointer)),
+      .alignment = alignof(decltype(ResumeTarget::framePointer)) },
+    { .field = ResumeTargetField::StackPointer,
+      .name = "stackPointer",
+      .offset = offsetof(ResumeTarget, stackPointer),
+      .size = sizeof(decltype(ResumeTarget::stackPointer)),
+      .alignment = alignof(decltype(ResumeTarget::stackPointer)) },
+    { .field = ResumeTargetField::LandingPad,
+      .name = "landingPad",
+      .offset = offsetof(ResumeTarget, landingPad),
+      .size = sizeof(decltype(ResumeTarget::landingPad)),
+      .alignment = alignof(decltype(ResumeTarget::landingPad)) },
+    { .field = ResumeTargetField::PhysicalFrames,
+      .name = "physicalFrames",
+      .offset = offsetof(ResumeTarget, physicalFrames),
+      .size = sizeof(decltype(ResumeTarget::physicalFrames)),
+      .alignment = alignof(decltype(ResumeTarget::physicalFrames)) },
+    { .field = ResumeTargetField::LogicalFrames,
+      .name = "logicalFrames",
+      .offset = offsetof(ResumeTarget, logicalFrames),
+      .size = sizeof(decltype(ResumeTarget::logicalFrames)),
+      .alignment = alignof(decltype(ResumeTarget::logicalFrames)) },
 });
 
 /// ExecutionState's fields.
@@ -512,6 +595,21 @@ inline constexpr auto ExecutionStateLayout = std::to_array<ContextLayoutRow<Exec
       .offset = offsetof(ExecutionState, sharedFillBytes),
       .size = sizeof(decltype(ExecutionState::sharedFillBytes)),
       .alignment = alignof(decltype(ExecutionState::sharedFillBytes)) },
+    { .field = ExecutionStateField::ExitFramePointer,
+      .name = "exitFramePointer",
+      .offset = offsetof(ExecutionState, exitFramePointer),
+      .size = sizeof(decltype(ExecutionState::exitFramePointer)),
+      .alignment = alignof(decltype(ExecutionState::exitFramePointer)) },
+    { .field = ExecutionStateField::ExitReturnAddress,
+      .name = "exitReturnAddress",
+      .offset = offsetof(ExecutionState, exitReturnAddress),
+      .size = sizeof(decltype(ExecutionState::exitReturnAddress)),
+      .alignment = alignof(decltype(ExecutionState::exitReturnAddress)) },
+    { .field = ExecutionStateField::Resume,
+      .name = "resume",
+      .offset = offsetof(ExecutionState, resume),
+      .size = sizeof(decltype(ExecutionState::resume)),
+      .alignment = alignof(decltype(ExecutionState::resume)) },
 });
 
 /// InstanceContext's fields.
@@ -551,6 +649,11 @@ inline constexpr auto InstanceContextLayout = std::to_array<ContextLayoutRow<Ins
       .offset = offsetof(InstanceContext, moduleInstance),
       .size = sizeof(decltype(InstanceContext::moduleInstance)),
       .alignment = alignof(decltype(InstanceContext::moduleInstance)) },
+    { .field = InstanceContextField::Tags,
+      .name = "tags",
+      .offset = offsetof(InstanceContext, tags),
+      .size = sizeof(decltype(InstanceContext::tags)),
+      .alignment = alignof(decltype(InstanceContext::tags)) },
 });
 
 /// runtime::MemoryView's fields: what memoryBase, memoryBound and memory 0's context values load.
@@ -709,9 +812,11 @@ template <typename Record, typename Field, std::size_t Count>
 }
 
 static_assert(std::is_standard_layout_v<PendingAbrupt> && std::is_trivially_copyable_v<PendingAbrupt>);
+static_assert(std::is_standard_layout_v<ResumeTarget> && std::is_trivially_copyable_v<ResumeTarget>);
 static_assert(std::is_standard_layout_v<ExecutionState> && std::is_trivially_copyable_v<ExecutionState>);
 static_assert(std::is_standard_layout_v<InstanceContext> && std::is_trivially_copyable_v<InstanceContext>);
 static_assert(rowsCoverEveryMember<PendingAbrupt>(PendingAbruptLayout));
+static_assert(rowsCoverEveryMember<ResumeTarget>(ResumeTargetLayout));
 static_assert(rowsCoverEveryMember<ExecutionState>(ExecutionStateLayout));
 static_assert(rowsCoverEveryMember<InstanceContext>(InstanceContextLayout));
 static_assert(rowsCoverEveryMember<runtime::MemoryView>(MemoryViewLayout));
@@ -739,6 +844,12 @@ static_assert(
     PendingAbruptField field) noexcept
 {
     return PendingAbruptLayout[static_cast<std::size_t>(field)];
+}
+
+/// @copydoc layoutOf(PendingAbruptField)
+[[nodiscard]] constexpr ContextLayoutRow<ResumeTargetField> const& layoutOf(ResumeTargetField field) noexcept
+{
+    return ResumeTargetLayout[static_cast<std::size_t>(field)];
 }
 
 /// @copydoc layoutOf(PendingAbruptField)

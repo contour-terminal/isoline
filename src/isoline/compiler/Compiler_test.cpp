@@ -30,6 +30,7 @@
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/LiveInCharge.hpp>
+#include <isoline/compiler/StackMaps.hpp>
 #include <isoline/compiler/WindowsUnwind.hpp>
 #include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -199,6 +200,69 @@ class CancellingAfterSelection final: public isoline::compiler::machine::testing
            + repeated(" (local.set 0 (i32.add (local.get 0) (i32.const 3)))", 40'000) + " (local.get 0)))";
 }
 
+/// One change to compiled code's exception records or spill ranges, whose digest must then differ.
+using RecordChange = void (*)(CompiledCode& code);
+
+void setSpillOffset(CompiledCode& code)
+{
+    code.frames.front().spillOffset = -8;
+}
+
+void setSpillBytes(CompiledCode& code)
+{
+    code.frames.front().spillBytes = 8;
+}
+
+void addCallSite(CompiledCode& code)
+{
+    code.exceptionSites.emplace_back();
+}
+
+void addThrowSite(CompiledCode& code)
+{
+    auto site = isoline::compiler::ExceptionSite {};
+    site.kind = isoline::compiler::SiteKind::Throw;
+    code.exceptionSites.push_back(site);
+}
+
+void addHandler(CompiledCode& code)
+{
+    code.handlers.emplace_back();
+}
+
+void addCatch(CompiledCode& code)
+{
+    code.catches.emplace_back();
+}
+
+void addCatchAll(CompiledCode& code)
+{
+    auto clause = isoline::compiler::CatchRecord {};
+    clause.kind = isoline::binary::CatchKind::CatchAll;
+    code.catches.push_back(clause);
+}
+
+void addLandingPad(CompiledCode& code)
+{
+    code.landingPads.push_back(0);
+}
+
+void addStackMap(CompiledCode& code)
+{
+    code.stackMaps.emplace_back();
+}
+
+void addStackMapSlot(CompiledCode& code)
+{
+    code.stackMapSlots.push_back(-16);
+}
+
+/// Every record change, each a field or a section the digest must cover.
+constexpr auto RecordChanges = std::array<RecordChange, 10> {
+    &setSpillOffset, &setSpillBytes, &addCallSite,   &addThrowSite, &addHandler,
+    &addCatch,       &addCatchAll,   &addLandingPad, &addStackMap,  &addStackMapSlot,
+};
+
 } // namespace
 
 TEST_CASE("Compiler.isDeterministic")
@@ -228,6 +292,26 @@ TEST_CASE("Compiler.isDeterministic")
             CHECK(first->adapterOffsets.size() == 4);
             CHECK(first->hostScratchValues == std::vector<uint32_t> { 1 });
         }
+}
+
+TEST_CASE("Compiler.digestCoversTheExceptionRecords")
+{
+    // The exception records and the frames' spill ranges (P5b D15, D16) enter the digest once code has any,
+    // each of them; code without any keeps the digest it had before they existed, which the determinism
+    // goldens hold it to.
+    auto const compiled = compileOf(Mixed, hostConfig(ExecutionMode::Production, {}));
+    REQUIRE(compiled.has_value());
+    REQUIRE_FALSE(compiled->frames.empty());
+    using isoline::compiler::testing::digestOf;
+    auto digests = std::vector { digestOf(*compiled) };
+    for (auto const change: RecordChanges)
+    {
+        auto code = *compiled;
+        change(code);
+        auto const digest = digestOf(code);
+        CHECK(std::ranges::find(digests, digest) == digests.end());
+        digests.push_back(digest);
+    }
 }
 
 TEST_CASE("Compiler.hostFloatEnvironmentDoesNotLeak")

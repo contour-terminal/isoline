@@ -6,7 +6,9 @@
 // state, the instance context and its operands as 64-bit words, and returning a compiler::StubResult: its
 // status and its value (P5 Decision "Calling conventions are rows", I8). None traps or jumps: a stub that
 // fails records its Abrupt in the executor's record and returns StubStatus::Pending, and generated code
-// leaves through the trampoline's trap exit (Decision "Traps never skip a C++ frame").
+// leaves through the trampoline's trap exit (Decision "Traps never skip a C++ frame"). Once compiled frames
+// catch (P5b Task 13), one whose exception a compiled frame catches will write ExecutionState::resume and
+// return StubStatus::Resume, and generated code jump there itself (P5b D15).
 //
 // RuntimeStubTable holds one row per stub, in RuntimeStub's order: its name, whether it settles the execution
 // budget around its work, and its entry. A stub that Settles gives the lease generated code counts down back
@@ -40,6 +42,11 @@ enum class StubStatus : uint8_t
 {
     Continue, ///< The stub did its work; generated code goes on.
     Pending,  ///< ExecutionState::pending holds PendingKind::StubAbrupt; the Abrupt is in the ExecutorRecord.
+    /// A compiled frame catches the stub's exception: generated code is to go on where
+    /// ExecutionState::resume says (compiler::ResumeTarget), never past the stub's call. Reserved for P5b
+    /// Task 13's unwinder: no lowering tests for it yet, and each takes any status but Continue as the trap
+    /// exit, so no stub may return it before both targets' lowerings do.
+    Resume,
 };
 
 static_assert(std::to_underlying(StubStatus::Continue) == compiler::StubSucceeded,
@@ -66,23 +73,27 @@ struct ExecutorRecord
     runtime::Lease lent {};                     ///< The lease outstanding: what the gate last lent.
     std::optional<runtime::Abrupt> abrupt {};   ///< The Abrupt of the stub that returned Pending last.
     /// What ExecutionState::hostScratch points at: max(params, results) cells of the widest host function of
-    /// the store seen so far (coverHostFunctions()).
+    /// the store seen so far, and the params of its widest tag, which a throw's payload crosses in
+    /// (coverHostScratch()).
     std::vector<runtime::RawValue> hostScratch {};
-    /// How many of the store's functions coverHostFunctions() has looked at: the store only adds functions,
+    /// How many of the store's functions coverHostScratch() has looked at: the store only adds functions,
     /// so each is looked at once.
     std::size_t functionsCovered = 0;
+    /// How many of the store's tags coverHostScratch() has looked at: the store only adds tags.
+    std::size_t tagsCovered = 0;
 };
 
-/// Grows @p record's host-call scratch to cover every host function its store holds, looking only at those
-/// added since the last call, and points @p state at it. What an entry into generated code calls before it
-/// lends, and the CallHost stub after its host returns: the only ways a store gains a host function while
-/// generated code runs, so that the scratch is never narrower than a host function generated code can reach.
-/// Growing moves the scratch; generated code and the CallHost stub read ExecutionState::hostScratch again
-/// after every call into the runtime, so none holds the old one.
+/// Grows @p record's host-call scratch to cover every host function and every tag its store holds, looking
+/// only at those added since the last call, and points @p state at it. What an entry into generated code
+/// calls before it lends, and the CallHost stub after its host returns: the only ways a store gains a host
+/// function or a tag while generated code runs, so that the scratch is never narrower than a host function
+/// generated code can reach, nor than a payload it can throw (P5b D15). Growing moves the scratch; generated
+/// code and the stubs read ExecutionState::hostScratch again after every call into the runtime, so none holds
+/// the old one.
 /// @param state The execution state.
 /// @param record Its record.
 /// @throws std::bad_alloc when the host has no memory for a wider scratch; the scratch is left as it was.
-void coverHostFunctions(compiler::ExecutionState& state, ExecutorRecord& record);
+void coverHostScratch(compiler::ExecutionState& state, ExecutorRecord& record);
 
 namespace detail
 {
@@ -250,7 +261,7 @@ compiler::StubResult tableSet(compiler::ExecutionState* state,
 
 /// CallHost: the FunctionEntry poll, then host function @p function through runtime::callHostFunction(),
 /// its arguments decoded from ExecutionState::hostScratch, its results encoded back into it once the scratch
-/// covers whatever host function the host added (coverHostFunctions()). The arguments and results live in a
+/// covers whatever host function the host added (coverHostScratch()). The arguments and results live in a
 /// buffer of the call's own, never shared with the calls a host nests; the host memory that takes past its
 /// inline cells, or a wider scratch, is refused with Trap{CallStackExhausted} (a resource exhausted, as the
 /// spec allows), never by terminating.
@@ -340,6 +351,25 @@ compiler::StubResult sharedMemoryInit(compiler::ExecutionState* state,
                                       uint64_t source,
                                       uint64_t count) noexcept;
 
+/// Throw: throw of the tag at index @p tag of the calling instance (InstanceContext::tags): allocates its
+/// exception (Store::addException(), whose sweep may poll), its payload decoded from
+/// ExecutionState::hostScratch by the tag's params, which coverHostScratch() made wide enough. A full arena,
+/// or a sweep's poll, leaves its trap pending; the host memory the payload or the arena takes, refused,
+/// leaves Trap{CallStackExhausted} pending, as CallHost's does, never terminating. Until compiled frames
+/// catch (P5b Task 13), the exception is left pending as uncaught (runtime::Thrown), as every one is that no
+/// frame of the invocation catches; and the sweep reads no compiled frame's roots, as no compiled code holds
+/// an exnref before exception handling compiles (execution::CompiledRoots, the same task).
+compiler::StubResult throwException(compiler::ExecutionState* state,
+                                    compiler::InstanceContext const* context,
+                                    uint64_t tag) noexcept;
+
+/// ThrowReference: throw_ref of the exnref whose word is @p reference: a null leaves
+/// Trap{NullExceptionReference} pending; otherwise its exception, live (checked), is left pending as
+/// uncaught, as Throw's is.
+compiler::StubResult throwReference(compiler::ExecutionState* state,
+                                    compiler::InstanceContext const* context,
+                                    uint64_t reference) noexcept;
+
 /// Every runtime stub, in compiler::RuntimeStub's order.
 inline constexpr auto RuntimeStubTable = std::to_array<RuntimeStubRow>({
     { compiler::RuntimeStub::PollSlow, "PollSlow", Settles::Yes, &pollSlow },
@@ -363,6 +393,8 @@ inline constexpr auto RuntimeStubTable = std::to_array<RuntimeStubRow>({
     { compiler::RuntimeStub::SharedMemoryFill, "SharedMemoryFill", Settles::Yes, &sharedMemoryFill },
     { compiler::RuntimeStub::SharedMemoryCopy, "SharedMemoryCopy", Settles::Yes, &sharedMemoryCopy },
     { compiler::RuntimeStub::SharedMemoryInit, "SharedMemoryInit", Settles::Yes, &sharedMemoryInit },
+    { compiler::RuntimeStub::Throw, "Throw", Settles::Yes, &throwException },
+    { compiler::RuntimeStub::ThrowReference, "ThrowReference", Settles::Yes, &throwReference },
 });
 
 static_assert(

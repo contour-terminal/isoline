@@ -165,7 +165,7 @@ of variable length is decoded before the MAC:
    module hash.
 
 **Versioning.** There is no migration and no forward compatibility: any change to the envelope bumps the
-format version (now `1`), the build identity already separates builds, and an object of an unknown version is
+format version (now `2`), the build identity already separates builds, and an object of an unknown version is
 a miss.
 
 ## The payload
@@ -195,6 +195,12 @@ allocation), every enumerator is range-checked, and there is no recursion.
 | 13 | AdapterAreaBytes |
 | 14 | DataRanges |
 | 15 | BranchTargets |
+| 16 | ExceptionSites |
+| 17 | Handlers |
+| 18 | Catches |
+| 19 | LandingPads |
+| 20 | StackMaps |
+| 21 | StackMapSlots |
 <!-- /generated:payload-sections -->
 
 Each section is one member (or a pair of members) of the compiler's `CompiledCode`, named as the section is;
@@ -213,6 +219,14 @@ After decoding, the *structure* of the code is checked against itself, the modul
 byte is sealed executable: function and frame ranges and their agreement, record ranges, fault-site registers
 against the register file, `RUNTIME_FUNCTION` entries sorted and in range with their unwind data inside the
 table, and, on a Windows target, the table ending exactly where the code does (no byte follows it). A payload that decodes but lies about itself is `StructureInvalid`.
+
+The exception sections (`ExceptionSites` to `StackMapSlots`, and a frame's spill range) are decoded and
+range-checked like the rest, but until P5b's D19 checks land (sites and maps sorted and inside their frames,
+handler parents before their children, every index in bounds, every slot inside its frame's spill range) no
+structure check vouches for their contents, so an object that carries any (a non-empty exception section, or a
+frame's non-zero spill range) is `StructureInvalid` (`ExceptionRecordsUnchecked`). Nothing legitimate is
+refused: nothing compiles exception handling yet, so every compile writes them empty. The task that turns
+exception handling on replaces the refusal with the checks.
 
 ## What a load re-checks
 

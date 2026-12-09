@@ -271,7 +271,7 @@ TEST_CASE("Envelope.layoutIsThePublishedTable")
     CHECK(rowOf(EnvelopeField::PayloadLength).offset == 144);
 
     CHECK(std::ranges::equal(bytes.first(8), isoline::cache::ObjectMagic));
-    CHECK(readField(bytes, EnvelopeField::Version) == 1);
+    CHECK(readField(bytes, EnvelopeField::Version) == 2);
     CHECK(std::ranges::equal(bytes.subspan(16, 8), key.id()));
     CHECK(std::ranges::equal(bytes.subspan(24, 32), sealed.view().key.value));
     CHECK(readField(bytes, EnvelopeField::SourceKind) == 0);
@@ -507,13 +507,19 @@ TEST_CASE("Envelope.refusesUnknownVersionAndSource")
     auto const core = isoline::cache::sealObject(key, coreContents());
     auto const embedded = isoline::cache::sealObject(key, embeddedContents());
 
-    auto version = copyOf(core);
-    writeField(version, EnvelopeField::Version, 2);
-    remac(version, key);
-    CHECK(errorOf(isoline::cache::verifyObject(key, version, ObjectLimits {}))
-          == ObjectError::UnsupportedFormatVersion);
-    CHECK(errorOf(isoline::cache::acceptFromTrustedChannel(version, ObjectLimits {}))
-          == ObjectError::UnsupportedFormatVersion);
+    // A version on either side of this build's: an older object is refused as a newer one is, never migrated.
+    for (auto const other:
+         { isoline::cache::ObjectFormatVersion - 1, isoline::cache::ObjectFormatVersion + 1 })
+    {
+        INFO("version " << other);
+        auto version = copyOf(core);
+        writeField(version, EnvelopeField::Version, other);
+        remac(version, key);
+        CHECK(errorOf(isoline::cache::verifyObject(key, version, ObjectLimits {}))
+              == ObjectError::UnsupportedFormatVersion);
+        CHECK(errorOf(isoline::cache::acceptFromTrustedChannel(version, ObjectLimits {}))
+              == ObjectError::UnsupportedFormatVersion);
+    }
 
     struct SourceRow
     {

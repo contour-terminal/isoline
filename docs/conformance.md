@@ -562,7 +562,7 @@ The compiled engine's code also runs through the ahead-of-time cache's object fo
 and, on guard pages, `spec.compiled-object-guard.*`, label `object`): each module is precompiled, sealed into
 an object under a fixed test key, then verified, or accepted from the trusted channel, and loaded back from
 the object's bytes, with the same skips and the same assertions as a fresh compile. The object format is
-version 1 (`cache::ObjectFormatVersion`; [cache.md](cache.md)): a change to the format bumps it, an object of
+version 2 (`cache::ObjectFormatVersion`; [cache.md](cache.md)): a change to the format bumps it, an object of
 another version is a miss, and nothing is migrated.
 
 ## The GC cut

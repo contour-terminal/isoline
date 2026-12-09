@@ -653,6 +653,24 @@ namespace
         return {};
     }
 
+    /// No exception records: every exception section empty and every frame's spill range zero. An interim
+    /// rule until P5b's D19 checks land (Task 17), which replace it: until then nothing vouches for the
+    /// records' contents (a handler its own parent, a slot outside its frame), so the unwinder must never
+    /// read any. No compile writes any before exception handling compiles, so nothing legitimate is refused.
+    [[nodiscard]] Checked checkExceptionRecords(StructureSubject const& subject)
+    {
+        auto const& code = subject.code;
+        auto const sectionsEmpty = code.exceptionSites.empty() && code.handlers.empty()
+                                   && code.catches.empty() && code.landingPads.empty()
+                                   && code.stackMaps.empty() && code.stackMapSlots.empty();
+        auto const spills = std::ranges::any_of(code.frames, [](FrameDescription const& frame) {
+            return frame.spillOffset != 0 || frame.spillBytes != 0;
+        });
+        if (!sectionsEmpty || spills)
+            return std::unexpected { PayloadError::ExceptionRecordsUnchecked };
+        return {};
+    }
+
     /// Every rule, in the order they run: counts and offsets first, which the later rules index by.
     constexpr auto StructureRules = std::to_array<StructureRule>({
         { .name = "function-offsets", .check = &checkFunctionOffsets },
@@ -666,6 +684,7 @@ namespace
         { .name = "unwind-table", .check = &checkUnwindTable },
         { .name = "data-ranges", .check = &checkDataRanges },
         { .name = "target-values", .check = &checkTargetValues },
+        { .name = "exception-records", .check = &checkExceptionRecords },
     });
 } // namespace
 

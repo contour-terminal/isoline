@@ -19,7 +19,9 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include <vector>
 
+#include <isoline/compiler/HostScratch.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/execution/InlineCells.hpp>
 #include <isoline/meta/Check.hpp>
@@ -274,7 +276,7 @@ std::span<void const* const> stubEntries() noexcept
     return entries;
 }
 
-void coverHostFunctions(ExecutionState& state, ExecutorRecord& record)
+void coverHostScratch(ExecutionState& state, ExecutorRecord& record)
 {
     auto const& store = *record.store;
     auto values = record.hostScratch.size();
@@ -283,12 +285,18 @@ void coverHostFunctions(ExecutionState& state, ExecutorRecord& record)
         auto const& function = store.function(static_cast<runtime::FuncAddr>(address));
         if (!function.isHost())
             continue;
-        auto const& type = store.type(function.typeId);
-        values = std::max({ values, type.params.size(), type.results.size() });
+        values = std::max<std::size_t>(values, compiler::hostScratchCellsOf(store.type(function.typeId)));
     }
+    // A throw hands its payload to the Throw stub through the scratch too, by the same rule (a tag's type has
+    // no results): every tag's, whichever instance's code may throw it.
+    for (auto const address: std::views::iota(record.tagsCovered, store.tagCount()))
+        values = std::max<std::size_t>(values,
+                                       compiler::hostScratchCellsOf(store.type(
+                                           store.tag(static_cast<runtime::TagAddr>(address)).typeId)));
     if (values > record.hostScratch.size())
         record.hostScratch.resize(values);
     record.functionsCovered = store.functionCount();
+    record.tagsCovered = store.tagCount();
     state.hostScratch = record.hostScratch.data();
     state.hostScratchCapacity = static_cast<uint32_t>(record.hostScratch.size());
 }
@@ -569,8 +577,8 @@ StubResult callHost(ExecutionState* state, InstanceContext const* context, uint6
             store, *call.record().executor, host, context->moduleInstance, arguments, results);
         if (!done)
             return call.pending(done.error());
-        // The host may have added a wider host function, which generated code may call next.
-        coverHostFunctions(*state, call.record());
+        // The host may have added a wider host function, which generated code may call next, or a wider tag.
+        coverHostScratch(*state, call.record());
         for (auto const [index, result]: core::views::enumerate(results))
             state->hostScratch[static_cast<std::size_t>(index)] = runtime::encodeValue(result);
     }
@@ -779,6 +787,57 @@ StubResult sharedMemoryInit(ExecutionState* state,
                                                     destination,
                                                     runtime::TrapCode::OutOfBoundsMemoryAccess,
                                                     call.granulePoll()));
+}
+
+namespace
+{
+    /// Leaves @p exception pending for @p call as uncaught (runtime::Thrown), as the trap exit takes it out
+    /// of the invocation: until compiled frames catch (P5b Task 13), no frame of a compiled invocation does.
+    [[nodiscard]] StubResult unwound(StubCall const& call, runtime::ExnAddr exception) noexcept
+    {
+        return call.pending(runtime::Abrupt { runtime::Thrown { .exception = exception } });
+    }
+} // namespace
+
+StubResult throwException(ExecutionState* state, InstanceContext const* context, uint64_t tag) noexcept
+{
+    auto const call = StubCall { *state, RuntimeStub::Throw };
+    auto& store = call.store();
+    auto const address = context->tags[tag];
+    auto const& params = store.type(store.tag(address).typeId).params;
+    ISOLINE_INVARIANT(params.size() <= state->hostScratchCapacity);
+    try
+    {
+        auto payload = std::vector<runtime::Value> {};
+        payload.reserve(params.size());
+        auto const scratch = std::span { state->hostScratch, state->hostScratchCapacity };
+        for (auto const [index, parameter]: core::views::enumerate(params))
+            payload.push_back(runtime::decodeValue(scratch[static_cast<std::size_t>(index)], parameter));
+        auto const exception = store.addException(address, std::move(payload));
+        if (!exception)
+            return call.pending(runtime::Abrupt { exception.error() });
+        return unwound(call, *exception);
+    }
+    catch (std::bad_alloc const&)
+    {
+        // The payload's values, or the arena's slot, refused: a resource exhausted, as CallHost's refusal is.
+        return call.pending(runtime::Abrupt { runtime::Trap { runtime::TrapCode::CallStackExhausted } });
+    }
+}
+
+StubResult throwReference(ExecutionState* state,
+                          InstanceContext const* /*context*/,
+                          uint64_t reference) noexcept
+{
+    auto const call = StubCall { *state, RuntimeStub::ThrowReference };
+    auto const ref = refOfWord(reference);
+    if (ref.kind == runtime::RefKind::Null)
+        return call.pending(runtime::Abrupt { runtime::Trap { runtime::TrapCode::NullExceptionReference } });
+    // Validation typed it an exnref, and every exnref from a host is checked: its address is an exception's,
+    // and a live one while every root that holds it is one a sweep reads (execution::CompiledRoots, P5b Task
+    // 13, before compiled code may hold an exnref).
+    ISOLINE_INVARIANT(call.store().isLiveException(ref.address));
+    return unwound(call, ref.address);
 }
 
 } // namespace isoline::execution

@@ -1232,6 +1232,44 @@ TEST_CASE("Contract.hostCallsReachAWiderHostFunction")
           == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(2 * Values) } });
 }
 
+TEST_CASE("CompiledExecutor.hostScratchCoversTheLargestTag")
+{
+    // A throw hands its payload over through the host-call scratch (P5b D15), so the scratch covers the
+    // store's widest tag, not only its widest host function: a tag of 40 params beside host functions of 2
+    // makes it 40 cells; a tag of 41 a host adds mid-call makes it 41 before generated code goes on.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto TagParams = std::size_t { 40 };
+    constexpr auto Calling = std::string_view { R"((module
+  (import "host" "f" (func $f (param i32 i32)))
+  (func (call $f (i32.const 1) (i32.const 2))))
+)" };
+    auto const tagOf = [](Store& store, std::size_t params) {
+        auto const type = store.internType(
+            isoline::binary::FuncType { .params = std::vector(params, isoline::binary::I32), .results = {} });
+        auto const tag = store.addTag(type);
+        REQUIRE(tag.has_value());
+    };
+    auto const pair =
+        isoline::binary::FuncType { .params = { isoline::binary::I32, isoline::binary::I32 }, .results = {} };
+    // The host reaches the store as the embedder does: through the instance (a host context reads it only).
+    auto* self = static_cast<CompiledInstance*>(nullptr);
+    auto addsAWiderTag =
+        hostImport(pair, [&self, &tagOf](HostContext&, std::span<Value const>, std::span<Value>) {
+            tagOf(self->store(), TagParams + 1);
+            return HostOutcome {};
+        });
+    auto instance = compiled(Calling, InstanceOptions { .imports = [&](Store& store) {
+                                 tagOf(store, TagParams);
+                                 return addsAWiderTag(store);
+                             } });
+    self = instance.get();
+    CHECK(instance->state().hostScratchCapacity == TagParams);
+    CHECK(instance->record().hostScratch.size() == TagParams);
+    REQUIRE(instance->call(0, {}).has_value());
+    CHECK(instance->state().hostScratchCapacity == TagParams + 1);
+}
+
 TEST_CASE("Contract.indirectCallsHostAndGuest")
 {
     // call_indirect reaches a guest function and a host function alike, and traps as the reference does on a

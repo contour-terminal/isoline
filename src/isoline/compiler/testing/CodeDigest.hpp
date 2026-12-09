@@ -7,9 +7,11 @@
 
 #include <core/Sha256.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -81,7 +83,13 @@ namespace detail
                      callTargets,
                      unwindTableOffset,
                      unwindTableBytes,
-                     branchTargets] = code;
+                     branchTargets,
+                     exceptionSites,
+                     handlers,
+                     catches,
+                     landingPads,
+                     stackMaps,
+                     stackMapSlots] = code;
         hashWord(codeHasher, bytes.size());
         codeHasher.update(bytes);
         hashWords(metadataHasher, functionOffsets);
@@ -131,6 +139,56 @@ namespace detail
         hashWord(metadataHasher, unwindTableOffset);
         hashWord(metadataHasher, unwindTableBytes);
         hashWord(metadataHasher, std::to_underlying(branchTargets));
+        // Exception handling's records and the frames' spill ranges (P5b D15, D16) follow only where the code
+        // has any, so that code without them keeps the digest it had before they existed (the goldens).
+        auto const hasSpillRange = std::ranges::any_of(frames, [](FrameDescription const& frame) {
+            return frame.spillOffset != 0 || frame.spillBytes != 0;
+        });
+        if (!hasSpillRange && exceptionSites.empty() && handlers.empty() && catches.empty()
+            && landingPads.empty() && stackMaps.empty() && stackMapSlots.empty())
+            return;
+        for (auto const& frame: frames)
+        {
+            hashWord(metadataHasher, static_cast<uint64_t>(static_cast<int64_t>(frame.spillOffset)));
+            hashWord(metadataHasher, frame.spillBytes);
+        }
+        hashWord(metadataHasher, exceptionSites.size());
+        for (auto const& site: exceptionSites)
+        {
+            hashWord(metadataHasher, site.returnOffset);
+            hashWord(metadataHasher, site.codeIndex);
+            hashWord(metadataHasher, site.labelDepth);
+            hashWord(metadataHasher, site.innermostHandler);
+            hashWord(metadataHasher, site.firstLandingPad);
+            hashWord(metadataHasher, site.stackMap);
+            hashWord(metadataHasher, std::to_underlying(site.kind));
+        }
+        hashWord(metadataHasher, handlers.size());
+        for (auto const& handler: handlers)
+        {
+            hashWord(metadataHasher, handler.labelDepth);
+            hashWord(metadataHasher, handler.parent);
+            hashWord(metadataHasher, handler.clausesBegin);
+            hashWord(metadataHasher, handler.clausesCount);
+        }
+        hashWord(metadataHasher, catches.size());
+        for (auto const& clause: catches)
+        {
+            hashWord(metadataHasher, std::to_underlying(clause.kind));
+            hashWord(metadataHasher, clause.tag);
+        }
+        hashWords(metadataHasher, landingPads);
+        hashWord(metadataHasher, stackMaps.size());
+        for (auto const& entry: stackMaps)
+        {
+            hashWord(metadataHasher, entry.codeOffset);
+            hashWord(metadataHasher, entry.firstSlot);
+            hashWord(metadataHasher, entry.slotCount);
+            hashWord(metadataHasher, entry.opaqueCount);
+        }
+        hashWord(metadataHasher, stackMapSlots.size());
+        for (auto const slot: stackMapSlots)
+            hashWord(metadataHasher, static_cast<uint64_t>(static_cast<int64_t>(slot)));
     }
 
 } // namespace detail

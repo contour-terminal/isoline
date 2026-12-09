@@ -124,7 +124,7 @@ CompiledExecutor::StoreBinding::StoreBinding(runtime::Store& store, CompiledExec
             .sharedFillBytes = runtime::hostSharedFillEntry() },
     stack { *executor._stackBounds }
 {
-    coverHostFunctions(state, record);
+    coverHostScratch(state, record);
 }
 
 std::expected<std::unique_ptr<CompiledExecutor>, ExecutorError> CompiledExecutor::create(
@@ -192,7 +192,8 @@ void CompiledExecutor::prepareInstance(runtime::Store& store, uint32_t moduleIns
                                     .globals = prepared->globals.data(),
                                     .typeIds = instance.types.data(),
                                     .functions = instance.functions.data(),
-                                    .moduleInstance = moduleInstance };
+                                    .moduleInstance = moduleInstance,
+                                    .tags = instance.tags.data() };
     // The instance's own functions, past its imports, run its code.
     auto const& offsets = code->compiled().functionOffsets;
     auto const imported = instance.functions.size() - offsets.size();
@@ -253,7 +254,7 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
         values[static_cast<std::size_t>(index)] = runtime::encodeValue(argument);
     auto& state = binding.state;
     auto& record = binding.record;
-    coverHostFunctions(state, record);
+    coverHostScratch(state, record);
     auto const stackAddress = currentStackAddress();
     // What the invocation saves on its own frame and both exits restore (Decision "Per-invocation state").
     auto const savedEntryStackPointer = state.entryStackPointer;

@@ -16,6 +16,7 @@
 
 #include <isoline/binary/ByteReader.hpp>
 #include <isoline/binary/ByteWriter.hpp>
+#include <isoline/binary/Module.hpp>
 #include <isoline/cache/Digest.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
@@ -23,6 +24,7 @@
 #include <isoline/compiler/FaultSite.hpp>
 #include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/IndirectTargets.hpp>
+#include <isoline/compiler/StackMaps.hpp>
 #include <isoline/compiler/machine/FaultSiteLocation.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/object/Payload.hpp>
@@ -85,7 +87,9 @@ namespace
                       .prologueBytes = 4,
                       .firstRecord = 0,
                       .recordCount = 1,
-                      .signing = isoline::compiler::ReturnAddressSigning::KeyBSpModifier } },
+                      .signing = isoline::compiler::ReturnAddressSigning::KeyBSpModifier,
+                      .spillOffset = -40,
+                      .spillBytes = 24 } },
         .unwindRecords = { { .function = 0,
                              .prologueOffset = 4,
                              .operation = isoline::compiler::UnwindOperation::SaveFloat,
@@ -95,6 +99,21 @@ namespace
         .unwindTableOffset = 56,
         .unwindTableBytes = 8,
         .branchTargets = isoline::compiler::BranchTargetEnforcement::ArmBti,
+        .exceptionSites = { { .returnOffset = 24,
+                              .codeIndex = 0,
+                              .labelDepth = 300,
+                              .innermostHandler = 0,
+                              .firstLandingPad = 0,
+                              .stackMap = 0,
+                              .kind = isoline::compiler::SiteKind::Discarded } },
+        .handlers = { { .labelDepth = 2,
+                        .parent = isoline::compiler::NoHandler,
+                        .clausesBegin = 0,
+                        .clausesCount = 1 } },
+        .catches = { { .kind = isoline::binary::CatchKind::CatchAllRef, .tag = 200 } },
+        .landingPads = { 28 },
+        .stackMaps = { { .codeOffset = 24, .firstSlot = 0, .slotCount = 1, .opaqueCount = 1'000 } },
+        .stackMapSlots = { -32 },
     };
 }
 
@@ -224,6 +243,12 @@ constexpr auto RowSections = std::to_array<RowSection>({
     rowSection<&CompiledCode::callTargets>(SectionId::CallTargets),
     rowSection<&CompiledCode::adapterAreaBytes>(SectionId::AdapterAreaBytes),
     rowSection<&CompiledCode::dataRanges>(SectionId::DataRanges),
+    rowSection<&CompiledCode::exceptionSites>(SectionId::ExceptionSites),
+    rowSection<&CompiledCode::handlers>(SectionId::Handlers),
+    rowSection<&CompiledCode::catches>(SectionId::Catches),
+    rowSection<&CompiledCode::landingPads>(SectionId::LandingPads),
+    rowSection<&CompiledCode::stackMaps>(SectionId::StackMaps),
+    rowSection<&CompiledCode::stackMapSlots>(SectionId::StackMapSlots),
 });
 
 /// The sample with one row in every vector section, each field at its widest encoding: every integer at its
@@ -251,13 +276,27 @@ constexpr auto RowSections = std::to_array<RowSection>({
                       .prologueBytes = U32,
                       .firstRecord = U32,
                       .recordCount = U32,
-                      .signing = isoline::compiler::ReturnAddressSigning::None } };
+                      .signing = isoline::compiler::ReturnAddressSigning::None,
+                      .spillOffset = std::numeric_limits<int32_t>::min(),
+                      .spillBytes = U32 } };
     code.unwindRecords = { { .function = U32,
                              .prologueOffset = 0xff,
                              .operation = isoline::compiler::UnwindOperation::PushNonvolatile,
                              .registerNumber = 0xff,
                              .size = U32 } };
     code.callTargets = { U32 };
+    code.exceptionSites = { { .returnOffset = U32,
+                              .codeIndex = U32,
+                              .labelDepth = U32,
+                              .innermostHandler = U32,
+                              .firstLandingPad = U32,
+                              .stackMap = U32,
+                              .kind = isoline::compiler::SiteKind::Call } };
+    code.handlers = { { .labelDepth = U32, .parent = U32, .clausesBegin = U32, .clausesCount = U32 } };
+    code.catches = { { .kind = isoline::binary::CatchKind::Catch, .tag = U32 } };
+    code.landingPads = { U32 };
+    code.stackMaps = { { .codeOffset = U32, .firstSlot = U32, .slotCount = U32, .opaqueCount = U32 } };
+    code.stackMapSlots = { std::numeric_limits<int32_t>::min() };
     return code;
 }
 
@@ -408,11 +447,15 @@ TEST_CASE("Payload.refusesBadEnumerators")
     constexpr auto OperationLast = std::to_underlying(isoline::compiler::LastUnwindOperation);
     constexpr auto SigningLast = std::to_underlying(isoline::compiler::LastReturnAddressSigning);
     constexpr auto TargetsLast = std::to_underlying(isoline::compiler::LastBranchTargetEnforcement);
+    constexpr auto SiteKindLast = std::to_underlying(isoline::compiler::LastSiteKind);
+    constexpr auto CatchKindLast = std::to_underlying(isoline::binary::LastCatchKind);
     constexpr auto TrapPast = uint8_t { TrapLast + 1 };
     constexpr auto KindPast = uint8_t { KindLast + 1 };
     constexpr auto OperationPast = uint8_t { OperationLast + 1 };
     constexpr auto SigningPast = uint8_t { SigningLast + 1 };
     constexpr auto TargetsPast = uint8_t { TargetsLast + 1 };
+    constexpr auto SiteKindPast = uint8_t { SiteKindLast + 1 };
+    constexpr auto CatchKindPast = uint8_t { CatchKindLast + 1 };
 
     // A fault site: codeOffset, memory, trap, location kind, register, displacement.
     CHECK(
@@ -427,9 +470,20 @@ TEST_CASE("Payload.refusesBadEnumerators")
     CHECK(refusalOf(sampleWith(SectionId::UnwindRecords, oneRow({ 0, 4, OperationPast, 0, 0 })))
           == PayloadError::BadEnumerator);
 
-    // A frame: offset, bytes, prologue, first record, record count, signing.
-    CHECK(decoded(sampleWith(SectionId::Frames, oneRow({ 16, 48, 4, 0, 1, SigningLast }))).has_value());
-    CHECK(refusalOf(sampleWith(SectionId::Frames, oneRow({ 16, 48, 4, 0, 1, SigningPast })))
+    // A frame: offset, bytes, prologue, first record, record count, signing, spill offset, spill bytes.
+    CHECK(decoded(sampleWith(SectionId::Frames, oneRow({ 16, 48, 4, 0, 1, SigningLast, 0, 0 }))).has_value());
+    CHECK(refusalOf(sampleWith(SectionId::Frames, oneRow({ 16, 48, 4, 0, 1, SigningPast, 0, 0 })))
+          == PayloadError::BadEnumerator);
+
+    // An exception site: return offset, code index, label depth, handler, landing pad, stack map, kind.
+    CHECK(decoded(sampleWith(SectionId::ExceptionSites, oneRow({ 24, 0, 0, 0, 0, 0, SiteKindLast })))
+              .has_value());
+    CHECK(refusalOf(sampleWith(SectionId::ExceptionSites, oneRow({ 24, 0, 0, 0, 0, 0, SiteKindPast })))
+          == PayloadError::BadEnumerator);
+
+    // A catch clause: kind, tag.
+    CHECK(decoded(sampleWith(SectionId::Catches, oneRow({ CatchKindLast, 0 }))).has_value());
+    CHECK(refusalOf(sampleWith(SectionId::Catches, oneRow({ CatchKindPast, 0 })))
           == PayloadError::BadEnumerator);
 
     CHECK(decoded(sampleWith(SectionId::BranchTargets, Bytes { std::byte { TargetsLast } })).has_value());

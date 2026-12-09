@@ -549,6 +549,25 @@ TEST_CASE("Precompiled.refusesMalformedPayloads")
         CHECK(refused.reason == PrecompiledRefusal::StructureInvalid);
         CHECK(refused.payload == isoline::object::PayloadError::OffsetOutOfCode);
     }
+    SECTION("exception records, which no structure check reads before D19's")
+    {
+        // A handler its own parent, which an unwinder would loop on, and a spill range, whose slots it would
+        // read and write: both well-formed rows, refused for being there at all.
+        auto withHandler = decoded(payload, engine.identity());
+        withHandler.code.handlers.push_back(
+            { .labelDepth = 1, .parent = 0, .clausesBegin = 0, .clausesCount = 0 });
+        auto withSpill = decoded(payload, engine.identity());
+        withSpill.code.frames.front().spillOffset = -16;
+        withSpill.code.frames.front().spillBytes = 8;
+        for (auto const* const code: { &withHandler, &withSpill })
+        {
+            auto const defective = isoline::object::encodePayload(code->code, code->moduleHash);
+            auto const refused =
+                refusalOf(engine.loadPrecompiled(sealCore(engine.identity(), module, defective), {}));
+            CHECK(refused.reason == PrecompiledRefusal::StructureInvalid);
+            CHECK(refused.payload == isoline::object::PayloadError::ExceptionRecordsUnchecked);
+        }
+    }
     SECTION("a payload compiled from another module than the envelope's")
     {
         auto code = decoded(payload, engine.identity());

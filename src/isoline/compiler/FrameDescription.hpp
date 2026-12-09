@@ -139,6 +139,11 @@ struct FrameDescription
     uint32_t firstRecord = 0; ///< Its first record's index into CompiledCode::unwindRecords.
     uint32_t recordCount = 0; ///< How many records it has, in prologue order.
     ReturnAddressSigning signing = ReturnAddressSigning::None; ///< Whether it signs its return address.
+    /// Where its spill slots start, relative to the frame pointer: every stack-map slot of its sites lies in
+    /// [spillOffset, spillOffset + spillBytes) (P5b D16). 0, with spillBytes 0, for a range of no spill
+    /// slots.
+    int32_t spillOffset = 0;
+    uint32_t spillBytes = 0; ///< The bytes of its spill slots.
 
     /// Whether both are the same description.
     [[nodiscard]] bool operator==(FrameDescription const&) const = default;

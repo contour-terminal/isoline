@@ -507,6 +507,7 @@ target_sources(isoline_core
         runtime/SharedBulk.cpp
         runtime/SharedLinearMemory.cpp
         runtime/Store.cpp
+        runtime/Unwinding.cpp
         runtime/ValueCheck.cpp
         runtime/WaiterTable.cpp
         runtime/Waiting.cpp
@@ -587,6 +588,7 @@ target_sources(isoline_core
             runtime/StableVector.hpp
             runtime/Store.hpp
             runtime/Trap.hpp
+            runtime/Unwinding.hpp
             runtime/Value.hpp
             runtime/ValueCheck.hpp
             runtime/ValueCheckTables.hpp
@@ -884,6 +886,7 @@ if(ISOLINE_TESTING)
         "CompileConfig"
         "CompileConfigOf"
         "CompileError"
+        "CompiledExecutor"
         "CompiledModuleCode"
         "Compiler|300"
         "ConstantDivision"
@@ -1011,6 +1014,7 @@ if(ISOLINE_TESTING)
         "SpillSlots"
         "StableVector"
         "StackBounds"
+        "StackMaps"
         "Store"
         "StoreForwarding"
         "Structure"
@@ -1029,6 +1033,7 @@ if(ISOLINE_TESTING)
         "TypeCanon"
         "TypeMatching"
         "UnwindExecuted"
+        "UnwindItems"
         "UnwindProbe"
         "UnwindRegistration"
         "Types"

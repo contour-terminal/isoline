@@ -19,6 +19,7 @@
 #include <isoline/compiler/FaultSite.hpp>
 #include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/IndirectTargets.hpp>
+#include <isoline/compiler/StackMaps.hpp>
 #include <isoline/compiler/machine/FaultSiteLocation.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
@@ -1090,6 +1091,63 @@ constexpr auto Defects = std::to_array<DefectRow>({
       },
       "target-values",
       PayloadError::ValueMismatch },
+    // exception-records: refused whole until D19's checks read them
+    { "an exception site",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) { code.exceptionSites.emplace_back(); },
+      "exception-records",
+      PayloadError::ExceptionRecordsUnchecked },
+    { "a handler that is its own parent",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          auto handler = isoline::compiler::HandlerRecord {};
+          handler.parent = 0;
+          code.handlers.push_back(handler);
+      },
+      "exception-records",
+      PayloadError::ExceptionRecordsUnchecked },
+    { "a catch clause",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) { code.catches.emplace_back(); },
+      "exception-records",
+      PayloadError::ExceptionRecordsUnchecked },
+    { "a landing pad",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) { code.landingPads.push_back(code.functionOffsets[0]); },
+      "exception-records",
+      PayloadError::ExceptionRecordsUnchecked },
+    { "a stack map past its slots",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          auto map = isoline::compiler::StackMapEntry {};
+          map.slotCount = 1'000;
+          code.stackMaps.push_back(map);
+      },
+      "exception-records",
+      PayloadError::ExceptionRecordsUnchecked },
+    { "a stack-map slot",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) { code.stackMapSlots.push_back(-8); },
+      "exception-records",
+      PayloadError::ExceptionRecordsUnchecked },
+    { "a spill range's offset",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) { code.frames.back().spillOffset = -16; },
+      "exception-records",
+      PayloadError::ExceptionRecordsUnchecked },
+    { "a spill range's bytes",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) { code.frames.front().spillBytes = 8; },
+      "exception-records",
+      PayloadError::ExceptionRecordsUnchecked },
     // call-targets
     { "call target mid-function",
       X64,

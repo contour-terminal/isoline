@@ -43,10 +43,14 @@ enum class PayloadError : uint8_t
     /// A value the module or the target derives (a frame cost, host scratch, an adapter's area, the landing
     /// pads) differs from what they derive.
     ValueMismatch,
+    /// The code carries exception records (an exception section, or a frame's spill range), which no
+    /// structure check covers until P5b's D19 checks land: refused, so that nothing reads records nothing
+    /// checked.
+    ExceptionRecordsUnchecked,
 };
 
 /// The last PayloadError enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastPayloadError = PayloadError::ValueMismatch;
+inline constexpr auto LastPayloadError = PayloadError::ExceptionRecordsUnchecked;
 
 /// One row of PayloadErrorTable: an error and what it is called in diagnostics.
 struct PayloadErrorRow
@@ -81,6 +85,7 @@ inline constexpr auto PayloadErrorTable = std::to_array<PayloadErrorRow>({
     { .error = PayloadError::SigningNotAllowed, .name = "SigningNotAllowed" },
     { .error = PayloadError::UnwindTableUnexpected, .name = "UnwindTableUnexpected" },
     { .error = PayloadError::ValueMismatch, .name = "ValueMismatch" },
+    { .error = PayloadError::ExceptionRecordsUnchecked, .name = "ExceptionRecordsUnchecked" },
 });
 
 static_assert(meta::firstMisplacedRow<LastPayloadError>(PayloadErrorTable, &PayloadErrorRow::error)

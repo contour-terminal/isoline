@@ -10,6 +10,7 @@
 #include <isoline/compiler/FaultSite.hpp>
 #include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/IndirectTargets.hpp>
+#include <isoline/compiler/StackMaps.hpp>
 
 namespace isoline::compiler
 {
@@ -88,6 +89,24 @@ struct CompiledCode
     /// Which landing pads the code carries at its indirect branch targets, which sealing may enforce
     /// (execution::SealRequest::branchTargets): the target's (machine::ITarget::branchTargets()).
     BranchTargetEnforcement branchTargets = BranchTargetEnforcement::None;
+    /// Every call site an exception may unwind through, sorted by returnOffset, unique (StackMaps.hpp): what
+    /// the unwinder looks each return address up in (P5b D15). Empty without exception handling, as are the
+    /// five vectors after it.
+    std::vector<ExceptionSite> exceptionSites {};
+    /// Every try_table of the code, each function's in a run, a try_table after the one around it
+    /// (ExceptionSite::innermostHandler, HandlerRecord::parent).
+    std::vector<HandlerRecord> handlers {};
+    std::vector<CatchRecord> catches {}; ///< Every catch clause, each try_table's in a run (HandlerRecord).
+    /// Per site and clause it tries, the offset into code of the clause's landing pad
+    /// (ExceptionSite::firstLandingPad): the split edge block that takes the payload and goes on at its
+    /// label.
+    std::vector<uint32_t> landingPads {};
+    /// Every site's exception roots, sorted by codeOffset, unique (P5b D16).
+    std::vector<StackMapEntry> stackMaps {};
+    /// The stack maps' slots, each map's in a run (StackMapEntry::firstSlot): frame-pointer-relative offsets
+    /// of root cells, each a one-word RefWord, inside their frame's spill range
+    /// (FrameDescription::spillOffset).
+    std::vector<int32_t> stackMapSlots {};
 
     /// Whether both are the same code with the same metadata.
     [[nodiscard]] bool operator==(CompiledCode const&) const = default;
