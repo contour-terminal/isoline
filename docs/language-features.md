@@ -498,7 +498,11 @@ conventions by the target), `runtime/SharedCopyX86_64.asm` (MASM: `ml64`, or `ll
 `runtime/SharedCopyArm64.S` (ELF and Mach-O). Each row names the calling convention its source implements, and
 the configure refuses a row whose convention is not the target's, so a System V kernel never reaches a Win64
 target (test `shared-copy-kernel-selftest`). Windows on arm64, and every other target, copies in relaxed C++
-steps.
+steps. Each kernel source has a companion of tier rows, the one source that declares its entries, which
+`src/isoline/CMakeLists.txt` derives from the kernel's name (`.S` or `.asm` → `Tiers.cpp`):
+`runtime/SharedCopyX86_64Tiers.cpp` for both x86-64 sources, whose kernels also fill (`memory.fill`), shared and
+unshared; `runtime/SharedCopyArm64Tiers.cpp`; and `runtime/SharedCopyPortableTiers.cpp` for the C++ steps. The
+runtime picks a row at startup ([compiler.md](compiler.md#bulk-memory)).
 
 ## The installed headers stay C++23
 
