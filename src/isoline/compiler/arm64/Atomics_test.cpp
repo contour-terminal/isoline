@@ -1237,13 +1237,14 @@ TEST_CASE("Arm64Atomics.compareExchangeSequences")
         auto loop = std::vector<Mnemonic> {};
         if (width.bytes < 4)
             loop.push_back(Mnemonic::UbfmW);
-        loop.append_range(std::to_array({ width.exclusiveLoad,
+        std::ranges::copy(std::to_array({ width.exclusiveLoad,
                                           width.bytes == 8 ? Mnemonic::SubsX : Mnemonic::SubsW,
                                           Mnemonic::BCond,
                                           Mnemonic::Clrex,
                                           Mnemonic::B,
                                           width.exclusiveStore,
-                                          Mnemonic::CbnzW }));
+                                          Mnemonic::CbnzW }),
+                          std::back_inserter(loop));
         CHECK(mnemonicsOf(loopOf(Pseudo::ExclusiveCompareExchange,
                                  { general(GeneralRegister::X3),
                                    general(GeneralRegister::X0),
