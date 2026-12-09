@@ -254,9 +254,10 @@ TEST_CASE("GuardMode.sharedGrowRacingAFaultIsTheGuestsTrap", "[guardpages][atomi
             ++others;
     }
     grower.join();
-    CHECK(done.load());
+    INFO("reads " << reads << ", traps " << traps);
     CHECK(others == 0);
+    // Both sides of the race: accesses that landed in bytes a grow committed, and ones that faulted first.
+    CHECK(reads > 0);
     CHECK(traps > 0);
     CHECK(guest.memory.sizeBytes() == uint64_t { 64 } * PageBytes);
-    INFO("reads " << reads);
 }
