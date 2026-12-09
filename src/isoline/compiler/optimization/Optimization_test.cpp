@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
@@ -32,6 +33,7 @@
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/intermediate/Printer.hpp>
@@ -71,6 +73,7 @@ using isoline::compiler::machine::TargetDescription;
 using isoline::compiler::optimization::foldingRowOf;
 using isoline::compiler::optimization::FoldingTable;
 using isoline::compiler::optimization::isFoldable;
+using isoline::compiler::optimization::isWideFoldable;
 using isoline::compiler::optimization::Pass;
 using isoline::compiler::optimization::PassContext;
 using isoline::compiler::optimization::PassOutcome;
@@ -81,6 +84,7 @@ using isoline::compiler::optimization::PassStatisticTable;
 using isoline::compiler::optimization::PassTable;
 using isoline::compiler::optimization::runPasses;
 using isoline::compiler::optimization::Verification;
+using isoline::compiler::optimization::wideFoldingRowOf;
 using isoline::compiler::translation::testing::oneFunction;
 using isoline::compiler::translation::testing::Options;
 using isoline::compiler::translation::testing::translateOf;
@@ -451,21 +455,25 @@ TEST_CASE("Optimization.passTableOrder")
 TEST_CASE("Optimization.foldingTableCoversEveryFoldableRow")
 {
     // Every WebAssembly numeric instruction has its operation folded, and every folded operation is one of
-    // them or canonicalizeNan; the differential test below exercises each row.
+    // them or canonicalizeNan; the differential test below exercises each row. Wide arithmetic's two results
+    // are WideFoldingTable's, which WideArithmetic.foldsMatchNumerics exercises.
     auto numeric = std::size_t { 0 };
     for (auto const& row: OperationTable)
     {
         INFO(intermediate::nameOf(row.operation));
         auto const opcode = opcodeOf(row.operation);
-        auto const isNumeric =
-            opcode.has_value()
-            && isoline::reference::numericShape(*opcode) != isoline::reference::NumericShape::None
-            && row.operands != intermediate::OperandSignature::None;
+        auto const shape =
+            opcode ? isoline::reference::numericShape(*opcode) : isoline::reference::NumericShape::None;
+        auto const isWide = shape == isoline::reference::NumericShape::Wide;
+        auto const isNumeric = shape != isoline::reference::NumericShape::None && !isWide
+                               && row.operands != intermediate::OperandSignature::None;
         if (isNumeric)
             ++numeric;
         CHECK(isFoldable(row) == foldingRowOf(row.operation).has_value());
         CHECK(foldingRowOf(row.operation).has_value()
               == (isNumeric || row.operation == Operation::CanonicalizeNan));
+        CHECK(isWideFoldable(row) == wideFoldingRowOf(row.operation).has_value());
+        CHECK(wideFoldingRowOf(row.operation).has_value() == isWide);
     }
     CHECK(FoldingTable.size() == numeric + 1);
     // Not folded: select (of any type), the guards, the memory and context operations, the traps.
@@ -705,6 +713,173 @@ TEST_CASE("Optimization.foldsWithReferenceSemantics")
         auto const& trap = function.instruction(listed(function, Operation::Trap)[0]);
         CHECK(function.immediates(trap.immediates)[0] == std::to_underlying(TrapCode::IntegerDivideByZero));
         CHECK(countOf(function, Operation::Return) == 0);
+    }
+}
+
+namespace
+{
+
+/// The values @p function returns, each the immediate of the listed i64.const that defines it (REQUIREd).
+std::vector<uint64_t> returnedConstantsOf(Function const& function)
+{
+    auto const returns = listed(function, Operation::Return);
+    REQUIRE(returns.size() == 1);
+    auto const constants = listed(function, Operation::I64Const);
+    auto values = std::vector<uint64_t> {};
+    for (auto const value: function.operands(function.instruction(returns[0]).operands))
+    {
+        auto const defining = std::ranges::find_if(constants, [&](uint32_t index) {
+            return function.operands(function.instruction(index).results)[0] == value;
+        });
+        REQUIRE(defining != constants.end());
+        values.push_back(function.immediates(function.instruction(*defining).immediates)[0]);
+    }
+    return values;
+}
+
+} // namespace
+
+TEST_CASE("WideArithmetic.foldsMatchNumerics")
+{
+    // Wide arithmetic of constant operands folds, through numerics::add128, sub128, mulWideS and mulWideU,
+    // into two i64 constants: the reference's halves, for every tuple of operands drawn from the edges of an
+    // i64.
+    REQUIRE(isoline::compiler::moduleFeatures().has(isoline::Feature::WideArithmetic));
+    constexpr auto WasmI64 = isoline::binary::I64;
+    constexpr auto Edges = std::to_array<uint64_t>(
+        { 0, 1, 0x7FFF'FFFF'FFFF'FFFF, 0x8000'0000'0000'0000, 0xFFFF'FFFF'FFFF'FFFF });
+    /// The constants @p operands, then @p opcode.
+    auto const bodyOf = [](Opcode opcode, std::span<uint64_t const> operands) {
+        auto body = Bytes {};
+        for (auto const operand: operands)
+            body = code::code({ body, code::i64Const(static_cast<int64_t>(operand)) });
+        return code::code({ body, isoline::compiler::translation::testing::opcodeBytes(opcode) });
+    };
+    SECTION("every tuple of edges, each instruction folded to the reference's halves")
+    {
+        auto passes = Passes {};
+        for (auto const opcode:
+             { Opcode::I64Add128, Opcode::I64Sub128, Opcode::I64MulWideS, Opcode::I64MulWideU })
+        {
+            auto const& info = isoline::binary::opcodeInfo(opcode);
+            INFO(info.text);
+            auto const arity = isoline::binary::signatureInfo(info.signature).paramKinds().size();
+            auto tuples = std::size_t { 1 };
+            for ([[maybe_unused]] auto const position: std::views::iota(std::size_t { 0 }, arity))
+                tuples *= Edges.size();
+            for (auto const tuple: std::views::iota(std::size_t { 0 }, tuples))
+            {
+                auto operands = std::vector<uint64_t> {};
+                auto rest = tuple;
+                for ([[maybe_unused]] auto const position: std::views::iota(std::size_t { 0 }, arity))
+                {
+                    operands.push_back(Edges[rest % Edges.size()]);
+                    rest /= Edges.size();
+                }
+                CAPTURE(operands);
+                auto const translated =
+                    translateOf(oneFunction(FuncType { .params = {}, .results = { WasmI64, WasmI64 } },
+                                            {},
+                                            bodyOf(opcode, operands)));
+                REQUIRE(translated->function.has_value());
+                auto& function = *translated->function;
+                passes.run(function);
+                auto const expected = isoline::reference::applyWide(opcode, operands);
+                CHECK(returnedConstantsOf(function) == std::vector<uint64_t> { expected[0], expected[1] });
+            }
+        }
+    }
+    SECTION("a fold's halves fold on in its block, before the branch that ends it")
+    {
+        // (2^64 - 1) + 1 carries: {0, 1}. i64.add of the halves reads both folds in the same block, so the
+        // high half's constant must be listed before it; their sum (1) is not zero, so the else arm's 9 is
+        // returned.
+        auto const carry = std::array<uint64_t, 4> { 0xFFFF'FFFF'FFFF'FFFF, 0, 1, 0 };
+        auto const body = code::code({ bodyOf(Opcode::I64Add128, carry),
+                                       Bytes { 0x7C, 0x50 }, // i64.add; i64.eqz
+                                       Bytes { 0x04, 0x7E }, // if (result i64)
+                                       code::i64Const(7),    //   i64.const 7
+                                       Bytes { 0x05 },       // else
+                                       code::i64Const(9),    //   i64.const 9
+                                       Bytes { 0x0B } });    // end
+        auto const translated =
+            translateOf(oneFunction(FuncType { .params = {}, .results = { WasmI64 } }, {}, body));
+        REQUIRE(translated->function.has_value());
+        auto& function = *translated->function;
+        Passes {}.run(function);
+        CHECK(returnedConstantsOf(function) == std::vector<uint64_t> { 9 });
+    }
+    SECTION("folds of one block list each high half before its surviving uses, and lose no instruction")
+    {
+        // Three folds in one block, the high half of each read by an i64.add of the parameter, which does not
+        // fold, the last one's after a use of its low half: listSplits() lists each high half's constant
+        // right after its fold, so every use comes after its definition, and FoldConstants' verification
+        // (after the pass) holds.
+        auto const carry = std::array<uint64_t, 4> { 0xFFFF'FFFF'FFFF'FFFF, 0, 1, 0 }; // {0, 1}
+        auto const borrow = std::array<uint64_t, 4> { 0, 0, 1, 0 };                    // {2^64 - 1, 2^64 - 1}
+        auto const product = std::array<uint64_t, 2> { 0xFFFF'FFFF'FFFF'FFFF, 2 };     // {2^64 - 2, 1}
+        auto const add = Bytes { 0x7C };                                               // i64.add
+        auto const body = code::code({ bodyOf(Opcode::I64Add128, carry),
+                                       code::localGet(0),
+                                       add,
+                                       code::localSet(1),
+                                       code::drop(),
+                                       bodyOf(Opcode::I64Sub128, borrow),
+                                       code::localGet(0),
+                                       add,
+                                       code::localSet(2),
+                                       code::drop(),
+                                       bodyOf(Opcode::I64MulWideU, product),
+                                       code::localSet(3),
+                                       code::localGet(0),
+                                       add,
+                                       code::localGet(3),
+                                       code::localGet(0),
+                                       add,
+                                       code::localGet(1),
+                                       code::localGet(2) });
+        auto const translated = translateOf(
+            oneFunction(FuncType { .params = { WasmI64 }, .results = { WasmI64, WasmI64, WasmI64, WasmI64 } },
+                        { WasmI64, WasmI64, WasmI64 },
+                        body));
+        REQUIRE(translated->function.has_value());
+        auto& function = *translated->function;
+        auto const before = instructionsOf(function);
+        Passes {}.run(function, rowOf(Pass::FoldConstants));
+        for (auto const operation: { Operation::I64Add128, Operation::I64Sub128, Operation::I64MulWideU })
+            CHECK(countOf(function, operation) == 0);
+        CHECK(instructionsOf(function) == before + 3); // each fold's high half, a constant of its own
+        // Walking each block in its order, every operand is a block parameter or defined above its use.
+        auto usedBeforeDefined = std::vector<uint32_t> {};
+        auto constantsAdded = std::vector<uint64_t> {};
+        for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+        {
+            auto const& listing = function.block(BlockId { block });
+            auto defined = std::vector<ValueId> {};
+            std::ranges::copy(function.operands(listing.parameters), std::back_inserter(defined));
+            for (auto const index: listing.instructions)
+            {
+                auto const& instruction = function.instruction(index);
+                for (auto const operand: function.operands(instruction.operands))
+                {
+                    if (!std::ranges::contains(defined, operand))
+                        usedBeforeDefined.push_back(index);
+                    auto const constant = std::ranges::find_if(listing.instructions, [&](uint32_t other) {
+                        auto const& definer = function.instruction(other);
+                        return definer.operation == Operation::I64Const
+                               && function.operands(definer.results)[0] == operand;
+                    });
+                    if (instruction.operation == Operation::I64Add && constant != listing.instructions.end())
+                        constantsAdded.push_back(
+                            function.immediates(function.instruction(*constant).immediates)[0]);
+                }
+                std::ranges::copy(function.operands(instruction.results), std::back_inserter(defined));
+            }
+        }
+        CHECK(usedBeforeDefined.empty());
+        // The four i64.adds, in order, each add a constant: the high halves 1 and 2^64 - 1, the product's low
+        // half, then its high half.
+        CHECK(constantsAdded == std::vector<uint64_t> { 1, 0xFFFF'FFFF'FFFF'FFFF, 0xFFFF'FFFF'FFFF'FFFE, 1 });
     }
 }
 
@@ -1637,7 +1812,7 @@ TEST_CASE("Optimization.everyCompiledOpcodeSurvivesThePasses")
                 CHECK(countOf(function, Operation::EnterFrame) == 1);
                 ++samples;
             }
-    CHECK(samples == 4 * 205);
+    CHECK(samples == 4 * 209);
 }
 
 TEST_CASE("Optimization.verifiesAfterEveryPass")

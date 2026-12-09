@@ -1626,6 +1626,22 @@ namespace
                                        static_cast<FloatRoundOperation>(emitter.parameter),
                                        registerOf(operands[0])));
                 return;
+            case EmitterKind::CarryChain: {
+                auto const halves = carryChain(
+                    _writer,
+                    emitter.form,
+                    emitter.alternate,
+                    RegisterPair { .low = registerOf(operands[0]), .high = registerOf(operands[1]) },
+                    RegisterPair { .low = registerOf(operands[2]), .high = registerOf(operands[3]) });
+                defineAll(index, std::array { halves.low, halves.high });
+            }
+                return;
+            case EmitterKind::WideProduct: {
+                auto const halves =
+                    wideProduct(_writer, emitter.form, registerOf(operands[0]), registerOf(operands[1]));
+                defineAll(index, std::array { halves.low, halves.high });
+            }
+                return;
             case EmitterKind::Sequence: emitSequence(static_cast<Sequence>(emitter.parameter), index); return;
             default: Require(false); // uncovered(kind-of-another-group)
         }

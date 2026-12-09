@@ -222,9 +222,20 @@ ends the compile, and the load is refused `CompileRefused` with `CompileErrorCod
 ## P5b
 
 Deferred to roadmap row P5b, each a `Deferred` row of `CompilerFeatureTable` refused `UnsupportedFeature`:
-SIMD, relaxed SIMD, tail calls, exception handling (with the exception roots above) and wide arithmetic.
+SIMD, relaxed SIMD, tail calls and exception handling (with the exception roots above).
 Typed function references are `Staged`: compiled on both targets, but left out of `compiledFeatures()` until
 their row flips with tail calls' (Decision D2), as `return_call_ref` needs both.
+
+Wide arithmetic is `Staged` too (P5b Decision D9): compiled on both targets, its row flips with tail calls' and
+typed function references' in the gate task, which carries its performance cells and fuzz campaign. Each instruction
+is one IR operation of two results, a 128-bit value's low half and then its high half (`ResultRule::Multiple`, typed
+by the instruction's signature), and constant folding evaluates it through the interpreters' kernels,
+`numerics::add128`, `sub128`, `mulWideS` and `mulWideU` (`WideFoldingTable`): a folded instruction becomes the
+constant of its low half, and a constant of its high half is listed right after it. `i64.add128` and `i64.sub128`
+are one flags chain on each target, with nothing that writes the flags between its two instructions: on x86-64 both
+halves of the left value copied, then `add` and `adc` (`sub`, `sbb`); on arm64 `adds` and `adc` (`subs`, `sbc`). The
+multiplications are x86-64's one-operand `mul` and `imul`, the product in `rdx:rax`, and arm64's `mul` (a `madd` of
+the zero register) for the low half and `umulh` or `smulh` for the high one.
 
 ## Compile memory and the artifact cap
 

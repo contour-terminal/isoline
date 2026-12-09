@@ -187,6 +187,7 @@ enum class OperandSignature : uint8_t
     Wasm,           ///< One WebAssembly value: a numeric type or Ref.
     I32I32,         ///< Two I32.
     I64I64,         ///< Two I64.
+    I64I64I64I64,   ///< Four I64: two 128-bit values, each its low half, then its high half.
     F32F32,         ///< Two F32.
     F64F64,         ///< Two F64.
     Select,         ///< Two values of one type, then an I32 condition.
@@ -214,7 +215,7 @@ inline constexpr auto LastOperandSignature = OperandSignature::ConditionVariadic
 struct OperandSignatureRow
 {
     OperandSignature signature;            ///< The list; equal to the row's index.
-    std::array<OperandType, 3> types {};   ///< The fixed operands' types, first operand first.
+    std::array<OperandType, 4> types {};   ///< The fixed operands' types, first operand first.
     uint8_t count = 0;                     ///< How many of types are used.
     OperandTail tail = OperandTail::Fixed; ///< Whether further values follow them.
 
@@ -241,6 +242,9 @@ inline constexpr auto OperandSignatureTable = std::to_array<OperandSignatureRow>
     { .signature = OperandSignature::Wasm, .types = { OperandType::Wasm }, .count = 1 },
     { .signature = OperandSignature::I32I32, .types = { OperandType::I32, OperandType::I32 }, .count = 2 },
     { .signature = OperandSignature::I64I64, .types = { OperandType::I64, OperandType::I64 }, .count = 2 },
+    { .signature = OperandSignature::I64I64I64I64,
+      .types = { OperandType::I64, OperandType::I64, OperandType::I64, OperandType::I64 },
+      .count = 4 },
     { .signature = OperandSignature::F32F32, .types = { OperandType::F32, OperandType::F32 }, .count = 2 },
     { .signature = OperandSignature::F64F64, .types = { OperandType::F64, OperandType::F64 }, .count = 2 },
     { .signature = OperandSignature::Select,
@@ -289,7 +293,9 @@ enum class ResultRule : uint8_t
     Ref,            ///< One Ref.
     Pointer,        ///< One Pointer.
     FromImmediate,  ///< One, of the Type its `type` immediate names.
-    Multiple,       ///< Any number, of any types: a call's, which its callee's type gives.
+    /// Any number, of any types: a call's, which its callee's type gives; or wide arithmetic's two I64, a
+    /// 128-bit value's low half and then its high half, which its WebAssembly instruction's signature gives.
+    Multiple,
 };
 
 /// How a load widens a narrower access to its result.

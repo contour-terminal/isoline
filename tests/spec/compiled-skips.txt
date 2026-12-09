@@ -1,6 +1,6 @@
 # The commands the compiled engine skips beyond files.txt's pins, per imported .wast file: those on a module
-# whose compiler refuses a feature P5 defers to P5b (SIMD, relaxed SIMD, exception handling, tail calls, wide
-# arithmetic), and on every module importing from one. A row is the suite source,
+# whose compiler refuses a feature P5 defers to P5b (SIMD, relaxed SIMD, exception handling, tail calls), and
+# on every module importing from one. A row is the suite source,
 # the file's path within it, and the count; a file without a row skips none. tests/spec/CMakeLists.txt adds
 # each to the file's pin for spec.compiled.*; docs/conformance.md pins the total.
 compact-imports core/compact-import-section/imports-compact 19
@@ -80,4 +80,3 @@ wasm3 core/simd/simd_store32_lane 21
 wasm3 core/simd/simd_store64_lane 13
 wasm3 core/simd/simd_store8_lane 49
 wasm3 custom/name/name_annot 1
-wide-arithmetic core/wide-arithmetic 101

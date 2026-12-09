@@ -98,6 +98,8 @@ enum class EmitterKind : uint8_t
     ShiftedRegister,     ///< A register and the folded shift's operand, shifted: form.
     MultiplyAccumulate,  ///< The folded mul's operands and the other operand: form (madd, msub).
     Multiply,            ///< madd (form) with the zero register as its addend.
+    CarryChain,          ///< adds or subs (form) of the low halves, adc or sbc (alternate) of the high.
+    WideProduct,         ///< madd (form) of the zero register, then umulh or smulh (alternate).
     ShiftImmediate,      ///< A bitfield move (form) by the masked amount, in the parameter's direction.
     RotateLeft,          ///< The amount negated, then a rotate right (form).
     RotateImmediate,     ///< extr (form) of the operand with itself: a rotate by the masked amount, in the

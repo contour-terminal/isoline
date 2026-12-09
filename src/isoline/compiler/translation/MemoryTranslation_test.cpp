@@ -464,9 +464,9 @@ TEST_CASE("MemoryTranslation.everyCompiledOpcodeTranslates")
         CHECK(translated->function.has_value());
         ++translatedCount;
     }
-    // Every row of a compiled feature: 172 of the MVP, 5 + 8 + 9 + 7 of four proposals; and 4 of a staged
-    // one, typed function references.
-    CHECK(translatedCount == 205);
+    // Every row of a compiled feature: 172 of the MVP, 5 + 8 + 9 + 7 of four proposals and 4 of wide
+    // arithmetic; and 4 of a staged one, typed function references.
+    CHECK(translatedCount == 209);
 }
 
 TEST_CASE("MemoryTranslation.wideIndirectCallsRefuseAtThePoolCap", "[.hostile]")

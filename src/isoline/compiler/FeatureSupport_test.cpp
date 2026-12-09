@@ -58,12 +58,13 @@ constexpr auto DeferredFeatures = FeatureSet::none()
                                       .with(Feature::RelaxedSimd)
                                       .with(Feature::TailCall)
                                       .with(Feature::ExceptionHandling)
-                                      .with(Feature::WideArithmetic)
                                       .with(Feature::Threads);
 
-/// The features P5b compiles on both targets but does not yet offer (Decision D2): typed function references,
-/// whose row flips with TailCall's (return_call_ref needs both).
-constexpr auto StagedFeatures = FeatureSet::none().with(Feature::TypedFunctionReferences);
+/// The features P5b compiles on both targets but does not yet offer (Decision D2): typed function references
+/// and wide arithmetic, whose rows flip with TailCall's in the gate task (return_call_ref needs both of the
+/// first, and each flip carries its gate).
+constexpr auto StagedFeatures =
+    FeatureSet::none().with(Feature::TypedFunctionReferences).with(Feature::WideArithmetic);
 
 /// (ref null 0): a nullable reference to the module's first type.
 constexpr auto RefNullType0 = concreteRef(0, Nullable::Yes);
@@ -127,7 +128,7 @@ TEST_CASE("FeatureSupport.tableIsComplete")
     }
     CHECK(deferred == DeferredFeatures);
     CHECK(staged == StagedFeatures);
-    CHECK(moduleFeatures() == compiled.with(Feature::TypedFunctionReferences));
+    CHECK(moduleFeatures() == compiled.with(Feature::TypedFunctionReferences).with(Feature::WideArithmetic));
     CHECK(compiledFeatures() == compiled);
     static_assert(!compiledFeatures().has(Feature::Simd) && compiledFeatures().has(Feature::Memory64));
 }
@@ -349,6 +350,27 @@ TEST_CASE("FeatureSupport.typedReferencesSkipsOnlyTailCalls")
         row.build(builder);
         CHECK(checkModule(*validated(builder)).has_value());
     }
+}
+
+TEST_CASE("FeatureSupport.wideArithmeticStaged")
+{
+    // Wide arithmetic compiles on both targets (P5b Decision D9), but its row stays Staged until the gate
+    // task flips it with tail calls' and typed references' (D2): every instruction of it, and a module of
+    // them, compiles, while the engine does not offer it.
+    static_assert(!compiledFeatures().has(Feature::WideArithmetic));
+    static_assert(moduleFeatures().has(Feature::WideArithmetic));
+    for (auto const opcode:
+         { Opcode::I64Add128, Opcode::I64Sub128, Opcode::I64MulWideS, Opcode::I64MulWideU })
+    {
+        INFO(isoline::binary::opcodeInfo(opcode).text);
+        CHECK(checkOpcode(opcode, 0).has_value());
+    }
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = { isoline::binary::I64, isoline::binary::I64 },
+                            .results = { isoline::binary::I64, isoline::binary::I64 } });
+    // local.get 0; local.get 1; local.get 0; local.get 1; i64.add128; i64.mul_wide_u
+    builder.function(0, {}, { 0x20, 0x00, 0x20, 0x01, 0x20, 0x00, 0x20, 0x01, 0xFC, 0x13, 0xFC, 0x16 });
+    CHECK(checkModule(*validated(builder)).has_value());
 }
 
 TEST_CASE("FeatureSupport.checkValueType")

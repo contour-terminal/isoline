@@ -441,6 +441,27 @@ void Builder::replaceImmediates(uint32_t index, std::span<uint64_t const> immedi
     function._instructions[index].immediates = ImmediateRange { .begin = run.begin, .count = run.count };
 }
 
+uint32_t Builder::splitLastResult(uint32_t index, Operation operation, std::span<uint64_t const> immediates)
+{
+    auto& function = *_function;
+    Require(index < function._instructions.size());
+    auto const split = function._instructions[index].results;
+    Require(split.count > 1);
+    auto const moved = std::array { function._operands[split.begin + split.count - 1] };
+    function._instructions[index].results.count = split.count - 1;
+    auto const results = appendRun(function._operands, std::span<ValueId const> { moved });
+    auto const immediateRun = appendRun(function._immediates, immediates);
+    auto const created = poolIndex(function._instructions.size());
+    function._instructions.push_back(Instruction {
+        .operation = operation,
+        .type = function.typeOf(moved[0]),
+        .operands = OperandRange { .begin = results.begin, .count = 0 },
+        .immediates = ImmediateRange { .begin = immediateRun.begin, .count = immediateRun.count },
+        .results = results,
+    });
+    return created;
+}
+
 void Builder::ret(std::span<ValueId const> values)
 {
     std::ignore = emit(Operation::Return, {}, values);

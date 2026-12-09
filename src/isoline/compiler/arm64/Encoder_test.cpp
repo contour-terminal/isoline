@@ -335,7 +335,7 @@ TEST_CASE("Arm64Encoder.everyRegisterSlotRefusesTheOther31")
             }
         }
     }
-    CHECK(slots == 399); // every General and memory slot of the 238 rows
+    CHECK(slots == 411); // every General and memory slot of the 242 rows
 }
 
 TEST_CASE("Arm64Encoder.rowsDecodeUnambiguously")
