@@ -1131,11 +1131,27 @@
                 "runId": 48308895695,
                 "url": "https://github.com/contour-terminal/isoline/actions/runs/48308895695",
                 "dispatched": "2026-12-09T13:07:50Z",
-                "status": "running",
-                "cpuHours": null,
-                "findings": null,
+                "status": "passed",
+                "cpuHours": 16.0,
+                "findings": [],
                 "fuzzStarted": "2026-12-09T13:33:15Z",
-                "expectedEnd": "2026-12-09T17:45Z"
+                "expectedEnd": "2026-12-09T17:45Z",
+                "conclusion": "success",
+                "processSeconds": [
+                    14401,
+                    14401,
+                    14401,
+                    14401
+                ],
+                "executions": 886584,
+                "peakRssMb": [
+                    1499,
+                    1534,
+                    1504,
+                    1525
+                ],
+                "countsTowardGate": true,
+                "note": "after ~220k inputs per process the peak RSS stays at ~1.5 GB: malloc_context_size=8 holds where the 001b04dfc runs died at ~120k"
             },
             {
                 "name": "threads-t1-arm64.final.01",
@@ -1506,8 +1522,8 @@
                     "run": "threads-t1",
                     "lane": "t1",
                     "asan": "malloc_context_size=8",
-                    "budgetCpuHours": 100,
-                    "budgetRule": "84 once threads-t1-x64.final.01 (48308895695) ends green, else 100 (budgetcut.sh)",
+                    "budgetCpuHours": 84,
+                    "budgetRule": "84: threads-t1-x64.final.01 (48308895695) ended green with 16.00 CPU-hours (16 + 84 = 100)",
                     "processes": "6 from 15:43Z, 12 22:30-08:00 CET"
                 },
                 {
