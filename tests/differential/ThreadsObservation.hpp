@@ -65,7 +65,7 @@ enum class RunFailure : uint8_t
     Deadline, ///< The run outlasted its deadline on the wall clock (ThreadsGuard): its stores were
               ///< interrupted.
     Harness,  ///< An agent's store, instance or call could not be made: the harness's fault.
-    Budget,   ///< The run spent its budget of the process's CPU time (ThreadsGuard): its stores were
+    Budget,   ///< The run's agents spent their budget of CPU time (ThreadsGuard): its stores were
               ///< interrupted.
 };
 

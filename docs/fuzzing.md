@@ -170,8 +170,9 @@ The target takes `-timeout=30`, not the other targets' 10, so that the rerun end
 timeout does.
 
 Each engine's run of an input has a guard (`ThreadsGuard`, `tests/differential/ThreadsRunner.hpp`), so that a
-hang names the engine instead of ending in libFuzzer's anonymous timeout: 2 s of the process's CPU time, which
-only work spends, for a run that spins, and 25 s of the wall clock for a run blocked where no CPU time passes (an
+hang names the engine instead of ending in libFuzzer's anonymous timeout: 2 s of CPU time of the threads the run
+started for its agents (`ThreadsCpuClock`), which only their work spends, for a run that spins, and 25 s of the
+wall clock for a run blocked where no CPU time passes (an
 agent waiting forever for a wake-up that was lost). A run a guard ends is that engine's hang (`failure`, `a
 hang: …`), the reference's too, and nothing of it is compared, as where the guard cut the agents off is the
 machine's to decide. A machine that starves the process stretches every run on the wall clock without its

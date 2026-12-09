@@ -71,16 +71,17 @@ inline constexpr auto DefaultThreadsDeadline = std::chrono::milliseconds { 30'00
 /// the agents off is the machine's to decide.
 struct ThreadsGuard
 {
-    /// How much of the process's CPU time the run may spend (RunFailure::Budget); none, no limit. It counts
-    /// only work, so a machine that starves the process stretches a run on the wall clock without spending
+    /// How much CPU time the run's agents may spend (RunFailure::Budget); none, no limit. It counts only the
+    /// work of the threads the run started for its agents (ThreadsCpuClock), so neither a machine that
+    /// starves the process, stretching the run on the wall clock, nor another thread of the process spends
     /// it: what guards a run that spins.
     std::optional<std::chrono::milliseconds> budget = std::nullopt;
     /// How long the run may take on the wall clock (RunFailure::Deadline): what guards a run blocked where no
     /// CPU time passes, an agent waiting forever for a wake-up that was lost. A starved machine stretches
     /// every run on it, so a fuzzer gives it all the room its -timeout leaves.
     std::chrono::milliseconds deadline = DefaultThreadsDeadline;
-    /// The clock the budget is measured on: the process's CPU time (ProcessCpuClock) where null; a test's own
-    /// clock otherwise, which reaches a run through the lanes as through observeThreads().
+    /// The clock the budget is measured on: the run's agents' CPU time (ThreadsCpuClock) where null; a test's
+    /// own clock otherwise.
     core::IClock const* budgetClock = nullptr;
 };
 
