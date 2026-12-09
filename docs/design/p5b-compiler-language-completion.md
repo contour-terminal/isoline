@@ -203,6 +203,7 @@ Each row is `{predicate over 16 indices, requires, cost, emitter}`; the cheapest
 - **Choices, not sets.** `numerics/RelaxedResults.hpp` enumerates each opcode's allowed results as numbered choice kernels, each citing the pinned `wg-3.0` text. Choice 0 is the deterministic profile. The production table has one row per (opcode, `CpuFeatures` subset) and names the `choice` index its lowering computes.
 - Differential compliance: lane 2 runs the reference with each relaxed opcode fixed at the row's choice index for the run's `CpuFeatures`, and compares exactly on `RelaxedOperands::Any`. Executed tests check each production row against its choice kernel. `Unambiguous` stays only for the Wasmtime participant, whose choices are not ours.
 - *Rejected:* checking set membership end to end (a set cannot be propagated through a program); lane 2 on `Unambiguous` operands only (it never exercises the operands where lowerings differ).
+- *Amended 2026-12-09:* Deterministic mode computes the wg-3.0 text's deterministic profile, every relaxed parameter at 0 (`RelaxedChoicePolicy::deterministic()`: unfused `madd`/`nmadd`, signed saturating dot products), not choice 0, which stays `numerics::`' kernels; the `VectorFusedMultiplyAdd` stub for Deterministic mode is moot. Production rows name only choices that are results of the normative text, each parameter at one value per policy (`checkNormative()`) ([ruling](rulings/p5b/2026-12-09-relaxed-simd-deterministic-profile-is-the-texts.md)).
 
 ### D15: Exceptions unwind through tables, at no cost on the normal path
 
@@ -294,6 +295,7 @@ Each PR adds its `CompiledCode` members as P8 payload rows and sets `ObjectForma
   - no open finding.
 - **Generator.** `ModuleGenerator` gains `RelaxedOperands{Any, Unambiguous}` (lane 2 uses `Any` with D14's choice index), vector lanes in `NanPolicy::Canonicalize`, and mutual-tail-call and deep-handler shapes.
 - **Lane 2 on V128 values.** A difference is `NanPayload` only if, under the f32x4 or f64x2 view, every differing lane is NaN on both sides.
+  *Amended 2026-12-09:* and the reference's lane is a canonical NaN (either sign) ([ruling](rulings/p5b/2026-12-09-lane-2-vector-nan-lanes-need-a-canonical-reference.md)).
 - **Findings** go to `tests/differential/regressions/`, plus a unit test.
 - **Record:** `fuzz-campaign.py` or `tests/fuzz/campaigns/p5b-{a,b,c}.json`. Local campaigns follow `docs/fuzzing.md` (no campaign on the owner's machines between 22:00 and 08:00).
 
