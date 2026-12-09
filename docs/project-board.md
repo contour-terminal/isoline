@@ -103,7 +103,9 @@ their links; do them on the web:
   - *Auto-add to project*: not needed. The automation adds every open issue itself (*adopt*); turning it on
     does no harm.
   - *Auto-add sub-issues to project*: on.
-  - *Item added to project*: on, Status **Todo**.
+  - *Item added to project*: **off**. It sets Todo on its own, after the item is added, and can overwrite the
+    Status *adopt* has just set: an assigned issue added In Progress would fall back to Todo. An item that
+    arrives without a Status, added by hand or by *Auto-add sub-issues*, gets one from the sweep.
   - *Item closed* and *Pull request merged*: on, Status **Done**.
   - *Auto-archive items*: on, filter `is:closed updated:<@today-14d`.
   - *Item reopened* and *Pull request linked to issue*: **off**. The automation sets those statuses itself.
