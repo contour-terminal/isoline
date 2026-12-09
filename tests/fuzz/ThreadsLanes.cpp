@@ -5,8 +5,10 @@
 #include <chrono>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <variant>
 #include <vector>
@@ -92,6 +94,28 @@ namespace
                                                             .actual = differential::describe(*answer) } };
     }
 
+    /// The hang a guard of @p guard made of @p participant's run @p observed, if it ended the run
+    /// (RunVerdict::Hung): nothing of such a run is compared, as where the guard cut the agents off is the
+    /// machine's to decide.
+    [[nodiscard]] std::optional<differential::Divergence> hangOf(
+        differential::ThreadsObservation const& observed,
+        std::string_view participant,
+        differential::ThreadsGuard const& guard)
+    {
+        auto const& row = differential::RunFailureRows[std::to_underlying(observed.failure)];
+        if (row.verdict != differential::RunVerdict::Hung)
+            return std::nullopt;
+        return differential::Divergence {
+            .participant = std::string { participant },
+            .field = "failure",
+            .expected =
+                std::format("an end within its CPU-time budget of {} and its wall-clock deadline of {}",
+                            guard.budget ? std::format("{}", *guard.budget) : std::string { "none" },
+                            guard.deadline),
+            .actual = std::format("a hang: {}", row.name),
+        };
+    }
+
 } // namespace
 
 std::optional<ThreadsLane> threadsLaneNamed(std::string_view name) noexcept
@@ -113,13 +137,13 @@ std::expected<void, differential::Divergence> runThreadsProgram(
     uint64_t seed,
     std::span<differential::ThreadsParticipant const> participants,
     ThreadsOracles const& oracles,
-    std::chrono::milliseconds deadline)
+    differential::ThreadsGuard const& guard)
 {
     auto const threadsProgram = differential::ThreadsProgram { .text = program.text,
                                                                .bytes = program.bytes,
                                                                .agents = program.agents };
     auto const config = differential::ThreadsRunConfig {
-        .execution = row.execution, .mode = row.mode, .seed = seed, .deadline = deadline
+        .execution = row.execution, .mode = row.mode, .seed = seed, .guard = guard
     };
     auto const mask = row.fields();
     auto const expected = differential::observeThreads(participants.front(), threadsProgram, config);
@@ -129,13 +153,16 @@ std::expected<void, differential::Divergence> runThreadsProgram(
                                                             .field = "harness",
                                                             .expected = "a run",
                                                             .actual = program.text } };
+    if (auto hang = hangOf(expected, participants.front().name, guard))
+        return std::unexpected { std::move(*hang) };
     for (auto const& participant: participants.subspan(1))
-        if (auto divergence = differential::compareThreads(
-                expected,
-                differential::observeThreads(participant, threadsProgram, config),
-                mask,
-                participant.name))
+    {
+        auto const actual = differential::observeThreads(participant, threadsProgram, config);
+        if (auto hang = hangOf(actual, participant.name, guard))
+            return std::unexpected { std::move(*hang) };
+        if (auto divergence = differential::compareThreads(expected, actual, mask, participant.name))
             return std::unexpected { std::move(*divergence) };
+    }
     if (row.lane == ThreadsLane::T2s && oracles.singleAgent != nullptr)
         return compareWithWasmtime(*oracles.singleAgent, program, expected.agents.front());
     if (row.lane == ThreadsLane::T2 && oracles.agents != nullptr)
@@ -164,11 +191,11 @@ std::expected<void, differential::Divergence> runThreadsProgram(
 std::expected<void, differential::Divergence> runThreadsLane(DifferentialInput const& input,
                                                              ThreadsLaneRow const& row,
                                                              ThreadsOracles const& oracles,
-                                                             std::chrono::milliseconds deadline)
+                                                             differential::ThreadsGuard const& guard)
 {
     auto const program = generateThreadsModule(input.moduleEntropy, threadsShapeFor(row, input.seed));
     auto const participants = differential::threadsParticipants();
-    return runThreadsProgram(row, program, input.seed, participants, oracles, deadline);
+    return runThreadsProgram(row, program, input.seed, participants, oracles, guard);
 }
 
 } // namespace isoline::fuzz

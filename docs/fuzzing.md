@@ -169,6 +169,16 @@ host has (`threadsParticipants()`: on arm64 with LSE also without it), in each o
 The target takes `-timeout=30`, not the other targets' 10, so that the rerun ends before libFuzzer's
 timeout does.
 
+Each engine's run of an input has a guard (`ThreadsGuard`, `tests/differential/ThreadsRunner.hpp`), so that a
+hang names the engine instead of ending in libFuzzer's anonymous timeout: 2 s of the process's CPU time, which
+only work spends, for a run that spins, and 25 s of the wall clock for a run blocked where no CPU time passes (an
+agent waiting forever for a wake-up that was lost). A run a guard ends is that engine's hang (`failure`, `a
+hang: …`), the reference's too, and nothing of it is compared, as where the guard cut the agents off is the
+machine's to decide. A machine that starves the process stretches every run on the wall clock without its
+spending more CPU time: under `SCHED_IDLE`, P21b's local campaign saw runs of a few milliseconds take up to
+19 s, which the 2 s wall-clock deadline the guard was until then cut off and compared, as a divergence in
+`failure` or, both runs cut off, in `memoryDigest`.
+
 `ISOLINE_FUZZ_LANE=t1`, `t2` or `t2s` runs that one lane; unset, every lane runs. Why the lanes compare what
 they do, and the memory model they hold the engines to, is in [threads.md](threads.md#determinism-and-the-lanes).
 

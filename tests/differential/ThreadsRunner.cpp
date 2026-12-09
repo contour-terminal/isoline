@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "DifferentialRunner.hpp"
+#include "ProcessCpuClock.hpp"
 #include "ThreadsSettle.hpp"
 #include <CompiledFeatureSets.hpp>
 #include <InterleavingScheduler.hpp>
@@ -34,6 +35,7 @@
 #include <isoline/compiler/ObserverPolls.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/text/TextLimits.hpp>
@@ -122,9 +124,108 @@ namespace
         }
     };
 
-    /// Runs every agent of @p agents under the interleaving scheduler of @p seed.
+    /// How often a BudgetWatch reads its clock, on the wall clock: how far past its budget a spinning run
+    /// may go before it is interrupted, and how long a run that ends sooner waits for nothing.
+    constexpr auto BudgetPollSlice = std::chrono::milliseconds { 5 };
+
+    /// Where a BudgetWatch stands.
+    enum class WatchState : uint8_t
+    {
+        Watching, ///< The run goes on, within its budget.
+        Spent,    ///< The run spent its budget: every store was interrupted.
+        Stopped,  ///< The run ended within its budget.
+    };
+
+    /// Interrupts every store of a run once the run has spent its budget of a clock (ThreadsGuard::budget),
+    /// from the watch's construction to its destruction: a thread of its own that reads the clock every
+    /// BudgetPollSlice, so that the run's own threads need not. Without a budget it watches nothing.
+    class BudgetWatch
+    {
+      public:
+        /// Watches @p agents' run against @p budget on @p clock, from now on.
+        /// @param clock The clock the budget is measured on; outlives the watch.
+        /// @param budget How much of it the run may spend; none, no limit.
+        /// @param agents The run's stores, every one interrupted once it is spent.
+        BudgetWatch(core::IClock const& clock,
+                    std::optional<std::chrono::milliseconds> budget,
+                    Agents const& agents):
+            _clock { &clock },
+            _end { clock.now() + budget.value_or(std::chrono::milliseconds {}) },
+            _interrupters { interruptersOf(agents) },
+            _thread { budget ? std::thread { [this] { watch(); } } : std::thread {} }
+        {
+        }
+
+        BudgetWatch(BudgetWatch const&) = delete;
+        BudgetWatch(BudgetWatch&&) = delete;
+        BudgetWatch& operator=(BudgetWatch const&) = delete;
+        BudgetWatch& operator=(BudgetWatch&&) = delete;
+
+        ~BudgetWatch()
+        {
+            {
+                auto const lock = std::scoped_lock { _mutex };
+                if (_state == WatchState::Watching)
+                    _state = WatchState::Stopped;
+            }
+            _changed.notify_all();
+            if (_thread.joinable())
+                _thread.join();
+        }
+
+        /// How a run that ended as @p failure says ended, once this watch saw it end: one whose stores were
+        /// interrupted for spending the budget ended for that, whatever its agents made of the interrupt.
+        /// @param failure How the run ended.
+        /// @return Its failure.
+        [[nodiscard]] RunFailure failureOf(RunFailure failure) const
+        {
+            auto const lock = std::scoped_lock { _mutex };
+            if (failure == RunFailure::None && _state == WatchState::Spent)
+                return RunFailure::Budget;
+            return failure;
+        }
+
+      private:
+        [[nodiscard]] static std::vector<std::shared_ptr<runtime::Interrupter>> interruptersOf(
+            Agents const& agents)
+        {
+            auto interrupters = std::vector<std::shared_ptr<runtime::Interrupter>> {};
+            for (auto const& store: agents.stores)
+                interrupters.push_back(store.interrupter());
+            return interrupters;
+        }
+
+        void watch()
+        {
+            auto lock = std::unique_lock { _mutex };
+            while (
+                !_changed.wait_for(lock, BudgetPollSlice, [this] { return _state != WatchState::Watching; }))
+            {
+                if (_clock->now() < _end)
+                    continue;
+                _state = WatchState::Spent;
+                for (auto const& interrupter: _interrupters)
+                    interrupter->interrupt();
+                return;
+            }
+        }
+
+        core::IClock const* _clock;
+        core::SteadyTimePoint _end;
+        std::vector<std::shared_ptr<runtime::Interrupter>> _interrupters;
+        mutable std::mutex _mutex;
+        std::condition_variable _changed;
+        WatchState _state = WatchState::Watching;
+        std::thread _thread; ///< Last: it starts once every member it reads is.
+    };
+
+    /// Runs every agent of @p agents under the interleaving scheduler of @p seed, within @p guard, its budget
+    /// measured on @p budgetClock.
     [[nodiscard]] std::pair<std::vector<AgentObservation>, RunFailure> runInterleaved(
-        testing::InterleavingScheduler& scheduler, Agents& agents, std::chrono::milliseconds deadline)
+        testing::InterleavingScheduler& scheduler,
+        Agents& agents,
+        ThreadsGuard const& guard,
+        core::IClock const& budgetClock)
     {
         auto calls = std::vector<std::optional<AgentObservation>>(agents.instances.size());
         auto programs = std::vector<testing::AgentProgram> {};
@@ -134,17 +235,20 @@ namespace
                 calls[agent] = agents.call(agent);
                 return testing::AgentObservation {};
             } });
-        auto const run = scheduler.run(programs, deadline);
-        if (run)
-            return settleThreadsRun(calls, RunFailure::None);
-        switch (run.error())
-        {
-            case testing::SchedulerError::Deadlock: return settleThreadsRun(calls, RunFailure::Deadlock);
-            case testing::SchedulerError::DeadlineExceeded:
-                return settleThreadsRun(calls, RunFailure::Deadline);
-            case testing::SchedulerError::AgentThrew: break;
-        }
-        return settleThreadsRun(calls, RunFailure::Harness);
+        auto const failure = [&] {
+            auto const watch = BudgetWatch { budgetClock, guard.budget, agents };
+            auto const run = scheduler.run(programs, guard.deadline);
+            if (run)
+                return watch.failureOf(RunFailure::None);
+            switch (run.error())
+            {
+                case testing::SchedulerError::Deadlock: return RunFailure::Deadlock;
+                case testing::SchedulerError::DeadlineExceeded: return RunFailure::Deadline;
+                case testing::SchedulerError::AgentThrew: break;
+            }
+            return RunFailure::Harness;
+        }();
+        return settleThreadsRun(calls, failure);
     }
 
     /// What runOnThreads() observed: its agents' and its failure (settleThreadsRun()), and its wall clock.
@@ -156,8 +260,11 @@ namespace
     };
 
     /// Runs every agent of @p agents on a thread of its own, every one started first and then released at
-    /// once, as wasmtime-threads-runner does; past @p deadline every store is interrupted.
-    [[nodiscard]] ThreadsRun runOnThreads(Agents& agents, std::chrono::milliseconds deadline)
+    /// once, as wasmtime-threads-runner does; past @p guard's deadline, or its budget of @p budgetClock,
+    /// every store is interrupted.
+    [[nodiscard]] ThreadsRun runOnThreads(Agents& agents,
+                                          ThreadsGuard const& guard,
+                                          core::IClock const& budgetClock)
     {
         auto const count = agents.instances.size();
         auto calls = std::vector<std::optional<AgentObservation>>(count);
@@ -186,10 +293,11 @@ namespace
         {
             auto lock = std::unique_lock { mutex };
             changed.wait(lock, [&] { return ready == count; });
+            auto const watch = BudgetWatch { budgetClock, guard.budget, agents };
             auto const start = std::chrono::steady_clock::now();
             isReleased = true;
             changed.notify_all();
-            if (!changed.wait_for(lock, deadline, [&] { return finished == count; }))
+            if (!changed.wait_for(lock, guard.deadline, [&] { return finished == count; }))
             {
                 failure = RunFailure::Deadline;
                 for (auto const& store: agents.stores)
@@ -197,6 +305,7 @@ namespace
                 changed.wait(lock, [&] { return finished == count; });
             }
             wallClock = std::chrono::steady_clock::now() - start;
+            failure = watch.failureOf(failure);
         }
         for (auto& thread: threads)
             thread.join();
@@ -277,12 +386,14 @@ ThreadsObservation observeThreads(ThreadsParticipant const& participant,
         agents.instances.push_back(*instance);
     }
 
+    auto const processCpu = ProcessCpuClock {};
+    auto const& budgetClock = config.budgetClock != nullptr ? *config.budgetClock : processCpu;
     if (config.execution == ThreadsExecution::Interleaved)
         std::tie(observation.agents, observation.failure) =
-            runInterleaved(*scheduler, agents, config.deadline);
+            runInterleaved(*scheduler, agents, config.guard, budgetClock);
     else
     {
-        auto run = runOnThreads(agents, config.deadline);
+        auto run = runOnThreads(agents, config.guard, budgetClock);
         observation.agents = std::move(run.agents);
         observation.failure = run.failure;
         observation.agentsWallClock = run.wallClock;
