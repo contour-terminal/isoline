@@ -84,21 +84,42 @@ enum class RunVerdict : uint8_t
     Hung,
 };
 
-/// One RunFailure: its name, and what a lane makes of it.
+/// One RunFailure: its name, what a lane makes of it, and what the lane does about it first.
 struct RunFailureRow
 {
-    RunFailure failure;    ///< The failure, at its enumerator's index.
-    std::string_view name; ///< Its name in a Divergence.
-    RunVerdict verdict;    ///< What a lane makes of it.
+    RunFailure failure;      ///< The failure, at its enumerator's index.
+    std::string_view name;   ///< Its name in a Divergence.
+    RunVerdict verdict;      ///< What a lane makes of it.
+    OracleRecovery recovery; ///< What the lane does about it before it makes anything of it.
 };
 
-/// Every RunFailure, in order. Adding a guard is adding a row: the lanes follow.
+/// Every RunFailure, in order. Adding a guard is adding a row: the lanes follow. A run past its CPU-time
+/// budget runs once more with OracleRerunDeadlineScale times it: the budget counts the agents' threads' CPU
+/// time, the kernel's work for them too, and a machine short of memory or contended can charge them seconds
+/// of it that are no engine's (a reclaim or compaction stall, a lock spun on while its holder waits for a
+/// CPU). Such a stall seldom strikes twice; a spinning engine always does. Its wall-clock deadline is given
+/// all the room libFuzzer's -timeout leaves, so a run past it is not run again.
 inline constexpr auto RunFailureRows = std::to_array<RunFailureRow>({
-    { .failure = RunFailure::None, .name = "none", .verdict = RunVerdict::Compared },
-    { .failure = RunFailure::Deadlock, .name = "deadlock", .verdict = RunVerdict::Compared },
-    { .failure = RunFailure::Deadline, .name = "past its wall-clock deadline", .verdict = RunVerdict::Hung },
-    { .failure = RunFailure::Harness, .name = "harness", .verdict = RunVerdict::Compared },
-    { .failure = RunFailure::Budget, .name = "past its CPU-time budget", .verdict = RunVerdict::Hung },
+    { .failure = RunFailure::None,
+      .name = "none",
+      .verdict = RunVerdict::Compared,
+      .recovery = OracleRecovery::Report },
+    { .failure = RunFailure::Deadlock,
+      .name = "deadlock",
+      .verdict = RunVerdict::Compared,
+      .recovery = OracleRecovery::Report },
+    { .failure = RunFailure::Deadline,
+      .name = "past its wall-clock deadline",
+      .verdict = RunVerdict::Hung,
+      .recovery = OracleRecovery::Report },
+    { .failure = RunFailure::Harness,
+      .name = "harness",
+      .verdict = RunVerdict::Compared,
+      .recovery = OracleRecovery::Report },
+    { .failure = RunFailure::Budget,
+      .name = "past its CPU-time budget",
+      .verdict = RunVerdict::Hung,
+      .recovery = OracleRecovery::Rerun },
 });
 
 static_assert(meta::firstMisplacedRow<LastRunFailure>(RunFailureRows, &RunFailureRow::failure)

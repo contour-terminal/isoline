@@ -173,7 +173,10 @@ Each engine's run of an input has a guard (`ThreadsGuard`, `tests/differential/T
 hang names the engine instead of ending in libFuzzer's anonymous timeout: 2 s of CPU time of the threads the run
 started for its agents (`ThreadsCpuClock`), which only their work spends, for a run that spins, and 25 s of the
 wall clock for a run blocked where no CPU time passes (an
-agent waiting forever for a wake-up that was lost). A run a guard ends is that engine's hang (`failure`, `a
+agent waiting forever for a wake-up that was lost). A run past its budget runs once more with four times it
+(`RunFailureRows`), as the kernel's work for the agents' threads counts too and a loaded machine short of memory
+can charge them seconds of it that are no engine's; a spinning engine strikes the rerun too, and the final
+statistics count these reruns as `stat::threads_engine_reruns`. A run a guard ends for good is that engine's hang (`failure`, `a
 hang: …`), the reference's too, and nothing of it is compared, as where the guard cut the agents off is the
 machine's to decide. A machine that starves the process stretches every run on the wall clock without its
 spending more CPU time: under `SCHED_IDLE`, P21b's local campaign saw runs of a few milliseconds take up to

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/Clock.hpp>
 #include <core/Environment.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -64,6 +65,7 @@ using isoline::fuzz::ThreadsLaneRow;
 using isoline::fuzz::ThreadsLanes;
 using isoline::fuzz::ThreadsOracles;
 using isoline::fuzz::ThreadsShape;
+using isoline::fuzz::ThreadsTally;
 using isoline::fuzz::testing::threadsCorpusInput;
 
 namespace
@@ -888,6 +890,10 @@ TEST_CASE("Differential.threadsGuardEndingsAreNeverCompared")
         INFO(row.name);
         CHECK((row.verdict == RunVerdict::Hung)
               == (row.failure == RunFailure::Deadline || row.failure == RunFailure::Budget));
+        // Only the budget's ending may be the machine's and is run again; the wall-clock deadline has all the
+        // room libFuzzer's -timeout leaves already.
+        CHECK((row.recovery == isoline::differential::OracleRecovery::Rerun)
+              == (row.failure == RunFailure::Budget));
     }
 }
 
@@ -916,6 +922,74 @@ TEST_CASE("Differential.threadsBudgetCountsTheAgentsOwnThreads", "[threading]")
     isDone.store(true, std::memory_order_relaxed);
     busy.join();
     CHECK(observed.failure == isoline::differential::RunFailure::None);
+}
+
+namespace
+{
+
+/// A budget clock that jumps 10 s at each of its first @p stalls readings after the first, and stands still
+/// after: a machine that charged an agent seconds of CPU time it did not work for, once or for good.
+class StallingClock final: public core::IClock
+{
+  public:
+    explicit StallingClock(uint64_t stalls) noexcept: _stalls { stalls } {}
+
+    [[nodiscard]] core::SteadyTimePoint now() const noexcept override
+    {
+        using namespace std::chrono_literals;
+        auto const reading = _readings.fetch_add(1, std::memory_order_relaxed);
+        return core::SteadyTimePoint { std::chrono::duration_cast<core::SteadyDuration>(
+            10s * static_cast<int64_t>(std::min(reading, _stalls))) };
+    }
+
+  private:
+    uint64_t _stalls;
+    mutable std::atomic<uint64_t> _readings { 0 };
+};
+
+} // namespace
+
+TEST_CASE("Differential.threadsBudgetOverrunRunsOnceMore", "[threading]")
+{
+    // A run past its CPU-time budget runs once more with four times it, the reference's as any other's: a
+    // stall the machine charged it once is no hang, and the rerun's answer is compared; one that strikes the
+    // rerun too is that engine's hang.
+    using namespace std::chrono_literals;
+    auto const reference = threadsParticipants().front();
+    auto const stalled = [&](std::string_view name) {
+        return ThreadsParticipant { .name = name,
+                                    .engine = reference.engine,
+                                    .dispatch = reference.dispatch,
+                                    .rewrite = &stalledHalfASecond };
+    };
+    auto const engines = std::to_array({ stalled("stalled-reference"), stalled("stalled") });
+    auto const run = [&](StallingClock const& clock, ThreadsTally& tally) {
+        auto const row = laneOf(ThreadsLane::T2);
+        return isoline::fuzz::runThreadsProgram(row,
+                                                idleAgents(),
+                                                0,
+                                                engines,
+                                                {},
+                                                { .budget = 300ms, .deadline = 30s, .budgetClock = &clock },
+                                                &tally);
+    };
+    {
+        auto const once = StallingClock { 1 };
+        auto tally = ThreadsTally {};
+        auto const outcome = run(once, tally);
+        INFO((outcome ? std::string {} : outcome.error().participant + ": " + outcome.error().actual));
+        CHECK(outcome.has_value());
+        CHECK(tally.reruns.load() == 1);
+    }
+    {
+        auto const forGood = StallingClock { std::numeric_limits<uint64_t>::max() };
+        auto tally = ThreadsTally {};
+        auto const outcome = run(forGood, tally);
+        REQUIRE_FALSE(outcome.has_value());
+        CHECK(outcome.error().participant == "stalled-reference");
+        CHECK(outcome.error().actual == "a hang: past its CPU-time budget");
+        CHECK(tally.reruns.load() == 1);
+    }
 }
 
 TEST_CASE("Differential.threadsRunLeavesNoThreadBehind", "[threading]")

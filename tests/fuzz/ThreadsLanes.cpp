@@ -105,12 +105,16 @@ namespace
         auto const& row = differential::RunFailureRows[std::to_underlying(observed.failure)];
         if (row.verdict != differential::RunVerdict::Hung)
             return std::nullopt;
+        auto const budget = guard.budget ? std::format("{} ({} when run again)",
+                                                       *guard.budget,
+                                                       *guard.budget * differential::OracleRerunDeadlineScale)
+                                         : std::string { "none" };
         return differential::Divergence {
             .participant = std::string { participant },
             .field = "failure",
             .expected =
                 std::format("an end within its CPU-time budget of {} and its wall-clock deadline of {}",
-                            guard.budget ? std::format("{}", *guard.budget) : std::string { "none" },
+                            budget,
                             guard.deadline),
             .actual = std::format("a hang: {}", row.name),
         };
@@ -137,7 +141,8 @@ std::expected<void, differential::Divergence> runThreadsProgram(
     uint64_t seed,
     std::span<differential::ThreadsParticipant const> participants,
     ThreadsOracles const& oracles,
-    differential::ThreadsGuard const& guard)
+    differential::ThreadsGuard const& guard,
+    ThreadsTally* tally)
 {
     auto const threadsProgram = differential::ThreadsProgram { .text = program.text,
                                                                .bytes = program.bytes,
@@ -145,8 +150,22 @@ std::expected<void, differential::Divergence> runThreadsProgram(
     auto const config = differential::ThreadsRunConfig {
         .execution = row.execution, .mode = row.mode, .seed = seed, .guard = guard
     };
+    auto rerunConfig = config;
+    if (rerunConfig.guard.budget)
+        *rerunConfig.guard.budget *= differential::OracleRerunDeadlineScale;
+    // A run whose ending may be the machine's (RunFailureRows' recovery) runs once more, and that run is the
+    // participant's answer: the same for every participant, the reference too.
+    auto const observe = [&](differential::ThreadsParticipant const& participant) {
+        auto observed = differential::observeThreads(participant, threadsProgram, config);
+        if (differential::RunFailureRows[std::to_underlying(observed.failure)].recovery
+            != differential::OracleRecovery::Rerun)
+            return observed;
+        if (tally != nullptr)
+            tally->reruns.fetch_add(1, std::memory_order_relaxed);
+        return differential::observeThreads(participant, threadsProgram, rerunConfig);
+    };
     auto const mask = row.fields();
-    auto const expected = differential::observeThreads(participants.front(), threadsProgram, config);
+    auto const expected = observe(participants.front());
     if (expected.failure == differential::RunFailure::Harness)
         return std::unexpected { differential::Divergence { .participant =
                                                                 std::string { participants.front().name },
@@ -157,7 +176,7 @@ std::expected<void, differential::Divergence> runThreadsProgram(
         return std::unexpected { std::move(*hang) };
     for (auto const& participant: participants.subspan(1))
     {
-        auto const actual = differential::observeThreads(participant, threadsProgram, config);
+        auto const actual = observe(participant);
         if (auto hang = hangOf(actual, participant.name, guard))
             return std::unexpected { std::move(*hang) };
         if (auto divergence = differential::compareThreads(expected, actual, mask, participant.name))
@@ -191,11 +210,12 @@ std::expected<void, differential::Divergence> runThreadsProgram(
 std::expected<void, differential::Divergence> runThreadsLane(DifferentialInput const& input,
                                                              ThreadsLaneRow const& row,
                                                              ThreadsOracles const& oracles,
-                                                             differential::ThreadsGuard const& guard)
+                                                             differential::ThreadsGuard const& guard,
+                                                             ThreadsTally* tally)
 {
     auto const program = generateThreadsModule(input.moduleEntropy, threadsShapeFor(row, input.seed));
     auto const participants = differential::threadsParticipants();
-    return runThreadsProgram(row, program, input.seed, participants, oracles, guard);
+    return runThreadsProgram(row, program, input.seed, participants, oracles, guard, tally);
 }
 
 } // namespace isoline::fuzz

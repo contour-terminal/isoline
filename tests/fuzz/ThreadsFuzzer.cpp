@@ -34,12 +34,14 @@ namespace
 {
 
 /// What ends one engine's run of an input that does not end by itself, so that the divergence names the
-/// engine that hung. Its budget is CPU time: the inputs' runs spend milliseconds of it, and a machine that
-/// starves the process stretches them on the wall clock without spending more, which a deadline of 2 s on the
-/// wall clock, as it was, mistook for a hang and then compared where it cut the agents off (P21b's campaign:
-/// a run of a few milliseconds took up to 19 s under SCHED_IDLE). The wall-clock deadline guards only a run
-/// blocked where no CPU time passes, and is given what room the -timeout every documented command line gives
-/// libFuzzer (DocumentedLibFuzzerTimeout) leaves.
+/// engine that hung. Its budget is the CPU time of the run's agents' threads: the inputs' runs spend
+/// milliseconds of it, and a machine that starves the process stretches them on the wall clock without
+/// spending more, which a deadline of 2 s on the wall clock, as it was, mistook for a hang and then compared
+/// where it cut the agents off (P21b's campaign: a run of a few milliseconds took up to 19 s under
+/// SCHED_IDLE). A run past it runs once more with four times it (RunFailureRows), as a loaded machine charged
+/// runs of a few milliseconds 2 s of it. The wall-clock deadline guards only a run blocked where no CPU time
+/// passes, and is given what room the -timeout every documented command line gives libFuzzer
+/// (DocumentedLibFuzzerTimeout) leaves.
 constexpr auto EngineGuard = isoline::differential::ThreadsGuard { .budget = std::chrono::seconds { 2 },
                                                                    .deadline = std::chrono::seconds { 25 } };
 /// How long Wasmtime may take for one input, by its own timeout (T2s) or the threads runner's deadline (T2).
@@ -49,6 +51,11 @@ constexpr auto WasmtimeTimeout = std::chrono::seconds { 2 };
 /// grace, and a slow start became a hard divergence.
 constexpr auto WasmtimeGrace = std::chrono::seconds { 3 };
 
+static_assert(
+    *EngineGuard.budget * (1 + isoline::differential::OracleRerunDeadlineScale)
+        < isoline::fuzz::fuzzToolRow(isoline::fuzz::FuzzTool::ThreadsFuzzer).libFuzzerTimeout,
+    "an engine's run that spins, ended at its budget and again at its rerun's, must be ended before "
+    "libFuzzer's -timeout names the input a timeout");
 static_assert(EngineGuard.deadline
                   < isoline::fuzz::fuzzToolRow(isoline::fuzz::FuzzTool::ThreadsFuzzer).libFuzzerTimeout,
               "an engine's run blocked for good must be ended before libFuzzer's -timeout names the input a "
@@ -67,18 +74,21 @@ struct Configuration
         files; ///< One file per process, however long it runs.
     std::optional<isoline::differential::WasmtimeOracle> singleAgent;
     std::optional<isoline::differential::WasmtimeThreadsRunner> agents;
+    isoline::fuzz::ThreadsTally tally; ///< What the lanes counted of the engines' runs.
 };
 
 auto configuration = Configuration {};
 
-/// Prints how many Wasmtime calls and threads-runner runs were rerun after a kill past their deadline, beside
-/// libFuzzer's final statistics: a count that climbs names a noisy machine.
-void printOracleReruns()
+/// Prints how many Wasmtime calls and threads-runner runs were rerun after a kill past their deadline, and
+/// how many engine runs after spending their CPU-time budget, beside libFuzzer's final statistics: a count
+/// that climbs names a noisy machine.
+void printReruns()
 {
     if (configuration.singleAgent)
         std::println(stderr, "stat::wasmtime_oracle_reruns: {}", configuration.singleAgent->reruns());
     if (configuration.agents)
         std::println(stderr, "stat::wasmtime_threads_runner_reruns: {}", configuration.agents->reruns());
+    std::println(stderr, "stat::threads_engine_reruns: {}", configuration.tally.reruns.load());
 }
 
 std::expected<void, std::string> initialize()
@@ -106,7 +116,7 @@ std::expected<void, std::string> initialize()
     if (runner && !runner->empty())
         configuration.agents.emplace(
             *runner, *configuration.processes, *configuration.files, WasmtimeTimeout, WasmtimeGrace);
-    std::ignore = std::atexit(&printOracleReruns);
+    std::ignore = std::atexit(&printReruns);
     for (auto const* const row: configuration.lanes)
         std::println(stderr, "isoline_threads_fuzzer: lane {}: {}", row->name, row->reason);
     std::println(stderr,
@@ -125,7 +135,9 @@ std::expected<void, std::string> run(std::span<std::byte const> input)
         .agents = configuration.agents ? &*configuration.agents : nullptr,
     };
     for (auto const* const row: configuration.lanes)
-        if (auto const outcome = isoline::fuzz::runThreadsLane(split, *row, oracles, EngineGuard); !outcome)
+        if (auto const outcome =
+                isoline::fuzz::runThreadsLane(split, *row, oracles, EngineGuard, &configuration.tally);
+            !outcome)
             return std::unexpected { std::format("isoline_threads_fuzzer: DIVERGENCE in lane {}: {} differs "
                                                  "from the reference interpreter in {}\n"
                                                  "  reference interpreter: {}\n"
