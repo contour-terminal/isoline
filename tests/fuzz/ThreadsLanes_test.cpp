@@ -13,6 +13,7 @@
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <ranges>
@@ -1002,20 +1003,27 @@ TEST_CASE("Differential.threadsRunLeavesNoThreadBehind", "[threading]")
     auto const tasks = std::filesystem::path { "/proc/self/task" };
     if (!std::filesystem::is_directory(tasks))
         SKIP("the platform lists no process's threads");
-    auto const threadCount = [&] {
-        return std::ranges::distance(std::filesystem::directory_iterator { tasks }, std::default_sentinel);
+    // The process's threads, by their ids.
+    auto const threadIds = [&] {
+        auto ids = std::set<std::string> {};
+        for (auto const& entry: std::filesystem::directory_iterator { tasks })
+            ids.insert(entry.path().filename().string());
+        return ids;
     };
-    // A joined thread leaves the list a moment after its join returns, once the kernel has torn it down: a
-    // thread that outlived its run would not leave it at all.
-    auto const settledCount = [&](std::ptrdiff_t expected) {
+    // The threads not among @p baseline, once the threads a run joined have left the list: a joined thread
+    // leaves it a moment after its join returns, once the kernel has torn it down; a thread that outlived its
+    // run would not leave it at all.
+    auto const strangersTo = [&](std::set<std::string> const& baseline) {
         auto const end = std::chrono::steady_clock::now() + 2s;
-        auto count = threadCount();
-        while (count != expected && std::chrono::steady_clock::now() < end)
+        while (true)
         {
+            auto const ids = threadIds();
+            auto strangers = std::vector<std::string> {};
+            std::ranges::set_difference(ids, baseline, std::back_inserter(strangers));
+            if (strangers.empty() || std::chrono::steady_clock::now() >= end)
+                return strangers;
             std::this_thread::sleep_for(1ms);
-            count = threadCount();
         }
-        return count;
     };
     auto const reference = threadsParticipants().front();
     auto const spinning = ThreadsParticipant { .name = "spins-forever",
@@ -1025,7 +1033,13 @@ TEST_CASE("Differential.threadsRunLeavesNoThreadBehind", "[threading]")
     auto const program = idleAgents();
     auto const threadsProgram =
         ThreadsProgram { .text = program.text, .bytes = program.bytes, .agents = program.agents };
-    auto const before = threadCount();
+    // Threads no run starts come and go beside the runs, so the runs are judged by which threads they leave,
+    // not by how many there are: one an earlier test case joined may still be leaving the list, and a
+    // sanitizer's runtime starts a thread of its own with the process's first (ThreadSanitizer's background
+    // thread), in this case's first run if no case before it started one. A thread started and joined here
+    // starts it before the baseline is taken.
+    std::thread { [] {} }.join();
+    auto const baseline = threadIds();
     for (auto const& participant: { reference, spinning })
         for (auto const execution: { ThreadsExecution::Interleaved, ThreadsExecution::RealThreads })
         {
@@ -1038,7 +1052,7 @@ TEST_CASE("Differential.threadsRunLeavesNoThreadBehind", "[threading]")
             CHECK(observed.failure
                   == (participant.rewrite == nullptr ? isoline::differential::RunFailure::None
                                                      : isoline::differential::RunFailure::Budget));
-            CHECK(settledCount(before) == before);
+            CHECK(strangersTo(baseline).empty());
         }
 }
 
