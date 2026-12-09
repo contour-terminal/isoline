@@ -405,7 +405,7 @@
 # Measured locally, not by CI: the threads entries (P21) on x86-64 ASan on 2026-12-06, one run.
 16.89 isoline_spectest_test.threading
 7.84 isoline_threads_test.litmus
-6.61 isoline_test.InterpreterThreads
+1.39 isoline_test.InterpreterThreads
 3.81 isoline_test.WaiterTable
 2.96 spec.interpreter.threaded.threads.core.threads.deeply_nested
 2.96 spec.interpreter.switch.threads.core.threads.deeply_nested
@@ -455,7 +455,6 @@
 # isoline_test.threading as measured (its share of that entry under local ASan and TSan), taken from it and
 # from isoline_test.Hostile, which ran it too.
 54.17 isoline_test.Hostile.cancelsFromAnotherThread
-23.21 isoline_test.threading
 # Estimated, not measured: BenchmarkGuests.checksumsAgreeAcrossEngines split out of isoline_benchmark_test
 # into five parts by guest (2026-12-09), with the P5b guests and run(0) it gained: that entry's time here
 # scaled by each new entry's local ASan time over the old entry's (365 s).
@@ -577,3 +576,9 @@
 1.46 spec.compiled.deterministic.threads.core.threads.simple
 1.42 spec.compiled-guard.parity.deterministic.threads.core.threads.simple
 1.06 spec.compiled.deterministic.threads.core.threads.atomic
+# Estimated, not measured: InterpreterThreads.everyRowMatchesReference an entry of its own (2026-12-09),
+# 38 % of isoline_test.threading as measured (6.6 of 17.4 s under local ASan), taken from it;
+# isoline_test.InterpreterThreads, which ran it too, keeps 21 % of its row (the case took 6.6 of its 8.3 s),
+# and is left out below a second.
+8.82 isoline_test.InterpreterThreads.everyRowMatchesReference
+14.39 isoline_test.threading

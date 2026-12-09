@@ -281,13 +281,11 @@
 # this table's median ratio to asan-test-times.txt (0.30).
 5.00 isoline_spectest_test.threading
 2.32 isoline_threads_test.litmus
-1.96 isoline_test.InterpreterThreads
 1.13 isoline_test.WaiterTable
 # Estimated, not measured: Hostile.cancelsFromAnotherThread an entry of its own (2026-12-07), 70 % of
 # isoline_test.threading as measured (its share of that entry under local ASan and TSan), taken from it and
 # from isoline_test.Hostile, which ran it too.
 16.04 isoline_test.Hostile.cancelsFromAnotherThread
-6.87 isoline_test.threading
 # Estimated, not measured: BenchmarkGuests.checksumsAgreeAcrossEngines split out of isoline_benchmark_test
 # into five parts by guest (2026-12-09), with the P5b guests and run(0) it gained: that entry's time here
 # scaled by each new entry's local ASan time over the old entry's (365 s).
@@ -308,3 +306,9 @@
 18.17 isoline_threads_lanes_test.t1.3
 18.16 isoline_threads_lanes_test.t1.2
 17.65 isoline_threads_lanes_test.t1.1
+# Estimated, not measured: InterpreterThreads.everyRowMatchesReference an entry of its own (2026-12-09),
+# 38 % of isoline_test.threading as measured (6.6 of 17.4 s under local ASan), taken from it;
+# isoline_test.InterpreterThreads, which ran it too, keeps 21 % of its row (the case took 6.6 of its 8.3 s),
+# and is left out below a second.
+2.61 isoline_test.InterpreterThreads.everyRowMatchesReference
+4.26 isoline_test.threading

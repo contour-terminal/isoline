@@ -199,7 +199,7 @@
 # this table's median ratio to asan-test-times.txt (0.93).
 15.63 isoline_spectest_test.threading
 7.26 isoline_threads_test.litmus
-6.11 isoline_test.InterpreterThreads
+1.28 isoline_test.InterpreterThreads
 3.53 isoline_test.WaiterTable
 2.74 spec.interpreter.threaded.threads.core.threads.deeply_nested
 2.74 spec.interpreter.switch.threads.core.threads.deeply_nested
@@ -248,7 +248,6 @@
 # isoline_test.threading as measured (its share of that entry under local ASan and TSan), taken from it and
 # from isoline_test.Hostile, which ran it too.
 50.13 isoline_test.Hostile.cancelsFromAnotherThread
-21.48 isoline_test.threading
 # Estimated, not measured (P21b Task 20, 2026-12-08): the threads lanes entries split apart once the compiled
 # participants joined, from their local x86-64 asan measurements (scripts/asan-test-times.txt) times 0.925,
 # the ratio of this table's whole-binary isoline_threads_lanes_test (21.44 s) to asan's (23.17 s) before the
@@ -261,3 +260,9 @@
 110.72 isoline_threads_lanes_test.t1.3
 110.68 isoline_threads_lanes_test.t1.2
 107.60 isoline_threads_lanes_test.t1.1
+# Estimated, not measured: InterpreterThreads.everyRowMatchesReference an entry of its own (2026-12-09),
+# 38 % of isoline_test.threading as measured (6.6 of 17.4 s under local ASan), taken from it;
+# isoline_test.InterpreterThreads, which ran it too, keeps 21 % of its row (the case took 6.6 of its 8.3 s),
+# and is left out below a second.
+8.16 isoline_test.InterpreterThreads.everyRowMatchesReference
+13.32 isoline_test.threading
