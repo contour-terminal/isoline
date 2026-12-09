@@ -137,17 +137,6 @@ enum class OracleFault : uint8_t
     HarnessFault, ///< The harness's: the oracle cannot be trusted, and the replay fails.
 };
 
-/// What the oracle does about an error before it reports it.
-enum class OracleRecovery : uint8_t
-{
-    Report, ///< Nothing: the error is the call's answer.
-    Rerun,  ///< Runs the call once more, with OracleRerunDeadlineScale times the deadline, and answers with
-            ///< what that run makes of it: for an error that may be the machine's rather than Wasmtime's.
-};
-
-/// How many times the first run's deadline (the timeout and the grace) a rerun is given.
-inline constexpr auto OracleRerunDeadlineScale = 4;
-
 /// One OracleErrorKind: its name, whose fault it is, and what the oracle does about it.
 struct OracleErrorRow
 {
