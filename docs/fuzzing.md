@@ -47,7 +47,18 @@ active. Lane 1, `deterministic`, generates with `NanPolicy::Raw`, in the harness
 seed's high half picks), and compares every observable exactly. Lane 2, `production`, where the compiled engine
 leaves a NaN as the CPU made it, generates in the compiled mode with `NanPolicy::Canonicalize`, and so compares
 exactly too. On any other module, the corpus's, lane 2 tolerates a difference solely in NaN-valued float
-results, globals and memory words (`Comparison.hpp`'s `LaneRules`). A compiled participant that refuses a
+results, globals and memory words (`Comparison.hpp`'s `LaneRules`); a vector result or global only in lanes that
+are NaNs on both sides, and a canonical NaN (of either sign) in the reference's, under the f32x4 or the f64x2 view:
+an integer lane that only reads as a NaN is compared exactly. `NanPolicy::Canonicalize` covers vectors too: a
+vector operation that may make a NaN is canonicalized at once, in its own lanes' view. A relaxed SIMD operator
+may give any of a few results, which `numerics/RelaxedResults.hpp` numbers, each with the parameter of the
+wg-3.0 text it is a result of and its value, or none. Choice 0 is numerics' kernels, which the interpreter
+computes; the text's deterministic profile is `RelaxedChoicePolicy::deterministic()`, every parameter at 0 (unfused
+`madd`, saturating signed dot products), and `checkNormative()` holds a production policy to results of the
+text, each parameter at one value. Lane 2 compares a production lowering on any operands against the reference
+at that lowering's choices (`referenceParticipant(RelaxedChoicePolicy)`, once compiled code has relaxed rows),
+and `RelaxedOperands::Unambiguous` generates only operands every choice agrees on, for a participant whose
+choices are not Isoline's. A compiled participant that refuses a
 feature it defers makes a run `Inconclusive`, never a pass of a finding. `ISOLINE_FUZZ_LANE=deterministic` or
 `ISOLINE_FUZZ_LANE=production` runs that one lane; unset, every active lane runs. The fuzzer's first line says
 which.

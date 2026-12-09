@@ -23,6 +23,7 @@
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/numerics/RelaxedResults.hpp>
 #include <isoline/reference/Atomics.hpp>
 #include <isoline/reference/Numerics.hpp>
 #include <isoline/reference/Simd.hpp>
@@ -200,14 +201,17 @@ namespace
         /// @param executor What a host function it calls re-enters the guest through: the interpreter.
         /// @param depth The frames active over every invocation in progress; kept up to date.
         /// @param writes Told of every memory write; null outside tests.
+        /// @param relaxed The choice each relaxed SIMD operator computes.
         Machine(Store& store,
                 runtime::ICodeExecutor& executor,
                 uint32_t& depth,
-                IMemoryWriteObserver* writes):
+                IMemoryWriteObserver* writes,
+                numerics::RelaxedChoicePolicy const& relaxed):
             _store { store },
             _executor { executor },
             _depth { depth },
             _writes { writes },
+            _relaxed { relaxed },
             _rootsRegistration { store, *this }
         {
         }
@@ -1144,6 +1148,15 @@ namespace
             auto const vector = [&](std::size_t index) {
                 return std::get<V128>(operands[index]);
             };
+            if (numerics::isRelaxed(opcode))
+            {
+                // Every relaxed operator is unary, binary or ternary, of vectors alone.
+                auto vectors = std::array<V128, 3> {};
+                for (auto const index: std::views::iota(std::size_t { 0 }, count))
+                    vectors.at(index) = vector(index);
+                return numerics::evaluateRelaxed(
+                    opcode, _relaxed.choiceOf(opcode), std::span<V128 const> { vectors }.first(count));
+            }
             switch (shape)
             {
                 case SimdShape::Binary: return applySimdBinary(opcode, vector(0), vector(1));
@@ -1344,7 +1357,8 @@ namespace
         Store& _store;
         runtime::ICodeExecutor& _executor;
         uint32_t& _depth;
-        IMemoryWriteObserver* _writes; ///< Told of every memory write; null outside tests.
+        IMemoryWriteObserver* _writes;                 ///< Told of every memory write; null outside tests.
+        numerics::RelaxedChoicePolicy const& _relaxed; ///< The choice each relaxed SIMD operator computes.
         std::vector<Value> _values;
         std::vector<Value> _locals;
         std::vector<Label> _labels;
@@ -1364,7 +1378,7 @@ std::expected<void, Abrupt> ReferenceInterpreter::invoke(Store& store,
            == FE_TONEAREST);
     // The invocation's scope, its nesting limit and its step budget, is the entry's to open.
     Require(store.invocationDepth() > 0);
-    return Machine { store, *this, _depth, _writes }.run(function, args, results);
+    return Machine { store, *this, _depth, _writes, _relaxed }.run(function, args, results);
 }
 
 } // namespace isoline::reference

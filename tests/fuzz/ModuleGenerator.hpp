@@ -49,6 +49,17 @@ enum class AccessEdges : uint8_t
     Biased,
 };
 
+/// What operands a generated module gives a relaxed SIMD operator (P5b Decision D14).
+enum class RelaxedOperands : uint8_t
+{
+    /// Any: what each choice computes may differ (numerics/RelaxedResults.hpp). Lane 2 compares them exactly,
+    /// the reference following the choice of the lowering compared (RelaxedChoicePolicy).
+    Any,
+    /// Only operands on which every choice computes the same (RelaxedConditioning): for a participant whose
+    /// choices are not Isoline's, the Wasmtime oracle's.
+    Unambiguous,
+};
+
 /// The caps on what generateModule() builds, what its bodies do with NaNs, and how often its accesses lie at
 /// an edge.
 struct GeneratorLimits
@@ -62,8 +73,9 @@ struct GeneratorLimits
     /// The most empty functions it defines now and then past its own: in the store, as many function
     /// instances.
     uint32_t maxExtraFunctions = 8'192;
-    NanPolicy nans = NanPolicy::Raw;             ///< What the bodies do with the NaNs they make.
-    AccessEdges accessEdges = AccessEdges::Rare; ///< How often an access lies at an edge.
+    NanPolicy nans = NanPolicy::Raw;                        ///< What the bodies do with the NaNs they make.
+    AccessEdges accessEdges = AccessEdges::Rare;            ///< How often an access lies at an edge.
+    RelaxedOperands relaxedOperands = RelaxedOperands::Any; ///< What operands a relaxed SIMD operator takes.
 };
 
 /// The features every generated module validates under: WebAssembly 3.0, and the proposals Isoline runs

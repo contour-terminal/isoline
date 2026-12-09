@@ -23,6 +23,7 @@
 #include "Observation.hpp"
 #include <isoline/binary/Types.hpp>
 #include <isoline/numerics/Float.hpp>
+#include <isoline/numerics/SimdLanes.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -279,10 +280,36 @@ std::string describe(std::span<std::string const> items)
     return listOf(items, [](std::string const& item) { return item; });
 }
 
+namespace
+{
+    /// Whether every lane of @p Box (F32 or F64) in which two vectors differ is a NaN in both, the expected
+    /// one canonical (of either sign): a NaN the reference made, which a production lowering may leave as
+    /// the CPU made it. A NaN the reference passed through keeps its bits in every engine.
+    template <typename Box>
+    [[nodiscard]] bool differsOnlyInNanLanes(runtime::V128 const& expected,
+                                             runtime::V128 const& actual) noexcept
+    {
+        using Bits = numerics::FloatBits<Box>;
+        return std::ranges::all_of(std::views::iota(0U, numerics::LaneCount<Bits>), [&](unsigned lane) {
+            auto const left = Box { numerics::laneOf<Bits>(expected, lane) };
+            auto const right = Box { numerics::laneOf<Bits>(actual, lane) };
+            return left == right
+                   || (numerics::magnitudeOf(left) == numerics::FloatFormat<Box>::CanonicalNan
+                       && numerics::isNan(right));
+        });
+    }
+} // namespace
+
 bool agreeUpToNanValues(runtime::Value const& expected, runtime::Value const& actual) noexcept
 {
     if (expected == actual)
         return true;
+    // A vector, lane by lane, under the f32x4 view or the f64x2 view (D21, amended 2026-12-09): a production
+    // lowering's NaN lanes where the reference's are canonical, never other bits.
+    if (auto const* left = std::get_if<runtime::V128>(&expected))
+        if (auto const* right = std::get_if<runtime::V128>(&actual))
+            return differsOnlyInNanLanes<runtime::F32>(*left, *right)
+                   || differsOnlyInNanLanes<runtime::F64>(*left, *right);
     if (auto const* left = std::get_if<runtime::F32>(&expected))
         if (auto const* right = std::get_if<runtime::F32>(&actual))
             return numerics::isNan(*left) && numerics::isNan(*right);

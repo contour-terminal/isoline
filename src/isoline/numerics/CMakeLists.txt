@@ -5,6 +5,7 @@
 # that isoline_apply_target_policy() gives every Isoline target (cmake/IsolinePedantic.cmake).
 target_sources(isoline_core
     PRIVATE
+        RelaxedResults.cpp
         SimdKernels.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
@@ -12,6 +13,7 @@ target_sources(isoline_core
             CanonicalNan.hpp
             Float.hpp
             Integer.hpp
+            RelaxedResults.hpp
             SimdKernels.hpp
             SimdLanes.hpp
             SimdShape.hpp)

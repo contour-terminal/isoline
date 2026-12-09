@@ -21,6 +21,7 @@
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/meta/EnumRows.hpp>
+#include <isoline/numerics/RelaxedResults.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
@@ -30,8 +31,11 @@ namespace isoline::differential
 {
 
 /// The reference interpreter as a participant: it runs the validated module itself.
+/// @param relaxed The choice each relaxed SIMD operator computes (numerics/RelaxedResults.hpp): lane 2's, the
+///                choices of the production lowering compared; numerics' kernels, choice 0, unless given.
 /// @return The participant.
-[[nodiscard]] Participant referenceParticipant();
+[[nodiscard]] Participant referenceParticipant(
+    numerics::RelaxedChoicePolicy const& relaxed = numerics::RelaxedChoicePolicy::simdKernels());
 
 /// The interpreter under @p dispatch as a participant: its code lowered once per module and lane,
 /// within the default compile budget (LoweringBudget). Precondition: @p dispatch is available.

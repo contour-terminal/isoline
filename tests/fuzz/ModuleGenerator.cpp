@@ -25,7 +25,10 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/numerics/CanonicalNan.hpp>
+#include <isoline/numerics/RelaxedResults.hpp>
+#include <isoline/numerics/SimdLanes.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/Value.hpp>
 
 namespace isoline::fuzz
 {
@@ -540,7 +543,8 @@ namespace
         Propagates,   ///< Bit-exact (abs, neg): its result is as exact as its first operand.
         ObservesSign, ///< copysign: as exact as its first operand, and its second's sign is observed (a
                       ///< sink).
-        ObservesBits, ///< A reinterpretation: its operand's bits become an integer's (a sink).
+        ObservesBits, ///< A reinterpretation, or a splat or replace_lane: its operand's bits become an
+                      ///< integer's or a vector lane's (a sink).
     };
 
     struct NanEffectRow
@@ -587,8 +591,164 @@ namespace
             { F64PromoteF32, Produces },
             { I32ReinterpretF32, ObservesBits },
             { I64ReinterpretF64, ObservesBits },
+            { F32x4Splat, ObservesBits },
+            { F64x2Splat, ObservesBits },
+            { F32x4ReplaceLane, ObservesBits },
+            { F64x2ReplaceLane, ObservesBits },
         });
     }();
+
+    /// The float lanes a vector is read in: what its NaNs are canonicalized as.
+    enum class VectorLanes : uint8_t
+    {
+        F32x4,
+        F64x2,
+    };
+
+    /// A vector operation that may make a NaN of an engine's bits in its lanes (D13's canonicalizeNanVector
+    /// set, relaxed SIMD's float operators included), and the lanes it makes it in.
+    struct VectorNanRow
+    {
+        binary::Opcode opcode;
+        VectorLanes lanes;
+    };
+
+    /// Under NanPolicy::Canonicalize each of these is canonicalized where it is made, in its own lanes
+    /// (FunctionWriter::canonicalizeVectorTop()), not at a sink as a float is: a vector's lanes are read in
+    /// another view at its first bitwise, integer, conversion or control-flow use, where an f32x4 test of an
+    /// f64x2 NaN would mistake its halves for numbers. Every other vector is exact: a float scalar is
+    /// canonicalized before it goes into one (splat, replace_lane: NanEffect::ObservesBits).
+    constexpr auto VectorNanProducers = [] {
+        using enum binary::Opcode;
+        using enum VectorLanes;
+        return std::to_array<VectorNanRow>({
+            { F32x4Ceil, F32x4 },        { F32x4Floor, F32x4 },
+            { F32x4Trunc, F32x4 },       { F32x4Nearest, F32x4 },
+            { F32x4Sqrt, F32x4 },        { F32x4Add, F32x4 },
+            { F32x4Sub, F32x4 },         { F32x4Mul, F32x4 },
+            { F32x4Div, F32x4 },         { F32x4Min, F32x4 },
+            { F32x4Max, F32x4 },         { F32x4DemoteF64x2Zero, F32x4 },
+            { F32x4RelaxedMadd, F32x4 }, { F32x4RelaxedNmadd, F32x4 },
+            { F32x4RelaxedMin, F32x4 },  { F32x4RelaxedMax, F32x4 },
+            { F64x2Ceil, F64x2 },        { F64x2Floor, F64x2 },
+            { F64x2Trunc, F64x2 },       { F64x2Nearest, F64x2 },
+            { F64x2Sqrt, F64x2 },        { F64x2Add, F64x2 },
+            { F64x2Sub, F64x2 },         { F64x2Mul, F64x2 },
+            { F64x2Div, F64x2 },         { F64x2Min, F64x2 },
+            { F64x2Max, F64x2 },         { F64x2PromoteLowF32x4, F64x2 },
+            { F64x2RelaxedMadd, F64x2 }, { F64x2RelaxedNmadd, F64x2 },
+            { F64x2RelaxedMin, F64x2 },  { F64x2RelaxedMax, F64x2 },
+        });
+    }();
+
+    /// The lanes @p opcode may make a NaN of an engine's bits in, or none.
+    [[nodiscard]] std::optional<VectorLanes> vectorNanLanesOf(binary::Opcode opcode) noexcept
+    {
+        auto const row = std::ranges::find(VectorNanProducers, opcode, &VectorNanRow::opcode);
+        if (row == VectorNanProducers.end())
+            return std::nullopt;
+        return row->lanes;
+    }
+
+    /// One step that makes an operand of a relaxed SIMD operator one its choices agree on
+    /// (RelaxedOperands::Unambiguous): `v128.const constant; combine`, on the operand while it is on top.
+    struct ConditioningStep
+    {
+        binary::Opcode opcode;  ///< The relaxed operator.
+        uint8_t operand;        ///< Which of its operands, 0 the lowest on the stack.
+        binary::Opcode combine; ///< v128.and, v128.or, or a lane-wise lt_s: the operand against constant.
+        runtime::V128 constant; ///< The other operand of combine.
+    };
+
+    /// What makes each relaxed operator's operands unambiguous, by where the wg-3.0 text lets its choices
+    /// differ (numerics/RelaxedResults.hpp):
+    /// - swizzle: an index below 16 or of 128 or more (& 0x8F);
+    /// - trunc: no NaN, and in range: the exponent's bits within those of the bound's (2^31, 2^32 less one
+    ///   ulp), the sign clear for the unsigned forms;
+    /// - madd, nmadd: a and b of 12 (f32) or 26 (f64) significant bits and an exponent in [1, 16], so their
+    ///   product is exact and fusing rounds nothing away;
+    /// - laneselect: a mask of whole lanes, its top bit spread over each (lt_s 0);
+    /// - min, max: no NaN and no zero (an exponent in [1, bias]);
+    /// - q15mulr_s: no 0x8000 in the second operand (| 1);
+    /// - the dot products: a second operand of 7 bits (& 0x7F), where signed and unsigned agree and no pair
+    ///   sum saturates.
+    constexpr auto RelaxedConditioning = [] {
+        using enum binary::Opcode;
+        constexpr auto Zero = runtime::V128 {};
+        // madd, nmadd: the sign, an exponent of at most bias + 16 and the top 11 (f32) or 25 (f64) mantissa
+        // bits, then an exponent of at least bias + 1.
+        constexpr auto ExactFactorF32 = numerics::splat<uint32_t>(0xC7FF'F000);
+        constexpr auto ExactFactorExponentF32 = numerics::splat<uint32_t>(0x4000'0000);
+        constexpr auto ExactFactorF64 = numerics::splat<uint64_t>(0xC0FF'FFFF'F800'0000);
+        constexpr auto ExactFactorExponentF64 = numerics::splat<uint64_t>(0x4000'0000'0000'0000);
+        // min, max: an exponent of at most the bias, and at least 1.
+        constexpr auto FiniteF32 = numerics::splat<uint32_t>(0xBFFF'FFFF);
+        constexpr auto NonZeroF32 = numerics::splat<uint32_t>(0x0080'0000);
+        constexpr auto FiniteF64 = numerics::splat<uint64_t>(0xBFFF'FFFF'FFFF'FFFF);
+        constexpr auto NonZeroF64 = numerics::splat<uint64_t>(0x0010'0000'0000'0000);
+        return std::to_array<ConditioningStep>({
+            { I8x16RelaxedSwizzle, 1, V128And, numerics::splat<uint8_t>(0x8F) },
+            { I32x4RelaxedTruncF32x4S, 0, V128And, numerics::splat<uint32_t>(0xCEFF'FFFF) },
+            { I32x4RelaxedTruncF32x4U, 0, V128And, numerics::splat<uint32_t>(0x4F7F'FFFF) },
+            { I32x4RelaxedTruncF64x2SZero, 0, V128And, numerics::splat<uint64_t>(0xC1DF'FFFF'FFFF'FFFF) },
+            { I32x4RelaxedTruncF64x2UZero, 0, V128And, numerics::splat<uint64_t>(0x41EF'FFFF'FFFF'FFFF) },
+            { F32x4RelaxedMadd, 0, V128And, ExactFactorF32 },
+            { F32x4RelaxedMadd, 0, V128Or, ExactFactorExponentF32 },
+            { F32x4RelaxedMadd, 1, V128And, ExactFactorF32 },
+            { F32x4RelaxedMadd, 1, V128Or, ExactFactorExponentF32 },
+            { F32x4RelaxedNmadd, 0, V128And, ExactFactorF32 },
+            { F32x4RelaxedNmadd, 0, V128Or, ExactFactorExponentF32 },
+            { F32x4RelaxedNmadd, 1, V128And, ExactFactorF32 },
+            { F32x4RelaxedNmadd, 1, V128Or, ExactFactorExponentF32 },
+            { F64x2RelaxedMadd, 0, V128And, ExactFactorF64 },
+            { F64x2RelaxedMadd, 0, V128Or, ExactFactorExponentF64 },
+            { F64x2RelaxedMadd, 1, V128And, ExactFactorF64 },
+            { F64x2RelaxedMadd, 1, V128Or, ExactFactorExponentF64 },
+            { F64x2RelaxedNmadd, 0, V128And, ExactFactorF64 },
+            { F64x2RelaxedNmadd, 0, V128Or, ExactFactorExponentF64 },
+            { F64x2RelaxedNmadd, 1, V128And, ExactFactorF64 },
+            { F64x2RelaxedNmadd, 1, V128Or, ExactFactorExponentF64 },
+            { I8x16RelaxedLaneselect, 2, I8x16LtS, Zero },
+            { I16x8RelaxedLaneselect, 2, I16x8LtS, Zero },
+            { I32x4RelaxedLaneselect, 2, I32x4LtS, Zero },
+            { I64x2RelaxedLaneselect, 2, I64x2LtS, Zero },
+            { F32x4RelaxedMin, 0, V128And, FiniteF32 },
+            { F32x4RelaxedMin, 0, V128Or, NonZeroF32 },
+            { F32x4RelaxedMin, 1, V128And, FiniteF32 },
+            { F32x4RelaxedMin, 1, V128Or, NonZeroF32 },
+            { F32x4RelaxedMax, 0, V128And, FiniteF32 },
+            { F32x4RelaxedMax, 0, V128Or, NonZeroF32 },
+            { F32x4RelaxedMax, 1, V128And, FiniteF32 },
+            { F32x4RelaxedMax, 1, V128Or, NonZeroF32 },
+            { F64x2RelaxedMin, 0, V128And, FiniteF64 },
+            { F64x2RelaxedMin, 0, V128Or, NonZeroF64 },
+            { F64x2RelaxedMin, 1, V128And, FiniteF64 },
+            { F64x2RelaxedMin, 1, V128Or, NonZeroF64 },
+            { F64x2RelaxedMax, 0, V128And, FiniteF64 },
+            { F64x2RelaxedMax, 0, V128Or, NonZeroF64 },
+            { F64x2RelaxedMax, 1, V128And, FiniteF64 },
+            { F64x2RelaxedMax, 1, V128Or, NonZeroF64 },
+            { I16x8RelaxedQ15mulrS, 1, V128Or, numerics::splat<uint16_t>(0x0001) },
+            { I16x8RelaxedDotI8x16I7x16S, 1, V128And, numerics::splat<uint8_t>(0x7F) },
+            { I32x4RelaxedDotI8x16I7x16AddS, 1, V128And, numerics::splat<uint8_t>(0x7F) },
+        });
+    }();
+
+    static_assert(
+        [] {
+            for (auto const index: std::views::iota(std::size_t { 0 }, numerics::RelaxedOpcodeCount))
+            {
+                auto const opcode = static_cast<binary::Opcode>(
+                    static_cast<std::size_t>(numerics::FirstRelaxedOpcode) + index);
+                if (std::ranges::find(RelaxedConditioning, opcode, &ConditioningStep::opcode)
+                    == RelaxedConditioning.end())
+                    return false;
+            }
+            return std::ranges::all_of(RelaxedConditioning, [](ConditioningStep const& step) {
+                return numerics::isRelaxed(step.opcode);
+            });
+        }(),
+        "RelaxedConditioning: a step for every relaxed SIMD operator, and for none other");
 
     /// The NanEffect of @p opcode, or none.
     [[nodiscard]] std::optional<NanEffect> nanEffectOf(binary::Opcode opcode) noexcept
@@ -833,6 +993,10 @@ namespace
         [[nodiscard]] uint64_t offsetFor(AccessTarget target);
         void push(ValueType type, Bits bits = Bits::Exact);
         void canonicalizeTop();
+        void canonicalizeVectorTop(VectorLanes lanes);
+        [[nodiscard]] Bytes scratchOf(ValueType type) const;
+        void prepareUnambiguous(binary::Opcode opcode, std::span<ValueType const> params);
+        void condition(ConditioningStep const& step);
         [[nodiscard]] uint64_t madeCost(std::span<ValueType const> types) const noexcept;
         void instruction(std::initializer_list<Bytes> parts);
         [[nodiscard]] uint64_t reserve() const noexcept;
@@ -1416,10 +1580,7 @@ namespace
         // scratch s is the declared local of the type; a local holds exact bits only, so it may be reused.
         auto& value = top().stack.back();
         auto const isSingle = value.type == binary::F32;
-        auto const scratch =
-            u32(static_cast<uint32_t>(_type.params.size()
-                                      + std::distance(_profile.valueTypes.begin(),
-                                                      std::ranges::find(_profile.valueTypes, value.type))));
+        auto const scratch = scratchOf(value.type);
         auto canonical = Bytes { isSingle ? uint8_t { 0x43 } : uint8_t { 0x44 } };
         if (isSingle)
             std::ranges::copy(littleEndian(numerics::CanonicalNanF32, 4), std::back_inserter(canonical));
@@ -1433,6 +1594,34 @@ namespace
         instruction({ { 0x1B } });                                           // select
         instruction({ { 0x22 }, scratch });                                  // the local exact again
         value.bits = Bits::Exact;
+    }
+
+    Bytes FunctionWriter::scratchOf(ValueType type) const
+    {
+        return u32(static_cast<uint32_t>(
+            _type.params.size()
+            + std::distance(_profile.valueTypes.begin(), std::ranges::find(_profile.valueTypes, type))));
+    }
+
+    void FunctionWriter::canonicalizeVectorTop(VectorLanes lanes)
+    {
+        // v → local.tee s, v128.const +nan in every lane, local.get s, local.get s, <lanes>.eq,
+        // v128.bitselect, local.tee s: each lane of v unless it is a NaN, the canonical NaN where it is; the
+        // scratch exact again.
+        auto const scratch = scratchOf(binary::V128);
+        auto const isSingle = lanes == VectorLanes::F32x4;
+        auto const canonical = isSingle ? numerics::splat<uint32_t>(numerics::CanonicalNanF32)
+                                        : numerics::splat<uint64_t>(numerics::CanonicalNanF64);
+        auto constant = opcodeBytes(binary::Opcode::V128Const);
+        for (auto const half: canonical.lanes)
+            std::ranges::copy(littleEndian(half, 8), std::back_inserter(constant));
+        instruction({ { 0x22 }, scratch });
+        instruction({ constant });
+        instruction({ { 0x20 }, scratch });
+        instruction({ { 0x20 }, scratch });
+        instruction({ opcodeBytes(isSingle ? binary::Opcode::F32x4Eq : binary::Opcode::F64x2Eq) });
+        instruction({ opcodeBytes(binary::Opcode::V128Bitselect) });
+        instruction({ { 0x22 }, scratch });
     }
 
     uint64_t FunctionWriter::madeCost(std::span<ValueType const> types) const noexcept
@@ -1643,7 +1832,10 @@ namespace
         auto const params = valueTypesOf(signature.paramKinds());
         auto const effect = nanEffectOf(row.opcode);
         auto const observes = effect == NanEffect::ObservesSign || effect == NanEffect::ObservesBits;
-        prepare(params, observes ? lastOf(params.size()) : SinkOperands {});
+        if (_limits.relaxedOperands == RelaxedOperands::Unambiguous && numerics::isRelaxed(row.opcode))
+            prepareUnambiguous(row.opcode, params);
+        else
+            prepare(params, observes ? lastOf(params.size()) : SinkOperands {});
         auto const firstBits =
             params.empty() ? Bits::Exact : top().stack[top().stack.size() - params.size()].bits;
         popAll(params.size());
@@ -1654,7 +1846,43 @@ namespace
         else if (effect == NanEffect::Propagates || effect == NanEffect::ObservesSign)
             bits = firstBits;
         pushAll(valueTypesOf(signature.resultKinds()), bits);
+        if (_limits.nans == NanPolicy::Canonicalize)
+            if (auto const lanes = vectorNanLanesOf(row.opcode))
+                canonicalizeVectorTop(*lanes);
         return Emission::Written;
+    }
+
+    void FunctionWriter::prepareUnambiguous(binary::Opcode opcode, std::span<ValueType const> params)
+    {
+        // An operand on the stack is conditioned only on top; when a lower one needs it too, every operand is
+        // made afresh, each conditioned as it is made.
+        auto steps = RelaxedConditioning | std::views::filter([opcode](ConditioningStep const& step) {
+                         return step.opcode == opcode;
+                     });
+        auto const top = params.size() - 1;
+        if (std::ranges::all_of(steps, [top](ConditioningStep const& step) { return step.operand == top; }))
+        {
+            prepare(params);
+            for (auto const& step: steps)
+                condition(step);
+            return;
+        }
+        for (auto const index: std::views::iota(std::size_t { 0 }, params.size()))
+        {
+            produce(params[index]);
+            for (auto const& step: steps)
+                if (step.operand == index)
+                    condition(step);
+        }
+    }
+
+    void FunctionWriter::condition(ConditioningStep const& step)
+    {
+        auto constant = opcodeBytes(binary::Opcode::V128Const);
+        for (auto const half: step.constant.lanes)
+            std::ranges::copy(littleEndian(half, 8), std::back_inserter(constant));
+        instruction({ constant });
+        instruction({ opcodeBytes(step.combine) });
     }
 
     Emission FunctionWriter::emitFloatMemoryStatement(FloatMemoryRow const& row)
