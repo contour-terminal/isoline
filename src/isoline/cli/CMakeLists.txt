@@ -71,6 +71,13 @@ isoline_apply_target_policy(isoline_cli)
 add_executable(isoline main.cpp ${isolineCliEntry} ${isolineCliHost})
 target_link_libraries(isoline PRIVATE isoline::cli)
 isoline_apply_target_policy(isoline)
+# On Apple platforms an executable exports every global symbol, and dyld coalesces each exported weak definition
+# (every C++ inline function and template instantiation) across all loaded images at every launch: 2,119 binds
+# in a release build, about 9 ms of every start of the tool, spent before main(). Nothing links against the tool
+# and it looks no symbol up in itself, so it exports main alone (the isoline-exports-main-only test holds it).
+if(APPLE)
+    target_link_options(isoline PRIVATE "LINKER:-exported_symbol,_main")
+endif()
 # The tool's own tests run it as a process, so its main() and entry points are reached through it alone.
 isoline_coverage_binary(isoline)
 
@@ -112,4 +119,13 @@ if(ISOLINE_TESTING)
     isoline_add_capped_test(NAME isoline_cli_test_guardpages TARGET isoline_cli_test LABELS unit guardpages
                             ARGS "[guardpages]")
     set_tests_properties(isoline_cli_test_guardpages PROPERTIES SKIP_RETURN_CODE 4)
+    # The tool exports main alone on Apple platforms (see the link option above), so that dyld coalesces no
+    # weak definition at its launch.
+    if(APPLE AND CMAKE_NM)
+        add_test(NAME isoline-exports-main-only
+                 COMMAND "${CMAKE_COMMAND}" -DNM=${CMAKE_NM} -DEXECUTABLE=$<TARGET_FILE:isoline>
+                         "-DALLOWED=__mh_execute_header$<SEMICOLON>_main"
+                         -P "${PROJECT_SOURCE_DIR}/cmake/CheckExecutableExports.cmake")
+        set_tests_properties(isoline-exports-main-only PROPERTIES LABELS lint)
+    endif()
 endif()
