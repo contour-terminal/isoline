@@ -425,8 +425,8 @@ template <GranulePoll Poll>
 }
 
 /// fillItems() of a shared memory's bytes, as memory.fill does there: the same checks, masking and granules,
-/// each granule written by sharedFill() (the fill kernel at the host's tier, x86-64's, or relaxed steps where
-/// the build has none), since another agent may read the bytes while they are written (D5).
+/// each granule written by sharedFill() (the fill kernel at the host's tier, x86-64's or arm64's, or relaxed
+/// steps where the build has none), since another agent may read the bytes while they are written (D5).
 /// @param target The memory's first byte.
 /// @param targetBytes The memory's length, read once for the check.
 /// @param destination The first byte filled.

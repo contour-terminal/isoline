@@ -63,8 +63,8 @@ race in C++. So on a shared memory, and only there:
   `memory.fill` reaches the fill kernel on a shared memory and an unshared one alike (an unshared memory takes
   `std::memset` only where the build has no fill kernel): compiled x86-64 code checks one granule inline and
   calls it through `ExecutionState::sharedFillBytes` (`fillBytes`), as a copy does; anything else, and arm64's
-  code, through the stub, per granule. arm64 has no fill kernel yet, so a shared memory there still fills in
-  relaxed steps.
+  code, through the stub, per granule. arm64's fill kernel (`runtime/SharedCopyArm64.S`) has the copy's one
+  tier: 128-byte steps of `stp` from a broadcast Q register.
 
 Every access Isoline makes to shared bytes is therefore a naturally aligned, always lock-free (1, 2, 4 or 8 bytes)
 relaxed or seq_cst atomic, or a kernel. For same-size accesses that is race-free C++. A guest can also mix sizes

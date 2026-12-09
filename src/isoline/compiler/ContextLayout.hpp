@@ -176,7 +176,8 @@ enum class RuntimeStub : uint8_t
     /// memory.atomic.notify: (memory, address, offset, count) → the waiters woken; 0 on an unshared memory.
     AtomicNotify,
     /// memory.fill of a shared memory: MemoryFill's operands, each granule through the fill kernel at the
-    /// host's tier (x86-64's), or in relaxed steps where the build has none (runtime::sharedFill(), D5).
+    /// host's tier (x86-64's or arm64's), or in relaxed steps where the build has none
+    /// (runtime::sharedFill(), D5).
     SharedMemoryFill,
     /// memory.copy of which either memory is shared: MemoryCopy's operands, each granule through the copy
     /// kernel at the host's tier (x86-64's or arm64's), or in relaxed steps where the build has none
