@@ -81,6 +81,7 @@ inline constexpr auto FakeConvention = ConventionRow {
     .slots = ArgumentSlots::Independent,
     .shadowSpaceBytes = 0,
     .stackSlotBytes = 8,
+    .stackArgumentCleanup = StackArgumentCleanup::Callee,
     .stackAlignment = 16,
     .aggregateResults = AggregateResults::SplitAcrossRegisters,
     .aggregateRegisterBytes = 0,
@@ -100,6 +101,7 @@ inline constexpr auto FakeSavingConvention = ConventionRow {
     .slots = ArgumentSlots::Independent,
     .shadowSpaceBytes = 0,
     .stackSlotBytes = 8,
+    .stackArgumentCleanup = StackArgumentCleanup::Callee,
     .stackAlignment = 16,
     .aggregateResults = AggregateResults::SplitAcrossRegisters,
     .aggregateRegisterBytes = 0,
@@ -127,6 +129,7 @@ inline constexpr auto FakeHostConvention = ConventionRow {
     .slots = ArgumentSlots::Independent,
     .shadowSpaceBytes = 0,
     .stackSlotBytes = 8,
+    .stackArgumentCleanup = StackArgumentCleanup::Caller,
     .stackAlignment = 16,
     .aggregateResults = AggregateResults::HiddenPointerBeyond,
     .aggregateRegisterBytes = 16,
@@ -470,7 +473,7 @@ class BasicFakeTarget final: public ITarget
     [[nodiscard]] std::expected<MachineFunction, CompileError> select(
         intermediate::Function const& /*function*/, SelectionContext const& context) const override
     {
-        return MachineFunction { context.memory };
+        return MachineFunction { context.memory, context.contextReload };
     }
 
     /// Encodes nothing.

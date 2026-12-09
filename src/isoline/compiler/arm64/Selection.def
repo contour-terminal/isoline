@@ -285,6 +285,9 @@ ISOLINE_ARM64_SELECTION(BranchFloatCompare, Branch,            FloatCompareIntoB
 ISOLINE_ARM64_SELECTION(Branch,             Branch,            Any,                    Baseline, 2,  pair(Branch, CbnzW, B))
 ISOLINE_ARM64_SELECTION(Switch,             Switch,            Any,                    Baseline, 8,  special(Switch))
 ISOLINE_ARM64_SELECTION(Return,             Return,            Any,                    Baseline, 6,  special(Return))
+ISOLINE_ARM64_SELECTION(ReturnCall,         ReturnCall,        Any,                    Baseline, 0,  unlowered(isoline::Feature::TailCall))
+ISOLINE_ARM64_SELECTION(ReturnCallIndirect, ReturnCallIndirect, Any,                   Baseline, 0,  unlowered(isoline::Feature::TailCall))
+ISOLINE_ARM64_SELECTION(ReturnCallReference, ReturnCallReference, Any,                 Baseline, 0,  unlowered(isoline::Feature::TailCall))
 ISOLINE_ARM64_SELECTION(Trap,               Trap,              Any,                    Baseline, 1,  special(Trap))
 
 // clang-format on

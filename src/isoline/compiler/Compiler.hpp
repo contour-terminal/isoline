@@ -426,6 +426,8 @@ struct FunctionInput
     optimization::Verification verification;      ///< When the passes verify.
     uint32_t importedFunctions = 0;               ///< The functions the module imports.
     uint32_t codeIndex = 0;                       ///< The function, by its code-section index.
+    /// The module's translation::contextReloadOf(), computed once per module (P5b Decision D7).
+    machine::ContextReload contextReload = machine::ContextReload::None;
     /// The backend rows whose guard-page offer decides a GuardPages compile (machine::offersGuardPages()):
     /// the compiled backends' own table, or one a test makes (a row withholding guard pages).
     std::span<machine::TargetRow const> targetRows = machine::targetRows();
@@ -468,7 +470,12 @@ class Compiler
   public:
     /// A compiler for @p config's target, which @p target generates code for.
     /// Preconditions (checked): @p target's description is @p config's, and its features are within
-    /// compiledFeatures().
+    /// plannedFeatures(), the features the compiler's plans compile (P5b Task 5's ruling). The bound is what
+    /// is planned, not what is compiled today: a module that uses a feature not compiled yet is refused by
+    /// use (checkModule(), UnsupportedFeature), never miscompiled, and an engine's features are narrowed to
+    /// compiledFeatures() before it makes a Compiler, so no embedder or guest reaches code the compiler
+    /// cannot produce; a configuration naming every planned feature compiles today's modules to today's
+    /// bytes (Compiler.p5CorpusIsByteIdenticalAtAll). A feature another plan owns (threads) stays out.
     /// @param config How every module is compiled.
     /// @param target The code generator; must outlive the compiler.
     /// @param arena What every allocation of a compile draws on; must outlive the compiler.

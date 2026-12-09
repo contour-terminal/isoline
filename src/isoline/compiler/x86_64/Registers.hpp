@@ -22,6 +22,7 @@
 
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
 #include <isoline/compiler/machine/RegisterRoles.hpp>
 #include <isoline/compiler/machine/Registers.hpp>
@@ -340,6 +341,7 @@ inline constexpr auto WasmInternalConvention = machine::ConventionRow {
     .slots = machine::ArgumentSlots::Independent,
     .shadowSpaceBytes = 0,
     .stackSlotBytes = 8,
+    .stackArgumentCleanup = machine::StackArgumentCleanup::Callee,
     .stackAlignment = 16,
     .aggregateResults = machine::AggregateResults::SplitAcrossRegisters,
     .aggregateRegisterBytes = 0,
@@ -360,6 +362,7 @@ inline constexpr auto SystemVConvention = machine::ConventionRow {
     .slots = machine::ArgumentSlots::Independent,
     .shadowSpaceBytes = 0,
     .stackSlotBytes = 8,
+    .stackArgumentCleanup = machine::StackArgumentCleanup::Caller,
     .stackAlignment = 16,
     .aggregateResults = machine::AggregateResults::HiddenPointerBeyond,
     .aggregateRegisterBytes = 16,
@@ -400,6 +403,7 @@ inline constexpr auto Windows64Convention = machine::ConventionRow {
     .slots = machine::ArgumentSlots::Shared,
     .shadowSpaceBytes = 32,
     .stackSlotBytes = 8,
+    .stackArgumentCleanup = machine::StackArgumentCleanup::Caller,
     .stackAlignment = 16,
     .aggregateResults = machine::AggregateResults::HiddenPointerBeyond,
     .aggregateRegisterBytes = 8,
@@ -432,6 +436,7 @@ inline constexpr auto SafepointConvention = machine::ConventionRow {
     .slots = machine::ArgumentSlots::Independent,
     .shadowSpaceBytes = 0,
     .stackSlotBytes = 8,
+    .stackArgumentCleanup = machine::StackArgumentCleanup::Caller,
     .stackAlignment = 16,
     .aggregateResults = machine::AggregateResults::SplitAcrossRegisters,
     .aggregateRegisterBytes = 0,
@@ -469,6 +474,60 @@ static_assert(
     "ConventionTable must hold one row per x86-64 Convention, at the index of its enumerator, each "
     "preserving "
     "the pinned registers");
+
+/// The internal convention of a module whose functions reload the InstanceContext register after every call
+/// (machine::ContextReload::AfterEveryCall, P5b Decision D7): WasmInternal's, but for r14, which it does not
+/// preserve. A cross-instance tail call returns to its tail caller's caller with the callee's context in r14,
+/// so each function of such a module keeps its own in its frame's context slot (contextSlot()) and reloads it
+/// after every call instead.
+inline constexpr auto WasmInternalContextReloadConvention = [] {
+    auto row = WasmInternalConvention;
+    row.calleeSaved = row.calleeSaved.without(physical(Gpr::R14));
+    return row;
+}();
+
+/// x86-64's internal conventions, one row per machine::ContextReload, in enumerator order: what a call
+/// between compiled functions of a module of that ContextReload is made under.
+inline constexpr auto InternalConventionTable = std::to_array<machine::ConventionRow const*>({
+    &WasmInternalConvention,
+    &WasmInternalContextReloadConvention,
+});
+
+static_assert(
+    [] {
+        if (InternalConventionTable.size() != static_cast<std::size_t>(machine::LastContextReload) + 1)
+            return false;
+        for (auto const index: std::views::iota(std::size_t { 0 }, InternalConventionTable.size()))
+        {
+            auto const* row = InternalConventionTable[index];
+            if (row->convention != machine::Convention::WasmInternal)
+                return false;
+            // Each preserves the pinned registers, but the context-reload row the InstanceContext one, which
+            // it must not: its functions reload it, and a callee may leave another instance's there.
+            auto const reloads =
+                static_cast<machine::ContextReload>(index) == machine::ContextReload::AfterEveryCall;
+            for (auto const& reg: RegisterTable)
+            {
+                auto const exempt = reloads && reg.role == RegisterRole::InstanceContext;
+                if (reg.role != RegisterRole::Allocatable && reg.role != RegisterRole::StackPointer
+                    && row->calleeSaved.contains(reg.reg) == exempt)
+                    return false;
+            }
+        }
+        return true;
+    }(),
+    "InternalConventionTable must hold one WasmInternal row per ContextReload, at the index of its "
+    "enumerator, "
+    "each preserving the pinned registers but the context-reload row r14");
+
+/// x86-64's internal convention for a module of @p reload.
+/// @param reload Whether the module's functions reload the InstanceContext register after every call.
+/// @return Its row of InternalConventionTable.
+[[nodiscard]] constexpr machine::ConventionRow const& internalConventionRow(
+    machine::ContextReload reload) noexcept
+{
+    return *InternalConventionTable[static_cast<std::size_t>(reload)];
+}
 
 /// x86-64's row of @p convention.
 /// @param convention One of x86-64's conventions, WasmInternal through X64LastConvention (Require: another

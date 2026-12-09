@@ -530,7 +530,7 @@ namespace
             _ranges { ranges },
             _statistics { statistics },
             _memory { context.memory },
-            _machine { context.memory },
+            _machine { context.memory, context.contextReload },
             _writer { _machine, machine::BlockId { 0 } },
             _definition(function.valueCount(), intermediate::Unnumbered, &_memory),
             _uses(function.valueCount(), 0, &_memory),
@@ -1077,6 +1077,11 @@ namespace
                         continue;
                     auto const& row = _table[_rows[index]];
                     ++_statistics.hits[static_cast<std::size_t>(row.row)];
+                    if (row.emitter.kind == EmitterKind::Unlowered)
+                        return std::unexpected { CompileError {
+                            .code = CompileErrorCode::UnsupportedFeature,
+                            .feature = static_cast<Feature>(row.emitter.parameter),
+                            .function = _context.codeIndex } };
                     emitRow(row, index);
                 }
             }
@@ -1353,6 +1358,7 @@ namespace
                 case EmitterKind::Switch:
                 case EmitterKind::Return:
                 case EmitterKind::Trap:
+                case EmitterKind::Unlowered:
                     // Only a comparison's row folds into a branch or a select (the Into patterns).
                     Require(false);
                     break;
@@ -2586,6 +2592,12 @@ namespace
                 _machine.setEdges(_writer.block(), {});
                 _writer.emitTrap(Pseudo::Trap, { immediate(static_cast<int64_t>(immediatesOf(index)[0])) });
                 return;
+            // uncovered-begin(unlowered-refused-before-emission)
+            case EmitterKind::Unlowered:
+                // Refused before emitRow(): no row of this kind emits anything.
+                Require(false);
+                return;
+                // uncovered-end(unlowered-refused-before-emission)
         }
     }
 } // namespace

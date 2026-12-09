@@ -290,4 +290,13 @@ ISOLINE_OPERATION(Jump, "jump", Variadic, None, Control, Jump)
 ISOLINE_OPERATION(Branch, "branch", ConditionVariadic, None, Control, Branch)
 ISOLINE_OPERATION(Switch, "switch", ConditionVariadic, None, Control, Switch)
 ISOLINE_OPERATION(Return, "return", Variadic, None, Control, None)
+// Tail calls (P5b Decision D7): a return_call's terminator, whose operands are the callee's arguments (a
+// return_call_indirect's and return_call_reference's first is its dispatch row, as their calls' is). The
+// callee's results are the caller's, so it has none, and nothing follows it: the caller's frame is released
+// first (leaveFrame, after every check), and the callee returns to the caller's caller. return_call names a
+// function of the function index space, an import's too, whose row the target goes through as it does
+// return_call_indirect's.
+ISOLINE_OPERATION(ReturnCall, "return_call", Variadic, None, Control, Function)
+ISOLINE_OPERATION(ReturnCallIndirect, "return_call_indirect", PointerVariadic, None, Control, CallIndirect)
+ISOLINE_OPERATION(ReturnCallReference, "return_call_reference", PointerVariadic, None, Control, TypeIndex)
 ISOLINE_OPERATION(Trap, "trap", None, None, Control, Trap)

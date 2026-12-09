@@ -23,6 +23,7 @@
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
+#include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/machine/Registers.hpp>
 
 namespace isoline::compiler::machine
@@ -332,6 +333,11 @@ struct FrameLayout
     uint64_t outgoingBytes = 0; ///< The outgoing area at the frame's bottom, shadow space included.
     uint64_t spillOffset = 0;   ///< Where the spill slots begin, from the frame's bottom.
     uint64_t spillBytes = 0;    ///< How many bytes the spill slots take.
+    /// The bytes of the InstanceContext slot, which the target lays out at its fixed frame-pointer-relative
+    /// offset (contextSlot(), ContextLayout.hpp) beside the saved registers (P5b Decision D7):
+    /// ContextSlotBytes in a function of a ContextReload::AfterEveryCall module, 0 in every other, whose
+    /// frame is P5's.
+    uint64_t contextSlotBytes = 0;
 
     /// Whether both lay a frame out alike.
     [[nodiscard]] bool operator==(FrameLayout const&) const noexcept = default;
@@ -343,7 +349,13 @@ class MachineFunction
 {
   public:
     /// An empty function, every container of which allocates from @p memory.
-    explicit MachineFunction(std::pmr::memory_resource& memory);
+    /// @param memory What its containers allocate from.
+    /// @param contextReload Whether its module's functions keep their InstanceContext in the frame's context
+    ///                      slot and reload it after every call (P5b Decision D7): its frame then has the
+    ///                      slot (FrameLayout::contextSlotBytes). None, P5's frame, unless the module says
+    ///                      so.
+    explicit MachineFunction(std::pmr::memory_resource& memory,
+                             ContextReload contextReload = ContextReload::None);
 
     MachineFunction(MachineFunction&&) noexcept = default;
     MachineFunction(MachineFunction const&) = delete;
@@ -455,11 +467,16 @@ class MachineFunction
     /// What the function allocates from.
     [[nodiscard]] std::pmr::memory_resource& memory() const noexcept { return *_memory; }
 
+    /// Whether the function keeps its InstanceContext in its frame's context slot (its module's
+    /// ContextReload, fixed at construction).
+    [[nodiscard]] ContextReload contextReload() const noexcept { return _contextReload; }
+
   private:
     [[nodiscard]] PoolRange appendRegisters(std::span<VirtualRegister const> registers);
     void requireRegister(RegisterName const& name) const noexcept;
 
     std::pmr::memory_resource* _memory;
+    ContextReload _contextReload;
     std::pmr::vector<RegisterClass> _registerClasses;
     std::pmr::vector<MachineBlock> _blocks;
     std::pmr::vector<MachineInstruction> _instructions;

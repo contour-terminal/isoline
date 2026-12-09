@@ -2,7 +2,8 @@
 # reproduce byte for byte (ContextLayout.matchesTheGolden): generated code addresses these fields by
 # offset, so a host or standard library that lays them out differently would generate different code.
 # One line per field: record, field, offset, size. Changing the layout is changing this file. The store's
-# views and dispatch rows, and a Ref's fields as a table element is read in place, are pinned here too.
+# views and dispatch rows, and a Ref's fields as a table element is read in place, are pinned here too, and
+# so is each architecture's context slot (ContextSlotTable): its offset from the frame pointer, and its size.
 PendingAbrupt kind 0 1
 PendingAbrupt code 1 1
 PendingAbrupt subject 2 1
@@ -44,3 +45,5 @@ Ref kind 0 1
 Ref heap.kind 4 1
 Ref heap.typeIndex 8 4
 Ref address 12 4
+ContextSlot x64 -8 8
+ContextSlot arm64 16 8

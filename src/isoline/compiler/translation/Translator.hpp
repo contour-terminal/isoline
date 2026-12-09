@@ -145,7 +145,10 @@ struct TranslationInput
 /// i32.wrap_i64. A defined table's table.get and table.set are inline: checkTable
 /// (OutOfBoundsTableAccess), then loadTableElement or storeTableElement. call_indirect is checkTable
 /// (UndefinedElement), loadTableElement, trapIfSubject of a null element (UninitializedElement),
-/// checkDispatch, the type compare (IndirectCallTypeMismatch), then callIndirect of the dispatch row.
+/// checkDispatch, the type compare (IndirectCallTypeMismatch), then callIndirect of the dispatch row. Each
+/// call instruction is its CallFormTable row (TailCalls.hpp): a tail call (return_call, return_call_indirect,
+/// return_call_ref) makes its call's checks, then leaves the frame and ends its block with its terminator
+/// (returnCall, returnCallIndirect, returnCallReference; P5b Decision D7), after which the code is dead.
 /// @param input The function and its caps.
 /// @param memory The compile's arena, which the function and every temporary allocate from. A refusal of
 ///               it throws std::bad_alloc, which the compile's boundary turns into its error.

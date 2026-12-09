@@ -231,7 +231,7 @@ compiler/arm64/Selector.cpp | FunctionSelection::emitEntry | 1 | allocates (std:
 compiler/arm64/Selector.cpp | FunctionSelection::emitFlags | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::emitGuardPageAddress | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::emitReturn | 2 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/Selector.cpp | FunctionSelection::emitRow | 7 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::emitRow | 8 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::matches | 2 | calls a function that may throw
 compiler/arm64/Selector.cpp | FunctionSelection::pointerBiasOf | 2 | a throwing interface
 compiler/arm64/Selector.cpp | FunctionSelection::readSignature | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -291,6 +291,7 @@ compiler/translation/Translator.cpp | Translation::run | 1 | a throwing interfac
 compiler/translation/Translator.cpp | Translation::numeric | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/translation/Translator.cpp | Translation::wideNumeric | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/translation/Translator.cpp | Translation::checkTruncation | 1 | a throwing interface
+compiler/translation/Translator.cpp | Translation::endCall | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/translation/Translator.cpp | Translation::memoryInstruction | 1 | a throwing interface
 compiler/translation/Translator.cpp | Translation::beginElse | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/translation/Translator.cpp | translate | 1 | calls a function that may throw

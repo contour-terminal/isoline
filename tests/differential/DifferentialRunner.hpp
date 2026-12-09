@@ -117,7 +117,8 @@ namespace isoline::differential
                                                   std::shared_ptr<std::atomic<uint64_t>> converted);
 
 /// How a compiled participant reports a compile error: DeferredFeature for UnsupportedFeature naming a
-/// feature whose CompilerFeatureTable row is Deferred, Refused for every other error, an UnsupportedFeature
+/// feature whose CompilerFeatureTable row checkModule() refuses (compiler::refusesModules(): Deferred or
+/// Intermediate), Refused for every other error, an UnsupportedFeature
 /// of a feature the table says it compiles among them (the compiler's bug).
 /// @param error The error.
 /// @return The refusal.

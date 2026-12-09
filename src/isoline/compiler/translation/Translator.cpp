@@ -29,6 +29,7 @@
 #include <isoline/compiler/translation/LoopAssignments.hpp>
 #include <isoline/compiler/translation/MemoryTranslation.hpp>
 #include <isoline/compiler/translation/NumericRules.hpp>
+#include <isoline/compiler/translation/TailCalls.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/RawValue.hpp>
@@ -312,10 +313,22 @@ namespace
                                           uint32_t count);
         void checkDivision(NumericCheck check, ValueId lhs, ValueId rhs);
         void checkTruncation(Operation operation, ValueId operand);
-        [[nodiscard]] Outcome call(binary::Instruction const& instruction);
+        /// A call instruction of @p form (CallFormTable): its callee's checks, then the call or the tail
+        /// call.
+        [[nodiscard]] Outcome callOf(binary::Instruction const& instruction, CallFormRow const& form);
+        [[nodiscard]] Outcome call(binary::Instruction const& instruction, CallFormRow const& form);
         [[nodiscard]] Outcome calleeTypes(binary::FuncType const& type);
-        /// call_ref: checkFunctionReference, then callReference through its dispatch row.
-        [[nodiscard]] Outcome callReference(binary::Instruction const& instruction);
+        /// call_ref and return_call_ref: checkFunctionReference, then the call through its dispatch row.
+        [[nodiscard]] Outcome callReference(binary::Instruction const& instruction, CallFormRow const& form);
+        /// How a call of @p form ends, its checks done and the countdown stored: @p operation of @p operands
+        /// and @p immediates, its results replacing its @p arguments on the stack and the context reloaded;
+        /// or, for a tail call, the frame released and the terminator, after which the code is unreachable
+        /// (P5b Decision D7).
+        [[nodiscard]] Outcome endCall(CallFormRow const& form,
+                                      Operation operation,
+                                      std::span<ValueId const> operands,
+                                      std::span<uint64_t const> immediates,
+                                      uint32_t arguments);
         /// br_on_null to the label @p depth deep, of the instruction at @p index (for its branch hint).
         [[nodiscard]] Outcome branchOnNull(uint32_t index, uint32_t depth);
         /// br_on_non_null to the label @p depth deep, of the instruction at @p index (for its branch hint).
@@ -330,7 +343,7 @@ namespace
         void tableSet(uint32_t table);
         void tableSize(uint32_t table);
         void stubCall(binary::Instruction const& instruction, StubCallRow const& row);
-        [[nodiscard]] Outcome callIndirect(binary::Instruction const& instruction);
+        [[nodiscard]] Outcome callIndirect(binary::Instruction const& instruction, CallFormRow const& form);
         [[nodiscard]] MemoryValues memoryValues(uint32_t memory);
         [[nodiscard]] Outcome checkTables(binary::Instruction const& instruction) const;
         [[nodiscard]] ValueId checkTable(uint32_t table, ValueId index, runtime::TrapCode code);
@@ -396,6 +409,8 @@ namespace
         void loadCountdown();
         void storeCountdown();
         void storeCountdownForTrap();
+        /// Whether the execution state holds the live countdown: stored since it last changed.
+        [[nodiscard]] bool holdsTheCountdown() const noexcept { return _storedCountdown == _context[0]; }
         void trapIf(ValueId condition, runtime::TrapCode code);
         [[nodiscard]] ValueId pop() noexcept;
         [[nodiscard]] std::span<ValueId const> top(uint32_t count) const noexcept;
@@ -629,6 +644,8 @@ namespace
         auto const& instruction = _body[index];
         if (auto checked = checkOpcode(instruction.opcode, _input.codeIndex); !checked)
             return checked;
+        if (auto const form = callFormOf(instruction.opcode))
+            return callOf(instruction, *form);
         switch (instruction.opcode)
         {
             case Opcode::Unreachable:
@@ -656,7 +673,6 @@ namespace
             case Opcode::BrIf: return branchIf(index, instruction.a);
             case Opcode::BrTable: return branchTable(instruction);
             case Opcode::Return: return branch(static_cast<uint32_t>(_frames.size() - 1));
-            case Opcode::Call: return call(instruction);
             case Opcode::Drop: std::ignore = pop(); return {};
             case Opcode::Select:
             case Opcode::SelectTyped: select(); return {};
@@ -710,8 +726,6 @@ namespace
                 _stack.push_back(
                     emitValue(Operation::RefFunc, Type::Ref, {}, std::array { uint64_t { instruction.a } }));
                 return {};
-            case Opcode::CallIndirect: return callIndirect(instruction);
-            case Opcode::CallRef: return callReference(instruction);
             case Opcode::RefAsNonNull:
                 trapIf(emitValue(Operation::RefIsNull, Type::I32, std::array { _stack.back() }),
                        runtime::TrapCode::NullReference);
@@ -816,7 +830,18 @@ namespace
                runtime::TrapCode::IntegerOverflow);
     }
 
-    Translation::Outcome Translation::call(binary::Instruction const& instruction)
+    Translation::Outcome Translation::callOf(binary::Instruction const& instruction, CallFormRow const& form)
+    {
+        switch (form.callee)
+        {
+            case CalleeKind::Function: return call(instruction, form);
+            case CalleeKind::Table: return callIndirect(instruction, form);
+            case CalleeKind::Reference: break;
+        }
+        return callReference(instruction, form); // CalleeKind::Reference; -Wswitch holds a new kind to a case
+    }
+
+    Translation::Outcome Translation::call(binary::Instruction const& instruction, CallFormRow const& form)
     {
         auto const callee = instruction.a;
         auto const& type = _module.types[_input.index.functionType(callee)];
@@ -828,10 +853,30 @@ namespace
         // The callee reads the countdown from the execution state: stored unless it holds this one already.
         if (_storedCountdown != _context[0])
             storeCountdown();
-        auto const operation =
-            callee < _input.index.importedFunctionCount() ? Operation::CallImport : Operation::Call;
-        auto const results =
-            _builder.emit(operation, _resultScratch, top(arguments), std::array { uint64_t { callee } });
+        auto const operation = callee < _input.index.importedFunctionCount() ? form.onImport : form.operation;
+        return endCall(form, operation, top(arguments), std::array { uint64_t { callee } }, arguments);
+    }
+
+    Translation::Outcome Translation::endCall(CallFormRow const& form,
+                                              Operation operation,
+                                              std::span<ValueId const> operands,
+                                              std::span<uint64_t const> immediates,
+                                              uint32_t arguments)
+    {
+        if (form.ending == CallEnding::Tail)
+        {
+            // The reference's tailCall: every check of the callee has trapped or passed with the frame still
+            // charged, the countdown stored before them (as for a call); then the frame is released and the
+            // callee entered, whose FunctionEntry poll reads the stored countdown. Its results are this
+            // function's.
+            Require(holdsTheCountdown());
+            emitEffect(Operation::LeaveFrame, {}, std::array { _frameCost });
+            std::ignore = _builder.emit(operation, {}, operands, immediates);
+            _stack.resize(_stack.size() - arguments);
+            _reach = Reach::Unreachable;
+            return {};
+        }
+        auto const results = _builder.emit(operation, _resultScratch, operands, immediates);
         _stack.resize(_stack.size() - arguments);
         _stack.insert(_stack.end(), results.begin(), results.end());
         loadContext();
@@ -1036,7 +1081,8 @@ namespace
         }
     }
 
-    Translation::Outcome Translation::callIndirect(binary::Instruction const& instruction)
+    Translation::Outcome Translation::callIndirect(binary::Instruction const& instruction,
+                                                   CallFormRow const& form)
     {
         // The reference's order, all before the callee's FunctionEntry poll: the element (UndefinedElement
         // past the table's end), a null one (UninitializedElement), its dispatch row (UndefinedElement past
@@ -1076,17 +1122,15 @@ namespace
         auto const passed = top(arguments);
         _arguments.insert(_arguments.end(), passed.begin(), passed.end());
         // The countdown was stored before checkTable, the first trap site, and has not changed since.
-        auto const results = _builder.emit(Operation::CallIndirect,
-                                           _resultScratch,
-                                           _arguments,
-                                           std::array { uint64_t { typeIndex }, uint64_t { table } });
-        _stack.resize(_stack.size() - arguments);
-        _stack.insert(_stack.end(), results.begin(), results.end());
-        loadContext();
-        return {};
+        return endCall(form,
+                       form.operation,
+                       _arguments,
+                       std::array { uint64_t { typeIndex }, uint64_t { table } },
+                       arguments);
     }
 
-    Translation::Outcome Translation::callReference(binary::Instruction const& instruction)
+    Translation::Outcome Translation::callReference(binary::Instruction const& instruction,
+                                                    CallFormRow const& form)
     {
         // The reference's order, before the callee's FunctionEntry poll: a null reference traps
         // NullFunctionReference. Nothing else is checked: the validator typed the reference, and the store
@@ -1110,12 +1154,7 @@ namespace
         _arguments.push_back(row);
         auto const passed = top(arguments);
         _arguments.insert(_arguments.end(), passed.begin(), passed.end());
-        auto const results = _builder.emit(
-            Operation::CallReference, _resultScratch, _arguments, std::array { uint64_t { typeIndex } });
-        _stack.resize(_stack.size() - arguments);
-        _stack.insert(_stack.end(), results.begin(), results.end());
-        loadContext();
-        return {};
+        return endCall(form, form.operation, _arguments, std::array { uint64_t { typeIndex } }, arguments);
     }
 
     Translation::Outcome Translation::branchOnNull(uint32_t index, uint32_t depth)
@@ -1180,7 +1219,8 @@ namespace
             case binary::Opcode::TableGrow:
             case binary::Opcode::TableFill: return check(instruction.a);
             case binary::Opcode::TableInit:
-            case binary::Opcode::CallIndirect: return check(instruction.b);
+            case binary::Opcode::CallIndirect:
+            case binary::Opcode::ReturnCallIndirect: return check(instruction.b);
             case binary::Opcode::TableCopy:
                 return check(instruction.a).and_then([&] { return check(instruction.b); });
             default: return {};

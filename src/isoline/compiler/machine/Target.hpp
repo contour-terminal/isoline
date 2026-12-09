@@ -22,6 +22,7 @@
 #include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Registers.hpp>
@@ -58,6 +59,10 @@ struct SelectionContext
     /// (optimization::memoryMinimumBytesOf()): what a checkMemory's clamp is chosen by
     /// (intermediate::memoryClampOf()). Empty where unknown, which no access is clamped by its index for.
     std::span<uint64_t const> memoryMinimumBytes {};
+    /// Whether the module's functions keep their InstanceContext in a frame slot and reload it after every
+    /// call (translation::contextReloadOf(), computed once per module; P5b Decision D7): the machine function
+    /// is made with it, so that its frame has the slot. None, P5's frame, where the caller does not say.
+    ContextReload contextReload = ContextReload::None;
 };
 
 /// What a function's code reaches beyond itself in the module's code buffer: every function of the module,

@@ -15,11 +15,14 @@
 #include <print>
 #include <ranges>
 #include <span>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include <isoline/Features.hpp>
+#include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
@@ -28,6 +31,7 @@
 #include <isoline/compiler/intermediate/Interruption.hpp>
 #include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
+#include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/testing/FakeTarget.hpp>
@@ -35,7 +39,11 @@
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/registerallocation/testing/AssignmentChecker.hpp>
 #include <isoline/compiler/testing/AllocationArena.hpp>
+#include <isoline/compiler/translation/TailCalls.hpp>
 #include <isoline/compiler/x86_64/testing/X64FakeTarget.hpp>
+#include <isoline/text/TextLimits.hpp>
+#include <isoline/text/TopLevel.hpp>
+#include <isoline/validate/ValidatedModule.hpp>
 
 using isoline::compiler::CancellationInterruption;
 using isoline::compiler::CompileCancellation;
@@ -2561,4 +2569,76 @@ TEST_CASE("LinearScan.checkerRefusesAnUnsavedCalleeSavedRegister")
     auto const checked = checkAssignment(allocation.before, allocation.after, target, unsaved, 64, memory);
     REQUIRE_FALSE(checked.has_value());
     CHECK(checked.error().kind == AssignmentFaultKind::UnsavedRegister);
+}
+
+TEST_CASE("FrameLayout.contextSlotOnlyWhereCrossInstanceTailCallsExist")
+{
+    // P5b Decisions D6 and D7: a function keeps its InstanceContext in a frame slot only in a module with a
+    // cross-instance tail call (return_call_indirect, return_call_ref, a return_call of an import), which may
+    // return to it with another instance's context in the register. A module whose only tail calls are
+    // return_calls of its own functions, or that makes only P5's calls, keeps P5's frames, with no slot.
+    using isoline::compiler::machine::ContextReload;
+    struct Row
+    {
+        std::string_view name;
+        std::string_view wat;
+        ContextReload reload;
+    };
+    auto const rows = std::to_array<Row>({
+        { .name = "P5's calls",
+          .wat = R"((module (import "m" "f" (func $f)) (type $t (func)) (table 1 funcref)
+                      (func $g (call $f) (call_indirect (type $t) (i32.const 0)))))",
+          .reload = ContextReload::None },
+        { .name = "only same-module return_calls",
+          .wat = R"((module (import "m" "f" (func $f)) (func $g (call $f)) (func (return_call $g))))",
+          .reload = ContextReload::None },
+        { .name = "a return_call of an import",
+          .wat = R"((module (import "m" "f" (func $f)) (func (return_call $f))))",
+          .reload = ContextReload::AfterEveryCall },
+        { .name = "a return_call_indirect",
+          .wat = R"((module (type $t (func)) (table 1 funcref)
+                      (func (return_call_indirect (type $t) (i32.const 0)))))",
+          .reload = ContextReload::AfterEveryCall },
+        { .name = "a return_call_ref, in dead code",
+          .wat = R"((module (type $t (func))
+                      (func (param (ref null $t)) (return) (return_call_ref $t (local.get 0)))))",
+          .reload = ContextReload::AfterEveryCall },
+    });
+    auto const frameOf = [](ContextReload reload) {
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto function = MachineFunction { memory, reload };
+        auto builder = Builder { function, defaultTarget };
+        auto const block = function.createBlock(Hotness::Normal);
+        auto const x = builder.general();
+        builder.constant(block, x, 1);
+        builder.ret(block, x);
+        auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
+        auto const cancellation = CompileCancellation {};
+        auto frame = LinearScanAllocator { CompileLimits {} }.allocate(
+            function, defaultTarget, 64, CancellationInterruption { cancellation }, *allocationArena);
+        REQUIRE(frame.has_value());
+        return *frame;
+    };
+    auto const plain = frameOf(ContextReload::None);
+    CHECK(plain.contextSlotBytes == 0);
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto const bytes = isoline::text::compileText(row.wat, isoline::text::TextLimits {});
+        REQUIRE(bytes.has_value());
+        auto const module = isoline::validate::ValidatedModule::load(
+            *bytes, isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
+        REQUIRE(module.has_value());
+        auto const reload = isoline::compiler::translation::contextReloadOf(**module);
+        CHECK(reload == row.reload);
+        auto const frame = frameOf(reload);
+        CHECK(frame.contextSlotBytes == isoline::compiler::machine::contextSlotBytesOf(row.reload));
+        // The slot is part of the frame: it grows by the slot, aligned, and by nothing else.
+        auto const alignment = uint64_t { defaultTarget.stackRule().alignment };
+        CHECK(frame.totalBytes % alignment == 0);
+        CHECK(frame.totalBytes >= plain.totalBytes + frame.contextSlotBytes);
+        CHECK(frame.totalBytes < plain.totalBytes + frame.contextSlotBytes + alignment);
+        CHECK(frame.spillOffset == plain.spillOffset);
+        CHECK(frame.calleeSaved == plain.calleeSaved);
+    }
 }

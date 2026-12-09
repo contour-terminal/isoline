@@ -72,6 +72,16 @@ class RegisterSet
         return copy;
     }
 
+    /// This set but @p reg.
+    /// @param reg The register to remove; its number below MaximumRegistersPerClass.
+    /// @return The new set.
+    [[nodiscard]] constexpr RegisterSet without(PhysicalRegister reg) const noexcept
+    {
+        auto copy = *this;
+        copy._bits[classIndex(reg.registerClass)] &= ~bitOf(reg.number);
+        return copy;
+    }
+
     /// Whether @p reg is in the set.
     /// @param reg The register.
     /// @return Whether it is.

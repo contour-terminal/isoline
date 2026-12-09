@@ -96,6 +96,7 @@ namespace
         .unwindTableBytes = 8,
         .branchTargets = isoline::compiler::BranchTargetEnforcement::ArmBti,
         .wideValues = isoline::compiler::machine::WideValues::Yes,
+        .contextReload = isoline::compiler::machine::ContextReload::AfterEveryCall,
     };
 }
 
@@ -416,6 +417,8 @@ TEST_CASE("Payload.refusesBadEnumerators")
     constexpr auto TargetsPast = uint8_t { TargetsLast + 1 };
     constexpr auto WideLast = std::to_underlying(isoline::compiler::machine::LastWideValues);
     constexpr auto WidePast = uint8_t { WideLast + 1 };
+    constexpr auto ReloadLast = std::to_underlying(isoline::compiler::machine::LastContextReload);
+    constexpr auto ReloadPast = uint8_t { ReloadLast + 1 };
 
     // A fault site: codeOffset, memory, trap, location kind, register, displacement.
     CHECK(
@@ -441,6 +444,10 @@ TEST_CASE("Payload.refusesBadEnumerators")
 
     CHECK(decoded(sampleWith(SectionId::WideValues, Bytes { std::byte { WideLast } })).has_value());
     CHECK(refusalOf(sampleWith(SectionId::WideValues, Bytes { std::byte { WidePast } }))
+          == PayloadError::BadEnumerator);
+
+    CHECK(decoded(sampleWith(SectionId::ContextReload, Bytes { std::byte { ReloadLast } })).has_value());
+    CHECK(refusalOf(sampleWith(SectionId::ContextReload, Bytes { std::byte { ReloadPast } }))
           == PayloadError::BadEnumerator);
 }
 

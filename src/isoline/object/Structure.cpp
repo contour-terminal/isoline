@@ -29,6 +29,7 @@
 #include <isoline/compiler/machine/FrameRule.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/compiler/translation/TailCalls.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/object/RegisterFiles.hpp>
@@ -287,8 +288,10 @@ namespace
 
     /// The values the module derives, as the compile derived them: each function's frame cost
     /// (validate::ValidatedModule::frameCost(), which also bounds the frame a fault site's slot may lie in),
-    /// whether it involves wide values (compiler::wideValuesOf(), which picks the frame rule's rate), and
-    /// each imported function's host scratch (compiler::hostScratchCellsOf()).
+    /// whether it involves wide values (compiler::wideValuesOf(), which picks the frame rule's rate), whether
+    /// it reloads its context after every call (compiler::translation::contextReloadOf(), which decides its
+    /// frames' context slot and its internal convention), and each imported function's host scratch
+    /// (compiler::hostScratchCellsOf()).
     [[nodiscard]] Checked checkModuleValues(StructureSubject const& subject)
     {
         auto const& code = subject.code;
@@ -298,7 +301,8 @@ namespace
             | std::views::transform([&](uint32_t index) { return validated.frameCost(index); });
         if (!std::ranges::equal(code.frameCosts, derivedCosts))
             return std::unexpected { PayloadError::ValueMismatch };
-        if (code.wideValues != compiler::wideValuesOf(validated))
+        if (code.wideValues != compiler::wideValuesOf(validated)
+            || code.contextReload != compiler::translation::contextReloadOf(validated))
             return std::unexpected { PayloadError::ValueMismatch };
         auto const& module = validated.module();
         // Not const: a filter_view caches its begin.

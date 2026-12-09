@@ -36,7 +36,9 @@
 #include <isoline/compiler/intermediate/Printer.hpp>
 #include <isoline/compiler/intermediate/TruncationBounds.hpp>
 #include <isoline/compiler/intermediate/Verifier.hpp>
+#include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/translation/NumericRules.hpp>
+#include <isoline/compiler/translation/TailCalls.hpp>
 #include <isoline/compiler/translation/Translator.hpp>
 #include <isoline/compiler/translation/testing/Translation.hpp>
 #include <isoline/numerics/Float.hpp>
@@ -1192,7 +1194,11 @@ TEST_CASE("Translator.deferredTypesAreRefusedWhereTheyAppear")
                   FuncType { .params = {}, .results = { isoline::binary::V128 } }, {}, { 0x00 });
           } },
         { "an opcode of a deferred feature",
-          [&] { return oneFunction(FuncType { .params = {}, .results = {} }, {}, { 0x12, 0x00 }); } },
+          [&] {
+              return oneFunction(FuncType { .params = {}, .results = {} },
+                                 {},
+                                 code({ { 0xFD, 0x0C }, Bytes(16, 0x00), { 0x1A } }));
+          } },
         { "a v128 global",
           [&] {
               auto builder = oneFunction(FuncType { .params = {}, .results = {} }, {}, { 0x23, 0x00, 0x1A });
@@ -1497,4 +1503,164 @@ TEST_CASE("Translator.wideConstructsReserveBeforeTheyEmit")
                                  | std::views::transform([step](uint64_t index) { return index * step; }))
             CHECK_FALSE(translatesAt(cap));
     }
+}
+
+namespace
+{
+
+/// Function @p codeIndex of the module @p wat spells, translated (and verified: translateOf()).
+std::unique_ptr<Translated> translatedText(std::string_view wat, uint32_t codeIndex = 0)
+{
+    auto const bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto translated = translateOf(*bytes, Options { .codeIndex = codeIndex });
+    REQUIRE(translated->function.has_value());
+    return translated;
+}
+
+/// The index of the line of @p lines that holds @p needle as its operation: its text after "= " or the
+/// indentation, followed by a space or the line's end; fails the test without one.
+std::size_t operationLine(std::vector<std::string_view> const& lines, std::string_view needle)
+{
+    for (auto const index: std::views::iota(std::size_t { 0 }, lines.size()))
+    {
+        auto line = lines[index];
+        if (auto const assigned = line.find("= "); assigned != std::string_view::npos)
+            line.remove_prefix(assigned + 2);
+        while (line.starts_with(' '))
+            line.remove_prefix(1);
+        if (line.starts_with(needle) && (line.size() == needle.size() || line[needle.size()] == ' '))
+            return index;
+    }
+    FAIL("no " << needle);
+    return 0;
+}
+
+} // namespace
+
+TEST_CASE("Translator.returnCallLeavesTheFrameFirst")
+{
+    // The reference's tailCall (P5b Decision D7): the countdown stored, the frame released, then the jump;
+    // the callee's FunctionEntry poll and enterFrame follow in the callee. The loop counts the countdown
+    // down, so that the execution state no longer holds it and the tail call must store it.
+    constexpr auto Wat = std::string_view { R"((module
+  (func $callee (param i32) (result i32) (local.get 0))
+  (func (param i32) (result i32)
+    (loop $again (br_if $again (i32.eqz (local.get 0))))
+    (return_call $callee (local.get 0))
+    (i32.const 7)))
+)" };
+    auto const translated = translatedText(Wat, 1);
+    auto const text = translated->text();
+    INFO(text);
+    auto const lines = linesOf(text);
+    auto const jump = operationLine(lines, "return_call");
+    REQUIRE(jump >= 2);
+    CHECK(lines[jump - 2].contains("store_context"));
+    CHECK(lines[jump - 1].contains("leave_frame"));
+    CHECK(lines[jump].contains("[function=0]"));
+    // The callee's results are the caller's: nothing is reloaded after it, and the dead code after it emits
+    // nothing, no return among it.
+    CHECK(countOf(text, "leave_frame") == 1);
+    CHECK(countOf(text, "  return ") == 0);
+    CHECK(countOf(text, "i32.const [value=7]") == 0);
+}
+
+TEST_CASE("Translator.returnCallIndirectChecksBeforeLeaving")
+{
+    // Every check of the callee traps with the frame still charged, as the reference's indirectCallee does
+    // before its tailCall: the element, a null element, the dispatch row, the type; only then the frame is
+    // released, right before the terminator.
+    SECTION("return_call_indirect")
+    {
+        constexpr auto Wat = std::string_view { R"((module
+  (type $unary (func (param i32) (result i32)))
+  (table 1 funcref)
+  (func (param i32) (param i32) (result i32)
+    (return_call_indirect (type $unary) (local.get 0) (local.get 1))))
+)" };
+        auto const translated = translatedText(Wat);
+        auto const text = translated->text();
+        INFO(text);
+        auto const lines = linesOf(text);
+        auto const leave = operationLine(lines, "leave_frame");
+        auto const jump = operationLine(lines, "return_call_indirect");
+        CHECK(jump == leave + 1);
+        for (auto const check: { "check_table",
+                                 "load_table_element",
+                                 "trap_if_subject",
+                                 "check_dispatch",
+                                 "load_dispatch_type",
+                                 "type_id",
+                                 "trap_if" })
+        {
+            INFO(check);
+            CHECK(operationLine(lines, check) < leave);
+        }
+        CHECK(countOf(text, "load_context") == 1); // the entry's alone: nothing is reloaded after the jump
+    }
+    SECTION("return_call_ref")
+    {
+        constexpr auto Wat = std::string_view { R"((module
+  (type $unary (func (param i32) (result i32)))
+  (func (param $f (ref null $unary)) (param $x i32) (result i32)
+    (return_call_ref $unary (local.get $x) (local.get $f))))
+)" };
+        auto const translated = translatedText(Wat);
+        auto const text = translated->text();
+        INFO(text);
+        auto const lines = linesOf(text);
+        auto const leave = operationLine(lines, "leave_frame");
+        CHECK(operationLine(lines, "check_function_reference") < leave);
+        CHECK(operationLine(lines, "return_call_reference") == leave + 1);
+    }
+}
+
+TEST_CASE("Translator.returnCallOfAWasmImportJumpsThroughTheRow")
+{
+    // A return_call of an import is a true tail call through the import's row, as return_call_indirect's is
+    // (P5b Decision D7): one terminator, return_call naming the import, after the frame's release, never a
+    // call_import followed by a return. Like return_call_indirect, it makes its module reload the context
+    // after every call (contextReloadOf()), since the import may be another instance's function; a
+    // return_call of the module's own function does not. Going through the row is the targets' (P5b Tasks 6
+    // and 7: the same machine terminator as return_call_indirect). Whether the row is a host function's is
+    // known only at run time, so a host import's return_call translates alike; its call-then-return
+    // execution is the targets' to pin (Tasks 6 and 7), and its Discarded exception site Task 12's. The loop
+    // counts the countdown down, so that the tail call must store it before the release.
+    constexpr auto Imported = std::string_view { R"((module
+  (import "m" "f" (func $f (param i32) (result i32)))
+  (func (param i32) (result i32)
+    (loop $again (br_if $again (i32.eqz (local.get 0))))
+    (return_call $f (local.get 0))))
+)" };
+    auto const translated = translatedText(Imported);
+    auto const text = translated->text();
+    INFO(text);
+    auto const lines = linesOf(text);
+    auto const jump = operationLine(lines, "return_call");
+    REQUIRE(jump >= 2);
+    CHECK(lines[jump].contains("[function=0]"));
+    CHECK(lines[jump - 1].contains("leave_frame"));
+    CHECK(lines[jump - 2].contains("store_context"));
+    CHECK(countOf(text, "leave_frame") == 1);
+    CHECK(countOf(text, "call_import") == 0);
+    // Nothing after it: no reload of the context, no return of the results, which the callee returns.
+    REQUIRE(jump + 1 < lines.size());
+    CHECK_FALSE(lines[jump + 1].starts_with("  ")); // the block's last line: a block label or the text's end
+    using isoline::compiler::machine::ContextReload;
+    using isoline::compiler::translation::contextReloadOf;
+    CHECK(contextReloadOf(*translated->module) == ContextReload::AfterEveryCall);
+
+    constexpr auto Indirect = std::string_view { R"((module
+  (type $unary (func (param i32) (result i32)))
+  (table 1 funcref)
+  (func (param i32) (result i32) (return_call_indirect (type $unary) (local.get 0) (i32.const 0))))
+)" };
+    CHECK(contextReloadOf(*translatedText(Indirect)->module) == ContextReload::AfterEveryCall);
+    constexpr auto SameModule = std::string_view { R"((module
+  (import "m" "f" (func $f (param i32) (result i32)))
+  (func $own (param i32) (result i32) (call $f (local.get 0)))
+  (func (param i32) (result i32) (return_call $own (local.get 0))))
+)" };
+    CHECK(contextReloadOf(*translatedText(SameModule, 1)->module) == ContextReload::None);
 }

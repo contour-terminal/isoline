@@ -18,6 +18,12 @@ namespace isoline::compiler
 enum class CompilerSupport : uint8_t
 {
     Deferred, ///< Not yet: a module that uses it is refused UnsupportedFeature.
+    /// Translated into the intermediate representation, but not yet lowered by every target (P5b Task 5's
+    /// ruling): translate() admits it, checkModule() refuses a module that uses it (UnsupportedFeature, as
+    /// for Deferred), compiledFeatures() and moduleFeatures() exclude it, and a refusal of it is
+    /// classified as a deferred one (refusesModules()). Its operations' selection rows refuse
+    /// UnsupportedFeature until the targets lower them.
+    Intermediate,
     /// Compiled on both targets, but not yet offered (P5b Decision D2): its modules compile, while
     /// compiledFeatures() leaves it out until its row flips, with the features its spec files still need.
     Staged,
@@ -43,7 +49,7 @@ inline constexpr auto CompilerFeatureTable = std::to_array<CompilerFeatureRow>({
     { .feature = Feature::BulkMemory, .support = CompilerSupport::Compiled, .plan = "P5" },
     { .feature = Feature::Simd, .support = CompilerSupport::Deferred, .plan = "P5b" },
     { .feature = Feature::RelaxedSimd, .support = CompilerSupport::Deferred, .plan = "P5b" },
-    { .feature = Feature::TailCall, .support = CompilerSupport::Deferred, .plan = "P5b" },
+    { .feature = Feature::TailCall, .support = CompilerSupport::Intermediate, .plan = "P5b" },
     { .feature = Feature::ExtendedConst, .support = CompilerSupport::Compiled, .plan = "P5" },
     { .feature = Feature::TypedFunctionReferences, .support = CompilerSupport::Staged, .plan = "P5b" },
     { .feature = Feature::MultiMemory, .support = CompilerSupport::Compiled, .plan = "P5" },
@@ -70,6 +76,24 @@ static_assert(
     }(),
     "CompilerFeatureTable must hold one row per Feature, at the index of its enumerator");
 
+/// Whether checkModule() refuses a module that uses a feature of @p support: Deferred and Intermediate, every
+/// support before Staged. What decides whether a refusal UnsupportedFeature names a feature the compiler does
+/// not compile yet (the differential runner's and the fuzzer's classification), rather than a bug.
+/// @param support The support.
+/// @return Whether it does.
+[[nodiscard]] constexpr bool refusesModules(CompilerSupport support) noexcept
+{
+    return support < CompilerSupport::Staged;
+}
+
+/// Whether checkModule() refuses a module that uses @p feature: refusesModules() of its row.
+/// @param feature The feature.
+/// @return Whether it does.
+[[nodiscard]] constexpr bool refusesModules(Feature feature) noexcept
+{
+    return refusesModules(CompilerFeatureTable[static_cast<std::size_t>(feature)].support);
+}
+
 /// The features the compiler compiles: CompilerFeatureTable's Compiled rows. What an embedder's
 /// compiled engine may enable, and what Contour's enabled features must lie within.
 /// @return The set.
@@ -82,16 +106,33 @@ static_assert(
     return compiled;
 }
 
-/// The features whose modules the compiler compiles: compiledFeatures() and the Staged rows of
-/// CompilerFeatureTable. What checkModule() admits; compiledFeatures() is what an engine may enable.
+/// The features whose modules the compiler compiles: CompilerFeatureTable's Compiled and Staged rows, what
+/// checkModule() admits. The Intermediate rows are not among them: translate() admits their instructions, but
+/// checkModule() refuses their modules (refusesModules()). compiledFeatures() is what an engine may enable.
 /// @return The set.
 [[nodiscard]] constexpr FeatureSet moduleFeatures() noexcept
 {
-    auto translated = FeatureSet::none();
+    auto admitted = FeatureSet::none();
     for (auto const& row: CompilerFeatureTable)
-        if (row.support != CompilerSupport::Deferred)
-            translated = translated.with(row.feature);
-    return translated;
+        if (!refusesModules(row.support))
+            admitted = admitted.with(row.feature);
+    return admitted;
+}
+
+/// The features the compiler's plans compile: CompilerFeatureTable's rows whose plan is P5 or P5b, whatever
+/// their support today; the end of P5b compiles every one of them. What a Compiler may be configured with
+/// (Compiler's precondition): a module that uses one not compiled yet is still refused by use
+/// (checkModule()), and an engine's features are narrowed to compiledFeatures() before any Compiler is made,
+/// so the bound only keeps out a feature another plan owns (threads, P21b's), while a configuration naming
+/// every planned feature compiles today's modules to today's bytes (Compiler.p5CorpusIsByteIdenticalAtAll).
+/// @return The set.
+[[nodiscard]] constexpr FeatureSet plannedFeatures() noexcept
+{
+    auto planned = FeatureSet::none();
+    for (auto const& row: CompilerFeatureTable)
+        if (row.plan == "P5" || row.plan == "P5b")
+            planned = planned.with(row.feature);
+    return planned;
 }
 
 } // namespace isoline::compiler

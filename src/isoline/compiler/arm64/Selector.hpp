@@ -33,7 +33,9 @@
 #include <span>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
+#include <isoline/Features.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/arm64/DivisionOverflow.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
@@ -163,6 +165,11 @@ enum class EmitterKind : uint8_t
     Switch,         ///< Pseudo::Switch: the clamped index through a jump table of count + 1 entries.
     Return,         ///< The results to their registers or the result area, then Pseudo::Return.
     Trap,           ///< Pseudo::Trap of its code.
+    /// An operation arm64 does not lower yet: selection refuses it UnsupportedFeature, naming the feature its
+    /// parameter holds, before anything of it is emitted. The tail-call terminators' rows until P5b Task 7
+    /// lowers them; checkModule() refuses their modules first (CompilerSupport::Intermediate), so only a
+    /// selection that skipped it meets one.
+    Unlowered,
 };
 
 /// The direction a ShiftImmediate or RotateImmediate row shifts in: its parameter.
@@ -212,6 +219,12 @@ namespace emitters
     constexpr Emission special(EmitterKind kind) noexcept
     {
         return Emission { .kind = kind };
+    }
+
+    /// Unlowered: a refusal naming @p feature.
+    constexpr Emission unlowered(Feature feature) noexcept
+    {
+        return Emission { .kind = EmitterKind::Unlowered, .parameter = std::to_underlying(feature) };
     }
 
     /// An emitter of @p kind with the form @p form.
