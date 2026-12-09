@@ -127,11 +127,12 @@ A feature's row flips to `Compiled` only when both targets compile it and its sp
 
 ### D6: `CompileConfig` gains `FeatureSet features`
 
-Site tables and stack maps exist only when `ExceptionHandling` is in the set. The context slot and reloads are a per-module bit, `CompiledCode::contextReload`, set only for a module that contains `return_call_indirect`, `return_call_ref` or a `return_call` to an import (D7). `TailCall` alone does not set it. `EngineIdentity` already hashes the feature set. `Compiler` requires `features ⊆ compiledFeatures()`.
+Site tables and stack maps exist only when `ExceptionHandling` is in the set. The context slot and reloads are a per-module bit, `CompiledCode::contextReload`, set only for a module that contains `return_call_indirect`, `return_call_ref` or a `return_call` to an import (D7). `TailCall` alone does not set it. `EngineIdentity` already hashes the feature set. ~~`Compiler` requires `features ⊆ compiledFeatures()`.~~
+- *Amended 2026-12-09 ([ruling](rulings/p5b/2026-12-09-planned-features-and-intermediate-support.md)):* `Compiler` requires `features ⊆ plannedFeatures()`, the rows planned for P5 or P5b. A module that uses a feature not compiled yet is refused by use (`checkModule()`), and an engine narrows its features to `compiledFeatures()` before it makes a `Compiler`.
 
 ### D7: Tail calls
 
-- **Order.** The indirect checks (bounds, null, type) trap first, as in P3's `indirectCallee`. Then the countdown is stored, then `leaveFrame`, then the terminator; the callee's poll and `enterFrame` follow, matching the reference's `tailCall`.
+- **Order.** The countdown is stored first, as for a call. Then the indirect checks (bounds, null, type) trap with the frame still charged, as in P3's `indirectCallee`, then `leaveFrame`, then the terminator; the callee's poll and `enterFrame` follow, matching the reference's `tailCall`. Storing before the checks gives the reference's result: a check that traps finds the countdown already stored, and nothing between the store and `leaveFrame` changes it. *Reworded 2026-12-09 (#118's review) to the code's order; the result is unchanged.*
 - **Tail call to an import.**
   - A **Wasm** import's row is jumped through as `return_call_indirect` does: a true tail call in constant native stack, with r14/x27 taken from the row.
   - Only a **host** row (code null) takes call-then-return: `leaveFrame`, then the out-of-line `CallHost`, then `Return`. That `CallHost` return address is an `ExceptionSite` marked `SiteKind::Discarded`. It has no labels, no frame item and no second release, its enclosing `try_table` does not catch, and it has zero roots under P20. The unwinder pops it physically but not logically (D15).
@@ -529,9 +530,9 @@ that tasks running in parallel never edit the same list. The README there gives 
   when any 16-byte slot exists); pass each function's `WideValues` instead of the constant; set
   `SlotLifetime::size`; use `calleeSavedFor`; an end-to-end v128 frame-bound test; `DifferentialRunner.cpp` and
   `SpecRunner.cpp` must grant `WideValues::Yes` before SIMD compiles.
-- **2026-12-06, Task 3.** `CompilerSupport::Staged` and `translatedFeatures()`: typed-reference modules compile
-  while `compiledFeatures()` leaves the feature out until its flip. `call_ref` emits no `type_id` compare (the type
-  is static under function references).
+- **2026-12-06, Task 3.** `CompilerSupport::Staged` and `translatedFeatures()` (now `moduleFeatures()`):
+  typed-reference modules compile while `compiledFeatures()` leaves the feature out until its flip. `call_ref` emits
+  no `type_id` compare (the type is static under function references).
 - **2026-12-09, Task 3 review, follow-up.** `reserve()` could record a ceiling (pool + demand + fixed emission) so
   that any test driving a wide construct detects a shortfall; a policy call for production first.
 - **2026-12-09, Task 4.** The fuzzer's Compiled-mode `RareEdgesDigest` follows the compiler's feature table and
