@@ -145,7 +145,9 @@ one to four agents, each a store of its own that instantiates the same module an
 with its index; the stores share one memory of one to four pages. The bodies race on it with plain accesses,
 atomics (mostly aligned), `wait` and `notify`, and grows interleaved with accesses to the pages they add. Each
 agent returns a digest of each kind of value it saw (`AgentResult`). The program runs on the reference
-interpreter and on the interpreter under each dispatch, in each of three lanes (`ThreadsLanes`):
+interpreter, on the interpreter under each dispatch and on the compiled engine under each CPU feature set the
+host has (`threadsParticipants()`: on arm64 with LSE also without it), in each of three lanes
+(`ThreadsLanes`):
 
 - `t1` serializes the agents under the interleaving scheduler of the seed, whose clock is virtual, and
   compares everything exactly: each agent's trap and digests, its steps, the memory's pages and bytes. Its

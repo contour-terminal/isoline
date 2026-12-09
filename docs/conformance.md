@@ -1,8 +1,8 @@
 # Conformance
 
 Isoline implements the WebAssembly core language of the 3.0 release without garbage collection, plus four
-proposals beyond 3.0: wide arithmetic, custom page sizes, the compact import section and threads, whose execution
-runs on the interpreters and reaches the compiled engine in P21b. This page pins, for each feature, the proposal
+proposals beyond 3.0: wide arithmetic, custom page sizes, the compact import section and threads, which every
+engine runs, the compiled one included. This page pins, for each feature, the proposal
 and specification revision it follows and the spec test suite that proves it. The suites are imported by
 `scripts/import-spec-tests.py` into `tests/spec/<source>/<path>/` and run by CTest (label `spec`), one test per
 file; `tests/spec/files.txt` names every imported file and pins its skip count.
@@ -438,7 +438,7 @@ Suite paths are relative to the source's `test/` directory.
 | Wide arithmetic | [wide-arithmetic](https://github.com/WebAssembly/wide-arithmetic) (phase 4) | the proposal at the pinned commit | `wide-arithmetic` | `core/wide-arithmetic.wast` |
 | Custom page sizes | [custom-page-sizes](https://github.com/WebAssembly/custom-page-sizes) (phase 3) | the proposal at the pinned commit | `custom-page-sizes` | `core/custom-page-sizes/*.wast` |
 | Compact import section | [compact-import-section](https://github.com/WebAssembly/compact-import-section) (phase 4) | the proposal at the pinned commit | `compact-imports` | `core/compact-import-section/*.wast` |
-| Threads (both interpreters; the compiled engine from P21b) | [threads](https://github.com/WebAssembly/threads) (phase 4) | the proposal at the pinned commit | `threads` | `core/threads/*.wast`, the threads cases of `core/binary.wast`, `core/memory.wast`, `core/exports.wast`, and `core/ref_null.wast` (its 3.0 successor is excluded for GC) |
+| Threads (every engine) | [threads](https://github.com/WebAssembly/threads) (phase 4) | the proposal at the pinned commit | `threads` | `core/threads/*.wast`, the threads cases of `core/binary.wast`, `core/memory.wast`, `core/exports.wast`, and `core/ref_null.wast` (its 3.0 successor is excluded for GC) |
 
 ## The compiled engine
 

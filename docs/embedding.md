@@ -421,10 +421,12 @@ shared type as `InvalidType { Shared }`: see *Shared memories*.
 ## Shared memories
 
 With `Feature::Threads` enabled, a module may declare or import a shared memory (`(memory 1 16 shared)`) and
-use atomics, `memory.atomic.wait32`/`wait64` and `memory.atomic.notify` on it. The reference interpreter and the
-fast interpreter, under every dispatch, run them; the compiled engine refuses such a module at load until it
-runs atomics (`isUnsupported()`, P21b). [threads.md](threads.md) has the memory model, the determinism lanes
-and what is left.
+use atomics, `memory.atomic.wait32`/`wait64` and `memory.atomic.notify` on it. Every engine runs them: the
+reference interpreter, the fast interpreter under every dispatch, and the compiled engine on x86-64 and arm64,
+in explicit and guard-page mode. A store with a poll observer needs a compiled engine built with
+`EngineConfig::observerPolls` set to `ObserverPolls::Emitted` for a module that has atomics
+([threads.md, Observer polls in compiled code](threads.md#interrupts-and-the-slice)). [threads.md](threads.md)
+has the memory model, waiting and notifying, the determinism lanes and what is left.
 
 **One store per thread.** A store stays one unit used by one thread at a time (see *Threads*); what several
 threads share is a memory, never a store. Each agent is a store of its own on its own thread, instantiating its
