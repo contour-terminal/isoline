@@ -1,17 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0
 // ProcessRunner::run() on POSIX systems: fork and execv, standard input from /dev/null, each output to a
-// file, a pipe that reports a failed exec, and a deadline past which the child is killed.
+// file, a pipe that reports a failed exec, and the child judged by its CPU time and the wall time (KillRule).
+// The system's reader of a process's CPU time is here too, one branch per system: this file is the POSIX
+// row of tests/differential/CMakeLists.txt's ProcessRunner sources.
 #include <sys/wait.h>
+
+#ifdef __APPLE__
+    #include <libproc.h>
+
+    #include <mach/mach_time.h>
+#elifdef __FreeBSD__
+    #include <sys/sysctl.h>
+    #include <sys/types.h>
+    #include <sys/user.h>
+#endif
 
 #include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <fstream>
+#include <optional>
+#include <ranges>
 #include <span>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -64,11 +81,103 @@ namespace
         return std::generic_category().message(error);
     }
 
-    /// Waits for @p child until @p deadline; kills it past the deadline.
+#ifdef __APPLE__
+    /// @param process A process this one may inspect: its own, or a child.
+    /// @return Its user and system time, from proc_pid_rusage(); nullopt where it cannot be read.
+    [[nodiscard]] std::optional<std::chrono::nanoseconds> processCpuTime(pid_t process) noexcept
+    {
+        auto info = rusage_info_v2 {};
+        if (::proc_pid_rusage(process, RUSAGE_INFO_V2, reinterpret_cast<rusage_info_t*>(&info)) != 0)
+            return std::nullopt;
+        // In Mach absolute time units, which are not nanoseconds on Apple silicon: the timebase converts
+        // them.
+        auto timebase = mach_timebase_info_data_t {};
+        if (::mach_timebase_info(&timebase) != KERN_SUCCESS || timebase.denom == 0)
+            return std::nullopt;
+        auto const units = info.ri_user_time + info.ri_system_time;
+        return std::chrono::nanoseconds { static_cast<std::chrono::nanoseconds::rep>(units * timebase.numer
+                                                                                     / timebase.denom) };
+    }
+#elifdef __linux__
+    /// The fields of /proc/<pid>/stat between the command's closing parenthesis and utime (field 14): state
+    /// (3) through cmajflt (13).
+    constexpr auto FieldsBeforeUserTime = 11;
+
+    /// @param process A process this one may inspect: its own, or a child.
+    /// @return Its user and system time, from /proc/<pid>/stat; nullopt where it cannot be read.
+    [[nodiscard]] std::optional<std::chrono::nanoseconds> processCpuTime(pid_t process) noexcept
+    {
+        try
+        {
+            auto file = std::ifstream { std::format("/proc/{}/stat", process) };
+            auto line = std::string {};
+            if (!std::getline(file, line))
+                return std::nullopt;
+            // The command may hold spaces and parentheses itself: the fields start after its last ')'.
+            auto const close = line.rfind(')');
+            if (close == std::string::npos)
+                return std::nullopt;
+            auto fields = std::istringstream { line.substr(close + 1) };
+            auto skipped = std::string {};
+            for ([[maybe_unused]] auto const field: std::views::iota(0, FieldsBeforeUserTime))
+                fields >> skipped;
+            auto userTicks = uint64_t { 0 };
+            auto systemTicks = uint64_t { 0 };
+            if (!(fields >> userTicks >> systemTicks))
+                return std::nullopt;
+            auto const ticksPerSecond = ::sysconf(_SC_CLK_TCK);
+            if (ticksPerSecond <= 0)
+                return std::nullopt;
+            auto const nanosecondsPerTick = std::nano::den / static_cast<uint64_t>(ticksPerSecond);
+            return std::chrono::nanoseconds { static_cast<std::chrono::nanoseconds::rep>(
+                (userTicks + systemTicks) * nanosecondsPerTick) };
+        }
+        catch (...)
+        {
+            return std::nullopt;
+        }
+    }
+#elifdef __FreeBSD__
+    /// @param process A process this one may inspect: its own, or a child.
+    /// @return The run time of all its threads, from the kern.proc.pid sysctl; nullopt where it cannot be
+    /// read.
+    [[nodiscard]] std::optional<std::chrono::nanoseconds> processCpuTime(pid_t process) noexcept
+    {
+        auto request = std::array<int, 4> { CTL_KERN, KERN_PROC, KERN_PROC_PID, process };
+        auto info = kinfo_proc {};
+        auto size = sizeof(info);
+        if (::sysctl(request.data(), static_cast<u_int>(request.size()), &info, &size, nullptr, 0) != 0
+            || size != sizeof(info))
+            return std::nullopt;
+        return std::chrono::microseconds { static_cast<std::chrono::microseconds::rep>(info.ki_runtime) };
+    }
+#else
+    /// @return nullopt: this system's reader is not written, so its children are judged by wall time alone.
+    [[nodiscard]] std::optional<std::chrono::nanoseconds> processCpuTime(pid_t /*process*/) noexcept
+    {
+        return std::nullopt;
+    }
+#endif
+
+    /// The system's accounting of a process's CPU time: processCpuTime() of its pid.
+    class SystemChildCpuClock final: public IChildCpuClock
+    {
+      public:
+        [[nodiscard]] std::optional<std::chrono::nanoseconds> cpuTimeOf(
+            ChildProcess child) const noexcept override
+        {
+            return processCpuTime(static_cast<pid_t>(child.native));
+        }
+    };
+
+    /// Waits for @p child, judging it by @p rule against its CPU time and the wall time since @p started;
+    /// kills it once the rule says so.
     /// @return Its wait status, or TimedOut once it was killed, or why it could not be waited for.
-    [[nodiscard]] std::expected<int, ProcessError> waitUntil(pid_t child,
-                                                             std::chrono::steady_clock::time_point deadline,
-                                                             std::filesystem::path const& program)
+    [[nodiscard]] std::expected<int, ProcessError> waitUntilEnded(pid_t child,
+                                                                  KillRule const& rule,
+                                                                  ProcessClocks clocks,
+                                                                  core::SteadyTimePoint started,
+                                                                  std::filesystem::path const& program)
     {
         auto pause = std::chrono::duration_cast<std::chrono::microseconds>(FirstWait);
         while (true)
@@ -81,7 +190,11 @@ namespace
                 return std::unexpected { ProcessError {
                     .kind = ProcessErrorKind::Output,
                     .detail = std::format("cannot wait for {}: {}", program.string(), systemError(errno)) } };
-            if (std::chrono::steady_clock::now() >= deadline)
+            auto const verdict =
+                judge(rule,
+                      clocks.cpu.cpuTimeOf(ChildProcess { .native = child }),
+                      std::chrono::duration_cast<std::chrono::nanoseconds>(clocks.wall.now() - started));
+            if (verdict != KillVerdict::KeepRunning)
             {
                 ::kill(child, SIGKILL);
                 while (::waitpid(child, &status, 0) < 0 && errno == EINTR)
@@ -89,7 +202,8 @@ namespace
                 }
                 return std::unexpected { ProcessError {
                     .kind = ProcessErrorKind::TimedOut,
-                    .detail = std::format("{} ran past its deadline and was killed", program.string()) } };
+                    .detail =
+                        std::format("{} {} and was killed", program.string(), killReasonOf(verdict)) } };
             }
             std::this_thread::sleep_for(pause);
             pause = std::min(pause * 2, std::chrono::duration_cast<std::chrono::microseconds>(LongestWait));
@@ -97,11 +211,22 @@ namespace
     }
 } // namespace
 
+IChildCpuClock const& systemChildCpuClock() noexcept
+{
+    static auto const clock = SystemChildCpuClock {};
+    return clock;
+}
+
+ChildProcess thisProcess() noexcept
+{
+    return ChildProcess { .native = ::getpid() };
+}
+
 std::expected<ProcessResult, ProcessError> ProcessRunner::run(std::filesystem::path const& program,
                                                               std::span<std::string const> arguments,
                                                               std::chrono::milliseconds timeout)
 {
-    auto const deadline = std::chrono::steady_clock::now() + timeout;
+    auto const started = _wallClock->now();
     auto const stem = _scratchDirectory / std::format("process-{}-{}", ::getpid(), _runs++);
     auto const outputPath = std::filesystem::path { stem.string() + ".out" };
     auto const errorPath = std::filesystem::path { stem.string() + ".err" };
@@ -168,7 +293,11 @@ std::expected<ProcessResult, ProcessError> ProcessRunner::run(std::filesystem::p
         received = ::read(readEnd.get(), &failure, sizeof(failure));
     while (received < 0 && errno == EINTR);
 
-    auto const status = waitUntil(child, deadline, program);
+    auto const status = waitUntilEnded(child,
+                                       killRuleFor(timeout),
+                                       ProcessClocks { .cpu = *_cpuClock, .wall = *_wallClock },
+                                       started,
+                                       program);
     if (std::cmp_equal(received, sizeof(failure)))
     {
         removeOutputs(outputPath, errorPath);
