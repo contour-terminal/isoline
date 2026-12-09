@@ -242,7 +242,9 @@ at an access site anywhere in a shared memory's reservation (`ISharedMemoryReser
 its `base()`) is the guest's trap: another agent may grow the
 memory between the access and the handler's look. An embedder's `ISharedMemoryReservation` must therefore keep
 its committed pages readable and writable for its whole life (its fault contract): a reservation that protects
-or truncates committed pages would trap the guest instead of reaching the embedder's own handler.
+or truncates committed pages would trap the guest instead of reaching the embedder's own handler. Its base must be
+aligned to `SharedReservationAlignment` (4 KiB, the smallest host page), so that a guest's aligned atomic stays
+aligned on the host; a reservation whose base is not is refused with `Refusal::Embedder`.
 
 ## What a shared memory costs
 

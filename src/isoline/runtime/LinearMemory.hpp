@@ -177,6 +177,14 @@ class HeapMemoryAllocator final: public IMemoryAllocator
         MemoryRequest const& request) noexcept override;
 };
 
+/// The alignment of a shared memory reservation's base (ISharedMemoryReservation::base()): 4 KiB, the
+/// smallest page of every host the engine runs on, so that a base at the start of one of the host's pages
+/// meets it. The engine relies on far less, the natural alignment of the widest atomic access (8 bytes): a
+/// guest's aligned atomic is then aligned on the host as well, where arm64's exclusive loads and stores fault
+/// on a misaligned address and x86's locked accesses split across cache lines. SharedLinearMemory::create()
+/// refuses a reservation whose base misses it, with Embedder.
+inline constexpr auto SharedReservationAlignment = uint64_t { 4096 };
+
 /// A shared memory's address space (SharedLinearMemory): reserved once, at its largest, and committed from
 /// its start as the memory grows. Its base never moves, so every agent of every store may keep it.
 ///
@@ -193,7 +201,8 @@ class ISharedMemoryReservation
   public:
     virtual ~ISharedMemoryReservation() = default;
 
-    /// The first byte of the reservation; the same for its whole life.
+    /// The first byte of the reservation; the same for its whole life, and aligned to
+    /// SharedReservationAlignment (a reservation that is not is refused, with Embedder).
     /// @return The base.
     [[nodiscard]] virtual std::byte* base() const noexcept = 0;
 
