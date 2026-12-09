@@ -1162,11 +1162,26 @@
                 "runId": 48308902565,
                 "url": "https://github.com/contour-terminal/isoline/actions/runs/48308902565",
                 "dispatched": "2026-12-09T13:07:52Z",
-                "status": "running",
-                "cpuHours": null,
-                "findings": null,
+                "status": "passed",
+                "cpuHours": 16.0,
+                "findings": [],
                 "fuzzStarted": "2026-12-09T13:37:39Z",
-                "expectedEnd": "2026-12-09T17:49Z"
+                "expectedEnd": "2026-12-09T17:49Z",
+                "conclusion": "success",
+                "processSeconds": [
+                    14401,
+                    14401,
+                    14401,
+                    14401
+                ],
+                "executions": 492303,
+                "peakRssMb": [
+                    1133,
+                    1156,
+                    1178,
+                    1163
+                ],
+                "countsTowardGate": true
             },
             {
                 "name": "threads-t1-x64.final.02",
@@ -1192,11 +1207,26 @@
                 "runId": 48308915846,
                 "url": "https://github.com/contour-terminal/isoline/actions/runs/48308915846",
                 "dispatched": "2026-12-09T13:07:57Z",
-                "status": "running",
-                "cpuHours": null,
-                "findings": null,
+                "status": "passed",
+                "cpuHours": 16.0,
+                "findings": [],
                 "fuzzStarted": "2026-12-09T13:44:32Z",
-                "expectedEnd": "2026-12-09T17:56Z"
+                "expectedEnd": "2026-12-09T17:56Z",
+                "conclusion": "success",
+                "processSeconds": [
+                    14401,
+                    14401,
+                    14401,
+                    14401
+                ],
+                "executions": 483786,
+                "peakRssMb": [
+                    1170,
+                    1204,
+                    1211,
+                    1208
+                ],
+                "countsTowardGate": true
             },
             {
                 "name": "threads-t1-x64.final.03",
@@ -1222,11 +1252,26 @@
                 "runId": 48308931500,
                 "url": "https://github.com/contour-terminal/isoline/actions/runs/48308931500",
                 "dispatched": "2026-12-09T13:08:02Z",
-                "status": "running",
-                "cpuHours": null,
-                "findings": null,
+                "status": "passed",
+                "cpuHours": 16.0,
+                "findings": [],
                 "fuzzStarted": "2026-12-09T14:12:19Z",
-                "expectedEnd": "2026-12-09T18:24Z"
+                "expectedEnd": "2026-12-09T18:24Z",
+                "conclusion": "success",
+                "processSeconds": [
+                    14401,
+                    14401,
+                    14401,
+                    14401
+                ],
+                "executions": 497528,
+                "peakRssMb": [
+                    1154,
+                    1153,
+                    1189,
+                    1147
+                ],
+                "countsTowardGate": true
             },
             {
                 "name": "threads-t1-x64.final.04",
@@ -1252,11 +1297,26 @@
                 "runId": 48308944247,
                 "url": "https://github.com/contour-terminal/isoline/actions/runs/48308944247",
                 "dispatched": "2026-12-09T13:08:06Z",
-                "status": "running",
-                "cpuHours": null,
-                "findings": null,
+                "status": "passed",
+                "cpuHours": 16.0,
+                "findings": [],
                 "fuzzStarted": "2026-12-09T14:04:43Z",
-                "expectedEnd": "2026-12-09T18:16Z"
+                "expectedEnd": "2026-12-09T18:16Z",
+                "conclusion": "success",
+                "processSeconds": [
+                    14401,
+                    14401,
+                    14401,
+                    14401
+                ],
+                "executions": 783191,
+                "peakRssMb": [
+                    1610,
+                    1610,
+                    1622,
+                    1599
+                ],
+                "countsTowardGate": true
             },
             {
                 "name": "threads-t1-x64.final.05",
@@ -1282,11 +1342,26 @@
                 "runId": 48308958231,
                 "url": "https://github.com/contour-terminal/isoline/actions/runs/48308958231",
                 "dispatched": "2026-12-09T13:08:11Z",
-                "status": "running",
-                "cpuHours": null,
-                "findings": null,
+                "status": "passed",
+                "cpuHours": 16.0,
+                "findings": [],
                 "fuzzStarted": "2026-12-09T14:15:22Z",
-                "expectedEnd": "2026-12-09T18:27Z"
+                "expectedEnd": "2026-12-09T18:27Z",
+                "conclusion": "success",
+                "processSeconds": [
+                    14405,
+                    14401,
+                    14403,
+                    14401
+                ],
+                "executions": 488424,
+                "peakRssMb": [
+                    1128,
+                    1134,
+                    1158,
+                    1121
+                ],
+                "countsTowardGate": true
             },
             {
                 "name": "threads-t1-x64.final.06",
@@ -1312,11 +1387,26 @@
                 "runId": 48308971460,
                 "url": "https://github.com/contour-terminal/isoline/actions/runs/48308971460",
                 "dispatched": "2026-12-09T13:08:15Z",
-                "status": "running",
-                "cpuHours": null,
-                "findings": null,
+                "status": "passed",
+                "cpuHours": 16.0,
+                "findings": [],
                 "fuzzStarted": "2026-12-09T14:15:42Z",
-                "expectedEnd": "2026-12-09T18:27Z"
+                "expectedEnd": "2026-12-09T18:27Z",
+                "conclusion": "success",
+                "processSeconds": [
+                    14401,
+                    14401,
+                    14401,
+                    14401
+                ],
+                "executions": 477602,
+                "peakRssMb": [
+                    1170,
+                    1112,
+                    1159,
+                    1133
+                ],
+                "countsTowardGate": true
             },
             {
                 "name": "threads-t1-x64.final.07",
@@ -1342,11 +1432,26 @@
                 "runId": 48308983493,
                 "url": "https://github.com/contour-terminal/isoline/actions/runs/48308983493",
                 "dispatched": "2026-12-09T13:08:19Z",
-                "status": "running",
-                "cpuHours": null,
-                "findings": null,
+                "status": "passed",
+                "cpuHours": 16.0,
+                "findings": [],
                 "fuzzStarted": "2026-12-09T14:18:45Z",
-                "expectedEnd": "2026-12-09T18:30Z"
+                "expectedEnd": "2026-12-09T18:30Z",
+                "conclusion": "success",
+                "processSeconds": [
+                    14401,
+                    14401,
+                    14401,
+                    14401
+                ],
+                "executions": 474683,
+                "peakRssMb": [
+                    1113,
+                    1141,
+                    1108,
+                    1108
+                ],
+                "countsTowardGate": true
             },
             {
                 "name": "threads-t2-x64.final.01",
@@ -1387,11 +1492,26 @@
                 "runId": 48309014622,
                 "url": "https://github.com/contour-terminal/isoline/actions/runs/48309014622",
                 "dispatched": "2026-12-09T13:08:30Z",
-                "status": "running",
-                "cpuHours": null,
-                "findings": null,
+                "status": "passed",
+                "cpuHours": 16.0,
+                "findings": [],
                 "fuzzStarted": "2026-12-09T14:09:06Z",
-                "expectedEnd": "2026-12-09T18:21Z"
+                "expectedEnd": "2026-12-09T18:21Z",
+                "conclusion": "success",
+                "processSeconds": [
+                    14401,
+                    14401,
+                    14401,
+                    14401
+                ],
+                "executions": 581618,
+                "peakRssMb": [
+                    821,
+                    821,
+                    819,
+                    815
+                ],
+                "countsTowardGate": true
             }
         ],
         "capacity": "2026-12-09 13:07-13:20 UTC: P5b's 22 queued fuzz runs were cancelled; a master Build (~95 jobs) and three more Builds held the queue, and only ~3 jobs ran at a time org-wide",
@@ -1599,10 +1719,52 @@
             ],
             "evidence": "each unit runs alone in 72-321 ms wall for the whole input at nice 10 (0 of 10 diverged each) and in up to 2951 ms beside 4 busy loops (0 of 10 each), so >= 1679 ms of margin to the 2000 ms CPU budget; both campaign divergences came in the same second, ~2283-2306 units into a session's start-up corpus replay; an in-order replay of the same 2543-unit corpus (-runs=0) diverged once at unit 1997 (tailcall, a third unit) and passed all 3056 units the second time. A nondeterministic hang verdict deep in a sequence of inputs: CPU-time accounting (process-wide CPU clock, leftover threads, or a stale guard start), not the input; root cause with the debugger p21b-fuzz-determinism",
             "findingsStatus": "open: harness (CPU-time guard of 9a9a554d6), with p21b-fuzz-determinism"
-        }
+        },
+        "totals": [
+            {
+                "run": "threads-t1",
+                "runner": "ubuntu-24.04-arm",
+                "commit": "c67f05af2",
+                "runs": 7,
+                "green": 7,
+                "cpuHours": 112.01,
+                "executions": 3697517,
+                "findings": 0,
+                "budgetCpuHours": 100,
+                "gate": "met"
+            },
+            {
+                "run": "threads-t1",
+                "runner": "ubuntu-24.04",
+                "commit": "c67f05af2",
+                "runs": 1,
+                "green": 1,
+                "cpuHours": 16.0,
+                "executions": 886584,
+                "findings": 0,
+                "budgetCpuHours": 100,
+                "gate": "open: 16 of 100; 84 to come from the local lane on the settled harness"
+            },
+            {
+                "run": "threads-t2s",
+                "runner": "ubuntu-24.04-arm",
+                "commit": "c67f05af2",
+                "runs": 1,
+                "green": 1,
+                "cpuHours": 16.0,
+                "executions": 581618,
+                "findings": 0,
+                "note": "top-up beyond the gate's 112 CPU-hours at 001b04dfc"
+            },
+            {
+                "run": "threads-t2 / threads-t2s",
+                "runner": "ubuntu-24.04",
+                "gate": "met at 001b04dfc (112 / 96 CPU-hours counted); their final-head top-up (16 each) is held with the local lanes"
+            }
+        ]
     },
     "pending": [
-        "topUp CI runs on c67f05af2 (threads-t1 arm64 x7, threads-t2s arm64 x1, threads-t1-x64.final.01): fill cpuHours, findings and status when each ends",
+        "done: the 9 CI top-up runs on c67f05af2 all ended green (see topUp.totals)",
         "topUp.localFinal at 9a9a554d6 is held on the CPU-time guard's hang verdicts; the x86-64 top-up (threads-t1 84 or 100, threads-t2 16, threads-t2s 16 CPU-hours) resumes on the settled harness",
         "findings/p21b-threads-t1-crash-173661d2\u2026 and p21b-threads-t2-crash-0df1a63c\u2026: harness artefacts; keep as regressions of the fix if its author wants them"
     ],
