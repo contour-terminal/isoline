@@ -79,6 +79,9 @@ struct ThreadsGuard
     /// CPU time passes, an agent waiting forever for a wake-up that was lost. A starved machine stretches
     /// every run on it, so a fuzzer gives it all the room its -timeout leaves.
     std::chrono::milliseconds deadline = DefaultThreadsDeadline;
+    /// The clock the budget is measured on: the process's CPU time (ProcessCpuClock) where null; a test's own
+    /// clock otherwise, which reaches a run through the lanes as through observeThreads().
+    core::IClock const* budgetClock = nullptr;
 };
 
 /// How one run goes.
@@ -88,9 +91,6 @@ struct ThreadsRunConfig
     runtime::ExecutionMode mode = runtime::ExecutionMode::Deterministic; ///< What the code is lowered for.
     uint64_t seed = 0;     ///< The scheduler's seed, under Interleaved.
     ThreadsGuard guard {}; ///< What ends it if it does not end by itself.
-    /// The clock guard.budget is measured on: the process's CPU time (ProcessCpuClock) where null; a test's
-    /// own clock otherwise.
-    core::IClock const* budgetClock = nullptr;
     runtime::ParkSpin parkSpin =
         runtime::DefaultParkSpin; ///< How long a wait spins first (EngineConfig::parkSpin).
 };
