@@ -18,6 +18,7 @@
 
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/AtomicAccess.hpp>
 #include <isoline/runtime/AtomicSupport.hpp>
 #include <isoline/runtime/SharedBulk.hpp>
@@ -25,6 +26,9 @@
 
 using isoline::compiler::machine::CpuFeature;
 using isoline::compiler::machine::CpuFeatures;
+using isoline::platform::Protection;
+using isoline::platform::Region;
+using isoline::platform::SystemVirtualMemory;
 using isoline::runtime::AtomicWidth;
 using isoline::runtime::HasSharedCopyKernel;
 using isoline::runtime::hostSharedBulkTier;
@@ -42,6 +46,7 @@ using isoline::runtime::sharedBulkTiers;
 using isoline::runtime::sharedCopy;
 using isoline::runtime::sharedCopyKernel;
 using isoline::runtime::sharedFill;
+using isoline::runtime::SharedFillEntry;
 using isoline::runtime::sharedFillKernel;
 using isoline::runtime::sharedPlainLoad;
 using isoline::runtime::sharedPlainStore;
@@ -574,6 +579,195 @@ void checkTierMatchesMemmove(SharedBulkTier tier)
     SUCCEED();
 }
 
+/// @p value rounded up to a multiple of @p unit.
+[[nodiscard]] constexpr std::size_t roundedUp(std::size_t value, std::size_t unit) noexcept
+{
+    return ((value + unit - 1) / unit) * unit;
+}
+
+/// Accessible bytes between inaccessible pages: one reservation of the system's virtual memory, its first
+/// page left inaccessible, the pages after it committed read-write, and the pages after those inaccessible to
+/// the reservation's end. A kernel's access a byte before the first accessible byte or a byte past the last
+/// faults, where inside one std::vector it would read or write the vector's own bytes unnoticed.
+class GuardedBytes
+{
+  public:
+    /// @param bytes How many accessible bytes, at least: rounded up to whole pages.
+    explicit GuardedBytes(std::size_t bytes):
+        _reservation { reserveAround(_virtualMemory, bytes) },
+        _bytes { _reservation.base + _virtualMemory.pageSize(), roundedUp(bytes, _virtualMemory.pageSize()) }
+    {
+        REQUIRE(_virtualMemory
+                    .protect(Region { .base = _bytes.data(), .bytes = _bytes.size() }, Protection::ReadWrite)
+                    .has_value());
+    }
+
+    GuardedBytes(GuardedBytes const&) = delete;
+    GuardedBytes(GuardedBytes&&) = delete;
+    GuardedBytes& operator=(GuardedBytes const&) = delete;
+    GuardedBytes& operator=(GuardedBytes&&) = delete;
+
+    ~GuardedBytes() { std::ignore = _virtualMemory.release(_reservation); }
+
+    /// The accessible bytes.
+    /// @return Them.
+    [[nodiscard]] std::span<std::byte> bytes() const noexcept { return _bytes; }
+
+  private:
+    /// Reserves @p bytes, in whole pages, with an inaccessible page before them and at least one after.
+    [[nodiscard]] static Region reserveAround(SystemVirtualMemory& virtualMemory, std::size_t bytes)
+    {
+        auto const page = virtualMemory.pageSize();
+        auto const reserved = virtualMemory.reserve(
+            roundedUp(roundedUp(bytes, page) + (2 * page), virtualMemory.allocationGranularity()));
+        REQUIRE(reserved.has_value());
+        return *reserved;
+    }
+
+    SystemVirtualMemory _virtualMemory {}; ///< The system's virtual memory, reserved in.
+    Region _reservation;                   ///< The whole reservation, guards included.
+    std::span<std::byte> _bytes;           ///< The accessible bytes.
+};
+
+/// Which guard a guarded case lies flush against.
+enum class Flush : uint8_t
+{
+    Leading,  ///< Its lowest byte is the first accessible one: a step before it faults.
+    Trailing, ///< Its highest byte is the last accessible one: a step past it faults.
+};
+
+/// Which of a copy's two ranges lies higher.
+enum class Higher : uint8_t
+{
+    Source,      ///< The destination is below the source: the kernel copies forward.
+    Destination, ///< The destination is above the source: the kernel copies backward where they overlap.
+};
+
+/// One way a guarded copy lies: which range is higher, and which guard the pair is flush against.
+struct GuardedCopyPlacement
+{
+    Higher higher = Higher::Source; ///< Which range is higher.
+    Flush flush = Flush::Leading;   ///< Which guard the pair is flush against.
+};
+
+/// Every placement of a guarded copy: forward and backward, each against either guard. Forward against the
+/// trailing guard ends the source there; backward, the destination; against the leading guard, forward
+/// starts the destination there, backward the source.
+constexpr auto GuardedCopyPlacements = std::to_array<GuardedCopyPlacement>({
+    { .higher = Higher::Source, .flush = Flush::Leading },
+    { .higher = Higher::Source, .flush = Flush::Trailing },
+    { .higher = Higher::Destination, .flush = Flush::Leading },
+    { .higher = Higher::Destination, .flush = Flush::Trailing },
+});
+
+/// The distances of a guarded copy's ranges that overlap: by a byte, and around a 64-byte vector.
+constexpr auto GuardedOverlaps = std::to_array<std::size_t>({ 1, 63, 64, 65 });
+
+/// How far apart a guarded copy's ranges lie where they do not overlap: past the length by an odd amount.
+constexpr auto GuardedApart = std::size_t { 129 };
+
+/// The guarded lengths past 600: around a page and the 64 KiB thresholds.
+constexpr auto GuardedThresholdLengths =
+    std::to_array<std::size_t>({ 4095, 4096, 4097, 65535, 65536, 65537, 131073 });
+
+/// Every length a guarded case runs at: 0 to 600, and the thresholds.
+[[nodiscard]] std::vector<std::size_t> guardedLengths()
+{
+    auto lengths = std::vector<std::size_t> {};
+    for (auto const length: std::views::iota(std::size_t { 0 }, std::size_t { 601 }))
+        lengths.push_back(length);
+    lengths.insert(lengths.end(), GuardedThresholdLengths.begin(), GuardedThresholdLengths.end());
+    return lengths;
+}
+
+/// The bytes a guarded case may touch, @p low to @p high in @p guarded, and 64 more each side where the
+/// guards leave them, filled with bytes no kernel produces by accident.
+struct GuardedWindow
+{
+    std::size_t first = 0;         ///< Its first byte's offset in the guarded bytes.
+    std::span<std::byte> bytes {}; ///< Its bytes.
+};
+
+/// The window of [@p low, @p high) in @p guarded, patterned (GuardedWindow).
+[[nodiscard]] GuardedWindow patternedWindow(std::span<std::byte> guarded, std::size_t low, std::size_t high)
+{
+    constexpr auto Margin = std::size_t { 64 };
+    auto const first = low - std::min(low, Margin);
+    auto const window = guarded.subspan(first, std::min(guarded.size(), high + Margin) - first);
+    for (auto const index: std::views::iota(std::size_t { 0 }, window.size()))
+        window[index] = static_cast<std::byte>((((first + index) * 37U) + 11U) & 0xFFU);
+    return { .first = first, .bytes = window };
+}
+
+/// Runs @p tier's copy, fill and unshared fill flush against inaccessible pages (GuardedBytes), or skips
+/// (skipUnlessHostRuns()): a load or store of a byte outside the range faults and ends the run, and each case
+/// is checked against memmove or memset over its range and 64 bytes each side.
+/// - copies of every length 0 to 600 and the thresholds (guardedLengths()), at overlaps of 1, 63, 64 and 65
+///   bytes and apart, each forward and backward against either guard (GuardedCopyPlacements);
+/// - fills of the same lengths, against either guard.
+void checkTierStaysInItsRange(SharedBulkTier tier)
+{
+    skipUnlessHostRuns(tier);
+    auto const tiers = sharedBulkTiers();
+    auto const& row = *std::ranges::find(tiers, tier, &SharedBulkTierRow::tier);
+    auto const lengths = guardedLengths();
+    auto const guarded = GuardedBytes { (2 * GuardedThresholdLengths.back()) + GuardedApart };
+    auto const bytes = guarded.bytes();
+    auto cases = std::size_t { 0 };
+    auto const lowestOf = [&](Flush flush, std::size_t extent) {
+        return flush == Flush::Leading ? std::size_t { 0 } : bytes.size() - extent;
+    };
+    for (auto const length: lengths)
+    {
+        auto distances = std::vector<std::size_t>(GuardedOverlaps.begin(), GuardedOverlaps.end());
+        distances.push_back(length + GuardedApart);
+        for (auto const distance: distances)
+            for (auto const& placement: GuardedCopyPlacements)
+            {
+                auto const low = lowestOf(placement.flush, length + distance);
+                auto const destination = placement.higher == Higher::Source ? low : low + distance;
+                auto const source = placement.higher == Higher::Source ? low + distance : low;
+                INFO(std::format("tier {}, copy, destination {}, source {}, {} bytes, of {} guarded",
+                                 nameOf(tier),
+                                 destination,
+                                 source,
+                                 length,
+                                 bytes.size()));
+                auto const window = patternedWindow(bytes, low, low + length + distance);
+                auto expected = std::vector<std::byte>(window.bytes.begin(), window.bytes.end());
+                std::memmove(expected.data() + (destination - window.first),
+                             expected.data() + (source - window.first),
+                             length);
+                row.copy(bytes.data() + destination, bytes.data() + source, length);
+                ++cases;
+                if (!std::ranges::equal(window.bytes, expected))
+                    FAIL("the copy differs from memmove");
+            }
+        for (auto const flush: { Flush::Leading, Flush::Trailing })
+            for (auto const& [name, fill]: std::to_array<std::pair<std::string_view, SharedFillEntry>>(
+                     { { "fill", row.fill }, { "unshared fill", row.unsharedFill } }))
+            {
+                auto const destination = lowestOf(flush, length);
+                INFO(std::format("tier {}, {}, destination {}, {} bytes, of {} guarded",
+                                 nameOf(tier),
+                                 name,
+                                 destination,
+                                 length,
+                                 bytes.size()));
+                auto const window = patternedWindow(bytes, destination, destination + length);
+                auto expected = std::vector<std::byte>(window.bytes.begin(), window.bytes.end());
+                auto const value = static_cast<uint8_t>(length + 0x5AU);
+                std::memset(expected.data() + (destination - window.first), value, length);
+                fill(bytes.data() + destination, value, length);
+                ++cases;
+                if (!std::ranges::equal(window.bytes, expected))
+                    FAIL("the fill differs from memset");
+            }
+    }
+    INFO(cases << " guarded copies and fills");
+    SUCCEED();
+}
+
 /// A tier row of a test's own table: entries that are never called.
 [[nodiscard]] SharedBulkTierRow rowOf(SharedBulkTier tier, CpuFeatures needs, SharedBulkRegisters registers)
 {
@@ -605,6 +799,26 @@ TEST_CASE("SharedBulk.kernelMatchesMemmove.Evex256", "[atomics]")
 TEST_CASE("SharedBulk.kernelMatchesMemmove.Evex512", "[atomics]")
 {
     checkTierMatchesMemmove(SharedBulkTier::Evex512);
+}
+
+TEST_CASE("SharedBulk.kernelStaysInItsRange.Baseline", "[atomics]")
+{
+    checkTierStaysInItsRange(SharedBulkTier::Baseline);
+}
+
+TEST_CASE("SharedBulk.kernelStaysInItsRange.Wide", "[atomics]")
+{
+    checkTierStaysInItsRange(SharedBulkTier::Wide);
+}
+
+TEST_CASE("SharedBulk.kernelStaysInItsRange.Evex256", "[atomics]")
+{
+    checkTierStaysInItsRange(SharedBulkTier::Evex256);
+}
+
+TEST_CASE("SharedBulk.kernelStaysInItsRange.Evex512", "[atomics]")
+{
+    checkTierStaysInItsRange(SharedBulkTier::Evex512);
 }
 
 TEST_CASE("SharedBulk.fillMatchesMemset.Baseline", "[atomics]")
