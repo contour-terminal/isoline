@@ -3,12 +3,16 @@
 // - a number: it prints each argument after the first on a line of its own to standard output, "to
 //   standard error" to standard error, and exits with that status;
 // - "abort": it ends abnormally (ChildAbort.hpp: a signal on POSIX, a fail-fast status on Windows);
-// - "sleep": it sleeps a minute, for the runner to kill it at its deadline.
+// - "sleep": it sleeps a minute, blocked: for the runner to kill it at its wall-clock backstop;
+// - "spin": it keeps a CPU busy for a minute: for the runner to kill it on its CPU time;
+// - "nap": it sleeps NapTime and exits with status 0: a child that runs past its CPU budget's length in wall
+//   time while using almost no CPU, as a starved one does.
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <print>
 #include <span>
@@ -19,6 +23,28 @@
 
 namespace
 {
+/// How long "nap" sleeps: past the tests' CPU budgets, within their wall-clock backstops.
+constexpr auto NapTime = std::chrono::milliseconds { 600 };
+
+void sleepAMinute()
+{
+    std::this_thread::sleep_for(std::chrono::minutes { 1 });
+}
+
+void spinAMinute()
+{
+    auto const end = std::chrono::steady_clock::now() + std::chrono::minutes { 1 };
+    // Volatile, so that the loop is not folded away: the child must use the CPU, not only wait.
+    auto volatile turns = uint64_t { 0 };
+    while (std::chrono::steady_clock::now() < end)
+        turns = turns + 1;
+}
+
+void nap()
+{
+    std::this_thread::sleep_for(NapTime);
+}
+
 /// What the child does for a named first argument.
 struct Mode
 {
@@ -27,7 +53,9 @@ struct Mode
 };
 constexpr auto Modes = std::to_array<Mode>({
     { .name = "abort", .run = &isoline::differential::testing::endAbnormally },
-    { .name = "sleep", .run = [] { std::this_thread::sleep_for(std::chrono::minutes { 1 }); } },
+    { .name = "sleep", .run = &sleepAMinute },
+    { .name = "spin", .run = &spinAMinute },
+    { .name = "nap", .run = &nap },
 });
 } // namespace
 

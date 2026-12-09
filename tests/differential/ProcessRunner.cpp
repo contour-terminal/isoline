@@ -14,7 +14,13 @@ namespace isoline::differential
 {
 
 ProcessRunner::ProcessRunner(std::filesystem::path scratchDirectory):
-    _scratchDirectory { std::move(scratchDirectory) }
+    ProcessRunner { std::move(scratchDirectory),
+                    ProcessClocks { .cpu = systemChildCpuClock(), .wall = core::defaultSteadyClock() } }
+{
+}
+
+ProcessRunner::ProcessRunner(std::filesystem::path scratchDirectory, ProcessClocks clocks):
+    _scratchDirectory { std::move(scratchDirectory) }, _cpuClock { &clocks.cpu }, _wallClock { &clocks.wall }
 {
 }
 
