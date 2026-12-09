@@ -55,6 +55,8 @@ namespace
         { Pseudo::RestoreInstanceContext, "restore-instance-context" },
         { Pseudo::CopyMemory, "copy-memory" },
         { Pseudo::SharedCopyMemory, "shared-copy-memory" },
+        { Pseudo::FillMemory, "fill-memory" },
+        { Pseudo::SharedFillMemory, "shared-fill-memory" },
         { Pseudo::AtomicLoop, "atomic-loop" },
         { Pseudo::Entry, "entry" },
     });

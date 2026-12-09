@@ -756,6 +756,7 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/intermediate/KnownBits.cpp`: `KnownBitsTable`, keyed by Operation, a subset in its order: the integer operations whose known bits follow from their operands', read by the file's knownBitsOf() alone
 - `compiler/machine/TargetTable.cpp`: `TargetTable`, keyed by Architecture, in its order; read through the file's targetRowOf(), which TargetTable.hpp declares
 - `compiler/x86_64/Lowering.cpp`: `CopyMemoryTable`, keyed by Pseudo, its two memory.copy pseudo-instructions; its rows name the copy and the helper only the file's copyMemory() emits
+- `compiler/x86_64/Lowering.cpp`: `FillMemoryTable`, keyed by Pseudo, its two memory.fill pseudo-instructions; its rows name the fill and the helper only the file's fillMemory() emits
 - `compiler/x86_64/Lowering.cpp`: `CounterFormTable`, keyed by IntegerWidth and CounterAdjustment together; its rows name the in-place forms only the file's counterStepOf() picks
 - `compiler/arm64/Lowering.hpp`: `Columns`, indexed by AccessForm; member pointers of the LoadForm or StoreForm that mnemonicOf<Form>() is instantiated for, so no namespace-scope table can hold both
 - `compiler/optimization/LoopConstants.cpp`: `LoopConstantTable`, keyed by Operation, a subset in its order: what the loop-constant pass moves and in which round; read by the file's loopConstantRoundOf() alone

@@ -76,6 +76,16 @@ enum class Pseudo : uint8_t
     /// line, through sharedCopyStored. memmove's bytes could race another thread's access; rep movsb's and
     /// the kernel's are the machine's own (D5).
     SharedCopyMemory,
+    /// memory.fill of operands below 2^32 of an unshared memory: its memory (an Immediate), the function's
+    /// constant 0 its clamp reads (CopyMemory's), its offset span (copyOffsetSpanOf() of its declared
+    /// minimum, 0 for none), then its destination (r10), value (r11) and count (rax), the host convention's
+    /// clobbers. A fill of one granule within the memory, a step left and no interrupt raised fills through
+    /// ExecutionState::fillBytes inline; every other goes out of line, through fillStored.
+    FillMemory,
+    /// memory.fill of operands below 2^32 of a shared memory: FillMemory's operands and checks, filling
+    /// through ExecutionState::sharedFillBytes, the fill kernel (D5), and out of line through
+    /// sharedFillStored.
+    SharedFillMemory,
     /// An atomic and, or or xor whose result is read (atomicLoop()): its binary::AtomicOperation and its
     /// access's size (Immediates), the access's memory operand, the operand (a Use), what the bytes held (a
     /// UseDef fixed to rax: loaded before, the result after), and a scratch register (Early) the new value
@@ -415,6 +425,15 @@ struct PseudoConstraints
         detail::fixedTo(machine::OperandRole::Def, physical(Gpr::Rdi)),
         detail::fixedTo(machine::OperandRole::Def, physical(Gpr::Rsi)),
     });
+    static constexpr auto FillMemory =
+        std::to_array({ detail::NotRead,
+                        detail::NotRead,
+                        detail::NotRead,
+                        detail::fixedTo(machine::OperandRole::Use, physical(Gpr::R10)),
+                        detail::fixedTo(machine::OperandRole::Use, physical(Gpr::R11)),
+                        detail::fixedTo(machine::OperandRole::Use, physical(Gpr::Rax)),
+                        detail::ClobberRow });
+    static constexpr auto SharedFillMemory = FillMemory;
     static constexpr auto RestoreInstanceContext =
         std::to_array({ detail::general(machine::OperandRole::Use) });
     static constexpr auto AtomicLoop =
@@ -448,6 +467,8 @@ struct PseudoConstraints
         RestoreInstanceContext,
         CopyMemory,
         SharedCopyMemory,
+        FillMemory,
+        SharedFillMemory,
         AtomicLoop,
         Entry,
     });
