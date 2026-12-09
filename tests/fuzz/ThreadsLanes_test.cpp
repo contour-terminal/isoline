@@ -35,6 +35,7 @@
 #include <WasmtimeOracle.hpp>
 #include <WasmtimeThreadsRunner.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/testing/EnvironmentNumber.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
@@ -465,7 +466,7 @@ TEST_CASE("Differential.threadsParticipantsRunEveryCompiledFeatureSet", "[thread
     for (auto const& participant: participants)
         if (participant.engine == isoline::runtime::ExecutionEngine::Compiled)
             compiled.push_back(participant.name);
-    if (!isoline::differential::hasCompiledEngine())
+    if (!isoline::execution::hostRunsCompiledCode())
     {
         CHECK(compiled.empty());
         return;

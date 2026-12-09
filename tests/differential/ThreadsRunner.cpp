@@ -330,7 +330,10 @@ std::vector<ThreadsParticipant> threadsParticipants()
         participants.push_back({ .name = interpreterParticipant(dispatch).name,
                                  .engine = runtime::ExecutionEngine::Interpreter,
                                  .dispatch = dispatch });
-    if (!hasCompiledEngine())
+    // The runs go through the api's Engine, which refuses compiled code where the host's float row does not
+    // pin the control register (MSVC's arm64): hostRunsCompiledCode(), not the executor's frame rule alone
+    // (hasCompiledEngine()), which the scalar lanes drive directly.
+    if (!execution::hostRunsCompiledCode())
         return participants;
     for (auto const& set: testing::compiledFeatureSetsOf(execution::HostCpuFeatureProbe {}.features()))
         participants.push_back({ .name = set.name,
