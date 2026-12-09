@@ -650,7 +650,7 @@ LoweringRefusal refusalOf(compiler::CompileError const& error) noexcept
         return LoweringRefusal::Refused;
     auto const row = std::ranges::find(
         compiler::CompilerFeatureTable, *error.feature, &compiler::CompilerFeatureRow::feature);
-    return row != compiler::CompilerFeatureTable.end() && row->support == compiler::CompilerSupport::Deferred
+    return row != compiler::CompilerFeatureTable.end() && compiler::refusesModules(row->support)
                ? LoweringRefusal::DeferredFeature
                : LoweringRefusal::Refused;
 }

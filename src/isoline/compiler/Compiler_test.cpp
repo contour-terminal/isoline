@@ -38,6 +38,7 @@
 #include <isoline/compiler/machine/testing/ForwardingTarget.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
 #include <isoline/compiler/testing/CodeDigest.hpp>
+#include <isoline/compiler/translation/TailCalls.hpp>
 #include <isoline/compiler/translation/Translator.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
@@ -351,22 +352,54 @@ TEST_CASE("Compiler.refusesDeferredFeature")
     CHECK(compiled.error().feature == isoline::Feature::Simd);
 }
 
-TEST_CASE("Contract.Compiler.requiresCompiledFeatures", "[.contract]")
+TEST_CASE("Compiler.refusesByUseWhatNoTargetLowersYet")
 {
-    // A compiler is never configured for a feature it does not compile (P5b Decision D6): the first feature
-    // compiledFeatures() leaves out, whichever that is as P5b's rows flip.
-    constexpr auto Excluded = [] {
-        for (auto const& row: isoline::FeatureTable)
-            if (!isoline::compiler::compiledFeatures().has(row.feature))
-                return row.feature;
-        return isoline::Feature::SignExtension;
-    }();
-    static_assert(!isoline::compiler::compiledFeatures().has(Excluded));
-    isoline::runtime::testing::endAtContractViolation();
+    // Task 5's ruling: a compiler configured with every planned feature still refuses, by use, a module of
+    // each feature checkModule() refuses (Deferred and Intermediate rows: SIMD, tail calls, exceptions, ...),
+    // naming the feature, never compiling code it cannot produce. Data-driven over CompilerFeatureTable's
+    // planned rows: the list shrinks as rows flip, and a row that turns refused without a sample fails here.
+    struct Sample
+    {
+        isoline::Feature feature; ///< The row.
+        std::string_view wat;     ///< A module using it.
+        isoline::Feature refused; ///< The feature its refusal names: the first it uses, in Feature order.
+    };
+    using isoline::Feature;
+    auto const samples = std::to_array<Sample>({
+        { .feature = Feature::Simd,
+          .wat = "(module (func (drop (v128.const i64x2 0 0))))",
+          .refused = Feature::Simd },
+        { .feature = Feature::RelaxedSimd,
+          .wat =
+              "(module (func (drop (i32x4.relaxed_laneselect (v128.const i64x2 0 0) (v128.const i64x2 0 0) "
+              "(v128.const i64x2 0 0)))))",
+          .refused = Feature::Simd },
+        { .feature = Feature::TailCall,
+          .wat = "(module (func $f) (func (return_call $f)))",
+          .refused = Feature::TailCall },
+        { .feature = Feature::ExceptionHandling,
+          .wat = "(module (tag $e) (func (throw $e)))",
+          .refused = Feature::ExceptionHandling },
+    });
     auto config = hostConfig(ExecutionMode::Production, {});
-    config.features = config.features.with(Excluded);
-    std::ignore = compileOf("(module)", config);
-    FAIL("SURVIVED");
+    config.features = isoline::compiler::plannedFeatures();
+    auto tried = 0;
+    for (auto const& row: isoline::compiler::CompilerFeatureTable)
+    {
+        // Every planned row checkModule() refuses; a feature another plan owns (threads) no Compiler is
+        // configured with.
+        if (!isoline::compiler::refusesModules(row.feature) || !config.features.has(row.feature))
+            continue;
+        INFO(isoline::featureRow(row.feature).name);
+        auto const sample = std::ranges::find(samples, row.feature, &Sample::feature);
+        REQUIRE(sample != samples.end());
+        auto const compiled = compileOf(sample->wat, config);
+        REQUIRE_FALSE(compiled.has_value());
+        CHECK(compiled.error().code == CompileErrorCode::UnsupportedFeature);
+        CHECK(compiled.error().feature == sample->refused);
+        ++tried;
+    }
+    CHECK(tried > 0);
 }
 
 TEST_CASE("Compiler.cancels")
@@ -904,6 +937,70 @@ TEST_CASE("Compiler.selectionStopsInTheReleaseOfTheIr")
             CHECK(selected.error().code == *row.expected);
         }
     }
+}
+
+TEST_CASE("Compiler.selectionRefusesTailCallsOnEveryTarget")
+{
+    // Task 5's ruling: a tail-call terminator that reaches selection (here straight from translation, past
+    // checkModule(), the way a future bug would) is refused UnsupportedFeature naming tail calls on both
+    // targets, never miscompiled, until P5b Tasks 6 and 7 lower it (their Unlowered selection rows). One
+    // function per terminator: return_call (of the module's own function and of an import),
+    // return_call_indirect, return_call_ref.
+    auto const module = moduleOf(R"((module
+  (import "m" "f" (func $f (param i32) (result i32)))
+  (type $unary (func (param i32) (result i32)))
+  (table 1 funcref)
+  (func $own (param i32) (result i32) (return_call $own (local.get 0)))
+  (func (param i32) (result i32) (return_call $f (local.get 0)))
+  (func (param i32) (result i32) (return_call_indirect (type $unary) (local.get 0) (i32.const 0)))
+  (func (param $g (ref null $unary)) (param i32) (result i32) (return_call_ref $unary (local.get 1) (local.get $g))))
+)");
+    for (auto const architecture:
+         { isoline::compiler::machine::Architecture::X64, isoline::compiler::machine::Architecture::Arm64 })
+    {
+        auto config = configFor(architecture, ExecutionMode::Production, {});
+        config.features = isoline::compiler::plannedFeatures();
+        auto const target = isoline::compiler::machine::createTarget(config.target);
+        REQUIRE(target.has_value());
+        auto const cancellation = CompileCancellation {};
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const index = isoline::compiler::translation::ModuleIndex { module->module(), memory };
+        auto const minimums = isoline::compiler::optimization::memoryMinimumBytesOf(*module, memory);
+        auto const pageSizes = isoline::compiler::optimization::memoryPageSizeLog2sOf(*module, memory);
+        for (auto const codeIndex: std::views::iota(uint32_t { 0 }, uint32_t { 4 }))
+        {
+            INFO(static_cast<int>(architecture) << ", function " << codeIndex);
+            auto const input = isoline::compiler::FunctionInput {
+                .module = *module,
+                .index = index,
+                .config = config,
+                .target = **target,
+                .cancellation = cancellation,
+                .memoryMinimumBytes = minimums,
+                .memoryPageSizeLog2s = pageSizes,
+                .verification = isoline::compiler::optimization::Verification::AtEnd,
+                .importedFunctions = 1,
+                .codeIndex = codeIndex,
+                .contextReload = isoline::compiler::translation::contextReloadOf(*module),
+            };
+            auto const selected = isoline::compiler::selectFunction(input, memory);
+            REQUIRE_FALSE(selected.has_value());
+            CHECK(selected.error().code == CompileErrorCode::UnsupportedFeature);
+            CHECK(selected.error().feature == isoline::Feature::TailCall);
+            CHECK(selected.error().function == codeIndex);
+        }
+    }
+    // The whole compile refuses the module before any of it is translated.
+    auto config = hostConfig(ExecutionMode::Production, {});
+    config.features = isoline::compiler::plannedFeatures();
+    auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
+    auto const cancellation = CompileCancellation {};
+    auto const target = isoline::compiler::machine::createTarget(config.target);
+    REQUIRE(target.has_value());
+    auto const compiled = Compiler { config, **target, arena, cancellation }.compile(*module);
+    REQUIRE_FALSE(compiled.has_value());
+    CHECK(compiled.error().feature == isoline::Feature::TailCall);
+    CHECK(compiled.error().function == 0);
 }
 
 TEST_CASE("Compiler.guardPagesWithheldByTheRowAreRefused")

@@ -284,6 +284,24 @@ namespace
             }
             if (!lastLive || !isTerminator(_function.instruction(block.instructions[*lastLive]).operation))
                 return fault(VerifierErrorCode::MissingTerminator, blockId, std::nullopt);
+            return checkFrameRelease(blockId, *lastLive);
+        }
+
+        /// What a block ending in a tail call must be: its terminator, at @p last of its instructions, right
+        /// after leaveFrame (FrameReleasingTerminators), with nothing but removed instructions between.
+        [[nodiscard]] std::expected<void, VerifierError> checkFrameRelease(BlockId blockId,
+                                                                           std::size_t last) const
+        {
+            auto const& instructions = _function.block(blockId).instructions;
+            auto const terminator = instructions[last];
+            if (!releasesFrameFirst(_function.instruction(terminator).operation))
+                return {};
+            auto before = std::span { instructions }.first(last) | std::views::reverse
+                          | std::views::filter([this](uint32_t index) {
+                                return _function.instruction(index).operation != Operation::Removed;
+                            });
+            if (before.empty() || _function.instruction(before.front()).operation != Operation::LeaveFrame)
+                return fault(VerifierErrorCode::FrameNotReleased, blockId, terminator);
             return {};
         }
 

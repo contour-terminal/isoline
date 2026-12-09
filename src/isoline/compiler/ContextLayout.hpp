@@ -19,6 +19,8 @@
 #include <utility>
 
 #include <isoline/binary/Types.hpp>
+#include <isoline/compiler/machine/ContextReload.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -745,6 +747,53 @@ inline constexpr auto RefFieldLayout = std::to_array<ContextLayoutRow<RefField>>
 
 /// The size of a runtime::Ref: a table's stride, which generated code scales an index by.
 inline constexpr auto RefBytes = runtime::RefLayoutOfRef.size;
+
+/// Where a function of a module that reloads its context (machine::ContextReload::AfterEveryCall, P5b
+/// Decision D7) keeps its InstanceContext*: a fixed offset from its frame pointer, on one architecture. The
+/// function stores the pinned register there at its entry and reloads it from there after every call, since a
+/// cross-instance tail call may return to it with another instance's context in the register.
+struct ContextSlotRow
+{
+    machine::Architecture architecture; ///< The architecture; equal to the row's index.
+    std::string_view name;              ///< Its name, as the golden spells it.
+    int32_t frameOffset;                ///< The slot's offset from the frame pointer, in bytes.
+    std::size_t size;                   ///< The slot's size: one InstanceContext*.
+};
+
+/// Every architecture's context slot, in Architecture order. The slot is the first word of the save area past
+/// the frame link, so that its offset depends on no frame's size or saves: x86-64's just below the saved rbp,
+/// [rbp − 8], with the callee-saved registers pushed below it; arm64's just above the frame record x29/x30,
+/// [x29 + 16], with the callee-saved registers above it.
+inline constexpr auto ContextSlotTable = std::to_array<ContextSlotRow>({
+    { .architecture = machine::Architecture::X64,
+      .name = "x64",
+      .frameOffset = -8,
+      .size = sizeof(InstanceContext*) },
+    { .architecture = machine::Architecture::Arm64,
+      .name = "arm64",
+      .frameOffset = 16,
+      .size = sizeof(InstanceContext*) },
+});
+
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        for (auto const& row: ContextSlotTable)
+            if (static_cast<std::size_t>(row.architecture) != index++ || row.size != machine::ContextSlotBytes
+                || row.frameOffset % static_cast<int32_t>(row.size) != 0)
+                return false;
+        return index == machine::ArchitectureCount;
+    }(),
+    "ContextSlotTable must hold one row per Architecture, at its enumerator's index, each slot one aligned "
+    "ContextSlotBytes word");
+
+/// The context slot of @p architecture.
+/// @param architecture The architecture.
+/// @return Its ContextSlotTable row.
+[[nodiscard]] constexpr ContextSlotRow const& contextSlot(machine::Architecture architecture) noexcept
+{
+    return ContextSlotTable[static_cast<std::size_t>(architecture)];
+}
 
 namespace detail
 {

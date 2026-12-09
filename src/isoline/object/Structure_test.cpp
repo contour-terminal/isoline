@@ -308,6 +308,16 @@ constexpr auto Defects = std::to_array<DefectRow>({
       },
       "module-values",
       PayloadError::ValueMismatch },
+    // Its frames' context slot and its internal convention follow from it (P5b Decision D7): a module without
+    // a cross-instance tail call never reloads its context.
+    { "a context reload the module has no cross-instance tail call for",
+      X64,
+      SystemV,
+      [](CompiledCode& code, TargetDescription&) {
+          code.contextReload = isoline::compiler::machine::ContextReload::AfterEveryCall;
+      },
+      "module-values",
+      PayloadError::ValueMismatch },
     // entry-offsets
     { "adapter offset == code.size()",
       X64,

@@ -24,7 +24,9 @@
 #include <ranges>
 #include <span>
 #include <string_view>
+#include <utility>
 
+#include <isoline/Features.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
@@ -181,6 +183,11 @@ enum class EmitterKind : uint8_t
     Trap,             ///< The Trap pseudo-instruction.
     EntryPoll,        ///< The FunctionEntry poll, run by the prologue: the Entry pseudo-instruction's.
     EntryCharge,      ///< The frame's charge, run by the prologue: the Entry pseudo-instruction's.
+    /// An operation x86-64 does not lower yet: selection refuses it UnsupportedFeature, naming the feature
+    /// its parameter holds, before anything of it is emitted. The tail-call terminators' rows until P5b Task
+    /// 6 lowers them; checkModule() refuses their modules first (CompilerSupport::Intermediate), so only a
+    /// selection that skipped it meets one.
+    Unlowered,
 };
 
 /// The lowering sequences a Sequence row emits.
@@ -322,6 +329,12 @@ namespace emitters
     constexpr Emission roundingStub(FloatRoundOperation operation) noexcept
     {
         return Emission { .kind = EmitterKind::RoundingStub, .parameter = static_cast<uint8_t>(operation) };
+    }
+
+    /// Unlowered: a refusal naming @p feature.
+    constexpr Emission unlowered(Feature feature) noexcept
+    {
+        return Emission { .kind = EmitterKind::Unlowered, .parameter = std::to_underlying(feature) };
     }
 
     /// The lowering sequence @p sequence.

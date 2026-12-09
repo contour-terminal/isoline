@@ -922,6 +922,7 @@ if(ISOLINE_TESTING)
         "Features"
         "FixedText"
         "FrameDescription"
+        "FrameLayout"
         "FrameRule"
         "FloatEnvironment"
         "Function"

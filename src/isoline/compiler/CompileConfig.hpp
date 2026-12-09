@@ -84,8 +84,8 @@ struct CompileConfig
     ///               mode (checked), and well-formed in GuardPages mode (checked: runtime::isWellFormed()).
     /// @param observerPolls Whether the observer-only poll sites are emitted; omitted unless the caller asks.
     /// @param features The features the modules it compiles were validated with, and the engine enables:
-    ///                 every one the compiler compiles unless the caller narrows them; the Compiler requires
-    ///                 them within compiledFeatures().
+    ///                 every one the compiler compiles unless the caller names others; the Compiler requires
+    ///                 them within plannedFeatures().
     CompileConfig(machine::TargetDescription target,
                   runtime::ExecutionMode mode,
                   SpectreGuard spectre = SpectreGuard::Enabled,

@@ -2144,12 +2144,14 @@ namespace
         return result;
     }
 
-    /// The frame from its bottom: the outgoing area, the spill slots, the saved registers, the caller's frame
+    /// The frame from its bottom: the outgoing area, the spill slots, the saved registers and the context
+    /// slot of a module that reloads its context (@p contextSlotBytes, P5b Decision D7), the caller's frame
     /// pointer, the return address.
     [[nodiscard]] FrameLayout frameOf(machine::ITarget const& target,
                                       RegisterSet written,
                                       uint64_t outgoing,
-                                      uint64_t spillBytes)
+                                      uint64_t spillBytes,
+                                      uint64_t contextSlotBytes)
     {
         auto const& host = target.conventionRow(machine::hostConvention(target.description()));
         auto const& internal = target.conventionRow(machine::Convention::WasmInternal);
@@ -2162,7 +2164,8 @@ namespace
                     saved = saved.with(reg);
         // The frame pointer's save counts before the frame is aligned: a prologue's push of it keeps every
         // call aligned.
-        auto const above = stack.savedBytes(saved) + stack.framePointerBytes + stack.returnAddressBytes;
+        auto const above =
+            stack.savedBytes(saved) + contextSlotBytes + stack.framePointerBytes + stack.returnAddressBytes;
         auto const alignment = std::max<uint64_t>({ stack.alignment, host.stackAlignment, 1 });
         return FrameLayout {
             .totalBytes = alignUp(outgoing + spillBytes + above, alignment),
@@ -2170,6 +2173,7 @@ namespace
             .outgoingBytes = outgoing,
             .spillOffset = outgoing,
             .spillBytes = spillBytes,
+            .contextSlotBytes = contextSlotBytes,
         };
     }
 
@@ -2341,7 +2345,8 @@ namespace
         }
         auto const spillBytes =
             placements.slotBytes() + (sequential.scratch == ScratchSlot::Used ? uint64_t { SlotBytes } : 0);
-        auto const frame = frameOf(target, written, outgoing, spillBytes);
+        auto const frame = frameOf(
+            target, written, outgoing, spillBytes, machine::contextSlotBytesOf(function.contextReload()));
         auto const& host = target.conventionRow(machine::hostConvention(target.description()));
         if (auto checked = machine::checkFrame(
                                target.frameRule(), target.stackRule(), host, frameCost, FunctionValues, frame)

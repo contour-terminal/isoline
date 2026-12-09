@@ -324,3 +324,67 @@ TEST_CASE("CallingConvention.wasmInternalPreservesNoV128")
     auto const& systemV = conventionOf(Architecture::X64, OperatingSystemAbi::SystemV, Convention::SystemV);
     CHECK(calleeSavedFor(systemV, Type::F64).countIn(RegisterClass::Float) == 0);
 }
+
+TEST_CASE("CallingConvention.wasmInternalCalleePops")
+{
+    // P5b Decision D7: between compiled functions the callee takes its stack arguments off the stack, so that
+    // a tail call may hand its own callee an area of another size. x86-64's six integer argument registers
+    // leave two of eight integer arguments to the stack, 16 bytes; arm64's eight hold eight, and leave two of
+    // ten. Every host row, and a poll's, stays caller-pop: the host's code pops nothing it did not push.
+    using isoline::compiler::machine::StackArgumentCleanup;
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    struct Row
+    {
+        Architecture architecture;
+        std::size_t integers; ///< Integer arguments past the registers by two.
+    };
+    for (auto const& [architecture, integers]:
+         { Row { .architecture = Architecture::X64, .integers = 8 },
+           Row { .architecture = Architecture::Arm64, .integers = 10 } })
+        for (auto const abi: { OperatingSystemAbi::SystemV, OperatingSystemAbi::Windows })
+        {
+            INFO(static_cast<int>(architecture) << ", " << static_cast<int>(abi));
+            auto const& internal = conventionOf(architecture, abi, Convention::WasmInternal);
+            CHECK(internal.stackArgumentCleanup == StackArgumentCleanup::Callee);
+            auto const types = std::vector<Type>(integers, Type::I64);
+            auto const assigned = assignArguments(internal, types, memory);
+            CHECK(assigned.memoryBytes == 16);
+            CHECK(std::ranges::count_if(assigned.locations,
+                                        [](ValueLocation const& location) {
+                                            return std::holds_alternative<StackOffset>(location);
+                                        })
+                  == 2);
+            auto const target = isoline::compiler::machine::createTarget(
+                TargetDescription { .architecture = architecture, .abi = abi });
+            REQUIRE(target.has_value());
+            for (auto const convention: { hostConvention((*target)->description()), Convention::Safepoint })
+                CHECK((*target)->conventionRow(convention).stackArgumentCleanup
+                      == StackArgumentCleanup::Caller);
+        }
+}
+
+TEST_CASE("CallingConvention.referenceTakesOneIntegerRegister")
+{
+    // A reference is one word (P5b Decision D3): (funcref, i32) goes to rdi, rsi on x86-64 and to x0, x1 on
+    // arm64, as in P5, and a stack argument arises only past the integer registers.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto const general = [](uint8_t number) {
+        return ValueLocation { PhysicalRegister { .registerClass = RegisterClass::General,
+                                                  .number = number } };
+    };
+    auto const types = std::to_array({ Type::Ref, Type::I32 });
+    constexpr auto Rdi = uint8_t { 7 };
+    constexpr auto Rsi = uint8_t { 6 };
+    auto const x64 = assignArguments(
+        conventionOf(Architecture::X64, OperatingSystemAbi::SystemV, Convention::WasmInternal),
+        types,
+        memory);
+    CHECK(x64.locations == std::pmr::vector<ValueLocation> { general(Rdi), general(Rsi) });
+    CHECK(x64.memoryBytes == 0);
+    auto const arm64 = assignArguments(
+        conventionOf(Architecture::Arm64, OperatingSystemAbi::SystemV, Convention::WasmInternal),
+        types,
+        memory);
+    CHECK(arm64.locations == std::pmr::vector<ValueLocation> { general(0), general(1) });
+    CHECK(arm64.memoryBytes == 0);
+}

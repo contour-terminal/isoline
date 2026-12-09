@@ -274,7 +274,7 @@ namespace
             _table { table },
             _statistics { statistics },
             _memory { context.memory },
-            _machine { context.memory },
+            _machine { context.memory, context.contextReload },
             _writer { _machine, machine::BlockId { 0 } },
             _growth { &context.interruption },
             _definition(function.valueCount(), intermediate::Unnumbered, &_memory),
@@ -1009,6 +1009,11 @@ namespace
                         return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
                     auto const& row = _table[_rows[index]];
                     ++_statistics.hits[static_cast<std::size_t>(row.row)];
+                    if (row.emitter.kind == EmitterKind::Unlowered)
+                        return std::unexpected { CompileError {
+                            .code = CompileErrorCode::UnsupportedFeature,
+                            .feature = static_cast<Feature>(row.emitter.parameter),
+                            .function = _context.codeIndex } };
                     emitRow(row, index);
                 }
             }

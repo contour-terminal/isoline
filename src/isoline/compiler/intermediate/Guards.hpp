@@ -506,6 +506,16 @@ inline constexpr auto GuardedUseTable = std::to_array<GuardedUseRow>({
       .guard = Operation::CheckDispatch,
       .scope = GuardScope::None,
       .extent = UseExtent::Element },
+    { .operation = Operation::ReturnCallIndirect,
+      .operand = 0,
+      .guard = Operation::CheckDispatch,
+      .scope = GuardScope::None,
+      .extent = UseExtent::Element },
+    { .operation = Operation::ReturnCallReference,
+      .operand = 0,
+      .guard = Operation::CheckDispatch,
+      .scope = GuardScope::None,
+      .extent = UseExtent::Element },
 });
 
 /// The row of @p operation in GuardedUseTable; none when it uses no guarded pointer.

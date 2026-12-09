@@ -407,9 +407,27 @@ ends the compile, and the load is refused `CompileRefused` with `CompileErrorCod
 ## P5b
 
 Deferred to roadmap row P5b, each a `Deferred` row of `CompilerFeatureTable` refused `UnsupportedFeature`:
-SIMD, relaxed SIMD, tail calls and exception handling (with the exception roots above).
+SIMD, relaxed SIMD and exception handling (with the exception roots above).
 Typed function references are `Staged`: compiled on both targets, but left out of `compiledFeatures()` until
 their row flips with tail calls' (Decision D2), as `return_call_ref` needs both.
+
+Tail calls are `Intermediate` (P5b Task 5): `translate()` admits them, `checkModule()` refuses their modules
+`UnsupportedFeature` as it does a deferred feature's, and both `compiledFeatures()` and `moduleFeatures()` leave
+them out until the targets lower them (Tasks 6 and 7, after which the row is `Staged`; the gate task, Task 9,
+flips it to `Compiled`). Every call instruction is a row of `translation::CallFormTable`: a tail call makes its
+call's checks, then `leave_frame` and its terminator, `return_call`, `return_call_indirect` or
+`return_call_reference` (Decision D7), and the verifier refuses a tail call that does not come right after
+`leave_frame`. Each target's selection rows of the three terminators are `Unlowered` until then: a terminator that
+reaches selection is refused, never compiled. What the targets build on is data, in place: the `WasmInternal` rows
+say callee-pop (`StackArgumentCleanup::Callee`), a module with a cross-instance tail call (`return_call_indirect`,
+`return_call_ref`, a `return_call` of an import) is `ContextReload::AfterEveryCall`
+(`CompiledCode::contextReload`, an object section of its own), and its frames reserve the context slot
+(`contextSlot()`: x86-64 `[rbp − 8]`, arm64 `[x29 + 16]`). What Tasks 6 and 7 lower: the callee's pop of its stack
+arguments, the context's store to its slot at entry and reload after every call, and such a module's calls under
+the context-reload `WasmInternal` row (`internalConventionRow()`), which does not preserve r14/x27. A `Compiler`
+may be configured with any feature its plans compile (`plannedFeatures()`), a module of one it does not compile
+yet being refused by use: P5's codegen corpus compiles to P5's bytes under every planned feature
+(`Compiler.p5CorpusIsByteIdenticalAtAll`).
 
 Wide arithmetic is `Staged` too (P5b Decision D9): compiled on both targets, its row flips with tail calls' and
 typed function references' in the gate task, which carries its performance cells and fuzz campaign. Each instruction

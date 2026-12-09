@@ -54,11 +54,12 @@ namespace
 constexpr auto P21bFeatures = FeatureSet::none().with(Feature::Threads);
 
 /// The features the compiler defers: P5's to P5b, as the plan's Decisions list them.
-constexpr auto DeferredFeatures = FeatureSet::none()
-                                      .with(Feature::Simd)
-                                      .with(Feature::RelaxedSimd)
-                                      .with(Feature::TailCall)
-                                      .with(Feature::ExceptionHandling);
+constexpr auto DeferredFeatures =
+    FeatureSet::none().with(Feature::Simd).with(Feature::RelaxedSimd).with(Feature::ExceptionHandling);
+
+/// The features P5b translates but no target lowers yet (Task 5's ruling, CompilerSupport::Intermediate):
+/// tail calls, until P5b Tasks 6 and 7 lower them (the row then Staged) and the gate task, Task 9, flips it.
+constexpr auto IntermediateFeatures = FeatureSet::none().with(Feature::TailCall);
 
 /// The features P5b compiles on both targets but does not yet offer (Decision D2): typed function references
 /// and wide arithmetic, whose rows flip with TailCall's in the gate task (return_call_ref needs both of the
@@ -116,6 +117,7 @@ TEST_CASE("FeatureSupport.tableIsComplete")
 {
     REQUIRE(CompilerFeatureTable.size() == FeatureCount);
     auto deferred = FeatureSet::none();
+    auto intermediate = FeatureSet::none();
     auto staged = FeatureSet::none();
     auto compiled = FeatureSet::none();
     for (auto const index: std::views::iota(std::size_t { 0 }, FeatureCount))
@@ -129,6 +131,10 @@ TEST_CASE("FeatureSupport.tableIsComplete")
                 deferred = deferred.with(row.feature);
                 CHECK(row.plan == "P5b");
                 break;
+            case CompilerSupport::Intermediate:
+                intermediate = intermediate.with(row.feature);
+                CHECK(row.plan == "P5b");
+                break;
             case CompilerSupport::Staged:
                 staged = staged.with(row.feature);
                 CHECK(row.plan == "P5b");
@@ -140,7 +146,14 @@ TEST_CASE("FeatureSupport.tableIsComplete")
         }
     }
     CHECK(deferred == DeferredFeatures);
+    CHECK(intermediate == IntermediateFeatures);
     CHECK(staged == StagedFeatures);
+    // checkModule() refuses what no target lowers yet, Intermediate as Deferred.
+    for (auto const& row: CompilerFeatureTable)
+        CHECK(isoline::compiler::refusesModules(row.feature)
+              == (deferred.has(row.feature) || intermediate.has(row.feature)));
+    // Every plan's feature, and the ones another plan already compiles (P21b's threads): every Feature today.
+    CHECK(isoline::compiler::plannedFeatures() == FeatureSet::all());
     CHECK(moduleFeatures() == compiled.with(Feature::TypedFunctionReferences).with(Feature::WideArithmetic));
     CHECK(compiledFeatures() == compiled);
     static_assert(!compiledFeatures().has(Feature::Simd) && compiledFeatures().has(Feature::Memory64));
@@ -155,18 +168,17 @@ TEST_CASE("FeatureSupport.refusesByUseNotBySet")
     CHECK(refused.error().feature == Feature::Simd);
     CHECK(refused.error().function == 3);
 
-    // return_call_ref needs tail calls and typed function references: the first deferred, in Feature order.
-    auto const tailCallRef = checkOpcode(Opcode::ReturnCallRef, 1);
-    REQUIRE_FALSE(tailCallRef.has_value());
-    CHECK(tailCallRef.error() == unsupported(Feature::TailCall, 1));
+    // return_call_ref needs tail calls and typed function references, both of which translation admits (tail
+    // calls are Intermediate: translated, refused by checkModule()).
+    CHECK(checkOpcode(Opcode::ReturnCallRef, 1).has_value());
 
     // Every MVP and compiled-proposal instruction is accepted, and every instruction of a deferred one
-    // refused with a feature it needs.
+    // refused with a feature it needs; an intermediate one's is translated.
     for (auto const& info: isoline::binary::OpcodeTable)
     {
         INFO(info.text);
         auto const checked = checkOpcode(info.opcode, 0);
-        CHECK(checked.has_value() == moduleFeatures().includes(info.required));
+        CHECK(checked.has_value() == moduleFeatures().with(Feature::TailCall).includes(info.required));
         if (!checked)
         {
             REQUIRE(checked.error().feature.has_value());
@@ -310,8 +322,8 @@ TEST_CASE("FeatureSupport.checksEveryTypePosition")
 TEST_CASE("FeatureSupport.typedReferencesSkipsOnlyTailCalls")
 {
     // Typed function references are staged (P5b Decision D2): every opcode and type position of theirs
-    // compiles, and only return_call_ref, which tail calls need too, is still refused. The engine does not
-    // offer the feature until both rows flip together.
+    // compiles, and only return_call_ref, which tail calls need too, is still refused, by checkModule(). The
+    // engine does not offer the feature until both rows flip together.
     static_assert(!compiledFeatures().has(Feature::TypedFunctionReferences));
     static_assert(moduleFeatures().has(Feature::TypedFunctionReferences));
     for (auto const opcode: { Opcode::CallRef, Opcode::RefAsNonNull, Opcode::BrOnNull, Opcode::BrOnNonNull })
@@ -319,7 +331,16 @@ TEST_CASE("FeatureSupport.typedReferencesSkipsOnlyTailCalls")
         INFO(isoline::binary::opcodeInfo(opcode).text);
         CHECK(checkOpcode(opcode, 0).has_value());
     }
-    CHECK(checkOpcode(Opcode::ReturnCallRef, 4) == std::unexpected { unsupported(Feature::TailCall, 4) });
+    // Translation admits it (tail calls are Intermediate); checkModule() refuses its module, naming tail
+    // calls.
+    CHECK(checkOpcode(Opcode::ReturnCallRef, 4).has_value());
+    auto tailCallRef = ModuleBuilder {};
+    tailCallRef.type(FuncType {})
+        .type(FuncType { .params = { RefNullType0 }, .results = {} })
+        .function(1, {}, { 0x20, 0x00, 0x15, 0x00 }); // local.get 0; return_call_ref 0
+    auto const refused = checkModule(*validated(tailCallRef));
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error() == unsupported(Feature::TailCall, 0));
     // The positions only a typed reference reached: initializers and ref.null's heap, and a concrete type in
     // an imported global, a table and a segment.
     struct Row

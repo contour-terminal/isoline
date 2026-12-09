@@ -607,6 +607,8 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::AtomicReadModifyWrite:
         case EmitterKind::AtomicCompareExchange:
             return emitters::atomic(emitter.kind, static_cast<AtomicInstructions>(emitter.parameter));
+        case EmitterKind::Unlowered:
+            return emitters::unlowered(static_cast<isoline::Feature>(emitter.parameter));
         case EmitterKind::Load:
         case EmitterKind::Store:
             return emitters::access(emitter.kind,
@@ -1103,6 +1105,9 @@ TEST_CASE("Arm64Selector.everyRowIsExercised")
     }
     for (auto const index: std::views::iota(std::size_t { 0 }, SelectionRowCount))
     {
+        // An Unlowered row refuses rather than selects (Compiler.selectionRefusesTailCallsOnEveryTarget).
+        if (SelectionTable[index].emitter.kind == EmitterKind::Unlowered)
+            continue;
         INFO(SelectionTable[index].name);
         CHECK(hits[index] > 0);
     }

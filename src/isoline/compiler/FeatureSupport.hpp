@@ -20,8 +20,9 @@ class ValidatedModule;
 namespace isoline::compiler
 {
 
-/// Whether the compiler compiles @p opcode: whether every feature it needs to decode
-/// (binary::OpcodeInfo::required) is compiled or staged.
+/// Whether the compiler translates @p opcode: whether every feature it needs to decode
+/// (binary::OpcodeInfo::required) is compiled, staged or intermediate (CompilerSupport). What translate()
+/// checks each instruction by; checkModule() also refuses an intermediate one, which no target lowers yet.
 /// @param opcode The instruction.
 /// @param function The code index of the function it is in, for the error.
 /// @return Nothing; or UnsupportedFeature naming the first deferred feature it needs, in Feature order.
@@ -52,9 +53,10 @@ namespace isoline::compiler
                                                                std::optional<uint32_t> function) noexcept;
 
 /// Whether the compiler compiles @p module: refuses by use, not by the FeatureSet it was validated
-/// with. It walks every type position once (the function types, imports included, tables, globals,
-/// tags, element segments, every constant expression, and in each body the locals, the block types,
-/// typed selects and ref.null's heap) and every body opcode, dead code included, iteratively.
+/// with, every feature refusesModules() names (Deferred and Intermediate). It walks every type position once
+/// (the function types, imports included, tables, globals, tags, element segments, every constant expression,
+/// and in each body the locals, the block types, typed selects and ref.null's heap) and every body opcode,
+/// dead code included, iteratively.
 /// @param module The validated module.
 /// @return Nothing; or the first UnsupportedFeature in that order: the types, the imports, the tables,
 ///         the tags, the globals, the element segments, the data segments, then the bodies.

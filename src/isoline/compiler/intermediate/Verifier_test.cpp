@@ -486,6 +486,13 @@ TEST_CASE("Verifier.rejectsEachErrorCode")
                                                      loadOf(8, Extension::Zero, Type::I64));
                   fixture.builder.ret({});
               } },
+        { .code = VerifierErrorCode::FrameNotReleased,
+          .build =
+              [](Fixture& fixture) {
+                  // A tail call whose frame is still charged: no leaveFrame right before it.
+                  std::ignore =
+                      fixture.builder.emit(Operation::ReturnCall, {}, {}, std::array { uint64_t { 0 } });
+              } },
     };
     REQUIRE(rows.size() == VerifierErrorCodeCount);
     auto covered = std::set<VerifierErrorCode> {};
@@ -643,6 +650,7 @@ TEST_CASE("Verifier.everyCodeHasItsExactText")
         { .code = VerifierErrorCode::CountdownNotStored, .text = "trap site with the countdown not stored" },
         { .code = VerifierErrorCode::AddressAcrossMemoryMotion,
           .text = "guarded address used across memory motion" },
+        { .code = VerifierErrorCode::FrameNotReleased, .text = "tail call not right after leave_frame" },
     });
     REQUIRE(expected.size() == VerifierErrorCodeCount);
     for (auto const index: std::views::iota(std::size_t { 0 }, VerifierErrorCodeCount))
@@ -1945,4 +1953,38 @@ TEST_CASE("Verifier.clampAddressRefusesADominatingGuardWithoutItsOperands")
     REQUIRE_FALSE(verified.has_value());
     CHECK(verified.error().code == VerifierErrorCode::UnguardedAddress);
     CHECK(verified.error().block == early);
+}
+
+TEST_CASE("Verifier.aTailCallComesRightAfterLeaveFrame")
+{
+    // P5b Decision D7: every tail-call terminator comes right after leaveFrame, a removed instruction between
+    // them aside; anything else between is refused at the terminator.
+    auto const leaveFrame = [](Fixture& fixture) {
+        std::ignore = fixture.builder.emit(Operation::LeaveFrame, {}, {}, std::array { uint64_t { 1 } });
+    };
+    {
+        auto fixture = Fixture {};
+        leaveFrame(fixture);
+        auto const removed = fixture.function.instructionCount();
+        leaveFrame(fixture);
+        fixture.function.remove(removed);
+        std::ignore = fixture.builder.emit(Operation::ReturnCall, {}, {}, std::array { uint64_t { 0 } });
+        auto const verified = verify(fixture.function);
+        INFO((verified ? std::string {} : describe(verified.error())));
+        CHECK(verified.has_value());
+    }
+    for (auto const operation: isoline::compiler::intermediate::FrameReleasingTerminators)
+    {
+        INFO(isoline::compiler::intermediate::nameOf(operation));
+        auto fixture = Fixture {};
+        auto operands = std::vector<ValueId> {};
+        if (operation != Operation::ReturnCall)
+            operands.push_back(fixture.builder.addParameter(fixture.entry, Type::Pointer));
+        auto const immediates = operation == Operation::ReturnCallIndirect ? std::vector<uint64_t> { 0, 0 }
+                                                                           : std::vector<uint64_t> { 0 };
+        leaveFrame(fixture);
+        std::ignore = fixture.i32(1);
+        std::ignore = fixture.builder.emit(operation, {}, operands, immediates);
+        CHECK(refusal(fixture.function).code == VerifierErrorCode::FrameNotReleased);
+    }
 }

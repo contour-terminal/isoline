@@ -87,6 +87,22 @@ enum class PointerReturned : uint8_t
     Yes, ///< In the first integer result register (System V and Microsoft x64's rax).
 };
 
+/// Who takes a call's stack arguments off the stack (P5b Decision D7).
+enum class StackArgumentCleanup : uint8_t
+{
+    /// The caller: its outgoing area holds them, and the stack pointer is where it was after the call (the
+    /// host conventions, and P5's internal one).
+    Caller,
+    /// The callee, as it returns: x86-64's `ret imm16`, arm64's `add sp` before `ret`. A tail call may then
+    /// hand its own callee a stack-argument area of another size than its caller gave it, which is what lets
+    /// a chain of tail calls with stack arguments run in constant native stack. A caller whose call passed
+    /// stack arguments re-subtracts them after it; a call whose arguments all fit in registers is P5's.
+    Callee,
+};
+
+/// The last StackArgumentCleanup enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastStackArgumentCleanup = StackArgumentCleanup::Callee;
+
 /// How much of each callee-saved Float register a convention preserves (P5b Decision D4): the General ones
 /// are preserved whole. A set names registers, not widths, so this decides which values may live across a
 /// call in one (calleeSavedFor()).
@@ -143,6 +159,9 @@ struct ConventionRow
     ArgumentSlots slots;       ///< How the classes share argument registers.
     uint32_t shadowSpaceBytes; ///< Stack the caller reserves at the bottom of its frame for the callee.
     uint32_t stackSlotBytes;   ///< The bytes one stack argument or result-area value takes.
+    /// Who takes the stack arguments off the stack: the callee for the WasmInternal rows (P5b Decision D7;
+    /// the targets lower it from P5b Tasks 6 and 7), the caller for every host row and Safepoint.
+    StackArgumentCleanup stackArgumentCleanup;
     /// The stack pointer's alignment wherever the convention requires it: at every call on x86-64 (the frame
     /// may be misaligned between calls), at every instruction boundary on arm64, where the hardware checks
     /// sp. A frame keeps it by its size (checkFrame()), since every call leaves from the frame's bottom.
