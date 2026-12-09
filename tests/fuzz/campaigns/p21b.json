@@ -1533,34 +1533,61 @@
             "accounting": "per session, cpuSeconds = user+sys time of the fuzzer and its children (bash times around the session), countedSeconds = min(cpuSeconds, wall seconds, the claim); a run's cpuHours is the sum of countedSeconds / 3600. Held time is not fuzzed; under SCHED_IDLE a process gets only the CPU others leave, so wall time would overcount)",
             "findingRule": "a session that writes a crash/timeout/oom/leak unit or exits non-zero (other than our SIGINT) stops its run; libFuzzer's slow-unit reports are logged, not findings",
             "started": "2026-12-09T15:43:50Z",
-            "status": "running",
+            "status": "held since 2026-12-09T15:48:38Z: threads-t1 stopped on two 'hang' divergences; t2/t2s and the 22:30 scale-up disarmed by the controller until the harness is settled (the same CPU-time budget logic applies there)",
             "sessionsFile": "out/fuzz-local2/sessions.tsv in the worktree",
             "runs": [
                 {
                     "run": "threads-t1",
-                    "cpuHours": null,
-                    "findings": null,
-                    "status": "running"
+                    "sessions": 12,
+                    "countedSeconds": 666,
+                    "cpuHours": 0.185,
+                    "status": "stopped (finding)",
+                    "findings": [
+                        "p21b-final-threads-t1-crash-f0281912d825f41dae6c7fd1597cc6695db0a1f9",
+                        "p21b-final-threads-t1-crash-ab6c1be3bc739c83a6be617b468b8d80c47ce102"
+                    ]
                 },
                 {
                     "run": "threads-t2",
-                    "cpuHours": null,
-                    "findings": null,
-                    "status": "from 22:30 CET"
+                    "cpuHours": 0,
+                    "status": "held (never started)",
+                    "findings": []
                 },
                 {
                     "run": "threads-t2s",
-                    "cpuHours": null,
-                    "findings": null,
-                    "status": "from 22:30 CET"
+                    "cpuHours": 0,
+                    "status": "held (never started)",
+                    "findings": []
                 }
             ],
-            "priority": "from 2026-12-09T15:47Z normal scheduling (SCHED_OTHER) at nice 10, not chrt --idle: controller ruling, P21b is the top lane and the fixed harness tolerates load; the P5b filler builds stay at SCHED_IDLE and yield to it. The 6 t1 slots were rotated to it (each session ended with SIGINT, accounted, then restarted); the first 15:43:50-15:45:26Z sessions ran under SCHED_IDLE"
+            "priority": "from 2026-12-09T15:47Z normal scheduling (SCHED_OTHER) at nice 10, not chrt --idle: controller ruling, P21b is the top lane and the fixed harness tolerates load; the P5b filler builds stay at SCHED_IDLE and yield to it. The 6 t1 slots were rotated to it (each session ended with SIGINT, accounted, then restarted); the first 15:43:50-15:45:26Z sessions ran under SCHED_IDLE",
+            "findings": [
+                {
+                    "unit": "tests/fuzz/campaigns/findings/p21b-final-threads-t1-crash-f0281912d825f41dae6c7fd1597cc6695db0a1f9",
+                    "at": "2026-12-09T15:48:38Z",
+                    "session": "threads-t1.6.1",
+                    "message": "interpreter.switch differs from the reference interpreter in failure: reference 'an end within its CPU-time budget of 2000ms and its wall-clock deadline of 25000ms', interpreter.switch 'a hang: past its CPU-time budget'"
+                },
+                {
+                    "unit": "tests/fuzz/campaigns/findings/p21b-final-threads-t1-crash-ab6c1be3bc739c83a6be617b468b8d80c47ce102",
+                    "at": "2026-12-09T15:48:38Z",
+                    "session": "threads-t1.3.1",
+                    "message": "interpreter.threaded differs from the reference interpreter in failure: the same hang verdict"
+                },
+                {
+                    "unit": "tests/fuzz/campaigns/findings/p21b-final-threads-t1-corpus-replay-crash-55d00a01e90020dfe2e7b3ff5fce3f5aea0070cb",
+                    "at": "2026-12-09T15:5xZ",
+                    "session": "corpus replay 1 (-runs=0)",
+                    "message": "interpreter.tailcall differs from the reference interpreter in failure: the same hang verdict"
+                }
+            ],
+            "evidence": "each unit runs alone in 72-321 ms wall for the whole input at nice 10 (0 of 10 diverged each) and in up to 2951 ms beside 4 busy loops (0 of 10 each), so >= 1679 ms of margin to the 2000 ms CPU budget; both campaign divergences came in the same second, ~2283-2306 units into a session's start-up corpus replay; an in-order replay of the same 2543-unit corpus (-runs=0) diverged once at unit 1997 (tailcall, a third unit) and passed all 3056 units the second time. A nondeterministic hang verdict deep in a sequence of inputs: CPU-time accounting (process-wide CPU clock, leftover threads, or a stale guard start), not the input; root cause with the debugger p21b-fuzz-determinism",
+            "findingsStatus": "open: harness (CPU-time guard of 9a9a554d6), with p21b-fuzz-determinism"
         }
     },
     "pending": [
         "topUp CI runs on c67f05af2 (threads-t1 arm64 x7, threads-t2s arm64 x1, threads-t1-x64.final.01): fill cpuHours, findings and status when each ends",
-        "topUp.localFinal at 9a9a554d6: threads-t1 84 or 100, threads-t2 16, threads-t2s 16 CPU-hours; fill from out/fuzz-local2/sessions.tsv when they end",
+        "topUp.localFinal at 9a9a554d6 is held on the CPU-time guard's hang verdicts; the x86-64 top-up (threads-t1 84 or 100, threads-t2 16, threads-t2s 16 CPU-hours) resumes on the settled harness",
         "findings/p21b-threads-t1-crash-173661d2\u2026 and p21b-threads-t2-crash-0df1a63c\u2026: harness artefacts; keep as regressions of the fix if its author wants them"
     ],
     "notes": "Each fuzz run is a workflow_dispatch of fuzz.yml on p21b/t21-campaign at 001b04dfc (fuzz.yml is on master, so a dispatch may choose the runner; P21a pushed fuzz/<n>/<run> branches, which run on arm64 only). Every run is 4 processes x 14400 s on the runner's 4 cores: 16 CPU-hours, so 7 runs make a 100-CPU-hour gate (112) and 2 the TSan gate (32). The threads target compares every participant of the host (tests/differential/ThreadsRunner.cpp threadsParticipants): on arm64 the compiled engine with LSE and again without it (compiled.llsc, CompiledFeatureSets.hpp), so one arm64 run covers both rows of D16. D16 names qemu-user for the arm64 rows; native arm64 runners replace it, being real hardware rather than an emulation of it, and T1 serializes the agents either way. cpuHours and findings are filled from each run's final stats when it ends; a run counts toward its gate's budget only once it ended green. A run with an attempt above 1 was rerun (gh run rerun --failed, same run ID) after its LLVM install failed: the install action's 30-second bound on apt-get install, with 37 runners fetching at once; no fuzzing had started. Accounting (filled 2026-12-09 from each run's log, gh run view --log, last attempt): the Fuzz step prints each process's last 30 lines as it ends, and libFuzzer (-print_final_stats=1) ends a process that reached -max_total_time with 'Done N runs in S second(s)'; processSeconds is that S. A process that died has no Done line: its seconds are the time from the Fuzz step's start (every process starts with it, 4 processes on 4 cores) to the step's report of its end, to the second. cpuHours is the sum of processSeconds / 3600; executions is the sum of stat::number_of_executed_units. findings lists every unit libFuzzer wrote (Test unit written to ...), with its cause. countsTowardGate: a run counts only when it ended green, and no threads-t1 run at 001b04dfc counts at all: by the controller's ruling of 2026-12-09, the t1 budget counts only from the final head (c67f05af2), whose malloc_context_size=8 the earlier t1 runs lacked; the green ones (x64 .04/.06/.07, arm64 all but .06) peaked at 1712-1971 MB and finished under the limit only because they ran fewer inputs (x64 6-7 exec/s against 12-15 for the runs that died). Top-up on the reference machine (topUp.local), two deviations accepted by the controller on 2026-12-09: (1) low memory ends sessions instead of pausing them: below 16 GB available the guard holds new sessions and ends the running ones with SIGINT (libFuzzer prints its final stats and exits), lifting the hold at >= 24 GB; not SIGSTOP, because a stopped process keeps its up to 2 GB resident, so a pause frees nothing, and on SIGCONT libFuzzer's wall-clock -timeout=30 alarm and t2s's Wasmtime deadline would report the pause as a finding. (2) A local session counts its CPU time, user+sys of the fuzzer and its children, capped at its wall time: the processes run under SCHED_IDLE on a shared machine, where wall time would count the time others held the cores (at the start, load 45-56, each process got 6-30 % of a core). Ruling on the t1 x64 budget: if threads-t1-x64.final.01 (CI, 48308895695) ends green, the local threads-t1 budget is 84 CPU-hours (16 + 84 = 100); until then it runs toward 100. Ruling of 2026-12-09 (after the harness fix 369373df3): the CI runs at c67f05af2 count toward the final gates, because the engine code is identical and the harness change alters only starved or hung runs, which CI never hit; the local top-up's hours do not count, and its two divergences are harness artefacts. The final-head local top-up (topUp.localFinal) runs at normal scheduling, nice 10, from 2026-12-09T15:47Z by the controller's ruling (P21b is the top lane, and with the CPU-time guard of 9a9a554d6 load no longer makes a divergence); its night split is t1 12, t2 4, t2s 4.",
