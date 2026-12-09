@@ -9,12 +9,17 @@
 #include <optional>
 #include <span>
 
+#include <isoline/binary/Types.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/platform/testing/RecordingVirtualMemory.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/ReservedSharedMemoryAllocator.hpp>
+#include <isoline/runtime/SharedLinearMemory.hpp>
 
+using isoline::binary::AddressType;
+using isoline::binary::MemoryType;
+using isoline::binary::Sharing;
 using isoline::platform::IVirtualMemory;
 using isoline::platform::Protection;
 using isoline::platform::Region;
@@ -27,6 +32,9 @@ using isoline::platform::testing::RecordingVirtualMemory;
 using isoline::platform::testing::VirtualMemoryCall;
 using isoline::runtime::Refusal;
 using isoline::runtime::ReservedSharedMemoryAllocator;
+using isoline::runtime::SharedBoundsStrategy;
+using isoline::runtime::SharedLinearMemory;
+using isoline::runtime::SharedMemoryOptions;
 
 namespace
 {
@@ -154,6 +162,58 @@ TEST_CASE("ReservedSharedMemory.refusalsAreHostMemory", "[threads]")
         CHECK(retried[3].region == calls[1].region);
         CHECK(retried[3].protection == Protection::ReadWrite);
     }
+}
+
+TEST_CASE("ReservedSharedMemory.aRefusedUndoPoisonsTheReservation", "[threads]")
+{
+    // The system refuses a grow's commit, then refuses to make the range inaccessible again: part of it may
+    // stay committed past the length. The grow is refused (memory.grow returns -1) rather than ending the
+    // process, and the reservation refuses every later commit without asking the system, so the memory never
+    // publishes a length over pages whose state is unknown.
+    auto system = SystemVirtualMemory {};
+    // Call 1 reserves and call 2 commits the first page; calls 3 and 4, the grow's commit and its undo, fail.
+    auto recording = RecordingVirtualMemory {
+        system,
+        CallRefusal {
+            .call = 3,
+            .failure = VirtualMemoryFailure { .error = VirtualMemoryError::ProtectRefused, .systemCode = 12 },
+            .calls = 2 }
+    };
+    auto allocator = ReservedSharedMemoryAllocator { unowned(recording) };
+    auto const created = SharedLinearMemory::create(
+        MemoryType { .limits = { .min = 1, .max = 4, .addressType = AddressType::I32 },
+                     .pageSizeLog2 = isoline::binary::DefaultPageSizeLog2,
+                     .sharing = Sharing::Shared },
+        std::numeric_limits<uint64_t>::max(),
+        SharedBoundsStrategy {},
+        SharedMemoryOptions {},
+        allocator);
+    REQUIRE(created.has_value());
+    auto& memory = **created;
+    auto const length = memory.sizeBytes();
+
+    auto const refused = memory.grow(1);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error() == Refusal::HostMemory);
+    CHECK(memory.sizeBytes() == length);
+    auto const calls = recording.calls();
+    REQUIRE(calls.size() == 4);
+    CHECK(calls[2].protection == Protection::ReadWrite);
+    CHECK(calls[2].outcome == CallOutcome::Refused);
+    CHECK(calls[3].protection == Protection::None);
+    CHECK(calls[3].region == calls[2].region);
+    CHECK(calls[3].outcome == CallOutcome::Refused);
+
+    // Poisoned: the system would commit now, but no later grow asks it.
+    for (auto const pages: { uint64_t { 1 }, uint64_t { 2 } })
+    {
+        auto const later = memory.grow(pages);
+        REQUIRE_FALSE(later.has_value());
+        CHECK(later.error() == Refusal::HostMemory);
+    }
+    CHECK(memory.sizeBytes() == length);
+    CHECK(recording.calls().size() == 4);
+    CHECK(memory.grow(0) == length / (uint64_t { 1 } << isoline::binary::DefaultPageSizeLog2));
 }
 
 TEST_CASE("ReservedSharedMemory.reservableBytesAreItsVirtualMemorys", "[threads]")

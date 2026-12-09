@@ -63,10 +63,16 @@ namespace
         /// system may have committed part of the range before it refused: an agent's access past the length
         /// still faults rather than reaching a page committed for nothing.
         ///
-        /// Invariant (checked): the system decommits a range it just refused to commit.
+        /// Where the system refuses the undo too, part of the range may stay readable and writable past the
+        /// length, which the memory does not publish. The guest's grow is refused all the same, and the
+        /// reservation is poisoned: it refuses every later commit without asking the system, so the memory
+        /// never grows over pages whose state it cannot know. A refusal of the embedder's IVirtualMemory
+        /// thus ends no process; the stray pages lie within the reservation, reached by no other memory.
         [[nodiscard]] std::expected<void, Refusal> commit(uint64_t bytes) noexcept override
         {
             ISOLINE_PRECONDITION(bytes <= _region.bytes);
+            if (_health == ReservationHealth::Poisoned)
+                return std::unexpected { Refusal::HostMemory };
             // Within the reservation, itself whole pages, so the rounding fits.
             auto const target = bytes == 0 ? uint64_t { 0 } : *wholeUnits(bytes, _virtualMemory->pageSize());
             if (target <= _committed)
@@ -75,8 +81,8 @@ namespace
                 platform::Region { .base = _region.base + _committed, .bytes = target - _committed };
             if (!_virtualMemory->protect(fresh, platform::Protection::ReadWrite))
             {
-                auto const restored = _virtualMemory->protect(fresh, platform::Protection::None);
-                ISOLINE_INVARIANT(restored.has_value());
+                if (!_virtualMemory->protect(fresh, platform::Protection::None))
+                    _health = ReservationHealth::Poisoned;
                 return std::unexpected { Refusal::HostMemory };
             }
             _committed = target;
@@ -84,10 +90,19 @@ namespace
         }
 
       private:
+        /// Whether the pages past what is committed are known to be inaccessible.
+        enum class ReservationHealth : uint8_t
+        {
+            Sound,    ///< They are: commits go on.
+            Poisoned, ///< A refused commit could not be undone: every later commit is refused.
+        };
+
         std::shared_ptr<platform::IVirtualMemory> _virtualMemory; ///< The address space of the reservation.
         platform::Region _region;                                 ///< The reservation, owned.
         uint64_t _committed =
             0; ///< The bytes readable and writable from its base; written under the memory's lock.
+        /// Whether commits go on; written under the memory's lock.
+        ReservationHealth _health = ReservationHealth::Sound;
     };
 } // namespace
 
