@@ -1157,9 +1157,11 @@
                 "runId": 48308908663,
                 "url": "https://github.com/contour-terminal/isoline/actions/runs/48308908663",
                 "dispatched": "2026-12-09T13:07:55Z",
-                "status": "queued",
+                "status": "cancelled",
                 "cpuHours": null,
-                "findings": null
+                "findings": null,
+                "cancelled": "2026-12-09T13:18:37Z",
+                "reason": "cancelled while still queued: the org ran only ~3 Actions jobs at a time (21 queued, GitHub status green), so 17 runs would take more than a day and starve PR checks; by the controller's ruling of 2026-12-09 the x86-64 lanes run on the reference machine (topUp.local), CI keeps arm64 and the PR checks"
             },
             {
                 "name": "threads-t1-arm64.final.02",
@@ -1183,9 +1185,11 @@
                 "runId": 48308924711,
                 "url": "https://github.com/contour-terminal/isoline/actions/runs/48308924711",
                 "dispatched": "2026-12-09T13:08:00Z",
-                "status": "queued",
+                "status": "cancelled",
                 "cpuHours": null,
-                "findings": null
+                "findings": null,
+                "cancelled": "2026-12-09T13:18:39Z",
+                "reason": "cancelled while still queued: the org ran only ~3 Actions jobs at a time (21 queued, GitHub status green), so 17 runs would take more than a day and starve PR checks; by the controller's ruling of 2026-12-09 the x86-64 lanes run on the reference machine (topUp.local), CI keeps arm64 and the PR checks"
             },
             {
                 "name": "threads-t1-arm64.final.03",
@@ -1209,9 +1213,11 @@
                 "runId": 48308938033,
                 "url": "https://github.com/contour-terminal/isoline/actions/runs/48308938033",
                 "dispatched": "2026-12-09T13:08:04Z",
-                "status": "queued",
+                "status": "cancelled",
                 "cpuHours": null,
-                "findings": null
+                "findings": null,
+                "cancelled": "2026-12-09T13:18:41Z",
+                "reason": "cancelled while still queued: the org ran only ~3 Actions jobs at a time (21 queued, GitHub status green), so 17 runs would take more than a day and starve PR checks; by the controller's ruling of 2026-12-09 the x86-64 lanes run on the reference machine (topUp.local), CI keeps arm64 and the PR checks"
             },
             {
                 "name": "threads-t1-arm64.final.04",
@@ -1235,9 +1241,11 @@
                 "runId": 48308951106,
                 "url": "https://github.com/contour-terminal/isoline/actions/runs/48308951106",
                 "dispatched": "2026-12-09T13:08:09Z",
-                "status": "queued",
+                "status": "cancelled",
                 "cpuHours": null,
-                "findings": null
+                "findings": null,
+                "cancelled": "2026-12-09T13:18:43Z",
+                "reason": "cancelled while still queued: the org ran only ~3 Actions jobs at a time (21 queued, GitHub status green), so 17 runs would take more than a day and starve PR checks; by the controller's ruling of 2026-12-09 the x86-64 lanes run on the reference machine (topUp.local), CI keeps arm64 and the PR checks"
             },
             {
                 "name": "threads-t1-arm64.final.05",
@@ -1261,9 +1269,11 @@
                 "runId": 48308965429,
                 "url": "https://github.com/contour-terminal/isoline/actions/runs/48308965429",
                 "dispatched": "2026-12-09T13:08:13Z",
-                "status": "queued",
+                "status": "cancelled",
                 "cpuHours": null,
-                "findings": null
+                "findings": null,
+                "cancelled": "2026-12-09T13:18:45Z",
+                "reason": "cancelled while still queued: the org ran only ~3 Actions jobs at a time (21 queued, GitHub status green), so 17 runs would take more than a day and starve PR checks; by the controller's ruling of 2026-12-09 the x86-64 lanes run on the reference machine (topUp.local), CI keeps arm64 and the PR checks"
             },
             {
                 "name": "threads-t1-arm64.final.06",
@@ -1287,9 +1297,11 @@
                 "runId": 48308977436,
                 "url": "https://github.com/contour-terminal/isoline/actions/runs/48308977436",
                 "dispatched": "2026-12-09T13:08:17Z",
-                "status": "queued",
+                "status": "cancelled",
                 "cpuHours": null,
-                "findings": null
+                "findings": null,
+                "cancelled": "2026-12-09T13:18:47Z",
+                "reason": "cancelled while still queued: the org ran only ~3 Actions jobs at a time (21 queued, GitHub status green), so 17 runs would take more than a day and starve PR checks; by the controller's ruling of 2026-12-09 the x86-64 lanes run on the reference machine (topUp.local), CI keeps arm64 and the PR checks"
             },
             {
                 "name": "threads-t1-arm64.final.07",
@@ -1313,9 +1325,11 @@
                 "runId": 48309001993,
                 "url": "https://github.com/contour-terminal/isoline/actions/runs/48309001993",
                 "dispatched": "2026-12-09T13:08:26Z",
-                "status": "queued",
+                "status": "cancelled",
                 "cpuHours": null,
-                "findings": null
+                "findings": null,
+                "cancelled": "2026-12-09T13:18:49Z",
+                "reason": "cancelled while still queued: the org ran only ~3 Actions jobs at a time (21 queued, GitHub status green), so 17 runs would take more than a day and starve PR checks; by the controller's ruling of 2026-12-09 the x86-64 lanes run on the reference machine (topUp.local), CI keeps arm64 and the PR checks"
             },
             {
                 "name": "threads-t2s-x64.final.01",
@@ -1326,9 +1340,11 @@
                 "runId": 48309008355,
                 "url": "https://github.com/contour-terminal/isoline/actions/runs/48309008355",
                 "dispatched": "2026-12-09T13:08:28Z",
-                "status": "queued",
+                "status": "cancelled",
                 "cpuHours": null,
-                "findings": null
+                "findings": null,
+                "cancelled": "2026-12-09T13:18:51Z",
+                "reason": "cancelled while still queued: the org ran only ~3 Actions jobs at a time (21 queued, GitHub status green), so 17 runs would take more than a day and starve PR checks; by the controller's ruling of 2026-12-09 the x86-64 lanes run on the reference machine (topUp.local), CI keeps arm64 and the PR checks"
             },
             {
                 "name": "threads-t2s-arm64.final.01",
@@ -1343,10 +1359,73 @@
                 "cpuHours": null,
                 "findings": null
             }
-        ]
+        ],
+        "capacity": "2026-12-09 13:07-13:20 UTC: P5b's 22 queued fuzz runs were cancelled; a master Build (~95 jobs) and three more Builds held the queue, and only ~3 jobs ran at a time org-wide",
+        "local": {
+            "runner": "reference-machine",
+            "why": "controller ruling 2026-12-09 ~14:15 CET: CI ran ~3 jobs at a time, so the x86-64 lanes of the top-up run locally at c67f05af2; CI keeps the arm64 runs (threads-t1 arm64 x7, threads-t2s arm64 x1) and threads-t1-x64.final.01, which had already started",
+            "commit": "c67f05af2d07dc5fae92c8691ec66dce684c0cad",
+            "worktree": "~/projects/isoline-p21b-fuzz (git worktree add --detach, clean)",
+            "machine": "AMD Ryzen 9 9950X3D (32 threads, 91 GB), Fedora 44, Linux 7.2.13; cores 6 and 22 never used",
+            "toolchain": "clang 22.1.8 (Fedora 22.1.8-4.fc44), CMake 4.3.0, Ninja 1.13.2; Wasmtime 50.0.3 and its C API (scripts/fetch-tools.py, as fuzz.yml pins it)",
+            "build": [
+                "taskset -c 0-5,7-21,23-31 nice -n 19 cmake --preset clang-fuzz-asan -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22 -DISOLINE_FETCH_DEPS=ON",
+                "taskset -c 0-5,7-21,23-31 nice -n 19 cmake --build out/clang-fuzz-asan -j16 --target isoline_threads_fuzzer (0 warnings; fuzz.yml builds the whole preset, the target is the same)",
+                "taskset -c 0-5,7-21,23-31 nice -n 19 cmake --preset clang-release -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22 -DISOLINE_FETCH_DEPS=ON",
+                "taskset -c 0-5,7-21,23-31 nice -n 19 cmake --build --preset clang-release -j16 --target wasmtime-threads-runner (0 warnings)"
+            ],
+            "command": "ASAN_OPTIONS=<asan> ISOLINE_FUZZ_LANE=<lane> ISOLINE_FUZZ_LAST_INPUT=out/fuzz-local/last/<run>.<slot>.<n>-last-input [ISOLINE_WASMTIME=<wasmtime 50.0.3>] [ISOLINE_WASMTIME_THREADS_RUNNER=out/clang-release/wasmtime-threads-runner, t2 only] chrt --idle 0 taskset -c 0-5,7-21,23-31 nice -n 19 out/clang-fuzz-asan/tests/fuzz/isoline_threads_fuzzer -max_total_time=<claim, at most 14400> -rss_limit_mb=2048 -malloc_limit_mb=2048 -timeout=10 -max_len=4096 -print_final_stats=1 -reload=60 -timeout=30 -artifact_prefix=out/fuzz-local/artifacts/<run>- out/fuzz-local/corpus/<run> tests/fuzz/regressions/threads out/fuzz-local/seeds/threads",
+            "rows": [
+                {
+                    "run": "threads-t1",
+                    "lane": "t1",
+                    "asan": "malloc_context_size=8",
+                    "budgetCpuHours": 100
+                },
+                {
+                    "run": "threads-t2",
+                    "lane": "t2",
+                    "asan": "",
+                    "budgetCpuHours": 16
+                },
+                {
+                    "run": "threads-t2s",
+                    "lane": "t2s",
+                    "asan": "",
+                    "budgetCpuHours": 16
+                }
+            ],
+            "corpora": "per run out/fuzz-local/corpus/<run>, seeded as fuzz.yml seeds the threads target: the committed tests/fuzz/regressions/threads (12 inputs) and an empty seeds/threads; kept after the campaign",
+            "schedule": "6 processes from 2026-12-09T13:22Z (t1 x4, t2s x1; t2 x1 from 13:23Z once its runner was built); 22:30-08:00 CET 20 processes (t1 x16, t2 x2, t2s x2), the 14 extra ending their last session by 08:00",
+            "sessions": "each process (slot) runs sessions of the CI command; a session claims at most 14400 s of its run's remaining budget and returns what it did not spend, so every run ends at its budget",
+            "memory": "a guard checks MemAvailable every 5 s: below 16 GB it holds new sessions and ends the running ones with SIGINT (libFuzzer prints its final stats and exits, releasing its memory); at >= 24 GB it lifts the hold. Not SIGSTOP: a stopped process keeps its up to 2 GB, and on SIGCONT libFuzzer's wall-clock -timeout=30 alarm and t2s's Wasmtime deadline would report the pause as a finding",
+            "accounting": "per session, cpuSeconds = user+sys time of the fuzzer and its children (bash times around the session), countedSeconds = min(cpuSeconds, wall seconds, the claim); a run's cpuHours is the sum of countedSeconds / 3600. Held time is not fuzzed; under SCHED_IDLE a process gets only the CPU others leave, so wall time would overcount (at the start, load 47-56: ~6% of a core each)",
+            "findingRule": "a session that writes a unit or exits non-zero (other than our SIGINT) stops its run: the unit, its last input and the log go to out/fuzz-local/findings",
+            "started": "2026-12-09T13:22:01Z",
+            "status": "running",
+            "sessionsFile": "out/fuzz-local/sessions.tsv in the worktree",
+            "runs": [
+                {
+                    "run": "threads-t1",
+                    "cpuHours": null,
+                    "findings": null
+                },
+                {
+                    "run": "threads-t2",
+                    "cpuHours": null,
+                    "findings": null
+                },
+                {
+                    "run": "threads-t2s",
+                    "cpuHours": null,
+                    "findings": null
+                }
+            ]
+        }
     },
     "pending": [
-        "topUp: the 17 runs on c67f05af2 (dispatched 2026-12-09 13:07-13:08 UTC): fill cpuHours, findings and status from each run's final stats when it ends"
+        "topUp CI runs on c67f05af2 (threads-t1 arm64 x7, threads-t2s arm64 x1, threads-t1-x64.final.01): fill cpuHours, findings and status when each ends",
+        "topUp.local (reference machine, c67f05af2): threads-t1 100, threads-t2 16, threads-t2s 16 CPU-hours; fill from sessions.tsv when they end"
     ],
     "notes": "Each fuzz run is a workflow_dispatch of fuzz.yml on p21b/t21-campaign at 001b04dfc (fuzz.yml is on master, so a dispatch may choose the runner; P21a pushed fuzz/<n>/<run> branches, which run on arm64 only). Every run is 4 processes x 14400 s on the runner's 4 cores: 16 CPU-hours, so 7 runs make a 100-CPU-hour gate (112) and 2 the TSan gate (32). The threads target compares every participant of the host (tests/differential/ThreadsRunner.cpp threadsParticipants): on arm64 the compiled engine with LSE and again without it (compiled.llsc, CompiledFeatureSets.hpp), so one arm64 run covers both rows of D16. D16 names qemu-user for the arm64 rows; native arm64 runners replace it, being real hardware rather than an emulation of it, and T1 serializes the agents either way. cpuHours and findings are filled from each run's final stats when it ends; a run counts toward its gate's budget only once it ended green. A run with an attempt above 1 was rerun (gh run rerun --failed, same run ID) after its LLVM install failed: the install action's 30-second bound on apt-get install, with 37 runners fetching at once; no fuzzing had started. Accounting (filled 2026-12-09 from each run's log, gh run view --log, last attempt): the Fuzz step prints each process's last 30 lines as it ends, and libFuzzer (-print_final_stats=1) ends a process that reached -max_total_time with 'Done N runs in S second(s)'; processSeconds is that S. A process that died has no Done line: its seconds are the time from the Fuzz step's start (every process starts with it, 4 processes on 4 cores) to the step's report of its end, to the second. cpuHours is the sum of processSeconds / 3600; executions is the sum of stat::number_of_executed_units. findings lists every unit libFuzzer wrote (Test unit written to ...), with its cause. countsTowardGate: a run counts only when it ended green, and no threads-t1 run at 001b04dfc counts at all: by the controller's ruling of 2026-12-09, the t1 budget counts only from the final head (c67f05af2), whose malloc_context_size=8 the earlier t1 runs lacked; the green ones (x64 .04/.06/.07, arm64 all but .06) peaked at 1712-1971 MB and finished under the limit only because they ran fewer inputs (x64 6-7 exec/s against 12-15 for the runs that died).",
     "findingCauses": {
