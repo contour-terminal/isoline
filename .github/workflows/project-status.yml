@@ -15,7 +15,7 @@ name: Project status
 # request through the API alone.
 on:
   issues:
-    types: [assigned, unassigned, reopened, closed]
+    types: [opened, assigned, unassigned, reopened, closed]
   pull_request:
     types: [opened, reopened, ready_for_review, converted_to_draft, closed]
   # The sweep: a blocker closed elsewhere (another repository, or a missed event) unblocks its dependents.
@@ -80,4 +80,7 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PROJECT_OWNER: ${{ vars.ISOLINE_PROJECT_OWNER || 'contour-terminal' }}
           PROJECT_NUMBER: ${{ vars.ISOLINE_PROJECT_NUMBER }}
-        run: python3 -I scripts/project-status.py --owner "$PROJECT_OWNER" --number "$PROJECT_NUMBER"
+        # --repository: the sweep adds every open issue of this repository the project does not hold yet.
+        run: >-
+          python3 -I scripts/project-status.py --owner "$PROJECT_OWNER" --number "$PROJECT_NUMBER"
+          --repository "$GITHUB_REPOSITORY"
