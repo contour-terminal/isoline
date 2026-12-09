@@ -1061,6 +1061,7 @@ struct OutOfLinePath
         TrapSubject, ///< A trap site that also stores a subject register.
         PollSlow,    ///< A poll's slow path.
         CopyMemory,  ///< memory.copy's out-of-line path: the stub on the stored operands.
+        FillMemory,  ///< memory.fill's out-of-line path: the stub on the stored operands.
         HostCall,    ///< A dispatched call's host-call path.
         JumpTable,   ///< A switch's jump table.
         EntryPoll,   ///< The FunctionEntry poll's slow path, before the frame.
@@ -1071,9 +1072,9 @@ struct OutOfLinePath
     machine::CodeLabel resume {};  ///< Where it returns to (PollSlow, HostCall).
     /// PollSlow and EntryPoll: where an exhausted countdown enters, its borrow undone, before label.
     machine::CodeLabel exhausted {};
-    /// CopyMemory: where a range past its offset span (copyOffsetSpanOf()) enters to be checked against the
-    /// memories' bytes (copyMemorySlowPath()), and where it then returns to; none where the copy checks them
-    /// inline.
+    /// CopyMemory and FillMemory: where a range past its offset span (copyOffsetSpanOf()) enters to be
+    /// checked against the memories' bytes (copyMemorySlowPath(), fillMemorySlowPath()), and where it then
+    /// returns to; none where it checks them inline.
     std::optional<std::pair<machine::CodeLabel, machine::CodeLabel>> pastSpan {};
     uint32_t instruction = 0;                        ///< The instruction it belongs to.
     runtime::TrapCode code {};                       ///< TrapSubject: its trap.
@@ -1310,6 +1311,21 @@ void copyMemory(FunctionEmitter& emitter, uint32_t instruction);
 /// in ExecutionState::stubOperands, ExecutionState::copyStored (sharedCopyStored for a shared copy) called, a
 /// failed status to the trap exit, back to the fast path's end.
 void copyMemorySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
+
+/// memory.fill of operands below 2^32 (Pseudo::FillMemory, Pseudo::SharedFillMemory), as copyMemory(): its
+/// count of 1 to BulkPollBytes bytes, no interrupt raised, its range within its memory (or both its ends
+/// below its offset span, masked under the guard), then its granule's step taken from the stored countdown,
+/// and the fill through ExecutionState::fillBytes (sharedFillBytes for a shared memory: the fill kernel),
+/// the byte zero-extended; the same checks in the same order as the MemoryFill stub's one-granule path,
+/// which every fill that fails one of them takes out of line (fillMemorySlowPath()). Under
+/// SpectreGuard::Enabled a mispredicted range check fills no bytes: the count is clamped to 0.
+void fillMemory(FunctionEmitter& emitter, uint32_t instruction);
+
+/// memory.fill's out-of-line paths, as copyMemorySlowPath(): the range of a fill past its offset span checked
+/// against the memory's bytes and back to the fast path; then the borrow of an exhausted countdown undone,
+/// the stub's operands stored in ExecutionState::stubOperands, ExecutionState::fillStored (sharedFillStored
+/// for a shared memory) called, a failed status to the trap exit, back to the fast path's end.
+void fillMemorySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
 // Atomics of a shared memory (the threads proposal, D3: the C++11 sequentially consistent mapping;
 // LoweringAtomics.cpp). A load is a plain mov or movzx (selection's Load emitter), a store an xchg, an add a

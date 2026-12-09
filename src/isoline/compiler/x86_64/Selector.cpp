@@ -645,6 +645,30 @@ namespace
             std::array<std::optional<ValueId>, 2> memories {};
         };
 
+        /// What a Narrow…Copy or Narrow…Fill pattern folds into the call of stub @p stub with @p operands:
+        /// its first @p memories operands constants (the memories), every other narrow (narrowOf()), the
+        /// widenings of one use folded; none for another stub's call or a wider operand.
+        [[nodiscard]] std::optional<Match> narrowBulkMatch(intermediate::Instruction const& instruction,
+                                                           std::span<ValueId const> operands,
+                                                           RuntimeStub stub,
+                                                           std::size_t memories) const
+        {
+            if (static_cast<RuntimeStub>(_function.immediates(instruction.immediates)[0]) != stub
+                || !std::ranges::all_of(operands.first(memories),
+                                        [this](ValueId value) { return constantOf(value).has_value(); })
+                || !std::ranges::all_of(operands.subspan(memories),
+                                        [this](ValueId value) { return narrowOf(value).has_value(); }))
+                return std::nullopt;
+            auto match = Match {};
+            for (auto const [position, memory]: core::views::enumerate(operands.first(memories)))
+                match.memories[static_cast<std::size_t>(position)] = memory;
+            for (auto const [position, value]: core::views::enumerate(operands.subspan(memories)))
+                if (auto const widening = wideningOf(value);
+                    widening && _uses[std::to_underlying(value)] == 1)
+                    match.widenings[static_cast<std::size_t>(position)] = widening;
+            return match;
+        }
+
         /// Whether @p pattern matches the instruction at @p index, and what it folds.
         [[nodiscard]] std::optional<Match> matches(Pattern pattern, uint32_t index) const
         {
@@ -701,19 +725,13 @@ namespace
                     return match;
                 }
                 case Pattern::NarrowMemoryCopy:
-                case Pattern::NarrowSharedMemoryCopy: {
-                    auto const stub = pattern == Pattern::NarrowMemoryCopy ? RuntimeStub::MemoryCopy
-                                                                           : RuntimeStub::SharedMemoryCopy;
-                    if (static_cast<RuntimeStub>(_function.immediates(instruction.immediates)[0]) != stub
-                        || !copiesThirtyTwoBit(operands))
-                        return std::nullopt;
-                    auto match = Match { .memories = { operands[0], operands[1] } };
-                    for (auto const [position, value]: core::views::enumerate(operands.subspan(2)))
-                        if (auto const widening = wideningOf(value);
-                            widening && _uses[std::to_underlying(value)] == 1)
-                            match.widenings[static_cast<std::size_t>(position)] = widening;
-                    return match;
-                }
+                    return narrowBulkMatch(instruction, operands, RuntimeStub::MemoryCopy, 2);
+                case Pattern::NarrowSharedMemoryCopy:
+                    return narrowBulkMatch(instruction, operands, RuntimeStub::SharedMemoryCopy, 2);
+                case Pattern::NarrowMemoryFill:
+                    return narrowBulkMatch(instruction, operands, RuntimeStub::MemoryFill, 1);
+                case Pattern::NarrowSharedMemoryFill:
+                    return narrowBulkMatch(instruction, operands, RuntimeStub::SharedMemoryFill, 1);
                 case Pattern::UnusedResultConst: {
                     auto const immediates = _function.immediates(instruction.immediates);
                     auto const operation = static_cast<binary::AtomicOperation>(immediates[2]);
@@ -1242,16 +1260,6 @@ namespace
             return definition;
         }
 
-        /// Whether a MemoryCopy stub call of @p operands (destination memory, source memory, destination,
-        /// source, count) has operands below 2^32: its memories constants, its offsets and count narrow
-        /// (narrowOf()), whatever its memories' address type.
-        [[nodiscard]] bool copiesThirtyTwoBit(std::span<ValueId const> operands) const noexcept
-        {
-            return constantOf(operands[0]).has_value() && constantOf(operands[1]).has_value()
-                   && std::ranges::all_of(operands.subspan(2),
-                                          [this](ValueId value) { return narrowOf(value).has_value(); });
-        }
-
         /// The offset span of a copy from memory @p source to memory @p destination (copyOffsetSpanOf()), of
         /// the smaller of their declared minimums; 0 where either minimum is unknown, read as a minimum of 0,
         /// whose span is 0.
@@ -1285,6 +1293,27 @@ namespace
                 copy.emplace_back(_writer.def(_writer.general()));
             }
             auto const call = _writer.append(pseudo, copy);
+            _machine.addCallSite(call, stubOutgoingBytes(_conventions.host, 1, _memory));
+        }
+
+        /// memory.fill of operands below 2^32, as @p pseudo (Pseudo::FillMemory, or
+        /// Pseudo::SharedFillMemory): the destination, value and count zero-extended into the registers its
+        /// constraints fix, its fast path's call and its out-of-line stub call a call site of the host
+        /// convention.
+        void fillMemory(std::span<ValueId const> operands, Pseudo pseudo)
+        {
+            auto const memory = *constantOf(operands[0]);
+            auto const fill = std::vector<MachineOperand> {
+                immediate(static_cast<int64_t>(memory)),
+                _context.config.spectre == SpectreGuard::Enabled ? MachineOperand { _writer.clampZero() }
+                                                                 : immediate(0),
+                immediate(copySpanOf(memory, memory)),
+                _writer.use(copyOf(*narrowOf(operands[1]), Type::I32)),
+                _writer.use(copyOf(*narrowOf(operands[2]), Type::I32)),
+                _writer.use(copyOf(*narrowOf(operands[3]), Type::I32)),
+                MachineOperand { machine::ClobberOperand { .convention = _conventions.host.convention } },
+            };
+            auto const call = _writer.append(pseudo, fill);
             _machine.addCallSite(call, stubOutgoingBytes(_conventions.host, 1, _memory));
         }
 
@@ -2192,6 +2221,8 @@ namespace
                 return;
             case EmitterKind::CopyMemory: copyMemory(operands, Pseudo::CopyMemory); return;
             case EmitterKind::SharedCopyMemory: copyMemory(operands, Pseudo::SharedCopyMemory); return;
+            case EmitterKind::FillMemory: fillMemory(operands, Pseudo::FillMemory); return;
+            case EmitterKind::SharedFillMemory: fillMemory(operands, Pseudo::SharedFillMemory); return;
             case EmitterKind::CallStub: {
                 auto stubOperands = std::pmr::vector<VirtualRegister> { &_memory };
                 for (auto const value: operands)

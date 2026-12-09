@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
-#include <catch2/generators/catch_generators_adapters.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
 #include <algorithm>
@@ -948,19 +947,60 @@ void sharedCopyAt(std::byte* to, std::byte const* from, uint64_t count) noexcept
     isoline::runtime::sharedCopyKernel(Tier, to, from, count);
 }
 
-/// Each tier's forced entry.
+/// ExecutionState::sharedFillBytes and fillBytes at @p Tier instead of the host's: the fill compiled code
+/// calls.
+template <isoline::runtime::SharedBulkTier Tier>
+void sharedFillAt(std::byte* to, uint8_t value, uint64_t count) noexcept
+{
+    ++forcedTierCalls;
+    isoline::runtime::sharedFillKernel(Tier, to, value, count);
+}
+
+/// Each tier's forced entries.
 struct ForcedTier
 {
     isoline::runtime::SharedBulkTier tier;
     decltype(isoline::compiler::ExecutionState::sharedCopyBytes) entry;
+    decltype(isoline::compiler::ExecutionState::sharedFillBytes) fill;
 };
 
 constexpr auto ForcedTiers = std::to_array<ForcedTier>({
-    { isoline::runtime::SharedBulkTier::Baseline, &sharedCopyAt<isoline::runtime::SharedBulkTier::Baseline> },
-    { isoline::runtime::SharedBulkTier::Wide, &sharedCopyAt<isoline::runtime::SharedBulkTier::Wide> },
-    { isoline::runtime::SharedBulkTier::Evex256, &sharedCopyAt<isoline::runtime::SharedBulkTier::Evex256> },
-    { isoline::runtime::SharedBulkTier::Evex512, &sharedCopyAt<isoline::runtime::SharedBulkTier::Evex512> },
+    { isoline::runtime::SharedBulkTier::Baseline,
+      &sharedCopyAt<isoline::runtime::SharedBulkTier::Baseline>,
+      &sharedFillAt<isoline::runtime::SharedBulkTier::Baseline> },
+    { isoline::runtime::SharedBulkTier::Wide,
+      &sharedCopyAt<isoline::runtime::SharedBulkTier::Wide>,
+      &sharedFillAt<isoline::runtime::SharedBulkTier::Wide> },
+    { isoline::runtime::SharedBulkTier::Evex256,
+      &sharedCopyAt<isoline::runtime::SharedBulkTier::Evex256>,
+      &sharedFillAt<isoline::runtime::SharedBulkTier::Evex256> },
+    { isoline::runtime::SharedBulkTier::Evex512,
+      &sharedCopyAt<isoline::runtime::SharedBulkTier::Evex512>,
+      &sharedFillAt<isoline::runtime::SharedBulkTier::Evex512> },
 });
+
+/// The rows of ForcedTiers whose tier this build's kernels have and the host runs; a tier the host cannot run
+/// is named (WARN) and left out.
+[[nodiscard]] std::vector<ForcedTier> runnableForcedTiers()
+{
+    auto const host = isoline::execution::HostCpuFeatureProbe {}.features();
+    auto const tiers = isoline::runtime::sharedBulkTiers();
+    auto runnable = std::vector<ForcedTier> {};
+    for (auto const& candidate: ForcedTiers)
+    {
+        auto const row = std::ranges::find(tiers, candidate.tier, &isoline::runtime::SharedBulkTierRow::tier);
+        if (row == tiers.end())
+            continue;
+        if (!host.containsAll(row->needs))
+        {
+            WARN(std::format("tier {} left out: this host lacks some of its features",
+                             std::to_underlying(candidate.tier)));
+            continue;
+        }
+        runnable.push_back(candidate);
+    }
+    return runnable;
+}
 
 } // namespace
 
@@ -978,23 +1018,7 @@ TEST_CASE("Contract.sharedCopyMatchesMemmove")
   (func (param i32 i32 i32) (memory.copy (local.get 0) (local.get 1) (local.get 2))))
 )" };
     auto const mode = GENERATE(Production, Deterministic);
-    auto const host = isoline::execution::HostCpuFeatureProbe {}.features();
-    auto const tiers = isoline::runtime::sharedBulkTiers();
-    auto const forced = GENERATE_COPY(filter(
-        [host, tiers](ForcedTier const& candidate) {
-            auto const row =
-                std::ranges::find(tiers, candidate.tier, &isoline::runtime::SharedBulkTierRow::tier);
-            if (row == tiers.end())
-                return false;
-            if (!host.containsAll(row->needs))
-            {
-                WARN(std::format("tier {} left out: this host lacks some of its features",
-                                 std::to_underlying(candidate.tier)));
-                return false;
-            }
-            return true;
-        },
-        from_range(ForcedTiers)));
+    auto const forced = GENERATE(from_range(runnableForcedTiers()));
     CAPTURE(std::to_underlying(forced.tier));
     auto created = CompiledInstance::create(moduleOf(Shared), hostConfig(mode, {}));
     REQUIRE(created.has_value());
@@ -1068,6 +1092,65 @@ TEST_CASE("Contract.sharedCopyMatchesMemmove")
         }
     INFO(cases << " copies");
     // x86-64's backward one-granule copies reached the forced tier (arm64's fast path calls no kernel).
+    if (isoline::HostArchitecture == isoline::compiler::machine::Architecture::X64)
+        CHECK(forcedTierCalls > 0);
+}
+
+TEST_CASE("Contract.memoryFillMatchesMemset")
+{
+    // memory.fill in compiled code, executed, on a shared and on an unshared memory, at each tier the host
+    // runs (x86-64's fast path calls the fill directly; any other fill, and arm64's, the stub): every length
+    // to 300 and past the granule, at each alignment mod 64 for the short ones, against memset on a mirror,
+    // the bytes around the range included.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    auto const memoryType =
+        GENERATE(std::string_view { "(memory 3 3 shared)" }, std::string_view { "(memory 3)" });
+    CAPTURE(memoryType);
+    auto const text = std::format(
+        "(module {} (func (param i32 i32 i32) (memory.fill (local.get 0) (local.get 1) (local.get 2))))",
+        memoryType);
+    auto const mode = GENERATE(Production, Deterministic);
+    auto const forced = GENERATE(from_range(runnableForcedTiers()));
+    CAPTURE(std::to_underlying(forced.tier));
+    auto created = CompiledInstance::create(moduleOf(text), hostConfig(mode, {}));
+    REQUIRE(created.has_value());
+    auto& instance = **created;
+    auto& store = instance.store();
+    // The fast path's fill pointed at the tier, for either memory (the out-of-line path's stays the host's).
+    auto& state = isoline::execution::testing::ExecutorInternals::state(instance.executor(), store);
+    state.sharedFillBytes = forced.fill;
+    state.fillBytes = forced.fill;
+    forcedTierCalls = 0;
+    auto const address = store.moduleInstance(instance.context().moduleInstance).memories[0];
+    auto& memoryInstance = store.memory(address);
+    auto const memory =
+        memoryInstance.shared() != nullptr
+            ? std::span { memoryInstance.shared()->base(), memoryInstance.shared()->sizeBytes() }
+            : memoryInstance.bytes();
+    auto mirror = std::vector<std::byte>(memory.size());
+    for (auto const index: std::views::iota(std::size_t { 0 }, mirror.size()))
+        mirror[index] = static_cast<std::byte>(((index * 37U) + (index >> 8U) + 11U) & 0xFFU);
+    std::ranges::copy(mirror, memory.begin());
+    auto cases = std::size_t { 0 };
+    auto const check = [&](uint32_t destination, uint32_t value, uint32_t length) {
+        REQUIRE(instance.call(0, std::vector { i32(destination), i32(value), i32(length) }).has_value());
+        std::memset(mirror.data() + destination, static_cast<int>(value & 0xFFU), length);
+        // The range and 256 bytes around it, where a wrong fill would show.
+        auto const first = destination > 256U ? destination - 256U : 0U;
+        auto const last = std::min<std::size_t>(memory.size(), std::size_t { destination } + length + 256U);
+        if (!std::ranges::equal(memory.subspan(first, last - first),
+                                std::span { mirror }.subspan(first, last - first)))
+            FAIL(std::format("destination {}, value {}, {} bytes", destination, value, length));
+        ++cases;
+    };
+    for (auto const length: std::views::iota(uint32_t { 0 }, uint32_t { 301 }))
+        for (auto const alignment: { 0U, 1U, 7U, 31U, 33U, 63U })
+            check(1024 + alignment, (length * 13U) + alignment + 0x100U, length);
+    for (auto const length: { 4095U, 4096U, 65535U, 65536U, 65537U, 131'073U })
+        check(3, length + 5U, length);
+    INFO(cases << " fills");
+    // x86-64's one-granule fills reached the forced tier (arm64's go through the stub).
     if (isoline::HostArchitecture == isoline::compiler::machine::Architecture::X64)
         CHECK(forcedTierCalls > 0);
 }
