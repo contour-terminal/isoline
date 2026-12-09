@@ -19,13 +19,14 @@ Every function goes through the same stages, one function at a time, its bound r
    step countdown and memory 0's base and bound are SSA values (`loadContext`, `storeContext`).
 3. **Passes** (`compiler/optimization`), `PassTable` in its order: remove trivial parameters, fold constants
    (through P4's `numerics::` kernels, `FoldingTable`), simplify control flow, eliminate bounds checks, forward
-   stored values, eliminate dead code, simplify control flow again. A debug build verifies the IR after each
-   pass, a release build once at the end.
+   stored values, eliminate dead code, simplify control flow again, hoist loop constants (below). A debug
+   build verifies the IR after each pass, a release build once at the end.
 4. **Selection** (`ITarget::select`): table-driven maximal munch over single-use trees within a block.
 5. **Machine layer** (`compiler/machine`): linearization (loops contiguous, cold blocks to the end of their
    innermost loop), liveness, and linear-scan register allocation with lifetime holes and splitting
    (`compiler/registerallocation`), checked by the machine verifier.
-6. **Encoding** (`ITarget::encode`): the encoding table, every row verified against `llvm-mc` by
+6. **Encoding** (`ITarget::encode`): the blocks in the order `machine::latchesBeforeHeaders()` rotates the
+   layout to (below), the encoding table, every row verified against `llvm-mc` by
    `scripts/check-encodings.py`; then the module's entry trampoline and one entry adapter per function.
 
 The module's artifact is checked against its cap after each function; the copy of the finished artifact is
@@ -51,6 +52,11 @@ an operation, a pattern or an encoding is adding a row:
 | Context layout | `ContextLayout.hpp`'s field rows, checked against a golden on every host |
 | Runtime stubs and helpers | `RuntimeStubTable`, `RuntimeHelperTable` |
 | Exceptions to an effect's rule | `MemoryMotionTable` (which Poll operations run no code), `CountdownRuleTable` |
+| What a loop's constants are | `LoopConstantTable` |
+| What is known of a value's bits | `KnownBitsTable` |
+| Atomics: the checks, the stubs | `AtomicCheckLoweringTable`, `AtomicStubTable` (`translation/Atomics.hpp`) |
+| Atomics: the forms | x86-64's `AtomicReadModifyWriteTable` and `AtomicWidthTable`; arm64's `AtomicOperationTable` and `AtomicWidthTable` |
+| Flags a branch may reuse (x86-64) | `ZeroFlagWriters` |
 
 ## The Ref word
 
@@ -80,12 +86,33 @@ and its constants are published in [embedding.md](embedding.md#deterministic-mod
 
 ## The poll fast path
 
-A poll is `mov rax,[r15+InterruptFlag]; cmp byte [rax],0; jne slow`, then the step countdown, which lives in a
-register, decremented and tested at once (`sub` borrows to the slow path, which undoes the borrow before it
-stores the countdown, so no reader sees it wrap). The flag's load is only a hint: acting on an interrupt goes
-through `PollSlow` → `Store::poll`, which reads the interrupter's state with acquire ordering, so the argument
-holds on every target. The slow path keeps every register the host call clobbers but `PollScratch` (rax)
-(`pollKeptRegisters()`), on the stack below the frame.
+A poll tests the store's interrupt flag, then charges its step. The flag's address is an IR value of its own,
+`InterruptFlagAddress`, which `Poll` takes beside the countdown: it is the same for a whole execution, so it is
+pure, and a loop keeps it in a register (*Loops*, below). A back edge's poll then loads only the flag byte:
+
+| Target | A loop's poll | Instructions |
+|---|---|---|
+| x86-64 | `cmp byte ptr [flag], 0; jne slow; sub countdown, 1; jb exhausted` | 4 |
+| arm64 | `ldrb w16, [flag]; cbnz w16, slow; cbz countdown, slow; sub countdown, countdown, #1` | 4 |
+
+x86-64 decrements and tests at once (`sub` borrows to the slow path, which undoes the borrow before it stores
+the countdown, so no reader sees it wrap); arm64 tests the countdown before it decrements it (P6's
+"Interrupt flag" decision). A function entry's poll (`PollStored`, whose countdown the execution state holds)
+loads the address first: `mov rax, [r15+InterruptFlag]` on x86-64, `ldr x16, [x28, #InterruptFlag]` on arm64.
+In a loop that calls, or one past its register budget, the address is not hoisted, and the loop loads it
+again before each poll, into a register of its own. A site that charges no step (the
+`Atomic` poll, `StepCharge::None`) still tests the countdown, which an observed store lends as 0, but
+decrements nothing.
+
+Cranelift's epoch check, at the pinned Wasmtime, is 3 instructions a back edge on arm64 (`ldr; cmp; b.hs`, its
+epoch pointer and deadline kept in registers). Isoline's fourth is the step charge, which epoch interruption does
+not make. Every back edge and function entry tests the flag at every poll (spec §7), so an interrupt is seen
+within one poll; a shorter form that tested it only every N polls was rejected for that reason.
+
+The flag's load is only a hint: acting on an interrupt goes through `PollSlow` → `Store::poll`, which reads
+the interrupter's state with acquire ordering, so the argument holds on every target. The slow path keeps
+every register the host call clobbers but `PollScratch` (rax) (`pollKeptRegisters()`), on the stack below the
+frame.
 
 ## The execution budget and per-invocation state
 
@@ -185,6 +212,162 @@ explicit mode too (the shadow-stack save and unwind, `endbr64`, the canonical ep
 shape tests and `benchmarks/baseline-instructions.json`; (c) Control Flow Guard needs 16-byte-aligned call
 targets, so the trampoline offset is padded in every mode. The `IndexOnly` clamp follows P5's Spectre
 Decision and never contradicts it.
+
+## Loops
+
+**Latch rotation.** At encoding, `machine::latchesBeforeHeaders()` moves a loop's latch (a block that ends in
+an unconditional jump back to its header) whose layout predecessor ends in a two-way branch to it and to the
+block after it, to just before the header. The latch then falls through into the header, and its
+predecessor's branch becomes the back edge: the exit test sits at the bottom of the loop, which pays one jump
+per entry instead of one per iteration. The pass is target-independent (the target names only its jump), and
+both targets encode the rotated order; it is an order for the encoder, never one liveness numbers. On arm64 a
+held conditional branch followed by `b` then becomes one inverted conditional branch, so a counted loop ends
+in `sub; cbnz`. On x86-64 a branch on a register that the instruction just before it wrote by an `add`,
+`sub`, `and`, `or` or `xor` reuses that instruction's zero flag and emits no `test` (`ZeroFlagWriters`), so it
+ends in `sub; jne`.
+
+**Loop constants.** The last pass, `hoist-loop-constants` (`HoistLoopConstants`), moves the operations of
+`LoopConstantTable` out of a loop: integer constants (an atomic's operand on arm64, whose LSE forms take no
+immediate; an x86 `lock xadd`'s; a loop's step) and the interrupt flag's address, taken first. Each moves to
+the end of the block that immediately dominates its innermost loop's header, one loop level per run. The flag
+address is the table's one `Copies::Shared` row: of its copies that move to one block, the first is kept and
+the others' uses take it, so a loop with several polling back edges holds it in one register. A hoisted
+constant is live across the whole loop, so the pass keeps three limits:
+
+- **The register budget.** A loop takes no more constants than keep its register pressure (the most general
+  registers live at once at any point of it, nested loops included) within `PassContext::loopRegisterBudget`:
+  the target's allocatable general registers less its `TargetRow::loopRegisterMargin` (`LoopRegisterMargin`:
+  4 on x86-64, 6 on arm64), the temporaries selection adds beyond the values the pass counts. Loops are
+  decided outermost first, each starting from what its parents hoisted. Unlimited, a large loop spills what it
+  hoisted (shootout-ed25519's frame outgrew its limit).
+- **No calls.** A loop that makes a call (`Effect::Call`, its nested loops' included) takes none: a constant
+  live across a call is saved and restored or spilled and reloaded around it, which costs what materializing
+  it again would. shootout-ackermann's recursion, a loop around a call, ran 12.5 % more instructions with its
+  constants hoisted. Such a loop's polls load the flag address at each poll.
+- **Linear work.** The pressure comes from an SSA liveness by path exploration, whose size is the product of
+  values and the blocks they are live across, which a function's compile reservation does not bound. The pass
+  runs only where the function has a loop, takes each block's predecessors and successors once
+  (`DistinctNeighbours`), and gives up, hoisting nothing, once its live-in entries and the predecessors its
+  walk pushes pass `LiveInEntriesPerInstruction` (8) per instruction of the function.
+  `Hostile.liveInEntriesStayWithinTheReservation` and the hostile shape `locals_across_a_switch` (50'000
+  locals live across a `br_table` of 65'520 labels to one block) hold it there.
+
+## Known bits
+
+`intermediate::knownBitsOf()` says, for an integer value, how many of its lowest bits are 0 and an upper bound
+on its unsigned value, from the operations that define it. Each rule is a row of `KnownBitsTable`, for both
+widths: integer constants, `add`, `sub`, `mul`, `and`, `or`, `xor`, `shl` and `shr_u` (exact by a constant),
+`rem_u` (bounded by a nonzero constant), `i64.extend_i32_u` and `i32.wrap_i64`; a sum or a product whose bound
+could wrap keeps no bound. It follows at most `KnownBitsDepth` (6) definitions; a
+block parameter, a value no rule describes or one past the depth is unknown. Every rule reads operations and
+their constant operands, never a value the program computes, so a bound holds under misspeculation too. Its
+readers:
+
+- constant folding drops an atomic's alignment check whose effective address has its low bits known 0
+  (`(i << 2) & 252` is a multiple of 4: `foldCheckAlignment`);
+- x86-64's selector drops a `br_table`'s range guard where its index's bound stays within the table;
+- arm64's selector forms a 32-bit memory's access end with one `add w, w, #(offset + size)` where the index's
+  bound keeps the sum below 2^32 and the sum encodes as an immediate, instead of a constant moved into a
+  register and an extended-register add.
+
+## Shared memories and atomics (P21b)
+
+Compiled code runs the threads proposal ([threads.md](threads.md)) on x86-64 and arm64, in explicit and in
+guard-page mode. Every atomic is sequentially consistent, by the C++11 mapping V8, SpiderMonkey and Cranelift
+use too:
+
+| Instruction | x86-64 | arm64 with LSE (`CpuFeature::Lse`) | arm64 without (LL/SC) |
+|---|---|---|---|
+| `atomic.load` | `mov` / `movzx` | `ldar` | `ldar` |
+| `atomic.store` | `xchg` | `stlr` | `stlr` |
+| `atomic.rmw.add` | `lock xadd` | `ldaddal` | `ldaxr; add; stlxr; cbnz` |
+| `atomic.rmw.sub` | `neg`, then `lock xadd` | `ldaddal` of the negated operand | `ldaxr; sub; stlxr; cbnz` |
+| `atomic.rmw.and` | a `lock cmpxchg` loop | `ldclral` of the complemented operand | `ldaxr; and; stlxr; cbnz` |
+| `atomic.rmw.or` | a `lock cmpxchg` loop | `ldsetal` | `ldaxr; orr; stlxr; cbnz` |
+| `atomic.rmw.xor` | a `lock cmpxchg` loop | `ldeoral` | `ldaxr; eor; stlxr; cbnz` |
+| `atomic.rmw.xchg` | `xchg` | `swpal` | `ldaxr; stlxr; cbnz` |
+| `atomic.rmw.cmpxchg` | `lock cmpxchg`, the expected value in `rax` | `casal` | `ldaxr; cmp; b.ne; stlxr; cbnz`, `clrex` on a mismatch |
+| `atomic.fence` | `mfence` | `dmb ish` | `dmb ish` |
+
+On x86-64 an `add`, `sub`, `and`, `or` or `xor` whose result nothing reads is one locked instruction on memory,
+of a register or of a sign-extended 8-bit immediate. A narrow form zero-extends what it reads; a narrow
+compare-exchange compares the expected value wrapped to its width (`casalb` and `casalh` do that themselves; the
+LL/SC loop wraps it with `uxtb`/`uxth` first). Each arm64 LL/SC loop is one pseudo-instruction
+(`ExclusiveReadModifyWrite`, `ExclusiveCompareExchange`) that `expandExclusiveLoop()` expands after register
+allocation with the scratch pair x16 and w17, so that no spill, reload or move falls between `ldaxr` and
+`stlxr`, where it could clear the exclusive monitor; `verifyExclusivePairs()` checks the emitted code for that.
+Which arm64 form a module gets is its CPU feature set's (`CpuFeature::Lse`, part of the AOT key); the
+threads lanes run arm64 with LSE also without it, so the LL/SC loops are tested on any arm64 host.
+
+**On an unshared memory** an atomic keeps its alignment trap and runs as a plain access of its width
+(`binary::UnsharedLowering::Plain`): translation emits a load, the operation and a store. x86-64's selector
+folds that load, operation and store of one address into one instruction on memory without the lock
+(`StoredReadModifyWrite`), as it does for any `mem[i] += c`. arm64 keeps the plain `ldur; add; stur`: on a
+Neoverse-N2 it runs the `unshared-atomics` row 2.25× faster than Wasmtime's `ldaddal` and 2.15× faster than a
+relaxed `stadd`, though it takes more instructions ([performance.md](performance.md#threads)).
+
+**The checks** come in `runtime::AtomicTrapOrderTable`'s order, alignment first, each a row of
+`AtomicCheckLoweringTable`: alignment as `checkAlignment` (`test`/`tst` of the effective address's low bits,
+dropped where known bits prove it), bounds as the memory's `checkMemory`, and a wait's sharing check in its
+stub. **Waits and notifies** are calls (`AtomicStubTable`): `memory.atomic.wait32`, `wait64` and `notify` call
+the `AtomicWait32`, `AtomicWait64` and `AtomicNotify` runtime stubs, which run the store's wait or the memory's
+notify ([threads.md](threads.md#waiting-and-notifying)). A wait's stub makes its own `AtomicWait` poll after
+its checks; every other threads instruction is preceded by an `Atomic` poll where the compile emits observer
+polls (`CompileConfig::observerPolls`, [threads.md](threads.md#interrupts-and-the-slice)).
+
+**The shared bound.** A shared memory's length is one atomic another agent may grow. Compiled code reads it as
+the bound its accesses check against, and reads it again, at the next access that needs it, after each
+synchronizing operation: an atomic, a fence, `memory.size` (a sequentially consistent load,
+`SharedMemorySize`), a call, and, under `ObserverPolls::Emitted`, a poll at a schedule point, where a
+deterministic scheduler may run an agent that grows it (`reloadsSharedBounds()`). Another agent's grow becomes
+visible only through such an operation, so a lazy read is as fresh as an eager one, and a spin loop of
+atomics loads no bound. The optimizer treats the same operations as moving the memory (`memoryMotionOf()`).
+A shared memory never moves, so its base stays in its register. In guard-page mode a shared memory reserves
+the memory32 index range and the guard, so its accesses, atomic ones included, leave the bounds check to
+their fault, and every instruction of an atomic that may fault (each `lock` form, `xchg`, `ldar`/`stlr`, the
+LSE forms, both halves of an LL/SC loop) records a fault site; a folded unshared read-modify-write is one.
+
+## Bulk memory
+
+`memory.copy` and `memory.fill` run a granule of up to `runtime::BulkPollBytes` (64 KiB) at a time, a
+`BulkGranule` poll between two. On a shared memory the bytes are reached by a kernel outside the C++ object
+model, so a guest racing with it is no data race in Isoline's code; on an unshared one a copy is `memmove`
+and a fill the host tier's unshared fill.
+
+**The kernels are a table, picked at startup.** Each x86-64 tier is a row of
+`runtime/SharedCopyX86_64Tiers.cpp`, naming the CPU features it needs; `sharedBulkTierFor()` takes the first row
+the host has, from the CPU feature probe (CPUID, and XGETBV for the state the operating system saves), once
+(`hostSharedBulkTier()`):
+
+| `SharedBulkTier` | x86-64 | Needs |
+|---|---|---|
+| `Evex512` | four 64-byte zmm vectors a step, opmask tails | AVX, AVX-512 F and BW, BMI2; passed over where `ZmmFrequencyTable` says zmm lowers the clock |
+| `Evex256` | four 32-byte EVEX vectors a step, opmask tails | as `Evex512`, and AVX-512 VL |
+| `Wide` | 128-byte AVX2 steps, then SSE2's | AVX, AVX2 |
+| `Baseline` | 64-byte SSE2 steps | nothing |
+
+`ZmmFrequencyTable` follows glibc's rule: zmm lowers the clock on Intel parts without AVX-VNNI (that is, before
+Sapphire Rapids); AMD has no row. Each row holds a copy, a shared fill and an unshared fill
+(`isolineSharedCopyEvex512`, `isolineSharedFillEvex512`, … in `runtime/SharedCopyX86_64.S` and `.asm`). A copy
+loads every byte of a step before it stores any, so either direction is overlap-safe; the EVEX tiers move up
+to one vector with one masked load and store, so no byte past the length is touched, and longer copies loop
+over aligned vector stores. arm64 has one tier (`Baseline`, 64-byte steps through four Q registers,
+`runtime/SharedCopyArm64.S`) and no fill kernel: a shared fill there runs in relaxed steps, an unshared one by
+`std::memset`. The tier is the runtime's choice, not the compiled code's: generated code calls the kernel
+through `ExecutionState` (`sharedCopyBytes`, `fillBytes`, `sharedFillBytes`, from `hostSharedCopyEntry()` and
+its siblings), so an artifact compiled on one host copies at the best tier of the host it runs on. A long
+forward copy hands over to `rep movsb`, where ERMSB outruns the vector loop; no tier uses non-temporal stores
+or `rep stosb`, which measured slower than the vector loops on every granule size the engines hand them (on
+Zen 5 only).
+
+**One granule inline (x86-64).** A `memory.copy` or `memory.fill` of at most one granule takes a fast path in
+the generated code (`Pseudo::CopyMemory`, `SharedCopyMemory`, `FillMemory`, `SharedFillMemory`): the count
+check, the interrupt flag, the range check (clamped under the guard), the step charge, then the transfer,
+with no stub call. An unshared copy calls `copyBytes`; a shared copy runs `rep movsb` inline when it may run
+forward, and calls the kernel when it must run backward (its destination starts within its source), since a
+backward `rep movsb` has no fast-string microcode and moves about a byte a cycle. A fill calls `fillBytes` or
+`sharedFillBytes` with the byte zero-extended. Anything past one granule, and every bulk operation on arm64,
+goes through the runtime stub, granule by granule.
 
 ## Exception roots (P5b's obligation)
 
