@@ -164,9 +164,9 @@ of variable length is decoded before the MAC:
    overflow), the source kind, the identity (`decodeIdentity`, which refuses a non-canonical one) and the
    module hash.
 
-**Versioning.** There is no migration and no forward compatibility: any change to the envelope bumps the
-format version (now `2`), the build identity already separates builds, and an object of an unknown version is
-a miss.
+**Versioning.** There is no migration and no forward compatibility: any change to the envelope, or to the
+payload's sections, bumps the format version (now `3`), the build identity already separates builds, and an
+object of an unknown version is a miss.
 
 ## The payload
 
