@@ -4,7 +4,10 @@
 //                         [--load-only <name>=<path>]...
 //
 // What the ahead-of-time cache costs and saves (docs/cache.md, "Measured"): the throughput of
-// cache::hashModule() and cache::verifyObject() at 64 KiB, 1 MiB and 16 MiB, and, for each module named, the
+// cache::hashModule() and cache::verifyObject() at 64 KiB, 1 MiB and 16 MiB; the cache's own operations at
+// those module sizes, on the in-memory and the directory storage (CacheOperationTable: seal, store, a hit, a
+// miss, and a store into a full cache with the eviction round it starts), each timed twice for an A/A
+// spread; and, for each module named, the
 // time from nothing to a module that has made its first call, by a fresh compile (Engine::load()) and from
 // the cache (open the key and the cache, lookup(), loadPrecompiled()), as the median and the 90th percentile
 // of the samples. `--module` modules are instantiated and their run(i32) -> i64 is called with 0, as
@@ -32,6 +35,7 @@
 #include <filesystem>
 #include <format>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <print>
@@ -50,6 +54,7 @@
 #include <isoline/cache/Cache.hpp>
 #include <isoline/cache/CacheKey.hpp>
 #include <isoline/cache/Envelope.hpp>
+#include <isoline/cache/InMemoryCacheStorage.hpp>
 #include <isoline/cli/FaultHandlerProvider.hpp>
 #include <isoline/cli/ToolCache.hpp>
 #include <isoline/cli/ToolEnvironment.hpp>
@@ -389,6 +394,15 @@ class ScratchEnvironment
     /// @return The runtime tasks run on.
     [[nodiscard]] isoline::cli::ToolRuntime& runtime() noexcept { return _runtime; }
 
+    /// @return The wall clock the caches' entries are stamped by.
+    [[nodiscard]] core::platform::IWallClock const& wallClock() const noexcept { return _clock; }
+
+    /// @return A path below the scratch directory that no earlier call returned, not yet created.
+    [[nodiscard]] std::filesystem::path freshDirectory()
+    {
+        return _directory / std::format("operations-{}", _nextDirectory++);
+    }
+
     /// @return The environment the tool's cache is opened on.
     [[nodiscard]] isoline::cli::ToolEnvironment environment()
     {
@@ -415,7 +429,388 @@ class ScratchEnvironment
     isoline::execution::HostCpuFeatureProbe _cpuProbe;
     isoline::execution::HostPageSizeProbe _pageSizeProbe;
     isoline::cli::FaultHandlerProvider _faultHandlers;
+    uint64_t _nextDirectory = 0;
 };
+
+/// How many entries an operation row's cache holds before each timed operation: what a store's scan and an
+/// eviction round walk, besides the entry the operation adds.
+inline constexpr auto ResidentEntries = uint64_t { 16 };
+
+/// The bytes of each operation entry's payload: the compiled code, opaque to the cache.
+inline constexpr auto OperationPayloadBytes = uint64_t { 4096 };
+
+/// Where an operation row's cache keeps its entries.
+enum class StorageKind : uint8_t
+{
+    InMemory,  ///< cache::InMemoryCacheStorage: the cache's own cost, without a file system.
+    Directory, ///< cache::DirectoryCacheStorage below the scratch directory, opened as the tool opens its
+               ///< own.
+};
+
+/// One storage the operation rows are taken on.
+struct StorageRow
+{
+    StorageKind kind;      ///< The storage.
+    std::string_view name; ///< What the rows call it.
+};
+
+/// Every storage the operation rows are taken on, in the order they are reported.
+inline constexpr auto StorageTable = std::to_array<StorageRow>({
+    { .kind = StorageKind::InMemory, .name = "in-memory" },
+    { .kind = StorageKind::Directory, .name = "directory" },
+});
+
+/// One operation of the cache that the operation rows time.
+enum class CacheOperation : uint8_t
+{
+    Seal,  ///< Cache::seal(): the object's encoding and its MAC.
+    Store, ///< Cache::store() below the cap: the write, the sweep of temporaries and the scan.
+    Hit,   ///< Cache::lookup() of a stored entry: the read, the MAC, the parse, the source check, the touch.
+    Miss,  ///< Cache::lookup() of a key without an entry.
+    EvictingStore, ///< Cache::store() past the cap: the store, and the eviction round it starts.
+};
+
+/// What an operation's time is also reported against.
+enum class RateBasis : uint8_t
+{
+    None,        ///< Nothing: its cost does not follow the object's size, or not on every storage (the
+                 ///< in-memory store moves the buffer it is given, the directory's writes it).
+    ObjectBytes, ///< The object's bytes, in MB/s: it reads or writes the whole object once.
+};
+
+/// One operation row of the report.
+struct CacheOperationRow
+{
+    CacheOperation operation; ///< The operation; equal to the row's index.
+    std::string_view name;    ///< What the report calls it.
+    RateBasis rate;           ///< What its time is also reported against.
+};
+
+/// Every operation the rows time, in CacheOperation order.
+inline constexpr auto CacheOperationTable = std::to_array<CacheOperationRow>({
+    { .operation = CacheOperation::Seal, .name = "seal", .rate = RateBasis::ObjectBytes },
+    { .operation = CacheOperation::Store, .name = "store", .rate = RateBasis::None },
+    { .operation = CacheOperation::Hit, .name = "hit", .rate = RateBasis::ObjectBytes },
+    { .operation = CacheOperation::Miss, .name = "miss", .rate = RateBasis::None },
+    { .operation = CacheOperation::EvictingStore, .name = "evicting store", .rate = RateBasis::None },
+});
+
+/// How many operations the rows time.
+inline constexpr auto CacheOperationCount = CacheOperationTable.size();
+
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        for (auto const& row: CacheOperationTable)
+            if (static_cast<std::size_t>(row.operation) != index++)
+                return false;
+        return true;
+    }(),
+    "CacheOperationTable must hold one row per CacheOperation, at the index of its enumerator");
+
+/// Makes the contents of distinct entries of one module size: each call's module differs from every earlier
+/// one's in its first eight bytes, so each has a key of its own.
+class EntryMaker
+{
+  public:
+    /// @param moduleBytes The size of every entry's module: at least eight bytes.
+    /// @param identity The engine identity every entry carries.
+    EntryMaker(uint64_t moduleBytes, isoline::api::EngineIdentity const& identity):
+        _module { patternedBytes(moduleBytes) }, _identity { identity }
+    {
+    }
+
+    /// @return The next entry's contents. Its module bytes are this maker's, and change at the next call:
+    ///         seal the contents before making another.
+    [[nodiscard]] isoline::cache::ObjectContents next()
+    {
+        auto const stamp = std::bit_cast<std::array<std::byte, sizeof(uint64_t)>>(_nextIndex++);
+        std::ranges::copy(stamp, _module.begin());
+        return isoline::cache::ObjectContents {
+            .source = isoline::cache::CoreModuleSource { .moduleHash = isoline::cache::hashModule(_module) },
+            .identity = _identity,
+            .moduleBytes = _module,
+            .payload = patternedBytes(OperationPayloadBytes),
+        };
+    }
+
+    /// @return The engine identity every entry carries.
+    [[nodiscard]] isoline::api::EngineIdentity const& identity() const noexcept { return _identity; }
+
+  private:
+    std::vector<std::byte> _module;         ///< The module bytes, stamped with each entry's index.
+    isoline::api::EngineIdentity _identity; ///< What every entry was compiled for.
+    uint64_t _nextIndex = 0;                ///< The next entry's index.
+};
+
+/// A directory an operation pass's cache lies in, removed with everything in it when the pass ends.
+class PassDirectory
+{
+  public:
+    /// @param path The directory: created by the cache that is opened on it.
+    explicit PassDirectory(std::filesystem::path path): _path { std::move(path) } {}
+
+    PassDirectory(PassDirectory const&) = delete;
+    PassDirectory(PassDirectory&&) = delete;
+    PassDirectory& operator=(PassDirectory const&) = delete;
+    PassDirectory& operator=(PassDirectory&&) = delete;
+
+    /// Removes the directory and what it holds.
+    ~PassDirectory()
+    {
+        auto error = std::error_code {};
+        std::filesystem::remove_all(_path, error);
+    }
+
+    /// @return The directory.
+    [[nodiscard]] std::filesystem::path const& path() const noexcept { return _path; }
+
+  private:
+    std::filesystem::path _path; ///< The directory.
+};
+
+/// What failed in an operation pass.
+using PassFailure = std::string;
+
+/// Opens a cache on a storage of @p kind, under the tool's key.
+/// @param scratch The runtime and the wall clock.
+/// @param environment The tool's environment, which outlives the cache.
+/// @param kind The storage.
+/// @param directory Where a directory storage lies; borrowed by none but the open.
+/// @param maxTotalBytes The entries' total past which the cache evicts.
+/// @return The cache and its storage, or why it could not be opened.
+std::expected<isoline::cli::ToolCache, PassFailure> openCache(ScratchEnvironment& scratch,
+                                                              isoline::cli::ToolEnvironment& environment,
+                                                              StorageKind kind,
+                                                              std::filesystem::path const& directory,
+                                                              uint64_t maxTotalBytes)
+{
+    switch (kind)
+    {
+        case StorageKind::InMemory: {
+            auto key = scratch.runtime().run(isoline::cli::openToolKey(environment));
+            if (!key)
+                return std::unexpected { std::format("the key: {}", key.error().detail) };
+            auto storage = std::make_unique<isoline::cache::InMemoryCacheStorage>(scratch.wallClock());
+            auto cache = std::make_unique<isoline::cache::Cache>(
+                *storage,
+                std::move(*key),
+                scratch.wallClock(),
+                isoline::cache::CacheConfig { .maxTotalBytes = maxTotalBytes });
+            return isoline::cli::ToolCache { .storage = std::move(storage), .cache = std::move(cache) };
+        }
+        case StorageKind::Directory: {
+            auto opened = scratch.runtime().run(isoline::cli::openToolCache(
+                environment,
+                isoline::cli::ToolCacheOptions { .cacheDirectory = directory,
+                                                 .maxTotalBytes = maxTotalBytes }));
+            if (!opened)
+                return std::unexpected { std::format("the cache: {}", opened.error().detail) };
+            return std::move(*opened);
+        }
+    }
+    std::unreachable();
+}
+
+/// Stores @p object, untimed: what fills a cache before the timed operations.
+/// @param runtime Where the store runs.
+/// @param cache The cache.
+/// @param object An object of @p cache's seal().
+/// @return Nothing, or why it was not stored.
+std::expected<void, PassFailure> storeUntimed(isoline::cli::ToolRuntime& runtime,
+                                              isoline::cache::Cache& cache,
+                                              isoline::cache::VerifiedObject object)
+{
+    auto const stored = runtime.run(cache.store(std::move(object)));
+    if (!stored)
+        return std::unexpected { std::format("not stored: {}", stored.error().describe()) };
+    if (*stored != isoline::cache::StoreOutcome::Stored)
+        return std::unexpected { PassFailure { "an entry within the caps was skipped" } };
+    return {};
+}
+
+/// One pass over one module size and one storage: every operation's samples.
+struct OperationPass
+{
+    std::array<std::vector<Milliseconds>, CacheOperationCount>
+        samples {};           ///< At the index of each operation.
+    uint64_t objectBytes = 0; ///< The size of each entry's object.
+    uint64_t evicted = 0;     ///< The entries the evicting stores removed, summed over the samples.
+};
+
+/// Times every operation of CacheOperationTable @p samples times, on two caches of storage @p kind holding
+/// ResidentEntries entries each: one without a cap, for the seal, the store, the hit and the miss, and one
+/// whose cap the next store passes, for the evicting store. Each sample leaves both caches as it found them.
+/// @param samples How many samples of each operation.
+/// @param clock The steady clock.
+/// @param scratch The runtime, the wall clock and the scratch directory.
+/// @param environment The tool's environment.
+/// @param kind The storage.
+/// @param maker The entries.
+/// @return The samples, or the operation that did not do what its row says.
+std::expected<OperationPass, PassFailure> measureOperationPass(uint32_t samples,
+                                                               core::IClock const& clock,
+                                                               ScratchEnvironment& scratch,
+                                                               isoline::cli::ToolEnvironment& environment,
+                                                               StorageKind kind,
+                                                               EntryMaker& maker)
+{
+    auto& runtime = scratch.runtime();
+    auto pass = OperationPass {};
+
+    // Declared before the caches, so removed after them.
+    auto const steadyDirectory = PassDirectory { scratch.freshDirectory() };
+    auto const evictingDirectory = PassDirectory { scratch.freshDirectory() };
+
+    auto steady =
+        openCache(scratch, environment, kind, steadyDirectory.path(), std::numeric_limits<uint64_t>::max());
+    if (!steady)
+        return std::unexpected { steady.error() };
+    auto& steadyCache = *steady->cache;
+    for ([[maybe_unused]] auto const entry: std::views::iota(uint64_t { 0 }, ResidentEntries))
+    {
+        auto sealed = steadyCache.seal(maker.next());
+        pass.objectBytes = sealed.bytes().size();
+        if (auto const stored = storeUntimed(runtime, steadyCache, std::move(sealed)); !stored)
+            return std::unexpected { stored.error() };
+    }
+
+    // A cap the resident entries fit and one more passes: each timed store evicts, the refill after it not.
+    auto evicting = openCache(scratch,
+                              environment,
+                              kind,
+                              evictingDirectory.path(),
+                              (ResidentEntries * pass.objectBytes) + (pass.objectBytes / 2));
+    if (!evicting)
+        return std::unexpected { evicting.error() };
+    auto& evictingCache = *evicting->cache;
+    for ([[maybe_unused]] auto const entry: std::views::iota(uint64_t { 0 }, ResidentEntries))
+        if (auto const stored = storeUntimed(runtime, evictingCache, evictingCache.seal(maker.next()));
+            !stored)
+            return std::unexpected { stored.error() };
+    if (evictingCache.statistics().evicted != 0)
+        return std::unexpected { PassFailure { "filling the cache up to its cap evicted" } };
+
+    // No module hashes to zero: a key without an entry.
+    auto const absentKey = steadyCache.keyFor(isoline::cache::CoreModuleSource {}, maker.identity());
+    auto const record = [&](CacheOperation operation, Milliseconds time) {
+        pass.samples.at(static_cast<std::size_t>(operation)).push_back(time);
+    };
+
+    for ([[maybe_unused]] auto const sample: std::views::iota(uint32_t { 0 }, samples))
+    {
+        // The module's hash is the caller's (hashModule's own row), so the contents are made untimed.
+        auto contents = maker.next();
+        auto sealed = std::optional<isoline::cache::VerifiedObject> {};
+        record(CacheOperation::Seal,
+               timed(clock, [&] { sealed.emplace(steadyCache.seal(std::move(contents))); }));
+        auto const key = sealed->view().key;
+
+        auto stored =
+            std::optional<std::expected<isoline::cache::StoreOutcome, isoline::cache::StorageError>> {};
+        record(CacheOperation::Store,
+               timed(clock, [&] { stored = runtime.run(steadyCache.store(std::move(*sealed))); }));
+        if (!*stored || **stored != isoline::cache::StoreOutcome::Stored)
+            return std::unexpected { PassFailure { "a store below the cap was not stored" } };
+
+        auto found = std::optional<isoline::cache::LookupResult> {};
+        record(CacheOperation::Hit, timed(clock, [&] { found = runtime.run(steadyCache.lookup(key)); }));
+        if (!std::holds_alternative<isoline::cache::VerifiedObject>(*found))
+            return std::unexpected { PassFailure { "the lookup of a stored entry missed" } };
+        found.reset(); // The hit's object is freed outside the miss's time.
+
+        record(CacheOperation::Miss,
+               timed(clock, [&] { found = runtime.run(steadyCache.lookup(absentKey)); }));
+        if (auto const* const miss = std::get_if<isoline::cache::Miss>(&*found);
+            miss == nullptr || miss->reason != isoline::cache::MissReason::Absent)
+            return std::unexpected { PassFailure {
+                "the lookup of a key without an entry did not miss as absent" } };
+
+        // Back to ResidentEntries, so that the next sample's store scans what this one's did.
+        if (auto const removed = runtime.run(steady->storage->remove(key)); !removed)
+            return std::unexpected { std::format("not removed: {}", removed.error().describe()) };
+
+        auto evictingObject = evictingCache.seal(maker.next());
+        auto const evictedBefore = evictingCache.statistics().evicted;
+        record(CacheOperation::EvictingStore,
+               timed(clock, [&] { stored = runtime.run(evictingCache.store(std::move(evictingObject))); }));
+        if (!*stored || **stored != isoline::cache::StoreOutcome::Stored)
+            return std::unexpected { PassFailure { "a store past the cap was not stored" } };
+        auto const evicted = evictingCache.statistics().evicted - evictedBefore;
+        if (evicted == 0)
+            return std::unexpected { PassFailure { "a store past the cap evicted nothing" } };
+        pass.evicted += evicted;
+
+        // Refilled to ResidentEntries, within the cap, so that the next sample's store evicts as this one's
+        // did.
+        for ([[maybe_unused]] auto const entry: std::views::iota(uint64_t { 1 }, evicted))
+            if (auto const refilled = storeUntimed(runtime, evictingCache, evictingCache.seal(maker.next()));
+                !refilled)
+                return std::unexpected { refilled.error() };
+        if (evictingCache.statistics().evicted != evictedBefore + evicted)
+            return std::unexpected { PassFailure { "the refill below the cap evicted" } };
+    }
+    return pass;
+}
+
+/// Measures every operation of CacheOperationTable at each module size, on every storage of StorageTable, in
+/// two passes (A and B), and prints a row of each: pass A's median and 90th percentile, the object's MB/s at
+/// that median where the row has a rate, and the spread of B's median from A's.
+/// @param arguments The command line.
+/// @param clock The steady clock.
+/// @param scratch Where the caches lie.
+/// @param engine The engine whose identity the entries carry.
+/// @return Success, or RunFailed where an operation did not do what its row says.
+ExitStatus measureCacheOperations(Arguments const& arguments,
+                                  core::IClock const& clock,
+                                  ScratchEnvironment& scratch,
+                                  isoline::api::Engine const& engine)
+{
+    report(std::format("cache operations ({} entries resident; ms per operation, median and p90 of pass A; "
+                       "MB/s of the object at that median; the A/A spread of pass B's median from A's)",
+                       ResidentEntries));
+    auto environment = scratch.environment();
+    for (auto const size: ThroughputSizes)
+    {
+        if (size == ThroughputSizes.back() && !arguments.includesLargestSize)
+            continue;
+        auto maker = EntryMaker { size, engine.identity() };
+        for (auto const& storage: StorageTable)
+        {
+            auto const passA =
+                measureOperationPass(arguments.samples, clock, scratch, environment, storage.kind, maker);
+            if (!passA)
+                return failed(std::format("{} KiB, {}: {}", size >> 10, storage.name, passA.error()));
+            auto const passB =
+                measureOperationPass(arguments.samples, clock, scratch, environment, storage.kind, maker);
+            if (!passB)
+                return failed(std::format("{} KiB, {}: {}", size >> 10, storage.name, passB.error()));
+            report(std::format(
+                "  {:>6} KiB  {}  ({} bytes of object, {:.1f} entries evicted per evicting store)",
+                size >> 10,
+                storage.name,
+                passA->objectBytes,
+                static_cast<double>(passA->evicted) / arguments.samples));
+            for (auto const& row: CacheOperationTable)
+            {
+                auto const index = static_cast<std::size_t>(row.operation);
+                auto const a = summarize(passA->samples.at(index));
+                auto const b = summarize(passB->samples.at(index));
+                auto const rate =
+                    row.rate == RateBasis::ObjectBytes
+                        ? std::format("{:>9.1f} MB/s", megabytesPerSecond(passA->objectBytes, a.median))
+                        : std::string(14, ' ');
+                report(std::format("    {:<15} {:>9.3f} ms (p90 {:>9.3f})  {}  A/A {:>5.1f} %",
+                                   row.name,
+                                   a.median.count(),
+                                   a.p90.count(),
+                                   rate,
+                                   100.0 * std::chrono::abs(b.median - a.median) / a.median));
+            }
+        }
+    }
+    return ExitStatus::Success;
+}
 
 /// Instantiates @p module and calls run(0), as far as @p end asks.
 /// @param engine The engine.
@@ -664,6 +1059,9 @@ int main(int argc, char const* argv[])
     if (!opened)
         return static_cast<int>(failed(std::format("the key: {}", opened.error().detail)));
     if (auto const status = measureThroughput(*parsed, clock, engine, *opened); status != ExitStatus::Success)
+        return static_cast<int>(status);
+    if (auto const status = measureCacheOperations(*parsed, clock, scratch, engine);
+        status != ExitStatus::Success)
         return static_cast<int>(status);
     for (auto const& module: parsed->modules)
         if (auto const status = measureModule(*parsed, clock, scratch, module); status != ExitStatus::Success)
