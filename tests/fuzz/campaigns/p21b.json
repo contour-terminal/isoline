@@ -1403,23 +1403,48 @@
             "accounting": "per session, cpuSeconds = user+sys time of the fuzzer and its children (bash times around the session), countedSeconds = min(cpuSeconds, wall seconds, the claim); a run's cpuHours is the sum of countedSeconds / 3600. Held time is not fuzzed; under SCHED_IDLE a process gets only the CPU others leave, so wall time would overcount (at the start, load 47-56: ~6% of a core each)",
             "findingRule": "a session that writes a unit or exits non-zero (other than our SIGINT) stops its run: the unit, its last input and the log go to out/fuzz-local/findings",
             "started": "2026-12-09T13:22:01Z",
-            "status": "running",
+            "status": "t1 and t2 stopped on findings (2026-12-09 13:34 and 13:38 UTC); t2s running",
             "sessionsFile": "out/fuzz-local/sessions.tsv in the worktree",
             "runs": [
                 {
                     "run": "threads-t1",
                     "cpuHours": null,
-                    "findings": null
+                    "findings": null,
+                    "status": "stopped (finding)"
                 },
                 {
                     "run": "threads-t2",
                     "cpuHours": null,
-                    "findings": null
+                    "findings": null,
+                    "status": "stopped (finding)"
                 },
                 {
                     "run": "threads-t2s",
                     "cpuHours": null,
-                    "findings": null
+                    "findings": null,
+                    "status": "running"
+                }
+            ],
+            "findings": [
+                {
+                    "run": "threads-t1",
+                    "session": "threads-t1.4.3",
+                    "at": "2026-12-09T13:34:44Z",
+                    "unit": "tests/fuzz/campaigns/findings/p21b-threads-t1-crash-173661d277911ea121359447ecfaaf46443a4054",
+                    "message": "DIVERGENCE in lane t1: interpreter.switch differs from the reference interpreter in failure (reference 0x2, interpreter.switch 0x0)",
+                    "how": "replaying the shared corpus at a session's start (ReadAndExecuteSeedCorpora, MS: 0): the unit was already in the corpus, added by an earlier session that ran it without a divergence",
+                    "replay": "normal priority: 3 x -runs=20 (60 executions), 0 diverged; under chrt --idle 0 nice 19 on 2 cores beside 4 busy loops: the first -runs=1 replay diverged in memoryDigest (reference 0xadd36bcdeb7752ec, interpreter.switch 0x9d916c853c2ef606), the rest running",
+                    "status": "open: root cause to the controller's debugger; tests/differential/regressions gets the unit with the fix"
+                },
+                {
+                    "run": "threads-t2",
+                    "session": "threads-t2.1.3",
+                    "at": "2026-12-09T13:38:16Z",
+                    "unit": "tests/fuzz/campaigns/findings/p21b-threads-t2-crash-0df1a63c20b82f15d49324ee273bdceb4f64ba39",
+                    "message": "DIVERGENCE in lane t2: interpreter.tailcall differs from the reference interpreter in failure (reference 0x0, interpreter.tailcall 0x2)",
+                    "how": "by mutation (base unit dcea11fc8709a7418d086788c59a2235362b7597), at ~5 exec/s under SCHED_IDLE",
+                    "replay": "running: 20 x -runs=1 at normal priority, then 20 under idle priority beside busy loops",
+                    "status": "open"
                 }
             ]
         }
