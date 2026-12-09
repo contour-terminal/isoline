@@ -1133,7 +1133,9 @@
                 "dispatched": "2026-12-09T13:07:50Z",
                 "status": "running",
                 "cpuHours": null,
-                "findings": null
+                "findings": null,
+                "fuzzStarted": "2026-12-09T13:33:15Z",
+                "expectedEnd": "2026-12-09T17:45Z"
             },
             {
                 "name": "threads-t1-arm64.final.01",
@@ -1146,7 +1148,9 @@
                 "dispatched": "2026-12-09T13:07:52Z",
                 "status": "running",
                 "cpuHours": null,
-                "findings": null
+                "findings": null,
+                "fuzzStarted": "2026-12-09T13:37:39Z",
+                "expectedEnd": "2026-12-09T17:49Z"
             },
             {
                 "name": "threads-t1-x64.final.02",
@@ -1174,7 +1178,9 @@
                 "dispatched": "2026-12-09T13:07:57Z",
                 "status": "running",
                 "cpuHours": null,
-                "findings": null
+                "findings": null,
+                "fuzzStarted": "2026-12-09T13:44:32Z",
+                "expectedEnd": "2026-12-09T17:56Z"
             },
             {
                 "name": "threads-t1-x64.final.03",
@@ -1202,7 +1208,9 @@
                 "dispatched": "2026-12-09T13:08:02Z",
                 "status": "running",
                 "cpuHours": null,
-                "findings": null
+                "findings": null,
+                "fuzzStarted": "2026-12-09T14:12:19Z",
+                "expectedEnd": "2026-12-09T18:24Z"
             },
             {
                 "name": "threads-t1-x64.final.04",
@@ -1230,7 +1238,9 @@
                 "dispatched": "2026-12-09T13:08:06Z",
                 "status": "running",
                 "cpuHours": null,
-                "findings": null
+                "findings": null,
+                "fuzzStarted": "2026-12-09T14:04:43Z",
+                "expectedEnd": "2026-12-09T18:16Z"
             },
             {
                 "name": "threads-t1-x64.final.05",
@@ -1258,7 +1268,9 @@
                 "dispatched": "2026-12-09T13:08:11Z",
                 "status": "running",
                 "cpuHours": null,
-                "findings": null
+                "findings": null,
+                "fuzzStarted": "2026-12-09T14:15:22Z",
+                "expectedEnd": "2026-12-09T18:27Z"
             },
             {
                 "name": "threads-t1-x64.final.06",
@@ -1286,7 +1298,9 @@
                 "dispatched": "2026-12-09T13:08:15Z",
                 "status": "running",
                 "cpuHours": null,
-                "findings": null
+                "findings": null,
+                "fuzzStarted": "2026-12-09T14:15:42Z",
+                "expectedEnd": "2026-12-09T18:27Z"
             },
             {
                 "name": "threads-t1-x64.final.07",
@@ -1312,9 +1326,11 @@
                 "runId": 48308983493,
                 "url": "https://github.com/contour-terminal/isoline/actions/runs/48308983493",
                 "dispatched": "2026-12-09T13:08:19Z",
-                "status": "queued",
+                "status": "running",
                 "cpuHours": null,
-                "findings": null
+                "findings": null,
+                "fuzzStarted": "2026-12-09T14:18:45Z",
+                "expectedEnd": "2026-12-09T18:30Z"
             },
             {
                 "name": "threads-t2-x64.final.01",
@@ -1355,9 +1371,11 @@
                 "runId": 48309014622,
                 "url": "https://github.com/contour-terminal/isoline/actions/runs/48309014622",
                 "dispatched": "2026-12-09T13:08:30Z",
-                "status": "queued",
+                "status": "running",
                 "cpuHours": null,
-                "findings": null
+                "findings": null,
+                "fuzzStarted": "2026-12-09T14:09:06Z",
+                "expectedEnd": "2026-12-09T18:21Z"
             }
         ],
         "capacity": "2026-12-09 13:07-13:20 UTC: P5b's 22 queued fuzz runs were cancelled; a master Build (~95 jobs) and three more Builds held the queue, and only ~3 jobs ran at a time org-wide",
