@@ -614,7 +614,9 @@ if(Python3_Interpreter_FOUND)
                  COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-spectre-select.py"
                          --objdump "${ISOLINE_OBJDUMP}" --dispatches "${isolineDispatchNames}"
                          --object "$<TARGET_OBJECTS:isoline_core>")
-        set_tests_properties(interpreter-spectre-select PROPERTIES LABELS "lint;interpreter")
+        # Objects a disassembler reads but the checker has no ISA for (s390x) are a visible skip, not a pass
+        # and not a failure: the script's SKIP_STATUS.
+        set_tests_properties(interpreter-spectre-select PROPERTIES LABELS "lint;interpreter" SKIP_RETURN_CODE 77)
     endif()
     # README.md's badges block is the one scripts/badges.py generates, every static badge's evidence still
     # matches, and the endpoint JSON CI publishes is valid, unknown on a missing or failed input.

@@ -500,33 +500,42 @@ class FakeObjdump:
     """Disassemblers by path, each answering objdump -f with its architecture line and every other listing with
     @p listing: what main() runs in place of subprocess.run()."""
 
+    # The file format each architecture's objects print, as GNU's or LLVM's objdump names them; GNU objdump built
+    # without the object's target names a generic format and an unknown architecture.
+    FORMATS = {"UNKNOWN!": "elf64-little", "aarch64": "elf64-littleaarch64", "i386:x86-64": "elf64-x86-64",
+               "s390:64-bit": "elf64-s390", "systemz": "elf64-s390"}
+
     def __init__(self, architectures, listing=""):
-        self.architectures = architectures  # tool -> the architecture objdump -f names
+        self.architectures = architectures  # tool -> the architecture objdump -f names; None: not an object it reads
         self.listing = listing
         self.calls = []
 
     def __call__(self, command, **_):
         tool, *arguments = command
         self.calls.append(command)
-        if arguments[0] == "-f":
-            # A GNU objdump built without the object's target names a generic format and an unknown architecture.
-            architecture = self.architectures[tool]
-            format = "elf64-little" if architecture == "UNKNOWN!" else "elf64-littleaarch64"
-            text = (f"{arguments[-1]}:     file format {format}\n"
-                    f"architecture: {architecture}, flags 0x00000011:\n")
-        else:
-            text = self.listing
+        if arguments[0] != "-f":
+            return types.SimpleNamespace(stdout=self.listing, stderr="", returncode=0)
+        architecture = self.architectures[tool]
+        if architecture is None:
+            return types.SimpleNamespace(stdout="", stderr=f"{tool}: error: '{arguments[-1]}': The file was not "
+                                         "recognized as a valid object file", returncode=1)
+        text = (f"{arguments[-1]}:     file format {self.FORMATS[architecture]}\n"
+                f"architecture: {architecture}, flags 0x00000011:\n")
         return types.SimpleNamespace(stdout=text, stderr="", returncode=0)
 
 
-def runMain(objdump, which, dispatches="tailcall"):
-    """main() over one object of each dispatch named, with @p objdump and @p which: (status, stdout, stderr)."""
-    objects = ";".join(f"/build/{check.DISPATCH_OBJECTS[name]}.cpp.o" for name in dispatches.split(";"))
+def runMain(objdump, which, dispatches="tailcall", directory="/build"):
+    """main() over one object of each dispatch named, in @p directory, with @p objdump and @p which: (status,
+    stdout, stderr)."""
+    objects = ";".join(f"{directory}/{check.DISPATCH_OBJECTS[name]}.cpp.o" for name in dispatches.split(";"))
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         status = check.main(["--dispatches", dispatches, "--object", objects, "--objdump", "gnu-objdump"],
                             execute=objdump, which=which)
     return status, out.getvalue(), err.getvalue()
+
+
+LLVM_OBJDUMP = {"llvm-objdump": "/usr/bin/llvm-objdump"}.get
 
 
 class DisassemblerTest(unittest.TestCase):
@@ -538,23 +547,64 @@ class DisassemblerTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertNotIn("feed their accesses", out)
         self.assertIn("UNKNOWN!", err)
-        self.assertIn("gnu-objdump", err)
+        self.assertIn("tried gnu-objdump (llvm-objdump not on PATH)", err)
+
+    def test_an_object_every_disassembler_on_path_cannot_read_fails_naming_each(self):
+        objdump = FakeObjdump({"gnu-objdump": "UNKNOWN!", "/usr/bin/llvm-objdump": None})
+        status, out, err = runMain(objdump, which=LLVM_OBJDUMP)
+        self.assertEqual(status, 1)
+        self.assertNotIn("feed their accesses", out)
+        self.assertIn("UNKNOWN!", err)
+        self.assertIn("tried gnu-objdump, /usr/bin/llvm-objdump;", err)
+
+    def test_an_object_no_isa_row_covers_is_skipped_with_the_reason(self):
+        # s390x: a disassembler reads it, but the check has no Isa to trace it with, so it proves nothing either
+        # way. A visible skip (SKIP_RETURN_CODE), where a failure would turn the s390x preset red every night.
+        for architectures, which, reader in [({"gnu-objdump": "s390:64-bit"}, lambda name: None, "gnu-objdump"),
+                                             ({"gnu-objdump": "UNKNOWN!", "/usr/bin/llvm-objdump": "systemz"},
+                                              LLVM_OBJDUMP, "/usr/bin/llvm-objdump")]:
+            with self.subTest(reader=reader):
+                status, out, err = runMain(FakeObjdump(architectures), which=which)
+                self.assertEqual(status, check.SKIP_STATUS)
+                self.assertNotIn("feed their accesses", out)
+                self.assertIn(architectures[reader], out)
+                self.assertIn(reader, out)
+                self.assertIn("skipped", out)
 
     def test_llvm_objdump_reads_what_the_requested_one_cannot(self):
         objdump = FakeObjdump({"gnu-objdump": "UNKNOWN!", "/usr/bin/llvm-objdump": "aarch64"})
-        which = {"llvm-objdump": "/usr/bin/llvm-objdump"}.get
-        self.assertEqual(check.chooseDisassembler("gnu-objdump", "/build/TailCallMemory.cpp.o", objdump, which),
+        self.assertEqual(check.chooseDisassembler("gnu-objdump", "/build/TailCallMemory.cpp.o", objdump,
+                                                  LLVM_OBJDUMP),
                          ("/usr/bin/llvm-objdump", check.AArch64))
         # The requested disassembler keeps its place where it reads the object.
         objdump.architectures["gnu-objdump"] = "aarch64"
-        self.assertEqual(check.chooseDisassembler("gnu-objdump", "/build/TailCallMemory.cpp.o", objdump, which),
+        self.assertEqual(check.chooseDisassembler("gnu-objdump", "/build/TailCallMemory.cpp.o", objdump,
+                                                  LLVM_OBJDUMP),
                          ("gnu-objdump", check.AArch64))
+
+    def test_an_architecture_the_path_names_is_not_one_the_disassembler_read(self):
+        # A cross build's directory names its target; GNU objdump without that target still reads nothing.
+        path = "/out/clang-aarch64-cross-release/TailCallMemory.cpp.o"
+        objdump = FakeObjdump({"gnu-objdump": "UNKNOWN!", "/usr/bin/llvm-objdump": "aarch64"})
+        self.assertEqual(check.chooseDisassembler("gnu-objdump", path, objdump, LLVM_OBJDUMP),
+                         ("/usr/bin/llvm-objdump", check.AArch64))
+        self.assertIsNone(check.isaOf(f"{path}:     file format elf64-little\narchitecture: UNKNOWN!, flags 0x11:\n"))
+        # Both fields name x86-64 differently between GNU's (i386:x86-64) and LLVM's (x86_64) objdump.
+        self.assertIs(check.isaOf(f"{path}:     file format elf64-x86-64\narchitecture: i386:x86-64, flags 0x11:\n"),
+                      check.X86)
+        self.assertIs(check.isaOf(f"{path}:\tfile format elf64-x86-64\narchitecture: x86_64\n"), check.X86)
 
     def test_the_run_says_which_disassembler_it_used(self):
         objdump = FakeObjdump({"gnu-objdump": "UNKNOWN!", "/usr/bin/llvm-objdump": "aarch64"})
-        _, out, _ = runMain(objdump, which={"llvm-objdump": "/usr/bin/llvm-objdump"}.get)
-        self.assertIn("/usr/bin/llvm-objdump", out)
-        self.assertTrue(all(call[0] == "/usr/bin/llvm-objdump" for call in objdump.calls[2:]))
+        status, out, err = runMain(objdump, which=LLVM_OBJDUMP)
+        self.assertIn("disassembled by /usr/bin/llvm-objdump", out)
+        # The fake lists no function, so the run gets as far as the code, by llvm-objdump, and fails there.
+        self.assertEqual(status, 1)
+        self.assertIn("/usr/bin/llvm-objdump lists no functions", err)
+        lastProbe = max(index for index, call in enumerate(objdump.calls) if call[1] == "-f")
+        listings = objdump.calls[lastProbe + 1:]
+        self.assertTrue(listings)
+        self.assertTrue(all(call[0] == "/usr/bin/llvm-objdump" for call in listings))
 
     def test_an_object_whose_disassembly_has_no_functions_fails(self):
         # Read, but its symbol table lists no function: nothing would be traced, so nothing is proven.
