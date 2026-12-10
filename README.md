@@ -62,7 +62,8 @@ the two runtimes it carries today — is the first milestone that proves the run
   construction, no hidden threads, and C++ coroutines for async components and WASI I/O.
 - **Engineered for quality.** The official spec suites on every engine, differential fuzzing of every
   engine against a reference interpreter ([docs/fuzzing.md](docs/fuzzing.md) shows how to run it), 100 %
-  line and branch coverage as a ratchet, mutation testing, and ASan/UBSan/TSan builds in CI.
+  line and branch coverage as a ratchet, mutation testing ([docs/mutation-testing.md](docs/mutation-testing.md)),
+  and ASan/UBSan/TSan builds in CI.
 
 ## What's in the suite
 

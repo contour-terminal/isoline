@@ -152,8 +152,8 @@ namespace
     /// What @p word may do in an exclusive pair, by the row it decodes to.
     [[nodiscard]] ExclusiveRole exclusiveRoleOfWord(uint32_t word) noexcept
     {
-        auto const mnemonic = mnemonicOfWord(word);
-        return mnemonic ? exclusiveRoleOf(*mnemonic) : ExclusiveRole::Outside;
+        // A word of no row (data, say) is no loop's own: Outside.
+        return mnemonicOfWord(word).transform(exclusiveRoleOf).value_or(ExclusiveRole::Outside);
     }
 
     /// Whether @p word opens or closes an exclusive pair: an ldaxr's or an stlxr's pattern; Outside for any
@@ -269,6 +269,7 @@ AtomicWidthForms const& atomicWidthForms(uint64_t bytes) noexcept
 AtomicOperationForms const& atomicOperationForms(binary::AtomicOperation operation) noexcept
 {
     auto const index = operationIndexOf(operation);
+    // Judged by the out-of-process death tests (Contract.Arm64Atomics.*): an operation past the table aborts.
     ISOLINE_PRECONDITION(operation >= binary::AtomicOperation::Add && index < AtomicOperationTable.size());
     return AtomicOperationTable[index];
 }
