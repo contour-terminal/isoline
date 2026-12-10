@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <isoline/execution/Unwinder.hpp>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <expected>
+#include <span>
+
+#include <isoline/binary/Module.hpp>
+#include <isoline/execution/FrameWalker.hpp>
+#include <isoline/meta/Check.hpp>
+#include <isoline/runtime/Unwinding.hpp>
+
+namespace isoline::execution
+{
+
+namespace
+{
+    /// The frame description of the function of code index @p codeIndex: the one that starts at its offset.
+    [[nodiscard]] compiler::FrameDescription const& frameOf(compiler::CompiledCode const& code,
+                                                            uint32_t codeIndex) noexcept
+    {
+        ISOLINE_INVARIANT(codeIndex < code.functionOffsets.size());
+        auto const offset = code.functionOffsets[codeIndex];
+        auto const found =
+            std::ranges::lower_bound(code.frames, offset, {}, &compiler::FrameDescription::functionOffset);
+        ISOLINE_INVARIANT(found != code.frames.end() && found->functionOffset == offset);
+        return *found;
+    }
+
+    /// The InstanceContext a Wasm frame keeps in its context slot (compiler::contextSlot()): its own
+    /// instance's, which its catch clauses name their tags in.
+    [[nodiscard]] compiler::InstanceContext const& contextOf(WalkedFrame const& frame) noexcept
+    {
+        auto const slot = compiler::contextSlot(frame.code.code->config.target.architecture).frameOffset;
+        auto const address =
+            frame.framePointer + static_cast<std::uintptr_t>(static_cast<std::intptr_t>(slot));
+        auto word = std::uintptr_t { 0 };
+        std::memcpy(&word, reinterpret_cast<void const*>(address), sizeof(word));
+        ISOLINE_INVARIANT(word != 0);
+        return *reinterpret_cast<compiler::InstanceContext const*>(word);
+    }
+
+    /// Where generated code resumes in @p frame, at the landing pad of offset @p landingPad: its frame
+    /// pointer, the stack pointer of its body (compiler::frameBodyBytes()) and the pad's address.
+    [[nodiscard]] compiler::ResumeTarget resumeIn(WalkedFrame const& frame,
+                                                  compiler::ExceptionSite const& site,
+                                                  uint32_t landingPad) noexcept
+    {
+        auto const& code = *frame.code.code;
+        auto const& description = frameOf(code, site.codeIndex);
+        auto const records =
+            std::span { code.unwindRecords }.subspan(description.firstRecord, description.recordCount);
+        ISOLINE_INVARIANT(landingPad < code.landingPads.size());
+        return compiler::ResumeTarget {
+            .framePointer = frame.framePointer,
+            .stackPointer =
+                frame.framePointer - static_cast<std::uintptr_t>(compiler::frameBodyBytes(records)),
+            .landingPad = frame.code.base + code.landingPads[landingPad],
+        };
+    }
+} // namespace
+
+compiler::ExceptionSite const& exceptionSiteAt(compiler::CompiledCode const& code,
+                                               uint32_t returnOffset) noexcept
+{
+    auto const found = std::ranges::lower_bound(
+        code.exceptionSites, returnOffset, {}, &compiler::ExceptionSite::returnOffset);
+    ISOLINE_INVARIANT(found != code.exceptionSites.end() && found->returnOffset == returnOffset);
+    return *found;
+}
+
+std::expected<compiler::ResumeTarget, runtime::Abrupt> unwind(runtime::Store& store,
+                                                              runtime::PollGate& gate,
+                                                              compiler::ExecutionState& state,
+                                                              CompiledCodeIndex const& index,
+                                                              runtime::ExnAddr exception) noexcept
+{
+    ISOLINE_PRECONDITION(store.budgetState() == runtime::BudgetState::Settled);
+    auto const tag = store.exception(exception).tag;
+    auto stepsLeft = gate.reload();
+    auto items = runtime::UnwindItems { gate };
+    // Every Unwind poll goes through the gate's countdown, written back to the store however the walk ends.
+    auto const pass = [&](uint64_t count) noexcept {
+        return items.pass(count, stepsLeft);
+    };
+    auto const trapped = [&](runtime::Trap const& trap) noexcept {
+        gate.commit(stepsLeft);
+        return std::unexpected { runtime::Abrupt { trap } };
+    };
+    auto frames = compiler::ResumeTarget {};
+    auto walker = FrameWalker { index, state };
+    while (auto const frame = walker.next())
+    {
+        auto const& code = *frame->code.code;
+        auto const& site = exceptionSiteAt(code, frame->code.offsetOf(frame->returnAddress));
+        if (compiler::siteKindRow(site.kind).frame == compiler::SiteFrame::Physical)
+        {
+            // A native frame only (a host tail call's out-of-line call): popped, nothing of it counted.
+            ++frames.physicalFrames;
+            continue;
+        }
+        // Its labels from the site out, the try_tables among them through their parent links, and each one's
+        // clauses until one catches, matched through the frame's own instance; as the interpreter does.
+        auto depth = site.labelDepth;
+        auto handler = site.innermostHandler;
+        auto landingPad = site.firstLandingPad;
+        while (handler != compiler::NoHandler)
+        {
+            ISOLINE_INVARIANT(handler < code.handlers.size());
+            auto const& record = code.handlers[handler];
+            if (auto const passing = pass(uint64_t { depth } - record.labelDepth + 1); !passing)
+                return trapped(passing.error());
+            for (auto const& clause:
+                 std::span { code.catches }.subspan(record.clausesBegin, record.clausesCount))
+            {
+                if (auto const passing = pass(1); !passing)
+                    return trapped(passing.error());
+                if (!binary::catchesByTag(clause.kind) || contextOf(*frame).tags[clause.tag] == tag)
+                {
+                    gate.commit(stepsLeft);
+                    auto resume = resumeIn(*frame, site, landingPad);
+                    resume.physicalFrames = frames.physicalFrames;
+                    resume.logicalFrames = frames.logicalFrames;
+                    return resume;
+                }
+                ++landingPad;
+            }
+            depth = record.labelDepth - 1;
+            handler = record.parent;
+        }
+        // The rest of its labels, then the frame, which ends: its depth and stack charge given back.
+        if (auto const passing = pass(uint64_t { depth } + 1); !passing)
+            return trapped(passing.error());
+        ISOLINE_INVARIANT(site.codeIndex < code.frameCosts.size());
+        store.releaseFrame(code.frameCosts[site.codeIndex]);
+        ++state.callDepthLeft;
+        ++frames.physicalFrames;
+        ++frames.logicalFrames;
+    }
+    gate.commit(stepsLeft);
+    return std::unexpected { runtime::Abrupt { runtime::Thrown { .exception = exception } } };
+}
+
+} // namespace isoline::execution

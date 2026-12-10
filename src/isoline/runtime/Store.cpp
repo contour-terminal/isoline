@@ -857,6 +857,15 @@ uint32_t Store::hostCallsInProgress() const noexcept
     return _hostCalls;
 }
 
+std::size_t Store::exceptionRootHolders() const noexcept
+{
+    auto holders = std::size_t { 0 };
+    for (auto const* registration = _exceptionRoots; registration != nullptr;
+         registration = registration->_next)
+        ++holders;
+    return holders;
+}
+
 std::size_t Store::moduleInstanceCount() const noexcept
 {
     return _moduleInstances.size();

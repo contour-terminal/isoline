@@ -17,7 +17,9 @@
 #include <isoline/HostTarget.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/execution/FrameWalker.hpp>
 #include <isoline/execution/InlineCells.hpp>
+#include <isoline/execution/Unwinder.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/HostCall.hpp>
@@ -109,7 +111,7 @@ bool hostRunsGuardPageCode() noexcept
 CompiledExecutor::StoreBinding::StoreBinding(runtime::Store& store, CompiledExecutor& executor):
     store { &store },
     gate { store },
-    record { .store = &store, .executor = &executor, .gate = &gate },
+    record { .store = &store, .executor = &executor, .gate = &gate, .codeIndex = &codeIndex },
     state { .interruptFlag = store.interrupter()->flagForGeneratedCode(),
             .stubs = stubEntries().data(),
             .dispatch = &store.dispatchView(),
@@ -224,6 +226,8 @@ void CompiledExecutor::prepareInstance(runtime::Store& store, uint32_t moduleIns
     // A host function that instantiates mid-call reaches the new code through a shared table without
     // re-entering the trampoline (and its isb): this thread synchronizes here instead.
     code->synchronizeThisThread();
+    // Its frames are walked by their return addresses (FrameWalker): the code is indexed where it is sealed.
+    binding.codeIndex.add(code->compiled(), reinterpret_cast<std::uintptr_t>(code->at(0)));
     prepared->code = std::move(code);
     if (binding.instances.size() <= moduleInstance)
         binding.instances.resize(std::size_t { moduleInstance } + 1);
@@ -319,7 +323,13 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
     state.stepsLeft = record.lent.steps;
     state.stackValuesLeft = entryValues;
     state.pending = {};
+    // The invocation records its own exit frame, an outer one's restored however it ends (P5b D17, as
+    // amended: here, not in the entry adapters, since every entry and every exit passes this frame), and
+    // registers its frames' exception roots for its run (P5b D16), at the depth it runs at: counted first.
+    auto const exitFrame = ExitFrameScope { state };
     ++binding.invocations;
+    auto const roots = CompiledRoots { binding.codeIndex, state, binding.invocations };
+    auto const registration = runtime::ExceptionRootsRegistration { store, roots };
     auto const entry = trampoline != nullptr ? trampoline : code.trampoline();
     auto const status =
         entry(&state, &instance.context, code.adapter(codeIndex), code.function(codeIndex), values.data());

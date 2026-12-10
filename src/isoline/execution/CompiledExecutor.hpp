@@ -11,6 +11,7 @@
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
+#include <isoline/execution/CompiledCodeIndex.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/RuntimeStubs.hpp>
 #include <isoline/execution/StackBounds.hpp>
@@ -227,6 +228,9 @@ class CompiledExecutor final: public runtime::ICodeExecutor
 
         runtime::Store* store;
         runtime::PollGate gate;
+        /// Every module's code the store's instances run, appended in prepareInstance(): what the stubs that
+        /// unwind and each invocation's CompiledRoots walk compiled frames by (P5b D18).
+        CompiledCodeIndex codeIndex;
         ExecutorRecord record;
         compiler::ExecutionState state {};
         /// Per instance address, its binding; null for an instance it did not prepare.

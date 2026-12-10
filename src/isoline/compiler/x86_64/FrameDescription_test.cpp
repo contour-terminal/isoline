@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -25,21 +26,27 @@
 #include <isoline/compiler/WindowsUnwind.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/testing/StackReplay.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
 #include <isoline/compiler/x86_64/testing/CanonicalEpilogue.hpp>
+#include <isoline/compiler/x86_64/testing/Selection.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
+#include <isoline/text/TextLimits.hpp>
+#include <isoline/text/TopLevel.hpp>
 
 namespace x64 = isoline::compiler::x86_64;
 
 using isoline::compiler::CompiledCode;
+using isoline::compiler::frameBodyBytes;
 using isoline::compiler::FrameDescription;
 using isoline::compiler::UnwindOperation;
 using isoline::compiler::UnwindRecord;
 using isoline::compiler::machine::OperatingSystemAbi;
+using isoline::compiler::testing::prologueStackBytes;
 using isoline::execution::testing::configFor;
 using isoline::execution::testing::moduleOf;
 using isoline::runtime::ExecutionMode;
@@ -315,4 +322,60 @@ TEST_CASE("FrameDescription.rangesAreSortedDisjointAndCoverTheCode")
             checkRangesCoverTheCode(compiled(wat, ExecutionMode::Production, abi));
             checkRangesCoverTheCode(compiled(wat, ExecutionMode::Deterministic, abi));
         }
+}
+
+TEST_CASE("FrameDescription.x86BodyBytesAreTheLoweredFrames")
+{
+    // The unwinder resumes a landing pad at the stack pointer frameBodyBytes() replays a frame's records to:
+    // for lowered frames, one with rbx, r12 and r13 pushed below the frame pointer and one past a page, it
+    // is the body the allocator laid out (the frame below the return address and the saved rbp), the pushes
+    // included; and the records' whole stack movement (every UnwindStackEffectTable row they use, rbp's push
+    // before the frame pointer too) is the frame below the return address.
+    auto const bytes = isoline::text::compileText(framesModule(), isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto pushes = std::size_t { 0 };
+    auto largest = uint64_t { 0 };
+    for (auto const codeIndex: { uint32_t { 1 }, uint32_t { 2 } }) // $saves, $large
+    {
+        CAPTURE(codeIndex);
+        auto selected = x64::testing::selectOf(*bytes, { .translation = { .codeIndex = codeIndex } });
+        auto const encoding = x64::testing::encodingOf(*selected);
+        REQUIRE_FALSE(encoding.frames.empty());
+        auto const& range = encoding.frames.front();
+        auto const records =
+            std::span { encoding.unwindRecords }.subspan(range.firstRecord, range.recordCount);
+        auto const& frame = encoding.frame;
+        CAPTURE(frame.totalBytes,
+                frame.calleeSaved.countIn(isoline::compiler::machine::RegisterClass::General));
+        CHECK(frameBodyBytes(records) == frame.totalBytes - 16);
+        CHECK(prologueStackBytes(records) == frame.totalBytes - 8);
+        // The pushes below the frame pointer: every PushNonvolatile but rbp's.
+        pushes = std::max(
+            pushes, static_cast<std::size_t>(std::ranges::count_if(records, [](UnwindRecord const& record) {
+                return record.operation == UnwindOperation::PushNonvolatile && record.registerNumber != 5;
+            })));
+        largest = std::max(largest, frame.totalBytes);
+    }
+    // The functions reach the shapes the mutations of the table and of the replay show in.
+    CHECK(pushes >= 3);
+    CHECK(largest > x64::ProbePageBytes);
+}
+
+TEST_CASE("FrameDescription.bodyBytesBelowAnOffsetFramePointer")
+{
+    // A frame pointer set above the stack pointer (`lea rbp, [rsp + 16]`, which Windows' unwind information
+    // can describe): push rbp, push rbx, push r12, the frame pointer at rbp's slot, then 32 bytes allocated.
+    // The body is what lies below the frame pointer: both pushes after rbp's and the allocation.
+    auto const records = std::to_array<UnwindRecord>({
+        { .prologueOffset = 1, .operation = UnwindOperation::PushNonvolatile, .registerNumber = 5 },
+        { .prologueOffset = 2, .operation = UnwindOperation::PushNonvolatile, .registerNumber = 3 },
+        { .prologueOffset = 4, .operation = UnwindOperation::PushNonvolatile, .registerNumber = 12 },
+        { .prologueOffset = 9,
+          .operation = UnwindOperation::SetFramePointer,
+          .registerNumber = 5,
+          .size = 16 },
+        { .prologueOffset = 13, .operation = UnwindOperation::AllocateSmall, .size = 32 },
+    });
+    CHECK(frameBodyBytes(records) == 48);
+    CHECK(prologueStackBytes(records) == 56);
 }

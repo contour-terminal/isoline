@@ -260,8 +260,8 @@ ISOLINE_ENUM_TABLE(compiler::TableViewLayout, compiler::LastTableViewField, comp
 ISOLINE_ENUM_TABLE(compiler::FunctionDispatchLayout, compiler::LastFunctionDispatchField, compiler::ContextLayoutRow<compiler::FunctionDispatchField>::field)
 ISOLINE_ENUM_TABLE(compiler::DispatchViewLayout, compiler::LastDispatchViewField, compiler::ContextLayoutRow<compiler::DispatchViewField>::field)
 ISOLINE_ENUM_TABLE(compiler::RefFieldLayout, compiler::LastRefField, compiler::ContextLayoutRow<compiler::RefField>::field)
-ISOLINE_ENUM_TABLE(compiler::SiteKindTable, compiler::LastSiteKind, compiler::SiteKindRow::kind)
 ISOLINE_ENUM_TABLE(compiler::ContextSlotTable, compiler::machine::LastArchitecture, compiler::ContextSlotRow::architecture)
+ISOLINE_ENUM_TABLE(compiler::SiteKindTable, compiler::LastSiteKind, compiler::SiteKindRow::kind)
 ISOLINE_ENUM_TABLE(compiler::CodeRegionKinds, compiler::LastCodeRegionKind, compiler::CodeRegionKindRow::kind)
 ISOLINE_ENUM_TABLE(compiler::DumpErrors, compiler::LastDumpError, compiler::DumpErrorRow::error)
 ISOLINE_ENUM_TABLE(compiler::DumpFormats, compiler::LastDumpFormat, compiler::DumpFormatRow::format)
@@ -344,6 +344,7 @@ ISOLINE_ENUM_TABLE(execution::ProfilerFiles, execution::LastProfilerFile, execut
 
 // isoline::compiler and isoline::execution: the code memory's and the unwind tables' (P7).
 ISOLINE_ENUM_TABLE(compiler::UnwindOperationTable, compiler::LastUnwindOperation, compiler::UnwindOperationRow::operation)
+ISOLINE_ENUM_TABLE(compiler::UnwindStackEffectTable, compiler::LastUnwindOperation, compiler::UnwindStackEffectRow::operation)
 ISOLINE_ENUM_TABLE(compiler::ReturnAddressSigningTable, compiler::LastReturnAddressSigning, compiler::ReturnAddressSigningRow::signing)
 ISOLINE_KEYED_TABLE(compiler::UnwindTableFormatTable, "one row per (OperatingSystemAbi, Architecture) pair, at unwindTableFormatIndex()")
 ISOLINE_ENUM_TABLE(compiler::machine::ArchitectureTable, compiler::machine::LastArchitecture, compiler::machine::ArchitectureRow::architecture)

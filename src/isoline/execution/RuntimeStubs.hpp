@@ -6,9 +6,9 @@
 // state, the instance context and its operands as 64-bit words, and returning a compiler::StubResult: its
 // status and its value (P5 Decision "Calling conventions are rows", I8). None traps or jumps: a stub that
 // fails records its Abrupt in the executor's record and returns StubStatus::Pending, and generated code
-// leaves through the trampoline's trap exit (Decision "Traps never skip a C++ frame"). Once compiled frames
-// catch (P5b Task 13), one whose exception a compiled frame catches will write ExecutionState::resume and
-// return StubStatus::Resume, and generated code jump there itself (P5b D15).
+// leaves through the trampoline's trap exit (Decision "Traps never skip a C++ frame"). A stub whose exception
+// a compiled frame catches (Throw, ThrowReference, CallHost of a host that threw: unwind()) writes
+// ExecutionState::resume and returns StubStatus::Resume, and generated code jumps there itself (P5b D15).
 //
 // RuntimeStubTable holds one row per stub, in RuntimeStub's order: its name, whether it settles the execution
 // budget around its work, and its entry. A stub that Settles gives the lease generated code counts down back
@@ -26,6 +26,7 @@
 #include <vector>
 
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/execution/CompiledCodeIndex.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/PollGate.hpp>
@@ -43,14 +44,25 @@ enum class StubStatus : uint8_t
     Continue, ///< The stub did its work; generated code goes on.
     Pending,  ///< ExecutionState::pending holds PendingKind::StubAbrupt; the Abrupt is in the ExecutorRecord.
     /// A compiled frame catches the stub's exception: generated code is to go on where
-    /// ExecutionState::resume says (compiler::ResumeTarget), never past the stub's call. Reserved for P5b
-    /// Task 13's unwinder: no lowering tests for it yet, and each takes any status but Continue as the trap
-    /// exit, so no stub may return it before both targets' lowerings do.
+    /// ExecutionState::resume says (compiler::ResumeTarget), never past the stub's call. Returned only by the
+    /// stubs that unwind, where a frame's try_table catches: no lowering tests for it yet (P5b Tasks 14 and
+    /// 15), and none needs to, as no compiled code has a try_table before ExceptionHandling compiles.
     Resume,
 };
 
 static_assert(std::to_underlying(StubStatus::Continue) == compiler::StubSucceeded,
               "generated code takes StubSucceeded for a stub that did its work");
+
+/// The Ref a word of generated code holds: kind | heap.kind << 8 | address << 32 (P5 Decision "Types"), as a
+/// table element, a stub's operand or a root cell (CompiledRoots) holds it.
+/// @param word The word.
+/// @return The Ref.
+[[nodiscard]] runtime::Ref decodeReferenceWord(uint64_t word) noexcept;
+
+/// The word generated code holds @p ref in: decodeReferenceWord()'s inverse.
+/// @param ref The Ref.
+/// @return Its word.
+[[nodiscard]] uint64_t encodeReferenceWord(runtime::Ref const& ref) noexcept;
 
 /// Whether a stub settles the execution budget around its work.
 enum class Settles : uint8_t
@@ -70,8 +82,10 @@ struct ExecutorRecord
     runtime::Store* store = nullptr;            ///< The store.
     runtime::ICodeExecutor* executor = nullptr; ///< What runs the guest a host function invokes again.
     runtime::PollGate* gate = nullptr;          ///< The store's poll gate, which lends and settles.
-    runtime::Lease lent {};                     ///< The lease outstanding: what the gate last lent.
-    std::optional<runtime::Abrupt> abrupt {};   ///< The Abrupt of the stub that returned Pending last.
+    /// Every module's code the executor runs, which the stubs that unwind walk compiled frames by (unwind()).
+    CompiledCodeIndex const* codeIndex = nullptr;
+    runtime::Lease lent {};                   ///< The lease outstanding: what the gate last lent.
+    std::optional<runtime::Abrupt> abrupt {}; ///< The Abrupt of the stub that returned Pending last.
     /// What ExecutionState::hostScratch points at: max(params, results) cells of the widest host function of
     /// the store seen so far, and the params of its widest tag, which a throw's payload crosses in
     /// (coverHostScratch()).
@@ -277,7 +291,8 @@ compiler::StubResult tableSet(compiler::ExecutionState* state,
 /// covers whatever host function the host added (coverHostScratch()). The arguments and results live in a
 /// buffer of the call's own, never shared with the calls a host nests; the host memory that takes past its
 /// inline cells, or a wider scratch, is refused with Trap{CallStackExhausted} (a resource exhausted, as the
-/// spec allows), never by terminating.
+/// spec allows), never by terminating. An exception the host throws (runtime::Thrown) unwinds from the exit
+/// frame, the dispatched call's site that took the host path, as Throw's does.
 compiler::StubResult callHost(compiler::ExecutionState* state,
                               compiler::InstanceContext const* context,
                               uint64_t function) noexcept;
@@ -368,17 +383,15 @@ compiler::StubResult sharedMemoryInit(compiler::ExecutionState* state,
 /// exception (Store::addException(), whose sweep may poll), its payload decoded from
 /// ExecutionState::hostScratch by the tag's params, which coverHostScratch() made wide enough. A full arena,
 /// or a sweep's poll, leaves its trap pending; the host memory the payload or the arena takes, refused,
-/// leaves Trap{CallStackExhausted} pending, as CallHost's does, never terminating. Until compiled frames
-/// catch (P5b Task 13), the exception is left pending as uncaught (runtime::Thrown), as every one is that no
-/// frame of the invocation catches; and the sweep reads no compiled frame's roots, as no compiled code holds
-/// an exnref before exception handling compiles (execution::CompiledRoots, the same task).
+/// leaves Trap{CallStackExhausted} pending, as CallHost's does, never terminating. The sweep reads the
+/// invocation's compiled frames' roots (CompiledRoots). The exception then unwinds from the exit frame
+/// (unwind()): StubStatus::Resume where a frame catches it, else its Abrupt pending, Thrown where none does.
 compiler::StubResult throwException(compiler::ExecutionState* state,
                                     compiler::InstanceContext const* context,
                                     uint64_t tag) noexcept;
 
 /// ThrowReference: throw_ref of the exnref whose word is @p reference: a null leaves
-/// Trap{NullExceptionReference} pending; otherwise its exception, live (checked), is left pending as
-/// uncaught, as Throw's is.
+/// Trap{NullExceptionReference} pending; otherwise its exception, live (checked), unwinds as Throw's does.
 compiler::StubResult throwReference(compiler::ExecutionState* state,
                                     compiler::InstanceContext const* context,
                                     uint64_t reference) noexcept;

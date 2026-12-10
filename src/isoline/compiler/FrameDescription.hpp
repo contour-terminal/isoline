@@ -12,6 +12,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string_view>
 #include <utility>
 
@@ -148,6 +149,68 @@ struct FrameDescription
     /// Whether both are the same description.
     [[nodiscard]] bool operator==(FrameDescription const&) const = default;
 };
+
+/// What one prologue instruction does to the stack and frame pointers: what an unwinder replays a frame's
+/// records by to find the stack pointer of its body (frameBodyBytes()).
+enum class StackEffect : uint8_t
+{
+    None,             ///< Neither moves: a save into the frame already allocated, or lr signed.
+    PushesWord,       ///< The stack pointer moves down one word (x86-64's `push`).
+    MovesBySize,      ///< The stack pointer moves down the record's size (an allocation, arm64's `stp …]!`).
+    SetsFramePointer, ///< The frame pointer becomes the stack pointer plus the record's size.
+};
+
+/// One UnwindOperation's effect on the stack and frame pointers.
+struct UnwindStackEffectRow
+{
+    UnwindOperation operation = UnwindOperation::PushNonvolatile; ///< The operation; equal to its index.
+    StackEffect effect = StackEffect::None;                       ///< What it does to them.
+};
+
+/// Every UnwindOperation's StackEffect, at its enumerator's index.
+inline constexpr auto UnwindStackEffectTable = std::to_array<UnwindStackEffectRow>({
+    { .operation = UnwindOperation::PushNonvolatile, .effect = StackEffect::PushesWord },
+    { .operation = UnwindOperation::SetFramePointer, .effect = StackEffect::SetsFramePointer },
+    { .operation = UnwindOperation::AllocateSmall, .effect = StackEffect::MovesBySize },
+    { .operation = UnwindOperation::AllocateLarge, .effect = StackEffect::MovesBySize },
+    { .operation = UnwindOperation::SaveXmm128, .effect = StackEffect::None },
+    { .operation = UnwindOperation::SaveFramePointerPair, .effect = StackEffect::MovesBySize },
+    { .operation = UnwindOperation::SaveRegisterPair, .effect = StackEffect::None },
+    { .operation = UnwindOperation::SaveFloatPair, .effect = StackEffect::None },
+    { .operation = UnwindOperation::AllocateStack, .effect = StackEffect::MovesBySize },
+    { .operation = UnwindOperation::SignReturnAddress, .effect = StackEffect::None },
+    { .operation = UnwindOperation::SaveRegister, .effect = StackEffect::None },
+    { .operation = UnwindOperation::SaveFloat, .effect = StackEffect::None },
+});
+
+static_assert(meta::firstMisplacedRow<LastUnwindOperation>(UnwindStackEffectTable,
+                                                           &UnwindStackEffectRow::operation)
+                  == meta::NoMisplacedRow,
+              "UnwindStackEffectTable has one row per UnwindOperation, at its enumerator's index");
+
+/// The bytes a frame's body keeps between its frame pointer and its stack pointer, once its prologue ran:
+/// what the unwinder sets the stack pointer of a frame it resumes in from
+/// (compiler::ResumeTarget::stackPointer). Wasm frames have a fixed size, so the body's stack pointer is the
+/// one every landing pad of it runs at.
+/// @param records The frame's prologue records, in prologue order; one of them sets the frame pointer.
+/// @return The frame pointer minus the body's stack pointer.
+[[nodiscard]] constexpr uint64_t frameBodyBytes(std::span<UnwindRecord const> records) noexcept
+{
+    constexpr auto WordBytes = uint64_t { 8 };
+    auto moved = uint64_t { 0 }; // How far the stack pointer moved down from the frame's entry.
+    auto framePointer = moved;   // How far below the entry's stack pointer the frame pointer lies.
+    for (auto const& record: records)
+    {
+        switch (UnwindStackEffectTable[std::to_underlying(record.operation)].effect)
+        {
+            case StackEffect::None: break;
+            case StackEffect::PushesWord: moved += WordBytes; break;
+            case StackEffect::MovesBySize: moved += record.size; break;
+            case StackEffect::SetsFramePointer: framePointer = moved - record.size; break;
+        }
+    }
+    return moved - framePointer;
+}
 
 /// The x86-64 operation that describes `sub rsp, @p bytes`.
 /// @param bytes The allocation.

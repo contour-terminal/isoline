@@ -1353,7 +1353,8 @@ set(isolineContractRows
     "Contract.Engine.faultHandlerReadsTheHostTargetsRegisters|target == nullptr \\|\\| mode\\.faultHandler->roles\\(\\) == target->registerRoles"
     "Contract.CompiledModuleCode.guardCodeNeedsAHandler|!guarded \\|\\| handler != nullptr"
     "Contract.CompiledModuleCode.registeredExactlyWhenItNeedsIt|_registration\\.has_value\\(\\) == needsRegistration\\(\\*_code\\)"
-    "Contract.Compiler.trampolineBindsTheTrapExit|trapExitOffset\\.has_value\\(\\)")
+    "Contract.Compiler.trampolineBindsTheTrapExit|trapExitOffset\\.has_value\\(\\)"
+    "Contract.CompiledRoots.appendedOnlyWhileInnermost|\\*_invocations == _depth")
 set(isolineContractCases)
 foreach(contract IN LISTS isolineContractRows)
     string(FIND "${contract}" "|" separator)

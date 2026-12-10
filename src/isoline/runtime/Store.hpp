@@ -826,6 +826,11 @@ class Store
     /// @return Their count; 0 when no host function is running.
     [[nodiscard]] uint32_t hostCallsInProgress() const noexcept;
 
+    /// How many holders of exception roots are registered with the store (ExceptionRootsRegistration): one
+    /// per invocation of guest code in progress, of whichever engine, nested ones included.
+    /// @return Their count; 0 when no invocation runs.
+    [[nodiscard]] std::size_t exceptionRootHolders() const noexcept;
+
     /// Steps 3 to 6 of D7, for a memory.atomic.wait32 or wait64 its executor has checked (bounds, alignment,
     /// sharing) and polled (PollSite::AtomicWait): the store's wait policy, then the wait on @p memory's
     /// queues through the store's wait environment and interrupter (WaiterTable::wait()).
