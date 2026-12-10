@@ -46,6 +46,8 @@ namespace isoline::compiler::translation
 
 ModuleIndex::ModuleIndex(binary::Module const& module, std::pmr::memory_resource& memory):
     _module { &module },
+    _exceptionSites { exceptionSitesOf(module) },
+    _importedTagTypes(&memory),
     _importedFunctionTypes(&memory),
     _importedGlobals(&memory),
     _importedMemories(&memory),
@@ -58,8 +60,17 @@ ModuleIndex::ModuleIndex(binary::Module const& module, std::pmr::memory_resource
             case binary::ExternKind::Global: _importedGlobals.push_back(&entry.global); break;
             case binary::ExternKind::Memory: _importedMemories.push_back(&entry.memory); break;
             case binary::ExternKind::Table: _importedTables.push_back(&entry.table); break;
-            case binary::ExternKind::Tag: break;
+            case binary::ExternKind::Tag: _importedTagTypes.push_back(entry.typeIndex); break;
         }
+}
+
+binary::FuncType const& ModuleIndex::tagType(uint32_t tag) const noexcept
+{
+    if (tag < _importedTagTypes.size())
+        return _module->types[_importedTagTypes[tag]];
+    auto const defined = std::size_t { tag } - _importedTagTypes.size();
+    ISOLINE_INVARIANT(defined < _module->tags.size());
+    return _module->types[_module->tags[defined].typeIndex];
 }
 
 uint32_t ModuleIndex::functionType(uint32_t function) const noexcept
@@ -107,6 +118,7 @@ namespace
     using intermediate::Function;
     using intermediate::Hotness;
     using intermediate::Operation;
+    using intermediate::SafepointSite;
     using intermediate::Type;
     using intermediate::Unnumbered;
     using intermediate::ValueId;
@@ -149,6 +161,7 @@ namespace
         Block,    ///< A block: a branch goes to its end.
         Loop,     ///< A loop: a branch goes to its header, polling.
         If,       ///< An if: a branch goes to its end.
+        TryTable, ///< A try_table: a branch goes to its end; its clauses are its calls' exception edges.
     };
 
     /// Whether an if's else arm has begun.
@@ -203,6 +216,19 @@ namespace
         uint32_t modifiedBegin = 0;              ///< Its list of modifications: _modified from here on.
         std::optional<ValueId> storedAtEntry {}; ///< An if's _storedCountdown at entry.
         ElseArm elseArm = ElseArm::Pending;      ///< An if's arm.
+        /// A try_table's handler record (Function::handlers()); NoHandler for one without clauses, which
+        /// catches nothing and is a label only.
+        uint32_t handler = NoHandler;
+        uint32_t parentHandler = NoHandler; ///< A try_table's: the innermost handler around it.
+    };
+
+    /// One exception edge of the safepoint being emitted: its landing pad, the try_table it unwinds to, and
+    /// the clause there.
+    struct Landing
+    {
+        BlockId pad {};                ///< The landing pad, a block of its own.
+        uint32_t tryDepth = 0;         ///< The try_table's frame, by its depth from the innermost construct.
+        binary::CatchClause clause {}; ///< The clause.
     };
 
     /// A forward branch to a block's or an if's end, whose arguments the end's seal settles.
@@ -338,6 +364,33 @@ namespace
         [[nodiscard]] Outcome callOf(binary::Instruction const& instruction, CallFormRow const& form);
         [[nodiscard]] Outcome call(binary::Instruction const& instruction, CallFormRow const& form);
         [[nodiscard]] Outcome calleeTypes(binary::FuncType const& type);
+        /// A call that is a safepoint (P5b Decision D16), the countdown stored: emitted with its roots and,
+        /// inside a try_table, its exception edges, whose landing pads follow; its results then replace its
+        /// @p arguments on the stack and the context is reloaded.
+        [[nodiscard]] Outcome safepointCall(Operation operation,
+                                            std::span<ValueId const> operands,
+                                            std::span<uint64_t const> immediates,
+                                            uint32_t arguments);
+
+        // --- exception handling (ExceptionTranslation.hpp)
+        [[nodiscard]] Outcome throwOf(uint32_t tag);
+        [[nodiscard]] Outcome throwReference();
+        /// The root set at a safepoint whose own operands are the top @p above of the stack: its roots into
+        /// _roots, and its site.
+        [[nodiscard]] SafepointSite collectRoots(uint32_t above);
+        /// The exception edges of a safepoint here: one landing pad per clause of the try_tables around, each
+        /// taking the locals, into _landings and _landingTargets; refused past the edge cap.
+        [[nodiscard]] Outcome prepareLandings();
+        /// Fills the landing pads prepareLandings() made, then leaves the state as the safepoint found it.
+        [[nodiscard]] Outcome fillLandings();
+        [[nodiscard]] Outcome fillLanding(Landing const& landing);
+        void markException(ValueId value, ExceptionReference reference);
+        void markException(ValueId value, binary::ValueType const& type)
+        {
+            markException(value, exceptionReferenceOf(type));
+        }
+        [[nodiscard]] ExceptionReference exceptionOf(ValueId value) const noexcept;
+        [[nodiscard]] bool isSafepointing() const noexcept { return _sites == ExceptionSites::AtEveryCall; }
         /// call_ref and return_call_ref: checkFunctionReference, then the call through its dispatch row.
         [[nodiscard]] Outcome callReference(binary::Instruction const& instruction, CallFormRow const& form);
         /// How a call of @p form ends, its checks done and the countdown stored: @p operation of @p operands
@@ -353,7 +406,7 @@ namespace
         [[nodiscard]] Outcome branchOnNull(uint32_t index, uint32_t depth);
         /// br_on_non_null to the label @p depth deep, of the instruction at @p index (for its branch hint).
         [[nodiscard]] Outcome branchOnNonNull(uint32_t index, uint32_t depth);
-        void select();
+        void select(binary::Instruction const& instruction);
 
         // --- memories, tables, indirect calls
         [[nodiscard]] Outcome memoryInstruction(binary::Instruction const& instruction);
@@ -388,6 +441,9 @@ namespace
 
         // --- control
         [[nodiscard]] Outcome open(ConstructKind kind, uint32_t index);
+        void openTryTable(Frame& frame, binary::Instruction const& instruction);
+        /// Pops the innermost construct, whose end was reached: a try_table's handler is no longer around.
+        void popFrame();
         [[nodiscard]] Outcome openLoop(Frame& frame);
         void openIf(Frame& frame, uint32_t index, ValueId condition);
         void beginElse();
@@ -412,7 +468,10 @@ namespace
                                        std::size_t position) const;
         [[nodiscard]] uint64_t compareEnds(Frame const& frame);
         [[nodiscard]] bool everyEdgeStoredItsCountdown(Frame const& frame) const;
-        void addMergeParameters(Frame const& frame, BlockId label, std::span<Type const> resultTypes);
+        void addMergeParameters(Frame const& frame,
+                                BlockId label,
+                                std::span<Type const> resultTypes,
+                                std::span<ExceptionReference const> resultExceptions);
         void settleEdges(Frame const& frame, uint64_t parameters);
         void noteModification(uint32_t local, ValueId entry);
         void dropModifications(uint32_t begin);
@@ -481,6 +540,15 @@ namespace
         std::pmr::vector<Type> _localTypes;
         std::pmr::vector<Frame> _frames;
         std::pmr::vector<Type> _frameTypes;
+        std::pmr::vector<ExceptionReference> _frameExceptions; ///< Per _frameTypes entry, whether an exnref.
+        std::pmr::vector<ExceptionReference> _localExceptions; ///< Per local, whether its type is an exnref.
+        std::pmr::vector<ExceptionReference> _valueExceptions; ///< Per value, whether it holds an exnref.
+        std::pmr::vector<ValueId> _roots;                      ///< The current safepoint's roots.
+        std::pmr::vector<Landing> _landings;                   ///< The current safepoint's exception edges.
+        std::pmr::vector<BranchTo> _landingTargets;            ///< Their targets, passing the locals.
+        std::pmr::vector<ValueId> _savedLocals;                ///< The locals at the safepoint.
+        std::pmr::vector<ValueId> _savedStack;                 ///< The operand stack at the safepoint.
+        std::pmr::vector<ValueId> _callResults;                ///< A safepoint call's results.
         std::pmr::vector<ValueId> _snapshots;
         std::pmr::vector<Edge> _edges;
         std::pmr::vector<ValueId> _arguments;
@@ -510,6 +578,10 @@ namespace
         std::array<std::optional<ValueId>, std::to_underlying(binary::AbstractHeapType::NoExn) + 1> _nulls {};
         std::span<binary::BranchHint const> _hints;
         std::size_t _hintCursor = 0;
+        ExceptionSites _sites;                     ///< Whether the calls are safepoints.
+        uint32_t _innermostHandler = NoHandler;    ///< The innermost try_table with clauses around.
+        uint64_t _exceptionEdges = 0;              ///< Charged against CompileLimits::maxExceptionEdges.
+        binary::FuncType const* _callee = nullptr; ///< The type of the call being translated.
         Reach _reach = Reach::Reachable;
         uint32_t _nextOrdinal = 0;
         uint32_t _tableStamp = 0;
@@ -541,6 +613,15 @@ namespace
         _localTypes(&memory),
         _frames(&memory),
         _frameTypes(&memory),
+        _frameExceptions(&memory),
+        _localExceptions(&memory),
+        _valueExceptions(&memory),
+        _roots(&memory),
+        _landings(&memory),
+        _landingTargets(&memory),
+        _savedLocals(&memory),
+        _savedStack(&memory),
+        _callResults(&memory),
         _snapshots(&memory),
         _edges(&memory),
         _arguments(&memory),
@@ -561,7 +642,9 @@ namespace
         _edgeDepths(&memory),
         _memoryValues(&memory),
         _contextCount { input.index.memoryCount() > 0 ? static_cast<uint32_t>(MemoryContextValues) : 1U },
-        _storedCountdown {}
+        _storedCountdown {},
+        _sites { input.exceptionSites == ExceptionSites::AtEveryCall ? ExceptionSites::AtEveryCall
+                                                                     : input.index.exceptionSites() }
     {
         // The hints of this function: a run of the module's, which are ordered by function.
         auto const& hints = _module.branchHints;
@@ -649,6 +732,8 @@ namespace
                 return std::unexpected { type.error() };
             _locals.push_back(_builder.addParameter(entry, *type));
             _localTypes.push_back(*type);
+            _localExceptions.push_back(exceptionReferenceOf(parameter));
+            markException(_locals.back(), parameter);
         }
 
         // The callee's entry, in the reference's order: the poll, then the frame (depth, stack, native).
@@ -663,6 +748,7 @@ namespace
             auto const zero = zeroOf(*type, run.type.heap);
             _locals.insert(_locals.end(), run.count, zero);
             _localTypes.insert(_localTypes.end(), run.count, *type);
+            _localExceptions.insert(_localExceptions.end(), run.count, exceptionReferenceOf(run.type));
         }
 
         _modifiedAt.assign(_locals.size(), Unnumbered);
@@ -695,6 +781,9 @@ namespace
                 return {};
             case Opcode::Nop: return {};
             case Opcode::Block: return open(ConstructKind::Block, index);
+            case Opcode::TryTable: return open(ConstructKind::TryTable, index);
+            case Opcode::Throw: return throwOf(instruction.a);
+            case Opcode::ThrowRef: return throwReference();
             case Opcode::Loop: return open(ConstructKind::Loop, index);
             case Opcode::If: return open(ConstructKind::If, index);
             case Opcode::Else:
@@ -715,7 +804,7 @@ namespace
             case Opcode::Return: return branch(static_cast<uint32_t>(_frames.size() - 1));
             case Opcode::Drop: std::ignore = pop(); return {};
             case Opcode::Select:
-            case Opcode::SelectTyped: select(); return {};
+            case Opcode::SelectTyped: select(instruction); return {};
             case Opcode::LocalGet: _stack.push_back(_locals[instruction.a]); return {};
             case Opcode::LocalSet:
                 noteModification(instruction.a, _locals[instruction.a]);
@@ -733,6 +822,7 @@ namespace
                                            *type,
                                            {},
                                            std::array { uint64_t { instruction.a }, immediateOf(*type) }));
+                markException(_stack.back(), _input.index.globalType(instruction.a).type);
                 return {};
             }
             case Opcode::GlobalSet: {
@@ -1050,6 +1140,8 @@ namespace
             _reach = Reach::Unreachable;
             return {};
         }
+        if (isSafepointing())
+            return safepointCall(operation, operands, immediates, arguments);
         auto const results = _builder.emit(operation, _resultScratch, operands, immediates);
         _stack.resize(_stack.size() - arguments);
         _stack.insert(_stack.end(), results.begin(), results.end());
@@ -1057,9 +1149,229 @@ namespace
         return {};
     }
 
+    Translation::Outcome Translation::safepointCall(Operation operation,
+                                                    std::span<ValueId const> operands,
+                                                    std::span<uint64_t const> immediates,
+                                                    uint32_t arguments)
+    {
+        auto const site = collectRoots(arguments);
+        if (auto prepared = prepareLandings(); !prepared)
+            return prepared;
+        auto const results = _builder.emitSafepoint(
+            operation, _resultScratch, operands, immediates, site, _roots, _landingTargets);
+        _callResults.assign(results.begin(), results.end());
+        if (!_landings.empty())
+        {
+            // Only the block's jump follows a call with exception edges: its pads and the jump are the
+            // block's successors.
+            auto const continuation = createBlock();
+            _builder.jump(continuation, {});
+            if (auto filled = fillLandings(); !filled)
+                return filled;
+            switchTo(continuation);
+        }
+        _stack.resize(_stack.size() - arguments);
+        Require(_callee != nullptr);
+        for (auto const [position, result]: core::views::enumerate(_callResults))
+        {
+            markException(result, _callee->results[static_cast<std::size_t>(position)]);
+            _stack.push_back(result);
+        }
+        loadContext();
+        return {};
+    }
+
+    Translation::Outcome Translation::throwOf(uint32_t tag)
+    {
+        // The stub reads the payload and the countdown its sweep charges from the execution state: stored
+        // unless it holds this one already. A safepoint whose roots exclude the payload, which the stub moves
+        // into the exception (P5b Decision D16).
+        auto const payload = static_cast<uint32_t>(_input.index.tagType(tag).params.size());
+        if (_storedCountdown != _context[0])
+            storeCountdown();
+        auto const site = collectRoots(payload);
+        if (auto prepared = prepareLandings(); !prepared)
+            return prepared;
+        std::ignore = _builder.emitSafepoint(Operation::Throw,
+                                             {},
+                                             top(payload),
+                                             std::array { uint64_t { tag } },
+                                             site,
+                                             _roots,
+                                             _landingTargets);
+        if (auto filled = fillLandings(); !filled)
+            return filled;
+        _stack.resize(_stack.size() - payload);
+        _reach = Reach::Unreachable;
+        return {};
+    }
+
+    Translation::Outcome Translation::throwReference()
+    {
+        // As throw, of the exnref on top: the stub traps on a null.
+        if (_storedCountdown != _context[0])
+            storeCountdown();
+        auto const site = collectRoots(1);
+        if (auto prepared = prepareLandings(); !prepared)
+            return prepared;
+        std::ignore =
+            _builder.emitSafepoint(Operation::ThrowReference, {}, top(1), {}, site, _roots, _landingTargets);
+        if (auto filled = fillLandings(); !filled)
+            return filled;
+        std::ignore = pop();
+        _reach = Reach::Unreachable;
+        return {};
+    }
+
+    SafepointSite Translation::collectRoots(uint32_t above)
+    {
+        // The reference's root set at the site (P3's exception-roots contract): every local, then every
+        // operand below the safepoint's own, each visited; those holding an exnref are read, dead ones
+        // included, the rest only counted.
+        Require(above <= _stack.size());
+        _roots.clear();
+        auto const below = std::span { _stack }.first(_stack.size() - above);
+        for (auto const value: _locals)
+            if (exceptionOf(value) == ExceptionReference::Yes)
+                _roots.push_back(value);
+        for (auto const value: below)
+            if (exceptionOf(value) == ExceptionReference::Yes)
+                _roots.push_back(value);
+        auto const items = uint64_t { _locals.size() } + below.size();
+        return SafepointSite { .opaqueCount = static_cast<uint32_t>(items - _roots.size()),
+                               .labelDepth = static_cast<uint32_t>(_frames.size() - 1),
+                               .handler = _innermostHandler };
+    }
+
+    Translation::Outcome Translation::prepareLandings()
+    {
+        // One exception edge per clause the site may unwind to in this function: the innermost try_table's
+        // clauses first, each in order, then the next one out's (the handler records' parent chain, which
+        // holds only try_tables with clauses, so the walk costs what the edges do).
+        _landings.clear();
+        _landingTargets.clear();
+        auto const& handlers = _function.handlers();
+        auto payloads = uint64_t { 0 };
+        for (auto handler = _innermostHandler; handler != NoHandler; handler = handlers[handler].parent)
+        {
+            auto const& record = handlers[handler];
+            auto const tryDepth = static_cast<uint32_t>(_frames.size() - 1 - record.labelDepth);
+            auto const& frame = frameAt(tryDepth);
+            Require(frame.kind == ConstructKind::TryTable && frame.handler == handler);
+            auto const clauses = binary::catchClausesOf(_code, _body[frame.bodyIndex]);
+            if (!withinEdgeCap(_exceptionEdges + _landings.size(), clauses.size(), _input.limits))
+                return refusal(CompileErrorCode::TooManyExceptionEdges,
+                               _input.codeIndex,
+                               _exceptionEdges + _landings.size() + clauses.size(),
+                               _input.limits.maxExceptionEdges);
+            for (auto const& clause: clauses)
+            {
+                _landings.push_back(Landing { .tryDepth = tryDepth, .clause = clause });
+                payloads +=
+                    binary::catchesByTag(clause.kind) ? _input.index.tagType(clause.tag).params.size() : 0;
+            }
+        }
+        if (_landings.empty())
+            return {};
+        _exceptionEdges += _landings.size();
+        auto const locals = uint64_t { _locals.size() };
+        auto const edges = uint64_t { _landings.size() };
+        if (auto checked = checkBlockParameters(locals); !checked)
+            return checked;
+        // Each edge passes the locals; its pad's own branch is charged as it is made (forwardEdge()).
+        if (auto charged = charge(edges * locals); !charged)
+            return charged;
+        // Per edge: its arguments, its pad's parameters, and at most the locals again, the caught values
+        // twice (read, then passed), the context values and the rest of a pad's fixed part.
+        constexpr auto PadFixedPart = uint64_t { 32 };
+        if (auto reserved = reserve((edges * ((3 * locals) + PadFixedPart)) + (2 * (payloads + edges)),
+                                    (edges * PadFixedPart) + (2 * (payloads + edges)));
+            !reserved)
+            return reserved;
+        for (auto& landing: _landings)
+        {
+            landing.pad = createBlock(Hotness::Cold);
+            _builder.reserveParameters(landing.pad, locals);
+            for (auto const local: std::views::iota(std::size_t { 0 }, _locals.size()))
+                markException(_builder.addParameter(landing.pad, _localTypes[local]),
+                              _localExceptions[local]);
+            _landingTargets.push_back(BranchTo { .block = landing.pad, .arguments = _locals });
+        }
+        return {};
+    }
+
+    Translation::Outcome Translation::fillLandings()
+    {
+        if (_landings.empty())
+            return {};
+        // Each pad starts from the state at the safepoint, which it changes as its own path: the locals (its
+        // parameters), the stack (cut to its try_table's height, the caught values pushed), the context.
+        _savedLocals.assign(_locals.begin(), _locals.end());
+        _savedStack.assign(_stack.begin(), _stack.end());
+        auto const stored = _storedCountdown;
+        auto const context = _context;
+        auto outcome = Outcome {};
+        for (auto const& landing: _landings)
+        {
+            outcome = fillLanding(landing);
+            _locals.assign(_savedLocals.begin(), _savedLocals.end());
+            _stack.assign(_savedStack.begin(), _savedStack.end());
+            _storedCountdown = stored;
+            _context = context;
+            if (!outcome)
+                break;
+        }
+        return outcome;
+    }
+
+    Translation::Outcome Translation::fillLanding(Landing const& landing)
+    {
+        // The pad of one clause (P5b Decision D15): the caught values from ExecutionState::hostScratch, the
+        // payload's then the exnref's, the context values loaded again (the unwinding left the countdown in
+        // the state), then on to the clause's label as a branch from outside the try_table.
+        switchTo(landing.pad);
+        auto const parameters = _function.operands(_function.block(landing.pad).parameters);
+        _locals.assign(parameters.begin(), parameters.end());
+        _stack.resize(frameAt(landing.tryDepth).height);
+        auto const payload = binary::catchesByTag(landing.clause.kind)
+                                 ? std::span { _input.index.tagType(landing.clause.tag).params }
+                                 : std::span<binary::ValueType const> {};
+        auto const caught = [&](uint32_t cell, binary::ValueType const& type) {
+            auto const irType = irTypeOf(type, _input.codeIndex);
+            Require(irType.has_value()); // the tag's type was checked where the tag is
+            _stack.push_back(emitValue(
+                Operation::CaughtValue, *irType, {}, std::array { uint64_t { cell }, immediateOf(*irType) }));
+            markException(_stack.back(), type);
+        };
+        for (auto const [cell, type]: core::views::enumerate(payload))
+            caught(static_cast<uint32_t>(cell), type);
+        if (binary::handsReference(landing.clause.kind))
+            caught(exceptionReferenceCell(payload), binary::ExnRef);
+        loadContext();
+        return fillEdgeBlock(landing.pad, landing.tryDepth + 1 + landing.clause.label);
+    }
+
+    void Translation::markException(ValueId value, ExceptionReference reference)
+    {
+        if (reference == ExceptionReference::No)
+            return;
+        auto const index = std::size_t { std::to_underlying(value) };
+        if (_valueExceptions.size() <= index)
+            _valueExceptions.resize(std::max<std::size_t>(index + 1, _function.valueCount()),
+                                    ExceptionReference::No);
+        _valueExceptions[index] = reference;
+    }
+
+    ExceptionReference Translation::exceptionOf(ValueId value) const noexcept
+    {
+        auto const index = std::size_t { std::to_underlying(value) };
+        return index < _valueExceptions.size() ? _valueExceptions[index] : ExceptionReference::No;
+    }
+
     Translation::Outcome Translation::calleeTypes(binary::FuncType const& type)
     {
         // A callee's results into _resultScratch, its parameters checked: each a type the compiler compiles.
+        _callee = &type;
         _resultScratch.clear();
         for (auto const& result: type.results)
         {
@@ -1074,13 +1386,18 @@ namespace
         return {};
     }
 
-    void Translation::select()
+    void Translation::select(binary::Instruction const& instruction)
     {
         auto const condition = pop();
         auto const second = pop();
         auto const first = pop();
         _stack.push_back(
             emitValue(Operation::Select, _function.typeOf(first), std::array { first, second, condition }));
+        // Whether the result holds an exnref is its type's, a typed select's (an untyped one selects numbers
+        // only), never one operand's: either may be a constant null that no root reads.
+        if (instruction.opcode == binary::Opcode::SelectTyped)
+            for (auto const& type: binary::selectTypesOf(_code, instruction))
+                markException(_stack.back(), type);
     }
 
     Translation::Outcome Translation::memoryInstruction(binary::Instruction const& instruction)
@@ -1202,6 +1519,7 @@ namespace
         auto const element = checkTable(table, index, runtime::TrapCode::OutOfBoundsTableAccess);
         _stack.push_back(emitValue(
             Operation::LoadTableElement, Type::Ref, std::array { element }, tableElementImmediates(table)));
+        markException(_stack.back(), _input.index.tableType(table).element);
     }
 
     void Translation::tableSet(uint32_t table)
@@ -1277,7 +1595,10 @@ namespace
             case StubResult::TableAddress:
                 _stack.push_back(narrowed(value, _input.index.tableType(instruction.a).limits.addressType));
                 break;
-            case StubResult::Reference: _stack.push_back(value); break;
+            case StubResult::Reference:
+                _stack.push_back(value);
+                markException(value, _input.index.tableType(instruction.a).element);
+                break;
         }
     }
 
@@ -1729,6 +2050,7 @@ namespace
                     return reserved;
                 openIf(_frames.back(), index, *condition);
                 return {};
+            case ConstructKind::TryTable: openTryTable(_frames.back(), instruction); return {};
             case ConstructKind::Block:
             case ConstructKind::Function: return {};
         }
@@ -1751,11 +2073,15 @@ namespace
         // of the set differs from its value before the loop: a modification a branch out of it passes.
         auto const params = paramTypes(frame);
         for (auto const [position, type]: core::views::enumerate(params))
+        {
             _stack[frame.height + position] = _builder.addParameter(header, type);
+            markException(_stack[frame.height + position], _frameExceptions[frame.typesBegin + position]);
+        }
         for (auto const local: setOf(frame))
         {
             noteModification(local, _locals[local]);
             _locals[local] = _builder.addParameter(header, _localTypes[local]);
+            markException(_locals[local], _localExceptions[local]);
         }
         for (auto const position: std::views::iota(uint32_t { 0 }, _contextCount))
             _context[position] =
@@ -1782,6 +2108,33 @@ namespace
         frame.elseBlock = std::to_underlying(elseArm);
         _builder.branch(condition, thenArm, {}, elseArm, {});
         switchTo(thenArm);
+    }
+
+    void Translation::openTryTable(Frame& frame, binary::Instruction const& instruction)
+    {
+        // Its handler record, when it has clauses: the labels open inside it, its own included, the handler
+        // around it, and its clauses. One without clauses catches nothing and is a label only, so a
+        // safepoint's walk over the handlers around it costs only what its exception edges do.
+        frame.parentHandler = _innermostHandler;
+        auto const clauses = binary::catchClausesOf(_code, instruction);
+        if (clauses.empty())
+            return;
+        frame.handler = _function.addHandler(
+            HandlerRecord { .labelDepth = static_cast<uint32_t>(_frames.size() - 1),
+                            .parent = _innermostHandler,
+                            .clausesBegin = static_cast<uint32_t>(_function.catches().size()),
+                            .clausesCount = static_cast<uint32_t>(clauses.size()) });
+        for (auto const& clause: clauses)
+            _function.addCatch(CatchRecord { .kind = clause.kind, .tag = clause.tag });
+        _innermostHandler = frame.handler;
+    }
+
+    void Translation::popFrame()
+    {
+        auto const& frame = _frames.back();
+        if (frame.kind == ConstructKind::TryTable)
+            _innermostHandler = frame.parentHandler;
+        _frames.pop_back();
     }
 
     void Translation::beginElse()
@@ -1825,6 +2178,7 @@ namespace
                 }
                 _frames.pop_back();
                 _frameTypes.resize(done.typesBegin);
+                _frameExceptions.resize(done.typesBegin);
                 return {};
             }
             case ConstructKind::If:
@@ -1841,7 +2195,8 @@ namespace
                     beginElse();
                 }
                 break;
-            case ConstructKind::Block: break;
+            case ConstructKind::Block:
+            case ConstructKind::TryTable: break;
         }
         return seal();
     }
@@ -1923,16 +2278,25 @@ namespace
         return parameters + _differing.size();
     }
 
-    void Translation::addMergeParameters(Frame const& frame, BlockId label, std::span<Type const> resultTypes)
+    void Translation::addMergeParameters(Frame const& frame,
+                                         BlockId label,
+                                         std::span<Type const> resultTypes,
+                                         std::span<ExceptionReference const> resultExceptions)
     {
         // In merge order: the results, the union's locals, the context values.
         auto const ends = std::size_t { frame.resultCount } + _contextCount;
         for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { frame.resultCount }))
             if (_merges[position] == Merge::Differs)
+            {
                 _merged[position] = _builder.addParameter(label, resultTypes[position]);
+                markException(_merged[position], resultExceptions[position]);
+            }
         for (auto& member: _union)
             if (member.merge == Merge::Differs)
+            {
                 member.merged = _builder.addParameter(label, _localTypes[member.local]);
+                markException(member.merged, _localExceptions[member.local]);
+            }
         for (auto const position: std::views::iota(std::size_t { frame.resultCount }, ends))
             if (_merges[position] == Merge::Differs)
                 _merged[position] = _builder.addParameter(
@@ -1988,13 +2352,18 @@ namespace
             _frameTypes.begin() + frame.typesBegin + frame.paramCount,
             _frameTypes.begin() + frame.typesBegin + frame.paramCount + frame.resultCount,
             &_memory);
+        auto const resultExceptions = std::pmr::vector<ExceptionReference>(
+            _frameExceptions.begin() + frame.typesBegin + frame.paramCount,
+            _frameExceptions.begin() + frame.typesBegin + frame.paramCount + frame.resultCount,
+            &_memory);
         _frameTypes.resize(frame.typesBegin);
+        _frameExceptions.resize(frame.typesBegin);
         _snapshots.resize(frame.kind == ConstructKind::If ? frame.snapshotBegin : _snapshots.size());
         _stack.resize(frame.height);
         if (frame.edges == Unnumbered)
         {
             dropModifications(frame.modifiedBegin);
-            _frames.pop_back();
+            popFrame();
             _reach = Reach::Unreachable; // no path reaches the end
             return {};
         }
@@ -2018,13 +2387,13 @@ namespace
             return reserved;
         auto const label = BlockId { frame.label };
         _builder.reserveParameters(label, parameters);
-        addMergeParameters(frame, label, resultTypes);
+        addMergeParameters(frame, label, resultTypes, resultExceptions);
         settleEdges(frame, parameters);
 
         // The path after the end. A single edge that is the fallthrough leaves the path as it was: its
         // modifications become the parent's as they are. Otherwise the construct's are undone and the
         // merged locals that differ from their entry values are the parent's modifications.
-        _frames.pop_back();
+        popFrame();
         switchTo(label);
         _stack.insert(_stack.end(), _merged.begin(), _merged.begin() + frame.resultCount);
         if (fallthrough == Fallthrough::Absent || _edgeList.size() != 1)
@@ -2067,7 +2436,8 @@ namespace
             case ConstructKind::Function: emitReturn(); break;
             case ConstructKind::Loop: outcome = fillEdge(jumpToNewBlock(), depth); break;
             case ConstructKind::Block:
-            case ConstructKind::If: outcome = forwardEdge(frame, BranchKind::Jump, {}, {}); break;
+            case ConstructKind::If:
+            case ConstructKind::TryTable: outcome = forwardEdge(frame, BranchKind::Jump, {}, {}); break;
         }
         _reach = Reach::Unreachable;
         return outcome;
@@ -2086,7 +2456,8 @@ namespace
         auto const takenHotness =
             hint == binary::BranchLikelihood::Unlikely ? Hotness::Cold : Hotness::Normal;
         auto outcome = Outcome {};
-        if ((frame.kind == ConstructKind::Block || frame.kind == ConstructKind::If)
+        if ((frame.kind == ConstructKind::Block || frame.kind == ConstructKind::If
+             || frame.kind == ConstructKind::TryTable)
             && takenHotness == Hotness::Normal)
             outcome = forwardEdge(frame, BranchKind::Branch, condition, continuation);
         else
@@ -2184,7 +2555,8 @@ namespace
                 return {};
             }
             case ConstructKind::Block:
-            case ConstructKind::If: return forwardEdge(frame, BranchKind::Jump, {}, {});
+            case ConstructKind::If:
+            case ConstructKind::TryTable: return forwardEdge(frame, BranchKind::Jump, {}, {});
         }
         return {}; // uncovered(construct-kind-without-case)
     }
@@ -2369,6 +2741,7 @@ namespace
             if (!irType)
                 return std::unexpected { irType.error() };
             _frameTypes.push_back(*irType);
+            _frameExceptions.push_back(exceptionReferenceOf(type));
         }
         return {};
     }

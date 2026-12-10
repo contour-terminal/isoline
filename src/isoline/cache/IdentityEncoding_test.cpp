@@ -153,6 +153,7 @@ struct Field
         { 17, { 0 } },                                   // guard layout: absent
         { 18, { 0 } },                                   // dispatch: absent
         { 19, { 0 } },                                   // observer polls: Omitted
+        { 20, { limits.maxExceptionEdges } },            //
     };
 }
 
@@ -347,10 +348,10 @@ TEST_CASE("IdentityEncoding.refusesMalformedBytes")
         { "dispatch presence byte 2", withField(18, { 2 }) },
         { "presence byte 2 on an otherwise valid interpreter identity",
           [] {
-              // {..., dispatch id, Present, enumerator, observer polls id, enumerator}: the presence byte
-              // alone is wrong.
+              // {..., dispatch id, Present, enumerator, observer polls id, enumerator, exception edges id,
+              // its four varint bytes (4'000'000)}: the presence byte alone is wrong.
               auto bytes = encodeIdentity(identityOf(IdentityRows[2].inputs));
-              auto const presence = std::prev(bytes.end(), 4);
+              auto const presence = std::prev(bytes.end(), 9);
               REQUIRE(*presence == std::byte { 1 });
               *presence = std::byte { 2 };
               return bytes;
@@ -360,7 +361,7 @@ TEST_CASE("IdentityEncoding.refusesMalformedBytes")
         { "unknown field id",
           [] {
               auto fields = defaultFields();
-              fields.push_back({ 20, { 0 } });
+              fields.push_back({ 21, { 0 } });
               return bytesOf(fields);
           }() },
         { "fields out of order",

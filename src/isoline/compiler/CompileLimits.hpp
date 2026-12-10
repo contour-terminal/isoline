@@ -76,6 +76,12 @@ struct CompileLimits
     /// memarg), so the cap stays linear in its size.
     uint32_t artifactBytesPerMemoryAccess = FaultSiteBytes;
 
+    /// The most exception edges a function's safepoints may carry over all of them, refused
+    /// TooManyExceptionEdges (P5b Decision D22): one per catch clause a call or a throw inside a try_table
+    /// may unwind to in its own function, so a deep nest of try_tables around many calls is the product of
+    /// the two. Each edge also passes the locals, which CompileLimits::maxBranchArguments counts.
+    uint64_t maxExceptionEdges = 4'000'000;
+
     /// Whether both hold the same caps.
     [[nodiscard]] bool operator==(CompileLimits const&) const = default;
 };

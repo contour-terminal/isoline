@@ -292,7 +292,10 @@ ISOLINE_OPERATION(LeaveFrame, "leave_frame", None, None, Poll, FrameCost)
 
 // Calls: their operands are the arguments (call_indirect's first is the callee's dispatch row, which
 // checkDispatch returned; call_reference's is checkFunctionReference's), their results the callee's. A
-// stub's operands are its RuntimeStub row's.
+// stub's operands are its RuntimeStub row's. Where its module uses exception handling, a call of the function
+// index space (call, callIndirect, callReference, callImport) is a safepoint (P5b Decision D16): it appends
+// SafepointSite's immediates to its own, and its exception roots, then its exception edges' arguments, to its
+// operands (SafepointCallTable). A call with exception edges is followed only by its block's jump.
 ISOLINE_OPERATION(Call, "call", Variadic, Multiple, Call, Function)
 ISOLINE_OPERATION(CallIndirect, "call_indirect", PointerVariadic, Multiple, Call, CallIndirect)
 ISOLINE_OPERATION(CallReference, "call_reference", PointerVariadic, Multiple, Call, TypeIndex)
@@ -303,6 +306,12 @@ ISOLINE_OPERATION(CallStub, "call_stub", Variadic, Multiple, Call, Stub)
 // operand, an element index, zero-extended, as the trap's subject (runtime::TrapDetail::Index).
 ISOLINE_OPERATION(TrapIf, "trap_if", I32, None, MayTrap, Trap)
 ISOLINE_OPERATION(TrapIfSubject, "trap_if_subject", ConditionIndex, None, MayTrap, Trap)
+
+// Exception handling (P5b Decision D15). caughtValue [cell, type] is a value a landing pad receives: the
+// caught exception's payload, one ExecutionState::hostScratch cell per value, then, for a clause that hands
+// its label the exnref, that in the cell after; read first in its landing pad, before any call reuses the
+// cells.
+ISOLINE_OPERATION(CaughtValue, "caught_value", None, FromImmediate, ReadsContext, CaughtValue)
 
 // Terminators, one ending every block. A target is a (block, argumentCount) pair of immediates; the
 // arguments of each target follow the fixed operands, target after target. switch's first target is its
@@ -320,6 +329,11 @@ ISOLINE_OPERATION(Return, "return", Variadic, None, Control, None)
 ISOLINE_OPERATION(ReturnCall, "return_call", Variadic, None, Control, Function)
 ISOLINE_OPERATION(ReturnCallIndirect, "return_call_indirect", PointerVariadic, None, Control, CallIndirect)
 ISOLINE_OPERATION(ReturnCallReference, "return_call_reference", PointerVariadic, None, Control, TypeIndex)
+// throw's operands are its tag's payload, throwReference's the exnref; both are safepoints (P5b Decision D16),
+// their exception roots and their exception edges' arguments after those, and neither returns: the exception
+// unwinds to a landing pad, of this function's exception edges or an outer frame's, or leaves the invocation.
+ISOLINE_OPERATION(Throw, "throw", Variadic, None, Control, ThrowSite)
+ISOLINE_OPERATION(ThrowReference, "throw_ref", Ref, None, Control, SafepointSite)
 ISOLINE_OPERATION(Trap, "trap", None, None, Control, Trap)
 
 // Vectors (P5b Task 18, Decisions D4, D11, D13, D14): a V128 is one value of the Float register class.

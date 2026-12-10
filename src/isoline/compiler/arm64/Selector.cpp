@@ -1133,6 +1133,12 @@ namespace
                             .feature = static_cast<Feature>(row.emitter.parameter),
                             .function = _context.codeIndex } };
                     // uncovered-end(no-unlowered-row-on-arm64)
+                    // A call that is a safepoint (P5b Decision D16) lowers with exception handling: P5b Tasks
+                    // 14 and 15.
+                    if (_function.safepointOf(_function.instruction(index)))
+                        return std::unexpected { CompileError { .code = CompileErrorCode::UnsupportedFeature,
+                                                                .feature = Feature::ExceptionHandling,
+                                                                .function = _context.codeIndex } };
                     emitRow(row, index);
                 }
             }

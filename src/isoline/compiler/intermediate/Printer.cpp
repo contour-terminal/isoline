@@ -49,7 +49,8 @@ namespace
             return;
         }
         auto const& row = operationRow(instruction.operation);
-        auto const& schema = immediateSchemaRow(row.immediates);
+        auto const layout =
+            immediateLayoutOf(instruction.operation, function.immediates(instruction.immediates).size());
         auto const results = function.operands(instruction.results);
         if (!results.empty())
         {
@@ -58,16 +59,30 @@ namespace
         }
         text += row.text;
 
-        // The operands no target takes: all of them, unless the instruction has targets.
+        // The operands no target takes and no root is: the targets' arguments are the last ones, a
+        // safepoint's roots before them, shown in braces (P5b Decision D16).
         auto const targets = function.targets(instruction);
         auto const operands = function.operands(instruction.operands);
-        auto const own = targets.empty() ? operands : operands.first(operandSignatureRow(row.operands).count);
+        auto passed = std::size_t { 0 };
+        for (auto const& target: targets)
+            passed += target.arguments.count;
+        auto const safepoint = function.safepointOf(instruction);
+        auto const roots = safepoint ? function.operands(safepoint->roots) : std::span<ValueId const> {};
+        auto const own = operands.first(operands.size() - passed - roots.size());
         appendValues(text, own, " ");
+        auto shown = !own.empty();
+        if (safepoint)
+        {
+            text += " {";
+            appendValues(text, roots, "");
+            text += '}';
+            shown = true;
+        }
         for (auto const [position, target]: core::views::enumerate(targets))
         {
             std::format_to(std::back_inserter(text),
                            "{}b{}(",
-                           position == 0 && own.empty() ? " " : ", ",
+                           position == 0 && !shown ? " " : ", ",
                            std::to_underlying(target.block));
             appendValues(text, function.operands(target.arguments), "");
             text += ')';
@@ -78,7 +93,7 @@ namespace
         for (auto const [position, value]:
              core::views::enumerate(function.immediates(instruction.immediates)))
         {
-            auto const field = immediateFieldAt(schema, position);
+            auto const field = layout.fieldAt(position);
             if (field == ImmediateField::Target || field == ImmediateField::ArgumentCount)
                 continue;
             auto const& fieldRow = immediateFieldRow(field);

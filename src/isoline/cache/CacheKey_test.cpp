@@ -120,6 +120,7 @@ constexpr auto FieldRows = std::to_array<FieldRow>({
     { "artifactBytesCeiling", [](EngineIdentity& i) { ++i.compileLimits.artifactBytesCeiling; } },
     { "artifactBytesPerMemoryAccess",
       [](EngineIdentity& i) { ++i.compileLimits.artifactBytesPerMemoryAccess; } },
+    { "maxExceptionEdges", [](EngineIdentity& i) { ++i.compileLimits.maxExceptionEdges; } },
     { "architecture",
       [](EngineIdentity& i) { i.target.architecture = isoline::compiler::machine::Architecture::Arm64; } },
     { "abi windows",
@@ -316,11 +317,11 @@ TEST_CASE("CacheKey.isAKnownAnswer")
 {
     // SHA-256("isoline-cache-key-v1" ‖ 01..08 ‖ 00 ‖ 32 × 00 ‖ 32 × 22 ‖ encodeIdentity(EngineIdentity {})),
     // computed apart from Isoline (Python's hashlib over the hand-written encoding of
-    // IdentityEncoding.isTheWrittenFormat). It changes only with that format: last with field 19, the
-    // observer polls (P21b Task 18).
+    // IdentityEncoding.isTheWrittenFormat). It changes only with that format: last with field 20, the
+    // exception edge cap (P5b Task 11).
     auto const key = deriveKey(countingKeyId(),
                                CoreModuleSource { .moduleHash = isoline::cache::Digest {} },
                                BuildIdentity { .value = filledDigest(0x22) },
                                EngineIdentity {});
-    CHECK(toHex(key) == "5e77ded4d50f35e0a339970eae1a459adebc3946a64dddbdd307193a65812665");
+    CHECK(toHex(key) == "8406353bc7a1a5fbc70246add7c99804700ebe763408e9ff7f0c8923a045f0b3");
 }
