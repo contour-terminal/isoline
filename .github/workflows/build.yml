@@ -82,8 +82,10 @@ jobs:
         with:
           sparse-checkout: scripts
           # A merge group's history down to its base: one merge per pull request of the group. A string: the
-          # number 0 is false in an expression.
+          # number 0 is false in an expression. Commits and trees alone, which the walk needs, as history grows
+          # (sparse-checkout implies the same filter; said here, the full fetch keeps it without one).
           fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '1' }}
+          filter: ${{ github.event_name == 'merge_group' && 'blob:none' || '' }}
       - name: Plan
         id: plan
         env:
