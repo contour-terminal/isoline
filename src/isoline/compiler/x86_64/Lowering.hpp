@@ -1279,10 +1279,10 @@ void allocateStack(Assembler& assembler, StackAllocation allocation, Gpr counter
 /// The prologue, one shape for every host ABI (P7 Task 4: one Windows' unwind codes can describe): push rbp
 /// and mov rbp, rsp; the entry's steps the Entry pseudo-instruction asks for, in the reference's order (the
 /// FunctionEntry poll, the call depth, the stack values); the native stack check
-/// `rsp − (frameBytes + StubReserveBytes)` against ExecutionState::nativeStackLimit, trapping
-/// CallStackExhausted from the pre-frame range (FramePhase::PreFrame), before anything else is pushed; then
-/// the callee-saved registers pushed below the frame pointer (the slots the top of the frame body); then
-/// the rest of the frame (allocateStack()). Every instruction that builds the frame is recorded
+/// `rsp − frameBytes` against ExecutionState::nativeStackFloor (the limit with StubReserveBytes folded in),
+/// trapping CallStackExhausted from the pre-frame range (FramePhase::PreFrame), before anything else is
+/// pushed; then the callee-saved registers pushed below the frame pointer (the slots the top of the frame
+/// body); then the rest of the frame (allocateStack()). Every instruction that builds the frame is recorded
 /// (CodeBuffer::recordUnwind()).
 void enterFrame(FunctionEmitter& emitter);
 

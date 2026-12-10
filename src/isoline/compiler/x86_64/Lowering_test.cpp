@@ -699,24 +699,28 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
         x64::enterFrame(harness.emitter);
         CHECK(harness.names()
               == Names {
-                  "Endbr64", "Push64R", "Mov64RR", "Mov64RM", "Add64RI", "Cmp64RR", "Jcc.b", "Sub64RI" });
-        // The limit plus the frame's body (the sub rsp, imm32 that allocates it) and the stubs' reserve: add
-        // rax, imm32, the whole of both, which rsp must stay at or above.
+                  "Endbr64", "Push64R", "Mov64RR", "Mov64RM", "Add64RI8", "Cmp64RR", "Jcc.b", "Sub64RI" });
+        // The floor (the limit with the stubs' reserve folded in) plus the frame's body (the sub rsp, imm32
+        // that allocates it): add rax, imm8, the body alone, which rsp must stay at or above.
         auto const bytes = harness.buffer.bytes();
         auto const allocation = std::ranges::search(bytes, std::to_array<uint8_t>({ 0x48, 0x81, 0xec }));
         REQUIRE(std::distance(allocation.end(), bytes.end()) >= 4);
         auto body = uint32_t { 0 };
         for (auto const index: std::views::iota(0, 4))
             body |= static_cast<uint32_t>(allocation.end()[index]) << (8 * index);
-        auto const reserve = static_cast<uint32_t>(body + x64::StubReserveBytes);
-        auto const add = std::to_array<uint8_t>({ 0x48,
-                                                  0x81,
-                                                  0xc0,
-                                                  static_cast<uint8_t>(reserve),
-                                                  static_cast<uint8_t>(reserve >> 8U),
-                                                  static_cast<uint8_t>(reserve >> 16U),
-                                                  static_cast<uint8_t>(reserve >> 24U) });
+        REQUIRE(body <= 0x7F);
+        auto const add = std::to_array<uint8_t>({ 0x48, 0x83, 0xc0, static_cast<uint8_t>(body) });
         CHECK_FALSE(std::ranges::search(bytes, add).empty());
+        // The floor is ExecutionState::nativeStackFloor: mov rax, [r15 + its offset].
+        auto const floor = static_cast<uint8_t>(
+            isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::NativeStackFloor).offset);
+        CHECK_FALSE(std::ranges::search(bytes, std::to_array<uint8_t>({ 0x49, 0x8b, 0x47, floor })).empty());
+    }
+    SECTION("no frame body: rsp against the floor in memory, nothing added")
+    {
+        auto harness = EncodeHarness { FrameLayout { .totalBytes = 16 } };
+        x64::enterFrame(harness.emitter);
+        CHECK(harness.names() == Names { "Endbr64", "Push64R", "Mov64RR", "Cmp64RM", "Jcc.b" });
     }
     SECTION("a frame past a page: the native check, the probe loop through rax, then one sub")
     {
@@ -791,7 +795,7 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
                          "Push64R",
                          "Mov64RR",
                          "Mov64RM",
-                         "Add64RI",
+                         "Add64RI8",
                          "Cmp64RR",
                          "Jcc.b",
                          "Push64R",
@@ -812,10 +816,11 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
         builder.function(0, std::vector<isoline::binary::ValueType>(5'000, i32), {});
         auto const names = encodedNamesOf(builder);
         INFO(joined(names));
-        // Each count is adjusted in place, its borrow tested by the jb that follows.
+        // Each count is adjusted in place, its borrow tested by the jb that follows; with no frame body, the
+        // native check compares rsp with the floor in memory.
         auto const prologue =
-            Names { "Endbr64",  "Push64R", "Mov64RR", "Mov64RM", "Cmp8MI",  "Jcc.ne",  "Sub64MI8", "Jcc.b",
-                    "Sub32MI8", "Jcc.b",   "Sub64MI", "Jcc.b",   "Mov64RM", "Add64RI", "Cmp64RR",  "Jcc.b" };
+            Names { "Endbr64", "Push64R",  "Mov64RR", "Mov64RM", "Cmp8MI", "Jcc.ne",  "Sub64MI8",
+                    "Jcc.b",   "Sub32MI8", "Jcc.b",   "Sub64MI", "Jcc.b",  "Cmp64RM", "Jcc.b" };
         REQUIRE(names.size() > prologue.size());
         CHECK(std::ranges::equal(std::span { names }.first(prologue.size()), prologue));
         // Nothing of the entry is left in the body: one depth charge, one interrupt test.
@@ -1979,8 +1984,9 @@ TEST_CASE("Lowering.copiesWithinTheOffsetSpanReadNoBound")
             CHECK(findRun(names, unread).has_value() == (row.span > 0));
             CHECK(findRun(names, Names { "Cmovcc64RR.b", "Cmp64RM", "Jcc.a" }).has_value()
                   == (row.pages.size() == 1));
+            // One bound check per memory, and the native check of the prologue, whose frame has no body.
             CHECK(std::ranges::count(names, std::string_view { "Cmp64RM" })
-                  == static_cast<long>(row.pages.size()));
+                  == static_cast<long>(row.pages.size()) + 1);
             CHECK(std::ranges::count(names, std::string_view { "Cmovcc64RM.a" })
                   == (spectre == SpectreGuard::Enabled ? static_cast<long>(row.pages.size()) : 0));
         }

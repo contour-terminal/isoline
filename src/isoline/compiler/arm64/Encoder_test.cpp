@@ -346,14 +346,15 @@ TEST_CASE("Arm64Encoder.everyRegisterSlotRefusesTheOther31")
             }
         }
     }
-    CHECK(slots == 557); // every General and memory slot of the 551 rows
+    CHECK(slots == 558); // every General and memory slot of the 552 rows
 }
 
 TEST_CASE("Arm64Encoder.rowsDecodeUnambiguously")
 {
     // Any two rows match disjoint words, or one strictly more specific ones (the static_assert's claim):
     // a disassembler derived from the table takes the most specific row. Exactly the unshifted register
-    // forms lie within their shifted ones.
+    // forms lie within their shifted ones, and cmp sp, Xm (CmpStackX: Rd, Rn and the uxtx option fixed)
+    // within the extended-register subs whose option is an operand.
     using isoline::compiler::arm64::RowPatterns;
     auto nested = std::set<std::pair<std::string_view, std::string_view>> {};
     for (auto const first: std::views::iota(std::size_t { 0 }, EncodingTable.size()))
@@ -367,7 +368,8 @@ TEST_CASE("Arm64Encoder.rowsDecodeUnambiguously")
             CHECK(isoline::compiler::arm64::isUnambiguous(a, b));
             nested.emplace(EncodingTable[first].name, EncodingTable[second].name);
         }
-    CHECK(nested.size() == 16);
+    CHECK(nested.size() == 17);
+    CHECK(nested.erase({ "SubsExtendedX", "CmpStackX" }) == 1);
     // The static_assert's own check, at run time too; and a pattern twice, which it refuses.
     CHECK(isoline::compiler::arm64::areRowsUnambiguous(RowPatterns, 0, EncodingTable.size()));
     auto const twice = std::array { RowPatterns[0], RowPatterns[0] };

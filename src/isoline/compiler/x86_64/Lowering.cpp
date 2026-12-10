@@ -2127,26 +2127,29 @@ void enterFrame(FunctionEmitter& emitter)
         if (entry->charge == EntryStep::Runs)
             entryCharge(emitter, entry->frameCost, exhausted);
     }
-    // The native stack check, before anything is allocated: rsp must stay at or above the limit plus (body +
-    // reserve). The limit is an address of the thread's stack (nativeStackLimitOf()), so adding a reserve
-    // that fits an imm32 never wraps, and an rsp below the reserve is below the sum too: limit + reserve,
-    // then one compare. A larger reserve takes rsp − reserve, a borrow included, against the limit. rax and
-    // r11 carry no argument of the internal convention.
-    auto const reserve = body + StubReserveBytes;
-    auto const limit = at(Gpr::R15, offsetOf(ExecutionStateField::NativeStackLimit));
-    if (reserve <= Int32Maximum)
+    // The native stack check, before anything is allocated: rsp must stay at or above the limit plus (reserve
+    // + body). The floor is the limit with the reserve folded in (ExecutionState::nativeStackFloor), an
+    // address of the thread's stack (nativeStackFloorOf()), so adding a body that fits an imm32 never wraps,
+    // and an rsp below the body is below the sum too: floor + body, then one compare; no body, rsp against
+    // the floor in memory. A larger body takes rsp − body, a borrow included, against the floor. rax and r11
+    // carry no argument of the internal convention.
+    auto const floor = at(Gpr::R15, offsetOf(ExecutionStateField::NativeStackFloor));
+    if (body == 0)
+        assembler.emit(Mnemonic::Cmp64RM, { gpr(Gpr::Rsp), floor });
+    else if (body <= Int32Maximum)
     {
-        assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), limit });
-        assembler.emit(Mnemonic::Add64RI, { gpr(Gpr::Rax), immediate(static_cast<int64_t>(reserve)) });
+        assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), floor });
+        assembler.emit(body <= Int8Maximum ? Mnemonic::Add64RI8 : Mnemonic::Add64RI,
+                       { gpr(Gpr::Rax), immediate(static_cast<int64_t>(body)) });
         assembler.emit(Mnemonic::Cmp64RR, { gpr(Gpr::Rsp), gpr(Gpr::Rax) });
     }
     else
     {
         assembler.emit(Mnemonic::Mov64RR, { gpr(Gpr::Rax), gpr(Gpr::Rsp) });
-        assembler.emit(Mnemonic::Mov64RI, { gpr(Gpr::R11), immediate(static_cast<int64_t>(reserve)) });
+        assembler.emit(Mnemonic::Mov64RI, { gpr(Gpr::R11), immediate(static_cast<int64_t>(body)) });
         assembler.emit(Mnemonic::Sub64RR, { gpr(Gpr::Rax), gpr(Gpr::R11) });
         assembler.jumpTo(exhausted, ConditionCode::Below);
-        assembler.emit(Mnemonic::Cmp64RM, { gpr(Gpr::Rax), limit });
+        assembler.emit(Mnemonic::Cmp64RM, { gpr(Gpr::Rax), floor });
     }
     assembler.jumpTo(exhausted, ConditionCode::Below);
     for (auto const reg: saved)

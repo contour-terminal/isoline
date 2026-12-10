@@ -28,9 +28,9 @@
 // undoes the codes in reverse wherever it unwinds past the prologue: set_fp then restores sp from x29 before
 // any save is read, so sp may move in the body (the poll slow path's saves below it) unrecorded. Before it,
 // the entry's steps in the reference's order: the FunctionEntry poll, the call depth, the stack values, then
-// the native stack check of sp − (totalBytes + StubReserveBytes) against ExecutionState::nativeStackLimit, so
-// that nothing is allocated past the limit. The epilogue reverses it: mov sp, x29, the saves, ldp x29, x30,
-// [sp], #N, ret.
+// the native stack check of sp − totalBytes against ExecutionState::nativeStackFloor (the limit with
+// StubReserveBytes folded in), so that nothing is allocated past the limit. The epilogue reverses it: mov sp,
+// x29, the saves, ldp x29, x30, [sp], #N, ret.
 //
 // Windows arm64 unwinding wants a contiguous prologue (Task 1's carry C12, settled with P7): the entry's
 // steps use x16, x17 and the entry countdown's x15 alone (EntryCountdown) and leave sp, x29 and every
@@ -234,7 +234,7 @@ inline constexpr auto FrameCountPair =
 
 static_assert(layoutOf(FrameCountPair[1]).offset == layoutOf(FrameCountPair[0]).offset + 8
                   && layoutOf(FrameCountPair[0]).size == 8 && layoutOf(FrameCountPair[1]).size == 4
-                  && layoutOf(ExecutionStateField::NativeStackLimit).offset
+                  && layoutOf(ExecutionStateField::NativeStackFloor).offset
                          == layoutOf(FrameCountPair[1]).offset + 8
                   && layoutOf(FrameCountPair[0]).offset % 8 == 0
                   && layoutOf(ExecutionStateField::CallDepthPadding).offset

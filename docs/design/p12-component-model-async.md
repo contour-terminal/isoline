@@ -255,8 +255,8 @@ entryDepth` / `stackValuesLeft = entryValues` and the `Require(state.callDepthLe
 **Per stack, in `runtime::ExecutionContext`.** The thread's own stack has one, each fiber has one:
 - the stack's bounds (replacing `IStackBounds`'s single thread-wide answer while a fiber runs);
 - the outermost-entry test (`binding.invocations == 0`, `CompiledExecutor.cpp:272`): "outermost" is per context, so
-  the first entry on a new fiber sets its own `nativeStackLimit` rather than inheriting another stack's;
-- the compiled per-invocation fields: `entryStackPointer`, `faultResume`, `nativeStackLimit`, `exitFramePointer`,
+  the first entry on a new fiber sets its own `nativeStackFloor` rather than inheriting another stack's;
+- the compiled per-invocation fields: `entryStackPointer`, `faultResume`, `nativeStackFloor`, `exitFramePointer`,
   `exitReturnAddress` (P5b D17's walk start), `resume` (`ResumeTarget`), and the executor record's lease
   (`ExecutorRecord::lent`). `pending` and a stub's `Abrupt` are never live across a host call, so they are checked
   empty at a switch instead of swapped;

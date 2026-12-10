@@ -101,6 +101,9 @@ ISOLINE_ARM64_ENCODING(AddExtendedX,   0x8B200000, (Destination, FirstSource, Se
 ISOLINE_ARM64_ENCODING(AddsExtendedX,  0xAB200000, (Destination, FirstSource, SecondSource, ExtendType), (ZeroX, StackX, ZeroW, Immediate), X64, Overwritten, Canonical, None, Unfused, "adds {0}, {1}, {2}, {3}")
 ISOLINE_ARM64_ENCODING(SubExtendedX,   0xCB200000, (Destination, FirstSource, SecondSource, ExtendType), (StackX, StackX, ZeroW, Immediate), X64, Overwritten, Canonical, None, Unfused, "sub {0}, {1}, {2}, {3}")
 ISOLINE_ARM64_ENCODING(SubsExtendedX,  0xEB200000, (Destination, FirstSource, SecondSource, ExtendType), (ZeroX, StackX, ZeroW, Immediate), X64, Overwritten, Canonical, None, Unfused, "subs {0}, {1}, {2}, {3}")
+// cmp sp, Xm: subs xzr, sp, Xm, uxtx, the extended-register form with an X register, which compares sp itself
+// (a prologue's native stack check), so that sp needs no copy into a General register first.
+ISOLINE_ARM64_ENCODING(CmpStackX,      0xEB200000, (fixed(Destination, 31), fixed(FirstSource, 31), SecondSource, fixed(ExtendType, 3)), (ZeroX), X64, Overwritten, Canonical, None, Unfused, "subs xzr, sp, {0}")
 
 // The logical operations with a bit-mask immediate (LogicalImmediates.def): and, orr and eor may write sp.
 ISOLINE_ARM64_ENCODING(AndImmediateW,  0x12000000, (Destination, FirstSource, LogicalImmediate), (StackW, ZeroW, Immediate), W32, Overwritten, Canonical, None, Unfused, "and {0}, {1}, {2}")
