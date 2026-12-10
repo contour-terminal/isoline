@@ -3,28 +3,41 @@
 """Decides the Build workflow's lane, and the sharded jobs' matrices for it (docs/ci.md).
 
 Two lanes:
-  quick  a pull request's and a master push's: the five jobs the ruleset requires, each on fewer shards, each
-         shard running the quick share of its suite (scripts/ctest-shards.py --lane quick); every other job
-         is skipped. Its aim is a verdict within about 20 minutes, beside the other pull requests' runs.
-  full   the nightly run's, a dispatch's, and a pull request's labelled ci:full: every job, every entry, on
-         every architecture, as the workflow ran before the lanes.
+  quick  a pull request's, a merge group's and a master push's: the five jobs the ruleset requires, each on fewer
+         shards, each shard running the quick share of its suite (scripts/ctest-shards.py --lane quick); every
+         other job is skipped. Its aim is a verdict within about 20 minutes, beside the other pull requests' runs.
+  full   the nightly run's, a dispatch's, a pull request's labelled ci:full, and a merge group's of which any pull
+         request is labelled ci:full: every job, every entry, on every architecture, as the workflow ran before
+         the lanes.
 Adding ci:full to an open pull request starts the full lane at once, through .github/workflows/ci-full.yml,
 which calls this workflow; the next push to it runs the full lane here too, since the label is on it.
 
+A merge_group event carries no labels. The group's pull requests are read from its history instead: the merge
+queue merges each one as a merge commit onto the one before, so the first-parent chain from base_sha to head_sha
+holds one merge per pull request, whose second parent is that pull request's head; the API names the pull request
+of each head, with its labels. Whatever of that cannot be read runs the full lane: a failure to look never lets a
+ci:full change merge on the quick lane.
+
 The matrices are data: MATRICES holds one list of rows per sharded job and lane, each row the job's matrix
-`include` entry. A shard more or less is an edit of a row's `shards`, never of the workflow.
+`include` entry. A shard more or less is an edit of a row's `shards`, never of the workflow. The lane rule is data
+too: EVENT_LANES says how each event's run takes its lane.
 
 Usage: python3 -I scripts/ci-plan.py >> "$GITHUB_OUTPUT"
        reading GITHUB_EVENT_NAME, GITHUB_REF and GITHUB_EVENT_PATH as GitHub Actions sets them, and
-       ISOLINE_CI_LANE, a dispatch's choice (quick or full; empty: full).
+       ISOLINE_CI_LANE, a dispatch's choice (quick or full; empty: full). A merge group's run also reads
+       GITHUB_TOKEN, GITHUB_API_URL and GITHUB_REPOSITORY, and runs git in a checkout holding the group's history
+       down to its base.
 """
 
 import json
 import os
 import pathlib
+import re
+import subprocess
 import sys
+import urllib.request
 
-# The label that runs the full lane on a pull request.
+# The label that runs the full lane on a pull request, and on a merge group any of whose pull requests carries it.
 FULL_LABEL = "ci:full"
 
 # The branch whose full runs publish (badges, reports) and refresh the compile caches.
@@ -74,26 +87,103 @@ MATRICES = {
 
 LANES = ("quick", "full")
 
+# How each event's run takes its lane: a lane of LANES, or a rule of LANE_RULES. An event not listed here (a master
+# push) runs DEFAULT_LANE.
+EVENT_LANES = {
+    "schedule": "full",
+    "workflow_dispatch": "dispatch",
+    "pull_request": "pull request's labels",
+    "merge_group": "merge group's labels",
+}
+DEFAULT_LANE = "quick"
 
-def pullRequestLane(event):
-    """The lane of a pull_request event: full when the pull request carries ci:full, else quick."""
-    labels = {label.get("name") for label in event.get("pull_request", {}).get("labels", [])}
-    return "full" if FULL_LABEL in labels else "quick"
+# The lane of a run whose pull requests' labels could not be read: the full one, so that a failure to look never
+# lets a ci:full change merge on the quick lane.
+UNREADABLE_LABELS_LANE = "full"
+
+# A merge group's head ref: gh-readonly-queue/<base branch>/pr-<number>-<sha>, named after the pull request the
+# entry was queued for, the last of the group.
+QUEUE_REF = re.compile(r"(?:^|/)gh-readonly-queue/.+/pr-(\d+)-[0-9a-f]+$")
 
 
-def plan(eventName, ref, event, dispatchLane):
-    """The plan of a run: {lane, publish, matrices}. publish is whether the run is the default branch's full run
+def labelsLane(labelSets):
+    """The lane of a run whose pull requests carry @p labelSets, one set of names each; None when they could not be
+    read."""
+    if labelSets is None:
+        return UNREADABLE_LABELS_LANE
+    return "full" if any(FULL_LABEL in labels for labels in labelSets) else "quick"
+
+
+def pullRequestLabels(event):
+    """The label sets of a pull_request event's run: its pull request's, one set."""
+    return [{label.get("name") for label in event.get("pull_request", {}).get("labels", [])}]
+
+
+def queuedPullRequest(headRef):
+    """The number of the pull request a merge group's @p headRef was queued for, or None when it is not a queue's."""
+    match = QUEUE_REF.search(headRef)
+    return int(match.group(1)) if match else None
+
+
+def mergeGroupHeads(firstParentChain):
+    """The heads of a merge group's pull requests, in queue order, from its first-parent chain from the base to the
+    head: rows of a commit and its parents, newest first, as `git rev-list --first-parent --parents` prints them.
+    Each commit of the chain is the merge of one pull request, whose second parent is its head; None when one is
+    not such a merge, or the chain is empty, since the group's pull requests are then unknown."""
+    if not firstParentChain or any(len(row) != 3 for row in firstParentChain):
+        return None
+    return [row[2] for row in reversed(firstParentChain)]
+
+
+def mergeGroupLabels(event, firstParentChain, pullsOfCommit):
+    """The labels of a merge_group event's pull requests, {number: set of names} in queue order, or None when they
+    cannot be read. @p firstParentChain(base, head) gives the group's first-parent chain (mergeGroupHeads);
+    @p pullsOfCommit(sha) the pull requests the API associates with a commit. Every head must be the head of a pull
+    request, and the pull request the group was queued for must be among them; any failure, raised or found, reads
+    as None."""
+    try:
+        group = event["merge_group"]
+        queued = queuedPullRequest(group["head_ref"])
+        heads = mergeGroupHeads(firstParentChain(group["base_sha"], group["head_sha"]))
+        if queued is None or heads is None:
+            return None
+        members = {}
+        for head in heads:
+            pulls = [pull for pull in pullsOfCommit(head) if pull.get("head", {}).get("sha") == head]
+            if not pulls:
+                return None
+            for pull in pulls:
+                members[pull["number"]] = {label["name"] for label in pull.get("labels", [])}
+        return members if queued in members else None
+    except Exception as error:  # Any failure to read the group fails safe, to the full lane.
+        print(f"merge group: its pull requests cannot be read: {error!r}", file=sys.stderr)
+        return None
+
+
+def chosenLane(dispatchLane):
+    """A dispatch's lane: its choice, full when it made none."""
+    lane = dispatchLane or "full"
+    if lane not in LANES:
+        raise SystemExit(f"unknown lane {lane!r}: expected one of {', '.join(LANES)}")
+    return lane
+
+
+# The rules of EVENT_LANES, each given the run's event payload, a dispatch's choice and a merge group's label sets:
+# a dispatch takes its choice; a pull request the full lane when it carries FULL_LABEL; a merge group the full lane
+# when any of its pull requests does, or when their labels could not be read.
+LANE_RULES = {
+    "dispatch": lambda event, dispatchLane, groupLabels: chosenLane(dispatchLane),
+    "pull request's labels": lambda event, dispatchLane, groupLabels: labelsLane(pullRequestLabels(event)),
+    "merge group's labels": lambda event, dispatchLane, groupLabels: labelsLane(groupLabels),
+}
+
+
+def plan(eventName, ref, event, dispatchLane, groupLabels=None):
+    """The plan of a run: {lane, publish, matrices}. @p groupLabels are a merge group's pull requests' label sets
+    (mergeGroupLabels), None when they could not be read. publish is whether the run is the default branch's full run
     that publishes its reports and refreshes the compile caches: the nightly one, or a dispatch of the full lane."""
-    if eventName == "schedule":
-        lane = "full"
-    elif eventName == "workflow_dispatch":
-        lane = dispatchLane or "full"
-        if lane not in LANES:
-            raise SystemExit(f"unknown lane {lane!r}: expected one of {', '.join(LANES)}")
-    elif eventName == "pull_request":
-        lane = pullRequestLane(event)
-    else:
-        lane = "quick"
+    rule = EVENT_LANES.get(eventName, DEFAULT_LANE)
+    lane = rule if rule in LANES else LANE_RULES[rule](event, dispatchLane, groupLabels)
     publish = lane == "full" and eventName in ("schedule", "workflow_dispatch") and ref == DEFAULT_BRANCH_REF
     matrices = {job: {"include": lanes[lane]} for job, lanes in MATRICES.items()}
     return {"lane": lane, "publish": publish, "matrices": matrices}
@@ -107,11 +197,36 @@ def outputs(result):
     return "".join(f"{line}\n" for line in lines)
 
 
+def gitFirstParentChain(base, head):
+    """The first-parent chain from @p base to @p head in the checkout, as mergeGroupHeads reads it."""
+    output = subprocess.run(["git", "rev-list", "--first-parent", "--parents", f"{base}..{head}"], check=True,
+                            capture_output=True, text=True).stdout
+    return [line.split() for line in output.splitlines()]
+
+
+def githubPullsOfCommit(sha):
+    """The pull requests GitHub associates with commit @p sha, read with the run's token."""
+    url = f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/commits/{sha}/pulls?per_page=100"
+    request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json",
+                                                   "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
+                                                   "X-GitHub-Api-Version": "2022-11-28"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+
 def main():
     eventPath = os.environ.get("GITHUB_EVENT_PATH", "")
     event = json.loads(pathlib.Path(eventPath).read_text(encoding="utf-8")) if eventPath else {}
-    result = plan(os.environ.get("GITHUB_EVENT_NAME", ""), os.environ.get("GITHUB_REF", ""), event,
-                  os.environ.get("ISOLINE_CI_LANE", ""))
+    eventName = os.environ.get("GITHUB_EVENT_NAME", "")
+    groupLabels = None
+    if eventName == "merge_group":
+        groupLabels = mergeGroupLabels(event, gitFirstParentChain, githubPullsOfCommit)
+        members = ", ".join(f"#{number}{' (' + FULL_LABEL + ')' if FULL_LABEL in labels else ''}"
+                            for number, labels in (groupLabels or {}).items())
+        print(f"merge group: {members or 'unread'}", file=sys.stderr)
+        groupLabels = None if groupLabels is None else list(groupLabels.values())
+    result = plan(eventName, os.environ.get("GITHUB_REF", ""), event, os.environ.get("ISOLINE_CI_LANE", ""),
+                  groupLabels)
     print(f"lane {result['lane']}, publish {result['publish']}", file=sys.stderr)
     sys.stdout.write(outputs(result))
     return 0
