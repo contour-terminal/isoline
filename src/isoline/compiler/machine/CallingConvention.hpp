@@ -218,10 +218,16 @@ struct CallAssignment
     std::optional<PhysicalRegister> returnedPointer;
 };
 
-/// The register class of a value of @p type: General for I32, I64, Ref and Pointer, Float for F32 and F64.
+/// The register class of a value of @p type: General for I32, I64, Ref and Pointer, Float for F32, F64 and
+/// V128 (P5b Decision D4).
 /// @param type The type.
 /// @return Its class.
 [[nodiscard]] RegisterClass registerClassOf(intermediate::Type type) noexcept;
+
+/// The width of a value of @p type in its register: Vector for a V128, Word for every other.
+/// @param type The type.
+/// @return Its width.
+[[nodiscard]] ValueWidth valueWidthOf(intermediate::Type type) noexcept;
 
 /// The registers of @p row that keep a value of @p registerClass, @p valueBytes wide, across a call: its
 /// callee-saved registers of that class, when the convention preserves that many bytes of them (General ones
@@ -243,8 +249,8 @@ struct CallAssignment
 [[nodiscard]] RegisterSet calleeSavedFor(ConventionRow const& row, intermediate::Type type) noexcept;
 
 /// Places the arguments of @p types under @p row: registers of each value's class in the row's order, as
-/// its ArgumentSlots says, then the stack in stackSlotBytes slots above the shadow space. A Ref is
-/// integer class.
+/// its ArgumentSlots says, then the stack in stackSlotBytes slots above the shadow space, a V128 in a 16-byte
+/// one at a 16-byte offset. A Ref is integer class, a V128 Float class.
 /// @param row The convention.
 /// @param types The arguments' types, in order.
 /// @param memory What the assignment allocates from.

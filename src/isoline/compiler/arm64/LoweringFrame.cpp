@@ -20,6 +20,7 @@
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
+#include <isoline/compiler/machine/HostBoundary.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/RawValue.hpp>
 
@@ -386,10 +387,10 @@ Type typeOf(binary::ValueType const& type) noexcept
         case binary::ValueKind::F32: return Type::F32;
         case binary::ValueKind::F64: return Type::F64;
         case binary::ValueKind::Ref: return Type::Ref;
-        case binary::ValueKind::V128: break; // uncovered(v128-refused-before)
+        case binary::ValueKind::V128: return Type::V128;
     }
-    core::unreachable(); // uncovered(v128-refused-before)
-} // uncovered(v128-refused-before)
+    core::unreachable(); // uncovered(value-kind-without-case)
+} // uncovered(value-kind-without-case)
 
 /// Saves or restores @p saves relative to @p base: adjacent registers of one file as a pair, any other one
 /// alone.
@@ -1134,16 +1135,26 @@ void FunctionLowering::hostCallPath(IAssembler& assembler, OutOfLinePath const& 
                          source,
                          static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes),
                          SaveTransfer::Restore);
-        if (type == Type::Ref)
+        // The cell as machine::HostCellTable's row of the type says.
+        switch (machine::hostCellFormOf(type))
         {
-            refWordToCell(assembler, generalOf(source), Cells, cell, First, Second);
-            continue;
+            case machine::HostCellForm::ReferenceWords:
+                refWordToCell(assembler, generalOf(source), Cells, cell, First, Second);
+                break;
+            case machine::HostCellForm::LowWord:
+                // Its bits in word 0, zero-extended, and 0 in word 1.
+                emit(assembler,
+                     Mnemonic::StpX,
+                     { reg(GeneralRegister::Zero), reg(GeneralRegister::Zero), at(Cells, cell) });
+                emit(assembler, valueFormOf(type).store, { operandOf(source), at(Cells, cell) });
+                break;
+            // uncovered-begin(vector-host-cell-before-simd-selection)
+            case machine::HostCellForm::TwoWords:
+                // Both words at once, the low 64 bits first (P5b Decision D4).
+                emit(assembler, valueFormOf(type).store, { operandOf(source), at(Cells, cell) });
+                break;
+                // uncovered-end(vector-host-cell-before-simd-selection)
         }
-        // Every other value is its bits in word 0, zero-extended, and 0 in word 1.
-        emit(assembler,
-             Mnemonic::StpX,
-             { reg(GeneralRegister::Zero), reg(GeneralRegister::Zero), at(Cells, cell) });
-        emit(assembler, valueFormOf(type).store, { operandOf(source), at(Cells, cell) });
     }
     auto const resultPointer = *pseudoRows::Internal.resultAreaPointer;
     constexpr auto KeptBytes = int64_t { 16 };

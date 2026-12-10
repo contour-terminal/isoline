@@ -345,6 +345,7 @@ namespace
             copiesOut { &memory },
             copiesInOf { memory },
             classes { &memory },
+            widths { &memory },
             partners { &memory },
             loopPartners { &memory },
             loopPartnerDepths { &memory },
@@ -354,13 +355,14 @@ namespace
         {
         }
 
-        Runs<LiveRange> ranges;                  ///< Per virtual register, its live ranges.
-        Runs<UseSite> uses;                      ///< Per virtual register, where it needs a register.
-        Runs<LiveRange> fixed;                   ///< Per register index, where it is taken.
-        std::pmr::vector<FixedCopy> copiesIn;    ///< Before an instruction, sorted by gap.
-        std::pmr::vector<FixedCopy> copiesOut;   ///< After an instruction, sorted by (register, gap).
-        Runs<FixedCopy> copiesInOf;              ///< Per virtual register, its copiesIn, by gap.
-        std::pmr::vector<RegisterClass> classes; ///< Per virtual register, its class.
+        Runs<LiveRange> ranges;                       ///< Per virtual register, its live ranges.
+        Runs<UseSite> uses;                           ///< Per virtual register, where it needs a register.
+        Runs<LiveRange> fixed;                        ///< Per register index, where it is taken.
+        std::pmr::vector<FixedCopy> copiesIn;         ///< Before an instruction, sorted by gap.
+        std::pmr::vector<FixedCopy> copiesOut;        ///< After an instruction, sorted by (register, gap).
+        Runs<FixedCopy> copiesInOf;                   ///< Per virtual register, its copiesIn, by gap.
+        std::pmr::vector<RegisterClass> classes;      ///< Per virtual register, its class.
+        std::pmr::vector<machine::ValueWidth> widths; ///< Per virtual register, its values' width.
         /// Per virtual register, the one it is copied from or to (a register copy, or an edge's argument and
         /// its parameter), or None: the register it prefers when it has taken none itself. Of several, the
         /// first.
@@ -429,8 +431,12 @@ namespace
         {
             auto const registers = _function.virtualRegisterCount();
             _facts.classes.reserve(registers);
+            _facts.widths.reserve(registers);
             for (auto const reg: std::views::iota(uint32_t { 0 }, registers))
+            {
                 _facts.classes.push_back(_function.registerClass(machine::VirtualRegister { reg }));
+                _facts.widths.push_back(_function.width(machine::VirtualRegister { reg }));
+            }
             _facts.partners.assign(registers, None);
             _facts.loopPartners.assign(registers, None);
             _facts.loopPartnerDepths.assign(registers, 0);
@@ -599,9 +605,17 @@ namespace
             // registers: a call's results are virtual, fixed to their registers).
             for (auto const& operand: operands)
                 if (auto const* clobber = std::get_if<ClobberOperand>(&operand))
+                {
                     machine::forEachClobbered(_target, clobber->convention, [&](PhysicalRegister reg) {
                         physicalWrite(reg, position);
                     });
+                    // A Float register the convention preserves only in part (AAPCS64's low 64 bits of
+                    // v8–v15) keeps no vector across the call: in a function of vectors, it is clobbered for
+                    // every value (calleeSavedFor(), P5b Decision D4).
+                    if (_function.wideValues() == machine::WideValues::Yes)
+                        forEachPartlyPreserved(clobber->convention,
+                                               [&](PhysicalRegister reg) { physicalWrite(reg, position); });
+                }
             for (auto const& operand: operands)
                 if (auto const* reg = std::get_if<RegisterOperand>(&operand);
                     reg != nullptr && reg->role != OperandRole::Use
@@ -609,6 +623,18 @@ namespace
                     physicalWrite(reg->name.physicalRegister(),
                                   reg->role == OperandRole::Early ? position - 1 : position);
             return true;
+        }
+
+        /// Visits every allocatable Float register @p convention preserves, but not a vector's 16 bytes of.
+        template <typename Visit>
+        void forEachPartlyPreserved(machine::Convention convention, Visit const& visit) const
+        {
+            auto const& row = _target.conventionRow(convention);
+            auto const whole = machine::calleeSavedFor(
+                row, RegisterClass::Float, machine::bytesOf(machine::ValueWidth::Vector));
+            for (auto const reg: _target.allocatable(RegisterClass::Float))
+                if (row.calleeSaved.contains(reg) && !whole.contains(reg))
+                    visit(reg);
         }
 
         /// Reads a virtual operand fixed to a register: the copies into and out of it, and where the copies
@@ -1571,7 +1597,11 @@ namespace
                     continue;
                 lifetimeOf[reg] = static_cast<uint32_t>(lifetimes.size());
                 spilled.push_back(reg);
-                lifetimes.push_back(SlotLifetime { .start = ranges.front().start, .end = ranges.back().end });
+                lifetimes.push_back(SlotLifetime { .start = ranges.front().start,
+                                                   .end = ranges.back().end,
+                                                   .size = facts.widths[reg] == machine::ValueWidth::Vector
+                                                               ? SlotSize::Bytes16
+                                                               : SlotSize::Bytes8 });
             }
             if (auto polled = poll.step(spilled.size()); !polled)
                 return std::unexpected { polled.error() };
@@ -1604,8 +1634,8 @@ namespace
         [[nodiscard]] Location locationOf(Child const& part) const noexcept
         {
             if (part.placement == Placement::Register)
-                return Location::of(part.physical);
-            return Location::slot(_facts.classes[part.reg], _slots[part.reg]);
+                return Location::of(part.physical, _facts.widths[part.reg]);
+            return Location::slot(_facts.classes[part.reg], _slots[part.reg], _facts.widths[part.reg]);
         }
 
         [[nodiscard]] std::span<Child const> children(uint32_t reg) const noexcept
@@ -1812,13 +1842,13 @@ namespace
                 return polled;
             for (auto const& copy: _facts.copiesOut)
                 if (auto const to = _placements.at(copy.reg, copy.gap); to.kind != LocationKind::None)
-                    add(copy.gap, Phase::Split, Location::of(copy.fixed), to);
+                    add(copy.gap, Phase::Split, Location::of(copy.fixed, to.width), to);
             for (auto const& copy: _facts.copiesIn)
             {
                 auto const from = _placements.at(copy.reg, copy.gap);
                 if (from.kind == LocationKind::None)
                     return refused(); // uncovered(allocator-invariant)
-                add(copy.gap, Phase::Reads, from, Location::of(copy.fixed));
+                add(copy.gap, Phase::Reads, from, Location::of(copy.fixed, from.width));
             }
             return {};
         }
@@ -2264,10 +2294,15 @@ namespace
         auto& function = in.function;
         auto const& target = in.target;
         auto const frameCost = in.frameCost;
-        // No v128 value reaches the allocator before vectors enter the intermediate representation (P5b
-        // Task 18), which hands it the function's own WideValues: until then every frame takes the narrow
-        // rate, within the wide one.
-        constexpr auto FunctionValues = machine::WideValues::No;
+        // A function of any vector takes the wide rate for its whole frame (P5b Decision D5), one of words
+        // only the narrow one: a sound bound beside its module's (CompiledCode::wideValues), which is wide
+        // whenever one of its functions is.
+        auto const functionValues = function.wideValues();
+        // Its slots are a vector's 16 bytes or a word's 8, and its scratch slot holds the widest value a
+        // cycle of moves may save: the spill area and the scratch slot start at a multiple of their width.
+        auto const slotAlignment = uint64_t { functionValues == machine::WideValues::Yes
+                                                  ? machine::bytesOf(machine::ValueWidth::Vector)
+                                                  : SlotBytes };
         auto const& facts = in.facts;
         auto const& layout = in.layout;
         auto const& live = in.live;
@@ -2280,13 +2315,13 @@ namespace
             return std::unexpected { CompileError {
                 .code = CompileErrorCode::FrameTooLarge,
                 .requested = requested,
-                .limit = machine::maximumFrameBytes(target.frameRule(), frameCost, FunctionValues) } };
+                .limit = machine::maximumFrameBytes(target.frameRule(), frameCost, functionValues) } };
         };
         auto outgoing =
             uint64_t { target.conventionRow(machine::hostConvention(target.description())).shadowSpaceBytes };
         for (auto const& site: function.callSites())
             outgoing = std::max(outgoing, uint64_t { site.outgoingBytes });
-        outgoing = alignUp(outgoing, SlotBytes);
+        outgoing = alignUp(outgoing, slotAlignment);
         if (outgoing > std::numeric_limits<uint32_t>::max())
             return tooLarge(outgoing);
         enterPhase(work, AllocationPhase::Placement);
@@ -2302,9 +2337,9 @@ namespace
         auto const& placements = *placed;
         // The spill slots' offsets, and the scratch slot's past them, are 32 bits wide: past that no frame
         // keeps a frame rule anyway.
-        auto const scratchOffset = outgoing + placements.slotBytes();
-        if (scratchOffset + SlotBytes > std::numeric_limits<uint32_t>::max())
-            return tooLarge(scratchOffset + SlotBytes);
+        auto const scratchOffset = alignUp(outgoing + placements.slotBytes(), slotAlignment);
+        if (scratchOffset + slotAlignment > std::numeric_limits<uint32_t>::max())
+            return tooLarge(scratchOffset + slotAlignment);
         auto const scratch = Location::slot(RegisterClass::General, static_cast<uint32_t>(scratchOffset));
 
         enterPhase(work, AllocationPhase::GapMoves);
@@ -2347,13 +2382,14 @@ namespace
             if (child.placement == Placement::Register && child.from < child.to)
                 written = written.with(child.physical);
         }
-        auto const spillBytes =
-            placements.slotBytes() + (sequential.scratch == ScratchSlot::Used ? uint64_t { SlotBytes } : 0);
+        auto const spillBytes = sequential.scratch == ScratchSlot::Used
+                                    ? scratchOffset + slotAlignment - outgoing
+                                    : placements.slotBytes();
         auto const frame = frameOf(
             target, written, outgoing, spillBytes, function.contextReload(), function.contextSlotBytes());
         auto const& host = target.conventionRow(machine::hostConvention(target.description()));
         if (auto checked = machine::checkFrame(
-                               target.frameRule(), target.stackRule(), host, frameCost, FunctionValues, frame)
+                               target.frameRule(), target.stackRule(), host, frameCost, functionValues, frame)
                                .and_then([&] { return machine::checkOutgoingArea(function, frame); });
             !checked)
             return std::unexpected { checked.error() };

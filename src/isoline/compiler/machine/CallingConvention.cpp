@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <ranges>
+#include <tuple>
 #include <utility>
 
 #include <isoline/meta/Check.hpp>
@@ -35,13 +36,31 @@ namespace
         return static_cast<uint32_t>(aligned);
     }
 
-    /// The next memory slot's offset after @p used slots of @p slotBytes from @p base.
-    [[nodiscard]] uint32_t slotOffset(uint32_t base, std::size_t used, uint32_t slotBytes) noexcept
+    /// Memory slots handed out one after another: each value's at the next offset of its own alignment, a
+    /// stackSlotBytes slot for a word and a 16-byte one at a 16-byte offset for a V128 (P5b Decision D4), so
+    /// that a scalar-only call places its values exactly as P5 does.
+    class SlotCursor
     {
-        auto const offset = uint64_t { base } + (uint64_t { used } * slotBytes);
-        ISOLINE_INVARIANT(offset <= UINT32_MAX);
-        return static_cast<uint32_t>(offset);
-    }
+      public:
+        /// Slots of @p slotBytes from @p base.
+        SlotCursor(uint32_t base, uint32_t slotBytes) noexcept: _next { base }, _slotBytes { slotBytes } {}
+
+        /// The offset of the next value of @p type, which takes its slot.
+        [[nodiscard]] uint32_t take(intermediate::Type type) noexcept
+        {
+            auto const bytes = std::max<uint32_t>(_slotBytes, intermediate::typeRow(type).bytes);
+            auto const offset = alignUp(_next, bytes);
+            _next = static_cast<uint64_t>(offset) + bytes;
+            return offset;
+        }
+
+        /// The end of the last slot taken.
+        [[nodiscard]] uint64_t end() const noexcept { return _next; }
+
+      private:
+        uint64_t _next;
+        uint32_t _slotBytes;
+    };
 } // namespace
 
 RegisterClass registerClassOf(intermediate::Type type) noexcept
@@ -49,13 +68,19 @@ RegisterClass registerClassOf(intermediate::Type type) noexcept
     switch (type)
     {
         case intermediate::Type::F32:
-        case intermediate::Type::F64: return RegisterClass::Float;
+        case intermediate::Type::F64:
+        case intermediate::Type::V128: return RegisterClass::Float;
         case intermediate::Type::I32:
         case intermediate::Type::I64:
         case intermediate::Type::Ref:
         case intermediate::Type::Pointer: return RegisterClass::General;
     }
     return RegisterClass::General; // uncovered(type-without-register-class)
+}
+
+ValueWidth valueWidthOf(intermediate::Type type) noexcept
+{
+    return type == intermediate::Type::V128 ? ValueWidth::Vector : ValueWidth::Word;
 }
 
 RegisterSet calleeSavedFor(ConventionRow const& row,
@@ -88,7 +113,7 @@ Assignment assignArguments(ConventionRow const& row,
     assignment.locations.reserve(types.size());
     auto integers = std::size_t { 0 };
     auto floats = std::size_t { 0 };
-    auto stacked = std::size_t { 0 };
+    auto stack = SlotCursor { row.shadowSpaceBytes, row.stackSlotBytes };
     for (auto const [position, type]: core::views::enumerate(types))
     {
         auto const isFloat = registerClassOf(type) == RegisterClass::Float;
@@ -102,14 +127,9 @@ Assignment assignArguments(ConventionRow const& row,
             ++counted;
         }
         else
-        {
-            assignment.locations.emplace_back(
-                StackOffset { .bytes = slotOffset(row.shadowSpaceBytes, stacked, row.stackSlotBytes) });
-            ++stacked;
-        }
+            assignment.locations.emplace_back(StackOffset { .bytes = stack.take(type) });
     }
-    auto const area = uint64_t { row.shadowSpaceBytes } + (uint64_t { stacked } * row.stackSlotBytes);
-    assignment.memoryBytes = alignUp(area, row.stackAlignment);
+    assignment.memoryBytes = alignUp(stack.end(), row.stackAlignment);
     return assignment;
 }
 
@@ -122,12 +142,15 @@ Assignment assignResults(ConventionRow const& row,
                                    .area = ResultArea::None };
     assignment.locations.reserve(types.size());
     // A host convention returns an aggregate too large for its registers wholly in memory.
-    auto const aggregateBytes = uint64_t { types.size() } * row.stackSlotBytes;
+    auto aggregate = SlotCursor { 0, row.stackSlotBytes };
+    for (auto const type: types)
+        std::ignore = aggregate.take(type);
+    auto const aggregateBytes = aggregate.end();
     auto const inMemory = row.aggregateResults == AggregateResults::HiddenPointerBeyond
                           && aggregateBytes > row.aggregateRegisterBytes;
     auto integers = std::size_t { 0 };
     auto floats = std::size_t { 0 };
-    auto stored = std::size_t { 0 };
+    auto area = SlotCursor { 0, row.stackSlotBytes };
     for (auto const type: types)
     {
         auto const isFloat = registerClassOf(type) == RegisterClass::Float;
@@ -139,16 +162,13 @@ Assignment assignResults(ConventionRow const& row,
             ++counted;
         }
         else
-        {
-            assignment.locations.emplace_back(
-                StackOffset { .bytes = slotOffset(0, stored, row.stackSlotBytes) });
-            ++stored;
-        }
+            assignment.locations.emplace_back(StackOffset { .bytes = area.take(type) });
     }
-    assignment.memoryBytes = slotOffset(0, stored, row.stackSlotBytes);
+    ISOLINE_INVARIANT(area.end() <= UINT32_MAX);
+    assignment.memoryBytes = static_cast<uint32_t>(area.end());
     if (inMemory)
         assignment.area = ResultArea::HiddenPointer;
-    else if (stored != 0)
+    else if (area.end() != 0)
         assignment.area = ResultArea::CallerArea;
     return assignment;
 }

@@ -991,6 +991,67 @@ TEST_CASE("Compiler.selectionLowersTailCallsOnEveryTarget")
     }
 }
 
+TEST_CASE("Compiler.selectionRefusesVectorsOnEveryTarget")
+{
+    // P5b Task 18: a function of any V128 value that reaches selection (straight from translation, past
+    // checkModule(), the way a future bug would) is refused UnsupportedFeature naming SIMD on both targets,
+    // whether a vector instruction makes the value or it only passes through a select and a call, never
+    // lowered as words, until the targets' SIMD tasks lower them (checkValuesLowered(), the Unlowered rows).
+    // In both modes: Production's relaxed operation is its production one.
+    auto const module = moduleOf(R"((module
+  (func $add (param v128 v128) (result v128) (f32x4.add (local.get 0) (local.get 1)))
+  (func (param v128 v128 i32) (result v128) (call $add (select (local.get 0) (local.get 1) (local.get 2)) (local.get 0)))
+  (func (param v128 v128 v128) (result v128) (f32x4.relaxed_madd (local.get 0) (local.get 1) (local.get 2))))
+)");
+    for (auto const architecture:
+         { isoline::compiler::machine::Architecture::X64, isoline::compiler::machine::Architecture::Arm64 })
+        for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
+        {
+            auto config = configFor(architecture, mode, {});
+            config.features = isoline::compiler::plannedFeatures();
+            auto const target = isoline::compiler::machine::createTarget(config.target);
+            REQUIRE(target.has_value());
+            auto const cancellation = CompileCancellation {};
+            auto memory = std::pmr::monotonic_buffer_resource {};
+            auto const index = isoline::compiler::translation::ModuleIndex { module->module(), memory };
+            auto const minimums = isoline::compiler::optimization::memoryMinimumBytesOf(*module, memory);
+            auto const pageSizes = isoline::compiler::optimization::memoryPageSizeLog2sOf(*module, memory);
+            for (auto const codeIndex: std::views::iota(uint32_t { 0 }, uint32_t { 3 }))
+            {
+                INFO(static_cast<int>(architecture)
+                     << ", mode " << static_cast<int>(mode) << ", function " << codeIndex);
+                auto const input = isoline::compiler::FunctionInput {
+                    .module = *module,
+                    .index = index,
+                    .config = config,
+                    .target = **target,
+                    .cancellation = cancellation,
+                    .memoryMinimumBytes = minimums,
+                    .memoryPageSizeLog2s = pageSizes,
+                    .verification = isoline::compiler::optimization::Verification::AtEnd,
+                    .importedFunctions = 0,
+                    .codeIndex = codeIndex,
+                    .contextReload = isoline::compiler::translation::contextReloadOf(*module),
+                };
+                auto const selected = isoline::compiler::selectFunction(input, memory);
+                REQUIRE_FALSE(selected.has_value());
+                CHECK(selected.error().code == CompileErrorCode::UnsupportedFeature);
+                CHECK(selected.error().feature == isoline::Feature::Simd);
+                CHECK(selected.error().function == codeIndex);
+            }
+        }
+    // The whole compile refuses the module before any of it is translated, on this host's target.
+    auto config = hostConfig(ExecutionMode::Production, {});
+    config.features = isoline::compiler::plannedFeatures();
+    auto arena = CountingArena { LargeBudget, *std::pmr::new_delete_resource() };
+    auto const cancellation = CompileCancellation {};
+    auto const target = isoline::compiler::machine::createTarget(config.target);
+    REQUIRE(target.has_value());
+    auto const compiled = Compiler { config, **target, arena, cancellation }.compile(*module);
+    REQUIRE_FALSE(compiled.has_value());
+    CHECK(compiled.error().feature == isoline::Feature::Simd);
+}
+
 TEST_CASE("Compiler.guardPagesWithheldByTheRowAreRefused")
 {
     // A GuardPages compile asks the target rows it is given (FunctionInput::targetRows) whether its backend

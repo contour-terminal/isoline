@@ -50,6 +50,7 @@ target_sources(isoline_core
         translation/MemoryTranslation.cpp
         translation/TailCalls.cpp
         translation/Translator.cpp
+        translation/VectorTranslation.cpp
         x86_64/Disassembler.cpp
         x86_64/Encoder.cpp
         x86_64/InstructionText.cpp
@@ -89,6 +90,8 @@ target_sources(isoline_core
             intermediate/Operations.def
             intermediate/PolledGrowth.hpp
             intermediate/Printer.hpp
+            intermediate/SimdOperations.def
+            intermediate/SimdOperations.hpp
             intermediate/TruncationBounds.hpp
             intermediate/Verifier.hpp
             machine/CallingConvention.hpp
@@ -121,8 +124,10 @@ target_sources(isoline_core
             translation/LoopAssignments.hpp
             translation/MemoryTranslation.hpp
             translation/NumericRules.hpp
+            translation/RelaxedTranslation.hpp
             translation/TailCalls.hpp
             translation/Translator.hpp
+            translation/VectorTranslation.hpp
             x86_64/Disassembler.hpp
             x86_64/Encoder.hpp
             x86_64/Encodings.def
@@ -142,5 +147,20 @@ target_sources(isoline_core
 # optimized one. A value, not a switch in the logic.
 set_property(SOURCE Compiler.cpp TARGET_DIRECTORY isoline_core APPEND PROPERTY COMPILE_DEFINITIONS
     "ISOLINE_COMPILE_VERIFICATION=$<IF:$<CONFIG:Debug>,AfterEachPass,AtEnd>")
+
+# The generator of intermediate/SimdOperations.def, from binary::OpcodeTable alone (a header, so it links nothing
+# of the library): `--output <file>` writes the table, `--check <file>` compares. Checked in rather than
+# generated at build time, as arm64's immediate tables are, so that a cross build needs no host tool; the ctest
+# simd-operations.uptodate (under a cross build's emulator) keeps the two equal. Test support, so built with the
+# tests alone.
+if(ISOLINE_TESTING)
+    add_executable(isoline_generate_simd_operations intermediate/tools/GenerateSimdOperations.cpp)
+    target_include_directories(isoline_generate_simd_operations PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    isoline_apply_target_policy(isoline_generate_simd_operations)
+    add_test(NAME simd-operations.uptodate
+             COMMAND isoline_generate_simd_operations --check
+                     "${CMAKE_CURRENT_SOURCE_DIR}/intermediate/SimdOperations.def")
+    set_tests_properties(simd-operations.uptodate PROPERTIES LABELS unit)
+endif()
 
 add_subdirectory(arm64)

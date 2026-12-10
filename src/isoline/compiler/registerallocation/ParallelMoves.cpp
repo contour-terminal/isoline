@@ -29,10 +29,11 @@ namespace
         return (static_cast<uint64_t>(location.kind) << 40U) | (registerClass << 32U) | location.index;
     }
 
-    /// @p place holding a value of @p registerClass.
-    [[nodiscard]] Location as(Location place, machine::RegisterClass registerClass) noexcept
+    /// @p place holding the value @p value holds: of its class and its width.
+    [[nodiscard]] Location as(Location place, Location const& value) noexcept
     {
-        place.registerClass = registerClass;
+        place.registerClass = value.registerClass;
+        place.width = value.width;
         return place;
     }
 
@@ -171,7 +172,7 @@ std::pmr::vector<Move> sequentializeParallelMoves(std::span<Move const> moves,
             });
             auto const& broken = pending[chosen];
             auto const saved = places.of(broken.to);
-            result.push_back(Move { .from = broken.to, .to = as(scratch, broken.to.registerClass) });
+            result.push_back(Move { .from = broken.to, .to = as(scratch, broken.to) });
             for (auto const reader: std::span { readerList }.subspan(
                      readerBegin[saved], readerBegin[saved + 1] - readerBegin[saved]))
                 if (done[reader] == 0 && source[reader] == saved)
@@ -188,7 +189,7 @@ std::pmr::vector<Move> sequentializeParallelMoves(std::span<Move const> moves,
         auto from = move.from;
         if (source[index] == scratchPlace)
         {
-            from = as(scratch, move.from.registerClass);
+            from = as(scratch, move.from);
             --scratchReaders;
         }
         else

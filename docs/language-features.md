@@ -782,6 +782,9 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/x86_64/Encoder.cpp`: `Names`, indexed by EncodeError, no row struct; local to describe(), the messages it returns
 - `compiler/x86_64/Instructions.hpp`: `table`, the working copy of a consteval spread that becomes MnemonicConstraintTable
 - `compiler/x86_64/Selector.hpp`: `ranges`, the working copy of a consteval spread that becomes RowsByOperation
+- `compiler/intermediate/SimdOperations.hpp`: `operations`, the working copy of a constexpr spread that becomes detail::VectorOperations
+- `compiler/translation/VectorTranslation.cpp`: `VectorFormTable`, keyed by Operation, the vector operations of an instruction with an immediate: how translation emits each; read by the file's formOf() alone
+- `compiler/optimization/ConstantFolding.cpp`: `FusedFoldTable`, keyed by Operation, the fused multiply-adds: the relaxed instruction whose choice 0 each computes; read by the file's vectorFoldOf() alone
 - `compiler/arm64/Encoder.cpp`: `Names`, indexed by EncodeError, no row struct; local to describe(), the messages it returns
 - `compiler/arm64/EncodingSamples.cpp`: `FieldSampleTable`, keyed by Field, a subset: the immediate fields' sampled values, which only the file's sample generator reads
 - `compiler/arm64/EncodingSamples.cpp`: `SamplingBreadthTable`, indexed by Breadth, a source-local enum: each run of rows' cap, which only the file's sample generator reads
@@ -795,7 +798,7 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/arm64/Selector.cpp`: `ContextValueTable`, indexed by ContextValue; its rows say where the selector's loadContext and storeContext find each value
 - `compiler/arm64/Selector.cpp`: `CountFormTable`, indexed by OperandWidth; its rows name the bit-count forms only the selector emits
 - `compiler/arm64/Selector.cpp`: `ZeroTestFormTable`, indexed by OperandWidth; its rows name the cbz and cbnz forms only the selector emits
-- `compiler/arm64/Selector.cpp`: `SelectFormTable`, indexed by the IR Type of a select's result; its rows name the csel or fcsel only the selector emits
+- `compiler/arm64/Selector.cpp`: `SelectFormTable`, indexed by the IR Type of a select's result, V128 excepted; its rows name the csel or fcsel only the selector emits
 - `compiler/arm64/Selector.cpp`: `ShiftedRegisterRootTable`, keyed by Operation, the roots a shifted-register operand folds into; read by the selector's RhsShiftedRegister match alone
 - `compiler/arm64/Selector.hpp`: `ranges`, the working copy of a constexpr grouping that becomes rowsByOperation()'s result
 - `compiler/arm64/Target.cpp`: `RegisterCopies`, a set of Mnemonic, not indexed by it: the forms only Arm64Target::copiesRegister() reads

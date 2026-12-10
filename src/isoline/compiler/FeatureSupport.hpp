@@ -13,6 +13,11 @@
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/machine/WideValues.hpp>
 
+namespace isoline::compiler::intermediate
+{
+class Function;
+} // namespace isoline::compiler::intermediate
+
 namespace isoline::validate
 {
 class ValidatedModule;
@@ -75,6 +80,18 @@ namespace isoline::compiler
 ///         the tags, the globals, the element segments, the data segments, then the bodies.
 [[nodiscard]] std::expected<void, CompileError> checkModuleWithin(validate::ValidatedModule const& module,
                                                                   FeatureSet admitted);
+
+/// Whether @p target lowers every value of @p function: a V128 needs SIMD lowered for it (the lowered column
+/// of CompilerFeatureTable's row, refusesModules()). What each target's selection asks before it selects
+/// anything, so that a function checkModule() did not see (a test's) is refused rather than lowered as words;
+/// checkModule() refuses its module first in a compile.
+/// @param function The function, translated.
+/// @param target The architecture it is selected for.
+/// @param codeIndex Its code index, for the error.
+/// @return Nothing; or UnsupportedFeature naming SIMD.
+[[nodiscard]] std::expected<void, CompileError> checkValuesLowered(intermediate::Function const& function,
+                                                                   machine::Architecture target,
+                                                                   uint32_t codeIndex) noexcept;
 
 /// Whether @p module involves a v128 anywhere (P5b Decision D5): a function type's parameter or result (which
 /// every function, call, block of the type-index form and tag names), a global's type, a body's local, an

@@ -608,6 +608,9 @@ void expandConstant(IAssembler& assembler,
 
 void expandMove(IAssembler& assembler, machine::Move const& move)
 {
+    // A vector's move is the SIMD lowering's (P5b Task 24): no function of one is selected before it
+    // (checkValuesLowered()).
+    Require(move.from.width == machine::ValueWidth::Word && move.to.width == machine::ValueWidth::Word);
     auto const fromSlot = move.from.kind == LocationKind::Slot;
     auto const toSlot = move.to.kind == LocationKind::Slot;
     if (fromSlot && toSlot)

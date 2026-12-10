@@ -200,6 +200,9 @@ namespace
     /// Emits @p move: between registers, between a register and a slot, or between slots by push and pop.
     void emitMove(Assembler& assembler, machine::Move const& move)
     {
+        // A vector's move is the SIMD lowering's (P5b Task 20): no function of one is selected before it
+        // (checkValuesLowered()).
+        Require(move.from.width == machine::ValueWidth::Word && move.to.width == machine::ValueWidth::Word);
         auto const isFloat = move.from.registerClass == machine::RegisterClass::Float;
         auto const registerOperand = [](machine::Location const& location) {
             return machine::MachineOperand { machine::RegisterOperand {

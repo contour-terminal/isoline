@@ -38,6 +38,7 @@ MachineFunction::MachineFunction(std::pmr::memory_resource& memory,
     _contextReload { contextReload },
     _contextSlot { contextSlot },
     _registerClasses { &memory },
+    _registerWidths { &memory },
     _blocks { &memory },
     _instructions { &memory },
     _operands { &memory },
@@ -52,9 +53,31 @@ MachineFunction::MachineFunction(std::pmr::memory_resource& memory,
 
 VirtualRegister MachineFunction::createVirtualRegister(RegisterClass registerClass)
 {
+    return createVirtualRegister(registerClass, ValueWidth::Word);
+}
+
+VirtualRegister MachineFunction::createVirtualRegister(RegisterClass registerClass, ValueWidth width)
+{
+    // A vector is a Float register's value (P5b Decision D4).
+    Require(width == ValueWidth::Word || registerClass == RegisterClass::Float);
     auto const reg = VirtualRegister { narrow(_registerClasses.size()) };
     _registerClasses.push_back(registerClass);
+    _registerWidths.push_back(width);
+    if (width == ValueWidth::Vector)
+        ++_vectorRegisters;
     return reg;
+}
+
+ValueWidth MachineFunction::width(VirtualRegister reg) const noexcept
+{
+    auto const index = std::to_underlying(reg);
+    ISOLINE_INVARIANT(index < _registerWidths.size());
+    return _registerWidths[index];
+}
+
+WideValues MachineFunction::wideValues() const noexcept
+{
+    return _vectorRegisters != 0 ? WideValues::Yes : WideValues::No;
 }
 
 RegisterClass MachineFunction::registerClass(VirtualRegister reg) const noexcept

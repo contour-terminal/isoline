@@ -388,3 +388,47 @@ TEST_CASE("CallingConvention.referenceTakesOneIntegerRegister")
     CHECK(arm64.locations == std::pmr::vector<ValueLocation> { general(0), general(1) });
     CHECK(arm64.memoryBytes == 0);
 }
+
+TEST_CASE("CallingConvention.vectorArgumentsInFloatRegisters")
+{
+    // A v128 is Float class (P5b Decision D4): it takes the next float argument or result register, as an f64
+    // does, and past them a 16-byte stack slot at a 16-byte offset of the area, so that two words never share
+    // one with a scalar.
+    std::pmr::monotonic_buffer_resource memory;
+    CHECK(isoline::compiler::machine::registerClassOf(Type::V128) == RegisterClass::Float);
+    SECTION("FakeTarget's two registers per class, then the stack")
+    {
+        auto const arguments = assignArguments(
+            FakeConvention,
+            std::to_array({ Type::V128, Type::I32, Type::F64, Type::V128, Type::V128, Type::I64, Type::F32 }),
+            memory);
+        CHECK(locationsOf(arguments)
+              == std::vector<ValueLocation> { f(0), g(0), f(1), stack(0), stack(16), g(1), stack(32) });
+        CHECK(arguments.memoryBytes == 48);
+        // A v128 after an 8-byte stack value takes the next 16-byte offset.
+        auto const aligned = assignArguments(
+            FakeConvention, std::to_array({ Type::F64, Type::F64, Type::F32, Type::V128 }), memory);
+        CHECK(locationsOf(aligned) == std::vector<ValueLocation> { f(0), f(1), stack(0), stack(16) });
+        CHECK(aligned.memoryBytes == 32);
+        auto const results =
+            assignResults(FakeConvention, std::to_array({ Type::V128, Type::F32, Type::V128 }), memory);
+        CHECK(locationsOf(results) == std::vector<ValueLocation> { f(0), stack(0), stack(16) });
+        CHECK(results.memoryBytes == 32);
+    }
+    SECTION("the targets' internal conventions: xmm0 and xmm1, v0 and v1")
+    {
+        for (auto const architecture: { Architecture::X64, Architecture::Arm64 })
+        {
+            auto const& row =
+                conventionOf(architecture, OperatingSystemAbi::SystemV, Convention::WasmInternal);
+            auto const arguments =
+                assignArguments(row, std::to_array({ Type::V128, Type::I32, Type::V128 }), memory);
+            REQUIRE(arguments.locations.size() == 3);
+            CHECK(arguments.locations[0] == ValueLocation { row.floatArguments[0] });
+            CHECK(arguments.locations[2] == ValueLocation { row.floatArguments[1] });
+            CHECK(arguments.memoryBytes == 0);
+            auto const results = assignResults(row, std::to_array({ Type::V128 }), memory);
+            CHECK(results.locations[0] == ValueLocation { row.floatResults[0] });
+        }
+    }
+}

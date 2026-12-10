@@ -29,6 +29,22 @@ inline constexpr auto LastRegisterClass = RegisterClass::Float;
 /// How many RegisterClass enumerators there are.
 inline constexpr auto RegisterClassCount = static_cast<std::size_t>(LastRegisterClass) + 1;
 
+/// How wide a value in a register of its class is: what its spill slot takes, and what its moves move (P5b
+/// Decision D4). A V128 is a Float-class value of its own width, not a class of its own.
+enum class ValueWidth : uint8_t
+{
+    Word,   ///< 64 bits at the most: an integer, a pointer, a Ref, a float's bits; an 8-byte slot.
+    Vector, ///< 128 bits: a V128; a 16-byte slot, at a 16-byte offset.
+};
+
+/// The bytes a value of @p width takes in a spill slot or a move.
+/// @param width The width.
+/// @return 8 for a word, 16 for a vector.
+[[nodiscard]] constexpr uint32_t bytesOf(ValueWidth width) noexcept
+{
+    return width == ValueWidth::Vector ? 16 : 8;
+}
+
 /// The most registers one class of a target may have: what a RegisterSet holds per class.
 inline constexpr auto MaximumRegistersPerClass = uint8_t { 64 };
 

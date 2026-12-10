@@ -69,12 +69,12 @@ namespace
 constexpr auto P21bFeatures = FeatureSet::none().with(Feature::Threads);
 
 /// The features the compiler defers: P5's to P5b, as the plan's Decisions list them.
-constexpr auto DeferredFeatures =
-    FeatureSet::none().with(Feature::Simd).with(Feature::RelaxedSimd).with(Feature::ExceptionHandling);
+constexpr auto DeferredFeatures = FeatureSet::none().with(Feature::ExceptionHandling);
 
 /// The features P5b translates but no target lowers yet (Task 5's ruling, CompilerSupport::Intermediate):
-/// none since P5b Task 7 staged tail calls on arm64.
-constexpr auto IntermediateFeatures = FeatureSet::none();
+/// SIMD and relaxed SIMD, translated since P5b Task 18, until their x86-64 and arm64 tasks lower them (tail
+/// calls left it when P5b Task 7 staged them on arm64).
+constexpr auto IntermediateFeatures = FeatureSet::none().with(Feature::Simd).with(Feature::RelaxedSimd);
 
 /// The features P5b compiles on both targets but does not yet offer (Decision D2): typed function references,
 /// wide arithmetic and tail calls (P5b Tasks 6 and 7), whose rows flip together in the gate task, Task 9
@@ -215,10 +215,10 @@ TEST_CASE("FeatureSupport.tableIsComplete")
 TEST_CASE("FeatureSupport.refusesByUseNotBySet")
 {
     CHECK(checkOpcode(Opcode::I32Add, 0).has_value());
-    auto const refused = checkOpcode(Opcode::V128Const, 3);
+    auto const refused = checkOpcode(Opcode::Throw, 3);
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error().code == CompileErrorCode::UnsupportedFeature);
-    CHECK(refused.error().feature == Feature::Simd);
+    CHECK(refused.error().feature == Feature::ExceptionHandling);
     CHECK(refused.error().function == 3);
 
     // return_call_ref needs tail calls and typed function references, both of which translation admits (tail
@@ -231,7 +231,8 @@ TEST_CASE("FeatureSupport.refusesByUseNotBySet")
     {
         INFO(info.text);
         auto const checked = checkOpcode(info.opcode, 0);
-        CHECK(checked.has_value() == moduleFeatures().includes(info.required));
+        CHECK(checked.has_value()
+              == moduleFeatures().with(Feature::Simd).with(Feature::RelaxedSimd).includes(info.required));
         if (!checked)
         {
             REQUIRE(checked.error().feature.has_value());
@@ -540,7 +541,7 @@ TEST_CASE("FeatureSupport.checkValueType")
     CHECK(checkValueType(isoline::binary::FuncRef, std::nullopt).has_value());
     CHECK(checkValueType(isoline::binary::ExternRef, 2).has_value());
     CHECK(checkValueType(isoline::binary::NonNullFuncRef, std::nullopt).has_value());
-    CHECK(checkValueType(isoline::binary::V128, 2) == std::unexpected { unsupported(Feature::Simd, 2) });
+    CHECK(checkValueType(isoline::binary::V128, 2).has_value()); // translated since P5b Task 18
     CHECK(checkValueType(concreteRef(5, Nullable::No), std::nullopt).has_value());
     CHECK(checkValueType(isoline::binary::ExnRef, std::nullopt)
           == std::unexpected { unsupported(Feature::ExceptionHandling, std::nullopt) });

@@ -290,7 +290,9 @@ TEST_CASE("Verifier.rejectsEachErrorCode")
         { .code = VerifierErrorCode::UnknownType,
           .build =
               [](Fixture& fixture) {
-                  std::ignore = fixture.builder.addParameter(fixture.entry, static_cast<Type>(6));
+                  std::ignore = fixture.builder.addParameter(
+                      fixture.entry,
+                      static_cast<Type>(std::to_underlying(isoline::compiler::intermediate::LastType) + 1));
                   fixture.builder.ret({});
               } },
         { .code = VerifierErrorCode::RangeOutOfBounds,
@@ -1986,5 +1988,73 @@ TEST_CASE("Verifier.aTailCallComesRightAfterLeaveFrame")
         std::ignore = fixture.i32(1);
         std::ignore = fixture.builder.emit(operation, {}, operands, immediates);
         CHECK(refusal(fixture.function).code == VerifierErrorCode::FrameNotReleased);
+    }
+}
+
+TEST_CASE("Verifier.holdsVectorImmediatesToTheirLanes")
+{
+    // P5b Task 18's immediates: a lane lies within the vector by its width, a lane's width is a word at the
+    // most, a vector load reads its form's bytes, and canonicalizeNanVector names a float lane type.
+    struct Case
+    {
+        std::string_view name;
+        Operation operation;
+        std::array<Type, 1> result;
+        std::vector<uint64_t> immediates;
+        bool valid;
+    };
+    using isoline::compiler::intermediate::VectorLoad;
+    auto const lanes = [](Type type) {
+        return uint64_t { std::to_underlying(type) };
+    };
+    auto const load = [](VectorLoad form) {
+        return uint64_t { std::to_underlying(form) };
+    };
+    auto const cases = std::to_array<Case>({
+        { "i8 lane 15", Operation::ExtractLane, { Type::I32 }, { 15, 1, 1, lanes(Type::I32) }, true },
+        { "i16 lane 8", Operation::ExtractLane, { Type::I32 }, { 8, 2, 0, lanes(Type::I32) }, false },
+        { "f64 lane 1", Operation::ExtractLane, { Type::F64 }, { 1, 8, 0, lanes(Type::F64) }, true },
+        { "f64 lane 2", Operation::ExtractLane, { Type::F64 }, { 2, 8, 0, lanes(Type::F64) }, false },
+        { "plain load of 16",
+          Operation::LoadVector,
+          { Type::V128 },
+          { 0, 16, load(VectorLoad::Plain) },
+          true },
+        { "plain load of 8",
+          Operation::LoadVector,
+          { Type::V128 },
+          { 0, 8, load(VectorLoad::Plain) },
+          false },
+        { "zero32 load of 4",
+          Operation::LoadVector,
+          { Type::V128 },
+          { 0, 4, load(VectorLoad::Zero32) },
+          true },
+        { "f32 lanes", Operation::CanonicalizeNanVector, { Type::V128 }, { lanes(Type::F32) }, true },
+        { "i32 lanes", Operation::CanonicalizeNanVector, { Type::V128 }, { lanes(Type::I32) }, false },
+    });
+    for (auto const& entry: cases)
+    {
+        INFO(entry.name);
+        auto fixture = Fixture {};
+        auto const vector = fixture.builder.addParameter(fixture.entry, Type::V128);
+        auto operand = vector;
+        if (entry.operation == Operation::LoadVector)
+        {
+            auto const index = fixture.builder.addParameter(fixture.entry, Type::I32);
+            auto const base = baseOf(fixture, 0);
+            auto const bound = fixture.builder.addParameter(fixture.entry, Type::I64);
+            operand = fixture.builder.emit(Operation::CheckMemory,
+                                           std::array { Type::Pointer },
+                                           std::array { index, base, bound },
+                                           std::array<uint64_t, 3> { 0, 0, 16 })[0];
+        }
+        std::ignore =
+            fixture.builder.emit(entry.operation, entry.result, std::array { operand }, entry.immediates);
+        fixture.builder.ret({});
+        auto const verified = verify(fixture.function);
+        CHECK(verified.has_value() == entry.valid);
+        if (!entry.valid && !verified)
+            CHECK(verified.error().code == VerifierErrorCode::ImmediateValue);
     }
 }

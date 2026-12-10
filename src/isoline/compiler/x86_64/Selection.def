@@ -322,4 +322,41 @@ ISOLINE_SELECTION(ReturnCallIndirect, ReturnCallIndirect, Any,             Basel
 ISOLINE_SELECTION(ReturnCallReference, ReturnCallReference, Any,           Baseline, 10, special(EmitterKind::TailCallIndirect))
 ISOLINE_SELECTION(Trap,              Trap,              Any,               Baseline, 1,  special(Trap))
 
+// Vectors (P5b Task 18): no row lowers them yet, on either target, so each refuses UnsupportedFeature naming its
+// feature (SIMD, or relaxed SIMD for a relaxed instruction's production rows and its fused multiply-adds), as
+// checkModule() already refuses their modules (CompilerSupport::Intermediate); the selector refuses a function
+// of any V128 value first (Selector.cpp). The x86-64 and arm64 lowering tasks replace these rows.
+ISOLINE_SELECTION(V128Const, V128Const, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
+ISOLINE_SELECTION(Shuffle, Shuffle, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
+ISOLINE_SELECTION(ExtractLane, ExtractLane, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
+ISOLINE_SELECTION(ReplaceLane, ReplaceLane, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
+ISOLINE_SELECTION(LoadVector, LoadVector, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
+ISOLINE_SELECTION(LoadLane, LoadLane, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
+ISOLINE_SELECTION(StoreLane, StoreLane, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
+ISOLINE_SELECTION(CanonicalizeNanVector, CanonicalizeNanVector, Any, Baseline, 0, unlowered(isoline::Feature::Simd))
+ISOLINE_SELECTION(FusedMultiplyAddF32x4, FusedMultiplyAddF32x4, Any, Baseline, 0, unlowered(isoline::Feature::RelaxedSimd))
+ISOLINE_SELECTION(FusedNegatedMultiplyAddF32x4, FusedNegatedMultiplyAddF32x4, Any, Baseline, 0, unlowered(isoline::Feature::RelaxedSimd))
+ISOLINE_SELECTION(FusedMultiplyAddF64x2, FusedMultiplyAddF64x2, Any, Baseline, 0, unlowered(isoline::Feature::RelaxedSimd))
+ISOLINE_SELECTION(FusedNegatedMultiplyAddF64x2, FusedNegatedMultiplyAddF64x2, Any, Baseline, 0, unlowered(isoline::Feature::RelaxedSimd))
+ISOLINE_SELECTION(I8x16RelaxedSwizzleProduction, I8x16RelaxedSwizzleProduction, Any, Baseline, 0, unlowered(isoline::Feature::RelaxedSimd))
+ISOLINE_SELECTION(I32x4RelaxedTruncF32x4SProduction, I32x4RelaxedTruncF32x4SProduction, Any, Baseline, 0, unlowered(isoline::Feature::RelaxedSimd))
+ISOLINE_SELECTION(I32x4RelaxedTruncF32x4UProduction, I32x4RelaxedTruncF32x4UProduction, Any, Baseline, 0, unlowered(isoline::Feature::RelaxedSimd))
+ISOLINE_SELECTION(I32x4RelaxedTruncF64x2SZeroProduction, I32x4RelaxedTruncF64x2SZeroProduction, Any, Baseline, 0, unlowered(isoline::Feature::RelaxedSimd))
+ISOLINE_SELECTION(I32x4RelaxedTruncF64x2UZeroProduction, I32x4RelaxedTruncF64x2UZeroProduction, Any, Baseline, 0, unlowered(isoline::Feature::RelaxedSimd))
+ISOLINE_SELECTION(I8x16RelaxedLaneselectProduction, I8x16RelaxedLaneselectProduction, Any, Baseline, 0, unlowered(isoline::Feature::RelaxedSimd))
+ISOLINE_SELECTION(I16x8RelaxedLaneselectProduction, I16x8RelaxedLaneselectProduction, Any, Baseline, 0, unlowered(isoline::Feature::RelaxedSimd))
+ISOLINE_SELECTION(I32x4RelaxedLaneselectProduction, I32x4RelaxedLaneselectProduction, Any, Baseline, 0, unlowered(isoline::Feature::RelaxedSimd))
+ISOLINE_SELECTION(I64x2RelaxedLaneselectProduction, I64x2RelaxedLaneselectProduction, Any, Baseline, 0, unlowered(isoline::Feature::RelaxedSimd))
+ISOLINE_SELECTION(F32x4RelaxedMinProduction, F32x4RelaxedMinProduction, Any, Baseline, 0, unlowered(isoline::Feature::RelaxedSimd))
+ISOLINE_SELECTION(F32x4RelaxedMaxProduction, F32x4RelaxedMaxProduction, Any, Baseline, 0, unlowered(isoline::Feature::RelaxedSimd))
+ISOLINE_SELECTION(F64x2RelaxedMinProduction, F64x2RelaxedMinProduction, Any, Baseline, 0, unlowered(isoline::Feature::RelaxedSimd))
+ISOLINE_SELECTION(F64x2RelaxedMaxProduction, F64x2RelaxedMaxProduction, Any, Baseline, 0, unlowered(isoline::Feature::RelaxedSimd))
+ISOLINE_SELECTION(I16x8RelaxedQ15mulrSProduction, I16x8RelaxedQ15mulrSProduction, Any, Baseline, 0, unlowered(isoline::Feature::RelaxedSimd))
+ISOLINE_SELECTION(I16x8RelaxedDotI8x16I7x16SProduction, I16x8RelaxedDotI8x16I7x16SProduction, Any, Baseline, 0, unlowered(isoline::Feature::RelaxedSimd))
+ISOLINE_SELECTION(I32x4RelaxedDotI8x16I7x16AddSProduction, I32x4RelaxedDotI8x16I7x16AddSProduction, Any, Baseline, 0, unlowered(isoline::Feature::RelaxedSimd))
+#define ISOLINE_SIMD_OPERATION(name, text, operands, result, proposal) \
+    ISOLINE_SELECTION(name, name, Any, Baseline, 0, unlowered(isoline::Feature::proposal))
+#include <isoline/compiler/intermediate/SimdOperations.def>
+#undef ISOLINE_SIMD_OPERATION
+
 // clang-format on

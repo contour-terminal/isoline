@@ -34,10 +34,11 @@ enum class Type : uint8_t
     F64,     ///< A 64-bit float.
     Ref,     ///< A reference, as one 64-bit word: kind | heap.kind << 8 | address << 32.
     Pointer, ///< A host address: a guarded effective address, a memory's base, a table element's place.
+    V128, ///< A 128-bit vector (P5b Decision D4): Float class, 16 bytes in a spill slot or a stack argument.
 };
 
 /// The last Type enumerator, for checking TypeTable's size.
-inline constexpr auto LastType = Type::Pointer;
+inline constexpr auto LastType = Type::V128;
 
 /// One value type: its name in the Printer's text, and its width.
 struct TypeRow
@@ -55,6 +56,7 @@ inline constexpr auto TypeTable = std::to_array<TypeRow>({
     { .type = Type::F64, .name = "f64", .bytes = 8 },
     { .type = Type::Ref, .name = "ref", .bytes = 8 },
     { .type = Type::Pointer, .name = "ptr", .bytes = 8 },
+    { .type = Type::V128, .name = "v128", .bytes = 16 },
 });
 
 /// A set of Types: bit t is set when Type t is in it.
@@ -74,8 +76,14 @@ inline constexpr auto AnyType = static_cast<TypeMask>((1U << TypeTable.size()) -
 inline constexpr auto IndexTypes = static_cast<TypeMask>(maskOf(Type::I32) | maskOf(Type::I64));
 /// The numeric types, which guest memory holds: I32, I64, F32 and F64.
 inline constexpr auto NumberTypes = static_cast<TypeMask>(IndexTypes | maskOf(Type::F32) | maskOf(Type::F64));
-/// The types a WebAssembly value takes once compiled: the numeric types and Ref.
-inline constexpr auto WasmTypes = static_cast<TypeMask>(NumberTypes | maskOf(Type::Ref));
+/// The types a WebAssembly value takes once compiled: the numeric types, Ref and V128.
+inline constexpr auto WasmTypes = static_cast<TypeMask>(NumberTypes | maskOf(Type::Ref) | maskOf(Type::V128));
+/// The types a store writes to guest memory: the numeric types and V128.
+inline constexpr auto StoredTypes = static_cast<TypeMask>(NumberTypes | maskOf(Type::V128));
+/// The scalar types of a vector's lanes: what extractLane gives and replaceLane takes (P5b Task 18).
+inline constexpr auto LaneTypes = NumberTypes;
+/// The float types: f32x4's and f64x2's lanes, which canonicalizeNanVector names.
+inline constexpr auto FloatTypes = static_cast<TypeMask>(maskOf(Type::F32) | maskOf(Type::F64));
 
 /// Whether @p mask holds @p type.
 [[nodiscard]] constexpr bool holds(TypeMask mask, Type type) noexcept
@@ -162,8 +170,10 @@ enum class OperandType : uint8_t
     F64,            ///< Type::F64.
     Ref,            ///< Type::Ref.
     Pointer,        ///< Type::Pointer.
+    V128,           ///< Type::V128.
     Integer,        ///< I32 or I64: an index into a 32- or 64-bit memory or table.
     Float,          ///< F32 or F64.
+    Number,         ///< I32, I64, F32 or F64: a vector lane's scalar (LaneTypes).
     Any,            ///< Any type.
     Wasm,           ///< A type a WebAssembly value takes: a numeric type or Ref (WasmTypes).
     SameAsOperand0, ///< The type of the instruction's first operand.
@@ -211,10 +221,16 @@ enum class OperandSignature : uint8_t
     ConditionVariadic, ///< An I32 condition or index, then any number of values.
     CompareExchange,   ///< A Pointer, then the expected and the replacement value (I32 or I64 each).
     CountdownFlag,     ///< The step countdown (I64), then the interrupt flag's address (Pointer).
+    V128,              ///< One V128.
+    V128V128,          ///< Two V128.
+    V128V128V128,      ///< Three V128.
+    V128I32,           ///< A V128, then an I32: a shift's count.
+    V128Number,        ///< A V128, then a lane's scalar: replaceLane.
+    PointerV128,       ///< A Pointer, then a V128: a lane's load or store.
 };
 
 /// The last OperandSignature enumerator, for checking OperandSignatureTable's size.
-inline constexpr auto LastOperandSignature = OperandSignature::CountdownFlag;
+inline constexpr auto LastOperandSignature = OperandSignature::PointerV128;
 
 /// One operand list: its fixed operands' types, and whether further values follow.
 ///
@@ -292,6 +308,20 @@ inline constexpr auto OperandSignatureTable = std::to_array<OperandSignatureRow>
     { .signature = OperandSignature::CountdownFlag,
       .types = { OperandType::I64, OperandType::Pointer },
       .count = 2 },
+    { .signature = OperandSignature::V128, .types = { OperandType::V128 }, .count = 1 },
+    { .signature = OperandSignature::V128V128,
+      .types = { OperandType::V128, OperandType::V128 },
+      .count = 2 },
+    { .signature = OperandSignature::V128V128V128,
+      .types = { OperandType::V128, OperandType::V128, OperandType::V128 },
+      .count = 3 },
+    { .signature = OperandSignature::V128I32, .types = { OperandType::V128, OperandType::I32 }, .count = 2 },
+    { .signature = OperandSignature::V128Number,
+      .types = { OperandType::V128, OperandType::Number },
+      .count = 2 },
+    { .signature = OperandSignature::PointerV128,
+      .types = { OperandType::Pointer, OperandType::V128 },
+      .count = 2 },
 });
 
 /// What results an operation has.
@@ -305,6 +335,7 @@ enum class ResultRule : uint8_t
     F64,            ///< One F64.
     Ref,            ///< One Ref.
     Pointer,        ///< One Pointer.
+    V128,           ///< One V128.
     FromImmediate,  ///< One, of the Type its `type` immediate names.
     /// Any number, of any types: a call's, which its callee's type gives; or wide arithmetic's two I64, a
     /// 128-bit value's low half and then its high half, which its WebAssembly instruction's signature gives.
@@ -320,6 +351,56 @@ enum class Extension : uint8_t
 
 /// The last Extension enumerator, for the range of an Extension immediate.
 inline constexpr auto LastExtension = Extension::Sign;
+
+/// What a vector load does with the bytes it reads (P5b Task 18): the loadVector's `vector_load` immediate,
+/// one enumerator per form of binary::VectorShape a load takes, by width and extension.
+enum class VectorLoad : uint8_t
+{
+    Plain,       ///< 16 bytes, the vector: v128.load.
+    Splat8,      ///< One byte, into every 8-bit lane.
+    Splat16,     ///< 2 bytes, into every 16-bit lane.
+    Splat32,     ///< 4 bytes, into every 32-bit lane.
+    Splat64,     ///< 8 bytes, into both 64-bit lanes.
+    Zero32,      ///< 4 bytes into the lowest 32-bit lane, the others 0.
+    Zero64,      ///< 8 bytes into the lower 64-bit lane, the other 0.
+    Extend8x8S,  ///< 8 bytes, each sign-extended into a 16-bit lane.
+    Extend8x8U,  ///< 8 bytes, each zero-extended into a 16-bit lane.
+    Extend16x4S, ///< Four 16-bit values, each sign-extended into a 32-bit lane.
+    Extend16x4U, ///< Four 16-bit values, each zero-extended into a 32-bit lane.
+    Extend32x2S, ///< Two 32-bit values, each sign-extended into a 64-bit lane.
+    Extend32x2U, ///< Two 32-bit values, each zero-extended into a 64-bit lane.
+};
+
+/// The last VectorLoad enumerator, for checking VectorLoadTable's size.
+inline constexpr auto LastVectorLoad = VectorLoad::Extend32x2U;
+
+/// One VectorLoad: its name in the Printer's text, and the bytes it reads.
+struct VectorLoadRow
+{
+    VectorLoad load;       ///< The form; equal to the row's index.
+    std::string_view name; ///< How the Printer names it.
+    uint8_t bytes;         ///< The bytes it reads: what its loadVector's `size` immediate must be.
+};
+
+/// Every VectorLoad, in enumerator order.
+inline constexpr auto VectorLoadTable = std::to_array<VectorLoadRow>({
+    { .load = VectorLoad::Plain, .name = "plain", .bytes = 16 },
+    { .load = VectorLoad::Splat8, .name = "splat8", .bytes = 1 },
+    { .load = VectorLoad::Splat16, .name = "splat16", .bytes = 2 },
+    { .load = VectorLoad::Splat32, .name = "splat32", .bytes = 4 },
+    { .load = VectorLoad::Splat64, .name = "splat64", .bytes = 8 },
+    { .load = VectorLoad::Zero32, .name = "zero32", .bytes = 4 },
+    { .load = VectorLoad::Zero64, .name = "zero64", .bytes = 8 },
+    { .load = VectorLoad::Extend8x8S, .name = "extend8x8_s", .bytes = 8 },
+    { .load = VectorLoad::Extend8x8U, .name = "extend8x8_u", .bytes = 8 },
+    { .load = VectorLoad::Extend16x4S, .name = "extend16x4_s", .bytes = 8 },
+    { .load = VectorLoad::Extend16x4U, .name = "extend16x4_u", .bytes = 8 },
+    { .load = VectorLoad::Extend32x2S, .name = "extend32x2_s", .bytes = 8 },
+    { .load = VectorLoad::Extend32x2U, .name = "extend32x2_u", .bytes = 8 },
+});
+
+/// The bytes of a vector, and so the most a vector access moves or a lane's index and width reach.
+inline constexpr auto VectorBytes = uint64_t { 16 };
 
 /// What values an immediate field may hold.
 enum class ImmediateValues : uint8_t
@@ -339,7 +420,7 @@ enum class ImmediateField : uint8_t
     Global,    ///< A global index.
     TypeIndex, ///< A type index of the module: call_indirect's expected type.
     Offset,    ///< A byte offset added to an address.
-    Size,      ///< An access's width in bytes: 1, 2, 4 or 8.
+    Size,      ///< An access's width in bytes: 1, 2, 4, 8, or a vector's 16; a lane's width.
     /// The bytes a check covers past its address: its access's width, or the span bounds-check elimination
     /// widened it to over the checks of its window (up to MaximumCheckSpan).
     Span,
@@ -358,10 +439,14 @@ enum class ImmediateField : uint8_t
     Target,              ///< A branch target's BlockId; an ArgumentCount always follows it.
     ArgumentCount,       ///< How many arguments the target before it takes.
     AtomicOperation,     ///< A binary::AtomicOperation: an atomic read-modify-write's.
+    Lane,                ///< A vector's lane, counted in lanes of the instruction's `size`: below 16 / size.
+    ShuffleLane,         ///< One of i8x16.shuffle's lane indices: a byte of its two operands, below 32.
+    VectorLoad,          ///< A VectorLoad: what a loadVector does with the bytes it reads.
+    Lanes,               ///< A vector's float lane type, F32 or F64: what canonicalizeNanVector names.
 };
 
 /// The last ImmediateField enumerator, for checking ImmediateFieldTable's size.
-inline constexpr auto LastImmediateField = ImmediateField::AtomicOperation;
+inline constexpr auto LastImmediateField = ImmediateField::Lanes;
 
 /// One immediate field: its name in the Printer's text, and the values it may hold.
 struct ImmediateFieldRow
@@ -418,7 +503,10 @@ inline constexpr auto ImmediateFieldTable = std::to_array<ImmediateFieldRow>({
       .name = "offset",
       .values = ImmediateValues::UpTo,
       .maximum = std::numeric_limits<uint64_t>::max() },
-    { .field = ImmediateField::Size, .name = "size", .values = ImmediateValues::PowerOfTwo, .maximum = 8 },
+    { .field = ImmediateField::Size,
+      .name = "size",
+      .values = ImmediateValues::PowerOfTwo,
+      .maximum = VectorBytes },
     { .field = ImmediateField::Span,
       .name = "span",
       .values = ImmediateValues::UpTo,
@@ -479,6 +567,22 @@ inline constexpr auto ImmediateFieldTable = std::to_array<ImmediateFieldRow>({
       .name = "operation",
       .values = ImmediateValues::UpTo,
       .maximum = std::to_underlying(binary::LastAtomicOperation) },
+    { .field = ImmediateField::Lane,
+      .name = "lane",
+      .values = ImmediateValues::UpTo,
+      .maximum = VectorBytes - 1 },
+    { .field = ImmediateField::ShuffleLane,
+      .name = "shuffle_lane",
+      .values = ImmediateValues::UpTo,
+      .maximum = (2 * VectorBytes) - 1 },
+    { .field = ImmediateField::VectorLoad,
+      .name = "vector_load",
+      .values = ImmediateValues::UpTo,
+      .maximum = std::to_underlying(LastVectorLoad) },
+    { .field = ImmediateField::Lanes,
+      .name = "lanes",
+      .values = ImmediateValues::UpTo,
+      .maximum = std::to_underlying(LastType) },
 });
 
 /// The immediate layouts of Operations.def's ImmediateSchema column: the rows of ImmediateSchemaTable.
@@ -516,18 +620,29 @@ enum class ImmediateSchema : uint8_t
     /// {memory, size, operation, type}: atomicReadModifyWrite, whose result and operand are an integer type.
     AtomicReadModifyWrite,
     AtomicCompareExchange, ///< {memory, size, type}: atomicCompareExchange, of an integer type.
+    Vector,                ///< {value, value}: v128.const, its low 64 bits first.
+    Shuffle,               ///< Sixteen {shuffle_lane}: i8x16.shuffle, the result's lowest byte's first.
+    /// {lane, size, extension, type}: extractLane, whose result is the lane's scalar type, a narrow lane
+    /// extended to an I32.
+    ExtractLane,
+    ReplaceLane, ///< {lane, size}: replaceLane, of its scalar operand's width or narrower.
+    LoadVector,  ///< {memory, size, vector_load}: loadVector, of its VectorLoad's width.
+    LaneAccess,  ///< {memory, size, lane}: loadLane and storeLane, of a lane's width.
+    LaneType,    ///< {lanes}: canonicalizeNanVector, of a float lane type.
 };
 
 /// The last ImmediateSchema enumerator, for checking ImmediateSchemaTable's size.
-inline constexpr auto LastImmediateSchema = ImmediateSchema::AtomicCompareExchange;
+inline constexpr auto LastImmediateSchema = ImmediateSchema::LaneType;
 
 /// Which type a memory access's `size` immediate is checked against: an access is at most as wide as its
 /// type, a float access is as wide as its type, and only a narrower load extends with a sign.
 enum class AccessWidth : uint8_t
 {
-    None,    ///< The layout has no access width to check.
-    OfType,  ///< The type its `type` immediate names: a load's result.
-    OfValue, ///< Its second operand's type: a store's value.
+    None,         ///< The layout has no access width to check.
+    OfType,       ///< The type its `type` immediate names: a load's result.
+    OfValue,      ///< Its second operand's type: a store's value, a replaced lane's scalar.
+    OfVectorLoad, ///< Its `vector_load` immediate's bytes (VectorLoadTable), exactly.
+    OfLane,       ///< A lane's width: at most 8 bytes, its `lane` within the vector.
 };
 
 /// One immediate layout: its fixed fields, then a group of fields repeated any number of times, and
@@ -574,6 +689,28 @@ namespace detail
     inline constexpr auto TrapFields = std::to_array({ Trap });
     inline constexpr auto TargetFields = std::to_array({ Target, ArgumentCount });
     inline constexpr auto TwoTargetFields = std::to_array({ Target, ArgumentCount, Target, ArgumentCount });
+    inline constexpr auto VectorFields = std::to_array({ Value, Value });
+    inline constexpr auto ShuffleFields = std::to_array({ ShuffleLane,
+                                                          ShuffleLane,
+                                                          ShuffleLane,
+                                                          ShuffleLane,
+                                                          ShuffleLane,
+                                                          ShuffleLane,
+                                                          ShuffleLane,
+                                                          ShuffleLane,
+                                                          ShuffleLane,
+                                                          ShuffleLane,
+                                                          ShuffleLane,
+                                                          ShuffleLane,
+                                                          ShuffleLane,
+                                                          ShuffleLane,
+                                                          ShuffleLane,
+                                                          ShuffleLane });
+    inline constexpr auto ExtractLaneFields = std::to_array({ Lane, Size, Extension, Type });
+    inline constexpr auto ReplaceLaneFields = std::to_array({ Lane, Size });
+    inline constexpr auto LoadVectorFields = std::to_array({ Memory, Size, VectorLoad });
+    inline constexpr auto LaneAccessFields = std::to_array({ Memory, Size, Lane });
+    inline constexpr auto LaneTypeFields = std::to_array({ Lanes });
 } // namespace detail
 
 /// Every immediate layout, in ImmediateSchema order.
@@ -633,12 +770,31 @@ inline constexpr auto ImmediateSchemaTable = std::to_array<ImmediateSchemaRow>({
       .repeated = detail::NoFields,
       .types = IndexTypes,
       .width = AccessWidth::OfType },
+    { .schema = ImmediateSchema::Vector, .fixed = detail::VectorFields, .repeated = detail::NoFields },
+    { .schema = ImmediateSchema::Shuffle, .fixed = detail::ShuffleFields, .repeated = detail::NoFields },
+    { .schema = ImmediateSchema::ExtractLane,
+      .fixed = detail::ExtractLaneFields,
+      .repeated = detail::NoFields,
+      .types = LaneTypes,
+      .width = AccessWidth::OfType },
+    { .schema = ImmediateSchema::ReplaceLane,
+      .fixed = detail::ReplaceLaneFields,
+      .repeated = detail::NoFields,
+      .width = AccessWidth::OfValue },
+    { .schema = ImmediateSchema::LoadVector,
+      .fixed = detail::LoadVectorFields,
+      .repeated = detail::NoFields,
+      .width = AccessWidth::OfVectorLoad },
+    { .schema = ImmediateSchema::LaneAccess,
+      .fixed = detail::LaneAccessFields,
+      .repeated = detail::NoFields,
+      .width = AccessWidth::OfLane },
+    { .schema = ImmediateSchema::LaneType, .fixed = detail::LaneTypeFields, .repeated = detail::NoFields },
 });
 
-/// Every operation of the intermediate representation, generated from Operations.def. One byte holds
-/// today's rows. A row past the 256th does not wrap: its enumerator lies outside uint8_t, which fails to
-/// compile, and that is when P5b's SIMD rows widen it to uint16_t.
-enum class Operation : uint8_t
+/// Every operation of the intermediate representation, generated from Operations.def. Two bytes: P5b's
+/// vector rows (SimdOperations.def and Operations.def's own) took it past 256.
+enum class Operation : uint16_t
 {
 #define ISOLINE_OPERATION(name, text, operands, result, effect, immediates) name,
 #include <isoline/compiler/intermediate/Operations.def>
@@ -689,6 +845,10 @@ namespace detail
 static_assert(TypeTable.size() == std::to_underlying(LastType) + 1
                   && detail::isInEnumeratorOrder(TypeTable, [](TypeRow const& row) { return row.type; }),
               "TypeTable must hold one row per Type, at the index of its enumerator");
+static_assert(VectorLoadTable.size() == std::to_underlying(LastVectorLoad) + 1
+                  && detail::isInEnumeratorOrder(VectorLoadTable,
+                                                 [](VectorLoadRow const& row) { return row.load; }),
+              "VectorLoadTable must hold one row per VectorLoad, at the index of its enumerator");
 static_assert(ContextValueTable.size() == std::to_underlying(LastContextValue) + 1
                   && detail::isInEnumeratorOrder(ContextValueTable,
                                                  [](ContextValueRow const& row) { return row.value; }),
@@ -752,7 +912,7 @@ static_assert(Operation {} == Operation::Removed, "a value-initialized instructi
 
 /// The Type a single-result rule fixes.
 /// @param rule A ResultRule.
-/// @return It, for I32, I64, F32, F64, Ref and Pointer; none for the rules that fix no type.
+/// @return It, for I32, I64, F32, F64, Ref, Pointer and V128; none for the rules that fix no type.
 [[nodiscard]] constexpr std::optional<Type> fixedTypeOf(ResultRule rule) noexcept
 {
     switch (rule)
@@ -763,6 +923,7 @@ static_assert(Operation {} == Operation::Removed, "a value-initialized instructi
         case ResultRule::F64: return Type::F64;
         case ResultRule::Ref: return Type::Ref;
         case ResultRule::Pointer: return Type::Pointer;
+        case ResultRule::V128: return Type::V128;
         case ResultRule::None:
         case ResultRule::SameAsOperand0:
         case ResultRule::FromImmediate:
@@ -783,6 +944,12 @@ static_assert(Operation {} == Operation::Removed, "a value-initialized instructi
 [[nodiscard]] constexpr bool isType(Type type) noexcept
 {
     return std::to_underlying(type) <= std::to_underlying(LastType);
+}
+
+/// The row of @p load.
+[[nodiscard]] constexpr VectorLoadRow const& vectorLoadRow(VectorLoad load) noexcept
+{
+    return VectorLoadTable[std::to_underlying(load)];
 }
 
 /// The row of @p value.

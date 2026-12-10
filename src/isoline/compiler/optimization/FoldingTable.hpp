@@ -69,8 +69,10 @@ struct FoldingRow
         case ResultRule::F32:
         case ResultRule::F64:
         case ResultRule::SameAsOperand0: return true;
-        // Wide arithmetic's two results are WideFoldingTable's (isWideFoldable()).
-        case ResultRule::Multiple: return false;
+        // Wide arithmetic's two results are WideFoldingTable's (isWideFoldable()); a splat's vector is
+        // constant folding's vector fold (P5b Task 18).
+        case ResultRule::Multiple:
+        case ResultRule::V128: return false;
         // No operation of numeric operands alone has another result (the table's rows, all checked at run
         // time by Optimization.foldingTableCoversEveryFoldableRow); the cases keep the switch exhaustive.
         case ResultRule::None:                        // uncovered(non-numeric-result-of-numeric-operands)

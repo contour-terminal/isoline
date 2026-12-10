@@ -198,7 +198,7 @@ compiler/arm64/Expansion.cpp | emitFunctionWith | 1 | allocates (std::bad_alloc 
 compiler/arm64/Expansion.cpp | expandAllocateStack | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | subtractFromStackPointer | 1 | calls a function that may throw
 compiler/arm64/Expansion.cpp | expandBranch | 1 | allocates (std::bad_alloc reaches the P17 boundary)
-compiler/arm64/Expansion.cpp | expandMove | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | expandMove | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | expandMoveConstant | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | expandPseudo | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | generalOf | 1 | a throwing interface
@@ -245,6 +245,7 @@ compiler/arm64/Selector.cpp | FunctionSelection::emitFlags | 1 | allocates (std:
 compiler/arm64/Selector.cpp | FunctionSelection::emitGuardPageAddress | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::emitTailCall | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::emitReturn | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Selector.cpp | FunctionSelection::emitSelect | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::emitRow | 10 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Selector.cpp | FunctionSelection::matches | 2 | calls a function that may throw
 compiler/arm64/Selector.cpp | FunctionSelection::pointerBiasOf | 2 | a throwing interface
@@ -284,6 +285,7 @@ compiler/machine/Liveness.cpp | numbered | 1 | allocates (std::bad_alloc reaches
 compiler/machine/MachineFunction.cpp | MachineFunction::appendRegisters | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/MachineFunction.cpp | MachineFunction::setParameters | 1 | calls a function that may throw
 compiler/machine/MachineFunction.cpp | MachineFunction::append | 3 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/machine/MachineFunction.cpp | MachineFunction::createVirtualRegister | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/MachineFunction.cpp | MachineFunction::setEdges | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/MachineFunction.cpp | MachineFunction::addCallSite | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/MachineFunction.cpp | MachineFunction::setMovesBefore | 2 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -305,6 +307,7 @@ compiler/registerallocation/ParallelMoves.cpp | sequentializeParallelMoves | 6 |
 compiler/translation/LoopAssignments.cpp | Assignment::close | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/translation/Translator.cpp | Translation::run | 1 | a throwing interface
 compiler/translation/Translator.cpp | Translation::numeric | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/translation/Translator.cpp | Translation::vectorInstruction | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/translation/Translator.cpp | Translation::wideNumeric | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/translation/Translator.cpp | Translation::checkTruncation | 1 | a throwing interface
 compiler/translation/Translator.cpp | Translation::endCall | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -356,7 +359,7 @@ compiler/x86_64/Selector.cpp | FunctionSelection::emitReturn | 3 | allocates (st
 compiler/x86_64/Target.cpp | X64Target::conventionRow | 1 | a throwing interface
 compiler/x86_64/Target.cpp | X64Target::constraints | 1 | a throwing interface
 compiler/x86_64/Target.cpp | X64Target::select | 1 | a throwing interface
-compiler/x86_64/Target.cpp | emitMove | 1 | a throwing interface
+compiler/x86_64/Target.cpp | emitMove | 2 | a throwing interface
 compiler/x86_64/Trampoline.cpp | X64Target::emitEntryTrampoline | 5 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Trampoline.cpp | X64Target::emitEntryAdapter | 2 | calls a function that may throw
 execution/AlternateSignalStack.cpp | AlternateSignalStack::create | 2 | allocates (std::bad_alloc reaches the P17 boundary)

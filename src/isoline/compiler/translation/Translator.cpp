@@ -33,6 +33,7 @@
 #include <isoline/compiler/translation/MemoryTranslation.hpp>
 #include <isoline/compiler/translation/NumericRules.hpp>
 #include <isoline/compiler/translation/TailCalls.hpp>
+#include <isoline/compiler/translation/VectorTranslation.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/RawValue.hpp>
@@ -289,10 +290,10 @@ namespace
             case binary::ValueKind::F32: return Type::F32;
             case binary::ValueKind::F64: return Type::F64;
             case binary::ValueKind::Ref: return Type::Ref;
-            case binary::ValueKind::V128: break; // uncovered(v128-refused-before)
+            case binary::ValueKind::V128: return Type::V128;
         }
-        core::unreachable(); // uncovered(v128-refused-before)
-    } // uncovered(v128-refused-before)
+        core::unreachable(); // uncovered(value-kind-without-case)
+    } // uncovered(value-kind-without-case)
 
     /// @p value as an immediate.
     template <typename Enum>
@@ -324,6 +325,14 @@ namespace
                                           uint32_t count);
         void checkDivision(NumericCheck check, ValueId lhs, ValueId rhs);
         void checkTruncation(Operation operation, ValueId operand);
+        /// A vector instruction (P5b Task 18), as @p vector says: its operation of its operands, or the form
+        /// of its immediates, a vector access through its checkMemory; in Deterministic mode followed by
+        /// canonicalizeNanVector where it may make a NaN.
+        [[nodiscard]] Outcome vectorInstruction(binary::Instruction const& instruction,
+                                                VectorInstruction const& vector);
+        /// A vector access of @p vector's form and width: checkMemory of the index, then loadVector,
+        /// loadLane, a store of the V128 or storeLane of the address it returns.
+        void vectorAccess(binary::Instruction const& instruction, VectorInstruction const& vector);
         /// A call instruction of @p form (CallFormTable): its callee's checks, then the call or the tail
         /// call.
         [[nodiscard]] Outcome callOf(binary::Instruction const& instruction, CallFormRow const& form);
@@ -788,6 +797,8 @@ namespace
         }
         if (auto const operation = numericOperationOf(instruction.opcode))
             return numeric(instruction, *operation);
+        if (auto const vector = vectorInstructionOf(instruction.opcode, _input.mode))
+            return vectorInstruction(instruction, *vector);
         return memoryInstruction(instruction);
     }
 
@@ -821,6 +832,125 @@ namespace
         _stack.resize(_stack.size() - count);
         _stack.push_back(result);
         return {};
+    }
+
+    Translation::Outcome Translation::vectorInstruction(binary::Instruction const& instruction,
+                                                        VectorInstruction const& vector)
+    {
+        auto const& row = intermediate::operationRow(vector.operation);
+        auto const count = intermediate::operandSignatureRow(row.operands).count;
+        auto result = ValueId {};
+        switch (vector.form)
+        {
+            case VectorForm::Operation: {
+                auto const resultType = intermediate::fixedTypeOf(row.result);
+                Require(resultType.has_value());
+                result = emitValue(vector.operation, *resultType, top(count));
+                break;
+            }
+            case VectorForm::Constant: {
+                // Its sixteen bytes, lowest lane byte first: the low 64 bits, then the high ones.
+                auto const constant = runtime::v128FromBytes(binary::v128LiteralOf(_module, instruction));
+                result = emitValue(Operation::V128Const, Type::V128, {}, constant.lanes);
+                break;
+            }
+            case VectorForm::Shuffle: {
+                auto lanes = std::array<uint64_t, intermediate::VectorBytes> {};
+                std::ranges::transform(binary::v128LiteralOf(_module, instruction),
+                                       lanes.begin(),
+                                       [](std::byte lane) { return std::to_integer<uint64_t>(lane); });
+                result = emitValue(Operation::Shuffle, Type::V128, top(count), lanes);
+                break;
+            }
+            case VectorForm::ExtractLane: {
+                auto const kind = binary::signatureInfo(binary::opcodeInfo(instruction.opcode).signature)
+                                      .resultKinds()
+                                      .front();
+                auto const type = irTypeOf(binary::ValueType { .kind = kind }, _input.codeIndex);
+                Require(type.has_value()); // a lane is a number
+                result = emitValue(Operation::ExtractLane,
+                                   *type,
+                                   top(count),
+                                   std::array { uint64_t { instruction.lane },
+                                                uint64_t { vector.size },
+                                                immediateOf(vector.extension),
+                                                immediateOf(*type) });
+                break;
+            }
+            case VectorForm::ReplaceLane:
+                result = emitValue(Operation::ReplaceLane,
+                                   Type::V128,
+                                   top(count),
+                                   std::array { uint64_t { instruction.lane }, uint64_t { vector.size } });
+                break;
+            case VectorForm::Load:
+            case VectorForm::LoadLane:
+            case VectorForm::Store:
+            case VectorForm::StoreLane: vectorAccess(instruction, vector); return {};
+        }
+        if (vector.canonicalized)
+            result = emitValue(Operation::CanonicalizeNanVector,
+                               Type::V128,
+                               std::array { result },
+                               std::array { immediateOf(*vector.canonicalized) });
+        _stack.resize(_stack.size() - count);
+        _stack.push_back(result);
+        return {};
+    }
+
+    void Translation::vectorAccess(binary::Instruction const& instruction, VectorInstruction const& vector)
+    {
+        // As a scalar access (access()): checkMemory(index, base, bound) [memory, offset, size], then the
+        // access of the address it returns. A lane's load or store and v128.store take a vector too.
+        auto const memory = instruction.b;
+        auto const offset = instruction.c;
+        auto const value = vector.form == VectorForm::Load ? ValueId {} : pop();
+        auto const index = pop();
+        if (intermediate::staticEndOverflows(offset, vector.size))
+        {
+            // No index fits: a memory64 access past 2^64 - 1 traps, its operands evaluated.
+            storeCountdownForTrap();
+            _builder.trap(runtime::TrapCode::OutOfBoundsMemoryAccess);
+            _reach = Reach::Unreachable;
+            return;
+        }
+        auto const isStore = vector.form == VectorForm::Store || vector.form == VectorForm::StoreLane;
+        auto const address =
+            guardedAccess(memory, offset, vector.size, isStore ? AccessKind::Store : AccessKind::Load, index);
+        auto const lane = uint64_t { instruction.lane };
+        switch (vector.form)
+        {
+            case VectorForm::Load:
+                _stack.push_back(emitValue(
+                    Operation::LoadVector,
+                    Type::V128,
+                    std::array { address },
+                    std::array { uint64_t { memory }, uint64_t { vector.size }, immediateOf(vector.load) }));
+                return;
+            case VectorForm::LoadLane:
+                _stack.push_back(
+                    emitValue(Operation::LoadLane,
+                              Type::V128,
+                              std::array { address, value },
+                              std::array { uint64_t { memory }, uint64_t { vector.size }, lane }));
+                return;
+            case VectorForm::Store:
+                emitEffect(Operation::Store,
+                           std::array { address, value },
+                           std::array { uint64_t { memory }, uint64_t { vector.size } });
+                return;
+            case VectorForm::StoreLane:
+                emitEffect(Operation::StoreLane,
+                           std::array { address, value },
+                           std::array { uint64_t { memory }, uint64_t { vector.size }, lane });
+                return;
+            case VectorForm::Operation:
+            case VectorForm::Constant:
+            case VectorForm::Shuffle:
+            case VectorForm::ExtractLane:
+            case VectorForm::ReplaceLane: break;
+        }
+        core::unreachable(); // uncovered(vector-access-of-another-form)
     }
 
     Translation::Outcome Translation::wideNumeric(binary::Instruction const& instruction,
@@ -2295,7 +2425,9 @@ namespace
         }
         auto& zero = _zeros[std::to_underlying(type)];
         if (!zero)
-            zero = constant(type, 0);
+            zero = type == Type::V128
+                       ? emitValue(Operation::V128Const, Type::V128, {}, std::array<uint64_t, 2> {})
+                       : constant(type, 0);
         return *zero;
     }
 
@@ -2403,7 +2535,10 @@ uint64_t memoryAccessesOf(intermediate::Function const& function) noexcept
             case Operation::Load:
             case Operation::Store:
             case Operation::AtomicLoad:
-            case Operation::AtomicStore: return 1;
+            case Operation::AtomicStore:
+            case Operation::LoadVector:
+            case Operation::LoadLane:
+            case Operation::StoreLane: return 1;
             case Operation::AtomicReadModifyWrite:
             case Operation::AtomicCompareExchange: return 2;
             default: return 0;

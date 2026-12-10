@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <core/Assert.hpp>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -15,11 +16,18 @@
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/KnownBits.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
+#include <isoline/compiler/intermediate/SimdOperations.hpp>
 #include <isoline/compiler/optimization/FoldingTable.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
 #include <isoline/compiler/optimization/Rewrite.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/numerics/CanonicalNan.hpp>
+#include <isoline/numerics/Float.hpp>
+#include <isoline/numerics/RelaxedResults.hpp>
+#include <isoline/numerics/SimdKernels.hpp>
+#include <isoline/numerics/SimdShape.hpp>
 #include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/Value.hpp>
 
 namespace isoline::compiler::optimization
 {
@@ -45,11 +53,141 @@ namespace
             case Type::I64: return Operation::I64Const;
             case Type::F32: return Operation::F32Const;
             case Type::F64: return Operation::F64Const;
+            case Type::V128: return Operation::V128Const;
             case Type::Ref:            // uncovered(constant-of-a-non-numeric-type)
             case Type::Pointer: break; // uncovered(constant-of-a-non-numeric-type)
         }
         ISOLINE_INVARIANT(false);  // uncovered(constant-of-a-non-numeric-type)
         return Operation::Removed; // uncovered(constant-of-a-non-numeric-type)
+    }
+
+    /// How constant folding evaluates a vector operation (P5b Task 18).
+    enum class VectorFoldKind : uint8_t
+    {
+        Kernel,  ///< By its instruction's numerics kernel (SimdKernels.hpp): SimdOperations.def's rows.
+        Relaxed, ///< By one choice of a relaxed instruction (RelaxedResults.hpp): the fused multiply-adds.
+        CanonicalizeNan, ///< canonicalizeNanVector: each NaN lane of its lane type the canonical NaN.
+    };
+
+    /// One fused multiply-add, and the relaxed instruction's choice it computes: choice 0, fused (R_fmadd =
+    /// 1).
+    struct FusedFoldRow
+    {
+        Operation operation;   ///< The fused multiply-add.
+        binary::Opcode opcode; ///< The relaxed instruction whose choice it is.
+    };
+
+    /// Every fused multiply-add, in Operation order.
+    constexpr auto FusedFoldTable = std::to_array<FusedFoldRow>({
+        { Operation::FusedMultiplyAddF32x4, binary::Opcode::F32x4RelaxedMadd },
+        { Operation::FusedNegatedMultiplyAddF32x4, binary::Opcode::F32x4RelaxedNmadd },
+        { Operation::FusedMultiplyAddF64x2, binary::Opcode::F64x2RelaxedMadd },
+        { Operation::FusedNegatedMultiplyAddF64x2, binary::Opcode::F64x2RelaxedNmadd },
+    });
+
+    static_assert(intermediate::isInOperationOrder(FusedFoldTable, &FusedFoldRow::operation),
+                  "FusedFoldTable must name each operation once, in Operation order");
+
+    /// How a vector operation folds: what it evaluates of its constant operands.
+    struct VectorFold
+    {
+        VectorFoldKind kind;                         ///< Which evaluation.
+        binary::Opcode opcode = binary::Opcode::Nop; ///< Kernel and Relaxed: the instruction.
+        Type lanes = Type::F32;                      ///< CanonicalizeNan: the lane type.
+
+        /// The result of the operation of @p vectors and @p scalars, its operands of each kind in order: a
+        /// vector's two words, or a test's I32 in the first.
+        [[nodiscard]] runtime::V128 evaluate(std::span<runtime::V128 const> vectors,
+                                             std::span<uint64_t const> scalars) const noexcept
+        {
+            switch (kind)
+            {
+                case VectorFoldKind::Kernel: return evaluateKernel(vectors, scalars);
+                case VectorFoldKind::Relaxed: return numerics::evaluateRelaxed(opcode, 0, vectors);
+                case VectorFoldKind::CanonicalizeNan: return canonicalized(vectors[0]);
+            }
+            return vectors[0]; // uncovered(vector-fold-without-case)
+        }
+
+      private:
+        [[nodiscard]] runtime::V128 evaluateKernel(std::span<runtime::V128 const> vectors,
+                                                   std::span<uint64_t const> scalars) const noexcept
+        {
+            switch (numerics::simdShape(opcode))
+            {
+                case numerics::SimdShape::Unary: return numerics::simdUnaryKernel(opcode)(vectors[0]);
+                case numerics::SimdShape::Binary:
+                    return numerics::simdBinaryKernel(opcode)(vectors[0], vectors[1]);
+                case numerics::SimdShape::Ternary:
+                    return numerics::simdTernaryKernel(opcode)(vectors[0], vectors[1], vectors[2]);
+                case numerics::SimdShape::Test:
+                    return runtime::V128 { .lanes = { numerics::simdTestKernel(opcode)(vectors[0]).bits,
+                                                      0 } };
+                case numerics::SimdShape::Shift:
+                    return numerics::simdShiftKernel(opcode)(vectors[0], static_cast<uint32_t>(scalars[0]));
+                case numerics::SimdShape::None:               // uncovered(vector-fold-of-another-shape)
+                case numerics::SimdShape::Splat:              // uncovered(vector-fold-of-another-shape)
+                case numerics::SimdShape::ExtractLane:        // uncovered(vector-fold-of-another-shape)
+                case numerics::SimdShape::ReplaceLane: break; // uncovered(vector-fold-of-another-shape)
+            }
+            return vectors[0]; // uncovered(vector-fold-of-another-shape)
+        }
+
+        /// @p vector with each NaN lane of the lane type the canonical NaN.
+        [[nodiscard]] runtime::V128 canonicalized(runtime::V128 vector) const noexcept
+        {
+            for (auto& word: vector.lanes)
+            {
+                if (lanes == Type::F64)
+                {
+                    word = numerics::isNan(runtime::F64 { .bits = word }) ? numerics::CanonicalNanF64 : word;
+                    continue;
+                }
+                auto canonical = uint64_t { 0 };
+                for (auto const shift: { 0U, 32U })
+                {
+                    auto const lane = static_cast<uint32_t>(word >> shift);
+                    auto const kept =
+                        numerics::isNan(runtime::F32 { .bits = lane }) ? numerics::CanonicalNanF32 : lane;
+                    canonical |= uint64_t { kept } << shift;
+                }
+                word = canonical;
+            }
+            return vector;
+        }
+    };
+
+    /// The fold of vector operation @p operation of @p immediates: a row SimdOperations.def generated from an
+    /// instruction a kernel computes (simdShape() Unary, Binary, Ternary, Test or Shift; a splat or a lane's
+    /// access has none), a fused multiply-add, or canonicalizeNanVector.
+    /// @return It; none for an operation that does not fold so (a relaxed production row: its choice is the
+    ///         target's).
+    [[nodiscard]] std::optional<VectorFold> vectorFoldOf(Operation operation,
+                                                         std::span<uint64_t const> immediates) noexcept
+    {
+        if (operation == Operation::CanonicalizeNanVector)
+            return VectorFold { .kind = VectorFoldKind::CanonicalizeNan,
+                                .lanes = static_cast<Type>(immediates[0]) };
+        auto const fused = std::ranges::find(FusedFoldTable, operation, &FusedFoldRow::operation);
+        if (fused != FusedFoldTable.end())
+            return VectorFold { .kind = VectorFoldKind::Relaxed, .opcode = fused->opcode };
+        auto const opcode = intermediate::generatedFromOf(operation);
+        if (!opcode)
+            return std::nullopt;
+        switch (numerics::simdShape(*opcode))
+        {
+            case numerics::SimdShape::Unary:
+            case numerics::SimdShape::Binary:
+            case numerics::SimdShape::Ternary:
+            case numerics::SimdShape::Test:
+            case numerics::SimdShape::Shift:
+                return VectorFold { .kind = VectorFoldKind::Kernel, .opcode = *opcode };
+            case numerics::SimdShape::Splat: break;
+            case numerics::SimdShape::None:               // uncovered(vector-fold-of-another-shape)
+            case numerics::SimdShape::ExtractLane:        // uncovered(vector-fold-of-another-shape)
+            case numerics::SimdShape::ReplaceLane: break; // uncovered(vector-fold-of-another-shape)
+        }
+        return std::nullopt;
     }
 
     /// Whether a fold ended its block.
@@ -84,6 +222,8 @@ namespace
             _definitions { definitionsOf(function, context.memory) },
             _operands { &context.memory },
             _splits { &context.memory },
+            _vectors { &context.memory },
+            _scalars { &context.memory },
             _poll { context }
         {
         }
@@ -140,6 +280,7 @@ namespace
                         if (foldOperation(block, position, index) == BlockEnd::Ended)
                             return {};
                         foldWide(position, index);
+                        foldVector(index);
                         break;
                 }
             }
@@ -319,6 +460,59 @@ namespace
             rewritten.operands = OperandRange { .begin = rewritten.operands.begin, .count = 0 };
         }
 
+        /// Folds the vector operation at @p index when all its operands are constants (P5b Task 18): a row of
+        /// SimdOperations.def by its instruction's numerics kernel (vectorFoldOf()), the interpreters' result
+        /// bit for bit, canonical NaNs included, into v128.const of its two words or an i32.const of a test's
+        /// result. A relaxed production row stays: its choice is the target's.
+        void foldVector(uint32_t index)
+        {
+            auto const& instruction = _function.instruction(index);
+            auto const fold =
+                vectorFoldOf(instruction.operation, _function.immediates(instruction.immediates));
+            if (!fold)
+                return;
+            _vectors.clear();
+            _scalars.clear();
+            for (auto const operand: _function.operands(instruction.operands))
+            {
+                if (_function.typeOf(operand) == Type::V128)
+                {
+                    auto const vector = vectorConstant(operand);
+                    if (!vector)
+                        return;
+                    _vectors.push_back(*vector);
+                    continue;
+                }
+                auto const scalar = constant(operand);
+                if (!scalar)
+                    return;
+                _scalars.push_back(*scalar);
+            }
+            auto const folded = fold->evaluate(_vectors, _scalars);
+            auto const type = instruction.type;
+            auto builder = Builder { _function };
+            if (type == Type::V128)
+                builder.replaceImmediates(index, folded.lanes);
+            else
+                builder.replaceImmediates(index, std::array { folded.lanes[0] });
+            auto& rewritten = _function.instruction(index);
+            rewritten.operation = constantOperationOf(type);
+            rewritten.operands = OperandRange { .begin = rewritten.operands.begin, .count = 0 };
+        }
+
+        /// The vector constant @p value is, if it is one: v128.const's two words.
+        [[nodiscard]] std::optional<runtime::V128> vectorConstant(ValueId value) const noexcept
+        {
+            auto const definition = _definitions[std::to_underlying(value)];
+            if (definition == intermediate::Unnumbered)
+                return std::nullopt;
+            auto const& instruction = _function.instruction(definition);
+            if (instruction.operation != Operation::V128Const)
+                return std::nullopt;
+            auto const words = _function.immediates(instruction.immediates);
+            return runtime::V128 { .lanes = { words[0], words[1] } };
+        }
+
         /// Lists the splits of @p block's walk, each right after the instruction it split, in one pass over
         /// its list from the back: each instruction moves on by the splits before it.
         void listSplits(BlockId block)
@@ -359,6 +553,8 @@ namespace
         std::pmr::vector<uint32_t> _definitions;
         std::pmr::vector<uint64_t> _operands;            ///< constantOperands()' storage, reused.
         std::pmr::vector<Split> _splits;                 ///< The block's wide folds' splits, in its order.
+        std::pmr::vector<runtime::V128> _vectors;        ///< foldVector()'s vector operands, reused.
+        std::pmr::vector<uint64_t> _scalars;             ///< foldVector()'s scalar operands, reused.
         CancellationPoll _poll;                          ///< Polled per instruction.
         EdgesRemoved _edgesRemoved = EdgesRemoved::None; ///< Then unreachable blocks are removed.
     };

@@ -21,6 +21,7 @@
 #include <isoline/compiler/intermediate/TruncationBounds.hpp>
 #include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/machine/FaultSiteLocation.hpp>
+#include <isoline/compiler/machine/HostBoundary.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -239,10 +240,10 @@ Type typeOf(binary::ValueType const& type) noexcept
         case binary::ValueKind::F32: return Type::F32;
         case binary::ValueKind::F64: return Type::F64;
         case binary::ValueKind::Ref: return Type::Ref;
-        case binary::ValueKind::V128: break; // uncovered(simd-value-type)
+        case binary::ValueKind::V128: return Type::V128;
     }
-    ISOLINE_INVARIANT(false); // uncovered(simd-value-type)
-    return Type::I64;         // uncovered(simd-value-type)
+    ISOLINE_INVARIANT(false); // uncovered(value-kind-without-case)
+    return Type::I64;         // uncovered(value-kind-without-case)
 }
 
 VirtualRegister Writer::general() const
@@ -3301,21 +3302,31 @@ namespace
                     valueFormOf(type).load,
                     { operandOf(source),
                       at(Gpr::Rsp, static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes)) });
-            if (type == Type::Ref)
+            // The cell as machine::HostCellTable's row of the type says.
+            switch (machine::hostCellFormOf(type))
             {
-                refWordToCell(
-                    emit,
-                    [&](RefRegister which, OperandRole /*role*/) {
-                        return which == RefRegister::Word ? operandOf(source) : gpr(Gpr::R10);
-                    },
-                    at(Gpr::R11, cell),
-                    at(Gpr::R11, cell + Word));
-                continue;
+                case machine::HostCellForm::ReferenceWords:
+                    refWordToCell(
+                        emit,
+                        [&](RefRegister which, OperandRole /*role*/) {
+                            return which == RefRegister::Word ? operandOf(source) : gpr(Gpr::R10);
+                        },
+                        at(Gpr::R11, cell),
+                        at(Gpr::R11, cell + Word));
+                    break;
+                case machine::HostCellForm::LowWord:
+                    // Its bits in word 0, zero-extended, and 0 in word 1.
+                    assembler.emit(Mnemonic::Mov64MI32, { at(Gpr::R11, cell), immediate(0) });
+                    assembler.emit(Mnemonic::Mov64MI32, { at(Gpr::R11, cell + Word), immediate(0) });
+                    assembler.emit(valueFormOf(type).store, { at(Gpr::R11, cell), operandOf(source) });
+                    break;
+                // uncovered-begin(vector-host-cell-before-simd-selection)
+                case machine::HostCellForm::TwoWords:
+                    // Both words at once, the low 64 bits first (P5b Decision D4).
+                    assembler.emit(valueFormOf(type).store, { at(Gpr::R11, cell), operandOf(source) });
+                    break;
+                    // uncovered-end(vector-host-cell-before-simd-selection)
             }
-            // Every other value is its bits in word 0, zero-extended, and 0 in word 1.
-            assembler.emit(Mnemonic::Mov64MI32, { at(Gpr::R11, cell), immediate(0) });
-            assembler.emit(Mnemonic::Mov64MI32, { at(Gpr::R11, cell + Word), immediate(0) });
-            assembler.emit(valueFormOf(type).store, { at(Gpr::R11, cell), operandOf(source) });
         }
         assembler.emit(Mnemonic::MovqRX, { gpr(Gpr::Rax), physicalOperand(Xmm::Xmm14) });
         // A tail call's results in memory go through the pointer it was given and forwards (rdi), which the
@@ -3356,8 +3367,12 @@ namespace
             {
                 // r8 returns nothing under the internal convention, nor does it hold a value read here.
                 auto const offset = static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes);
-                assembler.emit(target.registerClass == RegisterClass::Float ? Mnemonic::MovsdMR
-                                                                            : Mnemonic::Mov64MR,
+                // A stack result takes its slot whole: a word, or a vector's 16 bytes.
+                auto const wordStore =
+                    target.registerClass == RegisterClass::Float ? Mnemonic::MovsdMR : Mnemonic::Mov64MR;
+                assembler.emit(machine::hostCellFormOf(type) == machine::HostCellForm::TwoWords
+                                   ? valueFormOf(type).store
+                                   : wordStore,
                                { pointer != nullptr ? at(Gpr::R8, offset) : at(Gpr::Rsp, resultArea + offset),
                                  operandOf(target) });
             }

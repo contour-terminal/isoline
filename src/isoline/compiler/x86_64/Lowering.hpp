@@ -233,6 +233,7 @@ inline constexpr auto ValueFormTable = std::to_array<ValueFormRow>({
     { .type = intermediate::Type::F64, .load = Mnemonic::MovsdRM, .store = Mnemonic::MovsdMR },
     { .type = intermediate::Type::Ref, .load = Mnemonic::Mov64RM, .store = Mnemonic::Mov64MR },
     { .type = intermediate::Type::Pointer, .load = Mnemonic::Mov64RM, .store = Mnemonic::Mov64MR },
+    { .type = intermediate::Type::V128, .load = Mnemonic::MovdquRM, .store = Mnemonic::MovdquMR },
 });
 
 static_assert(
