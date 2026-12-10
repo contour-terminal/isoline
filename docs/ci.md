@@ -251,8 +251,11 @@ the stores in:
   FreeBSD's VM images are cached by `vmactions/freebsd-vm` itself, outside this rule.
 - **One generation per store.** The job that saves a store deletes its earlier entries right after the save.
 
-**Size.** A store is capped at 1 GB on disk, after compression. One build's objects compress to about
-0.5 to 0.6 GB. The six stores fit the repository's 10 GB of caches beside the others.
+**Size.** A store is capped at 1.5 GB on disk, after compression (the action's `max-disk`). By 2026-12-10 the
+GCC, MSVC and ASan stores had reached the former 1 GB cap. Past its cap, a build's later objects evict its earlier
+ones, so the next build in the same order hits almost nothing, and the hits do not tail off first. `finish` prints
+each saved store's share of the cap, and warns at 90 %. Six stores of one generation each, about 4 GB on
+2026-12-10, fit the repository's 10 GB of caches beside the tools' archives.
 
 **Builds without a cache.**
 - The C++ modules, coverage and C++26 contracts lanes: Pace 0.8.0 caches none of them.

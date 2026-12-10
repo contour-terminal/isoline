@@ -47,10 +47,13 @@ inputs:
   max-disk:
     description: >
       The store's cap on disk (zstd-compressed values; pace-kv evicts its least recently used entries to fit).
-      One build's objects are 0.5 to 0.6 GB compressed (zstd -3 of an ASan and a GCC debug tree,
-      2026-12-04), and the repository's caches share 10 GB: six stores of at most 1 GB leave room for the rest.
+      One build's objects were 0.5 to 0.6 GB compressed (zstd -3 of an ASan and a GCC debug tree, 2026-12-04), but
+      the GCC, MSVC and ASan stores reached the former 1 GB cap by 2026-12-10 (#154): past it, a build's own later
+      objects evict its earlier ones, and the next build in the same order hits almost nothing. 1.5 GB leaves
+      room as the tree grows, and `finish` warns once a saved store fills 90 % of it. The stores share the
+      repository's 10 GB of caches with the tools' archives, one generation each (the save deletes the last).
     required: false
-    default: "1g"
+    default: "1536m"
 runs:
   using: composite
   steps:
@@ -327,6 +330,23 @@ runs:
         Stop-Process -Id $id -Force
         Wait-Process -Id $id -Timeout 60 -ErrorAction SilentlyContinue
         Get-ChildItem $env:PACE_STORE_DIR
+    - name: Check the store's room under its cap
+      if: inputs.step == 'finish' && env.PACE_SAVE == '1'
+      shell: bash
+      env:
+        STORE: ${{ inputs.store }}
+        MAX_DISK: ${{ inputs.max-disk }}
+      run: |
+        used=$(du -sk "$PACE_STORE_DIR/$STORE.cow" | cut -f1)
+        cap=$(awk -v size="$MAX_DISK" 'BEGIN {
+          unit = tolower(substr(size, length(size))); number = substr(size, 1, length(size) - 1) + 0
+          print (unit == "g" ? number * 1048576 : unit == "m" ? number * 1024 : unit == "k" ? number : size / 1024) }')
+        line=$(awk -v store="$STORE" -v used="$used" -v cap="$cap" 'BEGIN {
+          printf "store %s: %.0f MB of its %.0f MB cap (%.0f %%)", store, used / 1024, cap / 1024, 100 * used / cap }')
+        echo "$line"
+        if [ $((used * 10)) -ge $((cap * 9)) ]; then
+          echo "::warning title=Compile cache::$line: past 90 %, a build's later objects start evicting its earlier ones; raise max-disk (.github/actions/pace) within the repository's 10 GB of caches"
+        fi
     - name: Save the store
       id: save-store
       if: inputs.step == 'finish' && env.PACE_SAVE == '1'
