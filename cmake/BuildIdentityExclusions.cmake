@@ -58,7 +58,7 @@ set(ISOLINE_BUILD_IDENTITY_SYSTEM_HEADERS
     "intrinsics|the compiler's intrinsics headers, which the compiler settings name|^([a-z0-9]*intrin|arm_[a-z0-9_]+|cpuid)[.]h$"
     "posix|the POSIX system's headers, outside every tree the identity hashes|^(unistd|fcntl|poll|pthread|dlfcn|spawn|ucontext|sys/[a-z_/]+)[.]h$"
     "linux|the Linux kernel's and C library's own headers, outside every tree the identity hashes|^(elf|link|asm/[a-z_/]+|linux/[a-z_/]+)[.]h$"
-    "apple|macOS's own headers (Mach, libkern), outside every tree the identity hashes|^(mach/[a-z_/]+|libkern/[A-Za-z_]+)[.]h$"
+    "apple|macOS's own headers (Mach, libkern, the C runtime's crt_externs), outside every tree the identity hashes|^(crt_externs|mach/[a-z_/]+|libkern/[A-Za-z_]+)[.]h$"
     "freebsd|FreeBSD's own headers, outside every tree the identity hashes|^(pthread_np|machine/[a-z_/]+)[.]h$"
     "windows|the Windows SDK's headers, outside every tree the identity hashes|^(windows|winnt|io|process|memoryapi|processthreadsapi|sysinfoapi)[.]h$")
 

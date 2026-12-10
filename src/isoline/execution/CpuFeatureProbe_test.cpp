@@ -25,13 +25,13 @@ using isoline::execution::cpuid;
 using isoline::execution::cpuidFeaturesOf;
 using isoline::execution::CpuidRegisters;
 using isoline::execution::HardwareCapabilityWord;
-using isoline::execution::HostCpuFeatureProbe;
 using isoline::execution::ICpuFeatureProbe;
 using isoline::execution::operatingSystemFeaturesOf;
 using isoline::execution::readHardwareCapabilityWord;
 using isoline::execution::readProcessorFeature;
 using isoline::execution::readSysctlFlag;
 using isoline::execution::readXcr0;
+using isoline::execution::UncappedHostCpuFeatureProbe;
 
 namespace
 {
@@ -169,7 +169,7 @@ struct FakeProcessorFeatures
 
 TEST_CASE("CpuFeatureProbe.consistentWithCpuid")
 {
-    auto const features = HostCpuFeatureProbe {}.features();
+    auto const features = UncappedHostCpuFeatureProbe {}.features();
     if (isoline::HostArchitecture != Architecture::X64)
     {
         // No CPUID, nor XGETBV: features of the host's own architecture at most (arm64AgreesWithTheKernel
@@ -398,7 +398,7 @@ TEST_CASE("CpuFeatureProbe.arm64AgreesWithTheKernel")
         SKIP("the host is no arm64");
     constexpr auto SystemName = std::string_view { ISOLINE_TEST_SYSTEM_NAME };
     INFO("system " << SystemName);
-    auto const features = HostCpuFeatureProbe {}.features();
+    auto const features = UncappedHostCpuFeatureProbe {}.features();
     if (SystemName == "Linux")
     {
         // The kernel's (or qemu's) auxiliary vector, read apart from getauxval(): AT_HWCAP2 is type 26,
@@ -441,7 +441,7 @@ TEST_CASE("CpuFeatureProbe.lseAgreesWithTheKernel")
         SKIP("the host is no arm64");
     constexpr auto SystemName = std::string_view { ISOLINE_TEST_SYSTEM_NAME };
     INFO("system " << SystemName);
-    auto const features = HostCpuFeatureProbe {}.features();
+    auto const features = UncappedHostCpuFeatureProbe {}.features();
     if (SystemName == "Linux")
     {
         // The kernel's (or qemu's) AT_HWCAP (type 16), read apart from getauxval(): HWCAP_ATOMICS is bit 8.

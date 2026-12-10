@@ -183,6 +183,23 @@ isoline_cpu_feature_probe_sources(
 include(IsolinePageSizeProbe)
 isoline_page_size_probe_sources(${isolineTargetOperatingSystem} isolinePageSizeProbe isolineOtherPageSizeProbes)
 list(TRANSFORM isolineCpuFeatureProbe PREPEND "execution/" OUTPUT_VARIABLE isolineIdentityCpuProbe)
+# The tests' CPU feature cap (cmake/IsolineCpuFeatureCap.cmake): the environment's reader where
+# ISOLINE_TEST_CPU_FEATURE_CAP is on, none elsewhere; every other row's files are alternatives.
+include(IsolineCpuFeatureCap)
+isoline_cpu_feature_cap_sources(${ISOLINE_TEST_CPU_FEATURE_CAP} ${isolineTargetOperatingSystem} isolineCpuFeatureCap)
+message(STATUS "[isoline] CPU feature cap: ${isolineCpuFeatureCap}")
+set(isolineOtherCpuFeatureCaps "")
+foreach(row IN LISTS ISOLINE_CPU_FEATURE_CAP_ROWS)
+    string(REGEX REPLACE "^.*[|]" "" rowSources "${row}")
+    string(REPLACE "," ";" rowSources "${rowSources}")
+    foreach(source IN LISTS rowSources)
+        if(NOT source IN_LIST isolineCpuFeatureCap)
+            list(APPEND isolineOtherCpuFeatureCaps "${CMAKE_CURRENT_SOURCE_DIR}/execution/${source}")
+        endif()
+    endforeach()
+endforeach()
+list(REMOVE_DUPLICATES isolineOtherCpuFeatureCaps)
+list(TRANSFORM isolineCpuFeatureCap PREPEND "execution/")
 # The memory layout guard pages use on this host (api/IdentityOf.hpp: hostLayoutRow()), by the target operating system.
 if(isolineTargetOperatingSystem STREQUAL "FreeBSD")
     set(isolineHostLayoutRow api/HostLayoutRowFreeBsd.cpp)
@@ -198,6 +215,8 @@ target_sources(isoline_identity
         api/IdentityOf.cpp
         ${isolineHostLayoutRow}
         ${isolineIdentityCpuProbe}
+        ${isolineCpuFeatureCap}
+        execution/HostCpuFeatureProbe.cpp
         execution/${isolinePageSizeProbe}
         runtime/MemoryLayoutTable.cpp
     PUBLIC FILE_SET HEADERS
@@ -212,6 +231,8 @@ target_sources(isoline_identity
             compiler/ObserverPolls.hpp
             compiler/SpectreGuard.hpp
             compiler/machine/TargetDescription.hpp
+            compiler/x86_64/SimdTierTable.hpp
+            execution/CpuFeatureCap.hpp
             execution/CpuFeatureProbe.hpp
             execution/PageSizeProbe.hpp
             interpreter/DispatchKind.hpp
@@ -223,7 +244,13 @@ target_sources(isoline_identity
             "${isolineIdentityGeneratedRoot}/isoline/HostArchitecture.hpp")
 list(TRANSFORM isolineOtherPageSizeProbes PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/execution/")
 isoline_build_identity_alternatives(TARGET isoline_identity
-    FILES ${isolineOtherPageSizeProbes} "${CMAKE_CURRENT_SOURCE_DIR}/${isolineOtherHostLayoutRow}")
+    FILES ${isolineOtherPageSizeProbes} "${CMAKE_CURRENT_SOURCE_DIR}/${isolineOtherHostLayoutRow}"
+          ${isolineOtherCpuFeatureCaps})
+if(isolineTargetOperatingSystem STREQUAL "Windows")
+    # <windows.h>'s min and max macros would rewrite std::numeric_limits<>::max() in the headers that follow it.
+    set_source_files_properties(execution/CpuFeatureCapWindows.cpp TARGET_DIRECTORY isoline_identity
+        PROPERTIES COMPILE_DEFINITIONS "NOMINMAX;WIN32_LEAN_AND_MEAN")
+endif()
 target_compile_features(isoline_identity PUBLIC cxx_std_23)
 set_target_properties(isoline_identity PROPERTIES CXX_SCAN_FOR_MODULES OFF)
 target_link_libraries(isoline_identity PUBLIC core::base)
@@ -901,6 +928,7 @@ if(ISOLINE_TESTING)
         "Contracts"
         "CountingArena"
         "CountingSort"
+        "CpuFeatureCap"
         "CpuFeatureProbe"
         "CpuFeatures"
         "DecodeError"

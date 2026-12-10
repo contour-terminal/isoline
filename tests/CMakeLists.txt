@@ -927,6 +927,11 @@ add_test(NAME CpuFeatureProbe.selectionCoversEveryPair
          COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckCpuFeatureProbeSelection.cmake")
 set_tests_properties(CpuFeatureProbe.selectionCoversEveryPair PROPERTIES LABELS unit)
+# The tests' CPU feature cap (cmake/IsolineCpuFeatureCap.cmake): a build without it reads no environment.
+add_test(NAME CpuFeatureCap.absentWithoutTheTests
+         COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckCpuFeatureCapSelection.cmake")
+set_tests_properties(CpuFeatureCap.absentWithoutTheTests PROPERTIES LABELS unit)
 
 # The compiler's translation handles every instruction of the features it compiles: no core::todo is
 # left under it (MemoryTranslation.everyCompiledOpcodeTranslates runs each of them).
