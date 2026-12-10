@@ -14,12 +14,16 @@ and the runners stay free for the other pull requests' runs.
 
 ## What the quick lane leaves out
 
-- **Tests.** `scripts/ctest-shards.py shard --lane quick` leaves out two kinds of entries:
+- **Tests.** `scripts/ctest-shards.py shard --lane quick` leaves out three kinds of entries:
   - The stress, differential, fuzz, benchmark, timing and memory-cap executables
     (`QUICK_SKIP_EXECUTABLES`).
-  - Any other entry its build's table measured above 90 seconds (`QUICK_MAX_SECONDS`).
+  - The threads lanes' T1 parts, a differential run inside an executable that is otherwise not one
+    (`QUICK_SKIP_ENTRIES`).
+  - Any other entry its build's table measured above 90 seconds (`QUICK_MAX_SECONDS`), except the threads
+    lanes' rest and their race-free case, which the quick lane keeps whatever they cost
+    (`QUICK_KEEP_ENTRIES`).
 
-  What remains takes about a tenth of the ASan suite's serial time: 34 minutes of 347.
+  What remains takes about an eighth of the ASan suite's serial time: 46 minutes of 365.
 - **clang-tidy on unchanged code.** The quick lane builds, with clang-tidy, only the translation units
   the change can give a finding (`scripts/tidy-selection.py`): a changed source, or one including a
   changed file at any depth. A change to `.clang-tidy`, the presets or the warning flags checks every
@@ -29,6 +33,7 @@ and the runners stay free for the other pull requests' runs.
   - the C++26 and C++ modules lanes, coverage
   - CET shadow stacks, hardened libc++, the macOS hardened runtime and x86-64 builds
   - Linux arm64, the arm64 qemu smoke test, s390x, FreeBSD
+  - the AVX-512 kernel tiers under Intel SDE
   - the guest suites, the differential corpus, the fuzz smoke runs, the encoding oracles
   - Windows CFG/CET and arm64
 

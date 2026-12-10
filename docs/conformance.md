@@ -1,8 +1,8 @@
 # Conformance
 
 Isoline implements the WebAssembly core language of the 3.0 release without garbage collection, plus four
-proposals beyond 3.0: wide arithmetic, custom page sizes, the compact import section and threads, whose execution
-runs on the interpreters and reaches the compiled engine in P21b. This page pins, for each feature, the proposal
+proposals beyond 3.0: wide arithmetic, custom page sizes, the compact import section and threads, which every
+engine runs, the compiled one included. This page pins, for each feature, the proposal
 and specification revision it follows and the spec test suite that proves it. The suites are imported by
 `scripts/import-spec-tests.py` into `tests/spec/<source>/<path>/` and run by CTest (label `spec`), one test per
 file; `tests/spec/files.txt` names every imported file and pins its skip count.
@@ -137,10 +137,13 @@ the `wasm3` file that supersedes it.
 and the threads cases of `core/binary`, `core/exports`, `core/memory` and `core/ref_null`. Every command of
 every file runs: each pins 0 skips in `tests/spec/files.txt`. CTest registers each file on the reference
 interpreter (`spec.threads.<path>`) and on the fast interpreter under each dispatch
-(`spec.interpreter.<switch|threaded|tailcall>.threads.<path>`), 68 tests, and every one of them passes
-`--seeds 64`, so a script that starts threads runs on real threads and then under the scheduler (above). The
-compiled engine registers none until it runs atomics in P21b (`specUncompiled_threads` in
-`tests/spec/CMakeLists.txt`). [threads.md](threads.md) says what the suite holds the engines to.
+(`spec.interpreter.<switch|threaded|tailcall>.threads.<path>`), 68 tests, and on the compiled engine as every
+other suite is (`spec.compiled.<production|deterministic>.threads.<path>`, on guard pages of each layout and
+through sealed objects besides), 153 more; every one of them passes `--seeds 64`, so a script that starts
+threads runs on real threads and then under the scheduler (above), whose seeded runs compile the observer's
+poll sites in (P21 D10). A thread runs compiled code on a stack that holds its executor's native grant too:
+in the deterministic mode, what the default limits' deepest call needs. [threads.md](threads.md) says what the
+suite holds the engines to.
 
 Every `.wast` file of the pinned `wasm3` `test/core` and `test/custom` trees has a row in
 `tests/spec/files.txt`: a row that imports it, or an `exclude` row with its reason. Checked against a
@@ -435,7 +438,7 @@ Suite paths are relative to the source's `test/` directory.
 | Wide arithmetic | [wide-arithmetic](https://github.com/WebAssembly/wide-arithmetic) (phase 4) | the proposal at the pinned commit | `wide-arithmetic` | `core/wide-arithmetic.wast` |
 | Custom page sizes | [custom-page-sizes](https://github.com/WebAssembly/custom-page-sizes) (phase 3) | the proposal at the pinned commit | `custom-page-sizes` | `core/custom-page-sizes/*.wast` |
 | Compact import section | [compact-import-section](https://github.com/WebAssembly/compact-import-section) (phase 4) | the proposal at the pinned commit | `compact-imports` | `core/compact-import-section/*.wast` |
-| Threads (both interpreters; the compiled engine from P21b) | [threads](https://github.com/WebAssembly/threads) (phase 4) | the proposal at the pinned commit | `threads` | `core/threads/*.wast`, the threads cases of `core/binary.wast`, `core/memory.wast`, `core/exports.wast`, and `core/ref_null.wast` (its 3.0 successor is excluded for GC) |
+| Threads (every engine) | [threads](https://github.com/WebAssembly/threads) (phase 4) | the proposal at the pinned commit | `threads` | `core/threads/*.wast`, the threads cases of `core/binary.wast`, `core/memory.wast`, `core/exports.wast`, and `core/ref_null.wast` (its 3.0 successor is excluded for GC) |
 
 ## The compiled engine
 

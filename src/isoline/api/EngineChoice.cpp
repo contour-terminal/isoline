@@ -130,7 +130,8 @@ std::expected<EngineChoice, EngineChoiceFailure> chooseEngine(EngineIdentity con
                                  .load = load,
                                  .cpuFeatures = identity.target.features,
                                  .compile = identity.compileLimits,
-                                 .spectre = identity.spectre };
+                                 .spectre = identity.spectre,
+                                 .observerPolls = identity.observerPolls };
     coverDeterministicStack(config);
     if (identity.guardLayout)
         if (auto used = useGuardPages(config, *identity.guardLayout, environment.faultHandlers); !used)

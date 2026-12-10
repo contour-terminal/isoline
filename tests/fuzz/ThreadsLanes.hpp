@@ -2,7 +2,7 @@
 #pragma once
 
 #include <array>
-#include <chrono>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -110,6 +110,13 @@ struct ThreadsOracles
     differential::WasmtimeThreadsRunner const* agents = nullptr; ///< T2's; none without the runner.
 };
 
+/// What the lanes count of the runs they make, for a fuzzer's final statistics.
+struct ThreadsTally
+{
+    /// The engines' runs run a second time (RunFailureRows' OracleRecovery::Rerun): how noisy the machine is.
+    std::atomic<uint64_t> reruns {};
+};
+
 /// Runs @p program on @p participants in @p row's lane, the first one the expected side, and against the
 /// oracles @p oracles has for the lane.
 /// @param row The lane.
@@ -117,7 +124,10 @@ struct ThreadsOracles
 /// @param seed The run's seed: the scheduler's under T1.
 /// @param participants The engines, the reference first.
 /// @param oracles Wasmtime, where the run has it.
-/// @param deadline How long each engine's run may take on the wall clock.
+/// @param guard What ends each engine's run that does not end by itself. A run past its budget runs once more
+///              with more (RunFailureRows' recovery); a run it ends for good is a hang of that engine, the
+///              reference's too, and nothing of it is compared (RunVerdict::Hung).
+/// @param tally What the runs count; none, nothing is counted.
 /// @return Nothing, or the first divergence.
 [[nodiscard]] std::expected<void, differential::Divergence> runThreadsProgram(
     ThreadsLaneRow const& row,
@@ -125,19 +135,22 @@ struct ThreadsOracles
     uint64_t seed,
     std::span<differential::ThreadsParticipant const> participants,
     ThreadsOracles const& oracles = {},
-    std::chrono::milliseconds deadline = differential::DefaultThreadsDeadline);
+    differential::ThreadsGuard const& guard = {},
+    ThreadsTally* tally = nullptr);
 
 /// Generates the program of @p input in @p row's lane (threadsShapeFor()) and runs it on every engine of
 /// the build (runThreadsProgram()).
 /// @param input The input, split as the differential target splits it.
 /// @param row The lane.
 /// @param oracles Wasmtime, where the run has it.
-/// @param deadline How long each engine's run may take on the wall clock.
+/// @param guard What ends each engine's run that does not end by itself (runThreadsProgram()).
+/// @param tally What the runs count; none, nothing is counted.
 /// @return Nothing, or the first divergence.
 [[nodiscard]] std::expected<void, differential::Divergence> runThreadsLane(
     DifferentialInput const& input,
     ThreadsLaneRow const& row,
     ThreadsOracles const& oracles = {},
-    std::chrono::milliseconds deadline = differential::DefaultThreadsDeadline);
+    differential::ThreadsGuard const& guard = {},
+    ThreadsTally* tally = nullptr);
 
 } // namespace isoline::fuzz

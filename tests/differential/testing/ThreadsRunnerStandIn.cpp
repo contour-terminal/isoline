@@ -63,13 +63,13 @@ int main(int argc, char** argv)
     auto const program = ThreadsProgram { .text = {},
                                           .bytes = bytes,
                                           .agents = static_cast<uint32_t>(numberOf(arguments[2])) };
-    auto const observation =
-        observeThreads(threadsParticipants().front(),
-                       program,
-                       ThreadsRunConfig { .execution = ThreadsExecution::RealThreads,
-                                          .mode = isoline::runtime::ExecutionMode::Production,
-                                          .seed = numberOf(arguments[3]),
-                                          .deadline = std::chrono::milliseconds { numberOf(arguments[4]) } });
+    auto const observation = observeThreads(
+        threadsParticipants().front(),
+        program,
+        ThreadsRunConfig { .execution = ThreadsExecution::RealThreads,
+                           .mode = isoline::runtime::ExecutionMode::Production,
+                           .seed = numberOf(arguments[3]),
+                           .guard = { .deadline = std::chrono::milliseconds { numberOf(arguments[4]) } } });
     if (observation.failure == RunFailure::Deadline)
     {
         std::println(stderr, "past the deadline of {} ms", numberOf(arguments[4]));

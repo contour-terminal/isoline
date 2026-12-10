@@ -30,7 +30,15 @@ compiler::machine::TargetDescription hostTarget(compiler::machine::CpuFeatures f
 EngineIdentity identityOf(IdentityInputs const& inputs) noexcept
 {
     // Exact arity (P8 D2): an input added to IdentityInputs fails to compile here until it is placed.
-    auto const& [engine, mode, features, spectre, compileLimits, target, guardLayout, dispatch] = inputs;
+    auto const& [engine,
+                 mode,
+                 features,
+                 spectre,
+                 compileLimits,
+                 target,
+                 guardLayout,
+                 dispatch,
+                 observerPolls] = inputs;
     auto const use = engines::engineUseOf(engine);
     auto const isCompiled = use.compile == engines::CompileUse::Compiled;
     auto const canonical = EngineIdentity {};
@@ -44,6 +52,7 @@ EngineIdentity identityOf(IdentityInputs const& inputs) noexcept
         .guardLayout = isCompiled ? guardLayout : canonical.guardLayout,
         .dispatch =
             use.dispatch == engines::DispatchUse::Lowered ? std::optional { dispatch } : canonical.dispatch,
+        .observerPolls = isCompiled ? observerPolls : canonical.observerPolls,
     };
 }
 

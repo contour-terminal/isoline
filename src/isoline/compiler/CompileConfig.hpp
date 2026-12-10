@@ -8,6 +8,7 @@
 
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/ObserverPolls.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
@@ -79,18 +80,21 @@ struct CompileConfig
     /// @param boundsMode Explicit checks unless the caller opts into guard pages.
     /// @param layout The engine's memory layout in GuardPages mode, which the code relies on; {} in Explicit
     ///               mode (checked), and well-formed in GuardPages mode (checked: runtime::isWellFormed()).
+    /// @param observerPolls Whether the observer-only poll sites are emitted; omitted unless the caller asks.
     CompileConfig(machine::TargetDescription target,
                   runtime::ExecutionMode mode,
                   SpectreGuard spectre = SpectreGuard::Enabled,
                   CompileLimits limits = {},
                   BoundsMode boundsMode = BoundsMode::Explicit,
-                  runtime::MemoryLayout layout = {}) noexcept:
+                  runtime::MemoryLayout layout = {},
+                  ObserverPolls observerPolls = ObserverPolls::Omitted) noexcept:
         target { target },
         mode { mode },
         spectre { spectre },
         limits { limits },
         boundsMode { boundsMode },
-        layout { layout }
+        layout { layout },
+        observerPolls { observerPolls }
     {
         Require(boundsMode == BoundsMode::GuardPages ? runtime::isWellFormed(layout)
                                                      : layout == runtime::MemoryLayout {});
@@ -104,6 +108,7 @@ struct CompileConfig
     CompileLimits limits;         ///< The caps on the module's input.
     BoundsMode boundsMode;        ///< Whether accesses rely on guard pages where the layout covers them.
     runtime::MemoryLayout layout; ///< The memory layout the code relies on; {} in Explicit mode.
+    ObserverPolls observerPolls;  ///< Whether the observer-only poll sites are emitted.
 
     /// Whether both configure the same compile.
     [[nodiscard]] bool operator==(CompileConfig const&) const = default;

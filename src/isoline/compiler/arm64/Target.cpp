@@ -167,19 +167,21 @@ std::expected<void, CompileError> Arm64Target::encode(machine::MachineFunction c
     auto const loops = intermediate::LoopNesting::of(graph, *dominators, memory, poll.interruption());
     if (!loops)
         return cancelled;
-    auto order = machine::linearize(function, *loops, memory, poll.interruption());
-    if (!order)
-        return std::unexpected { order.error() };
+    auto const linearized = machine::linearize(function, *loops, memory, poll.interruption());
+    if (!linearized)
+        return std::unexpected { linearized.error() };
+    // Allocation is done: each latch moves before its header, the exit test to the loop's bottom.
+    auto const order = machine::latchesBeforeHeaders(function, graph, *linearized, opcodeOf(Mnemonic::B));
     auto const& hardening = hardeningFor(_description.abi);
     auto bodyLowering = FunctionLowering { function, frame, labels, hardening, memory };
     // Each layout pass walks every instruction and polls as it ends, as the sizing below does.
-    auto const layout = layoutBranches(function, *order, memory, poll, &bodyLowering);
+    auto const layout = layoutBranches(function, order, memory, poll, &bodyLowering);
     if (!layout)
         return std::unexpected { layout.error() };
     // The whole function sized before a byte is written: past the code limit from the buffer's start, a b or
     // bl of it could not reach the trampoline or another function.
     auto sizing = SizingAssembler {};
-    std::ignore = emitFunction(function, *order, *layout, sizing, memory, bodyLowering);
+    std::ignore = emitFunction(function, order, *layout, sizing, memory, bodyLowering);
     auto const end = buffer.offset() + sizing.offset();
     if (end > codeLimit())
         return std::unexpected { CompileError {
@@ -192,11 +194,25 @@ std::expected<void, CompileError> Arm64Target::encode(machine::MachineFunction c
         blockLabels.push_back(buffer.createLabel());
     auto assembler = BufferAssembler { buffer, blockLabels, layout->blockOffsets, memory };
     auto const start = buffer.offset();
-    auto const body = emitFunction(function, *order, *layout, assembler, memory, bodyLowering);
+    auto const body = emitFunction(function, order, *layout, assembler, memory, bodyLowering);
     // The layout sized the function by the encoder's own expansion: the bytes must agree.
     Require(body.bytes == layout->codeBytes && buffer.offset() - start == sizing.offset());
-    return verifyFunctionHardening(
-        function, blockLabels, assembler.boundOffsets(), start, buffer, _hardening, memory);
+    if (auto hardened = verifyFunctionHardening(
+            function, blockLabels, assembler.boundOffsets(), start, buffer, _hardening, memory);
+        !hardened)
+        return hardened;
+    // Every LL/SC loop's exclusive pair holds its own instructions alone (Lowering.hpp's atomics section).
+    // Its branches are not resolved yet: a b's target is its fixup's label.
+    auto const targetOf = [&buffer, start](std::size_t at) {
+        return buffer.fixupTarget(start + at).transform([start](uint64_t target) {
+            return static_cast<int64_t>(target) - static_cast<int64_t>(start);
+        });
+    };
+    if (auto const paired = verifyExclusivePairs(buffer.bytes().subspan(start), targetOf); !paired)
+        return std::unexpected { CompileError { .code = CompileErrorCode::InternalVerificationFailed,
+                                                .pass = "exclusive-pairs",
+                                                .codeOffset = paired.error().offset } };
+    return {};
 }
 
 } // namespace isoline::compiler::arm64

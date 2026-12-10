@@ -9,6 +9,7 @@
 
 #include <isoline/Features.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/ObserverPolls.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/interpreter/DispatchKind.hpp>
@@ -65,6 +66,10 @@ struct EngineIdentity
     /// The dispatch the interpreter lowered the code for, whose header words depend on it; none for the
     /// other engines, so two reference engines differing in EngineConfig::dispatch share their modules.
     std::optional<interpreter::Dispatch> dispatch {};
+    /// Whether the compiled engine's code has the observer-only poll sites (EngineConfig::observerPolls),
+    /// which a store with a poll observer needs (InstantiateError's ObserverPollsMissing); Omitted for the
+    /// interpreters, which lower both bodies whatever it says.
+    compiler::ObserverPolls observerPolls = compiler::ObserverPolls::Omitted;
 
     /// Two identities are equal when every field is.
     bool operator==(EngineIdentity const&) const = default;

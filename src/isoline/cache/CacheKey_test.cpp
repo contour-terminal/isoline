@@ -20,6 +20,7 @@
 #include <isoline/cache/CacheKey.hpp>
 #include <isoline/cache/KeyId.hpp>
 #include <isoline/cache/detail/Hex.hpp>
+#include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/interpreter/DispatchKind.hpp>
@@ -129,6 +130,8 @@ constexpr auto FieldRows = std::to_array<FieldRow>({
     { "reservation", [](EngineIdentity& i) { i.guardLayout->reservationBytes += 4096; } },
     { "guard", [](EngineIdentity& i) { i.guardLayout->guardBytes += 4096; } },
     { "dispatch", [](EngineIdentity& i) { i.dispatch = isoline::interpreter::Dispatch::Switch; } },
+    { "observerPolls",
+      [](EngineIdentity& i) { i.observerPolls = isoline::compiler::ObserverPolls::Emitted; } },
 });
 
 } // namespace
@@ -222,6 +225,60 @@ TEST_CASE("CacheKey.everyIdentityFieldChangesTheKey")
     }
 }
 
+TEST_CASE("CacheKey.observerPollsInKey")
+{
+    // P21 D10: code compiled with the observer-only poll sites is other code than code compiled without, and
+    // a store with a poll observer refuses the latter (ObserverPollsMissing): the two never share an entry.
+    auto omitted = baseIdentity();
+    auto emitted = omitted;
+    emitted.observerPolls = isoline::compiler::ObserverPolls::Emitted;
+    REQUIRE(omitted.observerPolls == isoline::compiler::ObserverPolls::Omitted);
+    CHECK(keyOf(emitted) != keyOf(omitted));
+    // What identityOf() makes of the input: kept for the compiled engine, dropped for an interpreter, whose
+    // code is the same either way.
+    auto inputs = isoline::api::IdentityInputs { .engine = isoline::api::ExecutionEngine::Compiled,
+                                                 .observerPolls = isoline::compiler::ObserverPolls::Emitted };
+    CHECK(isoline::api::identityOf(inputs).observerPolls == isoline::compiler::ObserverPolls::Emitted);
+    inputs.engine = isoline::api::ExecutionEngine::Interpreter;
+    CHECK(isoline::api::identityOf(inputs).observerPolls == isoline::compiler::ObserverPolls::Omitted);
+}
+
+TEST_CASE("CacheKey.lseInKey")
+{
+    // P21 Task 17: arm64 code selects the LSE forms where the target has Lse and LL/SC loops where it has
+    // not, so the CPU feature decides the code and is in the key.
+    auto base = baseIdentity();
+    base.target = { .architecture = isoline::compiler::machine::Architecture::Arm64,
+                    .abi = isoline::compiler::machine::OperatingSystemAbi::SystemV };
+    auto withLse = base;
+    withLse.target.features = base.target.features.with(isoline::compiler::machine::CpuFeature::Lse);
+    CHECK(keyOf(withLse) != keyOf(base));
+}
+
+TEST_CASE("CacheKey.avx512InKey")
+{
+    // Code compiled for AVX-512 is other code than code compiled for AVX2 alone, and each AVX-512 feature is
+    // its own bit of the key: a blob made for a CPU with them is never served to one without (RunnableHere
+    // refuses it by the identity's features as well).
+    using isoline::compiler::machine::CpuFeature;
+    auto base = baseIdentity();
+    base.target = { .architecture = isoline::compiler::machine::Architecture::X64,
+                    .abi = isoline::compiler::machine::OperatingSystemAbi::SystemV };
+    base.target.features = base.target.features.with(CpuFeature::Avx).with(CpuFeature::Avx2);
+    auto const f = base.target.features.with(CpuFeature::Avx512F);
+    auto const fBw = f.with(CpuFeature::Avx512Bw);
+    auto const fBwVl = fBw.with(CpuFeature::Avx512Vl);
+    auto keys = std::vector<CacheKey> {};
+    for (auto const features: { base.target.features, f, fBw, fBwVl, fBwVl.with(CpuFeature::AvxVnni) })
+    {
+        auto identity = base;
+        identity.target.features = features;
+        keys.push_back(keyOf(identity));
+    }
+    std::ranges::sort(keys);
+    CHECK(std::ranges::adjacent_find(keys) == keys.end());
+}
+
 TEST_CASE("CacheKey.sourceBuildKindAndKeyIdChangeTheKey")
 {
     auto const identity = baseIdentity();
@@ -258,10 +315,11 @@ TEST_CASE("CacheKey.isAKnownAnswer")
 {
     // SHA-256("isoline-cache-key-v1" ‖ 01..08 ‖ 00 ‖ 32 × 00 ‖ 32 × 22 ‖ encodeIdentity(EngineIdentity {})),
     // computed apart from Isoline (Python's hashlib over the hand-written encoding of
-    // IdentityEncoding.isTheWrittenFormat). It changes only with a format-version bump.
+    // IdentityEncoding.isTheWrittenFormat). It changes only with that format: last with field 19, the
+    // observer polls (P21b Task 18).
     auto const key = deriveKey(countingKeyId(),
                                CoreModuleSource { .moduleHash = isoline::cache::Digest {} },
                                BuildIdentity { .value = filledDigest(0x22) },
                                EngineIdentity {});
-    CHECK(toHex(key) == "98c5160e56e4e514853a5cc57c8995dcb107e1793eeb046d607a05b395b95e02");
+    CHECK(toHex(key) == "5e77ded4d50f35e0a339970eae1a459adebc3946a64dddbdd307193a65812665");
 }

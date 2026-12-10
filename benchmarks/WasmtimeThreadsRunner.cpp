@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// wasmtime-threads-runner <module> <agents> <seed> <deadline-ms>
+// wasmtime-threads-runner <module> <agents> <seed> <deadline-ms> [<setting>=<value> ...]
 //
 // Wasmtime's side of lane T2 and of the threads benchmarks (P21 D14): runs a threads program's agents on the
 // pinned prebuilt Wasmtime C API (scripts/tools.lock's wasmtime-c-api), each a wasmtime_store_t on a thread
@@ -14,6 +14,11 @@
 // Isoline test binary links it. It links no Isoline library, so that a CI lane builds it alone; the constants
 // it shares with tests/differential/ThreadsObservation.hpp are held equal by the client's test, which runs it
 // against the reference engine's answers (Differential.threadsT2RaceFreeMatchesWasmtime).
+//
+// The settings after the protocol's arguments configure Wasmtime as a row of the compiled bar asks (P21 D13):
+// `signals-based-traps=n` for explicit bounds checks, as the compiled engine's own, and
+// `cranelift.<flag>=<value>` for one of Cranelift's flags, `cranelift.has_lse=false` for the arm64 LL/SC
+// rows. SettingRows names them.
 #include <core/platform/NativeFileSystem.hpp>
 
 #include <algorithm>
@@ -24,6 +29,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <expected>
 #include <format>
 #include <memory>
 #include <mutex>
@@ -89,6 +95,83 @@ constexpr auto ConfigRows = std::to_array<ConfigRow>({
     { &wasmtime_config_cranelift_nan_canonicalization_set, "canonical NaNs, as the oracle's command line" },
     { &wasmtime_config_epoch_interruption_set, "the deadline: an epoch tick interrupts every agent" },
 });
+
+/// Why the command line's setting was refused.
+enum class SettingError : uint8_t
+{
+    NoValue,     ///< It has no `=`.
+    UnknownName, ///< No row of SettingRows names it.
+    BadValue,    ///< Its row does not take the value.
+};
+
+/// What the usage message says of each SettingError, by its value.
+constexpr auto SettingErrorMessages = std::to_array<std::string_view>({
+    "is not <name>=<value>",
+    "names no setting (signals-based-traps, cranelift.<flag>)",
+    "has a value its setting does not take",
+});
+
+static_assert(SettingErrorMessages.size() == std::to_underlying(SettingError::BadValue) + 1U,
+              "SettingErrorMessages must hold one message per SettingError");
+
+/// A setting the command line may add: its name before the `=`, and how its value configures Wasmtime.
+struct SettingRow
+{
+    std::string_view prefix; ///< The name, or for a family of settings the start of every name in it.
+    /// Applies the value; or SettingError::BadValue (UnknownName for a name the family does not hold).
+    std::expected<void, SettingError> (*apply)(wasm_config_t*, std::string_view name, std::string_view value);
+};
+
+/// Whether @p value is a yes/no word of Wasmtime's command line, and which.
+[[nodiscard]] std::optional<bool> yesNoOf(std::string_view value)
+{
+    if (value == "y" || value == "yes" || value == "true")
+        return true;
+    if (value == "n" || value == "no" || value == "false")
+        return false;
+    return std::nullopt;
+}
+
+constexpr auto CraneliftPrefix = std::string_view { "cranelift." };
+
+constexpr auto SettingRows = std::to_array<SettingRow>({
+    { "signals-based-traps",
+      [](wasm_config_t* config, std::string_view name, std::string_view value)
+          -> std::expected<void, SettingError> {
+          if (name != "signals-based-traps")
+              return std::unexpected { SettingError::UnknownName };
+          auto const enabled = yesNoOf(value);
+          if (!enabled)
+              return std::unexpected { SettingError::BadValue };
+          wasmtime_config_signals_based_traps_set(config, *enabled);
+          return {};
+      } },
+    { CraneliftPrefix,
+      [](wasm_config_t* config, std::string_view name, std::string_view value)
+          -> std::expected<void, SettingError> {
+          auto const flag = std::string { name.substr(CraneliftPrefix.size()) };
+          if (flag.empty())
+              return std::unexpected { SettingError::UnknownName };
+          wasmtime_config_cranelift_flag_set(config, flag.c_str(), std::string { value }.c_str());
+          return {};
+      } },
+});
+
+/// Applies the setting @p text (`<name>=<value>`) to @p config.
+/// @return Nothing; or why no row of SettingRows took it.
+[[nodiscard]] std::expected<void, SettingError> applySetting(wasm_config_t* config, std::string_view text)
+{
+    auto const equals = text.find('=');
+    if (equals == std::string_view::npos)
+        return std::unexpected { SettingError::NoValue };
+    auto const name = text.substr(0, equals);
+    auto const value = text.substr(equals + 1);
+    auto const row = std::ranges::find_if(
+        SettingRows, [name](SettingRow const& setting) { return name.starts_with(setting.prefix); });
+    if (row == SettingRows.end())
+        return std::unexpected { SettingError::UnknownName };
+    return row->apply(config, name, value);
+}
 
 /// The message Wasmtime's trap prefixes, as the oracle's command line reads it.
 constexpr auto TrapPrefix = std::string_view { "wasm trap: " };
@@ -298,24 +381,34 @@ struct Run
 int main(int argc, char** argv)
 {
     auto const arguments = std::span { argv, static_cast<std::size_t>(argc) };
-    auto const agentCount = arguments.size() == 5 ? numberOf(arguments[2]) : std::nullopt;
-    auto const seed = arguments.size() == 5 ? numberOf(arguments[3]) : std::nullopt;
-    auto const deadline = arguments.size() == 5 ? numberOf(arguments[4]) : std::nullopt;
-    if (!agentCount || *agentCount == 0 || !seed || !deadline)
-    {
-        std::println(stderr, "usage: wasmtime-threads-runner <module> <agents> <seed> <deadline-ms>");
-        return exitWith(ThreadsRunnerExit::Usage);
-    }
-    auto const bytes = readFile(arguments[1]);
-    if (!bytes)
-        return fail(std::format("cannot read {}", arguments[1]));
-
+    auto const protocolArguments = arguments.size() >= 5;
+    auto const agentCount = protocolArguments ? numberOf(arguments[2]) : std::nullopt;
+    auto const seed = protocolArguments ? numberOf(arguments[3]) : std::nullopt;
+    auto const deadline = protocolArguments ? numberOf(arguments[4]) : std::nullopt;
     auto* const config = wasm_config_new();
     for (auto const& row: ConfigRows)
         row.set(config, true);
+    auto refused = std::optional<std::string> {};
+    for (auto const* text: protocolArguments ? arguments.subspan(5) : arguments.subspan(0, 0))
+        if (auto const applied = applySetting(config, text); !applied && !refused)
+            refused = std::format(
+                "the setting {} {}", text, SettingErrorMessages[std::to_underlying(applied.error())]);
+    if (!agentCount || *agentCount == 0 || !seed || !deadline || refused)
+    {
+        wasm_config_delete(config);
+        if (refused)
+            std::println(stderr, "wasmtime-threads-runner: {}", *refused);
+        std::println(
+            stderr,
+            "usage: wasmtime-threads-runner <module> <agents> <seed> <deadline-ms> [<setting>=<value> ...]");
+        return exitWith(ThreadsRunnerExit::Usage);
+    }
     auto const engine = Engine { wasm_engine_new_with_config(config) };
     if (!engine)
         return fail("the engine's configuration was refused");
+    auto const bytes = readFile(arguments[1]);
+    if (!bytes)
+        return fail(std::format("cannot read {}", arguments[1]));
     wasmtime_module_t* rawModule = nullptr;
     if (auto const error =
             Error { wasmtime_module_new(engine.get(), bytes->data(), bytes->size(), &rawModule) })

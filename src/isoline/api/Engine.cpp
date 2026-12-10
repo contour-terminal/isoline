@@ -40,6 +40,7 @@
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/ReservedMemoryAllocator.hpp>
+#include <isoline/runtime/ReservedSharedMemoryAllocator.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 namespace isoline::api
@@ -57,7 +58,8 @@ static_assert(
                                      compileLimits,
                                      target,
                                      guardLayout,
-                                     dispatch] = IdentityInputs {};
+                                     dispatch,
+                                     observerPolls] = IdentityInputs {};
         return true;
     }(),
     "IdentityInputs has exactly the fields EngineConfig::identity() sets");
@@ -71,6 +73,7 @@ static_assert(std::is_same_v<decltype(IdentityInputs::target), compiler::machine
 static_assert(std::is_same_v<decltype(IdentityInputs::guardLayout),
                              decltype(engines::guardPageLayoutOf(std::declval<EngineConfig const&>()))>);
 static_assert(std::is_same_v<decltype(IdentityInputs::dispatch), decltype(EngineConfig::dispatch)>);
+static_assert(std::is_same_v<decltype(IdentityInputs::observerPolls), decltype(EngineConfig::observerPolls)>);
 
 IdentityInputs EngineConfig::identityInputs() const noexcept
 {
@@ -85,6 +88,7 @@ IdentityInputs EngineConfig::identityInputs() const noexcept
         .target = hostTarget(cpuFeatures.value_or(compiler::machine::CpuFeatures {})),
         .guardLayout = engines::guardPageLayoutOf(*this),
         .dispatch = dispatch,
+        .observerPolls = observerPolls,
     };
 }
 
@@ -204,9 +208,12 @@ Engine::Engine(EngineConfig config) noexcept:
     _identity { _config.identity() },
     _virtualMemory { _config.virtualMemory != nullptr ? _config.virtualMemory
                                                       : std::make_shared<platform::SystemVirtualMemory>() },
-    _alternateStack { _config.alternateStack != nullptr ? _config.alternateStack
-                                                        : std::shared_ptr<platform::IAlternateStack> {
-                                                              platform::makeSystemAlternateStack() } }
+    _alternateStack {
+        _config.alternateStack != nullptr
+            ? _config.alternateStack
+            : std::shared_ptr<platform::IAlternateStack> { platform::makeSystemAlternateStack() }
+    },
+    _sharedMemoryAllocator { std::make_shared<runtime::ReservedSharedMemoryAllocator>(_virtualMemory) }
 {
     ISOLINE_PRECONDITION(_config.features.checkPrerequisites().has_value());
     ISOLINE_PRECONDITION(engines::rowOf(_config.engine) != nullptr);

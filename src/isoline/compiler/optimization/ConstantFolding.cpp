@@ -2,6 +2,7 @@
 #include <core/Assert.hpp>
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <memory_resource>
@@ -12,6 +13,7 @@
 #include <vector>
 
 #include <isoline/compiler/intermediate/Function.hpp>
+#include <isoline/compiler/intermediate/KnownBits.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/optimization/FoldingTable.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
@@ -110,6 +112,10 @@ namespace
                         if (foldTrapIf(block, position, index) == BlockEnd::Ended)
                             return {};
                         break;
+                    case Operation::CheckAlignment:
+                        if (foldCheckAlignment(block, position, index) == BlockEnd::Ended)
+                            return {};
+                        break;
                     case Operation::Branch: foldBranch(index); break;
                     case Operation::Switch: foldSwitch(index); break;
                     default:
@@ -125,6 +131,18 @@ namespace
         [[nodiscard]] std::optional<uint64_t> constant(ValueId value) const noexcept
         {
             return constantOf(_function, _definitions, value);
+        }
+
+        /// The bits of index @p value below @p span (a power of two), if they are known: a constant's, or 0
+        /// where its known zeros reach the span.
+        [[nodiscard]] std::optional<uint64_t> lowBitsOf(ValueId value, uint64_t span) const noexcept
+        {
+            if (auto const known = constant(value))
+                return *known & (span - 1);
+            if (intermediate::knownBitsOf(_function, _definitions, value).trailingZeros
+                >= std::countr_zero(span))
+                return uint64_t { 0 };
+            return std::nullopt;
         }
 
         /// Folds trapIf or trapIfSubject at @p position of @p block on a constant condition: on zero it never
@@ -146,6 +164,33 @@ namespace
                 return BlockEnd::Continues;
             auto const code = static_cast<runtime::TrapCode>(_function.immediates(instruction.immediates)[0]);
             endWithTrap(block, position, code);
+            return BlockEnd::Ended;
+        }
+
+        /// Folds checkAlignment at @p position of @p block where the low bits of its effective address are
+        /// known: those of a constant index, or of an index whose bits below the span are known 0
+        /// (intermediate::knownBitsOf(), (i << 2) & 252 for a 4-byte span), whose sum with the offset has
+        /// the offset's. An aligned address needs no check and goes, and a misaligned one always traps
+        /// UnalignedAtomic and ends the block. Only the low bits of index + offset decide, as in the emitted
+        /// check, so a memory64 sum past 2^64 - 1 folds as it would test. Translation puts the check first
+        /// among an atomic's checks (runtime::AtomicTrapOrderTable), so its trap stays the first.
+        /// @return Whether it ended the block.
+        BlockEnd foldCheckAlignment(BlockId block, std::size_t position, uint32_t index)
+        {
+            auto const& instruction = _function.instruction(index);
+            auto const immediates = _function.immediates(instruction.immediates);
+            auto const offset = immediates[1];
+            auto const span = immediates[2];
+            Require(std::has_single_bit(span));
+            auto const address = lowBitsOf(_function.operands(instruction.operands)[0], span);
+            if (!address)
+                return BlockEnd::Continues;
+            if (((*address + offset) & (span - 1)) == 0)
+            {
+                _function.remove(index);
+                return BlockEnd::Continues;
+            }
+            endWithTrap(block, position, runtime::TrapCode::UnalignedAtomic);
             return BlockEnd::Ended;
         }
 

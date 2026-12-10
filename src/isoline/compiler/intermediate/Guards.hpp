@@ -396,9 +396,11 @@ enum class GuardScope : uint8_t
 /// Whether a use may take a pointer whose guard relies on the guard pages (GuardRow::faultMode).
 enum class FaultingRoot : uint8_t
 {
-    Refused,  ///< Never: guardAddress, whose 0 + offset would be a guest-chosen absolute address, and every
-              ///< table or dispatch use, whose guards are no memory's.
-    Admitted, ///< A load or store: the access is the check, and faults in the guard past the end.
+    Refused, ///< Never: guardAddress, whose 0 + offset would be a guest-chosen absolute address, and every
+             ///< table or dispatch use, whose guards are no memory's.
+    /// A load or store, plain or atomic: the access is the check, and faults in the guard past the end (an
+    /// atomic one's alignment checked first, so that it never straddles it).
+    Admitted,
 };
 
 /// How far past its guarded address a use reaches.
@@ -441,6 +443,30 @@ inline constexpr auto GuardedUseTable = std::to_array<GuardedUseRow>({
       .extent = UseExtent::Size,
       .faultingRoot = FaultingRoot::Admitted },
     { .operation = Operation::Store,
+      .operand = 0,
+      .guard = Operation::CheckMemory,
+      .scope = GuardScope::Memory,
+      .extent = UseExtent::Size,
+      .faultingRoot = FaultingRoot::Admitted },
+    { .operation = Operation::AtomicLoad,
+      .operand = 0,
+      .guard = Operation::CheckMemory,
+      .scope = GuardScope::Memory,
+      .extent = UseExtent::Size,
+      .faultingRoot = FaultingRoot::Admitted },
+    { .operation = Operation::AtomicStore,
+      .operand = 0,
+      .guard = Operation::CheckMemory,
+      .scope = GuardScope::Memory,
+      .extent = UseExtent::Size,
+      .faultingRoot = FaultingRoot::Admitted },
+    { .operation = Operation::AtomicReadModifyWrite,
+      .operand = 0,
+      .guard = Operation::CheckMemory,
+      .scope = GuardScope::Memory,
+      .extent = UseExtent::Size,
+      .faultingRoot = FaultingRoot::Admitted },
+    { .operation = Operation::AtomicCompareExchange,
       .operand = 0,
       .guard = Operation::CheckMemory,
       .scope = GuardScope::Memory,
@@ -712,6 +738,7 @@ static_assert(isInOperationOrder(MemoryMotionTable, &MemoryMotionRow::operation)
     switch (effectOf(operation))
     {
         case Effect::Call:
+        case Effect::Atomic: // another agent's grow becomes visible at a synchronizing operation (D4)
         case Effect::Poll: return MemoryMotion::MayMove;
         default: return MemoryMotion::None;
     }

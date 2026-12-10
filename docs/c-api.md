@@ -168,6 +168,7 @@ give every value.
 | `ISOLINE_ERROR_EMBEDDER` | 29 | The embedder's own error (isoline_error_new). | always 0 |
 | `ISOLINE_ERROR_REENTRANT_CALL` | 30 | A call not allowed from inside a callback. | always 0 |
 | `ISOLINE_ERROR_COMPILE_REFUSED` | 31 | A module the compiled engine's compiler refused: a feature it defers, or past one of its caps. | always 0 |
+| `ISOLINE_ERROR_OBSERVER_POLLS_MISSING` | 32 | A module whose code lacks the observer-only poll sites it has, instantiated in a store with a poll observer. | always 0 |
 
 <a id="details-invalidtypereason"></a>
 ### Details: InvalidTypeReason

@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -61,9 +62,69 @@ enum class RunFailure : uint8_t
 {
     None,     ///< It did.
     Deadlock, ///< Every agent left waited with no deadline: the scheduler ended the run.
-    Deadline, ///< The run outlasted its deadline: its stores were interrupted.
+    Deadline, ///< The run outlasted its deadline on the wall clock (ThreadsGuard): its stores were
+              ///< interrupted.
     Harness,  ///< An agent's store, instance or call could not be made: the harness's fault.
+    Budget,   ///< The run's agents spent their budget of CPU time (ThreadsGuard): its stores were
+              ///< interrupted.
 };
+
+/// The last RunFailure enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastRunFailure = RunFailure::Budget;
+
+/// What a lane makes of a run that ended as a RunFailure says.
+enum class RunVerdict : uint8_t
+{
+    /// It is a value like any other field: the program's own ending (or the harness's, which names the
+    /// participant), the same on every engine.
+    Compared,
+    /// A guard ended it (ThreadsGuard): where the guard cut the agents off, and so every value read after,
+    /// is the machine's to decide, not the program's. The lanes compare none of it and report the participant
+    /// as hung.
+    Hung,
+};
+
+/// One RunFailure: its name, what a lane makes of it, and what the lane does about it first.
+struct RunFailureRow
+{
+    RunFailure failure;      ///< The failure, at its enumerator's index.
+    std::string_view name;   ///< Its name in a Divergence.
+    RunVerdict verdict;      ///< What a lane makes of it.
+    OracleRecovery recovery; ///< What the lane does about it before it makes anything of it.
+};
+
+/// Every RunFailure, in order. Adding a guard is adding a row: the lanes follow. A run past its CPU-time
+/// budget runs once more with OracleRerunDeadlineScale times it: the budget counts the agents' threads' CPU
+/// time, the kernel's work for them too, and a machine short of memory or contended can charge them seconds
+/// of it that are no engine's (a reclaim or compaction stall, a lock spun on while its holder waits for a
+/// CPU). Such a stall seldom strikes twice; a spinning engine always does. Its wall-clock deadline is given
+/// all the room libFuzzer's -timeout leaves, so a run past it is not run again.
+inline constexpr auto RunFailureRows = std::to_array<RunFailureRow>({
+    { .failure = RunFailure::None,
+      .name = "none",
+      .verdict = RunVerdict::Compared,
+      .recovery = OracleRecovery::Report },
+    { .failure = RunFailure::Deadlock,
+      .name = "deadlock",
+      .verdict = RunVerdict::Compared,
+      .recovery = OracleRecovery::Report },
+    { .failure = RunFailure::Deadline,
+      .name = "past its wall-clock deadline",
+      .verdict = RunVerdict::Hung,
+      .recovery = OracleRecovery::Report },
+    { .failure = RunFailure::Harness,
+      .name = "harness",
+      .verdict = RunVerdict::Compared,
+      .recovery = OracleRecovery::Report },
+    { .failure = RunFailure::Budget,
+      .name = "past its CPU-time budget",
+      .verdict = RunVerdict::Hung,
+      .recovery = OracleRecovery::Rerun },
+});
+
+static_assert(meta::firstMisplacedRow<LastRunFailure>(RunFailureRows, &RunFailureRow::failure)
+                  == meta::NoMisplacedRow,
+              "RunFailureRows must hold one row per RunFailure, at the index of its enumerator");
 
 /// What one participant observed of one run of a threads program.
 struct ThreadsObservation
@@ -72,8 +133,11 @@ struct ThreadsObservation
     uint64_t memoryPages = 0;              ///< The shared memory's pages at the end.
     uint64_t memoryDigest = 0;             ///< A digest of its bytes at the end.
     RunFailure failure = RunFailure::None; ///< Whether the run ended as its programs did.
-
-    bool operator==(ThreadsObservation const&) const = default;
+    /// The agents' wall clock under ThreadsExecution::RealThreads, from their release at once to the last
+    /// one's end (zero under Interleaved): what the threads benchmarks time, the load, compile and
+    /// instantiation left out as Wasmtime's runner leaves them. No ThreadsField names it, so no lane compares
+    /// it.
+    std::chrono::nanoseconds agentsWallClock {};
 };
 
 /// Each thing a threads lane may compare.

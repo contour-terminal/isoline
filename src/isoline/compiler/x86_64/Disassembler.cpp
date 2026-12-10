@@ -205,13 +205,18 @@ namespace
         if (auto const vex = vexPrefixOf(bytes))
             return *vex;
         auto prefixes = Prefixes {};
-        if (!bytes.empty())
-            for (auto const& row: PrefixTable)
-                if (row.kind == PrefixKind::Legacy && bytes[0] == row.legacy)
-                {
-                    prefixes.prefix = row.prefix;
-                    prefixes.opcodeStart = 1;
-                }
+        // The longest legacy prefix the bytes start with: 66 F0 over 66.
+        for (auto const& row: PrefixTable)
+        {
+            auto const legacy = std::span { row.legacy }.first(row.legacyBytes);
+            // Not std::ranges::starts_with, which libstdc++ 14 lacks.
+            if (row.kind == PrefixKind::Legacy && legacy.size() > prefixes.opcodeStart
+                && bytes.size() >= legacy.size() && std::ranges::equal(bytes.first(legacy.size()), legacy))
+            {
+                prefixes.prefix = row.prefix;
+                prefixes.opcodeStart = legacy.size();
+            }
+        }
         if (prefixes.opcodeStart < bytes.size() && (bytes[prefixes.opcodeStart] & 0xf0U) == 0x40U)
         {
             prefixes.rex = bytes[prefixes.opcodeStart];

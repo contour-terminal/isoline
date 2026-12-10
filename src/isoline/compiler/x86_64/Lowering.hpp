@@ -27,10 +27,12 @@
 #include <initializer_list>
 #include <memory_resource>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <utility>
 #include <vector>
 
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
@@ -800,8 +802,8 @@ struct GuardedAddress
                                                     uint64_t offset,
                                                     SpectreGuard spectre);
 
-/// inBoundsAddress: @p base + @p offset: lea when the offset fits a signed 32-bit displacement, else mov
-/// imm64 and add.
+/// inBoundsAddress: @p base + @p offset: @p base itself for an offset of 0 (an access takes [base], with no
+/// copy), lea when the offset fits a signed 32-bit displacement, else mov imm64 and add.
 [[nodiscard]] machine::VirtualRegister inBoundsAddress(Writer const& writer,
                                                        machine::VirtualRegister base,
                                                        uint64_t offset);
@@ -1059,6 +1061,7 @@ struct OutOfLinePath
         TrapSubject, ///< A trap site that also stores a subject register.
         PollSlow,    ///< A poll's slow path.
         CopyMemory,  ///< memory.copy's out-of-line path: the stub on the stored operands.
+        FillMemory,  ///< memory.fill's out-of-line path: the stub on the stored operands.
         HostCall,    ///< A dispatched call's host-call path.
         JumpTable,   ///< A switch's jump table.
         EntryPoll,   ///< The FunctionEntry poll's slow path, before the frame.
@@ -1069,9 +1072,9 @@ struct OutOfLinePath
     machine::CodeLabel resume {};  ///< Where it returns to (PollSlow, HostCall).
     /// PollSlow and EntryPoll: where an exhausted countdown enters, its borrow undone, before label.
     machine::CodeLabel exhausted {};
-    /// CopyMemory: where a range past its offset span (copyOffsetSpanOf()) enters to be checked against the
-    /// memories' bytes (copyMemorySlowPath()), and where it then returns to; none where the copy checks them
-    /// inline.
+    /// CopyMemory and FillMemory: where a range past its offset span (copyOffsetSpanOf()) enters to be
+    /// checked against the memories' bytes (copyMemorySlowPath(), fillMemorySlowPath()), and where it then
+    /// returns to; none where it checks them inline.
     std::optional<std::pair<machine::CodeLabel, machine::CodeLabel>> pastSpan {};
     uint32_t instruction = 0;                        ///< The instruction it belongs to.
     runtime::TrapCode code {};                       ///< TrapSubject: its trap.
@@ -1093,6 +1096,25 @@ enum class FramePhase : uint8_t
 
 /// How many FramePhase enumerators there are.
 inline constexpr auto FramePhaseCount = std::size_t { std::to_underlying(FramePhase::Body) } + 1;
+
+/// What the condition flags hold where the encoder expands a pseudo-instruction.
+enum class ConditionFlags : uint8_t
+{
+    Unknown,         ///< Nothing the expansion may use: a Branch tests its condition (test r32, r32).
+    ZeroOfCondition, ///< ZF is set iff the low 32 bits of the Branch's condition are zero: the instruction
+                     ///< just before, in the same block and without a move between, wrote that register
+                     ///< and set ZF by it (ZeroFlagWriters).
+};
+
+/// The instructions whose ZF tells whether the 32-bit result they write to their first operand, a register,
+/// is zero (Intel SDM Vol. 2: add, sub, and, or and xor set ZF by their result). A Branch on that register
+/// right after one needs no test of its own: a loop's counter (`sub esi, 1; jne`) is the case.
+inline constexpr auto ZeroFlagWriters = std::to_array<Mnemonic>({
+    Mnemonic::Add32RR, Mnemonic::Add32RM,  Mnemonic::Add32RI,  Mnemonic::Add32RI8, Mnemonic::Sub32RR,
+    Mnemonic::Sub32RM, Mnemonic::Sub32RI,  Mnemonic::Sub32RI8, Mnemonic::And32RR,  Mnemonic::And32RM,
+    Mnemonic::And32RI, Mnemonic::And32RI8, Mnemonic::Or32RR,   Mnemonic::Or32RM,   Mnemonic::Or32RI,
+    Mnemonic::Or32RI8, Mnemonic::Xor32RR,  Mnemonic::Xor32RM,  Mnemonic::Xor32RI,  Mnemonic::Xor32RI8,
+});
 
 /// What the encode-time sequences of one function share.
 class FunctionEmitter
@@ -1132,7 +1154,9 @@ class FunctionEmitter
     void prologue();
 
     /// Expands the pseudo-instruction at @p instruction, whose next block in the layout is @p next.
-    void expand(uint32_t instruction, std::optional<machine::BlockId> next);
+    /// @param flags What the condition flags hold as it starts: a Branch whose condition's zero flag they
+    ///              already hold branches on them without a test.
+    void expand(uint32_t instruction, std::optional<machine::BlockId> next, ConditionFlags flags);
 
     /// Emits every deferred path and trap site, after the body: the body's in the function's range, then the
     /// pre-frame range (FramePhase::PreFrame) with the entry poll's slow path and the pre-frame exits, left
@@ -1248,33 +1272,306 @@ void entrySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 /// back to the n pushes, the pops in reverse, pop rbp, ret.
 void leaveFrame(FunctionEmitter& emitter);
 
-/// The poll fast path (P5 Decision "Poll fast path"): load the interrupt flag's address, cmp byte [flag], 0,
-/// jne slow, test steps, steps, je slow, dec steps; the slow path (pollSlowPath()) out of line.
-/// @param steps The countdown's register; none for pollStored, whose countdown is in the execution state.
-void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<machine::PhysicalRegister> steps);
+/// A Pseudo::Poll's registers: its countdown, decremented in place, and the interrupt flag's address.
+struct PollRegisters
+{
+    machine::PhysicalRegister steps; ///< The countdown.
+    machine::PhysicalRegister
+        flag; ///< The interrupt flag's address (intermediate::Operation::InterruptFlagAddress).
+};
+
+/// The poll fast path (P5 Decision "Poll fast path"): cmp byte [flag], 0, jne slow, then the countdown
+/// decremented and tested; the slow path (pollSlowPath()) out of line. pollStored loads the flag's address
+/// into rax first, and charges the countdown the execution state holds.
+/// @param registers The countdown's and the flag address's registers; none for pollStored.
+void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<PollRegisters> registers);
 
 /// A poll's slow path: the countdown stored, callStub(PollSlow) with the poll site, a failed status to the
 /// trap exit, the countdown reloaded, back to the fast path's end.
 void pollSlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
-/// memory.copy of operands below 2^32 (Pseudo::CopyMemory): its count of 1 to BulkPollBytes bytes, no
-/// interrupt raised, both ranges within their memories, then its granule's step taken from the stored
-/// countdown, and the copy through ExecutionState::copyBytes; the same checks in the same order as the
-/// MemoryCopy stub's one-granule path, which every copy that fails one of them takes out of line
-/// (copyMemorySlowPath()). Under SpectreGuard::Enabled a mispredicted range check copies no bytes: the count
-/// is clamped to 0. Where the memories' declared minimum has an offset span (copyOffsetSpanOf()), both ends
-/// are first tested against it through their bitwise or: a copy within it reads no bound and, under the
-/// guard, masks its offsets and count instead of clamping (no mask changes them, and a mispredicted test
-/// copies within the minimum), so neither its branch nor the count the copy reads waits on its ends or a
-/// load; a copy past the span is checked against the memories' bytes out of line.
+/// memory.copy of operands below 2^32 (Pseudo::CopyMemory, Pseudo::SharedCopyMemory): its count of 1 to
+/// BulkPollBytes bytes, no interrupt raised, both ranges within their memories, then its granule's step taken
+/// from the stored countdown, and the copy through ExecutionState::copyBytes, or a shared one's by rep movsb
+/// (through ExecutionState::sharedCopyBytes, the vector kernel, where the destination starts within the
+/// source, which must copy from the end down); the same checks in
+/// the same order as the MemoryCopy stub's one-granule path, which every copy that fails one of them takes
+/// out of line (copyMemorySlowPath()). Under SpectreGuard::Enabled a mispredicted range check copies no
+/// bytes: the count is clamped to 0. Where the memories' declared minimum has an offset span
+/// (copyOffsetSpanOf()), both ends are first tested against it through their bitwise or: a copy within it
+/// reads no bound and, under the guard, masks its offsets and count instead of clamping (no mask changes
+/// them, and a mispredicted test copies within the minimum), so neither its branch nor the count the copy
+/// reads waits on its ends or a load; a copy past the span is checked against the memories' bytes out of
+/// line.
 void copyMemory(FunctionEmitter& emitter, uint32_t instruction);
 
 /// memory.copy's out-of-line paths: the ranges of a copy past its offset span checked against
 /// their bytes and back to the fast path (where it has that tier); then the borrow of an exhausted countdown
 /// undone, the stub's operands stored
-/// in ExecutionState::stubOperands, ExecutionState::copyStored called, a failed status to the trap exit,
-/// back to the fast path's end.
+/// in ExecutionState::stubOperands, ExecutionState::copyStored (sharedCopyStored for a shared copy) called, a
+/// failed status to the trap exit, back to the fast path's end.
 void copyMemorySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
+
+/// memory.fill of operands below 2^32 (Pseudo::FillMemory, Pseudo::SharedFillMemory), as copyMemory(): its
+/// count of 1 to BulkPollBytes bytes, no interrupt raised, its range within its memory (or both its ends
+/// below its offset span, masked under the guard), then its granule's step taken from the stored countdown,
+/// and the fill through ExecutionState::fillBytes (sharedFillBytes for a shared memory: the fill kernel),
+/// the byte zero-extended; the same checks in the same order as the MemoryFill stub's one-granule path,
+/// which every fill that fails one of them takes out of line (fillMemorySlowPath()). Under
+/// SpectreGuard::Enabled a mispredicted range check fills no bytes: the count is clamped to 0.
+void fillMemory(FunctionEmitter& emitter, uint32_t instruction);
+
+/// memory.fill's out-of-line paths, as copyMemorySlowPath(): the range of a fill past its offset span checked
+/// against the memory's bytes and back to the fast path; then the borrow of an exhausted countdown undone,
+/// the stub's operands stored in ExecutionState::stubOperands, ExecutionState::fillStored (sharedFillStored
+/// for a shared memory) called, a failed status to the trap exit, back to the fast path's end.
+void fillMemorySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
+
+// Atomics of a shared memory (the threads proposal, D3: the C++11 sequentially consistent mapping;
+// LoweringAtomics.cpp). A load is a plain mov or movzx (selection's Load emitter), a store an xchg, an add a
+// lock xadd, a sub a lock xadd of the negated operand, an exchange an xchg, a compare-exchange a lock cmpxchg
+// with the expected value in rax, and an and, or or xor a lock cmpxchg loop (Pseudo::AtomicLoop). Where
+// nothing reads its result, an add, sub, and, or or xor is that one instruction under lock in memory, of a
+// register or of a constant that fits a sign-extended imm8. atomic.fence is mfence. An unshared memory's
+// read-modify-write is a plain load, operation and store (translation's binary::UnsharedLowering::Plain),
+// which selection folds into the same instruction without the lock (StoredReadModifyWrite).
+
+/// Whether a read-modify-write in memory takes the lock prefix.
+enum class Locking : uint8_t
+{
+    Plain,  ///< No lock: an unshared memory's, which no other agent observes.
+    Locked, ///< lock: a shared memory's atomic.
+};
+
+/// What a read-modify-write in memory reads besides the memory.
+enum class InMemoryOperand : uint8_t
+{
+    Register,  ///< A register of the access's width.
+    Immediate, ///< A sign-extended imm8 (inMemoryImmediateOf()).
+};
+
+/// How an atomic read-modify-write lowers.
+enum class AtomicLowering : uint8_t
+{
+    ExchangeAdd,         ///< lock xadd of a copy of the operand.
+    NegatedExchangeAdd,  ///< neg of a copy of the operand, then lock xadd: a sub.
+    Exchange,            ///< xchg of a copy of the operand.
+    CompareExchangeLoop, ///< The operation in a lock cmpxchg loop (Pseudo::AtomicLoop).
+};
+
+/// One atomic read-modify-write's lowering.
+struct AtomicReadModifyWriteRow
+{
+    binary::AtomicOperation operation; ///< The read-modify-write.
+    AtomicLowering lowering;           ///< How it lowers.
+    Mnemonic loop32 = Mnemonic::Ud2;   ///< A loop's operation on a 1-, 2- or 4-byte access; Ud2 for none.
+    Mnemonic loop64 = Mnemonic::Ud2;   ///< A loop's operation on an 8-byte access; Ud2 for none.
+    /// Its lock form in memory by access width (AtomicWidthTable's order), for when nothing reads its result;
+    /// Ud2 for none.
+    std::array<Mnemonic, 4> unused { Mnemonic::Ud2, Mnemonic::Ud2, Mnemonic::Ud2, Mnemonic::Ud2 };
+    /// The same of a constant, its imm8 sign-extended to the width (inMemoryImmediateOf()); Ud2 for none.
+    std::array<Mnemonic, 4> unusedImmediate { Mnemonic::Ud2, Mnemonic::Ud2, Mnemonic::Ud2, Mnemonic::Ud2 };
+    /// The unused column's forms without the lock, for an unshared memory (Locking::Plain); Ud2 for none.
+    std::array<Mnemonic, 4> plain { Mnemonic::Ud2, Mnemonic::Ud2, Mnemonic::Ud2, Mnemonic::Ud2 };
+    /// The unusedImmediate column's forms without the lock; Ud2 for none.
+    std::array<Mnemonic, 4> plainImmediate { Mnemonic::Ud2, Mnemonic::Ud2, Mnemonic::Ud2, Mnemonic::Ud2 };
+};
+
+/// Every read-modify-write, in binary::AtomicOperation order from Add.
+inline constexpr auto AtomicReadModifyWriteTable = std::to_array<AtomicReadModifyWriteRow>({
+    { .operation = binary::AtomicOperation::Add,
+      .lowering = AtomicLowering::ExchangeAdd,
+      .unused = { Mnemonic::LockAdd8MR, Mnemonic::LockAdd16MR, Mnemonic::LockAdd32MR, Mnemonic::LockAdd64MR },
+      .unusedImmediate = { Mnemonic::LockAdd8MI,
+                           Mnemonic::LockAdd16MI8,
+                           Mnemonic::LockAdd32MI8,
+                           Mnemonic::LockAdd64MI8 },
+      .plain = { Mnemonic::Add8MR, Mnemonic::Add16MR, Mnemonic::Add32MR, Mnemonic::Add64MR },
+      .plainImmediate = { Mnemonic::Add8MI, Mnemonic::Add16MI8, Mnemonic::Add32MI8, Mnemonic::Add64MI8 } },
+    { .operation = binary::AtomicOperation::Sub,
+      .lowering = AtomicLowering::NegatedExchangeAdd,
+      .unused = { Mnemonic::LockSub8MR, Mnemonic::LockSub16MR, Mnemonic::LockSub32MR, Mnemonic::LockSub64MR },
+      .unusedImmediate = { Mnemonic::LockSub8MI,
+                           Mnemonic::LockSub16MI8,
+                           Mnemonic::LockSub32MI8,
+                           Mnemonic::LockSub64MI8 },
+      .plain = { Mnemonic::Sub8MR, Mnemonic::Sub16MR, Mnemonic::Sub32MR, Mnemonic::Sub64MR },
+      .plainImmediate = { Mnemonic::Sub8MI, Mnemonic::Sub16MI8, Mnemonic::Sub32MI8, Mnemonic::Sub64MI8 } },
+    { .operation = binary::AtomicOperation::And,
+      .lowering = AtomicLowering::CompareExchangeLoop,
+      .loop32 = Mnemonic::And32RR,
+      .loop64 = Mnemonic::And64RR,
+      .unused = { Mnemonic::LockAnd8MR, Mnemonic::LockAnd16MR, Mnemonic::LockAnd32MR, Mnemonic::LockAnd64MR },
+      .unusedImmediate = { Mnemonic::LockAnd8MI,
+                           Mnemonic::LockAnd16MI8,
+                           Mnemonic::LockAnd32MI8,
+                           Mnemonic::LockAnd64MI8 },
+      .plain = { Mnemonic::And8MR, Mnemonic::And16MR, Mnemonic::And32MR, Mnemonic::And64MR },
+      .plainImmediate = { Mnemonic::And8MI, Mnemonic::And16MI8, Mnemonic::And32MI8, Mnemonic::And64MI8 } },
+    { .operation = binary::AtomicOperation::Or,
+      .lowering = AtomicLowering::CompareExchangeLoop,
+      .loop32 = Mnemonic::Or32RR,
+      .loop64 = Mnemonic::Or64RR,
+      .unused = { Mnemonic::LockOr8MR, Mnemonic::LockOr16MR, Mnemonic::LockOr32MR, Mnemonic::LockOr64MR },
+      .unusedImmediate = { Mnemonic::LockOr8MI,
+                           Mnemonic::LockOr16MI8,
+                           Mnemonic::LockOr32MI8,
+                           Mnemonic::LockOr64MI8 },
+      .plain = { Mnemonic::Or8MR, Mnemonic::Or16MR, Mnemonic::Or32MR, Mnemonic::Or64MR },
+      .plainImmediate = { Mnemonic::Or8MI, Mnemonic::Or16MI8, Mnemonic::Or32MI8, Mnemonic::Or64MI8 } },
+    { .operation = binary::AtomicOperation::Xor,
+      .lowering = AtomicLowering::CompareExchangeLoop,
+      .loop32 = Mnemonic::Xor32RR,
+      .loop64 = Mnemonic::Xor64RR,
+      .unused = { Mnemonic::LockXor8MR, Mnemonic::LockXor16MR, Mnemonic::LockXor32MR, Mnemonic::LockXor64MR },
+      .unusedImmediate = { Mnemonic::LockXor8MI,
+                           Mnemonic::LockXor16MI8,
+                           Mnemonic::LockXor32MI8,
+                           Mnemonic::LockXor64MI8 },
+      .plain = { Mnemonic::Xor8MR, Mnemonic::Xor16MR, Mnemonic::Xor32MR, Mnemonic::Xor64MR },
+      .plainImmediate = { Mnemonic::Xor8MI, Mnemonic::Xor16MI8, Mnemonic::Xor32MI8, Mnemonic::Xor64MI8 } },
+    { .operation = binary::AtomicOperation::Exchange, .lowering = AtomicLowering::Exchange },
+});
+
+static_assert(
+    [] {
+        auto expected = std::to_underlying(binary::AtomicOperation::Add);
+        for (auto const& row: AtomicReadModifyWriteTable)
+            if (std::to_underlying(row.operation) != expected++)
+                return false;
+        return expected == std::to_underlying(binary::AtomicOperation::Exchange) + 1;
+    }(),
+    "AtomicReadModifyWriteTable must hold one row per read-modify-write, in AtomicOperation order from Add");
+
+/// The row of read-modify-write @p operation (Require: one of Add to Exchange).
+[[nodiscard]] AtomicReadModifyWriteRow const& atomicReadModifyWriteRowOf(
+    binary::AtomicOperation operation) noexcept;
+
+/// The forms of an atomic access of one width.
+struct AtomicWidthRow
+{
+    uint8_t size;             ///< The bytes it accesses.
+    Mnemonic load;            ///< The zero-extending load: a loop's first read.
+    Mnemonic exchange;        ///< xchg.
+    Mnemonic exchangeAdd;     ///< lock xadd.
+    Mnemonic compareExchange; ///< lock cmpxchg.
+    /// What wraps a value to the width, zero-extended: movzx of a narrow one, mov r32 or mov r64. What a
+    /// compare-exchange's expected value goes through, and what a narrow xadd's or xchg's result does, whose
+    /// write left the register's upper bytes as the operand had them.
+    Mnemonic wrap;
+};
+
+/// Every atomic access width, narrowest first: index std::countr_zero(size).
+inline constexpr auto AtomicWidthTable = std::to_array<AtomicWidthRow>({
+    { 1,
+      Mnemonic::Movzx32M8,
+      Mnemonic::Xchg8MR,
+      Mnemonic::Xadd8MR,
+      Mnemonic::Cmpxchg8MR,
+      Mnemonic::Movzx32R8 },
+    { 2,
+      Mnemonic::Movzx32M16,
+      Mnemonic::Xchg16MR,
+      Mnemonic::Xadd16MR,
+      Mnemonic::Cmpxchg16MR,
+      Mnemonic::Movzx32R16 },
+    { 4,
+      Mnemonic::Mov32RM,
+      Mnemonic::Xchg32MR,
+      Mnemonic::Xadd32MR,
+      Mnemonic::Cmpxchg32MR,
+      Mnemonic::Mov32RR },
+    { 8,
+      Mnemonic::Mov64RM,
+      Mnemonic::Xchg64MR,
+      Mnemonic::Xadd64MR,
+      Mnemonic::Cmpxchg64MR,
+      Mnemonic::Mov64RR },
+});
+
+static_assert(std::ranges::all_of(std::views::iota(std::size_t { 0 }, AtomicWidthTable.size()),
+                                  [](std::size_t index) {
+                                      return AtomicWidthTable[index].size == std::size_t { 1 } << index;
+                                  }),
+              "AtomicWidthTable must hold the widths 1, 2, 4 and 8, at index log2(size)");
+
+/// The forms of an access of @p size bytes (Require: 1, 2, 4 or 8).
+[[nodiscard]] AtomicWidthRow const& atomicWidthOf(uint64_t size) noexcept;
+
+/// checkAlignment: a trap of UnalignedAtomic unless @p index + @p offset is a multiple of @p span, the
+/// access's width; test of the index's low bits, or of a lea of them and the offset's, then TrapIf. A span
+/// of 1 checks nothing.
+/// @param index The access's index, I32 or I64: only its low bits are read.
+void checkAlignment(Writer const& writer, machine::VirtualRegister index, uint64_t offset, uint64_t span);
+
+/// An atomic store (D3): xchg of a copy of @p value into @p access, whose implicit lock orders it.
+/// @param access The access's memory operand.
+/// @param size The bytes it writes.
+void atomicStore(Writer const& writer,
+                 machine::MachineOperand const& access,
+                 machine::VirtualRegister value,
+                 uint64_t size);
+
+/// An atomic read-modify-write @p operation of @p size bytes at @p access with @p value, by its
+/// AtomicReadModifyWriteTable row: what the bytes held, zero-extended, in a new register.
+[[nodiscard]] machine::VirtualRegister atomicReadModifyWrite(Writer const& writer,
+                                                             machine::MachineOperand const& access,
+                                                             machine::VirtualRegister value,
+                                                             binary::AtomicOperation operation,
+                                                             uint64_t size);
+
+/// The form in memory of read-modify-write @p operation (AtomicReadModifyWriteRow's unused, unusedImmediate,
+/// plain or plainImmediate column).
+/// @param operation The read-modify-write: one of Add to Exchange.
+/// @param locking Whether it takes the lock prefix.
+/// @param operand What it reads besides the memory.
+/// @param size The access's bytes: 1, 2, 4 or 8.
+/// @return The form; Ud2 where there is none.
+[[nodiscard]] Mnemonic inMemoryFormOf(binary::AtomicOperation operation,
+                                      Locking locking,
+                                      InMemoryOperand operand,
+                                      uint64_t size) noexcept;
+
+/// An add, sub, and, or or xor in memory whose result nothing reads, of a register (inMemoryFormOf(),
+/// Require: it has one): an atomic's lock form, or an unshared memory's load, operation and store folded.
+void readModifyWriteInMemory(Writer const& writer,
+                             machine::MachineOperand const& access,
+                             machine::VirtualRegister value,
+                             binary::AtomicOperation operation,
+                             uint64_t size,
+                             Locking locking);
+
+/// The imm8 that stands for the constant @p value in an access of @p size bytes: its low byte for a byte
+/// access, whose imm8 is the whole operand; for a wider one the value wrapped to the width, where
+/// sign-extending a byte gives it back.
+/// @param value The operand's bits, as its IR constant holds them.
+/// @param size The access's bytes: 1, 2, 4 or 8.
+/// @return The imm8, sign-extended; none where the value needs more.
+[[nodiscard]] std::optional<int64_t> inMemoryImmediateOf(uint64_t value, uint64_t size) noexcept;
+
+/// readModifyWriteInMemory() of a constant, as an imm8.
+/// @param operand The imm8, inMemoryImmediateOf()'s.
+void readModifyWriteInMemoryImmediate(Writer const& writer,
+                                      machine::MachineOperand const& access,
+                                      int64_t operand,
+                                      binary::AtomicOperation operation,
+                                      uint64_t size,
+                                      Locking locking);
+
+/// An atomic compare-exchange of @p size bytes at @p access: lock cmpxchg of @p replacement with @p expected
+/// wrapped to the width into rax (Review Focus 4), which then holds what the bytes held, zero-extended: the
+/// result, moved out of rax into a new register.
+[[nodiscard]] machine::VirtualRegister atomicCompareExchange(Writer const& writer,
+                                                             machine::MachineOperand const& access,
+                                                             machine::VirtualRegister expected,
+                                                             machine::VirtualRegister replacement,
+                                                             uint64_t size);
+
+/// Pseudo::AtomicLoop: the operation of its AtomicReadModifyWriteRow on a copy of what rax holds and the
+/// operand, then lock cmpxchg of the copy, again while another agent wrote the bytes since rax was read (the
+/// cmpxchg reloaded rax then). One pseudo-instruction, so that nothing is spilled or reloaded within the
+/// loop.
+void atomicLoop(FunctionEmitter& emitter, uint32_t instruction);
 
 /// A trap site: the step countdown stored when the site names it, PendingAbrupt's kind, code and subject
 /// presence written in one store, the subject's bits when it has one, then a jump to the trap exit. A site

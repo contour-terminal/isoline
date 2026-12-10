@@ -2,6 +2,7 @@
 #include <isoline/runtime/Waiting.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -15,6 +16,12 @@
 #include <span>
 #include <utility>
 
+#if defined(__x86_64__) || defined(_M_X64)
+    #include <immintrin.h>
+#elifdef _M_ARM64
+    #include <intrin.h>
+#endif
+
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/InterruptWake.hpp>
@@ -24,15 +31,29 @@ namespace isoline::runtime
 
 namespace
 {
-    /// Whether a parked wait is done: its record left the queue, its store was interrupted, or its deadline
-    /// passed on @p clock. What every waiter re-checks after any wake.
-    [[nodiscard]] bool parkDone(WaitRecord const& record,
-                                MonotonicTime until,
-                                Interrupter const& interrupter,
-                                MonotonicTime now) noexcept
+    /// Whether a parked wait is over without asking its clock: its record left the queue (a notify is
+    /// waking it, or woke it), or its store was interrupted. What every waiter checks first after any wake,
+    /// so that a notified wait reads no clock.
+    [[nodiscard]] bool parkEnded(WaitRecord const& record, Interrupter const& interrupter) noexcept
     {
         return record.state.load(std::memory_order_acquire) != WaitState::Queued
-               || interrupter.state() == InterruptState::Interrupted || now >= until;
+               || interrupter.state() == InterruptState::Interrupted;
+    }
+
+    /// The CPU's hint that it spins on a value another core writes: it yields the pipeline to the core's
+    /// sibling thread and saves power, where the CPU has one; a compiler barrier otherwise.
+    void spinPause() noexcept
+    {
+#if defined(__x86_64__) || defined(_M_X64)
+        _mm_pause();
+#elifdef __aarch64__
+        // isb, not yield: yield retires at once on most cores, isb stalls for a few dozen cycles.
+        __asm__ __volatile__("isb" ::: "memory");
+#elifdef _M_ARM64
+        __isb(_ARM64_BARRIER_SY);
+#else
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+#endif
     }
 
     /// The time @p duration after @p from, saturating at MonotonicForever.
@@ -40,7 +61,47 @@ namespace
     {
         return waitDeadline(from, duration.count());
     }
+
+    /// What is left of a park's deadline, at each check of its spin or its block. The clock is read only for
+    /// a finite deadline, and not at the first check: the deadline's own reading stands in for it there, so
+    /// that a wait notified before it spins or blocks reads its clock at most once (parkDeadline()).
+    class RemainingTime
+    {
+      public:
+        RemainingTime(ParkDeadline const& deadline, IMonotonicClock const& clock) noexcept:
+            _deadline { deadline }, _clock { clock }, _reading { deadline.readAt }
+        {
+        }
+
+        /// The time left now.
+        /// @return None for a deadline that never passes; 0 once it passed.
+        [[nodiscard]] std::optional<std::chrono::nanoseconds> next() noexcept
+        {
+            if (!_deadline.isFinite())
+                return std::nullopt;
+            auto const now = _reading ? *_reading : _clock.now();
+            _reading.reset();
+            if (now >= _deadline.until)
+                return std::chrono::nanoseconds { 0 };
+            return std::chrono::nanoseconds { static_cast<int64_t>(std::min<uint64_t>(
+                _deadline.until.nanoseconds - now.nanoseconds, std::numeric_limits<int64_t>::max())) };
+        }
+
+      private:
+        ParkDeadline const& _deadline;
+        IMonotonicClock const& _clock;
+        std::optional<MonotonicTime> _reading; ///< The reading the next check uses instead of the clock.
+    };
 } // namespace
+
+ParkDeadline parkDeadline(IMonotonicClock const& clock, int64_t timeoutNanoseconds) noexcept
+{
+    // A wait that never times out has no deadline to measure, so it reads no clock (D7's timeouts).
+    if (timeoutNanoseconds < 0)
+        return ParkDeadline {};
+    auto const now = clock.now();
+    return ParkDeadline { .until = waitDeadline(now, timeoutNanoseconds), .readAt = now };
+}
 
 MonotonicTime SteadyClock::now() const noexcept
 {
@@ -73,15 +134,19 @@ ConditionWaiter::ConditionWaiter(IConditionClock const& clock, std::chrono::nano
     ISOLINE_PRECONDITION(slice.count() > 0);
 }
 
-void ConditionWaiter::park(WaitRecord& record, MonotonicTime until, Interrupter const& interrupter) noexcept
+void ConditionWaiter::park(WaitRecord& record,
+                           ParkDeadline const& deadline,
+                           Interrupter const& interrupter) noexcept
 {
+    // Every slice is measured from a fresh reading, a deadline or none: the slices are what let an interrupt
+    // end the wait without a wake seam.
     auto lock = std::unique_lock { _mutex };
-    while (true)
+    while (!parkEnded(record, interrupter))
     {
         auto const now = _clock.now();
-        if (parkDone(record, until, interrupter, now))
+        if (now >= deadline.until)
             return;
-        _clock.waitUntil(_condition, lock, std::min(until, after(now, _slice)));
+        _clock.waitUntil(_condition, lock, std::min(deadline.until, after(now, _slice)));
     }
 }
 
@@ -95,28 +160,47 @@ void ConditionWaiter::unpark(WaitRecord& /*record*/) noexcept
     _condition.notify_all();
 }
 
-ParkWakeWaiter::ParkWakeWaiter(IMonotonicClock const& clock) noexcept: _clock { &clock }
+ParkWakeWaiter::ParkWakeWaiter(IMonotonicClock const& clock, ParkSpin spin) noexcept:
+    _clock { &clock }, _spin { spin }
 {
 }
 
-void ParkWakeWaiter::park(WaitRecord& record, MonotonicTime until, Interrupter const& interrupter) noexcept
+void ParkWakeWaiter::park(WaitRecord& record,
+                          ParkDeadline const& deadline,
+                          Interrupter const& interrupter) noexcept
 {
     auto const anotherParks = _isParked.exchange(true, std::memory_order_acquire);
     ISOLINE_INVARIANT(!anotherParks);
-    while (true)
+    auto remaining = RemainingTime { deadline, *_clock };
+    // Spins first: a notify that lands within it wakes the wait without a block, and with no wake to make
+    // (FutexParkWake::signal() skips FUTEX_WAKE where nothing sleeps). The seam is not touched, and the clock
+    // only for a finite deadline, at every ParkSpinClockStride-th step.
+    auto hasEnded = false;
+    for (auto const step: std::views::iota(uint32_t { 0 }, _spin.relaxes))
+    {
+        hasEnded = parkEnded(record, interrupter)
+                   || (step % ParkSpinClockStride == 0 && remaining.next() == std::chrono::nanoseconds { 0 });
+        if (hasEnded)
+            break;
+        relax();
+    }
+    while (!hasEnded)
     {
         // Armed before the check: a signal after it changes what block() compares against, so it returns.
         auto const ticket = arm();
-        auto const now = _clock->now();
-        if (parkDone(record, until, interrupter, now))
+        if (parkEnded(record, interrupter))
             break;
-        auto timeout = std::optional<std::chrono::nanoseconds> {};
-        if (until != MonotonicForever)
-            timeout = std::chrono::nanoseconds { static_cast<int64_t>(std::min<uint64_t>(
-                until.nanoseconds - now.nanoseconds, std::numeric_limits<int64_t>::max())) };
+        auto const timeout = remaining.next();
+        if (timeout == std::chrono::nanoseconds { 0 })
+            break;
         block(ticket, timeout);
     }
     _isParked.store(false, std::memory_order_release);
+}
+
+void ParkWakeWaiter::relax() noexcept
+{
+    spinPause();
 }
 
 void ParkWakeWaiter::unpark(WaitRecord& /*record*/) noexcept
@@ -130,12 +214,15 @@ void ParkWakeWaiter::wake() noexcept
 }
 
 std::expected<std::shared_ptr<ParkWakeWaiter>, ParkWakeError> makeParkWakeWaiter(
-    ParkWake wake, IMonotonicClock const& clock, std::span<ParkWakeFactory const> factories) noexcept
+    ParkWake wake,
+    IMonotonicClock const& clock,
+    ParkSpin spin,
+    std::span<ParkWakeFactory const> factories) noexcept
 {
     auto const factory = std::ranges::find(factories, wake, &ParkWakeFactory::wake);
     if (factory == factories.end())
         return std::unexpected { ParkWakeError::Unavailable };
-    return factory->create(clock);
+    return factory->create(clock, spin);
 }
 
 SystemWaitEnvironment::SystemWaitEnvironment(std::chrono::nanoseconds waitInterruptSlice) noexcept:
@@ -149,9 +236,9 @@ SystemWaitEnvironment::SystemWaitEnvironment(std::shared_ptr<ParkWakeWaiter> sea
 }
 
 std::expected<std::unique_ptr<SystemWaitEnvironment>, ParkWakeError> SystemWaitEnvironment::create(
-    ParkWake wake, std::span<ParkWakeFactory const> factories) noexcept
+    ParkWake wake, ParkSpin spin, std::span<ParkWakeFactory const> factories) noexcept
 {
-    auto seam = makeParkWakeWaiter(wake, steadyClock(), factories);
+    auto seam = makeParkWakeWaiter(wake, steadyClock(), spin, factories);
     if (!seam)
         return std::unexpected { seam.error() };
     auto* const environment = new (std::nothrow) SystemWaitEnvironment { std::move(*seam) };
@@ -161,9 +248,9 @@ std::expected<std::unique_ptr<SystemWaitEnvironment>, ParkWakeError> SystemWaitE
 }
 
 std::unique_ptr<SystemWaitEnvironment> SystemWaitEnvironment::futexForOneStore(
-    std::span<ParkWakeFactory const> factories) noexcept
+    ParkSpin spin, std::span<ParkWakeFactory const> factories) noexcept
 {
-    return create(ParkWake::Futex, factories).value_or(nullptr);
+    return create(ParkWake::Futex, spin, factories).value_or(nullptr);
 }
 
 IAtomicWaiter& SystemWaitEnvironment::waiter() noexcept

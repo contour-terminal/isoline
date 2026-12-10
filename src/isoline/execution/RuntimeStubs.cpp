@@ -24,11 +24,15 @@
 #include <isoline/execution/InlineCells.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/numerics/Float.hpp>
+#include <isoline/runtime/AtomicExecution.hpp>
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Segment.hpp>
+#include <isoline/runtime/SharedBulk.hpp>
+#include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/Waiting.hpp>
 
 namespace isoline::execution
 {
@@ -69,7 +73,8 @@ namespace
         StubCall(ExecutionState& state, RuntimeStub stub) noexcept:
             _state { &state },
             _record { static_cast<ExecutorRecord*>(state.executorState) },
-            _settles { rowOf(stub).settles }
+            _declared { rowOf(stub).settles },
+            _settles { settlesOn(_declared, *_record->gate) }
         {
             ISOLINE_PRECONDITION(_record != nullptr);
             if (_settles == Settles::Yes)
@@ -101,11 +106,15 @@ namespace
             return _record->store->moduleInstance(context.moduleInstance);
         }
 
-        /// Polls at @p site through the gate, the budget settled: the store's own order, observer included.
+        /// Polls at @p site through the gate: the store's own order, observer included. Settled, it polls the
+        /// store's budget; still lent (Settles::WhenObserved on an unobserved store), it counts down the lent
+        /// countdown, as generated code's own polls do.
         [[nodiscard]] std::expected<void, runtime::Trap> poll(runtime::PollSite site) const noexcept
         {
-            ISOLINE_PRECONDITION(_settles == Settles::Yes);
+            ISOLINE_PRECONDITION(_declared != Settles::No);
             auto& gate = *_record->gate;
+            if (_settles == Settles::No)
+                return gate.poll(site, _state->stepsLeft);
             auto steps = gate.reload();
             auto polled = gate.poll(site, steps);
             gate.commit(steps);
@@ -146,9 +155,19 @@ namespace
         }
 
       private:
+        /// Whether a stub whose row says @p declared settles on @p gate's store: Settles::WhenObserved
+        /// resolved to Yes on an observed store and to No on any other.
+        [[nodiscard]] static Settles settlesOn(Settles declared, runtime::PollGate const& gate) noexcept
+        {
+            if (declared == Settles::WhenObserved)
+                return gate.isObserved() ? Settles::Yes : Settles::No;
+            return declared;
+        }
+
         ExecutionState* _state;
         ExecutorRecord* _record;
-        Settles _settles;
+        Settles _declared; ///< What the stub's row says.
+        Settles _settles;  ///< Whether this call settles: Yes or No, WhenObserved resolved.
     };
 
     /// The Ref a word of generated code's holds: kind | heap.kind << 8 | address << 32 (P5 Decision "Types").
@@ -577,6 +596,189 @@ StubResult floatRound(ExecutionState* state,
             numerics::roundToIntegral(runtime::F32 { .bits = static_cast<uint32_t>(bits) }, row.rounding)
                 .bits);
     return StubCall::done(numerics::roundToIntegral(runtime::F64 { .bits = bits }, row.rounding).bits);
+}
+
+namespace
+{
+    /// memory.atomic.wait32 or wait64 of @p width bytes (atomicWait32(), atomicWait64()), as the interpreters
+    /// run it: the checks, the AtomicWait poll, then the store's wait at the masked address (D9), whose
+    /// compare load the mask keeps inside the memory under a mispredicted check.
+    [[nodiscard]] StubResult atomicWaitOf(ExecutionState& state,
+                                          InstanceContext const& context,
+                                          RuntimeStub stub,
+                                          uint8_t width,
+                                          uint64_t memory,
+                                          uint64_t address,
+                                          uint64_t offset,
+                                          uint64_t expected,
+                                          uint64_t timeout) noexcept
+    {
+        auto const call = StubCall { state, stub };
+        auto& instance = memoryAt(call, context, memory);
+        auto const view = runtime::atomicMemoryOf(instance);
+        auto const effective =
+            runtime::checkAtomicAddress(runtime::AtomicAddressUse::Wait, view, address, offset, width);
+        if (!effective)
+            return call.finish(std::unexpected { effective.error() });
+        // D7 step 2: the AtomicWait poll, a wait's only one, stays on every wait. Its row settles only on an
+        // observed store (Settles::WhenObserved): the poll is all a wait charges, and on an unobserved store
+        // it counts down the lent countdown as generated code's polls do, so the settle and the lend are
+        // dropped.
+        if (auto const polled = call.poll(runtime::PollSite::AtomicWait); !polled)
+            return call.finish(std::unexpected { polled.error() });
+        // The wait's checks trap on an unshared memory before this, so it has a shared one.
+        static_assert(runtime::checksAddress(runtime::AtomicAddressUse::Wait, runtime::AtomicCheck::Sharing),
+                      "memory.atomic.wait checks sharing, so that it never waits on an unshared memory");
+        auto const outcome =
+            call.store().atomicWait(*instance.shared(),
+                                    runtime::maskedAtomicAddress(*effective, view, width),
+                                    runtime::ExpectedValue { .value = expected, .widthBytes = width },
+                                    static_cast<int64_t>(timeout));
+        if (!outcome)
+            return call.finish(std::unexpected { outcome.error() });
+        return StubCall::done(
+            uint64_t { runtime::WaitOutcomeTable[std::to_underlying(*outcome)].resultCode });
+    }
+} // namespace
+
+StubResult atomicWait32(ExecutionState* state,
+                        InstanceContext const* context,
+                        uint64_t memory,
+                        uint64_t address,
+                        uint64_t offset,
+                        uint64_t expected,
+                        uint64_t timeout) noexcept
+{
+    return atomicWaitOf(*state,
+                        *context,
+                        RuntimeStub::AtomicWait32,
+                        sizeof(uint32_t),
+                        memory,
+                        address,
+                        offset,
+                        expected,
+                        timeout);
+}
+
+StubResult atomicWait64(ExecutionState* state,
+                        InstanceContext const* context,
+                        uint64_t memory,
+                        uint64_t address,
+                        uint64_t offset,
+                        uint64_t expected,
+                        uint64_t timeout) noexcept
+{
+    return atomicWaitOf(*state,
+                        *context,
+                        RuntimeStub::AtomicWait64,
+                        sizeof(uint64_t),
+                        memory,
+                        address,
+                        offset,
+                        expected,
+                        timeout);
+}
+
+StubResult atomicNotify(ExecutionState* state,
+                        InstanceContext const* context,
+                        uint64_t memory,
+                        uint64_t address,
+                        uint64_t offset,
+                        uint64_t count) noexcept
+{
+    auto const call = StubCall { *state, RuntimeStub::AtomicNotify };
+    auto& instance = memoryAt(call, *context, memory);
+    auto const view = runtime::atomicMemoryOf(instance);
+    auto const effective = runtime::checkAtomicAddress(
+        runtime::AtomicAddressUse::Notify, view, address, offset, uint32_t { sizeof(uint32_t) });
+    if (!effective)
+        return call.finish(std::unexpected { effective.error() });
+    if (view.sharing != binary::Sharing::Shared)
+        return StubCall::done(0);
+    return StubCall::done(uint64_t { instance.shared()->waiters().notify(
+        runtime::maskedAtomicAddress(*effective, view, sizeof(uint32_t)), static_cast<uint32_t>(count)) });
+}
+
+StubResult sharedMemoryFill(ExecutionState* state,
+                            InstanceContext const* context,
+                            uint64_t memory,
+                            uint64_t destination,
+                            uint64_t value,
+                            uint64_t count) noexcept
+{
+    auto const call = StubCall { *state, RuntimeStub::SharedMemoryFill };
+    auto poll = call.granulePoll();
+    auto const bytes = runtime::bytesNowOf(memoryAt(call, *context, memory));
+    return call.finish(runtime::fillSharedBytes(bytes.data(),
+                                                bytes.size(),
+                                                destination,
+                                                count,
+                                                static_cast<uint8_t>(value),
+                                                runtime::TrapCode::OutOfBoundsMemoryAccess,
+                                                poll));
+}
+
+StubResult sharedMemoryCopy(ExecutionState* state,
+                            InstanceContext const* context,
+                            uint64_t destinationMemory,
+                            uint64_t sourceMemory,
+                            uint64_t destination,
+                            uint64_t source,
+                            uint64_t count) noexcept
+{
+    auto const call = StubCall { *state, RuntimeStub::SharedMemoryCopy };
+    auto poll = call.granulePoll();
+    auto const to = runtime::bytesNowOf(memoryAt(call, *context, destinationMemory));
+    auto const from = runtime::bytesNowOf(memoryAt(call, *context, sourceMemory));
+    return call.finish(runtime::copySharedBytes(from.data(),
+                                                from.size(),
+                                                source,
+                                                to.data(),
+                                                to.size(),
+                                                destination,
+                                                count,
+                                                runtime::TrapCode::OutOfBoundsMemoryAccess,
+                                                poll));
+}
+
+uint64_t sharedMemoryCopyStored(ExecutionState* state, InstanceContext const* context) noexcept
+{
+    auto const& operands = state->stubOperands;
+    return sharedMemoryCopy(state, context, operands[0], operands[1], operands[2], operands[3], operands[4])
+        .status;
+}
+
+uint64_t memoryFillStored(ExecutionState* state, InstanceContext const* context) noexcept
+{
+    auto const& operands = state->stubOperands;
+    return memoryFill(state, context, operands[0], operands[1], operands[2], operands[3]).status;
+}
+
+uint64_t sharedMemoryFillStored(ExecutionState* state, InstanceContext const* context) noexcept
+{
+    auto const& operands = state->stubOperands;
+    return sharedMemoryFill(state, context, operands[0], operands[1], operands[2], operands[3]).status;
+}
+
+StubResult sharedMemoryInit(ExecutionState* state,
+                            InstanceContext const* context,
+                            uint64_t segment,
+                            uint64_t memory,
+                            uint64_t destination,
+                            uint64_t source,
+                            uint64_t count) noexcept
+{
+    auto const call = StubCall { *state, RuntimeStub::SharedMemoryInit };
+    auto const& data = itemAt(call.instance(*context).data, segment);
+    auto const bytes = runtime::bytesNowOf(memoryAt(call, *context, memory));
+    return call.finish(runtime::copySegmentToShared(data.value_or(std::span<std::byte const> {}),
+                                                    source,
+                                                    count,
+                                                    bytes.data(),
+                                                    bytes.size(),
+                                                    destination,
+                                                    runtime::TrapCode::OutOfBoundsMemoryAccess,
+                                                    call.granulePoll()));
 }
 
 } // namespace isoline::execution

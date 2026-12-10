@@ -42,7 +42,10 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
+#include <functional>
 #include <initializer_list>
+#include <limits>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
@@ -51,9 +54,11 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/arm64/AtomicInstructions.hpp>
 #include <isoline/compiler/arm64/DivisionOverflow.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
@@ -340,7 +345,13 @@ class FunctionLowering final: public IPseudoExpander
     void nativeStackCheck(IAssembler& assembler);
     void buildFrame(IAssembler& assembler);
     void leaveFrame(IAssembler& assembler);
-    void poll(IAssembler& assembler, uint32_t instruction, std::optional<machine::PhysicalRegister> steps);
+    /// A Pseudo::Poll's registers: its countdown, decremented in place, and the interrupt flag's address.
+    struct PollRegisters
+    {
+        machine::PhysicalRegister steps; ///< The countdown.
+        machine::PhysicalRegister flag;  ///< The interrupt flag's address (Operation::InterruptFlagAddress).
+    };
+    void poll(IAssembler& assembler, uint32_t instruction, std::optional<PollRegisters> registers);
     void pollSlowPath(IAssembler& assembler, OutOfLinePath const& path);
     void entrySlowPath(IAssembler& assembler, OutOfLinePath const& path);
     void trapSite(IAssembler& assembler,
@@ -466,6 +477,12 @@ class Writer
     [[nodiscard]] machine::MachineOperand def(machine::VirtualRegister reg) const
     {
         return machine::RegisterOperand { .name = _function->name(reg), .role = machine::OperandRole::Def };
+    }
+
+    /// @p reg, written before the instruction's uses are read (an early clobber).
+    [[nodiscard]] machine::MachineOperand early(machine::VirtualRegister reg) const
+    {
+        return machine::RegisterOperand { .name = _function->name(reg), .role = machine::OperandRole::Early };
     }
 
     /// @p reg, read and written.
@@ -716,11 +733,16 @@ struct MemoryCheck
     uint64_t size = 0;                            ///< The access's width in bytes: the pointer's bias.
     SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the pointer is clamped.
     AddressUse address = AddressUse::Formed;      ///< Whether the pointer is formed.
+    /// An upper bound on a 32-bit memory's index (intermediate::knownBitsOf()): where index + offset + size
+    /// stays below 2^32, checkMemory32() forms the end with one W add.
+    uint64_t indexMaximum = std::numeric_limits<uint32_t>::max();
 };
 
-/// checkMemory of a 32-bit memory: end = (offset + size, synthesized) + wIndex, uxtw, which never wraps;
-/// `cmp end, bound; b.hi trap`; then, when the pointer is formed, base + end, and under SpectreGuard::Enabled
-/// `csel …, xzr, ls; csdb`.
+/// checkMemory of a 32-bit memory: end = (offset + size, synthesized) + wIndex, uxtw, which never wraps, or,
+/// where check.indexMaximum + offset + size stays below 2^32 and offset + size encodes as an add immediate,
+/// `add wEnd, wIndex, #(offset + size)`, which cannot wrap either and zero-extends; `cmp end, bound; b.hi
+/// trap`; then, when the pointer is formed, base + end, and under SpectreGuard::Enabled `csel …, xzr, ls;
+/// csdb`.
 /// @return The pointer, of bias check.size; none when its address is folded into its user.
 [[nodiscard]] std::optional<machine::VirtualRegister> checkMemory32(Writer const& writer,
                                                                     MemoryCheck const& check);
@@ -813,7 +835,8 @@ struct IndexedOperand
                                            uint32_t memory,
                                            uint8_t size);
 
-/// inBoundsAddress: @p base + @p offset, a pointer of bias 0 (no index the guest chose reaches it).
+/// inBoundsAddress: @p base + @p offset, a pointer of bias 0 (no index the guest chose reaches it): @p base
+/// itself for an offset of 0, which an access then takes as [Xn] with no copy.
 [[nodiscard]] machine::VirtualRegister inBoundsAddress(Writer const& writer,
                                                        machine::VirtualRegister base,
                                                        uint64_t offset);
@@ -1043,6 +1066,185 @@ void storeRef(Writer const& writer,
               machine::VirtualRegister pointer,
               machine::VirtualRegister word,
               RefOffsets const& offsets);
+
+// --- Atomics (P21 Task 17)
+// ---------------------------------------------------------------------------------------------------
+//
+// The threads proposal's accesses of a shared memory, sequentially consistent by the C++11 mapping (P21 D3):
+// ldar and stlr for a load and a store, dmb ish for a fence, and a read-modify-write or compare-exchange by
+// FEAT_LSE's acquire-release forms where the target has CpuFeature::Lse (ldaddal, ldclral of the inverted
+// operand for and, ldsetal, ldeoral, swpal, casal; ldaddal of the negated operand for sub), else by an LL/SC
+// loop of ldaxr and stlxr. Each LL/SC loop is one pseudo-instruction (Pseudo::ExclusiveReadModifyWrite,
+// Pseudo::ExclusiveCompareExchange) that expandExclusiveLoop() expands after register allocation, with the
+// scratch pair x16 and w17 for its own values, so that no spill, reload or move ever falls between ldaxr and
+// stlxr, where it could clear the exclusive monitor and the loop never succeed; verifyExclusivePairs() checks
+// the emitted code for exactly that. Every form addresses [Xn] alone: the access's start, its pointer less
+// its bias (Lowering.hpp's memory section). A narrow form zero-extends what it reads and stores the low bytes
+// of its operand; a narrow LL/SC compare-exchange compares the expected value wrapped to its width (uxtb,
+// uxth), as casalb and casalh do by themselves (P21 Review Focus 4).
+
+/// The atomic forms of one access width.
+struct AtomicWidthForms
+{
+    uint8_t bytes;            ///< The width: 1, 2, 4 or 8.
+    OperandWidth registers;   ///< The width of the registers it reads and writes: W up to 4 bytes.
+    Mnemonic acquireLoad;     ///< ldar.
+    Mnemonic releaseStore;    ///< stlr.
+    Mnemonic exclusiveLoad;   ///< ldaxr.
+    Mnemonic exclusiveStore;  ///< stlxr.
+    Mnemonic compareAndSwap;  ///< casal.
+    uint8_t zeroExtendTopBit; ///< The top bit a narrow compare keeps (uxtb's 7, uxth's 15); 0 for none.
+};
+
+/// Every access width's atomic forms, by log2 of the width.
+inline constexpr auto AtomicWidthTable = std::to_array<AtomicWidthForms>({
+    { .bytes = 1,
+      .registers = OperandWidth::W32,
+      .acquireLoad = Mnemonic::LdarB,
+      .releaseStore = Mnemonic::StlrB,
+      .exclusiveLoad = Mnemonic::LdaxrB,
+      .exclusiveStore = Mnemonic::StlxrB,
+      .compareAndSwap = Mnemonic::CasalB,
+      .zeroExtendTopBit = 7 },
+    { .bytes = 2,
+      .registers = OperandWidth::W32,
+      .acquireLoad = Mnemonic::LdarH,
+      .releaseStore = Mnemonic::StlrH,
+      .exclusiveLoad = Mnemonic::LdaxrH,
+      .exclusiveStore = Mnemonic::StlxrH,
+      .compareAndSwap = Mnemonic::CasalH,
+      .zeroExtendTopBit = 15 },
+    { .bytes = 4,
+      .registers = OperandWidth::W32,
+      .acquireLoad = Mnemonic::LdarW,
+      .releaseStore = Mnemonic::StlrW,
+      .exclusiveLoad = Mnemonic::LdaxrW,
+      .exclusiveStore = Mnemonic::StlxrW,
+      .compareAndSwap = Mnemonic::CasalW,
+      .zeroExtendTopBit = 0 },
+    { .bytes = 8,
+      .registers = OperandWidth::X64,
+      .acquireLoad = Mnemonic::LdarX,
+      .releaseStore = Mnemonic::StlrX,
+      .exclusiveLoad = Mnemonic::LdaxrX,
+      .exclusiveStore = Mnemonic::StlxrX,
+      .compareAndSwap = Mnemonic::CasalX,
+      .zeroExtendTopBit = 0 },
+});
+
+/// The forms of an access of @p bytes (Require: 1, 2, 4 or 8).
+[[nodiscard]] AtomicWidthForms const& atomicWidthForms(uint64_t bytes) noexcept;
+
+/// One atomic read-modify-write's forms: FEAT_LSE's per width, and the LL/SC loop's operation.
+struct AtomicOperationForms
+{
+    binary::AtomicOperation operation; ///< The operation.
+    std::array<Mnemonic, 4> lse;       ///< FEAT_LSE's form, by log2 of the width.
+    /// The forms, W and X, that make what the FEAT_LSE form is given from the operand, applied to the zero
+    /// register and it: sub's negation (ldaddal of −v, sub from zr), and's complement (ldclral of ~v, orn of
+    /// zr); none where it is given the operand as is.
+    std::optional<std::array<Mnemonic, 2>> lseTransform;
+    std::optional<Mnemonic> exclusiveW; ///< The LL/SC loop's operation at W width; none for exchange.
+    std::optional<Mnemonic> exclusiveX; ///< The same at X width.
+};
+
+/// Every atomic read-modify-write's forms (binary::AtomicOperation's Add … Exchange).
+inline constexpr auto AtomicOperationTable = std::to_array<AtomicOperationForms>({
+    { .operation = binary::AtomicOperation::Add,
+      .lse = { Mnemonic::LdaddalB, Mnemonic::LdaddalH, Mnemonic::LdaddalW, Mnemonic::LdaddalX },
+      .lseTransform = std::nullopt,
+      .exclusiveW = Mnemonic::AddW,
+      .exclusiveX = Mnemonic::AddX },
+    { .operation = binary::AtomicOperation::Sub,
+      .lse = { Mnemonic::LdaddalB, Mnemonic::LdaddalH, Mnemonic::LdaddalW, Mnemonic::LdaddalX },
+      .lseTransform = std::array { Mnemonic::SubW, Mnemonic::SubX },
+      .exclusiveW = Mnemonic::SubW,
+      .exclusiveX = Mnemonic::SubX },
+    { .operation = binary::AtomicOperation::And,
+      .lse = { Mnemonic::LdclralB, Mnemonic::LdclralH, Mnemonic::LdclralW, Mnemonic::LdclralX },
+      .lseTransform = std::array { Mnemonic::OrnW, Mnemonic::OrnX },
+      .exclusiveW = Mnemonic::AndW,
+      .exclusiveX = Mnemonic::AndX },
+    { .operation = binary::AtomicOperation::Or,
+      .lse = { Mnemonic::LdsetalB, Mnemonic::LdsetalH, Mnemonic::LdsetalW, Mnemonic::LdsetalX },
+      .lseTransform = std::nullopt,
+      .exclusiveW = Mnemonic::OrrW,
+      .exclusiveX = Mnemonic::OrrX },
+    { .operation = binary::AtomicOperation::Xor,
+      .lse = { Mnemonic::LdeoralB, Mnemonic::LdeoralH, Mnemonic::LdeoralW, Mnemonic::LdeoralX },
+      .lseTransform = std::nullopt,
+      .exclusiveW = Mnemonic::EorW,
+      .exclusiveX = Mnemonic::EorX },
+    { .operation = binary::AtomicOperation::Exchange,
+      .lse = { Mnemonic::SwpalB, Mnemonic::SwpalH, Mnemonic::SwpalW, Mnemonic::SwpalX },
+      .lseTransform = std::nullopt,
+      .exclusiveW = std::nullopt,
+      .exclusiveX = std::nullopt },
+});
+
+/// The forms of read-modify-write @p operation (Require: Add … Exchange).
+[[nodiscard]] AtomicOperationForms const& atomicOperationForms(binary::AtomicOperation operation) noexcept;
+
+/// One atomic access, as its selection gives it.
+struct AtomicAccess
+{
+    machine::VirtualRegister address {}; ///< Its start: [Xn].
+    uint64_t bytes = 0;                  ///< Its width: 1, 2, 4 or 8.
+    /// Whether it may fault in the guard pages or past a shared memory's committed length: MayFault where a
+    /// guard-page guard left its address, so that each instruction reaching it records a fault site.
+    FaultMode faultMode = FaultMode::CannotFault;
+    uint32_t memory = 0; ///< The memory it accesses: what a fault site names.
+};
+
+/// The trap UnalignedAtomic unless @p index + @p offset is a multiple of @p span (a power of two): its low
+/// bits tested (tst), the offset's added first where they are not 0. Nothing for a span of 1.
+void checkAlignment(Writer const& writer, machine::VirtualRegister index, uint64_t offset, uint64_t span);
+
+/// @p result read from @p access by ldar, zero-extended.
+void atomicLoad(Writer const& writer, AtomicAccess const& access, machine::VirtualRegister result);
+
+/// @p value's low bytes written to @p access by stlr.
+void atomicStore(Writer const& writer, AtomicAccess const& access, machine::VirtualRegister value);
+
+/// @p operation of @p value on @p access, @p result what it held: FEAT_LSE's form or the LL/SC loop's
+/// pseudo-instruction, as @p instructions says.
+void atomicReadModifyWrite(Writer const& writer,
+                           AtomicAccess const& access,
+                           binary::AtomicOperation operation,
+                           AtomicInstructions instructions,
+                           machine::VirtualRegister value,
+                           machine::VirtualRegister result);
+
+/// @p replacement written to @p access where it holds @p expected (wrapped to the width), @p result what it
+/// held: casal or the LL/SC loop's pseudo-instruction, as @p instructions says.
+void atomicCompareExchange(Writer const& writer,
+                           AtomicAccess const& access,
+                           AtomicInstructions instructions,
+                           machine::VirtualRegister expected,
+                           machine::VirtualRegister replacement,
+                           machine::VirtualRegister result);
+
+/// Where verifyExclusivePairs() found an exclusive pair broken.
+struct ExclusivePairFailure
+{
+    uint64_t offset = 0; ///< The offending instruction's, from the code's start.
+};
+
+/// Checks that every exclusive pair in @p code holds only its LL/SC loop's own instructions: between an ldaxr
+/// and the stlxr that closes it only the register operations, the compare and the conditional branch the
+/// loops are made of, and the compare-exchange's mismatch exit, clrex followed at once by a b out of the pair
+/// (landing before its ldaxr or beyond its stlxr; no load, store, call or other branch, which could clear the
+/// exclusive monitor), no ldaxr inside another pair, no stlxr outside one, and no pair left open at the end.
+/// @param code The instruction words, little-endian (a function's emitted code; its jump-table entries match
+///             no exclusive form).
+/// @param targetOf Where the b at an offset of @p code lands, as an offset of it: what a fixup will write
+///                 into a word not resolved yet (CodeBuffer::fixupTarget()); none to read the word's imm26.
+/// @return Nothing; or the first failure.
+[[nodiscard]] std::expected<void, ExclusivePairFailure> verifyExclusivePairs(
+    std::span<uint8_t const> code, std::function<std::optional<int64_t>(std::size_t)> const& targetOf);
+
+/// verifyExclusivePairs() of resolved @p code: every b's target read from its word's imm26.
+[[nodiscard]] std::expected<void, ExclusivePairFailure> verifyExclusivePairs(std::span<uint8_t const> code);
 
 /// The registers the Ref cell sequences name (refWordFromCellOf(), refWordToCellOf()).
 enum class RefRegister : uint8_t

@@ -92,26 +92,6 @@ namespace
     }
 } // namespace
 
-std::expected<uint64_t, Trap> checkAtomicAddress(AtomicAddressUse use,
-                                                 AtomicMemory const& memory,
-                                                 uint64_t address,
-                                                 uint64_t offset,
-                                                 uint32_t width) noexcept
-{
-    // Wrapping: a memory64 address and offset may overflow, which only bounds fail on. The low bits, and
-    // with them the alignment, are the true sum's.
-    auto const effective = address + offset;
-    auto const beyond = effective < address || effective > memory.length || memory.length - effective < width;
-    if (auto const failed = firstFailedAtomicCheck(
-            use,
-            AtomicAddressFacts { .effective = effective,
-                                 .width = width,
-                                 .sharing = memory.sharing,
-                                 .extent = beyond ? AtomicExtent::Beyond : AtomicExtent::Within }))
-        return trap(*failed);
-    return effective;
-}
-
 AtomicMemory atomicMemoryOf(MemoryInstance& memory) noexcept
 {
     if (auto const& shared = memory.shared())
@@ -122,6 +102,13 @@ AtomicMemory atomicMemoryOf(MemoryInstance& memory) noexcept
     return AtomicMemory { .base = bytes.data(),
                           .length = bytes.size(),
                           .sharing = binary::Sharing::Unshared };
+}
+
+std::span<std::byte> bytesNowOf(MemoryInstance& memory) noexcept
+{
+    if (auto const& shared = memory.shared())
+        return { shared->base(), static_cast<std::size_t>(shared->relaxedSizeBytes()) };
+    return memory.unsharedBytes();
 }
 
 uint64_t executeAtomicAccess(binary::AtomicAccessRow const& row,

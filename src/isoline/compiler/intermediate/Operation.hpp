@@ -17,6 +17,7 @@
 #include <string_view>
 #include <utility>
 
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -142,6 +143,10 @@ enum class Effect : uint8_t
     WritesMemory, ///< Writes guest memory, a table or a global.
     ReadsContext, ///< Reads a value of the execution or instance context, invalidated only by a Call.
     Call,         ///< Calls a function or a stub: reads and writes everything, may trap.
+    /// A sequentially consistent access or fence of a shared memory, or a read of its length (D4): reads and
+    /// writes memory, and is never removed, reordered across another memory effect, or merged. Another
+    /// agent's grow may become visible at it, so translation reloads the shared memories' bounds after it.
+    Atomic,
     /// Touches the execution budget or the frame accounting (poll, enterFrame, leaveFrame,
     /// storeContext): never removed, reordered across another, or merged.
     Poll,
@@ -203,10 +208,12 @@ enum class OperandSignature : uint8_t
     Variadic,          ///< Any number of values.
     PointerVariadic,   ///< A Pointer, then any number of values.
     ConditionVariadic, ///< An I32 condition or index, then any number of values.
+    CompareExchange,   ///< A Pointer, then the expected and the replacement value (I32 or I64 each).
+    CountdownFlag,     ///< The step countdown (I64), then the interrupt flag's address (Pointer).
 };
 
 /// The last OperandSignature enumerator, for checking OperandSignatureTable's size.
-inline constexpr auto LastOperandSignature = OperandSignature::ConditionVariadic;
+inline constexpr auto LastOperandSignature = OperandSignature::CountdownFlag;
 
 /// One operand list: its fixed operands' types, and whether further values follow.
 ///
@@ -275,6 +282,12 @@ inline constexpr auto OperandSignatureTable = std::to_array<OperandSignatureRow>
       .types = { OperandType::I32 },
       .count = 1,
       .tail = OperandTail::Variadic },
+    { .signature = OperandSignature::CompareExchange,
+      .types = { OperandType::Pointer, OperandType::Integer, OperandType::Integer },
+      .count = 3 },
+    { .signature = OperandSignature::CountdownFlag,
+      .types = { OperandType::I64, OperandType::Pointer },
+      .count = 2 },
 });
 
 /// What results an operation has.
@@ -338,10 +351,11 @@ enum class ImmediateField : uint8_t
     AddressOffset,       ///< The byte offset of its address (runtime::RefLayout::addressOffset).
     Target,              ///< A branch target's BlockId; an ArgumentCount always follows it.
     ArgumentCount,       ///< How many arguments the target before it takes.
+    AtomicOperation,     ///< A binary::AtomicOperation: an atomic read-modify-write's.
 };
 
 /// The last ImmediateField enumerator, for checking ImmediateFieldTable's size.
-inline constexpr auto LastImmediateField = ImmediateField::ArgumentCount;
+inline constexpr auto LastImmediateField = ImmediateField::AtomicOperation;
 
 /// One immediate field: its name in the Printer's text, and the values it may hold.
 struct ImmediateFieldRow
@@ -455,6 +469,10 @@ inline constexpr auto ImmediateFieldTable = std::to_array<ImmediateFieldRow>({
       .name = "arguments",
       .values = ImmediateValues::UpTo,
       .maximum = detail::IndexMaximum },
+    { .field = ImmediateField::AtomicOperation,
+      .name = "operation",
+      .values = ImmediateValues::UpTo,
+      .maximum = std::to_underlying(binary::LastAtomicOperation) },
 });
 
 /// The immediate layouts of Operations.def's ImmediateSchema column: the rows of ImmediateSchemaTable.
@@ -489,10 +507,13 @@ enum class ImmediateSchema : uint8_t
     Jump,         ///< One target: jump.
     Branch,       ///< Two targets, taken when the condition is non-zero and when it is zero: branch.
     Switch,       ///< The fallback target, then any number of targets: switch.
+    /// {memory, size, operation, type}: atomicReadModifyWrite, whose result and operand are an integer type.
+    AtomicReadModifyWrite,
+    AtomicCompareExchange, ///< {memory, size, type}: atomicCompareExchange, of an integer type.
 };
 
 /// The last ImmediateSchema enumerator, for checking ImmediateSchemaTable's size.
-inline constexpr auto LastImmediateSchema = ImmediateSchema::Switch;
+inline constexpr auto LastImmediateSchema = ImmediateSchema::AtomicCompareExchange;
 
 /// Which type a memory access's `size` immediate is checked against: an access is at most as wide as its
 /// type, a float access is as wide as its type, and only a narrower load extends with a sign.
@@ -527,6 +548,9 @@ namespace detail
     inline constexpr auto MemoryAccessFields = std::to_array({ Memory, Offset, Span });
     inline constexpr auto LoadFields = std::to_array({ Memory, Size, Extension, Type });
     inline constexpr auto StoreFields = std::to_array({ Memory, Size });
+    inline constexpr auto AtomicReadModifyWriteFields =
+        std::to_array({ Memory, Size, AtomicOperation, Type });
+    inline constexpr auto AtomicCompareExchangeFields = std::to_array({ Memory, Size, Type });
     inline constexpr auto OffsetFields = std::to_array({ Offset });
     inline constexpr auto TableCheckFields = std::to_array({ Table, Trap });
     inline constexpr auto TableFields = std::to_array({ Table });
@@ -593,6 +617,16 @@ inline constexpr auto ImmediateSchemaTable = std::to_array<ImmediateSchemaRow>({
     { .schema = ImmediateSchema::Jump, .fixed = detail::TargetFields, .repeated = detail::NoFields },
     { .schema = ImmediateSchema::Branch, .fixed = detail::TwoTargetFields, .repeated = detail::NoFields },
     { .schema = ImmediateSchema::Switch, .fixed = detail::TargetFields, .repeated = detail::TargetFields },
+    { .schema = ImmediateSchema::AtomicReadModifyWrite,
+      .fixed = detail::AtomicReadModifyWriteFields,
+      .repeated = detail::NoFields,
+      .types = IndexTypes,
+      .width = AccessWidth::OfType },
+    { .schema = ImmediateSchema::AtomicCompareExchange,
+      .fixed = detail::AtomicCompareExchangeFields,
+      .repeated = detail::NoFields,
+      .types = IndexTypes,
+      .width = AccessWidth::OfType },
 });
 
 /// Every operation of the intermediate representation, generated from Operations.def. One byte holds

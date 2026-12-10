@@ -24,16 +24,16 @@ endif()
 
 # The pair, then the files it selects, or `fails` and what the message names.
 set(expectations
-    "X64|Linux|Gnu|CpuFeatureProbeX86_64.cpp,CpuidGnu.cpp,HardwareCapabilitiesNone.cpp,SysctlNone.cpp"
-    "X64|Apple|Gnu|CpuFeatureProbeX86_64.cpp,CpuidGnu.cpp,HardwareCapabilitiesNone.cpp,SysctlNone.cpp"
-    "X64|Windows|Msvc|CpuFeatureProbeX86_64.cpp,CpuidMsvc.cpp,HardwareCapabilitiesNone.cpp,SysctlNone.cpp"
-    "X64|Windows|Gnu|CpuFeatureProbeX86_64.cpp,CpuidGnu.cpp,HardwareCapabilitiesNone.cpp,SysctlNone.cpp"
-    "Arm64|Linux|Gnu|CpuFeatureProbeArm64.cpp,CpuFeatureProbeArm64Linux.cpp,CpuidNone.cpp,SysctlNone.cpp"
-    "Arm64|FreeBSD|Gnu|CpuFeatureProbeArm64.cpp,CpuFeatureProbeArm64FreeBSD.cpp,CpuidNone.cpp,SysctlNone.cpp"
-    "Arm64|Apple|Gnu|CpuFeatureProbeArm64.cpp,CpuFeatureProbeArm64MacOS.cpp,CpuidNone.cpp,HardwareCapabilitiesNone.cpp"
-    "Arm64|Windows|Msvc|CpuFeatureProbeArm64.cpp,CpuidNone.cpp,HardwareCapabilitiesNone.cpp,SysctlNone.cpp"
-    "None|Linux|Gnu|CpuFeatureProbePortable.cpp,CpuidNone.cpp,HardwareCapabilitiesNone.cpp,SysctlNone.cpp"
-    "None|Unknown|Gnu|CpuFeatureProbePortable.cpp,CpuidNone.cpp,HardwareCapabilitiesNone.cpp,SysctlNone.cpp"
+    "X64|Linux|Gnu|CpuFeatureProbeX86_64.cpp,CpuidGnu.cpp,HardwareCapabilitiesNone.cpp,SysctlNone.cpp,ProcessorFeaturesNone.cpp"
+    "X64|Apple|Gnu|CpuFeatureProbeX86_64.cpp,CpuidGnu.cpp,HardwareCapabilitiesNone.cpp,SysctlNone.cpp,ProcessorFeaturesNone.cpp"
+    "X64|Windows|Msvc|CpuFeatureProbeX86_64.cpp,CpuidMsvc.cpp,HardwareCapabilitiesNone.cpp,SysctlNone.cpp,ProcessorFeaturesNone.cpp"
+    "X64|Windows|Gnu|CpuFeatureProbeX86_64.cpp,CpuidGnu.cpp,HardwareCapabilitiesNone.cpp,SysctlNone.cpp,ProcessorFeaturesNone.cpp"
+    "Arm64|Linux|Gnu|CpuFeatureProbeArm64.cpp,CpuFeatureProbeArm64Linux.cpp,CpuidNone.cpp,SysctlNone.cpp,ProcessorFeaturesNone.cpp"
+    "Arm64|FreeBSD|Gnu|CpuFeatureProbeArm64.cpp,CpuFeatureProbeArm64FreeBSD.cpp,CpuidNone.cpp,SysctlNone.cpp,ProcessorFeaturesNone.cpp"
+    "Arm64|Apple|Gnu|CpuFeatureProbeArm64.cpp,CpuFeatureProbeArm64MacOS.cpp,CpuidNone.cpp,HardwareCapabilitiesNone.cpp,ProcessorFeaturesNone.cpp"
+    "Arm64|Windows|Msvc|CpuFeatureProbeArm64.cpp,CpuFeatureProbeArm64Windows.cpp,CpuidNone.cpp,HardwareCapabilitiesNone.cpp,SysctlNone.cpp"
+    "None|Linux|Gnu|CpuFeatureProbePortable.cpp,CpuidNone.cpp,HardwareCapabilitiesNone.cpp,SysctlNone.cpp,ProcessorFeaturesNone.cpp"
+    "None|Unknown|Gnu|CpuFeatureProbePortable.cpp,CpuidNone.cpp,HardwareCapabilitiesNone.cpp,SysctlNone.cpp,ProcessorFeaturesNone.cpp"
     "Arm64|Unknown|Gnu|fails|no CPU feature probe row for architecture Arm64 on operating system Unknown")
 
 set(failures)

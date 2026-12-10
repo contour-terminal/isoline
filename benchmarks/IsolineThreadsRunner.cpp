@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// isoline-threads-runner <module> <agents> <seed> <deadline-ms> [participant]
+// isoline-threads-runner <module> <agents> <seed> <deadline-ms> [participant [park-spin=<relaxes>]]
 //
 // Isoline's side of the threads benchmarks (P21 D13, D14): runs a threads program's agents on the fast
 // interpreter, each a store on a thread of its own, in Production mode, every one importing one shared
 // memory, through the threads lanes' own harness (observeThreads(), ThreadsExecution::RealThreads). It speaks
 // the protocol of wasmtime-threads-runner (tests/differential/WasmtimeThreadsRunner.hpp), so that
 // benchmark.py drives every column alike: by agent index `agent <index> ok <r0> .. <r4>` or `agent <index>
-// trap <message>`, then `memory <pages> <FNV-1a 64>` and `time <nanoseconds>`. The time is the whole run's:
-// the load, the instantiation of every agent and the agents themselves, which on the kernels' millions of
-// iterations is the agents' time to well below their noise, and errs against Isoline where it is not.
+// trap <message>`, then `memory <pages> <FNV-1a 64>` and `time <nanoseconds>`. The time is the agents' own,
+// from their release at once to the last one's end (ThreadsObservation::agentsWallClock), the span Wasmtime's
+// runner times: the load, compile and instantiation stay out of it on both sides.
 //
 // [participant] names one of threadsParticipants() ("interpreter.tailcall", "reference", ...); by default the
-// interpreter under the build's best dispatch, the one the bar measures.
+// interpreter under the build's best dispatch, the one the bar measures. park-spin=<relaxes> sets the
+// engine's EngineConfig::parkSpin (DefaultParkSpin by default), so that benchmark.py measures a wait's spin
+// as a column.
 #include <core/platform/NativeFileSystem.hpp>
 
 #include <algorithm>
@@ -22,6 +24,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <format>
+#include <limits>
 #include <optional>
 #include <print>
 #include <ranges>
@@ -79,6 +82,18 @@ enum class ThreadsRunnerExit : uint8_t
     return std::vector<std::byte> { bytes.begin(), bytes.end() };
 }
 
+/// The park spin @p setting names: `park-spin=<relaxes>`, the relaxes a uint32_t.
+[[nodiscard]] std::optional<runtime::ParkSpin> parkSpinNamed(std::string_view setting)
+{
+    constexpr auto Prefix = std::string_view { "park-spin=" };
+    if (!setting.starts_with(Prefix))
+        return std::nullopt;
+    auto const relaxes = numberOf(setting.substr(Prefix.size()));
+    if (!relaxes || *relaxes > std::numeric_limits<uint32_t>::max())
+        return std::nullopt;
+    return runtime::ParkSpin { .relaxes = static_cast<uint32_t>(*relaxes) };
+}
+
 /// The participant named @p name, or the interpreter under the build's best dispatch where none is named.
 [[nodiscard]] std::optional<ThreadsParticipant> participantNamed(std::optional<std::string_view> name)
 {
@@ -99,20 +114,27 @@ enum class ThreadsRunnerExit : uint8_t
 int main(int argc, char** argv)
 {
     auto const arguments = std::span { argv, static_cast<std::size_t>(argc) };
-    auto const protocolArguments = arguments.size() == 5 || arguments.size() == 6;
+    auto const protocolArguments = arguments.size() >= 5 && arguments.size() <= 7;
     auto const agentCount = protocolArguments ? numberOf(arguments[2]) : std::nullopt;
     auto const seed = protocolArguments ? numberOf(arguments[3]) : std::nullopt;
     auto const deadline = protocolArguments ? numberOf(arguments[4]) : std::nullopt;
     if (!agentCount || *agentCount == 0 || !seed || !deadline)
     {
         std::println(stderr,
-                     "usage: isoline-threads-runner <module> <agents> <seed> <deadline-ms> [participant]");
+                     "usage: isoline-threads-runner <module> <agents> <seed> <deadline-ms> "
+                     "[participant [park-spin=<relaxes>]]");
         return exitWith(ThreadsRunnerExit::Usage);
     }
     auto const participant = participantNamed(
-        arguments.size() == 6 ? std::optional { std::string_view { arguments[5] } } : std::nullopt);
+        arguments.size() >= 6 ? std::optional { std::string_view { arguments[5] } } : std::nullopt);
     if (!participant)
-        return fail(std::format("no participant is named {}", arguments.size() == 6 ? arguments[5] : "best"));
+        return fail(std::format("no participant is named {}", arguments.size() >= 6 ? arguments[5] : "best"));
+    auto const parkSpin = arguments.size() == 7 ? parkSpinNamed(arguments[6]) : runtime::DefaultParkSpin;
+    if (!parkSpin)
+    {
+        std::println(stderr, "isoline-threads-runner: {} is not park-spin=<relaxes>", arguments[6]);
+        return exitWith(ThreadsRunnerExit::Usage);
+    }
     auto const bytes = readFile(arguments[1]);
     if (!bytes)
         return fail(std::format("cannot read {}", arguments[1]));
@@ -122,10 +144,9 @@ int main(int argc, char** argv)
     auto const config = ThreadsRunConfig { .execution = ThreadsExecution::RealThreads,
                                            .mode = runtime::ExecutionMode::Production,
                                            .seed = *seed,
-                                           .deadline = std::chrono::milliseconds { *deadline } };
-    auto const start = std::chrono::steady_clock::now();
+                                           .guard = { .deadline = std::chrono::milliseconds { *deadline } },
+                                           .parkSpin = *parkSpin };
     auto const observation = observeThreads(*participant, program, config);
-    auto const wallClock = std::chrono::nanoseconds { std::chrono::steady_clock::now() - start };
 
     switch (observation.failure)
     {
@@ -133,6 +154,7 @@ int main(int argc, char** argv)
         case RunFailure::Deadline:
             std::println(stderr, "isoline-threads-runner: past the deadline of {} ms", *deadline);
             return exitWith(ThreadsRunnerExit::Deadline);
+        case RunFailure::Budget: return fail("the run spent a CPU-time budget it was never given");
         case RunFailure::Deadlock: return fail("every agent left waited with no deadline");
         case RunFailure::Harness: return fail("the module did not load, or an agent could not be set up");
     }
@@ -150,6 +172,6 @@ int main(int argc, char** argv)
         std::println();
     }
     std::println("memory {} {}", observation.memoryPages, observation.memoryDigest);
-    std::println("time {}", wallClock.count());
+    std::println("time {}", observation.agentsWallClock.count());
     return exitWith(ThreadsRunnerExit::Answered);
 }

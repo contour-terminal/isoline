@@ -196,8 +196,9 @@ TEST_CASE("Translator.loopHeaderHasParametersOnlyForAssignedLocals")
                  + "]\n"
                    "  return\n"
                    "b3():\n"
-                   "  v6 = poll v4 [site=1]\n"
-                   "  jump b1(v5, v6)\n");
+                   "  v6 = interrupt_flag_address\n"
+                   "  v7 = poll v4, v6 [site=1]\n"
+                   "  jump b1(v5, v7)\n");
 }
 
 TEST_CASE("Translator.trivialMergeHasNoParameter")
@@ -297,8 +298,9 @@ TEST_CASE("Translator.stepCountdownIsALoopParameter")
                         "  v2 = load_context [field=step_countdown, type=i64]\n"
                         "  jump b2()\n"
                         "b2():\n"
-                        "  v3 = poll v2 [site=1]\n"
-                        "  jump b1(v3)\n"));
+                        "  v3 = interrupt_flag_address\n"
+                        "  v4 = poll v2, v3 [site=1]\n"
+                        "  jump b1(v4)\n"));
 }
 
 TEST_CASE("Translator.anEdgeStoresTheCountdownForItselfAlone")
@@ -733,6 +735,9 @@ TEST_CASE("Translator.refusesPastItsCaps")
 namespace
 {
 
+/// The features translation lowers in a compile (Compiler.cpp's).
+auto const loweredFeatures = isoline::compiler::compiledFeatures();
+
 /// The layout of an explicit compile: none.
 constexpr auto ExplicitLayout = isoline::runtime::MemoryLayout {};
 
@@ -789,17 +794,18 @@ std::expected<Function, CompileError> translateOn(ModuleBuilder const& builder,
     REQUIRE(loaded.has_value());
     auto const module = std::move(*loaded);
     auto const index = ModuleIndex { module->module(), memory };
-    return translate(
-        TranslationInput { .module = *module,
-                           .index = index,
-                           .codeIndex = 0,
-                           .mode = ExecutionMode::Production,
-                           .limits = limits,
-                           .cancellation = cancellation,
-                           .boundsMode = isoline::compiler::BoundsMode::Explicit,
-                           .layout = ExplicitLayout,
-                           .storeAtomicity = isoline::runtime::StoreFaultAtomicity::AllOrNothing },
-        memory);
+    return translate(TranslationInput { .module = *module,
+                                        .index = index,
+                                        .codeIndex = 0,
+                                        .mode = ExecutionMode::Production,
+                                        .limits = limits,
+                                        .cancellation = cancellation,
+                                        .boundsMode = isoline::compiler::BoundsMode::Explicit,
+                                        .layout = ExplicitLayout,
+                                        .storeAtomicity = isoline::runtime::StoreFaultAtomicity::AllOrNothing,
+                                        .features = loweredFeatures,
+                                        .observerPolls = isoline::compiler::ObserverPolls::Omitted },
+                     memory);
 }
 
 /// A switch of @p cases: as many nested blocks, a br_table to each, and case i assigning local i and
@@ -1022,7 +1028,9 @@ std::vector<double> interleavedTranslationSeconds(std::span<ModuleBuilder const>
                                    .cancellation = cancellation,
                                    .boundsMode = isoline::compiler::BoundsMode::Explicit,
                                    .layout = ExplicitLayout,
-                                   .storeAtomicity = isoline::runtime::StoreFaultAtomicity::AllOrNothing },
+                                   .storeAtomicity = isoline::runtime::StoreFaultAtomicity::AllOrNothing,
+                                   .features = loweredFeatures,
+                                   .observerPolls = isoline::compiler::ObserverPolls::Omitted },
                 memory);
             auto const seconds =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();

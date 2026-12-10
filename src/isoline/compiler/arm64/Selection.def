@@ -13,7 +13,7 @@
 //   ZeroTestIntoBranch, CompareIntoBranch, FloatCompareIntoBranch, CompareIntoSelect, FunctionEntry (the
 //   entry's poll or charge, which the prologue runs before the frame), RegisterOffsetAccess (an unclamped
 //   access at offset 0), GuardPageAccess (an access of a guard-page address).
-// - Requires: the CPU features the row needs (Cssc), or Baseline. Every operation's last row is its baseline:
+// - Requires: the CPU features the row needs (Cssc, Lse), or Baseline. Every operation's last row is its baseline:
 //   Baseline and Any, which every gated or folding row falls back to.
 // - Cost: about how many instructions it emits, for the statistics.
 // - Emitter: what emits it (an Emission): an EmitterKind with the forms, condition and parameter it reads. A
@@ -194,6 +194,7 @@ ISOLINE_ARM64_SELECTION(I32TruncF32U,       I32TruncF32U,      Any,             
 ISOLINE_ARM64_SELECTION(I32TruncF64S,       I32TruncF64S,      Any,                    Baseline, 11, of(TruncateChecked, FcvtzsWD))
 ISOLINE_ARM64_SELECTION(I32TruncF64U,       I32TruncF64U,      Any,                    Baseline, 11, of(TruncateChecked, FcvtzuWD))
 ISOLINE_ARM64_SELECTION(I64ExtendI32S,      I64ExtendI32S,     Any,                    Baseline, 1,  extend(SbfmX, 31))
+ISOLINE_ARM64_SELECTION(I64ExtendLoadedI32U, I64ExtendI32U,     LoadedI32Operand,       Baseline, 0,  special(SameRegister))
 ISOLINE_ARM64_SELECTION(I64ExtendI32U,      I64ExtendI32U,     Any,                    Baseline, 1,  of(Move, OrrW))
 ISOLINE_ARM64_SELECTION(I64TruncF32S,       I64TruncF32S,      Any,                    Baseline, 11, of(TruncateChecked, FcvtzsXS))
 ISOLINE_ARM64_SELECTION(I64TruncF32U,       I64TruncF32U,      Any,                    Baseline, 11, of(TruncateChecked, FcvtzuXS))
@@ -244,6 +245,15 @@ ISOLINE_ARM64_SELECTION(StoreRegisterOffset, Store,            RegisterOffsetAcc
 ISOLINE_ARM64_SELECTION(Store,              Store,             Any,                    Baseline, 1,  access(Store, AccessAddress::Unscaled))
 ISOLINE_ARM64_SELECTION(MemoryBase,         MemoryBase,        Any,                    Baseline, 3,  special(MemoryBase))
 ISOLINE_ARM64_SELECTION(MemoryBound,        MemoryBound,       Any,                    Baseline, 3,  special(MemoryBound))
+ISOLINE_ARM64_SELECTION(CheckAlignment,     CheckAlignment,    Any,                    Baseline, 3,  special(CheckAlignment))
+ISOLINE_ARM64_SELECTION(AtomicLoad,         AtomicLoad,        Any,                    Baseline, 2,  special(AtomicLoad))
+ISOLINE_ARM64_SELECTION(AtomicStore,        AtomicStore,       Any,                    Baseline, 2,  special(AtomicStore))
+ISOLINE_ARM64_SELECTION(AtomicReadModifyWriteLse, AtomicReadModifyWrite, Any,          Lse,      3,  atomic(AtomicReadModifyWrite, LargeSystemExtensions))
+ISOLINE_ARM64_SELECTION(AtomicReadModifyWrite, AtomicReadModifyWrite, Any,             Baseline, 5,  atomic(AtomicReadModifyWrite, Exclusive))
+ISOLINE_ARM64_SELECTION(AtomicCompareExchangeLse, AtomicCompareExchange, Any,          Lse,      3,  atomic(AtomicCompareExchange, LargeSystemExtensions))
+ISOLINE_ARM64_SELECTION(AtomicCompareExchange, AtomicCompareExchange, Any,             Baseline, 8,  atomic(AtomicCompareExchange, Exclusive))
+ISOLINE_ARM64_SELECTION(Fence,              Fence,             Any,                    Baseline, 1,  of(Fence, DmbIsh))
+ISOLINE_ARM64_SELECTION(SharedMemorySize,   SharedMemorySize,  Any,                    Baseline, 4,  special(SharedMemorySize))
 ISOLINE_ARM64_SELECTION(CheckTable,         CheckTable,        Any,                    Baseline, 8,  special(CheckTable))
 ISOLINE_ARM64_SELECTION(LoadTableElement,   LoadTableElement,  Any,                    Baseline, 5,  special(LoadTableElement))
 ISOLINE_ARM64_SELECTION(StoreTableElement,  StoreTableElement, Any,                    Baseline, 6,  special(StoreTableElement))
@@ -259,7 +269,8 @@ ISOLINE_ARM64_SELECTION(StoreGlobal,        StoreGlobal,       Any,             
 ISOLINE_ARM64_SELECTION(LoadContext,        LoadContext,       Any,                    Baseline, 2,  special(LoadContext))
 ISOLINE_ARM64_SELECTION(StoreContext,       StoreContext,      Any,                    Baseline, 1,  special(StoreContext))
 ISOLINE_ARM64_SELECTION(TrapCountdown,      TrapCountdown,     Any,                    Baseline, 1,  special(TrapCountdown))
-ISOLINE_ARM64_SELECTION(Poll,               Poll,              Any,                    Baseline, 5,  special(Poll))
+ISOLINE_ARM64_SELECTION(InterruptFlagAddress, InterruptFlagAddress, Any,               Baseline, 1,  special(InterruptFlagAddress))
+ISOLINE_ARM64_SELECTION(Poll,               Poll,              Any,                    Baseline, 4,  special(Poll))
 ISOLINE_ARM64_SELECTION(PollStoredAtEntry,  PollStored,        FunctionEntry,          Baseline, 0,  special(EntryPoll))
 ISOLINE_ARM64_SELECTION(PollStored,         PollStored,        Any,                    Baseline, 7,  special(PollStored))
 ISOLINE_ARM64_SELECTION(EnterFrameAtEntry,  EnterFrame,        FunctionEntry,          Baseline, 0,  special(EntryCharge))

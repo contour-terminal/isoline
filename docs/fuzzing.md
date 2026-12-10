@@ -145,7 +145,9 @@ one to four agents, each a store of its own that instantiates the same module an
 with its index; the stores share one memory of one to four pages. The bodies race on it with plain accesses,
 atomics (mostly aligned), `wait` and `notify`, and grows interleaved with accesses to the pages they add. Each
 agent returns a digest of each kind of value it saw (`AgentResult`). The program runs on the reference
-interpreter and on the interpreter under each dispatch, in each of three lanes (`ThreadsLanes`):
+interpreter, on the interpreter under each dispatch and on the compiled engine under each CPU feature set the
+host has (`threadsParticipants()`: on arm64 with LSE also without it), in each of three lanes
+(`ThreadsLanes`):
 
 - `t1` serializes the agents under the interleaving scheduler of the seed, whose clock is virtual, and
   compares everything exactly: each agent's trap and digests, its steps, the memory's pages and bytes. Its
@@ -156,12 +158,38 @@ interpreter and on the interpreter under each dispatch, in each of three lanes (
   accesses in its own region, makes only commutative read-modify-writes on cells of one operation each, waits
   only in barriers whose timeout is infinite, and drops every schedule-dependent value. Where
   `ISOLINE_WASMTIME_THREADS_RUNNER` names Wasmtime's runner process (built in Release configurations only), it
-  compares Wasmtime too.
+  compares Wasmtime too. A runner killed past its deadline and grace is run once more with four times them, as
+  `t2s` does with Wasmtime below (`stat::wasmtime_threads_runner_reruns` counts these reruns).
 - `t2s` runs one agent with the unrestricted generator on production code, and compares everything exactly;
-  where `ISOLINE_WASMTIME` names Wasmtime, its results and traps too.
+  where `ISOLINE_WASMTIME` names Wasmtime, its results and traps too. A Wasmtime process killed past its
+  deadline (its own 2 s timeout and a 3 s grace) is run once more with four times the deadline, as a stalled
+  machine is the likelier cause, and that run's answer is compared; killed again, it is a finding. The
+  final statistics count these reruns as `stat::wasmtime_oracle_reruns`.
+
+The target takes `-timeout=30`, not the other targets' 10, so that the rerun ends before libFuzzer's
+timeout does.
+
+Each engine's run of an input has a guard (`ThreadsGuard`, `tests/differential/ThreadsRunner.hpp`), so that a
+hang names the engine instead of ending in libFuzzer's anonymous timeout: 2 s of CPU time of the threads the run
+started for its agents (`ThreadsCpuClock`), which only their work spends, for a run that spins, and 25 s of the
+wall clock for a run blocked where no CPU time passes (an
+agent waiting forever for a wake-up that was lost). A run past its budget runs once more with four times it
+(`RunFailureRows`), as the kernel's work for the agents' threads counts too and a loaded machine short of memory
+can charge them seconds of it that are no engine's; a spinning engine strikes the rerun too, and the final
+statistics count these reruns as `stat::threads_engine_reruns`. A run a guard ends for good is that engine's hang (`failure`, `a
+hang: …`), the reference's too, and nothing of it is compared, as where the guard cut the agents off is the
+machine's to decide. A machine that starves the process stretches every run on the wall clock without its
+spending more CPU time: under `SCHED_IDLE`, P21b's local campaign saw runs of a few milliseconds take up to
+19 s, which the 2 s wall-clock deadline the guard was until then cut off and compared, as a divergence in
+`failure` or, both runs cut off, in `memoryDigest`.
 
 `ISOLINE_FUZZ_LANE=t1`, `t2` or `t2s` runs that one lane; unset, every lane runs. Why the lanes compare what
 they do, and the memory model they hold the engines to, is in [threads.md](threads.md#determinism-and-the-lanes).
+
+A run of `t1` in `clang-fuzz-asan` longer than a few minutes takes `ASAN_OPTIONS=malloc_context_size=8`, as
+`fuzz.yml` gives it. ASan keeps every allocation stack it records, and under the interleaving scheduler the
+scheduler allocates with compiled code, at an address new for every module, within 12 frames: at ASan's default
+depth a process passes 2 GB after some two hours.
 
 ## Seeds and committed inputs
 
@@ -548,15 +576,17 @@ ISOLINE_FUZZ_LANE=deterministic out/clang-fuzz/tests/fuzz/isoline_differential_g
 
 ## CI
 
-The `linux-clang-fuzz-smoke` job (`.github/workflows/build.yml`) builds `clang-fuzz-asan` on every push. It
-writes the generated seeds, adds the spec suite's binaries to the load seeds, and runs each target and active
-lane (the threads target once per lane, with the pinned Wasmtime as its `t2s` oracle) for five minutes side
-by side, and the guard-page target in each lane under `clang-fuzz`; it then
-replays what the guard-page lanes grew under `clang-release`. The runs start from the committed inputs, the seeds and, for the text
-target, `tests/differential/edges`. A finding fails the job, and its files and logs are uploaded as the
-`fuzz-findings` artifact: download it, and triage as above. The job's run table holds each target's
-`-max_len` (8192 for the differential target, 4096 for threads, 262144 for load and text), the same values as each target's
-`-h`.
+The `linux-clang-fuzz-smoke` job (`.github/workflows/build.yml`) runs every row of the workflow's run table for
+five minutes, on x86-64 and on arm64, in two parts side by side split by build tree (the workflow's `trees`
+input), each well inside the hour one job of all four trees outgrew. The `libFuzzer + ASan` part builds
+`clang-fuzz-asan`, writes the generated seeds, adds the spec suite's binaries to the load seeds, and runs each
+target and active lane under it (the threads target once per lane, with the pinned Wasmtime as its `t2s`
+oracle). The `guard pages + TSan` part runs the guard-page target in each lane under `clang-fuzz` and lane `t2`
+under `clang-fuzz-tsan`, then replays what the guard-page lanes grew under `clang-release`. The runs start from
+the committed inputs, the seeds and, for the text target, `tests/differential/edges`. A finding fails the job,
+and its files and logs are uploaded as a `fuzz-findings-<runner>-<trees>` artifact: download it, and triage as
+above. The run table holds each target's `-max_len` (8192 for the differential target, 4096 for threads, 262144
+for load and text), the same values as each target's `-h`.
 
 The unit run of every other build replays the committed inputs through each target's replay main, and
 `isoline_fuzz_tools_test` runs the eight tools with `-h`, an unknown option and Ctrl+C.

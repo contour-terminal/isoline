@@ -22,6 +22,7 @@
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 
+using isoline::binary::Sharing;
 using isoline::compiler::ExecutionState;
 using isoline::compiler::FaultSite;
 using isoline::compiler::InstanceContext;
@@ -73,18 +74,24 @@ struct Guest
     isoline::runtime::MemoryView memoryOne { .base = std::bit_cast<std::byte*>(MemoryOneBase),
                                              .bytes = uint64_t { 4 } << 20 };
     std::array<isoline::runtime::MemoryView const*, 2> memories { &memoryZero, &memoryOne };
+    std::array<Sharing, 2> sharing { Sharing::Unshared, Sharing::Unshared };
     InstanceContext instance {};
     std::array<uint64_t, 4> frame {};
     CodeRegistry registry { 4 };
     isoline::execution::CodeRegistration registration;
     FakeFaultContext context {};
 
-    Guest():
-        registration { [this] {
-            auto added = registry.add(
-                CodeRegion {
-                    .begin = CodeBegin, .end = CodeBegin + CodeBytes, .sites = sites, .layout = Layout },
-                nullptr);
+    Guest(): Guest(Sharing::Unshared) {}
+
+    /// The guest, its memory 1 shared as @p memoryOneSharing says.
+    explicit Guest(Sharing memoryOneSharing):
+        sharing { Sharing::Unshared, memoryOneSharing }, registration { [this] {
+            auto added = registry.add(CodeRegion { .begin = CodeBegin,
+                                                   .end = CodeBegin + CodeBytes,
+                                                   .sites = sites,
+                                                   .layout = Layout,
+                                                   .sharing = sharing },
+                                      nullptr);
             REQUIRE(added.has_value());
             return std::move(*added);
         }() }
@@ -225,6 +232,49 @@ TEST_CASE("FaultClassification.classifiesOnlyRecordedSitesInTheirMemory")
     {
         // No trampoline entered: nowhere a fault could resume.
         guest.state.faultResume = 0;
+        CHECK(guest.chains());
+    }
+}
+
+TEST_CASE("FaultClassification.aSharedMemorysFaultTrapsAnywhereInItsReservation")
+{
+    // Memory 1 shared: another thread may grow it between the access and the handler's read of its length,
+    // committing the very page the access faulted on. The access still happened before that grow, so a
+    // fault in its committed bytes is the guest's trap too, wherever the reservation reaches:
+    // max(reservation, the memory32 index range) + guard (D4). This pins runtime::ISharedMemoryReservation's
+    // fault contract, an embedder's reservation included: no fault there reaches another handler.
+    auto guest = Guest { Sharing::Shared };
+    guest.context.instructionPointer = CodeBegin + 0x20;
+    SECTION("inside the bytes a racing grow committed, it traps")
+    {
+        guest.context.accessedAddress = MemoryOneBase + 16;
+        CHECK(guest.decision()
+              == FaultDecision { TrapAtFault {
+                  .resume = FaultResume, .trap = TrapCode::OutOfBoundsMemoryAccess, .stepsLeft = 1'234 } });
+        // Its length past the fault already, as the grow left it: still the guest's.
+        guest.memoryOne.bytes = uint64_t { 1 } << 30;
+        guest.context.accessedAddress = MemoryOneBase + (uint64_t { 1 } << 29);
+        CHECK_FALSE(guest.chains());
+    }
+    SECTION("its reach is the memory32 index range and the guard, past a smaller layout reservation")
+    {
+        guest.context.accessedAddress = MemoryOneBase + (uint64_t { 1 } << 32) + Layout.guardBytes - 1;
+        CHECK_FALSE(guest.chains());
+        guest.context.accessedAddress = MemoryOneBase + (uint64_t { 1 } << 32) + Layout.guardBytes;
+        CHECK(guest.chains());
+        guest.context.accessedAddress = MemoryOneBase - 1;
+        CHECK(guest.chains());
+    }
+    SECTION("the unshared memory 0 keeps its own rule")
+    {
+        guest.context.instructionPointer = CodeBegin + 0x10;
+        guest.context.accessedAddress = MemoryZeroBase + 16;
+        CHECK(guest.chains());
+    }
+    SECTION("a view without a base reaches nothing")
+    {
+        guest.context.accessedAddress = MemoryOneBase + 16;
+        guest.memoryOne.base = nullptr;
         CHECK(guest.chains());
     }
 }

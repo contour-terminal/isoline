@@ -23,6 +23,18 @@ bool needsRegistration(compiler::CompiledCode const& code) noexcept
     return code.config.boundsMode == compiler::BoundsMode::GuardPages && !code.faultSites.empty();
 }
 
+std::vector<binary::Sharing> memorySharingOf(binary::Module const& module)
+{
+    auto sharing = std::vector<binary::Sharing> {};
+    sharing.reserve(module.importedCount(binary::ExternKind::Memory) + module.memories.size());
+    for (auto const& import: module.imports)
+        if (import.kind == binary::ExternKind::Memory)
+            sharing.push_back(import.memory.sharing);
+    for (auto const& memory: module.memories)
+        sharing.push_back(memory.sharing);
+    return sharing;
+}
+
 std::span<std::byte const> registeredUnwindTableOf(
     compiler::CompiledCode const& compiled,
     std::span<std::byte const> code,
@@ -53,19 +65,21 @@ SealRequest sealRequestOf(compiler::CompiledCode const& compiled, std::span<std:
 std::expected<std::shared_ptr<CompiledModuleCode const>, CodeMemoryError> CompiledModuleCode::create(
     std::shared_ptr<compiler::CompiledCode const> code,
     ICodeMemory& memory,
-    std::shared_ptr<FaultHandler> const& handler)
+    std::shared_ptr<FaultHandler> const& handler,
+    std::vector<binary::Sharing> memorySharing)
 {
     Require(code != nullptr && code->code.size() == code->codeBytes);
     auto sealed = memory.seal(sealRequestOf(*code, code->code));
     if (!sealed)
         return std::unexpected { sealed.error() };
-    return create(std::move(code), std::move(*sealed), handler);
+    return create(std::move(code), std::move(*sealed), handler, std::move(memorySharing));
 }
 
 std::expected<std::shared_ptr<CompiledModuleCode const>, CodeMemoryError> CompiledModuleCode::create(
     std::shared_ptr<compiler::CompiledCode const> code,
     std::unique_ptr<ISealedCode> sealed,
-    std::shared_ptr<FaultHandler> const& handler)
+    std::shared_ptr<FaultHandler> const& handler,
+    std::vector<binary::Sharing> memorySharing)
 {
     Require(code != nullptr && sealed != nullptr && sealed->code().size() == code->codeBytes);
     auto const guarded = code->config.boundsMode == compiler::BoundsMode::GuardPages;
@@ -86,21 +100,24 @@ std::expected<std::shared_ptr<CompiledModuleCode const>, CodeMemoryError> Compil
         auto registered = handler->registerCode(CodeRegion { .begin = begin,
                                                              .end = begin + bytes.size(),
                                                              .sites = code->faultSites,
-                                                             .layout = code->config.layout });
+                                                             .layout = code->config.layout,
+                                                             .sharing = memorySharing });
         if (!registered)
             return std::unexpected { CodeMemoryError::RegistryFull };
         registration.emplace(std::move(*registered));
     }
     return std::make_shared<CompiledModuleCode const>(
-        std::move(code), std::move(sealed), std::move(registration));
+        std::move(code), std::move(sealed), std::move(memorySharing), std::move(registration));
 }
 
 CompiledModuleCode::CompiledModuleCode(std::shared_ptr<compiler::CompiledCode const> code,
                                        std::unique_ptr<ISealedCode> sealed,
+                                       std::vector<binary::Sharing> memorySharing,
                                        std::optional<CodeRegistration> registration):
     runtime::ModuleCode { runtime::ExecutionEngine::Compiled },
     _code { std::move(code) },
     _sealed { std::move(sealed) },
+    _memorySharing { std::move(memorySharing) },
     _registration { std::move(registration) }
 {
     Require(_code != nullptr && _sealed != nullptr);

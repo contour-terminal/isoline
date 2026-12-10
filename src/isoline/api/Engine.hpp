@@ -32,6 +32,7 @@
 #include <isoline/platform/AlternateStack.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 
 namespace isoline::api
@@ -121,6 +122,13 @@ struct EngineConfig
     /// default, as Wasmtime's dynamic heaps are. The interpreters ignore it.
     compiler::SpectreGuard spectre = compiler::SpectreGuard::Enabled;
 
+    /// Whether the compiled engine's code has the poll sites a store polls only when it has a poll observer
+    /// (P21 D10: the Atomic poll before every threads instruction but a wait). Omitted by default, which
+    /// production code pays nothing for; a store with a poll observer then refuses a module that has such a
+    /// site (InstantiateError's ObserverPollsMissing). Part of the engine's identity. The interpreters
+    /// ignore it.
+    compiler::ObserverPolls observerPolls = compiler::ObserverPolls::Omitted;
+
     /// Where the compiled engine seals its code for running, once per module; when null, the one
     /// codeMemoryFactory builds over virtualMemory, once, in the engine's constructor. Must be usable from
     /// every thread loading on the engine. The interpreters ignore it.
@@ -181,6 +189,14 @@ struct EngineConfig
     /// which keeps an interrupt's p99 within 10 ms. Positive (checked). No part of the identity: it decides
     /// when a parked wait sees an interrupt, not what code runs.
     std::chrono::nanoseconds waitInterruptSlice = DefaultWaitInterruptSlice;
+
+    /// How long a guest's memory.atomic.wait spins before it first blocks, in a store that parks on its own
+    /// futex (StoreOptions::waitEnvironment null, on a host with the futex row): a count of the CPU's
+    /// spin-wait hint (ParkSpin, whose time per count varies about 2-10x between cores). A notify landing
+    /// within the spin wakes the wait with no system call on either side; a wait not notified that soon burns
+    /// its core for the spin first. DefaultParkSpin, none, blocks at once. No part of the identity: it
+    /// decides how a parked wait sleeps, not what code runs.
+    ParkSpin parkSpin = DefaultParkSpin;
 
     /// What a module this configuration loads depends on: the engine, the mode, the features and, for
     /// the interpreter alone, the dispatch, for the compiled engine alone the target (this host's
@@ -443,6 +459,17 @@ class Engine
     /// @throws std::bad_alloc When the host has no memory for it.
     [[nodiscard]] std::unique_ptr<IMemoryAllocator> defaultMemoryAllocator() const;
 
+    /// What reserves the shared memories of this engine's stores, and those SharedMemory::create() makes for
+    /// it unless given another: runtime::ReservedSharedMemoryAllocator over the engine's virtual memory
+    /// (EngineConfig::virtualMemory). Every reservation keeps that memory alive, so a shared memory may
+    /// outlive the engine.
+    /// @return The allocator; never null.
+    [[nodiscard]] std::shared_ptr<runtime::ISharedMemoryAllocator> const& sharedMemoryAllocator()
+        const noexcept
+    {
+        return _sharedMemoryAllocator;
+    }
+
   private:
     /// The module of @p bytes: its size checked, then decoded and validated with the engine's features and
     /// decode limits. What load(), precompile() and loadPrecompiled() share.
@@ -463,6 +490,8 @@ class Engine
     EngineIdentity _identity;                                   ///< _config's identity, computed once.
     std::shared_ptr<platform::IVirtualMemory> _virtualMemory;   ///< The config's, or the system's.
     std::shared_ptr<platform::IAlternateStack> _alternateStack; ///< The config's, or the system's.
+    /// Reserves shared memories in _virtualMemory.
+    std::shared_ptr<runtime::ISharedMemoryAllocator> _sharedMemoryAllocator;
 };
 
 } // namespace isoline::api

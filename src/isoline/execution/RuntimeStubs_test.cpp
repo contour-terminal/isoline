@@ -9,11 +9,13 @@
 #include <expected>
 #include <format>
 #include <iostream>
+#include <optional>
 #include <ranges>
 #include <set>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -22,6 +24,7 @@
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/machine/HostBoundary.hpp>
+#include <isoline/compiler/translation/Atomics.hpp>
 #include <isoline/compiler/translation/MemoryTranslation.hpp>
 #include <isoline/execution/RuntimeStubs.hpp>
 #include <isoline/execution/StackBounds.hpp>
@@ -30,8 +33,10 @@
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/WaiterTable.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
 
 using isoline::compiler::ExecutionState;
@@ -130,7 +135,8 @@ std::optional<TrapCode> pendingTrapOf(CompiledInstance& instance)
 TEST_CASE("RuntimeStubs.tableIsComplete")
 {
     // One row per RuntimeStub, each taking the operands translation passes it (MemoryTranslation's
-    // StubCallTable: its indices, then its WebAssembly operands; PollSlow its site, CallHost the function,
+    // StubCallTable: its indices, then its WebAssembly operands, a shared stub as its row; an atomic stub as
+    // AtomicStubTable says; PollSlow its site, CallHost the function,
     // FloatRound the operation and the bits).
     auto names = std::set<std::string_view> {};
     auto entries = std::set<void const*> {};
@@ -149,6 +155,17 @@ TEST_CASE("RuntimeStubs.tableIsComplete")
         auto expected = std::size_t { 0 };
         if (call != isoline::compiler::translation::StubCallTable.end())
             expected = isoline::compiler::translation::indexCountOf(call->indices) + call->operands;
+        else if (auto const shared =
+                     std::ranges::find(isoline::compiler::translation::StubCallTable,
+                                       row.stub,
+                                       &isoline::compiler::translation::StubCallRow::sharedStub);
+                 shared != isoline::compiler::translation::StubCallTable.end())
+            expected = isoline::compiler::translation::indexCountOf(shared->indices) + shared->operands;
+        else if (auto const atomic = std::ranges::find(isoline::compiler::translation::AtomicStubTable,
+                                                       row.stub,
+                                                       &isoline::compiler::translation::AtomicStubRow::stub);
+                 atomic != isoline::compiler::translation::AtomicStubTable.end())
+            expected = atomic->operands + isoline::compiler::translation::AtomicStubImmediates;
         else if (row.stub == RuntimeStub::FloatRound)
             expected = 2;
         else
@@ -173,6 +190,9 @@ TEST_CASE("RuntimeStubs.tableIsComplete")
                             RuntimeStub::CallHost })
         CHECK(rowOf(stub).settles == Settles::Yes);
     CHECK(rowOf(RuntimeStub::FloatRound).settles == Settles::No);
+    // What only polls settles only where its poll goes through the store.
+    for (auto const stub: { RuntimeStub::AtomicWait32, RuntimeStub::AtomicWait64 })
+        CHECK(rowOf(stub).settles == Settles::WhenObserved);
 }
 
 TEST_CASE("RuntimeStubs.boundaryTypesAreWordSized")
@@ -902,5 +922,197 @@ TEST_CASE("RuntimeStubs.nestedInvocationFitsItsBytes")
                                  deepest,
                                  isoline::execution::NestedInvocationBytes);
         CHECK(deepest <= isoline::execution::NestedInvocationBytes);
+    }
+}
+
+TEST_CASE("RuntimeStubs.atomicStubsCheckInTrapOrder")
+{
+    // wait32, wait64 and notify make their checks in runtime::AtomicTrapOrderTable's order, before any poll:
+    // a wait's alignment, sharing, then bounds; notify's alignment, then bounds. On StubModule's unshared
+    // memory every wait traps, and an in-bounds notify wakes no one. (A shared memory's waits and wakes are
+    // compiled once a compile admits one: P21b's backend tasks.)
+    struct Row
+    {
+        std::string_view name;
+        RuntimeStub stub;
+        std::vector<uint64_t> words;  ///< (memory, address, offset, operands...).
+        std::optional<TrapCode> trap; ///< None: it succeeds, with value 0.
+    };
+    constexpr auto Past = uint64_t { 65'536 }; // the first offset past the memory's one page
+    constexpr auto Forever = static_cast<uint64_t>(-1);
+    auto const rows = std::to_array<Row>({
+        { "wait32, aligned, in bounds: sharing",
+          RuntimeStub::AtomicWait32,
+          { 0, 0, 0, 0, Forever },
+          TrapCode::ExpectedSharedMemory },
+        { "wait32, unaligned: alignment before sharing",
+          RuntimeStub::AtomicWait32,
+          { 0, 2, 0, 0, Forever },
+          TrapCode::UnalignedAtomic },
+        { "wait32, unaligned by its offset",
+          RuntimeStub::AtomicWait32,
+          { 0, 0, 1, 0, Forever },
+          TrapCode::UnalignedAtomic },
+        { "wait32, unaligned and out of bounds: alignment first",
+          RuntimeStub::AtomicWait32,
+          { 0, Past + 1, 0, 0, Forever },
+          TrapCode::UnalignedAtomic },
+        { "wait32, aligned, out of bounds: sharing before bounds",
+          RuntimeStub::AtomicWait32,
+          { 0, Past, 0, 0, Forever },
+          TrapCode::ExpectedSharedMemory },
+        { "wait64, aligned to 4 only",
+          RuntimeStub::AtomicWait64,
+          { 0, 4, 0, 0, Forever },
+          TrapCode::UnalignedAtomic },
+        { "wait64, aligned, in bounds: sharing",
+          RuntimeStub::AtomicWait64,
+          { 0, 8, 0, 0, Forever },
+          TrapCode::ExpectedSharedMemory },
+        { "notify, in bounds: no waiters on an unshared memory",
+          RuntimeStub::AtomicNotify,
+          { 0, 4, 0, 1 },
+          std::nullopt },
+        { "notify, unaligned", RuntimeStub::AtomicNotify, { 0, 2, 0, 1 }, TrapCode::UnalignedAtomic },
+        { "notify, unaligned and out of bounds: alignment first",
+          RuntimeStub::AtomicNotify,
+          { 0, Past + 2, 0, 1 },
+          TrapCode::UnalignedAtomic },
+        { "notify, aligned, out of bounds",
+          RuntimeStub::AtomicNotify,
+          { 0, Past, 0, 1 },
+          TrapCode::OutOfBoundsMemoryAccess },
+        { "notify, its last word in bounds", RuntimeStub::AtomicNotify, { 0, Past - 4, 0, 1 }, std::nullopt },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        for (auto const interrupted: { false, true })
+        {
+            // An interrupt pending changes nothing: the checks come before a wait's AtomicWait poll, and
+            // notify does not poll.
+            INFO("interrupted " << interrupted);
+            auto instance = instanceOf(StubModule);
+            if (interrupted)
+                instance->store().interrupter()->interrupt();
+            auto const result = runStub(*instance, row.stub, row.words);
+            if (row.trap)
+            {
+                CHECK(result.status == Pending);
+                CHECK(pendingTrapOf(*instance) == row.trap);
+                continue;
+            }
+            CHECK(result.status == isoline::compiler::StubSucceeded);
+            CHECK(result.value == 0);
+        }
+    }
+}
+
+TEST_CASE("RuntimeStubs.sharedStubsRun", "[threading]")
+{
+    // On a shared memory: memory.init and memory.fill write in relaxed steps (D5) and trap past its length,
+    // and a wait polls before it parks, so that an interrupt pending fails its poll, and one made while it
+    // is parked wakes it with the trap.
+    constexpr auto SharedModule = std::string_view { R"((module
+  (memory 1 1 shared)
+  (data "abcdefgh"))
+)" };
+    constexpr auto Past = uint64_t { 65'536 };
+    constexpr auto Forever = static_cast<uint64_t>(-1);
+    auto instance = instanceOf(SharedModule);
+    auto& store = instance->store();
+    auto const& shared = store.memory(store.moduleInstance(0).memories[0]).shared();
+    REQUIRE(shared != nullptr);
+    SECTION("init and fill write, and trap past the length")
+    {
+        CHECK(runStub(*instance, RuntimeStub::SharedMemoryInit, { 0, 0, 10, 2, 4 }).status == StubSucceeded);
+        CHECK(runStub(*instance, RuntimeStub::SharedMemoryFill, { 0, 30, 0x41, 2 }).status == StubSucceeded);
+        auto const text = [&](std::size_t offset, std::size_t size) {
+            return std::string { reinterpret_cast<char const*>(shared->base() + offset), size };
+        };
+        CHECK(text(10, 4) == "cdef");
+        CHECK(text(30, 2) == "AA");
+        CHECK(runStub(*instance, RuntimeStub::SharedMemoryInit, { 0, 0, Past - 1, 0, 2 }).status == Pending);
+        CHECK(pendingTrapOf(*instance) == TrapCode::OutOfBoundsMemoryAccess);
+        CHECK(runStub(*instance, RuntimeStub::SharedMemoryFill, { 0, Past - 1, 0x41, 2 }).status == Pending);
+        CHECK(pendingTrapOf(*instance) == TrapCode::OutOfBoundsMemoryAccess);
+    }
+    SECTION("a wait whose values differ, or whose timeout is none, does not park")
+    {
+        CHECK(runStub(*instance, RuntimeStub::AtomicWait32, { 0, 0, 0, 1, Forever }).value == 1);
+        CHECK(runStub(*instance, RuntimeStub::AtomicWait32, { 0, 0, 0, 0, 0 }).value == 2);
+    }
+    SECTION("an interrupt pending fails the wait's poll")
+    {
+        store.interrupter()->interrupt();
+        CHECK(runStub(*instance, RuntimeStub::AtomicWait32, { 0, 0, 0, 0, Forever }).status == Pending);
+        CHECK(pendingTrapOf(*instance) == TrapCode::Interrupted);
+    }
+    SECTION("an interrupt made while the wait is parked wakes it with the trap")
+    {
+        auto interrupter = std::thread { [&] {
+            while (shared->waiters().waiters() == 0)
+                std::this_thread::yield();
+            store.interrupter()->interrupt();
+        } };
+        auto const result = runStub(*instance, RuntimeStub::AtomicWait32, { 0, 0, 0, 0, Forever });
+        interrupter.join();
+        CHECK(result.status == Pending);
+        CHECK(pendingTrapOf(*instance) == TrapCode::Interrupted);
+    }
+}
+
+TEST_CASE("RuntimeStubs.waitPollsTheLeaseUnlessObserved", "[threading]")
+{
+    // A wait's AtomicWait poll (D7 step 2) settles the lease only on an observed store, whose polls go
+    // through Store::poll(); on any other it counts down the lent countdown, as generated code's own polls
+    // do, and the store's budget stays lent: its steps taken are not written back until generated code
+    // settles. The wait compares unequal, so it never parks.
+    constexpr auto SharedModule = std::string_view { "(module (memory 1 1 shared))" };
+    constexpr auto Forever = static_cast<uint64_t>(-1);
+    auto const unequal = std::vector<uint64_t> { 0, 0, 0, 1, Forever };
+    struct Row
+    {
+        std::string_view name;
+        bool isObserved;     ///< Whether the store has a poll observer.
+        uint64_t stepsLent;  ///< The countdown generated code holds at the call (unobserved only).
+        uint64_t status;     ///< What the stub returns.
+        uint64_t stepsLeft;  ///< The countdown after it.
+        uint64_t stepsTaken; ///< The store's steps taken after it.
+    };
+    auto const rows = std::to_array<Row>({
+        { "unobserved: the lent countdown, nothing settled", false, 6, StubSucceeded, 5, 0 },
+        { "unobserved, no step left: the step limit", false, 0, Pending, 0, 0 },
+        { "observed: through the store, a step charged", true, 0, StubSucceeded, 0, 1 },
+    });
+    for (auto const& row: rows)
+    {
+        DYNAMIC_SECTION(row.name)
+        {
+            auto polls = PollCounter {};
+            auto instance = instanceOf(SharedModule,
+                                       InstanceOptions { .limits = harnessLimitsWith([](StoreLimits& limits) {
+                                                             limits.maxSteps = 10;
+                                                         }),
+                                                         .observer = row.isObserved ? &polls : nullptr });
+            auto result = isoline::compiler::StubResult {};
+            auto stepsLeft = uint64_t { 0 };
+            auto stepsTaken = uint64_t { 0 };
+            instance->lent([&](ExecutionState& state, InstanceContext const& context) {
+                if (!row.isObserved)
+                    state.stepsLeft = row.stepsLent;
+                result = callStub(rowOf(RuntimeStub::AtomicWait32).entry, state, context, unequal);
+                stepsLeft = state.stepsLeft;
+                stepsTaken = instance->store().used(isoline::runtime::Limit::Steps);
+            });
+            CHECK(result.status == row.status);
+            CHECK(stepsLeft == row.stepsLeft);
+            CHECK(stepsTaken == row.stepsTaken);
+            if (row.status == StubSucceeded)
+                CHECK(result.value == 1);
+            else
+                CHECK(pendingTrapOf(*instance) == TrapCode::StepLimitExceeded);
+            CHECK(polls.count(PollSite::AtomicWait) == (row.isObserved ? 1U : 0U));
+        }
     }
 }

@@ -134,13 +134,6 @@ message(STATUS "[isoline] platform row: ${ISOLINE_PLATFORM_SYSTEM}, ${ISOLINE_PL
 set_property(GLOBAL PROPERTY ISOLINE_PLATFORM_ROW "${ISOLINE_PLATFORM_SYSTEM}|${ISOLINE_PLATFORM_ARCHITECTURE}")
 message(STATUS "[isoline] float control row: ${isolineFloatControl} (${isolineFloatEnvironmentPinning})")
 message(STATUS "[isoline] host target: ${ISOLINE_HOST_ARCHITECTURE}, ${ISOLINE_HOST_OPERATING_SYSTEM_ABI}")
-# The default shared memory allocator's reservation (runtime/LinearMemory.hpp's ReservedSharedMemoryAllocator):
-# VirtualAlloc on Windows, mmap everywhere else. Replaced by P7's IVirtualMemory rows once they land.
-if(WIN32)
-    set(isolineSharedMemoryReservation runtime/SharedMemoryReservationWindows.cpp)
-else()
-    set(isolineSharedMemoryReservation runtime/SharedMemoryReservationPosix.cpp)
-endif()
 # The park-wake rows a wait parks on so that an interrupt ends it at once (runtime/Waiting.hpp's ParkWakeTable,
 # D7): the futex, the eventfd and the pipe on Linux, the pipe on every other POSIX system, none on Windows,
 # whose waits park in slices.
@@ -216,6 +209,7 @@ target_sources(isoline_identity
             api/IdentityOf.hpp
             compiler/CompileLimits.hpp
             compiler/CompilerFeatureTable.hpp
+            compiler/ObserverPolls.hpp
             compiler/SpectreGuard.hpp
             compiler/machine/TargetDescription.hpp
             execution/CpuFeatureProbe.hpp
@@ -443,24 +437,27 @@ if(isolineSharedCopyKernel)
     endif()
     set(isolineHasSharedCopyKernelValue true)
     message(STATUS "[isoline] shared copy kernel: ${isolineSharedCopyKernel} (${isolineSharedCopyKernelAbi})")
-    # Only the source that calls the kernel declares it; no header carries the macro.
-    set_property(SOURCE runtime/SharedBulk.cpp APPEND PROPERTY COMPILE_DEFINITIONS ISOLINE_HAS_SHARED_COPY_KERNEL=1)
+    # The kernel's tiers, best first (runtime/SharedBulk.hpp, sharedBulkTiers()): its companion source, which
+    # alone declares its entries, one per tier. Both x86-64 sources share SharedCopyX86_64Tiers.cpp.
+    string(REGEX REPLACE "[.](S|asm)$" "Tiers.cpp" isolineSharedCopyTiers "${isolineSharedCopyKernel}")
 else()
     set(isolineHasSharedCopyKernelValue false)
+    set(isolineSharedCopyTiers runtime/SharedCopyPortableTiers.cpp)
     set(isolineSharedCopyKernel "none, relaxed C++ steps")
     message(STATUS "[isoline] shared copy kernel: none (relaxed C++ steps)")
 endif()
-# The shared memory reservation's, the park-wake and the shared copy kernel's rows this build does not select
+# The park-wake and the shared copy kernel's rows this build does not select
 # are the engine's on another target, and hashed into the build identity there.
 set(isolineOtherThreadsSources
-    runtime/SharedMemoryReservationPosix.cpp runtime/SharedMemoryReservationWindows.cpp
     runtime/WaitingLinux.cpp runtime/WaitingOtherPosix.cpp runtime/WaitingPosix.cpp runtime/WaitingWindows.cpp
-    runtime/SharedCopyArm64.S runtime/SharedCopyX86_64.S runtime/SharedCopyX86_64.asm)
-list(REMOVE_ITEM isolineOtherThreadsSources ${isolineSharedMemoryReservation} ${isolineParkWakeRows})
+    runtime/SharedCopyArm64.S runtime/SharedCopyX86_64.S runtime/SharedCopyX86_64.asm
+    runtime/SharedCopyArm64Tiers.cpp runtime/SharedCopyX86_64Tiers.cpp runtime/SharedCopyPortableTiers.cpp)
+list(REMOVE_ITEM isolineOtherThreadsSources ${isolineParkWakeRows} ${isolineSharedCopyTiers})
 if(isolineHasSharedCopyKernelValue)
     list(REMOVE_ITEM isolineOtherThreadsSources ${isolineSharedCopyKernel})
 endif()
 isoline_build_identity_alternatives(TARGET isoline_core FILES ${isolineOtherThreadsSources})
+target_sources(isoline_core PRIVATE ${isolineSharedCopyTiers})
 configure_file(runtime/AtomicSupport.hpp.in "${PROJECT_BINARY_DIR}/include/isoline/runtime/AtomicSupport.hpp" @ONLY)
 target_sources(isoline_core
     PRIVATE
@@ -492,7 +489,6 @@ target_sources(isoline_core
         reference/ReferenceInterpreter.cpp
         reference/Simd.cpp
         ${isolineFloatControl}
-        ${isolineSharedMemoryReservation}
         ${isolineParkWakeRows}
         runtime/AtomicAccess.cpp
         runtime/AtomicExecution.cpp
@@ -506,6 +502,7 @@ target_sources(isoline_core
         runtime/LinearMemory.cpp
         runtime/MemoryLayout.cpp
         runtime/ReservedMemoryAllocator.cpp
+        runtime/ReservedSharedMemoryAllocator.cpp
         runtime/PollGate.cpp
         runtime/SharedBulk.cpp
         runtime/SharedLinearMemory.cpp
@@ -578,14 +575,15 @@ target_sources(isoline_core
             runtime/Limits.hpp
             runtime/LinearMemory.hpp
             runtime/MemoryLayout.hpp
+            runtime/MemoryView.hpp
             runtime/ModuleCode.hpp
             runtime/PollGate.hpp
             runtime/RawValue.hpp
             runtime/ReservedMemoryAllocator.hpp
+            runtime/ReservedSharedMemoryAllocator.hpp
             runtime/Segment.hpp
             runtime/SharedBulk.hpp
             runtime/SharedLinearMemory.hpp
-            runtime/SharedMemoryReservation.hpp
             runtime/StableVector.hpp
             runtime/Store.hpp
             runtime/Trap.hpp
@@ -848,6 +846,7 @@ if(ISOLINE_TESTING)
     set(isolineTestAreas
         "AlternateSignalStack"
         "AlternateStack"
+        "Arm64Atomics"
         "Arm64Conventions"
         "Arm64Encoder|300"
         "Arm64EncodingSamples"
@@ -871,6 +870,7 @@ if(ISOLINE_TESTING)
         "BranchHints"
         "Bulk|interpreter"
         "ByteReader"
+        "Cache"
         "CallingConvention"
         "Calls|300|interpreter"
         "ChainAction"
@@ -920,6 +920,7 @@ if(ISOLINE_TESTING)
         "FloatEnvironment"
         "Function"
         "FunctionArena"
+        "GuardMode"
         "Guards"
         "HardwareCapabilities"
         "HeapMemoryAllocator"
@@ -938,6 +939,7 @@ if(ISOLINE_TESTING)
         "InterpreterThreads|interpreter"
         "Interrupt"
         "Interrupter"
+        "KnownBits"
         "KnownStackBounds"
         "JitMemory"
         "Limits"
@@ -970,6 +972,7 @@ if(ISOLINE_TESTING)
         "Optimization|300"
         "PageSizeProbe"
         "ParallelMoves"
+        "Passes"
         "Payload"
         "PlatformCodeMemory"
         "PlatformTable"
@@ -986,6 +989,7 @@ if(ISOLINE_TESTING)
         "ReallocatingMemoryAllocator"
         "ReferenceAtomics"
         "ReferenceInterpreter|300"
+        "ReservedSharedMemory"
         "Registers"
         "Relaxed"
         "Rewrite"
@@ -1019,6 +1023,7 @@ if(ISOLINE_TESTING)
         "Threads"
         "ThreadsTsan"
         "Trampoline"
+        "Translation"
         "Translator|300"
         "Trap"
         "TypeCanon"
@@ -1038,7 +1043,8 @@ if(ISOLINE_TESTING)
         "Views"
         "Wait"
         "WaiterTable"
-        "WindowsUnwind")
+        "WindowsUnwind"
+        "X86Atomics")
     # The cases of an area that run an entry each, side by side, as the compiler's hostile cases do: a row is
     # the area, the case's name past the area's dot, the entry's TIMEOUT in seconds, and, for a case that
     # splits its own work, how many parts it runs in. Each runs as isoline_test.<area>.<case>, a split one as
@@ -1050,14 +1056,20 @@ if(ISOLINE_TESTING)
     # under two ABIs and two modes, sum to some 900 s under ASan, almost all of it the twelve of the three 1 MiB
     # JavaScript engines: in six parts, two of those twelve each, every part took about 150 s beside the others.
     # arm64's own sweeps took 80 s (encoding's) and 26 s (selection's) under ASan beside the asan suite, and
-    # twice that on an arm64 runner, which left their area at its 300 s bound. A row whose case is tagged
-    # [threading] or [atomics] ends in `threading`: its entry carries the threading label too, which the TSan gate
-    # selects (ctest -L threading), and isoline_test.threading leaves the case to it, so that it runs once per
-    # lane. Hostile.cancelsFromAnotherThread, four compiles of a 200'000-instruction function, took about
-    # 70 % of isoline_test.threading (29 of 42 s under ASan, 35 of 50 s under TSan, locally), which put that
-    # entry at 61-98 % of its 120 s on green CI runs and past it on a slow runner. Alone it takes 30-33 s locally
-    # under ASan and TSan and an estimated 83 s on arm64 ASan, the slowest, which a runner 1.45-1.7 times slower
-    # puts past 120 s; 300 s, as its sibling sweeps have, is tighter than the Hostile area's 600 s it ran under.
+    # twice that on an arm64 runner, which left their area at its 300 s bound. A row ends in the labels its entry
+    # carries besides unit: `interpreter` for a case of the interpreter's own areas, which `ctest -L interpreter`
+    # selects as it does their area, and `threading` for a case tagged [threading] or [atomics], which the TSan
+    # gate selects (ctest -L threading); isoline_test.threading leaves such a case to its entry, so that it runs
+    # once per lane. Hostile.cancelsFromAnotherThread, four compiles of a 200'000-instruction function, took
+    # about 70 % of isoline_test.threading (29 of 42 s under ASan, 35 of 50 s under TSan, locally), which put
+    # that entry at 61-98 % of its 120 s on green CI runs and past it on a slow runner. Alone it takes 30-33 s
+    # locally under ASan and TSan and an estimated 83 s on arm64 ASan, the slowest, which a runner 1.45-1.7 times
+    # slower puts past 120 s; 300 s, as its sibling sweeps have, is tighter than the Hostile area's 600 s it ran
+    # under. InterpreterThreads.everyRowMatchesReference, every atomic access row through each of the
+    # interpreter's three dispatches, is CPU-bound and took 38 % of isoline_test.threading (6.6 of 17.4 s under
+    # ASan, locally). At nice 19 beside a loaded host's compiles it starved, 17-32 s a dispatch (71 s wall for
+    # 18 s of CPU, alone), which put that entry at 73-98 % of its 120 s. Its own entry keeps the 120 s both
+    # entries it ran in have.
     set(isolineTestAreaCases
         "Arm64Target|compilesEveryGuestUnderEveryAbiAndMode|600|6"
         "Arm64Target|stopsEncodingAtEveryQuestion|300"
@@ -1067,18 +1079,20 @@ if(ISOLINE_TESTING)
         "CompileCancellation|stopsSelectionAtEveryQuestion|300"
         "CompileCancellation|stopsAllocationAtEveryQuestion|300"
         "CompileCancellation|stopsEncodingAtEveryQuestion|600"
-        "Hostile|cancelsFromAnotherThread|300|threading")
+        "Hostile|cancelsFromAnotherThread|300|threading"
+        "InterpreterThreads|everyRowMatchesReference|120|interpreter|threading")
     set(isolineThreadingApart "")
     foreach(row IN LISTS isolineTestAreaCases)
-        if(row MATCHES "^([A-Za-z0-9]+)\\|([A-Za-z0-9]+)\\|([0-9]+)(\\|([1-9][0-9]*))?(\\|(threading))?$")
+        if(row MATCHES "^([A-Za-z0-9]+)\\|([A-Za-z0-9]+)\\|([0-9]+)(\\|([1-9][0-9]*))?((\\|(interpreter|threading))*)$")
             set(area "${CMAKE_MATCH_1}")
             set(case "${CMAKE_MATCH_2}")
             math(EXPR timeout "${CMAKE_MATCH_3} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
             set(parts "${CMAKE_MATCH_5}")
-            set(labels unit ${CMAKE_MATCH_7})
+            string(REGEX MATCHALL "[a-z]+" rowLabels "${CMAKE_MATCH_6}")
+            set(labels unit ${rowLabels})
         else()
-            message(FATAL_ERROR
-                    "isolineTestAreaCases: expected '<area>|<case>|<seconds>[|<parts>][|threading]', got '${row}'")
+            message(FATAL_ERROR "isolineTestAreaCases: expected "
+                                "'<area>|<case>|<seconds>[|<parts>][|interpreter][|threading]', got '${row}'")
         endif()
         string(APPEND isolineTestAreaApart_${area} " ~\"${area}.${case}\"")
         if("threading" IN_LIST labels)
@@ -1267,8 +1281,8 @@ if(ISOLINE_TESTING)
     math(EXPR isolineThreadingTestTimeout "${isolineTestDefaultTimeout} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
     set_tests_properties(isoline_test.threading PROPERTIES LABELS "unit;threading"
                          TIMEOUT ${isolineThreadingTestTimeout})
-    # The system shared memory allocator under an address-space limit (runtime/posix/
-    # SharedMemoryReservationPosix_test.cpp), set by the native row of the memory cap (cmake/
+    # The system virtual memory under an address-space limit (runtime/posix/
+    # ReservedSharedMemoryAllocatorPosix_test.cpp), set by the native row of the memory cap (cmake/
     # IsolineCappedTest.cmake): only there, since a sanitizer reserves its shadow past any such limit and a
     # cross build's prlimit would cap the emulator.
     if(isolineMemoryCapKind STREQUAL "native")

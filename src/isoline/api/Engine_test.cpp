@@ -1191,6 +1191,36 @@ TEST_CASE("Engine.refusesCsscTheCpuLacks")
                                      : hostUnavailability()));
 }
 
+TEST_CASE("Engine.lseModuleRefusedOnCpuWithoutLse")
+{
+    // A configuration naming FEAT_LSE, the atomics' single instructions, on a CPU without it (a Cortex-A53)
+    // is refused as missing a feature before any code is compiled or run: never a SIGILL at the first atomic.
+    using isoline::api::CpuFeature;
+    using isoline::api::CpuFeatures;
+    auto config = compiledConfig();
+    config.cpuFeatures = CpuFeatures {}.with(CpuFeature::Lse);
+    auto const withoutLse = CpuFeatures {}.with(CpuFeature::Cssc);
+    auto const checked =
+        isoline::api::engines::checkCompiledHost(config,
+                                                 isoline::compiler::machine::targetRows(),
+                                                 isoline::compiler::machine::Architecture::Arm64,
+                                                 Pinned,
+                                                 withoutLse);
+    REQUIRE_FALSE(checked.has_value());
+    CHECK(checked.error().reason == isoline::api::EngineUnavailableReason::MissingCpuFeatures);
+    CHECK(isoline::api::engines::checkCompiledHost(config,
+                                                   isoline::compiler::machine::targetRows(),
+                                                   isoline::compiler::machine::Architecture::Arm64,
+                                                   Pinned,
+                                                   withoutLse.with(CpuFeature::Lse))
+              .has_value());
+    config.cpuProbe = std::make_shared<FakeCpu>(withoutLse);
+    auto const loaded = Engine { config }.load(addModuleBytes());
+    CHECK(unavailableOf(loaded)
+          == (hostRunsCompiledCode() ? isoline::api::EngineUnavailableReason::MissingCpuFeatures
+                                     : hostUnavailability()));
+}
+
 TEST_CASE("Engine.compiledRefusalsAreValues")
 {
     if (!hostRunsCompiledCode())
@@ -1417,25 +1447,41 @@ TEST_CASE("Engine.identityIgnoresLoadLimits")
 
 TEST_CASE("Engine.threadsInstructionsFollowTheEngineRow")
 {
-    // Through the public API: a module using any threads instruction, the fence included, loads on both
-    // interpreters, whose rows leave nothing unrunnable. The compiled engine never enables threads
-    // (compiler::compiledFeatures(), until P21b), so it refuses such a module at decode, as a disabled
-    // feature, and no engine refuses one as unsupported at load.
+    // Through the public API: a module using any threads instruction, the fence included, loads on every
+    // engine, whose rows leave nothing unrunnable: both interpreters, under all(), and the compiled engine,
+    // which compiles threads since P21b (compiler::compiledFeatures()), where this host runs compiled code:
+    // there in a module of the instruction's function and its memory alone, as the interpreters' fixture
+    // module declares a tag, which the compiled engine defers to P5b.
     using isoline::binary::OpcodeTable;
     using isoline::binary::testing::fixtureOf;
     using isoline::binary::testing::isThreadsRow;
     using isoline::binary::testing::moduleOf;
-    CHECK_FALSE(isoline::compiler::compiledFeatures().has(isoline::Feature::Threads));
-    for (auto const engineKind: { ExecutionEngine::Reference, ExecutionEngine::Interpreter })
+    CHECK(isoline::compiler::compiledFeatures().has(isoline::Feature::Threads));
+    auto const compiledModuleOf = [](isoline::binary::testing::OpcodeRowFixture const& fixture) {
+        auto builder = isoline::binary::testing::ModuleBuilder {};
+        builder.type(isoline::binary::FuncType { .params = fixture.params, .results = fixture.results })
+            .function(0, {}, fixture.body)
+            .memory(isoline::binary::Limits { .min = 1, .max = std::nullopt });
+        return builder.build();
+    };
+    for (auto const engineKind:
+         { ExecutionEngine::Reference, ExecutionEngine::Interpreter, ExecutionEngine::Compiled })
     {
-        auto const engine = Engine { EngineConfig { .features = FeatureSet::all(), .engine = engineKind } };
+        auto const isCompiled = engineKind == ExecutionEngine::Compiled;
+        if (isCompiled && !hostRunsCompiledCode())
+            continue;
+        auto const engine =
+            Engine { isCompiled ? compiledConfig()
+                                : EngineConfig { .features = FeatureSet::all(), .engine = engineKind } };
         CHECK(isoline::api::engines::rowOf(engineKind)->unrunnable == FeatureSet::none());
         for (auto const& row: OpcodeTable)
         {
             if (!isThreadsRow(row.opcode))
                 continue;
             INFO(row.text);
-            CHECK(engine.load(moduleOf(fixtureOf(row)).build()).has_value());
+            auto const fixture = fixtureOf(row);
+            CHECK(
+                engine.load(isCompiled ? compiledModuleOf(fixture) : moduleOf(fixture).build()).has_value());
         }
     }
 }

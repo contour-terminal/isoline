@@ -2,16 +2,25 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <limits>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <string_view>
 
+#include <isoline/binary/Types.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/runtime/AtomicAccess.hpp>
+#include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/ReservedSharedMemoryAllocator.hpp>
+#include <isoline/runtime/SharedLinearMemory.hpp>
+#include <isoline/runtime/Store.hpp>
 
 using isoline::compiler::ContextLayoutRow;
 using isoline::compiler::DispatchViewLayout;
@@ -22,6 +31,7 @@ using isoline::compiler::InstanceContext;
 using isoline::compiler::InstanceContextLayout;
 using isoline::compiler::layoutOf;
 using isoline::compiler::memberCount;
+using isoline::compiler::MemoryViewField;
 using isoline::compiler::MemoryViewLayout;
 using isoline::compiler::PendingAbrupt;
 using isoline::compiler::PendingAbruptLayout;
@@ -168,4 +178,39 @@ TEST_CASE("ContextLayout.matchesTheGolden")
             golden += line + '\n';
     INFO("rendered:\n" << rendered);
     CHECK(rendered == golden);
+}
+
+TEST_CASE("ContextLayout.sharedSlotPointsAtTheMemorysView")
+{
+    // A shared memory's instance hands out the view its SharedLinearMemory embeds (D4): the one view every
+    // store sharing it points its instance context's memory slot at (CompiledExecutor::prepareInstance()),
+    // whose base is the memory's and whose bytes, at MemoryViewLayout's offset, are the memory's own length,
+    // a grow by any agent included.
+    auto const type = isoline::binary::MemoryType {
+        .limits = { .min = 1, .max = 4, .addressType = isoline::binary::AddressType::I32 },
+        .sharing = isoline::binary::Sharing::Shared
+    };
+    auto created =
+        isoline::runtime::SharedLinearMemory::create(type,
+                                                     std::numeric_limits<uint64_t>::max(),
+                                                     isoline::runtime::SharedBoundsStrategy {},
+                                                     isoline::runtime::SharedMemoryOptions {},
+                                                     isoline::runtime::reservedSharedMemoryAllocator());
+    REQUIRE(created.has_value());
+    auto const& shared = *created;
+    auto const first = isoline::runtime::MemoryInstance { shared, 0 };
+    auto const second = isoline::runtime::MemoryInstance { shared, 0 };
+    CHECK(&first.view() == &shared->view());
+    CHECK(&second.view() == &first.view());
+    auto const bytesAt = [&] {
+        // At MemoryViewLayout's offset, as compiled code reads it, and atomically, as every reader must.
+        auto const* view = reinterpret_cast<std::byte const*>(&first.view());
+        return isoline::runtime::AtomicCell::load<std::memory_order_relaxed, uint64_t>(
+            view + layoutOf(MemoryViewField::Bytes).offset);
+    };
+    CHECK(first.view().base == shared->base());
+    CHECK(bytesAt() == shared->sizeBytes());
+    REQUIRE(shared->grow(2).has_value());
+    CHECK(bytesAt() == 3 * isoline::binary::pageSize(type));
+    CHECK(first.view().base == shared->base());
 }

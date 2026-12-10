@@ -498,7 +498,11 @@ conventions by the target), `runtime/SharedCopyX86_64.asm` (MASM: `ml64`, or `ll
 `runtime/SharedCopyArm64.S` (ELF and Mach-O). Each row names the calling convention its source implements, and
 the configure refuses a row whose convention is not the target's, so a System V kernel never reaches a Win64
 target (test `shared-copy-kernel-selftest`). Windows on arm64, and every other target, copies in relaxed C++
-steps.
+steps. Each kernel source has a companion of tier rows, the one source that declares its entries, which
+`src/isoline/CMakeLists.txt` derives from the kernel's name (`.S` or `.asm` → `Tiers.cpp`):
+`runtime/SharedCopyX86_64Tiers.cpp` for both x86-64 sources, whose kernels also fill (`memory.fill`), shared and
+unshared; `runtime/SharedCopyArm64Tiers.cpp`; and `runtime/SharedCopyPortableTiers.cpp` for the C++ steps. The
+runtime picks a row at startup ([compiler.md](compiler.md#bulk-memory)).
 
 ## The installed headers stay C++23
 
@@ -753,14 +757,19 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/FeatureSupport.cpp`: `PositionFeatureTable`, indexed by Position, whose rows name the feature a module holding it needs; read by the file's feature check alone
 - `compiler/FeatureSupport.cpp`: `TypeFeatureTable`, keyed by ValueKind, a subset in the order checkValueType() tries them; read by the file's feature check alone
 - `compiler/intermediate/Verifier.cpp`: `OperandTypeTable`, indexed by OperandType; its rows hold the type masks only the verifier reads
+- `compiler/intermediate/KnownBits.cpp`: `KnownBitsTable`, keyed by Operation, a subset in its order: the integer operations whose known bits follow from their operands', read by the file's knownBitsOf() alone
 - `compiler/machine/TargetTable.cpp`: `TargetTable`, keyed by Architecture, in its order; read through the file's targetRowOf(), which TargetTable.hpp declares
+- `compiler/x86_64/Lowering.cpp`: `CopyMemoryTable`, keyed by Pseudo, its two memory.copy pseudo-instructions; its rows name the copy and the helper only the file's copyMemory() emits
+- `compiler/x86_64/Lowering.cpp`: `FillMemoryTable`, keyed by Pseudo, its two memory.fill pseudo-instructions; its rows name the fill and the helper only the file's fillMemory() emits
 - `compiler/x86_64/Lowering.cpp`: `CounterFormTable`, keyed by IntegerWidth and CounterAdjustment together; its rows name the in-place forms only the file's counterStepOf() picks
 - `compiler/arm64/Lowering.hpp`: `Columns`, indexed by AccessForm; member pointers of the LoadForm or StoreForm that mnemonicOf<Form>() is instantiated for, so no namespace-scope table can hold both
+- `compiler/optimization/LoopConstants.cpp`: `LoopConstantTable`, keyed by Operation, a subset in its order: what the loop-constant pass moves and in which round; read by the file's loopConstantRoundOf() alone
 - `compiler/optimization/StoreForwarding.cpp`: `KnownBytesTable`, indexed by Effect; its rows say what an instruction does to the bytes only the file's pass knows
 - `compiler/optimization/StoreForwarding.cpp`: `KnownBytesExceptions`, keyed by Operation, a few Poll rows and a global's store; read by the file's knownBytesAfter() alone
-- `compiler/x86_64/Selector.cpp`: `UpperBoundTable`, keyed by Operation, the I32 operations a constant operand bounds; read by the selector's upperBoundOf() alone
 - `compiler/x86_64/Selector.cpp`: `LoadFormTable`, keyed by the IR Type of a load's result, with its width and extension; its rows name the instruction only the selector emits
 - `compiler/x86_64/Selector.cpp`: `StoreFormTable`, keyed by the IR Type of a stored value, with its width; its rows name the instruction only the selector emits
+- `compiler/x86_64/Selector.cpp`: `StoredOperationTable`, keyed by Operation, the add, sub, and, or and xor a store folds with the load of its first operand; read by the selector's storedReadModifyWriteOf() alone
+- `compiler/x86_64/LoweringAtomics.cpp`: `Columns`, indexed by Locking, then InMemoryOperand; member pointers to AtomicReadModifyWriteRow's in-memory columns, read by the file's inMemoryFormOf() alone
 - `compiler/x86_64/Target.cpp`: `PseudoNameTable`, indexed by Pseudo; its rows hold the names only the file's nameOf() reports
 - `execution/RuntimeStubs.cpp`: `FloatRoundTable`, indexed by FloatRoundOperation; its rows hold the kernel only the FloatRound stub calls
 - `api/ExecutionEngines.cpp`: `StoreErrorOfExecutorError`, indexed by ExecutorError; the StoreError only the file's executor factory reports
@@ -776,6 +785,7 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/arm64/EncodingSamples.cpp`: `FieldSampleTable`, keyed by Field, a subset: the immediate fields' sampled values, which only the file's sample generator reads
 - `compiler/arm64/Expansion.cpp`: `SlotAccessTable`, keyed by RegisterClass; its rows name the spill slot's load and store, which only the file's expansions emit
 - `compiler/arm64/Lowering.cpp`: `OverflowCheckFormTable`, indexed by OperandWidth; its rows name the overflow check's forms only the file's lowering emits
+- `compiler/arm64/LoweringAtomics.cpp`: `ExclusiveRoleTable`, keyed by Mnemonic, a subset: the rows an exclusive pair admits, which only the file's pair check (verifyExclusivePairs()) reads
 - `compiler/arm64/LoweringFrame.cpp`: `SaveFormTable`, keyed by RegisterClass; its rows name the saves and restores only the file's frame lowering emits
 - `compiler/arm64/LoweringMemory.cpp`: `SubjectTrapCodes`, a set of TrapCode, searched by it, no row struct: the traps whose subject is the guarded index
 - `compiler/arm64/Selector.cpp`: `ContextValueTable`, indexed by ContextValue; its rows say where the selector's loadContext and storeContext find each value

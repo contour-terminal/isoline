@@ -104,6 +104,10 @@ constexpr auto IdentityRows = std::to_array<IdentityRow>({
     { "compiled arm64 systemv explicit baseline",
       { .engine = ExecutionEngine::Compiled,
         .target = { .architecture = Architecture::Arm64, .abi = OperatingSystemAbi::SystemV } } },
+    { "compiled x64 systemv explicit with observer polls",
+      { .engine = ExecutionEngine::Compiled,
+        .target = { .architecture = Architecture::X64, .abi = OperatingSystemAbi::SystemV },
+        .observerPolls = isoline::compiler::ObserverPolls::Emitted } },
 });
 
 /// Appends @p value to @p out as an unsigned LEB128: the test's own spelling of the format.
@@ -148,6 +152,7 @@ struct Field
         { 16, { 0 } },                                   // CPU features: none
         { 17, { 0 } },                                   // guard layout: absent
         { 18, { 0 } },                                   // dispatch: absent
+        { 19, { 0 } },                                   // observer polls: Omitted
     };
 }
 
@@ -312,6 +317,7 @@ TEST_CASE("IdentityEncoding.refusesUnknownEnumerators")
         { "architecture past the last", withField(14, { 2 }) },
         { "abi past the last", withField(15, { 3 }) },
         { "dispatch past the last", withField(18, { 1, 3 }) },
+        { "observer polls past the last", withField(19, { 2 }) },
         { "unknown feature bit", withField(2, { uint64_t { 1 } << isoline::FeatureCount }) },
         { "unknown CPU feature bit",
           withField(16, { uint64_t { 1 } << isoline::compiler::machine::CpuFeatureCount }) },
@@ -341,9 +347,10 @@ TEST_CASE("IdentityEncoding.refusesMalformedBytes")
         { "dispatch presence byte 2", withField(18, { 2 }) },
         { "presence byte 2 on an otherwise valid interpreter identity",
           [] {
-              // {..., dispatch id, Present, enumerator}: the presence byte alone is wrong.
+              // {..., dispatch id, Present, enumerator, observer polls id, enumerator}: the presence byte
+              // alone is wrong.
               auto bytes = encodeIdentity(identityOf(IdentityRows[2].inputs));
-              auto const presence = std::prev(bytes.end(), 2);
+              auto const presence = std::prev(bytes.end(), 4);
               REQUIRE(*presence == std::byte { 1 });
               *presence = std::byte { 2 };
               return bytes;
@@ -353,7 +360,7 @@ TEST_CASE("IdentityEncoding.refusesMalformedBytes")
         { "unknown field id",
           [] {
               auto fields = defaultFields();
-              fields.push_back({ 19, { 0 } });
+              fields.push_back({ 20, { 0 } });
               return bytesOf(fields);
           }() },
         { "fields out of order",
@@ -452,6 +459,8 @@ TEST_CASE("IdentityEncoding.refusesNonCanonical")
         { "interpreter without a dispatch", with(interpreter, [](auto& i) { i.dispatch = std::nullopt; }) },
         { "interpreter with a guard layout",
           with(interpreter, [](auto& i) { i.guardLayout = ParityLayout; }) },
+        { "interpreter with observer polls emitted",
+          with(interpreter, [](auto& i) { i.observerPolls = isoline::compiler::ObserverPolls::Emitted; }) },
         { "compiled with a dispatch", with(compiled, [](auto& i) { i.dispatch = Dispatch::Threaded; }) },
         { "an x64 target with arm64's CPU features",
           with(compiled,

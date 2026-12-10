@@ -99,6 +99,27 @@ struct ExecutionState
     /// address the shadow stack holds, so that a fault's continuation there is one Windows' context-IP
     /// validation admits under enforced CET (it admits a target found on the shadow stack, and pops past it).
     std::uintptr_t faultResume = 0;
+    /// memory.copy's out-of-line path of a shared memory: the SharedMemoryCopy stub on the operands
+    /// stubOperands holds, as copyStored; its fast path copies inline (rep movsb on x86-64). After every
+    /// field before the threads proposal, so that no offset before it moved.
+    uint64_t (*sharedCopyStored)(ExecutionState*, InstanceContext const*) noexcept = nullptr;
+    /// The shared memory's copy kernel at the host's tier (runtime::hostSharedCopyEntry(), a
+    /// runtime::SharedCopyEntry), which a shared memory.copy's fast path in generated code calls, as
+    /// copyBytes, where its destination overlaps its source's end: it copies from the end down in vector
+    /// steps, which a backward rep movsb, without fast-string microcode, cannot. The kernel itself, not a C++
+    /// wrapper around it: the call costs one indirect call, as memmove's does.
+    void (*sharedCopyBytes)(std::byte*, std::byte const*, uint64_t) noexcept = nullptr;
+    /// memory.fill's out-of-line path of an unshared memory: the MemoryFill stub on the operands
+    /// stubOperands holds (memory, destination, value, count), as copyStored.
+    uint64_t (*fillStored)(ExecutionState*, InstanceContext const*) noexcept = nullptr;
+    /// memory.fill's out-of-line path of a shared memory: the SharedMemoryFill stub, as fillStored.
+    uint64_t (*sharedFillStored)(ExecutionState*, InstanceContext const*) noexcept = nullptr;
+    /// The unshared memory's fill at the host's tier (runtime::hostUnsharedFillEntry()), which a
+    /// memory.fill's fast path in generated code calls once its checks passed inline, with the byte
+    /// zero-extended.
+    void (*fillBytes)(std::byte*, uint8_t, uint64_t) noexcept = nullptr;
+    /// The shared memory's fill kernel at the host's tier (runtime::hostSharedFillEntry()), as fillBytes.
+    void (*sharedFillBytes)(std::byte*, uint8_t, uint64_t) noexcept = nullptr;
 };
 
 static_assert(offsetof(ExecutionState, callDepthPadding) == offsetof(ExecutionState, callDepthLeft) + 4
@@ -146,10 +167,27 @@ enum class RuntimeStub : uint8_t
     TableSet,    ///< table.set of an imported table: (table, index, value).
     CallHost,    ///< A call of a host function, through ExecutionState::hostScratch.
     FloatRound,  ///< A rounding the CPU cannot do inline (no SSE4.1): numerics:: on the host.
+    /// memory.atomic.wait32: (memory, address, offset, expected, timeout) → its result code. Its checks in
+    /// runtime::AtomicTrapOrderTable's order, its AtomicWait poll, then the store's wait (D7). The offset is
+    /// an I64 constant after the address, so that the effective address is the stub's to form, overflow
+    /// included.
+    AtomicWait32,
+    AtomicWait64, ///< memory.atomic.wait64: as AtomicWait32, of an I64 expected value.
+    /// memory.atomic.notify: (memory, address, offset, count) → the waiters woken; 0 on an unshared memory.
+    AtomicNotify,
+    /// memory.fill of a shared memory: MemoryFill's operands, each granule through the fill kernel at the
+    /// host's tier (x86-64's or arm64's), or in relaxed steps where the build has none
+    /// (runtime::sharedFill(), D5).
+    SharedMemoryFill,
+    /// memory.copy of which either memory is shared: MemoryCopy's operands, each granule through the copy
+    /// kernel at the host's tier (x86-64's or arm64's), or in relaxed steps where the build has none
+    /// (runtime::sharedCopy(), D5). No target's inline memory.copy takes it: that would memmove shared bytes.
+    SharedMemoryCopy,
+    SharedMemoryInit, ///< memory.init of a shared memory: MemoryInit's operands, in relaxed steps (D5).
 };
 
 /// The last RuntimeStub enumerator, for checking RuntimeStubTable's size.
-inline constexpr auto LastRuntimeStub = RuntimeStub::FloatRound;
+inline constexpr auto LastRuntimeStub = RuntimeStub::SharedMemoryInit;
 
 /// What every runtime stub returns: its status, and its value for a stub that has one (memory.grow's old
 /// size, table.get's element, FloatRound's bits); 0 when it has none. A stub is a non-member function
@@ -242,10 +280,16 @@ enum class ExecutionStateField : uint8_t
     CopyStored,
     StubOperands,
     FaultResume,
+    SharedCopyStored,
+    SharedCopyBytes,
+    FillStored,
+    SharedFillStored,
+    FillBytes,
+    SharedFillBytes,
 };
 
 /// The last ExecutionStateField enumerator.
-inline constexpr auto LastExecutionStateField = ExecutionStateField::FaultResume;
+inline constexpr auto LastExecutionStateField = ExecutionStateField::SharedFillBytes;
 
 /// A field of InstanceContext, in declaration order.
 enum class InstanceContextField : uint8_t
@@ -438,6 +482,36 @@ inline constexpr auto ExecutionStateLayout = std::to_array<ContextLayoutRow<Exec
       .offset = offsetof(ExecutionState, faultResume),
       .size = sizeof(decltype(ExecutionState::faultResume)),
       .alignment = alignof(decltype(ExecutionState::faultResume)) },
+    { .field = ExecutionStateField::SharedCopyStored,
+      .name = "sharedCopyStored",
+      .offset = offsetof(ExecutionState, sharedCopyStored),
+      .size = sizeof(decltype(ExecutionState::sharedCopyStored)),
+      .alignment = alignof(decltype(ExecutionState::sharedCopyStored)) },
+    { .field = ExecutionStateField::SharedCopyBytes,
+      .name = "sharedCopyBytes",
+      .offset = offsetof(ExecutionState, sharedCopyBytes),
+      .size = sizeof(decltype(ExecutionState::sharedCopyBytes)),
+      .alignment = alignof(decltype(ExecutionState::sharedCopyBytes)) },
+    { .field = ExecutionStateField::FillStored,
+      .name = "fillStored",
+      .offset = offsetof(ExecutionState, fillStored),
+      .size = sizeof(decltype(ExecutionState::fillStored)),
+      .alignment = alignof(decltype(ExecutionState::fillStored)) },
+    { .field = ExecutionStateField::SharedFillStored,
+      .name = "sharedFillStored",
+      .offset = offsetof(ExecutionState, sharedFillStored),
+      .size = sizeof(decltype(ExecutionState::sharedFillStored)),
+      .alignment = alignof(decltype(ExecutionState::sharedFillStored)) },
+    { .field = ExecutionStateField::FillBytes,
+      .name = "fillBytes",
+      .offset = offsetof(ExecutionState, fillBytes),
+      .size = sizeof(decltype(ExecutionState::fillBytes)),
+      .alignment = alignof(decltype(ExecutionState::fillBytes)) },
+    { .field = ExecutionStateField::SharedFillBytes,
+      .name = "sharedFillBytes",
+      .offset = offsetof(ExecutionState, sharedFillBytes),
+      .size = sizeof(decltype(ExecutionState::sharedFillBytes)),
+      .alignment = alignof(decltype(ExecutionState::sharedFillBytes)) },
 });
 
 /// InstanceContext's fields.

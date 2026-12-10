@@ -24,9 +24,11 @@
 
 #include <isoline/api/CallError.hpp>
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/EngineUse.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
+#include <isoline/binary/Module.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/HostFunction.hpp>
@@ -171,6 +173,15 @@ namespace
     }
 } // namespace
 
+std::expected<void, InstantiateError> Store::checkInstantiable(Module const& module) const noexcept
+{
+    if (module.engine() != _identity)
+        return std::unexpected { InstantiateError { EngineMismatch {} } };
+    if (_runtime.isObserved() && engines::lacksObserverPolls(_identity, module.validated()->module()))
+        return std::unexpected { InstantiateError { ObserverPollsMissing {} } };
+    return {};
+}
+
 CallFailure CallError::failure() const noexcept
 {
     return std::visit(core::Overloaded {
@@ -267,8 +278,9 @@ Store::Store(Engine const& engine,
     _slicedWaitEnvironment { engine.config().waitInterruptSlice },
     _futexWaitEnvironment { options.waitEnvironment == nullptr
                                     && engine.config().features.has(Feature::Threads)
-                                ? runtime::SystemWaitEnvironment::futexForOneStore()
+                                ? runtime::SystemWaitEnvironment::futexForOneStore(engine.config().parkSpin)
                                 : nullptr },
+    _sharedAllocator { engine.sharedMemoryAllocator() },
     _runtime { options.limits.value_or(engine.config().store),
                runtime::StoreServices { .allocator = allocator,
                                         // The engine's, never sized from an override: every memory is
@@ -276,6 +288,7 @@ Store::Store(Engine const& engine,
                                         .guardPageLayout = engines::guardPageLayoutOf(engine.config()),
                                         .pollObserver = options.observer,
                                         .dispatchRows = engines::rowOf(engine.config().engine)->dispatchRows,
+                                        .sharedAllocator = _sharedAllocator.get(),
                                         .waitEnvironment = waitEnvironmentOf(
                                             options, _futexWaitEnvironment.get(), _slicedWaitEnvironment),
                                         .waitPolicy = options.waitPolicy } },
@@ -299,8 +312,8 @@ std::shared_ptr<Interrupter> const& Store::interrupter() const noexcept
 std::expected<Instance, InstantiateError> Store::instantiate(Module const& module,
                                                              Imports const& imports) noexcept
 {
-    if (module.engine() != _identity)
-        return std::unexpected { InstantiateError { EngineMismatch {} } };
+    if (auto const instantiable = checkInstantiable(module); !instantiable)
+        return std::unexpected { instantiable.error() };
 
     // Everything that allocates before the store changes: the externs, the definitions' lookup, the
     // host functions' entries. Running out of memory here refuses the instantiation, and the entries
@@ -381,8 +394,8 @@ std::expected<Instance, InstantiateError> Store::instantiate(Module const& modul
 std::expected<Instance, InstantiateError> Store::instantiateByPosition(
     Module const& module, std::span<Extern const> imports) noexcept
 {
-    if (module.engine() != _identity)
-        return std::unexpected { InstantiateError { EngineMismatch {} } };
+    if (auto const instantiable = checkInstantiable(module); !instantiable)
+        return std::unexpected { instantiable.error() };
     auto const expected = module.imports().size();
     if (imports.size() != expected)
         return std::unexpected { InstantiateError {

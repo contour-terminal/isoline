@@ -403,10 +403,9 @@
 1.00 spec.compiled-guard.capped.production.derived.wasm3.core.br_table
 1.00 spec.interpreter.threaded.wasm3.core.const
 # Measured locally, not by CI: the threads entries (P21) on x86-64 ASan on 2026-12-06, one run.
-23.17 isoline_threads_lanes_test
 16.89 isoline_spectest_test.threading
 7.84 isoline_threads_test.litmus
-6.61 isoline_test.InterpreterThreads
+1.39 isoline_test.InterpreterThreads
 3.81 isoline_test.WaiterTable
 2.96 spec.interpreter.threaded.threads.core.threads.deeply_nested
 2.96 spec.interpreter.switch.threads.core.threads.deeply_nested
@@ -456,7 +455,6 @@
 # isoline_test.threading as measured (its share of that entry under local ASan and TSan), taken from it and
 # from isoline_test.Hostile, which ran it too.
 54.17 isoline_test.Hostile.cancelsFromAnotherThread
-23.21 isoline_test.threading
 # Estimated, not measured: BenchmarkGuests.checksumsAgreeAcrossEngines split out of isoline_benchmark_test
 # into five parts by guest (2026-12-09), with the P5b guests and run(0) it gained: that entry's time here
 # scaled by each new entry's local ASan time over the old entry's (365 s).
@@ -466,3 +464,121 @@
 42.96 isoline_benchmark_checksum_test.1
 31.92 isoline_benchmark_checksum_test.3
 17.04 isoline_benchmark_test
+# Measured locally, x86-64 clang-asan at -j8 on a loaded host (2026-12-08): the threads lanes entries,
+# split apart in P21b Task 20 once the compiled participants joined.
+133.17 isoline_threads_lanes_test
+122.87 isoline_threads_lanes_test.raceFreeModeIsScheduleIndependent
+62.17 isoline_threads_lanes_test.t1.0
+61.36 isoline_threads_lanes_test.t1.3
+61.34 isoline_threads_lanes_test.t1.2
+59.63 isoline_threads_lanes_test.t1.1
+# Estimated, not measured: the compiled threads spec entries and
+# isoline_threads_test.litmus-hardware (P21b Task 20, 2026-12-08), from a
+# local asan run scaled by isoline_threads_test.litmus; to be replaced by the first CI measurement.
+12.47 isoline_threads_test.litmus-hardware
+5.45 spec.compiled-guard.capped.production.threads.core.threads.deeply_nested
+5.37 spec.compiled-guard.parity.production.threads.core.threads.deeply_nested
+4.99 spec.compiled-object.production.threads.core.threads.deeply_nested
+4.99 spec.compiled.production.threads.core.threads.deeply_nested
+4.94 spec.compiled-guard.parity.deterministic.threads.core.threads.deeply_nested
+4.92 spec.compiled-object-guard.capped.production.threads.core.threads.deeply_nested
+4.92 spec.compiled.deterministic.threads.core.threads.deeply_nested
+4.85 spec.compiled-object-guard.parity.production.threads.core.threads.deeply_nested
+4.84 spec.compiled-guard.capped.deterministic.threads.core.threads.deeply_nested
+3.21 spec.compiled-object-guard.parity.production.threads.core.threads.SB_atomic
+3.21 spec.compiled-guard.capped.deterministic.threads.core.threads.MP_atomic
+3.20 spec.compiled-object-guard.capped.production.threads.core.threads.SB_atomic
+3.19 spec.compiled-object-guard.parity.production.threads.core.threads.MP_atomic
+3.18 spec.compiled.deterministic.threads.core.threads.SB_atomic
+3.11 spec.compiled-guard.parity.deterministic.threads.core.threads.MP_atomic
+3.11 spec.compiled-guard.capped.production.threads.core.threads.MP_atomic
+3.07 spec.compiled-guard.parity.production.threads.core.threads.LB_atomic
+3.05 spec.compiled-object.production.threads.core.threads.SB_atomic
+3.05 spec.compiled-object-guard.capped.production.threads.core.threads.LB_atomic
+3.04 spec.compiled-guard.parity.deterministic.threads.core.threads.SB_atomic
+3.03 spec.compiled-guard.capped.production.threads.core.threads.LB_atomic
+2.98 spec.compiled.production.threads.core.threads.SB_atomic
+2.97 spec.compiled-object.production.threads.core.threads.MP_atomic
+2.97 spec.compiled.production.threads.core.threads.LB_atomic
+2.96 spec.compiled-object-guard.parity.production.threads.core.threads.LB_atomic
+2.96 spec.compiled-guard.parity.production.threads.core.threads.SB_atomic
+2.95 spec.compiled-guard.parity.production.threads.core.threads.MP_atomic
+2.93 spec.compiled-object-guard.capped.production.threads.core.threads.MP_atomic
+2.92 spec.compiled-object.production.threads.core.threads.LB_atomic
+2.91 spec.compiled.deterministic.threads.core.threads.LB_atomic
+2.90 spec.compiled.deterministic.threads.core.threads.MP_atomic
+2.90 spec.compiled-guard.parity.deterministic.threads.core.threads.LB_atomic
+2.90 spec.compiled-guard.capped.deterministic.threads.core.threads.LB_atomic
+2.89 spec.compiled-guard.capped.deterministic.threads.core.threads.SB_atomic
+2.87 spec.compiled.production.threads.core.threads.MP_atomic
+2.86 spec.compiled.production.threads.core.threads.wait_notify
+2.84 spec.compiled.production.threads.core.threads.nested
+2.82 spec.compiled-guard.capped.production.threads.core.threads.SB_atomic
+2.81 spec.compiled-object-guard.capped.production.threads.core.threads.wait_notify
+2.75 spec.compiled-guard.parity.deterministic.threads.core.threads.wait_notify
+2.71 spec.compiled-guard.capped.production.threads.core.threads.wait_notify
+2.70 spec.compiled-guard.parity.production.threads.core.threads.wait_notify
+2.70 spec.compiled-guard.parity.deterministic.threads.core.threads.MP
+2.69 spec.compiled-guard.parity.production.threads.core.threads.MP
+2.68 spec.compiled-object.production.threads.core.threads.MP
+2.67 spec.compiled-guard.parity.production.threads.core.threads.nested
+2.65 spec.compiled-object-guard.parity.production.threads.core.threads.wait_notify
+2.65 spec.compiled-guard.capped.deterministic.threads.core.threads.wait_notify
+2.64 spec.compiled-guard.parity.deterministic.threads.core.threads.nested
+2.64 spec.compiled.deterministic.threads.core.threads.wait_notify
+2.64 spec.compiled-guard.capped.production.threads.core.threads.nested
+2.64 spec.compiled-guard.capped.production.threads.core.threads.SB
+2.64 spec.compiled-guard.capped.production.threads.core.threads.MP
+2.64 spec.compiled.production.threads.core.threads.SB
+2.63 spec.compiled-object.production.threads.core.threads.wait_notify
+2.62 spec.compiled-guard.capped.deterministic.threads.core.threads.nested
+2.60 spec.compiled-object.production.threads.core.threads.nested
+2.59 spec.compiled-object-guard.parity.production.threads.core.threads.nested
+2.59 spec.compiled-object-guard.capped.production.threads.core.threads.nested
+2.59 spec.compiled.deterministic.threads.core.threads.nested
+2.59 spec.compiled-object-guard.capped.production.threads.core.threads.SB
+2.59 spec.compiled-guard.capped.deterministic.threads.core.threads.MP
+2.57 spec.compiled-guard.parity.deterministic.threads.core.threads.SB
+2.55 spec.compiled-guard.parity.production.threads.core.threads.SB
+2.55 spec.compiled-object.production.threads.core.threads.SB
+2.54 spec.compiled-guard.parity.deterministic.threads.core.threads.LB
+2.54 spec.compiled.production.threads.core.threads.MP
+2.53 spec.compiled.production.threads.core.threads.LB
+2.52 spec.compiled-guard.capped.production.threads.core.threads.LB
+2.52 spec.compiled-object-guard.capped.production.threads.core.threads.LB
+2.52 spec.compiled-guard.capped.deterministic.threads.core.threads.SB
+2.51 spec.compiled-object-guard.capped.production.threads.core.threads.MP
+2.51 spec.compiled-object-guard.parity.production.threads.core.threads.MP
+2.50 spec.compiled-object-guard.parity.production.threads.core.threads.LB
+2.49 spec.compiled.deterministic.threads.core.threads.LB
+2.49 spec.compiled-object-guard.parity.production.threads.core.threads.SB
+2.48 spec.compiled-guard.parity.production.threads.core.threads.LB
+2.48 spec.compiled.deterministic.threads.core.threads.SB
+2.43 spec.compiled.deterministic.threads.core.threads.MP
+2.41 spec.compiled-guard.capped.deterministic.threads.core.threads.LB
+2.39 spec.compiled-object.production.threads.core.threads.LB
+2.12 spec.compiled-guard.parity.production.threads.core.threads.thread
+2.11 spec.compiled-object-guard.parity.production.threads.core.threads.thread
+2.10 spec.compiled-guard.capped.production.threads.core.threads.thread
+2.08 spec.compiled-object-guard.capped.production.threads.core.threads.thread
+2.08 spec.compiled-object.production.threads.core.threads.thread
+2.04 spec.compiled-guard.parity.deterministic.threads.core.threads.thread
+2.04 spec.compiled-guard.capped.deterministic.threads.core.threads.thread
+2.01 spec.compiled.production.threads.core.threads.thread
+1.99 spec.compiled.deterministic.threads.core.threads.thread
+1.67 spec.compiled.production.threads.core.threads.simple
+1.58 spec.compiled-object-guard.parity.production.threads.core.threads.simple
+1.57 spec.compiled-guard.parity.production.threads.core.threads.simple
+1.51 spec.compiled-object.production.threads.core.threads.simple
+1.50 spec.compiled-guard.capped.deterministic.threads.core.threads.simple
+1.49 spec.compiled-guard.capped.production.threads.core.threads.simple
+1.47 spec.compiled-object-guard.capped.production.threads.core.threads.simple
+1.46 spec.compiled.deterministic.threads.core.threads.simple
+1.42 spec.compiled-guard.parity.deterministic.threads.core.threads.simple
+1.06 spec.compiled.deterministic.threads.core.threads.atomic
+# Estimated, not measured: InterpreterThreads.everyRowMatchesReference an entry of its own (2026-12-09),
+# 38 % of isoline_test.threading as measured (6.6 of 17.4 s under local ASan), taken from it;
+# isoline_test.InterpreterThreads, which ran it too, keeps 21 % of its row (the case took 6.6 of its 8.3 s),
+# and is left out below a second.
+8.82 isoline_test.InterpreterThreads.everyRowMatchesReference
+14.39 isoline_test.threading

@@ -27,6 +27,7 @@
 #include <isoline/compiler/arm64/Registers.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
+#include <isoline/compiler/intermediate/KnownBits.hpp>
 #include <isoline/compiler/intermediate/TruncationBounds.hpp>
 #include <isoline/compiler/intermediate/Verifier.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
@@ -628,6 +629,18 @@ namespace
             return index;
         }
 
+        /// Whether a load or an atomic load of an I32 defines @p value: a W register's write, which zeroed
+        /// the register's upper half.
+        [[nodiscard]] bool isLoadedI32(ValueId value) const noexcept
+        {
+            auto const definition = definitionOf(value);
+            if (!definition)
+                return false;
+            auto const& defined = _function.instruction(*definition);
+            return (defined.operation == Operation::Load || defined.operation == Operation::AtomicLoad)
+                   && defined.type == intermediate::Type::I32;
+        }
+
         /// The constant @p value is, if an integer constant defines it: its bits, zero above an I32's.
         [[nodiscard]] std::optional<uint64_t> constantOf(ValueId value) const noexcept
         {
@@ -866,6 +879,10 @@ namespace
                         return std::nullopt;
                     return Match {};
                 }
+                case Pattern::LoadedI32Operand:
+                    if (!isLoadedI32(operands[0]))
+                        return std::nullopt;
+                    return Match {};
             }
             return std::nullopt; // uncovered(pattern-without-case)
         }
@@ -1283,6 +1300,7 @@ namespace
                     break;
                 // uncovered-begin(flags-of-a-non-comparison)
                 case EmitterKind::Nothing:
+                case EmitterKind::SameRegister:
                 case EmitterKind::Constant:
                 case EmitterKind::FloatConstant:
                 case EmitterKind::Unary:
@@ -1315,6 +1333,7 @@ namespace
                 case EmitterKind::LoadContext:
                 case EmitterKind::StoreContext:
                 case EmitterKind::TrapCountdown:
+                case EmitterKind::InterruptFlagAddress:
                 case EmitterKind::Poll:
                 case EmitterKind::PollStored:
                 case EmitterKind::EntryPoll:
@@ -1347,6 +1366,13 @@ namespace
                 case EmitterKind::LoadGlobal:
                 case EmitterKind::StoreGlobal:
                 case EmitterKind::CallIndirect:
+                case EmitterKind::CheckAlignment:
+                case EmitterKind::AtomicLoad:
+                case EmitterKind::AtomicStore:
+                case EmitterKind::AtomicReadModifyWrite:
+                case EmitterKind::AtomicCompareExchange:
+                case EmitterKind::Fence:
+                case EmitterKind::SharedMemorySize:
                 case EmitterKind::Switch:
                 case EmitterKind::Return:
                 case EmitterKind::Trap:
@@ -1796,6 +1822,51 @@ namespace
             }
         }
 
+        /// The start of the access memory pointer @p pointer was checked for, in a register: the pointer less
+        /// its bias, by a sub immediate of its own (the bias a constant of the compiler's, never the guest's,
+        /// so a pointer its clamp left 0 still reaches below 0). A checked pointer's bias is its check's end,
+        /// at least the access's width; an InBoundsAddress's is 0, which starts where it points: its own
+        /// register, with no copy.
+        [[nodiscard]] VirtualRegister startOf(ValueId pointer)
+        {
+            auto const bias = pointerBiasOf(pointer);
+            if (bias == 0)
+                return registerOf(pointer);
+            auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(bias));
+            Require(encoded.has_value() && encoded->sign == ImmediateSign::AsIs); // bias <= MaximumCheckSpan
+            auto const start = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::SubImmediateX,
+                         { _writer.def(start),
+                           use(pointer),
+                           immediate(encoded->immediate12),
+                           immediate(encoded->shift == ImmediateShift::Lsl12 ? 1 : 0) });
+            return start;
+        }
+
+        /// The atomic access of the instruction at @p index: its start in a register, and its width (its size
+        /// immediate). A checkMemory's pointer starts where startOf() says; a guard-page guard's address
+        /// (IndexedAddress) at base + uxtw(index) + offset, summed into a register, as an atomic takes [Xn]
+        /// alone, and the access may fault there.
+        [[nodiscard]] AtomicAccess atomicAccessOf(uint32_t index)
+        {
+            auto const pointer = operandsOf(index)[0];
+            auto const immediates = immediatesOf(index);
+            auto const& indexed = _indexed[std::to_underlying(pointer)];
+            if (!indexed)
+                return AtomicAccess { .address = startOf(pointer), .bytes = immediates[1] };
+            auto const sum = _writer.create(RegisterClass::General);
+            _writer.emit(Mnemonic::AddExtendedX,
+                         { _writer.def(sum),
+                           _writer.use(indexed->base),
+                           _writer.use(indexed->index),
+                           immediate(UnsignedExtendWord) });
+            return AtomicAccess { .address =
+                                      indexed->offset == 0 ? sum : addConstant(_writer, sum, indexed->offset),
+                                  .bytes = immediates[1],
+                                  .faultMode = FaultMode::MayFault,
+                                  .memory = static_cast<uint32_t>(immediates[0]) };
+        }
+
         /// The address of the access at @p index as its row's @p address says: [pointer, #−bias], or the
         /// [base, index] of the checkMemory that left it its address (uxtw for a 32-bit memory's index). A
         /// bias past ldur's and stur's reach (a check widened over a window of accesses, up to
@@ -1809,16 +1880,7 @@ namespace
                 auto const bias = pointerBiasOf(pointer);
                 if (bias <= UnscaledReach)
                     return _writer.at(registerOf(pointer), -static_cast<int64_t>(bias));
-                auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(bias));
-                Require(encoded.has_value()
-                        && encoded->sign == ImmediateSign::AsIs); // bias <= MaximumCheckSpan
-                auto const start = _writer.create(RegisterClass::General);
-                _writer.emit(Mnemonic::SubImmediateX,
-                             { _writer.def(start),
-                               use(pointer),
-                               immediate(encoded->immediate12),
-                               immediate(encoded->shift == ImmediateShift::Lsl12 ? 1 : 0) });
-                return _writer.at(start);
+                return _writer.at(startOf(pointer));
             }
             auto const check = definitionOf(pointer);
             Require(check.has_value() && _coverage[*check] == Coverage::AddressFolded);
@@ -2025,6 +2087,7 @@ namespace
         switch (emitter.kind)
         {
             case EmitterKind::Nothing: return;
+            case EmitterKind::SameRegister: define(index, registerOf(operands[0])); return;
             case EmitterKind::Constant:
                 _writer.emit(Pseudo::MoveConstant,
                              { _writer.def(resultOf(index)),
@@ -2220,6 +2283,10 @@ namespace
             // The countdown the block's trap sites after it store as they trap (Operations.def): each names
             // it, and its trap path stores it, so that no store runs on the path that does not trap.
             case EmitterKind::TrapCountdown: _writer.trapsStore(registerOf(operands[0])); return;
+            case EmitterKind::InterruptFlagAddress:
+                _writer.emit(Mnemonic::LdrX,
+                             { _writer.def(resultOf(index)), stateAt(ExecutionStateField::InterruptFlag) });
+                return;
             case EmitterKind::Poll:
             case EmitterKind::PollStored: {
                 auto pollOperands = std::pmr::vector<MachineOperand> { &_memory };
@@ -2233,6 +2300,7 @@ namespace
                         Mnemonic::OrrX,
                         { _writer.def(*steps), zeroRegister(machine::OperandRole::Use), use(operands[0]) });
                     pollOperands.push_back(_writer.useDef(*steps));
+                    pollOperands.push_back(use(operands[1]));
                 }
                 pollOperands.push_back(immediate(static_cast<int64_t>(immediatesOf(index)[0])));
                 // Its slow path keeps what the host call would clobber (pollSlowPath()): a loop's values
@@ -2326,15 +2394,17 @@ namespace
             case EmitterKind::TrapIfSubject: emitTrapIf(index, Pseudo::TrapIfSubject); return;
             case EmitterKind::CheckMemory: {
                 auto const immediates = immediatesOf(index);
-                auto const check = MemoryCheck { .index = registerOf(operands[0]),
-                                                 .base = registerOf(operands[1]),
-                                                 .bound = registerOf(operands[2]),
-                                                 .offset = immediates[1],
-                                                 .size = immediates[2],
-                                                 .spectre = spectreOf(_function.instruction(index).operation),
-                                                 .address = _coverage[index] == Coverage::AddressFolded
-                                                                ? AddressUse::FoldedIntoUser
-                                                                : AddressUse::Formed };
+                auto const check = MemoryCheck {
+                    .index = registerOf(operands[0]),
+                    .base = registerOf(operands[1]),
+                    .bound = registerOf(operands[2]),
+                    .offset = immediates[1],
+                    .size = immediates[2],
+                    .spectre = spectreOf(_function.instruction(index).operation),
+                    .address = _coverage[index] == Coverage::AddressFolded ? AddressUse::FoldedIntoUser
+                                                                           : AddressUse::Formed,
+                    .indexMaximum = intermediate::knownBitsOf(_function, _definition, operands[0]).maximum
+                };
                 auto const pointer = _function.typeOf(operands[0]) == Type::I32
                                          ? checkMemory32(_writer, check)
                                          : checkMemory64(_writer, check);
@@ -2367,6 +2437,47 @@ namespace
                                  pointerAt(InstanceContextField::Memories, immediatesOf(index)[0]),
                                  layoutOf(field).offset,
                                  layoutOf(field).size));
+            }
+                return;
+            case EmitterKind::CheckAlignment: {
+                auto const immediates = immediatesOf(index);
+                checkAlignment(_writer, registerOf(operands[0]), immediates[1], immediates[2]);
+            }
+                return;
+            case EmitterKind::AtomicLoad: atomicLoad(_writer, atomicAccessOf(index), resultOf(index)); return;
+            case EmitterKind::AtomicStore:
+                atomicStore(_writer, atomicAccessOf(index), registerOf(operands[1]));
+                return;
+            case EmitterKind::AtomicReadModifyWrite:
+                atomicReadModifyWrite(_writer,
+                                      atomicAccessOf(index),
+                                      static_cast<binary::AtomicOperation>(immediatesOf(index)[2]),
+                                      static_cast<AtomicInstructions>(emitter.parameter),
+                                      registerOf(operands[1]),
+                                      resultOf(index));
+                return;
+            case EmitterKind::AtomicCompareExchange:
+                atomicCompareExchange(_writer,
+                                      atomicAccessOf(index),
+                                      static_cast<AtomicInstructions>(emitter.parameter),
+                                      registerOf(operands[1]),
+                                      registerOf(operands[2]),
+                                      resultOf(index));
+                return;
+            case EmitterKind::Fence: _writer.emit(emitter.form, {}); return;
+            case EmitterKind::SharedMemorySize: {
+                // A sequentially consistent read of the length the shared memory's view embeds (P21 D4):
+                // ldar of its address.
+                auto const& bytes = layoutOf(MemoryViewField::Bytes);
+                Require(bytes.size == 8);
+                auto const view = pointerAt(InstanceContextField::Memories, immediatesOf(index)[0]);
+                auto const address = _writer.create(RegisterClass::General);
+                _writer.emit(Mnemonic::AddImmediateX,
+                             { _writer.def(address),
+                               _writer.use(view),
+                               immediate(static_cast<int64_t>(bytes.offset)),
+                               immediate(0) });
+                atomicLoad(_writer, AtomicAccess { .address = address, .bytes = 8 }, resultOf(index));
             }
                 return;
             case EmitterKind::CheckTable: {

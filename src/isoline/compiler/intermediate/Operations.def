@@ -210,6 +210,24 @@ ISOLINE_OPERATION(Load, "load", Pointer, FromImmediate, ReadsMemory, Load)
 ISOLINE_OPERATION(Store, "store", Store, None, WritesMemory, StoreAccess)
 ISOLINE_OPERATION(MemoryBase, "memory_base", None, Pointer, ReadsContext, Memory)
 ISOLINE_OPERATION(MemoryBound, "memory_bound", None, I64, ReadsContext, Memory)
+// Atomics (the threads proposal, D3, D4). checkAlignment(index) [memory, offset, span] traps UnalignedAtomic
+// unless index + offset is a multiple of span, the access's width: the first check of an atomic access
+// (runtime::AtomicTrapOrderTable), before its checkMemory. atomicLoad, atomicStore, atomicReadModifyWrite
+// [memory, size, operation, type] and atomicCompareExchange(address, expected, replacement) [memory, size, type]
+// are sequentially consistent accesses of a shared memory, through the address their checkMemory returned; a
+// narrow one zero-extends what it reads and wraps what it writes to its width, a compare-exchange's expected
+// value too; the read-modify-writes and the compare-exchange return what the bytes held. fence is atomic.fence.
+// sharedMemorySize [memory] is a shared memory's size in bytes, a sequentially consistent load of its view's
+// length, and its new bound. Each of these but checkAlignment is Effect::Atomic: what translation reloads the
+// shared memories' bounds after (translation/Atomics.cpp). An unshared memory's atomics lower as plain loads and
+// stores (binary::UnsharedLowering::Plain), so none of these but checkAlignment names one.
+ISOLINE_OPERATION(CheckAlignment, "check_alignment", Integer, None, MayTrap, MemoryAccess)
+ISOLINE_OPERATION(AtomicLoad, "atomic_load", Pointer, FromImmediate, Atomic, Load)
+ISOLINE_OPERATION(AtomicStore, "atomic_store", Store, None, Atomic, StoreAccess)
+ISOLINE_OPERATION(AtomicReadModifyWrite, "atomic_read_modify_write", Store, FromImmediate, Atomic, AtomicReadModifyWrite)
+ISOLINE_OPERATION(AtomicCompareExchange, "atomic_compare_exchange", CompareExchange, FromImmediate, Atomic, AtomicCompareExchange)
+ISOLINE_OPERATION(Fence, "fence", None, None, Atomic, None)
+ISOLINE_OPERATION(SharedMemorySize, "shared_memory_size", None, I64, Atomic, Memory)
 
 // Tables. checkTable(index) traps with its `trap` code unless index < the table's size, and returns the
 // guarded address of the element (GuardTable's row, guardTableIndex()); an UndefinedElement trap names
@@ -248,11 +266,14 @@ ISOLINE_OPERATION(LoadContext, "load_context", None, FromImmediate, ReadsContext
 ISOLINE_OPERATION(StoreContext, "store_context", Any, None, Poll, Context)
 ISOLINE_OPERATION(TrapCountdown, "trap_countdown", I64, None, Poll, None)
 
-// The execution budget: poll(countdown) at a PollSite returns the countdown after it; pollStored polls
-// the countdown the execution state holds, where a function's entry finds it (its caller stored it before
-// the call), and leaves it there; enterFrame and leaveFrame charge and release a frame of `frameCost`
-// stack values, after the call depth.
-ISOLINE_OPERATION(Poll, "poll", I64, I64, Poll, PollSite)
+// The execution budget: poll(countdown, flag) at a PollSite tests the store's interrupt flag, whose address
+// interruptFlagAddress is, and returns the countdown after it; pollStored polls the countdown the execution
+// state holds, where a function's entry finds it (its caller stored it before the call), and leaves it there;
+// enterFrame and leaveFrame charge and release a frame of `frameCost` stack values, after the call depth. The
+// flag's address is the same for the whole of an execution, so interruptFlagAddress is pure: a loop's leaves
+// it with its constants (HoistLoopConstants), and its polls test the flag with one load.
+ISOLINE_OPERATION(InterruptFlagAddress, "interrupt_flag_address", None, Pointer, Pure, None)
+ISOLINE_OPERATION(Poll, "poll", CountdownFlag, I64, Poll, PollSite)
 ISOLINE_OPERATION(PollStored, "poll_stored", None, None, Poll, PollSite)
 ISOLINE_OPERATION(EnterFrame, "enter_frame", None, None, Poll, FrameCost)
 ISOLINE_OPERATION(LeaveFrame, "leave_frame", None, None, Poll, FrameCost)

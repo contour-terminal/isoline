@@ -48,12 +48,15 @@ class ManualWaiter final: public IAtomicWaiter
     /// @param clock Referenced; it must outlive the waiter.
     explicit ManualWaiter(IMonotonicClock const& clock) noexcept: _clock { clock } {}
 
-    void park(WaitRecord& record, MonotonicTime until, Interrupter const& interrupter) noexcept override
+    void park(WaitRecord& record,
+              ParkDeadline const& deadline,
+              Interrupter const& interrupter) noexcept override
     {
         _parks.fetch_add(1, std::memory_order_acq_rel);
+        _parks.notify_all();
         auto lock = std::unique_lock { _mutex };
         while (record.state.load(std::memory_order_acquire) == WaitState::Queued
-               && interrupter.state() == InterruptState::Running && _clock.now() < until)
+               && interrupter.state() == InterruptState::Running && _clock.now() < deadline.until)
             _condition.wait(lock);
     }
 
@@ -75,6 +78,16 @@ class ManualWaiter final: public IAtomicWaiter
     /// The parks begun.
     /// @return Their number.
     [[nodiscard]] uint32_t parks() const noexcept { return _parks.load(std::memory_order_acquire); }
+
+    /// Blocks until @p count parks have begun, as parks() counts them: on the count itself, not by yielding,
+    /// so that the thread to park need not share the CPU with a waiting test to get there.
+    /// @param count The parks to wait for.
+    void awaitParks(uint32_t count) const noexcept
+    {
+        for (auto parks = _parks.load(std::memory_order_acquire); parks < count;
+             parks = _parks.load(std::memory_order_acquire))
+            _parks.wait(parks, std::memory_order_acquire);
+    }
 
     /// The unparks a notify called.
     /// @return Their number.
@@ -221,7 +234,7 @@ class SeamWaitEnvironment final: public IWaitEnvironment
         ParkWake wake)
     {
         auto environment = std::unique_ptr<SeamWaitEnvironment> { new SeamWaitEnvironment {} };
-        auto waiter = makeParkWakeWaiter(wake, environment->_clock);
+        auto waiter = makeParkWakeWaiter(wake, environment->_clock, DefaultParkSpin);
         if (!waiter)
             return std::unexpected { waiter.error() };
         environment->_waiter = std::move(*waiter);

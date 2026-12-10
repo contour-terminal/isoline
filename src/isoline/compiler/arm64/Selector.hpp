@@ -24,6 +24,7 @@
 // Pseudo::MoveConstant), and a constant shift amount is masked to its width before it folds, as Wasm masks
 // it.
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -35,6 +36,7 @@
 #include <type_traits>
 
 #include <isoline/compiler/CompileError.hpp>
+#include <isoline/compiler/arm64/AtomicInstructions.hpp>
 #include <isoline/compiler/arm64/DivisionOverflow.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
@@ -74,15 +76,19 @@ enum class Pattern : uint8_t
     /// A load's or store's address a guard-page guard (checkMemoryIndex, clampAddress, unguardedAddress)
     /// gives it: register-offset, unscaled or scaled by its offset.
     GuardPageAccess,
+    /// The operand an I32 a load or an atomic load defines: a W register's write, which zeroes the upper
+    /// half. Not any I32: AAPCS64 leaves an I32 argument's upper half unspecified.
+    LoadedI32Operand,
 };
 
 /// The last Pattern enumerator.
-inline constexpr auto LastPattern = Pattern::GuardPageAccess;
+inline constexpr auto LastPattern = Pattern::LoadedI32Operand;
 
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t
 {
     Nothing,             ///< Emits nothing: a removed instruction.
+    SameRegister,        ///< Emits nothing: the result is its operand's register, which already holds it.
     Constant,            ///< An integer constant: MoveConstant, synthesized at its width.
     FloatConstant,       ///< A float constant of its type: floatConstant(), by FloatFormTable's forms.
     CompareZero,         ///< subs of the operand and #0 (form), then cset of condition: eqz.
@@ -109,16 +115,18 @@ enum class EmitterKind : uint8_t
     /// A 32-bit unsigned division by a nonzero constant as its plan multiplies
     /// (machine/ConstantDivision.hpp): divideUnsignedByConstant(), the parameter a DivisionResult.
     DivideByConstant,
-    TruncateChecked,  ///< NaN and the root's bounds trapped, then the truncating conversion (form).
-    CopySign,         ///< The magnitude's and the sign's bits through General registers: copySign().
-    CanonicalizeNan,  ///< A NaN replaced by the canonical NaN of its width: canonicalizeNan().
-    Select,           ///< A comparison of the condition with #0, then a conditional select by type.
-    CompareSelect,    ///< The folded comparison's flags, then a conditional select by type.
-    LoadContext,      ///< A context value: the step countdown, memory 0's base or bound.
-    StoreContext,     ///< The step countdown stored.
-    TrapCountdown,    ///< The step countdown stored for the block's trap sites after it: on arm64, before
-                      ///< them, as StoreContext does, rather than on each one's trap path as x86-64 does.
-    Poll,             ///< Pseudo::Poll on the countdown's copy, which it defines.
+    TruncateChecked, ///< NaN and the root's bounds trapped, then the truncating conversion (form).
+    CopySign,        ///< The magnitude's and the sign's bits through General registers: copySign().
+    CanonicalizeNan, ///< A NaN replaced by the canonical NaN of its width: canonicalizeNan().
+    Select,          ///< A comparison of the condition with #0, then a conditional select by type.
+    CompareSelect,   ///< The folded comparison's flags, then a conditional select by type.
+    LoadContext,     ///< A context value: the step countdown, memory 0's base or bound.
+    StoreContext,    ///< The step countdown stored.
+    TrapCountdown,   ///< The step countdown stored for the block's trap sites after it: on arm64, before
+                     ///< them, as StoreContext does, rather than on each one's trap path as x86-64 does.
+    /// The interrupt flag's address, loaded from the execution state.
+    InterruptFlagAddress,
+    Poll,             ///< Pseudo::Poll on the countdown's copy, which it defines, and the flag's address.
     PollStored,       ///< Pseudo::PollStored.
     EntryPoll,        ///< The FunctionEntry poll, run by the prologue: Pseudo::Entry's.
     EnterFrame,       ///< The call depth, then the stack values, each trapping CallStackExhausted.
@@ -150,6 +158,15 @@ enum class EmitterKind : uint8_t
     LoadGlobal,        ///< A global's cell read.
     StoreGlobal,       ///< A global's cell written.
     CallIndirect,      ///< A call through checkDispatch's row (Pseudo::CallDispatched).
+    CheckAlignment,    ///< checkAlignment(): tst of the address's low bits, UnalignedAtomic on ne.
+    AtomicLoad,        ///< atomicLoad(): ldar.
+    AtomicStore,       ///< atomicStore(): stlr.
+    /// atomicReadModifyWrite() by the parameter's AtomicInstructions: an LSE form, or the LL/SC loop.
+    AtomicReadModifyWrite,
+    /// atomicCompareExchange() by the parameter's AtomicInstructions: casal, or the LL/SC loop.
+    AtomicCompareExchange,
+    Fence,            ///< dmb ish (form).
+    SharedMemorySize, ///< A shared memory's length, ldar of its view's bytes.
     // The control group, which starts here, branches; every kind before it computes a value.
     Jump,           ///< b (form), its arguments the edge's.
     Branch,         ///< cbnz (form) of the condition to the first target, b to the second.
@@ -187,7 +204,7 @@ struct Emission
     Mnemonic alternate = Mnemonic::Brk;      ///< A second form: the negated immediate's, the second step's.
     ConditionCode condition = ConditionCode::Equal; ///< A comparison's condition: when its result is 1.
     uint8_t parameter = 0; ///< A ShiftDirection, an extension's top bit, a DivisionOverflow, a
-                           ///< DivisionResult or an AccessAddress.
+                           ///< DivisionResult, an AccessAddress or an AtomicInstructions.
 
     /// Whether both emit alike.
     [[nodiscard]] constexpr bool operator==(Emission const&) const noexcept = default;
@@ -268,6 +285,12 @@ namespace emitters
         return Emission { .kind = EmitterKind::DivideByConstant, .parameter = static_cast<uint8_t>(result) };
     }
 
+    /// An atomic read-modify-write or compare-exchange of @p kind, made of @p instructions.
+    constexpr Emission atomic(EmitterKind kind, AtomicInstructions instructions) noexcept
+    {
+        return Emission { .kind = kind, .parameter = static_cast<uint8_t>(instructions) };
+    }
+
     /// A memory access of @p kind (Load or Store), addressed as @p address says.
     constexpr Emission access(EmitterKind kind, AccessAddress address) noexcept
     {
@@ -280,6 +303,7 @@ namespace requirements
 {
     inline constexpr auto Baseline = machine::CpuFeatures {};                             ///< Every arm64.
     inline constexpr auto Cssc = machine::CpuFeatures {}.with(machine::CpuFeature::Cssc); ///< FEAT_CSSC.
+    inline constexpr auto Lse = machine::CpuFeatures {}.with(machine::CpuFeature::Lse);   ///< FEAT_LSE.
 } // namespace requirements
 
 /// How many rows Selection.def has, counted before SelectionRowId so that its underlying type can follow the
@@ -338,6 +362,7 @@ inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
                        using enum ConditionCode;                                                \
                        using enum ShiftDirection;                                               \
                        using enum DivisionOverflow;                                             \
+                       using enum AtomicInstructions;                                           \
                        return rowEmitter;                                                       \
                    }() },
 #include <isoline/compiler/arm64/Selection.def>
@@ -387,7 +412,7 @@ using RowRanges = std::array<RowRange, intermediate::OperationCount>;
 inline constexpr auto RowsByOperation = rowsByOperation(SelectionTable);
 
 /// Whether @p table is in order and complete: one row per enumerator at its index; rows grouped by root
-/// operation in Operation order; every operation with rows, its last row its baseline (needing no feature,
+/// operation in Operation order; every operation has rows, its last row its baseline (needing no feature,
 /// matching Any).
 /// @param table The rows; SelectionTable by default.
 /// @param ranges Per operation, its rows in @p table; RowsByOperation by default.

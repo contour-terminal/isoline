@@ -136,7 +136,7 @@ constexpr auto AddressTypes = std::array { AddressType::I32, AddressType::I64 };
     auto& memory = harness.store().memory(harness.instance().memories.at(index));
     if (auto const& shared = memory.shared())
     {
-        auto bytes = std::vector<std::byte>(shared->length().load());
+        auto bytes = std::vector<std::byte>(shared->sizeBytes());
         shared->read(0, bytes);
         return bytes;
     }

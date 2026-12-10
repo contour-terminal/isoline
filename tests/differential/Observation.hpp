@@ -230,4 +230,17 @@ struct InterruptionPlan
     uint64_t exportPick = 0;
 };
 
+/// What a participant's runner does about how a run ended before it reports it: Wasmtime's errors
+/// (OracleErrorRows, ThreadsRunnerErrorRows) and an engine's threads run (RunFailureRows) alike.
+enum class OracleRecovery : uint8_t
+{
+    Report, ///< Nothing: the ending is the run's answer.
+    Rerun,  ///< Runs it once more, with OracleRerunDeadlineScale times its limit, and answers with what that
+            ///< run makes of it: for an ending that may be the machine's rather than the participant's.
+};
+
+/// How many times the first run's limit (Wasmtime's deadline and grace, an engine's CPU-time budget) a rerun
+/// is given.
+inline constexpr auto OracleRerunDeadlineScale = 4;
+
 } // namespace isoline::differential

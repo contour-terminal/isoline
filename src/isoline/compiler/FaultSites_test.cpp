@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -17,6 +18,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
@@ -129,6 +131,22 @@ bool isScalarAccess(isoline::binary::Opcode opcode)
 {
     return std::ranges::any_of(isoline::compiler::translation::MemoryAccessTable,
                                [&](auto const& row) { return row.opcode == opcode; });
+}
+
+/// The guest accesses translation emits for @p opcode, each a fault site under Wasmtime's layout: one for a
+/// scalar load or store; for an atomic access of the samples' unshared memory, lowered plain, one for a
+/// load or a store and two for a read-modify-write or a compare-exchange (a load and a store); none else.
+uint64_t accessesOf(isoline::binary::Opcode opcode)
+{
+    if (isScalarAccess(opcode))
+        return 1;
+    auto const* atomic = isoline::binary::atomicAccessOf(opcode);
+    if (atomic == nullptr)
+        return 0;
+    return atomic->operation == isoline::binary::AtomicOperation::Load
+                   || atomic->operation == isoline::binary::AtomicOperation::Store
+               ? 1
+               : 2;
 }
 
 /// Whether row @p mnemonic accesses memory: one of its operands is in memory (lea's address is not).
@@ -245,8 +263,10 @@ TEST_CASE("FaultSites.everyFaultingAccessHasASite")
 {
     // Under Wasmtime's layout every guest access is one fault site and every site one guest access: in each
     // sample of every compiled instruction, in a body and in a loop, the sites are exactly as many as the
-    // function's loads and stores, each at the first byte of its own instruction, one with a memory operand.
-    // No other instruction records one (a bulk operation's stub call accesses memory in the host).
+    // function's loads and stores, an atomic access's among them, each at the first byte of its own
+    // instruction, one with a memory operand; a load and a store an unshared read-modify-write folds into one
+    // instruction in memory are one site, which faults before it writes. No other instruction records one (a
+    // bulk operation's stub call, a wait's and a notify's, access memory in the host).
     for (auto const placement: { Placement::Body, Placement::InLoop })
         for (auto const& sample: everyCompiledOpcode(placement))
         {
@@ -254,9 +274,11 @@ TEST_CASE("FaultSites.everyFaultingAccessHasASite")
             auto selected = selectOf(sample.module, guardPages());
             auto const accesses =
                 isoline::compiler::translation::memoryAccessesOf(*selected->translated->function);
-            CHECK(accesses == (isScalarAccess(sample.info->opcode) ? 1U : 0U));
+            CHECK(accesses == accessesOf(sample.info->opcode));
+            auto const folded = selected->statistics.hitsOf(SelectionRowId::StoreReadModifyWrite)
+                                + selected->statistics.hitsOf(SelectionRowId::StoreReadModifyWriteImmediate);
             auto const encoding = encodingOf(*selected);
-            REQUIRE(encoding.faultSites.size() == accesses);
+            REQUIRE(encoding.faultSites.size() == accesses - folded);
             for (auto const& site: encoding.faultSites)
             {
                 auto const entry =
@@ -513,9 +535,10 @@ struct GuardedLoad
                          {},
                          std::array<uint64_t, 2> { std::to_underlying(ContextValue::StepCountdown),
                                                    std::to_underlying(Type::I64) })[0];
+        auto const flag = builder.emit(Operation::InterruptFlagAddress, std::array { Type::Pointer }, {})[0];
         auto const polled = builder.emit(Operation::Poll,
                                          std::array { Type::I64 },
-                                         std::array { countdown },
+                                         std::array { countdown, flag },
                                          std::array { uint64_t { 1 } })[0];
         auto const storeCountdown = [&] {
             std::ignore =
@@ -701,4 +724,134 @@ TEST_CASE("FaultSites.anUnguardedAccessIsNoTrapSite")
     auto const refused = isoline::compiler::intermediate::verify(unguarded.function, {}, pageSizes);
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error().code == isoline::compiler::intermediate::VerifierErrorCode::UnguardedAddress);
+}
+
+namespace
+{
+
+/// A module of one function (param i32) with @p body and one memory, (memory 1 1), shared as @p sharing
+/// says.
+isoline::compiler::translation::testing::ModuleBuilder sharedModuleOf(
+    isoline::binary::testing::Bytes const& body,
+    isoline::binary::Sharing sharing = isoline::binary::Sharing::Shared)
+{
+    auto builder = isoline::compiler::translation::testing::ModuleBuilder {};
+    builder.type(FuncType { .params = { isoline::binary::I32 }, .results = {} });
+    builder.function(0, {}, body);
+    builder.memory(isoline::binary::MemoryType { .limits = { .min = 1, .max = 1 }, .sharing = sharing });
+    return builder;
+}
+
+/// How many compares @p encoding holds: rows named Cmp….
+std::size_t comparesOf(Encoding const& encoding)
+{
+    return static_cast<std::size_t>(std::ranges::count_if(encoding.trace, [](TraceEntry const& entry) {
+        return encodingRow(entry.mnemonic).name.starts_with("Cmp");
+    }));
+}
+
+/// Whether an atomic access's result is read: an unused read-modify-write may take a form without a result.
+enum class AtomicResult : uint8_t
+{
+    Unused,
+    Used,
+};
+
+/// The fault sites x86-64 records for atomic access @p row of a shared memory, its result @p result: one per
+/// access, two for a read-modify-write lowered as a lock cmpxchg loop, which loads first.
+uint64_t x64SitesOf(isoline::binary::AtomicAccessRow const& row, AtomicResult result)
+{
+    using isoline::binary::AtomicOperation;
+    if (row.operation == AtomicOperation::Load || row.operation == AtomicOperation::Store
+        || row.operation == AtomicOperation::CompareExchange)
+        return 1;
+    auto const& lowering = isoline::compiler::x86_64::atomicReadModifyWriteRowOf(row.operation);
+    auto const widthIndex = static_cast<std::size_t>(std::countr_zero(row.widthBytes));
+    if (result == AtomicResult::Unused
+        && lowering.unused[widthIndex] != isoline::compiler::x86_64::Mnemonic::Ud2)
+        return 1;
+    return lowering.lowering == isoline::compiler::x86_64::AtomicLowering::CompareExchangeLoop ? 2 : 1;
+}
+
+/// @p opcode's sample (translation::testing::atomicSampleOf()), its result, if any, read @p result: dropped,
+/// or tested by a br_if out of the function, so that no pass removes its use.
+std::optional<isoline::binary::testing::Bytes> atomicSampleWith(isoline::binary::Opcode opcode,
+                                                                AtomicResult result)
+{
+    auto sample = isoline::compiler::translation::testing::atomicSampleOf(opcode, 0);
+    auto const operands = isoline::binary::atomicMemoryOperandsOf(opcode);
+    if (!sample || !operands || !operands->result || result == AtomicResult::Unused)
+        return sample;
+    sample->pop_back(); // its drop
+    auto const eqz =
+        *operands->result == isoline::binary::ValueKind::I64 ? uint8_t { 0x50 } : uint8_t { 0x45 };
+    return code({ *sample, { eqz, 0x0D, 0x00 } });
+}
+
+} // namespace
+
+TEST_CASE("GuardMode.sharedIndexCheckElided")
+{
+    // A shared memory reserves the memory32 index range and the guard in guard mode, whatever the layout's
+    // reservation (D4): its accesses elide the index check where an unshared memory's keep it (IndexOnly
+    // under a reservation short of 4 GiB), and the store must provide that reach.
+    using isoline::runtime::BoundsStrategy;
+    auto const capped = std::optional { isoline::runtime::MemoryLayout {
+        .reservationBytes = uint64_t { 32 } << 20, .guardBytes = uint64_t { 32 } << 20 } };
+    auto const unshared = isoline::binary::MemoryType { .limits = { .min = 1, .max = 2 } };
+    auto shared = unshared;
+    shared.sharing = isoline::binary::Sharing::Shared;
+    auto const load = isoline::runtime::MemoryAccess { .offset = 0, .size = 4 };
+    using isoline::runtime::StoreFaultAtomicity;
+    CHECK(isoline::runtime::boundsStrategyFor(capped, unshared, load, StoreFaultAtomicity::MayTear)
+          == BoundsStrategy::IndexOnly);
+    CHECK(isoline::runtime::boundsStrategyFor(capped, shared, load, StoreFaultAtomicity::MayTear)
+          == BoundsStrategy::Elided);
+    CHECK(isoline::runtime::strategyRuleFor(capped, shared, load, StoreFaultAtomicity::MayTear)
+          == isoline::runtime::StrategyRule::WholeIndexRange);
+    CHECK(isoline::runtime::memoryRequirementsFor(capped, shared).reachBytes
+          == (uint64_t { 1 } << 32) + capped->guardBytes);
+    // In explicit mode, and for a memory64, nothing changes.
+    CHECK(isoline::runtime::boundsStrategyFor(std::nullopt, shared, load, StoreFaultAtomicity::MayTear)
+          == BoundsStrategy::Explicit);
+    // Compiled: the shared memory's load is its own fault site, its index never compared; the unshared one's
+    // is compared first, one compare more (the prologue's and the poll's are both functions' alike).
+    auto options = guardPages();
+    options.translation.guardLayout = *capped;
+    auto const body = code({ localGet(0), memoryAccess(0x28, 2, 0), isoline::binary::testing::drop() });
+    auto selected = selectOf(sharedModuleOf(body), options);
+    auto const encoding = encodingOf(*selected);
+    CHECK(encoding.faultSites.size() == 1);
+    auto unsharedSelected = selectOf(sharedModuleOf(body, isoline::binary::Sharing::Unshared), options);
+    CHECK(comparesOf(encodingOf(*unsharedSelected)) == comparesOf(encoding) + 1);
+}
+
+TEST_CASE("GuardMode.everyAtomicIsAFaultSite")
+{
+    // Under guard pages every atomic access of a shared memory is checked by its fault, not by a compare:
+    // each instruction that reaches its bytes records a site of memory 0, a loop's load and its lock cmpxchg
+    // both, each at an instruction with a memory operand (Arm64GuardMode.everyAtomicIsAFaultSite: the LL/SC
+    // halves).
+    // Each with its result unused and used: a used and, or or xor is the loop, an unused one a lock and, or
+    // or xor.
+    for (auto const result: { AtomicResult::Unused, AtomicResult::Used })
+        for (auto const& row: isoline::binary::AtomicAccessTable)
+        {
+            auto const& info = isoline::binary::OpcodeTable[std::to_underlying(row.opcode)];
+            INFO(info.text << (result == AtomicResult::Used ? ", used" : ", unused"));
+            auto const body = atomicSampleWith(row.opcode, result);
+            REQUIRE(body.has_value());
+            auto selected = selectOf(sharedModuleOf(*body), guardPages());
+            auto const encoding = encodingOf(*selected);
+            CHECK(encoding.faultSites.size() == x64SitesOf(row, result));
+            for (auto const& site: encoding.faultSites)
+            {
+                CHECK(site.memory == 0);
+                CHECK(site.trap == TrapCode::OutOfBoundsMemoryAccess);
+                auto const entry =
+                    std::ranges::find(encoding.trace, uint64_t { site.codeOffset }, &TraceEntry::offset);
+                REQUIRE(entry != encoding.trace.end());
+                CHECK(accessesMemory(entry->mnemonic));
+            }
+        }
 }

@@ -3,25 +3,36 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
+#include <format>
 #include <functional>
+#include <initializer_list>
+#include <limits>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
+#include <isoline/HostArchitecture.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/intermediate/Function.hpp>
+#include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/registerallocation/testing/AssignmentChecker.hpp>
@@ -29,6 +40,7 @@
 #include <isoline/compiler/x86_64/Instructions.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/PlatformCodeMemory.hpp>
 #include <isoline/execution/StackBounds.hpp>
@@ -44,17 +56,22 @@
 #include <isoline/platform/UnwindRegistration.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/platform/testing/RecordingInstructionCache.hpp>
+#include <isoline/runtime/AtomicAccess.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
+#include <isoline/runtime/SharedBulk.hpp>
+#include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
 
+using isoline::compiler::intermediate::Function;
+using isoline::compiler::intermediate::Operation;
 using isoline::execution::CompiledExecutor;
 using isoline::execution::CompiledExecutorConfig;
 using isoline::execution::ExecutorError;
@@ -63,6 +80,7 @@ using isoline::execution::testing::HarnessLimits;
 using isoline::execution::testing::hostConfig;
 using isoline::execution::testing::hostRunsCompiledCode;
 using isoline::execution::testing::InstanceOptions;
+using isoline::execution::testing::IrRewrite;
 using isoline::execution::testing::moduleOf;
 using isoline::execution::testing::runReference;
 using isoline::runtime::Abrupt;
@@ -371,6 +389,72 @@ TEST_CASE("GuardPages.explicitAndGuardAgreeOnSelftests", "[guardpages]")
             CHECK(guarded.store().used(Limit::Steps) == explicitInstance->store().used(Limit::Steps));
             CHECK(guarded.store().chargedStackValues() == 0);
         }
+}
+
+TEST_CASE("Contract.atomicPollReachesTheObserverChargingNoStep")
+{
+    // Executed on the host's target: a loop whose every poll is rewritten into an Atomic one, the loop's back
+    // edge in the register form (Pseudo::Poll) and the entry's in the stored form (Pseudo::PollStored). An
+    // observed store lends no step, so each poll must still find the slow path, through which the observer
+    // sees it; an unobserved one charges none of them, and at a countdown of 0 goes on rather than trapping
+    // StepLimitExceeded (PollSiteTable's charge column, StepCharge::None).
+    if (!hostRunsCompiledCode())
+        SKIP("no compiled code runs on this host");
+    auto const module = moduleOf("(module (func (param i32) (loop $l (br_if $l (local.tee 0 (i32.sub "
+                                 "(local.get 0) (i32.const 1)))))))");
+    // Every poll of the operations @p polls rewritten into an Atomic one.
+    auto const rewritingPolls = [](std::initializer_list<Operation> polls) {
+        return IrRewrite { [kinds = std::vector<Operation>(polls)](Function& function) {
+            auto rewriter = isoline::compiler::intermediate::Builder { function };
+            for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+                if (std::ranges::contains(kinds, function.instruction(index).operation))
+                    rewriter.replaceImmediates(
+                        index, std::array { static_cast<uint64_t>(std::to_underlying(PollSite::Atomic)) });
+        } };
+    };
+    auto const atomicPolls = rewritingPolls({ Operation::Poll, Operation::PollStored });
+    auto const atomicBackEdges = rewritingPolls({ Operation::Poll });
+    constexpr auto Iterations = uint32_t { 100 };
+    auto const arguments = std::array { Value { I32 { .bits = Iterations } } };
+    auto const config = hostConfig(ExecutionMode::Production, {});
+    // What a run did: whether it returned, and the steps it used.
+    struct Run
+    {
+        bool returned = false;
+        uint64_t steps = 0;
+    };
+    auto const run = [&](IrRewrite const& rewrite, uint64_t maxSteps, PollCounter* observer) {
+        auto options = InstanceOptions { .observer = observer };
+        options.limits.maxSteps = maxSteps;
+        auto created = CompiledInstance::create(module, config, std::move(options), rewrite);
+        REQUIRE(created.has_value());
+        auto outcome = Run {};
+        outcome.returned = (*created)->call(0, arguments).has_value();
+        outcome.steps = (*created)->store().used(Limit::Steps);
+        return outcome;
+    };
+    auto const unlimited = std::numeric_limits<uint64_t>::max();
+
+    auto observed = PollCounter {};
+    REQUIRE(run(atomicPolls, unlimited, &observed).returned);
+    // The entry's poll, then one per back edge.
+    CHECK(observed.count(PollSite::Atomic) == Iterations);
+    CHECK(observed.count(PollSite::LoopBackEdge) == 0);
+
+    auto const plain = run({}, unlimited, nullptr);
+    auto const atomic = run(atomicPolls, unlimited, nullptr);
+    REQUIRE(plain.returned);
+    REQUIRE(atomic.returned);
+    CHECK(atomic.steps + Iterations == plain.steps);
+    // A budget of exactly what the entry charges (instantiation takes one too): every back edge's Atomic poll
+    // then meets a countdown of 0, and goes on.
+    auto const entryOnly = run(atomicBackEdges, unlimited, nullptr);
+    REQUIRE(entryOnly.returned);
+    REQUIRE(entryOnly.steps >= 1);
+    REQUIRE(entryOnly.steps < Iterations);
+    auto const exact = run(atomicBackEdges, entryOnly.steps, nullptr);
+    CHECK(exact.returned);
+    CHECK(exact.steps == entryOnly.steps);
 }
 
 TEST_CASE("Contract.exhaustsAtTheSamePointAsTheReference")
@@ -705,6 +789,370 @@ TEST_CASE("Contract.growthOutsideTheExecutorIsSeen")
         CHECK(trapOf(instance->call(0, std::vector { i32((3 * page) - 3) }))
               == TrapCode::OutOfBoundsMemoryAccess);
     }
+}
+
+TEST_CASE("Contract.sharedSlotIsTheMemorysView", "[threading]")
+{
+    // M8: a shared memory's InstanceContext slot is the view its SharedLinearMemory embeds, the one view
+    // every store sharing it points at (prepareInstance()), and compiled code reaches the memory through it:
+    // a grow and a store made on the memory itself, past the instance, are what its next calls see.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Shared = std::string_view { R"((module (memory (export "m") 1 4 shared)
+  (func (param i32) (result i32) (i32.atomic.load (local.get 0)))
+  (func (result i32) (memory.size)))
+)" };
+    auto created = CompiledInstance::create(moduleOf(Shared), hostConfig(Deterministic, {}));
+    REQUIRE(created.has_value());
+    auto& instance = *created;
+    auto& store = instance->store();
+    auto const address = store.moduleInstance(instance->context().moduleInstance).memories[0];
+    auto const& shared = store.memory(address).shared();
+    REQUIRE(shared != nullptr);
+    CHECK(instance->context().memory0 == &shared->view());
+    CHECK(instance->context().memories[0] == &shared->view());
+
+    auto const page = uint32_t { 65'536 };
+    CHECK(trapOf(instance->call(0, std::vector { i32(page) })) == TrapCode::OutOfBoundsMemoryAccess);
+    REQUIRE(shared->grow(1).has_value());
+    isoline::runtime::AtomicCell::store<std::memory_order_seq_cst, uint32_t>(shared->base() + page, 42);
+    CHECK(instance->call(1, {}) == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(2) } });
+    CHECK(instance->call(0, std::vector { i32(page) })
+          == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(42) } });
+}
+
+TEST_CASE("Contract.growSeenAfterASpinLoop", "[threading]")
+{
+    // Memory 0's bound is loaded where a plain access needs it after an atomic, not after every atomic (D4):
+    // an agent spinning on a flag, its bound cached by a plain load before the loop, reads past the length it
+    // started with once another thread grew the memory, wrote there and then set the flag. The atomic that
+    // saw the flag synchronizes with that store, so the grow is visible to the access after the loop, which
+    // must check against a bound loaded after it. The agent's plain store at 4 tells this thread its bound is
+    // cached; only then does it grow, so the bound the agent started with is the old one.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Spin = std::string_view { R"((module (memory 1 4 shared)
+  (func (param i32) (result i32)
+    (drop (i32.load (i32.const 8)))
+    (i32.store (i32.const 4) (i32.const 1))
+    (loop $spin (br_if $spin (i32.eqz (i32.atomic.load (i32.const 0)))))
+    (i32.load (local.get 0))))
+)" };
+    auto created = CompiledInstance::create(moduleOf(Spin), hostConfig(Production, {}));
+    REQUIRE(created.has_value());
+    auto& instance = *created;
+    auto& store = instance->store();
+    auto const address = store.moduleInstance(instance->context().moduleInstance).memories[0];
+    auto const& shared = store.memory(address).shared();
+    REQUIRE(shared != nullptr);
+    auto const page = uint32_t { 65'536 };
+    auto result = std::expected<std::vector<Value>, Abrupt> {};
+    auto agent = std::thread { [&] { result = instance->call(0, std::vector { i32(page + 4) }); } };
+    while (isoline::runtime::AtomicCell::load<std::memory_order_seq_cst, uint32_t>(shared->base() + 4) == 0)
+        std::this_thread::yield();
+    REQUIRE(shared->grow(1).has_value());
+    isoline::runtime::AtomicCell::store<std::memory_order_seq_cst, uint32_t>(shared->base() + page + 4, 42);
+    isoline::runtime::AtomicCell::store<std::memory_order_seq_cst, uint32_t>(shared->base(), 1);
+    agent.join();
+    CHECK(result == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(42) } });
+}
+
+TEST_CASE("Contract.sharedBoundAfterBranchesOnAnAtomic")
+{
+    // Branches on an atomic's result, whose edges each load the bound the atomic marked stale: a switch to
+    // two blocks, and an unlikely br_if, whose edge is a cold block of its own. Each path's plain access
+    // checks against a bound its own path loaded: it reads in bounds and traps one byte past them.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Switch = std::string_view { R"((module (memory 1 1 shared) (data (i32.const 4) "\07")
+  (func (param i32 i32) (result i32)
+    (i32.atomic.store (i32.const 0) (local.get 0))
+    (block $b1
+      (block $b0
+        (br_table $b0 $b1 (i32.atomic.load (i32.const 0))))
+      (return (i32.add (i32.const 10) (i32.load8_u (local.get 1)))))
+    (i32.add (i32.const 20) (i32.load8_u (local.get 1)))))
+)" };
+    constexpr auto ColdBranch = std::string_view { R"((module (memory 1 1 shared) (data (i32.const 4) "\07")
+  (func (param i32 i32) (result i32)
+    (i32.atomic.store (i32.const 0) (local.get 0))
+    (block $b
+      (@metadata.code.branch_hint "\00")
+      (br_if $b (i32.atomic.load (i32.const 0)))
+      (return (i32.add (i32.const 10) (i32.load8_u (local.get 1)))))
+    (i32.add (i32.const 20) (i32.load8_u (local.get 1)))))
+)" };
+    auto const page = uint32_t { 65'536 };
+    for (auto const wat: { Switch, ColdBranch })
+    {
+        INFO(wat);
+        auto const instance = compiled(wat, {}, Production);
+        CHECK(instance->call(0, std::vector { i32(0), i32(4) })
+              == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(17) } });
+        CHECK(instance->call(0, std::vector { i32(1), i32(4) })
+              == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(27) } });
+        CHECK(instance->call(0, std::vector { i32(5), i32(page - 1) })
+              == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(20) } });
+        CHECK(trapOf(instance->call(0, std::vector { i32(0), i32(page) }))
+              == TrapCode::OutOfBoundsMemoryAccess);
+        CHECK(trapOf(instance->call(0, std::vector { i32(1), i32(page) }))
+              == TrapCode::OutOfBoundsMemoryAccess);
+    }
+}
+
+TEST_CASE("Contract.atomicsOfEveryMemoryShape")
+{
+    // An atomic on a memory64 whose static offset puts its end past 2^64 - 1 traps whatever its index; an
+    // unshared memory's atomics are its plain loads and stores; and an atomic on a shared memory reloads the
+    // shared bounds only, an unshared memory's kept.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Shapes = std::string_view { R"((module
+  (memory $shared 1 1 shared)
+  (memory $unshared 1)
+  (memory $wide i64 1)
+  (func (param i64) (result i32) (i32.atomic.load $wide offset=0xfffffffffffffffc (local.get 0)))
+  (func (param i32) (result i32) (i32.atomic.rmw.add $unshared (local.get 0) (i32.const 5)))
+  (func (param i32) (result i32)
+    (i32.add (i32.load $unshared (local.get 0))
+             (i32.add (i32.atomic.rmw.add $shared (local.get 0) (i32.const 3))
+                      (i32.load $unshared (local.get 0))))))
+)" };
+    auto created = CompiledInstance::create(moduleOf(Shapes), hostConfig(Deterministic, {}));
+    REQUIRE(created.has_value());
+    auto& instance = *created;
+    CHECK(trapOf(instance->call(0, std::vector { Value { isoline::runtime::I64 { .bits = 0 } } }))
+          == TrapCode::OutOfBoundsMemoryAccess);
+    CHECK(instance->call(1, std::vector { i32(8) })
+          == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(0) } });
+    CHECK(instance->call(1, std::vector { i32(8) })
+          == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(5) } });
+    CHECK(instance->call(2, std::vector { i32(8) })
+          == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(20) } });
+    CHECK(instance->call(2, std::vector { i32(8) })
+          == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(23) } });
+}
+
+namespace
+{
+
+/// How many times a forced tier's copy ran: the proof that compiled code reached it.
+std::size_t forcedTierCalls = 0;
+
+/// ExecutionState::sharedCopyBytes at @p Tier instead of the host's: the kernel compiled code calls.
+template <isoline::runtime::SharedBulkTier Tier>
+void sharedCopyAt(std::byte* to, std::byte const* from, uint64_t count) noexcept
+{
+    ++forcedTierCalls;
+    isoline::runtime::sharedCopyKernel(Tier, to, from, count);
+}
+
+/// ExecutionState::sharedFillBytes and fillBytes at @p Tier instead of the host's: the fill compiled code
+/// calls.
+template <isoline::runtime::SharedBulkTier Tier>
+void sharedFillAt(std::byte* to, uint8_t value, uint64_t count) noexcept
+{
+    ++forcedTierCalls;
+    isoline::runtime::sharedFillKernel(Tier, to, value, count);
+}
+
+/// Each tier's forced entries.
+struct ForcedTier
+{
+    isoline::runtime::SharedBulkTier tier;
+    decltype(isoline::compiler::ExecutionState::sharedCopyBytes) entry;
+    decltype(isoline::compiler::ExecutionState::sharedFillBytes) fill;
+};
+
+constexpr auto ForcedTiers = std::to_array<ForcedTier>({
+    { isoline::runtime::SharedBulkTier::Baseline,
+      &sharedCopyAt<isoline::runtime::SharedBulkTier::Baseline>,
+      &sharedFillAt<isoline::runtime::SharedBulkTier::Baseline> },
+    { isoline::runtime::SharedBulkTier::Wide,
+      &sharedCopyAt<isoline::runtime::SharedBulkTier::Wide>,
+      &sharedFillAt<isoline::runtime::SharedBulkTier::Wide> },
+    { isoline::runtime::SharedBulkTier::Evex256,
+      &sharedCopyAt<isoline::runtime::SharedBulkTier::Evex256>,
+      &sharedFillAt<isoline::runtime::SharedBulkTier::Evex256> },
+    { isoline::runtime::SharedBulkTier::Evex512,
+      &sharedCopyAt<isoline::runtime::SharedBulkTier::Evex512>,
+      &sharedFillAt<isoline::runtime::SharedBulkTier::Evex512> },
+});
+
+/// The rows of ForcedTiers whose tier this build's kernels have and the host runs; a tier the host cannot run
+/// is named (WARN) and left out.
+[[nodiscard]] std::vector<ForcedTier> runnableForcedTiers()
+{
+    auto const host = isoline::execution::HostCpuFeatureProbe {}.features();
+    auto const tiers = isoline::runtime::sharedBulkTiers();
+    auto runnable = std::vector<ForcedTier> {};
+    for (auto const& candidate: ForcedTiers)
+    {
+        auto const row = std::ranges::find(tiers, candidate.tier, &isoline::runtime::SharedBulkTierRow::tier);
+        if (row == tiers.end())
+            continue;
+        if (!host.containsAll(row->needs))
+        {
+            WARN(std::format("tier {} left out: this host lacks some of its features",
+                             std::to_underlying(candidate.tier)));
+            continue;
+        }
+        runnable.push_back(candidate);
+    }
+    return runnable;
+}
+
+} // namespace
+
+TEST_CASE("Contract.sharedCopyMatchesMemmove")
+{
+    // A shared memory.copy in compiled code, executed (D5, D14): every length to 160 and past each vector
+    // width, the one-granule fast path's last (BulkPollBytes) and the out-of-line path's first, both overlap
+    // directions at distances below, at and above each width a kernel steps by, apart, and from several
+    // alignments; each against memmove on a mirror of the memory, the bytes around the ranges included. At
+    // each tier of this build's kernel the host runs: the fast path's kernel call is pointed at the tier (the
+    // rest, the out-of-line path's, at the host's), and a tier the host cannot run is named and left out.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Shared = std::string_view { R"((module (memory 5 5 shared)
+  (func (param i32 i32 i32) (memory.copy (local.get 0) (local.get 1) (local.get 2))))
+)" };
+    auto const mode = GENERATE(Production, Deterministic);
+    auto const forced = GENERATE(from_range(runnableForcedTiers()));
+    CAPTURE(std::to_underlying(forced.tier));
+    auto created = CompiledInstance::create(moduleOf(Shared), hostConfig(mode, {}));
+    REQUIRE(created.has_value());
+    auto& instance = **created;
+    auto& store = instance.store();
+    isoline::execution::testing::ExecutorInternals::state(instance.executor(), store).sharedCopyBytes =
+        forced.entry;
+    forcedTierCalls = 0;
+    auto const address = store.moduleInstance(instance.context().moduleInstance).memories[0];
+    auto const& shared = store.memory(address).shared();
+    REQUIRE(shared != nullptr);
+    // One test thread and no agent: the bytes are read and written directly.
+    auto const memory = std::span { shared->base(), shared->sizeBytes() };
+    auto mirror = std::vector<std::byte>(memory.size());
+    for (auto const index: std::views::iota(std::size_t { 0 }, mirror.size()))
+        mirror[index] = static_cast<std::byte>(((index * 37U) + (index >> 8U) + 11U) & 0xFFU);
+    std::ranges::copy(mirror, memory.begin());
+
+    constexpr auto Margin = int64_t { 256 };
+    auto lengths = std::vector<int64_t> {};
+    for (auto const length: std::views::iota(int64_t { 0 }, int64_t { 161 }))
+        lengths.push_back(length);
+    for (auto const length: { 255, 256, 257, 1023, 1024, 1025, 4103, 49'152 })
+        lengths.push_back(length);
+    constexpr auto Granule = static_cast<int64_t>(isoline::runtime::BulkPollBytes);
+    auto const longLengths = std::to_array<int64_t>({ Granule - 1, Granule, Granule + 1, 70'001 });
+    auto distances = std::vector<int64_t> { 0, 1024, -1024, 80'000, -80'000 };
+    for (auto const width: { 1, 2, 4, 8, 16, 32, 64, 128 })
+        for (auto const distance: { width - 1, width, width + 1 })
+            if (distance != 0)
+            {
+                distances.push_back(distance);
+                distances.push_back(-distance);
+            }
+    auto const base = int64_t { 4096 } + 90'000;
+    auto cases = std::size_t { 0 };
+    auto const check = [&](int64_t destination, int64_t source, int64_t length) {
+        REQUIRE(instance
+                    .call(0,
+                          std::vector { i32(static_cast<uint32_t>(destination)),
+                                        i32(static_cast<uint32_t>(source)),
+                                        i32(static_cast<uint32_t>(length)) })
+                    .has_value());
+        std::memmove(mirror.data() + destination, mirror.data() + source, static_cast<std::size_t>(length));
+        auto const first = std::max<int64_t>(0, std::min(destination, source) - Margin);
+        auto const last =
+            std::min(static_cast<int64_t>(memory.size()), std::max(destination, source) + length + Margin);
+        auto const window = [&](auto const& range) {
+            return std::span { range }.subspan(static_cast<std::size_t>(first),
+                                               static_cast<std::size_t>(last - first));
+        };
+        if (!std::ranges::equal(window(memory), window(mirror)))
+            FAIL(std::format("destination {}, source {}, {} bytes", destination, source, length));
+        ++cases;
+    };
+    // At the host's tier every copy; at another, only those that reach the kernel (a backward overlap), as
+    // the rest never call it.
+    auto const everyCopy = forced.tier == isoline::runtime::hostSharedBulkTier();
+    auto const checkAtTier = [&](int64_t destination, int64_t source, int64_t length) {
+        if (everyCopy || (destination > source && destination - source < length))
+            check(destination, source, length);
+    };
+    for (auto const alignment: { 0, 1, 3, 8 })
+        for (auto const distance: distances)
+        {
+            for (auto const length: lengths)
+                checkAtTier(base + alignment + distance, base + alignment, length);
+            if (alignment == 0 || alignment == 3)
+                for (auto const length: longLengths)
+                    checkAtTier(base + alignment + distance, base + alignment, length);
+        }
+    INFO(cases << " copies");
+    // x86-64's backward one-granule copies reached the forced tier (arm64's fast path calls no kernel).
+    if (isoline::HostArchitecture == isoline::compiler::machine::Architecture::X64)
+        CHECK(forcedTierCalls > 0);
+}
+
+TEST_CASE("Contract.memoryFillMatchesMemset")
+{
+    // memory.fill in compiled code, executed, on a shared and on an unshared memory, at each tier the host
+    // runs (x86-64's fast path calls the fill directly; any other fill, and arm64's, the stub): every length
+    // to 300 and past the granule, at each alignment mod 64 for the short ones, against memset on a mirror,
+    // the bytes around the range included.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    auto const memoryType =
+        GENERATE(std::string_view { "(memory 3 3 shared)" }, std::string_view { "(memory 3)" });
+    CAPTURE(memoryType);
+    auto const text = std::format(
+        "(module {} (func (param i32 i32 i32) (memory.fill (local.get 0) (local.get 1) (local.get 2))))",
+        memoryType);
+    auto const mode = GENERATE(Production, Deterministic);
+    auto const forced = GENERATE(from_range(runnableForcedTiers()));
+    CAPTURE(std::to_underlying(forced.tier));
+    auto created = CompiledInstance::create(moduleOf(text), hostConfig(mode, {}));
+    REQUIRE(created.has_value());
+    auto& instance = **created;
+    auto& store = instance.store();
+    // The fast path's fill pointed at the tier, for either memory (the out-of-line path's stays the host's).
+    auto& state = isoline::execution::testing::ExecutorInternals::state(instance.executor(), store);
+    state.sharedFillBytes = forced.fill;
+    state.fillBytes = forced.fill;
+    forcedTierCalls = 0;
+    auto const address = store.moduleInstance(instance.context().moduleInstance).memories[0];
+    auto& memoryInstance = store.memory(address);
+    auto const memory =
+        memoryInstance.shared() != nullptr
+            ? std::span { memoryInstance.shared()->base(), memoryInstance.shared()->sizeBytes() }
+            : memoryInstance.bytes();
+    auto mirror = std::vector<std::byte>(memory.size());
+    for (auto const index: std::views::iota(std::size_t { 0 }, mirror.size()))
+        mirror[index] = static_cast<std::byte>(((index * 37U) + (index >> 8U) + 11U) & 0xFFU);
+    std::ranges::copy(mirror, memory.begin());
+    auto cases = std::size_t { 0 };
+    auto const check = [&](uint32_t destination, uint32_t value, uint32_t length) {
+        REQUIRE(instance.call(0, std::vector { i32(destination), i32(value), i32(length) }).has_value());
+        std::memset(mirror.data() + destination, static_cast<int>(value & 0xFFU), length);
+        // The range and 256 bytes around it, where a wrong fill would show.
+        auto const first = destination > 256U ? destination - 256U : 0U;
+        auto const last = std::min<std::size_t>(memory.size(), std::size_t { destination } + length + 256U);
+        if (!std::ranges::equal(memory.subspan(first, last - first),
+                                std::span { mirror }.subspan(first, last - first)))
+            FAIL(std::format("destination {}, value {}, {} bytes", destination, value, length));
+        ++cases;
+    };
+    for (auto const length: std::views::iota(uint32_t { 0 }, uint32_t { 301 }))
+        for (auto const alignment: { 0U, 1U, 7U, 31U, 33U, 63U })
+            check(1024 + alignment, (length * 13U) + alignment + 0x100U, length);
+    for (auto const length: { 4095U, 4096U, 65535U, 65536U, 65537U, 131'073U })
+        check(3, length + 5U, length);
+    INFO(cases << " fills");
+    // x86-64's one-granule fills reached the forced tier (arm64's go through the stub).
+    if (isoline::HostArchitecture == isoline::compiler::machine::Architecture::X64)
+        CHECK(forcedTierCalls > 0);
 }
 
 TEST_CASE("Contract.hostInstantiatesMidCall")
@@ -1191,7 +1639,8 @@ TEST_CASE("Contract.executorDescribesItself")
                                               .unwindTableOffset = 0,
                                               .unwindTableBytes = 0 }),
         memory,
-        nullptr);
+        nullptr,
+        {});
     REQUIRE_FALSE(code.has_value());
     CHECK(code.error() == isoline::execution::CodeMemoryError::ProtectRefused);
 }

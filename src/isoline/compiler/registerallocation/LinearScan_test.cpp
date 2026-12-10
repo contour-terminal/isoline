@@ -2251,6 +2251,98 @@ TEST_CASE("LinearScan.moveCyclesGoThroughAFreeRegister")
     });
 }
 
+TEST_CASE("LinearScan.loopCarriedValuesTakeTheirParametersRegisters")
+{
+    // A sum and a bound a loop carries, the bound read in the body and reloaded on the back edge (as a shared
+    // memory's is after an atomic access), the sum's operands both dying where the next sum is made: the next
+    // sum takes the sum parameter's register and the reloaded bound the bound's, so that the back edge moves
+    // nothing. Placed by the register order alone, they crossed, and the edge was a three-move swap cycle.
+    onEachRegisterFile([&](isoline::compiler::machine::ITarget const& target) {
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto backEdge = uint32_t { 0 };
+        auto const allocation = allocateAndCheck(
+            [&](Builder& b) {
+                auto& f = b.function();
+                auto const entry = f.createBlock(Hotness::Normal);
+                auto const header = f.createBlock(Hotness::Normal);
+                auto const latch = f.createBlock(Hotness::Normal);
+                auto const exit = f.createBlock(Hotness::Normal);
+                auto const initialSum = b.general();
+                auto const initialBound = b.general();
+                b.constant(entry, initialSum, 0);
+                b.load(entry, initialBound);
+                b.jump(entry, header, { initialSum, initialBound });
+                auto const sum = b.general();
+                auto const bound = b.general();
+                f.setParameters(header, std::to_array({ sum, bound }));
+                auto const checked = b.general();
+                b.add(header, checked, bound, bound);
+                auto const loaded = b.general();
+                b.load(header, loaded);
+                auto const next = b.general();
+                b.add(header, next, sum, loaded);
+                b.branch(header, checked, latch, exit);
+                auto const reloaded = b.general();
+                b.load(latch, reloaded, 8);
+                b.jump(latch, header, { next, reloaded });
+                backEdge = f.instructionCount() - 1;
+                b.ret(exit, next);
+            },
+            memory,
+            target);
+        REQUIRE(allocation.frame.has_value());
+        CHECK(allocation.after.movesBefore(backEdge).empty());
+    });
+}
+
+TEST_CASE("LinearScan.aValueCopiedOutOfALoopKeepsItsHint")
+{
+    // A parameter of the block after a loop, given a value the loop made and, from another path, a constant,
+    // and returned: it takes the return register its copy at the return goes to, not the loop value's, which
+    // only an exit edge joins it to and which would cost a move on the way out (shootout-fib2's base case).
+    onEachRegisterFile([&](isoline::compiler::machine::ITarget const& target) {
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto returned = uint32_t { 0 };
+        auto const allocation = allocateAndCheck(
+            [&](Builder& b) {
+                auto& f = b.function();
+                auto const entry = f.createBlock(Hotness::Normal);
+                auto const base = f.createBlock(Hotness::Normal);
+                auto const preheader = f.createBlock(Hotness::Normal);
+                auto const header = f.createBlock(Hotness::Normal);
+                auto const latch = f.createBlock(Hotness::Normal);
+                auto const exit = f.createBlock(Hotness::Normal);
+                auto const after = f.createBlock(Hotness::Normal);
+                auto const initial = b.general();
+                auto const taken = b.general();
+                b.load(entry, initial);
+                b.load(entry, taken, 8);
+                b.branch(entry, taken, preheader, base);
+                auto const one = b.general();
+                b.constant(base, one, 1);
+                b.jump(base, after, { one });
+                b.jump(preheader, header, { initial });
+                auto const counter = b.general();
+                f.setParameters(header, std::to_array({ counter }));
+                auto const next = b.general();
+                b.add(header, next, counter, counter);
+                auto const again = b.general();
+                b.load(header, again, 16);
+                b.branch(header, again, latch, exit);
+                b.jump(latch, header, { next });
+                b.jump(exit, after, { next });
+                auto const result = b.general();
+                f.setParameters(after, std::to_array({ result }));
+                b.ret(after, result);
+                returned = f.instructionCount() - 1;
+            },
+            memory,
+            target);
+        REQUIRE(allocation.frame.has_value());
+        CHECK(allocation.after.movesBefore(returned).empty());
+    });
+}
+
 TEST_CASE("LinearScan.readsAnIndirectCallsTargetFromARegister")
 {
     auto memory = std::pmr::monotonic_buffer_resource {};

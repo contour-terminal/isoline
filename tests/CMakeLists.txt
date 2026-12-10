@@ -95,21 +95,6 @@ add_test(NAME spec-native-threads
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/threads" 0 --features all)
 set_tests_properties(spec-native-threads PROPERTIES LABELS "unit;threading"
                      PASS_REGULAR_EXPRESSION "threads.wast:5: 'eight': expected i32:9, got i32:8.*threads.wast:8: no module named Counter.*threads.wast:11: no thread named Nobody.*passed 8, failed 3, skipped 0")
-# Modules loaded only (`unrunnable` entries): one refused as an unsupported proposal passes; one whose
-# oracle binary is another module's fails its parity check; one that validates, and one that is invalid,
-# fail; the command using a module loaded only is a skip. It runs on the compiled engine, which still refuses
-# threads (until P21b): the reference engine and the interpreter run them, so their shared memories validate.
-# So only where the compiled engine loads (src/isoline/CMakeLists.txt): a host without a backend (s390x) makes
-# no compiled executor; ScriptRunner_test.cpp's cases of modules loaded only run there on an engine row that
-# refuses threads.
-get_property(isolineHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
-if(isolineHostRunsCompiledCode)
-    add_test(NAME spec-native-unrunnable
-             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/unrunnable" 1 --features all
-                     --engine compiled)
-    set_tests_properties(spec-native-unrunnable PROPERTIES LABELS unit
-                         PASS_REGULAR_EXPRESSION "unrunnable.wast:6: encoding differs from the oracle: 0x.*unrunnable.wast:7: expected a module loaded only to be refused as an unsupported proposal, but it validates.*unrunnable.wast:8: expected a module loaded only to be refused as an unsupported proposal, got validate failure 'shared memory must have maximum'.*passed 1, failed 3, skipped 1")
-endif()
 # An oracle whose entries sit on the wrong commands fails the script as a harness failure: here the
 # module's binary is moved onto the assert_return after it.
 add_test(NAME spec-native-shifted
@@ -1068,6 +1053,7 @@ set_tests_properties(cli-disassemble PROPERTIES LABELS unit
 # `run` calls an export of a text module on every engine and prints its result; the default engine too; a trap
 # fails the run. The compiled engine only where it loads: a backend generates code for the host and its float
 # row pins the control register (src/isoline/CMakeLists.txt; not MSVC on arm64, which refuses it).
+get_property(isolineHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
 set(isolineRunEngines reference interpreter)
 if(isolineHostRunsCompiledCode)
     list(APPEND isolineRunEngines compiled)
@@ -1304,6 +1290,7 @@ set(isolineContractRows
     "Contract.Arm64Conventions.conventionRowOfAnotherArchitecture|found != ConventionRows\\.end\\(\\)"
     "Contract.Immediates.synthesisOfAValuePastTheWidth|\\(value & ~maskOf\\(width\\)\\) == 0"
     "Contract.Arm64Encoder.faultingAccessWithAVirtualCountdown|address->countdown\\.kind != RegisterKind::Virtual"
+    "Contract.Arm64Atomics.operationFormsOfACompareExchange|operation >= binary::AtomicOperation::Add && index < AtomicOperationTable\\.size\\(\\)"
     "Contract.BranchLayout.branchToABlockLeftOut|order\\.position\\(site\\.target\\)\\.has_value\\(\\)"
     "Contract.BranchLayout.conditionIsAnImmediate|condition != nullptr"
     "Contract.BranchLayout.farBranchToALabelNeverBound|index < labelOffsets\\.size\\(\\) && labelOffsets\\[index\\] != Unbound"

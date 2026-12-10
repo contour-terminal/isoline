@@ -10,6 +10,7 @@
 // (CpuFeatureProbeArm64{Linux,FreeBSD,MacOS,Windows}.cpp, read by Arm64FeatureTable), and the empty set on an
 // architecture without a compiler (CpuFeatureProbePortable.cpp).
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -56,7 +57,21 @@ enum class CpuidRegister : uint8_t
     Edx,
 };
 
-/// Where CPUID reports one CPU feature: a bit of a register of a leaf and subleaf.
+/// The state components (XCR0 bits) the operating system must save for a feature's registers to survive a
+/// context switch: XGETBV(0) reports which it does, once CPUID.1:ECX.OSXSAVE says it may be asked.
+namespace OsState
+{
+    /// None: the feature uses only the general and the SSE registers, which every x86-64 system saves.
+    inline constexpr auto None = uint64_t { 0 };
+    /// SSE (bit 1) and AVX (bit 2): the xmm registers and the ymm registers' upper halves.
+    inline constexpr auto Ymm = uint64_t { 0b0000'0110 };
+    /// Ymm and AVX-512's three (bits 5 to 7): the opmask registers, the zmm registers' upper halves, and
+    /// zmm16 to zmm31.
+    inline constexpr auto Zmm = uint64_t { 0b1110'0110 };
+} // namespace OsState
+
+/// Where CPUID reports one CPU feature: a bit of a register of a leaf and subleaf, and the state the
+/// operating system must save for it.
 struct CpuidFeatureRow
 {
     compiler::machine::CpuFeature feature; ///< The feature.
@@ -64,11 +79,14 @@ struct CpuidFeatureRow
     uint32_t subleaf;                      ///< Its subleaf (ECX).
     CpuidRegister reg;                     ///< The register holding the bit.
     uint8_t bit;                           ///< The bit.
+    uint64_t osState = OsState::None;      ///< The XCR0 bits that must all be set (OsState).
 };
 
-/// Every feature HostCpuFeatureProbe reports on x86-64, from the Intel SDM's CPUID tables (and AMD's for
-/// LZCNT, its ABM bit). AVX and AVX2 are not among them: using them needs the operating system's support too
-/// (OSXSAVE and XGETBV), which arrives with the first selection row that needs either (P5b, SIMD).
+/// Every feature HostCpuFeatureProbe reports on x86-64, from the Intel SDM's CPUID tables (Vol. 2A, CPUID;
+/// and AMD's for LZCNT, its ABM bit). A feature with registers beyond SSE's is reported only where the
+/// operating system also saves them (Intel SDM Vol. 1, 13.3 and 15.2: OSXSAVE, then XGETBV): a CPU that has
+/// AVX-512 under a system that does not save zmm state cannot use it. A subleaf past leaf 7's highest reads
+/// as zeros (Intel SDM, CPUID leaf 07H), so AVX-VNNI's row needs no guard of its own.
 inline constexpr auto CpuidFeatureTable = std::to_array<CpuidFeatureRow>({
     { compiler::machine::CpuFeature::Sse41, 1, 0, CpuidRegister::Ecx, 19 },
     { compiler::machine::CpuFeature::Sse42, 1, 0, CpuidRegister::Ecx, 20 },
@@ -76,6 +94,12 @@ inline constexpr auto CpuidFeatureTable = std::to_array<CpuidFeatureRow>({
     { compiler::machine::CpuFeature::Lzcnt, 0x8000'0001, 0, CpuidRegister::Ecx, 5 },
     { compiler::machine::CpuFeature::Bmi1, 7, 0, CpuidRegister::Ebx, 3 },
     { compiler::machine::CpuFeature::Bmi2, 7, 0, CpuidRegister::Ebx, 8 },
+    { compiler::machine::CpuFeature::Avx, 1, 0, CpuidRegister::Ecx, 28, OsState::Ymm },
+    { compiler::machine::CpuFeature::Avx2, 7, 0, CpuidRegister::Ebx, 5, OsState::Ymm },
+    { compiler::machine::CpuFeature::Avx512F, 7, 0, CpuidRegister::Ebx, 16, OsState::Zmm },
+    { compiler::machine::CpuFeature::Avx512Bw, 7, 0, CpuidRegister::Ebx, 30, OsState::Zmm },
+    { compiler::machine::CpuFeature::Avx512Vl, 7, 0, CpuidRegister::Ebx, 31, OsState::Zmm },
+    { compiler::machine::CpuFeature::AvxVnni, 7, 1, CpuidRegister::Eax, 4, OsState::Ymm },
 });
 
 static_assert(
@@ -97,27 +121,123 @@ using CpuidRegisters = std::array<uint32_t, 4>;
 /// @return EAX, EBX, ECX, EDX.
 [[nodiscard]] CpuidRegisters cpuid(uint32_t leaf, uint32_t subleaf) noexcept;
 
+/// Runs XGETBV with ECX 0 on the calling thread's CPU: the state components (XCR0) the operating system
+/// saves. Precondition: CPUID.1:ECX.OSXSAVE is set (XGETBV faults otherwise); zero on an architecture
+/// without it.
+/// @return XCR0.
+[[nodiscard]] uint64_t readXcr0() noexcept;
+
 /// The features @p read reports by CpuidFeatureTable: each row's bit, of a leaf the CPU has (leaf 0's and
-/// 0x8000'0000's EAX name the highest basic and extended leaf).
+/// 0x8000'0000's EAX name the highest basic and extended leaf), where the operating system saves the row's
+/// state (@p readXcr0's bits, asked only where CPUID.1:ECX.OSXSAVE says the system enabled XGETBV).
 /// @param read CPUID, or a test's stand-in.
+/// @param readXcr0 XGETBV(0), or a test's stand-in.
 /// @return The features.
-template <typename Read>
-[[nodiscard]] compiler::machine::CpuFeatures cpuidFeaturesOf(Read const& read) noexcept
+template <typename Read, typename ReadXcr0>
+[[nodiscard]] compiler::machine::CpuFeatures cpuidFeaturesOf(Read const& read,
+                                                             ReadXcr0 const& readXcr0) noexcept
 {
     constexpr auto ExtendedLeaves = uint32_t { 0x8000'0000 };
+    constexpr auto OsxsaveBit = 27U;
     auto const highestBasic = read(0, 0)[0];
     auto const highestExtended = read(ExtendedLeaves, 0)[0];
+    auto const osxsave =
+        highestBasic >= 1
+        && ((read(1, 0)[static_cast<std::size_t>(CpuidRegister::Ecx)] >> OsxsaveBit) & 1U) != 0;
+    auto const savedState = osxsave ? uint64_t { readXcr0() } : uint64_t { 0 };
     auto features = compiler::machine::CpuFeatures {};
     for (auto const& row: CpuidFeatureTable)
     {
         auto const highest = row.leaf >= ExtendedLeaves ? highestExtended : highestBasic;
-        if (row.leaf > highest)
+        if (row.leaf > highest || (savedState & row.osState) != row.osState)
             continue;
         auto const word = read(row.leaf, row.subleaf)[static_cast<std::size_t>(row.reg)];
         if (((word >> row.bit) & 1U) != 0)
             features = features.with(row.feature);
     }
     return features;
+}
+
+/// The vendor CPUID's leaf 0 names (EBX, EDX, ECX spell "GenuineIntel", "AuthenticAMD"), as far as a rule of
+/// ZmmFrequencyTable needs it.
+enum class CpuVendor : uint8_t
+{
+    Other, ///< Any vendor no row names, and an architecture without CPUID.
+    Intel, ///< GenuineIntel.
+    Amd,   ///< AuthenticAMD.
+};
+
+/// One vendor's leaf-0 signature.
+struct CpuVendorRow
+{
+    CpuVendor vendor;              ///< The vendor.
+    std::array<uint32_t, 3> words; ///< EBX, ECX and EDX of leaf 0, in CPUID's register order (the name's
+                                   ///< twelve bytes are EBX's, EDX's, then ECX's).
+};
+
+/// Every vendor a rule names, by its twelve-byte name in little-endian words.
+inline constexpr auto CpuVendorTable = std::to_array<CpuVendorRow>({
+    { CpuVendor::Intel, { 0x756e'6547, 0x6c65'746e, 0x4965'6e69 } }, // "Genu" "ntel" "ineI"
+    { CpuVendor::Amd, { 0x6874'7541, 0x444d'4163, 0x6974'6e65 } },   // "Auth" "cAMD" "enti"
+});
+
+/// The vendor @p read names by CpuVendorTable.
+/// @param read CPUID, or a test's stand-in.
+/// @return The vendor; Other where no row matches.
+template <typename Read>
+[[nodiscard]] CpuVendor cpuidVendorOf(Read const& read) noexcept
+{
+    auto const leaf0 = read(0, 0);
+    for (auto const& row: CpuVendorTable)
+        if (std::ranges::equal(leaf0 | std::views::drop(1), row.words))
+            return row.vendor;
+    return CpuVendor::Other;
+}
+
+/// What 512-bit vector instructions cost a core's clock.
+enum class ZmmFrequency : uint8_t
+{
+    Kept,    ///< The clock holds: a 512-bit loop beats two 256-bit ones (AMD Zen 4 and 5; Intel Sapphire
+             ///< Rapids).
+    Lowered, ///< The core drops to a lower frequency licence while zmm registers are in use (Intel Skylake-SP
+             ///< to Ice Lake), which a copy pays for in the code around it: prefer 256-bit EVEX.
+};
+
+/// One vendor's rule: its cores lower the clock under zmm unless the CPU has @c keptWith.
+struct ZmmFrequencyRow
+{
+    CpuVendor vendor;                       ///< The vendor.
+    compiler::machine::CpuFeature keptWith; ///< The feature that marks a core whose clock holds.
+};
+
+/// The rule glibc applies to choose between its zmm and its 256-bit EVEX string functions
+/// (sysdeps/x86/cpu-features.c, init_cpu_features(): Prefer_No_AVX512 on Intel unless the CPU has AVX-VNNI,
+/// "processors with AVX512 and AVX-VNNI won't lower CPU frequency when ZMM load and store instructions are
+/// used"): Intel's AVX-512 cores before Sapphire Rapids, which is the first with AVX-VNNI, pay a frequency
+/// licence for zmm. AMD has no row: Zen 4 and Zen 5 run zmm at full clock (Zen 4 splits it into two 256-bit
+/// halves, Zen 5 runs it natively).
+inline constexpr auto ZmmFrequencyTable = std::to_array<ZmmFrequencyRow>({
+    { CpuVendor::Intel, compiler::machine::CpuFeature::AvxVnni },
+});
+
+/// What zmm costs a CPU of @p vendor with @p features, by ZmmFrequencyTable.
+/// @param vendor The CPU's vendor.
+/// @param features Its features.
+/// @return Lowered where a row of the vendor names a feature the CPU lacks, else Kept.
+[[nodiscard]] constexpr ZmmFrequency zmmFrequencyOf(CpuVendor vendor,
+                                                    compiler::machine::CpuFeatures features) noexcept
+{
+    for (auto const& row: ZmmFrequencyTable)
+        if (row.vendor == vendor && !features.contains(row.keptWith))
+            return ZmmFrequency::Lowered;
+    return ZmmFrequency::Kept;
+}
+
+/// The running CPU's vendor (cpuidVendorOf() of cpuid()): Other on an architecture without CPUID.
+/// @return The vendor.
+[[nodiscard]] inline CpuVendor hostCpuVendor() noexcept
+{
+    return cpuidVendorOf([](uint32_t leaf, uint32_t subleaf) noexcept { return cpuid(leaf, subleaf); });
 }
 
 /// The hardware-capability words in which Linux's getauxval() and FreeBSD's elf_aux_info() report arm64's
@@ -143,16 +263,25 @@ struct Arm64FeatureRow
     uint8_t bit;                           ///< Its bit in that word.
     char const* sysctlName;                ///< macOS's sysctl for it, which reads 1 where the CPU has it: a C
                                            ///< string, as sysctlbyname() takes it.
+    /// Windows' IsProcessorFeaturePresent() feature for it (a PF_ARM_… number); none where Windows names
+    /// none.
+    std::optional<uint32_t> processorFeature = std::nullopt;
 };
 
-/// Every arm64 CpuFeature, from Linux's uapi asm/hwcap.h (whose bits FreeBSD's follow) and Apple's
-/// hw.optional.arm sysctls. Windows reports none of them (IsProcessorFeaturePresent has no CSSC flag), so
-/// there the set is empty.
+/// Every arm64 CpuFeature, from Linux's uapi asm/hwcap.h (whose bits FreeBSD's follow), Apple's
+/// hw.optional.arm sysctls and Windows' PF_ARM_… processor features (winnt.h; IsProcessorFeaturePresent has
+/// no CSSC flag).
 inline constexpr auto Arm64FeatureTable = std::to_array<Arm64FeatureRow>({
     { .feature = compiler::machine::CpuFeature::Cssc,
       .word = HardwareCapabilityWord::Hwcap2,
       .bit = 34,
       .sysctlName = "hw.optional.arm.FEAT_CSSC" },
+    // HWCAP_ATOMICS; PF_ARM_V81_ATOMIC_INSTRUCTIONS_AVAILABLE.
+    { .feature = compiler::machine::CpuFeature::Lse,
+      .word = HardwareCapabilityWord::Hwcap,
+      .bit = 8,
+      .sysctlName = "hw.optional.arm.FEAT_LSE",
+      .processorFeature = 34 },
 });
 
 static_assert(
@@ -186,19 +315,26 @@ template <typename Reports>
 }
 
 /// The features an operating system reports by Arm64FeatureTable: a row's bit of its hardware-capability
-/// word where the system has the words (Linux, FreeBSD), otherwise its sysctl (macOS), otherwise none
-/// (Windows).
+/// word where the system has the words (Linux, FreeBSD), otherwise its sysctl (macOS), otherwise its
+/// processor feature (Windows), otherwise none.
 /// @param readWord A word's value, or nullopt: a callable of a HardwareCapabilityWord.
 /// @param readFlag A sysctl's flag, or nullopt: a callable of its name.
+/// @param readProcessorFeature A processor feature's presence, or nullopt: a callable of its number.
 /// @return The features.
-template <typename ReadWord, typename ReadFlag>
-[[nodiscard]] compiler::machine::CpuFeatures operatingSystemFeaturesOf(ReadWord const& readWord,
-                                                                       ReadFlag const& readFlag) noexcept
+template <typename ReadWord, typename ReadFlag, typename ReadProcessorFeature>
+[[nodiscard]] compiler::machine::CpuFeatures operatingSystemFeaturesOf(
+    ReadWord const& readWord,
+    ReadFlag const& readFlag,
+    ReadProcessorFeature const& readProcessorFeature) noexcept
 {
-    return arm64FeaturesOf([&readWord, &readFlag](Arm64FeatureRow const& row) noexcept {
+    return arm64FeaturesOf([&](Arm64FeatureRow const& row) noexcept {
         if (auto const word = readWord(row.word))
             return ((*word >> row.bit) & 1U) != 0;
-        return readFlag(row.sysctlName).value_or(false);
+        if (auto const flag = readFlag(row.sysctlName))
+            return *flag;
+        if (row.processorFeature)
+            return readProcessorFeature(*row.processorFeature).value_or(false);
+        return false;
     });
 }
 
@@ -214,5 +350,11 @@ template <typename ReadWord, typename ReadFlag>
 /// @return Whether it reads 1; nullopt on a build without sysctls for it, or for a name the kernel does not
 /// know.
 [[nodiscard]] std::optional<bool> readSysctlFlag(char const* name) noexcept;
+
+/// Whether the running system reports processor feature @p feature: IsProcessorFeaturePresent() on arm64
+/// Windows (CpuFeatureProbeArm64Windows.cpp; ProcessorFeaturesNone.cpp elsewhere).
+/// @param feature A PF_ARM_… number, such as 34 (PF_ARM_V81_ATOMIC_INSTRUCTIONS_AVAILABLE).
+/// @return Whether it is present; nullopt on a build without processor features.
+[[nodiscard]] std::optional<bool> readProcessorFeature(uint32_t feature) noexcept;
 
 } // namespace isoline::execution

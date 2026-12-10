@@ -12,9 +12,11 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/Features.hpp>
+#include <isoline/binary/DecodeError.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
@@ -22,6 +24,7 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Printer.hpp>
 #include <isoline/compiler/intermediate/Verifier.hpp>
@@ -30,6 +33,8 @@
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
+#include <isoline/validate/ValidationError.hpp>
+#include <isoline/validate/Validator.hpp>
 
 /// What the translation tests share: modules translated and verified, and searches of their text.
 namespace isoline::compiler::translation::testing
@@ -64,6 +69,10 @@ struct Options
     std::optional<runtime::MemoryLayout> guardLayout = std::nullopt;
     /// What the target's straddling stores do: x86-64's, unless a test asks for arm64's.
     runtime::StoreFaultAtomicity storeAtomicity = runtime::StoreFaultAtomicity::AllOrNothing;
+    /// The features translation lowers: the compiled ones, unless a test lowers one no target selects yet.
+    isoline::FeatureSet features = compiledFeatures();
+    /// Whether the observer-only poll sites are emitted.
+    ObserverPolls observerPolls = ObserverPolls::Omitted;
 };
 
 /// One function's translation, with the arena and module it lives on.
@@ -88,8 +97,15 @@ inline std::unique_ptr<Translated> translateOf(std::vector<std::byte> const& byt
                                                Options const& options = {})
 {
     auto result = std::make_unique<Translated>();
-    auto loaded = ValidatedModule::load(bytes, isoline::FeatureSet::all(), binary::DecodeLimits {});
-    REQUIRE(loaded.has_value());
+    // Every proposal is validated, those no engine runs yet (validate::UnrunnableProposals) included: what
+    // translation lowers is options.features' to decide, which a compile's own refusal is tested by.
+    auto loaded = ValidatedModule::load(bytes,
+                                        isoline::FeatureSet::all(),
+                                        binary::DecodeLimits {},
+                                        validate::BodyOrder::InSectionOrder,
+                                        FeatureSet::none());
+    if (!loaded.has_value())
+        FAIL(std::visit([](auto const& error) { return specMessage(error); }, loaded.error()));
     result->module = std::move(*loaded);
     auto const index = ModuleIndex { result->module->module(), result->memory };
     auto cancellation = CompileCancellation {};
@@ -105,7 +121,9 @@ inline std::unique_ptr<Translated> translateOf(std::vector<std::byte> const& byt
                            .cancellation = cancellation,
                            .boundsMode = options.guardLayout ? BoundsMode::GuardPages : BoundsMode::Explicit,
                            .layout = layout,
-                           .storeAtomicity = options.storeAtomicity },
+                           .storeAtomicity = options.storeAtomicity,
+                           .features = options.features,
+                           .observerPolls = options.observerPolls },
         result->memory);
     if (!translated)
     {

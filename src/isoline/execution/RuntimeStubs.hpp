@@ -28,6 +28,7 @@
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/PollGate.hpp>
 #include <isoline/runtime/RawValue.hpp>
+#include <isoline/runtime/SharedBulk.hpp>
 #include <isoline/runtime/Store.hpp>
 
 namespace isoline::execution
@@ -49,6 +50,10 @@ enum class Settles : uint8_t
 {
     No,  ///< A leaf: it neither polls nor charges, so the lease stays lent.
     Yes, ///< It settles the lease first and lends it again before it returns.
+    /// It polls, but charges nothing else and calls nothing that polls: it settles only on an observed store,
+    /// whose polls go through Store::poll(). On any other the poll counts down the lent countdown itself, as
+    /// generated code's own polls do (PollGate's Direct path), so the lease stays lent.
+    WhenObserved,
 };
 
 /// The executor's per-store record, which ExecutionState::executorState points at: what the stubs reach the
@@ -260,6 +265,81 @@ compiler::StubResult floatRound(compiler::ExecutionState* state,
                                 uint64_t operation,
                                 uint64_t bits) noexcept;
 
+/// AtomicWait32: memory.atomic.wait32 at @p address + @p offset of memory @p memory: its checks in
+/// runtime::AtomicTrapOrderTable's order (an unshared memory traps ExpectedSharedMemory), its AtomicWait
+/// poll, then the store's wait for @p expected's low 32 bits (Store::atomicWait()); its value is the result
+/// code (runtime::WaitOutcomeTable).
+compiler::StubResult atomicWait32(compiler::ExecutionState* state,
+                                  compiler::InstanceContext const* context,
+                                  uint64_t memory,
+                                  uint64_t address,
+                                  uint64_t offset,
+                                  uint64_t expected,
+                                  uint64_t timeout) noexcept;
+
+/// AtomicWait64: memory.atomic.wait64, as atomicWait32() of a 64-bit @p expected.
+compiler::StubResult atomicWait64(compiler::ExecutionState* state,
+                                  compiler::InstanceContext const* context,
+                                  uint64_t memory,
+                                  uint64_t address,
+                                  uint64_t offset,
+                                  uint64_t expected,
+                                  uint64_t timeout) noexcept;
+
+/// AtomicNotify: memory.atomic.notify at @p address + @p offset of memory @p memory: its checks in
+/// runtime::AtomicTrapOrderTable's order, then the wake of up to @p count waiters in FIFO order; its value is
+/// how many it woke, 0 on an unshared memory, which has none. Its Atomic poll is generated code's, before it.
+compiler::StubResult atomicNotify(compiler::ExecutionState* state,
+                                  compiler::InstanceContext const* context,
+                                  uint64_t memory,
+                                  uint64_t address,
+                                  uint64_t offset,
+                                  uint64_t count) noexcept;
+
+/// SharedMemoryFill: memory.fill of a shared memory (runtime::fillSharedBytes()), its length read now.
+compiler::StubResult sharedMemoryFill(compiler::ExecutionState* state,
+                                      compiler::InstanceContext const* context,
+                                      uint64_t memory,
+                                      uint64_t destination,
+                                      uint64_t value,
+                                      uint64_t count) noexcept;
+
+/// SharedMemoryCopy: memory.copy of which either memory is shared (runtime::copySharedBytes()), both
+/// lengths read now.
+compiler::StubResult sharedMemoryCopy(compiler::ExecutionState* state,
+                                      compiler::InstanceContext const* context,
+                                      uint64_t destinationMemory,
+                                      uint64_t sourceMemory,
+                                      uint64_t destination,
+                                      uint64_t source,
+                                      uint64_t count) noexcept;
+
+/// ExecutionState::sharedCopyStored: sharedMemoryCopy() on the five operands ExecutionState::stubOperands
+/// holds, as memoryCopyStored() calls memoryCopy(): where a shared copy's inline checks send it out of line.
+/// @return The stub's status alone (StubResult::status): StubSucceeded, or its Abrupt left pending.
+uint64_t sharedMemoryCopyStored(compiler::ExecutionState* state,
+                                compiler::InstanceContext const* context) noexcept;
+
+/// ExecutionState::fillStored: memoryFill() on the four operands ExecutionState::stubOperands holds (memory,
+/// destination, value, count), which generated code stores where its inline checks send the fill out of line.
+/// @return The stub's status alone (StubResult::status): StubSucceeded, or its Abrupt left pending.
+uint64_t memoryFillStored(compiler::ExecutionState* state, compiler::InstanceContext const* context) noexcept;
+
+/// ExecutionState::sharedFillStored: sharedMemoryFill() on the stored operands, as memoryFillStored().
+/// @return The stub's status alone (StubResult::status): StubSucceeded, or its Abrupt left pending.
+uint64_t sharedMemoryFillStored(compiler::ExecutionState* state,
+                                compiler::InstanceContext const* context) noexcept;
+
+/// SharedMemoryInit: memory.init of a shared memory (runtime::copySegmentToShared()); a dropped segment is
+/// empty.
+compiler::StubResult sharedMemoryInit(compiler::ExecutionState* state,
+                                      compiler::InstanceContext const* context,
+                                      uint64_t segment,
+                                      uint64_t memory,
+                                      uint64_t destination,
+                                      uint64_t source,
+                                      uint64_t count) noexcept;
+
 /// Every runtime stub, in compiler::RuntimeStub's order.
 inline constexpr auto RuntimeStubTable = std::to_array<RuntimeStubRow>({
     { compiler::RuntimeStub::PollSlow, "PollSlow", Settles::Yes, &pollSlow },
@@ -277,6 +357,12 @@ inline constexpr auto RuntimeStubTable = std::to_array<RuntimeStubRow>({
     { compiler::RuntimeStub::TableSet, "TableSet", Settles::No, &tableSet },
     { compiler::RuntimeStub::CallHost, "CallHost", Settles::Yes, &callHost },
     { compiler::RuntimeStub::FloatRound, "FloatRound", Settles::No, &floatRound },
+    { compiler::RuntimeStub::AtomicWait32, "AtomicWait32", Settles::WhenObserved, &atomicWait32 },
+    { compiler::RuntimeStub::AtomicWait64, "AtomicWait64", Settles::WhenObserved, &atomicWait64 },
+    { compiler::RuntimeStub::AtomicNotify, "AtomicNotify", Settles::No, &atomicNotify },
+    { compiler::RuntimeStub::SharedMemoryFill, "SharedMemoryFill", Settles::Yes, &sharedMemoryFill },
+    { compiler::RuntimeStub::SharedMemoryCopy, "SharedMemoryCopy", Settles::Yes, &sharedMemoryCopy },
+    { compiler::RuntimeStub::SharedMemoryInit, "SharedMemoryInit", Settles::Yes, &sharedMemoryInit },
 });
 
 static_assert(
@@ -297,19 +383,37 @@ static_assert(
 
 /// A helper generated code calls through a field of ExecutionState of its own, outside the stubs' shape:
 /// memory.copy's fast path calls memmove, and its slow path a stub whose operands it stored. Each runs on the
-/// stub reserve as a stub does (StackBounds.stubReserveCoversEveryStub measures them too).
+/// stub reserve as a stub does (StackBounds.stubReserveCoversEveryStub measures them too). A shared memory's
+/// fast path calls the shared copy kernel where it copies backward. memory.fill's fast path calls the fill
+/// at the host's tier, and its slow path a stub whose operands it stored, alike.
 enum class RuntimeHelper : uint8_t
 {
-    CopyBytes,  ///< ExecutionState::copyBytes: copyBytes().
-    CopyStored, ///< ExecutionState::copyStored: memoryCopyStored().
+    CopyBytes,        ///< ExecutionState::copyBytes: copyBytes().
+    CopyStored,       ///< ExecutionState::copyStored: memoryCopyStored().
+    SharedCopyStored, ///< ExecutionState::sharedCopyStored: sharedMemoryCopyStored().
+    SharedCopyBytes,  ///< ExecutionState::sharedCopyBytes: runtime::sharedCopy(), which runs the kernel entry
+                      ///< the state holds (runtime::hostSharedCopyEntry()).
+    FillStored,       ///< ExecutionState::fillStored: memoryFillStored().
+    SharedFillStored, ///< ExecutionState::sharedFillStored: sharedMemoryFillStored().
+    FillBytes,        ///< ExecutionState::fillBytes: runtime::unsharedFill(), which runs the entry the state
+                      ///< holds (runtime::hostUnsharedFillEntry()).
+    SharedFillBytes,  ///< ExecutionState::sharedFillBytes: runtime::sharedFill(), likewise
+                      ///< (runtime::hostSharedFillEntry()).
 };
 
 /// The last RuntimeHelper enumerator, for checking RuntimeHelperTable's size.
-inline constexpr auto LastRuntimeHelper = RuntimeHelper::CopyStored;
+inline constexpr auto LastRuntimeHelper = RuntimeHelper::SharedFillBytes;
 
-/// A helper's entry: the type of its ExecutionState field.
+/// A helper's entry: the type of its ExecutionState field, at the index of its RuntimeHelper (two fields of
+/// one type are two alternatives, so a row names its alternative by index).
 using HelperEntry = std::variant<decltype(compiler::ExecutionState::copyBytes),
-                                 decltype(compiler::ExecutionState::copyStored)>;
+                                 decltype(compiler::ExecutionState::copyStored),
+                                 decltype(compiler::ExecutionState::sharedCopyStored),
+                                 decltype(compiler::ExecutionState::sharedCopyBytes),
+                                 decltype(compiler::ExecutionState::fillStored),
+                                 decltype(compiler::ExecutionState::sharedFillStored),
+                                 decltype(compiler::ExecutionState::fillBytes),
+                                 decltype(compiler::ExecutionState::sharedFillBytes)>;
 
 /// One runtime helper.
 struct RuntimeHelperRow
@@ -321,8 +425,22 @@ struct RuntimeHelperRow
 
 /// Every runtime helper, in RuntimeHelper's order.
 inline constexpr auto RuntimeHelperTable = std::to_array<RuntimeHelperRow>({
-    { RuntimeHelper::CopyBytes, "copyBytes", &copyBytes },
-    { RuntimeHelper::CopyStored, "copyStored", &memoryCopyStored },
+    { RuntimeHelper::CopyBytes, "copyBytes", HelperEntry { std::in_place_index<0>, &copyBytes } },
+    { RuntimeHelper::CopyStored, "copyStored", HelperEntry { std::in_place_index<1>, &memoryCopyStored } },
+    { RuntimeHelper::SharedCopyStored,
+      "sharedCopyStored",
+      HelperEntry { std::in_place_index<2>, &sharedMemoryCopyStored } },
+    { RuntimeHelper::SharedCopyBytes,
+      "sharedCopyBytes",
+      HelperEntry { std::in_place_index<3>, &runtime::sharedCopy } },
+    { RuntimeHelper::FillStored, "fillStored", HelperEntry { std::in_place_index<4>, &memoryFillStored } },
+    { RuntimeHelper::SharedFillStored,
+      "sharedFillStored",
+      HelperEntry { std::in_place_index<5>, &sharedMemoryFillStored } },
+    { RuntimeHelper::FillBytes, "fillBytes", HelperEntry { std::in_place_index<6>, &runtime::unsharedFill } },
+    { RuntimeHelper::SharedFillBytes,
+      "sharedFillBytes",
+      HelperEntry { std::in_place_index<7>, &runtime::sharedFill } },
 });
 
 static_assert(
@@ -344,7 +462,13 @@ template <RuntimeHelper Helper>
 }
 
 static_assert(helperEntry<RuntimeHelper::CopyBytes>() == &copyBytes
-                  && helperEntry<RuntimeHelper::CopyStored>() == &memoryCopyStored,
+                  && helperEntry<RuntimeHelper::CopyStored>() == &memoryCopyStored
+                  && helperEntry<RuntimeHelper::SharedCopyStored>() == &sharedMemoryCopyStored
+                  && helperEntry<RuntimeHelper::SharedCopyBytes>() == &runtime::sharedCopy
+                  && helperEntry<RuntimeHelper::FillStored>() == &memoryFillStored
+                  && helperEntry<RuntimeHelper::SharedFillStored>() == &sharedMemoryFillStored
+                  && helperEntry<RuntimeHelper::FillBytes>() == &runtime::unsharedFill
+                  && helperEntry<RuntimeHelper::SharedFillBytes>() == &runtime::sharedFill,
               "each helper's entry is its alternative of HelperEntry, in RuntimeHelper's order");
 
 /// Every stub's entry, by RuntimeStub: what ExecutionState::stubs points at. Built once, and fixed for the

@@ -54,6 +54,29 @@ enum class Pattern : uint8_t
     /// I32s translation zero-extended (a 32-bit memory's), or I64 constants below 2^32 (a 64-bit memory's
     /// too), the extensions of one use folded.
     NarrowMemoryCopy,
+    /// A SharedMemoryCopy stub call (either memory shared) whose operands lie below 2^32, as
+    /// NarrowMemoryCopy.
+    NarrowSharedMemoryCopy,
+    /// A MemoryFill stub call whose operands lie below 2^32: its memory a constant, its offset, value and
+    /// count narrow, as NarrowMemoryCopy's.
+    NarrowMemoryFill,
+    /// A SharedMemoryFill stub call whose operands lie below 2^32, as NarrowMemoryFill.
+    NarrowSharedMemoryFill,
+    /// An atomic read-modify-write whose result nothing reads, of an operation with a lock form in memory of
+    /// a constant (AtomicReadModifyWriteRow::unusedImmediate) and its operand a constant that fits its imm8
+    /// (inMemoryImmediateOf()).
+    UnusedResultConst,
+    /// An atomic read-modify-write whose result nothing reads, of an operation with a lock form in memory for
+    /// it (AtomicReadModifyWriteRow::unused): an add, a sub, an and, an or or a xor.
+    UnusedResult,
+    /// A store of an add, sub, and, or or xor (StoredOperationTable) of one use whose first operand is a load
+    /// of one use of the same address, memory and width, all three in the block with nothing between the load
+    /// and the store that a load may not pass, and whose second operand is a constant that fits an imm8
+    /// (inMemoryImmediateOf()): the three are one plain instruction in memory (AtomicReadModifyWriteRow's
+    /// plainImmediate). An unshared memory's read-modify-write, as translation lowers it, or `m[i] += c`.
+    StoredReadModifyWriteConst,
+    /// The same of any second operand, in a register (AtomicReadModifyWriteRow's plain).
+    StoredReadModifyWrite,
     /// The function's entry: the FunctionEntry poll first in the entry block, or the frame's charge first or
     /// right after it. Both run in the prologue, before the frame is allocated (enterFrame()).
     FunctionEntry,
@@ -104,40 +127,56 @@ enum class EmitterKind : uint8_t
     StoreImmediate,    ///< A store of a constant by its StoreFormTable row's immediate form.
     MemoryBase,        ///< A memory's base through the instance's views.
     MemoryBound,       ///< A memory's size through the instance's views.
-    CheckTable,        ///< checkTable() on the table's view.
-    LoadTableElement,  ///< loadRef().
-    StoreTableElement, ///< storeRef().
-    TableSize,         ///< A table's size through its view.
-    CheckDispatch,     ///< checkDispatch() on the store's dispatch view.
-    LoadDispatchType,  ///< A dispatch row's TypeId.
-    TypeId,            ///< A module type's TypeId.
-    RefNull,           ///< A null Ref's word.
-    RefFunc,           ///< A function's Ref word, from its address.
-    RefIsNull,         ///< Whether a Ref's kind is Null.
-    LoadGlobal,        ///< A global's cell read.
-    StoreGlobal,       ///< A global's cell written.
-    LoadContext,       ///< A context value: the step countdown, memory 0's base or bound.
-    TrapCountdown,     ///< The step countdown named to the trap sites after it (Writer::trapsStore()).
-    StoreContext,      ///< The step countdown stored.
-    Poll,              ///< The Poll pseudo-instruction on a copy of the countdown.
-    PollStored,        ///< The PollStored pseudo-instruction.
-    EnterFrame,        ///< chargeFrame().
-    LeaveFrame,        ///< releaseFrame().
-    Call,              ///< callDirect().
-    CallIndirect,      ///< callIndirect().
-    CallImport,        ///< callImport().
-    CallStub,          ///< callStub().
-    CopyMemory,        ///< Pseudo::CopyMemory: memory.copy's checks inline, its stub out of line.
-    TrapIf,            ///< test, a trap on non-zero.
-    TrapIfSubject,     ///< test, a trap on non-zero naming the element index.
-    Jump,              ///< jmp, its arguments the edge's.
-    Branch,            ///< The Branch pseudo-instruction.
-    CompareBranch,     ///< The CompareBranch pseudo-instruction on the folded comparison.
-    Switch,            ///< The Switch pseudo-instruction.
-    Return,            ///< The results to their registers or the result area; the Return pseudo-instruction.
-    Trap,              ///< The Trap pseudo-instruction.
-    EntryPoll,         ///< The FunctionEntry poll, run by the prologue: the Entry pseudo-instruction's.
-    EntryCharge,       ///< The frame's charge, run by the prologue: the Entry pseudo-instruction's.
+    CheckAlignment,    ///< checkAlignment().
+    AtomicStore,       ///< atomicStore(): xchg.
+    AtomicReadModifyWrite,       ///< atomicReadModifyWrite(): lock xadd, xchg, or Pseudo::AtomicLoop.
+    AtomicUnusedReadModifyWrite, ///< readModifyWriteInMemory(): lock add, sub, and, or or xor in memory.
+    /// readModifyWriteInMemoryImmediate(): the same of an imm8.
+    AtomicUnusedReadModifyWriteImmediate,
+    /// readModifyWriteInMemory() without the lock: a store of a load's add, sub, and, or or xor, folded.
+    StoredReadModifyWrite,
+    /// readModifyWriteInMemoryImmediate() without the lock: the same of an imm8.
+    StoredReadModifyWriteImmediate,
+    AtomicCompareExchange, ///< atomicCompareExchange(): lock cmpxchg.
+    Fence,                 ///< Its form alone: mfence.
+    CheckTable,            ///< checkTable() on the table's view.
+    LoadTableElement,      ///< loadRef().
+    StoreTableElement,     ///< storeRef().
+    TableSize,             ///< A table's size through its view.
+    CheckDispatch,         ///< checkDispatch() on the store's dispatch view.
+    LoadDispatchType,      ///< A dispatch row's TypeId.
+    TypeId,                ///< A module type's TypeId.
+    RefNull,               ///< A null Ref's word.
+    RefFunc,               ///< A function's Ref word, from its address.
+    RefIsNull,             ///< Whether a Ref's kind is Null.
+    LoadGlobal,            ///< A global's cell read.
+    StoreGlobal,           ///< A global's cell written.
+    LoadContext,           ///< A context value: the step countdown, memory 0's base or bound.
+    TrapCountdown,         ///< The step countdown named to the trap sites after it (Writer::trapsStore()).
+    InterruptFlagAddress,  ///< The interrupt flag's address, loaded from the execution state.
+    StoreContext,          ///< The step countdown stored.
+    Poll,                  ///< The Poll pseudo-instruction on a copy of the countdown and the flag's address.
+    PollStored,            ///< The PollStored pseudo-instruction.
+    EnterFrame,            ///< chargeFrame().
+    LeaveFrame,            ///< releaseFrame().
+    Call,                  ///< callDirect().
+    CallIndirect,          ///< callIndirect().
+    CallImport,            ///< callImport().
+    CallStub,              ///< callStub().
+    CopyMemory,            ///< Pseudo::CopyMemory: memory.copy's checks inline, its stub out of line.
+    SharedCopyMemory,      ///< Pseudo::SharedCopyMemory: a shared memory.copy's checks and rep movsb inline.
+    FillMemory, ///< Pseudo::FillMemory: memory.fill's checks and fill call inline, its stub out of line.
+    SharedFillMemory, ///< Pseudo::SharedFillMemory: a shared memory.fill's, through the fill kernel.
+    TrapIf,           ///< test, a trap on non-zero.
+    TrapIfSubject,    ///< test, a trap on non-zero naming the element index.
+    Jump,             ///< jmp, its arguments the edge's.
+    Branch,           ///< The Branch pseudo-instruction.
+    CompareBranch,    ///< The CompareBranch pseudo-instruction on the folded comparison.
+    Switch,           ///< The Switch pseudo-instruction.
+    Return,           ///< The results to their registers or the result area; the Return pseudo-instruction.
+    Trap,             ///< The Trap pseudo-instruction.
+    EntryPoll,        ///< The FunctionEntry poll, run by the prologue: the Entry pseudo-instruction's.
+    EntryCharge,      ///< The frame's charge, run by the prologue: the Entry pseudo-instruction's.
 };
 
 /// The lowering sequences a Sequence row emits.
@@ -365,7 +404,7 @@ inline constexpr auto RowsByOperation = [] {
 }();
 
 /// Whether @p table is in order: one row per enumerator at its index; rows grouped by root operation in
-/// Operation order; and every operation's last row its baseline, needing no feature and matching Any.
+/// Operation order; and every operation with rows, the last its baseline: needing no feature, matching Any.
 /// @param table The rows; SelectionTable by default.
 /// @param ranges Per operation, its rows in @p table; RowsByOperation by default.
 [[nodiscard]] constexpr bool isSelectionTableComplete(

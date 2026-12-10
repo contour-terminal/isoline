@@ -177,14 +177,32 @@ class HeapMemoryAllocator final: public IMemoryAllocator
         MemoryRequest const& request) noexcept override;
 };
 
+/// The alignment of a shared memory reservation's base (ISharedMemoryReservation::base()): 4 KiB, the
+/// smallest page of every host the engine runs on, so that a base at the start of one of the host's pages
+/// meets it. The engine relies on far less, the natural alignment of the widest atomic access (8 bytes): a
+/// guest's aligned atomic is then aligned on the host as well, where arm64's exclusive loads and stores fault
+/// on a misaligned address and x86's locked accesses split across cache lines. SharedLinearMemory::create()
+/// refuses a reservation whose base misses it, with Embedder.
+inline constexpr auto SharedReservationAlignment = uint64_t { 4096 };
+
 /// A shared memory's address space (SharedLinearMemory): reserved once, at its largest, and committed from
 /// its start as the memory grows. Its base never moves, so every agent of every store may keep it.
+///
+/// The fault contract: committed bytes stay readable and writable for the reservation's whole life, and a
+/// fault at a guest access site anywhere in the reservation (reservedBytes() from base()) is the guest's
+/// trap (OutOfBoundsMemoryAccess), never passed on to another handler. The engine relies on it: another
+/// agent may grow the memory between an access and the fault handler's look, so the handler cannot tell a
+/// committed page from one past the length (execution/FaultClassification.cpp). An embedder's reservation
+/// must therefore not protect, truncate or unmap committed pages to observe accesses (dirty tracking, a
+/// shared file that another process shrinks): such a fault would trap the guest instead of reaching the
+/// embedder's handler.
 class ISharedMemoryReservation
 {
   public:
     virtual ~ISharedMemoryReservation() = default;
 
-    /// The first byte of the reservation; the same for its whole life.
+    /// The first byte of the reservation; the same for its whole life, and aligned to
+    /// SharedReservationAlignment (a reservation that is not is refused, with Embedder).
     /// @return The base.
     [[nodiscard]] virtual std::byte* base() const noexcept = 0;
 
@@ -230,24 +248,5 @@ class ISharedMemoryAllocator
     [[nodiscard]] virtual std::expected<std::unique_ptr<ISharedMemoryReservation>, Refusal> reserve(
         uint64_t bytes) noexcept = 0;
 };
-
-/// The default shared memory allocator: address space from the operating system, reserved inaccessible
-/// (mmap with PROT_NONE, VirtualAlloc with MEM_RESERVE) and committed in whole host pages as a memory grows
-/// (mprotect, MEM_COMMIT), zeroed by the system. Stateless, so one instance serves every store.
-class ReservedSharedMemoryAllocator final: public ISharedMemoryAllocator
-{
-  public:
-    /// @copydoc ISharedMemoryAllocator::reservableBytes
-    [[nodiscard]] uint64_t reservableBytes() const noexcept override;
-
-    /// @copydoc ISharedMemoryAllocator::reserve
-    [[nodiscard]] std::expected<std::unique_ptr<ISharedMemoryReservation>, Refusal> reserve(
-        uint64_t bytes) noexcept override;
-};
-
-/// The process's ReservedSharedMemoryAllocator: what a store reserves its shared memories through unless
-/// its StoreServices name another. It holds no state, so sharing it couples nothing.
-/// @return The allocator.
-[[nodiscard]] ISharedMemoryAllocator& reservedSharedMemoryAllocator() noexcept;
 
 } // namespace isoline::runtime

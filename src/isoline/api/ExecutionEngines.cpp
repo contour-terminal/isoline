@@ -16,11 +16,14 @@
 #include <isoline/HostTarget.hpp>
 #include <isoline/api/RunnableHere.hpp>
 #include <isoline/api/detail/PrecompiledCode.hpp>
+#include <isoline/binary/AtomicAccess.hpp>
+#include <isoline/binary/Module.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CodeMap.hpp>
 #include <isoline/compiler/CompiledCode.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
+#include <isoline/compiler/ObserverPolls.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
@@ -303,8 +306,7 @@ namespace
         { .engine = runtime::ExecutionEngine::Compiled,
           .name = "compiled",
           .dispatchRows = runtime::DispatchRows::Kept,
-          // Threads until P21b compiles atomics.
-          .unrunnable = validate::UnrunnableProposals,
+          .unrunnable = FeatureSet::none(),
           // Every engine refuses exactly the same modules: the compiled one decodes and validates only with
           // features it compiles (P5 Decision "Scope of the compiled language"). In Deterministic mode the
           // engine's own store limits must fit its grant, so that its stores' static limits fire first.
@@ -444,7 +446,10 @@ CodeOutcome sealedCodeOf(SealedCodeInput input)
         input.sealed = std::move(*sealed);
         std::vector<std::byte> {}.swap(input.code->code);
     }
-    return execution::CompiledModuleCode::create(std::move(input.code), std::move(input.sealed), handler)
+    return execution::CompiledModuleCode::create(std::move(input.code),
+                                                 std::move(input.sealed),
+                                                 handler,
+                                                 execution::memorySharingOf(input.module.module()))
         .transform_error(&unavailableOf)
         .and_then([&](std::shared_ptr<execution::CompiledModuleCode const> code) -> CodeOutcome {
             if (input.profiler != nullptr)
@@ -483,6 +488,18 @@ ExecutionEngineChoice bestExecutionEngineFor(std::optional<compiler::machine::Ar
                                        .compiledUnavailable = std::nullopt };
     return ExecutionEngineChoice { .engine = ExecutionEngine::Interpreter,
                                    .compiledUnavailable = usable.error().reason };
+}
+
+bool lacksObserverPolls(EngineIdentity const& identity, binary::Module const& module) noexcept
+{
+    if (engineUseOf(identity.engine).compile != CompileUse::Compiled
+        || identity.observerPolls == compiler::ObserverPolls::Emitted)
+        return false;
+    return std::ranges::any_of(module.code, [](binary::Function const& function) {
+        return std::ranges::any_of(function.body, [](binary::Instruction const& instruction) {
+            return binary::pollsAtomic(instruction.opcode);
+        });
+    });
 }
 
 } // namespace isoline::api::engines

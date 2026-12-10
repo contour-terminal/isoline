@@ -74,22 +74,29 @@ enum class OperatingSystemAbi : uint8_t
 inline constexpr auto LastOperatingSystemAbi = OperatingSystemAbi::Apple;
 
 /// An optional instruction-set extension generated code may use, given by the embedder (never probed
-/// by the compiler itself). x86-64's, then arm64's.
+/// by the compiler itself). In the order they were added: an enumerator's value is its bit in an artifact's
+/// key (CpuFeatures), so a new feature is appended, whichever architecture it extends.
 enum class CpuFeature : uint8_t
 {
-    Sse41,  ///< SSE4.1: roundss/roundsd, pinsr/pextr, pmulld.
-    Sse42,  ///< SSE4.2.
-    Popcnt, ///< POPCNT.
-    Lzcnt,  ///< LZCNT (ABM).
-    Bmi1,   ///< BMI1: TZCNT, ANDN.
-    Bmi2,   ///< BMI2: SHLX, SHRX, SARX.
-    Avx,    ///< AVX (VEX encodings).
-    Avx2,   ///< AVX2.
-    Cssc,   ///< arm64 FEAT_CSSC: the general-register cnt and ctz.
+    Sse41,    ///< SSE4.1: roundss/roundsd, pinsr/pextr, pmulld.
+    Sse42,    ///< SSE4.2.
+    Popcnt,   ///< POPCNT.
+    Lzcnt,    ///< LZCNT (ABM).
+    Bmi1,     ///< BMI1: TZCNT, ANDN.
+    Bmi2,     ///< BMI2: SHLX, SHRX, SARX.
+    Avx,      ///< AVX (VEX encodings).
+    Avx2,     ///< AVX2.
+    Cssc,     ///< arm64 FEAT_CSSC: the general-register cnt and ctz.
+    Lse,      ///< arm64 FEAT_LSE: the atomic read-modify-write, swap and compare-and-swap instructions.
+    Avx512F,  ///< AVX-512 Foundation: the EVEX encodings, the zmm registers and the opmask registers.
+    Avx512Bw, ///< AVX-512 BW: byte and word elements, so byte-granular masks (vmovdqu8, kmovq).
+    Avx512Vl, ///< AVX-512 VL: the EVEX encodings at 128 and 256 bits, masks on xmm and ymm included.
+    AvxVnni,  ///< AVX-VNNI: VEX-encoded VNNI; on Intel, also the mark of a core that keeps its clock under
+              ///< zmm.
 };
 
 /// The last CpuFeature enumerator.
-inline constexpr auto LastCpuFeature = CpuFeature::Cssc;
+inline constexpr auto LastCpuFeature = CpuFeature::AvxVnni;
 
 /// How many CpuFeature enumerators there are.
 inline constexpr auto CpuFeatureCount = static_cast<std::size_t>(LastCpuFeature) + 1;
@@ -169,6 +176,11 @@ inline constexpr auto CpuFeatureTable = std::to_array<CpuFeatureRow>({
     { .feature = CpuFeature::Avx, .architecture = Architecture::X64, .name = "AVX" },
     { .feature = CpuFeature::Avx2, .architecture = Architecture::X64, .name = "AVX2" },
     { .feature = CpuFeature::Cssc, .architecture = Architecture::Arm64, .name = "CSSC" },
+    { .feature = CpuFeature::Lse, .architecture = Architecture::Arm64, .name = "LSE" },
+    { .feature = CpuFeature::Avx512F, .architecture = Architecture::X64, .name = "AVX512F" },
+    { .feature = CpuFeature::Avx512Bw, .architecture = Architecture::X64, .name = "AVX512BW" },
+    { .feature = CpuFeature::Avx512Vl, .architecture = Architecture::X64, .name = "AVX512VL" },
+    { .feature = CpuFeature::AvxVnni, .architecture = Architecture::X64, .name = "AVX-VNNI" },
 });
 
 static_assert(

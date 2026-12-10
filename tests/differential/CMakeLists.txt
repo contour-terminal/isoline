@@ -18,10 +18,22 @@ else()
     set(isolineSmallStackThreadSource "${PROJECT_SOURCE_DIR}/src/isoline/runtime/testing/SmallStackThreadPosix.cpp")
 endif()
 
+# The platform's half of ThreadsCpuClock, which reads another thread's CPU time: by a thread handle on Windows,
+# by the thread's Mach port on macOS (which has no pthread_getcpuclockid()), by its CPU-time clock id on every
+# other POSIX system. One row per platform.
+if(WIN32)
+    set(isolineThreadsCpuClockSource ThreadsCpuClockWindows.cpp)
+elseif(ISOLINE_TARGET_APPLE)
+    set(isolineThreadsCpuClockSource ThreadsCpuClockMacOS.cpp)
+else()
+    set(isolineThreadsCpuClockSource ThreadsCpuClockPosix.cpp)
+endif()
+
 add_library(isoline_differential STATIC
             Arguments.cpp Comparison.cpp Corpus.cpp DifferentialRunner.cpp ProcessRunner.cpp Reach.cpp
-            ${isolineProcessRunnerSource} RecordingHost.cpp ThreadsObservation.cpp ThreadsRunner.cpp WasmtimeOracle.cpp
-            WasmtimeThreadsRunner.cpp WorkBudget.cpp ${isolineSmallStackThreadSource})
+            ${isolineProcessRunnerSource} RecordingHost.cpp ThreadsCpuClock.cpp ${isolineThreadsCpuClockSource}
+            ThreadsObservation.cpp ThreadsRunner.cpp WasmtimeOracle.cpp WasmtimeThreadsRunner.cpp WorkBudget.cpp
+            ${isolineSmallStackThreadSource})
 target_include_directories(isoline_differential PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 # The build WorkBudget.hpp's BuildCosts row is looked up by: a sanitizer without a row does not compile.
 target_compile_definitions(isoline_differential PRIVATE ISOLINE_DIFFERENTIAL_SANITIZER="${ISOLINE_SANITIZE}")
@@ -58,7 +70,7 @@ isoline_apply_target_policy(isoline_threads_runner_standin TEST)
 
 add_executable(isoline_differential_test
                CorpusReplay_test.cpp DifferentialRunner_test.cpp ProcessRunner_test.cpp WasmtimeOracle_test.cpp
-               WorkBudget_test.cpp)
+               ThreadsCpuClock_test.cpp ThreadsSettle_test.cpp WorkBudget_test.cpp)
 target_link_libraries(isoline_differential_test PRIVATE isoline_differential core::platform Catch2::Catch2WithMain)
 # The tests read their modules from the source tree: tests/spec's binaries, the edge modules, the
 # regressions, and the corpus under out/.

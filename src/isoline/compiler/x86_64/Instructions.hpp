@@ -68,6 +68,29 @@ enum class Pseudo : uint8_t
     /// granule within both memories, a step left and no interrupt raised copies through
     /// ExecutionState::copyBytes inline; every other goes out of line, through copyStored.
     CopyMemory,
+    /// memory.copy of operands below 2^32 of which either memory is shared: CopyMemory's operands and checks,
+    /// then two Defs fixed to rdi and rsi, which rep movsb takes (Windows x64 keeps them across a call, so
+    /// its clobbers do not cover them). A copy of one granule within both memories, a step left and no
+    /// interrupt raised copies by rep movsb inline, or, where its destination overlaps its source's end,
+    /// through ExecutionState::sharedCopyBytes, the vector kernel, from the end down; every other goes out of
+    /// line, through sharedCopyStored. memmove's bytes could race another thread's access; rep movsb's and
+    /// the kernel's are the machine's own (D5).
+    SharedCopyMemory,
+    /// memory.fill of operands below 2^32 of an unshared memory: its memory (an Immediate), the function's
+    /// constant 0 its clamp reads (CopyMemory's), its offset span (copyOffsetSpanOf() of its declared
+    /// minimum, 0 for none), then its destination (r10), value (r11) and count (rax), the host convention's
+    /// clobbers. A fill of one granule within the memory, a step left and no interrupt raised fills through
+    /// ExecutionState::fillBytes inline; every other goes out of line, through fillStored.
+    FillMemory,
+    /// memory.fill of operands below 2^32 of a shared memory: FillMemory's operands and checks, filling
+    /// through ExecutionState::sharedFillBytes, the fill kernel (D5), and out of line through
+    /// sharedFillStored.
+    SharedFillMemory,
+    /// An atomic and, or or xor whose result is read (atomicLoop()): its binary::AtomicOperation and its
+    /// access's size (Immediates), the access's memory operand, the operand (a Use), what the bytes held (a
+    /// UseDef fixed to rax: loaded before, the result after), and a scratch register (Early) the new value
+    /// is made in.
+    AtomicLoop,
     /// The function's entry, first in its entry block, read by the prologue (enterFrame()), which expands it
     /// before the frame is allocated: whether the FunctionEntry poll runs (an Immediate, 0 or 1), whether the
     /// frame is charged (0 or 1), and its cost. It emits nothing where it stands.
@@ -298,8 +321,9 @@ struct PseudoConstraints
     static constexpr auto StubLayout = CallLayout { .lead = 1,
                                                     .arguments = Host.integerArguments.size(),
                                                     .results = Host.integerResults.size() };
-    /// Poll's layout: its countdown and site, the host convention's clobbers.
-    static constexpr auto PollLayout = CallLayout { .lead = 2, .arguments = 0, .results = 0 };
+    /// Poll's layout: its countdown, the interrupt flag's address and its site, the host convention's
+    /// clobbers.
+    static constexpr auto PollLayout = CallLayout { .lead = 3, .arguments = 0, .results = 0 };
     /// PollStored's layout: its site, the host convention's clobbers.
     static constexpr auto PollStoredLayout = CallLayout { .lead = 1, .arguments = 0, .results = 0 };
 
@@ -349,11 +373,13 @@ struct PseudoConstraints
         std::to_array({ machine::OperandConstraint { .role = machine::OperandRole::Def,
                                                      .registerClass = machine::RegisterClass::Float },
                         detail::NotRead });
-    static constexpr auto Poll = detail::callRows<PollLayout.size()>(
-        std::array { detail::general(machine::OperandRole::UseDef), detail::NotRead },
-        Host,
-        detail::Positions::None,
-        detail::Positions::None);
+    static constexpr auto Poll =
+        detail::callRows<PollLayout.size()>(std::array { detail::general(machine::OperandRole::UseDef),
+                                                         detail::general(machine::OperandRole::Use),
+                                                         detail::NotRead },
+                                            Host,
+                                            detail::Positions::None,
+                                            detail::Positions::None);
     static constexpr auto PollStored = detail::callRows<PollStoredLayout.size()>(
         std::array { detail::NotRead }, Host, detail::Positions::None, detail::Positions::None);
     static constexpr auto CallDirect = detail::callRows<DirectLayout.size()>(std::array { detail::NotRead },
@@ -387,8 +413,38 @@ struct PseudoConstraints
                         detail::fixedTo(machine::OperandRole::Use, physical(Gpr::R11)),
                         detail::fixedTo(machine::OperandRole::Use, physical(Gpr::Rax)),
                         detail::ClobberRow });
+    static constexpr auto SharedCopyMemory = std::to_array({
+        detail::NotRead,
+        detail::NotRead,
+        detail::NotRead,
+        detail::NotRead,
+        detail::fixedTo(machine::OperandRole::Use, physical(Gpr::R10)),
+        detail::fixedTo(machine::OperandRole::Use, physical(Gpr::R11)),
+        detail::fixedTo(machine::OperandRole::Use, physical(Gpr::Rax)),
+        detail::ClobberRow,
+        detail::fixedTo(machine::OperandRole::Def, physical(Gpr::Rdi)),
+        detail::fixedTo(machine::OperandRole::Def, physical(Gpr::Rsi)),
+    });
+    static constexpr auto FillMemory =
+        std::to_array({ detail::NotRead,
+                        detail::NotRead,
+                        detail::NotRead,
+                        detail::fixedTo(machine::OperandRole::Use, physical(Gpr::R10)),
+                        detail::fixedTo(machine::OperandRole::Use, physical(Gpr::R11)),
+                        detail::fixedTo(machine::OperandRole::Use, physical(Gpr::Rax)),
+                        detail::ClobberRow });
+    static constexpr auto SharedFillMemory = FillMemory;
     static constexpr auto RestoreInstanceContext =
         std::to_array({ detail::general(machine::OperandRole::Use) });
+    static constexpr auto AtomicLoop =
+        std::to_array({ detail::NotRead,
+                        detail::NotRead,
+                        machine::OperandConstraint { .role = machine::OperandRole::Use,
+                                                     .registerClass = machine::RegisterClass::General,
+                                                     .memory = machine::AllowsMemory::Yes },
+                        detail::general(machine::OperandRole::Use),
+                        detail::fixedTo(machine::OperandRole::UseDef, physical(Gpr::Rax)),
+                        detail::general(machine::OperandRole::Early) });
 
     /// Every pseudo-instruction's rows, in Pseudo order.
     static constexpr auto Table = std::to_array<std::span<machine::OperandConstraint const>>({
@@ -410,6 +466,10 @@ struct PseudoConstraints
         CallStub,
         RestoreInstanceContext,
         CopyMemory,
+        SharedCopyMemory,
+        FillMemory,
+        SharedFillMemory,
+        AtomicLoop,
         Entry,
     });
     static_assert(Table.size() == PseudoCount, "PseudoConstraints::Table must hold one row per Pseudo");

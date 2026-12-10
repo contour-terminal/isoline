@@ -22,6 +22,7 @@ target_sources(isoline_core
         WindowsUnwind.cpp
         intermediate/Dominators.cpp
         intermediate/Function.cpp
+        intermediate/KnownBits.cpp
         intermediate/MemoryStretches.cpp
         intermediate/Printer.cpp
         intermediate/Verifier.cpp
@@ -36,6 +37,7 @@ target_sources(isoline_core
         optimization/ConstantFolding.cpp
         optimization/ControlFlow.cpp
         optimization/DeadCode.cpp
+        optimization/LoopConstants.cpp
         optimization/PassTable.cpp
         optimization/Rewrite.cpp
         optimization/StoreForwarding.cpp
@@ -44,12 +46,14 @@ target_sources(isoline_core
         registerallocation/ParallelMoves.cpp
         registerallocation/SpillSlots.cpp
         translation/LoopAssignments.cpp
+        translation/Atomics.cpp
         translation/MemoryTranslation.cpp
         translation/Translator.cpp
         x86_64/Disassembler.cpp
         x86_64/Encoder.cpp
         x86_64/InstructionText.cpp
         x86_64/Lowering.cpp
+        x86_64/LoweringAtomics.cpp
         x86_64/Selector.cpp
         x86_64/Target.cpp
         x86_64/Trampoline.cpp
@@ -77,6 +81,7 @@ target_sources(isoline_core
             intermediate/Function.hpp
             intermediate/Guards.hpp
             intermediate/Interruption.hpp
+            intermediate/KnownBits.hpp
             intermediate/MemoryStretches.hpp
             intermediate/Operation.hpp
             intermediate/Operations.def
@@ -108,6 +113,7 @@ target_sources(isoline_core
             registerallocation/LinearScan.hpp
             registerallocation/ParallelMoves.hpp
             registerallocation/SpillSlots.hpp
+            translation/Atomics.hpp
             translation/LoopAssignments.hpp
             translation/MemoryTranslation.hpp
             translation/NumericRules.hpp
