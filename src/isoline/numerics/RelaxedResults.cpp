@@ -31,18 +31,20 @@ namespace
     using runtime::I32;
     using runtime::V128;
 
-    // --- Choice 0: numerics' kernel, the Wasmtime-deterministic profile
-    // -------------------------------------
+    // --- Choice 0 where it is a plain operator ----------------------------------------------------
 
-    /// Choice 0 of @p Operator: its kernel of SimdKernels.hpp, unchanged.
-    template <Opcode Operator>
-    [[nodiscard]] V128 profile(std::span<V128 const> operands) noexcept
+    /// Choice 0 of a relaxed operator whose result there is plain operator @p Twin's: @p Twin's kernel of
+    /// SimdKernels.hpp. The twin is never relaxed, so a choice never depends on what SimdKernels.hpp gives a
+    /// relaxed operator.
+    template <Opcode Twin>
+    [[nodiscard]] V128 twin(std::span<V128 const> operands) noexcept
     {
+        static_assert(!isRelaxed(Twin), "a relaxed operator's twin is a plain operator");
         switch (operands.size())
         {
-            case 1: return simdUnaryKernel(Operator)(operands[0]);
-            case 2: return simdBinaryKernel(Operator)(operands[0], operands[1]);
-            default: return simdTernaryKernel(Operator)(operands[0], operands[1], operands[2]);
+            case 1: return simdUnaryKernel(Twin)(operands[0]);
+            case 2: return simdBinaryKernel(Twin)(operands[0], operands[1]);
+            default: return simdTernaryKernel(Twin)(operands[0], operands[1], operands[2]);
         }
     }
 
@@ -121,6 +123,16 @@ namespace
         Positive, ///< relaxed_madd: a * b + c.
         Negated,  ///< relaxed_nmadd: -a * b + c.
     };
+
+    /// Choice 0 of one lane: the product and the sum rounded once, as std::fma rounds them exactly on every
+    /// host (in the default floating-point environment, which every guest entry establishes, as for add and
+    /// mul). A NaN result is the canonical NaN.
+    template <typename Box, ProductSign Sign>
+    [[nodiscard]] Box fusedMultiplyAdd(Box a, Box b, Box c) noexcept
+    {
+        auto const factor = Sign == ProductSign::Negated ? toHost(fneg(a)) : toHost(a);
+        return arithmeticResult<Box>(std::fma(factor, toHost(b), toHost(c)));
+    }
 
     /// Choice 1 of one lane: the product rounded, then the sum rounded.
     template <typename Box, ProductSign Sign>
@@ -224,7 +236,7 @@ namespace
     /// How a choice of the dot products sums a pair of products.
     enum class PairSum : uint8_t
     {
-        Exact,     ///< In the wider lane, no 16-bit intermediate.
+        Exact,     ///< In the wider lane, no 16-bit intermediate; a 16-bit lane keeps its low bits (wraps).
         Saturated, ///< Saturated to i16, as [N]'s ivdotsat.
     };
 
@@ -278,53 +290,57 @@ namespace
 
     /// Every choice's kernel, row for row with RelaxedChoiceTable (RelaxedResults.hpp).
     constexpr auto RelaxedKernels = std::to_array<KernelRow>({
-        { .opcode = I8x16RelaxedSwizzle, .choice = 0, .kernel = &profile<I8x16RelaxedSwizzle> },
+        { .opcode = I8x16RelaxedSwizzle, .choice = 0, .kernel = &twin<I8x16Swizzle> },
         { .opcode = I8x16RelaxedSwizzle, .choice = 1, .kernel = &swizzleLowBits },
-        { .opcode = I32x4RelaxedTruncF32x4S, .choice = 0, .kernel = &profile<I32x4RelaxedTruncF32x4S> },
+        { .opcode = I32x4RelaxedTruncF32x4S, .choice = 0, .kernel = &twin<I32x4TruncSatF32x4S> },
         { .opcode = I32x4RelaxedTruncF32x4S,
           .choice = 1,
           .kernel = &unaryLanes<F32, &truncOrIndefinite<int32_t, SignedIndefinite, F32>> },
-        { .opcode = I32x4RelaxedTruncF32x4U, .choice = 0, .kernel = &profile<I32x4RelaxedTruncF32x4U> },
+        { .opcode = I32x4RelaxedTruncF32x4U, .choice = 0, .kernel = &twin<I32x4TruncSatF32x4U> },
         { .opcode = I32x4RelaxedTruncF32x4U,
           .choice = 1,
           .kernel = &unaryLanes<F32, &truncOrIndefinite<uint32_t, UnsignedIndefinite, F32>> },
-        { .opcode = I32x4RelaxedTruncF64x2SZero,
-          .choice = 0,
-          .kernel = &profile<I32x4RelaxedTruncF64x2SZero> },
+        { .opcode = I32x4RelaxedTruncF64x2SZero, .choice = 0, .kernel = &twin<I32x4TruncSatF64x2SZero> },
         { .opcode = I32x4RelaxedTruncF64x2SZero,
           .choice = 1,
           .kernel = &truncLowOrIndefinite<int32_t, SignedIndefinite> },
-        { .opcode = I32x4RelaxedTruncF64x2UZero,
-          .choice = 0,
-          .kernel = &profile<I32x4RelaxedTruncF64x2UZero> },
+        { .opcode = I32x4RelaxedTruncF64x2UZero, .choice = 0, .kernel = &twin<I32x4TruncSatF64x2UZero> },
         { .opcode = I32x4RelaxedTruncF64x2UZero,
           .choice = 1,
           .kernel = &truncLowOrIndefinite<uint32_t, UnsignedIndefinite> },
-        { .opcode = F32x4RelaxedMadd, .choice = 0, .kernel = &profile<F32x4RelaxedMadd> },
+        { .opcode = F32x4RelaxedMadd,
+          .choice = 0,
+          .kernel = &ternaryLanes<F32, &fusedMultiplyAdd<F32, ProductSign::Positive>> },
         { .opcode = F32x4RelaxedMadd,
           .choice = 1,
           .kernel = &ternaryLanes<F32, &unfusedMultiplyAdd<F32, ProductSign::Positive>> },
-        { .opcode = F32x4RelaxedNmadd, .choice = 0, .kernel = &profile<F32x4RelaxedNmadd> },
+        { .opcode = F32x4RelaxedNmadd,
+          .choice = 0,
+          .kernel = &ternaryLanes<F32, &fusedMultiplyAdd<F32, ProductSign::Negated>> },
         { .opcode = F32x4RelaxedNmadd,
           .choice = 1,
           .kernel = &ternaryLanes<F32, &unfusedMultiplyAdd<F32, ProductSign::Negated>> },
-        { .opcode = F64x2RelaxedMadd, .choice = 0, .kernel = &profile<F64x2RelaxedMadd> },
+        { .opcode = F64x2RelaxedMadd,
+          .choice = 0,
+          .kernel = &ternaryLanes<F64, &fusedMultiplyAdd<F64, ProductSign::Positive>> },
         { .opcode = F64x2RelaxedMadd,
           .choice = 1,
           .kernel = &ternaryLanes<F64, &unfusedMultiplyAdd<F64, ProductSign::Positive>> },
-        { .opcode = F64x2RelaxedNmadd, .choice = 0, .kernel = &profile<F64x2RelaxedNmadd> },
+        { .opcode = F64x2RelaxedNmadd,
+          .choice = 0,
+          .kernel = &ternaryLanes<F64, &fusedMultiplyAdd<F64, ProductSign::Negated>> },
         { .opcode = F64x2RelaxedNmadd,
           .choice = 1,
           .kernel = &ternaryLanes<F64, &unfusedMultiplyAdd<F64, ProductSign::Negated>> },
-        { .opcode = I8x16RelaxedLaneselect, .choice = 0, .kernel = &profile<I8x16RelaxedLaneselect> },
+        { .opcode = I8x16RelaxedLaneselect, .choice = 0, .kernel = &twin<V128Bitselect> },
         { .opcode = I8x16RelaxedLaneselect, .choice = 1, .kernel = &selectByTopBit<uint8_t> },
-        { .opcode = I16x8RelaxedLaneselect, .choice = 0, .kernel = &profile<I16x8RelaxedLaneselect> },
+        { .opcode = I16x8RelaxedLaneselect, .choice = 0, .kernel = &twin<V128Bitselect> },
         { .opcode = I16x8RelaxedLaneselect, .choice = 1, .kernel = &selectByTopBit<uint16_t> },
-        { .opcode = I32x4RelaxedLaneselect, .choice = 0, .kernel = &profile<I32x4RelaxedLaneselect> },
+        { .opcode = I32x4RelaxedLaneselect, .choice = 0, .kernel = &twin<V128Bitselect> },
         { .opcode = I32x4RelaxedLaneselect, .choice = 1, .kernel = &selectByTopBit<uint32_t> },
-        { .opcode = I64x2RelaxedLaneselect, .choice = 0, .kernel = &profile<I64x2RelaxedLaneselect> },
+        { .opcode = I64x2RelaxedLaneselect, .choice = 0, .kernel = &twin<V128Bitselect> },
         { .opcode = I64x2RelaxedLaneselect, .choice = 1, .kernel = &selectByTopBit<uint64_t> },
-        { .opcode = F32x4RelaxedMin, .choice = 0, .kernel = &profile<F32x4RelaxedMin> },
+        { .opcode = F32x4RelaxedMin, .choice = 0, .kernel = &twin<F32x4Min> },
         { .opcode = F32x4RelaxedMin,
           .choice = 1,
           .kernel = &binaryLanes<F32, &relaxedExtremum<F32, Extremum::Min, 1>> },
@@ -334,7 +350,7 @@ namespace
         { .opcode = F32x4RelaxedMin,
           .choice = 3,
           .kernel = &binaryLanes<F32, &relaxedExtremum<F32, Extremum::Min, 3>> },
-        { .opcode = F32x4RelaxedMax, .choice = 0, .kernel = &profile<F32x4RelaxedMax> },
+        { .opcode = F32x4RelaxedMax, .choice = 0, .kernel = &twin<F32x4Max> },
         { .opcode = F32x4RelaxedMax,
           .choice = 1,
           .kernel = &binaryLanes<F32, &relaxedExtremum<F32, Extremum::Max, 1>> },
@@ -344,7 +360,7 @@ namespace
         { .opcode = F32x4RelaxedMax,
           .choice = 3,
           .kernel = &binaryLanes<F32, &relaxedExtremum<F32, Extremum::Max, 3>> },
-        { .opcode = F64x2RelaxedMin, .choice = 0, .kernel = &profile<F64x2RelaxedMin> },
+        { .opcode = F64x2RelaxedMin, .choice = 0, .kernel = &twin<F64x2Min> },
         { .opcode = F64x2RelaxedMin,
           .choice = 1,
           .kernel = &binaryLanes<F64, &relaxedExtremum<F64, Extremum::Min, 1>> },
@@ -354,7 +370,7 @@ namespace
         { .opcode = F64x2RelaxedMin,
           .choice = 3,
           .kernel = &binaryLanes<F64, &relaxedExtremum<F64, Extremum::Min, 3>> },
-        { .opcode = F64x2RelaxedMax, .choice = 0, .kernel = &profile<F64x2RelaxedMax> },
+        { .opcode = F64x2RelaxedMax, .choice = 0, .kernel = &twin<F64x2Max> },
         { .opcode = F64x2RelaxedMax,
           .choice = 1,
           .kernel = &binaryLanes<F64, &relaxedExtremum<F64, Extremum::Max, 1>> },
@@ -364,11 +380,13 @@ namespace
         { .opcode = F64x2RelaxedMax,
           .choice = 3,
           .kernel = &binaryLanes<F64, &relaxedExtremum<F64, Extremum::Max, 3>> },
-        { .opcode = I16x8RelaxedQ15mulrS, .choice = 0, .kernel = &profile<I16x8RelaxedQ15mulrS> },
+        { .opcode = I16x8RelaxedQ15mulrS, .choice = 0, .kernel = &twin<I16x8Q15mulrSatS> },
         { .opcode = I16x8RelaxedQ15mulrS,
           .choice = 1,
           .kernel = &binaryLanes<uint16_t, &q15MulRoundWrapping> },
-        { .opcode = I16x8RelaxedDotI8x16I7x16S, .choice = 0, .kernel = &profile<I16x8RelaxedDotI8x16I7x16S> },
+        { .opcode = I16x8RelaxedDotI8x16I7x16S,
+          .choice = 0,
+          .kernel = &binaryLanes<uint16_t, &dotLane<Signed, PairSum::Exact>> },
         { .opcode = I16x8RelaxedDotI8x16I7x16S,
           .choice = 1,
           .kernel = &binaryLanes<uint16_t, &dotLane<Unsigned, PairSum::Saturated>> },
@@ -377,7 +395,7 @@ namespace
           .kernel = &binaryLanes<uint16_t, &dotLane<Signed, PairSum::Saturated>> },
         { .opcode = I32x4RelaxedDotI8x16I7x16AddS,
           .choice = 0,
-          .kernel = &profile<I32x4RelaxedDotI8x16I7x16AddS> },
+          .kernel = &ternaryLanes<uint32_t, &dotAddLane<Signed, PairSum::Exact>> },
         { .opcode = I32x4RelaxedDotI8x16I7x16AddS,
           .choice = 1,
           .kernel = &ternaryLanes<uint32_t, &dotAddLane<Unsigned, PairSum::Saturated>> },

@@ -29,12 +29,13 @@ using isoline::numerics::relaxedChoices;
 using isoline::numerics::SimdShape;
 using isoline::numerics::simdShape;
 using isoline::numerics::testing::RelaxedWitnesses;
+using isoline::numerics::testing::witnessOf;
 using isoline::runtime::V128;
 
 namespace
 {
 
-/// How many random operand sets choiceZeroIsTheSimdKernel tries per operator.
+/// How many random operand sets simdKernelsComputeTheDeterministicProfile tries per operator.
 constexpr auto OperandSetsPerOpcode = 100'000;
 
 /// Lanes that sit at an edge of some relaxed operator: NaNs, zeros of both signs, infinities, the bounds of
@@ -124,8 +125,8 @@ class Generator
 
 TEST_CASE("RelaxedResults.everyRelaxedOpcodeHasChoiceZero")
 {
-    // Every relaxed operator has choice 0, numerics' kernel, and its choices are numbered 0 to count - 1 in
-    // rows ordered by opcode; no other operator has a row. Each row cites the text.
+    // Every relaxed operator has choice 0, [I]'s and Wasmtime's, and its choices are numbered 0 to count - 1
+    // in rows ordered by opcode; no other operator has a row. Each row cites the text.
     auto const opcodes = relaxedOpcodes();
     REQUIRE(opcodes.size() == isoline::numerics::RelaxedOpcodeCount);
     auto choices = std::map<Opcode, std::vector<uint8_t>> {};
@@ -151,20 +152,22 @@ TEST_CASE("RelaxedResults.everyRelaxedOpcodeHasChoiceZero")
         for (auto const index: std::views::iota(std::size_t { 0 }, numbers.size()))
             CHECK(numbers[index] == index);
         CHECK(relaxedChoiceCount(opcode) == numbers.size());
-        // The policy names each of them; simdKernels() is choice 0 throughout.
-        CHECK(RelaxedChoicePolicy::simdKernels().choiceOf(opcode) == 0);
+        // The policy names each of them; wasmtimeDeterministic() is choice 0 throughout.
+        CHECK(RelaxedChoicePolicy::wasmtimeDeterministic().choiceOf(opcode) == 0);
         auto const last = static_cast<uint8_t>(numbers.size() - 1);
-        CHECK(RelaxedChoicePolicy::simdKernels().with(opcode, last).choiceOf(opcode) == last);
+        CHECK(RelaxedChoicePolicy::wasmtimeDeterministic().with(opcode, last).choiceOf(opcode) == last);
     }
     CHECK(choices.size() == opcodes.size());
     CHECK(relaxedChoiceCount(Opcode::I8x16Swizzle) == 0);
 }
 
-TEST_CASE("RelaxedResults.choiceZeroIsTheSimdKernel")
+TEST_CASE("RelaxedResults.simdKernelsComputeTheDeterministicProfile")
 {
-    // Choice 0 is numerics' kernel (SimdKernels.hpp) bit for bit, through evaluateRelaxed()'s lookup: what
-    // the interpreter computes, and what lane 1 compares exactly. Not the text's deterministic profile, which
-    // deterministicProfileIsTheText checks.
+    // numerics' kernels (SimdKernels.hpp), which the interpreter executes and the reference falls back on,
+    // compute the text's deterministic profile bit for bit, through evaluateRelaxed()'s lookup: each
+    // operator its RelaxedChoicePolicy::deterministic() choice, saturating dot products and unfused madd
+    // included (#124).
+    auto const policy = RelaxedChoicePolicy::deterministic();
     auto generator = Generator {};
     for (auto const opcode: relaxedOpcodes())
     {
@@ -174,10 +177,14 @@ TEST_CASE("RelaxedResults.choiceZeroIsTheSimdKernel")
         {
             auto const operands = std::array { generator.vector(), generator.vector(), generator.vector() };
             auto const popped = std::span<V128 const> { operands }.first(arityOf(opcode));
-            if (evaluateRelaxed(opcode, 0, popped) != simdKernel(opcode, operands))
+            if (evaluateRelaxed(opcode, policy.choiceOf(opcode), popped) != simdKernel(opcode, operands))
                 ++mismatches;
         }
         CHECK(mismatches == 0);
+        // And on its witness, where every two choices differ.
+        auto const& witness = RelaxedWitnesses.at(isoline::numerics::relaxedIndexOf(opcode));
+        CHECK(evaluateRelaxed(opcode, policy.choiceOf(opcode), witnessOf(opcode))
+              == simdKernel(opcode, witness.operands));
     }
 }
 
@@ -203,20 +210,6 @@ TEST_CASE("RelaxedResults.choicesDifferWhereTheTextSaysTheyMay")
     }
     CHECK(witnessed == relaxedOpcodes());
 }
-
-namespace
-{
-
-/// The witness of @p opcode (numerics/testing/RelaxedWitnesses.hpp): its operands, as many as it pops.
-[[nodiscard]] std::span<V128 const> witnessOf(Opcode opcode)
-{
-    auto const witness =
-        std::ranges::find(RelaxedWitnesses, opcode, &isoline::numerics::testing::RelaxedWitness::opcode);
-    REQUIRE(witness != RelaxedWitnesses.end());
-    return std::span<V128 const> { witness->operands }.first(arityOf(opcode));
-}
-
-} // namespace
 
 TEST_CASE("RelaxedResults.deterministicProfileIsTheText")
 {
@@ -254,7 +247,7 @@ TEST_CASE("RelaxedResults.deterministicProfileIsTheText")
         INFO(isoline::binary::opcodeInfo(opcode).text);
         CHECK(isoline::numerics::relaxedChoiceRow(opcode, policy.choiceOf(opcode)).parameterValue == 0);
     }
-    CHECK(policy != RelaxedChoicePolicy::simdKernels());
+    CHECK(policy != RelaxedChoicePolicy::wasmtimeDeterministic());
 }
 
 TEST_CASE("RelaxedResults.checkNormativeHoldsEachParameterGlobal")
@@ -285,8 +278,9 @@ TEST_CASE("RelaxedResults.checkNormativeHoldsEachParameterGlobal")
     REQUIRE_FALSE(checkNormative(halfUnsigned).has_value());
     CHECK(checkNormative(halfUnsigned).error().opcode == Opcode::I32x4RelaxedDotI8x16I7x16AddS);
     CHECK(checkNormative(halfUnsigned.with(Opcode::I32x4RelaxedDotI8x16I7x16AddS, 1)).has_value());
-    // No result of the text: the dot products' choice 0, which simdKernels() takes, and vpdpbusd's choice 3.
-    auto const kernels = checkNormative(RelaxedChoicePolicy::simdKernels());
+    // No result of the text: the dot products' choice 0, which wasmtimeDeterministic() takes, and vpdpbusd's
+    // choice 3.
+    auto const kernels = checkNormative(RelaxedChoicePolicy::wasmtimeDeterministic());
     REQUIRE_FALSE(kernels.has_value());
     CHECK(kernels.error().fault == RelaxedPolicyFault::NonNormativeChoice);
     CHECK(kernels.error().opcode == Opcode::I16x8RelaxedDotI8x16I7x16S);

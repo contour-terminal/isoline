@@ -615,9 +615,9 @@ each has a dedicated operation over the lanes its row of `SimdLaneTable` names; 
 `TailCallSimd.cpp`.
 
 **Deterministic in both modes.** The kernels are numerics', so NaN canonicalization and every lane-wise float
-rule are the reference's by construction, and relaxed SIMD follows the Wasmtime-deterministic profile that
-`numerics/SimdKernels.hpp` documents, in `Production` as in `Deterministic` (Decision C2): no result depends on
-the host. `Simd.everySimdOpcodeAgreesWithReference` runs every SIMD row of the opcode table, relaxed SIMD's
+rule are the reference's by construction, and relaxed SIMD follows the wg-3.0 text's deterministic profile that
+`numerics/SimdKernels.hpp` documents (unfused `madd`, saturating dot products), in `Production` as in
+`Deterministic` (Decision C2): no result depends on the host. `Simd.everySimdOpcodeAgreesWithReference` runs every SIMD row of the opcode table, relaxed SIMD's
 included, and every vector access over 64 fixed-seed vectors (NaNs with payloads and either sign, infinities,
 zeros, denormals, integer and saturation edges) with its operands forwarded and in their home slots, under every
 dispatch and in both modes, and compares results bit for bit, traps, steps and memory with the reference's;

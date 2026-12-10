@@ -920,7 +920,7 @@ TEST_CASE("Simd.everyFixedSignatureSimdOpcodeHasARow")
     }
 }
 
-// --- Relaxed SIMD: the Wasmtime-deterministic profile (Simd.hpp) ---------------------------------
+// --- Relaxed SIMD: the text's deterministic profile (numerics/SimdKernels.hpp) -------------------
 
 TEST_CASE("Relaxed.swizzleIsSwizzle")
 {
@@ -935,27 +935,27 @@ TEST_CASE("Relaxed.swizzleIsSwizzle")
           == applySimdBinary(Opcode::I8x16Swizzle, bytes, indices));
 }
 
-TEST_CASE("Relaxed.maddIsFused")
+TEST_CASE("Relaxed.maddIsUnfused")
 {
-    // (1 + 2^-23)^2 - (1 + 2^-22) is 2^-46 exactly; rounding the product first would give 0.
+    // The text's deterministic profile, R_fmadd = 0: the product rounded, then the sum. (1 + 2^-23)^2 rounds
+    // to 1 + 2^-22, so less 1 + 2^-22 it is +0; fused, it would be 2^-46.
     auto const a = every<uint32_t>(0x3F80'0001);
     CHECK(applySimdTernary(Opcode::F32x4RelaxedMadd, a, a, every<uint32_t>(0xBF80'0002))
-          == every<uint32_t>(0x2880'0000));
-    // nmadd is -(a * b) + c, fused too: -2^-46.
+          == every<uint32_t>(0));
+    // nmadd is -(a * b) + c, unfused too: +0, where fused gives -2^-46.
     CHECK(applySimdTernary(Opcode::F32x4RelaxedNmadd, a, a, every<uint32_t>(0x3F80'0002))
-          == every<uint32_t>(0xA880'0000));
-    // (1 + 2^-12)^2 + 2^-60 is 1 + 2^-11 + 2^-24 + 2^-60: a tie at f32 that only the 2^-60 breaks
-    // upwards. Rounding once gives 0x3F801001; rounding through double first loses the 2^-60 and the
-    // tie then goes to even, 0x3F801000, so this tells a true fma from a double-rounding one.
+          == every<uint32_t>(0));
+    // (1 + 2^-12)^2 is 1 + 2^-11 + 2^-24, a tie at f32 that goes to even, 1 + 2^-11, and the 2^-60 added
+    // after it is lost: 0x3F801000, where one rounding of the whole would break the tie upwards, 0x3F801001.
     auto const tie = every<uint32_t>(0x3F80'0800);
     CHECK(applySimdTernary(Opcode::F32x4RelaxedMadd, tie, tie, every<uint32_t>(0x2180'0000))
-          == every<uint32_t>(0x3F80'1001));
-    // The same at f64: (1 + 2^-52)^2 - (1 + 2^-51) is 2^-104.
+          == every<uint32_t>(0x3F80'1000));
+    // The same at f64: (1 + 2^-52)^2 rounds to 1 + 2^-51, and less 1 + 2^-51 it is +0.
     auto const b = every<uint64_t>(0x3FF0'0000'0000'0001);
     CHECK(applySimdTernary(Opcode::F64x2RelaxedMadd, b, b, every<uint64_t>(0xBFF0'0000'0000'0002))
-          == every<uint64_t>(0x3970'0000'0000'0000));
+          == every<uint64_t>(0));
     CHECK(applySimdTernary(Opcode::F64x2RelaxedNmadd, b, b, every<uint64_t>(0x3FF0'0000'0000'0002))
-          == every<uint64_t>(0xB970'0000'0000'0000));
+          == every<uint64_t>(0));
     // Ordinary lanes, lane-wise: 2 * 3 + 1, -1 * 4 + 0.5, 0 * 5 + -0, 1.5 * 2 + -3.
     auto const lhs = vectorOf<uint32_t>({ f32Bits(2.0F), f32Bits(-1.0F), 0, f32Bits(1.5F) });
     auto const rhs = vectorOf<uint32_t>({ f32Bits(3.0F), f32Bits(4.0F), f32Bits(5.0F), f32Bits(2.0F) });
@@ -1043,11 +1043,12 @@ TEST_CASE("Relaxed.q15mulrMinTimesMin")
           == every<uint16_t>(0x2000));
 }
 
-TEST_CASE("Relaxed.dotWrapsAt16Bits")
+TEST_CASE("Relaxed.dotSaturatesEachPairSum")
 {
-    // Both operands are signed; the two products 16384 sum to 32768, which wraps to 0x8000.
+    // Both operands are signed (R_idot = 0); the two products 16384 sum to 32768, which saturates to 0x7FFF
+    // (the text's ivdotsat), not wrapping to 0x8000.
     CHECK(applySimdBinary(Opcode::I16x8RelaxedDotI8x16I7x16S, filled(0x80), filled(0x80))
-          == every<uint16_t>(0x8000));
+          == every<uint16_t>(0x7FFF));
     // The suite's case: -128 * -127 * 2 = 32512, signed by signed.
     auto const lhs =
         vectorOf<uint8_t>({ 0x80, 0x80, 0x7F, 0x7F, 0x80, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0xFE });
@@ -1056,15 +1057,15 @@ TEST_CASE("Relaxed.dotWrapsAt16Bits")
           == vectorOf<uint16_t>({ 32512, 32258, static_cast<uint16_t>(-32512), 0, 0, 0, 0, 1 }));
 }
 
-TEST_CASE("Relaxed.dotAddSumsExactly")
+TEST_CASE("Relaxed.dotAddSaturatesEachPairSum")
 {
-    // Each i32 lane is the exact sum of its four signed products, with no 16-bit intermediate:
-    // four times 16384 is 65536, then + c, wrapping at 32 bits.
+    // Each i32 lane sums its two pairs of signed products, each pair sum saturated to i16 first: two pairs of
+    // 2 * 16384 are 2 * 0x7FFF = 65534, not 65536, then + c, wrapping at 32 bits.
     CHECK(applySimdTernary(Opcode::I32x4RelaxedDotI8x16I7x16AddS,
                            filled(0x80),
                            filled(0x80),
                            vectorOf<uint32_t>({ 1, 0, 0xFFFF'FFFF, 0x7FFF'FFFF }))
-          == vectorOf<uint32_t>({ 0x1'0001, 0x1'0000, 0xFFFF, 0x8000'FFFF }));
+          == vectorOf<uint32_t>({ 65'535, 65'534, 65'533, 0x8000'FFFD }));
     // The suite's case: -128 * -127 * 4 + 1 = 65025.
     auto const lhs = vectorOf<uint8_t>(
         { 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x7F, 0x7F, 0x7F, 0x7F, 1, 2, 3, 4 });

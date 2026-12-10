@@ -3,15 +3,16 @@
 
 // Relaxed SIMD's allowed results, as numbered choices (P5b Decision D14). Each relaxed operator may give
 // any result of a set the spec allows, and an implementation fixes one for the whole run; a choice here is
-// one such fixed result, a kernel computing it, and the text it comes from. Choice 0 is numerics'
-// simd*Kernel(), bit for bit (SimdKernels.hpp: the Wasmtime-deterministic profile, which [I] computes too);
-// it is not the text's deterministic profile everywhere (below). RelaxedChoiceTable says, per choice, which
-// global parameter of the text it is a result of and at which value, or that it is none; the text's
-// deterministic profile, RelaxedChoicePolicy::deterministic(), is the value-0 choice of every operator,
-// derived from that column. The reference follows the choice a RelaxedChoicePolicy names, so that lane 2
-// compares a production lowering against the choice it computes. A NaN result is the canonical NaN, as
-// everywhere in Isoline, but for relaxed min and max's choices 1 to 3, which return an operand's bits as
-// the text (NAN(n), z1, z2) and minps do. Every choice is a fixed function: what an operation does with
+// one such fixed result, a kernel computing it, and the text it comes from. Choice 0 is what [I] and
+// Wasmtime's deterministic profile compute (RelaxedChoicePolicy::wasmtimeDeterministic()); it is not the
+// text's deterministic profile everywhere (below). RelaxedChoiceTable says, per choice, which global
+// parameter of the text it is a result of and at which value, or that it is none; the text's deterministic
+// profile, RelaxedChoicePolicy::deterministic(), is the value-0 choice of every operator, derived from that
+// column. numerics' simd*Kernel() compute that profile, through these kernels (SimdKernels.hpp), and so does
+// the interpreter. The reference follows the choice a RelaxedChoicePolicy names, the profile by default, so
+// that lane 2 compares a production lowering against the choice it computes. A NaN result is the canonical
+// NaN, as everywhere in Isoline, but for relaxed min and max's choices 1 to 3, which return an operand's bits
+// as the text (NAN(n), z1, z2) and minps do. Every choice is a fixed function: what an operation does with
 // lanes in range is the same in all of them.
 //
 // The text is the WebAssembly 3.0 release (the tag wg-3.0, scripts/tools.lock's source.wasm3.commit):
@@ -66,7 +67,7 @@
 //     3: signed * unsigned, the four products summed exactly in 32 bits, + c          none: [O], [T]
 //        (vpdpbusd)
 //
-// Where the normative text differs from choice 0 (the profile Isoline's kernels, Wasmtime and [I] share):
+// Where the normative text differs from choice 0 (the profile Wasmtime and [I] share):
 // - relaxed_madd and relaxed_nmadd: [N]'s deterministic profile (R_fmadd = 0, "the unfused behaviour is
 //   used") is choice 1; choice 0 is fused, [N]'s R_fmadd = 1, as [I] computes it.
 // - relaxed_dot_i8x16_i7x16_s and _add_s: [N] and [S] saturate every pair sum to i16 (ivdotsat), so a lane
@@ -536,23 +537,24 @@ static_assert(
 
 /// Which choice each relaxed SIMD operator computes: what the reference interpreter is given for lane 2, so
 /// that it computes what a production lowering does (the lowering's row names its choice, D14). A value
-/// type, fixed once made: with() makes another. There is no default: simdKernels() and deterministic() are
-/// two different profiles, and a caller names the one it means.
+/// type, fixed once made: with() makes another. There is no default: wasmtimeDeterministic() and
+/// deterministic() are two different profiles, and a caller names the one it means.
 class RelaxedChoicePolicy
 {
   public:
-    /// Choice 0 for every operator: numerics' simd*Kernel(), the Wasmtime-deterministic profile that the
-    /// interpreter and [I] compute. Not the text's deterministic profile (deterministic()), and not
-    /// normative: both dot products' choice 0 is no result of [N].
+    /// Choice 0 for every operator: the profile Wasmtime's deterministic mode and [I] compute, fused madd
+    /// and nmadd, and dot products that wrap or sum exactly. Not the text's deterministic profile
+    /// (deterministic()), and not normative: both dot products' choice 0 is no result of [N].
     /// @return The policy.
-    [[nodiscard]] static constexpr RelaxedChoicePolicy simdKernels() noexcept
+    [[nodiscard]] static constexpr RelaxedChoicePolicy wasmtimeDeterministic() noexcept
     {
         return RelaxedChoicePolicy {};
     }
 
     /// The text's deterministic profile ([N] §Relaxed Operations, profiles.rst §Deterministic Profile):
     /// every parameter 0, so each operator at its choice whose parameter value is 0 in RelaxedChoiceTable.
-    /// Unfused madd and nmadd, signed and saturating dot products; choice 0 elsewhere.
+    /// Unfused madd and nmadd, signed and saturating dot products; choice 0 elsewhere. What numerics'
+    /// simd*Kernel(), and so the interpreter, compute, and the reference interpreter by default.
     /// @return The policy.
     [[nodiscard]] static constexpr RelaxedChoicePolicy deterministic() noexcept
     {

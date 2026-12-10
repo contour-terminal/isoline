@@ -1182,7 +1182,7 @@ namespace
 /// that the seeds together give every operator each of its choices.
 [[nodiscard]] numerics::RelaxedChoicePolicy rotatedPolicy(uint32_t seed)
 {
-    auto policy = numerics::RelaxedChoicePolicy::simdKernels();
+    auto policy = numerics::RelaxedChoicePolicy::wasmtimeDeterministic();
     for (auto const index: std::views::iota(std::size_t { 0 }, numerics::RelaxedOpcodeCount))
     {
         auto const opcode =
@@ -1203,7 +1203,7 @@ struct RelaxedRun
 };
 
 /// How seed @p index's module, generated under @p limits, compares between the reference at choice 0
-/// (numerics' kernels) and at rotatedPolicy()'s choices, exactly.
+/// (RelaxedChoicePolicy::wasmtimeDeterministic()) and at rotatedPolicy()'s choices, exactly.
 [[nodiscard]] RelaxedRun relaxedRun(uint32_t index, GeneratorLimits const& limits)
 {
     auto const module = generateModule(entropyOf(index), limits, GeneratorMode::Harness);
@@ -1213,7 +1213,7 @@ struct RelaxedRun
     if (run.operators.empty())
         return run;
     auto participants = std::vector<differential::Participant> {
-        differential::referenceParticipant(),
+        differential::referenceParticipant(numerics::RelaxedChoicePolicy::wasmtimeDeterministic()),
         differential::referenceParticipant(rotatedPolicy(index)),
     };
     auto const budget =

@@ -32,10 +32,11 @@ namespace isoline::differential
 
 /// The reference interpreter as a participant: it runs the validated module itself.
 /// @param relaxed The choice each relaxed SIMD operator computes (numerics/RelaxedResults.hpp): lane 2's, the
-///                choices of the production lowering compared; numerics' kernels, choice 0, unless given.
+///                choices of the production lowering compared; the text's deterministic profile, which
+///                numerics' kernels and so the interpreter compute, unless given.
 /// @return The participant.
 [[nodiscard]] Participant referenceParticipant(
-    numerics::RelaxedChoicePolicy const& relaxed = numerics::RelaxedChoicePolicy::simdKernels());
+    numerics::RelaxedChoicePolicy const& relaxed = numerics::RelaxedChoicePolicy::deterministic());
 
 /// The interpreter under @p dispatch as a participant: its code lowered once per module and lane,
 /// within the default compile budget (LoweringBudget). Precondition: @p dispatch is available.

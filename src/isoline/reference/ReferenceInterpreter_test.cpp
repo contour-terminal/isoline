@@ -3685,8 +3685,8 @@ TEST_CASE("ReferenceInterpreter.uninitializedTypedLocalIsTheBottom")
 TEST_CASE("Reference.relaxedFollowsTheInjectedChoice")
 {
     // A reference interpreter given a RelaxedChoicePolicy computes, for each relaxed operator, the choice the
-    // policy names (numerics/RelaxedResults.hpp), and choice 0, numerics' kernels, without one: lane 2 runs
-    // the reference so, at the choice of the production lowering it compares. Each operator runs on its
+    // policy names (numerics/RelaxedResults.hpp), and the text's deterministic profile without one: lane 2
+    // runs the reference so, at the choice of the production lowering it compares. Each operator runs on its
     // witness, where every two choices differ, so a policy the interpreter ignored would show.
     using isoline::numerics::evaluateRelaxed;
     using isoline::numerics::RelaxedChoicePolicy;
@@ -3728,17 +3728,18 @@ TEST_CASE("Reference.relaxedFollowsTheInjectedChoice")
         auto const function = static_cast<uint32_t>(index);
         auto deterministic = ReferenceInterpreter {};
         auto const profile = run(deterministic, function, operands);
-        CHECK(profile == evaluateRelaxed(witness.opcode, 0, operands));
+        auto const profileChoice = RelaxedChoicePolicy::deterministic().choiceOf(witness.opcode);
+        CHECK(profile == evaluateRelaxed(witness.opcode, profileChoice, operands));
         auto const count = isoline::numerics::relaxedChoiceCount(witness.opcode);
         CHECK(count >= 2);
         for (auto const choice: std::views::iota(uint8_t { 0 }, count))
         {
             INFO("choice " << int { choice });
-            auto interpreter =
-                ReferenceInterpreter { RelaxedChoicePolicy::simdKernels().with(witness.opcode, choice) };
+            auto interpreter = ReferenceInterpreter { RelaxedChoicePolicy::wasmtimeDeterministic().with(
+                witness.opcode, choice) };
             auto const result = run(interpreter, function, operands);
             CHECK(result == evaluateRelaxed(witness.opcode, choice, operands));
-            CHECK((result == profile) == (choice == 0));
+            CHECK((result == profile) == (choice == profileChoice));
         }
     }
 }

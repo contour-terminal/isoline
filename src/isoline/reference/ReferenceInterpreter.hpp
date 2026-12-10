@@ -92,8 +92,9 @@ class IMemoryWriteObserver
 class ReferenceInterpreter final: public runtime::ICodeExecutor
 {
   public:
-    /// An interpreter whose relaxed SIMD operators compute choice 0, numerics' kernels
-    /// (RelaxedChoicePolicy::simdKernels()): what the interpreter computes, which lane 1 compares exactly.
+    /// An interpreter whose relaxed SIMD operators compute the text's deterministic profile
+    /// (RelaxedChoicePolicy::deterministic()): what numerics' kernels and so the interpreter compute, which
+    /// lane 1 compares exactly.
     ReferenceInterpreter() = default;
 
     /// An interpreter whose relaxed SIMD operators compute the choices @p relaxed names
@@ -105,7 +106,7 @@ class ReferenceInterpreter final: public runtime::ICodeExecutor
     }
 
     /// An interpreter that tells @p writes of every write it makes to a memory (test-only); its relaxed SIMD
-    /// operators compute choice 0, as the default one's.
+    /// operators compute the text's deterministic profile, as the default one's.
     /// @param writes The observer; must outlive the interpreter.
     explicit ReferenceInterpreter(IMemoryWriteObserver& writes) noexcept: _writes { &writes } {}
 
@@ -147,7 +148,7 @@ class ReferenceInterpreter final: public runtime::ICodeExecutor
     uint32_t _depth = 0;
     IMemoryWriteObserver* _writes = nullptr; ///< Told of every memory write; none outside tests.
     /// The choice each relaxed SIMD operator computes.
-    numerics::RelaxedChoicePolicy _relaxed = numerics::RelaxedChoicePolicy::simdKernels();
+    numerics::RelaxedChoicePolicy _relaxed = numerics::RelaxedChoicePolicy::deterministic();
 };
 
 } // namespace isoline::reference

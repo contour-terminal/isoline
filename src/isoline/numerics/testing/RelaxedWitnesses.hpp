@@ -5,12 +5,16 @@
 // (numerics/RelaxedResults.hpp): written from the wg-3.0 text, not read from the choices, so that a choice
 // that computes another's result shows. Shared by the numerics and the reference interpreter's tests.
 
+#include <core/Assert.hpp>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <ranges>
+#include <span>
 
 #include <isoline/binary/Opcode.hpp>
+#include <isoline/numerics/RelaxedResults.hpp>
 #include <isoline/numerics/SimdLanes.hpp>
 #include <isoline/runtime/Value.hpp>
 
@@ -140,5 +144,17 @@ inline constexpr auto RelaxedWitnesses = std::to_array<RelaxedWitness>({
                     fromBytes({ 0x80, 0x80, 0x80, 0x80, 0xFF, 0xFF }),
                     {} } },
 });
+
+/// The witness of @p opcode: its operands, as many as it pops.
+/// Precondition (checked): @p opcode is relaxed.
+/// @param opcode A relaxed operator.
+/// @return Its witness's operands.
+[[nodiscard]] inline std::span<runtime::V128 const> witnessOf(binary::Opcode opcode) noexcept
+{
+    auto const& witness = RelaxedWitnesses.at(relaxedIndexOf(opcode));
+    Require(witness.opcode == opcode);
+    return std::span<runtime::V128 const> { witness.operands }.first(
+        binary::signatureInfo(binary::opcodeInfo(opcode).signature).paramCount);
+}
 
 } // namespace isoline::numerics::testing

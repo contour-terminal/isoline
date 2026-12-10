@@ -52,10 +52,12 @@ are NaNs on both sides, and a canonical NaN (of either sign) in the reference's,
 an integer lane that only reads as a NaN is compared exactly. `NanPolicy::Canonicalize` covers vectors too: a
 vector operation that may make a NaN is canonicalized at once, in its own lanes' view. A relaxed SIMD operator
 may give any of a few results, which `numerics/RelaxedResults.hpp` numbers, each with the parameter of the
-wg-3.0 text it is a result of and its value, or none. Choice 0 is numerics' kernels, which the interpreter
-computes; the text's deterministic profile is `RelaxedChoicePolicy::deterministic()`, every parameter at 0 (unfused
-`madd`, saturating signed dot products), and `checkNormative()` holds a production policy to results of the
-text, each parameter at one value. Lane 2 compares a production lowering on any operands against the reference
+wg-3.0 text it is a result of and its value, or none. The text's deterministic profile is
+`RelaxedChoicePolicy::deterministic()`, every parameter at 0 (unfused `madd`, saturating signed dot products):
+numerics' kernels compute it, so the interpreter does in both modes and the reference does by default, and lane 1
+compares them exactly. Choice 0 is the spec's reference interpreter's and Wasmtime's deterministic profile
+(`RelaxedChoicePolicy::wasmtimeDeterministic()`), and `checkNormative()` holds a production policy to results of
+the text, each parameter at one value. Lane 2 compares a production lowering on any operands against the reference
 at that lowering's choices (`referenceParticipant(RelaxedChoicePolicy)`, once compiled code has relaxed rows),
 and `RelaxedOperands::Unambiguous` generates only operands every choice agrees on, for a participant whose
 choices are not Isoline's. A compiled participant that refuses a
