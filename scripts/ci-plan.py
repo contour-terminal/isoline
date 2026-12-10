@@ -412,6 +412,7 @@ DOCS_READ_BY_TESTS = (
 # Documents the sources name without reading them, each with where and why.
 DOCS_NAMED_NOT_READ = {
     "docs/ci.md": "scripts/tidy-selection_test.py names it as a changed file; DOC_CHECKS' ci-plan_test.py reads it",
+    "docs/windows-gate.md": "scripts/windows-affected_test.py names it as a changed path no rule may flag",
 }
 
 # The documentation checks a docs-only run runs instead of the build (`--run-doc-checks`): each a script of the
