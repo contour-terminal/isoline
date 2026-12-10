@@ -392,6 +392,34 @@ class JobGroupsTest(unittest.TestCase):
         self.assertIn("bench-arm64", groupsOf({}, eventName="schedule"))
         self.assertIn("bench-arm64", groupsOf({}, eventName="workflow_dispatch", dispatchLane="nightly"))
 
+    def test_windowsIsNoLongerInTheQuickLane(self):
+        # The owner's decision of 2026-12-10: Windows MSVC is no required check, but the windows group, which its
+        # label, the full lane, the nightly lane and its path rules run.
+        self.assertNotIn("Windows MSVC", ciPlan.REQUIRED_CHECKS)
+        self.assertNotIn("windows", groupsOf(pullRequest()))
+        self.assertNotIn("windows", groupsOf({}, eventName="push"))
+        result = ciPlan.plan("pull_request", "refs/pull/7/merge", pullRequest(labels=["ci:windows"]), "")
+        self.assertEqual((result["lane"], result["groups"]), ("quick", ["windows"]))
+        self.assertIn("windows", groupsOf(pullRequest(labels=[ciPlan.FULL_LABEL])))
+        self.assertIn("windows", groupsOf({}, eventName="schedule"))
+        self.assertEqual(groupsOf(pullRequest(), changed=["src/isoline/cli/HostWindows.cpp"]), ["windows"])
+        # The quick lane's label runs the quick rows: x64, three shards of the quick share.
+        rows = result["matrices"]["msvc"]["include"]
+        self.assertEqual({(row["arch"], row["lane"], row["shards"]) for row in rows}, {("x64", "quick", 3)})
+
+    def test_aGroupedConfigurationsGroupHoldsItsJobs(self):
+        # BuildJobs.group names the group whose jobs are the configuration's build, shards and verdict; a
+        # configuration of no group is a required check's.
+        groups = {group.name: group for group in ciPlan.GROUPS}
+        for matrix, wiring in ciPlan.BUILD_JOBS.items():
+            with self.subTest(matrix=matrix):
+                if wiring.group:
+                    self.assertEqual(set(groups[wiring.group].jobs), set(wiring.jobs))
+                    self.assertEqual(groups[wiring.group].workflow, "build.yml")
+                else:
+                    self.assertFalse(any(job in group.jobs for group in ciPlan.GROUPS for job in wiring.jobs))
+        self.assertEqual(ciPlan.BUILD_JOBS["msvc"].group, "windows")
+
     def test_labelsCombine(self):
         self.assertEqual(groupsOf(pullRequest(labels=["ci:tsan", "ci:freebsd", "ci:bench"])),
                          ["freebsd-x86", "bench-arm64", "tsan"])
@@ -471,6 +499,15 @@ class JobGroupsTest(unittest.TestCase):
             "coverage-baseline-arm64.txt": ["coverage"],
             "src/isoline/interpreter/Interpreter.cpp": [],
             "docs/ci.md": [],
+            "src/isoline/platform/VirtualMemoryWindows.cpp": ["windows"],
+            "vendor/core-cpp/src/core/fs/windows/Ancestry.cpp": ["windows"],
+            "vendor/core-cpp/src/core/fs/windows/Win32ErrorTable.cpp": ["windows"],
+            "src/isoline/execution/CpuidMsvc.cpp": ["windows"],
+            "cmake/toolchains/msvc-wine-common.cmake": ["windows"],
+            "scripts/msvc-x64-test-times.txt": ["windows"],
+            "src/isoline/platform/FaultContextWindowsArm64.cpp": ["windows", "windows-arm64"],
+            "tests/determinism/arm64-windows.sha256": ["windows", "windows-arm64"],
+            ".github/workflows/build.yml": [],
         }
         for path, groups in cases.items():
             with self.subTest(path=path):
@@ -571,6 +608,35 @@ def scheduleCrons(name):
 
 def groupCondition(name):
     return f"contains(fromJSON(needs.plan.outputs.groups), '{name}')"
+
+
+def shardsCondition(matrix, group=""):
+    """The `if` of sharded configuration @p matrix's shard job: whenever the plan ran, so that a failed build fails
+    it, unless the run is docs-only or every build tests itself; and, in a group, when the group is enabled."""
+    sharded = f"contains(fromJSON(needs.plan.outputs.sharded), '{matrix}')"
+    grouped = f" && {groupCondition(group)}" if group else ""
+    return ("${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && "
+            f"{sharded}{grouped} }}}}")
+
+
+def verdictCondition(group=""):
+    """The `if` of a sharded configuration's verdict: whenever the plan ran and the run is not docs-only (a required
+    check's, which a skip would pass); in a group, whenever the plan succeeded and enabled it."""
+    if group:
+        return f"${{{{ !cancelled() && needs.plan.result == 'success' && {groupCondition(group)} }}}}"
+    return "${{ !cancelled() && needs.plan.result != 'skipped' && needs.plan.outputs.docs_only != 'true' }}"
+
+
+def groupedJobCondition(workflow, job, group):
+    """The `if` of @p job of @p group in @p workflow: the group's condition alone, but for a grouped sharded
+    configuration's shards and verdict, which run after a failed build too, to fail with it."""
+    for matrix, wiring in ciPlan.BUILD_JOBS.items():
+        if workflow == "build.yml" and wiring.group == group:
+            if job == wiring.shards:
+                return shardsCondition(matrix, group)
+            if job == wiring.verdict:
+                return verdictCondition(group)
+    return groupCondition(group)
 
 
 def docsOnly(changed, eventName="pull_request", event=None, ref="refs/pull/7/merge", dispatchLane=""):
@@ -918,7 +984,7 @@ class WorkflowsTest(unittest.TestCase):
                     owner = owners.pop((workflow, job), None)
                     self.assertEqual(named, [owner] if owner else [])
                     if owner:
-                        self.assertEqual(fields["if"], groupCondition(owner))
+                        self.assertEqual(fields["if"], groupedJobCondition(workflow, job, owner))
         self.assertEqual(owners, {}, "a group names a job its workflow lacks")
 
     def test_everyGroupIsReachedByItsWorkflowsSchedule(self):
@@ -964,8 +1030,10 @@ class WorkflowsTest(unittest.TestCase):
                 self.assertIn(f"fromJSON(needs.plan.outputs.{matrix}_matrix)", shards["text"])
                 self.assertEqual(shards["needs"], ["plan", wiring.build])
                 sharded = f"contains(fromJSON(needs.plan.outputs.sharded), '{matrix}')"
-                self.assertEqual(shards["if"], "${{ !cancelled() && needs.plan.result == 'success' && "
-                                               f"needs.plan.outputs.docs_only != 'true' && {sharded} }}}}")
+                self.assertEqual(shards["if"], shardsCondition(matrix, wiring.group))
+                self.assertEqual(verdict["if"], verdictCondition(wiring.group))
+                self.assertEqual(build["if"], groupCondition(wiring.group) if wiring.group
+                                 else "needs.plan.outputs.docs_only != 'true'")
                 # No shard job when every build tests itself (ci-plan.py, ours()): the verdict takes its skip then. A
                 # plan that failed left no output: the verdict says so by failing, not by a fromJSON error.
                 orEmpty = sharded.replace("outputs.sharded)", "outputs.sharded || '[]')")
@@ -978,7 +1046,8 @@ class WorkflowsTest(unittest.TestCase):
                 self.assertNotIn("cmake --build", shards["text"])
                 self.assertNotIn("step: finish", shards["text"])
                 self.assertIn("restore: false", shards["text"])
-                self.assertIn(verdict["name"], ciPlan.REQUIRED_CHECKS)
+                # A grouped configuration's verdict is no required check: a skipped one reports "skipped".
+                self.assertEqual(verdict["name"] in ciPlan.REQUIRED_CHECKS, not wiring.group)
                 self.assertLessEqual({wiring.build, wiring.shards}, set(verdict["needs"]))
                 for job in (wiring.build, wiring.shards):
                     self.assertIn(f"${{{{ needs.{job}.result }}}}", verdict["text"])
@@ -1016,10 +1085,12 @@ class WorkflowsTest(unittest.TestCase):
         # passes the ruleset, as a draft's do); the documentation checks run then alone.
         jobs = workflowJobs("build.yml")
         notDocsOnly = "needs.plan.outputs.docs_only != 'true'"
-        building = [job for wiring in ciPlan.BUILD_JOBS.values() for job in wiring]
+        building = [job for wiring in ciPlan.BUILD_JOBS.values() for job in wiring.jobs]
+        grouped = {job: wiring.group for wiring in ciPlan.BUILD_JOBS.values() if wiring.group for job in wiring.jobs}
         for job in [*building, "linux-clang-tidy", "extension-guests", "benchmark-guests"]:
             with self.subTest(job=job):
-                self.assertIn(notDocsOnly, jobs[job]["if"])
+                # A group's job asks after its group instead: a run that enables a group is never docs-only.
+                self.assertIn(groupCondition(grouped[job]) if job in grouped else notDocsOnly, jobs[job]["if"])
         # clang-format needs the plan for its runner alone (RUNNER_JOBS), and checks no build: it runs as it did, on a
         # hosted runner when the plan failed, since a skipped required check counts as passed.
         self.assertEqual(jobs["clang-format"]["if"], "${{ !cancelled() && needs.plan.result != 'skipped' }}")
