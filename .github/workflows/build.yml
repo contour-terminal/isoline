@@ -1,14 +1,18 @@
 name: Build
 
-# Two lanes (docs/ci.md, scripts/ci-plan.py decides): a pull request and a master push run the quick lane, the five
-# jobs the ruleset requires on fewer shards and the quick share of each suite; the nightly run, a dispatch, and a
-# pull request labelled ci:full run the full lane, every job (ci-full.yml calls this workflow when the label is
-# added). The nightly run also publishes the badges, refreshes the compile caches and reports a failure as an
-# issue.
+# Two lanes (docs/ci.md, scripts/ci-plan.py decides): a pull request, a merge group and a master push run the quick
+# lane, the five jobs the ruleset requires on fewer shards and the quick share of each suite; the nightly run, a
+# dispatch, a pull request labelled ci:full and a merge group holding one so labelled run the full lane, every
+# job (ci-full.yml calls this workflow when the label is added). The nightly run also publishes the badges,
+# refreshes the compile caches and reports a failure as an issue.
 on:
   push:
     branches: [master]
   pull_request:
+  # The merge queue's runs (CONTRIBUTING.md, "Merge flow"): the same jobs under the same names, so the checks the
+  # ruleset requires report for a merge group as they do for a pull request. No path filter here or on
+  # pull_request: merge_group takes none, and a required check a filter skips would never report.
+  merge_group:
   # 01:23 UTC, before differential-nightly.yml (02:17): the full lane on master, the compile caches' refresh.
   schedule:
     - cron: "23 1 * * *"
@@ -39,7 +43,9 @@ on:
 
 concurrency:
   # A dispatch measuring the nightly differential sample does not cancel the pull request's run, and a master
-  # push does not cancel the nightly run (nor a dispatch): only a newer run of the same kind cancels one.
+  # push does not cancel the nightly run (nor a dispatch): only a newer run of the same kind cancels one. A merge
+  # group's ref is its own queue branch (gh-readonly-queue/master/pr-<number>-<sha>), so its run neither cancels
+  # nor is cancelled by its pull request's run (refs/pull/<number>/merge) or another entry's.
   group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.differential-sample || '8' }}${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && format('-{0}', github.event_name) || '' }}
   cancel-in-progress: true
 
@@ -54,11 +60,16 @@ env:
 
 jobs:
   # The run's lane and the sharded jobs' matrices (scripts/ci-plan.py): every job of the full lane alone
-  # waits on `lane == 'full'`, and the four sharded jobs take their rows from here.
+  # waits on `lane == 'full'`, and the four sharded jobs take their rows from here. A merge group's lane follows
+  # its pull requests' labels, which the event does not carry: the script finds the pull requests in the group's
+  # history and reads their labels through the API, and runs the full lane when it cannot.
   plan:
     name: Plan the lane
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       lane: ${{ steps.plan.outputs.lane }}
       publish: ${{ steps.plan.outputs.publish }}
@@ -70,10 +81,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: scripts
+          # A merge group's history down to its base: one merge per pull request of the group. A string: the
+          # number 0 is false in an expression. Commits and trees alone, which the walk needs, as history grows
+          # (sparse-checkout implies the same filter; said here, the full fetch keeps it without one).
+          fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '1' }}
+          filter: ${{ github.event_name == 'merge_group' && 'blob:none' || '' }}
       - name: Plan
         id: plan
         env:
           ISOLINE_CI_LANE: ${{ inputs.lane }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I scripts/ci-plan.py >> "$GITHUB_OUTPUT"
 
   # The suite under ASan takes hours serially, past any job's cap, so it runs as shards: each builds the tree and
@@ -200,7 +217,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The quick lane diffs the merge commit against its first parent: the base the change is made on.
+          # The quick lane diffs the merge commit against its first parent: the base the change is made on. A merge
+          # group's head holds every pull request queued ahead of it too, and passing merges them all: it diffs
+          # against the group's base, fetched below.
           fetch-depth: 2
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
         uses: ./.github/actions/install-llvm
@@ -224,9 +243,16 @@ jobs:
           -DISOLINE_FETCH_DEPS=ON
       - name: Select the translation units
         id: select
+        env:
+          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           if [ "${{ needs.plan.outputs.lane }}" = full ]; then echo "targets=ALL" >> "$GITHUB_OUTPUT"; exit 0; fi
-          git diff --name-only HEAD^1 HEAD > out/clang-asan/changed-files.txt
+          base=HEAD^1
+          if [ -n "$GROUP_BASE" ]; then
+            git fetch --no-tags --depth=1 origin "$GROUP_BASE"
+            base="$GROUP_BASE"
+          fi
+          git diff --name-only "$base" HEAD > out/clang-asan/changed-files.txt
           python3 -I scripts/tidy-selection.py --compile-commands out/clang-asan/compile_commands.json \
             --source-dir . --changed out/clang-asan/changed-files.txt > out/clang-asan/tidy-targets.txt
           if [ "$(head -n 1 out/clang-asan/tidy-targets.txt)" = ALL ]; then

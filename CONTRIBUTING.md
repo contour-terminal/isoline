@@ -9,8 +9,8 @@ Thank you for your interest in Isoline. This page says how a change gets in, and
   can go straight to a pull request.
 - **Open a pull request against `master`.** Keep it focused on one concern, and describe what it changes
   and why; reference the issue it addresses.
-- **Review and CI gate the merge.** A maintainer reviews every pull request, and the
-  [Build](.github/workflows/build.yml) workflow — every platform, compiler and sanitizer lane, clang-tidy,
+- **Review and CI gate the merge.** Someone other than its author reviews every pull request
+  ([Merge flow](#merge-flow)), and the [Build](.github/workflows/build.yml) workflow — every platform, compiler and sanitizer lane, clang-tidy,
   formatting and the coverage ratchet — must be green.
 - **Pull requests land as merge commits**, never squashed, so keep the branch's history clean: a few
   semantic commits, rebased onto the latest `master` rather than merging `master` in.
@@ -110,6 +110,49 @@ gh run download <run> -n benchmark-arm64
 ```
 
 Quote the run and job ids with what you found, so the next reader can check it.
+
+## Merge flow
+
+These are the rules for landing work. They bind every contributor, and every agent session, alike.
+
+1. **At most two ready pull requests per session.** A working session keeps at most two non-draft pull requests
+   open. At the limit, it reviews, fixes or merges instead of starting new work. Stacked drafts do not count
+   against the limit, but do not let them pile up.
+2. **Task-sized pull requests.** A pull request carries one task ([step 4 above](#picking-up-work-from-any-machine)).
+   A phase lands task by task, never as one phase-sized pull request.
+3. **Two-way review.** A pull request is merged after a review by someone, or a session, other than its author.
+   Once it is reviewed and green, either side may merge it.
+4. **Drain before starting.** When ready pull requests queue up, merge them before starting new work. Fixing
+   review findings is not new work.
+5. **Merge trains.** Ready pull requests land together, as a train:
+   - CI runs once, on the combination, in merge order.
+   - The train takes the quick lane, unless a member carries `ci:full`: then it takes the full lane.
+   - A red train drops the member that broke it, and runs again without it.
+   - Each member's performance is measured on its own before it joins a train, so that a regression stays
+     attributable: its instruction counts (`scripts/benchmark.py instructions --compare`,
+     [docs/performance.md](docs/performance.md#the-method)), and the arm64 bars where its pull request runs them.
+
+   GitHub's merge queue runs trains: Build runs on the queue's `merge_group` events, with the required checks
+   under their usual names ([docs/ci.md](docs/ci.md#merging)). Until the queue is enabled in the ruleset, a
+   train is run by hand:
+   1. Branch from the latest `master` (`train/<name>`), and merge the members into it in order, each with
+      `git merge --no-ff`, as the queue does.
+   2. Push it, and run CI once on it: `gh workflow run build.yml --ref train/<name> -f lane=quick`, or
+      `-f lane=full` when a member carries `ci:full`. A red run: drop the member that broke it, rebuild the
+      branch without it, run again.
+   3. Once it is green, merge the members into `master` in the same order (`gh pr merge N --merge`). The
+      ruleset asks for each member's own required checks on its own head, and after a train those may be stale,
+      or cancelled because CI ran on the train instead: then `gh pr merge` is refused. The train's green run, on
+      the tree `master` is about to hold, is what licenses `gh pr merge N --merge --admin` then, and nothing
+      else does: never `--admin` a member before its train is green.
+   4. Check that `master`'s final tree is the train's. This is mandatory, and the more so after `--admin`, which
+      no check stands behind but the train's:
+      `git fetch origin && test "$(git rev-parse 'origin/master^{tree}')" = "$(git rev-parse 'origin/train/<name>^{tree}')"`.
+      If they differ, something else merged in between, and the combination on `master` is not the one tested:
+      watch its push run, and fix forward. Then delete the branch.
+
+Why: merge throughput is the bottleneck, not writing changes. Every extra open pull request costs more than its
+own review: the others rebase over it, CI reruns after it, and reviews go stale while it waits.
 
 ## Coding standard
 

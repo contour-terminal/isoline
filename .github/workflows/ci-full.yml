@@ -14,11 +14,13 @@ concurrency:
   cancel-in-progress: true
 
 # The most any of Build's jobs asks for (a called workflow may not exceed its caller); the jobs that write (the
-# badges, the nightly issue, the cache pruning) run only on the default branch's nightly run, never here.
+# badges, the nightly issue, the cache pruning) run only on the default branch's nightly run, never here. The plan
+# job reads pull requests (a merge group's labels; on a pull request it reads none).
 permissions:
   contents: write
   issues: write
   actions: write
+  pull-requests: read
 
 jobs:
   build:
