@@ -196,6 +196,37 @@ class SpectreSelectTest(unittest.TestCase):
                                            "  52:\tmov    (%r11,%rax,1),%eax\n  55:\tjmp    *%rcx\n"}
         self.assertEqual(check.findings(lambda section: spread.get(section, ""), [(1, "I32Load")]), [])
 
+    def test_the_accumulators_sign_spread_into_rdx_counts(self):
+        # GCC 16's tail-call dispatch spreads the sign of the items left with cqo (rax into rdx): the
+        # SharedCmpxchg handlers' `cqo; not rdx; and rdx,r12; lock cmpxchg [r11+rdx]` (#140).
+        self.assertTrue(feeds("  40:\tcqto\n  42:\tnot    %rdx\n  45:\tand    %r12,%rdx\n"
+                              "  48:\tlock cmpxchg %rcx,(%r11,%rdx,1)\n"))
+        # The 64- and 32-bit spreads, in AT&T's spelling and in Intel's, spread into the d register (writing edx
+        # zero-extends rdx, so cltd defines all of it).
+        for spread in ("cqto", "cqo", "cltd", "cdq"):
+            with self.subTest(spread=spread):
+                self.assertTrue(feeds(f"  40:\t{spread}\n  42:\tnot    %rdx\n  45:\tand    %r12,%rdx\n"
+                                      "  48:\tmov    (%r11,%rdx,1),%eax\n"))
+        # The 16-bit spread writes only dx, leaving rdx's upper bits as they were: no mask.
+        self.assertFalse(feeds("  40:\tmov    %r12,%rdx\n  43:\tcwtd\n  45:\tand    %r12,%rdx\n"
+                               "  48:\tmov    (%r11,%rdx,1),%eax\n"))
+        # cqo is mostly the sign extension before a division: a one-operand divide or multiply writes rdx:rax, and a
+        # remainder, a quotient or a product is no mask, whatever it was computed from.
+        for widening in ("idivq  %rcx", "divq   %rcx", "mulq   %rcx", "imulq  %rcx", "idivl  %ecx"):
+            with self.subTest(widening=widening):
+                self.assertFalse(feeds(f"  40:\tcqto\n  42:\t{widening}\n  45:\tmov    (%r11,%rdx,1),%eax\n"))
+                self.assertFalse(feeds(f"  40:\tcqto\n  42:\t{widening}\n  45:\tmov    (%r11,%rax,1),%eax\n"))
+        # Two- and three-operand imul write only their destination, as before.
+        self.assertTrue(feeds("  40:\tcqto\n  42:\timul   %rcx,%rax\n  46:\tmov    (%r11,%rdx,1),%eax\n"))
+        # The spread's value overwritten before the access proves nothing.
+        self.assertFalse(feeds("  40:\tcqto\n  42:\tmov    %r12,%rdx\n  45:\tlock cmpxchg %rcx,(%r11,%rdx,1)\n"))
+        # Nor does a spread whose value no access reads: the access is through rax, which it only read.
+        self.assertFalse(feeds("  40:\tcqto\n  42:\tnot    %rdx\n  45:\tlock cmpxchg %rcx,(%r11,%rax,1)\n"))
+        # The handler's whole trace finds it too.
+        spread = {check.handlerSection(1): "  40:\tcqto\n  42:\tnot    %rdx\n  45:\tand    %r12,%rdx\n"
+                                           "  48:\tlock cmpxchg %rcx,(%r11,%rdx,1)\n  4d:\tjmp    *%rbx\n"}
+        self.assertEqual(check.findings(lambda section: spread.get(section, ""), [(1, "I32Load")]), [])
+
     def test_a_spill_keeps_the_taint_and_a_call_clobbers_its_registers(self):
         spilled = ("  10:\tcmovs  %rbx,%rdi\n  14:\tmov    %rdi,0x30(%rsp)\n  19:\tcall   *0x18(%rax)\n"
                    "  1c:\tmov    0x30(%rsp),%rdi\n  21:\tmov    (%rdi),%eax\n")

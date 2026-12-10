@@ -245,6 +245,19 @@ class X86:
     # Conditions on the sign: what the mask's select is conditioned on (the sign of the items left). A select on
     # equality or on a carry (a choice of memory, std::min()) is no mask.
     SIGN_SELECTS = re.compile(r"^cmov(s|ns|l|nl|ge|nge)[qlw]?$")
+    # The accumulator's sign spread into the d register, which names no operand: each mnemonic, in AT&T's spelling
+    # and in Intel's, with the register it reads and the one it writes. GCC 16's tail-call dispatch spreads the sign
+    # of the items left this way (cqo; not rdx; and rdx,r12), where GCC 14 shifts it (sar $0x3f) (#140). The 64- and
+    # 32-bit spreads only: writing edx zero-extends rdx, so cltd defines all of it, while the 16-bit cwtd writes only
+    # dx and leaves rdx's upper bits as they were -- no mask, and no rangeMask is 16 bits wide.
+    SIGN_SPREADS = {
+        "cqto": ("rax", "rdx"), "cqo": ("rax", "rdx"),
+        "cltd": ("rax", "rdx"), "cdq": ("rax", "rdx"),
+    }
+    # One-operand multiply and divide, which write rdx:rax from rax and their operand. cqo is mostly the sign
+    # extension before a division, so the remainder it leaves in rdx must not keep the spread's taint: a product, a
+    # quotient or a remainder is no mask, whatever it was computed from.
+    WIDENING = re.compile(r"^(i?div|i?mul)[qlw]?$")
     # What adds an offset to a base: where a select's value is one, the other is what the mask offsets.
     COMBINES = re.compile(r"^(add[qlw]?|lea[qlw]?)$")
     # Moves and loads that overwrite their destination from their sources alone.
@@ -313,6 +326,10 @@ class X86:
         alone) rather than reading them too."""
         operands = instruction.operands
         mnemonic = instruction.mnemonic
+        if mnemonic in cls.SIGN_SPREADS:
+            return [cls.SIGN_SPREADS[mnemonic][1]], True
+        if cls.WIDENING.match(mnemonic) and len(operands) == 1:
+            return ["rax", "rdx"], True
         if not operands or cls.NO_DESTINATION.match(mnemonic) or cls.isCall(instruction):
             return [], True
         last = operands[-1]
@@ -329,6 +346,10 @@ class X86:
         """The registers and stack slots whose values @p instruction computes its destination from: every operand
         but the destination's; a memory operand is read through its slot where it is one, and lea reads the
         registers of its address."""
+        if instruction.mnemonic in cls.SIGN_SPREADS:
+            return [cls.SIGN_SPREADS[instruction.mnemonic][0]]
+        if cls.WIDENING.match(instruction.mnemonic) and len(instruction.operands) == 1:
+            return []
         operands = instruction.operands[:-1] if len(instruction.operands) > 1 else []
         values = []
         for operand in operands:
@@ -352,10 +373,11 @@ class X86:
     @classmethod
     def seeds(cls, instruction):
         """Whether @p instruction is a sign select: a conditional move on the sign, or the sign spread of the items
-        left (an arithmetic shift right by 63), as GCC keeps runtime::rangeMask()'s arithmetic."""
+        left (an arithmetic shift right by 63, or the accumulator's spread into rdx), as GCC keeps
+        runtime::rangeMask()'s arithmetic."""
         mnemonic = instruction.mnemonic
         operands = instruction.operands
-        if cls.SIGN_SELECTS.match(mnemonic):
+        if cls.SIGN_SELECTS.match(mnemonic) or mnemonic in cls.SIGN_SPREADS:
             return True
         return (re.match(r"^sar[qlw]?$", mnemonic) is not None and len(operands) == 2 and operands[0] == "$0x3f")
 

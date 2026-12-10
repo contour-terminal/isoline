@@ -458,8 +458,10 @@ reference interpreter and P5's compiled stubs run too, so the mask protects ever
 
 **The check proves the mask feeds the access.** The script does not stop at finding a select: from each row's
 code, along every path to the next dispatch, it follows the registers a sign select writes (x86-64's `cmovs`,
-`cmovns` and their signed kin, AArch64's `csel` on `lt`, `ge`, `mi` or `pl`, or the sign spread itself, `sar $0x3f`
-or `asr #63`, folded into a `bic` as Clang does on AArch64) through the arithmetic, the 32-bit moves and the stack
+`cmovns` and their signed kin, AArch64's `csel` on `lt`, `ge`, `mi` or `pl`, or the sign spread itself, `sar $0x3f`,
+the accumulator's `cqo`/`cdq` into the d register as GCC 16's tail-call dispatch spreads it (a one-operand
+`div`, `idiv`, `mul` or `imul` after it overwrites that register), or `asr #63`,
+folded into a `bic` as Clang does on AArch64) through the arithmetic, the 32-bit moves and the stack
 spills that compute from them. A select on the trap's path, one on equality or a carry (the choice between two
 memories, `std::min()`), or one whose value no access reads proves nothing. A callee proves it from the arguments
 the caller tainted: GCC 14 calls `storeLittleEndian()` out of line with the masked address, and GCC's switch hands
