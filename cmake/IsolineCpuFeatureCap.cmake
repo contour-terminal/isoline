@@ -16,6 +16,7 @@ set(ISOLINE_CPU_FEATURE_CAP_ROWS
     "OFF|*|CpuFeatureCapNone.cpp"
     "ON|Windows|CpuFeatureCapOrAbort.cpp,CpuFeatureCapWindows.cpp"
     "ON|Apple|CpuFeatureCapOrAbort.cpp,CpuFeatureCapMacOS.cpp"
+    "ON|FreeBSD|CpuFeatureCapOrAbort.cpp,CpuFeatureCapFreeBsd.cpp"
     "ON|*|CpuFeatureCapOrAbort.cpp,CpuFeatureCapPosix.cpp")
 
 # Sets @p outputVariable to the sources of the first row matching @p enabled (a CMake boolean) and

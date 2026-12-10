@@ -194,3 +194,15 @@ TEST_CASE("CpuFeatureCap.hostProbeIsCapped")
     if (!cap)
         CHECK(host == uncapped);
 }
+
+TEST_CASE("CpuFeatureCap.sse41FromThisProcessEnvironment", "[.cap]")
+{
+    // Run only by ctest, with ISOLINE_CPU_FEATURE_CAP=sse4.1 in its environment (tests/CMakeLists.txt): the
+    // platform's own reader (environ, _NSGetEnviron(), GetEnvironmentVariableA) finds the value, and every
+    // probe is capped by it. With an unknown name in the environment the same case aborts, naming the caps.
+    auto const cap = cpuFeatureCapInForce();
+    REQUIRE(cap.has_value());
+    CHECK(*cap == CpuFeatureCap::Sse41);
+    CHECK(HostCpuFeatureProbe {}.features()
+          == cappedFeaturesOf(UncappedHostCpuFeatureProbe {}.features(), cap));
+}

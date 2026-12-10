@@ -18,7 +18,7 @@ set(expectations
     "OFF|Windows|CpuFeatureCapNone.cpp"
     "OFF|Unknown|CpuFeatureCapNone.cpp"
     "ON|Linux|CpuFeatureCapOrAbort.cpp,CpuFeatureCapPosix.cpp"
-    "ON|FreeBSD|CpuFeatureCapOrAbort.cpp,CpuFeatureCapPosix.cpp"
+    "ON|FreeBSD|CpuFeatureCapOrAbort.cpp,CpuFeatureCapFreeBsd.cpp"
     "ON|Apple|CpuFeatureCapOrAbort.cpp,CpuFeatureCapMacOS.cpp"
     "ON|Windows|CpuFeatureCapOrAbort.cpp,CpuFeatureCapWindows.cpp")
 

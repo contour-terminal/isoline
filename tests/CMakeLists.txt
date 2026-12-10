@@ -932,6 +932,19 @@ add_test(NAME CpuFeatureCap.absentWithoutTheTests
          COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckCpuFeatureCapSelection.cmake")
 set_tests_properties(CpuFeatureCap.absentWithoutTheTests PROPERTIES LABELS unit)
+# Where the build has the cap, each platform's reader runs with a value in its environment (#185 review): a
+# known cap is read and caps the probe; an unknown name aborts, naming the caps. The target's name, so that a
+# cross build runs it through its emulator.
+if(ISOLINE_TEST_CPU_FEATURE_CAP)
+    add_test(NAME CpuFeatureCap.readFromTheEnvironment COMMAND isoline_test "CpuFeatureCap.sse41FromThisProcessEnvironment")
+    set_tests_properties(CpuFeatureCap.readFromTheEnvironment PROPERTIES
+                         LABELS unit ENVIRONMENT "ISOLINE_CPU_FEATURE_CAP=sse4.1")
+    add_test(NAME CpuFeatureCap.unknownNameAborts
+             COMMAND ${CMAKE_COMMAND} -DTEST_BINARY=$<TARGET_FILE:isoline_test>
+                     "-DTEST_EMULATOR=${isolineTestEmulator}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/CheckCpuFeatureCapRefusal.cmake")
+    set_tests_properties(CpuFeatureCap.unknownNameAborts PROPERTIES LABELS unit)
+endif()
 
 # The compiler's translation handles every instruction of the features it compiles: no core::todo is
 # left under it (MemoryTranslation.everyCompiledOpcodeTranslates runs each of them).
