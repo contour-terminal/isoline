@@ -60,6 +60,15 @@ namespace
     /// and each of its operands and immediates (a switch's targets among them) one more.
     constexpr auto CancellationInterval = uint64_t { 65'536 };
 
+    /// The pseudo-instruction a poll's emitter appends: Poll, PollCountdown, or PollStored for the stored
+    /// form.
+    [[nodiscard]] constexpr Pseudo pollPseudoOf(EmitterKind kind) noexcept
+    {
+        if (kind == EmitterKind::Poll)
+            return Pseudo::Poll;
+        return kind == EmitterKind::PollCountdown ? Pseudo::PollCountdown : Pseudo::PollStored;
+    }
+
     /// The operand width of an integer type: W for I32, X for every other (I64, Ref, Pointer).
     [[nodiscard]] constexpr OperandWidth widthOf(Type type) noexcept
     {
@@ -1586,6 +1595,7 @@ namespace
                 case EmitterKind::TrapCountdown:
                 case EmitterKind::InterruptFlagAddress:
                 case EmitterKind::Poll:
+                case EmitterKind::PollCountdown:
                 case EmitterKind::PollStored:
                 case EmitterKind::EntryPoll:
                 case EmitterKind::EnterFrame:
@@ -1853,6 +1863,36 @@ namespace
                 // subject's 64 bits are its value.
                 _writer.emitTrap(Pseudo::TrapIfSubject,
                                  { conditionOperand(condition), code, use(operands[1]) });
+        }
+
+        /// The poll at @p index, of @p kind (Poll, PollCountdown or PollStored): a register countdown's own
+        /// copy, decremented in place, and for Poll the interrupt flag's address, then the site and the
+        /// clobbers of the slow path's host call; the countdown left in that copy is the poll's result.
+        void emitPoll(uint32_t index, EmitterKind kind, std::span<ValueId const> operands)
+        {
+            auto pollOperands = std::pmr::vector<MachineOperand> { &_memory };
+            auto steps = std::optional<VirtualRegister> {};
+            if (kind != EmitterKind::PollStored)
+            {
+                // The countdown's own register, decremented in place: a copy, so that the operand keeps its
+                // value for any other use.
+                steps = _writer.create(RegisterClass::General);
+                _writer.emit(
+                    Mnemonic::OrrX,
+                    { _writer.def(*steps), zeroRegister(machine::OperandRole::Use), use(operands[0]) });
+                pollOperands.push_back(_writer.useDef(*steps));
+                if (kind == EmitterKind::Poll)
+                    pollOperands.push_back(use(operands[1]));
+            }
+            pollOperands.push_back(immediate(static_cast<int64_t>(immediatesOf(index)[0])));
+            // Its slow path keeps what the host call would clobber (pollSlowPath()): a loop's values stay in
+            // their registers across the poll.
+            pollOperands.emplace_back(
+                machine::ClobberOperand { .convention = pseudoRows::Safepoint.convention });
+            auto const poll = _writer.append(pollPseudoOf(kind), pollOperands);
+            _machine.addCallSite(poll, stubOutgoingBytes(1, _memory));
+            if (steps)
+                define(index, *steps);
         }
 
         /// One count of FrameCountTable charged (@p sign Charge, trapping CallStackExhausted on a borrow),
@@ -3260,32 +3300,8 @@ namespace
                              { _writer.def(resultOf(index)), stateAt(ExecutionStateField::InterruptFlag) });
                 return;
             case EmitterKind::Poll:
-            case EmitterKind::PollStored: {
-                auto pollOperands = std::pmr::vector<MachineOperand> { &_memory };
-                auto steps = std::optional<VirtualRegister> {};
-                if (emitter.kind == EmitterKind::Poll)
-                {
-                    // The countdown's own register, decremented in place: a copy, so that the operand keeps
-                    // its value for any other use.
-                    steps = _writer.create(RegisterClass::General);
-                    _writer.emit(
-                        Mnemonic::OrrX,
-                        { _writer.def(*steps), zeroRegister(machine::OperandRole::Use), use(operands[0]) });
-                    pollOperands.push_back(_writer.useDef(*steps));
-                    pollOperands.push_back(use(operands[1]));
-                }
-                pollOperands.push_back(immediate(static_cast<int64_t>(immediatesOf(index)[0])));
-                // Its slow path keeps what the host call would clobber (pollSlowPath()): a loop's values
-                // stay in their registers across the poll.
-                pollOperands.emplace_back(
-                    machine::ClobberOperand { .convention = pseudoRows::Safepoint.convention });
-                auto const poll = _writer.append(
-                    emitter.kind == EmitterKind::Poll ? Pseudo::Poll : Pseudo::PollStored, pollOperands);
-                _machine.addCallSite(poll, stubOutgoingBytes(1, _memory));
-                if (steps)
-                    define(index, *steps);
-            }
-                return;
+            case EmitterKind::PollCountdown:
+            case EmitterKind::PollStored: emitPoll(index, emitter.kind, operands); return;
             case EmitterKind::EntryPoll: _machine.operands(_entryInstruction)[0] = immediate(1); return;
             case EmitterKind::EnterFrame:
                 adjustFrameCounts(immediatesOf(index)[0],
