@@ -8,7 +8,9 @@
 #include <string_view>
 #include <utility>
 
+#include <isoline/compiler/arm64/Selector.hpp>
 #include <isoline/compiler/machine/Target.hpp>
+#include <isoline/compiler/x86_64/Selector.hpp>
 
 using isoline::compiler::machine::Architecture;
 using isoline::compiler::machine::CpuFeature;
@@ -124,4 +126,36 @@ TEST_CASE("CpuFeatures.tableIsComplete")
     }
     // A CpuFeatures set holds every feature: one bit each in its uint32_t.
     CHECK(CpuFeatureCount <= 32);
+}
+
+TEST_CASE("CpuFeatures.readByLoweringIsWhatSelectionRequires")
+{
+    // A feature is Read exactly when some target's selection row requires it (isoline#108): no lowering reads
+    // a feature but through a row's Requires set (D3), so this is the whole of what generated code depends
+    // on. A lowering that starts reading a feature flips its row in CpuFeatureTable in the same commit, or
+    // this fails; a row left Read that nothing requires keeps artifacts apart for no code difference.
+    auto required = CpuFeatures {};
+    auto const add = [&](CpuFeatures requirement) {
+        for (auto const& row: isoline::compiler::machine::CpuFeatureTable)
+            if (requirement.contains(row.feature))
+                required = required.with(row.feature);
+    };
+    for (auto const& row: isoline::compiler::x86_64::SelectionTable)
+        add(row.requirement);
+    for (auto const& row: isoline::compiler::arm64::SelectionTable)
+        add(row.requirement);
+    auto every = CpuFeatures {};
+    for (auto const& row: isoline::compiler::machine::CpuFeatureTable)
+        every = every.with(row.feature);
+    CHECK(isoline::compiler::machine::readByLowering(every) == required);
+    // The four the issue names, and the SIMD tiers' features no row requires yet, are unread; SSE4.1 and LSE
+    // are read.
+    for (auto const feature:
+         { CpuFeature::Avx512F, CpuFeature::Avx512Bw, CpuFeature::Avx512Vl, CpuFeature::AvxVnni })
+    {
+        CAPTURE(std::to_underlying(feature));
+        CHECK_FALSE(required.contains(feature));
+    }
+    CHECK(required.contains(CpuFeature::Sse41));
+    CHECK(required.contains(CpuFeature::Lse));
 }

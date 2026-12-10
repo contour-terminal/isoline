@@ -211,32 +211,89 @@ class CpuFeatures
     uint32_t _bits = 0;
 };
 
-/// Which architecture a CPU feature extends.
+/// Whether generated code depends on a CPU feature (isoline#108).
+enum class LoweringUse : uint8_t
+{
+    Unread, ///< No selection row requires it: the code is the same with it or without it. The runtime may
+            ///< still read it (the shared bulk kernels' tier), from its own probe.
+    Read,   ///< A selection row requires it (a Requires set of a target's Selection.def).
+};
+
+/// Which architecture a CPU feature extends, and whether generated code depends on it.
 struct CpuFeatureRow
 {
     CpuFeature feature;        ///< The feature; equal to the row's index.
     Architecture architecture; ///< The instruction set it extends.
     std::string_view name;     ///< Its name, as a message names it (the CPU vendors' own).
+    LoweringUse use;           ///< Whether a lowering reads it: what an artifact's identity keys on.
 };
 
 /// Every CpuFeature's row, in enumerator order.
 inline constexpr auto CpuFeatureTable = std::to_array<CpuFeatureRow>({
-    { .feature = CpuFeature::Sse41, .architecture = Architecture::X64, .name = "SSE4.1" },
-    { .feature = CpuFeature::Sse42, .architecture = Architecture::X64, .name = "SSE4.2" },
-    { .feature = CpuFeature::Popcnt, .architecture = Architecture::X64, .name = "POPCNT" },
-    { .feature = CpuFeature::Lzcnt, .architecture = Architecture::X64, .name = "LZCNT" },
-    { .feature = CpuFeature::Bmi1, .architecture = Architecture::X64, .name = "BMI1" },
-    { .feature = CpuFeature::Bmi2, .architecture = Architecture::X64, .name = "BMI2" },
-    { .feature = CpuFeature::Avx, .architecture = Architecture::X64, .name = "AVX" },
-    { .feature = CpuFeature::Avx2, .architecture = Architecture::X64, .name = "AVX2" },
-    { .feature = CpuFeature::Cssc, .architecture = Architecture::Arm64, .name = "CSSC" },
-    { .feature = CpuFeature::Lse, .architecture = Architecture::Arm64, .name = "LSE" },
-    { .feature = CpuFeature::Avx512F, .architecture = Architecture::X64, .name = "AVX512F" },
-    { .feature = CpuFeature::Avx512Bw, .architecture = Architecture::X64, .name = "AVX512BW" },
-    { .feature = CpuFeature::Avx512Vl, .architecture = Architecture::X64, .name = "AVX512VL" },
-    { .feature = CpuFeature::AvxVnni, .architecture = Architecture::X64, .name = "AVX-VNNI" },
-    { .feature = CpuFeature::Ssse3, .architecture = Architecture::X64, .name = "SSSE3" },
-    { .feature = CpuFeature::Fma, .architecture = Architecture::X64, .name = "FMA" },
+    { .feature = CpuFeature::Sse41,
+      .architecture = Architecture::X64,
+      .name = "SSE4.1",
+      .use = LoweringUse::Read },
+    { .feature = CpuFeature::Sse42,
+      .architecture = Architecture::X64,
+      .name = "SSE4.2",
+      .use = LoweringUse::Unread },
+    { .feature = CpuFeature::Popcnt,
+      .architecture = Architecture::X64,
+      .name = "POPCNT",
+      .use = LoweringUse::Read },
+    { .feature = CpuFeature::Lzcnt,
+      .architecture = Architecture::X64,
+      .name = "LZCNT",
+      .use = LoweringUse::Read },
+    { .feature = CpuFeature::Bmi1,
+      .architecture = Architecture::X64,
+      .name = "BMI1",
+      .use = LoweringUse::Read },
+    { .feature = CpuFeature::Bmi2,
+      .architecture = Architecture::X64,
+      .name = "BMI2",
+      .use = LoweringUse::Read },
+    { .feature = CpuFeature::Avx,
+      .architecture = Architecture::X64,
+      .name = "AVX",
+      .use = LoweringUse::Unread },
+    { .feature = CpuFeature::Avx2,
+      .architecture = Architecture::X64,
+      .name = "AVX2",
+      .use = LoweringUse::Unread },
+    { .feature = CpuFeature::Cssc,
+      .architecture = Architecture::Arm64,
+      .name = "CSSC",
+      .use = LoweringUse::Read },
+    { .feature = CpuFeature::Lse,
+      .architecture = Architecture::Arm64,
+      .name = "LSE",
+      .use = LoweringUse::Read },
+    { .feature = CpuFeature::Avx512F,
+      .architecture = Architecture::X64,
+      .name = "AVX512F",
+      .use = LoweringUse::Unread },
+    { .feature = CpuFeature::Avx512Bw,
+      .architecture = Architecture::X64,
+      .name = "AVX512BW",
+      .use = LoweringUse::Unread },
+    { .feature = CpuFeature::Avx512Vl,
+      .architecture = Architecture::X64,
+      .name = "AVX512VL",
+      .use = LoweringUse::Unread },
+    { .feature = CpuFeature::AvxVnni,
+      .architecture = Architecture::X64,
+      .name = "AVX-VNNI",
+      .use = LoweringUse::Unread },
+    { .feature = CpuFeature::Ssse3,
+      .architecture = Architecture::X64,
+      .name = "SSSE3",
+      .use = LoweringUse::Unread },
+    { .feature = CpuFeature::Fma,
+      .architecture = Architecture::X64,
+      .name = "FMA",
+      .use = LoweringUse::Unread },
 });
 
 static_assert(
@@ -270,6 +327,18 @@ static_assert(
     for (auto const& row: CpuFeatureTable)
         if (row.architecture == architecture)
             features = features.with(row.feature);
+    return features;
+}
+
+/// The features of @p features that some lowering reads: the part of them generated code depends on, and the
+/// part an artifact's identity keys and checks (isoline#108).
+/// @param features The features.
+/// @return Them, without every LoweringUse::Unread feature.
+[[nodiscard]] constexpr CpuFeatures readByLowering(CpuFeatures features) noexcept
+{
+    for (auto const& row: CpuFeatureTable)
+        if (row.use == LoweringUse::Unread)
+            features = features.without(CpuFeatures {}.with(row.feature));
     return features;
 }
 

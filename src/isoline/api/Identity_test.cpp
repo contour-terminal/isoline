@@ -22,6 +22,7 @@
 #include <isoline/api/RunnableHere.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
@@ -386,6 +387,42 @@ TEST_CASE("Identity.aCompiledEnginesProposalsAreItsCompilersPart")
     inputs.engine = ExecutionEngine::Interpreter;
     inputs.features = isoline::FeatureSet::wasm3();
     CHECK(identityOf(inputs).features == isoline::FeatureSet::wasm3());
+}
+
+TEST_CASE("Identity.unreadCpuFeaturesLeaveTheKeyAlone")
+{
+    // isoline#108: a CPU feature no lowering reads (AVX-512, AVX-VNNI) changes no generated code, so it is
+    // left out of a compiled engine's identity. Two hosts that differ only in it share an artifact, and one
+    // compiled where it is runs where it is not. A feature a lowering reads (SSE4.1) still keys and gates.
+    using isoline::compiler::machine::CpuFeature;
+    auto const targetWith = [](CpuFeatures features) {
+        return TargetDescription { .architecture = Architecture::X64,
+                                   .abi = isoline::compiler::machine::OperatingSystemAbi::SystemV,
+                                   .features = features };
+    };
+    auto const plain = CpuFeatures {}.with(CpuFeature::Sse41);
+    auto const wide = plain.with(CpuFeature::Avx512F)
+                          .with(CpuFeature::Avx512Bw)
+                          .with(CpuFeature::Avx512Vl)
+                          .with(CpuFeature::AvxVnni);
+    auto const identityFor = [&](CpuFeatures features) {
+        return identityOf(
+            IdentityInputs { .engine = ExecutionEngine::Compiled, .target = targetWith(features) });
+    };
+    CHECK(identityFor(wide) == identityFor(plain));
+    CHECK(identityFor(wide).target.features == plain);
+    CHECK(identityFor(CpuFeatures {}) != identityFor(plain));
+
+    auto const hostWith = [&](CpuFeatures features) {
+        return isoline::api::HostFacts { .host = targetWith(features),
+                                         .pageSize = 4096,
+                                         .compiledFeatures = isoline::compiler::compiledFeatures() };
+    };
+    CHECK(isoline::api::checkIdentityRunnableHere(identityFor(wide), hostWith(plain)).has_value());
+    auto const lacking =
+        isoline::api::checkIdentityRunnableHere(identityFor(plain), hostWith(CpuFeatures {}));
+    REQUIRE_FALSE(lacking.has_value());
+    CHECK(lacking.error().reason == isoline::api::PrecompiledRefusal::MissingCpuFeatures);
 }
 
 TEST_CASE("Identity.hostTargetIsTheBuildsHost")
