@@ -539,26 +539,24 @@ TEST_CASE("Arm64Lowering.enterFrameChecksBeforeAllocating")
     }
     CHECK(registerAt(function.words[*charged + 1], 0) == 17);
     CHECK(registerAt(function.words[*charged + 3], 0) == 16);
-    // The native check: x16 = limit + frame + reserve, by add immediates (the reserve's 16 KiB and the
-    // frame's bytes), sp into x17, compared; lo traps. The sum cannot wrap, so no borrow is tested.
+    // The native check: x16 = floor + frame, the floor being the limit with the reserve folded in, by an add
+    // immediate of the frame's bytes; then sp compared with x16 itself (cmp sp, x16), no copy of sp; lo
+    // traps. The sum cannot wrap, so no borrow is tested.
     auto const start = *charged + charge.size();
-    auto const check = std::to_array({ Mnemonic::LdrX,
-                                       Mnemonic::AddImmediateX,
-                                       Mnemonic::AddImmediateX,
-                                       Mnemonic::AddImmediateX,
-                                       Mnemonic::SubsX,
-                                       Mnemonic::BCond });
+    auto const check =
+        std::to_array({ Mnemonic::LdrX, Mnemonic::AddImmediateX, Mnemonic::CmpStackX, Mnemonic::BCond });
     CHECK(function.hasAt(start, check));
     CHECK(start + check.size() == push.front());
-    CHECK(registerAt(function.words[start], 5) == 28);     // the limit is the execution state's
-    CHECK(registerAt(function.words[start + 3], 5) == 31); // sp into x17
-    CHECK(registerAt(function.words[start + 3], 0) == 17);
-    // The reserve's 16 KiB (lsl #12) and the frame's bytes, a multiple of 16.
-    auto const added =
-        (((function.words[start + 1] >> 10) & 0xFFF) * 4096) + ((function.words[start + 2] >> 10) & 0xFFF);
-    CHECK(added > isoline::compiler::machine::StubReserveBytes);
+    CHECK(registerAt(function.words[start], 5) == 28); // the floor is the execution state's
+    CHECK(((function.words[start] >> 10) & 0xFFF) * 8
+          == isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::NativeStackFloor).offset);
+    CHECK(registerAt(function.words[start + 2], 16) == 16); // sp against x16
+    // The frame's bytes alone, a multiple of 16, unshifted.
+    auto const added = (function.words[start + 1] >> 10) & 0xFFF;
+    CHECK(((function.words[start + 1] >> 22) & 1) == 0);
+    CHECK(added < isoline::compiler::machine::StubReserveBytes);
     CHECK(added % 16 == 0);
-    for (auto const position: { *charged + 2, *charged + 4, start + 5 })
+    for (auto const position: { *charged + 2, *charged + 4, start + 3 })
         CHECK((function.words[position] & 0xF) == 3); // lo
     // Nothing before the push writes sp.
     for (auto const index: std::views::iota(std::size_t { 0 }, push.front()))
@@ -1150,20 +1148,21 @@ TEST_CASE("Arm64Lowering.entryWithoutAPollHasNoSlowPath")
     CHECK(bare.words.size() < polled.words.size());
 }
 
-TEST_CASE("Arm64Lowering.nativeCheckAddsTheReserveByItsParts")
+TEST_CASE("Arm64Lowering.nativeCheckAddsTheFrameByItsParts")
 {
-    // The native check adds frame + StubReserveBytes to the limit by one add immediate per part: the 4 KiB
-    // multiples (lsl #12), then the rest, which a frame of a 4 KiB multiple has none of.
+    // The native check loads the floor (the limit with StubReserveBytes folded in) and adds the frame's bytes
+    // alone by one add immediate per part: the 4 KiB multiples (lsl #12), then the rest, which a frame of a
+    // 4 KiB multiple has none of; then cmp sp, x16 directly, and b.lo.
     auto const additionsOf = [](uint64_t frameBytes) {
         auto const function = encodedWithFrame(1, frameBytes);
         INFO(function.text());
-        auto const limit = static_cast<uint32_t>(
-            isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::NativeStackLimit).offset);
+        auto const floor = static_cast<uint32_t>(
+            isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::NativeStackFloor).offset);
         auto const loads = function.positionsOf(Mnemonic::LdrX);
         auto const load = std::ranges::find_if(loads, [&](std::size_t at) {
             auto const word = function.words[at];
             return registerAt(word, 5) == 28 && registerAt(word, 0) == 16
-                   && ((word >> 10) & 0xFFF) * 8 == limit;
+                   && ((word >> 10) & 0xFFF) * 8 == floor;
         });
         REQUIRE(load != loads.end());
         auto parts = std::vector<std::pair<uint32_t, uint32_t>> {};
@@ -1173,25 +1172,26 @@ TEST_CASE("Arm64Lowering.nativeCheckAddsTheReserveByItsParts")
             auto const word = function.words[*load + 1 + parts.size()];
             parts.emplace_back((word >> 10) & 0xFFF, (word >> 22) & 1);
         }
+        // sp compared with x16 itself (subs xzr, sp, x16, uxtx), no copy of sp first; a borrow traps.
+        auto const compare = *load + 1 + parts.size();
+        CHECK(function.hasAt(compare, std::to_array({ Mnemonic::CmpStackX, Mnemonic::BCond })));
+        CHECK(registerAt(function.words[compare], 16) == 16);
+        CHECK((function.words[compare + 1] & 0xF) == 3); // lo
         return parts;
     };
-    // The reserve's 4 KiB pages as the 12-bit immediate the add encodes, in the type the parts are read in.
-    static_assert((isoline::compiler::machine::StubReserveBytes >> 12) + 1 <= 0xFFF);
-    constexpr auto Pages = static_cast<uint32_t>(isoline::compiler::machine::StubReserveBytes >> 12);
     using Parts = std::vector<std::pair<uint32_t, uint32_t>>;
-    CHECK(additionsOf(16) == Parts { { Pages, 1 }, { 16, 0 } });
-    CHECK(additionsOf(4096) == Parts { { Pages + 1, 1 } });
-    CHECK(additionsOf(4096 + 4080) == Parts { { Pages + 1, 1 }, { 4080, 0 } });
+    CHECK(additionsOf(16) == Parts { { 16, 0 } });
+    CHECK(additionsOf(4096) == Parts { { 1, 1 } });
+    CHECK(additionsOf(4096 + 4080) == Parts { { 1, 1 }, { 4080, 0 } });
 }
 
 TEST_CASE("Arm64Lowering.entryChecksPastTwentyFourBits")
 {
-    // A frame cost past 24 bits (16 Mi stack values) or a native reserve past them (a 16 MiB frame) is past
-    // what one or two add or subs immediates reach; it takes 2 Mi locals and more, far past the default
-    // DecodeLimits, so the function's charges are given such a cost after translation and its frame such a
-    // size after allocation. The charge then goes one count at a time (the call depth by its ldr, subs, b.lo,
-    // str; the stack values by theirs, the cost a constant in x17), and the native check adds the reserve
-    // through x17.
+    // A frame cost past 24 bits (16 Mi stack values) or a frame past them (16 MiB) is past what one or two
+    // add or subs immediates reach; it takes 2 Mi locals and more, far past the default DecodeLimits, so the
+    // function's charges are given such a cost after translation and its frame such a size after allocation.
+    // The charge then goes one count at a time (the call depth by its ldr, subs, b.lo, str; the stack values
+    // by theirs, the cost a constant in x17), and the native check adds the frame's bytes through x17.
     constexpr auto Cost = (uint64_t { 1 } << 24) + 3;
     constexpr auto FrameBytes = uint64_t { 1 } << 24;
     auto const function = encodedWithFrame(Cost, FrameBytes);
@@ -1227,19 +1227,20 @@ TEST_CASE("Arm64Lowering.entryChecksPastTwentyFourBits")
     CHECK((function.words[charge + 1] & 0xF) == 3);
     CHECK(((function.words[charge + 2] >> 10) & 0xFFF)
           == stateOffset(isoline::compiler::ExecutionStateField::StackValuesLeft, 8));
-    // The native check: ldr x16, [x28, #limit]; the reserve into x17; add x16, x16, x17; then sp against it.
-    auto const limit = charge + 3;
-    REQUIRE(function.rows[limit] == Mnemonic::LdrX);
-    CHECK(((function.words[limit] >> 10) & 0xFFF)
-          == stateOffset(isoline::compiler::ExecutionStateField::NativeStackLimit, 8));
-    auto const [reserve, reserveWords] = constantAt(function, limit + 1, 17);
-    CHECK(reserve == FrameBytes + isoline::compiler::machine::StubReserveBytes);
-    auto const sum = limit + 1 + reserveWords;
+    // The native check: ldr x16, [x28, #floor]; the frame's bytes into x17; add x16, x16, x17; then sp
+    // against it.
+    auto const floor = charge + 3;
+    REQUIRE(function.rows[floor] == Mnemonic::LdrX);
+    CHECK(((function.words[floor] >> 10) & 0xFFF)
+          == stateOffset(isoline::compiler::ExecutionStateField::NativeStackFloor, 8));
+    auto const [frame, frameWords] = constantAt(function, floor + 1, 17);
+    CHECK(frame == FrameBytes);
+    auto const sum = floor + 1 + frameWords;
     REQUIRE(function.rows[sum] == Mnemonic::AddX);
     CHECK(registerAt(function.words[sum], 0) == 16);
     CHECK(registerAt(function.words[sum], 5) == 16);
     CHECK(registerAt(function.words[sum], 16) == 17);
-    CHECK(function.find(std::to_array({ Mnemonic::SubsX, Mnemonic::BCond }), sum).has_value());
+    CHECK(function.hasAt(sum + 1, std::to_array({ Mnemonic::CmpStackX, Mnemonic::BCond })));
 }
 
 namespace

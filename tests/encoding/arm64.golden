@@ -24574,6 +24574,38 @@ dd 02 2f eb	subs x29, x22, w15, uxtb	SubsExtendedX
 dd a3 2f eb	subs x29, x30, w15, sxth	SubsExtendedX
 1e c0 2f eb	subs x30, x0, w15, sxtw	SubsExtendedX
 5e 00 30 eb	subs x30, x2, w16, uxtb	SubsExtendedX
+ff 63 20 eb	subs xzr, sp, x0	CmpStackX
+ff 63 21 eb	subs xzr, sp, x1	CmpStackX
+ff 63 22 eb	subs xzr, sp, x2	CmpStackX
+ff 63 23 eb	subs xzr, sp, x3	CmpStackX
+ff 63 24 eb	subs xzr, sp, x4	CmpStackX
+ff 63 25 eb	subs xzr, sp, x5	CmpStackX
+ff 63 26 eb	subs xzr, sp, x6	CmpStackX
+ff 63 27 eb	subs xzr, sp, x7	CmpStackX
+ff 63 28 eb	subs xzr, sp, x8	CmpStackX
+ff 63 29 eb	subs xzr, sp, x9	CmpStackX
+ff 63 2a eb	subs xzr, sp, x10	CmpStackX
+ff 63 2b eb	subs xzr, sp, x11	CmpStackX
+ff 63 2c eb	subs xzr, sp, x12	CmpStackX
+ff 63 2d eb	subs xzr, sp, x13	CmpStackX
+ff 63 2e eb	subs xzr, sp, x14	CmpStackX
+ff 63 2f eb	subs xzr, sp, x15	CmpStackX
+ff 63 30 eb	subs xzr, sp, x16	CmpStackX
+ff 63 31 eb	subs xzr, sp, x17	CmpStackX
+ff 63 32 eb	subs xzr, sp, x18	CmpStackX
+ff 63 33 eb	subs xzr, sp, x19	CmpStackX
+ff 63 34 eb	subs xzr, sp, x20	CmpStackX
+ff 63 35 eb	subs xzr, sp, x21	CmpStackX
+ff 63 36 eb	subs xzr, sp, x22	CmpStackX
+ff 63 37 eb	subs xzr, sp, x23	CmpStackX
+ff 63 38 eb	subs xzr, sp, x24	CmpStackX
+ff 63 39 eb	subs xzr, sp, x25	CmpStackX
+ff 63 3a eb	subs xzr, sp, x26	CmpStackX
+ff 63 3b eb	subs xzr, sp, x27	CmpStackX
+ff 63 3c eb	subs xzr, sp, x28	CmpStackX
+ff 63 3d eb	subs xzr, sp, x29	CmpStackX
+ff 63 3e eb	subs xzr, sp, x30	CmpStackX
+ff 63 3f eb	subs xzr, sp, xzr	CmpStackX
 20 20 1a 12	and w0, w1, #0x7fc0	AndImmediateW
 41 34 1c 12	and w1, w2, #0x3fff0	AndImmediateW
 62 0c 0f 12	and w2, w3, #0x1e0000	AndImmediateW

@@ -35,6 +35,7 @@
 using isoline::compiler::FloatRoundOperation;
 using isoline::compiler::RuntimeStub;
 using isoline::compiler::machine::FrameRule;
+using isoline::execution::nativeStackFloorOf;
 using isoline::execution::nativeStackLimitOf;
 using isoline::execution::requiredNativeStack;
 using isoline::execution::rowOf;
@@ -183,6 +184,13 @@ TEST_CASE("StackBounds.nativeStackFollowsTheLimits")
         CHECK(nativeStackLimitOf(Entry, 0x1000, 0) == Entry - 0x1000);
         CHECK(nativeStackLimitOf(Entry, 0x8'0000, 0x9'0000) == 0x9'0000 + StubReserve);
         CHECK(nativeStackLimitOf(Entry, std::numeric_limits<uint64_t>::max(), 0) == StubReserve);
+    }
+    SECTION("the floor: the limit with the stub reserve folded in, which every prologue compares against")
+    {
+        constexpr auto Entry = std::uintptr_t { 0x10'0000 };
+        CHECK(nativeStackFloorOf(Entry, 0x1000, 0) == Entry - 0x1000 + StubReserve);
+        CHECK(nativeStackFloorOf(Entry, 0x8'0000, 0x9'0000) == 0x9'0000 + (2 * StubReserve));
+        CHECK(nativeStackFloorOf(Entry, std::numeric_limits<uint64_t>::max(), 0) == 2 * StubReserve);
     }
     SECTION("the reserve holds every stub's budget")
     {
