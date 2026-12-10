@@ -3,6 +3,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -14,6 +15,7 @@
 #include "FuzzTargets.hpp"
 #include "ThreadsGenerator.hpp"
 #include <Observation.hpp>
+#include <ProcessRunner.hpp>
 #include <ThreadsObservation.hpp>
 #include <ThreadsRunner.hpp>
 #include <WasmtimeOracle.hpp>
@@ -102,6 +104,21 @@ static_assert(
 /// @param seed The input's seed.
 /// @return The shape.
 [[nodiscard]] ThreadsShape threadsShapeFor(ThreadsLaneRow const& row, uint64_t seed) noexcept;
+
+/// How long Wasmtime may take for one input, by its own timeout (T2s) or the threads runner's deadline (T2).
+inline constexpr auto ThreadsWasmtimeTimeout = std::chrono::seconds { 2 };
+/// How much more than ThreadsWasmtimeTimeout a Wasmtime process may use before it is killed: its start and
+/// Cranelift's compile. With the timeout, the CPU budget the process runner judges it by (KillRule); without
+/// it a slow start became a hard divergence.
+inline constexpr auto ThreadsWasmtimeGrace = std::chrono::seconds { 3 };
+/// The wall time a Wasmtime process of the threads lanes may take whatever CPU time it used: a process
+/// blocked where no CPU time passes (an agent parked in memory.atomic.wait32 with no timeout, which no epoch
+/// interrupts) is killed here, and then its one rerun (OracleRecovery::Rerun) too, which the same runner
+/// bounds alike. Room for a starved process: 2.4 times its CPU budget of wall time.
+inline constexpr auto ThreadsWasmtimeBackstop = std::chrono::seconds { 12 };
+/// The kill policy of the process runner the threads lanes run Wasmtime through.
+inline constexpr auto ThreadsWasmtimeKillPolicy =
+    differential::KillPolicy { .maxWallBackstop = ThreadsWasmtimeBackstop };
 
 /// Wasmtime, where a run has it: its command line for one agent (T2s), its runner process for several (T2).
 struct ThreadsOracles

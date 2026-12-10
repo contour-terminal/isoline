@@ -56,9 +56,10 @@ enum class ThreadsRunnerErrorKind : uint8_t
 {
     ModuleFile, ///< The module's file could not be written.
     Process,    ///< The runner could not be run: it did not start, or it crashed.
-    Overran,    ///< It ran past its deadline and the grace, and was killed, on the run's rerun too
-                ///< (OracleRecovery::Rerun): a hang its own deadline cannot end, as a stall of the machine
-                ///< seldom strikes twice.
+    /// The process runner killed it, on the run's rerun too (OracleRecovery::Rerun): it used its deadline and
+    /// the grace of CPU time, or reached the runner's wall-clock backstop (KillPolicy). A hang its own
+    /// deadline cannot end, as a stall of the machine seldom strikes twice.
+    Overran,
     Deadline, ///< Its own deadline interrupted the agents (ThreadsRunnerDeadlineExit): no answer to compare.
     Failed,   ///< It exited with another status: the module or a call failed outside a trap.
     Unparsed, ///< It answered, but not in the protocol.
@@ -158,8 +159,9 @@ class WasmtimeThreadsRunner
   public:
     /// How long the agents of one run may take, by default.
     static constexpr auto DefaultDeadline = std::chrono::seconds { 60 };
-    /// How much longer than its deadline the process may run before it is killed, by default: its start, and
-    /// Cranelift's compile of the module, which the deadline does not count.
+    /// How much more than its deadline the process may use before it is killed, by default: its start, and
+    /// Cranelift's compile of the module, which the deadline does not count. With the deadline, a CPU budget
+    /// (ProcessRunner's KillRule); the wall time is bounded by the process runner's KillPolicy.
     static constexpr auto DefaultGrace = std::chrono::seconds { 10 };
 
     /// A client of @p runner, started through @p processes on files @p files writes.
@@ -167,7 +169,8 @@ class WasmtimeThreadsRunner
     /// @param processes Runs it; must outlive the client.
     /// @param files Writes the modules it reads; must outlive the client.
     /// @param deadline How long the agents of one run may take; the runner interrupts them past it.
-    /// @param grace How much longer the process may run before it is killed.
+    /// @param grace How much more than @p deadline the process may use, of CPU time, before it is killed;
+    ///              the wall time it may take is @p processes' to bound.
     WasmtimeThreadsRunner(std::filesystem::path runner,
                           IProcessRunner& processes,
                           IModuleFiles& files,

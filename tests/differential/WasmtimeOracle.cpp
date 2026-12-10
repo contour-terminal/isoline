@@ -393,7 +393,7 @@ std::expected<OracleResult, OracleError> WasmtimeOracle::call(std::span<std::byt
     _reruns.fetch_add(1, std::memory_order_relaxed);
     auto const longer = deadline * OracleRerunDeadlineScale;
     return run(module, name, args, longer).transform_error([longer](OracleError error) {
-        error.detail = std::format("rerun with {}: {}", longer, error.detail);
+        error.detail = std::format("rerun with a CPU budget of {}: {}", longer, error.detail);
         return error;
     });
 }
