@@ -50,6 +50,10 @@ COPY --chmod=0755 entrypoint.sh /usr/local/bin/isoline-runner-entrypoint
 COPY --chmod=0755 job-started.sh /usr/local/libexec/isoline-runner/job-started.sh
 
 USER runner
+# The runner runs the hook as this user, at the path whose hook alone ends the runner on a refusal: fail the build if
+# it cannot (the Mac's first install made /usr/local/libexec 0700, and its hook never ran).
+RUN test -r /usr/local/libexec/isoline-runner/job-started.sh -a -x /usr/local/libexec/isoline-runner/job-started.sh \
+ && test "$(readlink -f /usr/local/libexec/isoline-runner/job-started.sh)" = /usr/local/libexec/isoline-runner/job-started.sh
 WORKDIR /opt/actions-runner
 # The trust boundary (docs/ci.md): the runner runs this before any step of every job, and it fails the job unless
 # its event is a trusted one. A workflow cannot change it: it is part of this image.

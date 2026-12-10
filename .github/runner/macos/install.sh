@@ -44,6 +44,10 @@ dseditgroup -o checkmember -m runner staff >/dev/null 2>&1 && { echo "runner mus
 install -d -m 0700 -o runner -g runner /Users/runner
 
 # The pristine runner tree, root-owned; each job gets an APFS clone of it.
+# Every directory on the hook's path readable by the runner user, created explicitly: under this script's umask
+# 077 a missing /usr/local/libexec came out 0700, the runner could not reach the hook, and it never ran.
+[ -d /usr/local/libexec ] || install -d -m 0755 /usr/local/libexec
+chmod a+rx /usr/local/libexec
 install -d -m 0755 "$lib"
 work=$(mktemp -d)
 curl -fsSL -o "$work/runner.tgz" \
@@ -109,6 +113,11 @@ main() {
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then main; fi
 HOOK
 chmod 0755 "$lib/job-started.sh"
+# The runner resolves and runs the hook as its own user: check that it can, and that the path is the one whose hook
+# alone ends the runner on a refusal.
+[ "$(sudo -u runner /bin/bash -c "readlink -f '$lib/job-started.sh'")" = "$lib/job-started.sh" ] \
+  && sudo -u runner test -r "$lib/job-started.sh" -a -x "$lib/job-started.sh" \
+  || { echo "the runner user cannot run $lib/job-started.sh" >&2; exit 1; }
 
 # The supervisor (root): mint, wipe, clone, run one job as runner, repeat.
 cat > "$lib/supervise" <<SUPERVISE
