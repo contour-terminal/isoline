@@ -16,7 +16,9 @@ A merge_group event carries no labels. The group's pull requests are read from i
 queue merges each one as a merge commit onto the one before, so the first-parent chain from base_sha to head_sha
 holds one merge per pull request, whose second parent is that pull request's head; the API names the pull request
 of each head, with its labels. Whatever of that cannot be read runs the full lane: a failure to look never lets a
-ci:full change merge on the quick lane.
+ci:full change merge on the quick lane. A transient failure of a request (a 5xx, a 429, a timeout, a dropped
+connection) is retried first, a bounded number of times (API_RETRY_DELAYS), so that one blip does not cost a group
+of 20 minutes three hours.
 
 The matrices are data: MATRICES holds one list of rows per sharded job and lane, each row the job's matrix
 `include` entry. A shard more or less is an edit of a row's `shards`, never of the workflow. The lane rule is data
@@ -35,6 +37,8 @@ import pathlib
 import re
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.request
 
 # The label that runs the full lane on a pull request, and on a merge group any of whose pull requests carries it.
@@ -197,6 +201,57 @@ def outputs(result):
     return "".join(f"{line}\n" for line in lines)
 
 
+# The API's retry policy, a merge group's lookups' (docs/ci.md): a transient failure (a status of
+# TRANSIENT_HTTP_STATUS, a timeout, a failed or dropped connection) is retried after each wait of API_RETRY_DELAYS in
+# turn, so three attempts in all; a response's Retry-After, in seconds, replaces the wait, up to RETRY_AFTER_CAP. Any
+# other failure (401, 403, 404, a malformed answer) raises at once, as does the last attempt's, and the group then
+# fails safe to the full lane. No wait starts past API_RETRY_BUDGET_SECONDS from the first lookup: the plan job's
+# five minutes hold the budget, a last attempt's API_TIMEOUT_SECONDS and the checkout.
+API_RETRY_DELAYS = (2, 4)
+RETRY_AFTER_CAP = 10
+TRANSIENT_HTTP_STATUS = frozenset({429, *range(500, 600)})
+API_TIMEOUT_SECONDS = 20
+API_RETRY_BUDGET_SECONDS = 120
+
+
+def isTransient(error):
+    """Whether @p error, an API request's, may pass when the request is made again."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in TRANSIENT_HTTP_STATUS
+    return isinstance(error, (urllib.error.URLError, TimeoutError, ConnectionError))
+
+
+def retryWait(error, delay):
+    """The seconds to wait before the next attempt after @p error: its response's Retry-After in seconds, up to
+    RETRY_AFTER_CAP, else the policy's @p delay."""
+    headers = getattr(error, "headers", None)
+    try:
+        return min(max(float(headers.get("Retry-After")), 0.0), RETRY_AFTER_CAP)
+    except (AttributeError, TypeError, ValueError):  # No headers, no Retry-After, or an HTTP date: the policy's wait.
+        return delay
+
+
+def retrying(fetch, sleep=time.sleep, clock=time.monotonic):
+    """@p fetch with its transient failures retried by the policy above; @p sleep and @p clock are the waiting and
+    the budget's time, injected so that a test waits for neither. The budget starts here, shared by every call."""
+    deadline = clock() + API_RETRY_BUDGET_SECONDS
+
+    def fetchWithRetry(*arguments):
+        for delay in (*API_RETRY_DELAYS, None):
+            try:
+                return fetch(*arguments)
+            except Exception as error:
+                if delay is None or not isTransient(error):
+                    raise
+                wait = retryWait(error, delay)
+                if clock() + wait > deadline:
+                    raise
+                print(f"merge group: {error!r}, attempting again in {wait:g} s", file=sys.stderr)
+                sleep(wait)
+
+    return fetchWithRetry
+
+
 def gitFirstParentChain(base, head):
     """The first-parent chain from @p base to @p head in the checkout, as mergeGroupHeads reads it."""
     output = subprocess.run(["git", "rev-list", "--first-parent", "--parents", f"{base}..{head}"], check=True,
@@ -210,7 +265,7 @@ def githubPullsOfCommit(sha):
     request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json",
                                                    "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
                                                    "X-GitHub-Api-Version": "2022-11-28"})
-    with urllib.request.urlopen(request, timeout=30) as response:
+    with urllib.request.urlopen(request, timeout=API_TIMEOUT_SECONDS) as response:
         return json.load(response)
 
 
@@ -220,7 +275,7 @@ def main():
     eventName = os.environ.get("GITHUB_EVENT_NAME", "")
     groupLabels = None
     if eventName == "merge_group":
-        groupLabels = mergeGroupLabels(event, gitFirstParentChain, githubPullsOfCommit)
+        groupLabels = mergeGroupLabels(event, gitFirstParentChain, retrying(githubPullsOfCommit))
         members = ", ".join(f"#{number}{' (' + FULL_LABEL + ')' if FULL_LABEL in labels else ''}"
                             for number, labels in (groupLabels or {}).items())
         print(f"merge group: {members or 'unread'}", file=sys.stderr)

@@ -9,6 +9,7 @@ import io
 import json
 import pathlib
 import unittest
+import urllib.error
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 SCRIPT = SCRIPTS / "ci-plan.py"
@@ -77,6 +78,38 @@ def groupLane(event, chain, pulls):
     labels = ciPlan.mergeGroupLabels(event, chain, pulls)
     return ciPlan.plan("merge_group", event["merge_group"]["head_ref"], event, "",
                        None if labels is None else list(labels.values()))
+
+
+def httpError(code, retryAfter=None):
+    """An HTTPError of @p code, as urlopen raises it, with a Retry-After header when @p retryAfter is given."""
+    headers = {} if retryAfter is None else {"Retry-After": retryAfter}
+    error = urllib.error.HTTPError("https://api.github.com/x", code, "", headers, io.BytesIO())
+    error.close()  # Its empty body, closed: an unclosed one warns when the error is collected.
+    return error
+
+
+class Flaky:
+    """A fake of githubPullsOfCommit whose first calls raise @p failures in turn, then answer as @p answer does; it
+    counts the calls. Paired with a fake clock its sleeps advance, so a test waits for nothing."""
+
+    def __init__(self, failures, answer):
+        self.failures, self.answer, self.calls, self.slept, self.now = list(failures), answer, 0, [], 0.0
+
+    def __call__(self, sha):
+        self.calls += 1
+        if self.failures:
+            raise self.failures.pop(0)
+        return self.answer(sha)
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+    def clock(self):
+        return self.now
+
+    def retrying(self):
+        return ciPlan.retrying(self, sleep=self.sleep, clock=self.clock)
 
 
 class CiPlanTest(unittest.TestCase):
@@ -153,6 +186,61 @@ class CiPlanTest(unittest.TestCase):
             return [{"number": 30, "head": {"sha": "f" * 40}, "labels": [{"name": ciPlan.FULL_LABEL}]},
                     {"number": {FIRST: 11, SECOND: 12}[sha], "head": {"sha": sha}, "labels": []}]
         self.assertEqual(groupLane(mergeGroup(), chainOf(*TWO_MERGES), pulls)["lane"], "quick")
+
+    def test_aTransientFailureIsRetriedAndTheGroupKeepsTheQuickLane(self):
+        flaky = Flaky([httpError(503)], pullsOf({FIRST: [], SECOND: []}))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(groupLane(mergeGroup(), chainOf(*TWO_MERGES), flaky.retrying())["lane"], "quick")
+        self.assertEqual(flaky.slept, [ciPlan.API_RETRY_DELAYS[0]])
+
+    def test_aTransientFailureOnEveryAttemptRunsTheFullLane(self):
+        flaky = Flaky([httpError(502)] * 10, pullsOf({FIRST: [], SECOND: []}))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(groupLane(mergeGroup(), chainOf(*TWO_MERGES), flaky.retrying())["lane"], "full")
+        self.assertEqual(flaky.calls, len(ciPlan.API_RETRY_DELAYS) + 1)
+        self.assertEqual(flaky.slept, list(ciPlan.API_RETRY_DELAYS))
+
+    def test_aNonTransientFailureRunsTheFullLaneWithoutRetrying(self):
+        for error in (httpError(401), httpError(403), httpError(404), ValueError("malformed JSON")):
+            with self.subTest(error=repr(error)):
+                flaky = Flaky([error], pullsOf({FIRST: [], SECOND: []}))
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(groupLane(mergeGroup(), chainOf(*TWO_MERGES), flaky.retrying())["lane"], "full")
+                self.assertEqual((flaky.calls, flaky.slept), (1, []))
+
+    def test_whatIsTransient(self):
+        for error in (httpError(429), httpError(500), httpError(503), urllib.error.URLError("refused"),
+                      TimeoutError("timed out"), ConnectionResetError("reset")):
+            with self.subTest(error=repr(error)):
+                self.assertTrue(ciPlan.isTransient(error))
+        for error in (httpError(400), httpError(401), httpError(403), httpError(404), httpError(422),
+                      ValueError("malformed"), KeyError("number")):
+            with self.subTest(error=repr(error)):
+                self.assertFalse(ciPlan.isTransient(error))
+
+    def test_retryAfterReplacesTheWaitUpToItsCap(self):
+        cases = {"7": 7.0, str(ciPlan.RETRY_AFTER_CAP * 10): ciPlan.RETRY_AFTER_CAP,
+                 "Wed, 21 Oct 2026 07:28:00 GMT": ciPlan.API_RETRY_DELAYS[0], None: ciPlan.API_RETRY_DELAYS[0]}
+        for retryAfter, wait in cases.items():
+            with self.subTest(retryAfter=retryAfter):
+                flaky = Flaky([httpError(429, retryAfter)], lambda sha: [])
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(flaky.retrying()(FIRST), [])
+                self.assertEqual(flaky.slept, [wait])
+
+    def test_noWaitStartsPastTheBudget(self):
+        flaky = Flaky([httpError(503)], lambda sha: [])
+        fetch = flaky.retrying()
+        flaky.now = ciPlan.API_RETRY_BUDGET_SECONDS - ciPlan.API_RETRY_DELAYS[0] + 1
+        with self.assertRaises(urllib.error.HTTPError):
+            fetch(FIRST)
+        self.assertEqual((flaky.calls, flaky.slept), (1, []))
+
+    def test_theRetryPolicyFitsThePlanJob(self):
+        # Every wait at its longest, before the budget stops them, and a last attempt's timeout: within the plan
+        # job's five minutes, with room for its checkout.
+        self.assertLessEqual(ciPlan.API_RETRY_BUDGET_SECONDS + ciPlan.RETRY_AFTER_CAP + ciPlan.API_TIMEOUT_SECONDS,
+                             4 * 60)
 
     def test_theQueuedPullRequestIsReadFromTheHeadRef(self):
         self.assertEqual(ciPlan.queuedPullRequest(f"refs/heads/gh-readonly-queue/master/pr-138-{SECOND}"), 138)
