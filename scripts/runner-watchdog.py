@@ -1,12 +1,13 @@
 #!/usr/bin/env -S python3 -I
 # SPDX-License-Identifier: Apache-2.0
-"""Turns the self-hosted runners' switch off when none of them is online (docs/ci.md, "Self-hosted runners").
+"""Turns a kind of self-hosted runner's switch off when none of them is online (docs/ci.md, "Self-hosted runners").
 
-With ISOLINE_SELF_HOSTED on, a trusted run's plan, and every required check behind it, waits for one of our runners:
-with every machine of ours off, they wait in the queue up to GitHub's 24 hours. Run every 10 minutes from a hosted
-runner, this counts the checks in a row that found no online runner carrying every label our Linux jobs ask for
-(ci-plan.py's SELF_HOSTED_RUNNER), in the variable ISOLINE_SELF_HOSTED_MISSES; at MISSES_TO_TURN_OFF it turns the
-switch off and says so in an issue. It never turns the switch on: a person does, once the machines are back.
+With a kind's switch on (ci-plan.py's PLATFORMS: ISOLINE_SELF_HOSTED for Linux, ISOLINE_SELF_HOSTED_MACOS for the
+Mac), a trusted run's jobs of that kind wait for one of its runners: with them all off, they wait in the queue up to
+GitHub's 24 hours. Run every 10 minutes from a hosted runner, this judges each kind apart. It counts the checks in a row
+that found no online runner carrying every label of the kind, in <switch>_MISSES, and at MISSES_TO_TURN_OFF turns that
+kind's switch off and says so in an issue: a Mac that is off sends the macOS rows back to hosted runners and nothing
+else. It never turns a switch on: a person does, once the machines are back.
 
 Usage: python3 -I scripts/runner-watchdog.py, reading GITHUB_REPOSITORY, GITHUB_API_URL, ADMIN_TOKEN (Administration:
 read and Variables: read and write, the project App's) and ISSUES_TOKEN (the run's, with issues: write).
@@ -21,60 +22,76 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-SWITCH = "ISOLINE_SELF_HOSTED"
-MISSES = "ISOLINE_SELF_HOSTED_MISSES"
 MISSES_TO_TURN_OFF = 2
-ISSUE_TITLE = "Self-hosted runners offline: the switch was turned off"
 
 
-def selfHostedLabels():
-    """The labels every Linux job of ours asks for: ci-plan.py's, which routes them."""
+def loadPlatforms():
+    """The kinds of runner of ours, their labels and switches: ci-plan.py's PLATFORMS, which routes the jobs."""
     path = pathlib.Path(__file__).resolve().parent / "ci-plan.py"
     spec = importlib.util.spec_from_file_location("ci_plan", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return {label.lower() for label in module.SELF_HOSTED_RUNNER}
+    return module.PLATFORMS
 
 
-REQUIRED_LABELS = selfHostedLabels()
+PLATFORMS = loadPlatforms()
 
 
-def ours(runner):
-    """Whether @p runner can take our Linux jobs now: online, and carrying every label they ask for."""
-    labels = {label["name"].lower() for label in runner.get("labels", [])}
-    return runner.get("status") == "online" and REQUIRED_LABELS <= labels
+def missesOf(switch):
+    """The variable counting @p switch's kind's checks in a row without a runner online."""
+    return f"{switch}_MISSES"
 
 
-def watch(github):
-    """One check against @p github (variable, setVariable, runners, openIssues, comment, createIssue)."""
-    if github.variable(SWITCH) != "on":
-        github.setVariable(MISSES, "0")
-        print(f"{SWITCH} is not on: nothing to watch")
+def issueTitle(kind):
+    return f"Self-hosted runners offline ({kind}): the switch was turned off"
+
+
+def ours(runner, labels):
+    """Whether @p runner can take a job asking for @p labels now: online, and carrying every one of them."""
+    carried = {label["name"].lower() for label in runner.get("labels", [])}
+    return runner.get("status") == "online" and {label.lower() for label in labels} <= carried
+
+
+def watchKind(github, kind, platform, runners):
+    """One check of one kind of runner (a row of PLATFORMS) against @p github, given its @p runners."""
+    switch, misses = platform.switch, missesOf(platform.switch)
+    if github.variable(switch) != "on":
+        github.setVariable(misses, "0")
+        print(f"{kind}: {switch} is not on, nothing to watch")
         return
-    online = [runner["name"] for runner in github.runners() if ours(runner)]
+    online = [runner["name"] for runner in runners if ours(runner, platform.labels)]
     if online:
-        github.setVariable(MISSES, "0")
-        print(f"online: {', '.join(online)}")
+        github.setVariable(misses, "0")
+        print(f"{kind}: online: {', '.join(online)}")
         return
     try:
-        misses = int(github.variable(MISSES) or 0) + 1
+        count = int(github.variable(misses) or 0) + 1
     except ValueError:
-        misses = 1
-    if misses < MISSES_TO_TURN_OFF:
-        github.setVariable(MISSES, str(misses))
-        print(f"no runner of ours online ({misses} check(s) in a row); the switch stays on for now")
+        count = 1
+    if count < MISSES_TO_TURN_OFF:
+        github.setVariable(misses, str(count))
+        print(f"{kind}: no runner online ({count} check(s) in a row); {switch} stays on for now")
         return
-    github.setVariable(SWITCH, "off")
-    github.setVariable(MISSES, "0")
-    body = (f"No runner carrying {', '.join(sorted(REQUIRED_LABELS))} was online for {misses} checks in a row, so "
-            f"the watchdog set `{SWITCH}` to `off`: every job runs hosted again. Runs that waited for our runners "
-            f"need a re-run. Once the machines are back, `gh variable set {SWITCH} --body on` (docs/ci.md).")
-    issues = github.openIssues(ISSUE_TITLE)
+    github.setVariable(switch, "off")
+    github.setVariable(misses, "0")
+    body = (f"No runner carrying {', '.join(sorted(platform.labels))} was online for {count} checks in a row, so "
+            f"the watchdog set `{switch}` to `off`: those jobs run hosted again, and the others are untouched. "
+            f"Runs that waited for these runners need a re-run. Once the machines are back, "
+            f"`gh variable set {switch} --body on` (docs/ci.md).")
+    issues = github.openIssues(issueTitle(kind))
     if issues:
         github.comment(issues[0]["number"], body)
     else:
-        github.createIssue(ISSUE_TITLE, body)
-    print(f"::warning title=Self-hosted runners::{body}")
+        github.createIssue(issueTitle(kind), body)
+    print(f"::warning title=Self-hosted runners ({kind})::{body}")
+
+
+def watch(github):
+    """One check of every kind of runner of ours against @p github (variable, setVariable, runners, openIssues,
+    comment, createIssue), each judged apart."""
+    runners = github.runners()
+    for kind, platform in PLATFORMS.items():
+        watchKind(github, kind, platform, runners)
 
 
 class GitHub:

@@ -124,6 +124,8 @@ jobs:
           # The kill switch of our runners (docs/ci.md, "Self-hosted runners"): on gives a trusted run's routed jobs
           # to them, anything else keeps every job hosted.
           ISOLINE_SELF_HOSTED: ${{ vars.ISOLINE_SELF_HOSTED }}
+          # The Mac's own switch (scripts/ci-plan.py, PLATFORMS): a Mac that is off costs the macOS rows alone.
+          ISOLINE_SELF_HOSTED_MACOS: ${{ vars.ISOLINE_SELF_HOSTED_MACOS }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I scripts/ci-plan.py >> "$GITHUB_OUTPUT"
 
@@ -1289,7 +1291,7 @@ jobs:
   # shards").
   macos-clang-build:
     name: macOS Apple Clang (build)
-    runs-on: macos-15
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     env:
       # 516 spec.compiled.* tests are registered on 2026-12-04; a host that stopped running compiled code
@@ -1308,7 +1310,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Ninja
-        run: brew install ninja
+        uses: ./.github/actions/macos-ninja
       - name: Start the compile cache
         uses: ./.github/actions/pace
         with:
@@ -1328,7 +1330,20 @@ jobs:
             echo "::error::the macOS selection holds $count spec.compiled.* tests, fewer than $MIN_SPEC_COMPILED_TESTS"
             exit 1
           fi
+      # A row on our Mac tests here, in the tree it just built (scripts/ci-plan.py, ours()), instead of uploading it
+      # for a shard job.
+      - name: Test
+        if: matrix.testsInBuild
+        uses: ./.github/actions/ctest-shard
+        with:
+          preset: macos-clang
+          times: macos-clang
+          lane: ${{ matrix.lane }}
+          shard: 1
+          shards: 1
+          parallel: ${{ matrix.parallel }}
       - name: Save the build tree
+        if: ${{ !matrix.testsInBuild }}
         uses: ./.github/actions/build-tree
         with:
           step: save
@@ -1350,7 +1365,7 @@ jobs:
   macos-clang:
     name: macOS Apple Clang (shard ${{ matrix.shard }}/${{ matrix.shards }})
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'macos') }}
-    runs-on: macos-15
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     needs: [plan, macos-clang-build]
     strategy:
@@ -1367,7 +1382,7 @@ jobs:
           path: out/macos-clang
       # The Ninja the tree's tests build targets with (the C headers' checks, the consumer and install tests).
       - name: Install Ninja
-        run: brew install ninja
+        uses: ./.github/actions/macos-ninja
       # The tree compiles through pace-cc, so a target a test builds does too: an empty store, nothing restored.
       - name: Start the compile cache for the targets tests build
         uses: ./.github/actions/pace
@@ -1383,6 +1398,7 @@ jobs:
           lane: ${{ matrix.lane }}
           shard: ${{ matrix.shard }}
           shards: ${{ matrix.shards }}
+          parallel: ${{ matrix.parallel }}
 
   # The macOS build's and shards' verdict under the one name the ruleset requires: every one passed.
   macos-clang-result:

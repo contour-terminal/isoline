@@ -381,18 +381,25 @@ repository's copy, run by hand, exits. Besides the hook:
   `.github/workflows/build.yml@refs/heads/*`. `TRUST_RULES` then sends `pull_request` to hosted runners, and the
   supervisors register at the organization with a token holding its "Self-hosted runners" permission instead.
 
-**The kill switch.** The repository variable `ISOLINE_SELF_HOSTED` is `on` or `off`; absent means off. Off, every job
-runs hosted, so a dead runner never strands a run: `gh variable set ISOLINE_SELF_HOSTED --body off`, then re-run the
-runs that wait. The plan logs which it chose (`runners ours` or `runners hosted`). A run that saves a compile-cache
-store (master's) keeps the sharded jobs hosted even when the switch is on. Hosted runs compile from those stores, and
+**The kill switches.** Each kind of runner of ours has a repository variable of its own (`PLATFORMS` in
+`scripts/ci-plan.py`), `on` or `off`; absent means off.
+- **`ISOLINE_SELF_HOSTED`, the Linux machines.** Their jobs, and the plan, the verdicts and the other jobs of
+  `RUNNER_JOBS`.
+- **`ISOLINE_SELF_HOSTED_MACOS`, the Mac.** The macOS build and its tests.
+
+Off, that kind's jobs run hosted and nothing else changes, so a dead machine never strands a run:
+`gh variable set ISOLINE_SELF_HOSTED --body off`, then re-run the runs that wait. The plan logs which it chose
+(`runners ours` or `runners hosted`). A run that saves a compile-cache store (master's) keeps the sharded jobs hosted
+even when the switch is on. Hosted runs compile from those stores, and
 our runners save none.
 
-With every Linux machine of ours off, a trusted run's plan, and the required checks behind it, would wait in the queue
-up to GitHub's 24 hours. So a watchdog checks every 10 minutes (`.github/workflows/runner-watchdog.yml`,
-`scripts/runner-watchdog.py`, on a hosted runner).
-- **What it checks.** It looks for an online runner carrying every label our Linux jobs ask for, and counts the checks
-  in a row that found none (`ISOLINE_SELF_HOSTED_MISSES`).
-- **What it does.** At two misses it turns the switch off and opens an issue, or comments on the open one.
+With every machine of a kind off, a trusted run's jobs of that kind would wait in the queue up to GitHub's 24 hours.
+So a watchdog checks every 10 minutes (`.github/workflows/runner-watchdog.yml`, `scripts/runner-watchdog.py`, on a
+hosted runner). It judges each kind apart, so a Mac that is off sends the macOS rows back to hosted runners and nothing
+else.
+- **What it checks.** For each kind whose switch is on, it looks for an online runner carrying every label of the kind,
+  and counts the checks in a row that found none (`<switch>_MISSES`).
+- **What it does.** At two misses it turns that kind's switch off and opens an issue, or comments on the open one.
 - **What it never does.** It never turns the switch on. Someone does that once the machines are back, then re-runs
   what waited.
 - **Its token.** It reads the runners and writes the variables with the project's App, which holds
@@ -446,13 +453,22 @@ would take it from the job's environment, and podman's command line shows a job'
 
 **The Mac** (`self-hosted, macos, arm64, isoline`, one slot on the M1 Max) runs the same ephemeral, trust-checked
 runner without a container. A root LaunchDaemon gives each job a wiped home and a fresh runner tree, as the
-`runner` user in a group of its own, at `nice 10` with throttled I/O. No job is routed to it yet. It builds with
-**Xcode 26.5**, where the hosted `macos-15` image defaults to Xcode 16.4, so its macOS lanes would not check what
-the hosted ones check. Before any macOS row moves to it:
-- Xcode 16.4 is installed beside 26.5, and the runner is pointed at it (`DEVELOPER_DIR`), or that divergence is
-  accepted and written here.
-- The export fix for #136's `isoline-exports-main-only`, which fails under 26.5's linker, is on master.
-- The jobs' `brew install ninja` is guarded, since the `runner` user cannot write the owner's Homebrew.
+`runner` user in a group of its own, at `nice 10` with throttled I/O.
+
+It takes the macOS Apple Clang build and its tests, six at a time, in one job (`SELF_HOSTED_MATRICES["macos"]`), when
+`ISOLINE_SELF_HOSTED_MACOS` is on. The macOS hardened-runtime and x86-64 jobs stay hosted. The Mac's install details:
+- **Ninja.** The runner user may not write the owner's Homebrew, so `.github/actions/macos-ninja` takes the Ninja on
+  its PATH, or the pinned release.
+- **The compile cache.** It compiles uncached: the cache's port is the Mac's own fleet node's, so the job's `pace-kv`
+  cannot bind it.
+
+**Its compiler differs from the hosted lane's: Xcode 26.5** (Apple clang from Xcode 26), where the hosted `macos-15`
+image defaults to Xcode 16.4. So on our Mac, a trusted pull request's macOS check is a check under the newer
+toolchain. The hosted 16.4 build still runs on master's pushes, which keep the sharded jobs hosted, and on every
+fork's pull request. #136's `isoline-exports-main-only` failed under 26.5's linker until #156 exported
+`__mh_execute_header` explicitly. Any test that passes under one Xcode and fails under the other is a finding to
+report, not to skip. To match the hosted lane instead, install Xcode 16.4 beside 26.5 and point the runner at it
+(`XCODE=` in `.github/runner/macos/install.sh`).
 
 **Adding a machine** (Linux x86-64, systemd, podman). As root, from `.github/runner/host`:
 

@@ -740,10 +740,14 @@ def sameRepositoryPullRequest(head=REPOSITORY, labels=()):
     return event
 
 
-def runnersOf(eventName, ref, event, switch="on", lane="", storeSave=None):
-    """The plan's runner choices for a run: {selfHosted, runners, matrices}."""
+def runnersOf(eventName, ref, event, switch="on", lane="", storeSave=None, macos=None):
+    """The plan's runner choices for a run: {selfHosted, runners, matrices}. @p switch is every kind's switch, unless
+    @p macos names the Mac's apart."""
+    switches = {platform.switch: switch for platform in ciPlan.PLATFORMS.values()}
+    if macos is not None:
+        switches[ciPlan.PLATFORMS["macos"].switch] = macos
     result = ciPlan.plan(eventName, ref, event, lane, [set()] if eventName == "merge_group" else None,
-                         repository=REPOSITORY, selfHostedSwitch=switch)
+                         repository=REPOSITORY, selfHostedSwitch=switch, switches=switches)
     return result
 
 
@@ -807,6 +811,38 @@ class SelfHostedTest(unittest.TestCase):
                     # Every build the hosted lane tests is still tested, on our runners or on the hosted ones.
                     self.assertEqual({row["build"] for row in rows}, {row["build"] for row in lanes[lane]})
 
+    def test_eachKindHasASwitchOfItsOwn(self):
+        # A Mac that is off sends the macOS rows back to hosted runners and nothing else; the Mac alone on leaves the
+        # Linux jobs and the plan's runners hosted.
+        dispatch = ("workflow_dispatch", "refs/heads/ci/x", {})
+        linuxOnly = runnersOf(*dispatch, lane="quick", macos="off")
+        self.assertEqual(linuxOnly["matrices"]["macos"]["include"], ciPlan.MATRICES["macos"]["quick"])
+        self.assertEqual(linuxOnly["matrices"]["asan"]["include"], ciPlan.SELF_HOSTED_MATRICES["asan"]["quick"])
+        macOnly = runnersOf(*dispatch, switch="off", lane="quick", macos="on")
+        self.assertEqual(macOnly["matrices"]["macos"]["include"], ciPlan.SELF_HOSTED_MATRICES["macos"]["quick"])
+        self.assertEqual(macOnly["matrices"]["asan"]["include"], ciPlan.MATRICES["asan"]["quick"])
+        self.assertEqual(macOnly["runners"], ciPlan.RUNNER_JOBS)
+        self.assertFalse(macOnly["selfHosted"])
+        # Never a fork's, whatever the switches say.
+        fork = runnersOf("pull_request", "refs/pull/7/merge", sameRepositoryPullRequest("someone/isoline"))
+        self.assertEqual(fork["matrices"]["macos"]["include"], ciPlan.MATRICES["macos"][ciPlan.JOBS_LANE[fork["lane"]]])
+        # Each switch's value is checked.
+        self.assertTrue(any(ciPlan.PLATFORMS["macos"].switch in warning
+                            for warning in runnersOf(*dispatch, macos="yes")["warnings"]))
+
+    def test_everyKindIsRoutedByData(self):
+        self.assertEqual(set(ciPlan.MATRIX_PLATFORMS), set(ciPlan.SELF_HOSTED_MATRICES))
+        self.assertEqual(len({platform.switch for platform in ciPlan.PLATFORMS.values()}), len(ciPlan.PLATFORMS))
+        for job, kind in ciPlan.MATRIX_PLATFORMS.items():
+            for lane, rows in ciPlan.SELF_HOSTED_MATRICES[job].items():
+                with self.subTest(job=job, lane=lane):
+                    self.assertIn(ciPlan.PLATFORMS[kind].labels, [row["runner"] for row in rows])
+        # The plan job reads every switch.
+        plan = workflowJobs("build.yml")["plan"]["text"]
+        for platform in ciPlan.PLATFORMS.values():
+            with self.subTest(switch=platform.switch):
+                self.assertIn(f"{platform.switch}: ${{{{ vars.{platform.switch} }}}}", plan)
+
     def test_ourRowsAreTheirHostedBuildsWithOurRunner(self):
         # The same configuration, compiler and test selection: only the runner, the shards, ctest's parallelism and
         # where the tests run differ. A row of ours tests in its build's job, so it is that build's one shard.
@@ -816,8 +852,8 @@ class SelfHostedTest(unittest.TestCase):
                 for row in rows:
                     with self.subTest(job=job, lane=lane, build=row["build"]):
                         twin = hosted[row["build"]]
-                        if row["runner"] == ciPlan.SELF_HOSTED_RUNNER:
-                            self.assertEqual(twin["runner"], "ubuntu-24.04")
+                        if row["runner"] == ciPlan.PLATFORMS[ciPlan.MATRIX_PLATFORMS[job]].labels:
+                            self.assertIsInstance(twin["runner"], str)
                             self.assertGreater(int(row["parallel"]), 1)
                             self.assertTrue(row["testsInBuild"])
                             self.assertEqual((row["shard"], row["shards"]), (1, 1))
@@ -842,7 +878,7 @@ class SelfHostedTest(unittest.TestCase):
     def test_aBuildThatTestsItselfHasNoShardJob(self):
         text = ciPlan.outputs(runnersOf("workflow_dispatch", "refs/heads/ci/x", {}, lane="quick"))
         values = dict(line.split("=", 1) for line in text.splitlines())
-        self.assertEqual(json.loads(values["sharded"]), ["msvc", "macos"])
+        self.assertEqual(json.loads(values["sharded"]), ["msvc"])
         self.assertEqual(json.loads(values["asan_matrix"]), {"include": []})
         builds = json.loads(values["gcc_build_matrix"])["include"]
         self.assertEqual([(row["runner"], row["testsInBuild"]) for row in builds], [(ciPlan.SELF_HOSTED_RUNNER, True)])
