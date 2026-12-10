@@ -86,7 +86,8 @@ class FakeLlvmMc:
     def __call__(self, command, input, **_):
         self.calls.append((command, input))
         aarch64 = "-triple=aarch64" in command
-        assert "-triple=x86_64" in command or (aarch64 and checkEncodings.ARM64_EXTENSIONS in command), command
+        assert ("-triple=x86_64" in command and checkEncodings.X86_64_EXTENSIONS in command) or (
+            aarch64 and checkEncodings.ARM64_EXTENSIONS in command), command
         if "--show-encoding" in command:
             return self.assemble(command, input)
         assert "--disassemble" in command, command

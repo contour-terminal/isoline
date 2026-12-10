@@ -274,6 +274,12 @@ namespace
                 if ((value & 0b100) != 0)
                     return std::unexpected { EncodeError::RoundingUsesMxcsr };
                 break;
+            case OperandKind::Predicate:
+                fitsKind = within(0, static_cast<int64_t>(PredicateCount) - 1);
+                break;
+            case OperandKind::VexPredicate:
+                fitsKind = within(0, static_cast<int64_t>(VexPredicateCount) - 1);
+                break;
             case OperandKind::Condition:
                 fitsKind = within(0, static_cast<int64_t>(ConditionCodeCount) - 1);
                 break;
@@ -295,6 +301,95 @@ namespace
         return ImmediateFieldBytes[static_cast<std::size_t>(immediate)];
     }
 
+    /// Places @p operand, of @p kind, in @p field of @p into.
+    std::expected<void, EncodeError> place(Field field,
+                                           OperandKind kind,
+                                           MachineOperand const& operand,
+                                           EncodeLabels const& labels,
+                                           Assembly& into)
+    {
+        switch (field)
+        {
+            case Field::ModRmReg: {
+                auto const reg = registerOf(operand, kind);
+                if (!reg)
+                    return std::unexpected { reg.error() };
+                into.rex.r = static_cast<uint8_t>(*reg >> 3U);
+                if (needsRexForByte(kind, *reg))
+                    into.rex.byteRex = ByteRex::Required;
+                into.regField = static_cast<uint8_t>(*reg & 7U);
+                return {};
+            }
+            case Field::ModRmRm: {
+                if (isRegisterKind(kind))
+                {
+                    auto const reg = registerOf(operand, kind);
+                    if (!reg)
+                        return std::unexpected { reg.error() };
+                    into.rex.b = static_cast<uint8_t>(*reg >> 3U);
+                    if (needsRexForByte(kind, *reg))
+                        into.rex.byteRex = ByteRex::Required;
+                    into.registerRm = static_cast<uint8_t>(*reg & 7U);
+                    return {};
+                }
+                auto memory = encodeMemory(operand, labels, into.rex);
+                if (!memory)
+                    return std::unexpected { memory.error() };
+                into.memory = *memory;
+                return {};
+            }
+            case Field::OpcodeRegister: {
+                auto const reg = registerOf(operand, kind);
+                if (!reg)
+                    return std::unexpected { reg.error() };
+                into.rex.b = static_cast<uint8_t>(*reg >> 3U);
+                if (needsRexForByte(kind, *reg))
+                    into.rex.byteRex = ByteRex::Required; // uncovered(byte-opcode-register)
+                into.opcodeAddend = static_cast<uint8_t>(*reg & 7U);
+                return {};
+            }
+            case Field::Immediate: {
+                auto const value = immediateOf(operand, kind);
+                if (!value)
+                    return std::unexpected { value.error() };
+                into.immediate = *value;
+                return {};
+            }
+            case Field::Relative: {
+                auto const* target = std::get_if<LabelOperand>(&operand);
+                if (target == nullptr)
+                    return std::unexpected { EncodeError::OperandMismatch };
+                auto const label = labelOf(labels.blocks, static_cast<std::size_t>(target->block));
+                if (!label)
+                    return std::unexpected { label.error() };
+                into.relativeTarget = *label;
+                return {};
+            }
+            case Field::Condition: {
+                auto const code = immediateOf(operand, kind);
+                if (!code)
+                    return std::unexpected { code.error() };
+                into.opcodeAddend = static_cast<uint8_t>(*code);
+                return {};
+            }
+            case Field::VexRegister: {
+                auto const reg = registerOf(operand, kind);
+                if (!reg)
+                    return std::unexpected { reg.error() };
+                into.vexRegister = *reg;
+                return {};
+            }
+            case Field::ImmediateRegister: {
+                auto const reg = registerOf(operand, kind);
+                if (!reg)
+                    return std::unexpected { reg.error() };
+                into.immediate = int64_t { *reg } << 4U;
+                return {};
+            }
+        }
+        return {}; // uncovered(field-without-case)
+    }
+
     /// Reads @p operands into an Assembly, field by field of @p row's form.
     std::expected<Assembly, EncodeError> assemble(EncodingRow const& row,
                                                   std::span<MachineOperand const> operands,
@@ -310,83 +405,32 @@ namespace
             assembly.regField =
                 static_cast<uint8_t>(static_cast<uint8_t>(row.modRm) - static_cast<uint8_t>(ModRm::Digit0));
         for (auto const index: std::views::iota(std::size_t { 0 }, slots.size()))
-        {
-            auto const& operand = operands[index];
-            auto const kind = slots[index].kind;
-            switch (form.fields[index])
-            {
-                case Field::ModRmReg: {
-                    auto const reg = registerOf(operand, kind);
-                    if (!reg)
-                        return std::unexpected { reg.error() };
-                    assembly.rex.r = static_cast<uint8_t>(*reg >> 3U);
-                    if (needsRexForByte(kind, *reg))
-                        assembly.rex.byteRex = ByteRex::Required;
-                    assembly.regField = static_cast<uint8_t>(*reg & 7U);
-                    break;
-                }
-                case Field::ModRmRm: {
-                    if (isRegisterKind(kind))
-                    {
-                        auto const reg = registerOf(operand, kind);
-                        if (!reg)
-                            return std::unexpected { reg.error() };
-                        assembly.rex.b = static_cast<uint8_t>(*reg >> 3U);
-                        if (needsRexForByte(kind, *reg))
-                            assembly.rex.byteRex = ByteRex::Required;
-                        assembly.registerRm = static_cast<uint8_t>(*reg & 7U);
-                        break;
-                    }
-                    auto memory = encodeMemory(operand, labels, assembly.rex);
-                    if (!memory)
-                        return std::unexpected { memory.error() };
-                    assembly.memory = *memory;
-                    break;
-                }
-                case Field::OpcodeRegister: {
-                    auto const reg = registerOf(operand, kind);
-                    if (!reg)
-                        return std::unexpected { reg.error() };
-                    assembly.rex.b = static_cast<uint8_t>(*reg >> 3U);
-                    if (needsRexForByte(kind, *reg))
-                        assembly.rex.byteRex = ByteRex::Required; // uncovered(byte-opcode-register)
-                    assembly.opcodeAddend = static_cast<uint8_t>(*reg & 7U);
-                    break;
-                }
-                case Field::Immediate: {
-                    auto const value = immediateOf(operand, kind);
-                    if (!value)
-                        return std::unexpected { value.error() };
-                    assembly.immediate = *value;
-                    break;
-                }
-                case Field::Relative: {
-                    auto const* target = std::get_if<LabelOperand>(&operand);
-                    if (target == nullptr)
-                        return std::unexpected { EncodeError::OperandMismatch };
-                    auto const label = labelOf(labels.blocks, static_cast<std::size_t>(target->block));
-                    if (!label)
-                        return std::unexpected { label.error() };
-                    assembly.relativeTarget = *label;
-                    break;
-                }
-                case Field::Condition: {
-                    auto const code = immediateOf(operand, kind);
-                    if (!code)
-                        return std::unexpected { code.error() };
-                    assembly.opcodeAddend = static_cast<uint8_t>(*code);
-                    break;
-                }
-                case Field::VexRegister: {
-                    auto const reg = registerOf(operand, kind);
-                    if (!reg)
-                        return std::unexpected { reg.error() };
-                    assembly.vexRegister = *reg;
-                    break;
-                }
-            }
-        }
+            if (auto placed = place(form.fields[index], slots[index].kind, operands[index], labels, assembly);
+                !placed)
+                return std::unexpected { placed.error() };
         return assembly;
+    }
+
+    /// Emits the VEX of @p prefix for @p assembly: C5, then ~R, ~vvvv, L and pp, where the map is 0F, W is 0
+    /// and neither X nor B is set; otherwise C4, then ~R ~X ~B and the map, then W, ~vvvv, L and pp. A VEX
+    /// row names no 8-bit register (Encoder.hpp checks), so no byte operand asks for a REX of its own.
+    void emitVex(CodeBuffer& buffer, PrefixRow const& prefix, Assembly const& assembly)
+    {
+        auto const& rex = assembly.rex;
+        auto const notR = static_cast<uint8_t>(~rex.r & 1U);
+        auto const notVvvv = static_cast<uint8_t>(~assembly.vexRegister & 0b1111U);
+        auto const tail = static_cast<uint8_t>((notVvvv << 3U) | (prefix.vexLength << 2U) | prefix.vexPp);
+        if (prefix.vexMap == VexTwoByteMap && (rex.w | rex.x | rex.b) == 0)
+        {
+            buffer.emitLittleEndian(VexTwoBytes, 1);
+            buffer.emitLittleEndian(static_cast<uint8_t>((notR << 7U) | tail), 1);
+            return;
+        }
+        buffer.emitLittleEndian(VexThreeBytes, 1);
+        buffer.emitLittleEndian(static_cast<uint8_t>((notR << 7U) | ((~rex.x & 1U) << 6U)
+                                                     | ((~rex.b & 1U) << 5U) | prefix.vexMap),
+                                1);
+        buffer.emitLittleEndian(static_cast<uint8_t>((rex.w << 7U) | tail), 1);
     }
 
     /// Emits the 32-bit field of a fixup to @p target, whose displacement counts from the instruction's
@@ -435,18 +479,7 @@ std::expected<void, EncodeError> encode(Mnemonic mnemonic,
             for (auto const byte: std::span { prefix.legacy }.first(prefix.legacyBytes))
                 buffer.emitLittleEndian(byte, 1);
             break;
-        case PrefixKind::Vex: {
-            // C4, then ~R ~X ~B and the map, then W, ~vvvv (unused: 1111), L = 0 and pp. A VEX row names no
-            // 8-bit register (Encoder.hpp checks), so no byte operand asks for a REX of its own.
-            auto const vvvv = static_cast<uint8_t>(~assembly->vexRegister & 0b1111U);
-            auto const& rex = assembly->rex;
-            buffer.emitLittleEndian(VexThreeBytes, 1);
-            buffer.emitLittleEndian(static_cast<uint8_t>(((~rex.r & 1U) << 7U) | ((~rex.x & 1U) << 6U)
-                                                         | ((~rex.b & 1U) << 5U) | prefix.vexMap),
-                                    1);
-            buffer.emitLittleEndian(static_cast<uint8_t>((rex.w << 7U) | (vvvv << 3U) | prefix.vexPp), 1);
-        }
-        break;
+        case PrefixKind::Vex: emitVex(buffer, prefix, *assembly); break;
     }
     if (prefix.kind != PrefixKind::Vex && assembly->rex.needed())
         buffer.emitLittleEndian(assembly->rex.byte(), 1);

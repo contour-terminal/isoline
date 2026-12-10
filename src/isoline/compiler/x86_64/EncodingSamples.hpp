@@ -10,6 +10,12 @@
 // and knows nothing of the encoder: the oracle (scripts/check-encodings.py) disassembles the encoder's bytes
 // and compares the two, so a dropped REX.B reads as `mov rax, rcx` where the intent says `mov rax, r9`. Test
 // support: built into the unit tests and the isoline_encoding_samples program, never into the library.
+//
+// A row of the XMM file (one with a vector operand) that P5b added is sampled more narrowly, as its
+// addressing is the general rows' and only its prefix is its own: each vector slot with
+// SampleVectorRegisters, each memory slot with a compact set that still sets each of REX's or VEX's X and B
+// both ways, each comparison predicate it takes, and at most MaximumVectorSamplesPerRow samples in all (P5b
+// D10, D24). The XMM rows P5's generated code selects keep the general rows' breadth (sampleBreadthOf()).
 
 #include <array>
 #include <cstddef>
@@ -27,6 +33,36 @@ namespace isoline::compiler::x86_64
 
 /// The most samples samplesFor() returns for one row.
 inline constexpr auto MaximumSamplesPerRow = std::size_t { 512 };
+
+/// The most samples samplesFor() returns for a row of the XMM file.
+inline constexpr auto MaximumVectorSamplesPerRow = std::size_t { 128 };
+
+/// The XMM registers a narrowly sampled vector slot is sampled with: both ends of each half of the file, so
+/// that a dropped or uninverted REX.R, X or B, or VEX.R, X, B or vvvv bit, names another register (D24's
+/// 128-bit half); and xmm10, whose low three bits are neither all clear nor all set, so that a field whose
+/// low bits are swapped or permuted (ModRM's, vvvv's, /is4's) names another register too.
+inline constexpr auto SampleVectorRegisters = std::to_array<uint8_t>({ 0, 7, 8, 10, 15 });
+
+/// How widely a row's operands are sampled.
+enum class SampleBreadth : uint8_t
+{
+    Every,  ///< Every register of each register slot's file; every base at every displacement, every index
+            ///< at every scale; at most MaximumSamplesPerRow samples.
+    Vector, ///< SampleVectorRegisters in each vector slot; a compact set of addresses; at most
+            ///< MaximumVectorSamplesPerRow samples.
+};
+
+/// The first of the rows of the XMM file that P5's generated code selects: Encodings.def's scalar SSE moves
+/// through its conversions, contiguous. They keep the general rows' breadth (Every), as before P5b; every
+/// other row of the XMM file, P5b's, is sampled at Vector breadth.
+inline constexpr auto SelectedVectorRowsFrom = Mnemonic::MovssRR;
+
+/// The last of the rows of the XMM file that P5's generated code selects (SelectedVectorRowsFrom).
+inline constexpr auto SelectedVectorRowsThrough = Mnemonic::Cvtsd2ss;
+
+/// How widely @p mnemonic's row is sampled: Vector for a row with an XMM operand outside
+/// SelectedVectorRowsFrom … SelectedVectorRowsThrough, Every for any other.
+[[nodiscard]] SampleBreadth sampleBreadthOf(Mnemonic mnemonic) noexcept;
 
 /// One instruction to encode and check: a row, its explicit operands, and where its label lies.
 struct EncodingSample

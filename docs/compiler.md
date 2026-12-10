@@ -47,8 +47,10 @@ an operation, a pattern or an encoding is adding a row:
 | Compile weights per instruction class | `CompileWeights` |
 | Calling conventions | `ConventionRow`s: x86-64's `WasmInternal`, `SystemV`, `Windows64`, `Safepoint`; arm64's `WasmInternal`, `Aapcs64`, `Safepoint` |
 | Frame rule | `ITarget::frameRule()`; x86-64's `X64FrameRule` |
-| Instruction selection | `x86_64/Selector.hpp`'s selection table |
-| Encodings | `x86_64/Encodings.def` |
+| Instruction selection | `x86_64/Selector.hpp`'s selection table; a row's `Requires` is a set of CPU features, all needed |
+| Encodings | `x86_64/Encodings.def`: legacy SSE and VEX rows, each VEX row's map, `pp` and `L` its `PrefixTable` row; a 16-byte memory operand `M128A` where the instruction needs it aligned, which the machine verifier holds it to |
+| CPU features, and where the probe finds them | `machine::CpuFeatureTable`; `execution::CpuidFeatureTable` and `OsStateTable` (AVX, AVX2 and FMA only where XCR0 shows the YMM state saved; AVX2 and FMA only beside AVX, their rows' prerequisites) |
+| SIMD tiers a test or a campaign masks the probe to | `x86_64/SimdTierTable.hpp` |
 | Context layout | `ContextLayout.hpp`'s field rows, checked against a golden on every host |
 | Runtime stubs and helpers | `RuntimeStubTable`, `RuntimeHelperTable` |
 | Exceptions to an effect's rule | `MemoryMotionTable` (which Poll operations run no code), `CountdownRuleTable` |

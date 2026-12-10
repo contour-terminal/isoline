@@ -3,8 +3,9 @@
 
 // x86-64 instruction selection, driven by one table: Selection.def's rows, each {name, root operation,
 // pattern, requires, cost, emitter}, grouped by root operation in Operation order and tried in table order
-// (P5 Decision "Instruction selection: table-driven maximal munch"). A row applies when the target has the
-// CPU feature it requires and its pattern matches the instruction's operands; its emitter is data: an
+// (P5 Decision "Instruction selection: table-driven maximal munch"). A row applies when the target has every
+// CPU feature it requires (its Requires set is a subset of the target's, P5b D25) and its pattern matches the
+// instruction's operands; its emitter is data: an
 // EmitterKind and the forms, condition and parameter it is given, interpreted by the selector, so that rows
 // of one shape (every ALU operation, every comparison) share one emitter. Every operation has a baseline row
 // (no feature, pattern Any) last among its rows, which every other row falls back to.
@@ -321,15 +322,15 @@ namespace emitters
     }
 } // namespace emitters
 
-/// The Requires column's spelling: a CPU feature, or Baseline for none.
+/// The Requires column's spelling: the CPU features a row needs, Baseline for none.
 namespace requirements
 {
-    inline constexpr auto Baseline = std::optional<machine::CpuFeature> {};       ///< Every x86-64.
-    inline constexpr auto Sse41 = std::optional { machine::CpuFeature::Sse41 };   ///< SSE4.1.
-    inline constexpr auto Popcnt = std::optional { machine::CpuFeature::Popcnt }; ///< POPCNT.
-    inline constexpr auto Lzcnt = std::optional { machine::CpuFeature::Lzcnt };   ///< LZCNT.
-    inline constexpr auto Bmi1 = std::optional { machine::CpuFeature::Bmi1 };     ///< BMI1.
-    inline constexpr auto Bmi2 = std::optional { machine::CpuFeature::Bmi2 };     ///< BMI2.
+    inline constexpr auto Baseline = machine::CpuFeatures {};                               ///< Every x86-64.
+    inline constexpr auto Sse41 = machine::CpuFeatures {}.with(machine::CpuFeature::Sse41); ///< SSE4.1.
+    inline constexpr auto Popcnt = machine::CpuFeatures {}.with(machine::CpuFeature::Popcnt); ///< POPCNT.
+    inline constexpr auto Lzcnt = machine::CpuFeatures {}.with(machine::CpuFeature::Lzcnt);   ///< LZCNT.
+    inline constexpr auto Bmi1 = machine::CpuFeatures {}.with(machine::CpuFeature::Bmi1);     ///< BMI1.
+    inline constexpr auto Bmi2 = machine::CpuFeatures {}.with(machine::CpuFeature::Bmi2);     ///< BMI2.
 } // namespace requirements
 
 /// A row of the selection table: one enumerator per row of Selection.def, in its order.
@@ -343,13 +344,13 @@ enum class SelectionRowId : uint16_t
 /// One row of the selection table.
 struct SelectionRow
 {
-    SelectionRowId row;                             ///< The row; equal to its index.
-    std::string_view name;                          ///< Its name.
-    intermediate::Operation root;                   ///< The operation it selects.
-    Pattern pattern;                                ///< What it asks of the operands.
-    std::optional<machine::CpuFeature> requirement; ///< The CPU feature it needs; none for every x86-64.
-    uint8_t cost;                                   ///< The instructions it emits, about: the statistics'.
-    Emission emitter;                               ///< What emits it.
+    SelectionRowId row;               ///< The row; equal to its index.
+    std::string_view name;            ///< Its name.
+    intermediate::Operation root;     ///< The operation it selects.
+    Pattern pattern;                  ///< What it asks of the operands.
+    machine::CpuFeatures requirement; ///< The CPU features it needs, all of them; none for every x86-64.
+    uint8_t cost;                     ///< The instructions it emits, about: the statistics'.
+    Emission emitter;                 ///< What emits it.
 };
 
 /// Every selection row, in Selection.def's order.
@@ -425,7 +426,7 @@ inline constexpr auto RowsByOperation = [] {
         if (range.begin == range.end)
             return false;
         auto const& baseline = table[range.end - 1];
-        if (baseline.requirement.has_value() || baseline.pattern != Pattern::Any)
+        if (baseline.requirement != machine::CpuFeatures {} || baseline.pattern != Pattern::Any)
             return false;
     }
     return true;

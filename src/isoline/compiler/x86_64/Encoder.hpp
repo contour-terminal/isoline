@@ -4,10 +4,11 @@
 // x86-64's instruction encoder, driven by one table. Each row of Encodings.def is an instruction form: its
 // prefix, REX.W, opcode, ModRM use and immediate width, the kinds and roles of its operands, and its Intel
 // syntax. encode() interprets a row for the operands it is given, with no code of any one instruction: REX
-// W/R/X/B (and a REX of its own for spl, bpl, sil and dil), ModRM and SIB with their special cases (rsp and
-// r12 bases take a SIB, rbp and r13 bases a displacement), disp8 or disp32, rip-relative operands and rel32
-// targets as CodeBuffer fixups, and the immediate. What it refuses, it refuses by EncodeError, never by
-// emitting something else.
+// W/R/X/B (and a REX of its own for spl, bpl, sil and dil), or a VEX prefix in its two-byte form wherever its
+// fields allow and its three-byte form otherwise, with vvvv's register (P5b D10); ModRM and SIB with their
+// special cases (rsp and r12 bases take a SIB, rbp and r13 bases a displacement), disp8 or disp32,
+// rip-relative operands and rel32 targets as CodeBuffer fixups, and the immediate, or a fourth register in
+// its high nibble. What it refuses, it refuses by EncodeError, never by emitting something else.
 
 #include <algorithm>
 #include <array>
@@ -39,38 +40,45 @@ enum class Mnemonic : uint16_t
 /// Where an explicit operand goes in the encoding.
 enum class Field : uint8_t
 {
-    ModRmReg,       ///< ModRM.reg (REX.R): a register.
-    ModRmRm,        ///< ModRM.rm (REX.B, with SIB and REX.X for memory): a register or a memory operand.
-    OpcodeRegister, ///< The opcode's low three bits (REX.B): a register.
-    Immediate,      ///< The immediate field.
-    Relative,       ///< A rel32 to a label.
-    Condition,      ///< A condition code, added to the opcode's last byte.
-    VexRegister,    ///< VEX.vvvv, inverted: a general register (BMI1's andn's inverted operand).
+    ModRmReg,          ///< ModRM.reg (REX.R): a register.
+    ModRmRm,           ///< ModRM.rm (REX.B, with SIB and REX.X for memory): a register or a memory operand.
+    OpcodeRegister,    ///< The opcode's low three bits (REX.B): a register.
+    Immediate,         ///< The immediate field.
+    Relative,          ///< A rel32 to a label.
+    Condition,         ///< A condition code, added to the opcode's last byte.
+    VexRegister,       ///< VEX.vvvv, inverted: a general register (BMI1's andn's inverted operand) or an XMM
+                       ///< register (a three-operand vector instruction's first source).
+    ImmediateRegister, ///< The immediate's high four bits (Intel's /is4): an XMM register (VEX's blends).
 };
 
 /// Where a form places its explicit operands: the Form column of Encodings.def.
 enum class Form : uint8_t
 {
-    ZeroOperands,            ///< No explicit operand.
-    RegisterModRm,           ///< ModRM.reg, ModRM.rm (Intel's RM).
-    ModRmRegister,           ///< ModRM.rm, ModRM.reg (Intel's MR).
-    ModRmOnly,               ///< ModRM.rm, an opcode extension in ModRM.reg (Intel's M).
-    ModRmImmediate,          ///< ModRM.rm, the immediate (Intel's MI).
-    RegisterModRmImmediate,  ///< ModRM.reg, ModRM.rm, the immediate (Intel's RMI).
-    OpcodeRegister,          ///< The opcode's low bits (Intel's O).
-    OpcodeRegisterImmediate, ///< The opcode's low bits, the immediate (Intel's OI).
-    Relative,                ///< A rel32 (Intel's D).
-    ConditionRelative,       ///< A condition code, a rel32 (jcc).
-    ConditionRegisterModRm,  ///< A condition code, ModRM.reg, ModRM.rm (cmovcc).
-    ConditionModRm,          ///< A condition code, ModRM.rm (setcc).
-    RegisterVexModRm,        ///< ModRM.reg, VEX.vvvv, ModRM.rm (Intel's RVM: andn).
+    ZeroOperands,              ///< No explicit operand.
+    RegisterModRm,             ///< ModRM.reg, ModRM.rm (Intel's RM).
+    ModRmRegister,             ///< ModRM.rm, ModRM.reg (Intel's MR).
+    ModRmOnly,                 ///< ModRM.rm, an opcode extension in ModRM.reg (Intel's M).
+    ModRmImmediate,            ///< ModRM.rm, the immediate (Intel's MI).
+    RegisterModRmImmediate,    ///< ModRM.reg, ModRM.rm, the immediate (Intel's RMI).
+    OpcodeRegister,            ///< The opcode's low bits (Intel's O).
+    OpcodeRegisterImmediate,   ///< The opcode's low bits, the immediate (Intel's OI).
+    Relative,                  ///< A rel32 (Intel's D).
+    ConditionRelative,         ///< A condition code, a rel32 (jcc).
+    ConditionRegisterModRm,    ///< A condition code, ModRM.reg, ModRM.rm (cmovcc).
+    ConditionModRm,            ///< A condition code, ModRM.rm (setcc).
+    RegisterVexModRm,          ///< ModRM.reg, VEX.vvvv, ModRM.rm (Intel's RVM: andn, vaddps).
+    ModRmRegisterImmediate,    ///< ModRM.rm, ModRM.reg, the immediate (Intel's MRI: pextrb).
+    VexModRmImmediate,         ///< VEX.vvvv, ModRM.rm, the immediate (Intel's VMI: a VEX shift by a count).
+    RegisterVexModRmImmediate, ///< ModRM.reg, VEX.vvvv, ModRM.rm, the immediate (Intel's RVMI: vshufps).
+    RegisterVexModRmRegister,  ///< ModRM.reg, VEX.vvvv, ModRM.rm, a register in the immediate (Intel's RVMR:
+                               ///< vblendvps).
 };
 
 /// The last Form enumerator.
-inline constexpr auto LastForm = Form::RegisterVexModRm;
+inline constexpr auto LastForm = Form::RegisterVexModRmRegister;
 
 /// The most explicit operands an instruction form has.
-inline constexpr auto MaximumExplicitOperands = std::size_t { 3 };
+inline constexpr auto MaximumExplicitOperands = std::size_t { 4 };
 
 /// One Form's fields, by explicit operand.
 struct FormRow
@@ -103,6 +111,18 @@ inline constexpr auto FormTable = std::to_array<FormRow>({
     { .form = Form::RegisterVexModRm,
       .fields = { Field::ModRmReg, Field::VexRegister, Field::ModRmRm },
       .count = 3 },
+    { .form = Form::ModRmRegisterImmediate,
+      .fields = { Field::ModRmRm, Field::ModRmReg, Field::Immediate },
+      .count = 3 },
+    { .form = Form::VexModRmImmediate,
+      .fields = { Field::VexRegister, Field::ModRmRm, Field::Immediate },
+      .count = 3 },
+    { .form = Form::RegisterVexModRmImmediate,
+      .fields = { Field::ModRmReg, Field::VexRegister, Field::ModRmRm, Field::Immediate },
+      .count = 4 },
+    { .form = Form::RegisterVexModRmRegister,
+      .fields = { Field::ModRmReg, Field::VexRegister, Field::ModRmRm, Field::ImmediateRegister },
+      .count = 4 },
 });
 
 static_assert(
@@ -125,7 +145,8 @@ static_assert(
 }
 
 /// The prefix a row emits before its opcode: the Prefix column. A legacy one goes before REX; a VEX one
-/// stands in for REX and the opcode's escape bytes.
+/// stands in for REX and the opcode's escape bytes, and is named after its implied prefix and its opcode map.
+/// A VEX row's other VEX fields are columns too: W its RexW, vvvv its VexRegister field (P5b D10).
 enum class Prefix : uint8_t
 {
     None,      ///< None.
@@ -135,20 +156,26 @@ enum class Prefix : uint8_t
     Hex3E,     ///< 0x3E: the DS override, which CET reads as notrack before an indirect jmp or call.
     HexF0,     ///< 0xF0: lock, an atomic read-modify-write of its memory operand.
     Hex66F0,   ///< 0x66 0xF0: the operand-size override and lock, a 16-bit atomic read-modify-write.
-    VexF20F3A, ///< A three-byte VEX of the implied F2 and the 0F 3A opcode map (BMI2's rorx).
-    Vex0F38,   ///< A three-byte VEX of no implied prefix and the 0F 38 opcode map (BMI1's andn).
+    VexF20F3A, ///< VEX of the implied F2 and the 0F 3A opcode map (BMI2's rorx).
+    Vex0F38,   ///< VEX of no implied prefix and the 0F 38 opcode map (BMI1's andn).
+    Vex0F,     ///< VEX of no implied prefix and the 0F map (vaddps, vmovups).
+    Vex660F,   ///< VEX of the implied 66 and the 0F map (vpaddd, vaddpd).
+    VexF30F,   ///< VEX of the implied F3 and the 0F map (vaddss, vmovdqu).
+    VexF20F,   ///< VEX of the implied F2 and the 0F map (vaddsd, vpshuflw).
+    Vex660F38, ///< VEX of the implied 66 and the 0F 38 map (vpshufb, vpminsd, FMA).
+    Vex660F3A, ///< VEX of the implied 66 and the 0F 3A map (vpalignr, vpinsrd, vblendvps).
 };
 
 /// The last Prefix enumerator.
-inline constexpr auto LastPrefix = Prefix::Vex0F38;
+inline constexpr auto LastPrefix = Prefix::Vex660F3A;
 
 /// What a Prefix is made of.
 enum class PrefixKind : uint8_t
 {
     None,   ///< Nothing.
     Legacy, ///< One or two legacy bytes before REX.
-    Vex,    ///< A three-byte VEX (C4) in place of REX and the escape bytes; L = 0, vvvv a VexRegister field's
-            ///< register or unused (1111).
+    Vex,    ///< A VEX in place of REX and the escape bytes: two bytes (C5) where its map is 0F, W is 0 and no
+            ///< X or B is set, three (C4) otherwise; vvvv a VexRegister field's register or unused (1111).
 };
 
 /// The most bytes a Legacy prefix has: 66 F0, a 16-bit lock's.
@@ -161,8 +188,10 @@ struct PrefixRow
     PrefixKind kind;                                   ///< What it is made of.
     std::array<uint8_t, MaximumLegacyBytes> legacy {}; ///< A Legacy one's bytes, the first legacyBytes.
     uint8_t legacyBytes = 0;                           ///< How many bytes a Legacy one has.
-    uint8_t vexPp = 0;  ///< A Vex one's implied legacy prefix (pp: 0 none, 1 66, 2 F3, 3 F2).
-    uint8_t vexMap = 0; ///< A Vex one's opcode map (m-mmmm: 1 0F, 2 0F 38, 3 0F 3A).
+    uint8_t vexPp = 0;     ///< A Vex one's implied legacy prefix (pp: 0 none, 1 66, 2 F3, 3 F2).
+    uint8_t vexMap = 0;    ///< A Vex one's opcode map (m-mmmm: 1 0F, 2 0F 38, 3 0F 3A).
+    uint8_t vexLength = 0; ///< A Vex one's L: 0, 128 bits (and a scalar's, which ignores it); 256-bit forms
+                           ///< are no row's (D23).
 };
 
 /// Every Prefix, in enumerator order.
@@ -174,19 +203,36 @@ inline constexpr auto PrefixTable = std::to_array<PrefixRow>({
     { .prefix = Prefix::Hex3E, .kind = PrefixKind::Legacy, .legacy = { 0x3e }, .legacyBytes = 1 },
     { .prefix = Prefix::HexF0, .kind = PrefixKind::Legacy, .legacy = { 0xf0 }, .legacyBytes = 1 },
     { .prefix = Prefix::Hex66F0, .kind = PrefixKind::Legacy, .legacy = { 0x66, 0xf0 }, .legacyBytes = 2 },
-    { .prefix = Prefix::VexF20F3A, .kind = PrefixKind::Vex, .vexPp = 3, .vexMap = 3 },
-    { .prefix = Prefix::Vex0F38, .kind = PrefixKind::Vex, .vexPp = 0, .vexMap = 2 },
+    { .prefix = Prefix::VexF20F3A, .kind = PrefixKind::Vex, .vexPp = 3, .vexMap = 3, .vexLength = 0 },
+    { .prefix = Prefix::Vex0F38, .kind = PrefixKind::Vex, .vexPp = 0, .vexMap = 2, .vexLength = 0 },
+    { .prefix = Prefix::Vex0F, .kind = PrefixKind::Vex, .vexPp = 0, .vexMap = 1, .vexLength = 0 },
+    { .prefix = Prefix::Vex660F, .kind = PrefixKind::Vex, .vexPp = 1, .vexMap = 1, .vexLength = 0 },
+    { .prefix = Prefix::VexF30F, .kind = PrefixKind::Vex, .vexPp = 2, .vexMap = 1, .vexLength = 0 },
+    { .prefix = Prefix::VexF20F, .kind = PrefixKind::Vex, .vexPp = 3, .vexMap = 1, .vexLength = 0 },
+    { .prefix = Prefix::Vex660F38, .kind = PrefixKind::Vex, .vexPp = 1, .vexMap = 2, .vexLength = 0 },
+    { .prefix = Prefix::Vex660F3A, .kind = PrefixKind::Vex, .vexPp = 1, .vexMap = 3, .vexLength = 0 },
 });
+
+/// The opcode map a VEX may take in its two-byte form, which implies it: 0F.
+inline constexpr auto VexTwoByteMap = uint8_t { 1 };
 
 static_assert(
     [] {
         auto index = std::size_t { 0 };
         for (auto const& row: PrefixTable)
+        {
             if (static_cast<std::size_t>(row.prefix) != index++)
                 return false;
+            // Each VEX row names a pp, map and L of its own, which decoding reads back to it.
+            for (auto const& other: PrefixTable | std::views::take(index - 1))
+                if (row.kind == PrefixKind::Vex && other.kind == PrefixKind::Vex && other.vexPp == row.vexPp
+                    && other.vexMap == row.vexMap && other.vexLength == row.vexLength)
+                    return false;
+        }
         return index == static_cast<std::size_t>(LastPrefix) + 1;
     }(),
-    "PrefixTable must hold one row per Prefix, at the index of its enumerator");
+    "PrefixTable must hold one row per Prefix, at the index of its enumerator, each VEX one's fields its "
+    "own");
 
 /// The row of @p prefix.
 [[nodiscard]] constexpr PrefixRow const& prefixRow(Prefix prefix) noexcept
@@ -196,6 +242,9 @@ static_assert(
 
 /// The first byte of a three-byte VEX: what is LES outside 64-bit mode.
 inline constexpr auto VexThreeBytes = uint8_t { 0xc4 };
+
+/// The first byte of a two-byte VEX: what is LDS outside 64-bit mode.
+inline constexpr auto VexTwoBytes = uint8_t { 0xc5 };
 
 /// The REX.W bit a row sets: the RexW column.
 enum class RexW : uint8_t
@@ -247,25 +296,30 @@ template <typename... Bytes>
 /// What one operand of an instruction form is.
 enum class OperandKind : uint8_t
 {
-    General8,   ///< An 8-bit General register (al … r15b; spl, bpl, sil and dil take a REX).
-    General16,  ///< A 16-bit General register.
-    General32,  ///< A 32-bit General register.
-    General64,  ///< A 64-bit General register.
-    Vector,     ///< An XMM register.
-    Memory8,    ///< A byte in memory.
-    Memory16,   ///< A word in memory.
-    Memory32,   ///< A doubleword in memory.
-    Memory64,   ///< A quadword in memory.
-    Memory128,  ///< Sixteen bytes in memory.
-    Address,    ///< An address, not accessed (lea).
-    Signed8,    ///< An 8-bit immediate, sign-extended.
-    Unsigned8,  ///< An 8-bit immediate, unsigned (a shift count).
-    Signed32,   ///< A 32-bit immediate, sign-extended to 64 bits.
-    Unsigned32, ///< A 32-bit immediate of a 32-bit operation.
-    Signed64,   ///< A 64-bit immediate.
-    Rounding,   ///< roundss's 8-bit rounding mode; bit 2 (use MXCSR) is never set.
-    Condition,  ///< A condition code (ConditionCode).
-    Label,      ///< A branch or call target.
+    General8,         ///< An 8-bit General register (al … r15b; spl, bpl, sil and dil take a REX).
+    General16,        ///< A 16-bit General register.
+    General32,        ///< A 32-bit General register.
+    General64,        ///< A 64-bit General register.
+    Vector,           ///< An XMM register.
+    Memory8,          ///< A byte in memory.
+    Memory16,         ///< A word in memory.
+    Memory32,         ///< A doubleword in memory.
+    Memory64,         ///< A quadword in memory.
+    Memory128,        ///< Sixteen bytes in memory, at any address: a VEX row's, and the unaligned moves'.
+    Memory128Aligned, ///< Sixteen bytes in memory at a 16-byte-aligned address, or #GP: a legacy SSE packed
+                      ///< operand, and VEX's aligned moves (Intel SDM vol. 1, 14.9). AllowsMemory::Aligned16.
+    Address,          ///< An address, not accessed (lea).
+    Signed8,          ///< An 8-bit immediate, sign-extended.
+    Unsigned8,        ///< An 8-bit immediate, unsigned (a shift count).
+    Signed32,         ///< A 32-bit immediate, sign-extended to 64 bits.
+    Unsigned32,       ///< A 32-bit immediate of a 32-bit operation.
+    Signed64,         ///< A 64-bit immediate.
+    Rounding,         ///< roundss's 8-bit rounding mode; bit 2 (use MXCSR) is never set.
+    Predicate,        ///< cmpps's 8-bit comparison predicate, 0 to 7, which llvm-mc spells in the mnemonic
+                      ///< (cmpltps).
+    VexPredicate,     ///< vcmpps's 8-bit comparison predicate, 0 to 31 (vcmpgtps, vcmpeq_uqps).
+    Condition,        ///< A condition code (ConditionCode).
+    Label,            ///< A branch or call target.
 };
 
 /// Whether an operand is one of the explicit operands encode() takes, or a fixed register the encoding
@@ -276,6 +330,12 @@ enum class Placement : uint8_t
     Implicit, ///< Not an operand: the fixed register the instruction reads or writes.
 };
 
+/// How many comparison predicates cmpps takes: a Predicate operand's values.
+inline constexpr auto PredicateCount = std::size_t { 8 };
+
+/// How many comparison predicates vcmpps takes: a VexPredicate operand's values.
+inline constexpr auto VexPredicateCount = std::size_t { 32 };
+
 /// One operand of an instruction form: its kind, what the instruction does with it, and for an implicit one
 /// the register.
 struct OperandSlot
@@ -283,31 +343,35 @@ struct OperandSlot
     OperandKind kind = OperandKind::General64;             ///< What it is.
     machine::OperandRole role = machine::OperandRole::Use; ///< Read, written, or both.
     Placement placement = Placement::Explicit;             ///< Explicit or implicit.
-    std::optional<Gpr> fixed {};                           ///< An implicit operand's register.
+    std::optional<machine::PhysicalRegister> fixed {};     ///< An implicit operand's register: a General one,
+                                                           ///< or xmm0 (SSE4.1's blends).
 };
 
 /// The spelling of Encodings.def's Roles column.
 namespace roles
 {
-    inline constexpr auto G8 = OperandKind::General8;         ///< An 8-bit General register.
-    inline constexpr auto G16 = OperandKind::General16;       ///< A 16-bit General register.
-    inline constexpr auto G32 = OperandKind::General32;       ///< A 32-bit General register.
-    inline constexpr auto G64 = OperandKind::General64;       ///< A 64-bit General register.
-    inline constexpr auto X = OperandKind::Vector;            ///< An XMM register.
-    inline constexpr auto M8 = OperandKind::Memory8;          ///< A byte in memory.
-    inline constexpr auto M16 = OperandKind::Memory16;        ///< A word in memory.
-    inline constexpr auto M32 = OperandKind::Memory32;        ///< A doubleword in memory.
-    inline constexpr auto M64 = OperandKind::Memory64;        ///< A quadword in memory.
-    inline constexpr auto M128 = OperandKind::Memory128;      ///< Sixteen bytes in memory.
-    inline constexpr auto Address = OperandKind::Address;     ///< An address (lea).
-    inline constexpr auto S8 = OperandKind::Signed8;          ///< A sign-extended 8-bit immediate.
-    inline constexpr auto U8 = OperandKind::Unsigned8;        ///< An unsigned 8-bit immediate.
-    inline constexpr auto S32 = OperandKind::Signed32;        ///< A sign-extended 32-bit immediate.
-    inline constexpr auto U32 = OperandKind::Unsigned32;      ///< A 32-bit operation's immediate.
-    inline constexpr auto S64 = OperandKind::Signed64;        ///< A 64-bit immediate.
-    inline constexpr auto Rounding = OperandKind::Rounding;   ///< A rounding mode.
-    inline constexpr auto Condition = OperandKind::Condition; ///< A condition code.
-    inline constexpr auto Label = OperandKind::Label;         ///< A branch or call target.
+    inline constexpr auto G8 = OperandKind::General8;               ///< An 8-bit General register.
+    inline constexpr auto G16 = OperandKind::General16;             ///< A 16-bit General register.
+    inline constexpr auto G32 = OperandKind::General32;             ///< A 32-bit General register.
+    inline constexpr auto G64 = OperandKind::General64;             ///< A 64-bit General register.
+    inline constexpr auto X = OperandKind::Vector;                  ///< An XMM register.
+    inline constexpr auto M8 = OperandKind::Memory8;                ///< A byte in memory.
+    inline constexpr auto M16 = OperandKind::Memory16;              ///< A word in memory.
+    inline constexpr auto M32 = OperandKind::Memory32;              ///< A doubleword in memory.
+    inline constexpr auto M64 = OperandKind::Memory64;              ///< A quadword in memory.
+    inline constexpr auto M128 = OperandKind::Memory128;            ///< Sixteen bytes in memory.
+    inline constexpr auto M128A = OperandKind::Memory128Aligned;    ///< Sixteen 16-byte-aligned bytes.
+    inline constexpr auto Address = OperandKind::Address;           ///< An address (lea).
+    inline constexpr auto S8 = OperandKind::Signed8;                ///< A sign-extended 8-bit immediate.
+    inline constexpr auto U8 = OperandKind::Unsigned8;              ///< An unsigned 8-bit immediate.
+    inline constexpr auto S32 = OperandKind::Signed32;              ///< A sign-extended 32-bit immediate.
+    inline constexpr auto U32 = OperandKind::Unsigned32;            ///< A 32-bit operation's immediate.
+    inline constexpr auto S64 = OperandKind::Signed64;              ///< A 64-bit immediate.
+    inline constexpr auto Rounding = OperandKind::Rounding;         ///< A rounding mode.
+    inline constexpr auto Predicate = OperandKind::Predicate;       ///< cmpps's predicate.
+    inline constexpr auto VexPredicate = OperandKind::VexPredicate; ///< vcmpps's predicate.
+    inline constexpr auto Condition = OperandKind::Condition;       ///< A condition code.
+    inline constexpr auto Label = OperandKind::Label;               ///< A branch or call target.
 
     /// An explicit operand of @p kind the instruction reads.
     constexpr OperandSlot use(OperandKind kind) noexcept
@@ -333,7 +397,16 @@ namespace roles
         return OperandSlot { .kind = OperandKind::General64,
                              .role = machine::OperandRole::Use,
                              .placement = Placement::Implicit,
-                             .fixed = reg };
+                             .fixed = physical(reg) };
+    }
+
+    /// The XMM register @p reg, which the instruction reads without naming it (SSE4.1's blends' xmm0).
+    constexpr OperandSlot implicitUse(Xmm reg) noexcept
+    {
+        return OperandSlot { .kind = OperandKind::Vector,
+                             .role = machine::OperandRole::Use,
+                             .placement = Placement::Implicit,
+                             .fixed = physical(reg) };
     }
 
     /// The register @p reg, which the instruction writes without naming it.
@@ -342,7 +415,7 @@ namespace roles
         return OperandSlot { .kind = OperandKind::General64,
                              .role = machine::OperandRole::Def,
                              .placement = Placement::Implicit,
-                             .fixed = reg };
+                             .fixed = physical(reg) };
     }
 
     /// The register @p reg, which the instruction reads and writes without naming it.
@@ -351,7 +424,7 @@ namespace roles
         return OperandSlot { .kind = OperandKind::General64,
                              .role = machine::OperandRole::UseDef,
                              .placement = Placement::Implicit,
-                             .fixed = reg };
+                             .fixed = physical(reg) };
     }
 
     /// The Roles column's operands as an array: what `(use(G64), …)` expands to.
@@ -442,7 +515,8 @@ inline constexpr auto LastMnemonic = static_cast<Mnemonic>(MnemonicCount - 1);
 [[nodiscard]] constexpr bool isMemoryKind(OperandKind kind) noexcept
 {
     return kind == OperandKind::Memory8 || kind == OperandKind::Memory16 || kind == OperandKind::Memory32
-           || kind == OperandKind::Memory64 || kind == OperandKind::Memory128 || kind == OperandKind::Address;
+           || kind == OperandKind::Memory64 || kind == OperandKind::Memory128
+           || kind == OperandKind::Memory128Aligned || kind == OperandKind::Address;
 }
 
 /// The width of the immediate field @p kind takes; None for a kind that is no immediate.
@@ -452,7 +526,9 @@ inline constexpr auto LastMnemonic = static_cast<Mnemonic>(MnemonicCount - 1);
     {
         case OperandKind::Signed8:
         case OperandKind::Unsigned8:
-        case OperandKind::Rounding: return Immediate::Bits8;
+        case OperandKind::Rounding:
+        case OperandKind::Predicate:
+        case OperandKind::VexPredicate: return Immediate::Bits8;
         case OperandKind::Signed32:
         case OperandKind::Unsigned32: return Immediate::Bits32;
         case OperandKind::Signed64: return Immediate::Bits64;
@@ -474,15 +550,19 @@ inline constexpr auto LastMnemonic = static_cast<Mnemonic>(MnemonicCount - 1);
                    && immediateWidthOf(kind) != Immediate::Relative32;
         case Field::Relative: return kind == OperandKind::Label;
         case Field::Condition: return kind == OperandKind::Condition;
-        case Field::VexRegister: return kind == OperandKind::General32 || kind == OperandKind::General64;
+        case Field::VexRegister:
+            return kind == OperandKind::General32 || kind == OperandKind::General64
+                   || kind == OperandKind::Vector;
+        case Field::ImmediateRegister: return kind == OperandKind::Vector;
     }
     return false; // uncovered(field-without-case)
 }
 
 /// Whether @p row's columns agree with each other: its slots fit its form's fields and come before its
-/// implicit ones, which each name a register; its ModRm column matches whether the form has ModRM.reg; its
-/// Immediate column is its immediate slot's width; its opcode has one to three bytes; and its template
-/// names each explicit operand exactly once.
+/// implicit ones, which each name a register of their kind; a VEX field only under a VEX prefix; its ModRm
+/// column matches whether the form has ModRM.reg; its Immediate column is its immediate slot's width (a
+/// byte for a register in it); its opcode has one to three bytes; and its template names each explicit
+/// operand exactly once.
 [[nodiscard]] constexpr bool isWellFormed(EncodingRow const& row) noexcept
 {
     auto const& form = formRow(row.form);
@@ -499,14 +579,19 @@ inline constexpr auto LastMnemonic = static_cast<Mnemonic>(MnemonicCount - 1);
             auto const field = form.fields[index];
             if (slot.placement != Placement::Explicit || slot.fixed.has_value() || !fits(field, slot.kind))
                 return false;
-            if (field == Field::VexRegister && prefixRow(row.prefix).kind != PrefixKind::Vex)
+            if ((field == Field::VexRegister || field == Field::ImmediateRegister)
+                && prefixRow(row.prefix).kind != PrefixKind::Vex)
                 return false;
             hasRegisterField = hasRegisterField || field == Field::ModRmReg;
             hasRmField = hasRmField || field == Field::ModRmRm;
             if (field == Field::Immediate || field == Field::Relative)
                 immediate = immediateWidthOf(slot.kind);
+            if (field == Field::ImmediateRegister)
+                immediate = Immediate::Bits8;
         }
-        else if (slot.placement != Placement::Implicit || !slot.fixed.has_value())
+        else if (slot.placement != Placement::Implicit || !slot.fixed.has_value()
+                 || (slot.fixed->registerClass == machine::RegisterClass::Float)
+                        != (slot.kind == OperandKind::Vector))
             return false;
     }
     // ModRM.reg holds an operand, or an opcode extension when only ModRM.rm does; no ModRM otherwise.

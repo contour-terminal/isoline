@@ -163,6 +163,11 @@ struct StubOperand
     [[nodiscard]] constexpr bool operator==(StubOperand const&) const noexcept = default;
 };
 
+/// The bytes of one slot of a function's constant pool, and the alignment each slot is proven to have: the
+/// target lays the pool out at a multiple of it (x86-64's emitConstants()). A 16-byte-aligned V128 slot is
+/// Task 21's (P5b D11); until then no constant stands where a 16-byte-aligned operand must (AllowsMemory).
+inline constexpr auto ConstantSlotBytes = uint32_t { 8 };
+
 /// A slot of the function's constant pool (MachineFunction::addConstant()).
 struct ConstantOperand
 {

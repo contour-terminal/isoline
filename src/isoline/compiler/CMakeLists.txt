@@ -129,6 +129,7 @@ target_sources(isoline_core
             x86_64/Registers.hpp
             x86_64/Selection.def
             x86_64/Selector.hpp
+            x86_64/SimdTierTable.hpp
             x86_64/SlotCopies.hpp
             WindowsUnwind.hpp
             x86_64/Target.hpp)

@@ -76,17 +76,22 @@ namespace
                                                             .number = static_cast<uint8_t>(number) });
     }
 
-    /// Every register of a register slot's file.
-    std::vector<SlotValue> registerValues(OperandKind kind)
+    /// Every register of a register slot's file; a narrowly sampled XMM slot's SampleVectorRegisters.
+    std::vector<SlotValue> registerValues(OperandKind kind, SampleBreadth breadth)
     {
         auto const registerClass =
             kind == OperandKind::Vector ? RegisterClass::Float : RegisterClass::General;
         auto values = std::vector<SlotValue> {};
-        for (auto const number: std::views::iota(std::size_t { 0 }, RegistersPerFile))
+        auto const add = [&](std::size_t number) {
             values.push_back(
                 { .operand = RegisterOperand {
                       .name = RegisterName::of(machine::PhysicalRegister {
                           .registerClass = registerClass, .number = static_cast<uint8_t>(number) }) } });
+        };
+        if (kind == OperandKind::Vector && breadth == SampleBreadth::Vector)
+            std::ranges::for_each(SampleVectorRegisters, add);
+        else
+            std::ranges::for_each(std::views::iota(std::size_t { 0 }, RegistersPerFile), add);
         return values;
     }
 
@@ -123,6 +128,49 @@ namespace
         return values;
     }
 
+    /// The addressing modes a vector row's memory slot is sampled with: every base without a displacement
+    /// (rsp's and r12's SIB, rbp's and r13's disp8 of 0 among them), each other displacement once, on a base
+    /// below r8 or above r7 in turn; every index once, scales in turn, on a base that runs from rbp (so that
+    /// r13 meets one too); an index with a disp8 and one with a disp32; and rip at each distance. Every REX
+    /// or VEX bit an address sets (X, B) is reached, both ways.
+    std::vector<SlotValue> compactAddresses()
+    {
+        auto values = std::vector<SlotValue> {};
+        for (auto const base: std::views::iota(std::size_t { 0 }, RegistersPerFile))
+            values.push_back({ .operand = MemoryOperand { .base = generalName(base) } });
+        constexpr auto DisplacedBases =
+            std::to_array<Gpr>({ Gpr::Rcx, Gpr::R13, Gpr::Rsp, Gpr::R12, Gpr::Rbp, Gpr::R9, Gpr::Rax });
+        static_assert(DisplacedBases.size() == SampleDisplacements.size() - 1);
+        for (auto const index: std::views::iota(std::size_t { 1 }, SampleDisplacements.size()))
+            values.push_back({ .operand = MemoryOperand {
+                                   .base = generalName(static_cast<std::size_t>(DisplacedBases[index - 1])),
+                                   .displacement = SampleDisplacements[index] } });
+        constexpr auto FirstIndexedBase = static_cast<std::size_t>(Gpr::Rbp);
+        auto rotation = std::size_t { 0 };
+        for (auto const index: std::views::iota(std::size_t { 0 }, RegistersPerFile))
+        {
+            if (index == static_cast<std::size_t>(Gpr::Rsp))
+                continue;
+            values.push_back({ .operand = MemoryOperand {
+                                   .base = generalName((index + FirstIndexedBase) % RegistersPerFile),
+                                   .index = generalName(index),
+                                   .scale = IndexScales[rotation++ % IndexScales.size()] } });
+        }
+        values.push_back(
+            { .operand = MemoryOperand { .base = generalName(static_cast<std::size_t>(Gpr::R9)),
+                                         .index = generalName(static_cast<std::size_t>(Gpr::R10)),
+                                         .scale = 8,
+                                         .displacement = 8 } });
+        values.push_back(
+            { .operand = MemoryOperand { .base = generalName(static_cast<std::size_t>(Gpr::R12)),
+                                         .index = generalName(static_cast<std::size_t>(Gpr::Rax)),
+                                         .scale = 2,
+                                         .displacement = -129 } });
+        for (auto const distance: SampleRipDistances)
+            values.push_back({ .operand = ConstantOperand { .slot = 0 }, .labelDistance = distance });
+        return values;
+    }
+
     /// The immediates of @p kind's slot: those of @p candidates it takes.
     std::vector<SlotValue> immediateValues(OperandKind kind, std::span<int64_t const> candidates)
     {
@@ -141,20 +189,32 @@ namespace
         return values;
     }
 
-    /// The values the samples give a slot of @p kind.
-    std::vector<SlotValue> valuesOf(OperandKind kind)
+    /// Every value 0 … @p count − 1 as an immediate: each condition code, or each comparison predicate.
+    std::vector<SlotValue> enumeratedValues(std::size_t count)
+    {
+        auto values = std::vector<SlotValue> {};
+        for (auto const value: std::views::iota(std::size_t { 0 }, count))
+            values.push_back({ .operand = machine::Immediate { .value = static_cast<int64_t>(value) } });
+        return values;
+    }
+
+    /// The values the samples give a slot of @p kind in a row sampled at @p breadth.
+    std::vector<SlotValue> valuesOf(OperandKind kind, SampleBreadth breadth)
     {
         if (isRegisterKind(kind))
-            return registerValues(kind);
+            return registerValues(kind, breadth);
         if (isMemoryKind(kind))
-            return memoryValues();
+            return breadth == SampleBreadth::Vector ? compactAddresses() : memoryValues();
         if (kind == OperandKind::Rounding)
             return immediateValues(kind, SampleRoundings);
-        auto values = std::vector<SlotValue> {};
         if (kind == OperandKind::Condition)
-            for (auto const code: std::views::iota(std::size_t { 0 }, ConditionCodeCount))
-                values.push_back({ .operand = machine::Immediate { .value = static_cast<int64_t>(code) } });
-        else if (kind == OperandKind::Label)
+            return enumeratedValues(ConditionCodeCount);
+        if (kind == OperandKind::Predicate)
+            return enumeratedValues(PredicateCount);
+        if (kind == OperandKind::VexPredicate)
+            return enumeratedValues(VexPredicateCount);
+        auto values = std::vector<SlotValue> {};
+        if (kind == OperandKind::Label)
             for (auto const distance: SampleBranchDistances)
                 values.push_back({ .operand = LabelOperand {}, .labelDistance = distance });
         else
@@ -183,12 +243,23 @@ namespace
 
 } // namespace
 
+SampleBreadth sampleBreadthOf(Mnemonic mnemonic) noexcept
+{
+    auto const vector =
+        std::ranges::any_of(explicitSlots(encodingRow(mnemonic)),
+                            [](OperandSlot const& slot) { return slot.kind == OperandKind::Vector; });
+    auto const selected = mnemonic >= SelectedVectorRowsFrom && mnemonic <= SelectedVectorRowsThrough;
+    return vector && !selected ? SampleBreadth::Vector : SampleBreadth::Every;
+}
+
 std::vector<EncodingSample> samplesFor(Mnemonic mnemonic)
 {
     auto const& row = encodingRow(mnemonic);
+    auto const breadth = sampleBreadthOf(mnemonic);
+    auto const maximum = breadth == SampleBreadth::Vector ? MaximumVectorSamplesPerRow : MaximumSamplesPerRow;
     auto values = std::vector<std::vector<SlotValue>> {};
     for (auto const& slot: explicitSlots(row))
-        values.push_back(valuesOf(slot.kind));
+        values.push_back(valuesOf(slot.kind, breadth));
 
     auto total = std::size_t { 1 };
     auto widest = std::size_t { 1 };
@@ -210,7 +281,7 @@ std::vector<EncodingSample> samplesFor(Mnemonic mnemonic)
         }
         samples.push_back(sampleOf(mnemonic, values, picks));
     };
-    if (total <= MaximumSamplesPerRow)
+    if (total <= maximum)
     {
         for (auto const number: std::views::iota(std::size_t { 0 }, total))
             take(number);
@@ -226,7 +297,7 @@ std::vector<EncodingSample> samplesFor(Mnemonic mnemonic)
         if (!taken.contains(number))
             take(number);
     }
-    auto const rest = MaximumSamplesPerRow - samples.size();
+    auto const rest = maximum - samples.size();
     for (auto const step: std::views::iota(std::size_t { 0 }, rest))
     {
         auto number = step * total / rest;

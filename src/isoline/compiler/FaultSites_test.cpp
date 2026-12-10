@@ -156,7 +156,7 @@ bool accessesMemory(isoline::compiler::x86_64::Mnemonic mnemonic)
     return std::ranges::any_of(encodingRow(mnemonic).slots, [](auto const& slot) {
         return slot.kind == OperandKind::Memory8 || slot.kind == OperandKind::Memory16
                || slot.kind == OperandKind::Memory32 || slot.kind == OperandKind::Memory64
-               || slot.kind == OperandKind::Memory128;
+               || slot.kind == OperandKind::Memory128 || slot.kind == OperandKind::Memory128Aligned;
     });
 }
 

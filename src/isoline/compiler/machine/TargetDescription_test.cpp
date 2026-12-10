@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cstddef>
 #include <ranges>
+#include <set>
+#include <string_view>
+#include <utility>
 
 #include <isoline/compiler/machine/Target.hpp>
 
@@ -80,4 +84,44 @@ TEST_CASE("CpuFeatures.eachExtendsOneArchitecture")
             CHECK(features.contains(row.feature) == (row.architecture == architecture));
     }
     CHECK(isoline::compiler::machine::featuresOf(Architecture::Arm64).contains(CpuFeature::Cssc));
+}
+
+TEST_CASE("CpuFeatures.tableIsComplete")
+{
+    // One row per CpuFeature, at its enumerator's index (also static_asserted), each named once. Features are
+    // only ever appended: an artifact's identity hashes the set's bits (EngineIdentity::cpuFeatures), so a
+    // feature inserted before another would move its bit. P5b appends SSSE3 and FMA after P5's and P21b's
+    // rows (D10).
+    constexpr auto Expected = std::to_array<std::pair<std::string_view, Architecture>>({
+        { "SSE4.1", Architecture::X64 },
+        { "SSE4.2", Architecture::X64 },
+        { "POPCNT", Architecture::X64 },
+        { "LZCNT", Architecture::X64 },
+        { "BMI1", Architecture::X64 },
+        { "BMI2", Architecture::X64 },
+        { "AVX", Architecture::X64 },
+        { "AVX2", Architecture::X64 },
+        { "CSSC", Architecture::Arm64 },
+        { "LSE", Architecture::Arm64 },
+        { "AVX512F", Architecture::X64 },
+        { "AVX512BW", Architecture::X64 },
+        { "AVX512VL", Architecture::X64 },
+        { "AVX-VNNI", Architecture::X64 },
+        { "SSSE3", Architecture::X64 },
+        { "FMA", Architecture::X64 },
+    });
+    CHECK(CpuFeatureTable.size() == CpuFeatureCount);
+    REQUIRE(CpuFeatureTable.size() == Expected.size());
+    auto names = std::set<std::string_view> {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, CpuFeatureTable.size()))
+    {
+        auto const& row = CpuFeatureTable[index];
+        INFO("feature " << index << ", expected " << Expected[index].first);
+        CHECK(static_cast<std::size_t>(row.feature) == index);
+        CHECK(row.name == Expected[index].first);
+        CHECK(row.architecture == Expected[index].second);
+        CHECK(names.insert(row.name).second);
+    }
+    // A CpuFeatures set holds every feature: one bit each in its uint32_t.
+    CHECK(CpuFeatureCount <= 32);
 }

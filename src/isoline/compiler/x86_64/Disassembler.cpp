@@ -170,24 +170,28 @@ namespace
         uint8_t vexRegister = 0; ///< A VEX's vvvv, uninverted: 0 where unused (1111) or none.
     };
 
-    /// A three-byte VEX at the start of @p bytes as the PrefixTable row of its pp and map, with the REX of
-    /// its R, X, B and W and its vvvv; one that ends inside its three bytes as nothing but them (Truncated);
-    /// none when no row has its fields, or L is used (no row uses it).
+    /// A VEX at the start of @p bytes as the PrefixTable row of its pp, map and L, with the REX of its R, X,
+    /// B and W and its vvvv: three bytes after C4, two after C5 (whose map is 0F, W 0, and X and B clear).
+    /// One that ends inside its bytes is nothing but them (Truncated); none when no row has its fields.
     [[nodiscard]] std::optional<Prefixes> vexPrefixOf(std::span<uint8_t const> bytes) noexcept
     {
-        constexpr auto VexBytes = std::size_t { 3 };
-        if (bytes.empty() || bytes[0] != VexThreeBytes)
+        if (bytes.empty() || (bytes[0] != VexThreeBytes && bytes[0] != VexTwoBytes))
             return std::nullopt;
-        if (bytes.size() < VexBytes)
+        auto const twoBytes = bytes[0] == VexTwoBytes;
+        auto const vexBytes = twoBytes ? std::size_t { 2 } : std::size_t { 3 };
+        if (bytes.size() < vexBytes)
             return Prefixes { .prefix = Prefix::None, .rex = std::nullopt, .opcodeStart = bytes.size() };
-        auto const fields = bytes[1];
-        auto const last = bytes[2];
+        // R, X and B are inverted (set where clear), and so is vvvv. The two-byte form's R stands where the
+        // three-byte form's does, X and B are implied clear, and its last byte is the three-byte form's last.
+        auto const fields =
+            twoBytes ? static_cast<uint8_t>((bytes[1] & 0x80U) | 0x60U | VexTwoByteMap) : bytes[1];
+        auto const last = twoBytes ? static_cast<uint8_t>(bytes[1] & 0x7fU) : bytes[2];
         auto const map = static_cast<uint8_t>(fields & 0x1fU);
         auto const pp = static_cast<uint8_t>(last & 0x03U);
-        if ((last & 0x04U) != 0) // L = 0
-            return std::nullopt;
+        auto const length = static_cast<uint8_t>((last >> 2U) & 1U);
         auto const row = std::ranges::find_if(PrefixTable, [&](PrefixRow const& candidate) {
-            return candidate.kind == PrefixKind::Vex && candidate.vexMap == map && candidate.vexPp == pp;
+            return candidate.kind == PrefixKind::Vex && candidate.vexMap == map && candidate.vexPp == pp
+                   && candidate.vexLength == length;
         });
         if (row == PrefixTable.end())
             return std::nullopt;
@@ -196,7 +200,7 @@ namespace
             | ((fields & 0x40U) == 0 ? RexBitX : 0U) | ((fields & 0x20U) == 0 ? RexBitB : 0U));
         return Prefixes { .prefix = row->prefix,
                           .rex = rex,
-                          .opcodeStart = VexBytes,
+                          .opcodeStart = vexBytes,
                           .vexRegister = static_cast<uint8_t>(~(last >> 3U) & 0x0fU) };
     }
 
@@ -384,14 +388,21 @@ namespace
         return MachineOperand { address };
     }
 
-    /// The immediate field's operand, of @p kind.
-    [[nodiscard]] MachineOperand immediateOf(OperandKind kind, uint64_t field, std::size_t bytes) noexcept
+    /// The immediate field's operand, of @p kind; none for a comparison predicate past its instruction's.
+    [[nodiscard]] std::optional<MachineOperand> immediateOf(OperandKind kind,
+                                                            uint64_t field,
+                                                            std::size_t bytes) noexcept
     {
         switch (kind)
         {
             case OperandKind::Unsigned8:
             case OperandKind::Rounding:
             case OperandKind::Unsigned32: return machine::Immediate { .value = static_cast<int64_t>(field) };
+            case OperandKind::Predicate:
+            case OperandKind::VexPredicate:
+                if (field >= (kind == OperandKind::Predicate ? PredicateCount : VexPredicateCount))
+                    return std::nullopt;
+                return machine::Immediate { .value = static_cast<int64_t>(field) };
             default: return machine::Immediate { .value = signExtended(field, bytes) };
         }
     }
@@ -469,7 +480,13 @@ std::expected<DecodedInstruction, DecodeFailure> decodeInstruction(std::span<uin
                 operand = *reg;
                 break;
             }
-            case Field::Immediate: operand = immediateOf(kind, *field, fieldBytes); break;
+            case Field::Immediate: {
+                auto const immediate = immediateOf(kind, *field, fieldBytes);
+                if (!immediate)
+                    return std::unexpected { DecodeFailure::UnencodableOperand };
+                operand = *immediate;
+                break;
+            }
             case Field::Relative:
                 operand = LabelOperand {};
                 decoded.relative = signExtended(*field, fieldBytes);
@@ -479,6 +496,16 @@ std::expected<DecodedInstruction, DecodeFailure> decodeInstruction(std::span<uin
                 auto const reg = registerOf(kind, prefixes.vexRegister, prefixes);
                 if (!reg)
                     return std::unexpected { DecodeFailure::UnencodableOperand }; // uncovered(vex-unnamed)
+                operand = *reg;
+                break;
+            }
+            case Field::ImmediateRegister: {
+                // The register in the high nibble; the encoder leaves the low one clear.
+                if ((*field & 0x0fU) != 0)
+                    return std::unexpected { DecodeFailure::UnencodableOperand };
+                auto const reg = registerOf(kind, static_cast<uint8_t>(*field >> 4U), prefixes);
+                if (!reg)
+                    return std::unexpected { DecodeFailure::UnencodableOperand }; // uncovered(is4-unnamed)
                 operand = *reg;
                 break;
             }

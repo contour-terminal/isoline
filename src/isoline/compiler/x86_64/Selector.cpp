@@ -808,10 +808,11 @@ namespace
             return position == 0 || (position == 1 && isEntryPoll(instructions[0]));
         }
 
-        /// Whether the target has what @p row requires.
+        /// Whether the target has every feature @p row requires: its Requires set is a subset of the
+        /// target's.
         [[nodiscard]] bool hasRequirement(SelectionRow const& row) const noexcept
         {
-            return !row.requirement || _features.contains(*row.requirement);
+            return _features.containsAll(row.requirement);
         }
 
         /// Bottom-up, per block: each instruction's row, and what it folds.

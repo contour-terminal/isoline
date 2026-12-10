@@ -11,8 +11,9 @@
 // - Pattern: what it asks of the operands (Pattern): Any, RhsConst32, RhsNonZeroConst, StoredConst,
 //   RhsSingleUseLoad, AddressAddConst, ScaledIndexAdd, CompareIntoBranch, CompareIntoSelect, NarrowMemoryCopy,
 //   NarrowSharedMemoryCopy, UnusedResultConst, UnusedResult, StoredReadModifyWriteConst, StoredReadModifyWrite.
-// - Requires: the CPU feature the row needs (Sse41, Popcnt, Lzcnt, Bmi1, Bmi2), or Baseline. Every operation's last
-//   row is its baseline: Baseline and Any, which every gated or folding row falls back to.
+// - Requires: the CPU features the row needs, a set (requirements::Sse41, Popcnt, Lzcnt, Bmi1, Bmi2), or Baseline
+//   for none. A row applies when every feature of its set is the target's (D25). Every operation's last row is its
+//   baseline: Baseline and Any, which every gated or folding row falls back to.
 // - Cost: about how many instructions it emits, for the statistics.
 // - Emitter: what emits it (an Emission): an EmitterKind with the forms, condition and parameter it reads.
 //
