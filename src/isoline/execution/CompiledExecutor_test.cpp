@@ -1270,6 +1270,40 @@ TEST_CASE("CompiledExecutor.hostScratchCoversTheLargestTag")
     CHECK(instance->state().hostScratchCapacity == TagParams + 1);
 }
 
+TEST_CASE("CompiledExecutor.hostScratchCoversWhatTheStoreGainsBetweenCalls")
+{
+    // An entry sizes the scratch only when the store gained a function or a tag since it was last sized
+    // (storeOutgrewHostScratch()): a host function or a tag the embedder adds between two calls, wider than
+    // any before, widens it at the next entry all the same, before generated code can reach either.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    auto const paramsOf = [](std::size_t params) {
+        return isoline::binary::FuncType { .params = std::vector(params, isoline::binary::I32),
+                                           .results = {} };
+    };
+    auto const ignored = [](HostContext&, std::span<Value const>, std::span<Value>) {
+        return HostOutcome {};
+    };
+    auto instance = compiled("(module (func))", InstanceOptions { .imports = [&](Store& store) {
+                                 REQUIRE(store.addTag(store.internType(paramsOf(4))).has_value());
+                                 return std::vector<ExternValue> {};
+                             } });
+    REQUIRE(instance->call(0, {}).has_value());
+    CHECK(instance->state().hostScratchCapacity == 4);
+    // Unchanged store: the entry leaves the scratch as it is.
+    REQUIRE(instance->call(0, {}).has_value());
+    CHECK(instance->state().hostScratchCapacity == 4);
+    // A wider tag, then a wider host function, each added between calls.
+    auto& store = instance->store();
+    REQUIRE(store.addTag(store.internType(paramsOf(7))).has_value());
+    REQUIRE(instance->call(0, {}).has_value());
+    CHECK(instance->state().hostScratchCapacity == 7);
+    REQUIRE(hostImport(paramsOf(9), ignored)(store).size() == 1);
+    REQUIRE(instance->call(0, {}).has_value());
+    CHECK(instance->state().hostScratchCapacity == 9);
+    CHECK(instance->record().hostScratch.size() == 9);
+}
+
 TEST_CASE("Contract.indirectCallsHostAndGuest")
 {
     // call_indirect reaches a guest function and a host function alike, and traps as the reference does on a

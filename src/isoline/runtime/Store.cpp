@@ -877,11 +877,6 @@ std::size_t Store::tableCount() const noexcept
     return _tables.size();
 }
 
-std::size_t Store::tagCount() const noexcept
-{
-    return _tags.size();
-}
-
 void Store::releaseTrailing(TableAddr firstTable, MemAddr firstMemory) noexcept
 {
     requireUnobserved();

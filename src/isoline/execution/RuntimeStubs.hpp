@@ -95,6 +95,19 @@ struct ExecutorRecord
 /// @throws std::bad_alloc when the host has no memory for a wider scratch; the scratch is left as it was.
 void coverHostScratch(compiler::ExecutionState& state, ExecutorRecord& record);
 
+/// Whether @p record's store holds a function or a tag coverHostScratch() has not looked at yet: the question
+/// every entry into generated code asks, inline, so that only an entry after the store grew pays for the call
+/// (a host-to-guest call otherwise paid 36 instructions more for coverHostScratch() and Store::tagCount()).
+/// The answer is never stale: the store only adds functions and tags, and coverHostScratch() is the only
+/// writer of ExecutionState::hostScratch, so a store that has not grown leaves the scratch as it last was.
+/// @param record The record.
+/// @return Whether the store has outgrown what the scratch was last sized for.
+[[nodiscard]] inline bool storeOutgrewHostScratch(ExecutorRecord const& record) noexcept
+{
+    return record.functionsCovered != record.store->functionCount()
+           || record.tagsCovered != record.store->tagCount();
+}
+
 namespace detail
 {
     /// One operand word of a stub.

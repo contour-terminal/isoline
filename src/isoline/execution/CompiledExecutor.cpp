@@ -254,7 +254,8 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
         values[static_cast<std::size_t>(index)] = runtime::encodeValue(argument);
     auto& state = binding.state;
     auto& record = binding.record;
-    coverHostScratch(state, record);
+    if (storeOutgrewHostScratch(record))
+        coverHostScratch(state, record);
     auto const stackAddress = currentStackAddress();
     // What the invocation saves on its own frame and both exits restore (Decision "Per-invocation state").
     auto const savedEntryStackPointer = state.entryStackPointer;
