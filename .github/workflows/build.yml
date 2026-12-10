@@ -924,21 +924,35 @@ jobs:
 
   # Five minutes per fuzz target and lane (fuzz.yml), on x86-64 and on arm64, whose differential runs compare
   # arm64's compiled code. A campaign dispatches fuzz.yml itself, for hours.
+  #
+  # Two parts per architecture side by side, split by build tree (fuzz.yml's run table; every tree of it is in
+  # one part). In one job the four trees, and thirteen runs in four waves on the four cores, passed the hour at
+  # a1df7713f on both architectures: x86-64 built for 19 minutes (clang-fuzz-asan), 11 (the guard-page fuzzer)
+  # and 11 (clang-fuzz-tsan); arm64 for 14, 8 and 8, fuzzed 20 and replayed for 7.
+  #   - libFuzzer + ASan: clang-fuzz-asan's ten runs (the threads target's t1, t2 and t2s among them) in three
+  #     waves, the tools' test, the object smoke and the Wasmtime threads runner for t2: some 39 minutes on
+  #     x86-64, 34 on arm64.
+  #   - guard pages + TSan: the guard-page lanes (clang-fuzz) and t2 under ThreadSanitizer (clang-fuzz-tsan) in
+  #     one wave, the Wasmtime threads runner again, and the guard corpus's replay under clang-release: some 37
+  #     minutes on x86-64, 31 on arm64.
   linux-clang-fuzz-smoke:
-    name: Linux Clang (fuzz smoke, libFuzzer + ASan)${{ matrix.suffix }}
+    name: Linux Clang (fuzz smoke, ${{ matrix.part.name }})${{ matrix.arch.suffix }}
     needs: plan
     if: needs.plan.outputs.lane == 'full'
     strategy:
       fail-fast: false
       matrix:
-        include:
+        arch:
           - { runner: ubuntu-24.04, suffix: "" }
           - { runner: ubuntu-24.04-arm, suffix: " arm64" }
+        part:
+          - { name: "libFuzzer + ASan", trees: "clang-fuzz-asan" }
+          - { name: "guard pages + TSan", trees: "clang-fuzz,clang-fuzz-tsan" }
     uses: ./.github/workflows/fuzz.yml
     with:
-      runner: ${{ matrix.runner }}
+      runner: ${{ matrix.arch.runner }}
+      trees: ${{ matrix.part.trees }}
       seconds: 300
-      # The build, the guard-page build and its release replay, and three waves of five-minute runs.
       timeout-minutes: 60
 
   # The AVX-512 tiers of the shared bulk kernels (runtime/SharedCopyX86_64Tiers.cpp) under Intel SDE, which

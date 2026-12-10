@@ -6,7 +6,8 @@ name: Fuzz
 # the runner has cores, each process's hours are CPU-hours: a campaign of N processes for S seconds is
 # N × S / 3600 CPU-hours of its run. A campaign of both differential lanes dispatches one run each. The
 # guard-page lanes run on both architectures: the differential target with the compiled engine on guard pages,
-# built without a sanitizer (spec §7) in the plain clang-fuzz preset.
+# built without a sanitizer (spec §7) in the plain clang-fuzz preset. A run builds only the trees its runs
+# need (the table's tree column, below), so the smoke run splits by tree into jobs side by side (build.yml).
 
 on:
   # A campaign before this workflow reaches the default branch, where a dispatch needs it: a push of a branch
@@ -30,6 +31,10 @@ on:
         default: 1
       runs:
         description: "The runs to fuzz, by name (the table below), separated by commas; all for every run"
+        type: string
+        default: all
+      trees:
+        description: "Of those runs, the ones of these build trees (the table's tree column: clang-fuzz-asan, clang-fuzz, clang-fuzz-tsan), separated by commas; all for every tree"
         type: string
         default: all
       rss-mb:
@@ -73,111 +78,24 @@ env:
 
 jobs:
   fuzz:
-    name: libFuzzer + ASan (${{ inputs.runner || 'ubuntu-24.04-arm' }})
+    name: libFuzzer (${{ inputs.trees || 'all' }}, ${{ inputs.runner || 'ubuntu-24.04-arm' }})
     runs-on: ${{ inputs.runner || 'ubuntu-24.04-arm' }}
     timeout-minutes: ${{ inputs.timeout-minutes || 360 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install LLVM ${{ env.LLVM_VERSION }}, its clang-tidy and Ninja
-        uses: ./.github/actions/install-llvm
-        # Three bounded attempts of a normally 30- to 53-second install (the action's).
-        timeout-minutes: 8
-        with:
-          version: ${{ env.LLVM_VERSION }}
-          # clang-tidy-${LLVM_VERSION}: the clang-release tree of the Wasmtime threads runner runs clang-tidy
-          # (ISOLINE_CLANG_TIDY), which must be the compiler's LLVM's (cmake/IsolineClangTidy.cmake); the
-          # image's /usr/bin/clang-tidy is LLVM 18.
-          packages: clang-tidy-${{ env.LLVM_VERSION }} ninja-build
-      - name: Configure
-        run: >
-          cmake --preset clang-fuzz-asan
-          -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
-          -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
-          -DISOLINE_FETCH_DEPS=ON
-      - name: Build
-        run: cmake --build --preset clang-fuzz-asan
-      - name: Configure and build the guard-page fuzzer
-        # The differential target with the compiled engine on guard pages runs without a sanitizer (spec §7;
-        # tests/fuzz/CMakeLists.txt), so it is built in the plain clang-fuzz preset.
-        run: |
-          cmake --preset clang-fuzz -DCMAKE_C_COMPILER="clang-$LLVM_VERSION" \
-            -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION" -DISOLINE_FETCH_DEPS=ON
-          cmake --build --preset clang-fuzz --target isoline_differential_guard_fuzzer
-      - name: Test the tools
-        # The eight fuzz tools under libFuzzer: -h, an unknown option, and Ctrl+C (tests/fuzz/FuzzToolProcess_test.cpp).
-        run: ctest --test-dir out/clang-fuzz-asan -R '^isoline_fuzz_tools_test$' --output-on-failure
-      - name: Smoke the object fuzzer
-        # object-fuzzer-{seeds,work,smoke} (label fuzz): the object loader's target for a minute from its seeds
-        # and committed findings, which ends with exit status 0 (tests/fuzz/ObjectFuzzers.cmake).
-        run: ctest --test-dir out/clang-fuzz-asan -L '^fuzz$' --output-on-failure --no-tests=error
-      - name: Seed
-        # Each target's generated seeds within its -max_len (the table below), and the spec suite's binaries for
-        # the load target, each under its digest.
-        run: |
-          set -euo pipefail
-          out/clang-fuzz-asan/tests/fuzz/isoline-fuzz-seeds load out/fuzz/seeds/load 262144
-          out/clang-fuzz-asan/tests/fuzz/isoline-fuzz-seeds text out/fuzz/seeds/text 262144
-          find tests/spec -name '*.wasm' -size -256k -print0 | while IFS= read -r -d '' module; do
-            cp "$module" "out/fuzz/seeds/load/spec-$(sha256sum < "$module" | cut -c1-16).wasm"
-          done
-          mkdir -p out/fuzz/seeds/differential out/fuzz/seeds/compile out/fuzz/seeds/disassembler out/fuzz/seeds/threads
-          # The object target's seeds: the seed writer's and the spec suite's objects (mode 0 and mode 1).
-          tests/fuzz/make-object-corpus.py out/clang-fuzz-asan out/fuzz/seeds/object
-      - name: Fetch the pinned Wasmtime
-        # The threads target's oracle (ISOLINE_WASMTIME): t2s compares Wasmtime's results and traps. A failed
-        # fetch fails the step, so a threads run never fuzzes without its oracle by accident.
-        run: |
-          set -euo pipefail
-          wasmtime=$(python3 -I scripts/fetch-tools.py --tool wasmtime)
-          test -x "$wasmtime"
-          echo "ISOLINE_WASMTIME=$wasmtime" >> "$GITHUB_ENV"
-      - name: Build the Wasmtime threads runner
-        # Lane t2's other side (ISOLINE_WASMTIME_THREADS_RUNNER): wasmtime-threads-runner, Wasmtime's C API
-        # running each agent on a thread of its own (benchmarks/WasmtimeThreadsRunner.cpp). It links the pinned
-        # prebuilt archive, so it is built only in a Release tree without a sanitizer
-        # (cmake/IsolineWasmtimeThreadsRunner.cmake), and only for a run of lane t2. A failed build fails the
-        # step, so t2 never fuzzes without Wasmtime by accident.
-        env:
-          RUNS: ${{ inputs.runs }}
-        run: |
-          set -euo pipefail
-          if [ -z "$RUNS" ]; then RUNS="${GITHUB_REF_NAME##*/}"; fi
-          if [ "$RUNS" != all ] && [[ ",$RUNS," != *",threads-t2,"* ]] && [[ ",$RUNS," != *",threads-t2-tsan,"* ]]; then
-            echo "no run of lane t2: the runner is not needed"
-            exit 0
-          fi
-          python3 -I scripts/fetch-tools.py --tool wasmtime-c-api > /dev/null
-          cmake --preset clang-release -DCMAKE_C_COMPILER="clang-$LLVM_VERSION" \
-            -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION" -DISOLINE_FETCH_DEPS=ON
-          cmake --build --preset clang-release --target wasmtime-threads-runner
-          test -x out/clang-release/wasmtime-threads-runner
-          echo "ISOLINE_WASMTIME_THREADS_RUNNER=$PWD/out/clang-release/wasmtime-threads-runner" >> "$GITHUB_ENV"
-      - name: Configure and build the ThreadSanitizer threads fuzzer
-        # D16's 25 CPU-hours of lane t2 under ThreadSanitizer: the threads target in the clang-fuzz-tsan preset
-        # (libFuzzer with -fsanitize=thread), built only for a run that names threads-t2-tsan.
-        env:
-          RUNS: ${{ inputs.runs }}
-        run: |
-          set -euo pipefail
-          if [ -z "$RUNS" ]; then RUNS="${GITHUB_REF_NAME##*/}"; fi
-          if [ "$RUNS" != all ] && [[ ",$RUNS," != *",threads-t2-tsan,"* ]]; then
-            echo "no threads-t2-tsan run: the ThreadSanitizer tree is not needed"
-            exit 0
-          fi
-          cmake --preset clang-fuzz-tsan -DCMAKE_C_COMPILER="clang-$LLVM_VERSION" \
-            -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION" -DISOLINE_FETCH_DEPS=ON
-          cmake --build --preset clang-fuzz-tsan
-      - name: Fuzz
-        # From the committed inputs (tests/fuzz/regressions/<target>) and the generated seeds, every process of
-        # every run on the runner's cores, one process per core at a time: a process waits for a core, so that
-        # its seconds are CPU-seconds. One row per run: its name, its target, its inputs, its -max_len, the
-        # lane the differential target runs (empty: every active lane), its ASAN_OPTIONS, its build tree, and
-        # its own libFuzzer flags. Both lanes are
+      - name: Plan the runs
+        id: plan
+        # The run table, and the rows of it this job fuzzes: those named by the runs input and of a tree named by
+        # the trees input. The rows go to the Fuzz step; the trees they need, and whether a run of lane t2 needs
+        # the Wasmtime threads runner, decide which of the build steps below run. One row per run: its name, its
+        # target, its inputs, its -max_len, the lane the target runs (empty: every active lane), its
+        # ASAN_OPTIONS, its build tree, and its own libFuzzer flags. Both lanes of the differential target are
         # active since P5 (FuzzTargets.hpp's DifferentialLanes), each with the compiled participant of the
         # runner's architecture (x86-64's or arm64's); the compile target feeds the Compiler alone, for both
         # architectures on every runner (bit 4 of an input's first byte). The threads target runs each of its
         # lanes (ThreadsLanes.hpp: t1 under the interleaving scheduler, t2 race-free on real threads, t2s one
         # agent), which its lane column names, with -timeout=30 (FuzzTools.hpp) after the shared -timeout=10.
+        # A tree new to the table joins one of build.yml's smoke parts, or the smoke run leaves its rows out.
         #
         # The differential runs keep ASan's allocation stacks 12 frames deep (malloc_context_size, 30 by
         # default). ASan records each allocation's stack in its stack depot, which it never frees, and a stack
@@ -196,19 +114,14 @@ jobs:
         # input), grew at 9 frames too, and at 8 stayed at about 5'000 however many inputs came. Lanes t2 and
         # t2s poll no observer, and their depot stays flat at the default.
         #
-        # The guard-page lanes run the plain build with -handle_segv=0
-        # -handle_bus=0, so that libFuzzer leaves the guests' faults to Isoline's handler, which chains every
-        # other to the default action: a crash libFuzzer still reports, but writes no crash file for. So each
-        # differential run writes the input it is on to out/fuzz/<name>-last-input (ISOLINE_FUZZ_LAST_INPUT),
-        # which the upload keeps with the guard lanes' corpora: the reproducer of a host crash.
+        # The guard-page lanes run the plain build with -handle_segv=0 -handle_bus=0, so that libFuzzer leaves
+        # the guests' faults to Isoline's handler (the Fuzz step).
         env:
-          SECONDS_PER_PROCESS: ${{ inputs.seconds || 7200 }}
-          PROCESSES: ${{ inputs.processes || 4 }}
           RUNS: ${{ inputs.runs }}
-          RSS_MB: ${{ inputs.rss-mb || 2048 }}
-          TIMEOUT_MINUTES: ${{ inputs.timeout-minutes || 360 }}
+          TREES: ${{ inputs.trees || 'all' }}
+          RUNNER: ${{ inputs.runner || 'ubuntu-24.04-arm' }}
         run: |
-          mkdir -p out/fuzz
+          set -euo pipefail
           # A push of fuzz/<anything>/<run> names its run last.
           if [ -z "$RUNS" ]; then RUNS="${GITHUB_REF_NAME##*/}"; fi
           differentialAsan="malloc_context_size=12"
@@ -228,6 +141,130 @@ jobs:
             "threads-t2s|isoline_threads_fuzzer|threads|4096|t2s||clang-fuzz-asan|-timeout=30"
             "threads-t2-tsan|isoline_threads_fuzzer|threads|4096|t2||clang-fuzz-tsan|-timeout=30"
           )
+          selected=()
+          treesNeeded=","
+          wasmtimeThreadsRunner=false
+          for row in "${table[@]}"; do
+            IFS='|' read -r name _ _ _ lane _ tree _ <<< "$row"
+            if [ "$RUNS" != all ] && [[ ",$RUNS," != *",$name,"* ]]; then continue; fi
+            if [ "$TREES" != all ] && [[ ",$TREES," != *",$tree,"* ]]; then continue; fi
+            selected+=("$row")
+            if [[ "$treesNeeded" != *",$tree,"* ]]; then treesNeeded+="$tree,"; fi
+            if [ "$lane" = t2 ]; then wasmtimeThreadsRunner=true; fi
+          done
+          if [ "${#selected[@]}" -eq 0 ]; then
+            echo "::error::no run is named in '$RUNS' of the trees '$TREES'"
+            exit 1
+          fi
+          printf '%s\n' "${selected[@]}" > "$RUNNER_TEMP/fuzz-runs"
+          printf 'fuzzing %s\n' "${selected[@]%%|*}"
+          artifact="fuzz-findings-$RUNNER"
+          if [ "$TREES" != all ]; then artifact+="-${TREES//,/+}"; fi
+          {
+            echo "trees=$treesNeeded"
+            echo "wasmtime-threads-runner=$wasmtimeThreadsRunner"
+            echo "artifact=$artifact"
+          } >> "$GITHUB_OUTPUT"
+      - name: Install LLVM ${{ env.LLVM_VERSION }}, its clang-tidy and Ninja
+        uses: ./.github/actions/install-llvm
+        # Three bounded attempts of a normally 30- to 53-second install (the action's).
+        timeout-minutes: 8
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          # clang-tidy-${LLVM_VERSION}: the clang-release tree of the Wasmtime threads runner runs clang-tidy
+          # (ISOLINE_CLANG_TIDY), which must be the compiler's LLVM's (cmake/IsolineClangTidy.cmake); the
+          # image's /usr/bin/clang-tidy is LLVM 18.
+          packages: clang-tidy-${{ env.LLVM_VERSION }} ninja-build
+      - name: Configure
+        if: contains(steps.plan.outputs.trees, ',clang-fuzz-asan,')
+        run: >
+          cmake --preset clang-fuzz-asan
+          -DCMAKE_C_COMPILER="clang-$LLVM_VERSION"
+          -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION"
+          -DISOLINE_FETCH_DEPS=ON
+      - name: Build
+        if: contains(steps.plan.outputs.trees, ',clang-fuzz-asan,')
+        run: cmake --build --preset clang-fuzz-asan
+      - name: Configure and build the guard-page fuzzer
+        # The differential target with the compiled engine on guard pages runs without a sanitizer (spec §7;
+        # tests/fuzz/CMakeLists.txt), so it is built in the plain clang-fuzz preset.
+        if: contains(steps.plan.outputs.trees, ',clang-fuzz,')
+        run: |
+          cmake --preset clang-fuzz -DCMAKE_C_COMPILER="clang-$LLVM_VERSION" \
+            -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION" -DISOLINE_FETCH_DEPS=ON
+          cmake --build --preset clang-fuzz --target isoline_differential_guard_fuzzer
+      - name: Test the tools
+        # The eight fuzz tools under libFuzzer: -h, an unknown option, and Ctrl+C (tests/fuzz/FuzzToolProcess_test.cpp).
+        if: contains(steps.plan.outputs.trees, ',clang-fuzz-asan,')
+        run: ctest --test-dir out/clang-fuzz-asan -R '^isoline_fuzz_tools_test$' --output-on-failure
+      - name: Smoke the object fuzzer
+        # object-fuzzer-{seeds,work,smoke} (label fuzz): the object loader's target for a minute from its seeds
+        # and committed findings, which ends with exit status 0 (tests/fuzz/ObjectFuzzers.cmake).
+        if: contains(steps.plan.outputs.trees, ',clang-fuzz-asan,')
+        run: ctest --test-dir out/clang-fuzz-asan -L '^fuzz$' --output-on-failure --no-tests=error
+      - name: Seed
+        # Each target's generated seeds within its -max_len (the table above), and the spec suite's binaries for
+        # the load target, each under its digest. The seed writer is the clang-fuzz-asan tree's, whose runs alone
+        # take generated seeds; the Fuzz step makes every other run's empty seed directory.
+        if: contains(steps.plan.outputs.trees, ',clang-fuzz-asan,')
+        run: |
+          set -euo pipefail
+          out/clang-fuzz-asan/tests/fuzz/isoline-fuzz-seeds load out/fuzz/seeds/load 262144
+          out/clang-fuzz-asan/tests/fuzz/isoline-fuzz-seeds text out/fuzz/seeds/text 262144
+          find tests/spec -name '*.wasm' -size -256k -print0 | while IFS= read -r -d '' module; do
+            cp "$module" "out/fuzz/seeds/load/spec-$(sha256sum < "$module" | cut -c1-16).wasm"
+          done
+          # The object target's seeds: the seed writer's and the spec suite's objects (mode 0 and mode 1).
+          tests/fuzz/make-object-corpus.py out/clang-fuzz-asan out/fuzz/seeds/object
+      - name: Fetch the pinned Wasmtime
+        # The threads target's oracle (ISOLINE_WASMTIME): t2s compares Wasmtime's results and traps. A failed
+        # fetch fails the step, so a threads run never fuzzes without its oracle by accident.
+        run: |
+          set -euo pipefail
+          wasmtime=$(python3 -I scripts/fetch-tools.py --tool wasmtime)
+          test -x "$wasmtime"
+          echo "ISOLINE_WASMTIME=$wasmtime" >> "$GITHUB_ENV"
+      - name: Build the Wasmtime threads runner
+        # Lane t2's other side (ISOLINE_WASMTIME_THREADS_RUNNER): wasmtime-threads-runner, Wasmtime's C API
+        # running each agent on a thread of its own (benchmarks/WasmtimeThreadsRunner.cpp). It links the pinned
+        # prebuilt archive, so it is built only in a Release tree without a sanitizer
+        # (cmake/IsolineWasmtimeThreadsRunner.cmake), and only for a run of lane t2, in any tree. A failed build
+        # fails the step, so t2 never fuzzes without Wasmtime by accident.
+        if: steps.plan.outputs.wasmtime-threads-runner == 'true'
+        run: |
+          set -euo pipefail
+          python3 -I scripts/fetch-tools.py --tool wasmtime-c-api > /dev/null
+          cmake --preset clang-release -DCMAKE_C_COMPILER="clang-$LLVM_VERSION" \
+            -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION" -DISOLINE_FETCH_DEPS=ON
+          cmake --build --preset clang-release --target wasmtime-threads-runner
+          test -x out/clang-release/wasmtime-threads-runner
+          echo "ISOLINE_WASMTIME_THREADS_RUNNER=$PWD/out/clang-release/wasmtime-threads-runner" >> "$GITHUB_ENV"
+      - name: Configure and build the ThreadSanitizer threads fuzzer
+        # D16's 25 CPU-hours of lane t2 under ThreadSanitizer: the threads target in the clang-fuzz-tsan preset
+        # (libFuzzer with -fsanitize=thread), built only for a run of that tree.
+        if: contains(steps.plan.outputs.trees, ',clang-fuzz-tsan,')
+        run: |
+          set -euo pipefail
+          cmake --preset clang-fuzz-tsan -DCMAKE_C_COMPILER="clang-$LLVM_VERSION" \
+            -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION" -DISOLINE_FETCH_DEPS=ON
+          cmake --build --preset clang-fuzz-tsan
+      - name: Fuzz
+        # From the committed inputs (tests/fuzz/regressions/<target>) and the generated seeds, every process of
+        # every planned run on the runner's cores, one process per core at a time: a process waits for a core, so
+        # that its seconds are CPU-seconds.
+        #
+        # The guard-page lanes leave the guests' faults to Isoline's handler, which chains every other to the
+        # default action: a crash libFuzzer still reports, but writes no crash file for. So each differential
+        # run writes the input it is on to out/fuzz/<name>-last-input (ISOLINE_FUZZ_LAST_INPUT), which the upload
+        # keeps with the guard lanes' corpora: the reproducer of a host crash.
+        env:
+          SECONDS_PER_PROCESS: ${{ inputs.seconds || 7200 }}
+          PROCESSES: ${{ inputs.processes || 4 }}
+          RSS_MB: ${{ inputs.rss-mb || 2048 }}
+          TIMEOUT_MINUTES: ${{ inputs.timeout-minutes || 360 }}
+        run: |
+          mkdir -p out/fuzz
+          mapfile -t table < "$RUNNER_TEMP/fuzz-runs"
           # What the runner holds: no more processes at once than cores, each of which may reach RSS_MB, with
           # a gigabyte left for the rest; and every wave of processes within the job's limit, with ten minutes
           # for the build before them.
@@ -241,22 +278,16 @@ jobs:
             echo "::error::$cores processes of up to $RSS_MB MB do not fit the runner's $memoryMb MB"
             exit 1
           fi
-          wanted=",${RUNS},"
           processes=()
           for row in "${table[@]}"; do
             IFS='|' read -r name target inputs maxLength lane asan tree flags <<< "$row"
-            if [ "$RUNS" != all ] && [[ "$wanted" != *",$name,"* ]]; then continue; fi
             if [ ! -x "out/$tree/tests/fuzz/$target" ]; then
               echo "::error::$name: no $target was built"
               exit 1
             fi
-            mkdir -p "out/fuzz/$name"
+            mkdir -p "out/fuzz/$name" "out/fuzz/seeds/$inputs"
             for process in $(seq 1 "$PROCESSES"); do processes+=("$name.$process|$row"); done
           done
-          if [ "${#processes[@]}" -eq 0 ]; then
-            echo "::error::no run is named in '$RUNS'"
-            exit 1
-          fi
           waves=$(( (${#processes[@]} + cores - 1) / cores ))
           if (( waves * SECONDS_PER_PROCESS > (TIMEOUT_MINUTES - 10) * 60 )); then
             echo "::error::${#processes[@]} processes on $cores cores take $waves waves of $SECONDS_PER_PROCESS s: past the job's $TIMEOUT_MINUTES minutes"
@@ -296,6 +327,7 @@ jobs:
       - name: Replay the guard-page corpus under clang-release
         # What the guard-page lanes grew, and the committed inputs, through the optimized build's replay main
         # (FuzzReplayMain.cpp): code the release compiler optimized meets the same faults.
+        if: contains(steps.plan.outputs.trees, ',clang-fuzz,')
         run: |
           cmake --preset clang-release -DCMAKE_C_COMPILER="clang-$LLVM_VERSION" \
             -DCMAKE_CXX_COMPILER="clang++-$LLVM_VERSION" -DISOLINE_FETCH_DEPS=ON -DISOLINE_CLANG_TIDY=OFF
@@ -308,10 +340,11 @@ jobs:
               "out/fuzz/$name" tests/fuzz/regressions/differential
           done
       - name: Upload the logs and findings
-        if: ${{ !cancelled() }}
+        # One artifact per job: fuzz-findings-<runner>, the trees of a job that selects them, and the attempt.
+        if: ${{ !cancelled() && steps.plan.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-findings-${{ inputs.runner || 'ubuntu-24.04-arm' }}-${{ github.run_attempt }}
+          name: ${{ steps.plan.outputs.artifact }}-${{ github.run_attempt }}
           path: |
             out/fuzz/*.log
             out/fuzz/*-crash-*
