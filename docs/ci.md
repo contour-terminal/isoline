@@ -227,11 +227,16 @@ through `pace-cc` (docs/compile-cache.md).
 
 **Which run writes a store.** There is one store per build variant: the matrix row's `pace` column,
 for example `clang-asan-x64` or `gcc-debug`.
-- **The nightly run** saves each store once, from the variant's build job, under a new key. The same
-  step then deletes the store's earlier entries.
-- **A pull request's run** reads the store its base branch's nightly run saved. It never writes one.
+- **Master's runs** save each store from the variant's build job, right after the build and before the shards
+  test, under a new key. The same step then deletes the store's earlier entries. The nightly run and a dispatch on
+  master always save. A master push saves only when the store's newest entry is two hours old or more
+  (`STORE_SAVES` in `scripts/ci-plan.py`, the plan's `store_save`).
+- **A pull request's run** reads the store master saved last. It never writes one.
 
-So a pull request's compiles hit on every translation unit it shares with master as of that night.
+So a pull request's compiles hit on every translation unit it shares with master as of that save. Before master
+pushes saved, the stores were refreshed only by a nightly run that started hours late. After a merge that changed a
+widely included header (#107), every pull request compiled cold until the next night: GCC went from 1.3 to 24–32
+minutes, MSVC from 2.6 to 32–46 (#154).
 Hits need the same checkout path, which GitHub's runners give every run of the repository.
 
 **What else is cached, and where from.** The repository's caches share 10 GB, and GitHub evicts the least

@@ -285,6 +285,21 @@ class CiPlanTest(unittest.TestCase):
             with self.subTest(job=job):
                 self.assertLessEqual(configurations("quick"), configurations("full"))
 
+    def test_onlyMastersRunsRefreshTheStores(self):
+        def storeSave(eventName, ref, event=None, lane=""):
+            return ciPlan.plan(eventName, ref, event if event is not None else {}, lane)["storeSave"]
+
+        self.assertEqual(storeSave("schedule", MASTER), 0)
+        self.assertEqual(storeSave("push", MASTER), 120)
+        self.assertEqual(storeSave("workflow_dispatch", MASTER, lane="quick"), 0)
+        self.assertIsNone(storeSave("workflow_dispatch", "refs/heads/ci/build-once", lane="quick"))
+        self.assertIsNone(storeSave("pull_request", "refs/pull/7/merge", pullRequest()))
+        self.assertIsNone(storeSave("push", "refs/tags/bench-arm64/x"))
+        group = mergeGroup()
+        self.assertIsNone(ciPlan.plan("merge_group", group["merge_group"]["head_ref"], group, "", [set()])["storeSave"])
+        text = ciPlan.outputs(ciPlan.plan("push", MASTER, {}, ""))
+        self.assertIn("store_save=120\n", text)
+
     def test_eachBuildRowIsItsShardsConfiguration(self):
         # One build row per configuration the shards name, each a shard row without the shard's own fields.
         for job, lanes in ciPlan.MATRICES.items():
@@ -320,8 +335,8 @@ class CiPlanTest(unittest.TestCase):
     def test_theOutputsAreOneLineEach(self):
         text = ciPlan.outputs(ciPlan.plan("pull_request", "refs/pull/7/merge", pullRequest(), ""))
         lines = text.splitlines()
-        self.assertEqual(lines[:3], ["lane=quick", "groups=[]", "publish=false"])
-        for line in lines[3:]:
+        self.assertEqual(lines[:4], ["lane=quick", "groups=[]", "publish=false", "store_save="])
+        for line in lines[4:]:
             name, value = line.split("=", 1)
             self.assertTrue(name.endswith("_matrix"))
             self.assertIn("include", json.loads(value))

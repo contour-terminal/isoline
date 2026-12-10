@@ -90,6 +90,7 @@ jobs:
       lane: ${{ steps.plan.outputs.lane }}
       groups: ${{ steps.plan.outputs.groups }}
       publish: ${{ steps.plan.outputs.publish }}
+      store_save: ${{ steps.plan.outputs.store_save }}
       asan_matrix: ${{ steps.plan.outputs.asan_matrix }}
       asan_build_matrix: ${{ steps.plan.outputs.asan_build_matrix }}
       gcc_matrix: ${{ steps.plan.outputs.gcc_matrix }}
@@ -187,8 +188,10 @@ jobs:
           step: finish
           store: ${{ matrix.pace }}
           tree: out/clang-asan
-          # The nightly run saves it: one save per store and night.
-          save: ${{ needs.plan.outputs.publish == 'true' }}
+          # Master's runs refresh it (scripts/ci-plan.py, STORE_SAVES): a push at most every two hours, the
+          # nightly run always, right after the build, before the shards test.
+          save: ${{ needs.plan.outputs.store_save != '' }}
+          throttle-minutes: ${{ needs.plan.outputs.store_save || '0' }}
 
   # The ASan shards: each downloads its architecture's tree and runs its share of the entries, compiling nothing. A
   # failed build fails every shard, which finds no tree to download, rather than skipping it.
@@ -509,8 +512,10 @@ jobs:
           step: finish
           store: ${{ matrix.pace }}
           tree: out/${{ matrix.preset }}
-          # The nightly run saves it: one save per store and night.
-          save: ${{ needs.plan.outputs.publish == 'true' }}
+          # Master's runs refresh it (scripts/ci-plan.py, STORE_SAVES): a push at most every two hours, the
+          # nightly run always, right after the build, before the shards test.
+          save: ${{ needs.plan.outputs.store_save != '' }}
+          throttle-minutes: ${{ needs.plan.outputs.store_save || '0' }}
 
   # The GCC shards: each downloads its preset's tree and runs its share of the entries; a failed build fails them.
   linux-gcc:
@@ -1284,8 +1289,10 @@ jobs:
           step: finish
           store: ${{ matrix.pace }}
           tree: out/macos-clang
-          # The nightly run saves it: one save per store and night.
-          save: ${{ needs.plan.outputs.publish == 'true' }}
+          # Master's runs refresh it (scripts/ci-plan.py, STORE_SAVES): a push at most every two hours, the
+          # nightly run always, right after the build, before the shards test.
+          save: ${{ needs.plan.outputs.store_save != '' }}
+          throttle-minutes: ${{ needs.plan.outputs.store_save || '0' }}
 
   # The macOS shards: each downloads the tree and runs its share of the entries; a failed build fails them.
   macos-clang:
@@ -1603,8 +1610,10 @@ jobs:
           step: finish
           store: ${{ matrix.pace }}
           tree: out/msvc-debug
-          # The nightly run saves it: one save per store and night.
-          save: ${{ needs.plan.outputs.publish == 'true' }}
+          # Master's runs refresh it (scripts/ci-plan.py, STORE_SAVES): a push at most every two hours, the
+          # nightly run always, right after the build, before the shards test.
+          save: ${{ needs.plan.outputs.store_save != '' }}
+          throttle-minutes: ${{ needs.plan.outputs.store_save || '0' }}
 
   # The MSVC shards: each downloads its architecture's tree and runs its share of the entries; a failed build fails
   # them.

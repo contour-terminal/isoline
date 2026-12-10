@@ -5,11 +5,11 @@ description: >
   it, so that the configure's cmake/portable/CompileCache.cmake finds the daemon answering and compiles
   through pace-cc. A store is one build variant's (`store`: the matrix row's `pace`), since a variant's flags
   are part of every key and another variant's entries never hit. Pull requests read the store the default
-  branch's nightly run saved (a pull request's run reads its base branch's caches) and never save one: the
-  nightly run alone writes, so a store holds master's objects of that night, and a pull request hits on every
-  translation unit it did not change. `step: finish` prints the statistics into the job summary and, when
-  `save` is true, stops the daemon, saves the store under a new key and deletes its earlier entries (the job needs
-  `actions: write`).
+  branch saved (a pull request's run reads its base branch's caches) and never save one: master's runs alone
+  write (its pushes, throttled, and the nightly run), so a store holds master's recent objects, and a pull request
+  hits on every translation unit it did not change. `step: finish` prints the statistics into the job summary
+  and, when `save` is true, stops the daemon, saves the store under a new key and deletes its earlier entries (the
+  job needs `actions: write`).
   Used only on builds pace-cc caches as they are: no C++ modules, no coverage and no contracts (Pace 0.8.0
   caches none of them; LASTRADA-Software/pace#1796 asks for modules and coverage).
 inputs:
@@ -20,9 +20,17 @@ inputs:
     description: The store's name, the build variant's. Empty does nothing, for a matrix row without a cache.
     required: true
   save:
-    description: Whether `finish` saves the store (true only on the default branch's nightly run).
+    description: >
+      Whether `finish` saves the store: true only on the default branch's runs that refresh it, the plan's
+      `store_save` (scripts/ci-plan.py, STORE_SAVES).
     required: false
     default: "false"
+  throttle-minutes:
+    description: >
+      `finish` saves only when the store's newest entry is at least this old: a master push refreshes a store at
+      most every two hours, the nightly run always (0).
+    required: false
+    default: "0"
   tree:
     description: >
       `finish`: the build tree the job configured (out/<preset>). Its configure must have chosen pace-cc: one that
@@ -263,8 +271,29 @@ runs:
           "$PACE_BIN/pace-cc" --show-stats 2>&1 | head -n 20 || true
           echo '```'
         } >> "$GITHUB_STEP_SUMMARY"
+    - name: Decide whether to save the store
+      if: inputs.step == 'finish' && inputs.store != '' && inputs.save == 'true' && env.PACE_BIN != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        STORE: ${{ inputs.store }}
+        PREFIX: pace-0.8.0-${{ inputs.store }}-
+        THROTTLE: ${{ inputs.throttle-minutes }}
+      run: |
+        if [ "${PACE_UNUSED:-}" = 1 ]; then echo "not saving $STORE: this build did not compile through it"; exit 0; fi
+        if [ "$THROTTLE" -gt 0 ]; then
+          # The newest entry's age in minutes, empty when there is none; a failed lookup saves.
+          age=$(gh cache list --ref "$GITHUB_REF" --key "$PREFIX" --limit 100 --json createdAt \
+            --jq '[.[] | (now - (.createdAt | sub("\\.[0-9]+"; "") | fromdateiso8601)) / 60 | floor] | min // ""') || age=""
+          if [ -n "$age" ] && [ "$age" -lt "$THROTTLE" ]; then
+            echo "not saving $STORE: its newest entry is $age minutes old, under the $THROTTLE-minute throttle"
+            exit 0
+          fi
+        fi
+        echo "PACE_SAVE=1" >> "$GITHUB_ENV"
     - name: Stop pace-kv
-      if: inputs.step == 'finish' && inputs.store != '' && inputs.save == 'true' && env.PACE_BIN != '' && env.PACE_UNUSED != '1' && runner.os != 'Windows'
+      if: inputs.step == 'finish' && env.PACE_SAVE == '1' && runner.os != 'Windows'
       shell: bash
       run: |
         # SIGTERM: pace-kv flushes the store and releases its lock before it exits.
@@ -274,7 +303,7 @@ runs:
         if kill -0 "$pid" 2>/dev/null; then echo "::error::pace-kv did not stop within a minute"; exit 1; fi
         ls -la "$PACE_STORE_DIR"
     - name: Stop pace-kv
-      if: inputs.step == 'finish' && inputs.store != '' && inputs.save == 'true' && env.PACE_BIN != '' && env.PACE_UNUSED != '1' && runner.os == 'Windows'
+      if: inputs.step == 'finish' && env.PACE_SAVE == '1' && runner.os == 'Windows'
       shell: pwsh
       run: |
         # No console signal reaches a process started in another step: a terminated pace-kv leaves the store as
@@ -287,7 +316,7 @@ runs:
         Get-ChildItem $env:PACE_STORE_DIR
     - name: Save the store
       id: save-store
-      if: inputs.step == 'finish' && inputs.store != '' && inputs.save == 'true' && env.PACE_BIN != '' && env.PACE_UNUSED != '1'
+      if: inputs.step == 'finish' && env.PACE_SAVE == '1'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/pace-store

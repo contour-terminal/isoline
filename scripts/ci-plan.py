@@ -63,7 +63,7 @@ from typing import NamedTuple
 # The label that runs the full lane on a pull request, and on a merge group any of whose pull requests carries it.
 FULL_LABEL = "ci:full"
 
-# The branch whose full runs publish (badges, reports) and refresh the compile caches.
+# The branch whose full runs publish (badges, reports), and whose runs alone refresh the compile caches.
 DEFAULT_BRANCH_REF = "refs/heads/master"
 
 
@@ -251,6 +251,13 @@ EVENT_LANES = {
 }
 DEFAULT_LANE = "quick"
 
+# The runs that refresh the compile cache's stores (docs/ci.md, "The compile cache"), the default branch's alone: by
+# event, the minutes a store's newest entry must have aged before the run saves another. The nightly run and a
+# dispatch always save; a master push at most every two hours, so that after a merge that touches a widely included
+# header the pull requests are warm again within the hour rather than after the next night (#154), without a store
+# saved for every push of a train.
+STORE_SAVES = {"schedule": 0, "workflow_dispatch": 0, "push": 120}
+
 # The lane of a run whose pull requests' labels could not be read: the full one, so that a failure to look never
 # lets a ci:full change merge on the quick lane.
 UNREADABLE_LABELS_LANE = "full"
@@ -374,12 +381,13 @@ def unknownLabels(labelSets):
 
 
 def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(), dispatchGroups=""):
-    """The plan of a run: {lane, jobsLane, groups, publish, matrices, warnings, notes}. @p groupLabels are a merge
-    group's pull requests' label sets (mergeGroupLabels), None when they could not be read; @p changedFiles the files
-    a pull request or merge group changes, for the path rules (None when they could not be read); @p dispatchGroups
-    the groups a dispatch adds (requestedGroups). publish is whether the run is the default branch's full run that
-    publishes its reports and refreshes the compile caches: the nightly one, or a dispatch of the full or nightly
-    lane."""
+    """The plan of a run: {lane, jobsLane, groups, publish, storeSave, matrices, warnings, notes}. @p groupLabels
+    are a merge group's pull requests' label sets (mergeGroupLabels), None when they could not be read;
+    @p changedFiles the files a pull request or merge group changes, for the path rules (None when they could not be
+    read); @p dispatchGroups the groups a dispatch adds (requestedGroups). publish is whether the run is the default
+    branch's full run that publishes its reports: the nightly one, or a dispatch of the full or nightly lane.
+    storeSave is the minutes of STORE_SAVES when the run refreshes the compile cache's stores, None when it does
+    not."""
     rule = EVENT_LANES.get(eventName, DEFAULT_LANE)
     lane = rule if rule in LANES else LANE_RULES[rule](event, dispatchLane, groupLabels)
     labelSets = pullRequestLabels(event) if eventName == "pull_request" else groupLabels or []
@@ -393,19 +401,22 @@ def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(),
     warnings = [f"label {label} names no CI group (docs/ci.md), ignored" for label in unknownLabels(labelSets)]
     if changedFiles is None:
         warnings.append("the changed files could not be read: every group with path rules runs")
-    return {"lane": lane, "jobsLane": jobsLane, "groups": groups, "publish": publish, "matrices": matrices,
-            "warnings": warnings, "notes": notes}
+    storeSave = STORE_SAVES.get(eventName) if ref == DEFAULT_BRANCH_REF else None
+    return {"lane": lane, "jobsLane": jobsLane, "groups": groups, "publish": publish, "storeSave": storeSave,
+            "matrices": matrices, "warnings": warnings, "notes": notes}
 
 
 def outputs(result):
     """The plan as GITHUB_OUTPUT lines: lane (the jobs' lane, quick or full: the nightly lane runs the full lane's
-    jobs), groups (a JSON array of the enabled groups' names), publish, and per sharded job its shards' <job>_matrix
+    jobs), groups (a JSON array of the enabled groups' names), publish, store_save (the minutes of STORE_SAVES, empty
+    when the run saves no store), and per sharded job its shards' <job>_matrix
     and its builds' <job>_build_matrix (an underscore: an expression reads it as needs.plan.outputs.<job>_matrix)."""
     def compact(value):
         return json.dumps(value, separators=(",", ":"))
 
+    storeSave = "" if result["storeSave"] is None else str(result["storeSave"])
     lines = [f"lane={result['jobsLane']}", f"groups={compact(result['groups'])}",
-             f"publish={'true' if result['publish'] else 'false'}"]
+             f"publish={'true' if result['publish'] else 'false'}", f"store_save={storeSave}"]
     for job, matrix in result["matrices"].items():
         builds = {"include": buildRows(matrix["include"])}
         lines += [f"{job}_matrix={compact(matrix)}", f"{job}_build_matrix={compact(builds)}"]
