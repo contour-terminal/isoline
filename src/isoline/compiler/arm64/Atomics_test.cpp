@@ -1042,6 +1042,14 @@ TEST_CASE("Verifier.refusesSpillInsideExclusivePair")
         REQUIRE_FALSE(verified.has_value());
         CHECK(verified.error().offset == 32 + 20);
     }
+    SECTION("a compare-exchange loop, then a loop with no exit")
+    {
+        // The second pair has no exit of its own, so it is judged by none: not by the first pair's, which
+        // its stlxrb closed (that exit lands at 32, before the second pair's stlxr at 32 + 8).
+        auto both = exchange;
+        both.insert(both.end(), loop.begin(), loop.end());
+        CHECK(arm64::verifyExclusivePairs(both).has_value());
+    }
     SECTION("clrex and b outside a pair")
     {
         auto outside = clrex;
