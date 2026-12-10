@@ -9,19 +9,21 @@ Three lanes, each running what the one before it runs:
            beside the other pull requests' runs.
   full     a dispatch's, a pull request's labelled ci:full, and a merge group's of which any pull request is
            labelled ci:full: every job, every entry, on every architecture, and every full-tier group.
-  nightly  the scheduled run's, and a dispatch's that chooses it: the full lane and every group, the nightly-tier
-           ones too (the emulated FreeBSD arm64 build, five hours and more; the arm64 benchmark bars, hours).
+  nightly  the scheduled run's, and a dispatch's that chooses it: the full lane and every group but the deferred
+           ones, the nightly-tier ones too (the arm64 benchmark bars, hours).
 Adding ci:full to an open pull request starts the full lane at once, through .github/workflows/ci-full.yml,
 which calls this workflow; the next push to it runs the full lane here too, since the label is on it.
 
 Job groups (GROUPS) are the jobs worth running alone, or not running by default: those of about 45 minutes or
-more, or on scarce runners. Each group has a tier (full or nightly), an opt-in label, and optionally path rules.
-A lane enables the groups of the tiers it runs whole (LANE_TIERS); labels add single groups to any lane, path
+more, or on scarce runners. Each group has a tier (full, nightly or deferred), an opt-in label, and optionally path
+rules. A lane enables the groups of the tiers it runs whole (LANE_TIERS); labels add single groups to any lane, path
 rules add full-tier groups, and a dispatch adds those it names. A nightly-tier group runs only in the nightly lane or
-through its own label: neither ci:full nor a path rule ever enables it. The plan's `groups` output lists the
-enabled groups, and each group's jobs run only when it is listed. No required check is in a group. A sharded
-configuration may be (BuildJobs.group): Windows MSVC is, since the owner's decision of 2026-12-10 took it off the
-required checks; a change that touches Windows runs it through the `windows` group's path rules.
+through its own label: neither ci:full nor a path rule ever enables it. A deferred-tier group, a deferred
+platform's (DEFERRED_TIER), runs in no lane: only through its label on a pull request, or a dispatch naming it. The
+plan's `groups` output lists the enabled groups, and each group's jobs run only when it is listed. No required
+check is in a group. A sharded configuration may be (BuildJobs.group): Windows MSVC is, since the owner's decision
+of 2026-12-10 took it off the required checks; a change that touches Windows runs it through the `windows` group's
+path rules.
 
 A merge_group event carries no labels. The group's pull requests are read from its history instead: the merge
 queue merges each one as a merge commit onto the one before, so the first-parent chain from base_sha to head_sha
@@ -274,8 +276,16 @@ LANES = ("quick", "full", "nightly")
 # the full lane's jobs and matrices, and adds the nightly-tier groups.
 JOBS_LANE = {"quick": "quick", "full": "full", "nightly": "full"}
 
+# The tier of a deferred platform's groups, which no lane enables whole and which have no path rules: they run only
+# through their label on a pull request, or a dispatch naming them, so their jobs stay ready for the platform's
+# revival without CI spending on them. FreeBSD's since the owner's decision of 2026-12-10 (features first, the
+# platform later): its code, presets and .github/actions/freebsd are kept. Reviving a platform moves its groups back
+# to their tier (FreeBSD's: freebsd-x86 full, with its path rules; freebsd-arm64 nightly).
+DEFERRED_TIER = "deferred"
+
 # The tiers whose groups a lane enables whole, before labels, path rules and a dispatch's choice add single ones.
-TIERS = ("full", "nightly")
+# No lane runs DEFERRED_TIER.
+TIERS = ("full", "nightly", DEFERRED_TIER)
 LANE_TIERS = {"quick": (), "full": ("full",), "nightly": ("full", "nightly")}
 
 # What docs/ci.md's lane table says of each lane: when it runs, and what it runs besides its groups.
@@ -293,7 +303,7 @@ class Group(NamedTuple):
     """A row of GROUPS: jobs enabled together, by their tier's lanes, their label, or a changed file."""
 
     name: str  # The name the plan's `groups` output lists, and each of its jobs' `if` tests for.
-    tier: str  # One of TIERS: the lowest lane that enables the group whole.
+    tier: str  # One of TIERS: the lowest lane that enables the group whole (none for DEFERRED_TIER).
     label: str  # The pull request label that enables the group in any lane.
     jobs: tuple  # The ids of the group's jobs in `workflow`.
     title: str  # What the jobs run, for docs/ci.md.
@@ -309,10 +319,12 @@ class Group(NamedTuple):
 # Path rules only for full-tier groups: a nightly-tier group, a job of hours, runs on a pull request through its own
 # label alone.
 GROUPS = (
-    Group("freebsd-x86", "full", "ci:freebsd", ("freebsd-x86",),
-          "FreeBSD x86_64 Clang, in a VM", "10–22 min",
-          paths=("*FreeBSD*", "*FreeBsd*", ".github/actions/freebsd/*")),
-    Group("freebsd-arm64", "nightly", "ci:freebsd-arm64", ("freebsd-arm64",),
+    # FreeBSD is deferred (DEFERRED_TIER, the owner's decision of 2026-12-10): run by its label or a dispatch alone.
+    # On revival freebsd-x86 is full-tier again, with its path rules "*FreeBSD*", "*FreeBsd*",
+    # ".github/actions/freebsd/*"; freebsd-arm64 nightly-tier.
+    Group("freebsd-x86", DEFERRED_TIER, "ci:freebsd", ("freebsd-x86",),
+          "FreeBSD x86_64 Clang, in a VM", "10–22 min"),
+    Group("freebsd-arm64", DEFERRED_TIER, "ci:freebsd-arm64", ("freebsd-arm64",),
           "FreeBSD aarch64 Clang, in an emulated VM", "222–300 min (its cap)"),
     # Hours, so nightly-tier (the owner's rule: a job of hours runs on a pull request only when chosen): ci:bench
     # alone runs it on one. Per pull request, performance is guarded by the instruction counts each train member
@@ -364,7 +376,8 @@ REQUIRED_CHECKS = ("clang-format", "Linux GCC (gcc-debug)", "Linux Clang (ASan +
 # The tiers whose groups a label may enable, by event; any other event's labels enable groups of every tier. A merge
 # group's members ran their nightly-tier groups on their own pull requests, and the queue waits for the required
 # checks alone: a nightly-tier job there would hold a runner for hours on a ref already merged and deleted, again
-# for every group the queue re-forms. So a merge group drops its members' nightly-tier labels, saying so in the log.
+# for every group the queue re-forms. So a merge group drops its members' nightly-tier labels, saying so in the log,
+# and their deferred-tier ones too: a deferred platform is run when asked for, on its pull request.
 LABEL_TIERS = {"merge_group": ("full",)}
 
 # A label of this prefix that is neither FULL_LABEL nor a group's is a typo or a group since removed: warned of, and
