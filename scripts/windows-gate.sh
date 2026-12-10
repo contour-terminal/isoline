@@ -185,9 +185,11 @@ notCi='^module-exports-'
 # regular expression over their names: they run, and are reported, but fail no gate. Measured on a95447d60 (the
 # proof run of 2026-12-10, each failure repeated alone):
 #  - isoline_test.ThreadCpuTime: wine's GetThreadTimes reports no CPU time for a working thread.
-#  - isoline_cli_test: the CLI's user directory under wine is not absolute, a precondition of the key custody
-#    (src/isoline/cache/KeyCustody.cpp).
-#  - cache.tamperedEntryNeverExecutes, cache.concurrentRuns: the CLI then runs without its cache, and warns so.
+#  - isoline_cli_test: the test's scratch directory (ISOLINE_CLI_SCRATCH_DIR) is the cross build's Linux path,
+#    not absolute on Windows, so the key custody refuses it (KeyError::NotAbsolute, #193) and
+#    ToolCache.keepsTheCacheApartFromTheKeyThroughLinks fails; native Windows uses drive paths.
+#  - cache.tamperedEntryNeverExecutes, cache.concurrentRuns: wine's GetFinalPathNameByHandleW fails (system
+#    error 4390), so the cache is turned off.
 knownUnderWine='^(isoline_test\.ThreadCpuTime|isoline_cli_test|cache\.tamperedEntryNeverExecutes|cache\.concurrentRuns)$'
 
 # The quick lane's share, as CI's Windows MSVC x64 shards pick it (.github/actions/ctest-shard), in one shard.
