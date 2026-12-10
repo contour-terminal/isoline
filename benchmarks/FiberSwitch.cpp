@@ -219,10 +219,10 @@ struct Options
     if (arguments.size() % 2 != 0)
         return std::nullopt;
     auto options = Options {};
-    for (auto const option: arguments | std::views::chunk(2))
+    for (auto const pair: std::views::iota(std::size_t { 0 }, arguments.size() / 2))
     {
-        auto const name = std::string_view { option[0] };
-        auto const value = std::string_view { option[1] };
+        auto const name = std::string_view { arguments[2 * pair] };
+        auto const value = std::string_view { arguments[(2 * pair) + 1] };
         if (name == "--iterations")
         {
             if (std::from_chars(value.data(), value.data() + value.size(), options.count).ec != std::errc {}
