@@ -41,12 +41,13 @@ def ruleNames(changes):
 class PathRulesTest(unittest.TestCase):
     def test_eachPathRow(self):
         rows = {
-            "src/isoline/platform/VirtualMemoryWindows.cpp": "path *Windows*",
-            "src/isoline/cache/windows/KeyCustodyWindows_test.cpp": "path *Windows*",
-            "vendor/core-cpp/src/core/fs/windows/Ancestry.cpp": "path *windows*",
-            "src/isoline/execution/CpuidMsvc.cpp": "path *Msvc*",
-            "scripts/msvc-x64-test-times.txt": "path *msvc*",
-            "cmake/toolchains/windows-msvc-wine-cross.cmake": "path *windows*",
+            "src/isoline/platform/VirtualMemoryWindows.cpp": "path src/*Windows*",
+            "src/isoline/cache/windows/KeyCustodyWindows_test.cpp": "path src/*Windows*",
+            "tests/faults/FaultProbeWindows.cpp": "path tests/*Windows*",
+            "vendor/core-cpp/src/core/fs/windows/Ancestry.cpp": "path vendor/*windows*",
+            "src/isoline/execution/CpuidMsvc.cpp": "path src/*Msvc*",
+            "scripts/msvc-x64-test-times.txt": "path scripts/msvc-*",
+            "cmake/toolchains/windows-msvc-wine-cross.cmake": "path cmake/*windows*",
             "CMakeLists.txt": "path CMakeLists.txt",
             "cmake/IsolinePedantic.cmake": "path cmake/*",
             "CMakePresets.json": "path CMakePresets.json",
@@ -62,7 +63,10 @@ class PathRulesTest(unittest.TestCase):
     def test_portableFilesMatchNoPathRow(self):
         for path in ("src/isoline/interpreter/Interpreter.cpp", "src/isoline/compiler/arm64/Emitter.cpp",
                      "src/isoline/compiler/CMakeLists.txt", "tests/threads/CMakeLists.txt", "docs/ci.md",
-                     "scripts/benchmark.py", "src/isoline/c/Error.cpp", "README.md"):
+                     "scripts/benchmark.py", "src/isoline/c/Error.cpp", "README.md",
+                     # About Windows, but no Windows code: the gate's own document and scripts.
+                     "docs/windows-gate.md", "scripts/windows-affected.py", "scripts/windows-gate.sh",
+                     "scripts/install-msvc-wine.sh"):
             with self.subTest(path=path):
                 self.assertEqual(ruleNames([change(path)]), set())
 

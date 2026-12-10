@@ -42,7 +42,8 @@ change is aimed at them.
 The rules are tables in the script:
 
 - **Paths** (`PATH_RULES`): the `windows` group's path rules, read from `scripts/ci-plan.py`, so CI and the gate
-  agree (`*Windows*`, `*windows*`, `*Win32*`, `*Msvc*`, `*msvc*`, `*MSVC*`), and the files every build reads: the
+  agree (a file of `src/`, `tests/`, `vendor/` or `cmake/` whose path names Windows or MSVC, and the MSVC timing
+  tables), and the files every build reads: the
   top-level `CMakeLists.txt`, `cmake/`, `CMakePresets.json`, `vendor/core-cpp/` (it carries Windows backends), and
   the C API's headers and export lists.
 - **Content** (`CONTENT_RULES`), on the added and removed lines of a C, C++, assembly or CMake file, never a hunk's
