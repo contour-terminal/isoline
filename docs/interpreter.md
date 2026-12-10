@@ -653,7 +653,9 @@ its depth and stack charge given back, and its caller's labels from its call's s
 and every frame left is an item, counted from zero at each `throw`, each `throw_ref` and each exception a host
 function returns, with a poll at `PollSite::Unwind` at every `UnwindPollItems` of them, in order, as the reference
 interpreter polls: `Exceptions.unwindPollsMatchReference` throws past three frames of 2'000 labels each, and a
-host's exception past 4'095, 4'096 and 4'097 items. A catch writes the payload and the exnref its kind hands into
+host's exception past 4'095, 4'096 and 4'097 items. The count is `runtime::UnwindItems` (`runtime/Unwinding.hpp`),
+one per unwinding, which the compiled unwinder shares so that the two engines cannot poll apart
+(`Interpreter.unwindUnchangedByTheHoist`). A catch writes the payload and the exnref its kind hands into
 the label's slots, makes the registers the catching frame's (its instance's memory 0 included, as a return does:
 `Exceptions.catchInAnotherInstanceRestoresMemory0`), polls `LoopBackEdge` for a loop's label, and goes on there or
 returns. An exception a host function returns goes on in its caller from the call's site; after a tail call to the

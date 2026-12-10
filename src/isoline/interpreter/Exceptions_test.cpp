@@ -34,8 +34,11 @@
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/PollGate.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/Unwinding.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
 
@@ -416,6 +419,63 @@ TEST_CASE("Exceptions.unwindPollsMatchReference")
                 CHECK(pollsAt(reference, PollSite::Unwind) == expected);
             }
         }
+    }
+}
+
+namespace
+{
+
+/// The Unwind polls runtime::UnwindItems, the one count every engine shares (P5b D15), takes for an
+/// unwinding of @p items items, passed one run at a time as @p runs splits them.
+[[nodiscard]] uint64_t sharedUnwindPolls(std::vector<uint64_t> const& runs)
+{
+    auto counter = PollCounter {};
+    auto allocator = isoline::runtime::HeapMemoryAllocator {};
+    auto store =
+        Store { StoreLimits {},
+                isoline::runtime::StoreServices { .allocator = allocator, .pollObserver = &counter } };
+    auto const invocation = isoline::runtime::InvocationScope { store };
+    auto gate = isoline::runtime::PollGate { store };
+    auto steps = gate.reload();
+    auto unwinding = isoline::runtime::UnwindItems { gate };
+    for (auto const items: runs)
+        REQUIRE(unwinding.pass(items, steps).has_value());
+    return counter.count(PollSite::Unwind);
+}
+
+} // namespace
+
+TEST_CASE("Interpreter.unwindUnchangedByTheHoist")
+{
+    // The fast interpreter counts an unwinding's items through runtime::UnwindItems, hoisted out of it so
+    // that the compiled unwinder counts alike (P5b D15). Its outcomes, steps and polls at every site stay the
+    // reference's, observed and not, around three boundaries; and its Unwind polls are what UnwindItems takes
+    // for the items the shape passes: a host's exception past k labels uncaught, and past k - 1 labels and a
+    // catch_all's clause, caught.
+    auto const engine = interpreterOfEachDispatch();
+    for (auto const items: { (3 * UnwindPollItems) - 1, 3 * UnwindPollItems, (3 * UnwindPollItems) + 1 })
+    {
+        INFO(items << " items");
+        auto const blocks = static_cast<uint32_t>(items - 1);
+        auto module = withTypesAndTags();
+        module.importFunction("env", "throw", Nullary);
+        module.function(Nullary, {}, inBlocks(blocks, op(0x10, 0)));
+        module.function(Nullary,
+                        {},
+                        code({ tryTable(NoResult, { { .kind = CatchKind::CatchAll, .label = 0 } }),
+                               inBlocks(blocks - 1, op(0x10, 0)),
+                               end() }));
+        auto const imports = hostImport(FuncType {}, throwingHost(0, { i32(3) }));
+        auto const uncaught =
+            checkAgainstReference(module, engine, { { .function = 1, .args = {} } }, {}, imports);
+        CHECK(thrownOf(uncaught.outcomes.front()).exception == 0);
+        CHECK(pollsAt(uncaught, PollSite::Unwind) == sharedUnwindPolls({ items }));
+        // The catching frame's items in the interpreter's order: its labels out to the try_table's, then the
+        // clause.
+        auto const caught =
+            checkAgainstReference(module, engine, { { .function = 2, .args = {} } }, {}, imports);
+        CHECK(caught.outcomes.front() == Outcome { std::vector<Value> {} });
+        CHECK(pollsAt(caught, PollSite::Unwind) == sharedUnwindPolls({ items - 1, 1 }));
     }
 }
 

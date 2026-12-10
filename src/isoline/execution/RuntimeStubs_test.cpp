@@ -130,14 +130,30 @@ std::optional<TrapCode> pendingTrapOf(CompiledInstance& instance)
     return trap != nullptr ? std::optional { trap->code } : std::nullopt;
 }
 
+/// A stub translation calls outside MemoryTranslation's StubCallTable, and the operand words it passes.
+struct OwnOperands
+{
+    RuntimeStub stub;     ///< The stub.
+    std::size_t operands; ///< Its operand words.
+};
+
+/// Every stub outside StubCallTable: PollSlow takes its site, CallHost the function, FloatRound the operation
+/// and the bits, Throw the tag's index and ThrowReference the exnref's word.
+constexpr auto OwnOperandCounts = std::to_array<OwnOperands>({
+    { .stub = RuntimeStub::PollSlow, .operands = 1 },
+    { .stub = RuntimeStub::CallHost, .operands = 1 },
+    { .stub = RuntimeStub::FloatRound, .operands = 2 },
+    { .stub = RuntimeStub::Throw, .operands = 1 },
+    { .stub = RuntimeStub::ThrowReference, .operands = 1 },
+});
+
 } // namespace
 
 TEST_CASE("RuntimeStubs.tableIsComplete")
 {
     // One row per RuntimeStub, each taking the operands translation passes it (MemoryTranslation's
     // StubCallTable: its indices, then its WebAssembly operands, a shared stub as its row; an atomic stub as
-    // AtomicStubTable says; PollSlow its site, CallHost the function,
-    // FloatRound the operation and the bits).
+    // AtomicStubTable says; the rest as OwnOperandCounts lists them).
     auto names = std::set<std::string_view> {};
     auto entries = std::set<void const*> {};
     for (auto const& row: RuntimeStubTable)
@@ -166,12 +182,11 @@ TEST_CASE("RuntimeStubs.tableIsComplete")
                                                        &isoline::compiler::translation::AtomicStubRow::stub);
                  atomic != isoline::compiler::translation::AtomicStubTable.end())
             expected = atomic->operands + isoline::compiler::translation::AtomicStubImmediates;
-        else if (row.stub == RuntimeStub::FloatRound)
-            expected = 2;
         else
         {
-            CHECK((row.stub == RuntimeStub::PollSlow || row.stub == RuntimeStub::CallHost));
-            expected = 1;
+            auto const own = std::ranges::find(OwnOperandCounts, row.stub, &OwnOperands::stub);
+            REQUIRE(own != OwnOperandCounts.end());
+            expected = own->operands;
         }
         CHECK(operandCountOf(row.entry) == expected);
     }
@@ -187,7 +202,9 @@ TEST_CASE("RuntimeStubs.tableIsComplete")
                             RuntimeStub::TableFill,
                             RuntimeStub::TableCopy,
                             RuntimeStub::TableInit,
-                            RuntimeStub::CallHost })
+                            RuntimeStub::CallHost,
+                            RuntimeStub::Throw,
+                            RuntimeStub::ThrowReference })
         CHECK(rowOf(stub).settles == Settles::Yes);
     CHECK(rowOf(RuntimeStub::FloatRound).settles == Settles::No);
     // What only polls settles only where its poll goes through the store.
@@ -283,6 +300,110 @@ TEST_CASE("RuntimeStubs.trappingStubsReturn")
         REQUIRE_FALSE(fill.has_value());
         CHECK(fill.error() == Abrupt { Trap { TrapCode::OutOfBoundsMemoryAccess } });
         CHECK(instance->store().chargedStackValues() == 0);
+    }
+}
+
+TEST_CASE("RuntimeStubs.throwStubsLeaveTheExceptionPending")
+{
+    // Throw allocates an exception of the tag the calling instance names at its index
+    // (InstanceContext::tags), its payload read from the host-call scratch by the tag's params, and
+    // ThrowReference takes the exception its exnref names, a null trapping with NullExceptionReference. Until
+    // the unwinder catches in compiled frames (P5b Task 13), both leave the exception pending as uncaught,
+    // the budget lent again.
+    using isoline::runtime::Ref;
+    using isoline::runtime::RefKind;
+    using isoline::runtime::Thrown;
+    auto tags = std::array<isoline::runtime::TagAddr, 2> {};
+    auto options = InstanceOptions {};
+    options.imports = [&tags](isoline::runtime::Store& store) {
+        auto const empty = store.internType(isoline::binary::FuncType {});
+        auto const pair = store.internType(isoline::binary::FuncType {
+            .params = { isoline::binary::I32, isoline::binary::I64 }, .results = {} });
+        tags = { store.addTag(empty).value(), store.addTag(pair).value() };
+        return std::vector<isoline::runtime::ExternValue> {};
+    };
+    auto instance = instanceOf(StubModule, std::move(options));
+    auto& store = instance->store();
+    // The tag of index i is tags[i], as the instance's tag index space would hold them.
+    auto const call = [&](RuntimeStub stub, uint64_t word, auto const& prepare) {
+        auto result = isoline::compiler::StubResult {};
+        auto budget = BudgetState::Settled;
+        instance->lent([&](ExecutionState& state, InstanceContext const& context) {
+            auto withTags = context;
+            withTags.tags = tags.data();
+            prepare(state);
+            result = callStub(rowOf(stub).entry, state, withTags, std::array { word });
+            budget = store.budgetState();
+        });
+        CHECK(budget == BudgetState::Lent);
+        return result;
+    };
+    auto const nothing = [](ExecutionState& /*state*/) {
+    };
+    auto const thrownOf = [&]() -> std::optional<Thrown> {
+        auto const& abrupt = instance->record().abrupt;
+        if (!abrupt || !std::holds_alternative<Thrown>(*abrupt))
+            return std::nullopt;
+        return std::get<Thrown>(*abrupt);
+    };
+
+    SECTION("Throw: the payload from the scratch, the exception pending")
+    {
+        REQUIRE(instance->state().hostScratchCapacity >= 2);
+        auto const thrown = call(RuntimeStub::Throw, 1, [](ExecutionState& state) {
+            state.hostScratch[0] = isoline::runtime::encodeValue(isoline::runtime::I32 { .bits = 7 });
+            state.hostScratch[1] = isoline::runtime::encodeValue(isoline::runtime::I64 { .bits = 9 });
+        });
+        CHECK(thrown.status == Pending);
+        CHECK(instance->state().pending.kind == PendingKind::StubAbrupt);
+        auto const exception = thrownOf();
+        REQUIRE(exception.has_value());
+        auto const& allocated = store.exception(exception->exception);
+        CHECK(allocated.tag == tags[1]);
+        CHECK(allocated.payload
+              == std::vector<Value> { isoline::runtime::I32 { .bits = 7 },
+                                      isoline::runtime::I64 { .bits = 9 } });
+        CHECK(store.liveExceptions() == 1);
+        CHECK(store.budgetState() == BudgetState::Settled);
+    }
+    SECTION("Throw: an arena too full traps ExceptionLimitExceeded")
+    {
+        auto limited = InstanceOptions {};
+        limited.limits = harnessLimitsWith([](StoreLimits& limits) { limits.maxExceptions = 0; });
+        limited.imports = [&tags](isoline::runtime::Store& store) {
+            tags[0] = store.addTag(store.internType(isoline::binary::FuncType {})).value();
+            return std::vector<isoline::runtime::ExternValue> {};
+        };
+        auto full = instanceOf(StubModule, std::move(limited));
+        auto result = isoline::compiler::StubResult {};
+        full->lent([&](ExecutionState& state, InstanceContext const& context) {
+            auto withTags = context;
+            withTags.tags = tags.data();
+            result =
+                callStub(rowOf(RuntimeStub::Throw).entry, state, withTags, std::array { uint64_t { 0 } });
+        });
+        CHECK(result.status == Pending);
+        CHECK(pendingTrapOf(*full) == TrapCode::ExceptionLimitExceeded);
+    }
+    SECTION("ThrowReference: the exception its exnref names, or a trap on a null")
+    {
+        auto const thrown = call(RuntimeStub::Throw, 0, nothing);
+        REQUIRE(thrown.status == Pending);
+        auto const exception = thrownOf();
+        REQUIRE(exception.has_value());
+        auto const word =
+            uint64_t { std::to_underlying(RefKind::Exn) }
+            | (uint64_t { std::to_underlying(isoline::binary::AbstractHeapType::Exn) }
+               << isoline::compiler::intermediate::RefWordHeapKindShift)
+            | (uint64_t { exception->exception } << isoline::compiler::intermediate::RefWordAddressShift);
+        instance->record().abrupt.reset();
+        CHECK(call(RuntimeStub::ThrowReference, word, nothing).status == Pending);
+        CHECK(thrownOf() == exception);
+        auto const null = uint64_t { std::to_underlying(isoline::binary::AbstractHeapType::NoExn) }
+                          << isoline::compiler::intermediate::RefWordHeapKindShift;
+        CHECK(call(RuntimeStub::ThrowReference, null, nothing).status == Pending);
+        CHECK(pendingTrapOf(*instance) == TrapCode::NullExceptionReference);
+        CHECK(store.liveExceptions() == 1);
     }
 }
 

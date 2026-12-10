@@ -33,6 +33,7 @@
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/Unwinding.hpp>
 #include <isoline/runtime/ValueWords.hpp>
 
 namespace isoline::interpreter
@@ -1116,7 +1117,8 @@ class Invocation final: public runtime::IExceptionRoots
     /// their parent links, and the clauses of each until one catches; then the frame itself, ended, and its
     /// caller's labels from its call's site. Every label, every clause tried and every frame left counts an
     /// item, the count starting at this throw, and a poll at runtime::PollSite::Unwind comes at every
-    /// runtime::UnwindPollItems of them, in their order.
+    /// runtime::UnwindPollItems of them, in their order: runtime::UnwindItems, the count the compiled
+    /// unwinder shares.
     /// @return The registers where the catching clause goes on; or how execution stops: a poll's trap, or the
     ///         exception, uncaught by every frame of the invocation (runtime::Thrown).
     [[nodiscard]] Flow unwind(State& state, ExnAddr exception, SiteRecord const& site) noexcept
@@ -1124,17 +1126,9 @@ class Invocation final: public runtime::IExceptionRoots
         auto const tag = _context.store.exception(exception).tag;
         // The instance whose memory 0 the registers hold, which the catching frame's replaces.
         auto const* const from = _context.instance;
-        auto passed = uint64_t { 0 };
-        auto const pass = [&](uint64_t items) noexcept -> std::expected<void, Trap> {
-            auto const polls =
-                ((passed + items) / runtime::UnwindPollItems) - (passed / runtime::UnwindPollItems);
-            passed += items;
-            for ([[maybe_unused]] auto const poll: std::views::iota(uint64_t { 0 }, polls))
-            {
-                if (auto const polled = _context.gate.poll(PollSite::Unwind, state.stepsLeft); !polled)
-                    return std::unexpected { polled.error() };
-            }
-            return {};
+        auto items = runtime::UnwindItems { _context.gate };
+        auto const pass = [&](uint64_t count) noexcept {
+            return items.pass(count, state.stepsLeft);
         };
         auto const* current = &site;
         while (true)

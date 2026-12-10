@@ -941,7 +941,7 @@ class Store
 
     /// How many tags the store holds: every TagAddr below it exists.
     /// @return Their count.
-    [[nodiscard]] std::size_t tagCount() const noexcept;
+    [[nodiscard]] std::size_t tagCount() const noexcept { return _tags.size(); }
 
     /// Drops the tables from @p firstTable and the memories from @p firstMemory on, destroying their
     /// storage and returning their elements and bytes to the budgets: what instantiation does when it

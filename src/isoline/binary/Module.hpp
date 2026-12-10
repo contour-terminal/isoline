@@ -55,6 +55,9 @@ enum class CatchKind : uint8_t
     CatchAllRef, ///< catch_all_ref: every exception; the label gets the exnref.
 };
 
+/// The last CatchKind enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastCatchKind = CatchKind::CatchAllRef;
+
 /// One catch clause of a try_table.
 struct CatchClause
 {

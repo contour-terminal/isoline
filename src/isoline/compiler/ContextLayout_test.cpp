@@ -36,6 +36,8 @@ using isoline::compiler::MemoryViewLayout;
 using isoline::compiler::PendingAbrupt;
 using isoline::compiler::PendingAbruptLayout;
 using isoline::compiler::RefFieldLayout;
+using isoline::compiler::ResumeTarget;
+using isoline::compiler::ResumeTargetLayout;
 using isoline::compiler::rowsCoverEveryMember;
 using isoline::compiler::TableViewLayout;
 
@@ -99,13 +101,17 @@ TEST_CASE("ContextLayout.rowsCoverEveryMember")
 {
     // The real tables (also static_asserted).
     CHECK(rowsCoverEveryMember<PendingAbrupt>(PendingAbruptLayout));
+    CHECK(rowsCoverEveryMember<ResumeTarget>(ResumeTargetLayout));
     CHECK(rowsCoverEveryMember<ExecutionState>(ExecutionStateLayout));
     CHECK(rowsCoverEveryMember<InstanceContext>(InstanceContextLayout));
     CHECK(memberCount<ExecutionState>() == ExecutionStateLayout.size());
     CHECK(memberCount<InstanceContext>() == InstanceContextLayout.size());
     CHECK(memberCount<PendingAbrupt>() == PendingAbruptLayout.size());
+    CHECK(memberCount<ResumeTarget>() == ResumeTargetLayout.size());
     // Each field's row is found by its enumerator.
     for (auto const& row: PendingAbruptLayout)
+        CHECK(&layoutOf(row.field) == &row);
+    for (auto const& row: ResumeTargetLayout)
         CHECK(&layoutOf(row.field) == &row);
     for (auto const& row: ExecutionStateLayout)
         CHECK(&layoutOf(row.field) == &row);
@@ -162,6 +168,7 @@ TEST_CASE("ContextLayout.matchesTheGolden")
     // Every host and standard library lays the records out alike, or generated code would differ (I9).
     auto rendered = std::string {};
     render(rendered, "PendingAbrupt", PendingAbruptLayout);
+    render(rendered, "ResumeTarget", ResumeTargetLayout);
     render(rendered, "ExecutionState", ExecutionStateLayout);
     render(rendered, "InstanceContext", InstanceContextLayout);
     render(rendered, "MemoryView", MemoryViewLayout);

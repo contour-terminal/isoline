@@ -18,6 +18,7 @@
 #include <vector>
 
 #include <isoline/HostTarget.hpp>
+#include <isoline/binary/Types.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
@@ -27,6 +28,7 @@
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
+#include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/runtime/testing/StackAddress.hpp>
 
@@ -116,6 +118,8 @@ struct PaintedStub
 {
     RuntimeStub stub;
     std::vector<uint64_t> operands;
+    /// How it ends: a throw leaves its exception or its trap pending.
+    isoline::execution::StubStatus status = isoline::execution::StubStatus::Continue;
 };
 
 /// A store with a memory of 2 pages, a table of 4 slots, a passive data and a passive element segment: what
@@ -198,10 +202,23 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
     constexpr auto Budget = isoline::HostArchitecture
                                 ? isoline::compiler::machine::stubStackBudgetBytes(*isoline::HostArchitecture)
                                 : isoline::compiler::machine::LargestStubStackBudgetBytes;
+    // One tag of a payload of two, and room for one exception: the second throw sweeps the arena first.
+    auto tag = isoline::runtime::TagAddr { 0 };
+    auto options = isoline::execution::testing::InstanceOptions {};
+    options.limits.maxExceptions = 1;
+    options.imports = [&tag](isoline::runtime::Store& store) {
+        tag = store
+                  .addTag(store.internType(isoline::binary::FuncType {
+                      .params = { isoline::binary::I32, isoline::binary::I64 }, .results = {} }))
+                  .value();
+        return std::vector<isoline::runtime::ExternValue> {};
+    };
     auto created = CompiledInstance::create(moduleOf(StubModule),
-                                            hostConfig(isoline::runtime::ExecutionMode::Deterministic, {}));
+                                            hostConfig(isoline::runtime::ExecutionMode::Deterministic, {}),
+                                            std::move(options));
     REQUIRE(created.has_value());
     auto& instance = **created;
+    constexpr auto Pending = isoline::execution::StubStatus::Pending;
     auto const two = std::bit_cast<uint64_t>(2.5);
     auto const painted = std::to_array<PaintedStub>({
         { RuntimeStub::PollSlow, { std::to_underlying(isoline::runtime::PollSite::FunctionEntry) } },
@@ -219,6 +236,9 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
         { RuntimeStub::TableSet, { 0, 1, 0 } },
         { RuntimeStub::FloatRound, { std::to_underlying(FloatRoundOperation::F64Nearest), two } },
         { RuntimeStub::AtomicNotify, { 0, 0, 0, 1 } },
+        { RuntimeStub::Throw, { 0 }, Pending },
+        { RuntimeStub::Throw, { 0 }, Pending },
+        { RuntimeStub::ThrowReference, { 0 }, Pending },
     });
     // The stubs that reach a shared memory's bytes or park on it: a compile refuses a shared memory while
     // CompilerFeatureTable defers Threads, so no compiled instance has one to measure them on yet; P21b's
@@ -232,17 +252,20 @@ TEST_CASE("StackBounds.stubReserveCoversEveryStub")
     });
     auto measured = std::vector<RuntimeStub> {};
     auto deepest = std::size_t { 0 };
-    for (auto const& [stub, operands]: painted)
+    for (auto const& [stub, operands, expected]: painted)
     {
         auto status = uint64_t { 0 };
         auto depth = std::size_t { 0 };
         instance.lent([&](isoline::compiler::ExecutionState& state,
                           isoline::compiler::InstanceContext const& context) {
+            // The instance's tag index space, which the module itself cannot declare (it compiles no tag).
+            auto withTag = context;
+            withTag.tags = &tag;
             depth =
-                stackDepthOf([&] { status = callStub(rowOf(stub).entry, state, context, operands).status; });
+                stackDepthOf([&] { status = callStub(rowOf(stub).entry, state, withTag, operands).status; });
         });
         INFO(rowOf(stub).name << " took " << depth << " bytes");
-        CHECK(status == isoline::compiler::StubSucceeded);
+        CHECK(status == std::to_underlying(expected));
         deepest = std::max(deepest, depth);
         CHECK(depth <= Budget);
         measured.push_back(stub);

@@ -56,10 +56,16 @@ enum class SectionId : uint8_t
     AdapterAreaBytes,  ///< CompiledCode::adapterAreaBytes.
     DataRanges,        ///< CompiledCode::dataRanges.
     BranchTargets,     ///< CompiledCode::branchTargets.
+    ExceptionSites,    ///< CompiledCode::exceptionSites.
+    Handlers,          ///< CompiledCode::handlers.
+    Catches,           ///< CompiledCode::catches.
+    LandingPads,       ///< CompiledCode::landingPads.
+    StackMaps,         ///< CompiledCode::stackMaps.
+    StackMapSlots,     ///< CompiledCode::stackMapSlots.
 };
 
 /// The last SectionId enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastSectionId = SectionId::BranchTargets;
+inline constexpr auto LastSectionId = SectionId::StackMapSlots;
 
 /// Appends one section's bytes (without its id and length) for @p code compiled from the module @p moduleHash
 /// names.
@@ -111,6 +117,10 @@ namespace detail
     template <>
     inline constexpr auto LastEnumeratorOf<compiler::BranchTargetEnforcement> =
         compiler::LastBranchTargetEnforcement;
+    template <>
+    inline constexpr auto LastEnumeratorOf<compiler::SiteKind> = compiler::LastSiteKind;
+    template <>
+    inline constexpr auto LastEnumeratorOf<binary::CatchKind> = binary::LastCatchKind;
 
     /// An enumeration a field may hold: one whose last enumerator is listed above.
     template <typename Enum>
@@ -206,6 +216,7 @@ namespace detail
     template <typename Value>
         requires std::same_as<std::remove_const_t<Value>, uint32_t>
                  || std::same_as<std::remove_const_t<Value>, uint64_t>
+                 || std::same_as<std::remove_const_t<Value>, int32_t>
     [[nodiscard]] constexpr auto fieldsOf(Value& value) noexcept
     {
         return std::tie(value);
@@ -232,8 +243,22 @@ namespace detail
         requires std::same_as<std::remove_const_t<Frame>, compiler::FrameDescription>
     [[nodiscard]] constexpr auto fieldsOf(Frame& frame) noexcept
     {
-        auto& [functionOffset, functionBytes, prologueBytes, firstRecord, recordCount, signing] = frame;
-        return std::tie(functionOffset, functionBytes, prologueBytes, firstRecord, recordCount, signing);
+        auto& [functionOffset,
+               functionBytes,
+               prologueBytes,
+               firstRecord,
+               recordCount,
+               signing,
+               spillOffset,
+               spillBytes] = frame;
+        return std::tie(functionOffset,
+                        functionBytes,
+                        prologueBytes,
+                        firstRecord,
+                        recordCount,
+                        signing,
+                        spillOffset,
+                        spillBytes);
     }
 
     template <typename Record>
@@ -242,6 +267,39 @@ namespace detail
     {
         auto& [function, prologueOffset, operation, registerNumber, size] = record;
         return std::tie(function, prologueOffset, operation, registerNumber, size);
+    }
+
+    template <typename Site>
+        requires std::same_as<std::remove_const_t<Site>, compiler::ExceptionSite>
+    [[nodiscard]] constexpr auto fieldsOf(Site& site) noexcept
+    {
+        auto& [returnOffset, codeIndex, labelDepth, innermostHandler, firstLandingPad, stackMap, kind] = site;
+        return std::tie(
+            returnOffset, codeIndex, labelDepth, innermostHandler, firstLandingPad, stackMap, kind);
+    }
+
+    template <typename Handler>
+        requires std::same_as<std::remove_const_t<Handler>, compiler::HandlerRecord>
+    [[nodiscard]] constexpr auto fieldsOf(Handler& handler) noexcept
+    {
+        auto& [labelDepth, parent, clausesBegin, clausesCount] = handler;
+        return std::tie(labelDepth, parent, clausesBegin, clausesCount);
+    }
+
+    template <typename Clause>
+        requires std::same_as<std::remove_const_t<Clause>, compiler::CatchRecord>
+    [[nodiscard]] constexpr auto fieldsOf(Clause& clause) noexcept
+    {
+        auto& [kind, tag] = clause;
+        return std::tie(kind, tag);
+    }
+
+    template <typename Entry>
+        requires std::same_as<std::remove_const_t<Entry>, compiler::StackMapEntry>
+    [[nodiscard]] constexpr auto fieldsOf(Entry& entry) noexcept
+    {
+        auto& [codeOffset, firstSlot, slotCount, opaqueCount] = entry;
+        return std::tie(codeOffset, firstSlot, slotCount, opaqueCount);
     }
 
     /// The fewest bytes a row of @p Row takes: one per field, as no field encodes in fewer.
@@ -434,6 +492,30 @@ inline constexpr auto PayloadSections = std::to_array<SectionRow>({
       .name = "BranchTargets",
       .encode = &detail::writeMembers<&compiler::CompiledCode::branchTargets>,
       .decode = &detail::readMembers<&compiler::CompiledCode::branchTargets> },
+    { .id = SectionId::ExceptionSites,
+      .name = "ExceptionSites",
+      .encode = &detail::writeRows<&compiler::CompiledCode::exceptionSites>,
+      .decode = &detail::readRows<&compiler::CompiledCode::exceptionSites> },
+    { .id = SectionId::Handlers,
+      .name = "Handlers",
+      .encode = &detail::writeRows<&compiler::CompiledCode::handlers>,
+      .decode = &detail::readRows<&compiler::CompiledCode::handlers> },
+    { .id = SectionId::Catches,
+      .name = "Catches",
+      .encode = &detail::writeRows<&compiler::CompiledCode::catches>,
+      .decode = &detail::readRows<&compiler::CompiledCode::catches> },
+    { .id = SectionId::LandingPads,
+      .name = "LandingPads",
+      .encode = &detail::writeRows<&compiler::CompiledCode::landingPads>,
+      .decode = &detail::readRows<&compiler::CompiledCode::landingPads> },
+    { .id = SectionId::StackMaps,
+      .name = "StackMaps",
+      .encode = &detail::writeRows<&compiler::CompiledCode::stackMaps>,
+      .decode = &detail::readRows<&compiler::CompiledCode::stackMaps> },
+    { .id = SectionId::StackMapSlots,
+      .name = "StackMapSlots",
+      .encode = &detail::writeRows<&compiler::CompiledCode::stackMapSlots>,
+      .decode = &detail::readRows<&compiler::CompiledCode::stackMapSlots> },
 });
 
 static_assert(detail::coversEverySectionInOrder(PayloadSections),
