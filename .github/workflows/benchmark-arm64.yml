@@ -11,16 +11,21 @@ name: Benchmark arm64
 # it runs only on a pull request labelled ci:bench, never through ci:full or a changed path. A plan job decides, so
 # the rule is the table's. Per pull request, performance is guarded by the instruction counts each train member
 # measures (CONTRIBUTING.md, "Merge flow"); a CI gate on them is #149. A draft runs nothing until it
-# is marked ready for review.
+# is marked ready for review. Every night the bars measure master: the nightly lane runs every group, this one too.
 on:
   push:
     tags: ["bench-arm64/*"]
+  # 03:07 UTC: after Build's nightly run (01:23) has released most of its arm64 runners, the ASan and coverage
+  # shards, and after differential-nightly.yml (02:17); its nightly lane (scripts/ci-plan.py) enables the bars.
+  schedule:
+    - cron: "7 3 * * *"
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A dispatch or a tag push does not cancel the nightly run, nor it them.
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'schedule' && '-schedule' || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -30,8 +35,8 @@ env:
   LLVM_VERSION: "22"
 
 jobs:
-  # The groups the run enables (scripts/ci-plan.py), of which this workflow reads bench-arm64's alone. A tag push
-  # and a dispatch ask for the bars by the group's name.
+  # The groups the run enables (scripts/ci-plan.py), of which this workflow reads bench-arm64's alone. The schedule
+  # takes the nightly lane, which enables it; a tag push and a dispatch ask for the bars by the group's name.
   plan:
     name: Plan the lane
     if: github.event.pull_request.draft != true
@@ -49,7 +54,8 @@ jobs:
       - name: Plan
         id: plan
         env:
-          ISOLINE_CI_GROUPS: ${{ github.event_name != 'pull_request' && 'bench-arm64' || '' }}
+          ISOLINE_CI_GROUPS: >-
+            ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'bench-arm64' || '' }}
         run: python3 -I scripts/ci-plan.py >> "$GITHUB_OUTPUT"
 
   bars:

@@ -120,7 +120,7 @@ LANE_DOCS = {
               "clang-format, the vendor and guest checks"),
     "full": ("a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled",
              "every job, every test, every architecture"),
-    "nightly": ("the schedule (01:23 UTC), a dispatch choosing it", "the full lane"),
+    "nightly": ("the schedule (Build 01:23 UTC, Benchmark arm64 03:07 UTC), a dispatch choosing it", "the full lane"),
 }
 
 
@@ -152,7 +152,7 @@ GROUPS = (
     # alone runs it on one. Per pull request, performance is guarded by the instruction counts each train member
     # measures (CONTRIBUTING.md, "Merge flow"); a CI gate on them is #149.
     Group("bench-arm64", "nightly", "ci:bench", ("bars",),
-          "Floor and Wasmtime bars (arm64); never scheduled", "71–211 min", workflow="benchmark-arm64.yml"),
+          "Floor and Wasmtime bars (arm64), nightly at 03:07 UTC", "71–211 min", workflow="benchmark-arm64.yml"),
     Group("coverage", "full", "ci:coverage", ("linux-clang-coverage-shard", "linux-clang-coverage"),
           "Linux Clang coverage, x86-64 and arm64, four shards each, and the ratchet", "56–86 min",
           paths=("coverage-baseline*.txt", "scripts/coverage-check.py", "scripts/coverage-test-times.txt")),

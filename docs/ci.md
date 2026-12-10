@@ -11,13 +11,13 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | --- | --- | --- | --- |
 | **quick** | every pull request push, every merge group, every master push | the five checks the ruleset requires, on fewer shards, each running the quick share of its suite; clang-format, the vendor and guest checks | none, unless labelled or matched |
 | **full** | a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture | `freebsd-x86`, `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `linux-arm64`, `macos`, `windows-arm64` |
-| **nightly** | the schedule (01:23 UTC), a dispatch choosing it | the full lane | `freebsd-x86`, `freebsd-arm64`, `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `linux-arm64`, `macos`, `windows-arm64` |
+| **nightly** | the schedule (Build 01:23 UTC, Benchmark arm64 03:07 UTC), a dispatch choosing it | the full lane | `freebsd-x86`, `freebsd-arm64`, `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `linux-arm64`, `macos`, `windows-arm64` |
 
 | Group | Jobs | Measured | Tier | Label | Path rules |
 | --- | --- | --- | --- | --- | --- |
 | `freebsd-x86` | FreeBSD x86_64 Clang, in a VM | 10–22 min | full | `ci:freebsd` | `*FreeBSD*`, `*FreeBsd*`, `.github/actions/freebsd/*` |
 | `freebsd-arm64` | FreeBSD aarch64 Clang, in an emulated VM | 222–300 min (its cap) | nightly | `ci:freebsd-arm64` | none |
-| `bench-arm64` | Floor and Wasmtime bars (arm64); never scheduled (`benchmark-arm64.yml`) | 71–211 min | nightly | `ci:bench` | none |
+| `bench-arm64` | Floor and Wasmtime bars (arm64), nightly at 03:07 UTC (`benchmark-arm64.yml`) | 71–211 min | nightly | `ci:bench` | none |
 | `coverage` | Linux Clang coverage, x86-64 and arm64, four shards each, and the ratchet | 56–86 min | full | `ci:coverage` | `coverage-baseline*.txt`, `scripts/coverage-check.py`, `scripts/coverage-test-times.txt` |
 | `fuzz-smoke` | fuzz smoke, x86-64 and arm64 | 41–60 min | full | `ci:fuzz` | `tests/fuzz/*`, `.github/workflows/fuzz.yml` |
 | `tsan` | Linux Clang TSan, eight shards | 70–96 min | full | `ci:tsan` | none |
@@ -62,8 +62,9 @@ and the runners stay free for the other pull requests' runs.
 CodeQL runs on master pushes and weekly, not on pull requests. The arm64 benchmark is a workflow of its own
 (`benchmark-arm64.yml`): the compiled engine's bars on arm64 (docs/performance.md). It takes hours, so on a pull
 request it is the nightly-tier `bench-arm64` group, run only when the pull request carries `ci:bench`; neither
-`ci:full` nor a change to the compiler runs it. A tag `bench-arm64/<name>` or a dispatch runs it on any commit. It
-has no schedule, so the nightly lane does not run it either.
+`ci:full` nor a change to the compiler runs it. A tag `bench-arm64/<name>` or a dispatch runs it on any commit, and
+its own schedule (03:07 UTC, after Build's nightly run has released its arm64 runners) runs the nightly lane, which
+measures master every night.
 
 **Where performance is checked per pull request instead.** Each member of a train measures its instruction counts
 on its own before joining (`scripts/benchmark.py instructions --compare`, CONTRIBUTING.md's

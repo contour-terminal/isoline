@@ -489,6 +489,13 @@ def pullRequestTypes(name):
     return [kind.strip() for kind in match.group(1).split(",")] if match else []
 
 
+def scheduleCrons(name):
+    """The cron lines of workflow @p name's schedule trigger."""
+    text = (WORKFLOWS / name).read_text(encoding="utf-8")
+    match = re.search(r"^  schedule:\n((?:(?:    |  +#).*\n)*)", text, re.M)
+    return re.findall(r"^    - cron: \"([^\"]+)\"", match.group(1), re.M) if match else []
+
+
 def groupCondition(name):
     return f"contains(fromJSON(needs.plan.outputs.groups), '{name}')"
 
@@ -507,6 +514,17 @@ class WorkflowsTest(unittest.TestCase):
                     if owner:
                         self.assertEqual(fields["if"], groupCondition(owner))
         self.assertEqual(owners, {}, "a group names a job its workflow lacks")
+
+    def test_everyGroupIsReachedByItsWorkflowsSchedule(self):
+        # The nightly lane runs every group, the nightly-tier ones, which no pull request runs unless labelled,
+        # above all: each group's workflow must have a schedule, whose runs take the nightly lane.
+        self.assertEqual(ciPlan.EVENT_LANES["schedule"], "nightly")
+        self.assertEqual(set(ciPlan.LANE_TIERS["nightly"]), set(ciPlan.TIERS))
+        for workflow in sorted({group.workflow for group in ciPlan.GROUPS}):
+            with self.subTest(workflow=workflow):
+                self.assertTrue(scheduleCrons(workflow), f"{workflow} has no schedule: its groups never run nightly")
+                # And its groups come from ci-plan.py's plan, whose schedule rule is the nightly lane.
+                self.assertIn("python3 -I scripts/ci-plan.py", (WORKFLOWS / workflow).read_text(encoding="utf-8"))
 
     def test_noRequiredCheckIsInAGroup(self):
         jobs = workflowJobs("build.yml")
