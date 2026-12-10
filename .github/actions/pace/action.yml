@@ -233,7 +233,10 @@ runs:
         dir="$RUNNER_TEMP/pace-ready"
         mkdir -p "$dir" && cd "$dir"
         printf 'int paceReady(void) { return 0; }\n' > ready.c
-        if [ "$RUNNER_OS" = Windows ]; then compile=(cl /nologo /c ready.c /Foready.obj); else compile=(cc -c ready.c -o ready.o); fi
+        # cl's switches with a dash: Git Bash rewrites an argument that starts with `/` into a Windows path
+        # (`/nologo` reached cl as `C:/Program Files/Git/nologo`, LNK1181), so the probe never saw a hit or a miss and
+        # every MSVC build compiled uncached.
+        if [ "$RUNNER_OS" = Windows ]; then compile=(cl -nologo -c ready.c -Foready.obj); else compile=(cc -c ready.c -o ready.o); fi
         start=$SECONDS
         attempts=0
         while :; do
