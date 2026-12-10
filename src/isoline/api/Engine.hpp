@@ -20,6 +20,7 @@
 #include <isoline/api/Types.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/cache/Digest.hpp>
 #include <isoline/cache/Envelope.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
@@ -326,6 +327,68 @@ struct CallerModuleBytes
     std::span<std::byte const> bytes; ///< The bytes; not referenced after the call they are passed to.
 };
 
+/// What Engine::precompileWithProof() hands back beside the payload: the engine's word that it decoded and
+/// validated the module the payload was compiled from, together with the module it validated.
+///
+/// It lets the process that compiled a module load the object it sealed of it without decoding and
+/// validating that module a second time (Engine::loadPrecompiled() with a proof, isoline#58). Only an
+/// Engine makes one, so no caller forges one from bytes; it never crosses a process boundary, and an object
+/// from the cache or a trusted channel, for which none exists, is validated in full. It names the module
+/// (its hash), the engine identity and the load limits it was validated under, and the load refuses a proof
+/// any of which differs from the object's or the loading engine's (ValidationProofMismatch). Cheap to copy:
+/// every copy shares the one validated module.
+class ValidationProof
+{
+  public:
+    /// The passkey of the constructor: only an Engine constructs a proof.
+    class Key
+    {
+        Key() = default;
+        friend class Engine;
+    };
+
+    /// The proof that an engine of @p identity, loading under @p limits, validated @p module.
+    /// @param key The passkey only an Engine has.
+    /// @param module The module, decoded and validated (checked: not null).
+    /// @param moduleHash The hash of the bytes it was decoded from (cache::hashModule()).
+    /// @param identity The identity of the engine that validated it.
+    /// @param limits The load limits it was validated under.
+    ValidationProof(Key key,
+                    std::shared_ptr<validate::ValidatedModule const> module,
+                    cache::Digest const& moduleHash,
+                    EngineIdentity const& identity,
+                    LoadLimits const& limits);
+
+    /// The hash of the module's bytes (cache::hashModule()).
+    /// @return The hash.
+    [[nodiscard]] cache::Digest const& moduleHash() const noexcept { return _moduleHash; }
+
+    /// The identity of the engine that validated the module.
+    /// @return The identity.
+    [[nodiscard]] EngineIdentity const& identity() const noexcept { return _identity; }
+
+    /// The load limits the module was validated under.
+    /// @return The limits.
+    [[nodiscard]] LoadLimits const& limits() const noexcept { return _limits; }
+
+  private:
+    friend class Engine;
+    friend struct testing::ModuleAccess;
+
+    std::shared_ptr<validate::ValidatedModule const> _module; ///< The validated module; never null.
+    cache::Digest _moduleHash;                                ///< Its bytes' hash.
+    EngineIdentity _identity;                                 ///< The validating engine's identity.
+    LoadLimits _limits;                                       ///< The limits it was validated under.
+};
+
+/// What Engine::precompileWithProof() makes of a module: its object payload, and the proof that the engine
+/// validated the module, which a load of the object sealed of it in this process passes on.
+struct PrecompiledModule
+{
+    std::vector<std::byte> payload; ///< The object payload, as Engine::precompile() returns it.
+    ValidationProof proof;          ///< That the engine validated the module.
+};
+
 /// The entry point of the embedding API: it loads modules, under a configuration fixed at construction.
 ///
 /// An engine holds no state but its configuration, so loading is const and may run on any number of
@@ -397,6 +460,14 @@ class Engine
     [[nodiscard]] std::expected<std::vector<std::byte>, LoadError> precompile(
         std::span<std::byte const> moduleBytes) const noexcept;
 
+    /// precompile(), handing back beside the payload the proof that this engine validated @p moduleBytes:
+    /// what the process that seals the payload passes to loadPrecompiled() so that the object's load does not
+    /// decode and validate the module again.
+    /// @param moduleBytes The core module's bytes; not referenced after the call.
+    /// @return The payload and the proof; refused as precompile() refuses.
+    [[nodiscard]] std::expected<PrecompiledModule, LoadError> precompileWithProof(
+        std::span<std::byte const> moduleBytes) const noexcept;
+
     /// Loads the code of @p object, which the key holder verified (D11), re-checking every assumption the
     /// code rests on (rule 5, D10) in order: the compiled engine (NotCompiledEngine), this build
     /// (WrongBuild), the engine's identity (IdentityMismatch), the host and the CPU (EngineUnavailable, as
@@ -410,6 +481,22 @@ class Engine
     /// @param caller For an object of an embedded core module, that module's bytes; empty otherwise.
     /// @return The module, or why the object was refused.
     [[nodiscard]] std::expected<Module, LoadError> loadPrecompiled(cache::VerifiedObject const& object,
+                                                                   CallerModuleBytes caller) const noexcept;
+
+    /// loadPrecompiled() of an object this process sealed of a module an engine validated moments earlier
+    /// (precompileWithProof()): every check runs as in the other overload, but the module's validity, which
+    /// @p proof vouches for, is not decoded and validated again; the module the proof holds is used instead.
+    /// A proof of another module than the object's (its hash), of an engine of another identity or of other
+    /// load limits than this one's is refused (ValidationProofMismatch) where the validation would run.
+    ///
+    /// No overload takes a proof for a cache::TrustedChannelObject: such an object crossed a process
+    /// boundary, and the process loading it never validated its module.
+    /// @param object The verified object.
+    /// @param proof What precompileWithProof() returned beside the object's payload.
+    /// @param caller As the other overload's.
+    /// @return As the other overload's, or ValidationProofMismatch.
+    [[nodiscard]] std::expected<Module, LoadError> loadPrecompiled(cache::VerifiedObject const& object,
+                                                                   ValidationProof const& proof,
                                                                    CallerModuleBytes caller) const noexcept;
 
     /// loadPrecompiled() for a process that received the object's bytes over the embedder's verified channel
@@ -481,11 +568,21 @@ class Engine
     [[nodiscard]] std::expected<std::shared_ptr<validate::ValidatedModule const>, LoadError> validated(
         std::span<std::byte const> bytes) const;
 
-    /// What both loadPrecompiled() overloads forward to.
+    /// The module @p proof vouches for, when it is the module of @p moduleHash and was validated by an engine
+    /// that validates as this one does: of this engine's identity, under its load limits.
+    /// @param proof What precompileWithProof() returned.
+    /// @param moduleHash The hash of the module the object's code was compiled from.
+    /// @return The proof's module; ValidationProofMismatch otherwise.
+    [[nodiscard]] std::expected<std::shared_ptr<validate::ValidatedModule const>, LoadError> provenModule(
+        ValidationProof const& proof, cache::Digest const& moduleHash) const;
+
+    /// What every loadPrecompiled() overload forwards to.
     /// @param object The object's fields.
+    /// @param proof The proof that this engine validated the object's module; null to validate it in full.
     /// @param caller The caller's module bytes.
     /// @return As loadPrecompiled().
     [[nodiscard]] std::expected<Module, LoadError> loadObject(cache::ObjectView const& object,
+                                                              ValidationProof const* proof,
                                                               CallerModuleBytes caller) const noexcept;
 
     EngineConfig _config;

@@ -300,6 +300,9 @@ enum class PrecompiledRefusal : uint8_t
     MissingCpuFeatures,
     /// Guard-page code for an engine without a fault handler: no fault of it could become its trap.
     FaultHandlerMissing,
+    /// A proof of validation (Engine::precompileWithProof()) of another module than the object's, or of an
+    /// engine of another identity or other load limits than the loading one's.
+    ValidationProofMismatch,
 };
 
 /// One row of PrecompiledRefusalTable: a refusal, and how messages name it.
@@ -334,10 +337,12 @@ inline constexpr auto PrecompiledRefusalTable = std::to_array<PrecompiledRefusal
       .text = "the object's code needs CPU features this CPU lacks" },
     { .reason = PrecompiledRefusal::FaultHandlerMissing,
       .text = "guard-page code needs a fault handler the engine lacks" },
+    { .reason = PrecompiledRefusal::ValidationProofMismatch,
+      .text = "the proof of validation is of another module or engine" },
 });
 
 /// The last PrecompiledRefusal enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastPrecompiledRefusal = PrecompiledRefusal::FaultHandlerMissing;
+inline constexpr auto LastPrecompiledRefusal = PrecompiledRefusal::ValidationProofMismatch;
 
 static_assert(
     meta::firstMisplacedRow<LastPrecompiledRefusal>(PrecompiledRefusalTable, &PrecompiledRefusalRow::reason)

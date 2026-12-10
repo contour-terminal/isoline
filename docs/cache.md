@@ -256,7 +256,10 @@ are checked in this order, cheapest first, and only after the last is the code s
    core module the envelope's hash, which verification already checked against the bytes, for an embedded
    core module the hash of the caller's bytes. This comes after the decode, because the hash it compares
    against is in the payload;
-8. the module validates (the validator's error);
+8. the module validates (the validator's error). A load given the proof that this process's engine validated
+   the module moments earlier (`loadPrecompiled(object, proof, caller)`, below) uses the proof's module
+   instead of decoding and validating the bytes again, and refuses a proof of another module, identity or
+   load limits (`PrecompiledRefused{ValidationProofMismatch}`) here;
 9. the structure of the code holds (`PrecompiledRefused{StructureInvalid}`);
 10. the artifact caps on the functions' code still hold (`CompileRefused{ArtifactTooLarge}`; they rely on the
     offsets the structure check has placed);
@@ -266,6 +269,18 @@ are checked in this order, cheapest first, and only after the last is the code s
 
 Imports and exports therefore always come from bytes the key holder or the caller holds, never from the
 compiler.
+
+**An object this process just made.** The process that compiles a module, seals the payload and loads the
+object back (`isoline run`'s cache miss, the spec suite's `--via-object` route) would decode and validate the
+module twice: once to compile it, once in check 8. `Engine::precompileWithProof(bytes)` returns, beside the
+payload, an `api::ValidationProof`: the validated module, the hash of its bytes, and the engine identity and
+load limits it was validated under. Only an `Engine` makes one, so no caller forges it from bytes, and it
+never leaves the process. `loadPrecompiled(VerifiedObject, ValidationProof, CallerModuleBytes)` runs every
+check above in the same order, and at check 8 takes the proof's module if the proof's hash is the module's
+(the one check 7 matched against the payload), its identity the engine's and its limits the engine's;
+otherwise it refuses with `ValidationProofMismatch`. Objects from the cache and from a trusted channel have no
+proof and validate in full: there is no proof overload for a `TrustedChannelObject`, whose bytes crossed a
+process boundary (isoline#58).
 
 **Before an engine exists.** An `.isoline` names its own identity, and a home directory shared between
 machines makes another machine's object a real input. `api::checkIdentityRunnableHere(identity, hostFacts)`

@@ -4,6 +4,7 @@
 #include <memory>
 #include <utility>
 
+#include <isoline/api/Engine.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
@@ -12,7 +13,8 @@ namespace isoline::api::testing
 {
 
 /// Test-only access to what an api::Module keeps from the embedder: the validated module its
-/// descriptions point into, and its engine's code. Not part of the embedding API.
+/// descriptions point into, and its engine's code; and the validated module an api::ValidationProof holds.
+/// Not part of the embedding API.
 struct ModuleAccess
 {
     /// The validated module @p module describes.
@@ -22,6 +24,15 @@ struct ModuleAccess
         Module const& module) noexcept
     {
         return module.validated();
+    }
+
+    /// The validated module @p proof vouches for.
+    /// @param proof The proof.
+    /// @return Its validated module, shared with every module loaded with it.
+    [[nodiscard]] static std::shared_ptr<validate::ValidatedModule const> const& validatedOf(
+        ValidationProof const& proof) noexcept
+    {
+        return proof._module;
     }
 
     /// The code @p module's engine made of it, which every instance of it runs.

@@ -424,10 +424,11 @@ namespace
         [[nodiscard]] CodeResult codeOf(std::span<std::byte const> bytes) override
         {
             auto const lock = std::scoped_lock { _mutex };
-            return _engine.precompile(bytes)
+            return _engine.precompileWithProof(bytes)
                 .transform_error([](api::LoadError error) { return CodeError { std::move(error) }; })
-                .and_then(
-                    [&](std::vector<std::byte> payload) { return loadSealed(bytes, std::move(payload)); });
+                .and_then([&](api::PrecompiledModule precompiled) {
+                    return loadSealed(bytes, std::move(precompiled));
+                });
         }
 
         void noteOutside() override
@@ -451,8 +452,11 @@ namespace
             return config;
         }
 
-        /// Seals @p payload of the module @p bytes, writes the object where asked, and loads it back.
-        [[nodiscard]] CodeResult loadSealed(std::span<std::byte const> bytes, std::vector<std::byte> payload)
+        /// Seals the payload of the module @p bytes, writes the object where asked, and loads it back: with
+        /// the precompile's proof where the key verifies it, which this process sealed (isoline#58), so that
+        /// its module is not validated twice; in full from the trusted channel, which crossed no proof.
+        [[nodiscard]] CodeResult loadSealed(std::span<std::byte const> bytes,
+                                            api::PrecompiledModule precompiled)
         {
             auto const sealed = cache::sealObject(
                 _key,
@@ -460,7 +464,7 @@ namespace
                     .source = cache::CoreModuleSource { .moduleHash = cache::hashModule(bytes) },
                     .identity = _engine.identity(),
                     .moduleBytes = bytes,
-                    .payload = std::move(payload) });
+                    .payload = std::move(precompiled.payload) });
             auto const ordinal = _counts.sealed++;
             if (auto const written = write(ordinal, sealed.bytes()); !written)
                 return std::unexpected { CodeError { ObjectFailure { .message = written.error() } } };
@@ -469,17 +473,19 @@ namespace
             auto const usesKey =
                 _route == ObjectRoute::Sealed || (_route == ObjectRoute::Alternate && ordinal % 2 == 0);
             _counts.accepted += usesKey ? 0 : 1;
-            return (usesKey ? loadVerified(std::move(copy)) : loadAccepted(std::move(copy)))
+            return (usesKey ? loadVerified(std::move(copy), precompiled.proof)
+                            : loadAccepted(std::move(copy)))
                 .transform([](api::Module const& module) { return module.code(); });
         }
 
-        /// @p bytes verified with the key, then loaded.
-        [[nodiscard]] std::expected<api::Module, CodeError> loadVerified(std::vector<std::byte> bytes) const
+        /// @p bytes verified with the key, then loaded with @p proof of their module's validation.
+        [[nodiscard]] std::expected<api::Module, CodeError> loadVerified(
+            std::vector<std::byte> bytes, api::ValidationProof const& proof) const
         {
             auto const verified = cache::verifyObject(_key, std::move(bytes), cache::ObjectLimits {});
             if (!verified)
                 return std::unexpected { rejected("the key rejected", verified.error()) };
-            return _engine.loadPrecompiled(*verified, api::CallerModuleBytes {})
+            return _engine.loadPrecompiled(*verified, proof, api::CallerModuleBytes {})
                 .transform_error([](api::LoadError error) { return CodeError { std::move(error) }; });
         }
 
