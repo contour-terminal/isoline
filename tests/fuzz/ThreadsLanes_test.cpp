@@ -1133,6 +1133,10 @@ TEST_CASE("Differential.wasmtimeIsKilledBelowTheFuzzerTimeout", "[threading]")
         std::unexpected { ProcessError { .kind = ProcessErrorKind::TimedOut, .detail = "killed" } };
     auto const firstBudget = std::chrono::milliseconds { ThreadsWasmtimeTimeout + ThreadsWasmtimeGrace };
     auto const rerunBudget = firstBudget * isoline::differential::OracleRerunDeadlineScale;
+
+    // The fuzzer's own runner, built where the fuzzer builds it, carries the policy the checks below assume.
+    CHECK(isoline::fuzz::makeThreadsWasmtimeRunner(std::filesystem::temp_directory_path()).killPolicy()
+          == ThreadsWasmtimeKillPolicy);
     auto const checkKills = [&](RecordedRunner const& processes) {
         REQUIRE(processes.timeouts().size() == 2);
         CHECK(processes.timeouts()[0] == firstBudget);

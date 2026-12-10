@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -119,6 +120,15 @@ inline constexpr auto ThreadsWasmtimeBackstop = std::chrono::seconds { 12 };
 /// The kill policy of the process runner the threads lanes run Wasmtime through.
 inline constexpr auto ThreadsWasmtimeKillPolicy =
     differential::KillPolicy { .maxWallBackstop = ThreadsWasmtimeBackstop };
+
+/// The process runner the threads fuzzer runs Wasmtime through, holding ThreadsWasmtimeKillPolicy. The fuzzer
+/// and its test both build it here, so the test fails if the fuzzer's runner stops carrying the policy.
+/// @param scratch An existing directory the runner may create and remove files in.
+/// @return The runner.
+[[nodiscard]] inline differential::ProcessRunner makeThreadsWasmtimeRunner(std::filesystem::path scratch)
+{
+    return differential::ProcessRunner { std::move(scratch), ThreadsWasmtimeKillPolicy };
+}
 
 /// Wasmtime, where a run has it: its command line for one agent (T2s), its runner process for several (T2).
 struct ThreadsOracles

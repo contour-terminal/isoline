@@ -137,6 +137,9 @@ struct KillPolicy
     /// The longest wall-clock backstop a run gets: a run's is the lesser of this and WallBackstopFactor times
     /// its timeout.
     std::chrono::milliseconds maxWallBackstop = DefaultMaxWallBackstop;
+
+    /// Equal when both bound the backstop alike.
+    bool operator==(KillPolicy const&) const = default;
 };
 
 /// @param timeout A run's timeout.
@@ -282,6 +285,11 @@ class ProcessRunner final: public IProcessRunner
     /// @param clocks A child's CPU time and the wall time; both outlive the runner.
     /// @param policy The bound on every run's wall-clock backstop.
     ProcessRunner(std::filesystem::path scratchDirectory, ProcessClocks clocks, KillPolicy policy);
+
+    /// The bound on every run's backstop this runner was built with: what a caller's test reads, to know the
+    /// runner it uses is the one it means to.
+    /// @return The policy.
+    [[nodiscard]] KillPolicy const& killPolicy() const noexcept { return _killPolicy; }
 
     /// @copydoc IProcessRunner::run
     [[nodiscard]] std::expected<ProcessResult, ProcessError> run(std::filesystem::path const& program,

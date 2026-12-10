@@ -107,7 +107,7 @@ std::expected<void, std::string> initialize()
     {
         auto const scratch = std::filesystem::temp_directory_path() / "isoline-threads-fuzzer";
         std::filesystem::create_directories(scratch);
-        configuration.processes.emplace(scratch, isoline::fuzz::ThreadsWasmtimeKillPolicy);
+        configuration.processes.emplace(isoline::fuzz::makeThreadsWasmtimeRunner(scratch));
         configuration.files.emplace(scratch / "modules");
     }
     if (wasmtime && !wasmtime->empty())
