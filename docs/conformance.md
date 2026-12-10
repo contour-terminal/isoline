@@ -452,7 +452,11 @@ runner drives the compiler below the API, so the compiler refuses a module by it
 the feature set it was validated with: a module it refuses `UnsupportedFeature`, and every command on it or on
 a module importing from it, is skipped with the reason `compiler: <feature> deferred to P5b`.
 `tests/spec/compiled-skips.txt` pins those skips per file beside `files.txt`'s; every other refusal, and every
-failed command, fails the file. In Deterministic mode the runner grants each outermost invocation
+failed command, fails the file. A row of it may name an architecture (`X64` or `Arm64`, as
+`compiler::machine::Architecture` spells them), and then counts on that target alone: a feature P5b stages for
+one target while the other's lowering is still open (`CompilerFeatureTable`'s `lowered` column) is skipped only on
+the other. CMake refuses an architecture it does not know at configure time (`spec-compiled-skips-*`, label
+`lint`). In Deterministic mode the runner grants each outermost invocation
 `requiredNativeStack()` of the default store limits and runs the script on a thread that holds it.
 
 **Implementation limits.** The compiled engine compiles the subset `compiler::compiledFeatures()` names: every
@@ -470,12 +474,13 @@ A function's compile memory is its units' weights by class plus 187'854 bytes (`
 `LoadLimits::maxCompileBytes`: the default 256 MiB compiles a function of about 270'400 plain units, or of 50'000
 units of calls, and refuses a larger one `BudgetExceeded` before any of its work.
 
-**Pinned totals**, for each mode alike, over the 248 imported files:
+**Pinned totals**, per target and mode, over the 248 imported files (a row naming both targets pins each of
+them):
 
-| Mode | Commands passed | Skipped: the GC cut's | Skipped: deferred to P5b | Failed |
-|---|---|---|---|---|
-| Production | 39'573 | 36 | 25'071 | 0 |
-| Deterministic | 39'573 | 36 | 25'071 | 0 |
+| Targets | Mode | Commands passed | Skipped: the GC cut's | Skipped: deferred to P5b | Failed |
+|---|---|---|---|---|---|
+| x86-64, arm64 | Production | 39'573 | 36 | 25'071 | 0 |
+| x86-64, arm64 | Deterministic | 39'573 | 36 | 25'071 | 0 |
 
 **On guard pages.** The compiled engine runs the whole suite, the derived scripts included, with its bounds
 checks left to guard pages too (spec §7, opt-in): CTest registers
@@ -489,12 +494,12 @@ custom-page memory stays explicitly checked in either. Every out-of-bounds acces
 leaves to the guard faults, and the handler turns it into the trap the explicit check would have raised, with
 the same steps; the totals are the explicit run's, command for command, with no skip of its own:
 
-| Layout | Mode | Commands passed | Skipped: the GC cut's | Skipped: deferred to P5b | Failed | Derived commands |
-|---|---|---|---|---|---|---|
-| `parity` | Production | 39'573 | 36 | 25'071 | 0 | 627 |
-| `parity` | Deterministic | 39'573 | 36 | 25'071 | 0 | 627 |
-| `capped` | Production | 39'573 | 36 | 25'071 | 0 | 627 |
-| `capped` | Deterministic | 39'573 | 36 | 25'071 | 0 | 627 |
+| Layout | Targets | Mode | Commands passed | Skipped: the GC cut's | Skipped: deferred to P5b | Failed | Derived commands |
+|---|---|---|---|---|---|---|---|
+| `parity` | x86-64, arm64 | Production | 39'573 | 36 | 25'071 | 0 | 627 |
+| `parity` | x86-64, arm64 | Deterministic | 39'573 | 36 | 25'071 | 0 | 627 |
+| `capped` | x86-64, arm64 | Production | 39'573 | 36 | 25'071 | 0 | 627 |
+| `capped` | x86-64, arm64 | Deterministic | 39'573 | 36 | 25'071 | 0 | 627 |
 
 ThreadSanitizer's run excludes the `guardpages` label (sanitizer jobs do not run guard mode); AddressSanitizer's
 runs them with Isoline's handler allowed over its own. The guard rows run wherever the suite runs compiled code
@@ -503,9 +508,10 @@ qemu, macOS on Apple silicon), with the same `spec.compiled-guard.*` rows and to
 the compiled engine while its float row is portable, so it runs none. FreeBSD's job runs the `[guardpages]`
 unit cases instead, in both of its protection-fault translations.
 
-The totals are the same on both backends: the runner fails a file whose skips differ from the pinned ones, so
-arm64 passes exactly the commands x86-64 does, in each mode, under qemu's `max` CPU (PAC, BTI, FEAT_CSSC and
-FEAT_AFP) and its `cortex-a53` (ARMv8.0, none of them).
+The totals are the same on both backends while no feature is staged for one target alone: the runner fails a
+file whose skips differ from the pinned ones, so arm64 passes exactly the commands x86-64 does, in each mode,
+under qemu's `max` CPU (PAC, BTI, FEAT_CSSC and FEAT_AFP) and its `cortex-a53` (ARMv8.0, none of them). A
+pull request that stages a feature for one target splits the rows above per target.
 
 **The x86-64/arm64 asymmetry.** One cap differs by target: the code one module may span
 (`ITarget::codeLimit()`), which its call and branch forms must reach from its first byte to its last. x86-64's
