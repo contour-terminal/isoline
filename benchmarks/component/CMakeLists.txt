@@ -7,7 +7,8 @@
 
 add_library(isoline_component_benchmarks STATIC ExtensionBenchmark.cpp)
 target_include_directories(isoline_component_benchmarks PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(isoline_component_benchmarks PUBLIC isoline::component)
+# isoline_benchmarks: configuredForEngine(), which gives the compiled engine its CPU features.
+target_link_libraries(isoline_component_benchmarks PUBLIC isoline::component isoline_benchmarks)
 isoline_apply_target_policy(isoline_component_benchmarks)
 
 add_executable(isoline-component-benchmark ExtensionBenchmarkMain.cpp)
