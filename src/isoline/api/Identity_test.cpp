@@ -284,7 +284,7 @@ constexpr auto EmptyModule = std::to_array<std::byte>({ std::byte { 0x00 },
 
 /// The identity @p row must give, from its written-out columns: the proposals of Wasm 3.0 as the engine runs
 /// them (the compiled engine those its compiler compiles), the guard and limits every row leaves at their
-/// defaults, @p cpu's features for a native CPU.
+/// defaults, @p cpu's features for a native CPU, of them those a lowering reads (isoline#108).
 [[nodiscard]] EngineIdentity expectedIdentityOf(SettingRow const& row,
                                                 isoline::execution::ICpuFeatureProbe const& cpu)
 {
@@ -294,7 +294,7 @@ constexpr auto EmptyModule = std::to_array<std::byte>({ std::byte { 0x00 },
     auto const host =
         TargetDescription { .architecture = isoline::HostArchitecture.value_or(Architecture::X64),
                             .abi = isoline::HostOperatingSystemAbi,
-                            .features = cpuFeaturesOf(row, cpu) };
+                            .features = isoline::compiler::machine::readByLowering(cpuFeaturesOf(row, cpu)) };
     return EngineIdentity {
         .engine = row.engine,
         .mode = row.mode,

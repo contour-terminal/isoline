@@ -924,26 +924,25 @@ TEST_CASE("RunnableHere.rows")
                   .pageSize = host.pageSize,
                   .compiledFeatures = host.compiledFeatures },
               PrecompiledRefused { .reason = PrecompiledRefusal::MissingCpuFeatures, .missing = lzcnt } },
-        // Code compiled for AVX-512 (its features in the key, as every CpuFeature's are) on a CPU, or an OS,
-        // without it: refused, naming what is missing, whatever else the host has.
-        Row { "AVX-512 code on a CPU with AVX2 only",
+        // Code compiled for two features a lowering reads on a CPU with one of them: refused, naming the one
+        // missing, whatever else the host has. (An identity names only features a lowering reads,
+        // isoline#108: AVX-512 never reaches it, so a host without AVX-512 is never refused for it.)
+        Row { "BMI1 and BMI2 code on a CPU with BMI1 only",
               changed(good,
                       [](EngineIdentity& identity) {
-                          identity.target.features = identity.target.features.with(CpuFeature::Avx512F)
-                                                         .with(CpuFeature::Avx512Bw)
-                                                         .with(CpuFeature::Avx512Vl);
+                          identity.target.features =
+                              identity.target.features.with(CpuFeature::Bmi1).with(CpuFeature::Bmi2);
                       }),
               isoline::api::HostFacts {
-                  .host = TargetDescription { .architecture = Architecture::X64,
-                                              .abi = OperatingSystemAbi::SystemV,
-                                              .features = host.host.features.with(CpuFeature::Avx)
-                                                              .with(CpuFeature::Avx2)
-                                                              .with(CpuFeature::Avx512F) },
+                  .host =
+                      TargetDescription {
+                          .architecture = Architecture::X64,
+                          .abi = OperatingSystemAbi::SystemV,
+                          .features = host.host.features.with(CpuFeature::Bmi1).with(CpuFeature::Avx512F) },
                   .pageSize = host.pageSize,
                   .compiledFeatures = host.compiledFeatures },
-              PrecompiledRefused {
-                  .reason = PrecompiledRefusal::MissingCpuFeatures,
-                  .missing = CpuFeatures {}.with(CpuFeature::Avx512Bw).with(CpuFeature::Avx512Vl) } });
+              PrecompiledRefused { .reason = PrecompiledRefusal::MissingCpuFeatures,
+                                   .missing = CpuFeatures {}.with(CpuFeature::Bmi2) } });
     CAPTURE(row.name);
     auto const checked = isoline::api::checkIdentityRunnableHere(row.identity, row.host);
     if (!row.expected)

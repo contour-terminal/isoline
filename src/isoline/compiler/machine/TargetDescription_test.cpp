@@ -147,7 +147,13 @@ TEST_CASE("CpuFeatures.readByLoweringIsWhatSelectionRequires")
     auto every = CpuFeatures {};
     for (auto const& row: isoline::compiler::machine::CpuFeatureTable)
         every = every.with(row.feature);
-    CHECK(isoline::compiler::machine::readByLowering(every) == required);
+    for (auto const& row: isoline::compiler::machine::CpuFeatureTable)
+    {
+        // Per feature, so a failure names the row to flip.
+        CAPTURE(row.name);
+        CHECK(isoline::compiler::machine::readByLowering(every).contains(row.feature)
+              == required.contains(row.feature));
+    }
     // The four the issue names, and the SIMD tiers' features no row requires yet, are unread; SSE4.1 and LSE
     // are read.
     for (auto const feature:
