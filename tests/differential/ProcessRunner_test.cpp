@@ -462,16 +462,28 @@ TEST_CASE("ProcessRunner.systemCpuClockReadsAProcess")
     // This process's own CPU time, through the clock that reads a child's. It spins until the clock reports
     // 100 ms more: a single thread cannot use that in less wall time, so a clock in the wrong unit (Mach time
     // read as nanoseconds, ticks as microseconds) shows as too little wall time, or as never getting there.
+    //
+    // qemu-user answers a process's reads of its own /proc/self/stat and /proc/<its pid>/stat itself, with
+    // every CPU time 0, while another process's come from the host kernel: a child's advance, this process's
+    // never do. A reading that has not moved once in ten times the work's wall time is that, and this test
+    // cannot run there; the clock still reads children, which ProcessRunner.killsASpinningChild proves by the
+    // reason the child is killed for.
     using namespace std::chrono_literals;
     auto const& clock = systemChildCpuClock();
     auto const before = clock.cpuTimeOf(thisProcess());
     if (!before)
         SKIP("the system reports no process's CPU time here");
     auto const started = std::chrono::steady_clock::now();
+    auto const stuckAfter = started + 1s;
     auto const giveUp = started + 30s;
     auto now = clock.cpuTimeOf(thisProcess());
     while (now && *now - *before < 100ms && std::chrono::steady_clock::now() < giveUp)
+    {
+        if (*now == *before && std::chrono::steady_clock::now() >= stuckAfter)
+            SKIP("this process's own CPU time reads "
+                 << now->count() << " ns and does not advance (qemu-user reports it so)");
         now = clock.cpuTimeOf(thisProcess());
+    }
     auto const took = std::chrono::steady_clock::now() - started;
     REQUIRE(now.has_value());
     CHECK(*now - *before >= 100ms);
