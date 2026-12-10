@@ -1331,8 +1331,9 @@ What Contour's extension host (P9) does, each item shown by `Extension_test.cpp`
 `Store::interrupter()` returns the store's `Interrupter`, shared. `interrupt()` is one release store to
 a lock-free atomic, callable from any thread, any number of times; it is final, never cleared. It exists
 before any instantiation, so instantiation and start functions are interruptible too, and a watchdog
-may keep it past the store. Raising it ends the running call at its next poll with
-`Trap { Interrupted }`, and every later call and instantiation fails at its first poll, before any guest
+may keep it past the store. Raising it ends the running call with `Trap { Interrupted }` at its next poll
+that tests the interrupt, at most one loop iteration later in Production code
+([compiler.md](compiler.md#back-edges-that-call)), and every later call and instantiation fails at its first poll, before any guest
 instruction runs.
 
 `interrupt()` is async-signal-safe, but copying the `std::shared_ptr` is not: an embedder that
@@ -1364,7 +1365,9 @@ compares, for a store on a thread that must never park. A memory admits `SharedM
 waiting agents at once; the next traps `WaiterLimitExceeded`.
 
 Every engine polls at the same Wasm-level places, so a limit cuts off at the same point in each.
-At one poll the interrupt is checked before the step charge, so `Interrupted` beats `StepLimitExceeded`:
+At one poll that tests the interrupt, the interrupt is checked before the step charge, so `Interrupted` beats
+`StepLimitExceeded`; a covered back edge ([compiler.md](compiler.md#back-edges-that-call)) tests it only where
+its budget runs out, in the same order:
 
 <!-- poll-sites:begin -->
 - **function entry** (one step): every callee entry, before its first instruction: call, call_indirect, call_ref, the tail calls return_call*, host callees, and the embedder's entry; before the call depth and the frame's stack charge are checked, so a call refused for its stack has cost its step, and a spent step budget traps before an exhausted stack.
@@ -1382,6 +1385,12 @@ At one poll the interrupt is checked before the step charge, so `Interrupted` be
 The block is generated from `runtime::PollSiteTable`, as the limits are. An `IPollObserver` given to the
 store (`StoreOptions::observer`) sees every poll, on the executing thread, before the interrupt is
 checked; poll-counting tests and profilers use it.
+
+Every poll charges its step where the list says, in every mode. In Production code compiled without observer
+polls, a loop back edge that a call of a function the module defines covers on every path through the loop's
+body leaves the interrupt test to that callee's entry poll ([compiler.md](compiler.md#back-edges-that-call)):
+the interrupt is seen at most one iteration later, at the callee's entry, and every step limit still traps at
+the same back edge.
 
 **Callbacks under compiled code run on the stub reserve.** Under the compiled engine an observer's
 `onPoll` runs inside the `PollSlow` runtime stub, and an `IMemoryAllocator`'s grow inside `MemoryGrow`:

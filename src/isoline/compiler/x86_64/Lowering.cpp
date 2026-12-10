@@ -2534,18 +2534,17 @@ void tailShufflePath(FunctionEmitter& emitter, OutOfLinePath const& path)
 
 namespace
 {
-    /// Where a Pseudo::Poll's site immediate is: after its countdown and the interrupt flag's address
-    /// (Pseudos::PollLayout); a Pseudo::PollStored's is its first operand.
-    constexpr auto PollSiteAfterRegisters = std::size_t { 2 };
-
-    /// The site of Pseudo::Poll or Pseudo::PollStored @p instruction: its immediate, past the countdown
-    /// register @p steps and the flag's when it has them.
+    /// The site of Pseudo::Poll, PollCountdown or PollStored @p instruction: its immediate, past the
+    /// registers it has (@p registers: the countdown, and the flag's address but for a PollCountdown).
     [[nodiscard]] runtime::PollSite pollSiteOf(FunctionEmitter& emitter,
                                                uint32_t instruction,
-                                               std::optional<PhysicalRegister> steps)
+                                               std::optional<PollRegisters> const& registers)
     {
         auto const operands = emitter.function().operands(instruction);
-        return static_cast<runtime::PollSite>(immediateOf(operands[steps ? PollSiteAfterRegisters : 0]));
+        auto position = std::size_t { 0 };
+        if (registers)
+            position = registers->flag ? 2 : 1;
+        return static_cast<runtime::PollSite>(immediateOf(operands[position]));
     }
 
     /// Whether a poll's fast path at @p site counts the countdown down: what its PollSiteTable row charges.
@@ -2581,17 +2580,22 @@ void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<PollRegi
     auto const resume = assembler.label();
     auto const exhausted = assembler.label();
     auto const steps = registers.transform([](PollRegisters const& both) { return both.steps; });
-    if (registers)
-        assembler.emit(Mnemonic::Cmp8MI, { at(static_cast<Gpr>(registers->flag.number)), immediate(0) });
-    else
+    auto const site = pollSiteOf(emitter, instruction, registers);
+    // A PollCountdown tests no flag: a callee's entry poll covers it (translation/BackEdgePolls.hpp).
+    if (!registers || registers->flag)
     {
-        assembler.emit(Mnemonic::Mov64RM,
-                       { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
-        assembler.emit(Mnemonic::Cmp8MI, { at(Gpr::Rax), immediate(0) });
+        if (registers)
+            assembler.emit(Mnemonic::Cmp8MI, { at(static_cast<Gpr>(registers->flag->number)), immediate(0) });
+        else
+        {
+            assembler.emit(Mnemonic::Mov64RM,
+                           { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
+            assembler.emit(Mnemonic::Cmp8MI, { at(Gpr::Rax), immediate(0) });
+        }
+        assembler.jumpTo(slow, ConditionCode::NotEqual);
     }
-    assembler.jumpTo(slow, ConditionCode::NotEqual);
     // A site that charges nothing (an Atomic poll) goes slow at a countdown of 0 without borrowing.
-    if (!chargesStep(pollSiteOf(emitter, instruction, steps)))
+    if (!chargesStep(site))
         pollSlowAtZero(assembler, steps, slow);
     else
     {
@@ -2611,13 +2615,14 @@ void poll(FunctionEmitter& emitter, uint32_t instruction, std::optional<PollRegi
                                   .resume = resume,
                                   .exhausted = exhausted,
                                   .instruction = instruction,
+                                  .site = site,
                                   .reg = steps });
 }
 
 void pollSlowPath(FunctionEmitter& emitter, OutOfLinePath const& path)
 {
     auto& assembler = emitter.assembler();
-    auto const site = pollSiteOf(emitter, path.instruction, path.reg);
+    auto const site = path.site;
     // The borrow poll() took undone, at the entry an exhausted countdown takes; a site charging nothing took
     // none.
     if (chargesStep(site))
@@ -3501,6 +3506,10 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
             poll(*this,
                  instruction,
                  PollRegisters { .steps = registerOf(operands[0]), .flag = registerOf(operands[1]) });
+            return;
+        case Pseudo::PollCountdown:
+            poll(
+                *this, instruction, PollRegisters { .steps = registerOf(operands[0]), .flag = std::nullopt });
             return;
         case Pseudo::PollStored: poll(*this, instruction, std::nullopt); return;
         case Pseudo::CallDirect: {

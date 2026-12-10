@@ -50,9 +50,15 @@ namespace
     constexpr auto WordBytes = int64_t { 8 };   ///< A slot's bytes.
     /// The farthest a word's str or ldr reaches from its base: its unsigned 12-bit immediate, scaled by 8.
     constexpr auto ScaledWordReach = uint64_t { 4095 } * 8;
-    /// Where a Pseudo::Poll's site immediate is: after its countdown and the interrupt flag's address
-    /// (pseudoRows::PollLayout); a Pseudo::PollStored's is its first operand.
-    constexpr auto PollSiteAfterRegisters = std::size_t { 2 };
+    /// Where a poll's site immediate is: after the registers it has (pseudoRows::PollLayout: the countdown
+    /// and the interrupt flag's address; PollCountdownLayout: the countdown alone; PollStoredLayout: none).
+    template <typename Registers>
+    [[nodiscard]] constexpr std::size_t pollSiteOperand(std::optional<Registers> const& registers) noexcept
+    {
+        if (!registers)
+            return 0;
+        return registers->flag ? 2 : 1;
+    }
 
     /// The signature a dispatched call's or tail call's trailing Immediates give (CallDispatched's,
     /// TailCallDispatched's), past @p lead of its operands: its parameters' types, then its results'.
@@ -883,21 +889,26 @@ void FunctionLowering::poll(IAssembler& assembler,
     // poll) still tests the countdown, which an observed store lends as 0 so that its every poll reaches the
     // observer, but decrements nothing.
     auto const operands = _function->operands(instruction);
-    auto const site = static_cast<std::size_t>(immediateOf(operands[registers ? PollSiteAfterRegisters : 0]));
-    auto const charges = runtime::PollSiteTable[site].charge != runtime::StepCharge::None;
+    auto const site = static_cast<runtime::PollSite>(immediateOf(operands[pollSiteOperand(registers)]));
+    auto const charges =
+        runtime::PollSiteTable[static_cast<std::size_t>(site)].charge != runtime::StepCharge::None;
     auto const slow = assembler.label();
     auto const resume = assembler.label();
     auto const steps = registers.transform([](PollRegisters const& both) { return both.steps; });
-    if (registers)
-        emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(registers->flag) });
-    // uncovered-begin(stored-poll-only-at-entry)
-    else
+    // A PollCountdown tests no flag: a callee's entry poll covers it (translation/BackEdgePolls.hpp).
+    if (!registers || registers->flag)
     {
-        emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
-        emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(Scratch) });
+        if (registers)
+            emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(*registers->flag) });
+        // uncovered-begin(stored-poll-only-at-entry)
+        else
+        {
+            emit(assembler, Mnemonic::LdrX, { reg(Scratch), stateAt(ExecutionStateField::InterruptFlag) });
+            emit(assembler, Mnemonic::LdrB, { reg(Scratch), at(Scratch) });
+        }
+        // uncovered-end(stored-poll-only-at-entry)
+        branch(assembler, Mnemonic::CbnzW, { reg(Scratch), label() }, slow);
     }
-    // uncovered-end(stored-poll-only-at-entry)
-    branch(assembler, Mnemonic::CbnzW, { reg(Scratch), label() }, slow);
     if (steps)
     {
         branch(assembler, Mnemonic::CbzX, { operandOf(*steps), label() }, slow);
@@ -925,13 +936,13 @@ void FunctionLowering::poll(IAssembler& assembler,
                                         .label = slow,
                                         .resume = resume,
                                         .instruction = instruction,
+                                        .site = site,
                                         .reg = steps });
 }
 
 void FunctionLowering::pollSlowPath(IAssembler& assembler, OutOfLinePath const& path)
 {
-    auto const operands = _function->operands(path.instruction);
-    auto const site = immediateOf(operands[path.reg ? PollSiteAfterRegisters : 0]);
+    auto const site = static_cast<int64_t>(std::to_underlying(path.site));
     // The poll clobbers nothing (the Safepoint convention): every allocatable register the host call would
     // clobber is kept below the frame around it, in pairs. A failed status leaves for the pending exit, which
     // restores sp from the frame pointer.
@@ -1412,6 +1423,11 @@ void FunctionLowering::expand(IAssembler& assembler,
             poll(assembler,
                  instruction,
                  PollRegisters { .steps = physicalOf(operands[0]), .flag = physicalOf(operands[1]) });
+            return;
+        case Pseudo::PollCountdown:
+            poll(assembler,
+                 instruction,
+                 PollRegisters { .steps = physicalOf(operands[0]), .flag = std::nullopt });
             return;
         // uncovered-begin(stored-poll-only-at-entry)
         case Pseudo::PollStored: poll(assembler, instruction, std::nullopt); return;

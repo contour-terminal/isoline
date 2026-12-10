@@ -1640,6 +1640,7 @@ TEST_CASE("Verifier.everyMemoryMotionRowIsPinned")
                                              Operation::CallImport,
                                              Operation::CallStub,
                                              Operation::Poll,
+                                             Operation::PollCountdown,
                                              Operation::PollStored,
                                              Operation::AtomicLoad,
                                              Operation::AtomicStore,

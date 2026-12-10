@@ -349,6 +349,7 @@ class FunctionLowering final: public IPseudoExpander
         LocalLabel resume {};          ///< Where it returns to.
         uint32_t instruction = 0;      ///< The instruction it belongs to.
         runtime::TrapCode code {};     ///< TrapSubject: its trap.
+        runtime::PollSite site {};     ///< PollSlow: the poll's site.
         std::optional<machine::PhysicalRegister>
             reg {}; ///< TrapSubject: the subject; PollSlow: the countdown.
         /// TrapSubject: the step countdown it stores first; none when the state holds it.
@@ -380,11 +381,13 @@ class FunctionLowering final: public IPseudoExpander
     void nativeStackCheck(IAssembler& assembler);
     void buildFrame(IAssembler& assembler);
     void leaveFrame(IAssembler& assembler);
-    /// A Pseudo::Poll's registers: its countdown, decremented in place, and the interrupt flag's address.
+    /// A Pseudo::Poll's registers: its countdown, decremented in place, and the interrupt flag's address; a
+    /// Pseudo::PollCountdown's countdown alone, which tests no flag.
     struct PollRegisters
     {
         machine::PhysicalRegister steps; ///< The countdown.
-        machine::PhysicalRegister flag;  ///< The interrupt flag's address (Operation::InterruptFlagAddress).
+        /// The interrupt flag's address (Operation::InterruptFlagAddress); none for a PollCountdown.
+        std::optional<machine::PhysicalRegister> flag;
     };
     void poll(IAssembler& assembler, uint32_t instruction, std::optional<PollRegisters> registers);
     void pollSlowPath(IAssembler& assembler, OutOfLinePath const& path);

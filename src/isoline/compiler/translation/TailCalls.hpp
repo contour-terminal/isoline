@@ -17,6 +17,7 @@
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/ContextReload.hpp>
+#include <isoline/compiler/translation/BackEdgePolls.hpp>
 
 namespace isoline::validate
 {
@@ -61,6 +62,9 @@ struct CallFormRow
     intermediate::Operation operation; ///< What it translates to: a call, or a tail call's terminator.
     intermediate::Operation onImport;  ///< What it translates to when it names an import (Function only).
     ReloadCause reload;                ///< Whether it makes its module reload the context.
+    /// Whether its callee's entry poll is known to test the interrupt flag before it returns, so that the
+    /// back edges it covers in a loop may leave the flag to it (BackEdgePolls.hpp).
+    CalleeEntryPoll entryPoll;
 };
 
 /// Every call instruction, in Opcode order. P5's calls name no other instance's code but through a dispatched
@@ -72,37 +76,43 @@ inline constexpr auto CallFormTable = std::to_array<CallFormRow>({
       .ending = CallEnding::Returns,
       .operation = intermediate::Operation::Call,
       .onImport = intermediate::Operation::CallImport,
-      .reload = ReloadCause::Never },
+      .reload = ReloadCause::Never,
+      .entryPoll = CalleeEntryPoll::WhenDefined },
     { .opcode = binary::Opcode::CallIndirect,
       .callee = CalleeKind::Table,
       .ending = CallEnding::Returns,
       .operation = intermediate::Operation::CallIndirect,
       .onImport = intermediate::Operation::CallIndirect,
-      .reload = ReloadCause::Never },
+      .reload = ReloadCause::Never,
+      .entryPoll = CalleeEntryPoll::Unknown },
     { .opcode = binary::Opcode::ReturnCall,
       .callee = CalleeKind::Function,
       .ending = CallEnding::Tail,
       .operation = intermediate::Operation::ReturnCall,
       .onImport = intermediate::Operation::ReturnCall,
-      .reload = ReloadCause::ImportedCallee },
+      .reload = ReloadCause::ImportedCallee,
+      .entryPoll = CalleeEntryPoll::Unknown },
     { .opcode = binary::Opcode::ReturnCallIndirect,
       .callee = CalleeKind::Table,
       .ending = CallEnding::Tail,
       .operation = intermediate::Operation::ReturnCallIndirect,
       .onImport = intermediate::Operation::ReturnCallIndirect,
-      .reload = ReloadCause::Always },
+      .reload = ReloadCause::Always,
+      .entryPoll = CalleeEntryPoll::Unknown },
     { .opcode = binary::Opcode::CallRef,
       .callee = CalleeKind::Reference,
       .ending = CallEnding::Returns,
       .operation = intermediate::Operation::CallReference,
       .onImport = intermediate::Operation::CallReference,
-      .reload = ReloadCause::Never },
+      .reload = ReloadCause::Never,
+      .entryPoll = CalleeEntryPoll::Unknown },
     { .opcode = binary::Opcode::ReturnCallRef,
       .callee = CalleeKind::Reference,
       .ending = CallEnding::Tail,
       .operation = intermediate::Operation::ReturnCallReference,
       .onImport = intermediate::Operation::ReturnCallReference,
-      .reload = ReloadCause::Always },
+      .reload = ReloadCause::Always,
+      .entryPoll = CalleeEntryPoll::Unknown },
 });
 
 static_assert(
@@ -116,11 +126,13 @@ static_assert(
             return intermediate::isTerminator(row.operation) == isTail
                    && intermediate::isTerminator(row.onImport) == isTail
                    && (isTail || row.reload == ReloadCause::Never)
-                   && (row.callee == CalleeKind::Function || row.operation == row.onImport);
+                   && (row.callee == CalleeKind::Function || row.operation == row.onImport)
+                   && (row.entryPoll == CalleeEntryPoll::Unknown
+                       || (row.callee == CalleeKind::Function && !isTail));
         });
     }(),
     "CallFormTable must hold one row per call instruction, in Opcode order, a tail call's operation a "
-    "terminator");
+    "terminator, and only a returning call of a named function guaranteeing its callee's entry poll");
 
 /// The row of @p opcode in CallFormTable; none when it is no call.
 /// @param opcode The instruction.

@@ -461,6 +461,7 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::TrapCountdown: return { { "TrapIf", "TrapIfSubject", "TrapIfZero", "Trap" } };
         case EmitterKind::InterruptFlagAddress: return { { "LdrX" } };
         case EmitterKind::Poll: return { { "Poll" } };
+        case EmitterKind::PollCountdown: return { { "PollCountdown" } };
         case EmitterKind::PollStored: return { { "PollStored" } };
         case EmitterKind::EntryPoll:
         case EmitterKind::EntryCharge: return { { "Entry" } };
@@ -570,6 +571,7 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::TrapCountdown:
         case EmitterKind::InterruptFlagAddress:
         case EmitterKind::Poll:
+        case EmitterKind::PollCountdown:
         case EmitterKind::PollStored:
         case EmitterKind::EntryPoll:
         case EmitterKind::EnterFrame:
@@ -717,6 +719,14 @@ std::vector<Example> frameExamples()
             .function(0, {}, code({ { 0x10, 0x01 } }))
             .function(0, {}, code({}));
         result.push_back({ "call", builder, deterministic() });
+    }
+    // A Production loop around a call: its back edge charges the countdown alone (PollCountdown).
+    {
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType { .params = {}, .results = {} })
+            .function(0, {}, code({ { 0x03, 0x40, 0x10, 0x01, 0x0C, 0x00, 0x0B } }))
+            .function(0, {}, code({}));
+        result.push_back({ "a loop around a call, production", builder, none });
     }
     // A call of an import, through its dispatch row.
     {

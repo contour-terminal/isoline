@@ -296,6 +296,7 @@ ISOLINE_SELECTION(StoreContext,      StoreContext,      Any,               Basel
 ISOLINE_SELECTION(TrapCountdown,     TrapCountdown,     Any,               Baseline, 0,  special(TrapCountdown))
 ISOLINE_SELECTION(InterruptFlagAddress, InterruptFlagAddress, Any,         Baseline, 1,  special(InterruptFlagAddress))
 ISOLINE_SELECTION(Poll,              Poll,              Any,               Baseline, 6,  special(Poll))
+ISOLINE_SELECTION(PollCountdown,     PollCountdown,     Any,               Baseline, 3,  special(PollCountdown))
 ISOLINE_SELECTION(PollStoredAtEntry,PollStored,        FunctionEntry,     Baseline, 0,  special(EntryPoll))
 ISOLINE_SELECTION(PollStored,        PollStored,        Any,               Baseline, 5,  special(PollStored))
 ISOLINE_SELECTION(EnterFrameAtEntry, EnterFrame,        FunctionEntry,     Baseline, 0,  special(EntryCharge))

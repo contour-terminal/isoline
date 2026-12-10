@@ -131,6 +131,7 @@ enum class EmitterKind : uint8_t
     /// The interrupt flag's address, loaded from the execution state.
     InterruptFlagAddress,
     Poll,             ///< Pseudo::Poll on the countdown's copy, which it defines, and the flag's address.
+    PollCountdown,    ///< Pseudo::PollCountdown on the countdown's copy, which it defines.
     PollStored,       ///< Pseudo::PollStored.
     EntryPoll,        ///< The FunctionEntry poll, run by the prologue: Pseudo::Entry's.
     EnterFrame,       ///< The call depth, then the stack values, each trapping CallStackExhausted.

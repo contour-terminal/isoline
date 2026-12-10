@@ -304,6 +304,22 @@ TEST_CASE("Arm64Lowering.pollTestsBeforeDecrement")
     }
 }
 
+TEST_CASE("Arm64Lowering.aBackEdgeACallCoversTestsNoFlag")
+{
+    // #42 item 1: in Production code a loop that calls $f on every path charges its back edge (cbz, sub #1)
+    // but leaves the flag to $f's entry poll: the function's only flag test is its own entry's. Deterministic
+    // code tests it at the back edge too.
+    constexpr auto Wat = std::string_view { "(module (func $f) (func (loop $l (call $f) (br $l))))" };
+    for (auto const mode: { isoline::runtime::ExecutionMode::Production, Deterministic })
+    {
+        auto const function = functionOf(compiled(Wat, mode), 1);
+        INFO(function.text());
+        auto const flagTests = std::ranges::count(function.rows, Mnemonic::LdrB);
+        CHECK(flagTests == (mode == Deterministic ? 2 : 1));
+        CHECK(function.find(std::to_array({ Mnemonic::CbzX, Mnemonic::SubImmediateX })).has_value());
+    }
+}
+
 TEST_CASE("Arm64Lowering.allocatorMovesTakeTheirForms")
 {
     // Every kind of move the allocator inserts: orr from the zero register and fmov between registers, ldr

@@ -227,6 +227,7 @@ namespace
             case Pseudo::LoadIncomingGeneral:
             case Pseudo::LoadIncomingFloat:
             case Pseudo::Poll:
+            case Pseudo::PollCountdown:
             case Pseudo::PollStored:
             case Pseudo::TrapIf:
             case Pseudo::TrapIfSubject:

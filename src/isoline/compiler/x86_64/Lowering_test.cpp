@@ -50,6 +50,7 @@ isoline::compiler::CompileCancellation const notCancelled {};
 isoline::compiler::CancellationInterruption const running { notCancelled };
 
 using isoline::binary::FuncType;
+using isoline::binary::testing::call;
 using isoline::binary::testing::code;
 using isoline::binary::testing::i32Const;
 using isoline::binary::testing::localGet;
@@ -335,6 +336,27 @@ TEST_CASE("Lowering.pollCountsDownWithoutWrapping")
     slow.insert(slow.end(), kept.size() - floats, "Mov64RM");
     slow.insert(slow.end(), { "Add64RI", "Mov64RM", "Jmp" });
     CHECK(findRun(names, slow).has_value());
+}
+
+TEST_CASE("Lowering.aBackEdgeACallCoversTestsNoFlag")
+{
+    // #42 item 1: in Production code a loop that calls function 0 on every path charges its back edge (sub 1,
+    // jb) but leaves the flag to the callee's entry poll: the only flag test left is the entry's, on the
+    // stored countdown. Deterministic code tests it at the back edge too.
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {});
+    builder.function(0, {}, {});
+    builder.function(0, {}, code({ { 0x03, 0x40 }, call(0), { 0x0C, 0x00, 0x0B } }));
+    for (auto const mode:
+         { isoline::runtime::ExecutionMode::Production, isoline::runtime::ExecutionMode::Deterministic })
+    {
+        auto const names =
+            encodedNamesOf(builder, SelectionOptions { .translation = { .mode = mode, .codeIndex = 1 } });
+        INFO(joined(names));
+        auto const deterministic = mode == isoline::runtime::ExecutionMode::Deterministic;
+        CHECK(std::ranges::count(names, std::string_view { "Cmp8MI" }) == (deterministic ? 2 : 1));
+        CHECK(findRun(names, Names { "Sub64RI8", "Jcc.b" }).has_value());
+    }
 }
 
 TEST_CASE("Lowering.loopValuesStayInRegistersAcrossThePoll")

@@ -1177,6 +1177,7 @@ struct OutOfLinePath
     std::optional<std::pair<machine::CodeLabel, machine::CodeLabel>> pastSpan {};
     uint32_t instruction = 0;                        ///< The instruction it belongs to.
     runtime::TrapCode code {};                       ///< TrapSubject: its trap.
+    runtime::PollSite site {};                       ///< PollSlow: the poll's site.
     std::optional<machine::PhysicalRegister> reg {}; ///< TrapSubject: the subject; PollSlow: the countdown.
     std::optional<machine::PhysicalRegister> countdown {}; ///< TrapSubject: the countdown it stores first.
 };
@@ -1386,12 +1387,14 @@ void tailCall(FunctionEmitter& emitter, uint32_t instruction);
 /// reserved (twice the callee's area) keeps the moved link clear of the arguments still to move.
 void tailShufflePath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
-/// A Pseudo::Poll's registers: its countdown, decremented in place, and the interrupt flag's address.
+/// A Pseudo::Poll's registers: its countdown, decremented in place, and the interrupt flag's address; a
+/// Pseudo::PollCountdown's countdown alone, which tests no flag.
 struct PollRegisters
 {
     machine::PhysicalRegister steps; ///< The countdown.
-    machine::PhysicalRegister
-        flag; ///< The interrupt flag's address (intermediate::Operation::InterruptFlagAddress).
+    /// The interrupt flag's address (intermediate::Operation::InterruptFlagAddress); none for a
+    /// PollCountdown.
+    std::optional<machine::PhysicalRegister> flag;
 };
 
 /// The poll fast path (P5 Decision "Poll fast path"): cmp byte [flag], 0, jne slow, then the countdown

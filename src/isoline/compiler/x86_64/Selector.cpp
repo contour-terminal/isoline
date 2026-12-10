@@ -46,6 +46,15 @@ namespace
     /// and each of its operands and immediates (a switch's targets among them) one more.
     constexpr auto CancellationInterval = uint64_t { 65'536 };
 
+    /// The pseudo-instruction a poll's emitter appends: Poll, PollCountdown, or PollStored for the stored
+    /// form.
+    [[nodiscard]] constexpr Pseudo pollPseudoOf(EmitterKind kind) noexcept
+    {
+        if (kind == EmitterKind::Poll)
+            return Pseudo::Poll;
+        return kind == EmitterKind::PollCountdown ? Pseudo::PollCountdown : Pseudo::PollStored;
+    }
+
     /// An operand that an operation reads only as an access's address: a guard's address may fold into it,
     /// [base + index + displacement], without a register of its own (GuardedAddress).
     struct AddressOperand
@@ -2249,22 +2258,23 @@ namespace
         switch (row.emitter.kind)
         {
             case EmitterKind::Poll:
+            case EmitterKind::PollCountdown:
             case EmitterKind::PollStored: {
                 auto pollOperands = std::pmr::vector<MachineOperand> { &_memory };
                 auto steps = std::optional<VirtualRegister> {};
-                if (emitter.kind == EmitterKind::Poll)
+                if (emitter.kind != EmitterKind::PollStored)
                 {
                     steps = copyOf(operands[0], Type::I64);
                     pollOperands.push_back(_writer.useDef(*steps));
-                    pollOperands.push_back(_writer.use(registerOf(operands[1])));
+                    if (emitter.kind == EmitterKind::Poll)
+                        pollOperands.push_back(_writer.use(registerOf(operands[1])));
                 }
                 pollOperands.push_back(immediate(static_cast<int64_t>(immediates[0])));
                 // Its slow path keeps what the host call would clobber (pollSlowPath()): a loop's values
                 // stay in their registers across the poll.
                 pollOperands.emplace_back(
                     machine::ClobberOperand { .convention = machine::Convention::Safepoint });
-                auto const poll = _writer.append(
-                    emitter.kind == EmitterKind::Poll ? Pseudo::Poll : Pseudo::PollStored, pollOperands);
+                auto const poll = _writer.append(pollPseudoOf(emitter.kind), pollOperands);
                 _machine.addCallSite(poll, stubOutgoingBytes(_conventions.host, 1, _memory));
                 if (steps)
                     define(index, *steps);

@@ -772,6 +772,7 @@ TEST_CASE("Contract.interruptStopsCompiledLoops", "[threading]")
     {
         std::string_view name;
         std::string_view wat;
+        ExecutionMode mode = Deterministic;
     };
     auto const rows = std::vector<Row> {
         { "(loop br 0)", "(module (func (loop $l (br $l))))" },
@@ -780,6 +781,15 @@ TEST_CASE("Contract.interruptStopsCompiledLoops", "[threading]")
           R"((module (func $rec (param i32)
   (if (local.get 0) (then (call $rec (i32.sub (local.get 0) (i32.const 1))))))
   (func (loop $l (call $rec (i32.const 40)) (br $l)))))" },
+        // #42 item 1: the back edge tests no flag, which the leaf's entry poll tests every iteration.
+        { "a Production loop that always calls",
+          "(module (func $leaf) (func (loop $l (call $leaf) (br $l))))",
+          Production },
+        { "a Production loop that calls a leaf which loops",
+          "(module (func $leaf (local i32) (loop $l (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const "
+          "1))))))"
+          " (func (loop $l (call $leaf) (br $l))))",
+          Production },
     };
     for (auto const& row: rows)
     {
@@ -787,7 +797,7 @@ TEST_CASE("Contract.interruptStopsCompiledLoops", "[threading]")
         auto limits = HarnessLimits;
         // A bound past which a missing poll ends the guest with another trap rather than a hang.
         limits.maxSteps = uint64_t { 4'000'000'000 };
-        auto instance = compiled(row.wat, InstanceOptions { .limits = limits });
+        auto instance = compiled(row.wat, InstanceOptions { .limits = limits }, row.mode);
         auto const interrupter = instance->store().interrupter();
         auto const codeIndex = static_cast<uint32_t>(moduleOf(row.wat)->module().code.size() - 1);
         auto started = std::chrono::steady_clock::time_point {};
@@ -801,6 +811,81 @@ TEST_CASE("Contract.interruptStopsCompiledLoops", "[threading]")
         thread.join();
         CHECK(trapOf(called) == TrapCode::Interrupted);
         CHECK(elapsed < std::chrono::seconds { 1 });
+    }
+}
+
+TEST_CASE("Contract.productionLoopThatCallsChargesAsTheReference")
+{
+    // #42 item 1: a Production loop whose every iteration calls a defined function leaves the interrupt test
+    // to the callee's entry poll, but still charges its back edge's step there: every step limit traps after
+    // the same guest code as the reference, with the same steps; an observer, which an unobserved compile
+    // may still be run under, sees every poll, since an observed store lends a countdown of 0.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Wat = std::string_view { R"((module (memory 1)
+  (func $leaf (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+  (func (param i32) (result i32) (local i32)
+    (loop $l
+      (local.set 1 (call $leaf (local.get 1)))
+      (i32.store (i32.const 0) (local.get 1))
+      (br_if $l (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
+    (i32.load (i32.const 0)))))" };
+    constexpr auto Iterations = 12;
+    auto const arguments = std::vector { i32(Iterations) };
+    SECTION("every step limit")
+    {
+        for (auto const maxSteps: std::views::iota(uint64_t { 1 }, uint64_t { (3 * Iterations) + 4 }))
+        {
+            INFO("maxSteps " << maxSteps);
+            auto limits = HarnessLimits;
+            limits.maxSteps = maxSteps;
+            auto const options = InstanceOptions { .limits = limits };
+            auto const reference = runReference(moduleOf(Wat), 1, arguments, options);
+            auto instance = compiled(Wat, options, Production);
+            CHECK(instance->call(1, arguments) == reference.outcome);
+            CHECK(instance->store().used(Limit::Steps) == reference.steps);
+            CHECK(instance->store().chargedStackValues() == 0);
+        }
+    }
+    SECTION("an observer")
+    {
+        auto referencePolls = PollRecorder {};
+        auto const reference =
+            runReference(moduleOf(Wat), 1, arguments, InstanceOptions { .observer = &referencePolls });
+        auto polls = PollRecorder {};
+        auto instance = compiled(Wat, InstanceOptions { .observer = &polls }, Production);
+        CHECK(instance->call(1, arguments) == reference.outcome);
+        CHECK(polls.sites() == referencePolls.sites());
+        CHECK(instance->store().used(Limit::Steps) == reference.steps);
+    }
+}
+
+TEST_CASE("Contract.aCoveredBackEdgeAtZeroReportsAPendingInterrupt")
+{
+    // #42 item 1: a covered back edge tests no flag on its fast path, but where its countdown reaches 0 its
+    // slow path polls the store in full, which checks the interrupt before the step charge. Every entry poll
+    // is removed from the IR, so that nothing but the covered back edges polls: a store interrupted before
+    // the call runs the loop until its budget is spent at such an edge, and that edge reports Interrupted,
+    // not StepLimitExceeded, as a poll that tests the interrupt would.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    constexpr auto Wat = std::string_view { "(module (func $f) (func (loop $l (call $f) (br $l))))" };
+    auto const withoutEntryPolls = IrRewrite { [](Function& function) {
+        for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+            if (function.instruction(index).operation == Operation::PollStored)
+                function.remove(index);
+    } };
+    for (auto const interruption: { isoline::execution::testing::Interruption::None,
+                                    isoline::execution::testing::Interruption::Pending })
+    {
+        auto options = InstanceOptions { .interruption = interruption };
+        options.limits.maxSteps = 10;
+        auto created = CompiledInstance::create(
+            moduleOf(Wat), hostConfig(Production, {}), std::move(options), withoutEntryPolls);
+        REQUIRE(created.has_value());
+        auto const pending = interruption == isoline::execution::testing::Interruption::Pending;
+        CHECK(trapOf((*created)->call(1, {}))
+              == (pending ? TrapCode::Interrupted : TrapCode::StepLimitExceeded));
     }
 }
 

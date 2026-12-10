@@ -320,6 +320,14 @@ std::vector<Example> examples()
     imports.importFunction("host", "f", 1);
     imports.function(0, {}, code({ localGet(0), isoline::binary::testing::call(0), { 0x1A } }));
     result.push_back(Example { .name = "a call of an import", .module = std::move(imports), .options = {} });
+    // A Production loop around a call: its back edge charges the countdown alone (PollCountdown).
+    auto callingLoop = ModuleBuilder {};
+    callingLoop.type(FuncType {});
+    callingLoop.function(
+        0, {}, code({ { 0x03, 0x40 }, isoline::binary::testing::call(1), { 0x0C, 0x00, 0x0B } }));
+    callingLoop.function(0, {}, code({}));
+    result.push_back(
+        Example { .name = "a loop around a call", .module = std::move(callingLoop), .options = {} });
     result.push_back(Example {
         .name = "an unused constant, removed",
         .module = moduleOf(i32, i32, code({ i32Const(3), { 0x1A } })),
