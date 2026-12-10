@@ -23,8 +23,18 @@ and the MSVC toolset plus Windows SDK as [msvc-wine](https://github.com/mstorsjo
 them:
 
 ```sh
+scripts/install-msvc-wine.sh                 # CI's MSVC 14.52 and SDK 10.0.26100, into ~/.local/share/msvc-wine
+export MSVC_WINE_ROOT=~/.local/share/msvc-wine
+```
+
+The script pins msvc-wine's commit and the versions CI's Windows MSVC job compiles with, needs no root, and accepts
+Microsoft's Visual Studio license for you (read it first). By hand, the same is:
+
+```sh
 git clone https://github.com/mstorsjo/msvc-wine && cd msvc-wine
-./vsdownload.py --accept-license --dest /opt/msvc && ./install.sh /opt/msvc
+./vsdownload.py --accept-license --major 18 --msvc-version 14.52 --sdk-version 10.0.26100 \
+    --architecture x64 --host-arch x64 --dest ~/.local/share/msvc-wine
+./install.sh ~/.local/share/msvc-wine
 ```
 
 The install is found at `MSVC_WINE_ROOT` (cache or environment variable, default `/opt/msvc`); the
@@ -83,6 +93,9 @@ ctest --preset msvc-wine-debug
 
 The two Windows toolchain files share `cmake/toolchains/msvc-wine-common.cmake`: the install and its
 versions, the prefix, and the `wine-run.sh` emulator.
+
+`msvc-wine-debug` is also the local Windows gate's build (`scripts/windows-gate.sh`), which a change that affects
+Windows passes before it merges, now that Windows MSVC is no required check: [docs/windows-gate.md](windows-gate.md).
 
 ## Linux aarch64: clang and qemu-user
 
