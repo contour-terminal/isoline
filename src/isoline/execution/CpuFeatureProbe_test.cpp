@@ -31,6 +31,7 @@ using isoline::execution::operatingSystemFeaturesOf;
 using isoline::execution::readHardwareCapabilityWord;
 using isoline::execution::readProcessorFeature;
 using isoline::execution::readSysctlFlag;
+using isoline::execution::readXcr0;
 
 namespace
 {
@@ -171,9 +172,10 @@ TEST_CASE("CpuFeatureProbe.consistentWithCpuid")
     auto const features = HostCpuFeatureProbe {}.features();
     if (isoline::HostArchitecture != Architecture::X64)
     {
-        // No CPUID: features of the host's own architecture at most (arm64AgreesWithTheKernel checks which),
-        // and none where it has no compiler.
+        // No CPUID, nor XGETBV: features of the host's own architecture at most (arm64AgreesWithTheKernel
+        // checks which), and none where it has no compiler.
         CHECK(cpuid(1, 0) == CpuidRegisters {});
+        CHECK(readXcr0() == 0);
         auto const own = isoline::HostArchitecture ? featuresOf(*isoline::HostArchitecture) : CpuFeatures {};
         CHECK(own.containsAll(features));
         return;
@@ -196,7 +198,7 @@ TEST_CASE("CpuFeatureProbe.consistentWithCpuid")
     CHECK(bitOf(cpuid(1, 0)[3], 26));
     // The rows with registers beyond SSE's, where the operating system saves them: XCR0's SSE and AVX bits
     // for AVX, AVX2 and AVX-VNNI, and AVX-512's three more for its own (OSXSAVE first, or XGETBV faults).
-    auto const xcr0 = bitOf(leaf1[2], 27) ? isoline::execution::readXcr0() : uint64_t { 0 };
+    auto const xcr0 = bitOf(leaf1[2], 27) ? readXcr0() : uint64_t { 0 };
     auto const ymm = (xcr0 & 0b0000'0110U) == 0b0000'0110U;
     auto const zmm = (xcr0 & 0b1110'0110U) == 0b1110'0110U;
     auto const leaf71 = basic >= 7 ? cpuid(7, 1) : CpuidRegisters {};
