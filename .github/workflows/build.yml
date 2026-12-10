@@ -83,7 +83,7 @@ jobs:
     name: Plan the lane
     if: github.event.pull_request.draft != true
     # Ours in a trusted run while the switch is on (scripts/ci-plan.py, planRunsOn: the trust rule as an expression).
-    runs-on: ${{ vars.ISOLINE_SELF_HOSTED == 'on' && ((github.event_name == 'workflow_dispatch') || (github.event_name == 'schedule') || (github.event_name == 'merge_group') || (github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/train/'))) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","linux","x64","isoline"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.ISOLINE_SELF_HOSTED == 'on' && ((github.event_name == 'workflow_dispatch') || (github.event_name == 'schedule') || (github.event_name == 'merge_group') || (github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/train/'))) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","linux","x64","isoline-fedora"]') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -127,6 +127,8 @@ jobs:
           ISOLINE_SELF_HOSTED: ${{ vars.ISOLINE_SELF_HOSTED }}
           # The Mac's own switch (scripts/ci-plan.py, PLATFORMS): a Mac that is off costs the macOS rows alone.
           ISOLINE_SELF_HOSTED_MACOS: ${{ vars.ISOLINE_SELF_HOSTED_MACOS }}
+          # The GCC 14 image's switch: a GCC 14 slot that is off costs the GCC rows alone.
+          ISOLINE_SELF_HOSTED_GCC14: ${{ vars.ISOLINE_SELF_HOSTED_GCC14 }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I scripts/ci-plan.py >> "$GITHUB_OUTPUT"
 
@@ -528,7 +530,10 @@ jobs:
       ISOLINE_CPU_FEATURE_CAP: ${{ matrix.cpuFeatureCap }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Our runners' GCC 14 image is the local GCC 14 check's (docs/ci.md, "Self-hosted runners"): an install here
+      # could upgrade its g++-14 past the check's, and their builds would stop sharing the Pace fleet's cache.
       - name: Install GCC ${{ env.GCC_VERSION }} and Ninja
+        if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy "g++-$GCC_VERSION" ninja-build
@@ -603,7 +608,10 @@ jobs:
           name: build-tree-${{ matrix.build }}
           path: out/${{ matrix.preset }}
       # The build's toolchain, whose paths the tree's tests name (the consumer and install tests compile with it).
+      # Our runners' GCC 14 image is the local GCC 14 check's (docs/ci.md, "Self-hosted runners"): an install here
+      # could upgrade its g++-14 past the check's, and their builds would stop sharing the Pace fleet's cache.
       - name: Install GCC ${{ env.GCC_VERSION }} and Ninja
+        if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy "g++-$GCC_VERSION" ninja-build
@@ -2312,7 +2320,7 @@ jobs:
     name: Vendored core-cpp and wasm-c-api match their MANIFESTs
     if: github.event.pull_request.draft != true
     # Ours in a trusted run while the switch is on, as the plan's (scripts/ci-plan.py, planRunsOn).
-    runs-on: ${{ vars.ISOLINE_SELF_HOSTED == 'on' && ((github.event_name == 'workflow_dispatch') || (github.event_name == 'schedule') || (github.event_name == 'merge_group') || (github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/train/'))) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","linux","x64","isoline"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.ISOLINE_SELF_HOSTED == 'on' && ((github.event_name == 'workflow_dispatch') || (github.event_name == 'schedule') || (github.event_name == 'merge_group') || (github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/train/'))) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","linux","x64","isoline-fedora"]') || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

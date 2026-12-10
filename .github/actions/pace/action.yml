@@ -12,9 +12,11 @@ description: >
   job needs `actions: write`).
   Used only on builds pace-cc caches as they are: no C++ modules, no coverage and no contracts (Pace 0.8.0
   caches none of them; LASTRADA-Software/pace#1796 asks for modules and coverage).
-  On our runners (docs/ci.md, "Self-hosted runners") the store is not the Actions cache's but one persistent pace-kv of
-  the same release on our network, which every job of ours shares and none saves: the runner's environment names it
-  (ISOLINE_PACE_CACHE, host:port), and `start` then neither restores a store nor starts a pace-kv of its own.
+  On our runners (docs/ci.md, "Self-hosted runners") the store is not the Actions cache's but the developers' Pace
+  fleet, the one cache their local builds use too, through the fleet node of the job's machine, which also hands a miss
+  to a fleet worker serving the job's toolchain: the runner's environment names the node (ISOLINE_PACE_NODE,
+  host:port) and the pace built for the fleet (ISOLINE_PACE_BIN), and `start` then neither downloads, restores nor
+  starts anything, and `finish` saves nothing.
 inputs:
   step:
     description: "start: install, restore and start; finish: report, and save when `save` is true."
@@ -74,6 +76,27 @@ runs:
           macOS-ARM64 pace-0.8.0-Darwin-arm64.tar.gz 170677544d7c98ee04ceb8fc970846e14378d0196c645d8205e050f44b881bba pace-0.8.0-Darwin-arm64/opt/pace/bin
           Windows-X64 pace-0.8.0-Windows-AMD64.zip 3290ccf5fbd4eb9f14e7e8d3f791544e44511a1091e82a3d90cf8312a37d9838 pace-0.8.0-Windows-AMD64/bin
       run: |
+        # The daemon's address, which cmake/portable/CompileCache.cmake probes and pace-cc reads: the job's own
+        # pace-kv, or on our runners the fleet node their environment names (ISOLINE_PACE_SHARED, for the steps'
+        # conditions: a runner's environment is not the `env` context); the statistics' log, where `finish` reads it
+        # (POSIX: $XDG_STATE_HOME/pace-cc).
+        useBin() {
+          echo "$1" >> "$GITHUB_PATH"
+          echo "PACE_BIN=$1" >> "$GITHUB_ENV"
+          echo "PACE_ADDR=${ISOLINE_PACE_NODE:-127.0.0.1:6674}" >> "$GITHUB_ENV"
+          echo "ISOLINE_PACE_SHARED=${ISOLINE_PACE_NODE:-}" >> "$GITHUB_ENV"
+          echo "PACE_TIMEOUT=30s" >> "$GITHUB_ENV"
+          echo "XDG_STATE_HOME=$RUNNER_TEMP/pace-state" >> "$GITHUB_ENV"
+          echo "PACE_STORE_DIR=$RUNNER_TEMP/pace-store" >> "$GITHUB_ENV"
+          "$1/pace-cc" --version
+        }
+        # Our runners: the pace built from the commit the fleet runs, whose value generation the fleet's nodes store;
+        # the release below writes one they refuse.
+        if [ -n "${ISOLINE_PACE_BIN:-}" ] && [ -n "${ISOLINE_PACE_NODE:-}" ]; then
+          useBin "$ISOLINE_PACE_BIN"
+          exit 0
+        fi
+        ISOLINE_PACE_NODE=
         row=$(printf '%s\n' "$PACE_ASSETS" | awk -v runner="$RUNNER_OS-$RUNNER_ARCH" '$1 == runner')
         if [ -z "$row" ]; then
           echo "::error::Pace $PACE_VERSION has no build for $RUNNER_OS $RUNNER_ARCH: give this row no store"
@@ -102,18 +125,7 @@ runs:
           *.zip) (cd "$dir" && "$(cygpath -S)/tar.exe" -xf "$asset") ;;
           *) tar -xzf "$dir/$asset" -C "$dir" ;;
         esac
-        echo "$dir/$bin" >> "$GITHUB_PATH"
-        echo "PACE_BIN=$dir/$bin" >> "$GITHUB_ENV"
-        # The daemon's address, which cmake/portable/CompileCache.cmake probes and pace-cc reads: the job's own
-        # pace-kv, or on our runners the shared one their environment names (ISOLINE_PACE_SHARED, for the steps'
-        # conditions: a runner's environment is not the `env` context); the statistics' log, where `finish` reads it
-        # (POSIX: $XDG_STATE_HOME/pace-cc).
-        echo "PACE_ADDR=${ISOLINE_PACE_CACHE:-127.0.0.1:6674}" >> "$GITHUB_ENV"
-        echo "ISOLINE_PACE_SHARED=${ISOLINE_PACE_CACHE:-}" >> "$GITHUB_ENV"
-        echo "PACE_TIMEOUT=30s" >> "$GITHUB_ENV"
-        echo "XDG_STATE_HOME=$RUNNER_TEMP/pace-state" >> "$GITHUB_ENV"
-        echo "PACE_STORE_DIR=$RUNNER_TEMP/pace-store" >> "$GITHUB_ENV"
-        "$dir/$bin/pace-cc" --version
+        useBin "$dir/$bin"
     - name: Restore the store
       if: inputs.step == 'start' && inputs.store != '' && inputs.restore != 'false' && env.ISOLINE_PACE_SHARED == ''
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

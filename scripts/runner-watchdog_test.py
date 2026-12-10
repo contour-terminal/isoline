@@ -28,7 +28,7 @@ MAC_SWITCH, MAC_MISSES = MACOS.switch, watchdog.missesOf(MACOS.switch)
 MAC_LABELS = ("self-hosted", "macOS", "ARM64", "isoline")
 
 
-def runner(status="online", labels=("self-hosted", "Linux", "X64", "isoline", "fedora"), name="desktop-1"):
+def runner(status="online", labels=("self-hosted", "Linux", "X64", "isoline-fedora"), name="desktop-1"):
     return {"name": name, "status": status, "busy": False, "labels": [{"name": label} for label in labels]}
 
 

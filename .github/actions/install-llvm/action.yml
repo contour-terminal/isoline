@@ -21,7 +21,25 @@ inputs:
 runs:
   using: composite
   steps:
+    # Our runners (docs/ci.md, "Self-hosted runners") carry the host's own LLVM, the one the developers' local builds
+    # use, so that CI and local builds share the Pace fleet's cache: nothing is installed there, and every tool the
+    # job asks for must already be on the PATH.
+    - name: Check the preinstalled LLVM ${{ inputs.version }}
+      if: runner.environment != 'github-hosted'
+      shell: bash
+      env:
+        LLVM_VERSION: ${{ inputs.version }}
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        missing=""
+        for tool in "clang-$LLVM_VERSION" "clang++-$LLVM_VERSION" $PACKAGES; do
+          case "$tool" in ninja-build) tool=ninja ;; esac
+          command -v "$tool" >/dev/null || missing="$missing $tool"
+        done
+        if [ -n "$missing" ]; then echo "::error::this runner's image lacks$missing"; exit 1; fi
+        "clang-$LLVM_VERSION" --version | head -n 1
     - name: Fetch and verify llvm.sh
+      if: runner.environment == 'github-hosted'
       shell: bash
       env:
         # The pin: llvm.sh at a commit of opencollab/llvm-jenkins.debian.net, the source apt.llvm.org
@@ -36,6 +54,7 @@ runs:
         done
         echo "$LLVM_SH_SHA256  $RUNNER_TEMP/llvm.sh" | sha256sum --check --strict -
     - name: Fetch and verify apt.llvm.org's signing key
+      if: runner.environment == 'github-hosted'
       shell: bash
       env:
         # The key llvm.sh would fetch, and the fingerprint of its one primary key (Sylvestre Ledru, Debian
@@ -57,6 +76,7 @@ runs:
         fi
         sudo install -m 0644 "$RUNNER_TEMP/apt.llvm.org.asc" "$LLVM_KEY_PATH"
     - name: Install LLVM ${{ inputs.version }}
+      if: runner.environment == 'github-hosted'
       shell: bash
       env:
         LLVM_VERSION: ${{ inputs.version }}

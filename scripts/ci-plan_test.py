@@ -989,7 +989,8 @@ class SelfHostedTest(unittest.TestCase):
         self.assertEqual(json.loads(values["sharded"]), ["msvc"])
         self.assertEqual(json.loads(values["asan_matrix"]), {"include": []})
         builds = json.loads(values["gcc_build_matrix"])["include"]
-        self.assertEqual([(row["runner"], row["testsInBuild"]) for row in builds], [(ciPlan.SELF_HOSTED_RUNNER, True)])
+        self.assertEqual([(row["runner"], row["testsInBuild"]) for row in builds],
+                         [(ciPlan.PLATFORMS["linux-gcc14"].labels, True)])
         full = dict(line.split("=", 1) for line in ciPlan.outputs(
             runnersOf("workflow_dispatch", "refs/heads/ci/x", {}, lane="full")).splitlines())
         self.assertIn("asan", json.loads(full["sharded"]))
@@ -1000,7 +1001,8 @@ class SelfHostedTest(unittest.TestCase):
     def test_thePlansExpressionIsTheTrustRule(self):
         expression = ciPlan.planRunsOn()
         self.assertTrue(expression.startswith("${{ vars.ISOLINE_SELF_HOSTED == 'on' && ("))
-        self.assertTrue(expression.endswith(" && fromJSON('[\"self-hosted\",\"linux\",\"x64\",\"isoline\"]') || "
+        labels = json.dumps(ciPlan.SELF_HOSTED_RUNNER, separators=(",", ":"))
+        self.assertTrue(expression.endswith(f" && fromJSON('{labels}') || "
                                             "'ubuntu-24.04' }}"))
         for eventName in ciPlan.TRUST_RULES:
             self.assertIn(f"github.event_name == '{eventName}'", expression)
@@ -1061,8 +1063,11 @@ class SelfHostedTest(unittest.TestCase):
         for pattern in ciPlan.TRUSTED_PUSH_REFS:
             self.assertIn(pattern, hook)
         self.assertIn('[ "$head" = "$GITHUB_REPOSITORY" ]', hook)
-        self.assertIn("ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/libexec/isoline-runner/job-started.sh",
-                      (RUNNER_IMAGE / "Containerfile").read_text(encoding="utf-8"))
+        # Every runner image installs it and names it to the runner.
+        for containerfile in RUNNER_IMAGE.glob("Containerfile*"):
+            with self.subTest(image=containerfile.name):
+                self.assertIn("ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/libexec/isoline-runner/job-started.sh",
+                              containerfile.read_text(encoding="utf-8"))
 
     def test_theMacsHookIsTheImages(self):
         # The Mac's install script writes the hook itself (no image there): the same rule, line for line, but jq's
@@ -1109,8 +1114,12 @@ class SelfHostedTest(unittest.TestCase):
         self.assertIn("kill -KILL -1", stop)
         self.assertIn('= "$INSTALLED" ]', stop)
         self.assertIn("readonly INSTALLED=/usr/local/libexec/isoline-runner/job-started.sh", hook)
-        self.assertIn('COPY --chmod=0755 job-started.sh /usr/local/libexec/isoline-runner/job-started.sh',
-                      (RUNNER_IMAGE / "Containerfile").read_text(encoding="utf-8"))
+        containerfiles = sorted(RUNNER_IMAGE.glob("Containerfile*"))
+        self.assertTrue(containerfiles)
+        for containerfile in containerfiles:
+            with self.subTest(image=containerfile.name):
+                self.assertIn('COPY --chmod=0755 job-started.sh /usr/local/libexec/isoline-runner/job-started.sh',
+                              containerfile.read_text(encoding="utf-8"))
         refuse = hook[hook.index("refuse() {"):hook.index("\n}\n", hook.index("refuse() {"))]
         self.assertIn("stop", refuse)
         self.assertTrue(hook.rstrip().endswith('if [ "${BASH_SOURCE[0]}" = "$0" ]; then main; fi'))
