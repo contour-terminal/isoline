@@ -69,27 +69,43 @@ function(_isoline_c_library target type core)
     isoline_apply_language_features(${target})
 endfunction()
 
-## @brief Appends to @p outVar @p target and the static libraries it links, transitively, in link order.
-function(_isoline_c_static_closure target outVar)
-    set(closure ${${outVar}})
+## @brief Appends to @p outVar, a depth-first post-order, @p target and the static libraries it links,
+## transitively: each library after every library it links. @p visitedVar holds the libraries met so far.
+function(_isoline_c_static_postorder target visitedVar outVar)
+    set(visited ${${visitedVar}})
+    set(order ${${outVar}})
     get_target_property(aliased ${target} ALIASED_TARGET)
     if(aliased)
         set(target ${aliased})
     endif()
     get_target_property(type ${target} TYPE)
-    if(NOT type STREQUAL "STATIC_LIBRARY" OR target IN_LIST closure)
-        set(${outVar} ${closure} PARENT_SCOPE)
+    if(NOT type STREQUAL "STATIC_LIBRARY" OR target IN_LIST visited)
         return()
     endif()
-    list(APPEND closure ${target})
+    list(APPEND visited ${target})
     get_target_property(linked ${target} INTERFACE_LINK_LIBRARIES)
     foreach(library IN LISTS linked)
         string(REGEX REPLACE "^[$]<LINK_ONLY:(.+)>$" "\\1" library "${library}")
         if(TARGET ${library})
-            _isoline_c_static_closure(${library} closure)
+            _isoline_c_static_postorder(${library} visited order)
         endif()
     endforeach()
-    set(${outVar} ${closure} PARENT_SCOPE)
+    list(APPEND order ${target})
+    set(${visitedVar} ${visited} PARENT_SCOPE)
+    set(${outVar} ${order} PARENT_SCOPE)
+endfunction()
+
+## @brief Sets @p outVar to @p target and the static libraries it links, transitively, in link order: each
+## library before every library it links, as a single pass of a static link resolves them. Listing a library
+## where it is first met is not enough: one that two others link (core-cpp-base, which isoline_core links
+## directly and isoline_cache does too) would come before the later one, whose references to it then stay
+## unresolved.
+function(_isoline_c_static_closure target outVar)
+    set(visited "")
+    set(order "")
+    _isoline_c_static_postorder(${target} visited order)
+    list(REVERSE order)
+    set(${outVar} ${order} PARENT_SCOPE)
 endfunction()
 
 # --- isoline_c_static ----------------------------------------------------------
