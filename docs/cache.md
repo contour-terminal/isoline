@@ -278,9 +278,10 @@ load limits it was validated under. Only an `Engine` makes one, so no caller for
 never leaves the process. `loadPrecompiled(VerifiedObject, ValidationProof, CallerModuleBytes)` runs every
 check above in the same order, and at check 8 takes the proof's module if the proof's hash is the module's
 (the one check 7 matched against the payload), its identity the engine's and its limits the engine's;
-otherwise it refuses with `ValidationProofMismatch`. Objects from the cache and from a trusted channel have no
-proof and validate in full: there is no proof overload for a `TrustedChannelObject`, whose bytes crossed a
-process boundary (isoline#58).
+otherwise it refuses with `ValidationProofMismatch`. Only the process that just compiled and sealed the module
+holds a proof, for that object's first load; an object read back from the cache later, or received over a
+trusted channel, has none and validates in full: there is no proof overload for a `TrustedChannelObject`, whose
+bytes crossed a process boundary (isoline#58).
 
 **Before an engine exists.** An `.isoline` names its own identity, and a home directory shared between
 machines makes another machine's object a real input. `api::checkIdentityRunnableHere(identity, hostFacts)`

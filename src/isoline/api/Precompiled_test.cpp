@@ -17,6 +17,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -284,6 +285,26 @@ TEST_CASE("Precompiled.proofSkipsTheSecondValidation")
                                                  CallerModuleBytes { module });
     REQUIRE(embedded.has_value());
     CHECK(ModuleAccess::validatedOf(*embedded) == ModuleAccess::validatedOf(precompiled.proof));
+}
+
+TEST_CASE("Precompiled.aMovedProofStillVouchesForItsModule")
+{
+    requireCompiledHost();
+    // A proof is copy-only (#177 review): std::move copies, so the proof it was "moved" from keeps its module
+    // and still loads, rather than passing every comparison with a null module the load would dereference.
+    auto const memory = std::make_shared<CountingCodeMemory>(CountingCodeMemory::Sealing::Granted);
+    auto const engine = Engine { compiledConfig(memory) };
+    auto const module = wasmOf(AddModule);
+    auto precompiled = precompiledWithProof(engine, module);
+    auto const moved = std::move(precompiled.proof);
+    auto const sealed = sealCore(engine.identity(), module, precompiled.payload);
+    for (auto const* proof:
+         std::to_array<isoline::api::ValidationProof const*>({ &precompiled.proof, &moved }))
+    {
+        auto const loaded = engine.loadPrecompiled(reverified(sealed), *proof, CallerModuleBytes {});
+        REQUIRE(loaded.has_value());
+        CHECK(ModuleAccess::validatedOf(*loaded) == ModuleAccess::validatedOf(moved));
+    }
 }
 
 TEST_CASE("Precompiled.withoutAProofValidatesInFull")
@@ -1082,3 +1103,10 @@ TEST_CASE("RunnableHere.rows")
     REQUIRE_FALSE(checked.has_value());
     CHECK(checked.error() == *row.expected);
 }
+
+// A proof is unforgeable: only an Engine constructs one (its Key), nothing default-constructs one, and it is
+// no aggregate a caller could brace-initialize; and it is copy-only, so a moved-from proof never exists.
+static_assert(!std::is_default_constructible_v<isoline::api::ValidationProof>);
+static_assert(!std::is_aggregate_v<isoline::api::ValidationProof>);
+static_assert(!std::is_default_constructible_v<isoline::api::ValidationProof::Key>);
+static_assert(std::is_copy_constructible_v<isoline::api::ValidationProof>);

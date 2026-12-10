@@ -337,6 +337,10 @@ struct CallerModuleBytes
 /// (its hash), the engine identity and the load limits it was validated under, and the load refuses a proof
 /// any of which differs from the object's or the loading engine's (ValidationProofMismatch). Cheap to copy:
 /// every copy shares the one validated module.
+///
+/// **Copy-only.** It declares its copies and no moves, so a `std::move` copies: there is no moved-from proof
+/// that keeps its hash, identity and limits but has lost its module, which every comparison would pass and
+/// the load would then dereference (#177 review). The load refuses a proof without a module all the same.
 class ValidationProof
 {
   public:
@@ -358,6 +362,15 @@ class ValidationProof
                     cache::Digest const& moduleHash,
                     EngineIdentity const& identity,
                     LoadLimits const& limits);
+
+    /// Copies the proof: both share the one validated module.
+    ValidationProof(ValidationProof const&) = default;
+
+    /// Copies @p other's proof: both share the one validated module.
+    /// @return This proof.
+    ValidationProof& operator=(ValidationProof const&) = default;
+
+    ~ValidationProof() = default;
 
     /// The hash of the module's bytes (cache::hashModule()).
     /// @return The hash.
@@ -463,7 +476,9 @@ class Engine
     /// precompile(), handing back beside the payload the proof that this engine validated @p moduleBytes:
     /// what the process that seals the payload passes to loadPrecompiled() so that the object's load does not
     /// decode and validate the module again.
-    /// @param moduleBytes The core module's bytes; not referenced after the call.
+    /// @param moduleBytes The core module's bytes; not referenced after the call. They are read twice, once
+    /// to
+    ///        validate and once to hash, so they must not change during the call: the proof binds the hash.
     /// @return The payload and the proof; refused as precompile() refuses.
     [[nodiscard]] std::expected<PrecompiledModule, LoadError> precompileWithProof(
         std::span<std::byte const> moduleBytes) const noexcept;

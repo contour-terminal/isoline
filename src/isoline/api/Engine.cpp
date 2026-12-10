@@ -383,7 +383,10 @@ std::expected<Module, LoadError> Engine::loadPrecompiled(cache::TrustedChannelOb
 std::expected<std::shared_ptr<validate::ValidatedModule const>, LoadError> Engine::provenModule(
     ValidationProof const& proof, cache::Digest const& moduleHash) const
 {
-    if (proof._moduleHash != moduleHash || proof._identity != _identity || proof._limits != _config.load)
+    // A proof without its module (it cannot be moved from, but it must never be dereferenced) is refused like
+    // any other that does not vouch for this load.
+    if (proof._module == nullptr || proof._moduleHash != moduleHash || proof._identity != _identity
+        || proof._limits != _config.load)
         return refusedFor(PrecompiledRefusal::ValidationProofMismatch);
     return proof._module;
 }
