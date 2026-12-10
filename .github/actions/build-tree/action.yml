@@ -9,12 +9,14 @@ description: >
   and the modification times a zip would lose: with them, and the checkout's files dated before the tree's, a test
   that builds a target builds that target alone, as it does in a job that compiled the tree. Every path a test names
   is absolute, and a runner image's workspace is the same in every job (`save` records it, `restore` checks it).
+  The archive goes up as four artifacts, <name>-1 to <name>-4, which download-artifact fetches side by side: one
+  stream of a 2.8 GB tree took from 1.6 to 7 minutes (8 MB/s) in a shard, four take what the fastest of them does.
 inputs:
   step:
     description: "save: pack and upload the tree; restore: download and unpack it."
     required: true
   name:
-    description: The artifact's name, one per build of the run (build-tree-<the matrix row's build>).
+    description: The artifacts' name, one per build of the run (build-tree-<the matrix row's build>), before -1 to -4.
     required: true
   path:
     description: The build tree, relative to the workspace (out/<preset>).
@@ -40,19 +42,26 @@ runs:
         if tar --version 2>/dev/null | grep -q 'GNU tar'; then format="--format=posix"; fi
         start=$SECONDS
         tar $format -cf - "$TREE" | zstd -T0 "-$ZSTD_LEVEL" -q -o "$RUNNER_TEMP/build-tree.tar.zst"
+        packed=$(wc -c < "$RUNNER_TEMP/build-tree.tar.zst")
+        # Four parts of the archive, one artifact each (`restore` puts them back together in their order).
+        for part in 1 2 3 4; do mkdir -p "$RUNNER_TEMP/build-tree-$part"; done
+        (cd "$RUNNER_TEMP" && split -n 4 build-tree.tar.zst build-tree.part- && rm build-tree.tar.zst)
+        set -- "$RUNNER_TEMP"/build-tree.part-*
+        test $# -eq 4
+        part=0
+        for file in "$@"; do part=$((part + 1)); mv "$file" "$RUNNER_TEMP/build-tree-$part/$(basename "$file")"; done
         seconds=$((SECONDS - start))
         tree=$(du -sk "$TREE" | cut -f1)
-        packed=$(wc -c < "$RUNNER_TEMP/build-tree.tar.zst")
         line=$(awk -v name="$NAME" -v tree="$tree" -v packed="$packed" -v seconds="$seconds" 'BEGIN {
           printf "%s: %.2f GB of tree packed to %.2f GB in %d s", name, tree / 1048576, packed / 1073741824, seconds }')
         echo "::notice title=Build tree::$line"
         echo "$line" >> "$GITHUB_STEP_SUMMARY"
-    - name: Upload the build tree
+    - name: Upload the build tree (part 1 of 4)
       if: inputs.step == 'save'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: ${{ inputs.name }}
-        path: ${{ runner.temp }}/build-tree.tar.zst
+        name: ${{ inputs.name }}-1
+        path: ${{ runner.temp }}/build-tree-1
         # zstd compressed it: a zip of it would spend time saving nothing.
         compression-level: 0
         # The shards of this run read it within hours; a re-run of a failed shard within the day still finds it.
@@ -60,11 +69,43 @@ runs:
         if-no-files-found: error
         # A re-run of the build job replaces its tree.
         overwrite: true
+    - name: Upload the build tree (part 2 of 4)
+      if: inputs.step == 'save'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.name }}-2
+        path: ${{ runner.temp }}/build-tree-2
+        compression-level: 0
+        retention-days: 1
+        if-no-files-found: error
+        overwrite: true
+    - name: Upload the build tree (part 3 of 4)
+      if: inputs.step == 'save'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.name }}-3
+        path: ${{ runner.temp }}/build-tree-3
+        compression-level: 0
+        retention-days: 1
+        if-no-files-found: error
+        overwrite: true
+    - name: Upload the build tree (part 4 of 4)
+      if: inputs.step == 'save'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.name }}-4
+        path: ${{ runner.temp }}/build-tree-4
+        compression-level: 0
+        retention-days: 1
+        if-no-files-found: error
+        overwrite: true
     - name: Download the build tree
       if: inputs.step == 'restore'
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
-        name: ${{ inputs.name }}
+        # The four parts, fetched side by side (download-artifact runs up to five at once), into one directory.
+        pattern: ${{ inputs.name }}-[1-4]
+        merge-multiple: true
         path: ${{ runner.temp }}/build-tree
     - name: Unpack the build tree
       if: inputs.step == 'restore'
@@ -75,13 +116,14 @@ runs:
       run: |
         cd "$GITHUB_WORKSPACE"
         start=$SECONDS
-        archive="$RUNNER_TEMP/build-tree/build-tree.tar.zst"
-        packed=$(wc -c < "$archive")
+        set -- "$RUNNER_TEMP"/build-tree/build-tree.part-*
+        if [ $# -ne 4 ]; then echo "::error::$NAME: $# of its 4 parts downloaded"; exit 1; fi
+        packed=$(cat "$@" | wc -c)
         # The checkout's files, dated before the tree's outputs: freshly checked out they are newer, and Ninja would
         # rebuild every output of a target a test builds, and rerun the configure, from sources it already compiled.
         git ls-files -z | xargs -0 touch -c -m -t 200001010000
-        zstd -d -q -c "$archive" | tar -xf -
-        rm -f "$archive"
+        cat "$@" | zstd -d -q -c | tar -xf -
+        rm -f "$@"
         recorded=$(cat "$TREE/.build-tree-workspace")
         if [ "$recorded" != "$GITHUB_WORKSPACE" ]; then
           echo "::error::$NAME was built in $recorded, this job's workspace is $GITHUB_WORKSPACE: its tests' absolute paths name the build job's"

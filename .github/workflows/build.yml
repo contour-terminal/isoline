@@ -1288,7 +1288,7 @@ jobs:
   # The tree is compiled once (macos-clang-build), and every shard tests it (docs/ci.md, "Build once, test in
   # shards").
   macos-clang-build:
-    name: macOS Apple Clang (build)
+    name: macOS Apple Clang (build${{ matrix.suffix }})
     runs-on: macos-15
     timeout-minutes: 120
     env:

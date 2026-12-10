@@ -143,10 +143,11 @@ Three things keep a documentation change on the build:
 The jobs behind the sharded checks (ASan, GCC and macOS, which the ruleset requires, and MSVC, the `windows` group)
 compile each configuration once and test it in shards. Each configuration has two jobs (`BUILD_JOBS` in `scripts/ci-plan.py`):
 - **The build job** (`linux-clang-asan-build`, `linux-gcc-build`, `windows-msvc-build`, `macos-clang-build`) builds
-  the tree, with the compile cache. It uploads the tree as one artifact of the run, `build-tree-<build>`
+  the tree, with the compile cache. It uploads the tree as artifacts of the run, `build-tree-<build>-1` to `-4`
   (`.github/actions/build-tree`).
 - **The shard jobs** download that tree into the same path and run their share of its tests
-  (`.github/actions/ctest-shard`). They compile nothing and start no compile cache of their own.
+  (`.github/actions/ctest-shard`). They compile nothing but the few targets their tests build, and restore no
+  compile cache.
 
 Each sharded row of `MATRICES` names its configuration in `build`. The build jobs' matrix is derived from the shards'
 rows, one row per configuration (`buildRows`). In the full lane, ASan and MSVC have an x86-64 and an arm64
@@ -157,6 +158,9 @@ use more of the tree than their executables:
 - they build targets through it (`cmake --build --target`: the C headers' checks, the compile-fail cases);
 - they install from it (the install and consumer tests);
 - they read its objects (`interpreter-spectre-select`), its `compile_commands.json` and its generated files.
+
+The archive is split into four parts, one artifact each, which `download-artifact` fetches side by side. As one
+artifact, a 2.8 GB ASan tree took from 1.6 to 7 minutes to download (down to 8 MB/s) in the first validation run.
 
 A tar keeps the executable bits and the modification times, which a zip would lose. The shard dates the checkout's
 files before the tree's outputs, so a test that builds a target builds that target alone. Without that, the fresh
