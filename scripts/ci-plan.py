@@ -32,8 +32,11 @@ a nightly-tier label is dropped there (LABEL_TIERS), since its member ran that g
 the queue, waiting for the required checks alone, would merge the group with the hours-long job still running.
 
 The matrices are data: MATRICES holds one list of rows per sharded job and lane, each row the job's matrix
-`include` entry. A shard more or less is an edit of a row's `shards`, never of the workflow. The lane rule is data
-too: EVENT_LANES says how each event's run takes its lane.
+`include` entry. A shard more or less is an edit of a row's `shards`, never of the workflow. Each row names its
+`build`, the configuration it tests: one build job per configuration compiles it once and uploads the tree, and the
+shard jobs download it and only test (BUILD_JOBS, docs/ci.md "Build once, test in shards"); the build jobs' matrix
+is derived from the shards' (buildRows). The lane rule is data too: EVENT_LANES says how each event's run takes
+its lane.
 
 Usage: python3 -I scripts/ci-plan.py >> "$GITHUB_OUTPUT"
        reading GITHUB_EVENT_NAME, GITHUB_REF and GITHUB_EVENT_PATH as GitHub Actions sets them, ISOLINE_CI_LANE,
@@ -69,39 +72,77 @@ def shardRows(count, **fields):
     return [dict(fields, shard=shard, shards=count) for shard in range(1, count + 1)]
 
 
+# The fields of a shard row that are the shard's own; every other field is its configuration's, which the build job
+# that compiles that configuration takes too.
+SHARD_FIELDS = ("shard", "shards")
+
+
+def buildRows(rows):
+    """The build jobs' matrix rows of the shard rows @p rows: one per configuration (`build`), in the order the rows
+    first name it, each the row without SHARD_FIELDS. Two rows of one build that disagree on any other field are a
+    mistake in MATRICES: one build cannot serve both."""
+    builds = {}
+    for row in rows:
+        build = {key: value for key, value in row.items() if key not in SHARD_FIELDS}
+        if builds.setdefault(row["build"], build) != build:
+            raise ValueError(f"the rows of build {row['build']!r} disagree: {builds[row['build']]} and {build}")
+    return list(builds.values())
+
+
+class BuildJobs(NamedTuple):
+    """A sharded configuration's jobs in build.yml, wired as docs/ci.md's "Build once, test in shards" says."""
+
+    build: str  # Compiles each configuration once and uploads its tree (its matrix: <job>_build_matrix).
+    shards: str  # Downloads its row's tree and runs its ctest shard (<job>_matrix); a failed build fails it.
+    verdict: str  # The one check the ruleset requires: the build, every shard and any further job needed passed.
+
+
+# The jobs of each sharded configuration of MATRICES, by its key: scripts/ci-plan_test.py checks build.yml's wiring
+# of each against this table.
+BUILD_JOBS = {
+    "asan": BuildJobs("linux-clang-asan-build", "linux-clang-asan", "linux-clang-asan-result"),
+    "gcc": BuildJobs("linux-gcc-build", "linux-gcc", "linux-gcc-result"),
+    "msvc": BuildJobs("windows-msvc-build", "windows-msvc", "windows-msvc-result"),
+    "macos": BuildJobs("macos-clang-build", "macos-clang", "macos-clang-result"),
+}
+
+
 ASAN_X64 = {"arch": "x64", "runner": "ubuntu-24.04", "suffix": "", "times": "asan", "hardening": "",
-            "features": "", "pace": "clang-asan-x64"}
+            "features": "", "pace": "clang-asan-x64", "build": "asan-x64"}
 # Cobalt 100 (Neoverse N2): the runner VM's kernel reports PAC (paca) but not BTI, so the Arm64Hardening cases
 # must prove PAC on silicon here; BTI's proof is qemu max's (arm64-cross.sh).
 ASAN_ARM64 = {"arch": "arm64", "runner": "ubuntu-24.04-arm", "suffix": " arm64", "times": "asan-arm64",
-              "hardening": "pac", "features": "paca", "pace": "clang-asan-arm64"}
-MSVC_X64 = {"arch": "x64", "runner": "windows-latest", "suffix": "", "tests": "", "pace": "msvc-debug-x64"}
+              "hardening": "pac", "features": "paca", "pace": "clang-asan-arm64", "build": "asan-arm64"}
+MSVC_X64 = {"arch": "x64", "runner": "windows-latest", "suffix": "", "tests": "", "pace": "msvc-debug-x64",
+            "build": "msvc-x64"}
 # Pace ships no Windows ARM64 build: the ARM64 rows compile without a cache (`pace` empty).
-MSVC_ARM64 = {"arch": "arm64", "runner": "windows-11-arm", "suffix": " ARM64", "tests": "-L unit", "pace": ""}
+MSVC_ARM64 = {"arch": "arm64", "runner": "windows-11-arm", "suffix": " ARM64", "tests": "-L unit", "pace": "",
+              "build": "msvc-arm64"}
 
 # One entry per sharded job: its rows in each lane. Shard counts are sized from the measured tables
-# (scripts/<build>-test-times.txt): the full lane's as the jobs' comments derive them, the quick lane's so that
-# a shard's quick share takes about 10 minutes of tests (46 minutes under ASan on x86-64: four shards; 23
-# under GCC debug: two; 30 under MSVC on x64: two; 32 under Apple Clang: three; the tables of 2026-12-08).
+# (scripts/<build>-test-times.txt): the full lane's as the jobs' comments derive them; the quick lane's so that a
+# shard's tests take at most about 20 minutes on the runners, now that a shard compiles nothing. The quick share
+# took 49 minutes of tests under ASan on x86-64, 41 under GCC debug, 54 under MSVC on x64 and 52 under Apple Clang
+# (master's quick run 48527915217, 2026-12-10, every shard's Test step summed): three shards each.
 MATRICES = {
     "asan": {
         "full": shardRows(10, lane="full", **ASAN_X64) + shardRows(17, lane="full", **ASAN_ARM64),
-        "quick": shardRows(4, lane="quick", **ASAN_X64),
+        "quick": shardRows(3, lane="quick", **ASAN_X64),
     },
     # Release too in the full lane: its optimizer raises warnings, -Wmaybe-uninitialized among them, Debug
     # does not.
     "gcc": {
-        "full": shardRows(3, lane="full", preset="gcc-debug", pace="gcc-debug")
-        + shardRows(1, lane="full", preset="gcc-release", pace="gcc-release"),
-        "quick": shardRows(2, lane="quick", preset="gcc-debug", pace="gcc-debug"),
+        "full": shardRows(3, lane="full", preset="gcc-debug", pace="gcc-debug", build="gcc-debug")
+        + shardRows(1, lane="full", preset="gcc-release", pace="gcc-release", build="gcc-release"),
+        "quick": shardRows(3, lane="quick", preset="gcc-debug", pace="gcc-debug", build="gcc-debug"),
     },
     "msvc": {
         "full": shardRows(4, lane="full", **MSVC_X64) + shardRows(6, lane="full", **MSVC_ARM64),
-        "quick": shardRows(2, lane="quick", **MSVC_X64),
+        "quick": shardRows(3, lane="quick", **MSVC_X64),
     },
     "macos": {
-        "full": shardRows(4, lane="full", pace="macos-clang"),
-        "quick": shardRows(3, lane="quick", pace="macos-clang"),
+        "full": shardRows(4, lane="full", pace="macos-clang", build="macos-clang"),
+        "quick": shardRows(3, lane="quick", pace="macos-clang", build="macos-clang"),
     },
 }
 
@@ -358,11 +399,16 @@ def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(),
 
 def outputs(result):
     """The plan as GITHUB_OUTPUT lines: lane (the jobs' lane, quick or full: the nightly lane runs the full lane's
-    jobs), groups (a JSON array of the enabled groups' names), publish, and one <job>_matrix per sharded job (an
-    underscore: an expression reads it as needs.plan.outputs.<job>_matrix)."""
-    lines = [f"lane={result['jobsLane']}", f"groups={json.dumps(result['groups'], separators=(',', ':'))}",
+    jobs), groups (a JSON array of the enabled groups' names), publish, and per sharded job its shards' <job>_matrix
+    and its builds' <job>_build_matrix (an underscore: an expression reads it as needs.plan.outputs.<job>_matrix)."""
+    def compact(value):
+        return json.dumps(value, separators=(",", ":"))
+
+    lines = [f"lane={result['jobsLane']}", f"groups={compact(result['groups'])}",
              f"publish={'true' if result['publish'] else 'false'}"]
-    lines += [f"{job}_matrix={json.dumps(matrix, separators=(',', ':'))}" for job, matrix in result["matrices"].items()]
+    for job, matrix in result["matrices"].items():
+        builds = {"include": buildRows(matrix["include"])}
+        lines += [f"{job}_matrix={compact(matrix)}", f"{job}_build_matrix={compact(builds)}"]
     return "".join(f"{line}\n" for line in lines)
 
 

@@ -102,6 +102,45 @@ groups and the full-tier groups of its members' labels. It drops a nightly-tier 
 log says so: the member ran that group on its own pull request, and the queue waits for the required checks
 alone, so it would merge the group while an hours-long job kept a runner busy, again for every group it re-forms.
 
+## Build once, test in shards
+
+The four jobs behind the required checks (ASan, GCC, MSVC, macOS) compile each configuration once and test it in
+shards. Each configuration has two jobs (`BUILD_JOBS` in `scripts/ci-plan.py`):
+- **The build job** (`linux-clang-asan-build`, `linux-gcc-build`, `windows-msvc-build`, `macos-clang-build`) builds
+  the tree, with the compile cache. It uploads the tree as one artifact of the run, `build-tree-<build>`
+  (`.github/actions/build-tree`).
+- **The shard jobs** download that tree into the same path and run their share of its tests
+  (`.github/actions/ctest-shard`). They compile nothing and start no compile cache of their own.
+
+Each sharded row of `MATRICES` names its configuration in `build`. The build jobs' matrix is derived from the shards'
+rows, one row per configuration (`buildRows`). In the full lane, ASan and MSVC have an x86-64 and an arm64
+configuration, and GCC has a debug and a release one.
+
+**What the artifact holds.** The artifact is the whole build tree, packed as a tar and compressed with zstd. The tests
+use more of the tree than their executables:
+- they build targets through it (`cmake --build --target`: the C headers' checks, the compile-fail cases);
+- they install from it (the install and consumer tests);
+- they read its objects (`interpreter-spectre-select`), its `compile_commands.json` and its generated files.
+
+A tar keeps the executable bits and the modification times, which a zip would lose. The shard dates the checkout's
+files before the tree's outputs, so a test that builds a target builds that target alone. Without that, the fresh
+checkout is newer than the tree, and Ninja would rerun the configure and rebuild everything the target depends on.
+The tests name every path absolutely. A runner image gives each of its jobs the same workspace: the build records
+it, and the shard checks it.
+
+**What a shard installs.** It installs the build's toolchain: the tests compile with it and run Ninja. It starts
+`pace-kv` on an empty store, without restoring one: the tree compiles through `pace-cc`, so the few targets a test
+builds do too.
+
+**A failed build.** The shard jobs run whenever the plan did (`!cancelled()`), never skipped by a failed build. Each
+finds no tree to download and fails. The verdict job, which needs the build job and the shards, fails with them, under
+the check name the ruleset requires. A shard needs its job's whole build matrix, so in the full lane the x86-64 shards
+wait for the arm64 build too.
+
+**Shard counts.** The quick lane's counts aim at about 20 minutes of tests a shard. On master's quick run of
+2026-12-10, the quick share took 49 minutes of tests under ASan, 41 under GCC debug, 54 under MSVC and 52 under Apple
+Clang. That makes three shards each. The full lane's counts are unchanged.
+
 ## Draft pull requests
 
 Build, CI full and the arm64 benchmark run nothing on a draft. The plan job is skipped there, and with it every
@@ -185,7 +224,7 @@ through `pace-cc` (docs/compile-cache.md).
 
 **Which run writes a store.** There is one store per build variant: the matrix row's `pace` column,
 for example `clang-asan-x64` or `gcc-debug`.
-- **The nightly run** saves each store once, from the variant's first shard, under a new key. The
+- **The nightly run** saves each store once, from the variant's build job, under a new key. The
   `pace-prune` job then deletes the earlier nights' entries.
 - **A pull request's run** reads the store its base branch's nightly run saved. It never writes one.
 

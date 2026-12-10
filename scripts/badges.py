@@ -118,8 +118,9 @@ def workflowRuns():
 
 # The jobs that run per platform take their runner from a matrix row (runs-on: ${{ matrix.platform.runner }},
 # or ${{ matrix.runner }} where an include row per architecture adds it): the row of the platform is the evidence.
-# The sharded jobs' rows are scripts/ci-plan.py's (docs/ci.md), which the job reads as its whole matrix: both
-# are the evidence, the job's reading of the plan's matrix and the plan's row.
+# The sharded jobs' rows are scripts/ci-plan.py's (docs/ci.md), and each configuration's build job, which compiles
+# the tree its shards test, reads the build rows derived from them as its whole matrix: both are the evidence, the
+# build job's reading of the plan's matrix and the plan's row.
 PLAN = "scripts/ci-plan.py"
 LINUX_X64_ROW = r'^ASAN_X64 = \{"arch": "x64", "runner": "ubuntu-24\.04", '
 WINDOWS_X64_ROW = r'^MSVC_X64 = \{"arch": "x64", "runner": "windows-latest", '
@@ -127,9 +128,9 @@ GCC_DEBUG_ROW = r'^        "quick": shardRows\(\d+, lane="quick", preset="gcc-de
 
 
 def planned(claim, job, matrix, row, *patterns):
-    """The evidence that the job builds the claim on the plan's row: the job reads the plan's @p matrix, the
-    plan holds @p row, and each pattern matches within the job."""
-    reads = rf"^      matrix: \$\{{\{{ fromJSON\(needs\.plan\.outputs\.{matrix}_matrix\) \}}\}}$"
+    """The evidence that the build job builds the claim on the plan's row: the job reads the plan's @p matrix's
+    build rows, the plan holds @p row, and each pattern matches within the job."""
+    reads = rf"^      matrix: \$\{{\{{ fromJSON\(needs\.plan\.outputs\.{matrix}_build_matrix\) \}}\}}$"
     return (Evidence(claim, PLAN, row), *lane(claim, job, reads, *patterns))
 
 
@@ -161,17 +162,17 @@ BADGES = (
 
     # Each platform, architecture and compiler names the job that builds on it. No FreeBSD lane runs on master.
     Badge("reach", "platforms", "platforms", "static", message="Linux | macOS | Windows", link=workflowRuns(),
-          evidence=(*planned("Linux", "linux-clang-asan", "asan", LINUX_X64_ROW, buildStep("clang-asan")),
-                    *lane("macOS", "macos-clang", r"^    runs-on: macos-15$", buildStep("macos-clang")),
-                    *planned("Windows", "windows-msvc", "msvc", WINDOWS_X64_ROW, buildStep("msvc-debug")))),
+          evidence=(*planned("Linux", "linux-clang-asan-build", "asan", LINUX_X64_ROW, buildStep("clang-asan")),
+                    *lane("macOS", "macos-clang-build", r"^    runs-on: macos-15$", buildStep("macos-clang")),
+                    *planned("Windows", "windows-msvc-build", "msvc", WINDOWS_X64_ROW, buildStep("msvc-debug")))),
     # ubuntu-24.04 is GitHub's x86-64 runner and macos-15 its arm64 (Apple silicon) one; no s390x lane runs.
     Badge("reach", "architectures", "architectures", "static", message="x86-64 | arm64", link=workflowRuns(),
-          evidence=(*planned("x86-64", "linux-clang-asan", "asan", LINUX_X64_ROW, buildStep("clang-asan")),
-                    *lane("arm64", "macos-clang", r"^    runs-on: macos-15$", buildStep("macos-clang")))),
+          evidence=(*planned("x86-64", "linux-clang-asan-build", "asan", LINUX_X64_ROW, buildStep("clang-asan")),
+                    *lane("arm64", "macos-clang-build", r"^    runs-on: macos-15$", buildStep("macos-clang")))),
     Badge("reach", "compilers", "compilers", "static",
           message="GCC 14 | 15 | 16, Clang 19 | 22, Apple Clang, MSVC", link=workflowRuns(),
           evidence=(Evidence("GCC 14", WORKFLOW, r'^  GCC_VERSION: "14"$'),
-                    *planned("GCC 14", "linux-gcc", "gcc", GCC_DEBUG_ROW,
+                    *planned("GCC 14", "linux-gcc-build", "gcc", GCC_DEBUG_ROW,
                              r'^          -DCMAKE_CXX_COMPILER="g\+\+-\$GCC_VERSION"$',
                              buildStep(r"\$\{\{ matrix\.preset \}\}")),
                     *lane("GCC 15", "linux-gcc-modules", r"^    container: gcc:15\.\d+\.\d+@sha256:[0-9a-f]{64}$",
@@ -181,11 +182,11 @@ BADGES = (
                     Evidence("Clang 19", "scripts/tools.lock", r"^llvm\.version = 19\.\d+\.\d+$"),
                     *lane("Clang 19", "linux-clang-modules", r"^            llvm: archive$", MATRIX_BUILD),
                     Evidence("Clang 22", WORKFLOW, r'^  LLVM_VERSION: "22"$'),
-                    *lane("Clang 22", "linux-clang-asan",
+                    *lane("Clang 22", "linux-clang-asan-build",
                           r'^          -DCMAKE_CXX_COMPILER="clang\+\+-\$LLVM_VERSION"$',
                           buildStep("clang-asan")),
-                    *lane("Apple Clang", "macos-clang", r"^    runs-on: macos-15$", buildStep("macos-clang")),
-                    *planned("MSVC", "windows-msvc", "msvc", WINDOWS_X64_ROW, buildStep("msvc-debug")))),
+                    *lane("Apple Clang", "macos-clang-build", r"^    runs-on: macos-15$", buildStep("macos-clang")),
+                    *planned("MSVC", "windows-msvc-build", "msvc", WINDOWS_X64_ROW, buildStep("msvc-debug")))),
     Badge("reach", "performance", "performance", "placeholder",
           message="the fast interpreter against Wasmtime, once P4 is merged"),
 )

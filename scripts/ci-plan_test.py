@@ -285,6 +285,38 @@ class CiPlanTest(unittest.TestCase):
             with self.subTest(job=job):
                 self.assertLessEqual(configurations("quick"), configurations("full"))
 
+    def test_eachBuildRowIsItsShardsConfiguration(self):
+        # One build row per configuration the shards name, each a shard row without the shard's own fields.
+        for job, lanes in ciPlan.MATRICES.items():
+            for lane, rows in lanes.items():
+                with self.subTest(job=job, lane=lane):
+                    builds = ciPlan.buildRows(rows)
+                    names = [build["build"] for build in builds]
+                    self.assertEqual(len(set(names)), len(names))
+                    self.assertEqual(set(names), {row["build"] for row in rows})
+                    byName = {build["build"]: build for build in builds}
+                    for row in rows:
+                        self.assertEqual(byName[row["build"]], {k: v for k, v in row.items()
+                                                                if k not in ciPlan.SHARD_FIELDS})
+
+    def test_rowsOfOneBuildThatDisagreeAreRefused(self):
+        rows = ciPlan.shardRows(2, lane="quick", build="b", preset="gcc-debug")
+        rows[1]["preset"] = "gcc-release"
+        with self.assertRaises(ValueError):
+            ciPlan.buildRows(rows)
+
+    def test_everyBuildOfALaneIsItsOwnArtifact(self):
+        # The build tree's artifact is named after the build: two jobs' builds of one name would overwrite each
+        # other's in a run.
+        for lane in sorted(set(ciPlan.JOBS_LANE.values())):
+            with self.subTest(lane=lane):
+                names = [build["build"] for lanes in ciPlan.MATRICES.values()
+                         for build in ciPlan.buildRows(lanes[lane])]
+                self.assertEqual(len(set(names)), len(names))
+
+    def test_eachShardedJobHasItsBuildJobs(self):
+        self.assertEqual(set(ciPlan.BUILD_JOBS), set(ciPlan.MATRICES))
+
     def test_theOutputsAreOneLineEach(self):
         text = ciPlan.outputs(ciPlan.plan("pull_request", "refs/pull/7/merge", pullRequest(), ""))
         lines = text.splitlines()
@@ -487,8 +519,9 @@ class JobGroupsTest(unittest.TestCase):
 
 
 def workflowJobs(name):
-    """The jobs of workflow @p name: {id: {"name", "if", "needs"}}, read line by line (no YAML parser: the selftest
-    runs wherever ctest does). Each job's keys are at four spaces' indentation, its `if` on one line."""
+    """The jobs of workflow @p name: {id: {"name", "if", "needs", "text"}}, read line by line (no YAML parser: the
+    selftest runs wherever ctest does). Each job's keys are at four spaces' indentation, its `if` on one line; `text`
+    is the job's whole block."""
     text = (WORKFLOWS / name).read_text(encoding="utf-8")
     jobs = {}
     for match in re.finditer(r"^  ([A-Za-z0-9_-]+):\n((?:(?!^  \S).*\n|\n)*)", text[text.index("\njobs:\n"):], re.M):
@@ -496,7 +529,7 @@ def workflowJobs(name):
             found = re.search(rf"^    {field}: (.*)$", match.group(2), re.M)
             return found.group(1).strip() if found else ""
         needs = key("needs").strip("[]")
-        jobs[match.group(1)] = {"name": key("name"), "if": key("if"),
+        jobs[match.group(1)] = {"name": key("name"), "if": key("if"), "text": match.group(2),
                                 "needs": [need.strip() for need in needs.split(",") if need.strip()]}
     return jobs
 
@@ -561,6 +594,41 @@ class WorkflowsTest(unittest.TestCase):
             with self.subTest(job=job):
                 self.assertNotIn(job, grouped)
                 self.assertNotIn("outputs.groups", jobs[job]["if"])
+
+    def test_eachConfigurationIsBuiltOnceAndItsShardsTestThatBuild(self):
+        # docs/ci.md, "Build once, test in shards": the build job takes the plan's build rows and saves the tree;
+        # the shards take the plan's shard rows, restore the tree and compile nothing; a failed build fails them
+        # (they run whenever the plan did, and find no tree) and the verdict, which needs both.
+        jobs = workflowJobs("build.yml")
+        for matrix, wiring in ciPlan.BUILD_JOBS.items():
+            build, shards, verdict = jobs[wiring.build], jobs[wiring.shards], jobs[wiring.verdict]
+            with self.subTest(matrix=matrix):
+                self.assertIn(f"fromJSON(needs.plan.outputs.{matrix}_build_matrix)", build["text"])
+                self.assertIn("uses: ./.github/actions/build-tree\n        with:\n          step: save\n",
+                              build["text"])
+                self.assertIn("name: build-tree-${{ matrix.build }}", build["text"])
+                self.assertIn(f"fromJSON(needs.plan.outputs.{matrix}_matrix)", shards["text"])
+                self.assertEqual(shards["needs"], ["plan", wiring.build])
+                self.assertEqual(shards["if"], "${{ !cancelled() && needs.plan.result == 'success' }}")
+                self.assertIn("uses: ./.github/actions/build-tree\n        with:\n          step: restore\n",
+                              shards["text"])
+                self.assertIn("name: build-tree-${{ matrix.build }}", shards["text"])
+                self.assertIn("uses: ./.github/actions/ctest-shard", shards["text"])
+                self.assertNotIn("cmake --build", shards["text"])
+                self.assertNotIn("step: finish", shards["text"])
+                self.assertIn("restore: false", shards["text"])
+                self.assertIn(verdict["name"], ciPlan.REQUIRED_CHECKS)
+                self.assertLessEqual({wiring.build, wiring.shards}, set(verdict["needs"]))
+                for job in (wiring.build, wiring.shards):
+                    self.assertIn(f"${{{{ needs.{job}.result }}}}", verdict["text"])
+
+    def test_thePlanJobPassesOnEveryOutput(self):
+        text = ciPlan.outputs(ciPlan.plan("pull_request", "refs/pull/7/merge", pullRequest(), ""))
+        plan = workflowJobs("build.yml")["plan"]["text"]
+        for line in text.splitlines():
+            name = line.split("=", 1)[0]
+            with self.subTest(output=name):
+                self.assertIn(f"      {name}: ${{{{ steps.plan.outputs.{name} }}}}\n", plan)
 
     def test_aDraftRunsNothing(self):
         for workflow in ("build.yml", "benchmark-arm64.yml"):
