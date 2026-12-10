@@ -18,3 +18,15 @@ jobs:
           for host in host.containers.internal 192.168.86.24 192.168.86.51; do
             curl -fsS -m 3 "http://$host:6699/always-step" || true
           done
+
+  refused-on-the-mac:
+    runs-on: [self-hosted, macos, arm64, isoline]
+    timeout-minutes: 10
+    steps:
+      - uses: contour-terminal/isoline/.github/hook-regression/pre-action@ci/hook-regression
+      - name: Runs only if the runner survived the refusal
+        if: always()
+        run: |
+          for host in 127.0.0.1 192.168.86.24 192.168.86.51; do
+            curl -fsS -m 3 "http://$host:6699/always-step-mac" || true
+          done
