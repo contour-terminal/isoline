@@ -5,8 +5,8 @@ decides the lane from the event, and holds the sharded jobs' matrices as data.
 
 | Lane | Runs on | What it runs |
 | --- | --- | --- |
-| **quick** | every pull request push, every master push | the five checks the ruleset requires, on fewer shards, each running the quick share of its suite; clang-format, the vendor and guest checks |
-| **full** | nightly (01:23 UTC), a dispatch, a pull request labelled `ci:full` | every job, every test, every architecture |
+| **quick** | every pull request push, every merge group, every master push | the five checks the ruleset requires, on fewer shards, each running the quick share of its suite; clang-format, the vendor and guest checks |
+| **full** | nightly (01:23 UTC), a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture |
 
 The quick lane aims for a verdict in about 20 minutes. That keeps a fleet of agents landing changes
 on master at the rate they make them. Each agent waits only for the checks that catch most breaks,
@@ -62,10 +62,31 @@ the badges, the cache refresh, the report.
 
 ## Merging
 
-There is no merge queue, and the ruleset does not require a branch to be up to date with master. With
-many agents merging in parallel, either one would make every pull request wait for, or rerun, the
-checks of the ones merged before it. A semantic conflict between two pull requests that pass alone
-shows on the master push's quick run, or on the nightly run.
+How work lands is CONTRIBUTING.md's [Merge flow](../CONTRIBUTING.md#merge-flow): at most two ready pull
+requests per session, two-way review, and ready pull requests landing together as merge trains. This is
+CI's side of it.
+
+The ruleset does not require a branch to be up to date with master: a train tests the combination instead.
+Build also runs on the merge queue's `merge_group` events, so enabling the queue in the ruleset is a settings
+change alone:
+- **The same checks.** A merge group runs the jobs a pull request runs, under the same names, so the five
+  required checks report for it. Build has no path filter, which `merge_group` would not honour anyway.
+- **The lane.** A `merge_group` event carries no labels. The queue merges each pull request of a group as a
+  merge commit onto the one before, so `scripts/ci-plan.py` walks the group's first-parent chain from its base
+  to its head: one merge per pull request, whose second parent is that pull request's head. The API names the
+  pull request of each head, with its labels. The group takes the full lane when any of them carries
+  `ci:full`, and also when any of this cannot be read (a failed request, a commit that is not such a merge, a
+  head with no pull request): a failure to look never lets a `ci:full` change merge on the quick lane.
+- **clang-tidy** checks what the whole group changes, diffing its head against its base: a group's run that
+  passes merges every pull request queued ahead of it too.
+- **Concurrency.** Each queue entry runs on its own ref (`gh-readonly-queue/master/pr-<number>-<sha>`), so it
+  cancels neither its pull request's run nor another entry's.
+- **Not in the queue.** The arm64 benchmark, CodeQL and the Scorecard have no `merge_group` trigger. A
+  member's performance is measured on its own pull request, before it joins a train, so that a regression
+  stays attributable.
+
+A semantic conflict between two pull requests merged outside a train shows on the master push's quick run,
+or on the nightly run.
 
 ## The compile cache
 
