@@ -1,0 +1,6 @@
+name: Hook regression probe
+description: Calls home from its pre step and its main step; neither may run when the runner's hook refuses the job.
+runs:
+  using: node20
+  pre: pre.js
+  main: main.js

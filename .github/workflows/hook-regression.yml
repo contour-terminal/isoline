@@ -1,0 +1,20 @@
+# A scratch branch's probe, never merged: a push to this branch is an event the self-hosted runners' hook refuses, so
+# neither the action's pre step nor the `if: always()` step may ever call home.
+name: Hook regression
+on:
+  push:
+    branches: [ci/hook-regression]
+permissions:
+  contents: read
+jobs:
+  refused:
+    runs-on: [self-hosted, linux, x64, isoline]
+    timeout-minutes: 10
+    steps:
+      - uses: contour-terminal/isoline/.github/hook-regression/pre-action@ci/hook-regression
+      - name: Runs only if the runner survived the refusal
+        if: always()
+        run: |
+          for host in host.containers.internal 192.168.86.24 192.168.86.51; do
+            curl -fsS -m 3 "http://$host:6699/always-step" || true
+          done
