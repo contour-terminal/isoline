@@ -638,6 +638,11 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME ci-plan-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/ci-plan_test.py")
     set_tests_properties(ci-plan-selftest PROPERTIES LABELS lint)
+    # Whether a change affects Windows, for the local Windows gate (docs/windows-gate.md): each rule's rows, the
+    # diff parser, and the exit codes against a repository of its own.
+    add_test(NAME windows-affected-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/windows-affected_test.py")
+    set_tests_properties(windows-affected-selftest PROPERTIES LABELS lint)
     # The self-hosted runners' watchdog (docs/ci.md): when it turns the switch off, and that it never turns it on.
     add_test(NAME runner-watchdog-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/runner-watchdog_test.py")
