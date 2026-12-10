@@ -245,7 +245,8 @@ are checked in this order, cheapest first, and only after the last is the code s
    features, mode, Spectre clamping, compile limits, guard layout, architecture, operating-system ABI (and so
    the branch-target and pointer-authentication rows of an arm64 target) and the CPU features a lowering reads
    (`machine::readByLowering()`: a feature that changes no generated code, AVX-512 say, is left out of the identity,
-   so hosts that differ only in it share an object, isoline#108);
+   so hosts that differ only in it share an object, isoline#108; an object written before that change whose
+   identity names such a feature reads as `BadIdentity` and is compiled again);
 4. the host and CPU can run it (`EngineUnavailable`, as a fresh load: the engine's CPU features must be a
    subset of the running CPU's);
 5. the module's bytes: a core-module object brings its own and the caller passes none
@@ -256,7 +257,10 @@ are checked in this order, cheapest first, and only after the last is the code s
    core module the envelope's hash, which verification already checked against the bytes, for an embedded
    core module the hash of the caller's bytes. This comes after the decode, because the hash it compares
    against is in the payload;
-8. the module validates (the validator's error);
+8. the module validates (the validator's error). A load given the proof that this process's engine validated
+   the module moments earlier (`loadPrecompiled(object, proof, caller)`, below) uses the proof's module
+   instead of decoding and validating the bytes again, and refuses a proof of another module, identity or
+   load limits (`PrecompiledRefused{ValidationProofMismatch}`) here;
 9. the structure of the code holds (`PrecompiledRefused{StructureInvalid}`);
 10. the artifact caps on the functions' code still hold (`CompileRefused{ArtifactTooLarge}`; they rely on the
     offsets the structure check has placed);
@@ -266,6 +270,19 @@ are checked in this order, cheapest first, and only after the last is the code s
 
 Imports and exports therefore always come from bytes the key holder or the caller holds, never from the
 compiler.
+
+**An object this process just made.** The process that compiles a module, seals the payload and loads the
+object back (`isoline run`'s cache miss, the spec suite's `--via-object` route) would decode and validate the
+module twice: once to compile it, once in check 8. `Engine::precompileWithProof(bytes)` returns, beside the
+payload, an `api::ValidationProof`: the validated module, the hash of its bytes, and the engine identity and
+load limits it was validated under. Only an `Engine` makes one, so no caller forges it from bytes, and it
+never leaves the process. `loadPrecompiled(VerifiedObject, ValidationProof, CallerModuleBytes)` runs every
+check above in the same order, and at check 8 takes the proof's module if the proof's hash is the module's
+(the one check 7 matched against the payload), its identity the engine's and its limits the engine's;
+otherwise it refuses with `ValidationProofMismatch`. Only the process that just compiled and sealed the module
+holds a proof, for that object's first load; an object read back from the cache later, or received over a
+trusted channel, has none and validates in full: there is no proof overload for a `TrustedChannelObject`, whose
+bytes crossed a process boundary (isoline#58).
 
 **Before an engine exists.** An `.isoline` names its own identity, and a home directory shared between
 machines makes another machine's object a real input. `api::checkIdentityRunnableHere(identity, hostFacts)`

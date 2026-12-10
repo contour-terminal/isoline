@@ -17,6 +17,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -31,6 +32,7 @@
 #include <isoline/api/detail/PrecompiledCode.hpp>
 #include <isoline/api/testing/CompiledEngineDoubles.hpp>
 #include <isoline/api/testing/EngineRows.hpp>
+#include <isoline/api/testing/ModuleAccess.hpp>
 #include <isoline/cache/BuildIdentity.hpp>
 #include <isoline/cache/CacheKey.hpp>
 #include <isoline/cache/Envelope.hpp>
@@ -62,6 +64,7 @@ using isoline::api::PrecompiledRefusal;
 using isoline::api::PrecompiledRefused;
 using isoline::api::testing::CountingCodeMemory;
 using isoline::api::testing::FakeCpu;
+using isoline::api::testing::ModuleAccess;
 using isoline::compiler::machine::CpuFeature;
 using isoline::compiler::machine::CpuFeatures;
 
@@ -203,6 +206,24 @@ template <typename Change>
     return std::move(*code);
 }
 
+/// @p engine's payload of @p moduleBytes and the proof that it validated them (REQUIRE: precompiled).
+[[nodiscard]] isoline::api::PrecompiledModule precompiledWithProof(Engine const& engine,
+                                                                   std::span<std::byte const> moduleBytes)
+{
+    auto precompiled = engine.precompileWithProof(moduleBytes);
+    REQUIRE(precompiled.has_value());
+    return std::move(*precompiled);
+}
+
+/// A copy of @p sealed's bytes, verified with the key again, as a cache hands an object back.
+[[nodiscard]] isoline::cache::VerifiedObject reverified(isoline::cache::VerifiedObject const& sealed)
+{
+    auto verified = isoline::cache::verifyObject(
+        sealingKey(), std::vector<std::byte> { sealed.bytes().begin(), sealed.bytes().end() }, {});
+    REQUIRE(verified.has_value());
+    return std::move(*verified);
+}
+
 } // namespace
 
 TEST_CASE("Precompiled.roundTripRuns")
@@ -237,6 +258,135 @@ TEST_CASE("Precompiled.trustedChannelRuns")
     auto const loaded = engine.loadPrecompiled(*accepted, CallerModuleBytes {});
     REQUIRE(loaded.has_value());
     CHECK(addsTwoAndThree(engine, *loaded) == 5);
+}
+
+TEST_CASE("Precompiled.proofSkipsTheSecondValidation")
+{
+    requireCompiledHost();
+    // The in-process route (isoline#58): the engine that compiled the module loads the object it sealed of it
+    // with the proof, and the module is the one the precompile validated, not a second decode of its bytes.
+    auto const memory = std::make_shared<CountingCodeMemory>(CountingCodeMemory::Sealing::Granted);
+    auto const engine = Engine { compiledConfig(memory) };
+    auto const module = wasmOf(AddModule);
+    auto const precompiled = precompiledWithProof(engine, module);
+    CHECK(precompiled.payload == engine.precompile(module).value());
+    CHECK(precompiled.proof.moduleHash() == isoline::cache::hashModule(module));
+    CHECK(precompiled.proof.identity() == engine.identity());
+    CHECK(precompiled.proof.limits() == engine.config().load);
+    auto const sealed = sealCore(engine.identity(), module, precompiled.payload);
+    auto const loaded = engine.loadPrecompiled(reverified(sealed), precompiled.proof, CallerModuleBytes {});
+    REQUIRE(loaded.has_value());
+    CHECK(ModuleAccess::validatedOf(*loaded) == ModuleAccess::validatedOf(precompiled.proof));
+    CHECK(memory->seals() == 1);
+    CHECK(addsTwoAndThree(engine, *loaded) == 5);
+    // An embedded core module's object, its bytes the caller's: the same proof stands for them.
+    auto const embedded = engine.loadPrecompiled(sealEmbedded(engine.identity(), precompiled.payload),
+                                                 precompiled.proof,
+                                                 CallerModuleBytes { module });
+    REQUIRE(embedded.has_value());
+    CHECK(ModuleAccess::validatedOf(*embedded) == ModuleAccess::validatedOf(precompiled.proof));
+}
+
+TEST_CASE("Precompiled.aMovedProofStillVouchesForItsModule")
+{
+    requireCompiledHost();
+    // A proof is copy-only (#177 review): std::move copies, so the proof it was "moved" from keeps its module
+    // and still loads, rather than passing every comparison with a null module the load would dereference.
+    auto const memory = std::make_shared<CountingCodeMemory>(CountingCodeMemory::Sealing::Granted);
+    auto const engine = Engine { compiledConfig(memory) };
+    auto const module = wasmOf(AddModule);
+    auto precompiled = precompiledWithProof(engine, module);
+    auto const moved = std::move(precompiled.proof);
+    auto const sealed = sealCore(engine.identity(), module, precompiled.payload);
+    for (auto const* proof:
+         std::to_array<isoline::api::ValidationProof const*>({ &precompiled.proof, &moved }))
+    {
+        auto const loaded = engine.loadPrecompiled(reverified(sealed), *proof, CallerModuleBytes {});
+        REQUIRE(loaded.has_value());
+        CHECK(ModuleAccess::validatedOf(*loaded) == ModuleAccess::validatedOf(moved));
+    }
+}
+
+TEST_CASE("Precompiled.withoutAProofValidatesInFull")
+{
+    requireCompiledHost();
+    // An object from the cache (verified, no proof) and one from a trusted channel decode and validate their
+    // module again: neither shares the precompile's validated module.
+    auto const engine = Engine { compiledConfig() };
+    auto const module = wasmOf(AddModule);
+    auto const precompiled = precompiledWithProof(engine, module);
+    auto const sealed = sealCore(engine.identity(), module, precompiled.payload);
+    SECTION("from the cache")
+    {
+        auto const loaded = engine.loadPrecompiled(reverified(sealed), CallerModuleBytes {});
+        REQUIRE(loaded.has_value());
+        CHECK(ModuleAccess::validatedOf(*loaded) != ModuleAccess::validatedOf(precompiled.proof));
+    }
+    SECTION("from a trusted channel")
+    {
+        auto accepted = isoline::cache::acceptFromTrustedChannel(
+            std::vector<std::byte> { sealed.bytes().begin(), sealed.bytes().end() }, {});
+        REQUIRE(accepted.has_value());
+        auto const loaded = engine.loadPrecompiled(*accepted, CallerModuleBytes {});
+        REQUIRE(loaded.has_value());
+        CHECK(ModuleAccess::validatedOf(*loaded) != ModuleAccess::validatedOf(precompiled.proof));
+    }
+    SECTION("under the loading engine's own decode limits")
+    {
+        // Decode limits are no part of the identity: an engine of the same identity that decodes less refuses
+        // the cache's object as its own load refuses the module, which only a validation can tell.
+        auto config = compiledConfig();
+        config.load.decode.maxExports = 0;
+        auto const narrow = Engine { config };
+        REQUIRE(narrow.identity() == engine.identity());
+        auto const loaded = narrow.loadPrecompiled(reverified(sealed), CallerModuleBytes {});
+        REQUIRE_FALSE(loaded.has_value());
+        CHECK(loaded.error() == narrow.load(module).error());
+    }
+}
+
+TEST_CASE("Precompiled.refusesAProofOfAnotherModule")
+{
+    requireCompiledHost();
+    auto const engine = Engine { compiledConfig() };
+    auto const module = wasmOf(AddModule);
+    auto const other = wasmOf(
+        R"((module (func (export "add") (param i32 i32) (result i32) (i32.sub (local.get 0) (local.get 1)))))");
+    auto const proof = precompiledWithProof(engine, module).proof;
+    auto const sealed = sealCore(engine.identity(), other, precompiled(engine, other));
+    CHECK(refusalOf(engine.loadPrecompiled(sealed, proof, CallerModuleBytes {})).reason
+          == PrecompiledRefusal::ValidationProofMismatch);
+    auto const embedded = sealEmbedded(engine.identity(), precompiled(engine, other));
+    CHECK(refusalOf(engine.loadPrecompiled(embedded, proof, CallerModuleBytes { other })).reason
+          == PrecompiledRefusal::ValidationProofMismatch);
+}
+
+TEST_CASE("Precompiled.refusesAProofOfAnotherEngine")
+{
+    requireCompiledHost();
+    auto const module = wasmOf(AddModule);
+    auto const loading = Engine { compiledConfig() };
+    auto const sealed = sealCore(loading.identity(), module, precompiled(loading, module));
+    SECTION("of another identity")
+    {
+        auto config = compiledConfig();
+        config.spectre = isoline::compiler::SpectreGuard::Disabled;
+        auto const other = Engine { config };
+        REQUIRE(other.identity() != loading.identity());
+        auto const proof = precompiledWithProof(other, module).proof;
+        CHECK(refusalOf(loading.loadPrecompiled(sealed, proof, CallerModuleBytes {})).reason
+              == PrecompiledRefusal::ValidationProofMismatch);
+    }
+    SECTION("of the same identity, validating under other limits")
+    {
+        auto config = compiledConfig();
+        config.load.decode.maxBrTableSize = 1;
+        auto const other = Engine { config };
+        REQUIRE(other.identity() == loading.identity());
+        auto const proof = precompiledWithProof(other, module).proof;
+        CHECK(refusalOf(loading.loadPrecompiled(sealed, proof, CallerModuleBytes {})).reason
+              == PrecompiledRefusal::ValidationProofMismatch);
+    }
 }
 
 TEST_CASE("Precompiled.matchesAFreshLoad")
@@ -953,3 +1103,10 @@ TEST_CASE("RunnableHere.rows")
     REQUIRE_FALSE(checked.has_value());
     CHECK(checked.error() == *row.expected);
 }
+
+// A proof is unforgeable: only an Engine constructs one (its Key), nothing default-constructs one, and it is
+// no aggregate a caller could brace-initialize; and it is copy-only, so a moved-from proof never exists.
+static_assert(!std::is_default_constructible_v<isoline::api::ValidationProof>);
+static_assert(!std::is_aggregate_v<isoline::api::ValidationProof>);
+static_assert(!std::is_default_constructible_v<isoline::api::ValidationProof::Key>);
+static_assert(std::is_copy_constructible_v<isoline::api::ValidationProof>);

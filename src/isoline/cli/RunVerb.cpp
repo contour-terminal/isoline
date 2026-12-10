@@ -281,12 +281,13 @@ namespace
             // the end of every later run: the module is compiled below and the entry replaced.
             if (auto loaded = engine->loadPrecompiled(*hit, {}); loaded)
                 co_return std::move(*loaded);
-        auto payload = engine->precompile(bytes);
-        if (!payload)
-            co_return std::unexpected { loadFailure(payload.error(), *input) };
-        auto contents = cache::ObjectContents {
-            .source = source, .identity = identity, .moduleBytes = bytes, .payload = std::move(*payload)
-        };
+        auto precompiled = engine->precompileWithProof(bytes);
+        if (!precompiled)
+            co_return std::unexpected { loadFailure(precompiled.error(), *input) };
+        auto contents = cache::ObjectContents { .source = source,
+                                                .identity = identity,
+                                                .moduleBytes = bytes,
+                                                .payload = std::move(precompiled->payload) };
         if (!cache.canSeal(contents))
         // uncovered-begin(oversize-object)
         {
@@ -298,8 +299,10 @@ namespace
         auto sealed = cache.seal(std::move(contents));
         // Loaded before it is stored, and only an entry the engine accepted is kept: an environmental refusal
         // would otherwise be stored, refused and rewritten by every later run. The module owns its decoded
-        // copy, so the object is then handed to the cache by move, without a copy of its bytes.
-        auto loaded = moduleOrFailure(engine->loadPrecompiled(sealed, {}), *input);
+        // copy, so the object is then handed to the cache by move, without a copy of its bytes. The
+        // precompile's proof spares the load a second decode and validation of the module it validated
+        // (isoline#58).
+        auto loaded = moduleOrFailure(engine->loadPrecompiled(sealed, precompiled->proof, {}), *input);
         if (!loaded)
             co_return loaded; // uncovered(load-refused-after-compile)
         auto const stored = co_await cache.store(std::move(sealed));

@@ -320,35 +320,79 @@ std::expected<Module, LoadError> Engine::load(std::span<std::byte const> bytes,
     });
 }
 
+ValidationProof::ValidationProof(Key /*key*/,
+                                 std::shared_ptr<validate::ValidatedModule const> module,
+                                 cache::Digest const& moduleHash,
+                                 EngineIdentity const& identity,
+                                 LoadLimits const& limits):
+    _module { std::move(module) }, _moduleHash { moduleHash }, _identity { identity }, _limits { limits }
+{
+    ISOLINE_PRECONDITION(_module != nullptr);
+}
+
 std::expected<std::vector<std::byte>, LoadError> Engine::precompile(
+    std::span<std::byte const> moduleBytes) const noexcept
+{
+    return precompileWithProof(moduleBytes).transform([](PrecompiledModule precompiled) {
+        return std::move(precompiled.payload);
+    });
+}
+
+std::expected<PrecompiledModule, LoadError> Engine::precompileWithProof(
     std::span<std::byte const> moduleBytes) const noexcept
 {
     if (_config.engine != ExecutionEngine::Compiled)
         return refusedFor(PrecompiledRefusal::NotCompiledEngine);
     return atTheBoundary([&] {
-        return validated(moduleBytes)
-            .and_then([&](std::shared_ptr<validate::ValidatedModule const> const& module) {
-                return engines::precompiledCodeOf(*module, _config, _identity)
-                    .transform([&](compiler::CompiledCode const& code) {
-                        return object::encodePayload(code, cache::hashModule(moduleBytes));
-                    });
-            });
+        return validated(moduleBytes).and_then([&](std::shared_ptr<validate::ValidatedModule const> module) {
+            return engines::precompiledCodeOf(*module, _config, _identity)
+                .transform([&](compiler::CompiledCode const& code) {
+                    auto const moduleHash = cache::hashModule(moduleBytes);
+                    return PrecompiledModule {
+                        .payload = object::encodePayload(code, moduleHash),
+                        .proof = ValidationProof { ValidationProof::Key {},
+                                                   std::move(module),
+                                                   moduleHash,
+                                                   _identity,
+                                                   _config.load },
+                    };
+                });
+        });
     });
 }
 
 std::expected<Module, LoadError> Engine::loadPrecompiled(cache::VerifiedObject const& object,
                                                          CallerModuleBytes caller) const noexcept
 {
-    return loadObject(object.view(), caller);
+    return loadObject(object.view(), nullptr, caller);
+}
+
+std::expected<Module, LoadError> Engine::loadPrecompiled(cache::VerifiedObject const& object,
+                                                         ValidationProof const& proof,
+                                                         CallerModuleBytes caller) const noexcept
+{
+    return loadObject(object.view(), &proof, caller);
 }
 
 std::expected<Module, LoadError> Engine::loadPrecompiled(cache::TrustedChannelObject const& object,
                                                          CallerModuleBytes caller) const noexcept
 {
-    return loadObject(object.view(), caller);
+    return loadObject(object.view(), nullptr, caller);
+}
+
+std::expected<std::shared_ptr<validate::ValidatedModule const>, LoadError> Engine::provenModule(
+    ValidationProof const& proof, cache::Digest const& moduleHash) const
+{
+    // A proof without its module (it cannot be moved from, but it must never be dereferenced) is refused like
+    // any other that does not vouch for this load.
+    if (proof._module == nullptr || proof._moduleHash != moduleHash || proof._identity != _identity
+        || proof._limits != _config.load)
+        return refusedFor(PrecompiledRefusal::ValidationProofMismatch);
+    return proof._module;
 }
 
 std::expected<Module, LoadError> Engine::loadObject(cache::ObjectView const& object,
+                                                    ValidationProof const* proof,
                                                     CallerModuleBytes caller) const noexcept
 {
     // Rule 5 (D10), cheapest first, and nothing sealed until every check has passed.
@@ -378,7 +422,10 @@ std::expected<Module, LoadError> Engine::loadObject(cache::ObjectView const& obj
         auto const moduleHash = core != nullptr ? core->moduleHash : cache::hashModule(moduleBytes);
         if (decoded->moduleHash != moduleHash)
             return refusedFor(PrecompiledRefusal::ModuleBytesMismatch);
-        auto module = validated(moduleBytes);
+        // The module's validity: what the proof vouches for, when it is of this module and of an engine that
+        // validates as this one does (its identity names the features, its limits the decode limits);
+        // otherwise, and for every object without a proof, decoded and validated here.
+        auto module = proof == nullptr ? validated(moduleBytes) : provenModule(*proof, moduleHash);
         if (!module)
             return std::unexpected { std::move(module.error()) };
         if (auto const structure = object::checkStructure(decoded->code, **module, _identity.target);

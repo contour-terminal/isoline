@@ -994,11 +994,11 @@ auto found = co_await cache.lookup(cache.keyFor(source, identity));   // Verifie
 if (auto const* const hit = std::get_if<cache::VerifiedObject>(&found))
     if (auto module = engine.loadPrecompiled(*hit, {}); module)
         co_return std::move(*module);                         // no compile
-auto payload = engine.precompile(bytes);                      // code only: std::expected<vector<byte>, LoadError>
+auto precompiled = engine.precompileWithProof(bytes);         // code only, and the proof it validated `bytes`
 auto contents = cache::ObjectContents { .source = source, .identity = identity,
-                                        .moduleBytes = bytes, .payload = std::move(*payload) };
+                                        .moduleBytes = bytes, .payload = std::move(precompiled->payload) };
 auto sealed = cache.seal(std::move(contents));                // the key holder's key, identity and module bytes
-auto module = engine.loadPrecompiled(sealed, {});             // load first: a refused object is never stored
+auto module = engine.loadPrecompiled(sealed, precompiled->proof, {}); // load first, without validating again
 if (module)
     co_await cache.store(std::move(sealed));                  // atomic; a failure is a value, not an exception
 ```
@@ -1011,11 +1011,18 @@ take the object's buffer without copying it.
   *payload*: the code and what describes it, nothing sealed and nothing run. Only the compiled engine has
   one (`PrecompiledRefused{NotCompiledEngine}` otherwise). The payload is not an object: it says nothing
   about who made it, so the key holder builds the object itself from its own key, module bytes and identity.
+- **`Engine::precompileWithProof(bytes)`** is `precompile()` returning, beside the payload, an
+  `api::ValidationProof` that the engine decoded and validated `bytes` (a `PrecompiledModule`). Only an
+  `Engine` makes a proof. Passed to `loadPrecompiled(verifiedObject, proof, caller)` in the same process, it
+  spares that load a second decode and validation of the module; every other check still runs, and a proof
+  of another module, another engine identity or other load limits is refused
+  (`PrecompiledRefused{ValidationProofMismatch}`). Objects from the cache or a trusted channel have no proof,
+  and validate in full ([cache.md](cache.md#what-a-load-re-checks)).
 - **`Engine::loadPrecompiled(object, CallerModuleBytes)`** takes the code of an object back, re-checking
   every assumption it rests on ([cache.md](cache.md#what-a-load-re-checks)), in a fixed order, and fails with
   a `LoadError`: a `PrecompiledRefused` naming which assumption failed (`NotCompiledEngine`, `WrongBuild`,
-  `IdentityMismatch`, `UnexpectedModuleBytes`, `PayloadMalformed`, `ModuleBytesMismatch`, `StructureInvalid`,
-  and last `FaultHandlerMissing`), or what `load()` fails with too (`EngineUnavailable`, `ModuleTooLarge`, a
+  `IdentityMismatch`, `UnexpectedModuleBytes`, `PayloadMalformed`, `ModuleBytesMismatch`,
+  `ValidationProofMismatch` with a proof, `StructureInvalid`, and last `FaultHandlerMissing`), or what `load()` fails with too (`EngineUnavailable`, `ModuleTooLarge`, a
   validation error, `CompileRefused`). It does not check the object's format version: `verifyObject()` and
   `acceptFromTrustedChannel()` do, before an object exists. There are two overloads, one per way an object reaches the engine: a
   `cache::VerifiedObject`, which only `verifyObject()` and `sealObject()` make (the key holder's), and a
