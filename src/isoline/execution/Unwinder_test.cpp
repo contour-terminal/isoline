@@ -10,6 +10,7 @@
 #include <expected>
 #include <optional>
 #include <ranges>
+#include <tuple>
 #include <variant>
 #include <vector>
 
@@ -29,8 +30,10 @@
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/PollGate.hpp>
+#include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
 
 // The compiled unwinder on synthetic site tables and a hand-built frame-pointer chain (P5b D15): the items it
@@ -61,6 +64,7 @@ using isoline::execution::testing::SyntheticTry;
 using isoline::runtime::Abrupt;
 using isoline::runtime::ExnAddr;
 using isoline::runtime::PollSite;
+using isoline::runtime::RawValue;
 using isoline::runtime::Store;
 using isoline::runtime::StoreLimits;
 using isoline::runtime::TagAddr;
@@ -68,6 +72,7 @@ using isoline::runtime::Thrown;
 using isoline::runtime::Trap;
 using isoline::runtime::TrapCode;
 using isoline::runtime::UnwindPollItems;
+using isoline::runtime::Value;
 using isoline::runtime::testing::PollCounter;
 
 namespace
@@ -565,4 +570,149 @@ TEST_CASE("Unwind.interruptWhileMatchingTraps")
     CHECK(fixture.polls.count(PollSite::Unwind) == 1);
     CHECK(fixture.store.chargedStackValues() == frames[0].frameCost + frames[1].frameCost);
     CHECK(fixture.state.callDepthLeft == StartDepth - 2);
+}
+
+TEST_CASE("Unwind.deliversTheCaughtValuesThroughTheScratch")
+{
+    // A clause that catches hands its label the payload and, for a _ref clause, the exnref: the unwinder
+    // writes them to the host-call scratch before generated code resumes at the landing pad, which reads them
+    // there (caughtValue, P5b D15): the payload one value per cell, as the stubs encode values, then the
+    // exnref in the next cell; a catch_all_ref's exnref in the first. Every other cell keeps what it held,
+    // and an exception no clause catches writes none.
+    auto const architecture = eachArchitecture();
+    auto const kind =
+        GENERATE(CatchKind::Catch, CatchKind::CatchRef, CatchKind::CatchAll, CatchKind::CatchAllRef);
+    INFO("clause kind " << static_cast<int>(kind));
+    auto fixture = Fixture {};
+    auto const pair = fixture.store.internType(isoline::binary::FuncType {
+        .params = { isoline::binary::I32, isoline::binary::I64 }, .results = {} });
+    auto const pairTag = fixture.store.addTag(pair).value();
+    auto const tags = std::array { fixture.tags[0], fixture.tags[1], pairTag };
+    auto const context = InstanceContext { .tags = tags.data() };
+    auto const payload =
+        std::vector<Value> { isoline::runtime::I32 { .bits = 7 }, isoline::runtime::I64 { .bits = 9 } };
+    auto const exception = fixture.store.addException(pairTag, payload).value();
+    auto const untouched = isoline::runtime::encodeValue(isoline::runtime::I64 { .bits = 0xDEAD });
+    auto scratch = std::vector<RawValue>(4, untouched);
+    fixture.state.hostScratch = scratch.data();
+    fixture.state.hostScratchCapacity = static_cast<uint32_t>(scratch.size());
+    auto const run = [&](uint32_t tag) {
+        auto const frames = std::vector<SyntheticFrame> {
+            { .kind = SiteKind::Throw,
+              .labelDepth = 1,
+              .tries = { { .labelDepth = 1, .clauses = { SyntheticClause { .kind = kind, .tag = tag } } } },
+              .frameCost = 3 },
+        };
+        fixture.charge(frames);
+        auto linked = link(architecture, frames, FirstBase, &context, fixture.state);
+        auto index = CompiledCodeIndex {};
+        index.add(linked.code, linked.base);
+        return isoline::execution::unwind(fixture.store, fixture.gate, fixture.state, index, exception);
+    };
+    SECTION("caught: the payload, then the exnref")
+    {
+        auto const unwound = run(2);
+        REQUIRE(unwound.has_value());
+        auto expected = std::vector<RawValue>(4, untouched);
+        auto cell = std::size_t { 0 };
+        if (isoline::binary::catchesByTag(kind))
+            for (auto const& value: payload)
+                expected[cell++] = isoline::runtime::encodeValue(value);
+        if (isoline::binary::handsReference(kind))
+            expected[cell] = isoline::runtime::encodeValue(
+                isoline::runtime::Ref { .kind = isoline::runtime::RefKind::Exn,
+                                        .heap = { .kind = isoline::binary::AbstractHeapType::Exn },
+                                        .address = exception });
+        CHECK(scratch == expected);
+    }
+    // A catch_all catches every exception: only a clause by tag can miss it.
+    if (isoline::binary::catchesByTag(kind))
+    {
+        SECTION("uncaught: nothing written")
+        {
+            auto const unwound = run(0);
+            REQUIRE_FALSE(unwound.has_value());
+            CHECK(scratch == std::vector<RawValue>(4, untouched));
+        }
+    }
+}
+
+TEST_CASE("Unwind.leavesAFrameWithoutSitesAsAFrameWithoutHandlers")
+{
+    // A frame of code compiled without exception handling has no site table (P5b D15): an exception thrown
+    // in another module's code unwinds through it as through a frame without handlers. It is a Wasm frame, so
+    // it is left: its frame item counted, its depth and its stack charge given back, by its own function's
+    // cost. Its context slot is never read: its code keeps none (here it holds 0, which a read would trip
+    // on). The thrower's module and the catching module have sites; the middle one, stopped in its second
+    // function, does not.
+    auto const architecture = eachArchitecture();
+    constexpr auto ThirdBase = std::uintptr_t { 0x3000'0000 };
+    auto fixture = Fixture {};
+    auto const context = InstanceContext { .tags = fixture.tags.data() };
+    auto const thrower =
+        std::vector<SyntheticFrame> { { .kind = SiteKind::Throw, .labelDepth = 2, .frameCost = 5 } };
+    auto const middle =
+        std::vector<SyntheticFrame> { { .kind = SiteKind::Call, .frameCost = 100 },
+                                      { .kind = SiteKind::Call, .labelDepth = 4, .frameCost = 20 } };
+    auto const outer = std::vector<SyntheticFrame> {
+        { .kind = SiteKind::Call,
+          .labelDepth = 1,
+          .tries = { { .labelDepth = 1,
+                       .clauses = { SyntheticClause { .kind = CatchKind::Catch, .tag = 0 } } } },
+          .frameCost = 9 },
+    };
+    auto const throwerCode = syntheticCode(architecture, thrower);
+    auto const middleCode =
+        isoline::execution::testing::withoutExceptionHandling(syntheticCode(architecture, middle));
+    auto const outerCode = syntheticCode(architecture, outer);
+    auto chain = FrameChain { architecture, 3 };
+    chain.link(0, chain.framePointer(1), SecondBase + syntheticSiteOffset(1));
+    chain.link(1, chain.framePointer(2), ThirdBase + syntheticSiteOffset(0));
+    chain.link(2, 0x10, ThirdBase + isoline::execution::testing::syntheticAdapterReturnOffset(outerCode));
+    chain.setContext(0, &context);
+    chain.setContext(2, &context);
+    fixture.state.exitFramePointer = chain.framePointer(0);
+    fixture.state.exitReturnAddress = FirstBase + syntheticSiteOffset(0);
+    fixture.charge({ thrower[0], middle[1], outer[0] });
+    auto index = CompiledCodeIndex {};
+    index.add(throwerCode, FirstBase);
+    index.add(middleCode, SecondBase);
+    index.add(outerCode, ThirdBase);
+    auto const unwound = isoline::execution::unwind(
+        fixture.store, fixture.gate, fixture.state, index, fixture.exceptionOf(fixture.tags[0]));
+    REQUIRE(unwound.has_value());
+    CHECK(unwound->framePointer == chain.framePointer(2));
+    CHECK(unwound->landingPad == ThirdBase + syntheticPadOffset(0, 0));
+    CHECK(unwound->logicalFrames == 2);
+    CHECK(unwound->physicalFrames == 2);
+    CHECK(fixture.store.chargedStackValues() == outer[0].frameCost);
+    CHECK(fixture.state.callDepthLeft == StartDepth - 1);
+}
+
+// The contract checks: each ends the process on purpose, so the unit run skips them and CTest runs each alone
+// (tests/CMakeLists.txt).
+
+TEST_CASE("Contract.Unwind.contextSlotOnlyWhereTheCodeKeepsIt", "[.contract]")
+{
+    // A clause that catches by tag is matched through its frame's instance, read from the frame's context
+    // slot; code that does not reload its context has no such slot there, but a saved register.
+    isoline::runtime::testing::endAtContractViolation();
+    auto const architecture = Architecture::X64;
+    auto fixture = Fixture {};
+    auto const context = InstanceContext { .tags = fixture.tags.data() };
+    auto const frames = std::vector<SyntheticFrame> {
+        { .kind = SiteKind::Throw,
+          .labelDepth = 1,
+          .tries = { { .labelDepth = 1,
+                       .clauses = { SyntheticClause { .kind = CatchKind::Catch, .tag = 0 } } } },
+          .frameCost = 1 },
+    };
+    fixture.charge(frames);
+    auto linked = link(architecture, frames, FirstBase, &context, fixture.state);
+    linked.code.contextReload = isoline::compiler::machine::ContextReload::None;
+    auto index = CompiledCodeIndex {};
+    index.add(linked.code, linked.base);
+    std::ignore = isoline::execution::unwind(
+        fixture.store, fixture.gate, fixture.state, index, fixture.exceptionOf(fixture.tags[0]));
+    FAIL("SURVIVED: a context slot read from code that keeps none");
 }

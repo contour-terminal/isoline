@@ -28,9 +28,11 @@
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Printer.hpp>
 #include <isoline/compiler/intermediate/Verifier.hpp>
+#include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/optimization/PassTable.hpp>
 #include <isoline/compiler/translation/ExceptionTranslation.hpp>
+#include <isoline/compiler/translation/TailCalls.hpp>
 #include <isoline/compiler/translation/Translator.hpp>
 #include <isoline/compiler/translation/testing/Translation.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
@@ -185,6 +187,30 @@ b5():
 b6():
   trap [trap=0]
 )");
+}
+
+TEST_CASE("Translator.tryTableKeepsTheContextInItsFrame")
+{
+    // The unwinder matches a frame's catch clauses through the frame's own instance, which it reads from the
+    // frame's context slot (P5b D6, D15): a module with a try_table keeps its context in that slot and
+    // reloads it after every call (contextReloadOf()), as one with a cross-instance tail call does. A module
+    // that throws and calls, but has neither, keeps P5's code.
+    using isoline::compiler::machine::ContextReload;
+    using isoline::compiler::translation::contextReloadOf;
+    auto const catching = translated(R"((module
+  (import "m" "f" (func $f))
+  (func
+    (block $caught
+      (try_table (catch_all $caught)
+        (call $f)))))
+)");
+    CHECK(contextReloadOf(*catching->module) == ContextReload::AfterEveryCall);
+    auto const throwing = translated(R"((module
+  (import "m" "f" (func $f))
+  (tag $e)
+  (func (call $f) (throw $e)))
+)");
+    CHECK(contextReloadOf(*throwing->module) == ContextReload::None);
 }
 
 TEST_CASE("Translator.callWithEdgesEndsItsBlock")
