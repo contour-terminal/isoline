@@ -15,7 +15,7 @@ set -euo pipefail
 # The address the jobs reach the CI compile cache at is the desktop's own, through the container network's host; a
 # machine on the LAN names it once (PACE_CACHE=<host>:6675), and every later run keeps what the config holds.
 declare -A ROW_CPUS=([desktop]=0-5,7-21,23-31 [laptop]=)
-declare -A ROW_RUNNERS=([desktop]=2 [laptop]=2)
+declare -A ROW_RUNNERS=([desktop]=1 [laptop]=2)
 declare -A ROW_SLOT_MEMORY=([desktop]=12 [laptop]=14)
 declare -A ROW_BUILD_PARALLEL=([desktop]=10 [laptop]=10)
 declare -A ROW_PACE_CACHE=([desktop]=host.containers.internal:6675)

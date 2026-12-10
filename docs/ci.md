@@ -398,7 +398,8 @@ up to GitHub's 24 hours. So a watchdog checks every 10 minutes (`.github/workflo
 - **Its token.** It reads the runners and writes the variables with the project's App, which holds
   Administration: read and Variables: read and write for this.
 
-**How a machine runs them** (`.github/runner/host`). One `isoline-runner@<slot>.service` per slot, two per machine:
+**How a machine runs them** (`.github/runner/host`). One `isoline-runner@<slot>.service` per slot, as many as the
+machine's row in `install.sh` names (the desktop one, which keeps its memory for its owner's work; the laptop two):
 1. Running as root only to read the credential, it mints a just-in-time runner registration through the API.
 2. It starts a fresh container of the runner image as the unprivileged `gh-runner` user (rootless podman, no host
    mounts, no host network namespace, 2 GB of `/dev/shm`). The registration goes to the container's stdin, never to a
