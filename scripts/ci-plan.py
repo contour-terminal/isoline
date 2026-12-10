@@ -3,7 +3,7 @@
 """Decides the Build workflow's lane, the job groups it runs, and the sharded jobs' matrices (docs/ci.md).
 
 Three lanes, each running what the one before it runs:
-  quick    a pull request's, a merge group's and a master push's: the five jobs the ruleset requires, each on fewer
+  quick    a pull request's, a merge group's and a master push's: the four jobs the ruleset requires, each on fewer
            shards, each shard running the quick share of its suite (scripts/ctest-shards.py --lane quick); every
            other job is skipped unless a group of it is enabled. Its aim is a verdict within about 20 minutes,
            beside the other pull requests' runs.
@@ -19,7 +19,9 @@ more, or on scarce runners. Each group has a tier (full or nightly), an opt-in l
 A lane enables the groups of the tiers it runs whole (LANE_TIERS); labels add single groups to any lane, path
 rules add full-tier groups, and a dispatch adds those it names. A nightly-tier group runs only in the nightly lane or
 through its own label: neither ci:full nor a path rule ever enables it. The plan's `groups` output lists the
-enabled groups, and each group's jobs run only when it is listed. No required check is in a group.
+enabled groups, and each group's jobs run only when it is listed. No required check is in a group. A sharded
+configuration may be (BuildJobs.group): Windows MSVC is, since the owner's decision of 2026-12-10 took it off the
+required checks; a change that touches Windows runs it through the `windows` group's path rules.
 
 A merge_group event carries no labels. The group's pull requests are read from its history instead: the merge
 queue merges each one as a merge commit onto the one before, so the first-parent chain from base_sha to head_sha
@@ -96,7 +98,15 @@ class BuildJobs(NamedTuple):
 
     build: str  # Compiles each configuration once and uploads its tree (its matrix: <job>_build_matrix).
     shards: str  # Downloads its row's tree and runs its ctest shard (<job>_matrix); a failed build fails it.
-    verdict: str  # The one check the ruleset requires: the build, every shard and any further job needed passed.
+    verdict: str  # The configuration's one check: the build, every shard and any further job needed passed.
+    # The group (GROUPS) that runs the three jobs, or "" for a configuration whose verdict the ruleset requires
+    # (REQUIRED_CHECKS), which runs in every lane.
+    group: str = ""
+
+    @property
+    def jobs(self):
+        """The configuration's three jobs: build, shards and verdict."""
+        return (self.build, self.shards, self.verdict)
 
 
 # The jobs of each sharded configuration of MATRICES, by its key: scripts/ci-plan_test.py checks build.yml's wiring
@@ -104,7 +114,7 @@ class BuildJobs(NamedTuple):
 BUILD_JOBS = {
     "asan": BuildJobs("linux-clang-asan-build", "linux-clang-asan", "linux-clang-asan-result"),
     "gcc": BuildJobs("linux-gcc-build", "linux-gcc", "linux-gcc-result"),
-    "msvc": BuildJobs("windows-msvc-build", "windows-msvc", "windows-msvc-result"),
+    "msvc": BuildJobs("windows-msvc-build", "windows-msvc", "windows-msvc-result", group="windows"),
     "macos": BuildJobs("macos-clang-build", "macos-clang", "macos-clang-result"),
 }
 
@@ -192,7 +202,7 @@ RUNNER_JOBS = {
     "clang-format": "ubuntu-24.04",
     "linux-clang-asan-result": "ubuntu-24.04",
     "linux-gcc-result": "ubuntu-24.04",
-    "windows-msvc-result": "ubuntu-24.04",
+    "windows-msvc-result": "ubuntu-24.04",  # Not a required check: in the windows group.
     "macos-clang-result": "ubuntu-24.04",
     "extension-guests": "ubuntu-24.04",
     "benchmark-guests": "ubuntu-24.04",
@@ -271,8 +281,8 @@ LANE_TIERS = {"quick": (), "full": ("full",), "nightly": ("full", "nightly")}
 # What docs/ci.md's lane table says of each lane: when it runs, and what it runs besides its groups.
 LANE_DOCS = {
     "quick": ("every pull request push, every merge group, every master push",
-              "the five checks the ruleset requires, on fewer shards, each running the quick share of its suite; "
-              "clang-format, the vendor and guest checks"),
+              "the four checks the ruleset requires: ASan, GCC and macOS, on fewer shards, each running the quick "
+              "share of its suite, and clang-format; the vendor and guest checks"),
     "full": ("a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled",
              "every job, every test, every architecture"),
     "nightly": ("the schedule (Build 01:23 UTC, Benchmark arm64 03:07 UTC), a dispatch choosing it", "the full lane"),
@@ -294,7 +304,8 @@ class Group(NamedTuple):
 
 # The job groups. A group is for jobs of about 45 minutes or more, or on scarce runners (macOS Intel, Windows arm64),
 # measured on the full runs of 2026-12-06 to 2026-12-10 (Build 47795286968, 48054470453, 48306975743, 48475962780;
-# Benchmark arm64 48418437972 to 48475962832). A required check's jobs are never in one: they run in every lane.
+# Benchmark arm64 48418437972 to 48475962832), or for a platform the owner took off the required checks (Windows,
+# 2026-12-10: a required Windows check held every other change up). A required check's jobs are never in one: they run in every lane.
 # Path rules only for full-tier groups: a nightly-tier group, a job of hours, runs on a pull request through its own
 # label alone.
 GROUPS = (
@@ -329,14 +340,22 @@ GROUPS = (
           "Linux arm64 Clang, release interrupt latency (arm64)", "34–59 min"),
     Group("macos", "full", "ci:macos", ("macos-hardened-jit", "macos-x86_64-compile"),
           "macOS hardened runtime (arm64, and x86-64 on macos-15-intel), macOS x86-64 compile", "5–89 min"),
+    # Windows MSVC, built once per architecture and tested in shards (BUILD_JOBS["msvc"]): x64 in the quick lane's
+    # three shards of the quick share when a label or a path rule enables it; in the full lane x64's whole suite and
+    # ARM64's unit label.
+    # Its path rules are the file names of the Windows and MSVC sources, tests, toolchains and timing tables.
+    Group("windows", "full", "ci:windows", ("windows-msvc-build", "windows-msvc", "windows-msvc-result"),
+          "Windows MSVC: x64 (quick lane: three shards of the quick share), and ARM64's unit label in the full lane",
+          "25–88 min", paths=("*Windows*", "*windows*", "*Win32*", "*Msvc*", "*msvc*", "*MSVC*")),
     Group("windows-arm64", "full", "ci:windows-arm64", ("windows-arm64-compile",),
-          "Windows arm64 MSVC compile and unwind, on windows-11-arm", "7–14 min"),
+          "Windows arm64 MSVC compile and unwind, on windows-11-arm", "7–14 min",
+          paths=("*WindowsArm64*", "*Arm64Windows*", "*arm64-windows*")),
 )
 GROUP_NAMES = tuple(group.name for group in GROUPS)
 
 # The checks the ruleset requires (CONTRIBUTING.md): their jobs are in no group, and run in every lane.
-REQUIRED_CHECKS = ("clang-format", "Linux GCC (gcc-debug)", "Linux Clang (ASan + UBSan, clang-tidy)", "Windows MSVC",
-                   "macOS Apple Clang")
+# Windows MSVC is not one since 2026-12-10 (the owner's decision): it is the windows group.
+REQUIRED_CHECKS = ("clang-format", "Linux GCC (gcc-debug)", "Linux Clang (ASan + UBSan, clang-tidy)", "macOS Apple Clang")
 
 # The tiers whose groups a label may enable, by event; any other event's labels enable groups of every tier. A merge
 # group's members ran their nightly-tier groups on their own pull requests, and the queue waits for the required

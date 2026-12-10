@@ -1622,12 +1622,14 @@ jobs:
   # the slow one's shard ran 92 minutes (a 32-minute build, 58 of tests where 44 were predicted).
   # One build and its shards per Windows architecture: x64 runs the whole suite, ARM64 (tier 2) the unit label. A
   # shard must end well within the cap; when one nears it, regenerate the architecture's table, then add a shard.
+  # Not a required check since 2026-12-10: the three jobs are the windows group (scripts/ci-plan.py, GROUPS), which
+  # ci:windows, ci:full, the nightly run and a change to a Windows or MSVC file run.
   windows-msvc-build:
     name: Windows MSVC (build)${{ matrix.suffix }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     needs: plan
-    if: needs.plan.outputs.docs_only != 'true'
+    if: contains(fromJSON(needs.plan.outputs.groups), 'windows')
     # The store's save deletes its earlier entries (.github/actions/pace).
     permissions:
       contents: read
@@ -1676,7 +1678,7 @@ jobs:
   # them.
   windows-msvc:
     name: Windows MSVC (shard ${{ matrix.shard }}/${{ matrix.shards }})${{ matrix.suffix }}
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'msvc') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' && contains(fromJSON(needs.plan.outputs.sharded), 'msvc') && contains(fromJSON(needs.plan.outputs.groups), 'windows') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     needs: [plan, windows-msvc-build]
@@ -1716,10 +1718,11 @@ jobs:
           shards: ${{ matrix.shards }}
           select: ${{ matrix.tests }}
 
-  # The MSVC builds' and shards' verdict under the one name the ruleset requires: every one passed.
+  # The MSVC builds' and shards' verdict under one name: every one passed. No required check (the windows group):
+  # skipped when the group is not enabled.
   windows-msvc-result:
     name: Windows MSVC
-    if: ${{ !cancelled() && needs.plan.result != 'skipped' && needs.plan.outputs.docs_only != 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.groups), 'windows') }}
     needs: [plan, windows-msvc-build, windows-msvc]
     runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['windows-msvc-result'] || 'ubuntu-24.04' }}
     timeout-minutes: 5

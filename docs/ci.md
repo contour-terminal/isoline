@@ -9,9 +9,9 @@ event, and holds the groups and the sharded jobs' matrices as data.
 <!-- groups-table:begin -->
 | Lane | Runs on | What it runs | Groups |
 | --- | --- | --- | --- |
-| **quick** | every pull request push, every merge group, every master push | the five checks the ruleset requires, on fewer shards, each running the quick share of its suite; clang-format, the vendor and guest checks | none, unless labelled or matched |
-| **full** | a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture | `freebsd-x86`, `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `linux-arm64`, `macos`, `windows-arm64` |
-| **nightly** | the schedule (Build 01:23 UTC, Benchmark arm64 03:07 UTC), a dispatch choosing it | the full lane | `freebsd-x86`, `freebsd-arm64`, `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `linux-arm64`, `macos`, `windows-arm64` |
+| **quick** | every pull request push, every merge group, every master push | the four checks the ruleset requires: ASan, GCC and macOS, on fewer shards, each running the quick share of its suite, and clang-format; the vendor and guest checks | none, unless labelled or matched |
+| **full** | a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture | `freebsd-x86`, `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
+| **nightly** | the schedule (Build 01:23 UTC, Benchmark arm64 03:07 UTC), a dispatch choosing it | the full lane | `freebsd-x86`, `freebsd-arm64`, `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
 
 | Group | Jobs | Measured | Tier | Label | Path rules |
 | --- | --- | --- | --- | --- | --- |
@@ -27,7 +27,8 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | `hardening` | CET shadow stacks, hardened libc++, Windows /guard:cf /CETCOMPAT | 11–80 min | full | `ci:hardening` | none |
 | `linux-arm64` | Linux arm64 Clang, release interrupt latency (arm64) | 34–59 min | full | `ci:linux-arm64` | none |
 | `macos` | macOS hardened runtime (arm64, and x86-64 on macos-15-intel), macOS x86-64 compile | 5–89 min | full | `ci:macos` | none |
-| `windows-arm64` | Windows arm64 MSVC compile and unwind, on windows-11-arm | 7–14 min | full | `ci:windows-arm64` | none |
+| `windows` | Windows MSVC: x64 (quick lane: three shards of the quick share), and ARM64's unit label in the full lane | 25–88 min | full | `ci:windows` | `*Windows*`, `*windows*`, `*Win32*`, `*Msvc*`, `*msvc*`, `*MSVC*` |
+| `windows-arm64` | Windows arm64 MSVC compile and unwind, on windows-11-arm | 7–14 min | full | `ci:windows-arm64` | `*WindowsArm64*`, `*Arm64Windows*`, `*arm64-windows*` |
 <!-- groups-table:end -->
 
 The quick lane aims for a verdict in about 20 minutes. That keeps a fleet of agents landing changes
@@ -51,7 +52,8 @@ and the runners stay free for the other pull requests' runs.
   changed file at any depth. A change to `.clang-tidy`, the presets or the warning flags checks every
   unit.
 - **Jobs.** The quick lane skips these jobs entirely:
-  - arm64 ASan, TSan, GCC release, MSVC ARM64
+  - Windows MSVC, x64 and ARM64 (the `windows` group, below), unless a label or a path rule enables it
+  - arm64 ASan, TSan, GCC release
   - the C++26 and C++ modules lanes, coverage
   - CET shadow stacks, hardened libc++, the macOS hardened runtime and x86-64 builds
   - Linux arm64, the arm64 qemu smoke test, s390x, FreeBSD
@@ -92,8 +94,21 @@ A **job group** is jobs that run together or not at all: those of about 45 minut
   FreeBSD source runs FreeBSD x86-64. Only a full-tier group has them.
 
 The plan job lists the enabled groups in its `groups` output, and each group's jobs run when their group is in
-it: `if: contains(fromJSON(needs.plan.outputs.groups), '<group>')`. The five required checks are in no group, so
+it: `if: contains(fromJSON(needs.plan.outputs.groups), '<group>')`. The four required checks are in no group, so
 they run in every lane. A group's job is never a required check: a skipped one reports "skipped".
+
+**Windows MSVC is a group, not a required check.** The owner took it off the ruleset's required checks on
+2026-12-10: a required Windows check held every other change up behind Windows runners and MSVC's own breaks. Its
+three jobs (`windows-msvc-build`, the `windows-msvc` shards, and the `Windows MSVC` verdict) are the `windows` group
+(`BuildJobs.group` in `scripts/ci-plan.py`), which runs:
+- on a pull request labelled `ci:windows`, in the quick lane's shape (x64, three shards of the quick share);
+- on a pull request that changes a file whose path names Windows or MSVC (`*Windows*`, `*windows*`, `*Win32*`,
+  `*Msvc*`, `*msvc*`, `*MSVC*`), the Windows sources, `vendor/core-cpp`'s `windows/` backends, the toolchain files
+  and the MSVC timing tables among them;
+- in the full lane (`ci:full`, a dispatch) and the nightly run, x64's whole suite and ARM64's unit label.
+
+A master push runs the quick lane, so it no longer builds Windows: a Windows break that the path rules miss shows
+on the nightly run, whose report names it. The MSVC compile-cache store is then refreshed by the nightly run alone.
 
 **When a label takes effect.** Build reads a pull request's labels when it runs, so adding a group's label takes
 effect on the next push. To run a group now, dispatch Build on the branch:
@@ -108,7 +123,7 @@ A pull request or a merge group whose changed files are all documentation runs n
 means the files matching `DOC_PATHS` in `scripts/ci-plan.py`: `*.md`, `docs/*`, `LICENSE*`, `NOTICE` and images.
 The plan's `docs_only` output says so, and then:
 - **The build, shard and clang-tidy jobs are skipped,** and so are the guest checks.
-- **The four verdicts are skipped too.** The ruleset counts a skipped required check as passed, as it does a
+- **The verdicts are skipped too.** The ruleset counts a skipped required check as passed, as it does a
   draft's. clang-format and the vendor check still run.
 - **The Documentation checks job runs** the suite's checks that read documents and nothing but the source tree
   (`DOC_CHECKS`): `docs/ci.md`'s tables (`ci-plan_test.py`), the README's badges, `docs/conformance.md` and
@@ -125,8 +140,8 @@ Three things keep a documentation change on the build:
 
 ## Build once, test in shards
 
-The four jobs behind the required checks (ASan, GCC, MSVC, macOS) compile each configuration once and test it in
-shards. Each configuration has two jobs (`BUILD_JOBS` in `scripts/ci-plan.py`):
+The jobs behind the sharded checks (ASan, GCC and macOS, which the ruleset requires, and MSVC, the `windows` group)
+compile each configuration once and test it in shards. Each configuration has two jobs (`BUILD_JOBS` in `scripts/ci-plan.py`):
 - **The build job** (`linux-clang-asan-build`, `linux-gcc-build`, `windows-msvc-build`, `macos-clang-build`) builds
   the tree, with the compile cache. It uploads the tree as one artifact of the run, `build-tree-<build>`
   (`.github/actions/build-tree`).
@@ -197,7 +212,7 @@ CI's side of it.
 The ruleset does not require a branch to be up to date with master: a train tests the combination instead.
 Build also runs on the merge queue's `merge_group` events, so enabling the queue in the ruleset is a settings
 change alone:
-- **The same checks.** A merge group runs the jobs a pull request runs, under the same names, so the five
+- **The same checks.** A merge group runs the jobs a pull request runs, under the same names, so the four
   required checks report for it. Build has no path filter, which `merge_group` would not honour anyway.
 - **The lane.** A `merge_group` event carries no labels. The queue merges each pull request of a group as a
   merge commit onto the one before, so `scripts/ci-plan.py` walks the group's first-parent chain from its base
