@@ -139,7 +139,7 @@ TEST_CASE("ProcessRunner.killsABusyChildOnItsCpuTime")
     auto const result = runner.run(program, std::vector<std::string> { "sleep" }, Budget);
     REQUIRE_FALSE(result.has_value());
     CHECK(result.error().kind == ProcessErrorKind::TimedOut);
-    CHECK(result.error().detail.find("CPU time") != std::string::npos);
+    CHECK(result.error().detail.contains("CPU time"));
     CHECK(std::filesystem::is_empty(scratch()));
 }
 
@@ -152,7 +152,7 @@ TEST_CASE("ProcessRunner.judgesByWallTimeWhereTheCpuTimeIsUnknown")
     auto const result = runner.run(program, std::vector<std::string> { "nap" }, Budget);
     REQUIRE_FALSE(result.has_value());
     CHECK(result.error().kind == ProcessErrorKind::TimedOut);
-    CHECK(result.error().detail.find("deadline") != std::string::npos);
+    CHECK(result.error().detail.contains("deadline"));
 }
 
 TEST_CASE("ProcessRunner.killsASpinningChild")
@@ -248,7 +248,7 @@ TEST_CASE("ProcessRunner.killsAProgramPastItsDeadline")
     auto const took = std::chrono::steady_clock::now() - started;
     REQUIRE_FALSE(result.has_value());
     CHECK(result.error().kind == ProcessErrorKind::TimedOut);
-    CHECK(result.error().detail.find("backstop") != std::string::npos);
+    CHECK(result.error().detail.contains("backstop"));
     CHECK(took < std::chrono::seconds { 30 });
     CHECK(std::filesystem::is_empty(scratch()));
 }
