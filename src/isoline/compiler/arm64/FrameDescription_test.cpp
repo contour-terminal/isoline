@@ -19,12 +19,20 @@
 #include <vector>
 
 #include <isoline/compiler/CompileConfig.hpp>
+#include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/CompiledCode.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/WindowsUnwind.hpp>
+#include <isoline/compiler/arm64/Expansion.hpp>
+#include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/arm64/Target.hpp>
+#include <isoline/compiler/arm64/testing/Selection.hpp>
+#include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/registerallocation/LinearScan.hpp>
+#include <isoline/compiler/testing/AllocationArena.hpp>
+#include <isoline/compiler/testing/StackReplay.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
@@ -538,4 +546,58 @@ TEST_CASE("Arm64Frame.everyStackMoveIsUnwound")
     // The module reaches a body that moves sp, and each compile's trap exit.
     CHECK(moves.bodyMoves > 0);
     CHECK(moves.resets == 2);
+}
+
+TEST_CASE("Arm64Frame.bodyBytesAreTheLoweredFrames")
+{
+    // The unwinder resumes a landing pad at the stack pointer frameBodyBytes() replays a frame's records to:
+    // for lowered frames, one with x19 up and d8 up saved and one past a page, it is the body below the save
+    // area (frameShapeOf()), the frame pointer lying at the bottom of the frame record; and the records'
+    // whole stack movement (every UnwindStackEffectTable row they use, the frame record's pre-indexed store
+    // before the frame pointer too) is the whole frame.
+    namespace arm64 = isoline::compiler::arm64;
+    auto const bytes = arm64::testing::bytesOf(framesModule());
+    auto const target = arm64::testing::targetOf(arm64::testing::descriptionOf({}));
+    auto saves = std::size_t { 0 };
+    auto largest = uint64_t { 0 };
+    for (auto const codeIndex: { uint32_t { 1 }, uint32_t { 2 } }) // $saves, $large
+    {
+        CAPTURE(codeIndex);
+        auto selected = arm64::testing::selectOf(
+            bytes,
+            { .frame = arm64::testing::FrameRewrite::None, .translation = { .codeIndex = codeIndex } });
+        auto& memory = selected->translated->memory;
+        auto const allocator = isoline::compiler::registerallocation::LinearScanAllocator {
+            isoline::compiler::CompileLimits {}
+        };
+        auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
+        auto const frame = allocator.allocate(*selected->function,
+                                              target,
+                                              selected->translated->module->frameCost(codeIndex),
+                                              arm64::testing::neverInterrupted,
+                                              *allocationArena);
+        REQUIRE(frame.has_value());
+        auto buffer = isoline::compiler::machine::CodeBuffer { memory };
+        auto const labels = std::array { buffer.createLabel(), buffer.createLabel() };
+        REQUIRE(target
+                    .encode(*selected->function,
+                            *frame,
+                            isoline::compiler::machine::ModuleLabels {
+                                .functions = std::span { labels }.first(1), .trapExit = labels[1] },
+                            buffer,
+                            arm64::testing::neverInterrupted)
+                    .has_value());
+        REQUIRE_FALSE(buffer.frames().empty());
+        auto const& range = buffer.frames().front();
+        auto const records = buffer.unwindRecords().subspan(range.firstRecord, range.recordCount);
+        auto const shape = arm64::frameShapeOf(*frame, memory);
+        CAPTURE(frame->totalBytes, shape.saveAreaBytes, shape.saves.size());
+        CHECK(isoline::compiler::frameBodyBytes(records) == shape.bodyBytes);
+        CHECK(isoline::compiler::testing::prologueStackBytes(records) == frame->totalBytes);
+        saves = std::max(saves, shape.saves.size());
+        largest = std::max(largest, frame->totalBytes);
+    }
+    // The functions reach the shapes the mutations of the table and of the replay show in.
+    CHECK(saves >= 4);
+    CHECK(largest > arm64::ProbePageBytes);
 }

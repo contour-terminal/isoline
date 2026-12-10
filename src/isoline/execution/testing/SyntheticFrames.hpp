@@ -71,8 +71,14 @@ inline constexpr auto SyntheticBodyBytes = uint32_t { 48 };
            + SyntheticSiteOffset;
 }
 
+/// The bytes of the callee-saved registers a synthetic x86-64 frame pushes below its frame pointer: rbx's
+/// and r12's, part of its body.
+inline constexpr auto SyntheticX64PushedBytes = uint32_t { 16 };
+
 /// The prologue records of a synthetic frame on @p architecture: the frame link built, the frame pointer set,
-/// SyntheticBodyBytes allocated; the frame of @p function.
+/// SyntheticBodyBytes allocated; the frame of @p function. On x86-64, as a lowered frame with saved
+/// registers, rbx and r12 pushed below the frame pointer and only the rest allocated: the pushes are body
+/// bytes too.
 [[nodiscard]] inline std::vector<compiler::UnwindRecord> syntheticPrologue(
     compiler::machine::Architecture architecture, uint32_t function)
 {
@@ -82,9 +88,17 @@ inline constexpr auto SyntheticBodyBytes = uint32_t { 48 };
             { .function = function, .prologueOffset = 1, .operation = UnwindOperation::PushNonvolatile },
             { .function = function, .prologueOffset = 4, .operation = UnwindOperation::SetFramePointer },
             { .function = function,
-              .prologueOffset = 8,
+              .prologueOffset = 5,
+              .operation = UnwindOperation::PushNonvolatile,
+              .registerNumber = 3 }, // push rbx
+            { .function = function,
+              .prologueOffset = 7,
+              .operation = UnwindOperation::PushNonvolatile,
+              .registerNumber = 12 }, // push r12
+            { .function = function,
+              .prologueOffset = 11,
               .operation = UnwindOperation::AllocateSmall,
-              .size = SyntheticBodyBytes },
+              .size = SyntheticBodyBytes - SyntheticX64PushedBytes },
         };
     return {
         { .function = function,

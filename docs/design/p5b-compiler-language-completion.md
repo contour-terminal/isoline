@@ -248,6 +248,7 @@ Each row is `{predicate over 16 indices, requires, cost, emitter}`; the cheapest
 
 `ExecutionState` gains `exitFramePointer` and `exitReturnAddress`. Generated code writes both before every `Settles::Yes` stub call, `CallHost` included, using `lea` or `adr` for the return label.
 - **Nesting.** A host function may re-enter guest code. Every entry adapter saves the outer `exitFramePointer`/`exitReturnAddress` on entry and restores them on every exit (return, trap exit, uncaught `Thrown`), so a walk after the inner invocation returns still starts at the outer exit.
+- *Amended 2026-12-10 (Task 13):* `CompiledExecutor::enter()` saves and restores the outer exit frame (`execution::ExitFrameScope`), not the entry adapters. Every invocation of compiled code, nested ones included, enters through `enter()`, and every way it ends comes back through it (a return, and the trap exit, an uncaught `Thrown` among them), so one scope there covers each case the adapters would each have had to; the adapters stay free of it. Task 14 adds no second copy to the adapters.
 - *Rejected:* C++ `__builtin_return_address`/`_ReturnAddress()`. Both exist (MSVC has `_ReturnAddress()`), but on arm64 with PAC they yield the signed LR of the stub's caller, which the walker would have to authenticate against an unknown modifier.
 
 ### D18: The walker finds modules through `execution::CompiledCodeIndex`

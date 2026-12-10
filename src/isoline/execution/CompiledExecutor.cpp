@@ -323,12 +323,13 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
     state.stepsLeft = record.lent.steps;
     state.stackValuesLeft = entryValues;
     state.pending = {};
-    // The invocation records its own exit frame, an outer one's restored however it ends (P5b D17), and
-    // registers its frames' exception roots for its run (P5b D16).
+    // The invocation records its own exit frame, an outer one's restored however it ends (P5b D17, as
+    // amended: here, not in the entry adapters, since every entry and every exit passes this frame), and
+    // registers its frames' exception roots for its run (P5b D16), at the depth it runs at: counted first.
     auto const exit = ExitFrameScope { state };
-    auto const roots = CompiledRoots { binding.codeIndex, state };
-    auto const registration = runtime::ExceptionRootsRegistration { store, roots };
     ++binding.invocations;
+    auto const roots = CompiledRoots { binding.codeIndex, state, binding.invocations };
+    auto const registration = runtime::ExceptionRootsRegistration { store, roots };
     auto const entry = trampoline != nullptr ? trampoline : code.trampoline();
     auto const status =
         entry(&state, &instance.context, code.adapter(codeIndex), code.function(codeIndex), values.data());

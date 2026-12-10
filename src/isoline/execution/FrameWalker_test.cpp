@@ -96,3 +96,31 @@ TEST_CASE("FrameWalker.nestedInvocationRestoresTheOuterExit")
     CHECK(isoline::execution::strippedReturnAddress(OuterBase + syntheticSiteOffset(0))
           == OuterBase + syntheticSiteOffset(0));
 }
+
+#if defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))
+namespace
+{
+
+/// @p address signed with the IA key under @p modifier (pacia1716, HINT #8: x17 signed with x16), as a
+/// frame's paciasp signs lr; unchanged where pointer authentication is off.
+[[nodiscard]] std::uintptr_t signedWithKeyA(std::uintptr_t address, std::uintptr_t modifier) noexcept
+{
+    auto value = address;
+    asm("mov x17, %0\n\tmov x16, %1\n\thint #8\n\tmov %0, x17" : "+r"(value) : "r"(modifier) : "x16", "x17");
+    return value;
+}
+
+} // namespace
+
+TEST_CASE("FrameWalker.stripsASignedReturnAddress")
+{
+    // A return address signed as a signing frame stores it, under a stack pointer's modifier: the strip gives
+    // the address back, the code in its upper bits removed (where the process runs with pointer
+    // authentication off, signing is a NOP and the round trip is the identity).
+    auto const address = reinterpret_cast<std::uintptr_t>(&signedWithKeyA);
+    auto const modifier = reinterpret_cast<std::uintptr_t>(&address);
+    auto const signedAddress = signedWithKeyA(address, modifier);
+    INFO("signed: " << signedAddress);
+    CHECK(isoline::execution::strippedReturnAddress(signedAddress) == address);
+}
+#endif

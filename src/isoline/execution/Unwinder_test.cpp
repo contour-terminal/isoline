@@ -170,14 +170,21 @@ struct Linked
     return linked;
 }
 
-/// The items an unwinding counts in @p frame when it passes it: every label, every clause, and the frame
-/// itself; or, for the frame that catches at its outermost try_table's last clause, every label and clause.
-[[nodiscard]] uint64_t itemsOf(SyntheticFrame const& frame, bool catches)
+/// What an unwinding does at one frame it reaches.
+enum class FramePassage : uint8_t
+{
+    Leaves,  ///< No clause of it catches: the frame ends.
+    Catches, ///< Its outermost try_table's last clause catches: the frame stays.
+};
+
+/// The items an unwinding counts in @p frame when it reaches it: every label, every clause, and the frame
+/// itself where it @p passage Leaves it; every label and clause where it Catches there.
+[[nodiscard]] uint64_t itemsOf(SyntheticFrame const& frame, FramePassage passage)
 {
     auto clauses = uint64_t { 0 };
     for (auto const& tried: frame.tries)
         clauses += tried.clauses.size();
-    return uint64_t { frame.labelDepth } + clauses + (catches ? 0U : 1U);
+    return uint64_t { frame.labelDepth } + clauses + (passage == FramePassage::Leaves ? 1U : 0U);
 }
 
 /// How an unwinding of the matching shapes ends.
@@ -308,8 +315,10 @@ TEST_CASE("Unwind.countsItemsAsTheInterpreter")
                 auto const unpadded = shapeFrames(depth, handlers, ending, 0);
                 auto items = uint64_t { 0 };
                 for (auto const [index, frame]: core::views::enumerate(unpadded))
-                    items +=
-                        itemsOf(frame, ending == Ending::Caught && static_cast<uint32_t>(index) == depth);
+                    items += itemsOf(frame,
+                                     ending == Ending::Caught && static_cast<uint32_t>(index) == depth
+                                         ? FramePassage::Catches
+                                         : FramePassage::Leaves);
                 auto const polls = (items / UnwindPollItems) + 1;
                 auto const pad = static_cast<uint32_t>((polls * UnwindPollItems) - items);
                 for (auto const& [padding, expected]:

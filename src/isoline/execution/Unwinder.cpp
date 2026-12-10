@@ -52,11 +52,12 @@ namespace
         auto const& description = frameOf(code, site.codeIndex);
         auto const records =
             std::span { code.unwindRecords }.subspan(description.firstRecord, description.recordCount);
+        ISOLINE_INVARIANT(landingPad < code.landingPads.size());
         return compiler::ResumeTarget {
             .framePointer = frame.framePointer,
             .stackPointer =
                 frame.framePointer - static_cast<std::uintptr_t>(compiler::frameBodyBytes(records)),
-            .landingPad = frame.code.base + code.landingPads.at(landingPad),
+            .landingPad = frame.code.base + code.landingPads[landingPad],
         };
     }
 } // namespace
@@ -107,7 +108,8 @@ std::expected<compiler::ResumeTarget, runtime::Abrupt> unwind(runtime::Store& st
         auto landingPad = site.firstLandingPad;
         while (handler != compiler::NoHandler)
         {
-            auto const& record = code.handlers.at(handler);
+            ISOLINE_INVARIANT(handler < code.handlers.size());
+            auto const& record = code.handlers[handler];
             if (auto const passing = pass(uint64_t { depth } - record.labelDepth + 1); !passing)
                 return trapped(passing.error());
             for (auto const& clause:
@@ -131,7 +133,8 @@ std::expected<compiler::ResumeTarget, runtime::Abrupt> unwind(runtime::Store& st
         // The rest of its labels, then the frame, which ends: its depth and stack charge given back.
         if (auto const passing = pass(uint64_t { depth } + 1); !passing)
             return trapped(passing.error());
-        store.releaseFrame(code.frameCosts.at(site.codeIndex));
+        ISOLINE_INVARIANT(site.codeIndex < code.frameCosts.size());
+        store.releaseFrame(code.frameCosts[site.codeIndex]);
         ++state.callDepthLeft;
         ++frames.physicalFrames;
         ++frames.logicalFrames;

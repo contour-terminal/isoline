@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <span>
+#include <tuple>
 #include <vector>
 
 #include <isoline/compiler/ContextLayout.hpp>
@@ -15,9 +16,12 @@
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 
 // The compiled exception roots (P5b D16) on synthetic stack maps and a hand-built frame-pointer chain: every
-// root cell of every frame of the invocation, dead ones included, and nothing past its entry adapter.
+// root cell of every frame of the invocation, dead ones included, and nothing past its entry adapter. Each
+// invocation's roots are appended only while it is the innermost (an outer one's, under a nested one, is an
+// invariant violation).
 
 using isoline::compiler::ExecutionState;
 using isoline::compiler::SiteKind;
@@ -130,7 +134,8 @@ TEST_CASE("CompiledRoots.deadExnrefIsARoot")
     auto state = ExecutionState {};
     state.exitFramePointer = chain.framePointer(0);
     state.exitReturnAddress = Base + syntheticSiteOffset(0);
-    auto const roots = CompiledRoots { index, state };
+    auto const invocations = uint32_t { 1 };
+    auto const roots = CompiledRoots { index, state, invocations };
     auto const appended = rootsOf(roots);
     CHECK(valuesOf(appended) == std::vector<Value> { exnref(held), null });
     CHECK(appended.opaqueItems == 4);
@@ -146,7 +151,7 @@ TEST_CASE("CompiledRoots.walksOnlyTheCurrentInvocation")
     // An outer invocation's frame of module A holds one exception's exnref and five opaque items; a nested
     // invocation's frame of module B, below it on the stack, holds another's and three, its record leading
     // on past B's entry adapter into A's frame. The nested invocation's roots are its own frame's only; once
-    // the exit is the outer frame's again, the roots are that frame's.
+    // the exit is the outer frame's again, the outer invocation's roots are that frame's.
     auto const architecture = GENERATE(Architecture::X64, Architecture::Arm64);
     constexpr auto OuterBase = std::uintptr_t { 0x1000'0000 };
     constexpr auto InnerBase = std::uintptr_t { 0x3000'0000 };
@@ -166,19 +171,38 @@ TEST_CASE("CompiledRoots.walksOnlyTheCurrentInvocation")
     chain.setCell(0, RootSlot, encodeReferenceWord(exnref(innerException)));
     chain.setCell(1, RootSlot, encodeReferenceWord(exnref(outerException)));
     auto state = ExecutionState {};
-    auto const roots = CompiledRoots { index, state };
+    auto invocations = uint32_t { 1 };
+    auto const roots = CompiledRoots { index, state, invocations };
     state.exitFramePointer = chain.framePointer(1);
     state.exitReturnAddress = OuterBase + syntheticSiteOffset(0);
     auto const outer = rootsOf(roots);
     CHECK(valuesOf(outer) == std::vector<Value> { exnref(outerException) });
     CHECK(outer.opaqueItems == 5);
     {
+        // The nested invocation, counted before its roots are made, as the executor's enter() does.
         auto const nested = isoline::execution::ExitFrameScope { state };
+        ++invocations;
+        auto const nestedRoots = CompiledRoots { index, state, invocations };
         state.exitFramePointer = chain.framePointer(0);
         state.exitReturnAddress = InnerBase + syntheticSiteOffset(0);
-        auto const inner = rootsOf(roots);
+        auto const inner = rootsOf(nestedRoots);
         CHECK(valuesOf(inner) == std::vector<Value> { exnref(innerException) });
         CHECK(inner.opaqueItems == 3);
+        --invocations;
     }
     CHECK(valuesOf(rootsOf(roots)) == std::vector<Value> { exnref(outerException) });
+}
+
+TEST_CASE("Contract.CompiledRoots.appendedOnlyWhileInnermost", "[.contract]")
+{
+    // An outer invocation's roots appended while a nested one is in progress would walk the nested one's
+    // frames from its exit frame: its roots counted twice, the outer's never.
+    isoline::runtime::testing::endAtContractViolation();
+    auto const index = CompiledCodeIndex {};
+    auto const state = ExecutionState {};
+    auto invocations = uint32_t { 1 };
+    auto const outer = CompiledRoots { index, state, invocations };
+    ++invocations;
+    std::ignore = rootsOf(outer);
+    FAIL("SURVIVED");
 }

@@ -119,13 +119,13 @@ struct Selected
     uint32_t codeIndex = 0;                                       ///< The function's code index.
 };
 
-/// Selects function @p options.translation.codeIndex of @p builder's module for @p options; the function
-/// must translate, select and pass the machine verifier.
-inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder const& builder,
+/// Selects function @p options.translation.codeIndex of the module @p bytes encode for @p options; the
+/// function must translate, select and pass the machine verifier.
+inline std::unique_ptr<Selected> selectOf(std::vector<std::byte> const& bytes,
                                           SelectionOptions const& options = {})
 {
     auto selected = std::make_unique<Selected>();
-    selected->translated = translation::testing::translateOf(builder, options.translation);
+    selected->translated = translation::testing::translateOf(bytes, options.translation);
     REQUIRE(selected->translated->function.has_value());
     auto target = X64Target::create(descriptionOf(options));
     REQUIRE(target.has_value());
@@ -199,8 +199,17 @@ inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder co
     return selected;
 }
 
+/// Selects function @p options.translation.codeIndex of @p builder's module for @p options, as selectOf() of
+/// its bytes.
+inline std::unique_ptr<Selected> selectOf(translation::testing::ModuleBuilder const& builder,
+                                          SelectionOptions const& options = {})
+{
+    return selectOf(builder.build(), options);
+}
+
 /// What encodingOf() encoded: the rows in order, each with its offset, the fault sites recorded, the bytes,
-/// and the frame descriptions with their records (the last range still open: its functionBytes 0).
+/// the frame descriptions with their records (the last range still open: its functionBytes 0), and the
+/// frame the allocator laid out, which they describe.
 struct Encoding
 {
     std::pmr::vector<TraceEntry> trace;
@@ -208,6 +217,7 @@ struct Encoding
     std::vector<uint8_t> bytes;
     std::vector<FrameDescription> frames;
     std::vector<UnwindRecord> unwindRecords;
+    machine::FrameLayout frame;
 };
 
 /// @p selected's function allocated, encoded and resolved, two functions and the trap exit bound as labels.
@@ -241,7 +251,8 @@ struct Encoding
                       .bytes = std::vector<uint8_t>(buffer.bytes().begin(), buffer.bytes().end()),
                       .frames = std::vector<FrameDescription>(buffer.frames().begin(), buffer.frames().end()),
                       .unwindRecords = std::vector<UnwindRecord>(buffer.unwindRecords().begin(),
-                                                                 buffer.unwindRecords().end()) };
+                                                                 buffer.unwindRecords().end()),
+                      .frame = *frame };
 }
 
 /// @p selected's function allocated, encoded and resolved (encodingOf()).

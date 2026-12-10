@@ -78,11 +78,11 @@ target_sources(isoline_core
         CompiledRoots.cpp
         FaultClassification.cpp
         FaultHandler.cpp
+        FrameWalker.cpp
         PlatformCodeMemory.cpp
         Profiler.cpp
         ProfilerFiles.cpp
         RuntimeStubs.cpp
-        FrameWalker.cpp
         StackBounds.cpp
         Unwinder.cpp
     PUBLIC FILE_SET HEADERS

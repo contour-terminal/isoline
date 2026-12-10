@@ -64,19 +64,27 @@ namespace isoline::execution
 class CompiledRoots final: public runtime::IExceptionRoots
 {
   public:
-    /// The roots of the invocation running on @p state.
+    /// The roots of the invocation running on @p state, the innermost of @p invocations in progress.
     /// @param index Every module's code the executor runs; must outlive the roots.
     /// @param state The execution state; must outlive the roots.
-    CompiledRoots(CompiledCodeIndex const& index, compiler::ExecutionState const& state) noexcept;
+    /// @param invocations The count of invocations in progress, this one included; must outlive the roots.
+    ///                    Its value now is this invocation's depth, which it must still be whenever the roots
+    ///                    are appended.
+    CompiledRoots(CompiledCodeIndex const& index,
+                  compiler::ExecutionState const& state,
+                  uint32_t const& invocations) noexcept;
 
     /// Appends one range: the exnref every root cell of every frame holds, decoded afresh; and adds every
-    /// frame's opaque count (runtime::ExceptionRoots::opaqueItems).
+    /// frame's opaque count (runtime::ExceptionRoots::opaqueItems). Invariant: the invocation is still the
+    /// innermost, as a sweep under no host function always finds it.
     /// @param roots Receives them.
     void appendExceptionRoots(runtime::ExceptionRoots& roots) const override;
 
   private:
     CompiledCodeIndex const* _index;
     compiler::ExecutionState const* _state;
+    uint32_t const* _invocations; ///< The invocations in progress, read at every append.
+    uint32_t _depth;              ///< This invocation's: the count of them when it was made.
     /// The values the last sweep read: a range of the sweep's points into it while the sweep runs.
     mutable std::vector<runtime::Value> _values;
 };
