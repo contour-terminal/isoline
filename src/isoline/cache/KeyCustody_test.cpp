@@ -994,3 +994,20 @@ TEST_CASE("Key.userDirectoryOpensItsDeepestExistingParent")
         CHECK_THAT(location.error().describe(), Catch::Matchers::ContainsSubstring("is not a directory"));
     }
 }
+
+TEST_CASE("Key.relativeUserDirectoryIsRefusedNotAborted")
+{
+    // isoline#193: a user directory that is not absolute -- relative, or only rooted, as a POSIX path is on
+    // Windows -- comes from the environment, so it is refused with a typed error, never a precondition abort.
+    auto fixture = MemoryFileSystemFixture {};
+    for (auto const* relative: { "config", "./config", "config/isoline" })
+    {
+        INFO(relative);
+        auto const location = fixture.run(isoline::cache::openUserDirectory(
+            fixture.model(), std::filesystem::path { relative }, { "isoline" }));
+        REQUIRE_FALSE(location.has_value());
+        CHECK(location.error().error == KeyError::NotAbsolute);
+        CHECK(location.error().path == relative);
+        CHECK(location.error().describe().contains("is not an absolute path"));
+    }
+}

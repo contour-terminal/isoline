@@ -90,8 +90,8 @@ struct KeyLocation
 /// exists) is refused as KeyError::NotAName.
 /// @p fileSystem is borrowed: it outlives the returned task.
 /// @param fileSystem The file system to open it on.
-/// @param userDirectory The user's directory, absolute (a relative one is the caller's to refuse, and a
-///        contract violation here).
+/// @param userDirectory The user's directory, from the environment: one that is not absolute (relative,
+///        or only rooted, as `/home/j` is on Windows) is refused as KeyError::NotAbsolute (isoline#193).
 /// @param keyDirectory Isoline's own components below it, each a single name under the native path policy
 ///        under the native path policy (isSingleName(); anything else is a contract violation).
 /// @return The location; or why not, naming the host path concerned: a directory that exists but cannot be
