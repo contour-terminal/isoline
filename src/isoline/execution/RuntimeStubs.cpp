@@ -609,10 +609,8 @@ StubResult callHost(ExecutionState* state, InstanceContext const* context, uint6
     }
     catch (std::bad_alloc const&)
     {
-        // uncovered-begin(host-call-out-of-memory)
         return call.pending(runtime::Abrupt { runtime::Trap { runtime::TrapCode::CallStackExhausted } });
     }
-    // uncovered-end(host-call-out-of-memory)
     return StubCall::done();
 }
 
