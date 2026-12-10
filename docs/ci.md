@@ -16,7 +16,7 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | Group | Jobs | Measured | Tier | Label | Path rules |
 | --- | --- | --- | --- | --- | --- |
 | `freebsd-x86` | FreeBSD x86_64 Clang, in a VM | 10–22 min | full | `ci:freebsd` | `*FreeBSD*`, `*FreeBsd*`, `.github/actions/freebsd/*` |
-| `freebsd-arm64` | FreeBSD aarch64 Clang, in an emulated VM | 222–300 min (its cap) | nightly | `ci:freebsd-arm64` | none |
+| `freebsd-arm64` | FreeBSD aarch64 Clang, cross-compiled, tested in an emulated VM | 222–300 min (its cap) | nightly | `ci:freebsd-arm64` | none |
 | `bench-arm64` | Floor and Wasmtime bars (arm64), nightly at 03:07 UTC (`benchmark-arm64.yml`) | 71–211 min | nightly | `ci:bench` | none |
 | `coverage` | Linux Clang coverage, x86-64 and arm64, four shards each, and the ratchet | 56–86 min | full | `ci:coverage` | `coverage-baseline*.txt`, `scripts/coverage-check.py`, `scripts/coverage-test-times.txt` |
 | `fuzz-smoke` | fuzz smoke, x86-64 and arm64 | 41–60 min | full | `ci:fuzz` | `tests/fuzz/*`, `.github/workflows/fuzz.yml` |

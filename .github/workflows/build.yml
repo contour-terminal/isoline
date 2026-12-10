@@ -1581,12 +1581,11 @@ jobs:
               "[gcs],Arm64Executed*,Arm64Trampoline*,Arm64Memory*"'
 
   # FreeBSD, x86-64 and arm64, in a VM: what no hosted runner is (.github/actions/freebsd says what it tests).
-  # Two jobs, two groups (docs/ci.md): x86-64 is virtualized, 10 to 22 minutes, and a full-tier group; arm64 is
-  # emulated, and a nightly-tier group that a pull request runs only through its own label, ci:freebsd-arm64. Its
-  # build outgrew a 300-minute cap: the night of 2026-12-08 passed in 221 minutes, that of 2026-12-09 and #107's
-  # run were cancelled at 300 still compiling (585 of 604 steps). It takes 355, just under the hosted runners'
-  # 360: nightly-only, a longer cap delays nobody. The fix, cross-compiling on the host and emulating only the
-  # tests, is #153.
+  # Two jobs, two groups (docs/ci.md): x86-64 is virtualized, 10 to 22 minutes, builds in the VM, and is a
+  # full-tier group; arm64 is emulated, and a nightly-tier group that a pull request runs only through its own
+  # label, ci:freebsd-arm64. Built in its emulated VM it outgrew a 300-minute cap (the night of 2026-12-09 and
+  # #107's run were cancelled at 300 still compiling), so the runner cross-compiles it against FreeBSD's own base
+  # system and the VM runs the tests alone (#153).
   freebsd-x86:
     name: FreeBSD x86_64 Clang
     needs: plan
@@ -1604,12 +1603,13 @@ jobs:
     needs: plan
     if: contains(fromJSON(needs.plan.outputs.groups), 'freebsd-arm64')
     runs-on: ubuntu-24.04
-    timeout-minutes: 355
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/freebsd
         with:
           architecture: aarch64
+          build: host
 
   # Sharded as the coverage job is: each shard runs its share of the ctest entries, by measured cost
   # (scripts/ctest-shards.py over scripts/msvc-<arch>-test-times.txt), of the tree compiled once per architecture

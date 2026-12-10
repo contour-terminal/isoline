@@ -313,7 +313,7 @@ GROUPS = (
           "FreeBSD x86_64 Clang, in a VM", "10–22 min",
           paths=("*FreeBSD*", "*FreeBsd*", ".github/actions/freebsd/*")),
     Group("freebsd-arm64", "nightly", "ci:freebsd-arm64", ("freebsd-arm64",),
-          "FreeBSD aarch64 Clang, in an emulated VM", "222–300 min (its cap)"),
+          "FreeBSD aarch64 Clang, cross-compiled, tested in an emulated VM", "222–300 min (its cap)"),
     # Hours, so nightly-tier (the owner's rule: a job of hours runs on a pull request only when chosen): ci:bench
     # alone runs it on one. Per pull request, performance is guarded by the instruction counts each train member
     # measures (CONTRIBUTING.md, "Merge flow"); a CI gate on them is #149.

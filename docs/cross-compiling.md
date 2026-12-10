@@ -15,6 +15,7 @@ and run on the host in every tree.
 | `clang-aarch64-cross` | Linux aarch64, Debug | `cmake/toolchains/aarch64-linux-gnu-clang.cmake` | `qemu-aarch64-static` |
 | `clang-aarch64-cross-release` | Linux aarch64, Release | the same | `qemu-aarch64-static` |
 | `gcc-s390x` | Linux s390x (big-endian), Release | `cmake/toolchains/s390x-linux-gnu.cmake` | `qemu-s390x` |
+| none (the command below) | FreeBSD aarch64, Release | `cmake/toolchains/aarch64-freebsd-clang.cmake` | a FreeBSD VM |
 
 ## Windows x64: clang-cl and wine
 
@@ -201,6 +202,33 @@ container with `scripts/s390x-podman.sh`; arguments after the options go to `cte
 `benchmark`. The preset is Release with neither
 sanitizers nor clang-tidy, and multiplies every area's timeout by 10 (`ISOLINE_TEST_TIMEOUT_FACTOR`): s390x
 emulation is slower than aarch64's.
+
+## FreeBSD aarch64: clang, tested in a FreeBSD VM
+
+The FreeBSD aarch64 CI job's build (`build.yml`'s `freebsd-arm64`, through `.github/actions/freebsd` with
+`build: host`). Its VM is emulated, too slow to compile in: built there, the job outgrew a 300-minute cap
+(#153). So the runner cross-compiles the tree, and the VM only runs the tests. Needs the host's clang and lld,
+CI's being LLVM 19, the major of FreeBSD 14.3's own base clang:
+
+```sh
+scripts/make-freebsd-aarch64-sysroot.sh    # a no-op when the sysroot is complete; --refresh recreates it
+cmake -S . -B out/freebsd-aarch64-cross -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/aarch64-freebsd-clang.cmake \
+    -DCMAKE_BUILD_TYPE=Release -DISOLINE_TESTING=ON -DISOLINE_FETCH_DEPS=ON
+cmake --build out/freebsd-aarch64-cross --target isoline_test isoline_fault_probe
+```
+
+The sysroot is the headers and libraries (`usr/include`, `usr/lib`, `lib`) of the official FreeBSD 14.3-RELEASE
+`base.txz` for arm64/aarch64, pinned by release and SHA-256 in the script: FreeBSD's own libc++, libcxxrt and C
+library, the ones the VM's base system loads, so the binaries need nothing installed beside them. The release is
+the one the VM boots (`.github/actions/freebsd`); moving one moves both. An end-of-life release's archive lives
+on `archive.freebsd.org`, which the script falls back to. The sysroot lives at `ISOLINE_FREEBSD_AARCH64_SYSROOT`
+(cache or environment variable, default `~/.cache/isoline/sysroot-freebsd-aarch64-14.3`). No preset: a change to
+`CMakePresets.json` has every pull request's clang-tidy check every unit, and this tree is CI's alone.
+
+Nothing on Linux runs the result: there is no `CMAKE_CROSSCOMPILING_EMULATOR`. CI synchronizes the tree into
+the FreeBSD VM at the same absolute path, so the paths CTest recorded resolve there, and the VM makes the host's
+Python path (`Python3_EXECUTABLE`, which the fault tests start) resolve to its own. Object files are deleted
+first: the VM reads only the binaries and the CTest files.
 
 ## What an emulator cannot show
 

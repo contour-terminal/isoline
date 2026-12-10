@@ -1,35 +1,118 @@
 name: Build and test in a FreeBSD VM
 description: >
-  The FreeBSD jobs' one step, shared by the x86-64 and the arm64 job (each its own CI group, docs/ci.md): in a
+  The FreeBSD jobs' steps, shared by the x86-64 and the arm64 job (each its own CI group, docs/ci.md): in a
   FreeBSD VM, the native fault contexts and the fault-code rows, the platform code memory (W^X sealing by its row,
   the instruction cache), the CPU feature probe (elf_aux_info's hardware capability words on arm64, which the
   compiler's rows read), the guard-page cases in both protection-fault translations, and the subprocess fault
   probes (fault.*: chaining, sent signals, a write to sealed code).
+  Where the tree is built is the `build` input: x86-64's VM is virtualized and builds it itself; arm64's is
+  emulated, too slow to compile in (its build outgrew 300 minutes, #153), so the runner cross-compiles it against
+  the FreeBSD release's own base system (scripts/make-freebsd-aarch64-sysroot.sh) and the VM only tests it, the
+  build tree synchronized to the same absolute path.
 inputs:
   architecture:
     description: The VM's architecture, as vmactions/freebsd-vm names it (x86_64 or aarch64).
     required: true
+  build:
+    description: >
+      Where the tree is built: vm (in the FreeBSD VM, with its base clang) or host (cross-compiled on the runner,
+      aarch64 only; the VM runs the tests alone).
+    required: false
+    default: vm
+  llvm-version:
+    description: >
+      The LLVM major version a host build cross-compiles with: FreeBSD 14.3's base clang, so that the compiler is
+      the one a build in the VM uses, and FreeBSD's libc++ headers are those of their own compiler.
+    required: false
+    default: "19"
 runs:
   using: composite
   steps:
-    - name: Build and test in a FreeBSD VM
+    - name: Install LLVM ${{ inputs.llvm-version }}
+      if: inputs.build == 'host'
+      uses: ./.github/actions/install-llvm
+      with:
+        version: ${{ inputs.llvm-version }}
+        packages: ninja-build
+    - name: Put LLVM's tools on the PATH
+      if: inputs.build == 'host'
+      shell: bash
+      env:
+        LLVM_MAJOR: ${{ inputs.llvm-version }}
+      # The toolchain file finds clang and clang++ by their plain names, and CMake ld.lld beside them.
+      run: echo "/usr/lib/llvm-$LLVM_MAJOR/bin" >> "$GITHUB_PATH"
+    - name: Restore the FreeBSD sysroot
+      if: inputs.build == 'host'
+      id: sysroot-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/isoline/sysroot-freebsd-aarch64-*
+        key: sysroot-freebsd-aarch64-${{ hashFiles('scripts/make-freebsd-aarch64-sysroot.sh') }}
+    - name: Create the FreeBSD sysroot
+      if: inputs.build == 'host'
+      shell: bash
+      run: scripts/make-freebsd-aarch64-sysroot.sh
+    # Saved from master alone (docs/ci.md, "The compile cache"), as the Linux arm64 sysroot is.
+    - name: Save the FreeBSD sysroot
+      if: inputs.build == 'host' && github.ref == 'refs/heads/master' && steps.sysroot-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/isoline/sysroot-freebsd-aarch64-*
+        key: sysroot-freebsd-aarch64-${{ hashFiles('scripts/make-freebsd-aarch64-sysroot.sh') }}
+    # The targets the tests below run, as the VM builds them; then the object files go, which the VM never reads
+    # and which would only lengthen the synchronization into it. Python is named in the cache, so that the VM
+    # finds the path the fault tests' commands start it by.
+    - name: Cross-compile for FreeBSD ${{ inputs.architecture }}
+      if: inputs.build == 'host'
+      shell: bash
+      env:
+        ARCHITECTURE: ${{ inputs.architecture }}
+      run: |
+        set -e
+        if [ "$ARCHITECTURE" != aarch64 ]; then
+          echo "::error::build: host cross-compiles for aarch64 alone, not $ARCHITECTURE"
+          exit 1
+        fi
+        cmake -S . -B out/freebsd-aarch64-cross -G Ninja \
+          -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/aarch64-freebsd-clang.cmake -DCMAKE_BUILD_TYPE=Release \
+          -DISOLINE_TESTING=ON -DISOLINE_WERROR=ON -DISOLINE_CLANG_TIDY=OFF -DISOLINE_FETCH_DEPS=ON \
+          -DPython3_EXECUTABLE="$(command -v python3)"
+        cmake --build out/freebsd-aarch64-cross --target isoline_test isoline_fault_probe
+        find out/freebsd-aarch64-cross -name '*.o' -delete
+        du -sh out/freebsd-aarch64-cross
+    - name: ${{ inputs.build == 'host' && 'Test' || 'Build and test' }} in a FreeBSD VM
       uses: vmactions/freebsd-vm@v1
+      env:
+        ISOLINE_FREEBSD_BUILD: ${{ inputs.build }}
+        ISOLINE_FREEBSD_TREE: ${{ inputs.build == 'host' && 'out/freebsd-aarch64-cross' || 'out/clang-release' }}
       with:
         release: "14.3"
         arch: ${{ inputs.architecture }}
         usesh: true
-        prepare: pkg install -y cmake ninja git python3 pkgconf
+        envs: ISOLINE_FREEBSD_BUILD ISOLINE_FREEBSD_TREE
+        # Nothing comes back from the VM: the run's result is its exit status.
+        copyback: false
+        # A tree built in the VM needs the build tools too; one built on the host, only ctest and Python.
+        prepare: pkg install -y cmake python3 ${{ inputs.build == 'vm' && 'ninja git pkgconf' || '' }}
+        # A host-built tree's test commands name the runner's Python by its path (CMakeCache.txt's
+        # Python3_EXECUTABLE), which is made to resolve to the VM's.
         # The guard-page tests run twice: in FreeBSD's default protection-fault translation (SIGSEGV's
         # SEGV_ACCERR), and in its compatibility translation (SIGBUS with UCODE_PAGEFLT).
         run: |
           set -e
-          cmake --preset clang-release -DISOLINE_CLANG_TIDY=OFF -DISOLINE_FETCH_DEPS=ON
-          cmake --build --preset clang-release --target isoline_test isoline_fault_probe
-          out/clang-release/src/isoline/isoline_test "FaultContext.*,FaultCodes.*,ChainAction.*,FaultInterception.*"
-          out/clang-release/src/isoline/isoline_test "PlatformCodeMemory.*,InstructionCache.*,CpuFeatureProbe.*"
-          out/clang-release/src/isoline/isoline_test "[guardpages]"
-          ctest --test-dir out/clang-release -R '^fault\.' --output-on-failure
+          tree="$ISOLINE_FREEBSD_TREE"
+          if [ "$ISOLINE_FREEBSD_BUILD" = vm ]; then
+            cmake --preset clang-release -DISOLINE_CLANG_TIDY=OFF -DISOLINE_FETCH_DEPS=ON
+            cmake --build --preset clang-release --target isoline_test isoline_fault_probe
+          else
+            python=$(sed -n 's/^Python3_EXECUTABLE:[A-Z]*=//p' "$tree/CMakeCache.txt")
+            [ -x "$python" ] || { mkdir -p "$(dirname "$python")"; ln -s "$(command -v python3)" "$python"; }
+          fi
+          "$tree/src/isoline/isoline_test" "FaultContext.*,FaultCodes.*,ChainAction.*,FaultInterception.*"
+          "$tree/src/isoline/isoline_test" "PlatformCodeMemory.*,InstructionCache.*,CpuFeatureProbe.*"
+          "$tree/src/isoline/isoline_test" "[guardpages]"
+          ctest --test-dir "$tree" -R '^fault\.' --output-on-failure
           sysctl machdep.prot_fault_translation=1
-          out/clang-release/src/isoline/isoline_test "[guardpages]"
-          ctest --test-dir out/clang-release -R '^fault\.' --output-on-failure
+          "$tree/src/isoline/isoline_test" "[guardpages]"
+          ctest --test-dir "$tree" -R '^fault\.' --output-on-failure
           sysctl machdep.prot_fault_translation=0
