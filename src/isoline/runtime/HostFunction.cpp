@@ -45,27 +45,37 @@ namespace
         });
     }
 
+    /// Whether a call's arguments may hold a reference, as checkCall() found them: what decides whether a
+    /// null among them has to be normalized on entry (invokeChecked()).
+    enum class ReferenceArguments : uint8_t
+    {
+        None, ///< Numbers and vectors only: the function has no reference parameter.
+        Some, ///< The function has a reference parameter, so a null may need its stored form.
+    };
+
     /// Whether a call of @p function with @p args and room for @p resultCount results may enter it.
-    /// @return Nothing, or the HostFailure{ArgumentMismatch} it is refused with.
-    [[nodiscard]] std::expected<void, Abrupt> checkCall(Store const& store,
-                                                        FuncAddr function,
-                                                        std::span<Value const> args,
-                                                        std::size_t resultCount) noexcept
+    /// @return Whether its arguments may hold a reference, or the HostFailure{ArgumentMismatch} it is refused
+    ///         with.
+    [[nodiscard]] std::expected<ReferenceArguments, Abrupt> checkCall(Store const& store,
+                                                                      FuncAddr function,
+                                                                      std::span<Value const> args,
+                                                                      std::size_t resultCount) noexcept
     {
         if (function >= store.functionCount())
             return std::unexpected { mismatchFailure(HostFailureKind::ArgumentMismatch, std::nullopt) };
         auto const& type = store.functionType(function);
         // Numbers of their params' kinds, the common call, need no reference check: answered here, apart
         // from checkHostValues()'s small std::expected, which GCC builds in memory narrow and reads back
-        // whole, a load no store forwards to, a stall of every call.
+        // whole, a load no store forwards to, a stall of every call. Of their params' kinds and holding no
+        // reference, they are the arguments of a function without a reference parameter.
         if (resultCount == type.results.size() && haveKinds(args, type.params)
             && std::ranges::none_of(args,
                                     [](Value const& value) { return std::holds_alternative<Ref>(value); }))
-            return {};
+            return ReferenceArguments::None;
         return checkHostValues(store, HostFailureKind::ArgumentMismatch, args, type.params)
-            .and_then([&]() -> std::expected<void, Abrupt> {
+            .and_then([&]() -> std::expected<ReferenceArguments, Abrupt> {
                 if (resultCount == type.results.size())
-                    return {};
+                    return ReferenceArguments::Some;
                 return std::unexpected { mismatchFailure(
                     HostFailureKind::ArgumentMismatch,
                     ValueMismatch {
@@ -146,8 +156,11 @@ InvocationResult invokeChecked(Store& store,
                                std::span<Value const> const& args,
                                std::span<Value> const& results) noexcept
 {
-    if (auto const checked = checkCall(store, function, args, results.size()); !checked)
-        return InvocationResult { .entry = Entry::Refused, .outcome = checked, .refusedGrowth = {} };
+    auto const checked = checkCall(store, function, args, results.size());
+    if (!checked)
+        return InvocationResult { .entry = Entry::Refused,
+                                  .outcome = std::unexpected { checked.error() },
+                                  .refusedGrowth = {} };
     // Past the nesting limit the invocation counts as entered and traps, as a call too deep does.
     if (auto const nesting = store.checkInvocationNesting(); !nesting)
         return InvocationResult { .entry = Entry::Entered,
@@ -159,20 +172,21 @@ InvocationResult invokeChecked(Store& store,
     auto scope = std::optional<RefusalScope> {};
     if (!isHeldDirectly)
         scope.emplace(store);
-    // A host's null enters as its hierarchy's bottom, as every engine stores it: here, the one checked entry
-    // into a guest or a host function, for every engine. Only a null that is not yet stored so is copied.
-    auto stored = std::vector<Value> {};
-    auto entryArgs = args;
-    if (!std::ranges::all_of(args, [](Value const& value) { return isStoredForm(value); }))
-    {
-        stored.assign(args.begin(), args.end());
-        normalizeNulls(stored);
-        entryArgs = stored;
-    }
     // Initializers run in order, so the record is read after the invocation, while the scope holds it.
-    return InvocationResult { .entry = Entry::Entered,
-                              .outcome = executor.invoke(store, function, entryArgs, results),
-                              .refusedGrowth = store.growthRecord() };
+    auto const enter = [&](std::span<Value const> entryArgs) {
+        return InvocationResult { .entry = Entry::Entered,
+                                  .outcome = executor.invoke(store, function, entryArgs, results),
+                                  .refusedGrowth = store.growthRecord() };
+    };
+    // A host's null enters as its hierarchy's bottom, as every engine stores it: here, the one checked entry
+    // into a guest or a host function, for every engine. Only a function with a reference parameter can be
+    // passed one, so only its arguments are scanned, and only a null that is not yet stored so is copied.
+    if (*checked == ReferenceArguments::None
+        || std::ranges::all_of(args, [](Value const& value) { return isStoredForm(value); }))
+        return enter(args);
+    auto stored = std::vector<Value>(args.begin(), args.end());
+    normalizeNulls(stored);
+    return enter(stored);
 }
 
 std::expected<void, Abrupt> checkHostOutcome(Store const& store,
