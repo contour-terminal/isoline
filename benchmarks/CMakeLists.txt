@@ -8,7 +8,8 @@
 # is part of every testing build, so it must compile with every supported compiler, MSVC's included), in the
 # trees scripts/benchmark.py configures with its flag table: isoline-benchmark (every Isoline engine and
 # dispatch), isoline-benchmark-simd-lanes (the SIMD lane kernels under callgrind),
-# isoline-benchmark-memory-paths (the interpreter's memory paths under callgrind) and the WAMR runners
+# isoline-benchmark-memory-paths (the interpreter's memory paths under callgrind), isoline-benchmark-fiber-switch
+# (a fiber switch's round trip) and the WAMR runners
 # (wamr/), which download WAMR's pinned source.
 
 add_library(isoline_benchmarks STATIC GuestRun.cpp)
@@ -33,6 +34,17 @@ if(ISOLINE_BENCHMARKS)
     add_executable(isoline-benchmark-memory-paths MemoryPaths.cpp)
     target_link_libraries(isoline-benchmark-memory-paths PRIVATE isoline::core isoline::text)
     isoline_apply_target_policy(isoline-benchmark-memory-paths)
+
+    # The fiber switch's round trip on the host backend (P12 D20): FiberSwitch.cpp says how. Its smoke run proves
+    # it works, and asserts no time; a target without a backend skips.
+    add_executable(isoline-benchmark-fiber-switch FiberSwitch.cpp)
+    target_link_libraries(isoline-benchmark-fiber-switch PRIVATE isoline::core)
+    isoline_apply_target_policy(isoline-benchmark-fiber-switch)
+    if(ISOLINE_TESTING)
+        add_test(NAME isoline-benchmark-fiber-switch-runs COMMAND isoline-benchmark-fiber-switch --iterations 1000)
+        set_tests_properties(isoline-benchmark-fiber-switch-runs PROPERTIES LABELS benchmark TIMEOUT 120
+                                                                            SKIP_RETURN_CODE 77)
+    endif()
 
     add_subdirectory(wamr)
 endif()

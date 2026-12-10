@@ -32,6 +32,9 @@ worked examples (`TerminalSession`, `Renderer`, `WrapPending`, …) name types i
 - Use smart pointers for ownership; do not use raw owning pointers
 - Do not introduce new third-party dependencies without strong justification
 - Do not suppress clang-tidy warnings with `NOLINT` comments; fix the underlying issue
+- **No `thread_local` in fiber-reachable code** (D7 of docs/design/p12-component-model-async.md): a fiber may
+  resume on another OS thread. `scripts/check-thread-local.py` enforces it, and holds the fiber switch sites to the
+  few `noinline` functions it lists, with no `errno` read after their switch and no `JitWriteScope` in them.
 
 ## Design Patterns & Principles
 

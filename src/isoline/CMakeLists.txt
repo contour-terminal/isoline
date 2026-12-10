@@ -626,6 +626,9 @@ isoline_apply_language_features(isoline_core)
 add_subdirectory(numerics)
 add_subdirectory(compiler)
 add_subdirectory(execution)
+# Fibers (isoline::fiber, P12): after the shared copy kernel's decision, whose target architecture and front end
+# its backend's rows are keyed by too.
+add_subdirectory(fiber)
 add_subdirectory(interpreter)
 add_subdirectory(text)
 # The test support of the code that reaches files through core::fs, before the tool whose tests link it.
@@ -647,7 +650,7 @@ isoline_add_module(
     HEADER_LIBRARIES isoline_identity
     NAMESPACES isoline isoline::api isoline::api::engines isoline::config
     INTERNAL_NAMESPACES isoline::binary isoline::runtime isoline::validate isoline::interpreter isoline::reference
-                        isoline::compiler isoline::execution isoline::numerics isoline::meta isoline::platform isoline::cache isoline::object
+                        isoline::compiler isoline::execution isoline::fiber isoline::numerics isoline::meta isoline::platform isoline::cache isoline::object
     # isoline/Contracts.hpp's: the declarations of the set spell their contracts through them. And
     # isoline/interpreter/DispatchAvailability.hpp's: the spelling of the tail calls the probe row passed with,
     # of the operation bodies' forced inlining where the front end has it, and of the threaded dispatch's
@@ -747,6 +750,9 @@ if(ISOLINE_TESTING)
     else()
         list(APPEND isolineTestSources execution/testing/PageProtectionLinux.cpp)
     endif()
+    # The fiber tests' probes (fiber/testing/CalleeSavedProbe.hpp): the Switch backend's architecture's assembly,
+    # chosen by fiber/CMakeLists.txt, or a stub where the build has no Switch backend, whose fiber cases skip.
+    list(APPEND isolineTestSources ${isolineFiberTestSources})
     # The hardening helper's runner of the arm64 hardening tests (execution/testing/HardeningHelper.hpp): arm64
     # Linux spawns the helper; every other target runs none.
     if(isolineHostArchitecture STREQUAL "Arm64" AND ISOLINE_TARGET_LINUX)
@@ -922,6 +928,9 @@ if(ISOLINE_TESTING)
         "FaultSites"
         "FeatureSupport"
         "Features"
+        "Fiber"
+        "FiberBackend"
+        "FiberStack"
         "FixedText"
         "FrameDescription"
         "FrameLayout"
@@ -989,6 +998,7 @@ if(ISOLINE_TESTING)
         "PollGate"
         "PollSiteTable"
         "PolledGrowth"
+        "PooledFiberStackAllocator"
         "Precompiled"
         "PrecompiledPlacement"
         "Profiler"

@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: Apache-2.0
+// The switch sites of a fiber (D7) are switchIntoFiber() and switchOutOfFiber(), each never inlined
+// (ISOLINE_FIBER_SWITCH_SITE, the front end's noinline attribute, fiber/CMakeLists.txt), so that nothing
+// thread-affine one of their callers holds is live across the switch; scripts/check-thread-local.py holds
+// them to that.
+#include <isoline/fiber/Fiber.hpp>
+
+#include <core/Assert.hpp>
+
+#include <cstddef>
+#include <expected>
+#include <functional>
+#include <memory>
+#include <span>
+#include <utility>
+
+#include <isoline/fiber/FiberBackend.hpp>
+#include <isoline/fiber/FiberBackendChoice.hpp>
+#include <isoline/fiber/FiberError.hpp>
+#include <isoline/fiber/FiberSanitizer.hpp>
+#include <isoline/fiber/FiberStack.hpp>
+#include <isoline/meta/Check.hpp>
+
+namespace isoline::fiber
+{
+
+Fiber::Fiber(FiberStack stack, std::function<void(Fiber&)> entry) noexcept:
+    _stack { std::move(stack) }, _entry { std::move(entry) }, _switcher {}, _sanitizer {}
+{
+}
+
+std::expected<std::unique_ptr<Fiber>, FiberError> Fiber::create(FiberStack stack,
+                                                                std::function<void(Fiber&)> entry)
+{
+    return create(backendOf(hostFiberBackend()), std::move(stack), std::move(entry));
+}
+
+std::expected<std::unique_ptr<Fiber>, FiberError> Fiber::create(IFiberBackend& backend,
+                                                                FiberStack stack,
+                                                                std::function<void(Fiber&)> entry)
+{
+    // The backend holds the fiber's address and the stack's place in it, so it is prepared once the fiber
+    // exists.
+    auto fiber = std::unique_ptr<Fiber> { new Fiber { std::move(stack), std::move(entry) } };
+    auto switcher = backend.prepare(fiber->_stack, &Fiber::run, fiber.get());
+    if (!switcher)
+        return std::unexpected { switcher.error() };
+    fiber->_switcher = std::move(*switcher);
+    return fiber;
+}
+
+Fiber::~Fiber()
+{
+    // D13: no fiber is freed with live frames; its owner unwinds it first.
+    ISOLINE_PRECONDITION(hasNoLiveFrames());
+    _sanitizer.atDestruction();
+}
+
+bool Fiber::hasNoLiveFrames() const noexcept
+{
+    return _phase == Phase::Fresh || _phase == Phase::Finished;
+}
+
+FiberState Fiber::state() const noexcept
+{
+    return _phase == Phase::Finished ? FiberState::Finished : FiberState::Suspended;
+}
+
+FiberState Fiber::resume(ResumeSignal signal)
+{
+    Require(_phase != Phase::Running && _phase != Phase::Finished);
+    _signal = signal;
+    _phase = Phase::Running;
+    switchIntoFiber();
+    return state();
+}
+
+ResumeSignal Fiber::suspend()
+{
+    Require(_phase == Phase::Running);
+    _phase = Phase::Suspended;
+    switchOutOfFiber();
+    return _signal;
+}
+
+FiberStack Fiber::retire(std::unique_ptr<Fiber> fiber) noexcept
+{
+    ISOLINE_PRECONDITION(fiber != nullptr && fiber->hasNoLiveFrames());
+    return std::move(fiber->_stack);
+}
+
+ISOLINE_FIBER_SWITCH_SITE void Fiber::switchIntoFiber() noexcept
+{
+    auto const stack = _stack.placement() == StackPlacement::Isoline
+                           ? std::span<std::byte const> { _stack.usable() }
+                           : std::span<std::byte const> {};
+    _sanitizer.beforeSwitchIn(stack);
+    _switcher->switchIn();
+    _sanitizer.afterSwitchIn();
+}
+
+ISOLINE_FIBER_SWITCH_SITE void Fiber::switchOutOfFiber() noexcept
+{
+    _sanitizer.beforeSwitchOut(FiberDeparture::Suspends);
+    _switcher->switchOut();
+    _sanitizer.afterArrival();
+}
+
+void Fiber::run(void* argument) noexcept
+{
+    // Nothing here takes a local's address, so it keeps no fake frame under AddressSanitizer: the last
+    // beforeSwitchOut() frees the fiber's fake stack, and this frame returns after it, into the backend's
+    // final switch.
+    auto& fiber = *static_cast<Fiber*>(argument);
+    fiber._sanitizer.afterArrival();
+    fiber._entry(fiber);
+    fiber._phase = Phase::Finished;
+    fiber._sanitizer.beforeSwitchOut(FiberDeparture::Finishes);
+}
+
+} // namespace isoline::fiber

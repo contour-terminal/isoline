@@ -1,0 +1,136 @@
+#!/usr/bin/env -S python3 -I
+# SPDX-License-Identifier: Apache-2.0
+"""The fiber thread-affinity check's decisions (scripts/check-thread-local.py), on fixture trees."""
+
+import contextlib
+import importlib.util
+import io
+import pathlib
+import sys
+import tempfile
+import unittest
+
+_spec = importlib.util.spec_from_file_location(
+    "check_thread_local", pathlib.Path(__file__).resolve().parent / "check-thread-local.py")
+check = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(check)
+
+FIBER = """\
+// The switch sites.
+ISOLINE_FIBER_SWITCH_SITE void Fiber::switchIntoFiber() noexcept
+{
+    _switcher->switchIn();
+}
+
+ISOLINE_FIBER_SWITCH_SITE void Fiber::switchOutOfFiber() noexcept
+{
+    _switcher->switchOut();
+}
+"""
+
+SWITCH = """\
+extern "C" void isolineFiberSwitch(SwitchFrame* save, SwitchFrame const* load) noexcept;
+extern "C" void isolineFiberStart(SwitchFrame* save, SwitchFrame const* load, void* argument) noexcept;
+ISOLINE_FIBER_SWITCH_SITE void switchIn() noexcept override
+{
+    isolineFiberStart(&_resumer, &_fiber, this);
+}
+ISOLINE_FIBER_SWITCH_SITE void switchOut() noexcept override { isolineFiberSwitch(&_fiber, &_resumer); }
+ISOLINE_FIBER_SWITCH_SITE void isolineFiberMain(void* argument) noexcept
+{
+    static_cast<SwitchSwitcher*>(argument)->switchOut();
+}
+"""
+
+
+def findingsOf(files):
+    """The findings of a fixture tree holding @p files (path under src/isoline/ to text), with the two
+    switch-site files present unless @p files replaces them."""
+    tree = {"fiber/Fiber.cpp": FIBER, "fiber/SwitchFiber.cpp": SWITCH, **files}
+    with tempfile.TemporaryDirectory() as root:
+        for relative, text in tree.items():
+            path = pathlib.Path(root) / "src/isoline" / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        return check.check(root)
+
+
+def rulesOf(findings):
+    return sorted(finding.rule for finding in findings)
+
+
+class ThreadLocalTest(unittest.TestCase):
+    def test_the_shipped_switch_sites_are_clean(self):
+        self.assertEqual(findingsOf({}), [])
+
+    def test_a_hit_in_a_library_source_fails(self):
+        findings = findingsOf({"runtime/Store.cpp": "namespace x {\nthread_local int depth = 0;\n}\n"})
+        self.assertEqual(rulesOf(findings), ["thread-local"])
+        self.assertEqual((findings[0].path, findings[0].line), ("src/isoline/runtime/Store.cpp", 2))
+
+    def test_a_hit_in_a_header_fails(self):
+        self.assertEqual(rulesOf(findingsOf({"runtime/Store.hpp": "static thread_local int depth;\n"})),
+                         ["thread-local"])
+
+    def test_a_hit_in_test_support_passes(self):
+        self.assertEqual(findingsOf({"platform/testing/VirtualUnwindWindows.cpp": "thread_local int x = 0;\n"}),
+                         [])
+
+    def test_a_hit_in_a_test_passes(self):
+        self.assertEqual(findingsOf({"runtime/Store_test.cpp": "thread_local int x = 0;\n"}), [])
+
+    def test_a_hit_in_a_comment_or_literal_passes(self):
+        text = ('// thread_local in a line comment\n/* and thread_local\n in a block */\n'
+                'auto const a = "thread_local";\nauto const b = R"(thread_local)";\nauto const c = \'t\';\n')
+        self.assertEqual(findingsOf({"runtime/Store.cpp": text}), [])
+
+
+class SwitchSiteTest(unittest.TestCase):
+    def test_a_switch_outside_a_marked_function_fails(self):
+        text = FIBER + "void Fiber::other() noexcept\n{\n    _switcher->switchIn();\n}\n"
+        findings = findingsOf({"fiber/Fiber.cpp": text})
+        self.assertEqual(rulesOf(findings), ["unmarked-switch"])
+        self.assertEqual(findings[0].line, 13)
+
+    def test_a_marked_function_that_is_no_row_fails(self):
+        text = FIBER + "ISOLINE_FIBER_SWITCH_SITE void Fiber::third() noexcept\n{\n    _switcher->switchIn();\n}\n"
+        self.assertEqual(rulesOf(findingsOf({"fiber/Fiber.cpp": text})), ["unlisted-switch-site"])
+
+    def test_a_row_without_its_function_fails(self):
+        text = FIBER.replace("ISOLINE_FIBER_SWITCH_SITE void Fiber::switchOutOfFiber", "void Fiber::switchOutOfFiber")
+        self.assertEqual(rulesOf(findingsOf({"fiber/Fiber.cpp": text})), ["missing-switch-site", "unmarked-switch"])
+
+    def test_errno_after_a_switch_fails(self):
+        text = FIBER.replace("    _switcher->switchIn();\n", "    _switcher->switchIn();\n    auto const e = errno;\n")
+        self.assertEqual(rulesOf(findingsOf({"fiber/Fiber.cpp": text})), ["errno-after-switch"])
+
+    def test_errno_before_a_switch_passes(self):
+        text = FIBER.replace("    _switcher->switchIn();\n", "    auto const e = errno;\n    _switcher->switchIn();\n")
+        self.assertEqual(findingsOf({"fiber/Fiber.cpp": text}), [])
+
+    def test_a_jit_write_scope_in_a_switch_site_fails(self):
+        text = FIBER.replace("    _switcher->switchOut();\n",
+                             "    auto const scope = platform::JitWriteScope {};\n    _switcher->switchOut();\n")
+        self.assertEqual(rulesOf(findingsOf({"fiber/Fiber.cpp": text})), ["jit-write-scope-across-switch"])
+
+    def test_a_declaration_is_no_switch(self):
+        self.assertEqual(findingsOf({"fiber/Other.hpp": 'extern "C" void isolineFiberSwitch(void*, void*);\n'}), [])
+
+    def test_a_missing_switch_site_file_fails(self):
+        with tempfile.TemporaryDirectory() as root:
+            (pathlib.Path(root) / "src/isoline").mkdir(parents=True)
+            self.assertEqual(rulesOf(check.check(root)), ["missing-switch-site", "missing-switch-site"])
+
+    def test_main_reports_and_fails(self):
+        with tempfile.TemporaryDirectory() as root:
+            (pathlib.Path(root) / "src/isoline/runtime").mkdir(parents=True)
+            (pathlib.Path(root) / "src/isoline/runtime/Store.cpp").write_text("thread_local int x;\n")
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                status = check.main(["--root", root])
+            self.assertEqual(status, 1)
+            self.assertIn("src/isoline/runtime/Store.cpp:1: thread-local:", output.getvalue())
+
+
+if __name__ == "__main__":
+    sys.exit(unittest.main())

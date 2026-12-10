@@ -602,6 +602,15 @@ if(Python3_Interpreter_FOUND)
     # (scripts/check-spectre-select.py, which traces the select's value to the access's address),
     # and the checker's own fixtures. Unoptimized, sanitized or coverage builds keep the mask's arithmetic as
     # written, so only an optimized one can lose it. Switch is built always, so every optimized ELF build runs it.
+    # Nothing thread-affine is live across a fiber switch (P12 D7, AGENT.md): no thread_local in the library's
+    # sources, and the switch sites are the few noinline functions scripts/check-thread-local.py lists, with no
+    # errno read after their switch and no JitWriteScope in them; and the checker's own fixtures.
+    add_test(NAME check-thread-local
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-thread-local.py")
+    set_tests_properties(check-thread-local PROPERTIES LABELS lint)
+    add_test(NAME check-thread-local-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-thread-local_test.py")
+    set_tests_properties(check-thread-local-selftest PROPERTIES LABELS lint)
     add_test(NAME check-spectre-select-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-spectre-select_test.py")
     set_tests_properties(check-spectre-select-selftest PROPERTIES LABELS lint)
@@ -778,6 +787,11 @@ set_tests_properties(module-surface-selftest PROPERTIES LABELS lint)
 add_test(NAME shared-copy-kernel-selftest
          COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/shared-copy-kernel_test.cmake")
 set_tests_properties(shared-copy-kernel-selftest PROPERTIES LABELS lint)
+# Which fiber backend each target switches with, and that no row hands a Windows target the System V / AAPCS64
+# assembly (cmake/IsolineFiberBackend.cmake), one row per case.
+add_test(NAME fiber-backend-selftest
+         COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/fiber-backend_test.cmake")
+set_tests_properties(fiber-backend-selftest PROPERTIES LABELS lint)
 
 # The header check's seal, on a fixture project configured with this build's compiler and generator: a
 # target registered after the check fails the configure, naming it; registered before, it configures.
@@ -1378,7 +1392,9 @@ set(isolineContractRows
     "Contract.CompiledModuleCode.guardCodeNeedsAHandler|!guarded \\|\\| handler != nullptr"
     "Contract.CompiledModuleCode.registeredExactlyWhenItNeedsIt|_registration\\.has_value\\(\\) == needsRegistration\\(\\*_code\\)"
     "Contract.Compiler.trampolineBindsTheTrapExit|trapExitOffset\\.has_value\\(\\)"
-    "Contract.CompiledRoots.appendedOnlyWhileInnermost|\\*_invocations == _depth")
+    "Contract.CompiledRoots.appendedOnlyWhileInnermost|\\*_invocations == _depth"
+    "Contract.Fiber.resumeOfAFinishedFiber|_phase != Phase::Running && _phase != Phase::Finished"
+    "Contract.Fiber.destroyingASuspendedFiber|hasNoLiveFrames\\(\\)")
 set(isolineContractCases)
 foreach(contract IN LISTS isolineContractRows)
     string(FIND "${contract}" "|" separator)
