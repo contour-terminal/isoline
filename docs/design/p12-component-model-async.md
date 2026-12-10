@@ -107,7 +107,8 @@ of the definitions through which code can block **on a stack**:
 - a stackful async lift (its implicit thread may block anywhere);
 - a synchronous lower of an async-typed function (the caller waits for the subtask);
 - a blocking built-in: `waitable-set.wait`, the synchronous stream/future copies and cancels, synchronous
-  `subtask.cancel`, `yield`, and every `thread.*` built-in that suspends or yields.
+  `subtask.cancel`, `yield`, and every `thread.*` built-in that suspends or yields;
+- `thread.new-indirect`: it blocks nothing itself, but the thread it creates is stackful and needs a fiber.
 
 Callback lifts and async lowers alone do not make a component `May`: a callback core call returns to its loop, and an
 async lower returns `BLOCKED` instead of waiting. A new blocking built-in is one row of the table. This is static at
@@ -146,7 +147,9 @@ the component store's fiber layer, so the `UContext` backend also runs in the Li
 
 **No FP control state is switched** (MXCSR, x87 CW, FPCR): guest code always runs under the defaults the host entry
 pins (D7), so a switch has nothing to restore, and saving the whole MXCSR would roll back the sticky flags another
-fiber raised (`embedding.md` § the FP environment: flags stay raised).
+fiber raised (`embedding.md` § the FP environment: flags stay raised). glibc's `swapcontext` does save and restore
+the FP environment, so the `UContext` backend carries the raised exception flags across it: it reads them before
+`swapcontext` and raises them again after (`fetestexcept`/`feraiseexcept`), so the flags stay raised there too.
 
 *Why:* the assembly switch is a few ns and under our control, where we already own the trampolines and their
 CET/GCS handling. On Windows, hand-switching the TIB, the guard-page machinery and CET is where hand-rolled fibers
@@ -169,13 +172,22 @@ committed by the OS as it is touched. Its usable size is the engine's guest part
 | compiled, realtime | `nativeStackBytes` (default 1 MiB) |
 | compiled, deterministic | `requiredNativeStack(limits)` (~135 MiB at default limits; it already includes `NestedInvocationBytes × maxNestedInvocations`) |
 
-- **Nesting is fitted to the reserve**, as `StackFit::FitToThisThread` fits a thread: on a fiber, the store nests at
-  most `min(maxNestedCalls, maxNestedInvocations, (reserve − base) / bytesPerHop)`, with `bytesPerHop` and `base`
-  the build's measured values (`embedding.md` § Stack per hop; one constant per build configuration, held to the
-  measurement by `Calls.stackPerHop`). One hop more traps `CallStackExhausted`, as on a thread: a guest can never
-  run a fiber into its guard region, on any engine (the interpreters have no native stack guard). The 1 MiB default
-  gives release builds the full 80 hops (clang 4 704 B/hop: 80 hops = 376 KB) with margin; debug builds nest fewer
-  hops on a fiber than on an 8 MiB thread.
+- **The hop cost** is one constant per build configuration: the **largest** per-hop cost measured across all three
+  engines and both hop shapes (`Calls.stackPerHop`, `Typed.stackPerDirectReentryHop`), with a 2× margin, plus its
+  base; the measurement tests hold the constants to the build.
+- **Realtime mode fits nesting to the reserve**, as `StackFit::FitToThisThread` fits a thread: on a fiber, the store
+  nests at most `min(maxNestedCalls, maxNestedInvocations, (reserve − base) / hopCost)`. One hop more traps
+  `CallStackExhausted`, as on a thread: a guest can never run a fiber into its guard region, on any engine (the
+  interpreters have no native stack guard). The 1 MiB default gives release builds the full 80 hops (clang: 80 × 2 ×
+  4 704 B ≈ 753 KB); debug builds nest fewer hops on a fiber than on an 8 MiB thread.
+- **Deterministic mode never fits**, because a fitted bound would differ per build. There the fiber's host part is
+  raised to hold the configured hops, `max(fiberHostReserveBytes, hops × hopCost + base)`, as
+  `coverDeterministicStack` already raises `nativeStackBytes` (`api/EngineChoice.cpp`), so every build nests exactly
+  `min(maxNestedCalls, maxNestedInvocations)` hops. The budget is still charged the configured
+  `fiberHostReserveBytes`, not the raised size, so the charge, and with it the point where `maxFiberStackBytes` is
+  reached, is the same in every build. *Rejected:* refusing a deterministic store whose reserve cannot hold the hops
+  (with a 2× margin, MSVC debug needs ~2.6 MB for 80 hops, so every deterministic async store would be refused there
+  at the defaults).
 - **Budgets.** A new row **`maxFiberStackBytes`** (default 1 GiB) is charged each live fiber's **host reserve**
   before its stack is mapped (charge before allocate); `maxLiveValueBytes` keeps its meaning. A new row
   **`maxThreads`** (live component threads per store, default 1 024) bounds address space: past it
@@ -191,7 +203,11 @@ committed by the OS as it is touched. Its usable size is the engine's guest part
   `maxThreads`. A refused mapping is the trap `FiberUnavailable`, which, like the host running out of memory, is not
   deterministic.
 - **Pool** (**call**). A per-store pool keeps a few exited fibers' stacks for reuse (no `mmap`/`munmap` per task).
-  They are never guest-visible, so they are not zeroed (Wasmtime's `async_stack_zeroing` defaults off too).
+  They are never guest-visible, so they are not zeroed (Wasmtime's `async_stack_zeroing` defaults off too). A pooled
+  stack stays charged to `maxFiberStackBytes` until the pool releases it to the OS, so the budget bounds live and
+  pooled stacks together.
+- **Shadow stacks** (D5) double the reserved address space of each fiber on a CET or GCS process. They are not charged
+  (they hold return addresses only and are committed as they are used), but `maxThreads` bounds them too.
 
 *Rejected:* a small stack with the scratch moved to the heap (the guest part, not 10 KiB of scratch, is the real
 need); charging the reserve to `maxLiveValueBytes` (async capacity would depend on how many values a guest holds;
@@ -224,8 +240,10 @@ the mechanism for each engine:
 
 **Where a switch can happen (the invariant everything rests on).** A fiber switches only inside a **host call**: a
 canonical built-in or a lowered import, which the core store sees as a host call. In compiled code that is the
-`CallHost` stub (`Settles::Yes`), so the lease is settled (`BudgetState::Settled`) at every switch; in the
-interpreters it is their host-call path. Nothing else switches.
+`CallHost` stub (`Settles::Yes`); in the interpreters it is their host-call path, which settles too. The switch
+**checks** that the lease is settled (`BudgetState::Settled`) and refuses otherwise, so a future caller cannot
+switch from an unsettled stub: P21's atomic-wait stubs are `Settles::WhenObserved`, so P21 Task 19 settles before it
+suspends. Nothing else switches.
 
 **Store-wide, unchanged contract.** `maxCallDepth` and `maxStackValues` count the Wasm frames and stack values of
 **every invocation in progress**, suspended fibers' included (`runtime/Limits.hpp:51` read literally: a suspended
@@ -260,6 +278,11 @@ step budget of the host entry that resumed it (below). Suspending leaves that sc
 `tick` returns with it outstanding, which is legal because it belongs to another context (the "scope destroyed while
 a call made in it runs" check, `embedding.md:514`, is per context).
 
+**"A call is running" checks.** A suspended fiber is not a running call: the store's re-entrancy checks
+(`instantiate`'s refusal while a call runs, `CallerCode::Running`) look only at the current stack chain, so an
+embedder may instantiate or call between `tick`s while tasks are suspended, as Wasmtime 51 allows. Teardown is the
+exception: it counts suspended fibers and unwinds them first (D13).
+
 **Steps** (**call**): every outermost host entry into a component store (`call`, `callAsync`, `tick`, `runUntil`)
 starts one step budget, and every fiber resumed under it charges that budget. A fiber suspended under one entry and
 resumed under the next charges the next.
@@ -267,12 +290,21 @@ resumed under the next charges the next.
 **Exception sweeps visit every stack.** Today `addException` does not sweep while any host function runs
 (`_hostCalls > 0`, `Store.cpp:556`), because a host function's locals are no roots. A component built-in or lowering
 that a fiber is suspended in holds no core exception reference (the canonical ABI has none), so it must not stop
-sweeps: the count becomes per context and counts only **embedder** host functions, and a sweep walks every
-context's frames — the running one from `ExecutionState`, each suspended one from its saved exit frame — and every
-`ExceptionRootsRegistration` (already a doubly linked list, so out-of-order unregistration is fine). Async guests then
-reclaim exceptions as synchronous ones do, and P20's GC roots get the walk they need. *Rejected:* keeping the
-store-wide count (sweeps would stop whenever any fiber is suspended, so exception-heavy async guests would hit
-`ExceptionLimitExceeded` early: a behaviour difference between sync and async, and P20 would have to redo it).
+sweeps. The rule becomes: **a sweep runs only when no stack, running or suspended, has an embedder host function in
+progress** (each context counts its embedder host functions, and the store sums them; Isoline's own built-ins and
+lowerings are not counted). An embedder host function may hold an unescaped `exnref` in its locals, and once fibers
+reach core stores (P21 Task 19) one may be suspended on another stack, so counting only the current stack would be
+unsound. A sweep walks every context's frames — the running one from `ExecutionState`, each suspended one from its
+saved exit frame — and every `ExceptionRootsRegistration` (already a doubly linked list, so out-of-order
+unregistration is fine).
+
+The compiled half of that walk rests on P5b's per-site stack maps and exit-frame recording (P5b D16, D17; Tasks 13
+and 14), which have not landed: `ContextLayout.hpp:140` says of the exit frame "Nothing writes it yet". Until they
+land, **a sweep is skipped while a compiled fiber is suspended** (the interpreters' frames are walkable today), so
+the rule is sound before and complete after. Async guests then reclaim exceptions as synchronous ones do, and P20's
+GC roots get the walk they need. *Rejected:* keeping the store-wide count of every host call (sweeps would stop
+whenever any fiber is suspended, so exception-heavy async guests would hit `ExceptionLimitExceeded` early: a
+behaviour difference between sync and async, and P20 would have to redo it).
 
 This touches all three engines, `runtime::Store`, `compiler/ContextLayout.hpp` and `execution/RuntimeStubs.*`,
 which is why it is its own task (3) before any component work runs on a fiber.
@@ -295,8 +327,9 @@ is about what is live, not about the call being opaque:
   switch touches no FP control state (D3).
 - **Thread preparation.** A thread that resumes a compiled fiber must hold a `ThreadPreparation`
   (`Engine::prepareThread()`, `embedding.md:147`: the alternate signal stack, the code-memory sync), as a thread that
-  calls in must today. Every host entry checks it, as `call` does; moving a store between threads between `tick`s
-  needs nothing more.
+  calls in must today. As today this is the embedder's contract (`embedding.md:147`), documented for `tick` and
+  `runUntil` beside `call`, and checked by a `Require` when a compiled fiber is resumed; moving a store between
+  threads between `tick`s needs nothing more.
 - **Windows:** the driving thread is converted with `ConvertThreadToFiber` on its first switch if it is not one yet
   (`IsThreadAFiber`), and converted back only if Isoline converted it.
 
@@ -328,7 +361,9 @@ allowed today).
 ### D9: Scheduling is deterministic
 
 Where `definitions.py` consults `DETERMINISTIC_PROFILE`, Isoline behaves as if it were `True`: `wait_until` never
-returns early, and `End.cancel` against a guest or host peer notifies at once (988-989). The remaining random choices
+returns early, and `End.cancel` against a **guest** peer notifies at once (988-989). Against a **host** peer the
+notification comes when the host answers: at once if its producer or consumer answers `Cancelled` or a final result
+to `Finish::Yes`, later if it answers `Pending` (D11), which the reference allows for host ends. The remaining random choices
 are fixed: `tick` and the sync-callee loop (`definitions.py:2124`, `random.choice`) take the **first thread, in the
 store's `waiting` order (the order of `start_waiting`), whose `ready_func` holds**; a waitable set takes its elements
 in join order (the reference shuffles). Readiness is a predicate, not an event, so the order is that of
