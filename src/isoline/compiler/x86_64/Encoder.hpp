@@ -72,10 +72,11 @@ enum class Form : uint8_t
     RegisterVexModRmImmediate, ///< ModRM.reg, VEX.vvvv, ModRM.rm, the immediate (Intel's RVMI: vshufps).
     RegisterVexModRmRegister,  ///< ModRM.reg, VEX.vvvv, ModRM.rm, a register in the immediate (Intel's RVMR:
                                ///< vblendvps).
+    ImmediateOnly,             ///< The immediate alone (Intel's I: ret imm16).
 };
 
 /// The last Form enumerator.
-inline constexpr auto LastForm = Form::RegisterVexModRmRegister;
+inline constexpr auto LastForm = Form::ImmediateOnly;
 
 /// The most explicit operands an instruction form has.
 inline constexpr auto MaximumExplicitOperands = std::size_t { 4 };
@@ -123,6 +124,7 @@ inline constexpr auto FormTable = std::to_array<FormRow>({
     { .form = Form::RegisterVexModRmRegister,
       .fields = { Field::ModRmReg, Field::VexRegister, Field::ModRmRm, Field::ImmediateRegister },
       .count = 4 },
+    { .form = Form::ImmediateOnly, .fields = { Field::Immediate }, .count = 1 },
 });
 
 static_assert(
@@ -276,6 +278,7 @@ enum class Immediate : uint8_t
     Bits32,     ///< Four bytes.
     Bits64,     ///< Eight bytes (movabs).
     Relative32, ///< A rel32 to a label.
+    Bits16,     ///< Two bytes (ret imm16's count).
 };
 
 /// A row's opcode: one to three bytes, escapes included.
@@ -313,6 +316,7 @@ enum class OperandKind : uint8_t
     Unsigned8,        ///< An 8-bit immediate, unsigned (a shift count).
     Signed32,         ///< A 32-bit immediate, sign-extended to 64 bits.
     Unsigned32,       ///< A 32-bit immediate of a 32-bit operation.
+    Unsigned16,       ///< A 16-bit immediate, unsigned (ret imm16's count of bytes popped).
     Signed64,         ///< A 64-bit immediate.
     Rounding,         ///< roundss's 8-bit rounding mode; bit 2 (use MXCSR) is never set.
     Predicate,        ///< cmpps's 8-bit comparison predicate, 0 to 7, which llvm-mc spells in the mnemonic
@@ -366,6 +370,7 @@ namespace roles
     inline constexpr auto U8 = OperandKind::Unsigned8;              ///< An unsigned 8-bit immediate.
     inline constexpr auto S32 = OperandKind::Signed32;              ///< A sign-extended 32-bit immediate.
     inline constexpr auto U32 = OperandKind::Unsigned32;            ///< A 32-bit operation's immediate.
+    inline constexpr auto U16 = OperandKind::Unsigned16;            ///< An unsigned 16-bit immediate.
     inline constexpr auto S64 = OperandKind::Signed64;              ///< A 64-bit immediate.
     inline constexpr auto Rounding = OperandKind::Rounding;         ///< A rounding mode.
     inline constexpr auto Predicate = OperandKind::Predicate;       ///< cmpps's predicate.
@@ -532,6 +537,7 @@ inline constexpr auto LastMnemonic = static_cast<Mnemonic>(MnemonicCount - 1);
         case OperandKind::Signed32:
         case OperandKind::Unsigned32: return Immediate::Bits32;
         case OperandKind::Signed64: return Immediate::Bits64;
+        case OperandKind::Unsigned16: return Immediate::Bits16;
         case OperandKind::Label: return Immediate::Relative32;
         default: return Immediate::None;
     }

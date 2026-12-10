@@ -41,6 +41,10 @@ class ForwardingTarget: public ITarget
     {
         return _target->conventionRow(convention);
     }
+    [[nodiscard]] ConventionRow const& internalConventionRow(ContextReload reload) const noexcept override
+    {
+        return _target->internalConventionRow(reload);
+    }
     [[nodiscard]] std::span<PhysicalRegister const> allocatable(
         RegisterClass registerClass) const noexcept override
     {

@@ -58,6 +58,8 @@ namespace
         { Pseudo::FillMemory, "fill-memory" },
         { Pseudo::SharedFillMemory, "shared-fill-memory" },
         { Pseudo::AtomicLoop, "atomic-loop" },
+        { Pseudo::TailCallDirect, "tail-call-direct" },
+        { Pseudo::TailCallDispatched, "tail-call-dispatched" },
         { Pseudo::Entry, "entry" },
     });
 
@@ -112,6 +114,11 @@ uint64_t X64Target::codeLimit() const noexcept
 BranchTargetEnforcement X64Target::branchTargets() const noexcept
 {
     return BranchTargetEnforcement::None;
+}
+
+machine::ConventionRow const& X64Target::internalConventionRow(machine::ContextReload reload) const noexcept
+{
+    return x86_64::internalConventionRow(reload);
 }
 
 machine::ConventionRow const& X64Target::conventionRow(machine::Convention convention) const

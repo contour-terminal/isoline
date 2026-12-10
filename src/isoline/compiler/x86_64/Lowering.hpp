@@ -948,6 +948,14 @@ void chargeFrame(Writer const& writer, uint64_t frameCost);
 /// The IR's leaveFrame: the depth and the stack values given back, each in place.
 void releaseFrame(Writer const& writer, uint64_t frameCost);
 
+/// The bytes of stack arguments a callee of @p row with @p arguments and @p results takes off the stack as
+/// it returns (P5b Decision D7): its stack-argument area under a callee-pop row (StackArgumentCleanup), none
+/// under a caller-pop one. A caller re-subtracts them after the call.
+[[nodiscard]] uint32_t poppedBytesOf(machine::ConventionRow const& row,
+                                     std::span<intermediate::Type const> arguments,
+                                     std::span<intermediate::Type const> results,
+                                     std::pmr::memory_resource& memory);
+
 /// A value passed to or returned from a call.
 struct CallValue
 {
@@ -1008,6 +1016,45 @@ std::pmr::vector<machine::VirtualRegister> callImport(Writer const& writer,
                                                       uint32_t function,
                                                       std::span<CallValue const> arguments,
                                                       std::span<intermediate::Type const> results);
+
+/// What a tail call passes on of its own function (P5b Decision D7).
+struct TailFrame
+{
+    uint32_t incomingBytes = 0; ///< The function's own stack-argument bytes, which its caller gave it.
+    /// The caller's result area's pointer, which the function was passed and passes on unchanged: the
+    /// callee's results are the function's; none where the results fit the registers.
+    std::optional<machine::VirtualRegister> resultPointer {};
+};
+
+/// A tail call of the module's function of code index @p codeIndex, reached by @p jump (TailCallDirect):
+/// its stack arguments stored to the outgoing area, its register arguments and the forwarded result pointer
+/// at their positions; it ends the block.
+void tailCallDirect(Writer const& writer,
+                    CallConventions const& conventions,
+                    uint32_t codeIndex,
+                    TailJump jump,
+                    TailFrame const& frame,
+                    std::span<CallValue const> arguments,
+                    std::span<intermediate::Type const> results);
+
+/// A tail call through the dispatch row @p row (checkDispatch's or checkFunctionReference's), of function
+/// address @p reference >> 32 (TailCallDispatched).
+void tailCallIndirect(Writer const& writer,
+                      CallConventions const& conventions,
+                      machine::VirtualRegister row,
+                      machine::VirtualRegister reference,
+                      TailFrame const& frame,
+                      std::span<CallValue const> arguments,
+                      std::span<intermediate::Type const> results);
+
+/// A tail call of imported function @p function, through its dispatch row (TailCallDispatched): compiled
+/// code is jumped to with the row's context, a host function called and its results returned.
+void tailCallImport(Writer const& writer,
+                    CallConventions const& conventions,
+                    uint32_t function,
+                    TailFrame const& frame,
+                    std::span<CallValue const> arguments,
+                    std::span<intermediate::Type const> results);
 
 /// callStub: runtime stub @p stub with the execution state, the instance context and @p operands (each a
 /// 64-bit word), under the host convention; a status other than StubSucceeded leaves through the trap exit.
@@ -1107,13 +1154,15 @@ struct OutOfLinePath
     /// What kind of path.
     enum class Kind : uint8_t
     {
-        TrapSubject, ///< A trap site that also stores a subject register.
-        PollSlow,    ///< A poll's slow path.
-        CopyMemory,  ///< memory.copy's out-of-line path: the stub on the stored operands.
-        FillMemory,  ///< memory.fill's out-of-line path: the stub on the stored operands.
-        HostCall,    ///< A dispatched call's host-call path.
-        JumpTable,   ///< A switch's jump table.
-        EntryPoll,   ///< The FunctionEntry poll's slow path, before the frame.
+        TrapSubject,  ///< A trap site that also stores a subject register.
+        PollSlow,     ///< A poll's slow path.
+        CopyMemory,   ///< memory.copy's out-of-line path: the stub on the stored operands.
+        FillMemory,   ///< memory.fill's out-of-line path: the stub on the stored operands.
+        HostCall,     ///< A dispatched call's host-call path.
+        TailHostCall, ///< A dispatched tail call's host-call path, which returns the host's results.
+        TailShuffle,  ///< A tail call's move of the frame link and its arguments, in a link-only range.
+        JumpTable,    ///< A switch's jump table.
+        EntryPoll,    ///< The FunctionEntry poll's slow path, before the frame.
     };
 
     Kind kind = Kind::TrapSubject; ///< Which.
@@ -1319,7 +1368,22 @@ void entrySlowPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
 /// The epilogue, the canonical one an unwinder recognizes and the only way out of a body: lea rsp, [rbp − 8n]
 /// back to the n pushes, the pops in reverse, pop rbp, ret.
-void leaveFrame(FunctionEmitter& emitter);
+/// @param popped The function's own stack-argument bytes, which `ret imm16` pops (P5b Decision D7).
+void leaveFrame(FunctionEmitter& emitter, uint32_t popped);
+
+/// A tail call (TailCallDirect or TailCallDispatched at @p instruction; P5b Decision D7): through a row, the
+/// host check first (a host row's path out of line, which calls it and returns its results) and r14 from the
+/// row; then the callee-saved registers restored from their slots (mov, never pop). A call that keeps its
+/// stack-argument area moves its stack arguments above the frame link and leaves by the canonical epilogue's
+/// jumping form, `lea rsp, [rbp]; pop rbp`, then `jmp rel32` or `rex.w jmp r11`. One that resizes the area
+/// jumps to its shuffle out of line (tailShufflePath()). Nothing is written below rsp.
+void tailCall(FunctionEmitter& emitter, uint32_t instruction);
+
+/// A resizing tail call's shuffle, in its function's link-only range: the frame link (the saved rbp and the
+/// return address) copied up or down by the areas' difference, a multiple of 16, and rbp switched to it; the
+/// stack arguments moved above it; the canonical epilogue's jumping form. The outgoing area the selection
+/// reserved (twice the callee's area) keeps the moved link clear of the arguments still to move.
+void tailShufflePath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
 /// A Pseudo::Poll's registers: its countdown, decremented in place, and the interrupt flag's address.
 struct PollRegisters
@@ -1652,6 +1716,12 @@ void callDispatched(FunctionEmitter& emitter, uint32_t instruction);
 /// RawValues, callStub(CallHost) with the function address, a failed status to the trap exit, the results
 /// read back into their registers or the result area, back to after the call.
 void hostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path);
+
+/// A dispatched tail call's host-call path (a host row): hostCallPath()'s marshalling and CallHost, the
+/// forwarded result pointer kept in the outgoing area across it, the results to the internal result
+/// registers and through that pointer, then the function's epilogue: the frame was released before the
+/// call, as the reference's tailCall releases it (P5b Decision D7).
+void tailHostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path);
 
 /// Encodes @p function, allocated, with @p frame into @p buffer: what X64Target::encode() runs. The blocks
 /// in linearize()'s layout, a jump to the next block left out; before each instruction the moves the

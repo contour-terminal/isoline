@@ -270,7 +270,9 @@ namespace
             _function { function },
             _context { context },
             _features { features },
-            _conventions { conventions },
+            // A module that reloads its context calls under the context-reload row (P5b Decision D7).
+            _conventions { CallConventions { .internal = internalConventionRow(context.contextReload),
+                                             .host = conventions.host } },
             _table { table },
             _statistics { statistics },
             _memory { context.memory },
@@ -987,6 +989,13 @@ namespace
             auto const entry = _machine.createBlock(intermediate::Hotness::Normal);
             _writer.moveTo(entry);
             emitEntry();
+            // ret imm16 pops at most 65'535 bytes of stack arguments: a signature past them (some 8'000
+            // parameters, beyond the default DecodeLimits) is refused, never popped short.
+            if (_incomingBytes > X64PoppedBytesLimit)
+                return std::unexpected { CompileError { .code = CompileErrorCode::FrameTooLarge,
+                                                        .function = _context.codeIndex,
+                                                        .requested = _incomingBytes,
+                                                        .limit = X64PoppedBytesLimit } };
             auto const graph = intermediate::controlFlowGraphOf(_function, _memory);
             auto const order = machine::reversePostorderOf(graph, _memory);
             for (auto const block: order)
@@ -1045,6 +1054,9 @@ namespace
                         { _writer.def(reg), immediate(std::get<machine::StackOffset>(location).bytes) });
                 return reg;
             };
+            // What ret pops of the caller's stack arguments (callee-pop, P5b Decision D7), and what a tail
+            // call passes on.
+            _incomingBytes = poppedBytesOf(_conventions.internal, _parameterTypes, _resultTypes, _memory);
             if (hidden != 0)
                 _resultArea = copyIn(*assignment.resultPointer, RegisterClass::General);
             auto arguments = std::pmr::vector<VirtualRegister> { &_memory };
@@ -1536,6 +1548,7 @@ namespace
         std::pmr::vector<Type> _resultTypes;           ///< The function's results.
         std::pmr::vector<Type> _parameterTypes;        ///< The function's parameters.
         std::optional<VirtualRegister> _resultArea {}; ///< The caller's result area, when it passes one.
+        uint32_t _incomingBytes = 0; ///< The function's own stack-argument bytes, which its ret pops.
         /// Memory 0's view, loaded by the context load just emitted: the loads of one loadContext run (the
         /// IR's loadContext() emits memory 0's base and bound in a row) share it. Kept only from one
         /// LoadContext row to the next: any other row forgets it, a block's terminator among them, so that
@@ -2255,6 +2268,41 @@ namespace
                                      callArguments(index, 0),
                                      resultTypesOf(index)));
                 return;
+            case EmitterKind::TailCall: {
+                auto const function = static_cast<uint32_t>(immediates[0]);
+                auto const frame =
+                    TailFrame { .incomingBytes = _incomingBytes, .resultPointer = _resultArea };
+                if (function < _context.importedFunctions)
+                {
+                    tailCallImport(
+                        _writer, _conventions, function, frame, callArguments(index, 0), _resultTypes);
+                    return;
+                }
+                // A call of the function itself jumps to its entry through r11: a jmp rel32 inside its own
+                // range would not read as an epilogue (P5b Decision D7).
+                auto const codeIndex = function - _context.importedFunctions;
+                tailCallDirect(_writer,
+                               _conventions,
+                               codeIndex,
+                               codeIndex == _context.codeIndex ? TailJump::Register : TailJump::Relative,
+                               frame,
+                               callArguments(index, 0),
+                               _resultTypes);
+            }
+                return;
+            case EmitterKind::TailCallIndirect: {
+                auto const check = definitionOf(operands[0]);
+                Require(
+                    check.has_value()); // checkDispatch's or checkFunctionReference's row (GuardedUseTable)
+                tailCallIndirect(_writer,
+                                 _conventions,
+                                 registerOf(operands[0]),
+                                 registerOf(operandsOf(*check)[0]),
+                                 TailFrame { .incomingBytes = _incomingBytes, .resultPointer = _resultArea },
+                                 callArguments(index, 1),
+                                 _resultTypes);
+            }
+                return;
             case EmitterKind::CopyMemory: copyMemory(operands, Pseudo::CopyMemory); return;
             case EmitterKind::SharedCopyMemory: copyMemory(operands, Pseudo::SharedCopyMemory); return;
             case EmitterKind::FillMemory: fillMemory(operands, Pseudo::FillMemory); return;
@@ -2429,7 +2477,8 @@ namespace
         auto const assignment = machine::assignResults(_conventions.internal, types, _memory);
         // The Return pseudo-instruction reads the internal result registers by position: rax, rdx, xmm0,
         // xmm1.
-        auto operands = std::array { immediate(0), immediate(0), immediate(0), immediate(0) };
+        auto operands =
+            std::array { immediate(0), immediate(0), immediate(0), immediate(0), immediate(_incomingBytes) };
         auto const positionOf = [&](PhysicalRegister reg) -> std::size_t {
             auto const& row = _conventions.internal;
             for (auto const [position, candidate]: core::views::enumerate(row.integerResults))

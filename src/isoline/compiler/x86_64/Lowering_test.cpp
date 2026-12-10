@@ -182,6 +182,11 @@ std::vector<BlockId> loopBlocksOf(MachineFunction const& function)
     return blocks;
 }
 
+/// A Return's operands where it returns nothing and pops nothing: its four result positions and its popped
+/// bytes, Immediates.
+inline constexpr auto ReturnOperands = std::to_array<isoline::compiler::machine::MachineOperand>(
+    { x64::immediate(0), x64::immediate(0), x64::immediate(0), x64::immediate(0), x64::immediate(0) });
+
 /// An encode-time harness: a function of one block, a buffer and an emitter over @p frame, its rows traced.
 struct EncodeHarness
 {
@@ -800,7 +805,7 @@ TEST_CASE("Lowering.enterFrameChecksBeforeAllocating")
                          "Sub64RI" });
         // The canonical epilogue: rsp back to the pushes from rbp, the pops, ret.
         auto epilogue = EncodeHarness { harness.frame };
-        x64::leaveFrame(epilogue.emitter);
+        x64::leaveFrame(epilogue.emitter, 0);
         CHECK(epilogue.names() == Names { "Lea64RM", "Pop64R", "Pop64R", "Ret" });
     }
     SECTION("a function's entry: the poll, the depth, the stack values, then the native check and the frame")
@@ -1714,7 +1719,7 @@ TEST_CASE("Lowering.encodeRefusesWhatTheEncoderRefuses")
     auto const operands =
         std::array { x64::physicalOperand(x64::Gpr::Rax), x64::immediate(int64_t { 1 } << 40U) };
     std::ignore = harness.function.append(harness.block, x64::opcodeOf(Mnemonic::Cmp64RI), operands);
-    std::ignore = harness.function.append(harness.block, x64::opcodeOf(x64::Pseudo::Return), {});
+    std::ignore = harness.function.append(harness.block, x64::opcodeOf(x64::Pseudo::Return), ReturnOperands);
     auto const encoded = x64::encodeFunction(harness.function,
                                              harness.frame,
                                              systemV(),
@@ -1758,7 +1763,7 @@ Names allocatorMoveRows()
     auto const encoded = [](std::span<isoline::compiler::machine::Move const> moves) {
         auto harness = EncodeHarness {};
         auto const instruction =
-            harness.function.append(harness.block, x64::opcodeOf(x64::Pseudo::Return), {});
+            harness.function.append(harness.block, x64::opcodeOf(x64::Pseudo::Return), ReturnOperands);
         harness.function.setMovesBefore(instruction, moves);
         auto const result = x64::encodeFunction(harness.function,
                                                 FrameLayout { .totalBytes = 48, .spillBytes = 24 },
@@ -1829,7 +1834,8 @@ TEST_CASE("Lowering.selfCopiesOfAWholeRegisterAreNotEncoded")
             if (copy.encoded || !onlyEncoded)
                 std::ignore = harness.function.append(
                     harness.block, x64::opcodeOf(copy.mnemonic), std::array { copy.to, copy.from });
-        std::ignore = harness.function.append(harness.block, x64::opcodeOf(x64::Pseudo::Return), {});
+        std::ignore =
+            harness.function.append(harness.block, x64::opcodeOf(x64::Pseudo::Return), ReturnOperands);
         auto const encoded = x64::encodeFunction(harness.function,
                                                  harness.frame,
                                                  systemV(),

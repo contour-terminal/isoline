@@ -85,6 +85,11 @@ namespace
         {
             return _inner->conventionRow(convention);
         }
+        [[nodiscard]] compiler::machine::ConventionRow const& internalConventionRow(
+            compiler::machine::ContextReload reload) const noexcept override
+        {
+            return _inner->internalConventionRow(reload);
+        }
         [[nodiscard]] std::span<compiler::machine::PhysicalRegister const> allocatable(
             compiler::machine::RegisterClass registerClass) const noexcept override
         {

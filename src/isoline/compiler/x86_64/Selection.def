@@ -317,9 +317,9 @@ ISOLINE_SELECTION(BranchCompare,     Branch,            CompareIntoBranch, Basel
 ISOLINE_SELECTION(Branch,            Branch,            Any,               Baseline, 3,  special(Branch))
 ISOLINE_SELECTION(Switch,            Switch,            Any,               Baseline, 8,  special(Switch))
 ISOLINE_SELECTION(Return,            Return,            Any,               Baseline, 6,  special(Return))
-ISOLINE_SELECTION(ReturnCall,        ReturnCall,        Any,               Baseline, 0,  unlowered(isoline::Feature::TailCall))
-ISOLINE_SELECTION(ReturnCallIndirect, ReturnCallIndirect, Any,             Baseline, 0,  unlowered(isoline::Feature::TailCall))
-ISOLINE_SELECTION(ReturnCallReference, ReturnCallReference, Any,           Baseline, 0,  unlowered(isoline::Feature::TailCall))
+ISOLINE_SELECTION(ReturnCall,        ReturnCall,        Any,               Baseline, 6,  special(EmitterKind::TailCall))
+ISOLINE_SELECTION(ReturnCallIndirect, ReturnCallIndirect, Any,             Baseline, 10, special(EmitterKind::TailCallIndirect))
+ISOLINE_SELECTION(ReturnCallReference, ReturnCallReference, Any,           Baseline, 10, special(EmitterKind::TailCallIndirect))
 ISOLINE_SELECTION(Trap,              Trap,              Any,               Baseline, 1,  special(Trap))
 
 // clang-format on

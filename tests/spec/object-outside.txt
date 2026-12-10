@@ -12,9 +12,9 @@ wasm3 core/local_init 2
 wasm3 core/ref 1
 wasm3 core/ref_as_non_null 2
 wasm3 core/ref_is_null 2
-wasm3 core/return_call 3 Arm64
-wasm3 core/return_call_indirect 3 Arm64
-wasm3 core/return_call_ref 5 Arm64
+wasm3 core/return_call 3
+wasm3 core/return_call_indirect 3
+wasm3 core/return_call_ref 5
 wasm3 core/table 6
 wasm3 core/type-equivalence 7
 wasm3 core/unreached-valid 2

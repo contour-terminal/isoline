@@ -362,6 +362,14 @@ class MachineFunction
     explicit MachineFunction(std::pmr::memory_resource& memory,
                              ContextReload contextReload = ContextReload::None);
 
+    /// An empty function whose frame keeps the context slot as @p contextSlot says, whether or not it reloads
+    /// the context after every call: what a function that keeps the slot without the context-reload row is
+    /// made with (P5b-b's try_table functions).
+    /// @param memory What its containers allocate from.
+    /// @param contextReload Whether it reloads its InstanceContext after every call.
+    /// @param contextSlot Whether its frame keeps the context slot.
+    MachineFunction(std::pmr::memory_resource& memory, ContextReload contextReload, ContextSlot contextSlot);
+
     MachineFunction(MachineFunction&&) noexcept = default;
     MachineFunction(MachineFunction const&) = delete;
     MachineFunction& operator=(MachineFunction&&) = delete; // its containers may not share an allocator
@@ -476,12 +484,17 @@ class MachineFunction
     /// ContextReload, fixed at construction).
     [[nodiscard]] ContextReload contextReload() const noexcept { return _contextReload; }
 
+    /// The bytes of the function's frame's context slot (FrameLayout::contextSlotBytes): ContextSlotBytes
+    /// where it keeps the slot, whether or not it reloads the context (fixed at construction).
+    [[nodiscard]] uint64_t contextSlotBytes() const noexcept { return contextSlotBytesOf(_contextSlot); }
+
   private:
     [[nodiscard]] PoolRange appendRegisters(std::span<VirtualRegister const> registers);
     void requireRegister(RegisterName const& name) const noexcept;
 
     std::pmr::memory_resource* _memory;
     ContextReload _contextReload;
+    ContextSlot _contextSlot;
     std::pmr::vector<RegisterClass> _registerClasses;
     std::pmr::vector<MachineBlock> _blocks;
     std::pmr::vector<MachineInstruction> _instructions;

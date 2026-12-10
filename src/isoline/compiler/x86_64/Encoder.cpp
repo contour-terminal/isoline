@@ -267,6 +267,7 @@ namespace
             // A 32-bit operation's immediate is its 32 bits, whichever way the selector extended them.
             case OperandKind::Unsigned32: fitsKind = within(Int32Minimum, Uint32Maximum); break;
             case OperandKind::Signed64: break;
+            case OperandKind::Unsigned16: fitsKind = within(0, 0xffff); break;
             case OperandKind::Rounding:
                 if (!within(0, 15))
                     return std::unexpected { EncodeError::ImmediateOutOfRange };
@@ -292,8 +293,8 @@ namespace
     }
 
     /// The bytes of each Immediate column value's field, by enumerator (a rel32 is a fixup, emitted apart).
-    constexpr auto ImmediateFieldBytes = std::to_array<uint32_t>({ 0, 1, 4, 8, 0 });
-    static_assert(ImmediateFieldBytes.size() == static_cast<std::size_t>(Immediate::Relative32) + 1);
+    constexpr auto ImmediateFieldBytes = std::to_array<uint32_t>({ 0, 1, 4, 8, 0, 2 });
+    static_assert(ImmediateFieldBytes.size() == static_cast<std::size_t>(Immediate::Bits16) + 1);
 
     /// The bytes of a row's immediate field.
     uint32_t immediateBytesOf(Immediate immediate) noexcept

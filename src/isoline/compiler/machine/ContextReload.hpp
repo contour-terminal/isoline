@@ -23,6 +23,16 @@ enum class ContextReload : uint8_t
 /// The last ContextReload enumerator; it must name whichever enumerator is listed last above.
 inline constexpr auto LastContextReload = ContextReload::AfterEveryCall;
 
+/// Whether a function's frame keeps its InstanceContext in the context slot (contextSlot()), apart from
+/// whether it reloads it after every call: a function of a ContextReload::AfterEveryCall module does both,
+/// and a function may keep the slot without the reload row (P5b-b's try_table functions, whose landing pads
+/// read it).
+enum class ContextSlot : uint8_t
+{
+    None, ///< No slot: P5's frame.
+    Kept, ///< The slot, ContextSlotBytes at its fixed frame-pointer offset.
+};
+
 /// The bytes of a frame's InstanceContext slot: one InstanceContext*, on every target.
 inline constexpr auto ContextSlotBytes = uint64_t { 8 };
 
@@ -33,6 +43,23 @@ inline constexpr auto ContextSlotBytes = uint64_t { 8 };
 [[nodiscard]] constexpr uint64_t contextSlotBytesOf(ContextReload reload) noexcept
 {
     return reload == ContextReload::AfterEveryCall ? ContextSlotBytes : 0;
+}
+
+/// The context slot a function of a module of @p reload keeps by default: Kept for AfterEveryCall, None
+/// otherwise.
+/// @param reload The module's ContextReload.
+/// @return Its ContextSlot.
+[[nodiscard]] constexpr ContextSlot contextSlotOf(ContextReload reload) noexcept
+{
+    return contextSlotBytesOf(reload) != 0 ? ContextSlot::Kept : ContextSlot::None;
+}
+
+/// The bytes of a context slot of @p slot: ContextSlotBytes when Kept, none otherwise.
+/// @param slot Whether the frame keeps the slot.
+/// @return The bytes.
+[[nodiscard]] constexpr uint64_t contextSlotBytesOf(ContextSlot slot) noexcept
+{
+    return slot == ContextSlot::Kept ? ContextSlotBytes : 0;
 }
 
 } // namespace isoline::compiler::machine

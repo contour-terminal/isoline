@@ -444,6 +444,12 @@ class BasicFakeTarget final: public ITarget
         return _saves == FakeSaves::Nothing ? *File.internal : *File.savingInternal;
     }
 
+    /// The fake has one internal row, which pins no context register: every module's.
+    [[nodiscard]] ConventionRow const& internalConventionRow(ContextReload /*reload*/) const noexcept override
+    {
+        return _saves == FakeSaves::Nothing ? *File.internal : *File.savingInternal;
+    }
+
     [[nodiscard]] std::span<PhysicalRegister const> allocatable(
         RegisterClass registerClass) const noexcept override
     {

@@ -169,6 +169,8 @@ enum class EmitterKind : uint8_t
     CallIndirect,     ///< callIndirect(): call_indirect's and call_reference's.
     CallImport,       ///< callImport().
     CallStub,         ///< callStub().
+    TailCall,         ///< tailCallDirect() or tailCallImport(): return_call, by its callee (P5b Decision D7).
+    TailCallIndirect, ///< tailCallIndirect(): return_call_indirect's and return_call_reference's.
     CopyMemory,       ///< Pseudo::CopyMemory: memory.copy's checks inline, its stub out of line.
     SharedCopyMemory, ///< Pseudo::SharedCopyMemory: a shared memory.copy's checks and rep movsb inline.
     FillMemory, ///< Pseudo::FillMemory: memory.fill's checks and fill call inline, its stub out of line.
@@ -183,10 +185,10 @@ enum class EmitterKind : uint8_t
     Trap,             ///< The Trap pseudo-instruction.
     EntryPoll,        ///< The FunctionEntry poll, run by the prologue: the Entry pseudo-instruction's.
     EntryCharge,      ///< The frame's charge, run by the prologue: the Entry pseudo-instruction's.
-    /// An operation x86-64 does not lower yet: selection refuses it UnsupportedFeature, naming the feature
-    /// its parameter holds, before anything of it is emitted. The tail-call terminators' rows until P5b Task
-    /// 6 lowers them; checkModule() refuses their modules first (CompilerSupport::Intermediate), so only a
-    /// selection that skipped it meets one.
+    /// An operation x86-64 does not lower: selection refuses it UnsupportedFeature, naming the feature its
+    /// parameter holds, before anything of it is emitted. No row is one today (the tail-call terminators'
+    /// were, until P5b Task 6 lowered them); checkModule() refuses such a feature's modules first, so only a
+    /// selection that skipped it would meet one.
     Unlowered,
 };
 

@@ -1125,8 +1125,7 @@ TEST_CASE("Arm64Selector.everyRowIsExercised")
     }
     for (auto const index: std::views::iota(std::size_t { 0 }, SelectionRowCount))
     {
-        // An Unlowered row refuses rather than selects (Compiler.selectionRefusesTailCallsWhereUnlowered);
-        // arm64 has none since P5b Task 7.
+        // An Unlowered row refuses rather than selects: none since P5b Task 7.
         if (SelectionTable[index].emitter.kind == EmitterKind::Unlowered)
             continue;
         INFO(SelectionTable[index].name);

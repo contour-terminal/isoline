@@ -322,10 +322,16 @@ ISOLINE_ENCODING(Jcc,        ConditionRelative,      None, W0, (0x0f, 0x80), Non
 // jump-table sequence ends in NotrackJmp (below).
 ISOLINE_ENCODING(Jmp,     Relative,       None, W0, (0xe9),       None,   Relative32, (use(Label)),                                "jmp {0}")
 ISOLINE_ENCODING(Jmp64R,  ModRmOnly,      None, W0, (0xff),       Digit4, None,       (use(G64)),                                  "jmp {0}")
+// A tail call's jump through a register (P5b Decision D7): REX.W, which Windows x64's unwinder takes for an
+// epilogue's last instruction, where a plain jmp through a register reads as none (llvm-mc prints no rex64).
+ISOLINE_ENCODING(RexWJmp64R, ModRmOnly,   None, W1, (0xff),       Digit4, None,       (use(G64)),                                  "jmp {0}")
 ISOLINE_ENCODING(Call,    Relative,       None, W0, (0xe8),       None,   Relative32, (use(Label), implicitUseDef(Gpr::Rsp)),      "call {0}")
 ISOLINE_ENCODING(Call64R, ModRmOnly,      None, W0, (0xff),       Digit2, None,       (use(G64), implicitUseDef(Gpr::Rsp)),        "call {0}")
 ISOLINE_ENCODING(Call64M, ModRmOnly,      None, W0, (0xff),       Digit2, None,       (use(M64), implicitUseDef(Gpr::Rsp)),        "call {0}")
 ISOLINE_ENCODING(Ret,     ZeroOperands,   None, W0, (0xc3),       None,   None,       (implicitUseDef(Gpr::Rsp)),                  "ret")
+// The callee-pop return of the internal convention (P5b Decision D7): its stack-argument bytes popped after the
+// return address.
+ISOLINE_ENCODING(RetI16,  ImmediateOnly,  None, W0, (0xc2),       None,   Bits16,     (use(U16), implicitUseDef(Gpr::Rsp)),        "ret {0}")
 ISOLINE_ENCODING(Ud2,     ZeroOperands,   None, W0, (0x0f, 0x0b), None,   None,       (),                                          "ud2")
 ISOLINE_ENCODING(Push64R, OpcodeRegister, None, W0, (0x50),       None,   None,       (use(G64), implicitUseDef(Gpr::Rsp)),        "push {0}")
 ISOLINE_ENCODING(Pop64R,  OpcodeRegister, None, W0, (0x58),       None,   None,       (def(G64), implicitUseDef(Gpr::Rsp)),        "pop {0}")

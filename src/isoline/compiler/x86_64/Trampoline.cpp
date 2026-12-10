@@ -432,6 +432,10 @@ std::expected<void, CompileError> X64Target::emitEntryAdapter(binary::FuncType c
         emit(Mnemonic::Lea64RM, { operandOf(*pointer), at(Gpr::Rsp, resultArea) });
     }
     emit(Mnemonic::Call64M, { at(Gpr::Rsp, functionSlot) });
+    // The callee popped its stack arguments (callee-pop, P5b Decision D7): the frame's bottom again, where
+    // the slots below are read from.
+    if (auto const popped = poppedBytesOf(WasmInternalConvention, parameters, results, memory); popped != 0)
+        emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(popped) });
     // The results, each into its cell as it is read, so that a register it came in is free once written.
     // r9 and r11 return no result of the internal convention, nor does xmm15.
     emit(Mnemonic::Mov64RM, { gpr(AdapterValues), at(Gpr::Rsp, valuesSlot) });

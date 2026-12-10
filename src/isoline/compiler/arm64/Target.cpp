@@ -65,6 +65,11 @@ BranchTargetEnforcement Arm64Target::branchTargets() const noexcept
     return branchTargetsOf(hardeningFor(_description.abi).pads);
 }
 
+machine::ConventionRow const& Arm64Target::internalConventionRow(machine::ContextReload reload) const noexcept
+{
+    return arm64::internalConventionRow(reload);
+}
+
 machine::ConventionRow const& Arm64Target::conventionRow(machine::Convention convention) const
 {
     return arm64::conventionRow(convention);

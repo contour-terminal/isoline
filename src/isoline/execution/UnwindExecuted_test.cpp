@@ -536,6 +536,117 @@ TEST_CASE("UnwindExecuted.everyPrologueAndEpilogueBoundaryUnwinds", "[windows]")
 namespace
 {
 
+/// Tail calls whose sequences the single-stepped case walks (P5b Decision D7): $grows grows its
+/// stack-argument area (none to four words), $wide shrinks it (four to none), $self jumps to its own entry,
+/// each through registers saved and restored around it.
+constexpr auto SteppedTailCalls = std::string_view { R"((module
+  (func $leaf (param i64) (result i64) (local.get 0))
+  (func $wide (param i64 i64 i64 i64 i64 i64 i64 i64 i64 i64) (result i64)
+    (return_call $leaf (i64.add (local.get 1) (local.get 9))))
+  (func $grows (param i64) (result i64)
+    (return_call $wide (local.get 0) (i64.const 1) (i64.const 2) (i64.const 3) (i64.const 4)
+                       (i64.const 5) (i64.const 6) (i64.const 7) (i64.const 8) (i64.const 9)))
+  (func $self (param i64) (result i64) (local i64 i64 i64 i64)
+    (local.set 1 (i64.mul (local.get 0) (i64.const 3)))
+    (local.set 2 (call $leaf (local.get 1)))
+    (if (result i64) (i64.eqz (local.get 0))
+      (then (call $grows (local.get 2)))
+      (else (return_call $self (i64.sub (local.get 0) (i64.const 1)))))))
+)" };
+
+} // namespace
+
+TEST_CASE("WindowsUnwind.tailCallSequenceSingleSteps", "[windows]")
+{
+    // A growing, a shrinking and a self tail call, single-stepped as everyPrologueAndEpilogueBoundaryUnwinds
+    // steps: at every boundary of a tail call's sequence (its link-only range, where rbp is the moved frame
+    // link, and its `lea rsp, [rbp]; pop rbp` before the jump), the system's unwinder finds the frame's
+    // caller as it was when the frame was entered: its rip and rbp (its rsp is the callee's to pop, P5b D7).
+    // Natively only, as that case.
+    if (isoline::platform::testing::virtualUnwinding() == VirtualUnwinding::Unsupported)
+        SKIP("this platform registers no unwind tables a test can drive");
+    if (!hostRuns(Architecture::X64))
+        SKIP("the sentinel thunk and the walk's checks are x86-64's");
+    if (isoline::platform::testing::hostSystem() == isoline::platform::testing::HostSystem::Wine)
+        SKIP("wine's single-step delivery is its own emulation; native Windows CI runs this case");
+    auto created =
+        CompiledInstance::create(moduleOf(SteppedTailCalls), hostConfig(ExecutionMode::Production, {}));
+    REQUIRE(created.has_value());
+    auto const thunk = SentinelThunk { (*created)->code().trampoline(),
+                                       isoline::execution::testing::ThunkStepping::TheCall };
+    auto const& compiled = (*created)->code().compiled();
+    auto const base = reinterpret_cast<std::uintptr_t>((*created)->code().at(0));
+    auto const end = base + compiled.frames.back().functionOffset + compiled.frames.back().functionBytes;
+    struct Call
+    {
+        CompiledInstance* instance = nullptr;
+        SentinelThunk const* thunk = nullptr;
+        std::optional<std::expected<std::vector<Value>, Abrupt>> result {};
+    };
+    auto call = Call { .instance = created->get(), .thunk = &thunk };
+    auto const steps = isoline::platform::testing::recordSteps(
+        [](void* context) {
+            auto& self = *static_cast<Call*>(context);
+            self.result = self.instance->callThrough(
+                self.thunk->entry(), 3, std::vector<Value> { isoline::runtime::I64 { .bits = 3 } });
+        },
+        &call,
+        base,
+        end,
+        std::size_t { 1 } << 20U);
+    REQUIRE(call.result.has_value());
+    REQUIRE(call.result->has_value());
+    REQUIRE_FALSE(steps.empty());
+    // The tail epilogue's bytes: `lea rsp, [rbp + 0]; pop rbp`, which a jump follows.
+    constexpr auto TailEpilogue = std::to_array<std::byte>({ std::byte { 0x48 },
+                                                             std::byte { 0x8d },
+                                                             std::byte { 0x65 },
+                                                             std::byte { 0x00 },
+                                                             std::byte { 0x5d } });
+    auto const inTailEpilogue = [&](uint64_t offset) {
+        for (auto const back: std::views::iota(uint64_t { 0 }, uint64_t { TailEpilogue.size() + 1 }))
+        {
+            if (offset < back)
+                break;
+            auto const start = offset - back;
+            if (start + TailEpilogue.size() <= compiled.code.size()
+                && std::ranges::equal(std::span { compiled.code }.subspan(start, TailEpilogue.size()),
+                                      TailEpilogue))
+                return true;
+        }
+        return false;
+    };
+    auto stack = std::vector<Activation> {};
+    auto checked = std::size_t { 0 };
+    constexpr auto Rbp = std::size_t { 5 };
+    for (auto const [index, step]: core::views::enumerate(steps))
+    {
+        auto const rip = step.at.instructionPointer;
+        CAPTURE(index, rip - base);
+        auto const at = frameAt(compiled, base, rip);
+        REQUIRE(at.has_value());
+        auto const linkOnly = compiled.frames[*at].prologueBytes == 0;
+        auto const owner = linkOnly ? *at - 1 : *at;
+        auto const offset = rip - base - compiled.frames[*at].functionOffset;
+        if (offset == 0 && !linkOnly)
+            stack.push_back(Activation { .frame = owner, .entry = step });
+        while (!stack.empty() && stack.back().frame != owner)
+            stack.pop_back();
+        REQUIRE_FALSE(stack.empty());
+        if (!linkOnly && !inTailEpilogue(rip - base))
+            continue;
+        ++checked;
+        auto const& entry = stack.back().entry;
+        CHECK(step.at.entry == FunctionEntry::Found);
+        CHECK(step.caller.instructionPointer == entry.stackTop);
+        CHECK(step.caller.general[Rbp] == entry.at.general[Rbp]);
+    }
+    CHECK(checked > 0);
+}
+
+namespace
+{
+
 /// What the arm64 probe's capture saw: the frames the system's unwinder recovered from inside it.
 struct ProbeCapture
 {

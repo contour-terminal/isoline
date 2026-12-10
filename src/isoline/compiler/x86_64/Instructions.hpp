@@ -45,7 +45,8 @@ enum class Pseudo : uint8_t
                          ///< condition.
     Switch,              ///< Terminator: on an I32 Use, through a jump table to one of its labels (the
                          ///< fallback first), two Early scratch registers, the count, the SwitchGuard.
-    Return,              ///< Terminator: the epilogue and ret, reading the internal result registers.
+    Return,              ///< Terminator: the epilogue and ret, reading the internal result registers, then
+                         ///< the function's own stack-argument bytes (an Immediate), which ret pops.
     Trap,                ///< Terminator: jumps to a trap site of its code (an Immediate); a last Use is
                          ///< the step countdown the site stores first (Writer::trapsStore()), as for the
                          ///< next two.
@@ -56,7 +57,8 @@ enum class Pseudo : uint8_t
     LoadIncomingFloat,   ///< Defines a Float register from an incoming stack argument (its offset).
     Poll,                ///< The poll fast path on its countdown (a UseDef), the slow path out of line.
     PollStored,          ///< The poll fast path on the stored countdown, the slow path out of line.
-    CallDirect,          ///< A call of a function of the module, by its code index (an Immediate).
+    CallDirect,          ///< A call of a function of the module, by its code index and the bytes of stack
+                         ///< arguments it pops (Immediates), which the caller subtracts again.
     CallDispatched,      ///< A call through a dispatch row: compiled code, or the host-call path.
     CallStub,            ///< A call of a runtime stub, by its row (an Immediate), under the host
                          ///< convention.
@@ -91,6 +93,16 @@ enum class Pseudo : uint8_t
     /// UseDef fixed to rax: loaded before, the result after), and a scratch register (Early) the new value
     /// is made in.
     AtomicLoop,
+    /// Terminator: a tail call of a function of the module (P5b Decision D7): its code index, its TailJump,
+    /// the function's own stack-argument bytes and the callee's (Immediates), then a Wasm call's arguments
+    /// and clobbers, no result. Its stack arguments wait in the outgoing area, which it moves above the frame
+    /// link before the canonical epilogue and the jump.
+    TailCallDirect,
+    /// Terminator: a tail call through a dispatch row: the row (r10) and the function address (rax), the two
+    /// areas' bytes (Immediates), the arguments and clobbers, then the signature (CallDispatched's trailing
+    /// Immediates). Compiled code takes r14 from the row and is jumped to; a host function (its row's code
+    /// null) is called out of line, then the function returns its results.
+    TailCallDispatched,
     /// The function's entry, first in its entry block, read by the prologue (enterFrame()), which expands it
     /// before the frame is allocated: whether the FunctionEntry poll runs (an Immediate, 0 or 1), whether the
     /// frame is charged (0 or 1), and its cost. It emits nothing where it stands.
@@ -99,6 +111,24 @@ enum class Pseudo : uint8_t
 
 /// The last Pseudo enumerator.
 inline constexpr auto LastPseudo = Pseudo::Entry;
+
+/// How a tail call reaches its callee (P5b Decision D7): its TailCallDirect's second Immediate.
+enum class TailJump : uint8_t
+{
+    /// jmp rel32 to another function of the module: past the function's own range, which Windows x64's
+    /// unwinder reads as an epilogue's end.
+    Relative,
+    /// rex.w jmp r11: a dispatch row's code, or the function's own entry, which a jmp rel32 inside its own
+    /// range would not reach as an epilogue.
+    Register,
+};
+
+/// TailCallDirect's leading operands: the code index, its TailJump, the function's and the callee's
+/// stack-argument bytes.
+inline constexpr auto TailDirectLead = std::size_t { 4 };
+
+/// TailCallDispatched's leading operands: the row, the function address, the two areas' bytes.
+inline constexpr auto TailDispatchedLead = std::size_t { 4 };
 
 /// How many pseudo-instructions there are.
 inline constexpr auto PseudoCount = static_cast<std::size_t>(LastPseudo) + 1;
@@ -320,8 +350,20 @@ struct PseudoConstraints
                             .results = detail::resultCount(WasmInternalConvention) };
     }
 
-    /// CallDirect's layout: the code index, then a Wasm call's.
-    static constexpr auto DirectLayout = wasmCall(1);
+    /// CallDirect's layout: the code index and the bytes it pops, then a Wasm call's.
+    static constexpr auto DirectLayout = wasmCall(2);
+    /// A Wasm tail call's layout: its leading operands, the internal convention's arguments and clobbers, no
+    /// result (the callee returns to the caller's caller).
+    static constexpr auto tailCall(std::size_t lead) noexcept
+    {
+        return CallLayout { .lead = lead,
+                            .arguments = detail::argumentCount(WasmInternalConvention),
+                            .results = 0 };
+    }
+    /// TailCallDirect's layout.
+    static constexpr auto TailDirectLayout = tailCall(TailDirectLead);
+    /// TailCallDispatched's layout.
+    static constexpr auto TailDispatchedLayout = tailCall(TailDispatchedLead);
     /// CallDispatched's layout: the row (r10) and the function address (rax), then a Wasm call's.
     static constexpr auto DispatchedLayout = wasmCall(2);
     /// CallStub's layout: the stub, the host convention's General arguments, its clobbers, its General
@@ -363,6 +405,7 @@ struct PseudoConstraints
         detail::fixedTo(machine::OperandRole::Use, WasmInternalConvention.integerResults[1]),
         detail::fixedTo(machine::OperandRole::Use, WasmInternalConvention.floatResults[0]),
         detail::fixedTo(machine::OperandRole::Use, WasmInternalConvention.floatResults[1]),
+        detail::NotRead,
     });
     // A trap site's last row: the step countdown its trap path stores, when the selection named one
     // (Writer::trapsStore()); a site without it has the row's operands but that one.
@@ -390,10 +433,11 @@ struct PseudoConstraints
                                             detail::Positions::None);
     static constexpr auto PollStored = detail::callRows<PollStoredLayout.size()>(
         std::array { detail::NotRead }, Host, detail::Positions::None, detail::Positions::None);
-    static constexpr auto CallDirect = detail::callRows<DirectLayout.size()>(std::array { detail::NotRead },
-                                                                             WasmInternalConvention,
-                                                                             detail::Positions::Each,
-                                                                             detail::Positions::Each);
+    static constexpr auto CallDirect =
+        detail::callRows<DirectLayout.size()>(std::array { detail::NotRead, detail::NotRead },
+                                              WasmInternalConvention,
+                                              detail::Positions::Each,
+                                              detail::Positions::Each);
     static constexpr auto CallDispatched = detail::callRows<DispatchedLayout.size()>(
         std::array { detail::fixedTo(machine::OperandRole::Use, physical(Gpr::R10)),
                      detail::fixedTo(machine::OperandRole::Use, physical(Gpr::Rax)) },
@@ -411,6 +455,20 @@ struct PseudoConstraints
             rows[next++] = detail::fixedTo(machine::OperandRole::Def, reg);
         return rows;
     }();
+    static constexpr auto TailCallDirect = detail::callRows<TailDirectLayout.size()>(
+        std::array { detail::NotRead, detail::NotRead, detail::NotRead, detail::NotRead },
+        WasmInternalConvention,
+        detail::Positions::Each,
+        detail::Positions::None);
+    // Its signature's Immediates follow its clobbers: one row past them, not read, which they all take.
+    static constexpr auto TailCallDispatched = detail::callRows<TailDispatchedLayout.size() + 1>(
+        std::array { detail::fixedTo(machine::OperandRole::Use, physical(Gpr::R10)),
+                     detail::fixedTo(machine::OperandRole::Use, physical(Gpr::Rax)),
+                     detail::NotRead,
+                     detail::NotRead },
+        WasmInternalConvention,
+        detail::Positions::Each,
+        detail::Positions::None);
     static constexpr auto Entry = std::to_array({ detail::NotRead, detail::NotRead, detail::NotRead });
     static constexpr auto CopyMemory =
         std::to_array({ detail::NotRead,
@@ -478,6 +536,8 @@ struct PseudoConstraints
         FillMemory,
         SharedFillMemory,
         AtomicLoop,
+        TailCallDirect,
+        TailCallDispatched,
         Entry,
     });
     static_assert(Table.size() == PseudoCount, "PseudoConstraints::Table must hold one row per Pseudo");

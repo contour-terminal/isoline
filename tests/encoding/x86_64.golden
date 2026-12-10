@@ -84423,6 +84423,22 @@ ff e7	jmp rdi	Jmp64R
 41 ff e5	jmp r13	Jmp64R
 41 ff e6	jmp r14	Jmp64R
 41 ff e7	jmp r15	Jmp64R
+48 ff e0	jmp rax	RexWJmp64R
+48 ff e1	jmp rcx	RexWJmp64R
+48 ff e2	jmp rdx	RexWJmp64R
+48 ff e3	jmp rbx	RexWJmp64R
+48 ff e4	jmp rsp	RexWJmp64R
+48 ff e5	jmp rbp	RexWJmp64R
+48 ff e6	jmp rsi	RexWJmp64R
+48 ff e7	jmp rdi	RexWJmp64R
+49 ff e0	jmp r8	RexWJmp64R
+49 ff e1	jmp r9	RexWJmp64R
+49 ff e2	jmp r10	RexWJmp64R
+49 ff e3	jmp r11	RexWJmp64R
+49 ff e4	jmp r12	RexWJmp64R
+49 ff e5	jmp r13	RexWJmp64R
+49 ff e6	jmp r14	RexWJmp64R
+49 ff e7	jmp r15	RexWJmp64R
 e8 00 00 00 00	call 0	Call
 e8 01 00 00 00	call 1	Call
 e8 7f 00 00 00	call 127	Call
@@ -84636,6 +84652,9 @@ ff 15 00 00 00 00	call qword ptr [rip]	Call64M
 ff 15 08 00 00 00	call qword ptr [rip + 8]	Call64M
 ff 15 00 00 01 00	call qword ptr [rip + 65536]	Call64M
 c3	ret	Ret
+c2 00 00	ret 0	RetI16
+c2 01 00	ret 1	RetI16
+c2 7f 00	ret 127	RetI16
 0f 0b	ud2	Ud2
 50	push rax	Push64R
 51	push rcx	Push64R

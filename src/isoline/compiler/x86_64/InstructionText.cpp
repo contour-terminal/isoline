@@ -172,6 +172,7 @@ namespace
                 return std::string { PredicateNames[static_cast<std::size_t>(value)] };
             case OperandKind::Unsigned8:
             case OperandKind::Rounding: return std::format("{}", static_cast<uint64_t>(value) & 0xffU);
+            case OperandKind::Unsigned16: return std::format("{}", static_cast<uint64_t>(value) & 0xffffU);
             case OperandKind::Unsigned32:
                 return std::format("{}", static_cast<uint64_t>(value) & 0xffff'ffffU);
             default: return std::format("{}", value);

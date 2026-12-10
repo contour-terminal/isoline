@@ -15,9 +15,11 @@
 #include <ranges>
 #include <utility>
 
+#include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/TruncationBounds.hpp>
+#include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/machine/FaultSiteLocation.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/meta/Check.hpp>
@@ -1501,17 +1503,42 @@ std::pmr::vector<VirtualRegister> emitCall(Writer const& writer, CallShape const
     return results;
 }
 
+uint32_t poppedBytesOf(ConventionRow const& row,
+                       std::span<Type const> arguments,
+                       std::span<Type const> results,
+                       std::pmr::memory_resource& memory)
+{
+    if (row.stackArgumentCleanup == machine::StackArgumentCleanup::Caller)
+        return 0;
+    return machine::assignCall(row, arguments, results, memory).arguments.memoryBytes;
+}
+
+namespace
+{
+    /// The types of @p values.
+    [[nodiscard]] std::pmr::vector<Type> typesOf(std::span<CallValue const> values,
+                                                 std::pmr::memory_resource& memory)
+    {
+        auto types = std::pmr::vector<Type> { &memory };
+        for (auto const& value: values)
+            types.push_back(value.type);
+        return types;
+    }
+} // namespace
+
 std::pmr::vector<VirtualRegister> callDirect(Writer const& writer,
                                              CallConventions const& conventions,
                                              uint32_t codeIndex,
                                              std::span<CallValue const> arguments,
                                              std::span<Type const> results)
 {
-    auto const lead = std::array { immediate(codeIndex) };
+    auto& memory = writer.function().memory();
+    auto const popped = poppedBytesOf(conventions.internal, typesOf(arguments, memory), results, memory);
+    auto const lead = std::array { immediate(codeIndex), immediate(popped) };
     return emitCall(
         writer,
         CallShape { .pseudo = Pseudo::CallDirect,
-                    .layout = callLayoutOf(1, conventions.internal, ArgumentFiles::GeneralAndFloat),
+                    .layout = callLayoutOf(2, conventions.internal, ArgumentFiles::GeneralAndFloat),
                     .convention = conventions.internal,
                     .lead = lead,
                     .arguments = arguments,
@@ -1528,8 +1555,12 @@ namespace
                                                      std::span<CallValue const> arguments,
                                                      std::span<Type const> results)
     {
+        // A module that reloads its context after every call reloads it from its frame's slot
+        // (afterWasmCall()); any other keeps the caller's in a register across the call.
+        auto const reloads = writer.function().contextReload() == machine::ContextReload::AfterEveryCall;
         auto const saved = writer.general();
-        writer.emit(Mnemonic::Mov64RR, { writer.def(saved), physicalOperand(Gpr::R14) });
+        if (!reloads)
+            writer.emit(Mnemonic::Mov64RR, { writer.def(saved), physicalOperand(Gpr::R14) });
         auto const lead = std::array { writer.use(row), writer.use(address) };
         auto values = emitCall(
             writer,
@@ -1542,7 +1573,8 @@ namespace
                         .types = TrailingTypes::Yes,
                         .minimumOutgoing =
                             stubOutgoingBytes(conventions.host, 1, writer.function().memory()) });
-        writer.emit(Pseudo::RestoreInstanceContext, { writer.use(saved) });
+        if (!reloads)
+            writer.emit(Pseudo::RestoreInstanceContext, { writer.use(saved) });
         return values;
     }
 } // namespace
@@ -1559,25 +1591,173 @@ std::pmr::vector<VirtualRegister> callIndirect(Writer const& writer,
     return callThroughRow(writer, conventions, row, address, arguments, results);
 }
 
+namespace
+{
+    /// Imported function @p function's dispatch row and its address: through the instance's function table
+    /// and the store's dispatch view.
+    [[nodiscard]] std::pair<VirtualRegister, VirtualRegister> importRowOf(Writer const& writer,
+                                                                          uint32_t function)
+    {
+        auto const functions = writer.general();
+        writer.emit(Mnemonic::Mov64RM,
+                    { writer.def(functions), at(Gpr::R14, offsetOf(InstanceContextField::Functions)) });
+        auto const address = writer.general();
+        writer.emit(Mnemonic::Mov32RM,
+                    { writer.def(address),
+                      writer.at(functions,
+                                static_cast<int64_t>(uint64_t { function } * sizeof(runtime::FuncAddr))) });
+        auto const view = writer.general();
+        writer.emit(Mnemonic::Mov64RM,
+                    { writer.def(view), at(Gpr::R15, offsetOf(ExecutionStateField::Dispatch)) });
+        return { dispatchRowOf(writer, view, address), address };
+    }
+} // namespace
+
 std::pmr::vector<VirtualRegister> callImport(Writer const& writer,
                                              CallConventions const& conventions,
                                              uint32_t function,
                                              std::span<CallValue const> arguments,
                                              std::span<Type const> results)
 {
-    auto const functions = writer.general();
-    writer.emit(Mnemonic::Mov64RM,
-                { writer.def(functions), at(Gpr::R14, offsetOf(InstanceContextField::Functions)) });
-    auto const address = writer.general();
-    writer.emit(
-        Mnemonic::Mov32RM,
-        { writer.def(address),
-          writer.at(functions, static_cast<int64_t>(uint64_t { function } * sizeof(runtime::FuncAddr))) });
-    auto const view = writer.general();
-    writer.emit(Mnemonic::Mov64RM,
-                { writer.def(view), at(Gpr::R15, offsetOf(ExecutionStateField::Dispatch)) });
-    auto const row = dispatchRowOf(writer, view, address);
+    auto const [row, address] = importRowOf(writer, function);
     return callThroughRow(writer, conventions, row, address, arguments, results);
+}
+
+namespace
+{
+    /// The bytes a dispatched tail call keeps its forwarded result pointer at across a host call: past the
+    /// outgoing area its stub call takes.
+    [[nodiscard]] uint32_t tailPointerSlotOf(ConventionRow const& host, std::pmr::memory_resource& memory)
+    {
+        return stubOutgoingBytes(host, 1, memory);
+    }
+
+    /// A tail call's shape: the pseudo-instruction and its first two leading operands (the code index and
+    /// the TailJump, or the row and the function address).
+    struct TailShape
+    {
+        Pseudo pseudo = Pseudo::TailCallDirect;
+        std::array<MachineOperand, 2> lead;
+        TrailingTypes types = TrailingTypes::No;
+        uint32_t minimumOutgoing = 0; ///< The outgoing bytes it needs beyond twice the callee's area.
+    };
+
+    /// A tail call under @p conventions' internal row: TailShape's pseudo with both areas' bytes, the
+    /// stack arguments stored to the outgoing area, the register arguments and the forwarded result pointer
+    /// at their positions, the clobbers; its block ends. The outgoing area it reserves is twice the callee's
+    /// area, so that a grown area's moved frame link never lands on an argument not yet moved.
+    void emitTailCall(Writer const& writer,
+                      CallConventions const& conventions,
+                      TailShape const& shape,
+                      TailFrame const& frame,
+                      std::span<CallValue const> arguments,
+                      std::span<Type const> results)
+    {
+        auto& function = writer.function();
+        auto& memory = function.memory();
+        auto const& internal = conventions.internal;
+        auto const assignment = machine::assignCall(internal, typesOf(arguments, memory), results, memory);
+        auto const layout =
+            CallLayout { .lead = TailDirectLead,
+                         .arguments = internal.integerArguments.size() + internal.floatArguments.size(),
+                         .results = 0 };
+        auto operands = std::pmr::vector<MachineOperand>(layout.size(), immediate(0), &memory);
+        auto const lead = std::to_array<MachineOperand>({ shape.lead[0],
+                                                          shape.lead[1],
+                                                          immediate(frame.incomingBytes),
+                                                          immediate(assignment.arguments.memoryBytes) });
+        static_assert(lead.size() == TailDirectLead && lead.size() == TailDispatchedLead);
+        std::ranges::copy(lead, operands.begin());
+        auto const place = [&](machine::ValueLocation const& location, VirtualRegister reg) {
+            if (auto const* physicalRegister = std::get_if<PhysicalRegister>(&location))
+                operands[layout.argument(argumentIndexOf(internal, *physicalRegister))] = writer.use(reg);
+            else
+                storeOutgoing(writer, reg, std::get<machine::StackOffset>(location).bytes);
+        };
+        auto const hidden = assignment.resultPointer.has_value() ? std::size_t { 1 } : 0;
+        for (auto const [index, argument]: core::views::enumerate(arguments))
+            place(assignment.arguments.locations[hidden + static_cast<std::size_t>(index)], argument.reg);
+        if (hidden != 0)
+        {
+            // The callee's results are the caller's: its result area is the one this function was given.
+            Require(frame.resultPointer.has_value());
+            place(*assignment.resultPointer, *frame.resultPointer);
+        }
+        operands[layout.clobber()] = machine::ClobberOperand { .convention = internal.convention };
+        if (shape.types == TrailingTypes::Yes)
+        {
+            operands.push_back(immediate(static_cast<int64_t>(arguments.size())));
+            for (auto const& argument: arguments)
+                operands.push_back(immediate(std::to_underlying(argument.type)));
+            for (auto const type: results)
+                operands.push_back(immediate(std::to_underlying(type)));
+        }
+        function.setEdges(writer.block(), {});
+        auto const call = writer.append(shape.pseudo, operands);
+        function.addCallSite(call, std::max(shape.minimumOutgoing, 2 * assignment.arguments.memoryBytes));
+    }
+
+    /// A tail call through the dispatch row @p row of function address @p address.
+    void tailCallThroughRow(Writer const& writer,
+                            CallConventions const& conventions,
+                            VirtualRegister row,
+                            VirtualRegister address,
+                            TailFrame const& frame,
+                            std::span<CallValue const> arguments,
+                            std::span<Type const> results)
+    {
+        auto& memory = writer.function().memory();
+        emitTailCall(writer,
+                     conventions,
+                     TailShape { .pseudo = Pseudo::TailCallDispatched,
+                                 .lead = { writer.use(row), writer.use(address) },
+                                 .types = TrailingTypes::Yes,
+                                 .minimumOutgoing = tailPointerSlotOf(conventions.host, memory) + 8 },
+                     frame,
+                     arguments,
+                     results);
+    }
+} // namespace
+
+void tailCallDirect(Writer const& writer,
+                    CallConventions const& conventions,
+                    uint32_t codeIndex,
+                    TailJump jump,
+                    TailFrame const& frame,
+                    std::span<CallValue const> arguments,
+                    std::span<Type const> results)
+{
+    emitTailCall(writer,
+                 conventions,
+                 TailShape { .pseudo = Pseudo::TailCallDirect,
+                             .lead = { immediate(codeIndex), immediate(std::to_underlying(jump)) } },
+                 frame,
+                 arguments,
+                 results);
+}
+
+void tailCallIndirect(Writer const& writer,
+                      CallConventions const& conventions,
+                      VirtualRegister row,
+                      VirtualRegister reference,
+                      TailFrame const& frame,
+                      std::span<CallValue const> arguments,
+                      std::span<Type const> results)
+{
+    auto const address = copyInteger(writer, IntegerWidth::Bits64, reference);
+    writer.emit(Mnemonic::Shr64RI8, { writer.useDef(address), immediate(intermediate::RefWordAddressShift) });
+    tailCallThroughRow(writer, conventions, row, address, frame, arguments, results);
+}
+
+void tailCallImport(Writer const& writer,
+                    CallConventions const& conventions,
+                    uint32_t function,
+                    TailFrame const& frame,
+                    std::span<CallValue const> arguments,
+                    std::span<Type const> results)
+{
+    auto const [row, address] = importRowOf(writer, function);
+    tailCallThroughRow(writer, conventions, row, address, frame, arguments, results);
 }
 
 VirtualRegister callStub(Writer const& writer,
@@ -1759,6 +1939,22 @@ namespace
             if (row.reg.registerClass == RegisterClass::General && frame.calleeSaved.contains(row.reg))
                 saved.push_back(row.reg);
         return saved;
+    }
+
+    /// The registers the prologue pushes below the saved frame pointer, in push order: r14 into the context
+    /// slot of a module that reloads its context (ContextLayout.hpp's contextSlot(), [rbp − 8], P5b Decision
+    /// D7), then the callee-saved ones (savedRegistersOf()). The epilogue pops them in reverse.
+    [[nodiscard]] std::pmr::vector<PhysicalRegister> pushedRegistersOf(machine::FrameLayout const& frame,
+                                                                       std::pmr::memory_resource& memory)
+    {
+        static_assert(contextSlot(machine::Architecture::X64).frameOffset
+                          == -static_cast<int32_t>(X64StackRule.savedRegisterBytes[0]),
+                      "x86-64's context slot is the first push below the saved rbp");
+        auto pushed = std::pmr::vector<PhysicalRegister> { &memory };
+        if (frame.contextSlotBytes != 0)
+            pushed.push_back(physical(Gpr::R14));
+        std::ranges::copy(savedRegistersOf(frame, memory), std::back_inserter(pushed));
+        return pushed;
     }
 
     /// The bytes @p count pushes of General registers take.
@@ -2101,7 +2297,7 @@ void enterFrame(FunctionEmitter& emitter)
     auto& assembler = emitter.assembler();
     auto& buffer = assembler.buffer();
     auto const body = bodyBytesOf(emitter.frame());
-    auto const saved = savedRegistersOf(emitter.frame(), emitter.memory());
+    auto const pushed = pushedRegistersOf(emitter.frame(), emitter.memory());
     // Each instruction that builds the frame is recorded as it is emitted (FrameDescription.hpp): the frame
     // pointer is established at once, the callee-saved registers are pushed below it (so the unwinder pops
     // them; Windows can describe no save below a frame pointer established before it), then the rest of the
@@ -2149,7 +2345,7 @@ void enterFrame(FunctionEmitter& emitter)
         assembler.emit(Mnemonic::Cmp64RM, { gpr(Gpr::Rax), limit });
     }
     assembler.jumpTo(exhausted, ConditionCode::Below);
-    for (auto const reg: saved)
+    for (auto const reg: pushed)
     {
         assembler.emit(Mnemonic::Push64R, { operandOf(reg) });
         buffer.recordUnwind(UnwindOperation::PushNonvolatile, reg.number, 0);
@@ -2157,25 +2353,179 @@ void enterFrame(FunctionEmitter& emitter)
     // Below the frame: a poll's slow path (pollPathBytes()), and a call's return address under it.
     auto const below =
         pollPathBytes(emitter.conventions(), emitter.memory()) + X64StackRule.returnAddressBytes;
-    auto const rest = body - pushedBytesOf(saved.size());
+    auto const rest = body - pushedBytesOf(pushed.size());
     // rax and r11 carry no argument of the internal convention, and the native check is done with them.
     allocateStack(assembler, StackAllocation { .bytes = rest, .below = below }, Gpr::R11, Gpr::Rax);
     if (rest != 0)
         buffer.recordUnwind(x86AllocationOf(rest), 0, static_cast<uint32_t>(rest));
 }
 
-void leaveFrame(FunctionEmitter& emitter)
+void leaveFrame(FunctionEmitter& emitter, uint32_t popped)
 {
     // The canonical epilogue an unwinder recognizes: rsp back to the pushes, from the frame pointer; the
-    // pops; ret.
+    // pops; ret, which pops the function's own stack arguments too under the internal convention (callee-pop,
+    // P5b Decision D7).
     auto& assembler = emitter.assembler();
-    auto const saved = savedRegistersOf(emitter.frame(), emitter.memory());
+    auto const pushed = pushedRegistersOf(emitter.frame(), emitter.memory());
     assembler.emit(Mnemonic::Lea64RM,
-                   { gpr(Gpr::Rsp), at(Gpr::Rbp, -static_cast<int64_t>(pushedBytesOf(saved.size()))) });
-    for (auto const reg: saved | std::views::reverse)
+                   { gpr(Gpr::Rsp), at(Gpr::Rbp, -static_cast<int64_t>(pushedBytesOf(pushed.size()))) });
+    for (auto const reg: pushed | std::views::reverse)
         assembler.emit(Mnemonic::Pop64R, { operandOf(reg) });
     assembler.emit(Mnemonic::Pop64R, { gpr(Gpr::Rbp) });
-    assembler.emit(Mnemonic::Ret, {});
+    if (popped == 0)
+        assembler.emit(Mnemonic::Ret, {});
+    else
+        assembler.emit(Mnemonic::RetI16, { immediate(popped) });
+}
+
+namespace
+{
+    /// What follows a call of a Wasm function: the stack arguments it popped (@p popped bytes, callee-pop,
+    /// P5b Decision D7) subtracted again, so that the frame's bottom is where every call leaves from; then,
+    /// in a module that reloads its context, r14 from the context slot (a cross-instance tail call may have
+    /// returned with another instance's).
+    void afterWasmCall(FunctionEmitter& emitter, uint32_t popped)
+    {
+        auto& assembler = emitter.assembler();
+        if (popped != 0)
+            assembler.emit(Mnemonic::Sub64RI, { gpr(Gpr::Rsp), immediate(popped) });
+        if (emitter.function().contextReload() == machine::ContextReload::AfterEveryCall)
+            assembler.emit(
+                Mnemonic::Mov64RM,
+                { gpr(Gpr::R14), at(Gpr::Rbp, contextSlot(machine::Architecture::X64).frameOffset) });
+    }
+
+    /// The callee-saved registers the prologue pushed, restored from their slots by mov (a tail call's step
+    /// 2, P5b Decision D7: never pop, which would move rsp off the frame's bottom). The context slot's r14 is
+    /// not: the callee's context is the row's, or this one, already in r14.
+    void restoreSavedRegisters(FunctionEmitter& emitter)
+    {
+        auto& assembler = emitter.assembler();
+        auto const& frame = emitter.frame();
+        auto const above = static_cast<int64_t>(frame.contextSlotBytes);
+        for (auto const [index, reg]: core::views::enumerate(savedRegistersOf(frame, emitter.memory())))
+            assembler.emit(
+                Mnemonic::Mov64RM,
+                { operandOf(reg),
+                  at(Gpr::Rbp,
+                     -above - static_cast<int64_t>(pushedBytesOf(static_cast<std::size_t>(index) + 1))) });
+    }
+
+    /// A tail call's operands, read off its pseudo-instruction.
+    struct TailOperands
+    {
+        Pseudo pseudo = Pseudo::TailCallDirect;  ///< TailCallDirect or TailCallDispatched.
+        std::optional<std::size_t> codeIndex {}; ///< TailCallDirect's callee.
+        TailJump jump = TailJump::Register;      ///< How it reaches the callee.
+        uint32_t incoming = 0;                   ///< The function's own stack-argument bytes.
+        uint32_t outgoing = 0;                   ///< The callee's.
+    };
+
+    [[nodiscard]] TailOperands tailOperandsOf(FunctionEmitter const& emitter, uint32_t instruction)
+    {
+        auto const operands = emitter.function().operands(instruction);
+        auto const pseudo = pseudoOf(emitter.function().instruction(instruction).opcode);
+        Require(pseudo == Pseudo::TailCallDirect || pseudo == Pseudo::TailCallDispatched);
+        auto tail = TailOperands { .pseudo = *pseudo,
+                                   .incoming = static_cast<uint32_t>(immediateOf(operands[2])),
+                                   .outgoing = static_cast<uint32_t>(immediateOf(operands[3])) };
+        if (*pseudo == Pseudo::TailCallDirect)
+        {
+            tail.codeIndex = static_cast<std::size_t>(immediateOf(operands[0]));
+            tail.jump = static_cast<TailJump>(immediateOf(operands[1]));
+            Require(*tail.codeIndex < emitter.labels().functions.size());
+        }
+        return tail;
+    }
+
+    /// The callee's stack arguments, from the outgoing area at rsp to their place above the frame link at
+    /// rbp, a word at a time through rax (no argument register of the internal convention). Both areas are
+    /// disjoint wherever this runs (tailCall(), tailShufflePath()), so the order is free.
+    void moveStackArguments(Assembler& assembler, uint32_t outgoing)
+    {
+        auto const link = int64_t { X64StackRule.returnAddressBytes } + X64StackRule.framePointerBytes;
+        for (auto const word: std::views::iota(int64_t { 0 }, int64_t { outgoing } / 8))
+        {
+            assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), at(Gpr::Rsp, 8 * word) });
+            assembler.emit(Mnemonic::Mov64MR, { at(Gpr::Rbp, link + (8 * word)), gpr(Gpr::Rax) });
+        }
+    }
+
+    /// The canonical epilogue's jumping form a tail call leaves by (P5b Decision D7 step 6): `lea rsp, [rbp];
+    /// pop rbp`, then `jmp rel32` to another function, or `rex.w jmp r11`: a row's code, or the function's
+    /// own entry, loaded into r11 first.
+    void leaveByJump(FunctionEmitter& emitter, TailOperands const& tail)
+    {
+        auto& assembler = emitter.assembler();
+        auto const& functions = emitter.labels().functions;
+        if (tail.codeIndex && tail.jump == TailJump::Register)
+        {
+            auto const operands =
+                std::array { gpr(Gpr::R11), MachineOperand { machine::ConstantOperand { .slot = 0 } } };
+            assembler.emit(Mnemonic::Lea64RM, operands, std::span { &functions[*tail.codeIndex], 1 });
+        }
+        assembler.emit(Mnemonic::Lea64RM, { gpr(Gpr::Rsp), at(Gpr::Rbp, 0) });
+        assembler.emit(Mnemonic::Pop64R, { gpr(Gpr::Rbp) });
+        if (tail.codeIndex && tail.jump == TailJump::Relative)
+            assembler.jumpTo(functions[*tail.codeIndex]);
+        else
+            assembler.emit(Mnemonic::RexWJmp64R, { gpr(Gpr::R11) });
+    }
+} // namespace
+
+void tailCall(FunctionEmitter& emitter, uint32_t instruction)
+{
+    auto& assembler = emitter.assembler();
+    auto const tail = tailOperandsOf(emitter, instruction);
+    if (tail.pseudo == Pseudo::TailCallDispatched)
+    {
+        // r10 holds the row and rax the function address (callDispatched()'s); a host row's path calls it
+        // with the frame as it is, so it comes before the restores.
+        auto const host = assembler.label();
+        assembler.emit(Mnemonic::Mov64RM,
+                       { gpr(Gpr::R11), at(Gpr::R10, offsetOf(FunctionDispatchField::Code)) });
+        assembler.emit(Mnemonic::Test64RR, { gpr(Gpr::R11), gpr(Gpr::R11) });
+        assembler.jumpTo(host, ConditionCode::Equal);
+        assembler.emit(Mnemonic::Mov64RM,
+                       { gpr(Gpr::R14), at(Gpr::R10, offsetOf(FunctionDispatchField::Context)) });
+        emitter.defer(OutOfLinePath {
+            .kind = OutOfLinePath::Kind::TailHostCall, .label = host, .instruction = instruction });
+    }
+    restoreSavedRegisters(emitter);
+    if (tail.incoming != tail.outgoing)
+    {
+        // The link moves: its own code range (tailShufflePath()).
+        auto const shuffle = assembler.label();
+        assembler.jumpTo(shuffle);
+        emitter.defer(OutOfLinePath {
+            .kind = OutOfLinePath::Kind::TailShuffle, .label = shuffle, .instruction = instruction });
+        return;
+    }
+    // The area keeps its size: the link stays, and the arguments land where the caller's caller left the
+    // area.
+    moveStackArguments(assembler, tail.outgoing);
+    leaveByJump(emitter, tail);
+}
+
+void tailShufflePath(FunctionEmitter& emitter, OutOfLinePath const& path)
+{
+    auto& assembler = emitter.assembler();
+    auto const tail = tailOperandsOf(emitter, path.instruction);
+    // The areas are whole 16-byte units, so the link moves by a multiple of 16 and never overlaps its old
+    // place. Its copy is written below the old link when the area grows (into the restored saves and the
+    // spills), above it when it shrinks (into the stale incoming area); rbp then names it, which is what the
+    // link-only range describes.
+    auto const delta = int64_t { tail.incoming } - int64_t { tail.outgoing };
+    Require(delta % 16 == 0 && delta != 0);
+    assembler.bind(path.label);
+    for (auto const word: { int64_t { 0 }, int64_t { 8 } })
+    {
+        assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), at(Gpr::Rbp, word) });
+        assembler.emit(Mnemonic::Mov64MR, { at(Gpr::Rbp, delta + word), gpr(Gpr::Rax) });
+    }
+    assembler.emit(Mnemonic::Lea64RM, { gpr(Gpr::Rbp), at(Gpr::Rbp, delta) });
+    moveStackArguments(assembler, tail.outgoing);
+    leaveByJump(emitter, tail);
 }
 
 namespace
@@ -2823,6 +3173,26 @@ void switchTable(FunctionEmitter& emitter, uint32_t instruction)
         OutOfLinePath { .kind = OutOfLinePath::Kind::JumpTable, .label = label, .instruction = instruction });
 }
 
+namespace
+{
+    /// A dispatched call's signature, from its trailing Immediates.
+    struct Signature
+    {
+        std::pmr::vector<Type> parameters;
+        std::pmr::vector<Type> results;
+    };
+
+    [[nodiscard]] Signature signatureOf(FunctionEmitter const& emitter, uint32_t instruction);
+
+    /// The stack-argument bytes the callee of dispatched call @p instruction pops (poppedBytesOf()).
+    [[nodiscard]] uint32_t dispatchedPoppedBytesOf(FunctionEmitter const& emitter, uint32_t instruction)
+    {
+        auto const signature = signatureOf(emitter, instruction);
+        return poppedBytesOf(
+            emitter.conventions().internal, signature.parameters, signature.results, emitter.memory());
+    }
+} // namespace
+
 void callDispatched(FunctionEmitter& emitter, uint32_t instruction)
 {
     // r10 holds the row and rax the function address (the instruction's fixed operands); r11 carries no
@@ -2836,6 +3206,7 @@ void callDispatched(FunctionEmitter& emitter, uint32_t instruction)
     assembler.emit(Mnemonic::Mov64RM,
                    { gpr(Gpr::R14), at(Gpr::R10, offsetOf(FunctionDispatchField::Context)) });
     assembler.emit(Mnemonic::Call64R, { gpr(Gpr::R11) });
+    afterWasmCall(emitter, dispatchedPoppedBytesOf(emitter, instruction));
     assembler.bind(resume);
     emitter.defer(OutOfLinePath {
         .kind = OutOfLinePath::Kind::HostCall, .label = host, .resume = resume, .instruction = instruction });
@@ -2843,17 +3214,18 @@ void callDispatched(FunctionEmitter& emitter, uint32_t instruction)
 
 namespace
 {
-    /// A dispatched call's signature, from its trailing Immediates.
-    struct Signature
-    {
-        std::pmr::vector<Type> parameters;
-        std::pmr::vector<Type> results;
-    };
-
     [[nodiscard]] Signature signatureOf(FunctionEmitter const& emitter, uint32_t instruction)
     {
         auto const operands = emitter.function().operands(instruction);
-        auto const layout = callLayoutOf(2, emitter.conventions().internal, ArgumentFiles::GeneralAndFloat);
+        auto const& internal = emitter.conventions().internal;
+        auto const pseudo = pseudoOf(emitter.function().instruction(instruction).opcode);
+        // A call's trailing Immediates follow its results' positions; a tail call has none.
+        auto const layout =
+            pseudo == Pseudo::TailCallDispatched
+                ? CallLayout { .lead = TailDispatchedLead,
+                               .arguments = internal.integerArguments.size() + internal.floatArguments.size(),
+                               .results = 0 }
+                : callLayoutOf(2, internal, ArgumentFiles::GeneralAndFloat);
         auto const trailing = operands.subspan(layout.size());
         Require(!trailing.empty());
         auto const parameterCount = static_cast<std::size_t>(immediateOf(trailing[0]));
@@ -2866,92 +3238,140 @@ namespace
     }
 } // namespace
 
+namespace
+{
+    /// How a host-call path ends.
+    enum class HostCallEnding : uint8_t
+    {
+        Resumes, ///< Back after its call (CallDispatched), its results in memory in the outgoing result area.
+        Returns, ///< The function's epilogue (TailCallDispatched), its results in memory through the
+                 ///< forwarded result pointer, kept in the outgoing area across the host call.
+    };
+
+    void hostCall(FunctionEmitter& emitter, OutOfLinePath const& path, HostCallEnding ending);
+} // namespace
+
 void hostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path)
 {
-    // Every register but r14, r15 and those the internal convention preserves is free here: the call
-    // declared them clobbered. r11 holds the scratch; r10 and xmm15 carry a value read from the stack, rax a
-    // stack Ref's word (the function address waits in xmm14 meanwhile), r9 a temporary once the call
-    // returned.
-    auto& assembler = emitter.assembler();
-    auto const emit = [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) {
-        assembler.emit(mnemonic, operands);
-    };
-    auto const signature = signatureOf(emitter, path.instruction);
-    auto const assignment = machine::assignCall(
-        emitter.conventions().internal, signature.parameters, signature.results, emitter.memory());
-    auto const hidden = assignment.resultPointer.has_value() ? std::size_t { 1 } : 0;
-    auto const resultArea = static_cast<int64_t>(assignment.arguments.memoryBytes);
-    constexpr auto Cell = static_cast<int64_t>(sizeof(runtime::RawValue));
-    constexpr auto Word = int64_t { 8 };
-    auto const scratchOf = [](Type type) {
-        if (type == Type::Ref)
-            return physical(Gpr::Rax);
-        return machine::registerClassOf(type) == RegisterClass::Float ? physical(Xmm::Xmm15)
-                                                                      : physical(Gpr::R10);
-    };
-    assembler.bind(path.label);
-    assembler.emit(Mnemonic::Mov64RM,
-                   { gpr(Gpr::R11), at(Gpr::R15, offsetOf(ExecutionStateField::HostScratch)) });
-    assembler.emit(Mnemonic::MovqXR, { physicalOperand(Xmm::Xmm14), gpr(Gpr::Rax) });
-    for (auto const [index, type]: core::views::enumerate(signature.parameters))
-    {
-        auto const cell = static_cast<int64_t>(index) * Cell;
-        auto const& location = assignment.arguments.locations[hidden + static_cast<std::size_t>(index)];
-        auto const* reg = std::get_if<PhysicalRegister>(&location);
-        auto const source = reg != nullptr ? *reg : scratchOf(type);
-        if (reg == nullptr)
-            assembler.emit(
-                valueFormOf(type).load,
-                { operandOf(source),
-                  at(Gpr::Rsp, static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes)) });
-        if (type == Type::Ref)
-        {
-            refWordToCell(
-                emit,
-                [&](RefRegister which, OperandRole /*role*/) {
-                    return which == RefRegister::Word ? operandOf(source) : gpr(Gpr::R10);
-                },
-                at(Gpr::R11, cell),
-                at(Gpr::R11, cell + Word));
-            continue;
-        }
-        // Every other value is its bits in word 0, zero-extended, and 0 in word 1.
-        assembler.emit(Mnemonic::Mov64MI32, { at(Gpr::R11, cell), immediate(0) });
-        assembler.emit(Mnemonic::Mov64MI32, { at(Gpr::R11, cell + Word), immediate(0) });
-        assembler.emit(valueFormOf(type).store, { at(Gpr::R11, cell), operandOf(source) });
-    }
-    assembler.emit(Mnemonic::MovqRX, { gpr(Gpr::Rax), physicalOperand(Xmm::Xmm14) });
-    auto const arguments =
-        std::to_array<StubArgument>({ { .reg = Gpr::R15 }, { .reg = Gpr::R14 }, { .reg = Gpr::Rax } });
-    callStubNow(emitter, RuntimeStub::CallHost, arguments, FramePhase::Body);
-    assembler.emit(Mnemonic::Mov64RM,
-                   { gpr(Gpr::R11), at(Gpr::R15, offsetOf(ExecutionStateField::HostScratch)) });
-    for (auto const [index, location]: core::views::enumerate(assignment.results.locations))
-    {
-        auto const type = signature.results[static_cast<std::size_t>(index)];
-        auto const cell = static_cast<int64_t>(index) * Cell;
-        auto const* reg = std::get_if<PhysicalRegister>(&location);
-        auto target = type == Type::Ref ? physical(Gpr::R10) : scratchOf(type);
-        if (reg != nullptr)
-            target = *reg;
-        if (type == Type::Ref)
-            refWordFromCell(
-                emit,
-                [&](RefRegister which, OperandRole /*role*/) {
-                    return which == RefRegister::Word ? operandOf(target) : gpr(Gpr::R9);
-                },
-                at(Gpr::R11, cell),
-                at(Gpr::R11, cell + Word));
-        else
-            assembler.emit(valueFormOf(type).load, { operandOf(target), at(Gpr::R11, cell) });
-        if (reg == nullptr)
-            assembler.emit(target.registerClass == RegisterClass::Float ? Mnemonic::MovsdMR
-                                                                        : Mnemonic::Mov64MR,
-                           { at(Gpr::Rsp, resultArea + std::get<machine::StackOffset>(location).bytes),
-                             operandOf(target) });
-    }
-    assembler.jumpTo(path.resume);
+    hostCall(emitter, path, HostCallEnding::Resumes);
 }
+
+void tailHostCallPath(FunctionEmitter& emitter, OutOfLinePath const& path)
+{
+    hostCall(emitter, path, HostCallEnding::Returns);
+}
+
+namespace
+{
+    void hostCall(FunctionEmitter& emitter, OutOfLinePath const& path, HostCallEnding ending)
+    {
+        // Every register but r14, r15 and those the internal convention preserves is free here: the call
+        // declared them clobbered. r11 holds the scratch; r10 and xmm15 carry a value read from the stack,
+        // rax a stack Ref's word (the function address waits in xmm14 meanwhile), r9 a temporary once the
+        // call returned.
+        auto& assembler = emitter.assembler();
+        auto const emit = [&](Mnemonic mnemonic, std::initializer_list<MachineOperand> operands) {
+            assembler.emit(mnemonic, operands);
+        };
+        auto const signature = signatureOf(emitter, path.instruction);
+        auto const assignment = machine::assignCall(
+            emitter.conventions().internal, signature.parameters, signature.results, emitter.memory());
+        auto const hidden = assignment.resultPointer.has_value() ? std::size_t { 1 } : 0;
+        auto const resultArea = static_cast<int64_t>(assignment.arguments.memoryBytes);
+        constexpr auto Cell = static_cast<int64_t>(sizeof(runtime::RawValue));
+        constexpr auto Word = int64_t { 8 };
+        auto const scratchOf = [](Type type) {
+            if (type == Type::Ref)
+                return physical(Gpr::Rax);
+            return machine::registerClassOf(type) == RegisterClass::Float ? physical(Xmm::Xmm15)
+                                                                          : physical(Gpr::R10);
+        };
+        assembler.bind(path.label);
+        assembler.emit(Mnemonic::Mov64RM,
+                       { gpr(Gpr::R11), at(Gpr::R15, offsetOf(ExecutionStateField::HostScratch)) });
+        assembler.emit(Mnemonic::MovqXR, { physicalOperand(Xmm::Xmm14), gpr(Gpr::Rax) });
+        for (auto const [index, type]: core::views::enumerate(signature.parameters))
+        {
+            auto const cell = static_cast<int64_t>(index) * Cell;
+            auto const& location = assignment.arguments.locations[hidden + static_cast<std::size_t>(index)];
+            auto const* reg = std::get_if<PhysicalRegister>(&location);
+            auto const source = reg != nullptr ? *reg : scratchOf(type);
+            if (reg == nullptr)
+                assembler.emit(
+                    valueFormOf(type).load,
+                    { operandOf(source),
+                      at(Gpr::Rsp, static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes)) });
+            if (type == Type::Ref)
+            {
+                refWordToCell(
+                    emit,
+                    [&](RefRegister which, OperandRole /*role*/) {
+                        return which == RefRegister::Word ? operandOf(source) : gpr(Gpr::R10);
+                    },
+                    at(Gpr::R11, cell),
+                    at(Gpr::R11, cell + Word));
+                continue;
+            }
+            // Every other value is its bits in word 0, zero-extended, and 0 in word 1.
+            assembler.emit(Mnemonic::Mov64MI32, { at(Gpr::R11, cell), immediate(0) });
+            assembler.emit(Mnemonic::Mov64MI32, { at(Gpr::R11, cell + Word), immediate(0) });
+            assembler.emit(valueFormOf(type).store, { at(Gpr::R11, cell), operandOf(source) });
+        }
+        assembler.emit(Mnemonic::MovqRX, { gpr(Gpr::Rax), physicalOperand(Xmm::Xmm14) });
+        // A tail call's results in memory go through the pointer it was given and forwards (rdi), which the
+        // host call would clobber: kept past the stub's outgoing area, which the tail call reserved.
+        auto const pointerSlot =
+            static_cast<int64_t>(tailPointerSlotOf(emitter.conventions().host, emitter.memory()));
+        auto const pointer = ending == HostCallEnding::Returns && hidden != 0
+                                 ? std::get_if<PhysicalRegister>(&*assignment.resultPointer)
+                                 : nullptr;
+        if (pointer != nullptr)
+            assembler.emit(Mnemonic::Mov64MR, { at(Gpr::Rsp, pointerSlot), operandOf(*pointer) });
+        auto const arguments =
+            std::to_array<StubArgument>({ { .reg = Gpr::R15 }, { .reg = Gpr::R14 }, { .reg = Gpr::Rax } });
+        callStubNow(emitter, RuntimeStub::CallHost, arguments, FramePhase::Body);
+        assembler.emit(Mnemonic::Mov64RM,
+                       { gpr(Gpr::R11), at(Gpr::R15, offsetOf(ExecutionStateField::HostScratch)) });
+        if (pointer != nullptr)
+            assembler.emit(Mnemonic::Mov64RM, { gpr(Gpr::R8), at(Gpr::Rsp, pointerSlot) });
+        for (auto const [index, location]: core::views::enumerate(assignment.results.locations))
+        {
+            auto const type = signature.results[static_cast<std::size_t>(index)];
+            auto const cell = static_cast<int64_t>(index) * Cell;
+            auto const* reg = std::get_if<PhysicalRegister>(&location);
+            auto target = type == Type::Ref ? physical(Gpr::R10) : scratchOf(type);
+            if (reg != nullptr)
+                target = *reg;
+            if (type == Type::Ref)
+                refWordFromCell(
+                    emit,
+                    [&](RefRegister which, OperandRole /*role*/) {
+                        return which == RefRegister::Word ? operandOf(target) : gpr(Gpr::R9);
+                    },
+                    at(Gpr::R11, cell),
+                    at(Gpr::R11, cell + Word));
+            else
+                assembler.emit(valueFormOf(type).load, { operandOf(target), at(Gpr::R11, cell) });
+            if (reg == nullptr)
+            {
+                // r8 returns nothing under the internal convention, nor does it hold a value read here.
+                auto const offset = static_cast<int64_t>(std::get<machine::StackOffset>(location).bytes);
+                assembler.emit(target.registerClass == RegisterClass::Float ? Mnemonic::MovsdMR
+                                                                            : Mnemonic::Mov64MR,
+                               { pointer != nullptr ? at(Gpr::R8, offset) : at(Gpr::Rsp, resultArea + offset),
+                                 operandOf(target) });
+            }
+        }
+        if (ending == HostCallEnding::Resumes)
+        {
+            assembler.jumpTo(path.resume);
+            return;
+        }
+        // The tail call released the frame before its callee, as the reference's tailCall does: the host's
+        // results are the function's, returned to its caller.
+        leaveFrame(emitter, tailOperandsOf(emitter, path.instruction).incoming);
+    }
+} // namespace
 
 namespace
 {
@@ -3015,7 +3435,9 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
                      next);
             return;
         case Pseudo::Switch: switchTable(*this, instruction); return;
-        case Pseudo::Return: leaveFrame(*this); return;
+        case Pseudo::Return: leaveFrame(*this, static_cast<uint32_t>(immediateOf(operands[4]))); return;
+        case Pseudo::TailCallDirect:
+        case Pseudo::TailCallDispatched: tailCall(*this, instruction); return;
         case Pseudo::Trap:
             assembler.jumpTo(
                 trapSiteOf(trapCodeOf(operands[0]), FramePhase::Body, trapCountdownOf(operands, 1)));
@@ -3057,6 +3479,7 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
             auto const codeIndex = static_cast<std::size_t>(immediateOf(operands[0]));
             Require(codeIndex < _labels->functions.size());
             assembler.callTo(_labels->functions[codeIndex]);
+            afterWasmCall(*this, static_cast<uint32_t>(immediateOf(operands[1])));
         }
             return;
         case Pseudo::CallDispatched: callDispatched(*this, instruction); return;
@@ -3098,6 +3521,8 @@ std::expected<void, CompileError> FunctionEmitter::finish(CancellationPoll& poll
             case OutOfLinePath::Kind::FillMemory: fillMemorySlowPath(*this, path); break;
             case OutOfLinePath::Kind::EntryPoll: break; // last, a frame of its own (below)
             case OutOfLinePath::Kind::HostCall: hostCallPath(*this, path); break;
+            case OutOfLinePath::Kind::TailHostCall: tailHostCallPath(*this, path); break;
+            case OutOfLinePath::Kind::TailShuffle: break; // after the body's exits, a range of their own
             case OutOfLinePath::Kind::JumpTable: {
                 // count + 1 entries: the targets, then the fallback (the clamp's entry); each the target's
                 // displacement from the table.
@@ -3122,6 +3547,24 @@ std::expected<void, CompileError> FunctionEmitter::finish(CancellationPoll& poll
         }
     }
     emitExits(FramePhase::Body, PendingExit::Emitted);
+    // A resizing tail call's shuffle moves the frame link and switches rbp to it, so that what the function's
+    // frame description says no longer holds (P7's frames-are-code-ranges rule, P5b Decision D7): its code
+    // lies in a link-only range, entered with rbp pushed and established at the moved link, as it describes.
+    auto& frames = assembler.buffer();
+    auto linkOnly = false;
+    for (auto const& path: _deferred)
+    {
+        if (path.kind != OutOfLinePath::Kind::TailShuffle)
+            continue;
+        if (!linkOnly)
+        {
+            frames.recordFrame(ReturnAddressSigning::None);
+            frames.recordUnwind(UnwindOperation::PushNonvolatile, std::to_underlying(Gpr::Rbp), 0);
+            frames.recordUnwind(UnwindOperation::SetFramePointer, std::to_underlying(Gpr::Rbp), 0);
+            linkOnly = true;
+        }
+        tailShufflePath(*this, path);
+    }
     // What runs before the frame is built (FramePhase::PreFrame): the FunctionEntry poll's slow path, below
     // the frame pointer the prologue established, its rsp its own, and every exit the prologue's checks and
     // it take. It unwinds as the frame it is entered with, which only its own description can say (the

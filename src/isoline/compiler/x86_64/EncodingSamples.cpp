@@ -179,6 +179,7 @@ namespace
             {
                 case OperandKind::Signed8: return { -128, 127 };
                 case OperandKind::Unsigned8: return { 0, 255 };
+                case OperandKind::Unsigned16: return { 0, 0xffff };
                 default: return { std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::max() };
             }
         }();
