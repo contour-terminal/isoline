@@ -38,8 +38,7 @@ namespace
 
     /// The name of the first instruction of OpcodeTable whose numerics kernel @p word is, for the generic
     /// vector operation @p operation: what a listing shows in its place, as an address differs from run to
-    /// run. A relaxed operator the deterministic profile maps onto its plain twin shares the twin's kernel,
-    /// and so its name.
+    /// run. Each relaxed operator has a kernel of its own (numerics/SimdKernels.hpp), and so its own name.
     [[nodiscard]] std::string_view kernelNameOf(OperationId operation, Word word)
     {
         for (auto const& row: binary::OpcodeTable)

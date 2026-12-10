@@ -213,16 +213,29 @@ constexpr uint64_t partOf(uint64_t lane, unsigned part) noexcept
     return lowBits<Narrow>(lane >> (part * Narrow));
 }
 
-/// dot and relaxed_dot of one wide lane: the signed products of its two narrow parts, summed and
-/// wrapped at the lane's width.
-template <unsigned Narrow, unsigned Wide>
-uint64_t pairDot(uint64_t lhs, uint64_t rhs)
+/// The exact sum of the signed products of the two narrow parts of the wide lanes @p lhs and @p rhs.
+template <unsigned Narrow>
+I32 signedPairSum(uint64_t lhs, uint64_t rhs)
 {
     auto const product = [&](unsigned part) {
         return numerics::mul(extended<Narrow, Signed>(partOf<Narrow>(lhs, part)),
                              extended<Narrow, Signed>(partOf<Narrow>(rhs, part)));
     };
-    return lowBits<Wide>(numerics::add(product(0), product(1)).bits);
+    return numerics::add(product(0), product(1));
+}
+
+/// dot of one wide lane: the signed products of its two narrow parts, summed and wrapped at the lane's width.
+template <unsigned Narrow, unsigned Wide>
+uint64_t pairDot(uint64_t lhs, uint64_t rhs)
+{
+    return lowBits<Wide>(signedPairSum<Narrow>(lhs, rhs).bits);
+}
+
+/// relaxed_dot_i8x16_i7x16_s of one i16 lane, the deterministic profile's: the signed products of its two
+/// bytes, summed and saturated to i16 (the text's ivdotsat at R_idot = 0).
+uint64_t pairDotSaturating(uint64_t lhs, uint64_t rhs)
+{
+    return clamped<16, Signed>(signedPairSum<8>(lhs, rhs));
 }
 
 /// extadd_pairwise of one wide lane: its two narrow parts, read per @p How, summed.
@@ -396,7 +409,7 @@ constexpr auto LanewiseRows = joined(
         unaryRow<8, 8, &integerPopcnt<8>>(Opcode::I8x16Popcnt),
         // Pairwise sums and dot products: lane-wise in the wide lane, of the narrow lanes within it
         binaryRow<32, &pairDot<16, 32>>(Opcode::I32x4DotI16x8S),
-        binaryRow<16, &pairDot<8, 16>>(Opcode::I16x8RelaxedDotI8x16I7x16S),
+        binaryRow<16, &pairDotSaturating>(Opcode::I16x8RelaxedDotI8x16I7x16S),
         unaryRow<16, 16, &pairSum<8, 16, Signed>>(Opcode::I16x8ExtaddPairwiseI8x16S),
         unaryRow<16, 16, &pairSum<8, 16, Unsigned>>(Opcode::I16x8ExtaddPairwiseI8x16U),
         unaryRow<32, 32, &pairSum<16, 32, Signed>>(Opcode::I32x4ExtaddPairwiseI16x8S),
