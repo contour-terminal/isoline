@@ -1444,7 +1444,8 @@ set(isolineContractRows
     "Contract.CompiledRoots.appendedOnlyWhileInnermost|\\*_invocations == _depth"
     "Contract.Fiber.resumeOfAFinishedFiber|_phase != Phase::Running && _phase != Phase::Finished"
     "Contract.Fiber.destroyingASuspendedFiber|hasNoLiveFrames\\(\\)"
-    "Contract.Fiber.suspendOfAnotherFiber|_switcher->runsTheCaller\\(\\)")
+    "Contract.Fiber.suspendOfAnotherFiber|_switcher->runsTheCaller\\(\\)"
+    "Contract.Unwind.contextSlotOnlyWhereTheCodeKeepsIt|frame\\.code\\.code->contextReload == compiler::machine::ContextReload::AfterEveryCall")
 set(isolineContractCases)
 foreach(contract IN LISTS isolineContractRows)
     string(FIND "${contract}" "|" separator)

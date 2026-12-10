@@ -87,8 +87,8 @@ struct ExecutorRecord
     runtime::Lease lent {};                   ///< The lease outstanding: what the gate last lent.
     std::optional<runtime::Abrupt> abrupt {}; ///< The Abrupt of the stub that returned Pending last.
     /// What ExecutionState::hostScratch points at: max(params, results) cells of the widest host function of
-    /// the store seen so far, and the params of its widest tag, which a throw's payload crosses in
-    /// (coverHostScratch()).
+    /// the store seen so far, and the params of its widest tag plus one, which a throw's payload crosses in
+    /// and a landing pad's payload and exnref (coverHostScratch(), compiler::caughtScratchCellsOf()).
     std::vector<runtime::RawValue> hostScratch {};
     /// How many of the store's functions coverHostScratch() has looked at: the store only adds functions,
     /// so each is looked at once.

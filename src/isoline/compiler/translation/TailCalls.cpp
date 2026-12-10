@@ -15,6 +15,8 @@ machine::ContextReload contextReloadOf(validate::ValidatedModule const& module)
     auto const& decoded = module.module();
     auto const imports = decoded.importedCount(binary::ExternKind::Func);
     auto const reloads = [imports](binary::Instruction const& instruction) {
+        if (std::ranges::contains(ContextSlotReaders, instruction.opcode))
+            return true;
         auto const row = callFormOf(instruction.opcode);
         if (!row)
             return false;

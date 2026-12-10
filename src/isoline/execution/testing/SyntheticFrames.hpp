@@ -14,6 +14,7 @@
 #include <span>
 #include <vector>
 
+#include <isoline/Features.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/compiler/CompiledCode.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
@@ -118,7 +119,10 @@ inline constexpr auto SyntheticX64PushedBytes = uint32_t { 16 };
 }
 
 /// Synthetic code for @p architecture: one function per frame of @p frames, each with its one site, its
-/// try_tables, clauses, landing pads and stack map; then the trampoline and one adapter per function.
+/// try_tables, clauses, landing pads and stack map; then the trampoline and one adapter per function. It is
+/// code compiled with exception handling, as only such code has site tables; and code that keeps its context
+/// in its frames' context slots where any frame has a try_table, as the translation decides
+/// (compiler::translation::contextReloadOf()).
 [[nodiscard]] inline compiler::CompiledCode syntheticCode(compiler::machine::Architecture architecture,
                                                           std::span<SyntheticFrame const> frames)
 {
@@ -202,6 +206,24 @@ inline constexpr auto SyntheticX64PushedBytes = uint32_t { 16 };
                                       .kind = frame.kind });
     }
     code.codeBytes = code.trampolineOffset + SyntheticTrampolineBytes + (count * SyntheticAdapterBytes);
+    code.config.features = code.config.features.with(Feature::ExceptionHandling);
+    if (!code.handlers.empty())
+        code.contextReload = compiler::machine::ContextReload::AfterEveryCall;
+    return code;
+}
+
+/// @p code as code compiled without exception handling has it (P5b D15, frames without sites): no site
+/// table, so no handler, clause, landing pad or stack map either, and no context slot.
+[[nodiscard]] inline compiler::CompiledCode withoutExceptionHandling(compiler::CompiledCode code)
+{
+    code.config.features = code.config.features.without(Feature::ExceptionHandling);
+    code.exceptionSites.clear();
+    code.handlers.clear();
+    code.catches.clear();
+    code.landingPads.clear();
+    code.stackMaps.clear();
+    code.stackMapSlots.clear();
+    code.contextReload = compiler::machine::ContextReload::None;
     return code;
 }
 

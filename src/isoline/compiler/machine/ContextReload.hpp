@@ -12,11 +12,13 @@ namespace isoline::compiler::machine
 /// keeps its context in a fixed frame slot (contextSlot()) and reloads it after every call; its internal
 /// convention does not preserve the register (Registers.hpp's context-reload WasmInternal row). Every other
 /// module keeps P5's code: a dispatched call already restores the register, and a direct call reaches only
-/// the same instance. The store, the reloads and the context-reload row's calls are what P5b Tasks 6 and 7
-/// lower: until then a module's bit is set and its frames reserve the slot, but no target uses either.
+/// the same instance. A module with a try_table keeps its context in the slot too: the unwinder reads a
+/// catching frame's instance from it (execution::unwind(), P5b Decision D6). The store, the reloads and the
+/// context-reload row's calls are what P5b Tasks 6 and 7 lower: until then a module's bit is set and its
+/// frames reserve the slot, but no target uses either.
 enum class ContextReload : uint8_t
 {
-    None,           ///< No cross-instance tail call: the register is callee-saved, as in P5.
+    None,           ///< No cross-instance tail call and no try_table: the register is callee-saved, as in P5.
     AfterEveryCall, ///< Stored to the context slot at entry, reloaded from it after every call.
 };
 

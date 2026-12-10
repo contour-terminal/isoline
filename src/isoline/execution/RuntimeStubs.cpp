@@ -285,11 +285,13 @@ void coverHostScratch(ExecutionState& state, ExecutorRecord& record)
             continue;
         values = std::max<std::size_t>(values, compiler::hostScratchCellsOf(store.type(function.typeId)));
     }
-    // A throw hands its payload to the Throw stub through the scratch too, by the same rule (a tag's type has
-    // no results): every tag's, whichever instance's code may throw it.
+    // A throw hands its payload to the Throw stub through the scratch too, and the unwinder hands the landing
+    // pad that catches it its payload and then its exnref (P5b D15): every tag's, whichever instance's code
+    // may throw or catch it. The exnref's cell is counted for every tag, not only for those a _ref clause
+    // catches: a clause of any module may catch a tag of any other, so no one module's code tells.
     for (auto const address: std::views::iota(record.tagsCovered, store.tagCount()))
         values = std::max<std::size_t>(values,
-                                       compiler::hostScratchCellsOf(store.type(
+                                       compiler::caughtScratchCellsOf(store.type(
                                            store.tag(static_cast<runtime::TagAddr>(address)).typeId)));
     if (values > record.hostScratch.size())
         record.hostScratch.resize(values);

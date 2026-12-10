@@ -447,8 +447,9 @@ reserves compile memory as its call does (`CompileWeightOpcodes`: `return_call` 
 `return_call_ref` a `call_indirect`); no weight probe of its own measures it yet (`Hostile_test.cpp`'s
 `weightProbes()`).
 
-A module with a cross-instance tail call (`return_call_indirect`, `return_call_ref`, a `return_call` of an import) is
-`ContextReload::AfterEveryCall` (`CompiledCode::contextReload`, an object section of its own): each of its functions
+A module with a cross-instance tail call (`return_call_indirect`, `return_call_ref`, a `return_call` of an import),
+or with a `try_table`, whose frames the unwinder reads the instance of from their context slot
+(`translation::ContextSlotReaders`, P5b D6), is `ContextReload::AfterEveryCall` (`CompiledCode::contextReload`, an object section of its own): each of its functions
 pushes `r14` into its frame's context slot (`contextSlot()`: x86-64 `[rbp − 8]`, the first push below the saved
 `rbp`, which the epilogue pops; arm64 `[x29 + 16]`), reloads it from there after every call, and calls and saves
 under the context-reload `WasmInternal` row (`ITarget::internalConventionRow()`), which does not preserve
