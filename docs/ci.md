@@ -110,6 +110,12 @@ three jobs (`windows-msvc-build`, the `windows-msvc` shards, and the `Windows MS
 A master push runs the quick lane, so it no longer builds Windows: a Windows break that the path rules miss shows
 on the nightly run, whose report names it. The MSVC compile-cache store is then refreshed by the nightly run alone.
 
+What stands in for the required check is local: before a change merges, `scripts/windows-affected.py` decides from
+its paths and its changed lines whether it affects Windows, and when it does, `scripts/windows-gate.sh` builds it
+with CI's MSVC under wine and runs the quick lane's Windows share (CONTRIBUTING.md's
+[Merge flow](../CONTRIBUTING.md#merge-flow), rule 5; [docs/windows-gate.md](windows-gate.md)). The group's path
+rules are the script's too, so a change CI runs Windows for is one the gate checks.
+
 **When a label takes effect.** Build reads a pull request's labels when it runs, so adding a group's label takes
 effect on the next push. To run a group now, dispatch Build on the branch:
 `gh workflow run build.yml --ref <branch> -f lane=quick -f groups=freebsd-x86`. A merge group runs its lane's
@@ -238,7 +244,7 @@ change alone:
 - **A train by hand** merges its members after its own green run, when their own required checks may be stale
   or cancelled; the ruleset then refuses `gh pr merge`, and the train's green run on the identical tree is what
   licenses `--admin`. The check that `master`'s tree is the train's is mandatory after it
-  ([Merge flow](../CONTRIBUTING.md#merge-flow), step 5).
+  ([Merge flow](../CONTRIBUTING.md#merge-flow), rule 6).
 
 A semantic conflict between two pull requests merged outside a train shows on the master push's quick run,
 or on the nightly run.
