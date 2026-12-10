@@ -411,6 +411,15 @@ SIMD, relaxed SIMD and exception handling (with the exception roots above).
 Typed function references are `Staged`: compiled on both targets, but left out of `compiledFeatures()` until
 their row flips with tail calls' (Decision D2), as `return_call_ref` needs both.
 
+A row is staged per target: its `lowered` column names the architectures whose lowering of it is complete (none
+for `Deferred` and `Intermediate`, at least one for `Staged`, every one for `Compiled`; a `static_assert` holds
+the table to it). `checkModule()` admits, for the architecture it compiles for, exactly `moduleFeatures(target)`,
+the rows whose column names it, so a feature lowered on x86-64 alone compiles there and is refused
+`UnsupportedFeature` on arm64 before any of arm64's selection rows sees it; `compiledFeatures()` stays one
+constexpr set of the `Compiled` rows on every host. That is how a feature's x86-64 and arm64 tasks land apart:
+the first stages its row for its own target, with `tests/spec/compiled-skips.txt` rows naming the other target
+for the spec commands still skipped there, and the second completes the column.
+
 Tail calls are `Intermediate` (P5b Task 5): `translate()` admits them, `checkModule()` refuses their modules
 `UnsupportedFeature` as it does a deferred feature's, and both `compiledFeatures()` and `moduleFeatures()` leave
 them out until the targets lower them (Tasks 6 and 7, after which the row is `Staged`; the gate task, Task 9,

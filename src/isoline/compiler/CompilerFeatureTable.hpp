@@ -4,12 +4,15 @@
 // The compiler's feature table (P5), standard-library only: in isoline_identity, whose identityOf() narrows a
 // compiled engine's features to it (P8 D1), as FeatureSupport.hpp's checks refuse by it.
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string_view>
 
 #include <isoline/Features.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 
 namespace isoline::compiler
 {
@@ -24,8 +27,11 @@ enum class CompilerSupport : uint8_t
     /// classified as a deferred one (refusesModules()). Its operations' selection rows refuse
     /// UnsupportedFeature until the targets lower them.
     Intermediate,
-    /// Compiled on both targets, but not yet offered (P5b Decision D2): its modules compile, while
-    /// compiledFeatures() leaves it out until its row flips, with the features its spec files still need.
+    /// Compiled on the targets its row's lowered column names, but not yet offered (P5b Decision D2): its
+    /// modules compile for those targets and are refused UnsupportedFeature for the others, as for
+    /// Intermediate, while compiledFeatures() leaves it out until its row flips, with the features its spec
+    /// files still need. A feature's x86-64 and arm64 lowerings land apart by staging it for one target
+    /// first.
     Staged,
     Compiled, ///< Compiled.
 };
@@ -35,32 +41,95 @@ struct CompilerFeatureRow
 {
     Feature feature;         ///< The feature; equal to the row's index.
     CompilerSupport support; ///< Whether it is compiled.
-    std::string_view plan;   ///< The plan compiling it: "P5", "P5b", or the roadmap row deferred to.
+    /// The targets whose lowering of it is complete, whose modules of it checkModule() admits: none for a
+    /// Deferred or Intermediate row, at least one for a Staged row, every one for a Compiled row (D2).
+    machine::ArchitectureSet lowered;
+    std::string_view plan; ///< The plan compiling it: "P5", "P5b", or the roadmap row deferred to.
 };
+
+/// No target: what a Deferred or Intermediate row's lowered column holds.
+inline constexpr auto NoTarget = machine::ArchitectureSet {};
+
+/// Every target: what a Compiled row's lowered column holds, and a Staged row's once both lowerings landed.
+inline constexpr auto EveryTarget = machine::ArchitectureSet::every();
 
 /// Every Feature's support by the compiler, in enumerator order. The deferred ones are P5b's
 /// ("compiler language completion"); threads is compiled since P21b. The api refuses to construct a compiled
 /// engine whose FeatureSet is not within compiledFeatures().
 inline constexpr auto CompilerFeatureTable = std::to_array<CompilerFeatureRow>({
-    { .feature = Feature::SignExtension, .support = CompilerSupport::Compiled, .plan = "P5" },
-    { .feature = Feature::NonTrappingFloatToInt, .support = CompilerSupport::Compiled, .plan = "P5" },
-    { .feature = Feature::MultiValue, .support = CompilerSupport::Compiled, .plan = "P5" },
-    { .feature = Feature::ReferenceTypes, .support = CompilerSupport::Compiled, .plan = "P5" },
-    { .feature = Feature::BulkMemory, .support = CompilerSupport::Compiled, .plan = "P5" },
-    { .feature = Feature::Simd, .support = CompilerSupport::Deferred, .plan = "P5b" },
-    { .feature = Feature::RelaxedSimd, .support = CompilerSupport::Deferred, .plan = "P5b" },
-    { .feature = Feature::TailCall, .support = CompilerSupport::Intermediate, .plan = "P5b" },
-    { .feature = Feature::ExtendedConst, .support = CompilerSupport::Compiled, .plan = "P5" },
-    { .feature = Feature::TypedFunctionReferences, .support = CompilerSupport::Staged, .plan = "P5b" },
-    { .feature = Feature::MultiMemory, .support = CompilerSupport::Compiled, .plan = "P5" },
-    { .feature = Feature::ExceptionHandling, .support = CompilerSupport::Deferred, .plan = "P5b" },
-    { .feature = Feature::Memory64, .support = CompilerSupport::Compiled, .plan = "P5" },
-    { .feature = Feature::BranchHinting, .support = CompilerSupport::Compiled, .plan = "P5" },
-    { .feature = Feature::Annotations, .support = CompilerSupport::Compiled, .plan = "P5" },
-    { .feature = Feature::WideArithmetic, .support = CompilerSupport::Staged, .plan = "P5b" },
-    { .feature = Feature::CompactImports, .support = CompilerSupport::Compiled, .plan = "P5" },
-    { .feature = Feature::CustomPageSizes, .support = CompilerSupport::Compiled, .plan = "P5" },
-    { .feature = Feature::Threads, .support = CompilerSupport::Compiled, .plan = "P21b" },
+    { .feature = Feature::SignExtension,
+      .support = CompilerSupport::Compiled,
+      .lowered = EveryTarget,
+      .plan = "P5" },
+    { .feature = Feature::NonTrappingFloatToInt,
+      .support = CompilerSupport::Compiled,
+      .lowered = EveryTarget,
+      .plan = "P5" },
+    { .feature = Feature::MultiValue,
+      .support = CompilerSupport::Compiled,
+      .lowered = EveryTarget,
+      .plan = "P5" },
+    { .feature = Feature::ReferenceTypes,
+      .support = CompilerSupport::Compiled,
+      .lowered = EveryTarget,
+      .plan = "P5" },
+    { .feature = Feature::BulkMemory,
+      .support = CompilerSupport::Compiled,
+      .lowered = EveryTarget,
+      .plan = "P5" },
+    { .feature = Feature::Simd, .support = CompilerSupport::Deferred, .lowered = NoTarget, .plan = "P5b" },
+    { .feature = Feature::RelaxedSimd,
+      .support = CompilerSupport::Deferred,
+      .lowered = NoTarget,
+      .plan = "P5b" },
+    { .feature = Feature::TailCall,
+      .support = CompilerSupport::Intermediate,
+      .lowered = NoTarget,
+      .plan = "P5b" },
+    { .feature = Feature::ExtendedConst,
+      .support = CompilerSupport::Compiled,
+      .lowered = EveryTarget,
+      .plan = "P5" },
+    { .feature = Feature::TypedFunctionReferences,
+      .support = CompilerSupport::Staged,
+      .lowered = EveryTarget,
+      .plan = "P5b" },
+    { .feature = Feature::MultiMemory,
+      .support = CompilerSupport::Compiled,
+      .lowered = EveryTarget,
+      .plan = "P5" },
+    { .feature = Feature::ExceptionHandling,
+      .support = CompilerSupport::Deferred,
+      .lowered = NoTarget,
+      .plan = "P5b" },
+    { .feature = Feature::Memory64,
+      .support = CompilerSupport::Compiled,
+      .lowered = EveryTarget,
+      .plan = "P5" },
+    { .feature = Feature::BranchHinting,
+      .support = CompilerSupport::Compiled,
+      .lowered = EveryTarget,
+      .plan = "P5" },
+    { .feature = Feature::Annotations,
+      .support = CompilerSupport::Compiled,
+      .lowered = EveryTarget,
+      .plan = "P5" },
+    { .feature = Feature::WideArithmetic,
+      .support = CompilerSupport::Staged,
+      .lowered = EveryTarget,
+      .plan = "P5b" },
+    { .feature = Feature::CompactImports,
+      .support = CompilerSupport::Compiled,
+      .lowered = EveryTarget,
+      .plan = "P5" },
+    { .feature = Feature::CustomPageSizes,
+      .support = CompilerSupport::Compiled,
+      .lowered = EveryTarget,
+      .plan = "P5" },
+    { .feature = Feature::Threads,
+      .support = CompilerSupport::Compiled,
+      .lowered = EveryTarget,
+      .plan = "P21b" },
 });
 
 static_assert(
@@ -76,9 +145,30 @@ static_assert(
     }(),
     "CompilerFeatureTable must hold one row per Feature, at the index of its enumerator");
 
-/// Whether checkModule() refuses a module that uses a feature of @p support: Deferred and Intermediate, every
-/// support before Staged. What decides whether a refusal UnsupportedFeature names a feature the compiler does
-/// not compile yet (the differential runner's and the fuzzer's classification), rather than a bug.
+/// Whether @p row's lowered column agrees with its support: no target for a Deferred or Intermediate row, at
+/// least one for a Staged row, every one for a Compiled row (D2: a row flips only once both targets compile
+/// it).
+/// @param row The row.
+/// @return Whether it does.
+[[nodiscard]] constexpr bool lowersAsSupported(CompilerFeatureRow const& row) noexcept
+{
+    switch (row.support)
+    {
+        case CompilerSupport::Deferred:
+        case CompilerSupport::Intermediate: return row.lowered.empty();
+        case CompilerSupport::Staged: return !row.lowered.empty();
+        case CompilerSupport::Compiled: return row.lowered == EveryTarget;
+    }
+    return false;
+}
+
+static_assert(std::ranges::all_of(CompilerFeatureTable, lowersAsSupported),
+              "a CompilerFeatureTable row's lowered column must agree with its support");
+
+/// Whether a refusal of a feature of @p support names one the compiler does not compile on any target yet:
+/// Deferred and Intermediate, every support before Staged. What the differential runner's and the fuzzer's
+/// classification of an UnsupportedFeature asks, rather than a bug. A Staged row is refused besides on the
+/// targets its lowered column leaves out (refusesModules(Feature, machine::Architecture)).
 /// @param support The support.
 /// @return Whether it does.
 [[nodiscard]] constexpr bool refusesModules(CompilerSupport support) noexcept
@@ -86,29 +176,30 @@ static_assert(
     return support < CompilerSupport::Staged;
 }
 
-/// Whether checkModule() refuses a module that uses @p feature: refusesModules() of its row.
-/// @param feature The feature.
-/// @return Whether it does.
-[[nodiscard]] constexpr bool refusesModules(Feature feature) noexcept
-{
-    return refusesModules(CompilerFeatureTable[static_cast<std::size_t>(feature)].support);
-}
-
-/// The features the compiler compiles: CompilerFeatureTable's Compiled rows. What an embedder's
-/// compiled engine may enable, and what Contour's enabled features must lie within.
+/// The features @p rows compile: their Compiled rows, whatever the lowered column of the others says.
+/// @param rows The rows of a feature table.
 /// @return The set.
-[[nodiscard]] constexpr FeatureSet compiledFeatures() noexcept
+[[nodiscard]] constexpr FeatureSet compiledFeaturesOf(std::span<CompilerFeatureRow const> rows) noexcept
 {
     auto compiled = FeatureSet::none();
-    for (auto const& row: CompilerFeatureTable)
+    for (auto const& row: rows)
         if (row.support == CompilerSupport::Compiled)
             compiled = compiled.with(row.feature);
     return compiled;
 }
 
+/// The features the compiler compiles: CompilerFeatureTable's Compiled rows, one constexpr set on every host
+/// (D2), which no Staged row joins on any target. What an embedder's compiled engine may enable, and what
+/// Contour's enabled features must lie within.
+/// @return The set.
+[[nodiscard]] constexpr FeatureSet compiledFeatures() noexcept
+{
+    return compiledFeaturesOf(CompilerFeatureTable);
+}
+
 /// The features whose instructions translation lowers: every row but the Deferred ones, as checkOpcode()
-/// admits them. What a compile passes translation (TranslationInput::features); checkModule() and the targets
-/// refuse what is not compiled yet.
+/// admits them, on every target alike (translation is target-independent). What a compile passes translation
+/// (TranslationInput::features); checkModule() refuses up front what its target does not lower yet.
 /// @return The set.
 [[nodiscard]] constexpr FeatureSet translatedFeatures() noexcept
 {
@@ -119,17 +210,52 @@ static_assert(
     return translated;
 }
 
-/// The features whose modules the compiler compiles: CompilerFeatureTable's Compiled and Staged rows, what
-/// checkModule() admits. The Intermediate rows are not among them: translate() admits their instructions, but
-/// checkModule() refuses their modules (refusesModules()). compiledFeatures() is what an engine may enable.
+/// The features whose modules @p rows compile for @p target: the rows whose lowered column names it.
+/// @param rows The rows of a feature table.
+/// @param target The architecture compiled for.
+/// @return The set.
+[[nodiscard]] constexpr FeatureSet moduleFeaturesOf(std::span<CompilerFeatureRow const> rows,
+                                                    machine::Architecture target) noexcept
+{
+    auto admitted = FeatureSet::none();
+    for (auto const& row: rows)
+        if (row.lowered.contains(target))
+            admitted = admitted.with(row.feature);
+    return admitted;
+}
+
+/// The features whose modules the compiler compiles for @p target: what checkModule() admits for it, the
+/// Compiled rows and the Staged ones that target lowers. The Intermediate rows are not among them:
+/// translate() admits their instructions, but checkModule() refuses their modules. compiledFeatures() is what
+/// an engine may enable.
+/// @param target The architecture compiled for.
+/// @return The set.
+[[nodiscard]] constexpr FeatureSet moduleFeatures(machine::Architecture target) noexcept
+{
+    return moduleFeaturesOf(CompilerFeatureTable, target);
+}
+
+/// The features whose modules the compiler compiles for some target: CompilerFeatureTable's Compiled and
+/// Staged rows, the union of every target's moduleFeatures(). What the target-independent parts ask (the
+/// compile-weight rows, the translation and optimization samples).
 /// @return The set.
 [[nodiscard]] constexpr FeatureSet moduleFeatures() noexcept
 {
     auto admitted = FeatureSet::none();
     for (auto const& row: CompilerFeatureTable)
-        if (!refusesModules(row.support))
+        if (!row.lowered.empty())
             admitted = admitted.with(row.feature);
     return admitted;
+}
+
+/// Whether checkModule() refuses, for @p target, a module that uses @p feature: whether @p target does not
+/// lower it (moduleFeatures()).
+/// @param feature The feature.
+/// @param target The architecture compiled for.
+/// @return Whether it does.
+[[nodiscard]] constexpr bool refusesModules(Feature feature, machine::Architecture target) noexcept
+{
+    return !moduleFeatures(target).has(feature);
 }
 
 /// The features the compiler's plans compile: CompilerFeatureTable's rows whose plan is P5 or P5b, whatever

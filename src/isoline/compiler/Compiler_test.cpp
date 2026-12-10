@@ -388,7 +388,8 @@ TEST_CASE("Compiler.refusesByUseWhatNoTargetLowersYet")
     {
         // Every planned row checkModule() refuses; a feature another plan owns (threads) no Compiler is
         // configured with.
-        if (!isoline::compiler::refusesModules(row.feature) || !config.features.has(row.feature))
+        if (!isoline::compiler::refusesModules(row.feature, config.target.architecture)
+            || !config.features.has(row.feature))
             continue;
         INFO(isoline::featureRow(row.feature).name);
         auto const sample = std::ranges::find(samples, row.feature, &Sample::feature);
