@@ -1,13 +1,31 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 # Installs (or updates) the self-hosted Isoline runners on this Linux machine (docs/ci.md, "Self-hosted runners").
-# Run as root from this directory, with the machine's row and the registration credential on stdin:
-#   gh auth token | sudo MACHINE=desktop ALLOWED_CPUS=0-5,7-21,23-31 SLICE_MEMORY_MAX=32G \
-#     PACE_CACHE=host.containers.internal:6675 RUNNERS=2 ./install.sh
-# The credential needs Administration: read & write on contour-terminal/isoline; it is stored as
-# /etc/isoline-runner/github-auth, root:root 0600, and never printed. An empty stdin keeps the stored one.
+# Run as root from this directory, naming the machine (a row below) and with the registration credential on stdin:
+#   sudo MACHINE=desktop ./install.sh < <the credential's file>
+# The credential is a fine-grained personal access token for contour-terminal/isoline alone, with Administration:
+# read & write and nothing else (never `gh auth token`, the CLI's token for every repository of its account). It is
+# stored as /etc/isoline-runner/github-auth, root:root 0600, and never printed. An empty stdin keeps the stored one.
 set -euo pipefail
-: "${MACHINE:?}" "${RUNNERS:=2}" "${ALLOWED_CPUS:=}" "${SLICE_MEMORY_MAX:=32G}" "${PACE_CACHE:=}" "${BUILD_PARALLEL:=12}"
+: "${MACHINE:?}"
+
+# Each machine's row: the CPUs CI may use (the desktop's threads 6 and 22 are its owner's, always), its runner slots,
+# each slot's memory (the slice's cap is their sum: no slot can take another's), the parallel compiles a job runs
+# within it. Any of them may be overridden from the environment for one run; the row is what every later run keeps.
+# The address the jobs reach the CI compile cache at is the desktop's own, through the container network's host; a
+# machine on the LAN names it once (PACE_CACHE=<host>:6675), and every later run keeps what the config holds.
+declare -A ROW_CPUS=([desktop]=0-5,7-21,23-31 [laptop]=)
+declare -A ROW_RUNNERS=([desktop]=2 [laptop]=2)
+declare -A ROW_SLOT_MEMORY=([desktop]=12 [laptop]=14)
+declare -A ROW_BUILD_PARALLEL=([desktop]=10 [laptop]=10)
+declare -A ROW_PACE_CACHE=([desktop]=host.containers.internal:6675)
+[ -n "${ROW_RUNNERS[$MACHINE]+set}" ] || { echo "no row for machine $MACHINE: add one to install.sh" >&2; exit 1; }
+ALLOWED_CPUS=${ALLOWED_CPUS-${ROW_CPUS[$MACHINE]}}
+RUNNERS=${RUNNERS:-${ROW_RUNNERS[$MACHINE]}}
+SLOT_MEMORY=${SLOT_MEMORY:-${ROW_SLOT_MEMORY[$MACHINE]}}
+BUILD_PARALLEL=${BUILD_PARALLEL:-${ROW_BUILD_PARALLEL[$MACHINE]}}
+PACE_CACHE=${PACE_CACHE-$(sed -n 's/^PACE_CACHE=//p' /etc/isoline-runner/config 2>/dev/null)}
+PACE_CACHE=${PACE_CACHE:-${ROW_PACE_CACHE[$MACHINE]-}}
 here=$(cd "$(dirname "$0")" && pwd)
 image=$(cd "$here/../image" && pwd)
 user=gh-runner home=/var/lib/gh-runner tag=localhost/isoline-runner:2.339.0
@@ -42,8 +60,11 @@ install -d -m 0755 /usr/local/share/isoline-runner
 rm -rf /usr/local/share/isoline-runner/image
 cp -r "$image" /usr/local/share/isoline-runner/image
 chmod -R a+rX /usr/local/share/isoline-runner
-(cd /usr/local/share/isoline-runner/image && runuser -u "$user" -- env -i HOME="$home" XDG_RUNTIME_DIR="/run/$user" \
-  PATH=/usr/bin:/bin podman build --pull=missing -t "$tag" -f Containerfile .)
+# On the slice's CPUs, at a low priority, like the jobs; the layers the last build left are pruned after it.
+(cd /usr/local/share/isoline-runner/image && ${ALLOWED_CPUS:+taskset -c "$ALLOWED_CPUS"} nice -n 10 \
+  runuser -u "$user" -- env -i HOME="$home" XDG_RUNTIME_DIR="/run/$user" PATH=/usr/bin:/bin \
+  podman build --pull=missing -t "$tag" -f Containerfile .)
+(cd / && runuser -u "$user" -- env -i HOME="$home" XDG_RUNTIME_DIR="/run/$user" PATH=/usr/bin:/bin podman image prune -f)
 
 cat > /etc/isoline-runner/config <<CONFIG
 # isoline-runner@.service's settings on this machine (written by install.sh).
@@ -59,18 +80,40 @@ chmod 0644 /etc/isoline-runner/config
 
 install -d -m 0755 /usr/local/libexec/isoline-runner
 install -m 0755 "$here/isoline-runner-supervise" /usr/local/libexec/isoline-runner/isoline-runner-supervise
+# A cap lowered under what the slots use now would OOM-kill the jobs they run (measured: two, 2026-12-10).
+slice=$(systemctl show -p ControlGroup --value isoline-runner.slice 2>/dev/null || true)
+used=$(cat "/sys/fs/cgroup$slice/memory.current" 2>/dev/null || echo 0)
+if [ "$used" -gt $((RUNNERS * SLOT_MEMORY * 1024 * 1024 * 1024)) ]; then
+  echo "the slots use $((used >> 30)) GB, over the new cap of $((RUNNERS * SLOT_MEMORY)) GB: rerun when they are idle" >&2
+  exit 1
+fi
 install -m 0644 "$here/isoline-runner@.service" /etc/systemd/system/isoline-runner@.service
+install -d -m 0755 /etc/systemd/system/isoline-runner@.service.d
+{
+  echo "# One slot's memory (written by install.sh): the slice's cap divided among its slots."
+  echo "[Service]"
+  echo "MemoryHigh=$((SLOT_MEMORY * 15 / 16))G"
+  echo "MemoryMax=${SLOT_MEMORY}G"
+} > /etc/systemd/system/isoline-runner@.service.d/50-memory.conf
 {
   echo "# Every Isoline runner of this machine together (written by install.sh): below the owner's work."
   echo "[Slice]"
   [ -z "$ALLOWED_CPUS" ] || echo "AllowedCPUs=$ALLOWED_CPUS"
   echo "CPUWeight=20"
   echo "IOWeight=20"
-  echo "MemoryHigh=${SLICE_MEMORY_HIGH:-$SLICE_MEMORY_MAX}"
-  echo "MemoryMax=$SLICE_MEMORY_MAX"
+  echo "MemoryMax=$((RUNNERS * SLOT_MEMORY))G"
   echo "MemorySwapMax=0"
 } > /etc/systemd/system/isoline-runner.slice
-chmod 0644 /etc/systemd/system/isoline-runner.slice /etc/systemd/system/isoline-runner@.service
+chmod 0644 /etc/systemd/system/isoline-runner.slice /etc/systemd/system/isoline-runner@.service \
+  /etc/systemd/system/isoline-runner@.service.d/50-memory.conf
 systemctl daemon-reload
-for slot in $(seq 1 "$RUNNERS"); do systemctl enable "isoline-runner@$slot.service"; systemctl restart "isoline-runner@$slot.service"; done
-echo "installed: $RUNNERS runners on $MACHINE"
+# A running slot is left running: a restart would kill the job it may be running. Its supervisor reads the config and
+# runs the image anew for every job, so both take effect at its next job; a changed supervisor, at its next restart
+# (systemctl restart isoline-runner@<slot>, when gh api .../actions/runners shows it idle). A slot beyond the row's is
+# disabled, and stopped likewise when idle.
+for slot in $(seq 1 "$RUNNERS"); do systemctl enable --now "isoline-runner@$slot.service"; done
+for unit in $(systemctl list-units --plain --no-legend 'isoline-runner@*.service' | awk '{print $1}'); do
+  slot=${unit#isoline-runner@}; slot=${slot%.service}
+  [ "$slot" -le "$RUNNERS" ] || { systemctl disable "$unit"; echo "$unit is beyond the row's $RUNNERS: stop it when idle"; }
+done
+echo "installed: $RUNNERS runners on $MACHINE, ${SLOT_MEMORY}G each, CPUs ${ALLOWED_CPUS:-all}"
