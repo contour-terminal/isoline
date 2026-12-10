@@ -153,6 +153,15 @@ class Rules(unittest.TestCase):
                 for flag in GUARD_FLAGS:
                     self.assertIn(flag, row["flags"].split(","), "libFuzzer must leave the faults to Isoline")
 
+    def test_the_canary_is_never_campaigned(self):
+        # The canary crashes on purpose (CanaryCrashFuzzer.cpp): the custody check's, never a smoke run or a gate's.
+        canaries = [row for row in ROWS if row["kind"] == "canary"]
+        self.assertEqual(len(canaries), 1)
+        for row in canaries:
+            self.assertEqual((row["milestone"], row["smoke"], row["budget-cpu-hours"]), ("-", "skip", "-"))
+            self.assertIn("tests/fuzz/seeds/canary", fuzzTables.sourceSeeds(row))
+            self.assertEqual((ROOT / "tests/fuzz/seeds/canary/marker").read_bytes()[:16], b"ISOLINE-CANARY-1")
+
     def test_m_contour_rows_have_two_participants(self):
         self.assertEqual(POLICY["hour-credit"], "per-pair", "an hour counts toward the one pair its row compares")
         mContour = [row for row in ROWS if row["milestone"] == "m-contour"]
@@ -247,11 +256,22 @@ class Workflow(unittest.TestCase):
         name, target, inputs, maxLength, lane, asan, tree, flags, seeds = runs["differential-guard"]
         self.assertEqual((target, inputs, maxLength, lane, tree),
                          ("isoline_differential_guard_fuzzer", "differential", "8192", "deterministic", "clang-fuzz"))
-        self.assertEqual(flags.split(), ["-timeout=10", *GUARD_FLAGS])
+        self.assertEqual(flags.split(), ["-timeout=10", *GUARD_FLAGS, "-isoline_participants=every",
+                                         "-isoline_lane=deterministic", "-isoline_features=full"])
         self.assertEqual(runs["threads-t1"][5], "malloc_context_size=8")
         self.assertEqual(runs["threads-t1"][7].split(), ["-timeout=30"])
         self.assertEqual(runs["text"][8], "tests/differential/edges")
         self.assertEqual(runs["threads-t2-tsan"][6], "clang-fuzz-tsan")
+
+    def test_differential_rows_pass_their_selection(self):
+        # A differential row's participants, lane and feature set reach its target as row flags
+        # (FuzzRowOptions.hpp); the threads target reads its lane from ISOLINE_FUZZ_LANE alone.
+        runs = {run[0]: run for run in self.runs("aarch64", runs="compiled-arm64-production,threads-t2")}
+        self.assertEqual(runs["compiled-arm64-production"][7].split(),
+                         ["-timeout=10", "-isoline_participants=reference,compiled-explicit",
+                          "-isoline_lane=production", "-isoline_features=m-contour"])
+        self.assertEqual(runs["threads-t2"][7].split(), ["-timeout=30"])
+        self.assertEqual(runs["threads-t2"][4], "t2")
 
     def test_named_runs_and_trees_select(self):
         self.assertEqual([run[0] for run in self.runs("x86_64", runs="load,text")], ["load", "text"])

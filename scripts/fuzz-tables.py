@@ -47,7 +47,7 @@ TARGET_LEVEL_COLUMNS = ("source", "main", "depends", "inputs", "bounds", "max-le
 TARGET_VALUES = {
     "main": ("entry", "component"),
     "bounds": ("explicit", "guard-pages", "-"),
-    "kind": ("parser", "host", "differential", "oracle"),
+    "kind": ("parser", "host", "differential", "oracle", "canary"),
     "milestone": ("m-contour", "1.0", "-"),
     "feature-set": ("m-contour", "full", "-"),
     "lane": ("deterministic", "production", "t1", "t2", "t2s", "-"),
@@ -214,11 +214,18 @@ def hostNamed(machine):
     raise TableError(f"host '{machine}' is none of {', '.join(HOSTS)}")
 
 
+# The row flags a differential target reads (FuzzRowOptions.hpp's FuzzRowFlags), each from its column.
+ROW_FLAGS = (("-isoline_participants", "participants"), ("-isoline_lane", "lane"),
+             ("-isoline_features", "feature-set"))
+
+
 def libFuzzerFlags(row):
-    """@p row's libFuzzer flags: its -timeout, then its own."""
+    """@p row's libFuzzer flags: its -timeout, its own, then, for a differential target, its row flags."""
     flags = [f"-timeout={row['timeout-s']}"]
     if row["flags"] != "-":
         flags += row["flags"].split(",")
+    if row["participants"] != "-":
+        flags += [f"{flag}={row[column]}" for flag, column in ROW_FLAGS if row[column] != "-"]
     return flags
 
 

@@ -227,6 +227,29 @@ for a campaign. Two lints (label `lint`) hold the tables against what they descr
 leave the faults to Isoline, the M-Contour rows compare one engine pair each, the table agrees with
 `FuzzTools.hpp` and with the build presets) and `scripts/build-kinds_test.py`.
 
+A differential row's `participants`, `lane` and `feature-set` reach its target as flags of its command line,
+which libFuzzer warns about, ignores, and passes on to the children of `-fork`; the target reads them at
+initialization (`tests/fuzz/FuzzRowOptions.hpp`), and so does its replay main, so that a finding replays as its row
+ran it:
+
+- `-isoline_participants=reference,interpreter` compares the reference interpreter with the interpreter under each
+  dispatch alone; `compiled-explicit` is the compiled engine with explicit bounds checks, `compiled-guard` the
+  compiled engine on guard pages (which brings its exact peer, `compiled-explicit`, that it is compared with bit for
+  bit), and `every` every engine of the target, as without the flag. The reference comes first.
+- `-isoline_lane=deterministic|production` runs that lane alone, as `ISOLINE_FUZZ_LANE` does (when both are given,
+  they must agree).
+- `-isoline_features=m-contour` generates every module within the compiled engine's features
+  (`GeneratorMode::Compiled`), which every engine runs; `full`, the default, each lane's own generator modes.
+
+An unknown value, or a participant the build or host cannot run (the compiled engine on a host without a code
+generator, guard pages under a sanitizer or outside the guard-page target), refuses the run at initialization,
+naming it: a row never runs with fewer engines than it names. Every other target refuses the flags.
+
+`isoline_canary_crash_fuzzer` (`CanaryCrashFuzzer.cpp`, row `canary`) is no campaign's: it crashes on an input that
+starts with `ISOLINE-CANARY-1` (`tests/fuzz/seeds/canary/marker`), printing the marker in hex and in Base64 as
+libFuzzer prints a short input, so that the campaign workflow's custody check (P15a Task 4) always has a crash to
+look for in what a run leaves. Its replay passes when it reports the marker.
+
 Adding a target is adding its source and a row; adding a run of a target is adding a row. The M-Contour rows
 (milestone `m-contour`, one engine pair and one lane each, 50 CPU-hours per row: 100 per engine pair, spec §2) are
 the gate P9 waits for; they are no smoke rows, as the every-engine rows the smoke run fuzzes compare what they do.
@@ -354,7 +377,7 @@ These lines are from real runs. Each section shows what one fuzzer printed for a
 ### The start
 
 ```text
-isoline_differential_fuzzer: comparing every engine against the reference interpreter in every active lane (deterministic and production)
+isoline_differential_fuzzer: comparing against the reference interpreter: every engine of the build in every active lane (deterministic and production), modules of feature set full
 INFO: Running with entropic power schedule (0xFF, 100).
 INFO: Seed: 4061222197
 INFO: Loaded 1 modules   (71430 inline 8-bit counters): 71430 [0xea1d18, 0xeb341e),

@@ -30,9 +30,11 @@ set(isolineFuzzEntryTargets)
 ## @brief Builds fuzz target <TARGET> from <SOURCE> with the mains of <MAIN> (isolineFuzzMains), linking <DEPENDS>
 ## (a |-list, or -), and in a build without libFuzzer registers <TARGET>.replay over regressions/<INPUTS> (and, as
 ## its main says, <SEEDS>, a |-list of directories under the source tree or build:<directory> under this one).
-## <BOUNDS> guard-pages builds it with ISOLINE_FUZZ_GUARD_PAGES, and only without a sanitizer.
+## <BOUNDS> guard-pages builds it with ISOLINE_FUZZ_GUARD_PAGES, and only without a sanitizer. A target of <KIND>
+## canary crashes on its marker seed on purpose (CanaryCrashFuzzer.cpp): its replay passes when it reports the
+## marker in hex and in Base64.
 function(isoline_fuzz_target)
-    cmake_parse_arguments(PARSE_ARGV 0 arg "" "TARGET;SOURCE;MAIN;DEPENDS;INPUTS;BOUNDS;SEEDS" "")
+    cmake_parse_arguments(PARSE_ARGV 0 arg "" "TARGET;SOURCE;MAIN;DEPENDS;INPUTS;BOUNDS;KIND;SEEDS" "")
     if(arg_BOUNDS STREQUAL "guard-pages" AND NOT ISOLINE_SANITIZE STREQUAL "")
         return()
     endif()
@@ -74,6 +76,10 @@ function(isoline_fuzz_target)
         # A target that cannot run on this host exits FuzzerEntry.hpp's ExitSkipped at initialization.
         set_tests_properties(${arg_TARGET}.replay PROPERTIES LABELS "${labels}" TIMEOUT ${isolineFuzzTestTimeout}
                                                              SKIP_RETURN_CODE 4)
+        if(arg_KIND STREQUAL "canary")
+            set_tests_properties(${arg_TARGET}.replay PROPERTIES PASS_REGULAR_EXPRESSION
+                "hex 49534f4c494e452d43414e4152592d31 Base64 SVNPTElORS1DQU5BUlktMQ==")
+        endif()
     endif()
     if(arg_BOUNDS STREQUAL "guard-pages")
         target_compile_definitions(${arg_TARGET} PRIVATE ISOLINE_FUZZ_GUARD_PAGES=1)
@@ -106,7 +112,7 @@ foreach(line IN LISTS isolineFuzzTableLines)
         continue()
     endif()
     set(arguments)
-    foreach(column IN ITEMS target source main depends inputs bounds seeds)
+    foreach(column IN ITEMS target source main depends inputs bounds kind seeds)
         list(FIND isolineFuzzColumns ${column} index)
         if(index EQUAL -1)
             message(FATAL_ERROR "targets.txt: no column '${column}' (scripts/fuzz-tables.py check says what is wrong)")

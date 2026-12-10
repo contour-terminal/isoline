@@ -45,10 +45,15 @@ int main(int argc, char* argv[])
     auto const& entry = isoline::fuzz::thisFuzzer;
     auto const name = isoline::fuzz::fuzzToolRow(entry.tool).name;
     auto const arguments = isoline::fuzz::argumentsOf(argc, argv);
-    auto const operands = isoline::fuzz::parseToolCommandLine(entry.tool, arguments);
+    // A fuzz-table row's flags (FuzzRowOptions.hpp), so that a finding replays as its row ran it; the rest is
+    // the tool's command line.
+    auto const split = isoline::fuzz::splitRowFlags(arguments);
+    auto const operands = isoline::fuzz::parseToolCommandLine(entry.tool, split.rest);
     if (!operands)
         return isoline::fuzz::reportEarlyExit(operands.error());
-    if (auto const ready = entry.initialize(); !ready)
+    if (auto const used = isoline::fuzz::checkRowFlagUse(entry, split.rowFlags); !used)
+        return isoline::fuzz::reportEarlyExit(isoline::fuzz::commandLineRefusal(entry.tool, used.error()));
+    if (auto const ready = entry.initialize(split.rowFlags); !ready)
     {
         std::println(stderr, "{}: {}", name, ready.error());
         return isoline::fuzz::ExitUsage;

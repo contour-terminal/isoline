@@ -24,6 +24,7 @@
 #include <variant>
 #include <vector>
 
+#include "FuzzRowOptions.hpp"
 #include "FuzzTargets.hpp"
 #include "ModuleGenerator.hpp"
 #include <Comparison.hpp>
@@ -42,6 +43,7 @@
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/Compiler.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
@@ -340,6 +342,32 @@ TEST_CASE("ModuleGenerator.alwaysValidates")
     {
         auto const module = generateModule(entropyOf(index), GeneratorLimits {});
         [[maybe_unused]] auto const validated = loaded(module, index);
+    }
+}
+
+TEST_CASE("ModuleGenerator.mContourDrawsOnlyCompiledFeatures")
+{
+    // A fuzz-table row of feature set m-contour (FuzzRowOptions.hpp) generates within the compiled engine's
+    // features alone, which every engine runs: so its runs are never Inconclusive, and Contour's features
+    // (P9's static_assert) are among them. In both lanes, both engine sets, and whichever generator mode the
+    // seed's high half would have picked.
+    auto const options =
+        fuzz::parseFuzzRowOptions(std::to_array<std::string_view>({ "-isoline_features=m-contour" }));
+    REQUIRE(options);
+    for (auto const index: std::views::iota(uint32_t { 0 }, SeedCount))
+    {
+        auto const entropy = entropyOf(index);
+        auto const engines = index % 4 < 2 ? fuzz::EngineSet::Explicit : fuzz::EngineSet::WithGuardPages;
+        auto const& lane = fuzz::DifferentialLanes[index % fuzz::DifferentialLanes.size()];
+        auto const selection = fuzz::selectionFor(*options, engines);
+        auto const input =
+            fuzz::DifferentialInput { .seed = (uint64_t { index } << 32U) | index, .moduleEntropy = entropy };
+        auto const module = fuzz::differentialModule(input, lane, engines, selection.modes);
+        auto const validated =
+            validate::ValidatedModule::load(module, compiler::compiledFeatures(), binary::DecodeLimits {});
+        if (!validated)
+            UNSCOPED_INFO("entropy " << index << ": " << describe(validated.error()));
+        REQUIRE(validated.has_value());
     }
 }
 

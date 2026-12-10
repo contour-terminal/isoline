@@ -163,7 +163,10 @@ inline constexpr auto FuzzTools = std::to_array<FuzzToolRow>({
       .summary =
           "Generates a valid module from each input and runs it on every engine of the build, comparing "
           "every observable (results, traps, memory, globals, tables) against the reference "
-          "interpreter. A difference is a finding: it prints the divergence and stops.",
+          "interpreter. A difference is a finding: it prints the divergence and stops. A fuzz-table row's "
+          "-isoline_participants=, -isoline_lane= and -isoline_features= narrow the engines, the lane and "
+          "the "
+          "modules (tests/fuzz/targets.txt).",
       .operands = ReplayOperands,
       .operandCount = OperandCount::AtLeast,
       .inputs = "differential",

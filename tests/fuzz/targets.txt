@@ -17,7 +17,7 @@
 #   inputs            its committed inputs, tests/fuzz/regressions/<inputs>/, which every run starts from
 #   bounds            a differential target's engine set (DifferentialRunner.hpp's EngineSets): explicit, or
 #                     guard-pages, which builds it only without a sanitizer (spec §7)
-#   kind              parser, host, differential or oracle
+#   kind              parser, host, differential, oracle, or canary (the custody check's, CanaryCrashFuzzer.cpp)
 #   milestone         the campaign whose gate counts the row's hours: m-contour, 1.0, or - (none)
 #   feature-set       what its modules are generated from: m-contour (the compiled engine's features,
 #                     compiler::compiledFeatures()) or full (each lane's own generator modes)
@@ -82,3 +82,7 @@ threads-t1                    isoline_threads_fuzzer            ThreadsFuzzer.cp
 threads-t2                    isoline_threads_fuzzer            ThreadsFuzzer.cpp         entry     isoline_fuzz           threads          -           differential -         -           -                           t2            x86-64|arm64 asan             run   4096    30        2048   -                -          -             -                      -                            -          -
 threads-t2s                   isoline_threads_fuzzer            ThreadsFuzzer.cpp         entry     isoline_fuzz           threads          -           differential -         -           -                           t2s           x86-64|arm64 asan             run   4096    30        2048   -                -          -             -                      -                            -          -
 threads-t2-tsan               isoline_threads_fuzzer            ThreadsFuzzer.cpp         entry     isoline_fuzz           threads          -           differential -         -           -                           t2            x86-64|arm64 tsan             run   4096    30        2048   -                -          -             -                      -                            -          -
+
+# The canary (P15a Task 2): it crashes on its marker seed, printing the marker, so that the campaign workflow's
+# custody check always has a finding to look for. Never campaigned, and never a smoke run.
+canary                        isoline_canary_crash_fuzzer       CanaryCrashFuzzer.cpp     component -                      canary           -           canary       -         -           -                           -             x86-64|arm64 asan             skip  64      10        2048   -                -          -             -                      -                            -          tests/fuzz/seeds/canary

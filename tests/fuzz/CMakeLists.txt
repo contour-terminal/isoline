@@ -3,8 +3,8 @@
 # The fuzz targets (docs/fuzzing.md): the module generator, the seeds, what each target does with one input, and
 # the eight tools' command lines (FuzzTools.hpp), as a library the unit tests, the tools and the entry points share.
 
-add_library(isoline_fuzz STATIC FuzzTargets.cpp FuzzTools.cpp ModuleGenerator.cpp Seeds.cpp ThreadsGenerator.cpp
-            ThreadsLanes.cpp)
+add_library(isoline_fuzz STATIC FuzzRowOptions.cpp FuzzTargets.cpp FuzzTools.cpp ModuleGenerator.cpp Seeds.cpp
+            ThreadsGenerator.cpp ThreadsLanes.cpp)
 target_include_directories(isoline_fuzz PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(isoline_fuzz PUBLIC isoline_differential isoline::text core::cli)
 isoline_apply_target_policy(isoline_fuzz)
@@ -25,7 +25,8 @@ endforeach()
 # The module writer reads its input whole through core::platform's file system.
 target_link_libraries(isoline-fuzz-module PRIVATE core::platform)
 
-add_executable(isoline_fuzz_test FuzzTargets_test.cpp FuzzTools_test.cpp ModuleGenerator_test.cpp OracleReplay_test.cpp)
+add_executable(isoline_fuzz_test FuzzRowOptions_test.cpp FuzzTargets_test.cpp FuzzTools_test.cpp ModuleGenerator_test.cpp
+               OracleReplay_test.cpp)
 target_link_libraries(isoline_fuzz_test PRIVATE isoline_fuzz core::platform Catch2::Catch2WithMain)
 # FuzzRegressions reads the committed inputs from the source tree.
 target_compile_definitions(isoline_fuzz_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
@@ -39,14 +40,17 @@ math(EXPR isolineFuzzTestTimeout "900 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 # under ASan whole (2026-12-04), and once past its 600-second timeout, so five parts.
 # unambiguousRelaxedOperandsHaveOneResult runs the reference twice on each of its 5'000 SIMD modules: 384 s on
 # x86-64 under ASan whole, on a loaded machine (2026-12-09), so four parts; canonicalizeCoversVectorLanes
-# generates and validates them, 112 s, so two.
+# generates and validates them, 112 s, so two. mContourDrawsOnlyCompiledFeatures generates and validates its 5'000
+# modules through a fuzz-table row's selection: 65 s under x86-64 ASan alone (2026-12-11), which took the entry it
+# ran in past its 900 s on a loaded machine.
 set(isolineFuzzTestApartCases
     "ModuleGenerator.canonicalizedModulesKeepTheMemoryOperandRows|900|1"
     "ModuleGenerator.canonicalizeLeavesNoNaNPayloads|900|1"
     "ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2|900|4"
     "ModuleGenerator.canonicalizesBeforeEverySink|600|5"
     "ModuleGenerator.canonicalizeCoversVectorLanes|600|2"
-    "ModuleGenerator.unambiguousRelaxedOperandsHaveOneResult|900|4")
+    "ModuleGenerator.unambiguousRelaxedOperandsHaveOneResult|900|4"
+    "ModuleGenerator.mContourDrawsOnlyCompiledFeatures|600|1")
 set(isolineFuzzTestApart)
 foreach(row IN LISTS isolineFuzzTestApartCases)
     string(REPLACE "|" ";" fields "${row}")

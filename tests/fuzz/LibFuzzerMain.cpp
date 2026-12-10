@@ -97,7 +97,13 @@ extern "C" int LLVMFuzzerInitialize(int* argc, char*** argv)
     auto const arguments = isoline::fuzz::argumentsOf(*argc, *argv);
     if (auto const screened = isoline::fuzz::screenLibFuzzerCommandLine(entry.tool, arguments); !screened)
         std::exit(isoline::fuzz::reportEarlyExit(screened.error()));
-    if (auto const ready = entry.initialize(); !ready)
+    // A fuzz-table row's flags (FuzzRowOptions.hpp), which libFuzzer leaves alone and passes to -fork's
+    // children.
+    auto const split = isoline::fuzz::splitRowFlags(arguments);
+    if (auto const used = isoline::fuzz::checkRowFlagUse(entry, split.rowFlags); !used)
+        std::exit(
+            isoline::fuzz::reportEarlyExit(isoline::fuzz::commandLineRefusal(entry.tool, used.error())));
+    if (auto const ready = entry.initialize(split.rowFlags); !ready)
     {
         std::println(stderr, "{}: {}", isoline::fuzz::fuzzToolRow(entry.tool).name, ready.error());
         std::exit(isoline::fuzz::ExitUsage);
