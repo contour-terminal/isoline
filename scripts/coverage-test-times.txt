@@ -14,7 +14,6 @@
 108.57 isoline_hostile.eachWeightClassStaysWithinItsWeight.runtime_stub_call
 80.17 enum-tables-current.3
 73.87 isoline_lowering_bounds_test
-73.57 isoline_benchmark_test
 73.08 isoline_fuzz_test
 64.04 isoline_differential_test.rest
 63.10 enum-tables-current.0
@@ -234,3 +233,12 @@
 # from isoline_test.Hostile, which ran it too.
 16.38 isoline_test.Hostile.cancelsFromAnotherThread
 7.02 isoline_test.threading
+# Estimated, not measured: BenchmarkGuests.checksumsAgreeAcrossEngines split out of isoline_benchmark_test
+# into five parts by guest (2026-12-09), with the P5b guests and run(0) it gained: that entry's time here
+# scaled by each new entry's local ASan time over the old entry's (365 s).
+28.96 isoline_benchmark_checksum_test.0
+23.09 isoline_benchmark_checksum_test.4
+19.24 isoline_benchmark_checksum_test.2
+12.86 isoline_benchmark_checksum_test.1
+9.55 isoline_benchmark_checksum_test.3
+5.10 isoline_benchmark_test

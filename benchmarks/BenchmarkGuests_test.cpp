@@ -44,13 +44,13 @@ using isoline::api::EngineConfig;
 using isoline::api::testing::engineRows;
 using isoline::benchmarks::BoundsChecks;
 using isoline::benchmarks::BoundsTable;
+using isoline::benchmarks::featuresOf;
 using isoline::benchmarks::GuestRow;
 using isoline::benchmarks::GuestRunError;
 using isoline::benchmarks::GuestRunRequest;
 using isoline::benchmarks::parseGuestLock;
 using isoline::benchmarks::runGuest;
 using isoline::benchmarks::RunOutcome;
-using isoline::benchmarks::usesSimd;
 using isoline::benchmarks::withBounds;
 
 namespace
@@ -86,24 +86,26 @@ constexpr auto JavaScriptChecksumRows = std::to_array<JavaScriptChecksumRow>({
     { .file = "js-json.wasm", .checksum = 6685542900222376855U, .expectedOutput = "11-json-roundtrip.txt" },
 });
 
-/// Which of the [javascript] case's runs, a guest on a fast engine each, this ctest entry takes: every
-/// parts-th in guest-major order from the part-th, where CMake splits the case into entries
-/// (isolineJavaScriptParts) and sets ISOLINE_JAVASCRIPT_PART of ISOLINE_JAVASCRIPT_PARTS; every run when they
-/// are unset.
-struct JavaScriptPart
+/// Which of a split case's runs this ctest entry takes: every parts-th in the case's order from the part-th,
+/// where CMake splits the case into entries (isolineBenchmarkSplitCases) and sets ISOLINE_TEST_PART of
+/// ISOLINE_TEST_PARTS, as src/isoline's split cases do; every run when they are unset.
+struct EntryPart
 {
     std::size_t part = 0;  ///< The part.
     std::size_t parts = 1; ///< How many parts there are.
+
+    /// Whether this entry takes the case's @p index-th run.
+    [[nodiscard]] bool takes(std::size_t index) const noexcept { return index % parts == part; }
 };
 
-/// This ctest entry's JavaScriptPart.
-[[nodiscard]] JavaScriptPart javaScriptPartOfThisEntry()
+/// This ctest entry's EntryPart.
+[[nodiscard]] EntryPart partOfThisEntry()
 {
-    auto const part = JavaScriptPart {
+    auto const part = EntryPart {
         .part = static_cast<std::size_t>(
-            isoline::execution::testing::numberFromEnvironment("ISOLINE_JAVASCRIPT_PART", 0)),
+            isoline::execution::testing::numberFromEnvironment("ISOLINE_TEST_PART", 0)),
         .parts = static_cast<std::size_t>(
-            isoline::execution::testing::numberFromEnvironment("ISOLINE_JAVASCRIPT_PARTS", 1)),
+            isoline::execution::testing::numberFromEnvironment("ISOLINE_TEST_PARTS", 1)),
     };
     REQUIRE(part.part < part.parts);
     return part;
@@ -187,8 +189,24 @@ std::vector<GuestRow> const& committedGuests()
     return guests;
 }
 
-/// An engine configuration of @p row's engine and dispatch, with every feature the guests may use, and the
-/// host CPU's features for the compiled engine, which the embedder names.
+/// The features @p guest was built with, as Isoline names them.
+FeatureSet guestFeatures(GuestRow const& guest)
+{
+    auto const features = featuresOf(guest);
+    REQUIRE(features.has_value());
+    return *features;
+}
+
+/// Whether @p row's engine runs @p guest: every feature it was built with is one the engine may be
+/// constructed with (EngineRow::widest), so that the compiled engine runs a P5b guest from the gate that
+/// flips its feature on (compiler::compiledFeatures()).
+bool runs(isoline::api::testing::EngineRow const& row, GuestRow const& guest)
+{
+    return row.widest.includes(guestFeatures(guest));
+}
+
+/// An engine configuration of @p row's engine and dispatch, with the row's features, and the host CPU's
+/// features for the compiled engine, which the embedder names.
 EngineConfig configOf(isoline::api::testing::EngineRow const& row)
 {
     auto config = EngineConfig {};
@@ -199,25 +217,101 @@ EngineConfig configOf(isoline::api::testing::EngineRow const& row)
     return config;
 }
 
-/// Whether @p row's engine refuses @p bytes for a feature it does not have: the compiled engine on the SIMD
-/// guest, whose features (compiler::compiledFeatures()) leave SIMD out until P5b, so that its instructions do
-/// not decode; or a compile refused for a feature the compiler defers. The reference loads the same bytes
-/// under every feature, so a decode or validation error here is the feature set's. Any other refusal is not
-/// one, and the checksum case still fails on it.
+/// configOf(@p row) with every feature @p guest was built with that the row's engine may be constructed with:
+/// a P5b guest's beyond WebAssembly 3.0 (wide arithmetic) included.
+EngineConfig configOf(isoline::api::testing::EngineRow const& row, GuestRow const& guest)
+{
+    auto config = configOf(row);
+    for (auto const& feature: isoline::FeatureTable)
+    {
+        if (guestFeatures(guest).has(feature.feature) && row.widest.has(feature.feature))
+            config.features = config.features.with(feature.feature);
+    }
+    return config;
+}
+
+/// Whether @p row's engine refuses @p bytes for a feature it does not have: a decode or validation error (a
+/// feature the engine is not constructed with does not decode), or a compile refused for a feature the
+/// compiler defers. Any other refusal is not one.
 [[nodiscard]] bool refusesForAFeatureItLacks(isoline::api::testing::EngineRow const& row,
+                                             GuestRow const& guest,
                                              std::span<std::byte const> bytes)
 {
-    auto const engine = isoline::api::Engine { configOf(row) };
+    auto const engine = isoline::api::Engine { configOf(row, guest) };
     auto const loaded = engine.load(bytes);
     if (loaded)
         return false;
     if (std::holds_alternative<isoline::api::DecodeError>(loaded.error())
         || std::holds_alternative<isoline::api::ValidationError>(loaded.error()))
-        return !row.features.includes(isoline::FeatureSet::all());
+        return true;
     auto const* const refused = std::get_if<isoline::api::CompileRefused>(&loaded.error());
     return refused != nullptr
            && refused->error.code == isoline::compiler::CompileErrorCode::UnsupportedFeature;
 }
+
+/// The iterations the checksum case runs every guest at: run(0), its setup alone, and
+/// run(ChecksumIterations).
+constexpr auto ChecksumIterationCounts = std::to_array<uint32_t>({ 0, ChecksumIterations });
+
+/// One run of the checksum case: a guest at an iteration count, on every engine of the build.
+struct ChecksumRun
+{
+    GuestRow guest;          ///< The guest.
+    uint32_t iterations = 0; ///< run()'s argument.
+};
+
+/// The checksum case's runs this ctest entry takes: every parts-th guest (EntryPart) but the QuickJS ones,
+/// which are the [javascript] case's, at every one of ChecksumIterationCounts. A guest is the unit the case
+/// is split by, as each run takes the reference through it before the other engines: splitting by engine
+/// would run the reference, the slowest of them, in every part.
+[[nodiscard]] std::vector<ChecksumRun> checksumRunsOfThisEntry()
+{
+    auto const part = partOfThisEntry();
+    auto runs = std::vector<ChecksumRun> {};
+    auto guests = committedGuests()
+                  | std::views::filter([](GuestRow const& guest) { return !isJavaScriptGuest(guest); });
+    for (auto const [index, guest]: core::views::enumerate(guests))
+    {
+        if (!part.takes(static_cast<std::size_t>(index)))
+            continue;
+        for (auto const iterations: ChecksumIterationCounts)
+            runs.push_back(ChecksumRun { .guest = guest, .iterations = iterations });
+    }
+    REQUIRE_FALSE(runs.empty());
+    return runs;
+}
+
+/// A guest of P5b's performance cells (docs/design/p5b-compiler-language-completion.md D20, D28, D29), and
+/// the directory of benchmarks/sources its kernel is frozen in.
+struct P5bGuestRow
+{
+    std::string_view file;      ///< The guest's file in benchmarks/guests.
+    std::string_view directory; ///< Its kernel's directory under benchmarks/sources.
+};
+
+/// Every P5b guest: the .wat kernels of D20 and D28/D29, the C++ exnref guest, and Sightglass's SIMD guests.
+constexpr auto P5bGuests = std::to_array<P5bGuestRow>({
+    { .file = "simd-matmul-f32.wasm", .directory = "simd" },
+    { .file = "simd-mandelbrot.wasm", .directory = "simd" },
+    { .file = "simd-memchr.wasm", .directory = "simd" },
+    { .file = "simd-fir.wasm", .directory = "simd" },
+    { .file = "simd-transpose-shuffle.wasm", .directory = "simd" },
+    { .file = "simd-relaxed-madd.wasm", .directory = "simd" },
+    { .file = "simd-relaxed-dot.wasm", .directory = "simd" },
+    { .file = "simd-i64-arith.wasm", .directory = "simd" },
+    { .file = "simd-popcount.wasm", .directory = "simd" },
+    { .file = "simd-convert-unsigned.wasm", .directory = "simd" },
+    { .file = "simd-i8-shift.wasm", .directory = "simd" },
+    { .file = "eh-deep-throw.wasm", .directory = "exceptions" },
+    { .file = "eh-no-throw.wasm", .directory = "exceptions" },
+    { .file = "eh-cxx-expressions.wasm", .directory = "exceptions" },
+    { .file = "tailcall-threaded-interpreter.wasm", .directory = "tailcall" },
+    { .file = "tailcall-mutual.wasm", .directory = "tailcall" },
+    { .file = "callref-dispatch.wasm", .directory = "references" },
+    { .file = "wide-bignum-mul.wasm", .directory = "wide" },
+    { .file = "sightglass-blake3-simd.wasm", .directory = "sightglass" },
+    { .file = "sightglass-intgemm-simd.wasm", .directory = "sightglass" },
+});
 
 /// A clock that moves one millisecond on at every reading, so that each phase runGuest() times between two
 /// readings takes exactly that.
@@ -273,7 +367,7 @@ TEST_CASE("BenchmarkGuests.lockPinsEveryCommittedGuest", "[benchmark]")
 {
     // Every guest of the lock is committed with the bytes it pins, and every committed guest is in the lock.
     auto const& guests = committedGuests();
-    REQUIRE(guests.size() == 28);
+    REQUIRE(guests.size() == 48);
     for (auto const& guest: guests)
     {
         CAPTURE(guest.file);
@@ -294,30 +388,71 @@ TEST_CASE("BenchmarkGuests.lockPinsEveryCommittedGuest", "[benchmark]")
     CHECK(committed == guests.size());
 }
 
+TEST_CASE("BenchmarkGuests.kernelsAreFrozen", "[benchmark]")
+{
+    // Every guest built from a kernel names it, and the kernel is still the one the lock pins (P5b D20:
+    // tuning never edits a frozen kernel); every kernel of P5b's directories is a guest's; and every P5b
+    // guest is committed, from a kernel in its directory.
+    auto const& guests = committedGuests();
+    auto frozen = std::size_t { 0 };
+    for (auto const& guest: guests)
+    {
+        CAPTURE(guest.file);
+        if (guest.source.empty())
+            continue;
+        ++frozen;
+        auto const kernel = readText(benchmarksDirectory() / guest.source);
+        REQUIRE_FALSE(kernel.empty());
+        CHECK(core::toLowerHexString(core::Sha256::hash(std::string_view { kernel })) == guest.sourceSha256);
+    }
+    CHECK(frozen == guests.size() - JavaScriptChecksumRows.size());
+    for (auto const& p5b: P5bGuests)
+    {
+        CAPTURE(p5b.file);
+        auto const guest = std::ranges::find(guests, p5b.file, &GuestRow::file);
+        REQUIRE(guest != guests.end());
+        CHECK(std::filesystem::path { guest->source }.parent_path()
+              == std::filesystem::path { "sources" } / p5b.directory);
+        for (auto const& entry:
+             std::filesystem::directory_iterator { benchmarksDirectory() / "sources" / p5b.directory })
+        {
+            // A kernel is a file; a directory beside it holds what builds it (Sightglass's patches).
+            if (!entry.is_regular_file())
+                continue;
+            auto const kernel =
+                (std::filesystem::path { "sources" } / p5b.directory / entry.path().filename())
+                    .generic_string();
+            CAPTURE(kernel);
+            CHECK(std::ranges::find(guests, kernel, &GuestRow::source) != guests.end());
+        }
+    }
+}
+
 TEST_CASE("BenchmarkGuests.checksumsAgreeAcrossEngines", "[benchmark]")
 {
-    // Every guest's run(3) returns the same checksum on every engine of the build as on the reference, the
-    // compiled one included where the build has a backend for the host, but on an engine whose compiler
-    // defers a feature the guest uses (refusesForAFeatureItLacks()): only the SIMD guest, whose SIMD the
-    // compiled engine defers to P5b, so that the compiled row runs every other guest rather than passing over
-    // it. The QuickJS guests are the [javascript] case's.
-    auto const guest = GENERATE(
-        filter([](GuestRow const& row) { return !isJavaScriptGuest(row); }, from_range(committedGuests())));
-    CAPTURE(guest.file);
+    // Every guest's run(0) (its setup alone) and run(3) return the same checksum on every engine of the build
+    // as on the reference, the compiled one included where the build has a backend for the host; an engine
+    // whose features leave out one the guest uses (runs()) refuses it for that feature instead: the compiled
+    // engine on micro-simd and the P5b guests, until P5b's gates flip their features. The QuickJS guests are
+    // the [javascript] case's. CMake splits the runs into entries (checksumRunsOfThisEntry()).
+    auto const run = GENERATE(from_range(checksumRunsOfThisEntry()));
+    auto const& [guest, iterations] = run;
+    CAPTURE(guest.file, iterations);
     auto const bytes = guestBytes(guest);
     auto const clock = core::SteadyClock {};
-    auto const request = GuestRunRequest { .module = bytes, .iterations = ChecksumIterations };
-    auto const reference = runGuest(configOf(engineRows().front()), request, clock);
+    auto const request = GuestRunRequest { .module = bytes, .iterations = iterations };
+    REQUIRE(runs(engineRows().front(), guest));
+    auto const reference = runGuest(configOf(engineRows().front(), guest), request, clock);
     REQUIRE(reference.has_value());
     for (auto const& row: engineRows() | std::views::drop(1))
     {
         CAPTURE(row);
-        if (refusesForAFeatureItLacks(row, bytes))
+        if (!runs(row, guest))
         {
-            CHECK(usesSimd(guest));
+            CHECK(refusesForAFeatureItLacks(row, guest, bytes));
             continue;
         }
-        auto const outcome = runGuest(configOf(row), request, clock);
+        auto const outcome = runGuest(configOf(row, guest), request, clock);
         if (!outcome)
             FAIL_CHECK(std::string { nameOf(outcome.error().error) } + ": " + outcome.error().detail);
         REQUIRE(outcome.has_value());
@@ -348,14 +483,13 @@ TEST_CASE("BenchmarkGuests.javaScriptChecksumsAreExpected", "[javascript]")
     auto const guestIndex = static_cast<std::size_t>(
         std::ranges::find(JavaScriptChecksumRows, javaScript.file, &JavaScriptChecksumRow::file)
         - JavaScriptChecksumRows.begin());
-    auto const part = javaScriptPartOfThisEntry();
+    auto const part = partOfThisEntry();
     for (auto const [engineIndex, row]: core::views::enumerate(fastEngines))
     {
-        if (((guestIndex * fastEngines.size()) + static_cast<std::size_t>(engineIndex)) % part.parts
-            != part.part)
+        if (!part.takes((guestIndex * fastEngines.size()) + static_cast<std::size_t>(engineIndex)))
             continue;
         CAPTURE(row);
-        auto const outcome = runGuest(configOf(row), request, clock);
+        auto const outcome = runGuest(configOf(row, *guest), request, clock);
         REQUIRE(outcome.has_value());
         CHECK(outcome->checksum == javaScript.checksum);
     }
@@ -363,26 +497,27 @@ TEST_CASE("BenchmarkGuests.javaScriptChecksumsAreExpected", "[javascript]")
 
 TEST_CASE("BenchmarkGuests.validateUnderContoursWamrFeatures", "[benchmark]")
 {
-    // Every guest but the SIMD one loads under the features Contour's WAMR is built with, so that WAMR can
-    // run it; the SIMD one does not, which shows the set leaves SIMD out.
+    // Every guest built within the features Contour's WAMR is built with loads under them, so that WAMR can
+    // run it; every other one does not, which shows the set leaves its features out. Those are micro-simd and
+    // the P5b guests.
     auto config = EngineConfig {};
     config.features = contourWamrFeatures();
     REQUIRE(config.features.checkPrerequisites().has_value());
     auto const engine = isoline::api::Engine { config };
-    auto simdGuests = std::size_t { 0 };
+    auto beyond = std::size_t { 0 };
     for (auto const& guest: committedGuests())
     {
         CAPTURE(guest.file);
         auto const loaded = engine.load(guestBytes(guest));
-        if (usesSimd(guest))
+        if (config.features.includes(guestFeatures(guest)))
+            CHECK(loaded.has_value());
+        else
         {
-            ++simdGuests;
+            ++beyond;
             CHECK_FALSE(loaded.has_value());
         }
-        else
-            CHECK(loaded.has_value());
     }
-    CHECK(simdGuests == 1);
+    CHECK(beyond == 1 + P5bGuests.size());
 }
 
 TEST_CASE("BenchmarkGuests.checksumsAgreeUnderGuardPages", "[benchmark]")
@@ -396,23 +531,24 @@ TEST_CASE("BenchmarkGuests.checksumsAgreeUnderGuardPages", "[benchmark]")
                              [](auto const& row) { return row.guardPages.has_value(); });
     if (compiledGuard == isoline::api::testing::engineRowsWithGuardPages().end())
         SKIP("this build runs no guard pages, or has no compiled engine for the host");
-    auto const guest =
-        GENERATE(filter([](GuestRow const& row) { return !isJavaScriptGuest(row) && !usesSimd(row); },
-                        from_range(committedGuests())));
+    auto const row = *compiledGuard;
+    auto const guest = GENERATE_COPY(
+        filter([row](GuestRow const& guest) { return !isJavaScriptGuest(guest) && runs(row, guest); },
+               from_range(committedGuests())));
     CAPTURE(guest.file);
     auto const bytes = guestBytes(guest);
     auto const clock = core::SteadyClock {};
     auto const request = GuestRunRequest { .module = bytes, .iterations = ChecksumIterations };
     auto const pageSize = isoline::platform::SystemVirtualMemory {}.pageSize();
-    auto const explicitly = runGuest(configOf(*compiledGuard), request, clock);
+    auto const explicitly = runGuest(configOf(row, guest), request, clock);
     REQUIRE(explicitly.has_value());
     for (auto const& bounds: BoundsTable)
     {
         if (bounds.checks != BoundsChecks::GuardPages)
             continue;
         CAPTURE(bounds.name);
-        auto const config = withBounds(
-            configOf(*compiledGuard), bounds, isoline::api::testing::sharedFaultHandler(), pageSize);
+        auto const config =
+            withBounds(configOf(row, guest), bounds, isoline::api::testing::sharedFaultHandler(), pageSize);
         auto const outcome = runGuest(config, request, clock);
         if (!outcome)
             FAIL_CHECK(std::string { nameOf(outcome.error().error) } + ": " + outcome.error().detail);
@@ -598,23 +734,40 @@ TEST_CASE("GuestRun.namesTheStepThatFailed", "[benchmark]")
     }
 }
 
-TEST_CASE("GuestLock.parsesHashAndFeatureRows", "[benchmark]")
+TEST_CASE("GuestLock.parsesHashFeatureAndSourceRows", "[benchmark]")
 {
     auto const hash = std::string(64, 'a');
-    auto const parsed = parseGuestLock("# a comment\n"
-                                       "b.wasm = "
-                                       + hash
-                                       + "\n"
-                                         "b.wasm.features = mvp,bulk-memory\n"
-                                         "s.wasm = "
-                                       + hash + "  # trailing comment\n" + "s.wasm.features = mvp,simd\n");
+    auto const kernel = std::string(64, 'b');
+    auto const parsed =
+        parseGuestLock("# a comment\n"
+                       "b.wasm = "
+                       + hash
+                       + "\n"
+                         "b.wasm.features = mvp,bulk-memory\n"
+                         "s.wasm = "
+                       + hash + "  # trailing comment\n" + "s.wasm.features = mvp,simd,tail-call\n"
+                       + "s.wasm.source = sources/simd/s.wat\n" + "s.wasm.source-sha256 = " + kernel + "\n");
     REQUIRE(parsed.has_value());
     REQUIRE(parsed->size() == 2);
     CHECK((*parsed)[0].file == "b.wasm");
     CHECK((*parsed)[0].sha256 == hash);
-    CHECK_FALSE(usesSimd((*parsed)[0]));
+    CHECK((*parsed)[0].source.empty());
+    auto const plain = featuresOf((*parsed)[0]);
+    REQUIRE(plain.has_value());
+    CHECK(*plain == FeatureSet::none().with(Feature::BulkMemory));
     CHECK((*parsed)[1].file == "s.wasm");
-    CHECK(usesSimd((*parsed)[1]));
+    CHECK((*parsed)[1].source == "sources/simd/s.wat");
+    CHECK((*parsed)[1].sourceSha256 == kernel);
+    auto const p5b = featuresOf((*parsed)[1]);
+    REQUIRE(p5b.has_value());
+    CHECK(*p5b == FeatureSet::none().with(Feature::Simd).with(Feature::TailCall));
+}
+
+TEST_CASE("GuestLock.featuresOfRefusesAnUnknownName", "[benchmark]")
+{
+    auto const unknown = featuresOf(GuestRow { .file = "g.wasm", .features = "mvp,gc" });
+    REQUIRE_FALSE(unknown.has_value());
+    CHECK(unknown.error().contains("'gc'"));
 }
 
 TEST_CASE("GuestLock.refusesWhatIsNoRow", "[benchmark]")
@@ -631,9 +784,23 @@ TEST_CASE("GuestLock.refusesWhatIsNoRow", "[benchmark]")
         { .text = "b.wasm = " + std::string(64, 'A') + "\n", .line = 1 },
         { .text = "b.txt = " + hash + "\n", .line = 1 },
         { .text = "b.wasm = " + hash + "\n", .line = 1 },
+        { .text = "b.wasm = " + hash + "\nb.wasm.features = mvp\nb.wasm.source = sources/b.c\n", .line = 1 },
+        { .text = "b.wasm = " + hash + "\nb.wasm.features = mvp\nb.wasm.source-sha256 = 12\n", .line = 3 },
+        { .text = "b.wasm = " + hash + "\nb.wasm.features = mvp\nc.wasm.features = mvp\n", .line = 3 },
     }));
     CAPTURE(testCase.text);
     auto const parsed = parseGuestLock(testCase.text);
     REQUIRE_FALSE(parsed.has_value());
     CHECK(parsed.error().line == testCase.line);
+}
+
+TEST_CASE("GuestRun.benchmarkFeaturesHoldEveryGuests", "[benchmark]")
+{
+    // isoline-benchmark's engines are constructed with every feature a committed guest is built with, so that
+    // its interpreters run every guest the reference runs.
+    for (auto const& guest: committedGuests())
+    {
+        CAPTURE(guest.file);
+        CHECK(isoline::benchmarks::BenchmarkFeatures.includes(guestFeatures(guest)));
+    }
 }

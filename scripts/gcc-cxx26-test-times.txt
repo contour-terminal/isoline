@@ -8,7 +8,6 @@
 103.75 install-core-cpp
 98.36 isoline_fuzz_test
 88.37 isoline_differential_test.rest
-87.00 isoline_benchmark_test
 82.86 isoline_hostile.eachWeightClassStaysWithinItsWeight.float_operation
 81.39 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.switch_loops.Deterministic
 81.39 isoline_hostile.arm64.hostileShapesStayWithinTheBudget.switch_loops.Production
@@ -290,3 +289,12 @@
 # from isoline_test.Hostile, which ran it too.
 16.04 isoline_test.Hostile.cancelsFromAnotherThread
 6.87 isoline_test.threading
+# Estimated, not measured: BenchmarkGuests.checksumsAgreeAcrossEngines split out of isoline_benchmark_test
+# into five parts by guest (2026-12-09), with the P5b guests and run(0) it gained: that entry's time here
+# scaled by each new entry's local ASan time over the old entry's (365 s).
+34.24 isoline_benchmark_checksum_test.0
+27.31 isoline_benchmark_checksum_test.4
+22.76 isoline_benchmark_checksum_test.2
+15.20 isoline_benchmark_checksum_test.1
+11.29 isoline_benchmark_checksum_test.3
+6.03 isoline_benchmark_test

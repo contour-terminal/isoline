@@ -257,6 +257,18 @@ quickjs.release = 0.18.0
 quickjs.source.url = https://github.com/quickjs-ng/quickjs/releases/download/v{release}/quickjs-amalgam.zip
 quickjs.source.sha256 = 6c05066a6b62b483e2ba0f83d7a16688c6958182b214bfd693529434cef84a9e
 
+# The third-party code of the Sightglass SIMD guests (benchmarks/sources/sightglass/, P5b D20), at the commits
+# Sightglass's own benchmarks build (their Dockerfiles at Sightglass f0d2040f1b): BLAKE3's C implementation, which
+# sightglass-blake3-simd hashes with, and intgemm, which sightglass-intgemm-simd multiplies with. Source archives
+# like WAMR's, so no `.version` row; benchmarks/build-guests.sh fetches and patches them. Each SHA-256 is of
+# GitHub's archive of the commit, fetched on 2026-12-09.
+blake3.commit = 8aa5145039b972ba30e98e788752d37d14568824
+blake3.source.url = https://github.com/BLAKE3-team/BLAKE3/archive/{commit}.tar.gz
+blake3.source.sha256 = 4a4c27185216b9dd3219ce12045ec22cd7b264b51feae7eab9cdec9cf6e9de54
+intgemm.commit = be3053515a8a04d19c6959a370eaf8b5a6eab686
+intgemm.source.url = https://github.com/kpu/intgemm/archive/{commit}.tar.gz
+intgemm.source.sha256 = b569d19be6085aa9eb9975e3f8ee44a873d1a388951a32cb85afc808ca0151f3
+
 # The Octane benchmarks the QuickJS benchmark guests run (benchmarks/guests/js-*.wasm), one file each from
 # the repository's last commit (Octane 2.0 is retired; the sources are final). Each is BSD-3-Clause, by its own
 # header: Isoline ships no GPL code, so a benchmark whose file is GPL-licensed is not among them.

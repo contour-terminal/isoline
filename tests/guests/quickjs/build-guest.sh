@@ -76,7 +76,9 @@ features=(-mcpu=mvp -mmutable-globals -msign-ext -mnontrapping-fptoint -mbulk-me
 validateFeatures="mvp,mutable-global,sign-extension,saturating-float-to-int,bulk-memory,reference-types"
 # wasm32-wasip1 for wasi-libc's headers and libc.a only; no entry point, no start files, a 1 MiB stack.
 cc=("${clang}" --target=wasm32-wasip1 -O2 -DNDEBUG -fno-exceptions "${features[@]}")
-link=(-nostartfiles -Wl,--no-entry -Wl,-z,stack-size=1048576 -Wl,--strip-debug)
+# --no-wasm-opt: clang's link otherwise runs whatever wasm-opt is on the PATH over its output, which no pin
+# covers.
+link=(--no-wasm-opt -nostartfiles -Wl,--no-entry -Wl,-z,stack-size=1048576 -Wl,--strip-debug)
 
 scratch="$(mktemp -d)"
 trap 'rm -rf "${scratch}"' EXIT

@@ -65,22 +65,47 @@ if(ISOLINE_TESTING)
     target_compile_definitions(isoline_benchmark_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
                                                               ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
     isoline_apply_target_policy(isoline_benchmark_test TEST)
-    math(EXPR isolineBenchmarkTimeout "600 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
-    add_test(NAME isoline_benchmark_test COMMAND isoline_benchmark_test "~[javascript]")
-    set_tests_properties(isoline_benchmark_test PROPERTIES LABELS benchmark TIMEOUT ${isolineBenchmarkTimeout})
-    # The QuickJS guests' checksums: runs of their own, as each is a JavaScript engine running an Octane
-    # benchmark, minutes on every dispatch under a sanitizer; split into isolineJavaScriptParts ctest entries
-    # isoline_benchmark_javascript_test.<part>, each running every parts-th guest on a fast engine (813 s on
-    # arm64 under ASan whole).
-    math(EXPR isolineBenchmarkJavaScriptTimeout "900 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
-    set(isolineJavaScriptParts 4)
-    math(EXPR isolineLastJavaScriptPart "${isolineJavaScriptParts} - 1")
-    foreach(part RANGE ${isolineLastJavaScriptPart})
-        add_test(NAME isoline_benchmark_javascript_test.${part} COMMAND isoline_benchmark_test "[javascript]")
-        set_tests_properties(isoline_benchmark_javascript_test.${part} PROPERTIES LABELS benchmark
-                             TIMEOUT ${isolineBenchmarkJavaScriptTimeout}
-                             ENVIRONMENT "ISOLINE_JAVASCRIPT_PART=${part};ISOLINE_JAVASCRIPT_PARTS=${isolineJavaScriptParts}")
+    # The cases that run apart from the entry isoline_benchmark_test, each split into ctest entries
+    # isoline_benchmark_<name>_test.<part> that run side by side, as src/isoline's split cases are: a row is the
+    # name, the case's Catch2 test spec (a tag, or a name without spaces), the entry's TIMEOUT in seconds, and
+    # how many parts the case runs in. Each part runs with ISOLINE_TEST_PART and ISOLINE_TEST_PARTS set, which
+    # the case reads (EntryPart in BenchmarkGuests_test.cpp), and isoline_benchmark_test runs every other case.
+    #  - javascript: the QuickJS guests' checksums, each a JavaScript engine running an Octane benchmark, minutes
+    #    on every dispatch under a sanitizer; every parts-th run of a guest on a fast engine (813 s on arm64
+    #    under ASan whole).
+    #  - checksum: every other guest's run(0) and run(3) on every engine, against the reference; every
+    #    parts-th guest. Whole, it took 465 s under ASan on a loaded x86-64 host (load average 47), 113 s of it
+    #    the P5b guests' and 12 s the other guests' run(0), which put isoline_benchmark_test, at 387-464 s on an
+    #    arm64 runner before them, past its 600 s there. A few guests are most of it (shootout-seqhash 101 s,
+    #    sightglass-intgemm-simd 65 s, shootout-ackermann 41 s), so five parts keep the slowest at under a
+    #    third of the whole: 144, 64, 96, 47 and 115 s on that host, and 25 s for the entry left.
+    set(isolineBenchmarkSplitCases
+        "javascript|[javascript]|900|4"
+        "checksum|BenchmarkGuests.checksumsAgreeAcrossEngines|600|5")
+    set(isolineBenchmarkApart "")
+    foreach(row IN LISTS isolineBenchmarkSplitCases)
+        if(row MATCHES "^([a-z]+)\\|([^|]+)\\|([0-9]+)\\|([1-9][0-9]*)$")
+            set(name "${CMAKE_MATCH_1}")
+            set(spec "${CMAKE_MATCH_2}")
+            math(EXPR timeout "${CMAKE_MATCH_3} * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
+            set(parts "${CMAKE_MATCH_4}")
+        else()
+            message(FATAL_ERROR
+                    "isolineBenchmarkSplitCases: expected '<name>|<test spec>|<seconds>|<parts>', got '${row}'")
+        endif()
+        string(APPEND isolineBenchmarkApart " ~${spec}")
+        math(EXPR lastPart "${parts} - 1")
+        foreach(part RANGE ${lastPart})
+            add_test(NAME isoline_benchmark_${name}_test.${part} COMMAND isoline_benchmark_test "${spec}")
+            set_tests_properties(isoline_benchmark_${name}_test.${part} PROPERTIES
+                                 LABELS benchmark TIMEOUT ${timeout}
+                                 ENVIRONMENT "ISOLINE_TEST_PART=${part};ISOLINE_TEST_PARTS=${parts}")
+        endforeach()
     endforeach()
+    math(EXPR isolineBenchmarkTimeout "600 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
+    string(STRIP "${isolineBenchmarkApart}" isolineBenchmarkApart)
+    add_test(NAME isoline_benchmark_test COMMAND isoline_benchmark_test "${isolineBenchmarkApart}")
+    set_tests_properties(isoline_benchmark_test PROPERTIES LABELS benchmark TIMEOUT ${isolineBenchmarkTimeout})
     # wamr-classic's options (wamr/ClassicOptions.cmake): Contour's with the fast interpreter off, and a
     # refusal where there is no fast interpreter row to turn off.
     add_test(NAME wamr-classic-options

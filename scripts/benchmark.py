@@ -265,15 +265,32 @@ class Runner:
     roles are baseline (a denominator), blocking (a dispatch row a build ships, held to the bar: every
     shootout guest's ratio plus its A/A spread below 1.00, the owner's ruling), published (a dispatch row no
     build makes its best, published only), engine (an engine held to its bars over other rows, ENGINE_BARS) or
-    information. simd says whether it runs the SIMD guest; against
+    information. features are the guest features it runs (runs()), as the lock's feature rows name them; against
     is the baseline a dispatch row's ratios are over (a build's own WAMR, where it has one)."""
     name: str
     kind: str
     build: str
     arguments: tuple
     roles: tuple
-    simd: bool
+    features: frozenset
     against: str = "wamr-contour"
+
+    def runs(self, guest):
+        """Whether it runs @p guest: every feature of the guest's lock row is one of its features."""
+        return set(guest.features.split(",")) <= self.features
+
+
+# The guest features each runner runs, as the lock's feature rows name them (wasm-tools's names): the features of
+# the MVP guests, which every runner runs (Contour's WAMR has multi-value and reference types on), SIMD, and P5b's
+# (docs/design/p5b-compiler-language-completion.md D20). Isoline's interpreters and Wasmtime run them all; the
+# compiled engine gains each with the P5b gate that flips its CompilerFeatureTable row (Tasks 9, 17 and 28), which
+# adds it to COMPILED_FEATURES.
+BASE_FEATURES = frozenset(("mvp", "mutable-global", "sign-extension", "saturating-float-to-int", "bulk-memory",
+                           "multi-value", "reference-types"))
+P5B_FEATURES = frozenset(("simd", "relaxed-simd", "exceptions", "tail-call", "function-references",
+                          "wide-arithmetic"))
+EVERY_FEATURE = BASE_FEATURES | P5B_FEATURES
+COMPILED_FEATURES = BASE_FEATURES
 
 
 ISOLINE_BINARY = "benchmarks/isoline-benchmark"
@@ -284,36 +301,36 @@ WAMR_BINARY = "benchmarks/wamr/wamr-{variant}/isoline-benchmark-wamr"
 # is MSVC's, over the WAMR built alike. A dispatch no build makes its best (bestDispatch()) is published only.
 RUNNERS = (
     Runner("isoline-interpreter-tailcall", "isoline", "clang", ("--engine", "interpreter", "--dispatch", "tailcall"),
-           ("blocking",), True),
+           ("blocking",), EVERY_FEATURE),
     Runner("isoline-interpreter-tailcall-gcc", "isoline", "gcc", ("--engine", "interpreter", "--dispatch", "tailcall"),
-           ("blocking",), True),
+           ("blocking",), EVERY_FEATURE),
     Runner("isoline-interpreter-threaded", "isoline", "clang", ("--engine", "interpreter", "--dispatch", "threaded"),
-           ("published",), True),
+           ("published",), EVERY_FEATURE),
     Runner("isoline-interpreter-threaded-gcc", "isoline", "gcc", ("--engine", "interpreter", "--dispatch", "threaded"),
-           ("published",), True),
+           ("published",), EVERY_FEATURE),
     Runner("isoline-interpreter-threaded-gcc14", "isoline", "gcc14",
-           ("--engine", "interpreter", "--dispatch", "threaded"), ("blocking",), True),
+           ("--engine", "interpreter", "--dispatch", "threaded"), ("blocking",), EVERY_FEATURE),
     Runner("isoline-interpreter-switch", "isoline", "clang", ("--engine", "interpreter", "--dispatch", "switch"),
-           ("published",), True),
+           ("published",), EVERY_FEATURE),
     Runner("isoline-interpreter-switch-gcc", "isoline", "gcc", ("--engine", "interpreter", "--dispatch", "switch"),
-           ("published",), True),
+           ("published",), EVERY_FEATURE),
     Runner("isoline-interpreter-switch-msvc", "isoline", "msvc", ("--engine", "interpreter", "--dispatch", "switch"),
-           ("blocking",), True, against="wamr-contour-msvc"),
-    Runner("isoline-reference", "isoline", "clang", ("--engine", "reference"), ("information",), True),
+           ("blocking",), EVERY_FEATURE, against="wamr-contour-msvc"),
+    Runner("isoline-reference", "isoline", "clang", ("--engine", "reference"), ("information",), EVERY_FEATURE),
     # The compiled engine, given the host CPU's features as an embedder would (isoline-benchmark probes them). It
-    # compiles no SIMD before P5b, so it has no SIMD cell.
-    Runner("isoline-compiled", "isoline", "clang", ("--engine", "compiled"), ("engine",), False),
+    # compiles no SIMD before P5b, so it has no SIMD cell (COMPILED_FEATURES).
+    Runner("isoline-compiled", "isoline", "clang", ("--engine", "compiled"), ("engine",), COMPILED_FEATURES),
     # The compiled engine on guard pages (P7), one row per published layout (isoline-benchmark --bounds, which
     # GuestRun.hpp's BoundsTable names): Wasmtime parity's 4 GiB reservation, every check elided, and the capped
     # layout's 32 MiB (Contour's memory cap), the index checked and the offset left to the 32 MiB guard.
     Runner("isoline-compiled-guard-parity", "isoline", "clang", ("--engine", "compiled", "--bounds", "guard-parity"),
-           ("engine",), False),
+           ("engine",), COMPILED_FEATURES),
     Runner("isoline-compiled-guard-capped", "isoline", "clang", ("--engine", "compiled", "--bounds", "guard-capped"),
-           ("engine",), False),
-    Runner("wamr-contour", "wamr", "clang", ("contour",), ("baseline",), False),
-    Runner("wamr-contour-msvc", "wamr", "msvc", ("contour",), ("baseline",), False),
-    Runner("wamr-classic", "wamr", "clang", ("classic",), ("information",), False),
-    Runner("wamr-default", "wamr", "clang", ("default",), ("information",), False),
+           ("engine",), COMPILED_FEATURES),
+    Runner("wamr-contour", "wamr", "clang", ("contour",), ("baseline",), BASE_FEATURES),
+    Runner("wamr-contour-msvc", "wamr", "msvc", ("contour",), ("baseline",), BASE_FEATURES),
+    Runner("wamr-classic", "wamr", "clang", ("classic",), ("information",), BASE_FEATURES),
+    Runner("wamr-default", "wamr", "clang", ("default",), ("information",), BASE_FEATURES),
     # Like for like with the compiled engine's Production mode, whose loops and calls poll for an interrupt:
     # epoch interruption, armed by a timeout no guest reaches (Wasmtime's fuel would be Deterministic mode's).
     # And like for like with its explicit bounds checks and their Spectre mitigation (P5 has no guard mode): no
@@ -322,15 +339,16 @@ RUNNERS = (
     # refuses its heap Spectre masking without them, and its masked out-of-bounds access traps through the null
     # page. Guard mode is P7's comparison.
     Runner("wasmtime", "wasmtime", "", ("-W", "timeout=86400s", "-O", "memory-reservation=0", "-O",
-                                        "memory-guard-size=0"), ("baseline",), True),
+                                        "memory-guard-size=0"), ("baseline",), EVERY_FEATURE),
     # Wasmtime in its default signals-based mode with each guard row's layout: its defaults on 64-bit hosts
     # (4 GiB reserved, a 32 MiB guard), named so that the row does not move with them; and the capped layout,
     # 32 MiB reserved and nothing more for growth, the same guard. The guard rows' denominators.
     Runner("wasmtime-guard-parity", "wasmtime", "", ("-W", "timeout=86400s", "-O", "memory-reservation=4294967296",
-                                                     "-O", "memory-guard-size=33554432"), ("baseline",), False),
+                                                     "-O", "memory-guard-size=33554432"), ("baseline",), BASE_FEATURES),
     Runner("wasmtime-guard-capped", "wasmtime", "", ("-W", "timeout=86400s", "-O", "memory-reservation=33554432",
                                                      "-O", "memory-guard-size=33554432", "-O",
-                                                     "memory-reservation-for-growth=0"), ("baseline",), False),
+                                                     "memory-reservation-for-growth=0"), ("baseline",),
+           BASE_FEATURES),
 )
 
 
@@ -481,6 +499,14 @@ GUEST_GROUPS = (
     GuestGroup("micro", "micro-", "Micro-kernels", "default", "callgrind"),
     GuestGroup("javascript", "js-", "JavaScript guests (QuickJS; information only)", "on-request", "cachegrind",
                "information"),
+    # P5b's guests (docs/design/p5b-compiler-language-completion.md D20, D28, D29), one group per feature area:
+    # measured where --guests names them, for the cells of P5b's gates (Tasks 9, 17 and 28), which add their bars.
+    GuestGroup("simd", "simd-", "P5b SIMD kernels", "on-request", "callgrind"),
+    GuestGroup("exceptions", "eh-", "P5b exception-handling guests", "on-request", "callgrind"),
+    GuestGroup("tailcall", "tailcall-", "P5b tail-call kernels", "on-request", "callgrind"),
+    GuestGroup("references", "callref-", "P5b typed function reference kernels", "on-request", "callgrind"),
+    GuestGroup("wide", "wide-", "P5b wide-arithmetic kernels", "on-request", "callgrind"),
+    GuestGroup("sightglass", "sightglass-", "P5b Sightglass SIMD guests", "on-request", "callgrind"),
 )
 
 
@@ -513,13 +539,19 @@ class Guest:
         return "simd" in self.features.split(",")
 
 
-def checkGuests(lock=GUESTS_LOCK, directory=GUESTS):
-    """The guests of the lock, each checked against its pinned SHA-256; Refused for one that differs or is
-    missing, and for a committed guest the lock does not name."""
+# The suffixes of a guest's rows in the lock beside its hash row: its features, and the kernel it was built from
+# with that kernel's SHA-256 (a frozen kernel: benchmarks/build-guests.sh).
+GUEST_ATTRIBUTE_SUFFIXES = (".features", ".source", ".source-sha256")
+
+
+def checkGuests(lock=GUESTS_LOCK, directory=GUESTS, sources=BENCHMARKS):
+    """The guests of the lock, each checked against its pinned SHA-256, and its kernel (under @p sources), where it
+    has one, against the kernel's; Refused for one that differs or is missing, and for a committed guest the lock
+    does not name."""
     rows = readLock(lock)
     guests = []
     for key, value in rows.items():
-        if key.endswith(".features"):
+        if key.endswith(GUEST_ATTRIBUTE_SUFFIXES):
             continue
         features = rows.get(f"{key}.features")
         if features is None:
@@ -531,6 +563,13 @@ def checkGuests(lock=GUESTS_LOCK, directory=GUESTS):
         if actual != value:
             raise Refused(f"{path} is not the guest {lock} pins: its SHA-256 is {actual}, not {value}; "
                           "rebuild it with benchmarks/build-guests.sh")
+        source = rows.get(f"{key}.source")
+        if source is not None:
+            kernel = pathlib.Path(sources) / source
+            pinned = rows.get(f"{key}.source-sha256")
+            if not kernel.is_file() or hashlib.sha256(kernel.read_bytes()).hexdigest() != pinned:
+                raise Refused(f"{kernel} is not the kernel {lock} freezes for {key}: a frozen kernel is never "
+                              "edited (P5b D20); a new kernel is a new guest")
         guestGroupOf(key)
         guests.append(Guest(key, value, features))
     named = {guest.file for guest in guests}
@@ -926,7 +965,7 @@ def measureGuest(timer, runners, guest, runs, iterations=None, aa=True, target=T
     the time per iteration, the cold start and the A/A spread; and a check that every runner's checksum at
     CHECKSUM_ITERATIONS agrees. onPair(series, pairs) is called after every pair (Timer.pairs()), series
     "first" or "repeat" (the A/A run)."""
-    runners = [r for r in runners if r.simd or not guest.simd]
+    runners = [r for r in runners if r.runs(guest)]
     checksums = {r.name: checksumOf(r, timer.time(r, guest, CHECKSUM_ITERATIONS)[1]) for r in runners}
     if len(set(checksums.values())) > 1:
         raise Refused(f"the runners disagree on {guest.name}'s checksum at {CHECKSUM_ITERATIONS} iterations: "
@@ -1296,7 +1335,7 @@ def guestIterations(runner, guest, baseline, runners=RUNNERS):
     slow one (the reference engine, WAMR's classic interpreter) is not run at a sized counter's N for no ratio."""
     compared = comparedRunners(runner, runners)
     counted = [r for r in runners if r.name in compared and r.kind in INSTRUCTION_KINDS
-               and r.name not in INSTRUCTION_EXCLUDED and (r.simd or not guest.simd)]
+               and r.name not in INSTRUCTION_EXCLUDED and r.runs(guest)]
     return max((iterationsOf(counterOf(r, guest), guest.name, baseline) for r in counted),
                default=iterationsOf(counterOf(runner, guest), guest.name, baseline))
 
@@ -1782,7 +1821,7 @@ def instructionRows(runners, guests, commandOf, baseline):
                if runner.kind in INSTRUCTION_KINDS and runner.name not in INSTRUCTION_EXCLUDED]
     callsGuest = next((guest for guest in guests if guest.file == CALLS_GUEST), None)
     for runner in runners:
-        for guest in [g for g in guests if runner.simd or not g.simd]:
+        for guest in [g for g in guests if runner.runs(g)]:
             counter = counterOf(runner, guest)
             iterations = guestIterations(runner, guest, baseline)
             rows.append((runner, guest.name, functools.partial(kernelInstructions, iterations=iterations),

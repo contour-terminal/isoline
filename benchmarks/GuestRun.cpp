@@ -150,8 +150,28 @@ namespace
                });
     }
 
-    /// The suffix that makes a guest's hash row its features row.
-    constexpr auto FeaturesSuffix = std::string_view { ".features" };
+    /// What the value of a guest's attribute row is.
+    enum class AttributeValue : uint8_t
+    {
+        Text,   ///< Any text.
+        Sha256, ///< A SHA-256 in lowercase hex.
+    };
+
+    /// A row of a guest's entry beyond its hash row: the suffix that makes its key, the GuestRow field it
+    /// sets, and what its value is.
+    struct GuestAttribute
+    {
+        std::string_view suffix;
+        std::string GuestRow::* field;
+        AttributeValue value;
+    };
+
+    /// Every attribute row a guest of the lock can have. Adding one is adding a row and its GuestRow field.
+    constexpr auto GuestAttributes = std::to_array<GuestAttribute>({
+        { .suffix = ".features", .field = &GuestRow::features, .value = AttributeValue::Text },
+        { .suffix = ".source", .field = &GuestRow::source, .value = AttributeValue::Text },
+        { .suffix = ".source-sha256", .field = &GuestRow::sourceSha256, .value = AttributeValue::Sha256 },
+    });
 
 } // namespace
 
@@ -244,9 +264,17 @@ std::expected<GuestRunResult, GuestRunFailure> runGuest(api::EngineConfig const&
 
 std::expected<std::vector<GuestRow>, GuestLockError> parseGuestLock(std::string_view text)
 {
-    // Each guest with the line of its hash row, which a missing features row is reported at.
+    // Each guest with the line of its hash row, which a missing attribute row is reported at, and each
+    // attribute row with the guest it names, its row of GuestAttributes and its line.
+    struct AttributeEntry
+    {
+        std::string file;
+        std::size_t attribute = 0;
+        std::string value;
+        std::size_t line = 0;
+    };
     auto hashRows = std::vector<std::pair<GuestRow, std::size_t>> {};
-    auto features = std::vector<std::pair<std::string, std::string>> {};
+    auto attributes = std::vector<AttributeEntry> {};
     auto lineNumber = std::size_t { 0 };
     for (auto const line: linesOf(text))
     {
@@ -260,10 +288,18 @@ std::expected<std::vector<GuestRow>, GuestLockError> parseGuestLock(std::string_
                                                       .reason = "not a `key = value` row" } };
         auto const key = trimmed(content.substr(0, equals));
         auto const value = trimmed(content.substr(equals + 1));
-        if (key.ends_with(FeaturesSuffix))
+        auto const attribute = std::ranges::find_if(
+            GuestAttributes, [key](auto const& row) { return key.ends_with(row.suffix); });
+        if (attribute != GuestAttributes.end())
         {
-            features.emplace_back(std::string { key.substr(0, key.size() - FeaturesSuffix.size()) },
-                                  std::string { value });
+            if (attribute->value == AttributeValue::Sha256 && !isSha256(value))
+                return std::unexpected { GuestLockError {
+                    .line = lineNumber, .reason = "the value is not a SHA-256 in lowercase hex" } };
+            attributes.push_back(
+                AttributeEntry { .file = std::string { key.substr(0, key.size() - attribute->suffix.size()) },
+                                 .attribute = static_cast<std::size_t>(attribute - GuestAttributes.begin()),
+                                 .value = std::string { value },
+                                 .line = lineNumber });
             continue;
         }
         if (!key.ends_with(".wasm"))
@@ -272,31 +308,50 @@ std::expected<std::vector<GuestRow>, GuestLockError> parseGuestLock(std::string_
         if (!isSha256(value))
             return std::unexpected { GuestLockError {
                 .line = lineNumber, .reason = "the value is not a SHA-256 in lowercase hex" } };
-        hashRows.emplace_back(
-            GuestRow { .file = std::string { key }, .sha256 = std::string { value }, .features = {} },
-            lineNumber);
+        hashRows.emplace_back(GuestRow { .file = std::string { key }, .sha256 = std::string { value } },
+                              lineNumber);
+    }
+    for (auto const& entry: attributes)
+    {
+        if (std::ranges::none_of(hashRows, [&](auto const& row) { return row.first.file == entry.file; }))
+            return std::unexpected { GuestLockError {
+                .line = entry.line, .reason = std::format("{} has no hash row", entry.file) } };
     }
     auto rows = std::vector<GuestRow> {};
     for (auto& [row, rowLine]: hashRows)
     {
-        auto const found = std::ranges::find(features, row.file, &std::pair<std::string, std::string>::first);
-        if (found == features.end())
+        for (auto const& entry: attributes)
+        {
+            if (entry.file == row.file)
+                row.*GuestAttributes[entry.attribute].field = entry.value;
+        }
+        if (row.features.empty())
             return std::unexpected { GuestLockError {
                 .line = rowLine, .reason = std::format("{} has no features row", row.file) } };
-        row.features = found->second;
+        if (row.source.empty() != row.sourceSha256.empty())
+            return std::unexpected { GuestLockError {
+                .line = rowLine, .reason = std::format("{} has a source or its SHA-256 alone", row.file) } };
         rows.push_back(std::move(row));
     }
     return rows;
 }
 
-bool usesSimd(GuestRow const& row) noexcept
+std::expected<FeatureSet, std::string> featuresOf(GuestRow const& row)
 {
-    for (auto const name: std::string_view { row.features } | std::views::split(','))
+    auto features = FeatureSet::none();
+    for (auto const part: std::string_view { row.features } | std::views::split(','))
     {
-        if (trimmed(std::string_view { name.begin(), name.end() }) == "simd")
-            return true;
+        auto const name = trimmed(std::string_view { part.begin(), part.end() });
+        auto const known = std::ranges::find(WasmToolsFeatureTable, name, &WasmToolsFeatureRow::name);
+        if (known == WasmToolsFeatureTable.end())
+            return std::unexpected { std::format("{} names the feature '{}', which no row of "
+                                                 "WasmToolsFeatureTable has",
+                                                 row.file,
+                                                 name) };
+        if (known->feature)
+            features = features.with(*known->feature);
     }
-    return false;
+    return features;
 }
 
 } // namespace isoline::benchmarks

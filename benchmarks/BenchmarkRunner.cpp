@@ -66,10 +66,15 @@ enum class Measure : uint8_t
 /// What the command line asks for.
 struct Arguments
 {
-    std::string module;                          ///< The guest's path.
-    uint32_t iterations = 0;                     ///< run()'s argument.
-    uint32_t invocations = 1;                    ///< How often run() is called.
-    isoline::api::EngineConfig config {};        ///< The engine.
+    std::string module;       ///< The guest's path.
+    uint32_t iterations = 0;  ///< run()'s argument.
+    uint32_t invocations = 1; ///< How often run() is called.
+    /// The engine, constructed with every feature a guest uses.
+    isoline::api::EngineConfig config = [] {
+        auto config = isoline::api::EngineConfig {};
+        config.features = isoline::benchmarks::BenchmarkFeatures;
+        return config;
+    }();
     std::string_view engineName = "interpreter"; ///< The engine, as named.
     std::string_view dispatchName = "best";      ///< The dispatch, as named.
     isoline::benchmarks::BoundsRow const* bounds =

@@ -1979,6 +1979,32 @@ jobs:
           export WASM_TOOLS RUST_INSTALLER RUST_STD_INSTALLER WASI_ADAPTER CARGO_REGISTRY_CACHE
           tests/component/contour-clock/build-clock.sh --check
 
+  benchmark-guests:
+    name: The benchmark guests match their sources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # The pinned tools' archives, in the workspace (ignored by git), as the build jobs keep theirs.
+      TOOLS_CACHE: .cache/isoline-tools
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The archives only, keyed by the lock file that pins them: a changed row is a new key.
+      - name: Restore the pinned tools' archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.TOOLS_CACHE }}/downloads
+          key: isoline-benchmark-guest-tools-${{ runner.os }}-${{ hashFiles('scripts/tools.lock') }}
+      - name: Rebuild them with the pinned tools and compare
+        # benchmarks/build-guests.sh --check: every guest of benchmarks/guests (the C, .wat and C++ kernels, the
+        # Sightglass SIMD guests and the QuickJS guests) rebuilt with the pinned wasi-sdk and wasm-tools, byte for
+        # byte against the committed .wasm, and the lock with its frozen kernels' hashes.
+        run: |
+          fetch() { python3 -I scripts/fetch-tools.py --tool "$1" --cache "$GITHUB_WORKSPACE/$TOOLS_CACHE"; }
+          WASM_TOOLS="$(fetch wasm-tools)"
+          WASI_SDK="$(dirname "$(dirname "$(fetch wasi-sdk)")")"
+          export WASM_TOOLS
+          benchmarks/build-guests.sh --check "$WASI_SDK"
+
   # The nightly run's verdict as an issue, the one place a failure of the full lane is seen: no pull request
   # waits on that lane, so a break it alone catches (TSan, the modules, C++26, FreeBSD, s390x, arm64) lands on
   # master and is fixed forward (docs/ci.md). A failed night opens the issue, or comments on the open one; the
@@ -1991,7 +2017,7 @@ jobs:
             linux-clang-differential, linux-encoding-oracle, linux-clang-fuzz-smoke, linux-arm64-qemu-smoke,
             macos-clang-result, macos-hardened-jit, macos-x86_64-compile, linux-arm64-clang, freebsd,
             windows-msvc-result, linux-clang-modules, linux-gcc-modules, windows-msvc-modules, windows-cfg-cet,
-            windows-arm64-compile, clang-format, vendor-check, extension-guests]
+            windows-arm64-compile, clang-format, vendor-check, extension-guests, benchmark-guests]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
