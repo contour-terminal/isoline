@@ -141,13 +141,14 @@ enum class ExecutorError : uint8_t
 /// and the outer invocation's trap exit finds its own entry stack pointer. The first compiled invocation on
 /// any stack starts the depth count, which every other carries on from, on every stack (P12 D6). The
 /// outermost invocation on the current stack (the store's runtime::ExecutionContext: the thread's own, or a
-/// fiber's) sets that stack's native stack limit, max(entry − grant, lowest + StubReserve), from the
-/// context's range, or from IStackBounds for the thread's own stack only; every entry, nested or not, first
-/// checks that the trampoline, its adapter's area and the stub reserve fit above that limit, and refuses the
-/// call with Trap{CallStackExhausted} before any poll when they do not (Trap{StackBoundsUnavailable} when an
-/// outermost entry's thread does not report its stack bounds). A trap exit gives back its own frames, net
-/// of what other stacks gained while this one waited in its host calls (NativeStackState's foreign counts,
-/// which the CallHost stub, StackSwitch::MayYield, keeps along with the stack's own fields of the state).
+/// fiber's) sets that stack's native stack limit, max(entry − grant, lowest + StubReserve), stored with the
+/// stub reserve folded in (ExecutionState::nativeStackFloor, nativeStackFloorOf()), from the context's range,
+/// or from IStackBounds for the thread's own stack only; every entry, nested or not, first checks that the
+/// trampoline, its adapter's area and the stub reserve fit above that limit, and refuses the call with
+/// Trap{CallStackExhausted} before any poll when they do not (Trap{StackBoundsUnavailable} when an outermost
+/// entry's thread does not report its stack bounds). A trap exit gives back its own frames, net of what other
+/// stacks gained while this one waited in its host calls (NativeStackState's foreign counts, which the
+/// CallHost stub, StackSwitch::MayYield, keeps along with the stack's own fields of the state).
 ///
 /// The embedder's callbacks reached from generated code run on the stack it left: the poll observer
 /// (PollSlow) and the memory allocator a memory.grow calls (MemoryGrow) run within the stub reserve
