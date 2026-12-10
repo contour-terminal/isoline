@@ -576,15 +576,17 @@ ISOLINE_FUZZ_LANE=deterministic out/clang-fuzz/tests/fuzz/isoline_differential_g
 
 ## CI
 
-The `linux-clang-fuzz-smoke` job (`.github/workflows/build.yml`) builds `clang-fuzz-asan` on every push. It
-writes the generated seeds, adds the spec suite's binaries to the load seeds, and runs each target and active
-lane (the threads target once per lane, with the pinned Wasmtime as its `t2s` oracle) for five minutes side
-by side, and the guard-page target in each lane under `clang-fuzz`; it then
-replays what the guard-page lanes grew under `clang-release`. The runs start from the committed inputs, the seeds and, for the text
-target, `tests/differential/edges`. A finding fails the job, and its files and logs are uploaded as the
-`fuzz-findings` artifact: download it, and triage as above. The job's run table holds each target's
-`-max_len` (8192 for the differential target, 4096 for threads, 262144 for load and text), the same values as each target's
-`-h`.
+The `linux-clang-fuzz-smoke` job (`.github/workflows/build.yml`) runs every row of the workflow's run table for
+five minutes, on x86-64 and on arm64, in two parts side by side split by build tree (the workflow's `trees`
+input), each well inside the hour one job of all four trees outgrew. The `libFuzzer + ASan` part builds
+`clang-fuzz-asan`, writes the generated seeds, adds the spec suite's binaries to the load seeds, and runs each
+target and active lane under it (the threads target once per lane, with the pinned Wasmtime as its `t2s`
+oracle). The `guard pages + TSan` part runs the guard-page target in each lane under `clang-fuzz` and lane `t2`
+under `clang-fuzz-tsan`, then replays what the guard-page lanes grew under `clang-release`. The runs start from
+the committed inputs, the seeds and, for the text target, `tests/differential/edges`. A finding fails the job,
+and its files and logs are uploaded as a `fuzz-findings-<runner>-<trees>` artifact: download it, and triage as
+above. The run table holds each target's `-max_len` (8192 for the differential target, 4096 for threads, 262144
+for load and text), the same values as each target's `-h`.
 
 The unit run of every other build replays the committed inputs through each target's replay main, and
 `isoline_fuzz_tools_test` runs the eight tools with `-h`, an unknown option and Ctrl+C.
