@@ -136,8 +136,12 @@ best engine the host has, defines a host function and calls the guest.
 | Tier | Platforms | Engines |
 |---|---|---|
 | 1 (release-gating) | Linux x86-64 and arm64, macOS arm64, Windows x86-64 | compiler + interpreters |
-| 2 (tested in CI) | Windows arm64, macOS x86-64, FreeBSD x86-64 and arm64, s390x (emulated) | compiler where available, interpreters everywhere |
+| 2 (tested in CI) | Windows arm64, macOS x86-64, s390x (emulated) | compiler where available, interpreters everywhere |
+| Deferred (2026-12-10) | FreeBSD x86-64 and arm64 | code kept, not built or tested in CI |
 | Everything else 64-bit | ppc64le, riscv64, s390x, … | interpreter |
+
+FreeBSD is deferred to focus on features first: its platform rows and code stay, but CI builds and tests it only
+when a pull request asks for it ([docs/ci.md](docs/ci.md#job-groups)).
 
 What each platform does for code memory, faults, the instruction cache, unwinding and shadow stacks is one
 row of `platform::PlatformTable` ([docs/platform.md](docs/platform.md)).

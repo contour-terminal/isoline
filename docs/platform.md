@@ -33,6 +33,9 @@ a row changed in one place and not the other fails the suite, and the failure pr
 load (`EngineUnavailable{NoBackendForHost}`), while the interpreters run. An operating system without a row
 fails the configure with a named message (`platform.unknownPlatformFailsTheConfigure`).
 
+FreeBSD's rows stay, but FreeBSD is deferred as a supported platform (2026-12-10): its code is kept, not built or
+tested in CI unless a pull request asks for it ([docs/ci.md](ci.md#job-groups)).
+
 ## JIT memory
 
 Executable memory is never writable and executable at once for any thread. `platform::Protection` has no

@@ -10,13 +10,13 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | Lane | Runs on | What it runs | Groups |
 | --- | --- | --- | --- |
 | **quick** | every pull request push, every merge group, every master push | the four checks the ruleset requires: ASan, GCC and macOS, on fewer shards, each running the quick share of its suite, and clang-format; the vendor and guest checks | none, unless labelled or matched |
-| **full** | a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture | `freebsd-x86`, `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
-| **nightly** | the schedule (Build 01:23 UTC, Benchmark arm64 03:07 UTC), a dispatch choosing it | the full lane | `freebsd-x86`, `freebsd-arm64`, `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
+| **full** | a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture | `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
+| **nightly** | the schedule (Build 01:23 UTC, Benchmark arm64 03:07 UTC), a dispatch choosing it | the full lane | `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
 
 | Group | Jobs | Measured | Tier | Label | Path rules |
 | --- | --- | --- | --- | --- | --- |
-| `freebsd-x86` | FreeBSD x86_64 Clang, in a VM | 10–22 min | full | `ci:freebsd` | `*FreeBSD*`, `*FreeBsd*`, `.github/actions/freebsd/*` |
-| `freebsd-arm64` | FreeBSD aarch64 Clang, in an emulated VM | 222–300 min (its cap) | nightly | `ci:freebsd-arm64` | none |
+| `freebsd-x86` | FreeBSD x86_64 Clang, in a VM | 10–22 min | deferred | `ci:freebsd` | none |
+| `freebsd-arm64` | FreeBSD aarch64 Clang, in an emulated VM | 222–300 min (its cap) | deferred | `ci:freebsd-arm64` | none |
 | `bench-arm64` | Floor and Wasmtime bars (arm64), nightly at 03:07 UTC (`benchmark-arm64.yml`) | 71–211 min | nightly | `ci:bench` | none |
 | `coverage` | Linux Clang coverage, x86-64 and arm64, four shards each, and the ratchet | 56–86 min | full | `ci:coverage` | `coverage-baseline*.txt`, `scripts/coverage-check.py`, `scripts/coverage-test-times.txt` |
 | `fuzz-smoke` | fuzz smoke, x86-64 and arm64 | 41–60 min | full | `ci:fuzz` | `tests/fuzz/*`, `.github/workflows/fuzz.yml` |
@@ -56,7 +56,7 @@ and the runners stay free for the other pull requests' runs.
   - arm64 ASan, TSan, GCC release
   - the C++26 and C++ modules lanes, coverage
   - CET shadow stacks, hardened libc++, the macOS hardened runtime and x86-64 builds
-  - Linux arm64, the arm64 qemu smoke test, s390x, FreeBSD
+  - Linux arm64, the arm64 qemu smoke test, s390x
   - the AVX-512 kernel tiers under Intel SDE
   - the guest suites, the differential corpus, the fuzz smoke runs, the encoding oracles
   - Windows CFG/CET and arm64
@@ -81,17 +81,27 @@ current (docs/project-board.md).
 A **job group** is jobs that run together or not at all: those of about 45 minutes or more, or on scarce runners
 (macOS Intel, Windows arm64), measured on the full runs above. Each is a row of `GROUPS` in
 `scripts/ci-plan.py`, with:
-- **a tier.** The full lane runs every full-tier group, the nightly lane every group. A nightly-tier group runs on
-  a pull request only through its own label: neither `ci:full` nor a path rule ever enables it. The nightly-tier
-  groups are the jobs of hours: FreeBSD aarch64, emulated for five hours and more, and the arm64 benchmark bars.
-  FreeBSD aarch64's build outgrew a 300-minute cap (cancelled at 300 still compiling, 2026-12-09), so its job
-  takes 355 minutes, just under the hosted runners' 360. The fix, cross-compiling on the host and emulating only
-  the tests, is tracked in #153.
-- **a label**, which adds the group to any lane, the quick one included: `ci:freebsd` alone runs FreeBSD x86-64
-  beside the quick lane's checks, and nothing else. Labels combine freely. A `ci:` label that names no group is
-  ignored, with a warning in the plan job.
+- **a tier.** The full lane runs every full-tier group, the nightly lane every full- and nightly-tier group. A
+  nightly-tier group runs on a pull request only through its own label: neither `ci:full` nor a path rule ever
+  enables it. The nightly-tier group is the job of hours: the arm64 benchmark bars. A deferred-tier group runs in
+  no lane at all (below).
+- **a label**, which adds the group to any lane, the quick one included: `ci:tsan` alone runs TSan beside the
+  quick lane's checks, and nothing else. Labels combine freely. A `ci:` label that names no group is ignored, with
+  a warning in the plan job.
 - **path rules**, optionally. A pull request that changes a matching file runs the group, as one changing a
-  FreeBSD source runs FreeBSD x86-64. Only a full-tier group has them.
+  fuzz target runs the fuzz smoke runs. Only a full-tier group has them.
+
+**FreeBSD is deferred.** The owner deferred FreeBSD as a supported platform on 2026-12-10, to focus on features
+first. Its code, its presets and `.github/actions/freebsd` are kept, but CI spends nothing on it: its two groups,
+`freebsd-x86` and `freebsd-arm64`, are the deferred tier (`DEFERRED_TIER` in `scripts/ci-plan.py`). No lane runs
+them, neither `ci:full` nor the nightly run, and they have no path rules, so a change to a FreeBSD source runs
+nothing. They still run when asked for: a pull request labelled `ci:freebsd` (x86-64, 10 to 22 minutes) or
+`ci:freebsd-arm64` (aarch64, emulated, five hours and more), or a dispatch naming them
+(`-f groups=freebsd-x86,freebsd-arm64`). A merge group drops those labels, as it drops nightly-tier ones. Reviving
+FreeBSD moves `freebsd-x86` back to the full tier with its path rules (`*FreeBSD*`, `*FreeBsd*`,
+`.github/actions/freebsd/*`) and `freebsd-arm64` to the nightly tier. FreeBSD aarch64's build had outgrown a
+300-minute cap (cancelled at 300 still compiling, 2026-12-09), so its job takes 355 minutes, just under the hosted
+runners' 360; the fix, cross-compiling on the host and emulating only the tests, is tracked in #153.
 
 The plan job lists the enabled groups in its `groups` output, and each group's jobs run when their group is in
 it: `if: contains(fromJSON(needs.plan.outputs.groups), '<group>')`. The four required checks are in no group, so
@@ -119,10 +129,11 @@ rules are the script's too, so a change CI runs Windows for is one the gate chec
 
 **When a label takes effect.** Build reads a pull request's labels when it runs, so adding a group's label takes
 effect on the next push. To run a group now, dispatch Build on the branch:
-`gh workflow run build.yml --ref <branch> -f lane=quick -f groups=freebsd-x86`. A merge group runs its lane's
-groups and the full-tier groups of its members' labels. It drops a nightly-tier label (`LABEL_TIERS`), and the plan
-log says so: the member ran that group on its own pull request, and the queue waits for the required checks
-alone, so it would merge the group while an hours-long job kept a runner busy, again for every group it re-forms.
+`gh workflow run build.yml --ref <branch> -f lane=quick -f groups=tsan`. A merge group runs its lane's
+groups and the full-tier groups of its members' labels. It drops a nightly-tier label (`LABEL_TIERS`), and a
+deferred-tier one, and the plan log says so: the member ran that group on its own pull request, and the queue
+waits for the required checks alone, so it would merge the group while an hours-long job kept a runner busy, again
+for every group it re-forms.
 
 ## A change to documentation alone
 

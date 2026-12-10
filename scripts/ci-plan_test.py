@@ -351,6 +351,10 @@ class CiPlanTest(unittest.TestCase):
 
 FULL_TIER = [group.name for group in ciPlan.GROUPS if group.tier == "full"]
 EVERY_GROUP = list(ciPlan.GROUP_NAMES)
+# The groups of a deferred platform (FreeBSD, the owner's decision of 2026-12-10), which no lane runs.
+DEFERRED = ["freebsd-x86", "freebsd-arm64"]
+# The groups the nightly lane runs: every group but the deferred ones.
+EVERY_RUN_GROUP = [name for name in EVERY_GROUP if name not in DEFERRED]
 NO_CHANGE = ()
 
 
@@ -371,7 +375,7 @@ class JobGroupsTest(unittest.TestCase):
         self.assertEqual(groups, FULL_TIER)
         self.assertNotIn("freebsd-arm64", groups)
         self.assertNotIn("bench-arm64", groups)
-        self.assertIn("freebsd-x86", groups)
+        self.assertNotIn("freebsd-x86", groups)
 
     def test_theFreeBsdLabelAloneRunsFreeBsdX86Only(self):
         result = ciPlan.plan("pull_request", "refs/pull/7/merge", pullRequest(labels=["ci:freebsd"]), "")
@@ -381,7 +385,33 @@ class JobGroupsTest(unittest.TestCase):
         self.assertEqual(groupsOf(pullRequest(labels=["ci:freebsd-arm64"])), ["freebsd-arm64"])
         # Beside ci:full too: the label adds it, the lane does not.
         self.assertEqual(groupsOf(pullRequest(labels=[ciPlan.FULL_LABEL, "ci:freebsd-arm64", "ci:bench"])),
-                         EVERY_GROUP)
+                         [name for name in EVERY_GROUP if name != "freebsd-x86"])
+
+    def test_freeBsdIsDeferredRunByNoLaneNorPathOnlyByItsLabelOrADispatch(self):
+        # The owner's decision of 2026-12-10: FreeBSD is deferred, its code kept. Its groups are the deferred tier.
+        self.assertEqual([group.name for group in ciPlan.GROUPS if group.tier == ciPlan.DEFERRED_TIER], DEFERRED)
+        self.assertNotIn(ciPlan.DEFERRED_TIER, [tier for tiers in ciPlan.LANE_TIERS.values() for tier in tiers])
+        # No lane runs them: not ci:full, not a dispatch of the full or the nightly lane, not the schedule.
+        for groups in (groupsOf(pullRequest(labels=[ciPlan.FULL_LABEL])), groupsOf({}, eventName="schedule"),
+                       groupsOf({}, eventName="workflow_dispatch"),
+                       groupsOf({}, eventName="workflow_dispatch", dispatchLane="nightly"),
+                       groupsOf({}, eventName="push")):
+            self.assertFalse(set(DEFERRED) & set(groups))
+        # No path rule: a FreeBSD source or the VM action runs nothing.
+        for path in ("src/isoline/platform/FaultContextFreeBSDArm64.cpp", ".github/actions/freebsd/action.yml"):
+            with self.subTest(path=path):
+                self.assertEqual(groupsOf(pullRequest(), changed=[path]), [])
+        # Its label on a pull request, or a dispatch naming it, still runs it.
+        self.assertEqual(groupsOf(pullRequest(labels=["ci:freebsd"])), ["freebsd-x86"])
+        self.assertEqual(groupsOf({}, eventName="workflow_dispatch", dispatchLane="quick",
+                                  dispatchGroups="freebsd-x86,freebsd-arm64"), DEFERRED)
+        # A merge group drops the label, saying so: its member ran the group on its own pull request.
+        event = mergeGroup()
+        labels = ciPlan.mergeGroupLabels(event, chainOf(*TWO_MERGES), pullsOf({FIRST: ["ci:freebsd"], SECOND: []}))
+        result = ciPlan.plan("merge_group", event["merge_group"]["head_ref"], event, "", list(labels.values()))
+        self.assertEqual(result["groups"], [])
+        self.assertEqual(len(result["notes"]), 1)
+        self.assertIn("ci:freebsd", result["notes"][0])
 
     def test_theArm64BarsRunOnlyThroughTheirLabelOrNightly(self):
         compilerChange = ["src/isoline/compiler/arm64/Emitter.cpp", "benchmarks/shootout/fib.wat",
@@ -424,16 +454,17 @@ class JobGroupsTest(unittest.TestCase):
         self.assertEqual(groupsOf(pullRequest(labels=["ci:tsan", "ci:freebsd", "ci:bench"])),
                          ["freebsd-x86", "bench-arm64", "tsan"])
 
-    def test_theNightlyLaneRunsEveryGroup(self):
-        self.assertEqual(groupsOf({}, eventName="schedule"), EVERY_GROUP)
-        self.assertEqual(groupsOf({}, eventName="workflow_dispatch", dispatchLane="nightly"), EVERY_GROUP)
+    def test_theNightlyLaneRunsEveryGroupButTheDeferredOnes(self):
+        self.assertEqual(groupsOf({}, eventName="schedule"), EVERY_RUN_GROUP)
+        self.assertEqual(groupsOf({}, eventName="workflow_dispatch", dispatchLane="nightly"), EVERY_RUN_GROUP)
 
     def test_aDispatchRunsItsLanesGroupsAndThoseItNames(self):
         self.assertEqual(groupsOf({}, eventName="workflow_dispatch"), FULL_TIER)
         self.assertEqual(groupsOf({}, eventName="workflow_dispatch", dispatchLane="quick",
                                   dispatchGroups="freebsd-arm64, tsan"), ["freebsd-arm64", "tsan"])
         self.assertEqual(groupsOf({}, eventName="workflow_dispatch", dispatchLane="full",
-                                  dispatchGroups="freebsd-arm64,bench-arm64"), EVERY_GROUP)
+                                  dispatchGroups="freebsd-arm64,bench-arm64"),
+                         [name for name in EVERY_GROUP if name != "freebsd-x86"])
         with self.assertRaises(SystemExit):
             groupsOf({}, eventName="workflow_dispatch", dispatchGroups="freebsd")
 
@@ -447,9 +478,9 @@ class JobGroupsTest(unittest.TestCase):
     def test_aMergeGroupRunsTheUnionOfItsMembersLabels(self):
         event = mergeGroup()
         labels = ciPlan.mergeGroupLabels(event, chainOf(*TWO_MERGES),
-                                         pullsOf({FIRST: ["ci:freebsd"], SECOND: ["ci:tsan", "ci:coverage"]}))
+                                         pullsOf({FIRST: ["ci:fuzz"], SECOND: ["ci:tsan", "ci:coverage"]}))
         result = ciPlan.plan("merge_group", event["merge_group"]["head_ref"], event, "", list(labels.values()))
-        self.assertEqual((result["lane"], result["groups"]), ("quick", ["freebsd-x86", "coverage", "tsan"]))
+        self.assertEqual((result["lane"], result["groups"]), ("quick", ["coverage", "fuzz-smoke", "tsan"]))
         # With a ci:full member: its lane's groups, the full tier.
         labels = ciPlan.mergeGroupLabels(event, chainOf(*TWO_MERGES),
                                          pullsOf({FIRST: [ciPlan.FULL_LABEL], SECOND: ["ci:tsan"]}))
@@ -459,7 +490,7 @@ class JobGroupsTest(unittest.TestCase):
     def test_aMergeGroupDropsItsMembersNightlyTierLabels(self):
         # The members ran them on their pull requests; the queue would merge with the hours-long job still running.
         event = mergeGroup()
-        for lane, memberLabels, groups in (("quick", ["ci:freebsd-arm64", "ci:bench", "ci:freebsd"], ["freebsd-x86"]),
+        for lane, memberLabels, groups in (("quick", ["ci:freebsd-arm64", "ci:bench", "ci:qemu"], ["qemu"]),
                                            ("full", [ciPlan.FULL_LABEL, "ci:freebsd-arm64", "ci:bench"], FULL_TIER)):
             with self.subTest(lane=lane):
                 labels = ciPlan.mergeGroupLabels(event, chainOf(*TWO_MERGES),
@@ -493,8 +524,9 @@ class JobGroupsTest(unittest.TestCase):
         cases = {
             "src/isoline/compiler/arm64/Emitter.cpp": [],
             "benchmarks/shootout/fib.wat": [],
-            "src/isoline/platform/FaultContextFreeBSDArm64.cpp": ["freebsd-x86"],
-            "src/isoline/execution/StackBoundsFreeBsd.cpp": ["freebsd-x86"],
+            # FreeBSD is deferred (2026-12-10): its groups have no path rules.
+            "src/isoline/platform/FaultContextFreeBSDArm64.cpp": [],
+            "src/isoline/execution/StackBoundsFreeBsd.cpp": [],
             "tests/fuzz/CompileFuzzer.cpp": ["fuzz-smoke"],
             "coverage-baseline-arm64.txt": ["coverage"],
             "src/isoline/interpreter/Interpreter.cpp": [],
@@ -519,17 +551,18 @@ class JobGroupsTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(groupsOf(pullRequest(), changed=[path]), groups)
 
-    def test_noPathRuleRunsANightlyTierGroup(self):
+    def test_noPathRuleRunsANightlyOrDeferredTierGroup(self):
         for group in ciPlan.GROUPS:
             if group.tier != "full":
                 with self.subTest(group=group.name):
                     self.assertEqual(group.paths, ())
         everything = [f"{group.name}/{pattern}" for group in ciPlan.GROUPS for pattern in group.paths]
         nightly = {group.name for group in ciPlan.GROUPS if group.tier == "nightly"}
-        self.assertEqual(nightly, {"freebsd-arm64", "bench-arm64"})
-        self.assertFalse(nightly & set(groupsOf(pullRequest(), changed=everything + ["x/FreeBSDArm64.cpp"])))
+        self.assertEqual(nightly, {"bench-arm64"})
+        unpathed = nightly | set(DEFERRED)
+        self.assertFalse(unpathed & set(groupsOf(pullRequest(), changed=everything + ["x/FreeBSDArm64.cpp"])))
         with contextlib.redirect_stderr(io.StringIO()):
-            self.assertFalse(nightly & set(groupsOf(pullRequest(), changed=None)))
+            self.assertFalse(unpathed & set(groupsOf(pullRequest(), changed=None)))
 
     def test_unreadChangedFilesRunEveryGroupWithPathRules(self):
         result = ciPlan.plan("pull_request", "refs/pull/7/merge", pullRequest(), "", changedFiles=None)
@@ -571,7 +604,7 @@ class JobGroupsTest(unittest.TestCase):
         # Each lane covers the one before.
         for lower, higher in zip(ciPlan.LANES, ciPlan.LANES[1:]):
             self.assertLessEqual(set(ciPlan.LANE_TIERS[lower]), set(ciPlan.LANE_TIERS[higher]))
-        self.assertEqual(set(ciPlan.LANE_TIERS["nightly"]), set(ciPlan.TIERS))
+        self.assertEqual(set(ciPlan.LANE_TIERS["nightly"]), set(ciPlan.TIERS) - {ciPlan.DEFERRED_TIER})
 
     def test_theDocumentsTablesAreTheScripts(self):
         text = CI_DOC.read_text(encoding="utf-8")
@@ -994,10 +1027,10 @@ class WorkflowsTest(unittest.TestCase):
         self.assertEqual(owners, {}, "a group names a job its workflow lacks")
 
     def test_everyGroupIsReachedByItsWorkflowsSchedule(self):
-        # The nightly lane runs every group, the nightly-tier ones, which no pull request runs unless labelled,
-        # above all: each group's workflow must have a schedule, whose runs take the nightly lane.
+        # The nightly lane runs every group but the deferred ones, the nightly-tier ones, which no pull request runs
+        # unless labelled, above all: each group's workflow must have a schedule, whose runs take the nightly lane.
         self.assertEqual(ciPlan.EVENT_LANES["schedule"], "nightly")
-        self.assertEqual(set(ciPlan.LANE_TIERS["nightly"]), set(ciPlan.TIERS))
+        self.assertEqual(set(ciPlan.LANE_TIERS["nightly"]), set(ciPlan.TIERS) - {ciPlan.DEFERRED_TIER})
         for workflow in sorted({group.workflow for group in ciPlan.GROUPS}):
             with self.subTest(workflow=workflow):
                 self.assertTrue(scheduleCrons(workflow), f"{workflow} has no schedule: its groups never run nightly")

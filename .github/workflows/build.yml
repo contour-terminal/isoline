@@ -4,8 +4,9 @@ name: Build
 # push run the quick lane, the five jobs the ruleset requires on fewer shards and the quick share of each suite; a
 # dispatch, a pull request labelled ci:full and a merge group holding one so labelled run the full lane, every job
 # and every full-tier group (ci-full.yml calls this workflow when the label is added); the nightly run runs every
-# group, the nightly-tier ones too. A group's label (ci:freebsd, ci:freebsd-arm64, ...) adds that group to any
-# lane. The nightly run also publishes the badges, refreshes the compile caches and reports a failure as an issue.
+# group but the deferred ones (FreeBSD), the nightly-tier ones too. A group's label (ci:tsan, ci:freebsd, ...) adds
+# that group to any lane. The nightly run also publishes the badges, refreshes the compile caches and reports a
+# failure as an issue.
 on:
   push:
     branches: [master]
@@ -1581,12 +1582,12 @@ jobs:
               "[gcs],Arm64Executed*,Arm64Trampoline*,Arm64Memory*"'
 
   # FreeBSD, x86-64 and arm64, in a VM: what no hosted runner is (.github/actions/freebsd says what it tests).
-  # Two jobs, two groups (docs/ci.md): x86-64 is virtualized, 10 to 22 minutes, and a full-tier group; arm64 is
-  # emulated, and a nightly-tier group that a pull request runs only through its own label, ci:freebsd-arm64. Its
-  # build outgrew a 300-minute cap: the night of 2026-12-08 passed in 221 minutes, that of 2026-12-09 and #107's
-  # run were cancelled at 300 still compiling (585 of 604 steps). It takes 355, just under the hosted runners'
-  # 360: nightly-only, a longer cap delays nobody. The fix, cross-compiling on the host and emulating only the
-  # tests, is #153.
+  # Two jobs, two groups (docs/ci.md), both deferred since the owner's decision of 2026-12-10: no lane runs them,
+  # only their labels (ci:freebsd, ci:freebsd-arm64) or a dispatch naming them. x86-64 is virtualized, 10 to 22
+  # minutes; arm64 is emulated. Its build outgrew a 300-minute cap: the night of 2026-12-08 passed in 221 minutes,
+  # that of 2026-12-09 and #107's run were cancelled at 300 still compiling (585 of 604 steps). It takes 355, just
+  # under the hosted runners' 360: never on a train, a longer cap delays nobody. The fix, cross-compiling on the
+  # host and emulating only the tests, is #153.
   freebsd-x86:
     name: FreeBSD x86_64 Clang
     needs: plan
@@ -2452,7 +2453,7 @@ jobs:
           key: isoline-benchmark-guest-tools-${{ runner.os }}-${{ hashFiles('scripts/tools.lock') }}
 
   # The nightly run's verdict as an issue, the one place a failure of the full lane is seen: no pull request
-  # waits on that lane, so a break it alone catches (TSan, the modules, C++26, FreeBSD, s390x, arm64) lands on
+  # waits on that lane, so a break it alone catches (TSan, the modules, C++26, s390x, arm64) lands on
   # master and is fixed forward (docs/ci.md). A failed night opens the issue, or comments on the open one; the
   # next green night comments and closes it.
   nightly-report:
