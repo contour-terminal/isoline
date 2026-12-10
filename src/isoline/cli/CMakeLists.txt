@@ -71,6 +71,17 @@ isoline_apply_target_policy(isoline_cli)
 add_executable(isoline main.cpp ${isolineCliEntry} ${isolineCliHost})
 target_link_libraries(isoline PRIVATE isoline::cli)
 isoline_apply_target_policy(isoline)
+# A Mach-O executable exports every global symbol, and dyld coalesces each exported weak definition (every C++
+# inline function and template instantiation) across all loaded images at every launch: 2,119 binds in a release
+# build, about 9 ms of every start of the tool, spent before main(). So the tool exports main alone, and the
+# isoline-exports-main-only test holds it to exported-symbols.txt.
+# The invariant this rests on: no definition in the executable may be one another image must bind to, which is
+# more than the tool looking no symbol up in itself (no dlsym). A replaced global operator new or delete, or a
+# sanitizer hook such as __asan_default_options, is such a definition; hidden, the other images keep binding to
+# the default, silently. Defining one here means adding it to exported-symbols.txt and to this option.
+if(ISOLINE_C_OBJECT_FORMAT STREQUAL "macho")
+    isoline_apply_build_options(isoline LINK "-Wl,-exported_symbol,_main")
+endif()
 # The tool's own tests run it as a process, so its main() and entry points are reached through it alone.
 isoline_coverage_binary(isoline)
 
@@ -112,4 +123,17 @@ if(ISOLINE_TESTING)
     isoline_add_capped_test(NAME isoline_cli_test_guardpages TARGET isoline_cli_test LABELS unit guardpages
                             ARGS "[guardpages]")
     set_tests_properties(isoline_cli_test_guardpages PROPERTIES SKIP_RETURN_CODE 4)
+    # The tool exports main alone on Mach-O (see the link option above), so that dyld coalesces no weak definition
+    # at its launch: exactly what exported-symbols.txt lists, by the C API's own export check
+    # (scripts/c-api-symbols.py, as tests/c registers it for the shared library). Python and nm are required: a
+    # lint that quietly goes unregistered checks nothing.
+    if(ISOLINE_C_OBJECT_FORMAT STREQUAL "macho")
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        find_program(ISOLINE_CLI_EXPORT_TOOL NAMES nm REQUIRED)
+        add_test(NAME isoline-exports-main-only
+                 COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/c-api-symbols.py" exports
+                         --format macho --tool "${ISOLINE_CLI_EXPORT_TOOL}"
+                         --list "${CMAKE_CURRENT_SOURCE_DIR}/exported-symbols.txt" "$<TARGET_FILE:isoline>")
+        set_tests_properties(isoline-exports-main-only PROPERTIES LABELS lint)
+    endif()
 endif()
