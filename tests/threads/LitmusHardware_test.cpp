@@ -359,12 +359,72 @@ void requireOnlyAllowedOutcomes(std::string_view name)
     }
 }
 
-/// Where the plain-access variant of a row can show an outcome SC forbids, through the hardware alone.
+/// Where the plain-access variant of a row shows an outcome SC forbids through the hardware alone, often
+/// enough that the budget sees it: where its control runs (ControlSkips says where it does not).
 enum class RelaxedOn : uint8_t
 {
-    EveryTarget, ///< x86-64 too: its store buffer lets a load pass an earlier store (SB).
-    Arm64,       ///< arm64 only: x86-64's TSO keeps stores in order, and loads in order (MP, 2+2W).
+    EveryTarget,      ///< x86-64 too: its store buffer lets a load pass an earlier store (SB).
+    Arm64,            ///< arm64 only: x86-64's TSO keeps stores in order, and loads in order (MP).
+    Arm64ExceptApple, ///< arm64 cores that reorder two plain stores freely, which Apple's do not (2+2W).
 };
+
+/// The hosts the controls tell apart: the CPU families whose ordering differs in what a control needs.
+enum class LitmusHost : uint8_t
+{
+    Other,      ///< x86-64, whose TSO keeps stores in order and loads in order, or any other non-arm64 host.
+    Arm64,      ///< arm64 cores other than Apple's: the Linux arm64 runners CI and the campaign run on.
+    AppleArm64, ///< Apple silicon: arm64 under the Apple ABI (Linux on Apple silicon counts as Arm64).
+};
+
+/// The kind of host this test runs on.
+[[nodiscard]] constexpr LitmusHost litmusHost()
+{
+    using isoline::compiler::machine::Architecture;
+    using isoline::compiler::machine::OperatingSystemAbi;
+    if (isoline::HostArchitecture != Architecture::Arm64)
+        return LitmusHost::Other;
+    return isoline::HostOperatingSystemAbi == OperatingSystemAbi::Apple ? LitmusHost::AppleArm64
+                                                                        : LitmusHost::Arm64;
+}
+
+/// A host on which a control does not run, and why: its hardware does not show the outcome within the budget,
+/// so a zero would say nothing about the harness.
+struct ControlSkip
+{
+    RelaxedOn where;      ///< The controls it applies to.
+    LitmusHost host;      ///< The host they skip on.
+    std::string_view why; ///< What Catch2 reports for the skip.
+};
+
+/// Why an arm64-only control skips on x86-64.
+constexpr auto TsoKeepsOrder = std::string_view {
+    "x86-64's TSO keeps stores in order and loads in order: only the compiler could reorder this row"
+};
+
+/// Every host a control skips on. Adding a host that cannot show a row's outcome is adding a row.
+///
+/// 2+2W's relaxed outcome needs one agent's two plain stores to reach memory out of order. The Linux arm64
+/// runners (ubuntu-24.04-arm) show it 2,169 and 41,739 times in 10^6 iterations, and 50,592 and 263,358 times
+/// in 10^8 (the litmus campaigns of 2026-12-08). Apple's cores keep two plain stores in order all but some
+/// 10^-6 to 10^-8 of the time: litmus7 on an M1 and an M2 saw them reordered hundreds of times in 6 x 10^8
+/// iterations on the M1 and at most tens on the M2 (V. Nagarajan, "Do Apple M-Series Processors Enforce the
+/// Compound Memory Model?", arXiv:2611.21406, section 5.1 and table 3). The macos-15 runner (an M1) showed it
+/// once or more in 10^6 iterations in Build run 48405029088 and 0 times in 48452718077, whose SB and MP
+/// controls showed theirs 338 and 55 times: the agents ran together there. Missing it at most once in 10^4
+/// runs would take 5 x 10^6 to 5 x 10^8 iterations a run, minutes to an hour on that runner.
+constexpr auto ControlSkips = std::to_array<ControlSkip>({
+    { .where = RelaxedOn::Arm64, .host = LitmusHost::Other, .why = TsoKeepsOrder },
+    { .where = RelaxedOn::Arm64ExceptApple, .host = LitmusHost::Other, .why = TsoKeepsOrder },
+    { .where = RelaxedOn::Arm64ExceptApple,
+      .host = LitmusHost::AppleArm64,
+      .why = "Apple's cores reorder two plain stores some 10^-6 to 10^-8 of the time (arXiv:2611.21406), too "
+             "rarely for the budget; SB's and MP's controls prove the agents run together here" },
+});
+
+// No host skips SB's control: each keeps one that proves its agents run together.
+static_assert(std::ranges::none_of(ControlSkips, [](ControlSkip const& skip) {
+    return skip.where == RelaxedOn::EveryTarget;
+}));
 
 /// @p row with every atomic access made plain, which nothing orders: the harness's control for it.
 [[nodiscard]] LitmusRow plainVariantOf(LitmusRow const& row)
@@ -379,17 +439,20 @@ enum class RelaxedOn : uint8_t
 }
 
 /// The harness's control for the row named @p name: its plain variant, run once on the host's own CPU
-/// features, must show an outcome SC forbids within the budget, wherever @p where says the hardware can.
+/// features, must show an outcome SC forbids within the budget, wherever @p where says the hardware does
+/// (on the hosts ControlSkips names for it, it skips).
 /// Were the agents never running together, or the barrier ordering the bodies, the row could not fail on
 /// hardware, and its passing would prove nothing.
 void requireRelaxedOutcomeShows(std::string_view name, RelaxedOn where)
 {
     if (!isoline::execution::hostRunsCompiledCode())
         SKIP("no compiled backend runs code on this host");
-    if (where == RelaxedOn::Arm64
-        && isoline::HostArchitecture != isoline::compiler::machine::Architecture::Arm64)
-        SKIP("x86-64's TSO keeps stores in order and loads in order: only the compiler could reorder this "
-             "row");
+    auto const host = litmusHost();
+    if (auto const skip = std::ranges::find_if(
+            ControlSkips,
+            [&](ControlSkip const& entry) { return entry.where == where && entry.host == host; });
+        skip != ControlSkips.end())
+        SKIP(skip->why);
     auto const& row = rowNamed(name);
     auto const plain = plainVariantOf(row);
     auto const iterations = litmusIterations();
@@ -449,6 +512,6 @@ TEST_CASE("Litmus.harnessSeesRelaxedMessagePassing", "[threading][hardware]")
 
 TEST_CASE("Litmus.harnessSeesRelaxedTwoPlusTwoW", "[threading][hardware]")
 {
-    // 2+2W with plain accesses: each agent's second write before the other's first, on arm64.
-    requireRelaxedOutcomeShows("2+2W", RelaxedOn::Arm64);
+    // 2+2W with plain accesses: each agent's second write before the other's first, on arm64 but Apple's.
+    requireRelaxedOutcomeShows("2+2W", RelaxedOn::Arm64ExceptApple);
 }

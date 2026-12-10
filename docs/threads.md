@@ -337,7 +337,7 @@ alone (a seq-cst access lowered as a plain one, or two accesses reordered):
 | MP | arm64: plain loads, and plain stores, reorder; x86-64's TSO keeps both in order | `Litmus.harnessSeesRelaxedMessagePassing` (arm64) |
 | LB | in principle arm64, which allows a load to be satisfied after a later store; not observed on the cores CI runs | none: it guards the compiler |
 | IRIW | arm64 only if it lost multi-copy atomicity, which ARMv8 forbids; never x86-64 | none: it guards the compiler |
-| 2+2W | arm64: plain stores to two locations reorder; x86-64's TSO keeps them in order | `Litmus.harnessSeesRelaxedTwoPlusTwoW` (arm64) |
+| 2+2W | arm64: plain stores to two locations reorder; x86-64's TSO keeps them in order, and Apple's cores all but some 10^-6 to 10^-8 of the time ([arXiv:2611.21406](https://arxiv.org/abs/2611.21406), table 3), beyond what CI's budget sees | `Litmus.harnessSeesRelaxedTwoPlusTwoW` (arm64 but Apple's cores, where SB's and MP's controls prove the agents run together) |
 
 Each control runs its row with plain accesses (`plainVariantOf()`), which nothing orders, and must show an
 outcome sequential consistency forbids within the budget: were the agents never running together, or the
