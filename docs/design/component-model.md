@@ -327,10 +327,12 @@ The asynchronous half of the component model is decoded and refused at validatio
 - The handle entry is a `std::variant` of a free slot and a resource handle; P12 appends its kinds
   (streams, futures, subtasks, waitables). `resourceHandleAt` takes the resource alternative today, and must
   trap `WrongHandleType` once there are more.
-- Tasks and subtasks have `State` enums, and `canon_lift` takes its task, start and resolve callbacks.
-  `TaskStack::resolve` refuses a second resolve, and only the innermost task may end, as checks that hold
-  for synchronous calls only: `task.return`, `task.cancel` and async tasks make both guest-reachable, so
-  P12 turns them into traps (`definitions.py`'s `trap_if(state == RESOLVED)`).
+- Tasks and subtasks have `State` enums, and `canon_lift` takes its task, start and resolve callbacks, as
+  non-owning `CallbackRef`s for the one call they run; an async lower returns before they run, so P12 makes them
+  state the subtask owns. `TaskStack::resolve` refuses a second resolve, and only the innermost task may end, as
+  checks that hold for synchronous calls only. `task.return`, `task.cancel` and async tasks make the first
+  guest-reachable, so P12 turns it into a trap (`definitions.py`'s `trap_if(state == RESOLVED)`); async tasks end
+  in any order, so P12 drops the second (the reference has no such trap) and the stack becomes a task table.
 - The canonical built-ins table has `Unimplemented` rows for every async built-in.
 - `flattenFunction` must key its synchronous or asynchronous branch on the canonical option, not on the
   function type.
