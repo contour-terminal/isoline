@@ -186,6 +186,7 @@ jobs:
         with:
           step: finish
           store: ${{ matrix.pace }}
+          tree: out/clang-asan
           # The nightly run saves it: one save per store and night.
           save: ${{ needs.plan.outputs.publish == 'true' }}
 
@@ -339,6 +340,7 @@ jobs:
         with:
           step: finish
           store: clang-asan-x64
+          tree: out/clang-asan
 
   # The ASan build's, its shards' and clang-tidy's verdict under the one name the ruleset requires: every one passed.
   # It and the other three verdicts are skipped only with the plan, on a draft: a failed plan fails them.
@@ -506,6 +508,7 @@ jobs:
         with:
           step: finish
           store: ${{ matrix.pace }}
+          tree: out/${{ matrix.preset }}
           # The nightly run saves it: one save per store and night.
           save: ${{ needs.plan.outputs.publish == 'true' }}
 
@@ -1280,6 +1283,7 @@ jobs:
         with:
           step: finish
           store: ${{ matrix.pace }}
+          tree: out/macos-clang
           # The nightly run saves it: one save per store and night.
           save: ${{ needs.plan.outputs.publish == 'true' }}
 
@@ -1572,15 +1576,16 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.msvc_build_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # First: the compile cache's start compiles through pace-cc with cl until pace-kv answers.
+      - name: Enter the MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: ${{ matrix.arch }}
       - name: Start the compile cache
         uses: ./.github/actions/pace
         with:
           step: start
           store: ${{ matrix.pace }}
-      - name: Enter the MSVC developer environment
-        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
-        with:
-          arch: ${{ matrix.arch }}
       - name: Configure
         run: cmake --preset msvc-debug
       - name: Build
@@ -1597,6 +1602,7 @@ jobs:
         with:
           step: finish
           store: ${{ matrix.pace }}
+          tree: out/msvc-debug
           # The nightly run saves it: one save per store and night.
           save: ${{ needs.plan.outputs.publish == 'true' }}
 
@@ -1621,6 +1627,12 @@ jobs:
           step: restore
           name: build-tree-${{ matrix.build }}
           path: out/msvc-debug
+      # The build's environment, which the tree's tests compile and run in (the consumer and install tests, the
+      # debug runtime's DLLs); first, as in the build job, for the compile cache's start.
+      - name: Enter the MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: ${{ matrix.arch }}
       # The tree compiles through pace-cc, so a target a test builds does too: an empty store, nothing restored.
       - name: Start the compile cache for the targets tests build
         uses: ./.github/actions/pace
@@ -1628,12 +1640,6 @@ jobs:
           step: start
           store: ${{ matrix.pace }}
           restore: false
-      # The build's environment, which the tree's tests compile and run in (the consumer and install tests, the
-      # debug runtime's DLLs).
-      - name: Enter the MSVC developer environment
-        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
-        with:
-          arch: ${{ matrix.arch }}
       - name: Test
         uses: ./.github/actions/ctest-shard
         with:

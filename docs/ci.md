@@ -212,10 +212,15 @@ or on the nightly run.
 The jobs of the quick lane, and their full-lane rows, compile through
 [Pace](https://github.com/LASTRADA-Software/pace) 0.8.0 (`.github/actions/pace`).
 
-**How a run uses it.** The action works in three steps:
+**How a run uses it.** The action works in four steps:
 1. It installs `pace-cc` and `pace-kv`, each archive checked against its pinned SHA-256.
 2. It restores the job's store from the GitHub Actions cache.
 3. It starts `pace-kv` on that store.
+4. It compiles a probe through `pace-cc` until `pace-kv` reports a hit or a miss, for up to two minutes, and logs
+   the wait. A daemon that accepts a connection may not yet serve a fetch from a store it has just opened. On
+   macOS, the configure's single probe (a 2-second exchange, capped at 10 seconds) failed that way in 14 of 15
+   jobs, and those builds compiled uncached without a warning (#154). The probe uses the system's C compiler, or
+   `cl` on Windows, so a Windows job enters the MSVC developer environment first.
 
 The configure's `cmake/portable/CompileCache.cmake` then finds the daemon answering and compiles
 through `pace-cc` (docs/compile-cache.md).
@@ -251,5 +256,14 @@ the stores in:
 - Windows ARM64: Pace ships no build for it.
 
 **Failure handling.** A store `pace-kv` will not open is dropped, and the run starts with an empty
-store. A daemon that does not start leaves the build compiling uncached. Neither fails the run. Each
-job's summary shows the cache's statistics.
+store. A daemon that does not start, or does not answer the probe within two minutes, leaves the build
+compiling uncached. Neither fails the run, but neither is silent:
+- A daemon that does not answer the probe is a warning, with `pace-kv`'s log.
+- So is a configure that chose no `pace-cc` launcher while a store was at hand: `finish` reads the build tree's
+  `ISOLINE_CXX_COMPILER_LAUNCHER`.
+- Either way, the job saves no store: a store the build did not use is the one it restored, and saving it would
+  pass off old objects as the night's.
+
+`cmake/portable/CompileCache.cmake` is a verbatim copy of Pace's, so its probe's single attempt is changed
+there, not here. The action's probe in step 4 is what makes it reliable. Each job's summary shows the cache's
+statistics.

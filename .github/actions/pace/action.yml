@@ -23,6 +23,12 @@ inputs:
     description: Whether `finish` saves the store (true only on the default branch's nightly run).
     required: false
     default: "false"
+  tree:
+    description: >
+      `finish`: the build tree the job configured (out/<preset>). Its configure must have chosen pace-cc: one that
+      fell back to no cache with a store at hand is warned about, and its store is not saved.
+    required: false
+    default: ""
   restore:
     description: >
       Whether `start` restores the store. A shard testing a build tree another job compiled (docs/ci.md, "Build once,
@@ -194,6 +200,57 @@ runs:
         "::warning::pace-kv $id did not outlive its step (running: $alive, answering: $answers): the build compiles uncached"
         Get-Content (Join-Path $env:RUNNER_TEMP 'pace-kv.log') -ErrorAction SilentlyContinue
         "PACE_ADDR=" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+    # pace-kv answering a connection is not pace-kv serving a fetch: on macOS the configure's one probe compile, with
+    # its 2-second exchange and 10-second cap, found no answer in 14 of 15 jobs whose daemon had just started, and
+    # their builds compiled uncached without a warning (#154). So a real compile goes through pace-cc until the
+    # daemon reports a HIT or a MISS, for up to two minutes, with the system's C compiler (cl on Windows: the job
+    # enters the MSVC developer environment first). Kept out of the statistics, as the configure's probe is.
+    - name: Wait for pace-cc to answer
+      if: inputs.step == 'start' && inputs.store != '' && env.PACE_ADDR != ''
+      shell: bash
+      env:
+        STORE: ${{ inputs.store }}
+        WAIT_SECONDS: "120"
+      run: |
+        dir="$RUNNER_TEMP/pace-ready"
+        mkdir -p "$dir" && cd "$dir"
+        printf 'int paceReady(void) { return 0; }\n' > ready.c
+        if [ "$RUNNER_OS" = Windows ]; then compile=(cl /nologo /c ready.c /Foready.obj); else compile=(cc -c ready.c -o ready.o); fi
+        start=$SECONDS
+        attempts=0
+        while :; do
+          attempts=$((attempts + 1))
+          output=$(PACE_VERBOSE=1 PACE_NO_STATS=1 PACE_TIMEOUT=10s PACE_SCHEDULER= PACE_SOURCE_DIR="$dir" \
+            PACE_BINARY_DIR="$dir" "$PACE_BIN/pace-cc" "${compile[@]}" 2>&1) || true
+          if grep -qE 'pace-cc: (HIT|MISS) key=' <<< "$output"; then
+            echo "pace-cc answered through pace-kv after $((SECONDS - start)) s ($attempts attempts)"
+            break
+          fi
+          if [ $((SECONDS - start)) -ge "$WAIT_SECONDS" ]; then
+            echo "::warning title=Compile cache::$STORE: pace-kv answered no compile through pace-cc within $WAIT_SECONDS s ($attempts attempts): this job compiles uncached and saves no store"
+            echo "$output"
+            echo "--- pace-kv.log"
+            cat "$RUNNER_TEMP/pace-kv.log" 2>/dev/null || true
+            echo "PACE_ADDR=" >> "$GITHUB_ENV"
+            echo "PACE_UNUSED=1" >> "$GITHUB_ENV"
+            break
+          fi
+          sleep 3
+        done
+    - name: Check that the build compiles through pace-cc
+      if: inputs.step == 'finish' && inputs.store != '' && inputs.tree != ''
+      shell: bash
+      env:
+        STORE: ${{ inputs.store }}
+        TREE: ${{ inputs.tree }}
+      run: |
+        launcher=$(sed -n 's/^ISOLINE_CXX_COMPILER_LAUNCHER:[A-Z]*=//p' "$TREE/CMakeCache.txt" 2>/dev/null)
+        case "$launcher" in
+          *pace-cc*) echo "the build compiled through pace-cc" ;;
+          *)
+            echo "::warning title=Compile cache::$STORE: the configure chose no pace-cc launcher (${launcher:-none}) though the store was at hand: this build compiled uncached, and its store is not saved. Its [cache] line in the Configure step says why."
+            echo "PACE_UNUSED=1" >> "$GITHUB_ENV" ;;
+        esac
     - name: Report the cache's statistics
       if: inputs.step == 'finish' && inputs.store != '' && env.PACE_BIN != ''
       shell: bash
@@ -207,7 +264,7 @@ runs:
           echo '```'
         } >> "$GITHUB_STEP_SUMMARY"
     - name: Stop pace-kv
-      if: inputs.step == 'finish' && inputs.store != '' && inputs.save == 'true' && env.PACE_BIN != '' && runner.os != 'Windows'
+      if: inputs.step == 'finish' && inputs.store != '' && inputs.save == 'true' && env.PACE_BIN != '' && env.PACE_UNUSED != '1' && runner.os != 'Windows'
       shell: bash
       run: |
         # SIGTERM: pace-kv flushes the store and releases its lock before it exits.
@@ -217,7 +274,7 @@ runs:
         if kill -0 "$pid" 2>/dev/null; then echo "::error::pace-kv did not stop within a minute"; exit 1; fi
         ls -la "$PACE_STORE_DIR"
     - name: Stop pace-kv
-      if: inputs.step == 'finish' && inputs.store != '' && inputs.save == 'true' && env.PACE_BIN != '' && runner.os == 'Windows'
+      if: inputs.step == 'finish' && inputs.store != '' && inputs.save == 'true' && env.PACE_BIN != '' && env.PACE_UNUSED != '1' && runner.os == 'Windows'
       shell: pwsh
       run: |
         # No console signal reaches a process started in another step: a terminated pace-kv leaves the store as
@@ -230,7 +287,7 @@ runs:
         Get-ChildItem $env:PACE_STORE_DIR
     - name: Save the store
       id: save-store
-      if: inputs.step == 'finish' && inputs.store != '' && inputs.save == 'true' && env.PACE_BIN != ''
+      if: inputs.step == 'finish' && inputs.store != '' && inputs.save == 'true' && env.PACE_BIN != '' && env.PACE_UNUSED != '1'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/pace-store
