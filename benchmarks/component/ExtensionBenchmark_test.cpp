@@ -26,6 +26,7 @@
 #include "HandWrittenCodec.hpp"
 #include <isoline/component/api/testing/StatuslineWorld.hpp>
 #include <isoline/component/text/Forms.hpp>
+#include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -200,6 +201,9 @@ TEST_CASE("ExtensionBench.allPathsAgree")
     auto const& engine = GENERATE(from_range(Engines));
     auto const& phase = GENERATE(from_range(Phases));
     INFO(engine.name << ' ' << phase.name);
+    if (engine.engine == isoline::api::ExecutionEngine::Compiled
+        && !isoline::execution::hostRunsCompiledCode())
+        SKIP("this host runs no compiled code");
     auto results = std::vector<ExtensionRunResult> {};
     for (auto const& path: CallPaths)
     {
@@ -376,6 +380,7 @@ TEST_CASE("ExtensionBench.tablesNameTheirRows")
     CHECK(rowNamed(Phases, "load")->warmup == 100);
     CHECK(rowNamed(Engines, "reference").has_value());
     CHECK(rowNamed(Engines, "interpreter")->engine == isoline::api::ExecutionEngine::Interpreter);
+    CHECK(rowNamed(Engines, "compiled")->engine == isoline::api::ExecutionEngine::Compiled);
     CHECK_FALSE(rowNamed(CallPaths, "fused").has_value());
 }
 
