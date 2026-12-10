@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <map>
 #include <memory>
@@ -53,6 +54,7 @@
 #include <isoline/interpreter/Lowering.hpp>
 #include <isoline/numerics/CanonicalNan.hpp>
 #include <isoline/numerics/Float.hpp>
+#include <isoline/numerics/RelaxedResults.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/CountingArena.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -1160,4 +1162,236 @@ TEST_CASE("Differential.guardOutOfBoundsAgrees", "[guardpages]")
         CHECK(ran[std::to_underlying(lane)] == shardSeeds);
         CHECK(trapped[std::to_underlying(lane)] * 4 > shardSeeds);
     }
+}
+
+namespace
+{
+
+/// The relaxed SIMD operators @p module's code holds, each by how many times.
+[[nodiscard]] std::map<binary::Opcode, uint64_t> relaxedOperatorsOf(binary::Module const& module)
+{
+    auto operators = std::map<binary::Opcode, uint64_t> {};
+    for (auto const& function: module.code)
+        for (auto const& instruction: function.body)
+            if (numerics::isRelaxed(instruction.opcode))
+                ++operators[instruction.opcode];
+    return operators;
+}
+
+/// Seed @p seed's policy: each relaxed operator at a choice that turns with the seed and the operator, so
+/// that the seeds together give every operator each of its choices.
+[[nodiscard]] numerics::RelaxedChoicePolicy rotatedPolicy(uint32_t seed)
+{
+    auto policy = numerics::RelaxedChoicePolicy::simdKernels();
+    for (auto const index: std::views::iota(std::size_t { 0 }, numerics::RelaxedOpcodeCount))
+    {
+        auto const opcode =
+            static_cast<binary::Opcode>(static_cast<std::size_t>(numerics::FirstRelaxedOpcode) + index);
+        auto const count = numerics::relaxedChoiceCount(opcode);
+        if (count > 1)
+            policy = policy.with(opcode, static_cast<uint8_t>(1 + ((seed + index) % (count - 1))));
+    }
+    return policy;
+}
+
+/// What relaxedRun() found of one seed's module.
+struct RelaxedRun
+{
+    std::map<binary::Opcode, uint64_t> operators; ///< Its relaxed operators, each by how many times.
+    /// How the two references compare on it; none when it holds no relaxed operator.
+    std::optional<std::expected<differential::Verdict, differential::Divergence>> verdict;
+};
+
+/// How seed @p index's module, generated under @p limits, compares between the reference at choice 0
+/// (numerics' kernels) and at rotatedPolicy()'s choices, exactly.
+[[nodiscard]] RelaxedRun relaxedRun(uint32_t index, GeneratorLimits const& limits)
+{
+    auto const module = generateModule(entropyOf(index), limits, GeneratorMode::Harness);
+    auto const loaded = differential::loadForComparison(module);
+    REQUIRE(loaded.has_value());
+    auto run = RelaxedRun { .operators = relaxedOperatorsOf((*loaded)->module()), .verdict = std::nullopt };
+    if (run.operators.empty())
+        return run;
+    auto participants = std::vector<differential::Participant> {
+        differential::referenceParticipant(),
+        differential::referenceParticipant(rotatedPolicy(index)),
+    };
+    auto const budget =
+        differential::laneLimitsFor(**loaded, participants.size(), differential::thisBuild().slowdown);
+    auto const runner =
+        differential::DifferentialRunner { std::move(participants),
+                                           differential::Lane::Deterministic,
+                                           budget,
+                                           {},
+                                           differential::ObserverPlan { .observedOneIn = 0 } };
+    auto const seed = differential::seedBytes(index);
+    run.verdict =
+        runner.compare(module, seed, runner.observe(*loaded, seed), differential::ModuleNans::Arbitrary);
+    return run;
+}
+
+} // namespace
+
+TEST_CASE("ModuleGenerator.unambiguousRelaxedOperandsHaveOneResult")
+{
+    // Under RelaxedOperands::Unambiguous a relaxed operator's operands are ones its choices agree on, so a
+    // module observes the same whichever choice each operator computes: what a participant whose choices are
+    // not Isoline's is compared on. Each seed runs the reference at choice 0 and in a policy of other
+    // choices (rotatedPolicy()), and they agree exactly. Not vacuous: every relaxed operator, each with its
+    // own conditioning, is reached in this entry's share of the seeds, and the same share under
+    // RelaxedOperands::Any observes otherwise in some module, so the policies are reached. CMake splits the
+    // seeds over ctest entries (seedsOfThisEntry()).
+    auto const unambiguous = GeneratorLimits { .relaxedOperands = fuzz::RelaxedOperands::Unambiguous };
+    auto conditioned = std::map<binary::Opcode, uint64_t> {};
+    for (auto const index: seedsOfThisEntry(SeedCount))
+    {
+        auto const run = relaxedRun(index, unambiguous);
+        if (!run.verdict)
+            continue;
+        for (auto const& [opcode, count]: run.operators)
+            conditioned[opcode] += count;
+        auto const& verdict = *run.verdict;
+        if (!verdict.has_value())
+            UNSCOPED_INFO("entropy " << index << ": " << verdict.error().field << "\n  expected "
+                                     << verdict.error().expected << "\n  actual   "
+                                     << verdict.error().actual);
+        REQUIRE(verdict.has_value());
+        CHECK(*verdict == differential::Verdict::Agree);
+    }
+    for (auto const index: std::views::iota(std::size_t { 0 }, numerics::RelaxedOpcodeCount))
+    {
+        auto const opcode =
+            static_cast<binary::Opcode>(static_cast<std::size_t>(numerics::FirstRelaxedOpcode) + index);
+        INFO(binary::opcodeInfo(opcode).text);
+        CHECK(conditioned[opcode] > 0);
+    }
+    // The first seed whose Any module observes otherwise is enough; the bound keeps a generator that never
+    // reaches one failing. Each entry takes its share of the bound's seeds, as of the case's. About one Any
+    // module in 500 observes otherwise (8 of the first 4'000 seeds, 2026-12-09, the last entry's first at
+    // 2'539), so the bound gives each of the four entries one.
+    constexpr auto AnySeeds = uint32_t { 4'000 };
+    auto const any = GeneratorLimits { .relaxedOperands = fuzz::RelaxedOperands::Any };
+    auto const differs = std::ranges::any_of(seedsOfThisEntry(AnySeeds), [&](uint32_t index) {
+        auto const run = relaxedRun(index, any);
+        return run.verdict && !run.verdict->has_value();
+    });
+    CHECK(differs);
+}
+
+namespace
+{
+
+/// The float lanes a vector operation that may make a NaN of an engine's bits makes them in: the test's own
+/// list (D13's canonicalizeNanVector set), which the generator's table is checked against.
+struct VectorNanRow
+{
+    binary::Opcode opcode;
+    binary::Opcode equal; ///< The view's eq, which the canonicalization tests a lane by.
+    uint64_t canonical;   ///< The view's canonical NaN, in every lane of a 64-bit half.
+};
+
+constexpr auto VectorNanProducing = [] {
+    using enum binary::Opcode;
+    constexpr auto F32 = uint64_t { 0x7FC0'0000'7FC0'0000 };
+    constexpr auto F64 = numerics::CanonicalNanF64;
+    return std::to_array<VectorNanRow>({
+        { F32x4Ceil, F32x4Eq, F32 },        { F32x4Floor, F32x4Eq, F32 },
+        { F32x4Trunc, F32x4Eq, F32 },       { F32x4Nearest, F32x4Eq, F32 },
+        { F32x4Sqrt, F32x4Eq, F32 },        { F32x4Add, F32x4Eq, F32 },
+        { F32x4Sub, F32x4Eq, F32 },         { F32x4Mul, F32x4Eq, F32 },
+        { F32x4Div, F32x4Eq, F32 },         { F32x4Min, F32x4Eq, F32 },
+        { F32x4Max, F32x4Eq, F32 },         { F32x4DemoteF64x2Zero, F32x4Eq, F32 },
+        { F32x4RelaxedMadd, F32x4Eq, F32 }, { F32x4RelaxedNmadd, F32x4Eq, F32 },
+        { F32x4RelaxedMin, F32x4Eq, F32 },  { F32x4RelaxedMax, F32x4Eq, F32 },
+        { F64x2Ceil, F64x2Eq, F64 },        { F64x2Floor, F64x2Eq, F64 },
+        { F64x2Trunc, F64x2Eq, F64 },       { F64x2Nearest, F64x2Eq, F64 },
+        { F64x2Sqrt, F64x2Eq, F64 },        { F64x2Add, F64x2Eq, F64 },
+        { F64x2Sub, F64x2Eq, F64 },         { F64x2Mul, F64x2Eq, F64 },
+        { F64x2Div, F64x2Eq, F64 },         { F64x2Min, F64x2Eq, F64 },
+        { F64x2Max, F64x2Eq, F64 },         { F64x2PromoteLowF32x4, F64x2Eq, F64 },
+        { F64x2RelaxedMadd, F64x2Eq, F64 }, { F64x2RelaxedNmadd, F64x2Eq, F64 },
+        { F64x2RelaxedMin, F64x2Eq, F64 },  { F64x2RelaxedMax, F64x2Eq, F64 },
+    });
+}();
+
+/// The vector instructions that take a float scalar's bits into a vector: the scalar is a sink.
+constexpr auto ScalarIntoVector = std::to_array<binary::Opcode>({
+    binary::Opcode::F32x4Splat,
+    binary::Opcode::F64x2Splat,
+    binary::Opcode::F32x4ReplaceLane,
+    binary::Opcode::F64x2ReplaceLane,
+});
+
+} // namespace
+
+TEST_CASE("ModuleGenerator.canonicalizeCoversVectorLanes")
+{
+    // NanPolicy::Canonicalize covers vectors too (D21): a vector operation that may make a NaN of an engine's
+    // bits is followed at once by the vector canonicalization in its own lanes' view, `local.tee s;
+    // v128.const <canonical NaN in every lane>; local.get s; local.get s; <view>.eq; v128.bitselect;
+    // local.tee s`, as a vector's view is lost at its first bitwise, integer or control-flow use; and a float
+    // scalar that may hold one is canonicalized before it goes into a vector (splat, replace_lane).
+    auto const limits = GeneratorLimits { .nans = fuzz::NanPolicy::Canonicalize };
+    auto canonicalized = std::map<binary::Opcode, uint64_t> {};
+    auto scalarsIntoVectors = uint64_t { 0 };
+    for (auto const index: seedsOfThisEntry(SeedCount))
+    {
+        auto const module = generateModule(entropyOf(index), limits, GeneratorMode::Harness);
+        auto const validated = loaded(module, index);
+        auto const& decoded = validated->module();
+        for (auto const& function: decoded.code)
+        {
+            auto const& body = function.body;
+            for (auto const at: std::views::iota(std::size_t { 0 }, body.size()))
+            {
+                auto const opcode = body[at].opcode;
+                if (std::ranges::find(ScalarIntoVector, opcode) != ScalarIntoVector.end() && at > 0)
+                {
+                    auto const previous = body[at - 1].opcode;
+                    if (std::ranges::find(NanProducing, previous) != NanProducing.end())
+                    {
+                        UNSCOPED_INFO("entropy " << index << ": " << binary::opcodeInfo(previous).text
+                                                 << " into " << binary::opcodeInfo(opcode).text);
+                        CHECK(false);
+                    }
+                    ++scalarsIntoVectors;
+                }
+                auto const row = std::ranges::find(VectorNanProducing, opcode, &VectorNanRow::opcode);
+                if (row == VectorNanProducing.end())
+                    continue;
+                using enum binary::Opcode;
+                auto const isCanonicalization = [&] {
+                    if (at + 7 >= body.size())
+                        return false;
+                    auto const& scratch = body[at + 1];
+                    auto const& constant = body[at + 2];
+                    if (scratch.opcode != LocalTee || constant.opcode != V128Const)
+                        return false;
+                    auto const literal = binary::v128LiteralOf(decoded, constant);
+                    auto bytes = std::array<std::byte, 16> {};
+                    for (auto const lane: std::views::iota(std::size_t { 0 }, bytes.size()))
+                        bytes.at(lane) = static_cast<std::byte>((row->canonical >> ((lane % 8) * 8)) & 0xFFU);
+                    return std::ranges::equal(literal, bytes) && body[at + 3].opcode == LocalGet
+                           && body[at + 3].a == scratch.a && body[at + 4].opcode == LocalGet
+                           && body[at + 4].a == scratch.a && body[at + 5].opcode == row->equal
+                           && body[at + 6].opcode == V128Bitselect && body[at + 7].opcode == LocalTee
+                           && body[at + 7].a == scratch.a;
+                }();
+                if (!isCanonicalization)
+                {
+                    UNSCOPED_INFO("entropy " << index << ": " << binary::opcodeInfo(opcode).text
+                                             << " is not canonicalized");
+                    CHECK(false);
+                }
+                ++canonicalized[opcode];
+            }
+        }
+    }
+    // Not vacuous: every row is reached, and scalars go into vectors.
+    for (auto const& row: VectorNanProducing)
+    {
+        INFO(binary::opcodeInfo(row.opcode).text);
+        CHECK(canonicalized[row.opcode] > 0);
+    }
+    CHECK(scalarsIntoVectors > 0);
 }

@@ -2123,3 +2123,95 @@ TEST_CASE("Differential.refusesOnlyDeferredFeaturesAsInconclusive")
           == LoweringRefusal::Refused);
     CHECK(refusalOf(CompileError { .code = CompileErrorCode::FrameTooLarge }) == LoweringRefusal::Refused);
 }
+
+TEST_CASE("Comparison.vectorNanLanesOnlyAreNanPayload")
+{
+    // Lane 2 on a v128 result or global (D21, amended 2026-12-09): a difference is NanPayload only when,
+    // under the f32x4 or the f64x2 view, every lane that differs is a NaN on both sides and a canonical one
+    // (of either sign) in the reference's: a NaN the reference made, which a production lowering leaves as
+    // the CPU made it. A difference in any other bits, a NaN on one side alone, or one in integer lanes that
+    // only read as NaNs, is a Finding; and lane 1, and lane 2 on a canonicalized module, compare every bit.
+    auto const vector = [](uint64_t low, uint64_t high) {
+        return runtime::Value { runtime::V128 { .lanes = { low, high } } };
+    };
+    auto const observedResult = [](runtime::Value const& value) {
+        auto call = Observation {};
+        call.exportName = "f";
+        call.outcome = std::vector { value };
+        auto observation = ModuleObservation {};
+        observation.calls.push_back(std::move(call));
+        return observation;
+    };
+    auto const observedGlobal = [](runtime::Value const& value) {
+        auto observation = ModuleObservation {};
+        observation.instantiated.globals.push_back(value);
+        return observation;
+    };
+    // Lane 0 a canonical f32 NaN, lane 1 1.0f, lanes 2 and 3 a canonical f64 NaN's halves.
+    auto const nans = vector(0x3F80'0000'7FC0'0000, 0x7FF8'0000'0000'0000);
+    struct Row
+    {
+        std::string_view what;
+        runtime::Value expected; ///< The reference's.
+        runtime::Value actual;
+        Verdict lane2;
+    };
+    auto const rows = std::to_array<Row>({
+        // f32x4: lane 0 another NaN, of the other sign and a payload; the rest equal.
+        { .what = "an f32 NaN lane's payload",
+          .expected = nans,
+          .actual = vector(0x3F80'0000'FFC0'0001, 0x7FF8'0000'0000'0000),
+          .lane2 = Verdict::NanPayload },
+        // The expected NaN canonical but negative: either sign is canonical.
+        { .what = "a negative canonical NaN's lane",
+          .expected = vector(0x3F80'0000'FFC0'0000, 0),
+          .actual = vector(0x3F80'0000'7FC0'0001, 0),
+          .lane2 = Verdict::NanPayload },
+        // f64x2: the high lane another f64 NaN, whose low half is no f32 NaN.
+        { .what = "an f64 NaN lane's payload",
+          .expected = nans,
+          .actual = vector(0x3F80'0000'7FC0'0000, 0xFFF8'0000'0000'0001),
+          .lane2 = Verdict::NanPayload },
+        // Lane 1, 1.0f, is 2.0f: an f32 lane that is no NaN.
+        { .what = "a number lane",
+          .expected = nans,
+          .actual = vector(0x4000'0000'7FC0'0000, 0x7FF8'0000'0000'0000),
+          .lane2 = Verdict::Finding },
+        // An integer's bits: lane 0 changes in its low byte to a non-NaN pattern.
+        { .what = "integer bits",
+          .expected = nans,
+          .actual = vector(0x3F80'0000'0000'0001, 0x7FF8'0000'0000'0000),
+          .lane2 = Verdict::Finding },
+        // Lane 0 a NaN in both and lane 1 a number that differs: not every differing lane is a NaN.
+        { .what = "a NaN lane beside a number lane",
+          .expected = nans,
+          .actual = vector(0x4000'0000'FFC0'0000, 0x7FF8'0000'0000'0000),
+          .lane2 = Verdict::Finding },
+        // i32x4 lanes -1 and -2 are f32 NaNs on both sides, but the reference's is not canonical: it is an
+        // integer, which every engine computes exactly.
+        { .what = "i32x4 -1 against -2",
+          .expected = vector(0xFFFF'FFFF'FFFF'FFFF, 0xFFFF'FFFF'FFFF'FFFF),
+          .actual = vector(0xFFFF'FFFF'FFFF'FFFE, 0xFFFF'FFFF'FFFF'FFFF),
+          .lane2 = Verdict::Finding },
+        // i16x8: lane 0 is wrong (1 against 2), and lane 1 above it is -128 (0xFF80), so the f32 lane they
+        // make is a NaN on both sides, a non-canonical one.
+        { .what = "an i16x8 lane under a high half of -128",
+          .expected = vector(0xFF80'0001, 0),
+          .actual = vector(0xFF80'0002, 0),
+          .lane2 = Verdict::Finding },
+    });
+    for (auto const& row: rows)
+    {
+        INFO(row.what);
+        for (auto const& [expectedObservation, actualObservation]:
+             { std::pair { observedResult(row.expected), observedResult(row.actual) },
+               std::pair { observedGlobal(row.expected), observedGlobal(row.actual) } })
+        {
+            auto const lane2 = compare(expectedObservation, actualObservation, NanRule::NanValuesTolerated);
+            CHECK((lane2.has_value() ? *lane2 : Verdict::Finding) == row.lane2);
+            CHECK_FALSE(compare(expectedObservation, actualObservation, NanRule::Exact).has_value());
+        }
+        CHECK(agreeUpToNanValues(row.expected, row.actual) == (row.lane2 == Verdict::NanPayload));
+    }
+    CHECK(compare(observedResult(nans), observedResult(nans), NanRule::Exact) == Verdict::Agree);
+}

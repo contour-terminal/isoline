@@ -27,6 +27,8 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/numerics/RelaxedResults.hpp>
+#include <isoline/numerics/testing/RelaxedWitnesses.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
@@ -3678,4 +3680,65 @@ TEST_CASE("ReferenceInterpreter.uninitializedTypedLocalIsTheBottom")
     CHECK(std::get<Ref>(local).heap.kind == isoline::binary::AbstractHeapType::NoFunc);
     CHECK(std::get<Ref>(local).heap.typeIndex == 0);
     CHECK(local == harness.result(1));
+}
+
+TEST_CASE("Reference.relaxedFollowsTheInjectedChoice")
+{
+    // A reference interpreter given a RelaxedChoicePolicy computes, for each relaxed operator, the choice the
+    // policy names (numerics/RelaxedResults.hpp), and choice 0, numerics' kernels, without one: lane 2 runs
+    // the reference so, at the choice of the production lowering it compares. Each operator runs on its
+    // witness, where every two choices differ, so a policy the interpreter ignored would show.
+    using isoline::numerics::evaluateRelaxed;
+    using isoline::numerics::RelaxedChoicePolicy;
+    using isoline::numerics::testing::RelaxedWitnesses;
+    using isoline::runtime::V128;
+    auto builder = ModuleBuilder {};
+    // Function i, of type i, applies witness i's operator to its parameters.
+    for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(RelaxedWitnesses.size())))
+    {
+        auto const& row = isoline::binary::opcodeInfo(RelaxedWitnesses.at(index).opcode);
+        auto const arity = isoline::binary::signatureInfo(row.signature).paramCount;
+        auto const type = index;
+        builder.type(
+            signature(std::vector<ValueType>(arity, isoline::binary::V128), { isoline::binary::V128 }));
+        auto body = Bytes {};
+        for (auto const parameter: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(arity)))
+            body = code({ body, localGet(parameter) });
+        builder.function(type, {}, code({ body, { row.prefix }, encodeU32(row.code) }));
+    }
+    auto harness = Harness { builder };
+    auto const run =
+        [&](ReferenceInterpreter& interpreter, uint32_t function, std::span<V128 const> operands) {
+            auto args = std::vector<Value> {};
+            for (auto const& operand: operands)
+                args.emplace_back(operand);
+            auto results = std::vector<Value>(1);
+            auto const invoked = isoline::runtime::invokeChecked(
+                harness.store(), interpreter, harness.function(function), args, results);
+            REQUIRE(invoked.outcome.has_value());
+            return std::get<V128>(results.front());
+        };
+    for (auto const index: std::views::iota(std::size_t { 0 }, RelaxedWitnesses.size()))
+    {
+        auto const& witness = RelaxedWitnesses.at(index);
+        INFO(isoline::binary::opcodeInfo(witness.opcode).text);
+        auto const arity =
+            isoline::binary::signatureInfo(isoline::binary::opcodeInfo(witness.opcode).signature).paramCount;
+        auto const operands = std::span<V128 const> { witness.operands }.first(arity);
+        auto const function = static_cast<uint32_t>(index);
+        auto deterministic = ReferenceInterpreter {};
+        auto const profile = run(deterministic, function, operands);
+        CHECK(profile == evaluateRelaxed(witness.opcode, 0, operands));
+        auto const count = isoline::numerics::relaxedChoiceCount(witness.opcode);
+        CHECK(count >= 2);
+        for (auto const choice: std::views::iota(uint8_t { 0 }, count))
+        {
+            INFO("choice " << int { choice });
+            auto interpreter =
+                ReferenceInterpreter { RelaxedChoicePolicy::simdKernels().with(witness.opcode, choice) };
+            auto const result = run(interpreter, function, operands);
+            CHECK(result == evaluateRelaxed(witness.opcode, choice, operands));
+            CHECK((result == profile) == (choice == 0));
+        }
+    }
 }

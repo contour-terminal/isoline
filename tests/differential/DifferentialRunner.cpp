@@ -54,6 +54,7 @@
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
 #include <isoline/interpreter/Lowering.hpp>
+#include <isoline/numerics/RelaxedResults.hpp>
 #include <isoline/platform/FaultInterception.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
@@ -614,13 +615,13 @@ namespace
     }
 } // namespace
 
-Participant referenceParticipant()
+Participant referenceParticipant(numerics::RelaxedChoicePolicy const& relaxed)
 {
     return Participant {
         .name = "reference",
         .makeExecutor =
-            [](runtime::StoreLimits const& /*limits*/) {
-                return std::make_unique<reference::ReferenceInterpreter>();
+            [relaxed](runtime::StoreLimits const& /*limits*/) {
+                return std::make_unique<reference::ReferenceInterpreter>(relaxed);
             },
         .lowerModule = [](std::shared_ptr<validate::ValidatedModule const> const& /*module*/,
                           runtime::ExecutionMode /*mode*/) { return LoweredCode { nullptr }; },

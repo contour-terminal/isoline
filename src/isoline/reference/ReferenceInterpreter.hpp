@@ -6,6 +6,7 @@
 #include <expected>
 #include <span>
 
+#include <isoline/numerics/RelaxedResults.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
@@ -91,9 +92,20 @@ class IMemoryWriteObserver
 class ReferenceInterpreter final: public runtime::ICodeExecutor
 {
   public:
+    /// An interpreter whose relaxed SIMD operators compute choice 0, numerics' kernels
+    /// (RelaxedChoicePolicy::simdKernels()): what the interpreter computes, which lane 1 compares exactly.
     ReferenceInterpreter() = default;
 
-    /// An interpreter that tells @p writes of every write it makes to a memory (test-only).
+    /// An interpreter whose relaxed SIMD operators compute the choices @p relaxed names
+    /// (numerics/RelaxedResults.hpp): what lane 2 compares a production lowering against, or the text's
+    /// deterministic profile (RelaxedChoicePolicy::deterministic()).
+    /// @param relaxed Each relaxed operator's choice.
+    explicit ReferenceInterpreter(numerics::RelaxedChoicePolicy const& relaxed) noexcept: _relaxed { relaxed }
+    {
+    }
+
+    /// An interpreter that tells @p writes of every write it makes to a memory (test-only); its relaxed SIMD
+    /// operators compute choice 0, as the default one's.
     /// @param writes The observer; must outlive the interpreter.
     explicit ReferenceInterpreter(IMemoryWriteObserver& writes) noexcept: _writes { &writes } {}
 
@@ -134,6 +146,8 @@ class ReferenceInterpreter final: public runtime::ICodeExecutor
     /// Wasm again nests within the depth of the call that reached it.
     uint32_t _depth = 0;
     IMemoryWriteObserver* _writes = nullptr; ///< Told of every memory write; none outside tests.
+    /// The choice each relaxed SIMD operator computes.
+    numerics::RelaxedChoicePolicy _relaxed = numerics::RelaxedChoicePolicy::simdKernels();
 };
 
 } // namespace isoline::reference
