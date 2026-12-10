@@ -140,8 +140,13 @@ These are the rules for landing work. They bind every contributor, and every age
    2. Push it, and run CI once on it: `gh workflow run build.yml --ref train/<name> -f lane=quick`, or
       `-f lane=full` when a member carries `ci:full`. A red run: drop the member that broke it, rebuild the
       branch without it, run again.
-   3. Once it is green, merge the members into `master` in the same order (`gh pr merge N --merge`).
-   4. Check that `master`'s final tree is the train's:
+   3. Once it is green, merge the members into `master` in the same order (`gh pr merge N --merge`). The
+      ruleset asks for each member's own required checks on its own head, and after a train those may be stale,
+      or cancelled because CI ran on the train instead: then `gh pr merge` is refused. The train's green run, on
+      the tree `master` is about to hold, is what licenses `gh pr merge N --merge --admin` then, and nothing
+      else does: never `--admin` a member before its train is green.
+   4. Check that `master`'s final tree is the train's. This is mandatory, and the more so after `--admin`, which
+      no check stands behind but the train's:
       `git fetch origin && test "$(git rev-parse 'origin/master^{tree}')" = "$(git rev-parse 'origin/train/<name>^{tree}')"`.
       If they differ, something else merged in between, and the combination on `master` is not the one tested:
       watch its push run, and fix forward. Then delete the branch.

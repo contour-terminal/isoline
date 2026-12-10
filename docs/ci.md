@@ -76,7 +76,10 @@ change alone:
   to its head: one merge per pull request, whose second parent is that pull request's head. The API names the
   pull request of each head, with its labels. The group takes the full lane when any of them carries
   `ci:full`, and also when any of this cannot be read (a failed request, a commit that is not such a merge, a
-  head with no pull request): a failure to look never lets a `ci:full` change merge on the quick lane.
+  head with no pull request): a failure to look never lets a `ci:full` change merge on the quick lane. A
+  transient failure of a request (a 5xx, a 429, a timeout, a dropped connection) is retried first, twice, after
+  2 and 4 seconds or the response's Retry-After up to 10, so that one blip does not cost a group of 20 minutes
+  the full lane's hours; a 401, 403 or 404, or a malformed answer, is not retried.
 - **clang-tidy** checks what the whole group changes, diffing its head against its base: a group's run that
   passes merges every pull request queued ahead of it too.
 - **Concurrency.** Each queue entry runs on its own ref (`gh-readonly-queue/master/pr-<number>-<sha>`), so it
@@ -84,6 +87,14 @@ change alone:
 - **Not in the queue.** The arm64 benchmark, CodeQL and the Scorecard have no `merge_group` trigger. A
   member's performance is measured on its own pull request, before it joins a train, so that a regression
   stays attributable.
+- **Caches.** The compile caches are saved by the nightly run alone. The plain `actions/cache` steps (the
+  pinned tools' archives, `llvm-mc`, the sysroot, the crates, the guest tools) save on a miss, and a queue
+  entry's ref is its own, so what one saves there is never read again: quota spent for nothing. Their keys
+  hash `scripts/tools.lock` or the sysroot's script, so only a group that changes one of those misses.
+- **A train by hand** merges its members after its own green run, when their own required checks may be stale
+  or cancelled; the ruleset then refuses `gh pr merge`, and the train's green run on the identical tree is what
+  licenses `--admin`. The check that `master`'s tree is the train's is mandatory after it
+  ([Merge flow](../CONTRIBUTING.md#merge-flow), step 5).
 
 A semantic conflict between two pull requests merged outside a train shows on the master push's quick run,
 or on the nightly run.
