@@ -570,7 +570,7 @@ with `GLIBC_TUNABLES=glibc.cpu.hwcaps=SHSTK`.
 Recipe: `cmake --preset clang-release -DISOLINE_BENCHMARKS=ON`, `cmake --build out/clang-release --target
 isoline-benchmark-fiber-switch` (clang 22, -O3, `-fcf-protection=full`, no sanitizer), then
 `taskset -c 2 out/clang-release/benchmarks/isoline-benchmark-fiber-switch`, with and without the tunable, seven
-times each after `orchestrate.py wait-quiet --load 12 --timeout 900`. Machine: i9-14900HX (Raptor Lake, CPU 2 a
+times each once the 1-minute load average is at most 12 with nothing else pinned to the core. Machine: i9-14900HX (Raptor Lake, CPU 2 a
 P-core), Linux 7.2. The machine never got quiet (load 18 to 34 throughout, other builds sharing the cores), so
 these are **loaded** figures, lower clocks included; the counters below are the steadier comparison.
 

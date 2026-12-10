@@ -5,7 +5,7 @@
 //
 //     struct SwitchFrame { uintptr_t stackPointer; uintptr_t shadowStackPointer; };   // offsets 0 and 8
 //     void isolineFiberSwitch(SwitchFrame* save, SwitchFrame const* load);
-//     void isolineFiberStart(SwitchFrame* save, SwitchFrame const* load, void* argument);
+//     void isolineFiberStart(SwitchFrame* save, SwitchFrame const* load, SwitchEntry const* entry);
 //
 // isolineFiberSwitch saves the callee-saved registers (x19 to x28, the frame pointer x29, the link register x30,
 // and d8 to d15) on the stack it leaves and its stack pointer in save, and resumes the execution load describes,

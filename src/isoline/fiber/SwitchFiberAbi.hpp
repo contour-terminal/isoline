@@ -27,8 +27,7 @@ static_assert(offsetof(SwitchFrame, stackPointer) == 0 && offsetof(SwitchFrame, 
               "the assembly reads SwitchFrame at these offsets");
 
 /// What a fresh stack runs, isolineFiberMain's argument: main(argument), then the last switch from @c fiber
-/// to
-/// @c resumer.
+/// to @c resumer.
 struct SwitchEntry
 {
     FiberMain main = nullptr;             ///< What the fiber runs.

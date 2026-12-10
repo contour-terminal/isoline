@@ -38,6 +38,7 @@
 #include <isoline/fiber/FiberBackend.hpp>
 #include <isoline/fiber/FiberBackendChoice.hpp>
 #include <isoline/fiber/FiberError.hpp>
+#include <isoline/fiber/FiberSanitizerChoice.hpp>
 #include <isoline/fiber/FiberStack.hpp>
 #include <isoline/fiber/FiberStackAllocator.hpp>
 #include <isoline/fiber/ShadowStackAllocator.hpp>
@@ -51,8 +52,10 @@ namespace
 
 using isoline::fiber::Fiber;
 using isoline::fiber::FiberBackend;
+using isoline::fiber::FiberSanitizerHooks;
 using isoline::fiber::FiberStack;
 using isoline::fiber::FiberState;
+using isoline::fiber::HostFiberSanitizerHooks;
 using isoline::fiber::ResumeSignal;
 using isoline::fiber::SwitchEntry;
 using isoline::fiber::SwitchFrame;
@@ -281,16 +284,20 @@ int main(int argc, char const* argv[])
     }
     if (options->rows != RowSelection::Fiber)
     {
-        if constexpr (Backend == FiberBackend::Switch)
+        if constexpr (Backend == FiberBackend::Switch
+                      && HostFiberSanitizerHooks == FiberSanitizerHooks::Absent)
         {
             auto const raw = timeRawSwitch<Backend>(*rawStack, options->count);
             std::cout << std::format("fiber-switch {} raw {} {:.2f}\n", backendName, shadowStack, raw);
         }
-        else if (options->rows == RowSelection::Raw)
+        else
         {
-            std::cerr << std::format("fiber-switch {}: no raw row: the Switch backend is not the host's\n",
-                                     backendName);
-            return SkipStatus;
+            std::cerr << std::format(
+                "fiber-switch {}: no raw row: the Switch backend is not the host's, or "
+                "the build is sanitized (bare switches bypass the sanitizer's fiber hooks)\n",
+                backendName);
+            if (options->rows == RowSelection::Raw)
+                return SkipStatus;
         }
     }
     return 0;
