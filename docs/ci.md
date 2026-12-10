@@ -81,6 +81,9 @@ A **job group** is jobs that run together or not at all: those of about 45 minut
 - **a tier.** The full lane runs every full-tier group, the nightly lane every group. A nightly-tier group runs on
   a pull request only through its own label: neither `ci:full` nor a path rule ever enables it. The nightly-tier
   groups are the jobs of hours: FreeBSD aarch64, emulated for five hours and more, and the arm64 benchmark bars.
+  FreeBSD aarch64's build outgrew a 300-minute cap (cancelled at 300 still compiling, 2026-12-09), so its job
+  takes 355 minutes, just under the hosted runners' 360. The fix, cross-compiling on the host and emulating only
+  the tests, is tracked in #153.
 - **a label**, which adds the group to any lane, the quick one included: `ci:freebsd` alone runs FreeBSD x86-64
   beside the quick lane's checks, and nothing else. Labels combine freely. A `ci:` label that names no group is
   ignored, with a warning in the plan job.
