@@ -392,9 +392,11 @@ job's own toolchain.
 - **How a job reaches it.** The job reaches its machine's node through the container network's host
   (`ISOLINE_PACE_NODE`, `host.containers.internal:6690`). A miss goes to a worker on another machine: the fleet
   never places a compile on the machine that asked.
-- **Admission.** The fleet admits a CI node once, at its enrollment window. On a member, as the node's user, run
-  `pace-node --scheduler=127.0.0.1:6674 --enroll-list`, then `--enroll-approve=<id>@<key>`. The node's identity and
-  cache tier persist in `/var/lib/gh-runner/pace-node`.
+- **Admission.** The fleet admits a CI node once. On a member, as the node's user, run
+  `pace-node --scheduler=127.0.0.1:6674 --enroll-list`, then `--enroll-approve=<id>@<key>`. A node pinned to the
+  fleet's id may not ask: then run `--cluster-admit-learner=<id>=<machine>:6691@<key>`, with the id and key that
+  `pace-node --print-identity` prints in its container. The node's identity and cache tier persist in
+  `/var/lib/gh-runner/pace-node`.
 - **When the toolchain moves.** A job whose LLVM install finds a newer release than the image's compiles that job
   locally, with its own fingerprint, until `install.sh` rebuilds the image.
 - **The fallback.** `isoline-ci-cache.service`, a `pace-kv` of the pinned release (`ISOLINE_PACE_CACHE`), stays
@@ -421,5 +423,7 @@ sudo MACHINE=<name> ALLOWED_CPUS=<cpus or empty> SLICE_MEMORY_HIGH=30G SLICE_MEM
 The credential on stdin needs Administration: read & write on this repository. It is stored as
 `/etc/isoline-runner/github-auth`, `root:root 0600`, and never printed; an empty stdin keeps the stored one.
 `install.sh` creates the user, builds the image as that user, writes `/etc/isoline-runner/config` and the units, and
-starts the slots and the CI node, which then waits at the fleet's enrollment window. `gh api repos/contour-terminal/isoline/actions/runners` shows them online. Running it again
-updates a machine, and restarts its slots. `install-cache.sh` sets up the cache, on one machine of the network.
+starts the slots and the CI node, which the fleet then admits (above).
+`gh api repos/contour-terminal/isoline/actions/runners` shows the slots online. Running it again updates a machine
+without restarting a slot that may be running a job: each slot reads the config and runs the image anew for every job.
+`install-cache.sh` sets up the fallback cache, on one machine of the network.

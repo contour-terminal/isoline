@@ -93,9 +93,14 @@ systemctl daemon-reload
 if [ -n "$PACE_FLEET_ID" ]; then
   systemctl enable isoline-pace-node.service
   systemctl restart isoline-pace-node.service
-  echo "the CI node waits at the fleet's enrollment window: on a member, pace-node --enroll-list, then --enroll-approve"
+  echo "a new CI node is admitted once, on a fleet member: pace-node --enroll-list, then --enroll-approve; or, when it"
+  echo "does not ask (a pinned fleet id), --cluster-admit-learner=<id>=<this machine>:$((PACE_NODE_PORT + 1))@<key> with"
+  echo "the id and key its container prints (podman exec isoline-pace-node /opt/pace/bin/pace-node --print-identity ...)"
 else
   systemctl disable --now isoline-pace-node.service 2>/dev/null || true
 fi
-for slot in $(seq 1 "$RUNNERS"); do systemctl enable "isoline-runner@$slot.service"; systemctl restart "isoline-runner@$slot.service"; done
+# A running slot is left running: a restart would kill the job it may be running. Its supervisor reads the config and
+# runs the image anew for every job, so both take effect at its next job; a changed supervisor script, at the slot's
+# next restart (systemctl restart isoline-runner@<slot>, when gh api .../actions/runners shows it idle).
+for slot in $(seq 1 "$RUNNERS"); do systemctl enable --now "isoline-runner@$slot.service"; done
 echo "installed: $RUNNERS runners on $MACHINE"

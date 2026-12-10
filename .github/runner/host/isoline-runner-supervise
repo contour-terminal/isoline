@@ -46,6 +46,9 @@ failed() {
 }
 
 while true; do
+  # The config anew for every job: install.sh changes it without restarting a slot that may be running one.
+  # shellcheck source=/dev/null
+  . /etc/isoline-runner/config
   removeStale
   name="$prefix$(date +%Y%m%d-%H%M%S)"
   body=$(jq -cn --arg name "$name" --arg labels "$LABELS" \
