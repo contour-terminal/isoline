@@ -21,7 +21,16 @@ anyway. CONTRIBUTING.md's [Merge flow](../CONTRIBUTING.md#merge-flow), rule 5, m
   (Build run 48527915217).
 - **The tests.** The quick lane's share of the suite on Windows x64, picked as CI's `windows-msvc` shards pick it
   (`scripts/ctest-shards.py shard --lane quick` over `scripts/msvc-x64-test-times.txt`), in one shard, under wine,
-  `--jobs` at a time.
+  `--jobs` at a time. A failed entry runs once more, alone, since a timing test can fail under the load of a parallel
+  run under wine and pass alone. What fails then fails the gate, but for two lists, each a measured row with its
+  reason in the script:
+  - entries CI's Windows job never runs (`notCi`), left out: the export lint, `module-exports-*`, which needs a
+    `clang++-22` that CI's Windows runner has under no such name;
+  - entries that fail under wine on master and pass on Windows (`knownUnderWine`), run and reported but failing no
+    gate: `isoline_test.ThreadCpuTime` (wine's `GetThreadTimes` reports no CPU time), and `isoline_cli_test`,
+    `cache.tamperedEntryNeverExecutes` and `cache.concurrentRuns` (the CLI's user directory under wine is not
+    absolute, a precondition of the key custody, so the CLI runs without its cache). One that passes is named for
+    removal from the list.
 - **The tree.** One persistent worktree, `~/.cache/isoline-windows-gate/tree` (`ISOLINE_GATE_HOME`), checked out at
   the change's head commit each run, and built in its `out/msvc-wine-debug`. The checkout rewrites only the files
   that differ, so a run recompiles what the change touched since the last one. The gate configures only when the
@@ -43,7 +52,24 @@ anyway. CONTRIBUTING.md's [Merge flow](../CONTRIBUTING.md#merge-flow), rule 5, m
 and the SDK into `~/.local/share/msvc-wine` (about 1.1 GB down, 4 GB on disk, no root), which the gate finds by
 itself; elsewhere, set `MSVC_WINE_ROOT`. It accepts Microsoft's Visual Studio license, so read that first.
 
-**Measured on master.** (The proof run on master, 2cbc8d7ce, is in progress: its time and pass counts replace this line.)
+**Measured on master** (a95447d60, 2026-12-10; the desktop's Zen 5, 8 jobs on 15 threads at nice 10, beside other
+work at a load of about 35):
+
+| Run | Configure | Build | Tests | Entries passed |
+| --- | --- | --- | --- | --- |
+| First, a new tree, the cache filling (1'285 compiles, all misses) | 40 s | 13 min 8 s | 11 min 53 s | 3'875 of 3'881 |
+| After a one-line change to `src/isoline/api/Engine.cpp` | none | 47 s (2 compiles, 68 steps) | 13 min 3 s | 3'876 of 3'880 |
+| A new tree from a warm cache (1'259 compiles, all hits), built only | about 50 s | 7 min 42 s | none | |
+
+The first run's six failures are the two lists above and the timing test, which passed alone; the second's four,
+after the rerun, are `knownUnderWine`'s, and the gate passed. The cache's hits make a whole build 1.7 times faster,
+not more: a hit still preprocesses under wine (`/EP`), and the links are not cached. It pays where a run rebuilds
+much of what an earlier one built, as on a switch between two changes far apart. An object under wine takes about
+1.3 times a native compile: median 8.2 s and p90 18.5 s over the uncached run's 1'000 objects, against 6–6.5 s and
+19 s for Clang with ASan natively on the same machine. So a typical change's gate is mostly its tests' 12 to 13
+minutes: the quick share's 3'880 entries, 8 at a time under wine. A first proof run in the working checkout, through
+pace-cc and so uncached, built 1'050 of 1'362 steps in 20.9 minutes before a `cl.exe` failed with no diagnostic
+after 44 s and passed three times alone: the build now runs once more after a failure.
 
 **What it does not cover.** Windows ARM64, and what differs between wine and native Windows: a single-step trap
 wine does not deliver, page protections wine is lenient about (94c99f8f5), Control Flow Guard. Those are the
