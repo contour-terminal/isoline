@@ -50,9 +50,19 @@ namespace
     constexpr auto FloatImmediateSamples =
         std::to_array<int64_t>({ 0x00, 0x10, 0x55, 0x70, 0x7F, 0x80, 0xAA, 0xF0, 0xFF });
     constexpr auto ExtensionSamples = std::to_array<int64_t>({ 0b000, 0b001, 0b010, 0b100, 0b101, 0b110 });
+    /// A lane, an ext byte: each field's first, its last and some between (those its width admits).
+    constexpr auto LaneSamples = std::to_array<int64_t>({ 0, 1, 2, 3, 7, 8, 15 });
+    /// shl's shifts of byte lanes, 0 … 7: both ends, and 2 and 4 between them.
+    constexpr auto LeftShiftByteSamples = std::to_array<int64_t>({ 0, 1, 2, 4, 7 });
+    /// sshr's and ushr's shifts, 1 … the lane's bits: both ends of each lane size.
+    constexpr auto RightShiftSamples = std::to_array<int64_t>({ 1, 2, 7, 8, 15, 16, 31, 32, 63, 64 });
 
     /// How many logical immediates of each width the samples take, spread evenly over the table.
     constexpr auto LogicalImmediateSamples = std::size_t { 24 };
+
+    /// How many vector modified immediates the samples take spread evenly over the table, besides each form's
+    /// first and last value.
+    constexpr auto VectorImmediateSamples = std::size_t { 24 };
 
     /// Where a label lies from its branch: both directions, and each field's ends; Immediate14's reach is the
     /// first five.
@@ -147,7 +157,93 @@ namespace
         { .field = Field::TestBit, .candidates = TestBitSamples },
         { .field = Field::AddressImmediate, .candidates = AddressSamples },
         { .field = Field::FloatImmediate, .candidates = FloatImmediateSamples },
+        { .field = Field::LaneByte, .candidates = LaneSamples },
+        { .field = Field::LaneHalfword, .candidates = LaneSamples },
+        { .field = Field::LaneWord, .candidates = LaneSamples },
+        { .field = Field::LaneDoubleword, .candidates = LaneSamples },
+        { .field = Field::SourceLaneByte, .candidates = LaneSamples },
+        { .field = Field::SourceLaneHalfword, .candidates = LaneSamples },
+        { .field = Field::SourceLaneWord, .candidates = LaneSamples },
+        { .field = Field::SourceLaneDoubleword, .candidates = LaneSamples },
+        { .field = Field::MemoryLaneByte, .candidates = LaneSamples },
+        { .field = Field::MemoryLaneHalfword, .candidates = LaneSamples },
+        { .field = Field::MemoryLaneWord, .candidates = LaneSamples },
+        { .field = Field::MemoryLaneDoubleword, .candidates = LaneSamples },
+        { .field = Field::ExtractIndex, .candidates = LaneSamples },
+        { .field = Field::LeftShiftByte, .candidates = LeftShiftByteSamples },
+        { .field = Field::LeftShiftHalfword, .candidates = WidthBitSamples },
+        { .field = Field::LeftShiftWord, .candidates = WidthBitSamples },
+        { .field = Field::LeftShiftDoubleword, .candidates = WidthBitSamples },
+        { .field = Field::RightShiftByte, .candidates = RightShiftSamples },
+        { .field = Field::RightShiftHalfword, .candidates = RightShiftSamples },
+        { .field = Field::RightShiftWord, .candidates = RightShiftSamples },
+        { .field = Field::RightShiftDoubleword, .candidates = RightShiftSamples },
     });
+
+    /// How broadly a run of rows is sampled.
+    enum class Breadth : uint8_t
+    {
+        Full,   ///< P5's rows: MaximumSamplesPerRow combinations.
+        Vector, ///< P5b's NEON rows, whose two or three slots of 32 vector registers a fourth of that covers.
+    };
+
+    /// One breadth: the run of rows it samples, from its first row up to the next breadth's, and its cap.
+    struct SamplingBreadthRow
+    {
+        Breadth breadth;            ///< The breadth; equal to the row's index.
+        Mnemonic first;             ///< The first row of its run.
+        std::size_t maximumSamples; ///< The most combinations a row of the run takes.
+    };
+
+    /// Every breadth, in the order of the runs of rows it samples. P5b's NEON rows take a fourth of P5's cap,
+    /// which keeps arm64.golden at 6.5 MB rather than 11.9; P5's rows keep theirs, so that master's golden
+    /// lines stay its prefix.
+    constexpr auto SamplingBreadthTable = std::to_array<SamplingBreadthRow>({
+        { .breadth = Breadth::Full, .first = Mnemonic {}, .maximumSamples = MaximumSamplesPerRow },
+        { .breadth = Breadth::Vector, .first = Mnemonic::AddSixteenBytes, .maximumSamples = 128 },
+    });
+
+    static_assert(
+        [] {
+            for (auto const index: std::views::iota(std::size_t { 0 }, SamplingBreadthTable.size()))
+            {
+                auto const& row = SamplingBreadthTable[index];
+                if (std::to_underlying(row.breadth) != index || row.maximumSamples == 0
+                    || row.maximumSamples > MaximumSamplesPerRow
+                    || (index == 0 ? row.first != Mnemonic {}
+                                   : row.first <= SamplingBreadthTable[index - 1].first))
+                    return false;
+            }
+            return SamplingBreadthTable.size() == std::to_underlying(Breadth::Vector) + std::size_t { 1 };
+        }(),
+        "SamplingBreadthTable must hold one row per Breadth, at the index of its enumerator, its runs in "
+        "table order from the first row");
+
+    /// The vector modified immediates the samples take: a spread over the table, its first and last value
+    /// among them, and each form's first and last value, in table order.
+    SlotValues vectorImmediateValues(std::pmr::memory_resource& memory)
+    {
+        auto const table = vectorModifiedImmediates();
+        auto chosen = std::set<std::size_t> {};
+        for (auto const step: std::views::iota(std::size_t { 0 }, VectorImmediateSamples))
+            chosen.insert(step * (table.size() - 1) / (VectorImmediateSamples - 1));
+        for (auto const& form: VectorImmediateFormTable)
+        {
+            auto const ofForm = [&](VectorModifiedImmediateRow const& row) {
+                return vectorImmediateFormOf(row.encoding)->form == form.form;
+            };
+            auto const first = std::ranges::find_if(table, ofForm);
+            auto const last = std::ranges::find_if(table | std::views::reverse, ofForm);
+            Require(first != table.end()); // every form writes some value no earlier form does
+            chosen.insert(static_cast<std::size_t>(first - table.begin()));
+            chosen.insert(table.size() - 1 - static_cast<std::size_t>(last - table.rbegin()));
+        }
+        auto values = SlotValues { &memory };
+        for (auto const index: chosen)
+            values.push_back(
+                { .operand = machine::Immediate { .value = static_cast<int64_t>(table[index].value) } });
+        return values;
+    }
 
     /// The immediates of @p field in @p row.
     SlotValues immediateValues(EncodingRow const& row, Field field, std::pmr::memory_resource& memory)
@@ -166,6 +262,8 @@ namespace
             }
             return values;
         }
+        if (field == Field::VectorImmediate)
+            return vectorImmediateValues(memory);
         auto const found = std::ranges::find(FieldSampleTable, field, &FieldSampleRow::field);
         Require(found != FieldSampleTable.end()); // every immediate field a row uses has a row here
         for (auto const value: found->candidates)
@@ -202,6 +300,13 @@ namespace
         auto const baseOf = [](uint32_t number) {
             return generalName(number == 31 ? register31Of(OperandRole::GeneralOrStack) : number);
         };
+        if (field == Field::FirstSource)
+        {
+            // [base] alone: every base, sp among them.
+            for (auto const base: std::views::iota(uint32_t { 0 }, uint32_t { RegistersPerFile }))
+                values.push_back({ .operand = MemoryOperand { .base = baseOf(base), .displacement = 0 } });
+            return values;
+        }
         if (field == Field::SecondSource)
         {
             auto const scales = slot.accessBytes > 1 ? std::to_array<uint8_t>({ 1, slot.accessBytes })
@@ -330,16 +435,19 @@ namespace
         return std::format("{}{}", isWord ? 'w' : 'x', number);
     }
 
-    /// The name of Float register @p number in @p view.
+    /// The name of Float register @p number in @p view (RegisterViewTable's spelling): `d3`, `v3.16b`, `v3`,
+    /// or a table's two registers, `v31.16b, v0.16b`.
     std::string floatText(uint32_t number, RegisterView view)
     {
-        switch (view)
+        auto const& row = viewRow(view);
+        auto text = std::string {};
+        for (auto const offset: std::views::iota(uint32_t { 0 }, uint32_t { row.registers }))
         {
-            case RegisterView::Byte: return std::format("b{}", number);
-            case RegisterView::Single: return std::format("s{}", number);
-            case RegisterView::EightBytes: return std::format("v{}.8b", number);
-            default: return std::format("d{}", number);
+            if (offset != 0)
+                text += ", ";
+            text += std::format("{}{}{}", row.prefix, (number + offset) % RegistersPerFile, row.suffix);
         }
+        return text;
     }
 
     /// The value of the sample's operand in @p field.
@@ -387,9 +495,28 @@ namespace
         return std::format("[{}, #{}]", base, address.displacement);
     }
 
+    /// The fields llvm-mc spells without a `#`: a lane's index, within the brackets after its register
+    /// (`v1.s[3]`, `{ v0.b }[15]`).
+    constexpr auto BareImmediateFields = std::to_array<Field>({
+        Field::LaneByte,
+        Field::LaneHalfword,
+        Field::LaneWord,
+        Field::LaneDoubleword,
+        Field::SourceLaneByte,
+        Field::SourceLaneHalfword,
+        Field::SourceLaneWord,
+        Field::SourceLaneDoubleword,
+        Field::MemoryLaneByte,
+        Field::MemoryLaneHalfword,
+        Field::MemoryLaneWord,
+        Field::MemoryLaneDoubleword,
+    });
+
     /// The text of an immediate @p value in @p field.
     std::string immediateText(Field field, int64_t value)
     {
+        if (std::ranges::contains(BareImmediateFields, field))
+            return std::format("{}", value);
         switch (field)
         {
             case Field::Shift12: return std::format("lsl #{}", 12 * value);
@@ -535,6 +662,205 @@ namespace
         return movText(row, sample, value);
     }
 
+    /// How llvm-mc spells a vector modified immediate of one form: its mnemonic and arrangement, and how its
+    /// operand follows from the value it writes.
+    enum class VectorOperandSpelling : uint8_t
+    {
+        ShiftedByte, ///< `#imm8, lsl #shift` (`msl` where ones are shifted in): the value's byte at the
+                     ///< shift.
+        Byte,        ///< `#imm8`: the value's low byte.
+        Mask,        ///< `#0x…`: the value itself.
+        Single,      ///< `#1.00000000`: the float in its low word.
+        Double,      ///< The double it is.
+    };
+
+    /// Whether a form writes what its operand spells, or its inverse (mvni).
+    enum class Written : uint8_t
+    {
+        AsSpelled,
+        Inverted,
+    };
+
+    /// What a shifted byte's shift brings in below it: zeros (`lsl`) or ones (`msl`).
+    enum class ShiftedIn : uint8_t
+    {
+        Zeros,
+        Ones,
+    };
+
+    /// One form's spelling.
+    struct VectorImmediateSpellingRow
+    {
+        VectorImmediateForm form;      ///< The form; equal to the row's index.
+        std::string_view mnemonic;     ///< movi, mvni or fmov.
+        std::string_view arrangement;  ///< The destination's lanes.
+        uint32_t laneBits;             ///< Their size: the spelled operand is each lane's.
+        VectorOperandSpelling operand; ///< How its operand follows from the value.
+        ShiftedIn shiftedIn;           ///< What its shift brings in: `lsl` or `msl` (Zeros for no shift).
+        Written written;               ///< What it writes of its operand.
+    };
+
+    constexpr auto VectorImmediateSpellingTable = std::to_array<VectorImmediateSpellingRow>({
+        { .form = VectorImmediateForm::Shifted32,
+          .mnemonic = "movi",
+          .arrangement = "4s",
+          .laneBits = 32,
+          .operand = VectorOperandSpelling::ShiftedByte,
+          .shiftedIn = ShiftedIn::Zeros,
+          .written = Written::AsSpelled },
+        { .form = VectorImmediateForm::Shifted16,
+          .mnemonic = "movi",
+          .arrangement = "8h",
+          .laneBits = 16,
+          .operand = VectorOperandSpelling::ShiftedByte,
+          .shiftedIn = ShiftedIn::Zeros,
+          .written = Written::AsSpelled },
+        { .form = VectorImmediateForm::Inverted32,
+          .mnemonic = "mvni",
+          .arrangement = "4s",
+          .laneBits = 32,
+          .operand = VectorOperandSpelling::ShiftedByte,
+          .shiftedIn = ShiftedIn::Zeros,
+          .written = Written::Inverted },
+        { .form = VectorImmediateForm::Inverted16,
+          .mnemonic = "mvni",
+          .arrangement = "8h",
+          .laneBits = 16,
+          .operand = VectorOperandSpelling::ShiftedByte,
+          .shiftedIn = ShiftedIn::Zeros,
+          .written = Written::Inverted },
+        { .form = VectorImmediateForm::Ones32,
+          .mnemonic = "movi",
+          .arrangement = "4s",
+          .laneBits = 32,
+          .operand = VectorOperandSpelling::ShiftedByte,
+          .shiftedIn = ShiftedIn::Ones,
+          .written = Written::AsSpelled },
+        { .form = VectorImmediateForm::InvertedOnes32,
+          .mnemonic = "mvni",
+          .arrangement = "4s",
+          .laneBits = 32,
+          .operand = VectorOperandSpelling::ShiftedByte,
+          .shiftedIn = ShiftedIn::Ones,
+          .written = Written::Inverted },
+        { .form = VectorImmediateForm::Bytes,
+          .mnemonic = "movi",
+          .arrangement = "16b",
+          .laneBits = 8,
+          .operand = VectorOperandSpelling::Byte,
+          .shiftedIn = ShiftedIn::Zeros,
+          .written = Written::AsSpelled },
+        { .form = VectorImmediateForm::ByteMask,
+          .mnemonic = "movi",
+          .arrangement = "2d",
+          .laneBits = 64,
+          .operand = VectorOperandSpelling::Mask,
+          .shiftedIn = ShiftedIn::Zeros,
+          .written = Written::AsSpelled },
+        { .form = VectorImmediateForm::Single,
+          .mnemonic = "fmov",
+          .arrangement = "4s",
+          .laneBits = 32,
+          .operand = VectorOperandSpelling::Single,
+          .shiftedIn = ShiftedIn::Zeros,
+          .written = Written::AsSpelled },
+        { .form = VectorImmediateForm::Double,
+          .mnemonic = "fmov",
+          .arrangement = "2d",
+          .laneBits = 64,
+          .operand = VectorOperandSpelling::Double,
+          .shiftedIn = ShiftedIn::Zeros,
+          .written = Written::AsSpelled },
+    });
+
+    static_assert(
+        [] {
+            for (auto const index: std::views::iota(std::size_t { 0 }, VectorImmediateSpellingTable.size()))
+                if (std::to_underlying(VectorImmediateSpellingTable[index].form) != index)
+                    return false;
+            return VectorImmediateSpellingTable.size() == VectorImmediateFormTable.size();
+        }(),
+        "VectorImmediateSpellingTable must hold one row per VectorImmediateForm, at the index of its "
+        "enumerator");
+
+    /// @p lane repeated through a 64-bit half in lanes of @p bits.
+    uint64_t replicated(uint64_t lane, uint32_t bits)
+    {
+        auto value = uint64_t { 0 };
+        for (auto const index: std::views::iota(0U, 64 / bits))
+            value |= lane << (index * bits);
+        return value;
+    }
+
+    /// The value the movi, mvni or fmov of @p spelling writes into each 64-bit half when its operand spells
+    /// @p imm8 shifted by @p shift, or @p written itself (a mask, a float, a double): the lane it spells, the
+    /// shift bringing in zeros or ones, repeated in every lane, and inverted for mvni. Independent of
+    /// decodeVectorModifiedImmediate(), whose table the encoder searches, so that a value the table holds
+    /// wrongly reads as other than its text.
+    uint64_t spelledValue(VectorImmediateSpellingRow const& spelling,
+                          uint64_t imm8,
+                          uint32_t shift,
+                          uint64_t written)
+    {
+        auto lane = written;
+        switch (spelling.operand)
+        {
+            case VectorOperandSpelling::ShiftedByte:
+                lane = (imm8 << shift)
+                       | (spelling.shiftedIn == ShiftedIn::Ones ? (uint64_t { 1 } << shift) - 1
+                                                                : uint64_t { 0 });
+                break;
+            case VectorOperandSpelling::Byte: lane = imm8; break;
+            case VectorOperandSpelling::Mask:
+                // Each byte of the mask is all zeros or all ones: the byte's top bit spells it.
+                lane = 0;
+                for (auto const byte: std::views::iota(0U, 8U))
+                    lane |= ((written >> ((8 * byte) + 7)) & 1) * (uint64_t { 0xFF } << (8 * byte));
+                break;
+            case VectorOperandSpelling::Single: lane = written & 0xFFFF'FFFF; break;
+            case VectorOperandSpelling::Double: break;
+        }
+        auto const value = replicated(lane, spelling.laneBits);
+        return spelling.written == Written::Inverted ? ~value : value;
+    }
+
+    /// The movi, mvni or fmov writing the sample's value, as llvm-mc spells it: its form is the table's (what
+    /// the encoder chose), its operand and shift rendered from the value alone, so that a table row whose
+    /// fields do not write its value reads as another instruction; and the operand spelled must write the
+    /// value again (spelledValue()), so that a table value no instruction writes is refused, not spelled.
+    std::string vectorImmediateText(EncodingRow const& row, EncodingSample const& sample)
+    {
+        auto const value = static_cast<uint64_t>(immediateIn(row, sample, Field::VectorImmediate));
+        auto const encoding = encodeVectorModifiedImmediate(value);
+        Require(encoding.has_value()); // the samples are values of the table
+        auto const form = *vectorImmediateFormOf(*encoding);
+        auto const& spelling = VectorImmediateSpellingTable[std::to_underlying(form.form)];
+        auto const written = spelling.written == Written::Inverted ? ~value : value;
+        auto const shift = spelling.operand == VectorOperandSpelling::ShiftedByte
+                               ? vectorImmediateShiftOf(form, *encoding)
+                               : 0U;
+        auto const imm8 = (written >> shift) & 0xFF;
+        Require(spelledValue(spelling, imm8, shift, written) == value); // its text writes it
+        auto operand = std::string {};
+        switch (spelling.operand)
+        {
+            case VectorOperandSpelling::ShiftedByte:
+                operand = std::format(
+                    "#{}, {} #{}", imm8, spelling.shiftedIn == ShiftedIn::Ones ? "msl" : "lsl", shift);
+                break;
+            case VectorOperandSpelling::Byte: operand = std::format("#{}", imm8); break;
+            case VectorOperandSpelling::Mask: operand = std::format("#0x{:x}", written); break;
+            case VectorOperandSpelling::Single:
+                operand = std::format("#{:.8f}", std::bit_cast<float>(static_cast<uint32_t>(written)));
+                break;
+            case VectorOperandSpelling::Double:
+                operand = std::format("#{:.8f}", std::bit_cast<double>(written));
+                break;
+        }
+        return std::format(
+            "{} v{}.{}, {}", spelling.mnemonic, numberOf(sample.operands[0]), spelling.arrangement, operand);
+    }
+
     /// The text llvm-mc prints @p sample's row as, where it prints an alias (the row's PrintedAlias column);
     /// nullopt where it prints the template.
     std::optional<std::string> aliasText(EncodingRow const& row, EncodingSample const& sample)
@@ -547,6 +873,7 @@ namespace
             case PrintedAlias::BitMask: return bitMaskText(row, sample);
             case PrintedAlias::SignedBitfield:
             case PrintedAlias::UnsignedBitfield: return bitfieldText(row, sample);
+            case PrintedAlias::VectorImmediate: return vectorImmediateText(row, sample);
         }
         return std::nullopt; // uncovered(alias-without-case)
     }
@@ -577,10 +904,17 @@ namespace
     }
 } // namespace
 
-std::size_t samplingStride(std::size_t total) noexcept
+std::size_t maximumSamplesOf(Mnemonic mnemonic) noexcept
+{
+    auto const run = std::ranges::find_last_if(
+        SamplingBreadthTable, [mnemonic](SamplingBreadthRow const& row) { return row.first <= mnemonic; });
+    return run.front().maximumSamples;
+}
+
+std::size_t samplingStride(std::size_t total, std::size_t maximum) noexcept
 {
     // Odd, and then coprime with total by its odd factors too: n·stride mod total visits every number.
-    auto stride = (total / MaximumSamplesPerRow) | 1;
+    auto stride = (total / maximum) | 1;
     while (std::gcd(stride, total) != 1)
         stride += 2;
     return stride;
@@ -623,6 +957,7 @@ std::pmr::vector<EncodingSample> samplesFor(Mnemonic mnemonic, std::pmr::memory_
         }
         return picks;
     };
+    auto const maximum = maximumSamplesOf(mnemonic);
     auto samples = std::pmr::vector<EncodingSample> { &memory };
     auto taken = std::set<std::size_t> {};
     // Takes @p picks, unless it was taken already or the architecture calls it unpredictable.
@@ -632,7 +967,7 @@ std::pmr::vector<EncodingSample> samplesFor(Mnemonic mnemonic, std::pmr::memory_
         taken.insert(numberOf(picks));
         samples.push_back(sampleOf(mnemonic, values, picks));
     };
-    if (total <= MaximumSamplesPerRow)
+    if (total <= maximum)
     {
         for (auto const number: std::views::iota(std::size_t { 0 }, total))
             take(picksOf(number));
@@ -652,11 +987,11 @@ std::pmr::vector<EncodingSample> samplesFor(Mnemonic mnemonic, std::pmr::memory_
             picks[slot] = (step + slot) % values[slot].size();
         take(std::move(picks));
     }
-    auto const stride = samplingStride(total);
+    auto const stride = samplingStride(total, maximum);
     auto number = std::size_t { 0 };
     for ([[maybe_unused]] auto const visited: std::views::iota(std::size_t { 0 }, total))
     {
-        if (samples.size() >= MaximumSamplesPerRow)
+        if (samples.size() >= maximum)
             break;
         number = (number + stride) % total;
         take(picksOf(number));
@@ -674,6 +1009,13 @@ std::string intendedText(EncodingSample const& sample)
     auto position = std::size_t { 0 };
     while (position < text.size())
     {
+        auto const isEscaped = position + 1 < text.size() && text[position + 1] == text[position];
+        if ((text[position] == '{' || text[position] == '}') && isEscaped)
+        {
+            rendered += text[position]; // `{{` and `}}`: a literal brace
+            position += 2;
+            continue;
+        }
         if (text[position] == '{')
         {
             rendered += operandText(row, sample, static_cast<std::size_t>(text[position + 1] - '0'));

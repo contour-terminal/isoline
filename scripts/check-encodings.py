@@ -21,6 +21,9 @@ samples of a row marked `aliased` (a fourth column): a HINT-space row, which -M 
 `hint #25` whatever the row means, goes to a second batch without it, where llvm-mc names `paciasp`.
 --architecture arm64-sequences reads arm64's fixed sequences instead (isoline_arm64_samples: the
 shadow-stack row's encoded words, compiler/machine/ShadowStack.hpp), whose texts are written with aliases.
+--architecture arm64-vector-immediates reads arm64's movi, mvni or fmov of every value of
+VectorModifiedImmediates.def (isoline_encoding_samples --target arm64-vector-immediates), each intended text
+rendered from the value, so that llvm-mc reads every row of that table as the instruction writing its value.
 
 With --golden, the samples must also equal the cached agreement (tests/encoding/<architecture>.golden) line
 for line, which the unit tests check offline; --update rewrites it, and only once llvm-mc agrees with every
@@ -28,7 +31,7 @@ sample. The golden is never hand-written. With --logical-immediates (arm64), llv
 `orr x0, xzr, #value` for every row of arm64's LogicalImmediates.def and must choose the row's N, immr and
 imms: the table's canonical encoding is LLVM's.
 
-Usage: python3 -I scripts/check-encodings.py [--architecture x86_64|arm64|arm64-sequences]
+Usage: python3 -I scripts/check-encodings.py [--architecture x86_64|arm64|arm64-sequences|arm64-vector-immediates]
            (--samples <isoline_encoding_samples> | --input <file>) --llvm-mc <llvm-mc>
            [--golden <golden> [--update]] [--logical-immediates <LogicalImmediates.def>]
 The llvm-mc is the release scripts/fetch-tools.py pins (`--tool llvm-mc`).
@@ -110,8 +113,9 @@ ARM64_NORMALIZATION = [
 ]
 
 
-# The arm64 extensions llvm-mc reads the samples with.
-ARM64_EXTENSIONS = "-mattr=+v8.5a,+pauth,+bti,+cssc,+gcs"
+# The arm64 extensions llvm-mc reads the samples with. +neon is appended to the rows' extensions, not substituted
+# for them: +neon alone refuses sdot (FEAT_DotProd), which v8.5a includes (P5b Task 0a's ruling).
+ARM64_EXTENSIONS = "-mattr=+v8.5a,+pauth,+bti,+cssc,+gcs,+neon"
 
 # The x86-64 extensions llvm-mc reads the samples with: P5b D10's set, which Task 0a pinned (the design's
 # Rulings log, 2026-12-09). llvm-mc 22 decodes every row without them; they keep the oracle's reading
@@ -140,12 +144,21 @@ ARCHITECTURES = {
                            assemble=["-triple=x86_64", X86_64_EXTENSIONS],
                            assemblyPrefix=".intel_syntax noprefix\n", fenceBytes="0xcc", fenceText="int3",
                            normalization=NORMALIZATION, unprinted=UNPRINTED_PREFIXES, prefixLines=PREFIX_LINES),
-    # The encoding table, read without aliases. The extensions are the rows' (PAC, BTI, CSSC's abs and cnt), and
-    # FEAT_GCS's instructions (gcspopm, gcspr_el0) need +gcs; chkfeat is a hint every arm64 decodes.
+    # The encoding table, read without aliases. The extensions are the rows' (PAC, BTI, CSSC's abs and cnt, NEON
+    # with v8.5a's sdot), and FEAT_GCS's instructions (gcspopm, gcspr_el0) need +gcs; chkfeat is a hint every
+    # arm64 decodes.
     "arm64": Architecture(disassemble=["-triple=aarch64", ARM64_EXTENSIONS], assemble=["-triple=aarch64", ARM64_EXTENSIONS],
                           assemblyPrefix="", fenceBytes="0x00 0x00 0x00 0x00", fenceText="udf #0",
                           normalization=ARM64_NORMALIZATION, unprinted={}, canonical=["-M", "no-aliases"],
                           samplesArguments=["--target", "arm64"]),
+    # Every value of VectorModifiedImmediates.def, as the movi, mvni or fmov the encoding table's
+    # VectorModifiedImmediate row writes it with, read without aliases as the encoding table is.
+    "arm64-vector-immediates": Architecture(disassemble=["-triple=aarch64", ARM64_EXTENSIONS],
+                                            assemble=["-triple=aarch64", ARM64_EXTENSIONS], assemblyPrefix="",
+                                            fenceBytes="0x00 0x00 0x00 0x00", fenceText="udf #0",
+                                            normalization=ARM64_NORMALIZATION, unprinted={},
+                                            canonical=["-M", "no-aliases"],
+                                            samplesArguments=["--target", "arm64-vector-immediates"]),
     # The fixed sequences of isoline_arm64_samples, whose texts are the aliases llvm-mc prints (mov, cmp).
     "arm64-sequences": Architecture(disassemble=["-triple=aarch64", ARM64_EXTENSIONS],
                                     assemble=["-triple=aarch64", ARM64_EXTENSIONS], assemblyPrefix="",

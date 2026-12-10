@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <optional>
 #include <ranges>
+#include <string_view>
 #include <utility>
 
 #include <isoline/compiler/machine/CodeBuffer.hpp>
@@ -59,10 +60,35 @@ enum class Field : uint8_t
     IndexScaled,         ///< S, bit 12: a register-offset index scaled by the access size.
     Status,              ///< Rs, bits 16–20, written: stlxr's status (0 when the store succeeded).
     Comparand,           ///< Rs, bits 16–20, read and written: casal's expected value, then what memory held.
+    Quadword,       ///< Q, bit 30: a vector's 128 bits (1) or its low 64 (0). Every arrangement row fixes it.
+    LaneByte,       ///< imm5's index of a byte lane, bits 17–20 (dup, ins, umov, smov).
+    LaneHalfword,   ///< imm5's index of a halfword lane, bits 18–20.
+    LaneWord,       ///< imm5's index of a word lane, bits 19–20.
+    LaneDoubleword, ///< imm5's index of a doubleword lane, bit 20.
+    SourceLaneByte, ///< imm4's index of the source byte lane of an element ins, bits 11–14.
+    SourceLaneHalfword,   ///< imm4's index of a source halfword lane, bits 12–14.
+    SourceLaneWord,       ///< imm4's index of a source word lane, bits 13–14.
+    SourceLaneDoubleword, ///< imm4's index of a source doubleword lane, bit 14.
+    MemoryLaneByte,       ///< Q:S:size, bits 30, 12 and 10–11: the byte lane ld1 and st1 of one lane access.
+    MemoryLaneHalfword,   ///< Q:S:size<1>, bits 30, 12 and 11: a halfword lane's.
+    MemoryLaneWord,       ///< Q:S, bits 30 and 12: a word lane's.
+    MemoryLaneDoubleword, ///< Q, bit 30: a doubleword lane's.
+    ExtractIndex,         ///< imm4, bits 11–14: the byte ext starts its result at.
+    LeftShiftByte,        ///< immb, bits 16–18: shl's shift of byte lanes (immh's tag bit in the row).
+    LeftShiftHalfword,    ///< immh<0>:immb, bits 16–19: of halfword lanes.
+    LeftShiftWord,        ///< immh<1:0>:immb, bits 16–20: of word lanes.
+    LeftShiftDoubleword,  ///< immh<2:0>:immb, bits 16–21: of doubleword lanes.
+    RightShiftByte,       ///< immb, bits 16–18: sshr's and ushr's shift of byte lanes, as 8 − shift.
+    RightShiftHalfword,   ///< immh<0>:immb, bits 16–19: of halfword lanes, as 16 − shift.
+    RightShiftWord,       ///< immh<1:0>:immb, bits 16–20: of word lanes, as 32 − shift.
+    RightShiftDoubleword, ///< immh<2:0>:immb, bits 16–21: of doubleword lanes, as 64 − shift.
+    /// op:cmode:a:b:c:d:e:f:g:h, bits 29, 12–15, 16–18 and 5–9: movi's, mvni's and fmov's modified immediate
+    /// (VectorModifiedImmediates.def).
+    VectorImmediate,
 };
 
 /// The last Field enumerator.
-inline constexpr auto LastField = Field::Comparand;
+inline constexpr auto LastField = Field::VectorImmediate;
 
 /// What values a field's operand may take: its range check in the encoder.
 enum class FieldRange : uint8_t
@@ -77,6 +103,8 @@ enum class FieldRange : uint8_t
     WordExtension,      ///< An extension of a W register: uxtb, uxth, uxtw, sxtb, sxth or sxtw.
     ShiftWithoutRotate, ///< lsl, lsr or asr (0 … 2): ror is reserved for add and sub.
     Displacement,       ///< A label's displacement or a memory operand's offset, checked by its slot.
+    RightShift,         ///< 1 … 2^width, placed as 2^width − the operand: sshr's and ushr's shift.
+    VectorImmediate, ///< A 64-bit value a vector modified immediate encodes (VectorModifiedImmediates.def).
 };
 
 /// One run of a field's bits: @c width bits of the value from its bit @c sourceShift, at bit @c bitOffset.
@@ -87,8 +115,8 @@ struct FieldPart
     uint8_t sourceShift = 0; ///< The value's bit the run starts with.
 };
 
-/// The most runs a field is split into (adr's immhi:immlo, tbz's b5:b40).
-inline constexpr auto MaximumFieldParts = std::size_t { 2 };
+/// The most runs a field is split into (a vector modified immediate's op, cmode, abc and defgh).
+inline constexpr auto MaximumFieldParts = std::size_t { 4 };
 
 /// One field of the instruction word: where its bits lie and what values it takes.
 struct FieldRow
@@ -153,6 +181,49 @@ inline constexpr auto FieldTable = std::to_array<FieldRow>({
     contiguousField(Field::IndexScaled, 12, 1, FieldRange::Unsigned),
     contiguousField(Field::Status, 16, 5, FieldRange::Register),
     contiguousField(Field::Comparand, 16, 5, FieldRange::Register),
+    contiguousField(Field::Quadword, 30, 1, FieldRange::Unsigned),
+    contiguousField(Field::LaneByte, 17, 4, FieldRange::Unsigned),
+    contiguousField(Field::LaneHalfword, 18, 3, FieldRange::Unsigned),
+    contiguousField(Field::LaneWord, 19, 2, FieldRange::Unsigned),
+    contiguousField(Field::LaneDoubleword, 20, 1, FieldRange::Unsigned),
+    contiguousField(Field::SourceLaneByte, 11, 4, FieldRange::Unsigned),
+    contiguousField(Field::SourceLaneHalfword, 12, 3, FieldRange::Unsigned),
+    contiguousField(Field::SourceLaneWord, 13, 2, FieldRange::Unsigned),
+    contiguousField(Field::SourceLaneDoubleword, 14, 1, FieldRange::Unsigned),
+    FieldRow { .field = Field::MemoryLaneByte,
+               .parts = { { { .bitOffset = 10, .width = 2, .sourceShift = 0 },
+                            { .bitOffset = 12, .width = 1, .sourceShift = 2 },
+                            { .bitOffset = 30, .width = 1, .sourceShift = 3 } } },
+               .partCount = 3,
+               .range = FieldRange::Unsigned },
+    FieldRow { .field = Field::MemoryLaneHalfword,
+               .parts = { { { .bitOffset = 11, .width = 1, .sourceShift = 0 },
+                            { .bitOffset = 12, .width = 1, .sourceShift = 1 },
+                            { .bitOffset = 30, .width = 1, .sourceShift = 2 } } },
+               .partCount = 3,
+               .range = FieldRange::Unsigned },
+    FieldRow { .field = Field::MemoryLaneWord,
+               .parts = { { { .bitOffset = 12, .width = 1, .sourceShift = 0 },
+                            { .bitOffset = 30, .width = 1, .sourceShift = 1 } } },
+               .partCount = 2,
+               .range = FieldRange::Unsigned },
+    contiguousField(Field::MemoryLaneDoubleword, 30, 1, FieldRange::Unsigned),
+    contiguousField(Field::ExtractIndex, 11, 4, FieldRange::Unsigned),
+    contiguousField(Field::LeftShiftByte, 16, 3, FieldRange::Unsigned),
+    contiguousField(Field::LeftShiftHalfword, 16, 4, FieldRange::Unsigned),
+    contiguousField(Field::LeftShiftWord, 16, 5, FieldRange::Unsigned),
+    contiguousField(Field::LeftShiftDoubleword, 16, 6, FieldRange::Unsigned),
+    contiguousField(Field::RightShiftByte, 16, 3, FieldRange::RightShift),
+    contiguousField(Field::RightShiftHalfword, 16, 4, FieldRange::RightShift),
+    contiguousField(Field::RightShiftWord, 16, 5, FieldRange::RightShift),
+    contiguousField(Field::RightShiftDoubleword, 16, 6, FieldRange::RightShift),
+    FieldRow { .field = Field::VectorImmediate,
+               .parts = { { { .bitOffset = 5, .width = 5, .sourceShift = 0 },
+                            { .bitOffset = 16, .width = 3, .sourceShift = 5 },
+                            { .bitOffset = 12, .width = 4, .sourceShift = 8 },
+                            { .bitOffset = 29, .width = 1, .sourceShift = 12 } } },
+               .partCount = 4,
+               .range = FieldRange::VectorImmediate },
 });
 
 /// The row of @p field.
@@ -329,6 +400,18 @@ enum class PrintedAlias : uint8_t
     BitMask,          ///< orr from the zero register: `mov rd, #value` where no wide move writes it.
     SignedBitfield,   ///< sbfm: sxtb, sxth, sxtw, asr, sbfiz or sbfx, by immr and imms.
     UnsignedBitfield, ///< ubfm: uxtb, uxth, lsl, lsr, ubfiz or ubfx, by immr and imms.
+    /// A vector modified immediate: movi, mvni or fmov of the arrangement and shift its form spells
+    /// (VectorImmediateFormTable), whatever the template.
+    VectorImmediate,
+};
+
+/// Whether a row rounds a float multiply and an add once: the Fusion column.
+enum class Fusion : uint8_t
+{
+    Unfused, ///< It rounds what it computes as Wasm's own float operations do.
+    /// It fuses a multiply and an add into one rounding (fmla, fmls, fmadd, …), which no Wasm float operation
+    /// may (P6 Global Constraints): only relaxed SIMD's production rows select it (D14).
+    RelaxedOnly,
 };
 
 /// What an operand slot names, and so which operand, and which register 31, it takes.
@@ -346,15 +429,184 @@ enum class OperandRole : uint8_t
 /// How a register slot's register is spelled, which is also the part of it the instruction uses.
 enum class RegisterView : uint8_t
 {
-    None,          ///< No register (an immediate, a condition, a label, memory).
-    Word,          ///< w0 … w30, wsp, wzr: a General register's low 32 bits.
-    Doubleword,    ///< x0 … x30, sp, xzr.
-    WordByTestBit, ///< tbz's register: w where the tested bit is below 32, else x.
-    Byte,          ///< b0 … b31: a Float register's low 8 bits.
-    Single,        ///< s0 … s31.
-    Double,        ///< d0 … d31.
-    EightBytes,    ///< v0.8b … v31.8b: the low 64 bits as eight byte lanes.
+    None,           ///< No register (an immediate, a condition, a label, memory).
+    Word,           ///< w0 … w30, wsp, wzr: a General register's low 32 bits.
+    Doubleword,     ///< x0 … x30, sp, xzr.
+    WordByTestBit,  ///< tbz's register: w where the tested bit is below 32, else x.
+    Byte,           ///< b0 … b31: a Float register's low 8 bits.
+    Single,         ///< s0 … s31.
+    Double,         ///< d0 … d31.
+    EightBytes,     ///< v0.8b … v31.8b: the low 64 bits as eight byte lanes.
+    Half,           ///< h0 … h31: a Float register's low 16 bits.
+    Quad,           ///< q0 … q31: all 128 bits as one scalar (a whole vector loaded or stored).
+    SixteenBytes,   ///< v0.16b … v31.16b.
+    FourHalfwords,  ///< v0.4h … v31.4h: the low 64 bits.
+    EightHalfwords, ///< v0.8h … v31.8h.
+    TwoWords,       ///< v0.2s … v31.2s: the low 64 bits.
+    FourWords,      ///< v0.4s … v31.4s.
+    TwoDoublewords, ///< v0.2d … v31.2d.
+    Vector,         ///< v0 … v31, bare: the row's template spells the element and lane after it.
+    TableOfTwo,     ///< v<n>.16b, v<n + 1>.16b: tbl's table of two consecutive registers, v31's second v0.
 };
+
+/// What a register view names: no register, a General one, or a Float one as a scalar, as lanes or bare.
+enum class ViewShape : uint8_t
+{
+    None,        ///< No register.
+    General,     ///< A General register.
+    Scalar,      ///< A Float register as one scalar: b, h, s, d or q.
+    Arrangement, ///< A Float register as lanes, v<n>.<T>: Q selects whether its 64 or its 128 bits.
+    Bare,        ///< A Float register named v<n>, its element and lane spelled by the template.
+};
+
+/// One register view: its shape, and how llvm-mc spells a Float register of it.
+struct RegisterViewRow
+{
+    RegisterView view;       ///< The view; equal to the row's index.
+    ViewShape shape;         ///< What it names.
+    std::string_view prefix; ///< A Float register's spelling before its number (`v`, `s`).
+    std::string_view suffix; ///< Its spelling after it (`.16b`); empty for a scalar or bare one.
+    uint8_t bits;            ///< How many bits of each register it names: 64 for the low half's lanes.
+    uint8_t registers;       ///< How many consecutive registers it names: 2 for a table of two, else 1.
+};
+
+/// Every RegisterView's row, in enumerator order. A General view's spelling is the register's own (w, x, sp,
+/// zr), which its slot's role decides.
+inline constexpr auto RegisterViewTable = std::to_array<RegisterViewRow>({
+    { .view = RegisterView::None,
+      .shape = ViewShape::None,
+      .prefix = "",
+      .suffix = "",
+      .bits = 0,
+      .registers = 0 },
+    { .view = RegisterView::Word,
+      .shape = ViewShape::General,
+      .prefix = "w",
+      .suffix = "",
+      .bits = 32,
+      .registers = 1 },
+    { .view = RegisterView::Doubleword,
+      .shape = ViewShape::General,
+      .prefix = "x",
+      .suffix = "",
+      .bits = 64,
+      .registers = 1 },
+    { .view = RegisterView::WordByTestBit,
+      .shape = ViewShape::General,
+      .prefix = "",
+      .suffix = "",
+      .bits = 64,
+      .registers = 1 },
+    { .view = RegisterView::Byte,
+      .shape = ViewShape::Scalar,
+      .prefix = "b",
+      .suffix = "",
+      .bits = 8,
+      .registers = 1 },
+    { .view = RegisterView::Single,
+      .shape = ViewShape::Scalar,
+      .prefix = "s",
+      .suffix = "",
+      .bits = 32,
+      .registers = 1 },
+    { .view = RegisterView::Double,
+      .shape = ViewShape::Scalar,
+      .prefix = "d",
+      .suffix = "",
+      .bits = 64,
+      .registers = 1 },
+    { .view = RegisterView::EightBytes,
+      .shape = ViewShape::Arrangement,
+      .prefix = "v",
+      .suffix = ".8b",
+      .bits = 64,
+      .registers = 1 },
+    { .view = RegisterView::Half,
+      .shape = ViewShape::Scalar,
+      .prefix = "h",
+      .suffix = "",
+      .bits = 16,
+      .registers = 1 },
+    { .view = RegisterView::Quad,
+      .shape = ViewShape::Scalar,
+      .prefix = "q",
+      .suffix = "",
+      .bits = 128,
+      .registers = 1 },
+    { .view = RegisterView::SixteenBytes,
+      .shape = ViewShape::Arrangement,
+      .prefix = "v",
+      .suffix = ".16b",
+      .bits = 128,
+      .registers = 1 },
+    { .view = RegisterView::FourHalfwords,
+      .shape = ViewShape::Arrangement,
+      .prefix = "v",
+      .suffix = ".4h",
+      .bits = 64,
+      .registers = 1 },
+    { .view = RegisterView::EightHalfwords,
+      .shape = ViewShape::Arrangement,
+      .prefix = "v",
+      .suffix = ".8h",
+      .bits = 128,
+      .registers = 1 },
+    { .view = RegisterView::TwoWords,
+      .shape = ViewShape::Arrangement,
+      .prefix = "v",
+      .suffix = ".2s",
+      .bits = 64,
+      .registers = 1 },
+    { .view = RegisterView::FourWords,
+      .shape = ViewShape::Arrangement,
+      .prefix = "v",
+      .suffix = ".4s",
+      .bits = 128,
+      .registers = 1 },
+    { .view = RegisterView::TwoDoublewords,
+      .shape = ViewShape::Arrangement,
+      .prefix = "v",
+      .suffix = ".2d",
+      .bits = 128,
+      .registers = 1 },
+    { .view = RegisterView::Vector,
+      .shape = ViewShape::Bare,
+      .prefix = "v",
+      .suffix = "",
+      .bits = 128,
+      .registers = 1 },
+    { .view = RegisterView::TableOfTwo,
+      .shape = ViewShape::Arrangement,
+      .prefix = "v",
+      .suffix = ".16b",
+      .bits = 128,
+      .registers = 2 },
+});
+
+static_assert(
+    [] {
+        for (auto const index: std::views::iota(std::size_t { 0 }, RegisterViewTable.size()))
+        {
+            auto const& row = RegisterViewTable[index];
+            if (std::to_underlying(row.view) != index)
+                return false;
+            // A Float view is spelled with a prefix, lanes with a suffix too; only a table names two.
+            auto const isFloat = row.shape == ViewShape::Scalar || row.shape == ViewShape::Arrangement
+                                 || row.shape == ViewShape::Bare;
+            if ((isFloat && row.prefix.empty()) || (row.shape == ViewShape::Arrangement) == row.suffix.empty()
+                || (row.registers == 2) != (row.view == RegisterView::TableOfTwo)
+                || (row.registers == 0) != (row.shape == ViewShape::None))
+                return false;
+        }
+        return RegisterViewTable.size() == std::to_underlying(RegisterView::TableOfTwo) + 1;
+    }(),
+    "RegisterViewTable must hold one row per RegisterView, at the index of its enumerator");
+
+/// The row of @p view.
+[[nodiscard]] constexpr RegisterViewRow const& viewRow(RegisterView view) noexcept
+{
+    return RegisterViewTable[std::to_underlying(view)];
+}
 
 /// How a memory operand's address is formed.
 enum class AddressForm : uint8_t
@@ -362,8 +614,8 @@ enum class AddressForm : uint8_t
     Offset,    ///< [base, offset]: no write-back.
     PreIndex,  ///< [base, offset]!: the base is updated before the access.
     PostIndex, ///< [base], offset: the base is updated after it.
-    Base,      ///< [base]: no offset at all (ldar, stlr, the exclusive pair, the LSE forms): its field is the
-               ///< base's own (Field::FirstSource).
+    Base, ///< [base]: no offset at all (ldar, stlr, the exclusive pair, the LSE forms, ld1r, and ld1 and st1
+          ///< of one lane): its field is the base's own (Field::FirstSource).
 };
 
 /// Whether llvm-mc is asked to disassemble a row with or without its aliases (scripts/check-encodings.py).
@@ -382,7 +634,7 @@ struct OperandSlot
 {
     OperandRole role = OperandRole::Immediate;     ///< What it takes.
     RegisterView view = RegisterView::None;        ///< A register slot's spelling.
-    uint8_t accessBytes = 0;                       ///< A memory slot's access (an element of a pair): 1 … 8.
+    uint8_t accessBytes = 0;                       ///< A memory slot's access (an element of a pair): 1 … 16.
     AddressForm addressForm = AddressForm::Offset; ///< A memory slot's address form.
 };
 
@@ -435,6 +687,29 @@ namespace fields
     ISOLINE_ARM64_FIELD(FloatImmediate)
     ISOLINE_ARM64_FIELD(Status)
     ISOLINE_ARM64_FIELD(Comparand)
+    ISOLINE_ARM64_FIELD(Quadword)
+    ISOLINE_ARM64_FIELD(LaneByte)
+    ISOLINE_ARM64_FIELD(LaneHalfword)
+    ISOLINE_ARM64_FIELD(LaneWord)
+    ISOLINE_ARM64_FIELD(LaneDoubleword)
+    ISOLINE_ARM64_FIELD(SourceLaneByte)
+    ISOLINE_ARM64_FIELD(SourceLaneHalfword)
+    ISOLINE_ARM64_FIELD(SourceLaneWord)
+    ISOLINE_ARM64_FIELD(SourceLaneDoubleword)
+    ISOLINE_ARM64_FIELD(MemoryLaneByte)
+    ISOLINE_ARM64_FIELD(MemoryLaneHalfword)
+    ISOLINE_ARM64_FIELD(MemoryLaneWord)
+    ISOLINE_ARM64_FIELD(MemoryLaneDoubleword)
+    ISOLINE_ARM64_FIELD(ExtractIndex)
+    ISOLINE_ARM64_FIELD(LeftShiftByte)
+    ISOLINE_ARM64_FIELD(LeftShiftHalfword)
+    ISOLINE_ARM64_FIELD(LeftShiftWord)
+    ISOLINE_ARM64_FIELD(LeftShiftDoubleword)
+    ISOLINE_ARM64_FIELD(RightShiftByte)
+    ISOLINE_ARM64_FIELD(RightShiftHalfword)
+    ISOLINE_ARM64_FIELD(RightShiftWord)
+    ISOLINE_ARM64_FIELD(RightShiftDoubleword)
+    ISOLINE_ARM64_FIELD(VectorImmediate)
 #undef ISOLINE_ARM64_FIELD
 
     /// @p use holding @p value, which the row fixes: no operand goes there.
@@ -471,15 +746,25 @@ namespace roles
         return OperandSlot { .role = OperandRole::Memory, .accessBytes = accessBytes, .addressForm = form };
     }
 
-    inline constexpr auto ZeroW = zero(RegisterView::Word);                           ///< w0 … w30, wzr.
-    inline constexpr auto ZeroX = zero(RegisterView::Doubleword);                     ///< x0 … x30, xzr.
-    inline constexpr auto StackW = stack(RegisterView::Word);                         ///< w0 … w30, wsp.
-    inline constexpr auto StackX = stack(RegisterView::Doubleword);                   ///< x0 … x30, sp.
-    inline constexpr auto Tested = zero(RegisterView::WordByTestBit);                 ///< tbz's register.
-    inline constexpr auto FloatB = floating(RegisterView::Byte);                      ///< b0 … b31.
-    inline constexpr auto FloatS = floating(RegisterView::Single);                    ///< s0 … s31.
-    inline constexpr auto FloatD = floating(RegisterView::Double);                    ///< d0 … d31.
-    inline constexpr auto Vector8B = floating(RegisterView::EightBytes);              ///< v0.8b … v31.8b.
+    inline constexpr auto ZeroW = zero(RegisterView::Word);                  ///< w0 … w30, wzr.
+    inline constexpr auto ZeroX = zero(RegisterView::Doubleword);            ///< x0 … x30, xzr.
+    inline constexpr auto StackW = stack(RegisterView::Word);                ///< w0 … w30, wsp.
+    inline constexpr auto StackX = stack(RegisterView::Doubleword);          ///< x0 … x30, sp.
+    inline constexpr auto Tested = zero(RegisterView::WordByTestBit);        ///< tbz's register.
+    inline constexpr auto FloatB = floating(RegisterView::Byte);             ///< b0 … b31.
+    inline constexpr auto FloatS = floating(RegisterView::Single);           ///< s0 … s31.
+    inline constexpr auto FloatD = floating(RegisterView::Double);           ///< d0 … d31.
+    inline constexpr auto FloatH = floating(RegisterView::Half);             ///< h0 … h31.
+    inline constexpr auto FloatQ = floating(RegisterView::Quad);             ///< q0 … q31.
+    inline constexpr auto Vector8B = floating(RegisterView::EightBytes);     ///< v0.8b … v31.8b.
+    inline constexpr auto Vector16B = floating(RegisterView::SixteenBytes);  ///< v0.16b … v31.16b.
+    inline constexpr auto Vector4H = floating(RegisterView::FourHalfwords);  ///< v0.4h … v31.4h.
+    inline constexpr auto Vector8H = floating(RegisterView::EightHalfwords); ///< v0.8h … v31.8h.
+    inline constexpr auto Vector2S = floating(RegisterView::TwoWords);       ///< v0.2s … v31.2s.
+    inline constexpr auto Vector4S = floating(RegisterView::FourWords);      ///< v0.4s … v31.4s.
+    inline constexpr auto Vector2D = floating(RegisterView::TwoDoublewords); ///< v0.2d … v31.2d.
+    inline constexpr auto Vector = floating(RegisterView::Vector);           ///< v0 … v31, bare.
+    inline constexpr auto TableOf2 = floating(RegisterView::TableOfTwo);     ///< v<n>.16b, v<n+1>.16b.
     inline constexpr auto Immediate = OperandSlot { .role = OperandRole::Immediate }; ///< An immediate.
     inline constexpr auto Condition = OperandSlot { .role = OperandRole::Condition }; ///< A condition.
     inline constexpr auto Label = OperandSlot { .role = OperandRole::Label };         ///< A block.
@@ -487,6 +772,7 @@ namespace roles
     inline constexpr auto Offset2 = memory(2, AddressForm::Offset);       ///< A halfword at [base, offset].
     inline constexpr auto Offset4 = memory(4, AddressForm::Offset);       ///< A word at [base, offset].
     inline constexpr auto Offset8 = memory(8, AddressForm::Offset);       ///< A doubleword at [base, offset].
+    inline constexpr auto Offset16 = memory(16, AddressForm::Offset);     ///< A quadword at [base, offset].
     inline constexpr auto PreIndex8 = memory(8, AddressForm::PreIndex);   ///< Doublewords at [base, offset]!.
     inline constexpr auto PostIndex8 = memory(8, AddressForm::PostIndex); ///< Doublewords at [base], offset.
     inline constexpr auto Base1 = memory(1, AddressForm::Base);           ///< A byte at [base].
@@ -507,7 +793,10 @@ enum class RowWidth : uint8_t
 enum class DestinationUse : uint8_t
 {
     Overwritten, ///< Writes it whole, reading nothing of it (every row but movk; also a row without one).
-    Kept,        ///< Reads it too: movk replaces one halfword and keeps the rest.
+    /// Reads it too: movk replaces one halfword and keeps the rest; ins and ld1 of one lane keep the other
+    /// lanes, bsl selects by it, and the narrowing 2 forms keep its low half. A load's transfer register is
+    /// its destination.
+    Kept,
 };
 
 } // namespace isoline::compiler::arm64

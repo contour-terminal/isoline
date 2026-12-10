@@ -13,6 +13,7 @@
 // zero-extension the row means, which is why encodeSynthesis() takes each step's own width (P6 Task 4
 // review).
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -37,8 +38,8 @@ namespace isoline::compiler::arm64
 /// atomics took the table past 256 rows, so its type is 16 bits.
 enum class Mnemonic : uint16_t
 {
-#define ISOLINE_ARM64_ENCODING(                                                         \
-    mnemonic, baseWord, rowFields, rowRoles, width, destination, spelling, alias, text) \
+#define ISOLINE_ARM64_ENCODING(                                                                 \
+    mnemonic, baseWord, rowFields, rowRoles, width, destination, spelling, alias, fusion, text) \
     mnemonic,
 #include <isoline/compiler/arm64/Encodings.def>
 #undef ISOLINE_ARM64_ENCODING
@@ -57,8 +58,8 @@ namespace fields
     }
 
 // Each row's fields, named after its mnemonic.
-#define ISOLINE_ARM64_ENCODING(                                                            \
-    rowMnemonic, baseWord, rowFields, rowRoles, width, destination, spelling, alias, text) \
+#define ISOLINE_ARM64_ENCODING(                                                                    \
+    rowMnemonic, baseWord, rowFields, rowRoles, width, destination, spelling, alias, fusion, text) \
     inline constexpr auto rowMnemonic = uses rowFields;
 #include <isoline/compiler/arm64/Encodings.def>
 #undef ISOLINE_ARM64_ENCODING
@@ -74,8 +75,8 @@ namespace roles
     }
 
 // Each row's operand slots, named after its mnemonic.
-#define ISOLINE_ARM64_ENCODING(                                                            \
-    rowMnemonic, baseWord, rowFields, rowRoles, width, destination, spelling, alias, text) \
+#define ISOLINE_ARM64_ENCODING(                                                                    \
+    rowMnemonic, baseWord, rowFields, rowRoles, width, destination, spelling, alias, fusion, text) \
     inline constexpr auto rowMnemonic = slots rowRoles;
 #include <isoline/compiler/arm64/Encodings.def>
 #undef ISOLINE_ARM64_ENCODING
@@ -93,22 +94,32 @@ struct EncodingRow
     DestinationUse destination;         ///< Whether it reads its destination register too.
     OracleSpelling spelling;            ///< How llvm-mc is asked to disassemble it.
     PrintedAlias alias;                 ///< The alias llvm-mc prints it as, by its meaning; or None.
+    Fusion fusion;                      ///< Whether it fuses a multiply and an add (relaxed SIMD alone).
     std::string_view llvmTemplate;      ///< Its llvm-mc syntax, {n} naming the n-th explicit operand.
 };
 
 /// Every instruction form, in Mnemonic order.
 inline constexpr auto EncodingTable = std::to_array<EncodingRow>({
-#define ISOLINE_ARM64_ENCODING(                                                                              \
-    rowMnemonic, rowBaseWord, rowFields, rowRoles, rowWidth, rowDestination, rowSpelling, rowAlias, rowText) \
-    EncodingRow { .mnemonic = Mnemonic::rowMnemonic,                                                         \
-                  .name = #rowMnemonic,                                                                      \
-                  .baseWord = (rowBaseWord),                                                                 \
-                  .fields = fields::rowMnemonic,                                                             \
-                  .slots = roles::rowMnemonic,                                                               \
-                  .width = RowWidth::rowWidth,                                                               \
-                  .destination = DestinationUse::rowDestination,                                             \
-                  .spelling = OracleSpelling::rowSpelling,                                                   \
-                  .alias = PrintedAlias::rowAlias,                                                           \
+#define ISOLINE_ARM64_ENCODING(rowMnemonic,                      \
+                               rowBaseWord,                      \
+                               rowFields,                        \
+                               rowRoles,                         \
+                               rowWidth,                         \
+                               rowDestination,                   \
+                               rowSpelling,                      \
+                               rowAlias,                         \
+                               rowFusion,                        \
+                               rowText)                          \
+    EncodingRow { .mnemonic = Mnemonic::rowMnemonic,             \
+                  .name = #rowMnemonic,                          \
+                  .baseWord = (rowBaseWord),                     \
+                  .fields = fields::rowMnemonic,                 \
+                  .slots = roles::rowMnemonic,                   \
+                  .width = RowWidth::rowWidth,                   \
+                  .destination = DestinationUse::rowDestination, \
+                  .spelling = OracleSpelling::rowSpelling,       \
+                  .alias = PrintedAlias::rowAlias,               \
+                  .fusion = Fusion::rowFusion,                   \
                   .llvmTemplate = (rowText) },
 #include <isoline/compiler/arm64/Encodings.def>
 #undef ISOLINE_ARM64_ENCODING
@@ -153,17 +164,15 @@ inline constexpr auto LastMnemonic = static_cast<Mnemonic>(MnemonicCount - 1);
 [[nodiscard]] constexpr bool fits(Field field, OperandSlot const& slot) noexcept
 {
     auto const range = fieldRow(field).range;
+    auto const shape = viewRow(slot.view).shape;
     switch (slot.role)
     {
         case OperandRole::GeneralOrZero:
-        case OperandRole::GeneralOrStack:
-            return range == FieldRange::Register && slot.view != RegisterView::None
-                   && slot.view != RegisterView::Byte && slot.view != RegisterView::Single
-                   && slot.view != RegisterView::Double && slot.view != RegisterView::EightBytes;
+        case OperandRole::GeneralOrStack: return range == FieldRange::Register && shape == ViewShape::General;
         case OperandRole::Float:
             return range == FieldRange::Register
-                   && (slot.view == RegisterView::Byte || slot.view == RegisterView::Single
-                       || slot.view == RegisterView::Double || slot.view == RegisterView::EightBytes);
+                   && (shape == ViewShape::Scalar || shape == ViewShape::Arrangement
+                       || shape == ViewShape::Bare);
         case OperandRole::Immediate:
             return range != FieldRange::Register && range != FieldRange::Displacement
                    && range != FieldRange::Condition;
@@ -171,15 +180,17 @@ inline constexpr auto LastMnemonic = static_cast<Mnemonic>(MnemonicCount - 1);
         case OperandRole::Label:
             return field == Field::Immediate26 || field == Field::Immediate19 || field == Field::Immediate14;
         case OperandRole::Memory:
+            if (slot.addressForm == AddressForm::Base)
+                return field == Field::FirstSource;
             return (field == Field::Immediate12 && slot.addressForm == AddressForm::Offset)
                    || field == Field::Immediate9 || field == Field::Immediate7
-                   || (field == Field::SecondSource && slot.addressForm == AddressForm::Offset)
-                   || (field == Field::FirstSource && slot.addressForm == AddressForm::Base);
+                   || (field == Field::SecondSource && slot.addressForm == AddressForm::Offset);
     }
     return false; // uncovered(role-without-case)
 }
 
-/// The fields a memory slot in @p field writes besides it: its base, and a register offset's extension.
+/// The fields a memory slot in @p field writes besides it: its base (the field itself for a base alone), and
+/// a register offset's extension.
 [[nodiscard]] constexpr uint32_t memoryFieldsBeside(Field field) noexcept
 {
     auto mask = maskOf(fieldRow(Field::FirstSource));
@@ -188,11 +199,81 @@ inline constexpr auto LastMnemonic = static_cast<Mnemonic>(MnemonicCount - 1);
     return mask;
 }
 
+/// Whether @p row's template is well-formed: `{n}` naming each explicit operand exactly once, and `{{` and
+/// `}}` a literal brace (a register list's, `ld1r { v0.16b }, [x0]`); nothing else in braces.
+[[nodiscard]] constexpr bool isWellFormedTemplate(EncodingRow const& row) noexcept
+{
+    auto named = std::array<uint8_t, MaximumExplicitOperands> {};
+    auto const& text = row.llvmTemplate;
+    auto position = std::size_t { 0 };
+    while (position < text.size())
+    {
+        auto const character = text[position];
+        if ((character == '{' || character == '}') && position + 1 < text.size()
+            && text[position + 1] == character)
+        {
+            position += 2; // an escaped brace
+            continue;
+        }
+        if (character == '}')
+            return false;
+        if (character == '{')
+        {
+            if (position + 2 >= text.size() || text[position + 2] != '}')
+                return false;
+            auto const index = static_cast<std::size_t>(text[position + 1] - '0');
+            if (index >= row.slots.size())
+                return false;
+            ++named[index];
+            position += 3;
+            continue;
+        }
+        ++position;
+    }
+    for (auto const index: std::views::iota(std::size_t { 0 }, row.slots.size()))
+        if (named[index] != 1)
+            return false;
+    return !text.empty();
+}
+
+/// Whether @p row loads into its transfer registers (ldr, ldur, ldp, ld1r, ldar, ldaxr, the LSE ld… forms and
+/// swp) rather than storing them or testing one (str, st1, stlr, stlxr, cbz, tbz, casal's new value): by its
+/// llvm-mc spelling, which the encoding oracle checks the row's word against.
+[[nodiscard]] constexpr bool isLoad(EncodingRow const& row) noexcept
+{
+    return row.llvmTemplate.starts_with("ld") || row.llvmTemplate.starts_with("swp");
+}
+
+/// Whether @p row reads its destination register too and has one: a destination operand, or a load's
+/// transfer register (`ld1 { v0.s }[1]` keeps the other lanes).
+[[nodiscard]] constexpr bool hasKeptDestination(EncodingRow const& row) noexcept
+{
+    auto const loads = isLoad(row);
+    return std::ranges::any_of(row.fields, [loads](FieldUse const& use) {
+        return use.binding == FieldBinding::Operand
+               && (use.field == Field::Destination || (loads && use.field == Field::Transfer));
+    });
+}
+
+/// The mnemonics of the instructions that fuse a float multiply and an add into one rounding: scalar (fmadd,
+/// fmsub, fnmadd, fnmsub) and by lanes (fmla, fmls, and the widening fmlal and fmlsl they begin).
+inline constexpr auto FusedMultiplyAddMnemonics =
+    std::to_array<std::string_view>({ "fmadd", "fmsub", "fnmadd", "fnmsub", "fmla", "fmls" });
+
+/// Whether @p row is spelled as a fused multiply-add (FusedMultiplyAddMnemonics), by its llvm-mc spelling,
+/// which the encoding oracle checks the row's word against.
+[[nodiscard]] constexpr bool spellsFusedMultiplyAdd(EncodingRow const& row) noexcept
+{
+    return std::ranges::any_of(FusedMultiplyAddMnemonics,
+                               [&](std::string_view fused) { return row.llvmTemplate.starts_with(fused); });
+}
+
 /// Whether @p row's columns agree with each other: one slot per operand field, each fitting its field; no
 /// two fields (a memory slot's base and extension among them) sharing a bit, and none with a bit of the base
-/// word set; bit 31 of the base word set exactly for an X64 row, and a W32 row naming no X register; a Kept
-/// destination only on a row with a destination operand; and a template naming each explicit operand exactly
-/// once.
+/// word set; bit 31 of the base word set exactly for an X64 row, and a W32 row naming no X register; Q (bit
+/// 30) fixed by every row that names lanes, 1 exactly when they are all whole registers; a Kept destination
+/// only on a row with a destination operand; Fusion RelaxedOnly exactly on a row spelled as a fused
+/// multiply-add; and a well-formed template (isWellFormedTemplate()).
 [[nodiscard]] constexpr bool isWellFormed(EncodingRow const& row) noexcept
 {
     auto const operands = static_cast<std::size_t>(std::ranges::count_if(
@@ -223,43 +304,64 @@ inline constexpr auto LastMnemonic = static_cast<Mnemonic>(MnemonicCount - 1);
     auto const sixtyFourBit = (row.baseWord & maskOf(fieldRow(Field::SixtyFourBit))) != 0;
     if (row.width != RowWidth::None && sixtyFourBit != (row.width == RowWidth::X64))
         return false;
-    auto const hasDestination = std::ranges::any_of(row.fields, [](FieldUse const& use) {
-        return use.binding == FieldBinding::Operand && use.field == Field::Destination;
-    });
-    if (row.destination == DestinationUse::Kept && !hasDestination)
-        return false;
-    // Every {n} names an explicit operand, and each is named once.
-    auto named = std::array<uint8_t, MaximumExplicitOperands> {};
-    auto const& text = row.llvmTemplate;
-    for (auto const position: std::views::iota(std::size_t { 0 }, text.size()))
+    // A row naming lanes fixes Q, never leaving it to its base word by omission: 1 exactly when every
+    // arrangement it names is a whole register's (xtn's 8b destination is the low half; xtn2's 16b the
+    // whole).
+    auto const isArrangement = [](OperandSlot const& slot) {
+        return viewRow(slot.view).shape == ViewShape::Arrangement;
+    };
+    if (std::ranges::any_of(row.slots, isArrangement))
     {
-        if (text[position] != '{')
-            continue;
-        if (position + 2 >= text.size() || text[position + 2] != '}')
+        auto const wholeRegisters = std::ranges::all_of(row.slots, [&](OperandSlot const& slot) {
+            return !isArrangement(slot) || viewRow(slot.view).bits == 128;
+        });
+        auto const quadword = std::ranges::find_if(row.fields, [](FieldUse const& use) {
+            return use.field == Field::Quadword && use.binding == FieldBinding::Fixed;
+        });
+        if (quadword == row.fields.end() || quadword->value != (wholeRegisters ? 1 : 0))
             return false;
-        auto const index = static_cast<std::size_t>(text[position + 1] - '0');
-        if (index >= row.slots.size())
-            return false;
-        ++named[index];
     }
-    for (auto const index: std::views::iota(std::size_t { 0 }, row.slots.size()))
-        if (named[index] != 1)
-            return false;
-    return !text.empty();
+    if (row.destination == DestinationUse::Kept && !hasKeptDestination(row))
+        return false;
+    if ((row.fusion == Fusion::RelaxedOnly) != spellsFusedMultiplyAdd(row))
+        return false;
+    return isWellFormedTemplate(row);
 }
 
-static_assert(
-    [] {
-        auto index = std::size_t { 0 };
-        for (auto const& row: EncodingTable)
-        {
-            if (std::to_underlying(row.mnemonic) != index || !isWellFormed(row))
-                return false;
-            ++index;
-        }
-        return index == MnemonicCount;
-    }(),
-    "EncodingTable must hold one well-formed row per Mnemonic, at the index of its enumerator");
+/// How many rows one constant evaluation of a check over the whole table covers. Such a check is split into
+/// one evaluation per chunk of rows, each within the compilers' constexpr step limits (Clang's 2^20 steps,
+/// MSVC's), which the whole table exceeds: every row's pairs (rowsDecodeUnambiguously()), and every row's
+/// well-formedness (rowsAreWellFormed()), kept within MSVC's tighter limit before the table outgrows it.
+inline constexpr auto ChunkRows = std::size_t { 32 };
+
+/// How many chunks of ChunkRows rows the table is checked in.
+inline constexpr auto TableChunks = (MnemonicCount + ChunkRows - 1) / ChunkRows;
+
+/// Whether @p Check holds for the rows of chunk @p Chunk: one constant evaluation.
+template <auto Check, std::size_t Chunk>
+inline constexpr bool ChunkHolds = Check(Chunk * ChunkRows, std::min((Chunk + 1) * ChunkRows, MnemonicCount));
+
+/// Whether @p Check holds for every chunk of the table, each chunk its own constant evaluation.
+template <auto Check>
+[[nodiscard]] consteval bool everyChunkHolds() noexcept
+{
+    return []<std::size_t... Chunks>(std::index_sequence<Chunks...>) {
+        return (ChunkHolds<Check, Chunks> && ...);
+    }(std::make_index_sequence<TableChunks> {});
+}
+
+/// Whether the rows from @p first up to @p last (exclusive) are well-formed, each at the index of its
+/// enumerator.
+[[nodiscard]] constexpr bool rowsAreWellFormed(std::size_t first, std::size_t last) noexcept
+{
+    for (auto const index: std::views::iota(first, last))
+        if (std::to_underlying(EncodingTable[index].mnemonic) != index || !isWellFormed(EncodingTable[index]))
+            return false;
+    return true;
+}
+
+static_assert(everyChunkHolds<rowsAreWellFormed>(),
+              "EncodingTable must hold one well-formed row per Mnemonic, at the index of its enumerator");
 
 /// The bits of the instruction word a row fixes, and their values: a word is the row's when it has those
 /// values in those bits. What its explicit operands go into (a memory slot's base and extension with its
@@ -347,15 +449,17 @@ inline constexpr auto RowPatterns = [] {
     return true;
 }
 
-// In two halves by pairs, each its own constant evaluation's step budget: the table's rows outgrew one.
-/// The row that splits EncodingTable's pairs in two: about Count·(1 − 1/√2) rows hold the first half.
-inline constexpr auto UnambiguityHalf = MnemonicCount * 29 / 100;
-static_assert(areRowsUnambiguous(RowPatterns, 0, UnambiguityHalf),
-              "Any two rows of EncodingTable must match disjoint words, or one strictly more specific ones "
-              "than the other");
-static_assert(areRowsUnambiguous(RowPatterns, UnambiguityHalf, MnemonicCount),
-              "Any two rows of EncodingTable must match disjoint words, or one strictly more specific ones "
-              "than the other");
+/// Whether each row from @p first up to @p last (exclusive) and every later row match disjoint words, or one
+/// of them strictly more specific ones (areRowsUnambiguous() of RowPatterns).
+[[nodiscard]] constexpr bool rowsDecodeUnambiguously(std::size_t first, std::size_t last) noexcept
+{
+    return areRowsUnambiguous(RowPatterns, first, last);
+}
+
+static_assert(
+    everyChunkHolds<rowsDecodeUnambiguously>(),
+    "Any two rows of EncodingTable must match disjoint words, or one strictly more specific ones than "
+    "the other");
 
 /// arm64's condition codes, by their encoding: what a Condition operand's Immediate holds.
 enum class ConditionCode : uint8_t

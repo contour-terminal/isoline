@@ -176,10 +176,12 @@ compiler/arm64/BranchLayout.cpp | sizeFunction | 1 | allocates (std::bad_alloc r
 compiler/arm64/Encoder.cpp | labelFixup | 1 | a throwing interface
 compiler/arm64/Encoder.cpp | encode | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Encoder.cpp | offsetField | 1 | a throwing interface
+compiler/arm64/EncodingSamples.cpp | vectorImmediateValues | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/EncodingSamples.cpp | immediateValues | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/EncodingSamples.cpp | immediateIn | 1 | a throwing interface
 compiler/arm64/EncodingSamples.cpp | pinnedPicks | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/EncodingSamples.cpp | encodeSample | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/EncodingSamples.cpp | vectorImmediateText | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | BufferAssembler::bindBlock | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | BufferAssembler::branchTo | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | BufferAssembler::emit | 1 | allocates (std::bad_alloc reaches the P17 boundary)

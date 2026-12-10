@@ -1705,6 +1705,31 @@ TEST_CASE("Arm64Instructions.constraintsFollowTheRows")
     CHECK(constraintsOf(opcodeOf(Pseudo::AllocateStack)).size() == 1);
 }
 
+TEST_CASE("Arm64Instructions.registerListsNameEveryRegister")
+{
+    // tbl's table of two reads v<n> and v<n + 1>, which no allocator places as a pair: the table is fixed to
+    // v30 and the register after it is a fixed Use of its own, after the explicit operands.
+    using isoline::compiler::arm64::constraintsOf;
+    using isoline::compiler::machine::OperandConstraint;
+    using isoline::compiler::machine::OperandRole;
+    using isoline::compiler::machine::RegisterClass;
+    auto const fixedUse = [](uint8_t number) {
+        return OperandConstraint { .role = OperandRole::Use,
+                                   .registerClass = RegisterClass::Float,
+                                   .fixed = number };
+    };
+    auto const two = constraintsOf(opcodeOf(Mnemonic::TblTwoRegisters));
+    REQUIRE(two.size() == 4);
+    CHECK(two[0] == OperandConstraint { .role = OperandRole::Def, .registerClass = RegisterClass::Float });
+    CHECK(two[1] == fixedUse(30));
+    CHECK(two[2] == OperandConstraint { .role = OperandRole::Use, .registerClass = RegisterClass::Float });
+    CHECK(two[3] == fixedUse(31));
+    // A table of one register is an ordinary Use.
+    auto const one = constraintsOf(opcodeOf(Mnemonic::TblOneRegister));
+    REQUIRE(one.size() == 3);
+    CHECK_FALSE(one[1].fixed.has_value());
+}
+
 TEST_CASE("Arm64Selector.multiplyAccumulateForms")
 {
     struct Case

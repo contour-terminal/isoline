@@ -858,6 +858,7 @@ if(ISOLINE_TESTING)
         "Arm64GuardMode|300"
         "Arm64Hardening"
         "Arm64Hostile"
+        "Arm64Immediates"
         "Arm64Instructions"
         "Arm64Lowering"
         "Arm64Memory|300"

@@ -5,8 +5,8 @@
 // is meant to be. samplesFor() picks, per row, every register of each register slot (x0 … x30 and the one
 // register 31 the slot names: sp or xzr), every condition, the immediates each field takes at its edges
 // (a spread of the logical immediates, every halfword position, every shift and extension), labels and
-// offsets at both ends of their range, at most MaximumSamplesPerRow by a deterministic stride, and none the
-// architecture calls constrained unpredictable (ldp of one register twice, write-back into a transfer
+// offsets at both ends of their range, up to maximumSamplesOf() the row by a deterministic stride, and none
+// the architecture calls constrained unpredictable (ldp of one register twice, write-back into a transfer
 // register). intendedText() renders the row's template with the sample's operands as llvm-mc spells them,
 // computed from the row's meaning and knowing nothing of the encoder: where llvm-mc prints an alias even
 // under -M no-aliases (`mov x0, #-2` for movn x0, #1), it renders the value the row means (the halfword,
@@ -30,8 +30,17 @@
 namespace isoline::compiler::arm64
 {
 
-/// The most samples samplesFor() returns for one row.
+/// The most combinations samplesFor() takes of a row of P5's, and of any row (maximumSamplesOf()), besides
+/// the diagonal that takes each value of each slot once.
 inline constexpr auto MaximumSamplesPerRow = std::size_t { 512 };
+
+/// The most combinations samplesFor() takes of @p mnemonic's row, by the sampling breadth of its run of rows:
+/// MaximumSamplesPerRow for P5's rows, 128 for P5b's NEON rows (two or three slots of 32 vector registers,
+/// which a fourth of the samples covers as well). The diagonal that takes each value of each slot once comes
+/// on top where one slot has more values.
+/// @param mnemonic The row.
+/// @return The cap.
+[[nodiscard]] std::size_t maximumSamplesOf(Mnemonic mnemonic) noexcept;
 
 /// One instruction to encode and check: a row, its explicit operands, and where its label lies.
 struct EncodingSample
@@ -52,8 +61,11 @@ struct EncodingSample
 };
 
 /// The stride samplesFor() walks a row's @p total combinations with past its diagonal: about total over
-/// MaximumSamplesPerRow, and coprime with @p total, so that its multiples modulo @p total are all distinct.
-[[nodiscard]] std::size_t samplingStride(std::size_t total) noexcept;
+/// @p maximum, and coprime with @p total, so that its multiples modulo @p total are all distinct.
+/// @param total How many combinations the row's slots' values make.
+/// @param maximum The most the row takes (maximumSamplesOf()).
+/// @return The stride.
+[[nodiscard]] std::size_t samplingStride(std::size_t total, std::size_t maximum) noexcept;
 
 /// One value an operand slot takes in the samples.
 struct SlotSample
@@ -73,8 +85,8 @@ struct SlotSample
                                                          std::pmr::memory_resource& memory);
 
 /// The samples of @p mnemonic's row, in a deterministic order: every value of each operand slot at least
-/// once, then a stride through all their combinations, at most MaximumSamplesPerRow in all, none the
-/// architecture calls constrained unpredictable.
+/// once, then a stride through all their combinations until maximumSamplesOf() the row are taken (every
+/// combination where they are fewer), none the architecture calls constrained unpredictable.
 /// @param mnemonic The row.
 /// @param memory Where the samples are allocated.
 /// @return Its samples; at least one.

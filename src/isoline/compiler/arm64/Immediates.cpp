@@ -41,6 +41,18 @@ namespace
     });
     // clang-format on
 
+    // clang-format off
+    constexpr auto VectorModifiedImmediates = std::to_array<VectorModifiedImmediateRow>({
+#define ISOLINE_VECTOR_MODIFIED_IMMEDIATE(bits, opField, cmodeField, imm8Field) \
+        { .value = (bits), .encoding = { .op = (opField), .cmode = (cmodeField), .imm8 = (imm8Field) } },
+#include <isoline/compiler/arm64/VectorModifiedImmediates.def>
+#undef ISOLINE_VECTOR_MODIFIED_IMMEDIATE
+    });
+    // clang-format on
+
+    static_assert(VectorModifiedImmediates.size() == VectorModifiedImmediateCount,
+                  "VectorModifiedImmediates.def must hold every vector modified immediate");
+
     static_assert(LogicalImmediates64.size() == LogicalImmediateCount64,
                   "LogicalImmediates.def must hold every 64-bit logical immediate");
     static_assert(LogicalImmediates32.size() == LogicalImmediateCount32,
@@ -249,6 +261,20 @@ std::optional<LogicalImmediate> encodeLogicalImmediate(uint64_t value, OperandWi
     auto const table = logicalImmediates(width);
     auto const found = std::ranges::lower_bound(table, value, {}, &LogicalImmediateRow::value);
     if (found == table.end() || found->value != value)
+        return std::nullopt;
+    return found->encoding;
+}
+
+std::span<VectorModifiedImmediateRow const> vectorModifiedImmediates() noexcept
+{
+    return VectorModifiedImmediates;
+}
+
+std::optional<VectorModifiedImmediate> encodeVectorModifiedImmediate(uint64_t value) noexcept
+{
+    auto const found =
+        std::ranges::lower_bound(VectorModifiedImmediates, value, {}, &VectorModifiedImmediateRow::value);
+    if (found == VectorModifiedImmediates.end() || found->value != value)
         return std::nullopt;
     return found->encoding;
 }

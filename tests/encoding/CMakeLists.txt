@@ -69,6 +69,14 @@ if(isolineLlvmMc)
                      --golden "${CMAKE_CURRENT_SOURCE_DIR}/arm64.golden"
                      --logical-immediates
                          "${PROJECT_SOURCE_DIR}/src/isoline/compiler/arm64/LogicalImmediates.def")
+    # Every value of arm64's VectorModifiedImmediates.def, as the movi, mvni or fmov writing it: llvm-mc must read
+    # each as the instruction its value spells. The whole table, so no golden: the unit tests re-derive the
+    # table and sample its rows through arm64.golden.
+    add_test(NAME encoding-oracle.arm64-vector-immediates
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-encodings.py"
+                     --architecture arm64-vector-immediates
+                     --samples "$<TARGET_FILE:isoline_encoding_samples>"
+                     --llvm-mc "${isolineLlvmMc}")
     # arm64's encoded sequences, read by llvm-mc as aarch64 with FEAT_GCS.
     add_test(NAME encoding-oracle.arm64-sequences
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-encodings.py"
@@ -82,6 +90,6 @@ if(isolineLlvmMc)
                      "-DPYTHON=${Python3_EXECUTABLE}" "-DCHECKER=${PROJECT_SOURCE_DIR}/scripts/check-encodings.py"
                      "-DLLVM_MC=${isolineLlvmMc}" "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/decoded-samples.txt"
                      -P "${CMAKE_CURRENT_SOURCE_DIR}/RunDisassemblerOracle.cmake")
-    set_tests_properties(encoding-oracle.x86_64 encoding-oracle.arm64 encoding-oracle.arm64-sequences
-                         disassembler-oracle PROPERTIES LABELS oracle)
+    set_tests_properties(encoding-oracle.x86_64 encoding-oracle.arm64 encoding-oracle.arm64-vector-immediates
+                         encoding-oracle.arm64-sequences disassembler-oracle PROPERTIES LABELS oracle)
 endif()

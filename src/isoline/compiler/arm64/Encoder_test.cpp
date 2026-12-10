@@ -165,6 +165,17 @@ std::vector<std::string> goldenLines()
     return lines;
 }
 
+/// Whether @p row names a vector register: as lanes, bare, or as one 128-bit scalar (a NEON row).
+bool isVectorRow(isoline::compiler::arm64::EncodingRow const& row)
+{
+    using isoline::compiler::arm64::RegisterView;
+    using isoline::compiler::arm64::ViewShape;
+    return std::ranges::any_of(row.slots, [](isoline::compiler::arm64::OperandSlot const& slot) {
+        auto const shape = isoline::compiler::arm64::viewRow(slot.view).shape;
+        return shape == ViewShape::Arrangement || shape == ViewShape::Bare || slot.view == RegisterView::Quad;
+    });
+}
+
 /// The constants the carried review item names: each needs a W-form first step in an X register, or an X
 /// movk after one, so an encoder that took sf from the register would write the wrong upper word.
 constexpr auto WidthSensitiveConstants =
@@ -335,7 +346,7 @@ TEST_CASE("Arm64Encoder.everyRegisterSlotRefusesTheOther31")
             }
         }
     }
-    CHECK(slots == 513); // every General and memory slot of the 282 rows
+    CHECK(slots == 545); // every General and memory slot of the 547 rows
 }
 
 TEST_CASE("Arm64Encoder.rowsDecodeUnambiguously")
@@ -483,6 +494,30 @@ TEST_CASE("Arm64Encoder.refusesUnencodableImmediates")
     CHECK(refusalOf(Mnemonic::B,
                     MachineOperand { LabelOperand { .block = isoline::compiler::machine::BlockId { 1 } } })
           == EncodeError::UnknownLabel);
+    // NEON: a right shift of 1 … the lane's bits, a left one below them; a lane, a byte of ext within the
+    // register; a vector constant only of a value some movi, mvni or fmov writes; [base] alone, no offset or
+    // index.
+    using V = FloatRegister;
+    CHECK(refusalOf(Mnemonic::SshrSixteenBytes, reg(V::V0), reg(V::V1), 0)
+          == EncodeError::ImmediateOutOfRange);
+    CHECK(refusalOf(Mnemonic::UshrTwoDoublewords, reg(V::V0), reg(V::V1), 65)
+          == EncodeError::ImmediateOutOfRange);
+    CHECK(bytesOf(Mnemonic::UshrSixteenBytes, reg(V::V0), reg(V::V1), 8) == "20 04 08 6f");
+    CHECK(refusalOf(Mnemonic::ShlFourWords, reg(V::V0), reg(V::V1), 32) == EncodeError::ImmediateOutOfRange);
+    CHECK(refusalOf(Mnemonic::UmovWord, GeneralRegister::X0, reg(V::V1), 4)
+          == EncodeError::ImmediateOutOfRange);
+    CHECK(refusalOf(Mnemonic::ExtSixteenBytes, reg(V::V0), reg(V::V1), reg(V::V2), 16)
+          == EncodeError::ImmediateOutOfRange);
+    CHECK(refusalOf(Mnemonic::VectorModifiedImmediate, reg(V::V0), 0x0102'0304'0506'0708)
+          == EncodeError::ImmediateOutOfRange);
+    CHECK(refusalOf(Mnemonic::Ld1rFourWords, reg(V::V0), memory(GeneralRegister::X1, 4))
+          == EncodeError::OperandMismatch);
+    CHECK(refusalOf(Mnemonic::Ld1rFourWords,
+                    reg(V::V0),
+                    indexed(GeneralRegister::X1, GeneralRegister::X2, 1, IndexExtension::None))
+          == EncodeError::OperandMismatch);
+    CHECK(refusalOf(Mnemonic::LdrQ, reg(V::V0), memory(GeneralRegister::X1, 8))
+          == EncodeError::MisalignedOffset);
     // The operand count and kinds are the row's.
     CHECK(refusalOf(Mnemonic::AddX, GeneralRegister::X0, GeneralRegister::X1)
           == EncodeError::OperandMismatch);
@@ -533,6 +568,55 @@ TEST_CASE("Arm64Encoder.wellFormedRefusesBrokenRows")
     }
     broken = encodingRow(Mnemonic::Isb);
     broken.llvmTemplate = "";
+    CHECK_FALSE(isWellFormed(broken));
+    // A literal brace is doubled; a lone closing one, or an operand in single braces left open, is broken.
+    auto const& listed = encodingRow(Mnemonic::Ld1rFourWords);
+    CHECK(isWellFormed(listed));
+    for (auto const text:
+         { "ld1r { {0} }}, {1}", "ld1r {{ {0} }, {1}", "ld1r {{ {0} }}, {1}}", "ld1r {0}, {1}" })
+    {
+        INFO(text);
+        broken = listed;
+        broken.llvmTemplate = text;
+        CHECK((std::string_view { text } == "ld1r {0}, {1}") == isWellFormed(broken));
+    }
+    // A row naming lanes fixes Q, to 1 exactly when they are all a whole register's.
+    auto const& lanes = encodingRow(Mnemonic::AddFourWords);
+    REQUIRE(isWellFormed(lanes));
+    auto const withoutQ = std::to_array({ fields::Destination, fields::FirstSource, fields::SecondSource });
+    broken = lanes;
+    broken.fields = withoutQ; // Q left to the base word
+    CHECK_FALSE(isWellFormed(broken));
+    auto const lowHalfQ = std::to_array({ fields::Destination,
+                                          fields::FirstSource,
+                                          fields::SecondSource,
+                                          fields::fixed(fields::Quadword, 0) });
+    broken = lanes;
+    broken.fields = lowHalfQ; // 4s lanes in the low half
+    CHECK_FALSE(isWellFormed(broken));
+    broken = encodingRow(Mnemonic::XtnEightBytes);
+    REQUIRE(isWellFormed(broken));
+    broken.slots = lanes.slots.first(2); // xtn's 8b destination made a whole register's 4s, Q still 0
+    CHECK_FALSE(isWellFormed(broken));
+    // A load keeps its transfer register's other lanes; a store has no destination to keep.
+    CHECK(isWellFormed(encodingRow(Mnemonic::Ld1LaneByte)));
+    broken = encodingRow(Mnemonic::St1LaneByte);
+    REQUIRE(isWellFormed(broken));
+    broken.destination = arm64::DestinationUse::Kept;
+    CHECK_FALSE(isWellFormed(broken));
+    // A fused multiply-add (fmla, fmls, fmadd, …) rounds once where Wasm rounds twice: a row spelled as one
+    // must be RelaxedOnly (Fusion), and only such a row may.
+    for (auto const text: { "fmla {0}, {1}, {2}", "fmls {0}, {1}, {2}" })
+    {
+        INFO(text);
+        broken = lanes;
+        broken.llvmTemplate = text;
+        CHECK_FALSE(isWellFormed(broken));
+        broken.fusion = arm64::Fusion::RelaxedOnly;
+        CHECK(isWellFormed(broken));
+    }
+    broken = lanes;
+    broken.fusion = arm64::Fusion::RelaxedOnly; // add, marked as fusing
     CHECK_FALSE(isWellFormed(broken));
     // The column helpers, at run time.
     CHECK(fields::uses(fields::Destination).size() == 1);
@@ -612,6 +696,23 @@ TEST_CASE("Arm64Encoder.fieldsAdmitTheirRolesAlone")
         { .field = Field::SecondSource, .slot = roles::Offset8, .fits = true },
         { .field = Field::SecondSource, .slot = roles::PreIndex8, .fits = false },
         { .field = Field::Destination, .slot = roles::Offset8, .fits = false },
+        // NEON: every Float view in a register field, none for a General role; [base] alone in FirstSource
+        // only.
+        { .field = Field::Destination, .slot = roles::FloatH, .fits = true },
+        { .field = Field::Transfer, .slot = roles::FloatQ, .fits = true },
+        { .field = Field::Destination, .slot = roles::Vector4S, .fits = true },
+        { .field = Field::FirstSource, .slot = roles::Vector, .fits = true },
+        { .field = Field::FirstSource, .slot = roles::TableOf2, .fits = true },
+        { .field = Field::Destination, .slot = roles::zero(RegisterView::FourWords), .fits = false },
+        { .field = Field::Destination, .slot = roles::floating(RegisterView::Word), .fits = false },
+        { .field = Field::LaneWord, .slot = roles::Immediate, .fits = true },
+        { .field = Field::RightShiftByte, .slot = roles::Immediate, .fits = true },
+        { .field = Field::VectorImmediate, .slot = roles::Immediate, .fits = true },
+        { .field = Field::FirstSource, .slot = roles::Base4, .fits = true },
+        { .field = Field::Immediate9, .slot = roles::Base4, .fits = false },
+        { .field = Field::SecondSource, .slot = roles::Base4, .fits = false },
+        { .field = Field::FirstSource, .slot = roles::Offset8, .fits = false },
+        { .field = Field::Immediate12, .slot = roles::Offset16, .fits = true },
     });
     for (auto const& [index, entry]: core::views::enumerate(cases))
     {
@@ -700,11 +801,15 @@ TEST_CASE("Arm64EncodingSamples.refusalAndStride")
     for (auto const total:
          { std::size_t { 4'608 }, std::size_t { 32'768 }, std::size_t { 196'608 }, std::size_t { 3'675 } })
     {
-        auto const stride = isoline::compiler::arm64::samplingStride(total);
+        auto const stride =
+            isoline::compiler::arm64::samplingStride(total, isoline::compiler::arm64::MaximumSamplesPerRow);
         INFO(total << " " << stride);
         CHECK(std::gcd(stride, total) == 1);
     }
-    CHECK(isoline::compiler::arm64::samplingStride(4'608) == 11); // 9 shares a factor of 3 with 4'608
+    // 9 shares a factor of 3 with 4'608; for 128 samples, 4'608 / 128 = 36, made odd, is coprime with it.
+    CHECK(isoline::compiler::arm64::samplingStride(4'608, isoline::compiler::arm64::MaximumSamplesPerRow)
+          == 11);
+    CHECK(isoline::compiler::arm64::samplingStride(4'608, 128) == 37);
 }
 
 TEST_CASE("Arm64Encoder.describesEveryError")
@@ -723,13 +828,18 @@ TEST_CASE("Arm64Encoder.describesEveryError")
 
 TEST_CASE("Arm64Encoder.hasNoFusedMultiplyAdd")
 {
-    // Wasm rounds a float multiply and an add separately: no row fuses them (P6 Global Constraints).
+    // Wasm rounds a float multiply and an add separately: no row fuses them (P6 Global Constraints) but one
+    // whose Fusion is RelaxedOnly, which relaxed SIMD's production rows alone select (D14); none is yet. A
+    // row spelled fmadd, fmsub, fnmadd, fnmsub, fmla or fmls is one (isWellFormed()).
     for (auto const& row: EncodingTable)
-        for (auto const fused: { "fmadd", "fmsub", "fnmadd", "fnmsub" })
-        {
-            INFO(row.name);
-            CHECK_FALSE(row.llvmTemplate.starts_with(fused));
-        }
+    {
+        INFO(row.name);
+        CHECK(row.fusion == isoline::compiler::arm64::Fusion::Unfused);
+        CHECK_FALSE(isoline::compiler::arm64::spellsFusedMultiplyAdd(row));
+    }
+    for (auto const fused: { "fmadd", "fmsub", "fnmadd", "fnmsub", "fmla", "fmls" })
+        CHECK(std::ranges::contains(isoline::compiler::arm64::FusedMultiplyAddMnemonics,
+                                    std::string_view { fused }));
 }
 
 TEST_CASE("Arm64Encoder.hintRowsAreAliased")
@@ -763,7 +873,7 @@ TEST_CASE("Arm64Encoder.hintRowsAreAliased")
         registerOffsets += isRegisterOffset ? 1 : 0;
     }
     CHECK(hints == 5); // bti c, bti j, paciasp, autiasp, csdb
-    CHECK(registerOffsets == 17);
+    CHECK(registerOffsets == 19);
 }
 
 TEST_CASE("Arm64Encoder.matchesTheCachedAgreement")
@@ -799,6 +909,109 @@ TEST_CASE("Arm64Encoder.matchesTheCachedAgreement")
         goldenRows.insert(entry.substr(start, end == std::string::npos ? std::string::npos : end - start));
     }
     CHECK(goldenRows == rows);
+}
+
+TEST_CASE("Arm64Encoder.neonRowsMatchLlvmMc")
+{
+    // Words llvm-mc 22.1.8 assembles (`--show-encoding -mattr=+v8.5a,…,+neon`), one per kind of NEON field: Q
+    // of a whole register and of its low half, the element size, a lane index of each place, a shift each
+    // way, a register list, [base] alone, and a modified immediate of each kind.
+    using V = FloatRegister;
+    using G = GeneralRegister;
+    auto const base = [](G general) {
+        return MachineOperand { MemoryOperand { .base = RegisterName::of(physical(general)),
+                                                .displacement = 0 } };
+    };
+    CHECK(bytesOf(Mnemonic::AddFourWords, reg(V::V0), reg(V::V1), reg(V::V2)) == "20 84 a2 4e");
+    CHECK(bytesOf(Mnemonic::OrrSixteenBytes, reg(V::V0), reg(V::V1), reg(V::V1)) == "20 1c a1 4e"); // mov
+    CHECK(bytesOf(Mnemonic::NotSixteenBytes, reg(V::V0), reg(V::V1)) == "20 58 20 6e");
+    CHECK(bytesOf(Mnemonic::SshllEightHalfwords, reg(V::V0), reg(V::V1)) == "20 a4 08 0f"); // sxtl
+    CHECK(bytesOf(Mnemonic::Ushll2FourWords, reg(V::V0), reg(V::V1)) == "20 a4 10 6f");     // uxtl2
+    CHECK(bytesOf(Mnemonic::SqxtunEightBytes, reg(V::V0), reg(V::V1)) == "20 28 21 2e");
+    CHECK(bytesOf(Mnemonic::Smull2TwoDoublewords, reg(V::V0), reg(V::V1), reg(V::V2)) == "20 c0 a2 4e");
+    CHECK(bytesOf(Mnemonic::FcvtlTwoDoubles, reg(V::V0), reg(V::V1)) == "20 78 61 0e");
+    CHECK(bytesOf(Mnemonic::FcvtnTwoSingles, reg(V::V0), reg(V::V1)) == "20 68 61 0e");
+    CHECK(bytesOf(Mnemonic::FrintnFourSingles, reg(V::V0), reg(V::V1)) == "20 88 21 4e");
+    CHECK(bytesOf(Mnemonic::SdotFourWords, reg(V::V0), reg(V::V1), reg(V::V2)) == "20 94 82 4e");
+    CHECK(bytesOf(Mnemonic::UmaxvFourWords, reg(V::V0), reg(V::V1)) == "20 a8 b0 6e");
+    CHECK(bytesOf(Mnemonic::UminvSixteenBytes, reg(V::V0), reg(V::V1)) == "20 a8 31 6e");
+    CHECK(bytesOf(Mnemonic::CmeqZeroFourWords, reg(V::V0), reg(V::V1)) == "20 98 a0 4e");
+    CHECK(bytesOf(Mnemonic::ShlSixteenBytes, reg(V::V0), reg(V::V1), 7) == "20 54 0f 4f");
+    CHECK(bytesOf(Mnemonic::SshrTwoDoublewords, reg(V::V0), reg(V::V1), 64) == "20 04 40 4f");
+    CHECK(bytesOf(Mnemonic::UmovByte, G::X0, reg(V::V1), 3) == "20 3c 07 0e");
+    CHECK(bytesOf(Mnemonic::UmovDoubleword, G::X0, reg(V::V1), 1) == "20 3c 18 4e");
+    CHECK(bytesOf(Mnemonic::InsGeneralWord, reg(V::V0), 1, G::X1) == "20 1c 0c 4e");
+    CHECK(bytesOf(Mnemonic::InsElementWord, reg(V::V0), 1, reg(V::V2), 3) == "40 64 0c 6e");
+    CHECK(bytesOf(Mnemonic::DupGeneralFourWords, reg(V::V0), G::X1) == "20 0c 04 4e");
+    CHECK(bytesOf(Mnemonic::DupElementFourWords, reg(V::V0), reg(V::V1), 2) == "20 04 14 4e");
+    CHECK(bytesOf(Mnemonic::ExtSixteenBytes, reg(V::V0), reg(V::V1), reg(V::V2), 15) == "20 78 02 6e");
+    CHECK(bytesOf(Mnemonic::TblTwoRegisters, reg(V::V0), reg(V::V30), reg(V::V2)) == "c0 23 02 4e");
+    CHECK(bytesOf(Mnemonic::Ld1rSixteenBytes, reg(V::V0), base(G::X1)) == "20 c0 40 4d");
+    CHECK(bytesOf(Mnemonic::Ld1LaneWord, reg(V::V0), 3, base(G::X1)) == "20 90 40 4d");
+    CHECK(bytesOf(Mnemonic::St1LaneDoubleword, reg(V::V0), 1, base(G::StackPointer)) == "e0 87 00 4d");
+    CHECK(bytesOf(Mnemonic::LdrQ, reg(V::V0), memory(G::X1, 16)) == "20 04 c0 3d");
+    CHECK(bytesOf(Mnemonic::LdurQ, reg(V::V0), memory(G::X1, -1)) == "20 f0 df 3c");
+    CHECK(bytesOf(Mnemonic::StrQ, reg(V::V31), memory(G::StackPointer, 65'520)) == "ff ff bf 3d");
+    CHECK(bytesOf(Mnemonic::LdrQRegister, reg(V::V0), indexed(G::X1, G::X2, 16, IndexExtension::None))
+          == "20 78 e2 3c");
+    // movi .4s, #18, lsl #8; mvni .4s, #0 (all ones, D11); movi .2d, #0xff000000000000ff; fmov .4s, #1.0.
+    CHECK(bytesOf(Mnemonic::VectorModifiedImmediate, reg(V::V0), 0x0000'1200'0000'1200) == "40 26 00 4f");
+    CHECK(bytesOf(Mnemonic::VectorModifiedImmediate, reg(V::V0), -1) == "00 04 00 6f");
+    CHECK(bytesOf(Mnemonic::VectorModifiedImmediate, reg(V::V0), 0xFF00'0000'0000'00FF) == "20 e4 04 6f");
+    CHECK(bytesOf(Mnemonic::VectorModifiedImmediate, reg(V::V0), 0x3F80'0000'3F80'0000) == "00 f6 03 4f");
+    // Every NEON row's samples are in the cached agreement: Arm64Encoder.matchesTheCachedAgreement.
+}
+
+TEST_CASE("Arm64Encoder.everyVectorRowExercised")
+{
+    // Every NEON row is sampled with every vector register in every vector slot (v0, v7, v8, v15, v16 and v31
+    // among them, and v31's table wrapping to v0), and with every value of every other slot; each sample
+    // encodes (the cached agreement holds its text). A row's Q is fixed and agrees with its arrangements
+    // (isWellFormed()), so the samples read both halves: the low one (8b, 4h, 2s) and the whole register.
+    // P5b's rows sample at most 128 combinations (maximumSamplesOf()), or each value of their widest slot
+    // once where it has more; P5's keep MaximumSamplesPerRow.
+    namespace arm64 = isoline::compiler::arm64;
+    auto rows = 0;
+    auto lowHalves = 0;
+    for (auto const& row: EncodingTable)
+    {
+        if (!isVectorRow(row))
+            continue;
+        INFO(row.name);
+        ++rows;
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const samples = samplesFor(row.mnemonic, memory);
+        REQUIRE_FALSE(samples.empty());
+        for (auto const& sample: samples)
+            CHECK(encodeSample(sample).has_value());
+        auto widest = std::size_t { 1 };
+        for (auto const index: std::views::iota(std::size_t { 0 }, row.slots.size()))
+        {
+            INFO("operand " << index);
+            if (row.slots[index].role == OperandRole::Float)
+            {
+                auto registers = std::set<uint32_t> {};
+                for (auto const& sample: samples)
+                    registers.insert(std::get<RegisterOperand>(sample.operands[index]).name.number);
+                CHECK(registers.size() == isoline::compiler::arm64::RegistersPerFile);
+            }
+            auto const values = arm64::slotSamplesOf(row.mnemonic, index, memory);
+            widest = std::max(widest, values.size());
+            for (auto const& value: values)
+                CHECK(std::ranges::any_of(samples, [&](EncodingSample const& sample) {
+                    return sample.operands[index] == value.operand;
+                }));
+        }
+        CHECK(arm64::maximumSamplesOf(row.mnemonic)
+              == (row.mnemonic >= Mnemonic::AddSixteenBytes ? std::size_t { 128 }
+                                                            : arm64::MaximumSamplesPerRow));
+        CHECK(samples.size() <= std::max(arm64::maximumSamplesOf(row.mnemonic), widest));
+        auto const quadword = std::ranges::find(row.fields, Field::Quadword, &arm64::FieldUse::field);
+        if (quadword != row.fields.end() && quadword->value == 0)
+            ++lowHalves;
+    }
+    CHECK(rows == 267);
+    CHECK(lowHalves == 27);
 }
 
 TEST_CASE("Arm64Encoder.synthesisTakesEachStepsWidth")
@@ -871,6 +1084,16 @@ TEST_CASE("Arm64EncodingSamples.everySampleEncodes")
         total += samples.size();
     }
     CHECK(total > 10'000);
+}
+
+TEST_CASE("Arm64EncodingSamples.byteShiftsBetweenTheirEnds")
+{
+    // shl of byte lanes shifts by 0 … 7: both ends, and 2 and 4 between them.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto shifts = std::vector<int64_t> {};
+    for (auto const& value: isoline::compiler::arm64::slotSamplesOf(Mnemonic::ShlSixteenBytes, 2, memory))
+        shifts.push_back(std::get<isoline::compiler::machine::Immediate>(value.operand).value);
+    CHECK(shifts == std::vector<int64_t> { 0, 1, 2, 4, 7 });
 }
 
 TEST_CASE("Arm64EncodingSamples.intendedTextIsTheMeaning")

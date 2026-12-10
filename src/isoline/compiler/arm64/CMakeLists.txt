@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # isoline::compiler::arm64: arm64's register file, its calling conventions and its frame rule, its
-# immediates (the logical-immediate table, constant synthesis, fmov's and add/sub's immediates), its
-# table-driven encoder, its instruction expansions and its branch layout, its selection table and its float,
-# conversion and division sequences, its frame, poll and call lowerings, its trampoline and entry adapters, and
-# Arm64Target. Built on every host, as x86-64's backend is: the compiler generates code for every target
+# immediates (the logical-immediate and vector modified immediate tables, constant synthesis, fmov's and
+# add/sub's immediates), its table-driven encoder, its instruction expansions and its branch layout, its
+# selection table and its float, conversion and division sequences, its frame, poll and call lowerings, its
+# trampoline and entry adapters, and Arm64Target. Built on every host, as x86-64's backend is: the compiler generates code for every target
 # wherever it runs.
 target_sources(isoline_core
     PRIVATE
@@ -40,7 +40,8 @@ target_sources(isoline_core
             Registers.hpp
             Selection.def
             Selector.hpp
-            Target.hpp)
+            Target.hpp
+            VectorModifiedImmediates.def)
 
 # The generator of LogicalImmediates.def, from decodeLogicalImmediate() alone (a header function, so it links
 # nothing of the library): `--output <file>` writes the table, `--check <file>` compares. The table is
@@ -56,4 +57,18 @@ if(ISOLINE_TESTING)
              COMMAND isoline_generate_logical_immediates --check
                      "${CMAKE_CURRENT_SOURCE_DIR}/LogicalImmediates.def")
     set_tests_properties(logical-immediates.uptodate PROPERTIES LABELS unit)
+endif()
+
+# The generator of VectorModifiedImmediates.def, from decodeVectorModifiedImmediate() alone (testing/
+# VectorModifiedImmediates.hpp, a header), checked in and kept equal by vector-modified-immediates.uptodate for
+# the same reasons. llvm-mc reads every row's movi, mvni or fmov as the value it is meant to write
+# (tests/encoding's encoding-oracle.arm64-vector-immediates).
+if(ISOLINE_TESTING)
+    add_executable(isoline_generate_vector_modified_immediates tools/GenerateVectorModifiedImmediates.cpp)
+    target_include_directories(isoline_generate_vector_modified_immediates PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    isoline_apply_target_policy(isoline_generate_vector_modified_immediates)
+    add_test(NAME vector-modified-immediates.uptodate
+             COMMAND isoline_generate_vector_modified_immediates --check
+                     "${CMAKE_CURRENT_SOURCE_DIR}/VectorModifiedImmediates.def")
+    set_tests_properties(vector-modified-immediates.uptodate PROPERTIES LABELS unit)
 endif()

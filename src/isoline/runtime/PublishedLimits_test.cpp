@@ -658,6 +658,10 @@ std::vector<std::string> arm64ImmediateLines()
             "32-bit one, each at its canonical encoding in the generated `LogicalImmediates.def`.",
             arm64::LogicalImmediateCount64,
             arm64::LogicalImmediateCount32),
+        std::format(
+            "- Vector modified immediates (`movi`, `mvni`, `fmov`): {} values of each 64-bit half, each at "
+            "its first form in the generated `VectorModifiedImmediates.def`.",
+            arm64::VectorModifiedImmediateCount),
     };
     for (auto const& row: arm64::ArithmeticImmediateTable)
         lines.push_back(std::format(

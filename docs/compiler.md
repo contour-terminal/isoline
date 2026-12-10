@@ -682,10 +682,16 @@ unwind at each.
 search in a generated table, never a second bit-twiddling encoder; `ctest logical-immediates.uptodate`
 regenerates it from the ARM ARM's `DecodeBitMasks` and compares. A constant takes the cheapest synthesis
 rule that applies, ties to the earlier row, so the output is deterministic and at most four instructions; a
-float constant is `fmov`'s 8-bit immediate where it encodes, else synthesized and moved across.
+float constant is `fmov`'s 8-bit immediate where it encodes, else synthesized and moved across. A vector
+constant whose two halves are one of the generated `VectorModifiedImmediates.def`'s values is one `movi`,
+`mvni` or `fmov` (P5b D11), the first form of `VectorImmediateFormTable` that writes it, so zero is
+`movi v.4s, #0` and all ones `mvni v.4s, #0`; `ctest vector-modified-immediates.uptodate` regenerates the
+table from the ARM ARM's `AdvSIMDExpandImm`, and `encoding-oracle.arm64-vector-immediates` has `llvm-mc` read
+every row.
 
 <!-- arm64-immediates:begin -->
 - Logical immediates (`and`, `orr`, `eor`, `ands`): 5334 values of a 64-bit operand and 1302 of a 32-bit one, each at its canonical encoding in the generated `LogicalImmediates.def`.
+- Vector modified immediates (`movi`, `mvni`, `fmov`): 5078 values of each 64-bit half, each at its first form in the generated `VectorModifiedImmediates.def`.
 - Arithmetic immediate (`add`, `sub`, `cmp`): 12 bits, as is.
 - Arithmetic immediate (`add`, `sub`, `cmp`): 12 bits, `lsl #12`, as is.
 - Arithmetic immediate (`add`, `sub`, `cmp`): 12 bits, negated by the opposite operation.
