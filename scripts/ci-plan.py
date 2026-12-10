@@ -64,7 +64,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 # The label that runs the full lane on a pull request, and on a merge group any of whose pull requests carries it.
 FULL_LABEL = "ci:full"
@@ -167,6 +167,7 @@ class Platform(NamedTuple):
 
     labels: list  # The labels every runner of the kind carries, and no hosted runner does.
     switch: str  # The repository variable that turns the kind on (SELF_HOSTED_ON) or off: its kill switch.
+    cpuFeatureCap: Optional[str]  # The CPU feature cap its rows test under (ISOLINE_CPU_FEATURE_CAP); None: uncapped.
 
 
 # Our own runners (docs/ci.md, "Self-hosted runners"), by kind. A job runs on them only in a trusted run (TRUST_RULES)
@@ -174,9 +175,15 @@ class Platform(NamedTuple):
 # has a switch of its own, so that a Mac that is off sends the macOS rows back to hosted runners and nothing else
 # (the watchdog, scripts/runner-watchdog.py, turns each off by itself). Never named in a workflow: a job takes its
 # runner from the plan, so that the trust rule and the switches decide for every job.
+#
+# cpuFeatureCap is the CPU feature cap a kind's rows test under (issue #178): ISOLINE_CPU_FEATURE_CAP, a row of the
+# engine's CpuFeatureCapTable (src/isoline/execution/CpuFeatureCap.hpp), which a test build's CPU probe, and so every
+# tier selection, reads. Our Linux desktop is a Zen 5 with AVX-512, the hosted x64 runners have AVX2: capped, its rows
+# test the AVX2 tiers a hosted run would, before the merge. The Mac is arm64, where the cap's x86 tiers mean nothing,
+# so it has none; hosted rows stay uncapped, and the AVX-512 tiers keep their own job (linux-avx512-sde).
 PLATFORMS = {
-    "linux": Platform(["self-hosted", "linux", "x64", "isoline"], "ISOLINE_SELF_HOSTED"),
-    "macos": Platform(["self-hosted", "macos", "arm64", "isoline"], "ISOLINE_SELF_HOSTED_MACOS"),
+    "linux": Platform(["self-hosted", "linux", "x64", "isoline"], "ISOLINE_SELF_HOSTED", "avx2"),
+    "macos": Platform(["self-hosted", "macos", "arm64", "isoline"], "ISOLINE_SELF_HOSTED_MACOS", None),
 }
 SELF_HOSTED_RUNNER = PLATFORMS["linux"].labels
 
@@ -187,8 +194,12 @@ def ours(configuration, parallel, platform="linux"):
     in the build's own job (testsInBuild): a shard job would download the tree the build job uploads, 2.7 GB for
     ASan, and our uplink carries 6 MB/s (measured 2026-12-10), seven minutes for nothing. So such a row is the one
     shard of its build, and the shards' matrix leaves it out (outputs). @p platform is the kind of runner of ours
-    (PLATFORMS)."""
-    return dict(configuration, runner=PLATFORMS[platform].labels, parallel=parallel, testsInBuild=True)
+    (PLATFORMS). Where the kind caps its CPU (cpuFeatureCap), the row carries the cap, which its jobs pass to the
+    tests as ISOLINE_CPU_FEATURE_CAP; a row without the key runs uncapped."""
+    row = dict(configuration, runner=PLATFORMS[platform].labels, parallel=parallel, testsInBuild=True)
+    if PLATFORMS[platform].cpuFeatureCap:
+        row["cpuFeatureCap"] = PLATFORMS[platform].cpuFeatureCap
+    return row
 
 
 # The sharded jobs' rows on our runners, by job and lane; a job or lane absent here keeps MATRICES' rows. Each row is

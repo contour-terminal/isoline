@@ -158,6 +158,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.asan_build_matrix) }}
+    # The row's CPU feature cap (scripts/ci-plan.py, ours(): our runners' AVX-512 tested as the hosted runners' AVX2);
+    # a hosted row has none, and the empty value caps nothing.
+    env:
+      ISOLINE_CPU_FEATURE_CAP: ${{ matrix.cpuFeatureCap }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
@@ -233,6 +237,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.asan_matrix) }}
+    # The row's CPU feature cap (scripts/ci-plan.py, ours(): our runners' AVX-512 tested as the hosted runners' AVX2);
+    # a hosted row has none, and the empty value caps nothing.
+    env:
+      ISOLINE_CPU_FEATURE_CAP: ${{ matrix.cpuFeatureCap }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
@@ -514,6 +522,10 @@ jobs:
       # scripts/ci-plan.py's rows (MATRICES["gcc"], one per preset of the shards'): gcc-debug and gcc-release in
       # the full lane, gcc-debug in the quick lane.
       matrix: ${{ fromJSON(needs.plan.outputs.gcc_build_matrix) }}
+    # The row's CPU feature cap (scripts/ci-plan.py, ours(): our runners' AVX-512 tested as the hosted runners' AVX2);
+    # a hosted row has none, and the empty value caps nothing.
+    env:
+      ISOLINE_CPU_FEATURE_CAP: ${{ matrix.cpuFeatureCap }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install GCC ${{ env.GCC_VERSION }} and Ninja
@@ -578,6 +590,10 @@ jobs:
       # scripts/ci-plan.py's rows (MATRICES["gcc"]): the full lane's gcc-debug in three shards and gcc-release
       # in one, the quick lane's gcc-debug in three shards of the quick share.
       matrix: ${{ fromJSON(needs.plan.outputs.gcc_matrix) }}
+    # The row's CPU feature cap (scripts/ci-plan.py, ours(): our runners' AVX-512 tested as the hosted runners' AVX2);
+    # a hosted row has none, and the empty value caps nothing.
+    env:
+      ISOLINE_CPU_FEATURE_CAP: ${{ matrix.cpuFeatureCap }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree

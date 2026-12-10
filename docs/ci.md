@@ -449,7 +449,12 @@ gap: `ISOLINE_CPU_FEATURE_CAP` names a row of `CpuFeatureCapTable` (`baseline`, 
 the shared bulk kernels' tier included, reports the CPU within it. `avx2` is the hosted baseline: psABI x86-64-v3,
 without AVX-512 and AVX-VNNI. An unknown name ends the process, naming the caps. The cap is compiled in only with
 `ISOLINE_TEST_CPU_FEATURE_CAP`, which is on where `ISOLINE_TESTING` is and refused without it; a library built
-without the tests reads no environment. Our runners' rows do not set it yet.
+without the tests reads no environment. Our Linux runners' rows set it to `avx2` (the `cpuFeatureCap` column of
+`PLATFORMS` in `scripts/ci-plan.py`, which `ours()` gives each row of that kind as `cpuFeatureCap`); their build and
+shard jobs pass it on to every step, the tests included. So a trusted run's required checks test the hosted runners'
+AVX2 tiers again, before the merge. The Mac's rows carry no cap, since it is arm64 and the caps are x86 tiers; hosted
+rows stay uncapped, and the AVX-512 tiers have their own job, `linux-avx512-sde`, in the full lane. `ci-plan_test.py`
+checks that every Linux row of ours carries the cap, and that no other row carries it and no other job sets it.
 
 The runner, `actions/runner` 2.339.0, is pinned in the image. When GitHub's minimum runner version passes it, each job
 first updates the runner, or is no longer assigned. So bump `RUNNER_VERSION` and its SHA-256 with each runner
