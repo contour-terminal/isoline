@@ -209,6 +209,28 @@ A run of `t1` in `clang-fuzz-asan` longer than a few minutes takes `ASAN_OPTIONS
 scheduler allocates with compiled code, at an address new for every module, within 12 frames: at ASan's default
 depth a process passes 2 GB after some two hours.
 
+## The fuzz-target table
+
+Every fuzz target, and every way it is run, is a row of `tests/fuzz/targets.txt` (P15a D1). A row names a run
+configuration: its target, the lane, the engines a differential target compares, the generator's feature set, the
+hosts and build kinds it runs in, its libFuzzer limits and, for a milestone's campaign, its budget. Several rows
+may share a target, which CMake builds once (`tests/fuzz/FuzzTargets.cmake`); the file's header says what each
+column holds. Two smaller tables go with it: `scripts/build-kinds.txt`, each build kind's preset and how it caps a
+process (P15a D2: 12 GiB of address space without a sanitizer, the sanitizer's RSS limit with one, as the capped
+unit tests), and `tests/fuzz/campaign-policy.txt`, how a campaign credits its hours (D3).
+
+`scripts/fuzz-tables.py` reads the three and refuses an unknown value by name; `scripts/fuzz-tables.py check`
+checks them. The workflows read the table through it: `fuzz-tables.py runs --host $(uname -m)` prints the runs
+`fuzz.yml` fuzzes, every row whose `smoke` column is `run` for CI's smoke run, or the rows its `runs` input names
+for a campaign. Two lints (label `lint`) hold the tables against what they describe: `tests/fuzz/targets_test.py`
+(every harness has a row, the rows of one target agree on how it is built, the guard-page rows run unsanitized and
+leave the faults to Isoline, the M-Contour rows compare one engine pair each, the table agrees with
+`FuzzTools.hpp` and with the build presets) and `scripts/build-kinds_test.py`.
+
+Adding a target is adding its source and a row; adding a run of a target is adding a row. The M-Contour rows
+(milestone `m-contour`, one engine pair and one lane each, 50 CPU-hours per row: 100 per engine pair, spec §2) are
+the gate P9 waits for; they are no smoke rows, as the every-engine rows the smoke run fuzzes compare what they do.
+
 ## Seeds and committed inputs
 
 A run starts from directories of inputs. libFuzzer adds what it finds to the first one, its corpus, and only
@@ -307,8 +329,8 @@ sharing each run's corpus: `gh workflow run fuzz.yml -f runner=ubuntu-24.04-arm 
 seconds=7200 -f processes=4` is eight CPU-hours of lane 1 on arm64's four cores, and
 `runs=differential-production` the same of lane 2; `differential-guard` and `differential-guard-production` are
 the guard-page target's lanes, on either architecture, without a sanitizer (spec §7); `threads-t1`, `threads-t2`
-and `threads-t2s` the threads target's, with the pinned Wasmtime as `t2s`'s oracle: one row each of the workflow's
-run table, under `clang-fuzz-asan`, `-max_len=4096`, the row's lane passed as `ISOLINE_FUZZ_LANE`, each with a
+and `threads-t2s` the threads target's, with the pinned Wasmtime as `t2s`'s oracle: one row each of the fuzz-target
+table ([below](#the-fuzz-target-table)), under `clang-fuzz-asan`, `-max_len=4096`, the row's lane passed as `ISOLINE_FUZZ_LANE`, each with a
 corpus of its own and the `threads` seeds and regressions. The 25 CPU-hours of `t2` under ThreadSanitizer that
 P21a's campaign asks for are no row of it. A push of a branch `fuzz/<anything>/<run>` starts the same campaign, on
 arm64, before the workflow reaches the default branch, where a dispatch needs it: `git push origin
@@ -594,7 +616,7 @@ ISOLINE_FUZZ_LANE=deterministic out/clang-fuzz/tests/fuzz/isoline_differential_g
 
 ## CI
 
-The `linux-clang-fuzz-smoke` job (`.github/workflows/build.yml`) runs every row of the workflow's run table for
+The `linux-clang-fuzz-smoke` job (`.github/workflows/build.yml`) runs every smoke row of the fuzz-target table for
 five minutes, on x86-64 and on arm64, in two parts side by side split by build tree (the workflow's `trees`
 input), each well inside the hour one job of all four trees outgrew. The `libFuzzer + ASan` part builds
 `clang-fuzz-asan`, writes the generated seeds, adds the spec suite's binaries to the load seeds, and runs each
@@ -603,7 +625,7 @@ oracle). The `guard pages + TSan` part runs the guard-page target in each lane u
 under `clang-fuzz-tsan`, then replays what the guard-page lanes grew under `clang-release`. The runs start from
 the committed inputs, the seeds and, for the text target, `tests/differential/edges`. A finding fails the job,
 and its files and logs are uploaded as a `fuzz-findings-<runner>-<trees>` artifact: download it, and triage as
-above. The run table holds each target's `-max_len` (8192 for the differential target, 4096 for threads, 262144
+above. The table holds each target's `-max_len` (8192 for the differential target, 4096 for threads, 262144
 for load and text), the same values as each target's `-h`.
 
 The unit run of every other build replays the committed inputs through each target's replay main, and

@@ -19,7 +19,7 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | `freebsd-arm64` | FreeBSD aarch64 Clang, in an emulated VM | 222–300 min (its cap) | deferred | `ci:freebsd-arm64` | none |
 | `bench-arm64` | Floor and Wasmtime bars (arm64), nightly at 03:07 UTC (`benchmark-arm64.yml`) | 71–211 min | nightly | `ci:bench` | none |
 | `coverage` | Linux Clang coverage, x86-64 and arm64, four shards each, and the ratchet | 56–86 min | full | `ci:coverage` | `coverage-baseline*.txt`, `scripts/coverage-check.py`, `scripts/coverage-test-times.txt` |
-| `fuzz-smoke` | fuzz smoke, x86-64 and arm64 | 41–60 min | full | `ci:fuzz` | `tests/fuzz/*`, `.github/workflows/fuzz.yml` |
+| `fuzz-smoke` | fuzz smoke, x86-64 and arm64 | 41–60 min | full | `ci:fuzz` | `tests/fuzz/*`, `.github/workflows/fuzz.yml`, `scripts/fuzz-tables.py`, `scripts/build-kinds.txt` |
 | `tsan` | Linux Clang TSan, eight shards | 70–96 min | full | `ci:tsan` | none |
 | `modules` | C++ modules: Clang (four rows), GCC (two shards), MSVC | 39–95 min | full | `ci:modules` | none |
 | `cxx26` | GCC 16 C++26 reflection and contracts, six shards | 56–92 min | full | `ci:cxx26` | none |

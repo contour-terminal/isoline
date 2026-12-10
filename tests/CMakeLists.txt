@@ -652,6 +652,14 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME windows-affected-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/windows-affected_test.py")
     set_tests_properties(windows-affected-selftest PROPERTIES LABELS lint)
+    # The fuzz tables (docs/fuzzing.md, "The fuzz-target table"): tests/fuzz/targets.txt against the harnesses,
+    # FuzzTools.hpp, the build presets and the workflow that reads it, and scripts/build-kinds.txt's caps against
+    # the capped tests' (scripts/fuzz-tables.py reads both).
+    add_test(NAME fuzz-targets-table
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tests/fuzz/targets_test.py")
+    add_test(NAME fuzz-build-kinds-table
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/build-kinds_test.py")
+    set_tests_properties(fuzz-targets-table fuzz-build-kinds-table PROPERTIES LABELS lint)
     # The self-hosted runners' watchdog (docs/ci.md): when it turns the switch off, and that it never turns it on.
     add_test(NAME runner-watchdog-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/runner-watchdog_test.py")

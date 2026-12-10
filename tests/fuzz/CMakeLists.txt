@@ -105,60 +105,10 @@ isoline_add_capped_test(NAME isoline_fuzz_test_memory TARGET isoline_fuzz_test L
 add_test(NAME isoline_fuzz_oracle COMMAND isoline_fuzz_test "GeneratedOracle.agreesWithWasmtime")
 set_tests_properties(isoline_fuzz_oracle PROPERTIES LABELS oracle-nightly SKIP_RETURN_CODE 4 TIMEOUT 3600)
 
-# The fuzz targets, one row each: its name, its source, its committed inputs (regressions/<inputs>), and
-# whether it runs guard pages (guard or plain). Each source defines the target's FuzzerEntry (FuzzerEntry.hpp),
-# and a main is linked with it. Under ISOLINE_FUZZING (the clang-fuzz presets) -fsanitize=fuzzer links
-# libFuzzer's main into them, which calls LibFuzzerMain.cpp's entry points, and every other Isoline target is
-# only instrumented for it (cmake/IsolinePedantic.cmake). In every other build they link FuzzReplayMain.cpp
-# instead, which runs the inputs it is given: so clang-tidy checks the entry points, and the unit run replays
-# the committed inputs through them.
-#
-# isoline_differential_guard_fuzzer is the differential target with the compiled engine on guard pages
-# beside the others (ISOLINE_FUZZ_GUARD_PAGES; DifferentialFuzzer.cpp). It is built only without a sanitizer
-# (spec §7, P7 Decision "Sanitizers coexist by mode"): in the plain clang-fuzz preset, run with
-# -handle_segv=0 -handle_bus=0 so that libFuzzer leaves the faults to Isoline's handler, and in clang-release
-# and clang-debug, whose unit run replays the committed inputs through it (label guardpages).
-set(isolineFuzzTargets
-    "isoline_differential_fuzzer|DifferentialFuzzer.cpp|differential|plain"
-    "isoline_differential_guard_fuzzer|DifferentialFuzzer.cpp|differential|guard"
-    "isoline_load_fuzzer|LoadFuzzer.cpp|load|plain"
-    "isoline_compile_fuzzer|CompileFuzzer.cpp|compile|plain"
-    "isoline_text_fuzzer|TextFuzzer.cpp|text|plain"
-    "isoline_disassembler_fuzzer|DisassemblerFuzzer.cpp|disassembler|plain"
-    "isoline_threads_fuzzer|ThreadsFuzzer.cpp|threads|plain")
-set(isolineFuzzToolTargets isoline-fuzz-module isoline-fuzz-seeds)
-foreach(row IN LISTS isolineFuzzTargets)
-    string(REPLACE "|" ";" fields "${row}")
-    list(GET fields 0 target)
-    list(GET fields 1 source)
-    list(GET fields 2 inputs)
-    list(GET fields 3 bounds)
-    if(bounds STREQUAL "guard" AND NOT ISOLINE_SANITIZE STREQUAL "")
-        continue()
-    endif()
-    set(labels unit)
-    if(bounds STREQUAL "guard")
-        list(APPEND labels guardpages)
-    endif()
-    if(ISOLINE_FUZZING)
-        add_executable(${target} ${source} LibFuzzerMain.cpp)
-        target_compile_options(${target} PRIVATE -fsanitize=fuzzer)
-        target_link_options(${target} PRIVATE -fsanitize=fuzzer)
-    else()
-        add_executable(${target} ${source} FuzzReplayMain.cpp)
-        target_link_libraries(${target} PRIVATE core::platform)
-        add_test(NAME ${target}.replay COMMAND ${target} "${CMAKE_CURRENT_SOURCE_DIR}/regressions/${inputs}")
-        # A target that cannot run on this host exits FuzzerEntry.hpp's ExitSkipped at initialization.
-        set_tests_properties(${target}.replay PROPERTIES LABELS "${labels}" TIMEOUT ${isolineFuzzTestTimeout}
-                                                         SKIP_RETURN_CODE 4)
-    endif()
-    if(bounds STREQUAL "guard")
-        target_compile_definitions(${target} PRIVATE ISOLINE_FUZZ_GUARD_PAGES=1)
-    endif()
-    target_link_libraries(${target} PRIVATE isoline_fuzz)
-    isoline_apply_target_policy(${target} TEST)
-    list(APPEND isolineFuzzToolTargets ${target})
-endforeach()
+# The fuzz targets, one row each of the fuzz-target table, tests/fuzz/targets.txt (FuzzTargets.cmake): each
+# target built once, and in a build without libFuzzer its committed inputs replayed as <target>.replay.
+include(FuzzTargets.cmake)
+set(isolineFuzzToolTargets isoline-fuzz-module isoline-fuzz-seeds ${isolineFuzzEntryTargets})
 
 # The threads lanes (P21 D10): the generator's shapes and every lane on every engine. Every case drives
 # several threads, so the TSan gate (ctest -L threading) runs them all. The stand-in speaks the Wasmtime
