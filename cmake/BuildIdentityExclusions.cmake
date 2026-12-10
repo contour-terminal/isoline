@@ -56,6 +56,7 @@ set(ISOLINE_BUILD_IDENTITY_SYSTEM_HEADERS
     "standard-library|the C++ standard library's headers, which the standard-library setting names|^[a-z_]+$"
     "c-library|the C library's headers, part of the toolchain the compiler settings name|^(assert|errno|fenv|float|limits|math|signal|stddef|stdint|stdio|stdlib|string|time)[.]h$"
     "intrinsics|the compiler's intrinsics headers, which the compiler settings name|^([a-z0-9]*intrin|arm_[a-z0-9_]+|cpuid)[.]h$"
+    "sanitizer|the compiler's sanitizer interface headers, part of the runtime the sanitizer setting names|^sanitizer/[a-z_]+[.]h$"
     "posix|the POSIX system's headers, outside every tree the identity hashes|^(unistd|fcntl|poll|pthread|dlfcn|spawn|ucontext|sys/[a-z_/]+)[.]h$"
     "linux|the Linux kernel's and C library's own headers, outside every tree the identity hashes|^(elf|link|asm/[a-z_/]+|linux/[a-z_/]+)[.]h$"
     "apple|macOS's own headers (Mach, libkern), outside every tree the identity hashes|^(mach/[a-z_/]+|libkern/[A-Za-z_]+)[.]h$"
