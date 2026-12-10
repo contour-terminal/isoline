@@ -1,0 +1,75 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# The supervisor of one self-hosted runner slot (docs/ci.md, "Self-hosted runners"), run as root by
+# isoline-runner@<slot>.service. In a loop: mint a just-in-time runner configuration for contour-terminal/isoline
+# with the credential only root can read, start a fresh container of the runner image as the unprivileged
+# gh-runner user (rootless podman) with that configuration on its stdin, and wait for it: the runner takes one
+# job and exits, and the container is deleted with everything the job left. Then the next one.
+set -euo pipefail
+slot=${1:?usage: isoline-runner-supervise <slot>}
+# shellcheck source=/dev/null
+. /etc/isoline-runner/config
+: "${REPO:?}" "${LABELS:?}" "${IMAGE:?}" "${RUNNER_NAME_PREFIX:?}" "${RUNNER_USER:=gh-runner}"
+auth=/etc/isoline-runner/github-auth  # "Authorization: Bearer <token>", root:root 0600; read by curl, on no argv
+api="https://api.github.com/repos/$REPO/actions/runners"
+prefix="$RUNNER_NAME_PREFIX-$slot-"
+runnerHome=$(getent passwd "$RUNNER_USER" | cut -d: -f6)
+runtimeDir="/run/$RUNNER_USER"
+
+github() {
+  curl -fsS --max-time 30 -H @"$auth" -H "Accept: application/vnd.github+json" \
+    -H "X-GitHub-Api-Version: 2022-11-28" "$@"
+}
+
+# This slot's registrations a crash, a stop or a failed DELETE left behind: every idle runner named after it. None of
+# them can still run: before each registration no container of this slot runs (the last one exited, or the unit's
+# stop killed it, KillMode=control-group), though GitHub may show it online for a minute. Called before every
+# registration, so one the API refused to delete (a 5xx) goes at the next; a failure here never blocks registering.
+removeStale() {
+  local ids
+  ids=$(github "$api?per_page=100" | jq -r --arg p "$prefix" \
+    '.runners[] | select((.name | startswith($p)) and (.busy | not)) | .id') || return 0
+  for id in $ids; do
+    if github -X DELETE "$api/$id" >/dev/null; then echo "removed stale runner $id"; else echo "stale runner $id stays, for now"; fi
+  done
+}
+
+# The wait after a failed round (a refused mint, a runner that exited without its job: GitHub's API answering 5xx),
+# doubled by each failure in a row up to MAX_BACKOFF and reset by a job done, so an outage does not pile up
+# registrations at one a minute.
+backoff=60
+readonly MAX_BACKOFF=900
+failed() {
+  echo "$1; next attempt in $backoff s"
+  sleep "$backoff"
+  backoff=$((backoff * 2 > MAX_BACKOFF ? MAX_BACKOFF : backoff * 2))
+}
+
+while true; do
+  removeStale
+  name="$prefix$(date +%Y%m%d-%H%M%S)"
+  body=$(jq -cn --arg name "$name" --arg labels "$LABELS" \
+    '{name: $name, runner_group_id: 1, labels: ($labels | split(",")), work_folder: "/home/runner/work"}')
+  if ! response=$(github -X POST "$api/generate-jitconfig" -d "$body"); then
+    failed "minting a runner configuration failed"; continue
+  fi
+  id=$(jq -r '.runner.id' <<< "$response")
+  echo "runner $name ($id) registered, waiting for a job"
+  # The configuration goes to the container's stdin: printf is a builtin, so it is on no argument list either.
+  set +e
+  jq -r '.encoded_jit_config' <<< "$response" | runuser -u "$RUNNER_USER" -- \
+    env -i HOME="$runnerHome" XDG_RUNTIME_DIR="$runtimeDir" PATH=/usr/bin:/bin LANG=C.UTF-8 \
+    podman run --rm -i --init --name "isoline-runner-$slot" --hostname "$name" \
+      --cgroups=disabled --pull=never \
+      -e CMAKE_BUILD_PARALLEL_LEVEL="${BUILD_PARALLEL:-}" \
+      -e ISOLINE_PACE_CACHE="${PACE_CACHE:-}" \
+      -e ISOLINE_RUNNER_MACHINE="$RUNNER_NAME_PREFIX" \
+      "$IMAGE"
+  status=$?
+  set -e
+  unset response
+  echo "runner $name exited ($status)"
+  # An ephemeral runner removes itself after its job; one that never took a job, or crashed, is removed here.
+  github -X DELETE "$api/$id" >/dev/null 2>&1 || true
+  if [ "$status" -eq 0 ]; then backoff=60; else failed "runner $name failed ($status)"; fi
+done

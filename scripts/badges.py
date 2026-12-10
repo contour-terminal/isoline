@@ -124,7 +124,7 @@ def workflowRuns():
 PLAN = "scripts/ci-plan.py"
 LINUX_X64_ROW = r'^ASAN_X64 = \{"arch": "x64", "runner": "ubuntu-24\.04", '
 WINDOWS_X64_ROW = r'^MSVC_X64 = \{"arch": "x64", "runner": "windows-latest", '
-GCC_DEBUG_ROW = r'^        "quick": shardRows\(\d+, lane="quick", preset="gcc-debug", '
+GCC_DEBUG_ROW = r'^        "quick": shardRows\(\d+, lane="quick", \*\*GCC_DEBUG\),$'
 
 
 def planned(claim, job, matrix, row, *patterns):

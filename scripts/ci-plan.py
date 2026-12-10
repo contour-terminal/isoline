@@ -120,6 +120,8 @@ MSVC_X64 = {"arch": "x64", "runner": "windows-latest", "suffix": "", "tests": ""
 # Pace ships no Windows ARM64 build: the ARM64 rows compile without a cache (`pace` empty).
 MSVC_ARM64 = {"arch": "arm64", "runner": "windows-11-arm", "suffix": " ARM64", "tests": "-L unit", "pace": "",
               "build": "msvc-arm64"}
+GCC_DEBUG = {"runner": "ubuntu-24.04", "preset": "gcc-debug", "pace": "gcc-debug", "build": "gcc-debug"}
+GCC_RELEASE = {"runner": "ubuntu-24.04", "preset": "gcc-release", "pace": "gcc-release", "build": "gcc-release"}
 
 # One entry per sharded job: its rows in each lane. Shard counts are sized from the measured tables
 # (scripts/<build>-test-times.txt): the full lane's as the jobs' comments derive them; the quick lane's so that a
@@ -134,9 +136,8 @@ MATRICES = {
     # Release too in the full lane: its optimizer raises warnings, -Wmaybe-uninitialized among them, Debug
     # does not.
     "gcc": {
-        "full": shardRows(3, lane="full", preset="gcc-debug", pace="gcc-debug", build="gcc-debug")
-        + shardRows(1, lane="full", preset="gcc-release", pace="gcc-release", build="gcc-release"),
-        "quick": shardRows(3, lane="quick", preset="gcc-debug", pace="gcc-debug", build="gcc-debug"),
+        "full": shardRows(3, lane="full", **GCC_DEBUG) + shardRows(1, lane="full", **GCC_RELEASE),
+        "quick": shardRows(3, lane="quick", **GCC_DEBUG),
     },
     "msvc": {
         "full": shardRows(4, lane="full", **MSVC_X64) + shardRows(6, lane="full", **MSVC_ARM64),
@@ -147,6 +148,115 @@ MATRICES = {
         "quick": shardRows(3, lane="quick", pace="macos-clang", build="macos-clang"),
     },
 }
+
+# Our own runners (docs/ci.md, "Self-hosted runners"): the labels every one of them carries, and no hosted runner does.
+# A job runs on them only in a trusted run (TRUST_RULES) while the kill switch is on (SELF_HOSTED_SWITCH); any other
+# run, a fork's pull request above all, keeps the hosted runners. Never named in a workflow: a job takes its runner
+# from the plan, so that the trust rule and the switch decide for every job.
+SELF_HOSTED_RUNNER = ["self-hosted", "linux", "x64", "isoline"]
+
+
+def ours(configuration, parallel):
+    """@p configuration, a hosted x86-64 row's fields, on our runners: the same build and selection, its tests run
+    @p parallel at a time (ctest --parallel: one of our machines has 30 or 32 threads where a hosted runner has 4),
+    in the build's own job (testsInBuild): a shard job would download the tree the build job uploads, 2.7 GB for
+    ASan, and our uplink carries 6 MB/s (measured 2026-12-10), seven minutes for nothing. So such a row is the one
+    shard of its build, and the shards' matrix leaves it out (outputs)."""
+    return dict(configuration, runner=SELF_HOSTED_RUNNER, parallel=parallel, testsInBuild=True)
+
+
+# The sharded jobs' rows on our runners, by job and lane; a job or lane absent here keeps MATRICES' rows. Each row is
+# its hosted twin's configuration (ours()) built and tested in one job, the arm64 rows stay as they are: the quick
+# share took 49 minutes of tests serially under ASan and 41 under GCC debug, the full suite 346 and 68 (the tables of
+# 2026-12-04 and 2026-12-08), so eight at a time leave each quick build about 6 minutes of tests and the full ASan
+# suite about 45, beside the arm64 shards' hosted hour.
+SELF_HOSTED_MATRICES = {
+    "asan": {
+        "full": shardRows(1, lane="full", **ours(ASAN_X64, 8)) + shardRows(17, lane="full", **ASAN_ARM64),
+        "quick": shardRows(1, lane="quick", **ours(ASAN_X64, 8)),
+    },
+    "gcc": {
+        "full": shardRows(1, lane="full", **ours(GCC_DEBUG, 8)) + shardRows(1, lane="full", **ours(GCC_RELEASE, 8)),
+        "quick": shardRows(1, lane="quick", **ours(GCC_DEBUG, 8)),
+    },
+}
+
+# The jobs outside MATRICES that may run on our runners, each with the hosted runner it takes otherwise: the plan's
+# `runners` output, which each job's runs-on reads. Left out, and why (docs/ci.md): TSan sets a kernel sysctl, the
+# arm64 cross lane needs binfmt and podman, the hardware proofs (CET, AVX-512 under SDE, arm64 PAC) need the hosted
+# kernels and CPUs, the jobs with a container of their own need nesting; coverage, modules and s390x wait for the
+# capacity, measured, as do the jobs that publish. The verdicts take seconds, but a hosted one waits for a hosted
+# runner like any job: under the organization's cap of concurrent jobs that was 20 minutes and more (2026-12-10).
+RUNNER_JOBS = {
+    "linux-clang-tidy": "ubuntu-24.04",
+    "clang-format": "ubuntu-24.04",
+    "linux-clang-asan-result": "ubuntu-24.04",
+    "linux-gcc-result": "ubuntu-24.04",
+    "windows-msvc-result": "ubuntu-24.04",
+    "macos-clang-result": "ubuntu-24.04",
+    "extension-guests": "ubuntu-24.04",
+    "benchmark-guests": "ubuntu-24.04",
+    "doc-checks": "ubuntu-24.04",
+}
+
+# The jobs that need no plan, the plan's own among them, whose runner no plan can choose: their runs-on is the trust
+# rule and the switch as an expression (planRunsOn), derived from TRUST_RULES, so the two cannot drift apart.
+PLANLESS_JOBS = ("plan", "vendor-check")
+PLAN_HOSTED_RUNNER = "ubuntu-24.04"
+
+# The kill switch: the repository variable ISOLINE_SELF_HOSTED, which the plan job reads. Only SELF_HOSTED_ON gives
+# a trusted run our runners; off, or absent, every job runs hosted, so a dead runner never strands a run. Any other
+# value is warned of, and reads as off.
+SELF_HOSTED_SWITCH = "ISOLINE_SELF_HOSTED"
+SELF_HOSTED_ON = "on"
+SELF_HOSTED_VALUES = (SELF_HOSTED_ON, "off", "")
+
+# Which runs are trusted with our runners, by event: anything not listed (a fork's pull_request_target, an
+# issue_comment, ...) is not. The runner image's job-started hook (.github/runner/image/job-started.sh) applies the
+# same rule before a job's first step, since a fork's pull request runs the fork's workflow, which could name our
+# labels itself; ci-plan_test.py checks the two agree.
+TRUSTED_PUSH_REFS = ("refs/heads/master", "refs/heads/train/*")
+TRUST_RULES = {
+    "workflow_dispatch": "always",  # write access
+    "schedule": "always",  # the default branch's workflow
+    "merge_group": "always",  # the queue's, of pull requests already allowed in
+    "push": "a trusted ref",
+    "pull_request": "a head of this repository",  # a fork's never
+}
+TRUST_CHECKS = {
+    "always": lambda ref, event, repository: True,
+    "a trusted ref": lambda ref, event, repository: any(fnmatch.fnmatchcase(ref, pattern)
+                                                        for pattern in TRUSTED_PUSH_REFS),
+    "a head of this repository": lambda ref, event, repository: bool(repository) and repository == (
+        ((event.get("pull_request") or {}).get("head") or {}).get("repo") or {}).get("full_name"),
+}
+
+
+# Each trust rule as an expression of a workflow, over the event's name and the github context.
+TRUST_EXPRESSIONS = {
+    "always": lambda eventName: f"github.event_name == '{eventName}'",
+    "a trusted ref": lambda eventName: f"github.event_name == '{eventName}' && (" + " || ".join(
+        f"startsWith(github.ref, '{pattern[:-1]}')" if pattern.endswith("*") else f"github.ref == '{pattern}'"
+        for pattern in TRUSTED_PUSH_REFS) + ")",
+    "a head of this repository": lambda eventName: (f"github.event_name == '{eventName}' && "
+                                                    "github.event.pull_request.head.repo.full_name == github.repository"),
+}
+
+
+def planRunsOn():
+    """The plan job's runs-on: our runners in a trusted run while the switch is on, the hosted one otherwise. A
+    trusted ref's pattern ends in `*` or names one ref (TRUSTED_PUSH_REFS)."""
+    trusted = " || ".join(f"({TRUST_EXPRESSIONS[rule](eventName)})" for eventName, rule in TRUST_RULES.items())
+    labels = json.dumps(SELF_HOSTED_RUNNER, separators=(",", ":"))
+    return (f"${{{{ vars.{SELF_HOSTED_SWITCH} == '{SELF_HOSTED_ON}' && ({trusted}) && fromJSON('{labels}') || "
+            f"'{PLAN_HOSTED_RUNNER}' }}}}")
+
+
+def trustedRun(eventName, ref, event, repository):
+    """Whether a run of @p eventName on @p ref, its payload @p event, may use our runners (TRUST_RULES)."""
+    rule = TRUST_RULES.get(eventName)
+    return rule is not None and TRUST_CHECKS[rule](ref, event, repository)
+
 
 LANES = ("quick", "full", "nightly")
 
@@ -472,7 +582,8 @@ def runDocChecks(root, run=subprocess.run):
     return failed
 
 
-def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(), dispatchGroups=""):
+def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(), dispatchGroups="", repository="",
+         selfHostedSwitch=""):
     """The plan of a run: {lane, jobsLane, groups, publish, storeSave, docsOnly, matrices, warnings, notes}.
     @p groupLabels
     are a merge group's pull requests' label sets (mergeGroupLabels), None when they could not be read;
@@ -480,13 +591,22 @@ def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(),
     read); @p dispatchGroups the groups a dispatch adds (requestedGroups). publish is whether the run is the default
     branch's full run that publishes its reports: the nightly one, or a dispatch of the full or nightly lane.
     storeSave is the minutes of STORE_SAVES when the run refreshes the compile cache's stores, None when it does
-    not. docsOnly is whether the run changes documentation alone (DOC_PATHS), and runs no build or test job."""
+    not. docsOnly is whether the run changes documentation alone (DOC_PATHS), and runs no build or test job.
+    selfHosted is whether the run takes our runners (a trusted run, TRUST_RULES, of @p repository while
+    @p selfHostedSwitch is SELF_HOSTED_ON): then runners, RUNNER_JOBS' runs-on by job, names ours, and the matrices
+    are SELF_HOSTED_MATRICES' where it has rows, unless the run saves a store."""
     rule = EVENT_LANES.get(eventName, DEFAULT_LANE)
     lane = rule if rule in LANES else LANE_RULES[rule](event, dispatchLane, groupLabels)
     labelSets = pullRequestLabels(event) if eventName == "pull_request" else groupLabels or []
     jobsLane = JOBS_LANE[lane]
     publish = jobsLane == "full" and eventName in ("schedule", "workflow_dispatch") and ref == DEFAULT_BRANCH_REF
-    matrices = {job: {"include": lanes[jobsLane]} for job, lanes in MATRICES.items()}
+    selfHosted = selfHostedSwitch == SELF_HOSTED_ON and trustedRun(eventName, ref, event, repository)
+    storeSave = STORE_SAVES.get(eventName) if ref == DEFAULT_BRANCH_REF else None
+    # A run that saves a store keeps the sharded jobs' hosted rows: the stores are the Actions cache's, which the
+    # hosted runs (a fork's, any with the switch off) compile from, and our runners never save one.
+    ourRows = SELF_HOSTED_MATRICES if selfHosted and storeSave is None else {}
+    matrices = {job: {"include": ourRows.get(job, {}).get(jobsLane, lanes[jobsLane])} for job, lanes in MATRICES.items()}
+    runners = {job: SELF_HOSTED_RUNNER if selfHosted else hosted for job, hosted in RUNNER_JOBS.items()}
     labelTiers = LABEL_TIERS.get(eventName, TIERS)
     groups = enabledGroups(lane, labelSets, changedFiles, requestedGroups(dispatchGroups), labelTiers)
     notes = [f"label {group.label} is left to its pull request: a {eventName} runs no {group.tier}-tier group"
@@ -494,29 +614,37 @@ def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(),
     warnings = [f"label {label} names no CI group (docs/ci.md), ignored" for label in unknownLabels(labelSets)]
     if changedFiles is None:
         warnings.append("the changed files could not be read: every group with path rules runs")
-    storeSave = STORE_SAVES.get(eventName) if ref == DEFAULT_BRANCH_REF else None
+    if selfHostedSwitch not in SELF_HOSTED_VALUES:
+        warnings.append(f"the variable {SELF_HOSTED_SWITCH} is {selfHostedSwitch!r}, neither on nor off: read as off")
     # A label or a group asks for the build: only a quick run with no group is docs-only.
     docsOnly = (eventName in DOCS_ONLY_EVENTS and jobsLane == "quick" and not groups and bool(changedFiles)
                 and all(isDocumentation(path) for path in changedFiles))
     return {"lane": lane, "jobsLane": jobsLane, "groups": groups, "publish": publish, "storeSave": storeSave,
-            "docsOnly": docsOnly, "matrices": matrices, "warnings": warnings, "notes": notes}
+            "docsOnly": docsOnly, "selfHosted": selfHosted, "runners": runners, "matrices": matrices,
+            "warnings": warnings, "notes": notes}
 
 
 def outputs(result):
     """The plan as GITHUB_OUTPUT lines: lane (the jobs' lane, quick or full: the nightly lane runs the full lane's
     jobs), groups (a JSON array of the enabled groups' names), publish, store_save (the minutes of STORE_SAVES, empty
-    when the run saves no store), docs_only, and per sharded job its shards' <job>_matrix
-    and its builds' <job>_build_matrix (an underscore: an expression reads it as needs.plan.outputs.<job>_matrix)."""
+    when the run saves no store), docs_only, self_hosted, runners (RUNNER_JOBS' runs-on, a JSON object), sharded (a
+    JSON array of the sharded jobs with a shard job to run: a row that tests in its build job is none), and per
+    sharded job its shards' <job>_matrix and its builds' <job>_build_matrix (an underscore: an expression reads it as
+    needs.plan.outputs.<job>_matrix)."""
     def compact(value):
         return json.dumps(value, separators=(",", ":"))
 
     storeSave = "" if result["storeSave"] is None else str(result["storeSave"])
     lines = [f"lane={result['jobsLane']}", f"groups={compact(result['groups'])}",
              f"publish={'true' if result['publish'] else 'false'}", f"store_save={storeSave}",
-             f"docs_only={'true' if result['docsOnly'] else 'false'}"]
+             f"docs_only={'true' if result['docsOnly'] else 'false'}",
+             f"self_hosted={'true' if result['selfHosted'] else 'false'}", f"runners={compact(result['runners'])}"]
+    shards = {job: [row for row in matrix["include"] if not row.get("testsInBuild")]
+              for job, matrix in result["matrices"].items()}
+    lines.append(f"sharded={compact([job for job, rows in shards.items() if rows])}")
     for job, matrix in result["matrices"].items():
         builds = {"include": buildRows(matrix["include"])}
-        lines += [f"{job}_matrix={compact(matrix)}", f"{job}_build_matrix={compact(builds)}"]
+        lines += [f"{job}_matrix={compact({'include': shards[job]})}", f"{job}_build_matrix={compact(builds)}"]
     return "".join(f"{line}\n" for line in lines)
 
 
@@ -650,13 +778,15 @@ def main(arguments):
         print(f"merge group: {members or 'unread'}", file=sys.stderr)
         groupLabels = None if groupLabels is None else list(groupLabels.values())
     result = plan(eventName, os.environ.get("GITHUB_REF", ""), event, os.environ.get("ISOLINE_CI_LANE", ""),
-                  groupLabels, changedFiles(eventName, event, gitChangedFiles), os.environ.get("ISOLINE_CI_GROUPS", ""))
+                  groupLabels, changedFiles(eventName, event, gitChangedFiles), os.environ.get("ISOLINE_CI_GROUPS", ""),
+                  os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get(SELF_HOSTED_SWITCH, ""))
     # Workflow commands on stderr: stdout is GITHUB_OUTPUT's.
     for warning in result["warnings"]:
         print(f"::warning title=ci-plan::{warning}", file=sys.stderr)
     for note in result["notes"]:
         print(f"note: {note}", file=sys.stderr)
-    print(f"lane {result['lane']}, groups {', '.join(result['groups']) or 'none'}, publish {result['publish']}",
+    print(f"lane {result['lane']}, groups {', '.join(result['groups']) or 'none'}, publish {result['publish']}, "
+          f"runners {'ours' if result['selfHosted'] else 'hosted'}",
           file=sys.stderr)
     sys.stdout.write(outputs(result))
     return 0

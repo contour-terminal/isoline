@@ -305,3 +305,101 @@ pace-stats store=gcc-debug compiles=1621 hits=1598 misses=23 hit-rate=98.6%
 
 `gh api repos/<owner>/<repo>/actions/jobs/<id>/logs | grep pace-stats` reads it; the job summary is not in the
 API. A build that compiled nothing through `pace-cc` did not use its store, which is then not saved.
+
+## Self-hosted runners
+
+Trusted runs build and test their Linux x86-64 required checks on our own machines (`self-hosted, linux, x64,
+isoline`), where the compile cache persists between runs and a configuration's tests run eight at a time. Everything
+else, and every run that is not trusted, stays on GitHub's hosted runners.
+
+**Which jobs.** `RUNNER_JOBS` and `SELF_HOSTED_MATRICES` in `scripts/ci-plan.py` are the whole list:
+- `linux-clang-asan-build` (x86-64) and `linux-gcc-build`, each building and then testing its configuration in the
+  one job, eight tests at a time (`ctest --parallel`). A shard job would download the tree the build uploads, 2.7 GB
+  for ASan, and our uplink carries about 6 MB/s. The shard matrix leaves those rows out, and the plan's `sharded`
+  output tells the verdict jobs that no shard job ran for a configuration whose every build tested itself.
+- `linux-clang-tidy` and `clang-format`, which wait for the plan, seconds, for their runner.
+- The guests' checks (`extension-guests`, `benchmark-guests`), the documentation checks and the vendor check, so
+  that a trusted quick run needs no hosted Linux runner at all: GitHub's hosted runners stopped starting the
+  organization's jobs for hours at a time twice on 2026-12-10. Only Windows and macOS wait for hosted runners.
+- The plan itself and the four verdict jobs. They take seconds, but a hosted job of seconds waits for a hosted
+  runner like any other: under the organization's cap of concurrent jobs, the plan of a quick run waited more than
+  20 minutes on 2026-12-10. No plan can choose the runner of the plan, or of the vendor check, which needs none:
+  their `runs-on` is the trust rule and the switch written as an expression. `planRunsOn()` derives it from
+  `TRUST_RULES`, and `ci-plan_test.py` holds the workflow to it.
+
+Not routed, and why: TSan lowers a kernel sysctl, which no container may; the arm64 cross lane needs binfmt and
+podman; the hardware proofs (CET shadow stacks, AVX-512 under SDE, arm64 PAC) need the hosted kernels and CPUs; the
+jobs with a `container:` of their own would need nested containers. Coverage, modules and s390x wait for capacity
+to be measured. The publishing jobs hold write tokens.
+
+**The trust rule.** Our runners take a run only when `TRUST_RULES` trusts it:
+
+| Event | Trusted when |
+| --- | --- |
+| `workflow_dispatch` | always (write access) |
+| `schedule` | always |
+| `merge_group` | always (pull requests already let in) |
+| `push` | to `master` or a `train/*` branch |
+| `pull_request` | its head is a branch of this repository; a fork's never |
+
+Any other event (`pull_request_target`, `issue_comment`, ...) is not trusted. The routing in `ci-plan.py` is not the
+boundary, though: a fork's pull request runs the fork's own workflow file, which could name our labels itself. The
+boundary is the runner image's job-started hook (`.github/runner/image/job-started.sh`). It applies the same rule
+before a job's first step and fails anything else. `ci-plan_test.py` runs it against the plan's rule. Besides that:
+- The runners are registered to this repository alone.
+- Every outside contributor's pull request waits for a maintainer's approval before any workflow runs
+  (`approval_policy: all_external_contributors`). A maintainer approving a fork's change to `.github/` reads it
+  first.
+
+**The kill switch.** The repository variable `ISOLINE_SELF_HOSTED` is `on` or `off`; absent means off. Off, every job
+runs hosted, so a dead runner never strands a run: `gh variable set ISOLINE_SELF_HOSTED --body off`. The plan logs
+which it chose (`runners ours` or `runners hosted`). A run that saves a compile-cache store (master's) keeps the
+sharded jobs hosted even when the switch is on. Hosted runs compile from those stores, and our runners save none.
+
+**How a machine runs them** (`.github/runner/host`). One `isoline-runner@<slot>.service` per slot, two per machine:
+1. Running as root only to read the credential, it mints a just-in-time runner registration through the API.
+2. It starts a fresh container of the runner image as the unprivileged `gh-runner` user (rootless podman, no host
+   mounts, no host network namespace). The registration goes to the container's stdin, never to a disk or an
+   argument list. The runner takes one job and exits, and the container is deleted with everything the job left.
+3. It does it again for the next job.
+
+The image (`.github/runner/image/Containerfile`) is `ubuntu:24.04`, pinned by digest, with what the hosted image
+preinstalls that the jobs use (CMake 3.31.6, Ninja 1.13.2, Python 3.12, `g++-14`, `sudo` inside the container) and
+`actions/runner`, each pinned by SHA-256. The jobs' steps run unchanged: `install-llvm` installs LLVM from
+apt.llvm.org, and the GCC job installs noble's `g++-14`, as on a hosted runner. So the required checks' compilers are
+the packages the hosted lanes install. The workspace is `/home/runner/work`, the hosted path, so a tree built on one
+kind of runner tests on the other. What differs: git 2.43 (noble's) for the hosted image's 2.56, the kernel, and the
+CPU.
+
+Each machine's `isoline-runner.slice` bounds all of its slots together: CPUs (the desktop's leave threads 6 and 22
+free), `CPUWeight=20` and `IOWeight=20` below the owner's work, a memory cap without swap. Each slot gets 16 GB, the
+hosted runner's. `CMAKE_BUILD_PARALLEL_LEVEL` is 12.
+
+**The compile cache.** On our runners the `pace` action neither restores nor saves a store. It compiles through one
+persistent `pace-kv` 0.8.0 on the desktop (`isoline-ci-cache.service`, port 6675, 40 GB), whose address the runner's
+environment gives (`ISOLINE_PACE_CACHE`). It is the release the workflow pins: the developers' Pace fleet runs a newer
+build, whose value generation the pinned `pace-cc` cannot read or write. Every job of ours shares the cache, and every
+run leaves it warmer. Keys hold the compiler's fingerprint, so the container's toolchain never answers for another.
+
+**The Mac** (`self-hosted, macos, arm64, isoline`, one slot on the M1 Max) runs the same ephemeral, trust-checked
+runner without a container. A root LaunchDaemon gives each job a wiped home and a fresh runner tree, as the
+`runner` user in a group of its own, at `nice 10` with throttled I/O. No job is routed to it yet. It builds with
+**Xcode 26.5**, where the hosted `macos-15` image defaults to Xcode 16.4, so its macOS lanes would not check what
+the hosted ones check. Before any macOS row moves to it:
+- Xcode 16.4 is installed beside 26.5, and the runner is pointed at it (`DEVELOPER_DIR`), or that divergence is
+  accepted and written here.
+- The export fix for #136's `isoline-exports-main-only`, which fails under 26.5's linker, is on master.
+- The jobs' `brew install ninja` is guarded, since the `runner` user cannot write the owner's Homebrew.
+
+**Adding a machine** (Linux x86-64, systemd, podman). As root, from `.github/runner/host`:
+
+```
+gh auth token | sudo MACHINE=<name> ALLOWED_CPUS=<cpus or empty> SLICE_MEMORY_HIGH=30G SLICE_MEMORY_MAX=32G \
+  PACE_CACHE=darkleon.lan:6675 RUNNERS=2 ./install.sh
+```
+
+The credential on stdin needs Administration: read & write on this repository. It is stored as
+`/etc/isoline-runner/github-auth`, `root:root 0600`, and never printed; an empty stdin keeps the stored one.
+`install.sh` creates the user, builds the image as that user, writes `/etc/isoline-runner/config` and the units, and
+starts the slots. `gh api repos/contour-terminal/isoline/actions/runners` shows them online. Running it again
+updates a machine, and restarts its slots. `install-cache.sh` sets up the cache, on one machine of the network.

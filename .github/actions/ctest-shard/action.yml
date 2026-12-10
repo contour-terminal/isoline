@@ -25,6 +25,12 @@ inputs:
     description: Further ctest arguments narrowing the preset's selection before it is sharded (`-L unit`).
     required: false
     default: ""
+  parallel:
+    description: >
+      How many tests ctest runs at a time (--parallel); empty, one. A row on our runners sets it (scripts/ci-plan.py,
+      ours()): their 30 or 32 threads run the share of several hosted shards.
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
@@ -38,6 +44,7 @@ runs:
         SHARD: ${{ inputs.shard }}
         SHARDS: ${{ inputs.shards }}
         SELECT: ${{ inputs.select }}
+        PARALLEL: ${{ inputs.parallel }}
       # The list's path is absolute: with --preset, ctest reads a relative one against the build tree.
       run: |
         tests="$GITHUB_WORKSPACE/out/$PRESET/shard-tests.txt"
@@ -48,7 +55,7 @@ runs:
           --times "scripts/$TIMES-test-times.txt" --lane "$LANE" --shard "$SHARD" --shards "$SHARDS" > "$tests"
         test -s "$tests"
         ctest --preset "$PRESET" --tests-from-file "$tests" --output-on-failure --no-tests=error \
-          --output-junit "ctest-junit-$SHARD.xml"
+          --output-junit "ctest-junit-$SHARD.xml" ${PARALLEL:+--parallel "$PARALLEL"}
     - name: Pick the shard's tests and run them
       if: runner.os == 'Windows'
       shell: pwsh
