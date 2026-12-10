@@ -718,15 +718,19 @@ std::expected<OperationPass, PassFailure> measureOperationPass(uint32_t samples,
         if (!*stored || **stored != isoline::cache::StoreOutcome::Stored)
             return std::unexpected { PassFailure { "a store below the cap was not stored" } };
 
-        auto found = std::optional<isoline::cache::LookupResult> {};
-        record(CacheOperation::Hit, timed(clock, [&] { found = runtime.run(steadyCache.lookup(key)); }));
-        if (!std::holds_alternative<isoline::cache::VerifiedObject>(*found))
+        // Each lookup's result is emplaced into an optional of its own, never assigned into one: GCC 14
+        // at -O3 takes the assignment's path for an engaged optional (a variant move-assignment), which
+        // never runs here, for a read of storage a reset left uninitialized (-Wmaybe-uninitialized).
+        auto hit = std::optional<isoline::cache::LookupResult> {};
+        record(CacheOperation::Hit, timed(clock, [&] { hit.emplace(runtime.run(steadyCache.lookup(key))); }));
+        if (!std::holds_alternative<isoline::cache::VerifiedObject>(*hit))
             return std::unexpected { PassFailure { "the lookup of a stored entry missed" } };
-        found.reset(); // The hit's object is freed outside the miss's time.
+        hit.reset(); // The hit's object is freed outside the miss's time.
 
+        auto absent = std::optional<isoline::cache::LookupResult> {};
         record(CacheOperation::Miss,
-               timed(clock, [&] { found = runtime.run(steadyCache.lookup(absentKey)); }));
-        if (auto const* const miss = std::get_if<isoline::cache::Miss>(&*found);
+               timed(clock, [&] { absent.emplace(runtime.run(steadyCache.lookup(absentKey))); }));
+        if (auto const* const miss = std::get_if<isoline::cache::Miss>(&*absent);
             miss == nullptr || miss->reason != isoline::cache::MissReason::Absent)
             return std::unexpected { PassFailure {
                 "the lookup of a key without an entry did not miss as absent" } };
