@@ -5,6 +5,7 @@
 #include <core/ConstantTime.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -272,29 +273,35 @@ namespace detail
         auto const keyId = key.id();
         auto const cacheKey = deriveKey(keyId, contents.source, build, contents.identity);
 
-        auto bytes = std::vector<std::byte>(EnvelopeOverheadBytes + identity.size()
-                                            + contents.moduleBytes.size() + contents.payload.size());
-        auto const out = std::span<std::byte> { bytes };
-        writeBytes(out, EnvelopeField::Magic, ObjectMagic);
-        writeNumber(out, EnvelopeField::Version, ObjectFormatVersion);
-        writeBytes(out, EnvelopeField::KeyId, keyId);
-        writeBytes(out, EnvelopeField::CacheKey, cacheKey.value);
-        writeNumber(out, EnvelopeField::SourceKind, contents.source.index());
-        writeNumber(out, EnvelopeField::Ordinal, ordinalOf(contents.source));
-        writeBytes(out, EnvelopeField::SourceHash, sourceHashOf(contents.source));
-        writeBytes(out, EnvelopeField::BuildIdentity, build.value);
-        writeNumber(out, EnvelopeField::IdentityLength, identity.size());
-        writeNumber(out, EnvelopeField::ModuleLength, contents.moduleBytes.size());
-        writeNumber(out, EnvelopeField::PayloadLength, contents.payload.size());
+        // The fixed fields fill an array of their own, and the object is appended part by part: no field is
+        // written through a buffer whose size the optimizer cannot tell from zero (GCC 16 read that as a
+        // potential null dereference, #126).
+        auto header = std::array<std::byte, EnvelopeHeaderBytes> {};
+        writeBytes(header, EnvelopeField::Magic, ObjectMagic);
+        writeNumber(header, EnvelopeField::Version, ObjectFormatVersion);
+        writeBytes(header, EnvelopeField::KeyId, keyId);
+        writeBytes(header, EnvelopeField::CacheKey, cacheKey.value);
+        writeNumber(header, EnvelopeField::SourceKind, contents.source.index());
+        writeNumber(header, EnvelopeField::Ordinal, ordinalOf(contents.source));
+        writeBytes(header, EnvelopeField::SourceHash, sourceHashOf(contents.source));
+        writeBytes(header, EnvelopeField::BuildIdentity, build.value);
+        writeNumber(header, EnvelopeField::IdentityLength, identity.size());
+        writeNumber(header, EnvelopeField::ModuleLength, contents.moduleBytes.size());
+        writeNumber(header, EnvelopeField::PayloadLength, contents.payload.size());
 
-        auto const identityAt = out.subspan(EnvelopeHeaderBytes);
-        auto const moduleAt = identityAt.subspan(identity.size());
+        auto bytes = std::vector<std::byte> {};
+        bytes.reserve(EnvelopeOverheadBytes + identity.size() + contents.moduleBytes.size()
+                      + contents.payload.size());
+        bytes.insert(bytes.end(), header.begin(), header.end());
+        bytes.insert(bytes.end(), identity.begin(), identity.end());
+        bytes.insert(bytes.end(), contents.moduleBytes.begin(), contents.moduleBytes.end());
+        bytes.insert(bytes.end(), contents.payload.begin(), contents.payload.end());
+        auto const mac = key.authenticate(bytes);
+        bytes.insert(bytes.end(), mac.begin(), mac.end());
+
+        auto const out = std::span<std::byte const> { bytes };
+        auto const moduleAt = out.subspan(EnvelopeHeaderBytes + identity.size());
         auto const payloadAt = moduleAt.subspan(contents.moduleBytes.size());
-        std::ranges::copy(identity, identityAt.begin());
-        std::ranges::copy(contents.moduleBytes, moduleAt.begin());
-        std::ranges::copy(contents.payload, payloadAt.begin());
-        auto const mac = key.authenticate(out.first(out.size() - EnvelopeMacBytes));
-        std::ranges::copy(mac, out.last(EnvelopeMacBytes).begin());
 
         auto const view = ObjectView {
             .key = cacheKey,
