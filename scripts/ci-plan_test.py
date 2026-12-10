@@ -656,6 +656,14 @@ class DocsOnlyTest(unittest.TestCase):
 
 
 REPOSITORY = "contour-terminal/isoline"
+
+
+def runHook(environment):
+    """Runs the image's job-started hook's rule under @p environment, its `stop` replaced: sourced, never run, since
+    the installed hook's stop ends every process of its user."""
+    script = 'source "$1"; stop() { echo STOPPED; exit 1; }; main'
+    return subprocess.run(["bash", "-c", script, "hook", str(RUNNER_IMAGE / "job-started.sh")], env=environment,
+                          capture_output=True, text=True)
 RUNNER_IMAGE = SCRIPTS.parent / ".github" / "runner" / "image"
 
 
@@ -837,7 +845,7 @@ class SelfHostedTest(unittest.TestCase):
         # The runner image refuses an untrusted job itself (a fork's workflow could name our labels): its rule is
         # the plan's, event by event.
         hook = (RUNNER_IMAGE / "job-started.sh").read_text(encoding="utf-8")
-        cases = set(re.findall(r"^  ([a-z_| ]+)\)", hook, re.M))
+        cases = set(re.findall(r"^    ([a-z_| ]+)\)", hook, re.M))
         events = {event.strip() for case in cases for event in case.split("|")}
         self.assertEqual(events, set(ciPlan.TRUST_RULES))
         for pattern in ciPlan.TRUSTED_PUSH_REFS:
@@ -851,9 +859,7 @@ class SelfHostedTest(unittest.TestCase):
         # absolute path.
         def rule(text):
             lines = text.splitlines()
-            start = lines.index("set -euo pipefail")
-            end = next(i for i, line in enumerate(lines) if line.startswith('echo "self-hosted runner: '))
-            return [line.replace("/usr/bin/jq", "jq") for line in lines[start:end + 1]]
+            return [line.replace("/usr/bin/jq", "jq") for line in lines[lines.index("set -euo pipefail"):]]
         image = (RUNNER_IMAGE / "job-started.sh").read_text(encoding="utf-8")
         script = (RUNNER_IMAGE.parent / "macos" / "install.sh").read_text(encoding="utf-8")
         hook = script[script.index("<<'HOOK'\n") + len("<<'HOOK'\n"):script.index("\nHOOK\n")]
@@ -875,14 +881,29 @@ class SelfHostedTest(unittest.TestCase):
                     path.write_text(json.dumps(event), encoding="utf-8")
                     environment = {"PATH": os.environ.get("PATH", ""), "GITHUB_REPOSITORY": REPOSITORY,
                                    "GITHUB_EVENT_NAME": eventName, "GITHUB_REF": ref, "GITHUB_EVENT_PATH": str(path)}
-                    ran = subprocess.run(["bash", str(RUNNER_IMAGE / "job-started.sh")], env=environment,
-                                         capture_output=True, text=True)
-                    self.assertEqual(ran.returncode == 0, ciPlan.trustedRun(eventName, ref, event, REPOSITORY),
-                                     ran.stdout + ran.stderr)
+                    ran = runHook(environment)
+                    trusted = ciPlan.trustedRun(eventName, ref, event, REPOSITORY)
+                    self.assertEqual(ran.returncode == 0, trusted, ran.stdout + ran.stderr)
+                    # A refusal ends the runner: a failed hook alone would let `if: always()` steps and pre: run.
+                    self.assertEqual("STOPPED" in ran.stdout, not trusted, ran.stdout + ran.stderr)
             # An event it cannot read is refused.
-            ran = subprocess.run(["bash", str(RUNNER_IMAGE / "job-started.sh")], capture_output=True, text=True,
-                                 env={"PATH": os.environ.get("PATH", ""), "GITHUB_EVENT_NAME": "push"})
+            ran = runHook({"PATH": os.environ.get("PATH", ""), "GITHUB_EVENT_NAME": "push"})
             self.assertNotEqual(ran.returncode, 0)
+            self.assertIn("STOPPED", ran.stdout)
+
+    def test_theImagesHookKillsTheRunnerWhenItRefuses(self):
+        # The refusal's stop is SIGKILL to every process the runner's user may signal, which no step can catch; and
+        # only from the installed path, so that running the repository's copy kills nothing of the one running it.
+        hook = (RUNNER_IMAGE / "job-started.sh").read_text(encoding="utf-8")
+        stop = hook[hook.index("stop() {"):hook.index("\n}\n", hook.index("stop() {"))]
+        self.assertIn("kill -KILL -1", stop)
+        self.assertIn('= "$INSTALLED" ]', stop)
+        self.assertIn("readonly INSTALLED=/usr/local/libexec/isoline-runner/job-started.sh", hook)
+        self.assertIn('COPY --chmod=0755 job-started.sh /usr/local/libexec/isoline-runner/job-started.sh',
+                      (RUNNER_IMAGE / "Containerfile").read_text(encoding="utf-8"))
+        refuse = hook[hook.index("refuse() {"):hook.index("\n}\n", hook.index("refuse() {"))]
+        self.assertIn("stop", refuse)
+        self.assertTrue(hook.rstrip().endswith('if [ "${BASH_SOURCE[0]}" = "$0" ]; then main; fi'))
 
 
 class WorkflowsTest(unittest.TestCase):
@@ -945,8 +966,10 @@ class WorkflowsTest(unittest.TestCase):
                 sharded = f"contains(fromJSON(needs.plan.outputs.sharded), '{matrix}')"
                 self.assertEqual(shards["if"], "${{ !cancelled() && needs.plan.result == 'success' && "
                                                f"needs.plan.outputs.docs_only != 'true' && {sharded} }}}}")
-                # No shard job when every build tests itself (ci-plan.py, ours()): the verdict takes its skip then.
-                self.assertIn(f"SHARDED: ${{{{ {sharded} }}}}", verdict["text"])
+                # No shard job when every build tests itself (ci-plan.py, ours()): the verdict takes its skip then. A
+                # plan that failed left no output: the verdict says so by failing, not by a fromJSON error.
+                orEmpty = sharded.replace("outputs.sharded)", "outputs.sharded || '[]')")
+                self.assertIn(f"SHARDED: ${{{{ {orEmpty} }}}}", verdict["text"])
                 self.assertIn('{ test "$SHARDED" = false && test "$SHARDS" = skipped; }', verdict["text"])
                 self.assertIn("uses: ./.github/actions/build-tree\n        with:\n          step: restore\n",
                               shards["text"])
@@ -997,8 +1020,9 @@ class WorkflowsTest(unittest.TestCase):
         for job in [*building, "linux-clang-tidy", "extension-guests", "benchmark-guests"]:
             with self.subTest(job=job):
                 self.assertIn(notDocsOnly, jobs[job]["if"])
-        # clang-format needs the plan for its runner alone (RUNNER_JOBS), and checks no build: it runs as it did.
-        self.assertEqual(jobs["clang-format"]["if"], ciPlan.DRAFT_SKIP)
+        # clang-format needs the plan for its runner alone (RUNNER_JOBS), and checks no build: it runs as it did, on a
+        # hosted runner when the plan failed, since a skipped required check counts as passed.
+        self.assertEqual(jobs["clang-format"]["if"], "${{ !cancelled() && needs.plan.result != 'skipped' }}")
         self.assertEqual(jobs["doc-checks"]["if"], "needs.plan.outputs.docs_only == 'true'")
         self.assertIn("python3 -I scripts/ci-plan.py --run-doc-checks", jobs["doc-checks"]["text"])
         # Every other job of the plan is skipped in the quick lane without a group, which a docs-only run is.

@@ -387,7 +387,7 @@ jobs:
           BUILD: ${{ needs.linux-clang-asan-build.result }}
           SHARDS: ${{ needs.linux-clang-asan.result }}
           # A plan whose every build tests itself has no shard job (scripts/ci-plan.py, ours()).
-          SHARDED: ${{ contains(fromJSON(needs.plan.outputs.sharded), 'asan') }}
+          SHARDED: ${{ contains(fromJSON(needs.plan.outputs.sharded || '[]'), 'asan') }}
           TIDY: ${{ needs.linux-clang-tidy.result }}
         run: >
           test "$BUILD" = success && test "$TIDY" = success &&
@@ -619,7 +619,7 @@ jobs:
           BUILD: ${{ needs.linux-gcc-build.result }}
           SHARDS: ${{ needs.linux-gcc.result }}
           # A plan whose every build tests itself has no shard job (scripts/ci-plan.py, ours()).
-          SHARDED: ${{ contains(fromJSON(needs.plan.outputs.sharded), 'gcc') }}
+          SHARDED: ${{ contains(fromJSON(needs.plan.outputs.sharded || '[]'), 'gcc') }}
         run: >
           test "$BUILD" = success &&
           { test "$SHARDS" = success || { test "$SHARDED" = false && test "$SHARDS" = skipped; }; }
@@ -1397,7 +1397,7 @@ jobs:
           BUILD: ${{ needs.macos-clang-build.result }}
           SHARDS: ${{ needs.macos-clang.result }}
           # A plan whose every build tests itself has no shard job (scripts/ci-plan.py, ours()).
-          SHARDED: ${{ contains(fromJSON(needs.plan.outputs.sharded), 'macos') }}
+          SHARDED: ${{ contains(fromJSON(needs.plan.outputs.sharded || '[]'), 'macos') }}
         run: >
           test "$BUILD" = success &&
           { test "$SHARDS" = success || { test "$SHARDED" = false && test "$SHARDS" = skipped; }; }
@@ -1729,7 +1729,7 @@ jobs:
           BUILD: ${{ needs.windows-msvc-build.result }}
           SHARDS: ${{ needs.windows-msvc.result }}
           # A plan whose every build tests itself has no shard job (scripts/ci-plan.py, ours()).
-          SHARDED: ${{ contains(fromJSON(needs.plan.outputs.sharded), 'msvc') }}
+          SHARDED: ${{ contains(fromJSON(needs.plan.outputs.sharded || '[]'), 'msvc') }}
         run: >
           test "$BUILD" = success &&
           { test "$SHARDS" = success || { test "$SHARDED" = false && test "$SHARDS" = skipped; }; }
@@ -2245,10 +2245,11 @@ jobs:
       - name: Check the documents
         run: python3 -I scripts/ci-plan.py --run-doc-checks
 
-  # It waits for the plan, seconds, only to learn its runner: ours in a trusted run, a hosted one otherwise.
+  # It waits for the plan, seconds, only to learn its runner: ours in a trusted run, a hosted one otherwise. A plan that
+  # failed leaves it the hosted one rather than skipping it, which a required check would count as passed.
   clang-format:
     name: clang-format
-    if: github.event.pull_request.draft != true
+    if: ${{ !cancelled() && needs.plan.result != 'skipped' }}
     needs: plan
     runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['clang-format'] || 'ubuntu-24.04' }}
     timeout-minutes: 15
