@@ -638,6 +638,10 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME ci-plan-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/ci-plan_test.py")
     set_tests_properties(ci-plan-selftest PROPERTIES LABELS lint)
+    # The self-hosted runners' watchdog (docs/ci.md): when it turns the switch off, and that it never turns it on.
+    add_test(NAME runner-watchdog-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/runner-watchdog_test.py")
+    set_tests_properties(runner-watchdog-selftest PROPERTIES LABELS lint)
     # The project board's automation (docs/project-board.md): the Status transitions, their routes and whole runs,
     # and the project's setup plan, each against a fake GitHub: offline.
     add_test(NAME project-status-selftest

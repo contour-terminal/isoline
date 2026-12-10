@@ -1,0 +1,43 @@
+name: Self-hosted runner watchdog
+
+# Turns ISOLINE_SELF_HOSTED off when none of our Linux runners is online for two checks in a row, and says so in an
+# issue (scripts/runner-watchdog.py, docs/ci.md "Self-hosted runners"): with every machine of ours off, a trusted
+# run's plan and the required checks behind it would wait in the queue up to GitHub's 24 hours. It never turns the
+# switch on. On a hosted runner, which is the point.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: runner-watchdog
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: Check that a runner of ours is online
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      # The project's App, granted Administration: read (to list the runners) and Variables: read and write (to
+      # count and to flip the switch); the run's own token cannot do either. Not narrowed by inputs: the action has
+      # none for Variables, so the token holds what the App is granted.
+      - name: Create the App's token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.ISOLINE_PROJECT_APP_ID }}
+          private-key: ${{ secrets.ISOLINE_PROJECT_APP_PRIVATE_KEY }}
+      - name: Check, and turn the switch off after two misses
+        env:
+          ADMIN_TOKEN: ${{ steps.app-token.outputs.token }}
+          ISSUES_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/runner-watchdog.py
