@@ -366,14 +366,33 @@ class JobGroupsTest(unittest.TestCase):
     def test_aMergeGroupRunsTheUnionOfItsMembersLabels(self):
         event = mergeGroup()
         labels = ciPlan.mergeGroupLabels(event, chainOf(*TWO_MERGES),
-                                         pullsOf({FIRST: ["ci:freebsd"], SECOND: ["ci:tsan", "ci:freebsd-arm64"]}))
+                                         pullsOf({FIRST: ["ci:freebsd"], SECOND: ["ci:tsan", "ci:coverage"]}))
         result = ciPlan.plan("merge_group", event["merge_group"]["head_ref"], event, "", list(labels.values()))
-        self.assertEqual((result["lane"], result["groups"]), ("quick", ["freebsd-x86", "freebsd-arm64", "tsan"]))
-        # With a ci:full member: its lane's groups, and the members' labels besides.
+        self.assertEqual((result["lane"], result["groups"]), ("quick", ["freebsd-x86", "coverage", "tsan"]))
+        # With a ci:full member: its lane's groups, the full tier.
         labels = ciPlan.mergeGroupLabels(event, chainOf(*TWO_MERGES),
-                                         pullsOf({FIRST: [ciPlan.FULL_LABEL], SECOND: ["ci:freebsd-arm64", "ci:bench"]}))
+                                         pullsOf({FIRST: [ciPlan.FULL_LABEL], SECOND: ["ci:tsan"]}))
         result = ciPlan.plan("merge_group", event["merge_group"]["head_ref"], event, "", list(labels.values()))
-        self.assertEqual((result["lane"], result["groups"]), ("full", EVERY_GROUP))
+        self.assertEqual((result["lane"], result["groups"]), ("full", FULL_TIER))
+
+    def test_aMergeGroupDropsItsMembersNightlyTierLabels(self):
+        # The members ran them on their pull requests; the queue would merge with the hours-long job still running.
+        event = mergeGroup()
+        for lane, memberLabels, groups in (("quick", ["ci:freebsd-arm64", "ci:bench", "ci:freebsd"], ["freebsd-x86"]),
+                                           ("full", [ciPlan.FULL_LABEL, "ci:freebsd-arm64", "ci:bench"], FULL_TIER)):
+            with self.subTest(lane=lane):
+                labels = ciPlan.mergeGroupLabels(event, chainOf(*TWO_MERGES),
+                                                 pullsOf({FIRST: memberLabels, SECOND: []}))
+                result = ciPlan.plan("merge_group", event["merge_group"]["head_ref"], event, "", list(labels.values()))
+                self.assertEqual((result["lane"], result["groups"]), (lane, groups))
+                self.assertEqual(len(result["notes"]), 2)
+                self.assertTrue(any("ci:freebsd-arm64" in note for note in result["notes"]))
+                self.assertTrue(any("ci:bench" in note for note in result["notes"]))
+                self.assertEqual(result["warnings"], [])
+        # The same labels on a pull request run those groups.
+        result = ciPlan.plan("pull_request", "refs/pull/7/merge", pullRequest(labels=["ci:freebsd-arm64", "ci:bench"]),
+                             "")
+        self.assertEqual((result["groups"], result["notes"]), (["freebsd-arm64", "bench-arm64"], []))
 
     def test_aMergeGroupWhoseLabelsCannotBeReadRunsTheFullTier(self):
         with contextlib.redirect_stderr(io.StringIO()):

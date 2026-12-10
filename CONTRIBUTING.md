@@ -128,9 +128,10 @@ These are the rules for landing work. They bind every contributor, and every age
    - CI runs once, on the combination, in merge order.
    - The train takes the quick lane, unless a member carries `ci:full`: then it takes the full lane.
    - It also runs the job groups its members' labels name: `ci:freebsd`, `ci:coverage`, `ci:tsan`, … add one
-     group each, to any lane ([docs/ci.md](docs/ci.md#job-groups)). The jobs of hours run on a pull request or
-     a train only through their own labels: FreeBSD aarch64, emulated, through `ci:freebsd-arm64`, and the arm64
-     benchmark bars through `ci:bench`. `ci:full` leaves them out.
+     group each, to any lane ([docs/ci.md](docs/ci.md#job-groups)). The jobs of hours run on a pull request only
+     through their own labels: FreeBSD aarch64, emulated, through `ci:freebsd-arm64`, and the arm64 benchmark bars
+     through `ci:bench`. `ci:full` leaves them out, and a train never runs them: run them on the pull request
+     before it joins.
    - A red train drops the member that broke it, and runs again without it.
    - Each member's performance is measured on its own before it joins a train, so that a regression stays
      attributable: its instruction counts (`scripts/benchmark.py instructions --compare`,
@@ -142,8 +143,8 @@ These are the rules for landing work. They bind every contributor, and every age
    1. Branch from the latest `master` (`train/<name>`), and merge the members into it in order, each with
       `git merge --no-ff`, as the queue does.
    2. Push it, and run CI once on it: `gh workflow run build.yml --ref train/<name> -f lane=quick`, or
-      `-f lane=full` when a member carries `ci:full`, adding `-f groups=<group>,…` for the members' group
-      labels. A red run: drop the member that broke it, rebuild the
+      `-f lane=full` when a member carries `ci:full`, adding `-f groups=<group>,…` for the members' full-tier
+      group labels. A red run: drop the member that broke it, rebuild the
       branch without it, run again.
    3. Once it is green, merge the members into `master` in the same order (`gh pr merge N --merge`). The
       ruleset asks for each member's own required checks on its own head, and after a train those may be stale,

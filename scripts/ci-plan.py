@@ -27,7 +27,9 @@ holds one merge per pull request, whose second parent is that pull request's hea
 of each head, with its labels. Whatever of that cannot be read runs the full lane: a failure to look never lets a
 ci:full change merge on the quick lane. A transient failure of a request (a 5xx, a 429, a timeout, a dropped
 connection) is retried first, a bounded number of times (API_RETRY_DELAYS), so that one blip does not cost a group
-of 20 minutes three hours. A merge group's groups are its lane's and those of every member's labels.
+of 20 minutes three hours. A merge group's groups are its lane's and the full-tier ones of its members' labels:
+a nightly-tier label is dropped there (LABEL_TIERS), since its member ran that group on its own pull request, and
+the queue, waiting for the required checks alone, would merge the group with the hours-long job still running.
 
 The matrices are data: MATRICES holds one list of rows per sharded job and lane, each row the job's matrix
 `include` entry. A shard more or less is an edit of a row's `shards`, never of the workflow. The lane rule is data
@@ -183,6 +185,12 @@ GROUP_NAMES = tuple(group.name for group in GROUPS)
 REQUIRED_CHECKS = ("clang-format", "Linux GCC (gcc-debug)", "Linux Clang (ASan + UBSan, clang-tidy)", "Windows MSVC",
                    "macOS Apple Clang")
 
+# The tiers whose groups a label may enable, by event; any other event's labels enable groups of every tier. A merge
+# group's members ran their nightly-tier groups on their own pull requests, and the queue waits for the required
+# checks alone: a nightly-tier job there would hold a runner for hours on a ref already merged and deleted, again
+# for every group the queue re-forms. So a merge group drops its members' nightly-tier labels, saying so in the log.
+LABEL_TIERS = {"merge_group": ("full",)}
+
 # A label of this prefix that is neither FULL_LABEL nor a group's is a typo or a group since removed: warned of, and
 # ignored.
 CI_LABEL_PREFIX = "ci:"
@@ -297,14 +305,18 @@ def matchesPaths(group, changedFiles):
     return any(fnmatch.fnmatchcase(path, pattern) for path in changedFiles for pattern in group.paths)
 
 
-def enabledGroups(lane, labelSets, changedFiles, requested=()):
-    """The names of the groups a run of @p lane enables, in GROUPS' order: the tiers its lane runs whole, those whose
-    label one of @p labelSets carries, the full-tier ones a file of @p changedFiles matches the path rules of (every
-    full-tier one with path rules when @p changedFiles is None: they could not be read), and the @p requested ones."""
+def enabledGroups(lane, labelSets, changedFiles, requested=(), labelTiers=TIERS):
+    """The names of the groups a run of @p lane enables, in GROUPS' order: the tiers its lane runs whole, those of
+    @p labelTiers whose label one of @p labelSets carries, the full-tier ones a file of @p changedFiles matches the
+    path rules of (every full-tier one with path rules when @p changedFiles is None: they could not be read), and the
+    @p requested ones."""
     labels = set().union(*labelSets) if labelSets else set()
 
+    def labelled(group):
+        return group.label in labels and group.tier in labelTiers
+
     def enabled(group):
-        if group.tier in LANE_TIERS[lane] or group.label in labels or group.name in requested:
+        if group.tier in LANE_TIERS[lane] or labelled(group) or group.name in requested:
             return True
         if group.tier != "full" or not group.paths:
             return False
@@ -321,10 +333,10 @@ def unknownLabels(labelSets):
 
 
 def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(), dispatchGroups=""):
-    """The plan of a run: {lane, jobsLane, groups, publish, matrices, warnings}. @p groupLabels are a merge group's
-    pull requests' label sets (mergeGroupLabels), None when they could not be read; @p changedFiles the files a pull
-    request or merge group changes, for the path rules (None when they could not be read); @p dispatchGroups the
-    groups a dispatch adds (requestedGroups). publish is whether the run is the default branch's full run that
+    """The plan of a run: {lane, jobsLane, groups, publish, matrices, warnings, notes}. @p groupLabels are a merge
+    group's pull requests' label sets (mergeGroupLabels), None when they could not be read; @p changedFiles the files
+    a pull request or merge group changes, for the path rules (None when they could not be read); @p dispatchGroups
+    the groups a dispatch adds (requestedGroups). publish is whether the run is the default branch's full run that
     publishes its reports and refreshes the compile caches: the nightly one, or a dispatch of the full or nightly
     lane."""
     rule = EVENT_LANES.get(eventName, DEFAULT_LANE)
@@ -333,12 +345,15 @@ def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(),
     jobsLane = JOBS_LANE[lane]
     publish = jobsLane == "full" and eventName in ("schedule", "workflow_dispatch") and ref == DEFAULT_BRANCH_REF
     matrices = {job: {"include": lanes[jobsLane]} for job, lanes in MATRICES.items()}
-    groups = enabledGroups(lane, labelSets, changedFiles, requestedGroups(dispatchGroups))
+    labelTiers = LABEL_TIERS.get(eventName, TIERS)
+    groups = enabledGroups(lane, labelSets, changedFiles, requestedGroups(dispatchGroups), labelTiers)
+    notes = [f"label {group.label} is left to its pull request: a {eventName} runs no {group.tier}-tier group"
+             for group in GROUPS if group.tier not in labelTiers and any(group.label in labels for labels in labelSets)]
     warnings = [f"label {label} names no CI group (docs/ci.md), ignored" for label in unknownLabels(labelSets)]
     if changedFiles is None:
         warnings.append("the changed files could not be read: every group with path rules runs")
     return {"lane": lane, "jobsLane": jobsLane, "groups": groups, "publish": publish, "matrices": matrices,
-            "warnings": warnings}
+            "warnings": warnings, "notes": notes}
 
 
 def outputs(result):
@@ -483,6 +498,8 @@ def main(arguments):
     # Workflow commands on stderr: stdout is GITHUB_OUTPUT's.
     for warning in result["warnings"]:
         print(f"::warning title=ci-plan::{warning}", file=sys.stderr)
+    for note in result["notes"]:
+        print(f"note: {note}", file=sys.stderr)
     print(f"lane {result['lane']}, groups {', '.join(result['groups']) or 'none'}, publish {result['publish']}",
           file=sys.stderr)
     sys.stdout.write(outputs(result))

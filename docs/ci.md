@@ -98,7 +98,9 @@ they run in every lane. A group's job is never a required check: a skipped one r
 **When a label takes effect.** Build reads a pull request's labels when it runs, so adding a group's label takes
 effect on the next push. To run a group now, dispatch Build on the branch:
 `gh workflow run build.yml --ref <branch> -f lane=quick -f groups=freebsd-x86`. A merge group runs its lane's
-groups and those of every member's labels.
+groups and the full-tier groups of its members' labels. It drops a nightly-tier label (`LABEL_TIERS`), and the plan
+log says so: the member ran that group on its own pull request, and the queue waits for the required checks
+alone, so it would merge the group while an hours-long job kept a runner busy, again for every group it re-forms.
 
 ## Draft pull requests
 
@@ -143,8 +145,9 @@ change alone:
   pull request of each head, with its labels. The group takes the full lane when any of them carries
   `ci:full`, and also when any of this cannot be read (a failed request, a commit that is not such a merge, a
   head with no pull request): a failure to look never lets a `ci:full` change merge on the quick lane. The
-  group runs its lane's job groups, and those of every member's labels (a failure to read them runs the
-  full-tier groups, which the full lane does anyway). A
+  group runs its lane's job groups, and the full-tier ones of its members' labels; a nightly-tier label is left
+  to its pull request ([Job groups](#job-groups)). A failure to read them runs the full-tier groups, which the
+  full lane does anyway. A
   transient failure of a request (a 5xx, a 429, a timeout, a dropped connection) is retried first, twice, after
   2 and 4 seconds or the response's Retry-After up to 10, so that one blip does not cost a group of 20 minutes
   the full lane's hours; a 401, 403 or 404, or a malformed answer, is not retried.
