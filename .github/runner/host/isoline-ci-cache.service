@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+# The self-hosted runners' compile cache (docs/ci.md, "Self-hosted runners"): one persistent pace-kv of the release
+# the workflow pins (.github/actions/pace), so every job on our runners, on either machine, hits what an earlier
+# job compiled. Separate from the owner's pace-node: its own version (the hosted lanes' client speaks only its own
+# value generation), its own store, its own user. Keys carry each compiler's fingerprint, so the container's
+# toolchain never answers for another's.
+[Unit]
+Description=Isoline CI compile cache (pace-kv, self-hosted runners)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Slice=isoline-runner.slice
+DynamicUser=yes
+StateDirectory=isoline-ci-cache
+ExecStart=/usr/local/libexec/isoline-runner/pace/pace-kv --bind=0.0.0.0 --port=6675 \
+  --storage=/var/lib/isoline-ci-cache/ci.cow --storage-max-disk=40g --max-memory=2g --log-level=warn
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=90
+Nice=5
+# Its 2 GB of values in memory, and the page cache of its store, which the kernel reclaims under the cap.
+MemoryMax=6G
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

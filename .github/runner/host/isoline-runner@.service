@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+# One self-hosted runner slot of contour-terminal/isoline (docs/ci.md, "Self-hosted runners"). The supervisor runs as
+# root only to read the registration credential; each job runs in a fresh rootless container of the gh-runner user,
+# inside this unit's cgroup (podman --cgroups=disabled), so this unit's limits and the slice's bound every job.
+[Unit]
+Description=Isoline self-hosted GitHub Actions runner, slot %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Slice=isoline-runner.slice
+ExecStart=/usr/local/libexec/isoline-runner/isoline-runner-supervise %i
+Restart=always
+RestartSec=15
+Nice=10
+# One job's memory: the hosted runner's 16 GB, no swap (the owner's work keeps it).
+MemoryHigh=15G
+MemoryMax=16G
+MemorySwapMax=0
+TasksMax=8192
+KillMode=control-group
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
