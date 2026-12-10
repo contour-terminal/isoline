@@ -343,10 +343,14 @@ GROUPS = (
     # Windows MSVC, built once per architecture and tested in shards (BUILD_JOBS["msvc"]): x64 in the quick lane's
     # three shards of the quick share when a label or a path rule enables it; in the full lane x64's whole suite and
     # ARM64's unit label.
-    # Its path rules are the file names of the Windows and MSVC sources, tests, toolchains and timing tables.
+    # Its path rules are the file names of the Windows and MSVC sources, tests, toolchains and timing tables, under the
+    # directories that hold code: a document or a script about Windows (docs/windows-gate.md, the local gate's
+    # scripts) is not one.
     Group("windows", "full", "ci:windows", ("windows-msvc-build", "windows-msvc", "windows-msvc-result"),
           "Windows MSVC: x64 (quick lane: three shards of the quick share), and ARM64's unit label in the full lane",
-          "25–88 min", paths=("*Windows*", "*windows*", "*Win32*", "*Msvc*", "*msvc*", "*MSVC*")),
+          "25–88 min", paths=tuple(f"{root}/*{name}*" for root in ("src", "tests", "vendor", "cmake")
+                                   for name in ("Windows", "windows", "Win32", "win32", "Msvc", "msvc", "MSVC"))
+          + ("scripts/msvc-*",)),
     Group("windows-arm64", "full", "ci:windows-arm64", ("windows-arm64-compile",),
           "Windows arm64 MSVC compile and unwind, on windows-11-arm", "7–14 min",
           paths=("*WindowsArm64*", "*Arm64Windows*", "*arm64-windows*")),
@@ -408,6 +412,7 @@ DOCS_READ_BY_TESTS = (
 # Documents the sources name without reading them, each with where and why.
 DOCS_NAMED_NOT_READ = {
     "docs/ci.md": "scripts/tidy-selection_test.py names it as a changed file; DOC_CHECKS' ci-plan_test.py reads it",
+    "docs/windows-gate.md": "scripts/windows-affected_test.py names it as a changed path no rule may flag",
 }
 
 # The documentation checks a docs-only run runs instead of the build (`--run-doc-checks`): each a script of the

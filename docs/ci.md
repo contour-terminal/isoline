@@ -27,7 +27,7 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | `hardening` | CET shadow stacks, hardened libc++, Windows /guard:cf /CETCOMPAT | 11–80 min | full | `ci:hardening` | none |
 | `linux-arm64` | Linux arm64 Clang, release interrupt latency (arm64) | 34–59 min | full | `ci:linux-arm64` | none |
 | `macos` | macOS hardened runtime (arm64, and x86-64 on macos-15-intel), macOS x86-64 compile | 5–89 min | full | `ci:macos` | none |
-| `windows` | Windows MSVC: x64 (quick lane: three shards of the quick share), and ARM64's unit label in the full lane | 25–88 min | full | `ci:windows` | `*Windows*`, `*windows*`, `*Win32*`, `*Msvc*`, `*msvc*`, `*MSVC*` |
+| `windows` | Windows MSVC: x64 (quick lane: three shards of the quick share), and ARM64's unit label in the full lane | 25–88 min | full | `ci:windows` | `src/*Windows*`, `src/*windows*`, `src/*Win32*`, `src/*win32*`, `src/*Msvc*`, `src/*msvc*`, `src/*MSVC*`, `tests/*Windows*`, `tests/*windows*`, `tests/*Win32*`, `tests/*win32*`, `tests/*Msvc*`, `tests/*msvc*`, `tests/*MSVC*`, `vendor/*Windows*`, `vendor/*windows*`, `vendor/*Win32*`, `vendor/*win32*`, `vendor/*Msvc*`, `vendor/*msvc*`, `vendor/*MSVC*`, `cmake/*Windows*`, `cmake/*windows*`, `cmake/*Win32*`, `cmake/*win32*`, `cmake/*Msvc*`, `cmake/*msvc*`, `cmake/*MSVC*`, `scripts/msvc-*` |
 | `windows-arm64` | Windows arm64 MSVC compile and unwind, on windows-11-arm | 7–14 min | full | `ci:windows-arm64` | `*WindowsArm64*`, `*Arm64Windows*`, `*arm64-windows*` |
 <!-- groups-table:end -->
 
@@ -102,13 +102,20 @@ they run in every lane. A group's job is never a required check: a skipped one r
 three jobs (`windows-msvc-build`, the `windows-msvc` shards, and the `Windows MSVC` verdict) are the `windows` group
 (`BuildJobs.group` in `scripts/ci-plan.py`), which runs:
 - on a pull request labelled `ci:windows`, in the quick lane's shape (x64, three shards of the quick share);
-- on a pull request that changes a file whose path names Windows or MSVC (`*Windows*`, `*windows*`, `*Win32*`,
-  `*Msvc*`, `*msvc*`, `*MSVC*`), the Windows sources, `vendor/core-cpp`'s `windows/` backends, the toolchain files
-  and the MSVC timing tables among them;
+- on a pull request that changes a file of `src/`, `tests/`, `vendor/` or `cmake/` whose path names Windows or MSVC
+  (`Windows`, `windows`, `Win32`, `win32`, `Msvc`, `msvc`, `MSVC`), or an MSVC timing table (`scripts/msvc-*`): the
+  Windows sources, `vendor/core-cpp`'s `windows/` backends and the toolchain files among them. A document or a
+  script about Windows is not Windows code, and runs nothing;
 - in the full lane (`ci:full`, a dispatch) and the nightly run, x64's whole suite and ARM64's unit label.
 
 A master push runs the quick lane, so it no longer builds Windows: a Windows break that the path rules miss shows
 on the nightly run, whose report names it. The MSVC compile-cache store is then refreshed by the nightly run alone.
+
+What stands in for the required check is local: before a change merges, `scripts/windows-affected.py` decides from
+its paths and its changed lines whether it affects Windows, and when it does, `scripts/windows-gate.sh` builds it
+with CI's MSVC under wine and runs the quick lane's Windows share (CONTRIBUTING.md's
+[Merge flow](../CONTRIBUTING.md#merge-flow), rule 5; [docs/windows-gate.md](windows-gate.md)). The group's path
+rules are the script's too, so a change CI runs Windows for is one the gate checks.
 
 **When a label takes effect.** Build reads a pull request's labels when it runs, so adding a group's label takes
 effect on the next push. To run a group now, dispatch Build on the branch:
@@ -238,7 +245,7 @@ change alone:
 - **A train by hand** merges its members after its own green run, when their own required checks may be stale
   or cancelled; the ruleset then refuses `gh pr merge`, and the train's green run on the identical tree is what
   licenses `--admin`. The check that `master`'s tree is the train's is mandatory after it
-  ([Merge flow](../CONTRIBUTING.md#merge-flow), step 5).
+  ([Merge flow](../CONTRIBUTING.md#merge-flow), rule 6).
 
 A semantic conflict between two pull requests merged outside a train shows on the master push's quick run,
 or on the nightly run.

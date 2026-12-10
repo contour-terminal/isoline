@@ -507,7 +507,13 @@ class JobGroupsTest(unittest.TestCase):
             "scripts/msvc-x64-test-times.txt": ["windows"],
             "src/isoline/platform/FaultContextWindowsArm64.cpp": ["windows", "windows-arm64"],
             "tests/determinism/arm64-windows.sha256": ["windows", "windows-arm64"],
+            "src/isoline/c/win32/Exports.cpp": ["windows"],
             ".github/workflows/build.yml": [],
+            # A document or a script about Windows is no Windows code.
+            "docs/windows-gate.md": [],
+            "scripts/windows-affected.py": [],
+            "scripts/windows-gate.sh": [],
+            "scripts/install-msvc-wine.sh": [],
         }
         for path, groups in cases.items():
             with self.subTest(path=path):

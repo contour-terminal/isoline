@@ -61,7 +61,8 @@ Everything needed to take a task lives on GitHub and in this repository; nothing
    runs these on every push; [docs/ci.md](docs/ci.md) says what the `ci:full` label adds and when a change
    needs it. *Windows MSVC* is no required check (the owner's decision, 2026-12-10): it runs as the `windows`
    group, on `ci:windows`, `ci:full`, the nightly run, and a change to a Windows or MSVC file
-   ([Job groups](docs/ci.md#job-groups)). Locally, the default preset under [Building and testing](#building-and-testing) runs the tests
+   ([Job groups](docs/ci.md#job-groups)). A change that affects Windows passes the local Windows gate instead
+   before it merges ([Merge flow](#merge-flow), rule 5). Locally, the default preset under [Building and testing](#building-and-testing) runs the tests
    and clang-tidy, `clang-format` 22 checks the formatting ([Coding standard](#coding-standard)), and
    `ctest --preset clang-asan -L lint` runs the repository's own checks alone. Configure and build the
    preset first: most lint tests check sources, but some read what the build produced (the C library's
@@ -126,7 +127,24 @@ These are the rules for landing work. They bind every contributor, and every age
    Once it is reviewed and green, either side may merge it.
 4. **Drain before starting.** When ready pull requests queue up, merge them before starting new work. Fixing
    review findings is not new work.
-5. **Merge trains.** Ready pull requests land together, as a train:
+5. **The local Windows gate.** Windows MSVC is no required check, so before a pull request merges, its admin-merge
+   and its train included, whoever merges it asks whether it affects Windows, on its head:
+
+   ```sh
+   python3 -I scripts/windows-affected.py origin/master...HEAD
+   ```
+
+   - Exit 0, the change is flagged: the gate must pass on that head before the merge. It builds the tree with
+     MSVC 14.52, CI's, under wine and runs the quick lane's share of the suite
+     ([docs/windows-gate.md](docs/windows-gate.md)):
+     `ISOLINE_GATE_CPUS=0-5,7-15 scripts/windows-gate.sh origin/master...HEAD`. Quote its last lines in the pull
+     request. A failure blocks the merge as a red required check would.
+   - Exit 1, not flagged: the gate is skipped. When the script says only a workflow's Windows jobs changed, label
+     the pull request `ci:windows` and wait for the `Windows MSVC` check instead.
+
+   The gate covers Windows x64 under wine. Windows ARM64, and what differs on native Windows alone, are the
+   `windows` group's: label `ci:windows` (or `ci:full`) for a change aimed at them.
+6. **Merge trains.** Ready pull requests land together, as a train:
    - CI runs once, on the combination, in merge order.
    - The train takes the quick lane, unless a member carries `ci:full`: then it takes the full lane.
    - It also runs the job groups its members' labels name: `ci:freebsd`, `ci:coverage`, `ci:tsan`, … add one
@@ -152,7 +170,8 @@ These are the rules for landing work. They bind every contributor, and every age
       ruleset asks for each member's own required checks on its own head, and after a train those may be stale,
       or cancelled because CI ran on the train instead: then `gh pr merge` is refused. The train's green run, on
       the tree `master` is about to hold, is what licenses `gh pr merge N --merge --admin` then, and nothing
-      else does: never `--admin` a member before its train is green.
+      else does: never `--admin` a member before its train is green, nor one that `scripts/windows-affected.py`
+      flags before the local Windows gate passed on it (rule 5).
    4. Check that `master`'s final tree is the train's. This is mandatory, and the more so after `--admin`, which
       no check stands behind but the train's:
       `git fetch origin && test "$(git rev-parse 'origin/master^{tree}')" = "$(git rev-parse 'origin/train/<name>^{tree}')"`.
