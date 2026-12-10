@@ -10,6 +10,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/machine/WideValues.hpp>
 
 namespace isoline::validate
@@ -22,7 +23,7 @@ namespace isoline::compiler
 
 /// Whether the compiler translates @p opcode: whether every feature it needs to decode
 /// (binary::OpcodeInfo::required) is compiled, staged or intermediate (CompilerSupport). What translate()
-/// checks each instruction by; checkModule() also refuses an intermediate one, which no target lowers yet.
+/// checks each instruction by; checkModule() also refuses one its target does not lower yet.
 /// @param opcode The instruction.
 /// @param function The code index of the function it is in, for the error.
 /// @return Nothing; or UnsupportedFeature naming the first deferred feature it needs, in Feature order.
@@ -41,10 +42,12 @@ namespace isoline::compiler
                                                                   uint32_t function,
                                                                   FeatureSet lowered) noexcept;
 
-/// Whether the compiler compiles values of @p type: a v128 needs Simd; a reference to a concrete type
-/// needs typed function references (a Ref travels as one word, which stays exact for them: a reference's
-/// head depends only on its kind, or a null's on its hierarchy, so its heap's type index is always 0; P5b
-/// Decision D3); a reference into the exception hierarchy needs exception handling.
+/// Whether the compiler translates values of @p type: whether the feature it needs is not Deferred, as
+/// checkOpcode() asks of an instruction (checkModule() asks its target's moduleFeatures() instead). A v128
+/// needs Simd; a reference to a concrete type needs typed function references (a Ref travels as one word,
+/// which stays exact for them: a reference's head depends only on its kind, or a null's on its hierarchy, so
+/// its heap's type index is always 0; P5b Decision D3); a reference into the exception hierarchy needs
+/// exception handling.
 /// @param type The value type, at any position: a parameter, a result, a local, a global, a table's
 /// element, a segment's, a block's, a typed select's, ref.null's heap.
 /// @param function The code index of the function it is in, for the error; none outside a body.
@@ -52,15 +55,26 @@ namespace isoline::compiler
 [[nodiscard]] std::expected<void, CompileError> checkValueType(binary::ValueType const& type,
                                                                std::optional<uint32_t> function) noexcept;
 
-/// Whether the compiler compiles @p module: refuses by use, not by the FeatureSet it was validated
-/// with, every feature refusesModules() names (Deferred and Intermediate). It walks every type position once
-/// (the function types, imports included, tables, globals, tags, element segments, every constant expression,
-/// and in each body the locals, the block types, typed selects and ref.null's heap) and every body opcode,
-/// dead code included, iteratively.
+/// Whether the compiler compiles @p module for @p target: refuses by use, not by the FeatureSet it was
+/// validated with, every feature @p target does not lower (refusesModules(): Deferred and Intermediate, and a
+/// Staged row its lowered column leaves @p target out of). checkModuleWithin() of moduleFeatures(@p target).
 /// @param module The validated module.
+/// @param target The architecture it is compiled for.
+/// @return Nothing; or the first UnsupportedFeature in checkModuleWithin()'s order.
+[[nodiscard]] std::expected<void, CompileError> checkModule(validate::ValidatedModule const& module,
+                                                            machine::Architecture target);
+
+/// Whether every feature @p module uses is in @p admitted. It walks every type position once (the function
+/// types, imports included, tables, globals, tags, element segments, every constant expression, and in each
+/// body the locals, the block types, typed selects and ref.null's heap) and every body opcode, dead code
+/// included, iteratively. checkModule() is this with its target's moduleFeatures(); a test of a table staged
+/// otherwise passes that table's (moduleFeaturesOf()).
+/// @param module The validated module.
+/// @param admitted The features whose modules compile.
 /// @return Nothing; or the first UnsupportedFeature in that order: the types, the imports, the tables,
 ///         the tags, the globals, the element segments, the data segments, then the bodies.
-[[nodiscard]] std::expected<void, CompileError> checkModule(validate::ValidatedModule const& module);
+[[nodiscard]] std::expected<void, CompileError> checkModuleWithin(validate::ValidatedModule const& module,
+                                                                  FeatureSet admitted);
 
 /// Whether @p module involves a v128 anywhere (P5b Decision D5): a function type's parameter or result (which
 /// every function, call, block of the type-index form and tag names), a global's type, a body's local, an

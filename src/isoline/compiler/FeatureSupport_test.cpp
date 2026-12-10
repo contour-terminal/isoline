@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -19,6 +20,7 @@
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 #include <isoline/validate/Validator.hpp>
@@ -37,14 +39,22 @@ using isoline::binary::TableType;
 using isoline::binary::testing::encodeValueType;
 using isoline::binary::testing::ModuleBuilder;
 using isoline::compiler::checkModule;
+using isoline::compiler::checkModuleWithin;
 using isoline::compiler::checkOpcode;
 using isoline::compiler::checkValueType;
 using isoline::compiler::compiledFeatures;
+using isoline::compiler::compiledFeaturesOf;
 using isoline::compiler::CompileError;
 using isoline::compiler::CompileErrorCode;
+using isoline::compiler::CompilerFeatureRow;
 using isoline::compiler::CompilerFeatureTable;
 using isoline::compiler::CompilerSupport;
+using isoline::compiler::EveryTarget;
 using isoline::compiler::moduleFeatures;
+using isoline::compiler::moduleFeaturesOf;
+using isoline::compiler::machine::Architecture;
+using isoline::compiler::machine::ArchitectureSet;
+using isoline::compiler::machine::ArchitectureTable;
 using isoline::validate::ValidatedModule;
 
 namespace
@@ -111,6 +121,26 @@ std::vector<uint8_t> concat(std::vector<uint8_t> bytes, std::vector<uint8_t> con
     return bytes;
 }
 
+/// checkModule() of @p module for every target, which today's table answers alike: no row is staged for one
+/// target alone. Fails the test when two targets answer differently.
+std::expected<void, CompileError> checkOnEveryTarget(ValidatedModule const& module)
+{
+    auto const first = checkModule(module, ArchitectureTable.front().architecture);
+    for (auto const& row: ArchitectureTable)
+        REQUIRE(checkModule(module, row.architecture) == first);
+    return first;
+}
+
+/// CompilerFeatureTable as it would be with @p feature's row Staged and lowered by @p lowered alone.
+std::array<CompilerFeatureRow, FeatureCount> stagedOn(Feature feature, ArchitectureSet lowered)
+{
+    auto table = CompilerFeatureTable;
+    auto& row = table[static_cast<std::size_t>(feature)];
+    row.support = CompilerSupport::Staged;
+    row.lowered = lowered;
+    return table;
+}
+
 } // namespace
 
 TEST_CASE("FeatureSupport.tableIsComplete")
@@ -130,28 +160,38 @@ TEST_CASE("FeatureSupport.tableIsComplete")
             case CompilerSupport::Deferred:
                 deferred = deferred.with(row.feature);
                 CHECK(row.plan == "P5b");
+                CHECK(row.lowered == isoline::compiler::NoTarget);
                 break;
             case CompilerSupport::Intermediate:
                 intermediate = intermediate.with(row.feature);
                 CHECK(row.plan == "P5b");
+                CHECK(row.lowered == isoline::compiler::NoTarget);
                 break;
             case CompilerSupport::Staged:
                 staged = staged.with(row.feature);
                 CHECK(row.plan == "P5b");
+                // No row is staged for one target alone yet.
+                CHECK(row.lowered == EveryTarget);
                 break;
             case CompilerSupport::Compiled:
                 compiled = compiled.with(row.feature);
                 CHECK(row.plan == (P21bFeatures.has(row.feature) ? "P21b" : "P5"));
+                CHECK(row.lowered == EveryTarget);
                 break;
         }
     }
     CHECK(deferred == DeferredFeatures);
     CHECK(intermediate == IntermediateFeatures);
     CHECK(staged == StagedFeatures);
-    // checkModule() refuses what no target lowers yet, Intermediate as Deferred.
-    for (auto const& row: CompilerFeatureTable)
-        CHECK(isoline::compiler::refusesModules(row.feature)
-              == (deferred.has(row.feature) || intermediate.has(row.feature)));
+    // checkModule() refuses what no target lowers yet, Intermediate as Deferred, on every target alike.
+    for (auto const& target: ArchitectureTable)
+    {
+        for (auto const& row: CompilerFeatureTable)
+            CHECK(isoline::compiler::refusesModules(row.feature, target.architecture)
+                  == (deferred.has(row.feature) || intermediate.has(row.feature)));
+        CHECK(moduleFeatures(target.architecture)
+              == compiled.with(Feature::TypedFunctionReferences).with(Feature::WideArithmetic));
+    }
     // Every plan's feature, and the ones another plan already compiles (P21b's threads): every Feature today.
     CHECK(isoline::compiler::plannedFeatures() == FeatureSet::all());
     CHECK(moduleFeatures() == compiled.with(Feature::TypedFunctionReferences).with(Feature::WideArithmetic));
@@ -208,7 +248,7 @@ TEST_CASE("FeatureSupport.refusesByUseNotBySet")
                       0xD0, 0x70, 0x1A,                                           // ref.null func; drop
                       0x20, 0x00, 0x41, 0x01, 0x6A, // local.get 0; i32.const 1; i32.add
                   });
-    CHECK(checkModule(*validated(builder)).has_value());
+    CHECK(checkOnEveryTarget(*validated(builder)).has_value());
 }
 
 TEST_CASE("FeatureSupport.refusesAnExceptionHeapInAnImportedGlobal")
@@ -218,7 +258,7 @@ TEST_CASE("FeatureSupport.refusesAnExceptionHeapInAnImportedGlobal")
     builder.type(FuncType {})
         .importGlobal(
             "m", "g", GlobalType { .type = isoline::binary::ExnRef, .mutability = Mutability::Const });
-    auto const checked = checkModule(*validated(builder));
+    auto const checked = checkOnEveryTarget(*validated(builder));
     REQUIRE_FALSE(checked.has_value());
     CHECK(checked.error() == unsupported(Feature::ExceptionHandling, std::nullopt));
 }
@@ -313,7 +353,7 @@ TEST_CASE("FeatureSupport.checksEveryTypePosition")
         auto builder = ModuleBuilder {};
         builder.type(FuncType {});
         row.build(builder);
-        auto const checked = checkModule(*validated(builder));
+        auto const checked = checkOnEveryTarget(*validated(builder));
         REQUIRE_FALSE(checked.has_value());
         CHECK(checked.error() == row.expected);
     }
@@ -338,7 +378,7 @@ TEST_CASE("FeatureSupport.typedReferencesSkipsOnlyTailCalls")
     tailCallRef.type(FuncType {})
         .type(FuncType { .params = { RefNullType0 }, .results = {} })
         .function(1, {}, { 0x20, 0x00, 0x15, 0x00 }); // local.get 0; return_call_ref 0
-    auto const refused = checkModule(*validated(tailCallRef));
+    auto const refused = checkOnEveryTarget(*validated(tailCallRef));
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error() == unsupported(Feature::TailCall, 0));
     // The positions only a typed reference reached: initializers and ref.null's heap, and a concrete type in
@@ -382,7 +422,7 @@ TEST_CASE("FeatureSupport.typedReferencesSkipsOnlyTailCalls")
         auto builder = ModuleBuilder {};
         builder.type(FuncType {});
         row.build(builder);
-        CHECK(checkModule(*validated(builder)).has_value());
+        CHECK(checkOnEveryTarget(*validated(builder)).has_value());
     }
 }
 
@@ -404,7 +444,79 @@ TEST_CASE("FeatureSupport.wideArithmeticStaged")
                             .results = { isoline::binary::I64, isoline::binary::I64 } });
     // local.get 0; local.get 1; local.get 0; local.get 1; i64.add128; i64.mul_wide_u
     builder.function(0, {}, { 0x20, 0x00, 0x20, 0x01, 0x20, 0x00, 0x20, 0x01, 0xFC, 0x13, 0xFC, 0x16 });
-    CHECK(checkModule(*validated(builder)).has_value());
+    CHECK(checkOnEveryTarget(*validated(builder)).has_value());
+}
+
+TEST_CASE("FeatureSupport.stagedOnOneTargetIsRefusedOnTheOther")
+{
+    // A row staged for one target alone, its other lowering still open (how a feature's x86-64 and arm64
+    // tasks land apart): a module that uses it passes checkModule() for that target and is refused
+    // UnsupportedFeature for the other, by an opcode as by a type position, so no selection row of the other
+    // target ever sees it.
+    struct Row
+    {
+        std::string_view position;                 ///< Where the staged feature is used.
+        Feature feature;                           ///< The feature staged for one target.
+        std::function<void(ModuleBuilder&)> build; ///< Adds its use to a module with type 0 = [] -> [].
+        CompileError refused;                      ///< checkModule()'s refusal on the other target.
+    };
+    auto const rows = std::vector<Row> {
+        { .position = "a body's opcode",
+          .feature = Feature::TailCall,
+          .build = [](ModuleBuilder& builder) { builder.function(0, {}, { 0x12, 0x00 }); }, // return_call 0
+          .refused = unsupported(Feature::TailCall, 0) },
+        { .position = "an imported global's type",
+          .feature = Feature::TypedFunctionReferences,
+          .build =
+              [](ModuleBuilder& builder) {
+                  builder.importGlobal(
+                      "m", "g", GlobalType { .type = RefNullType0, .mutability = Mutability::Const });
+              },
+          .refused = unsupported(Feature::TypedFunctionReferences, std::nullopt) },
+    };
+    for (auto const& row: rows)
+    {
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType {});
+        row.build(builder);
+        auto const module = validated(builder);
+        for (auto const& staged: ArchitectureTable)
+        {
+            INFO(row.position << ", staged for architecture " << static_cast<int>(staged.architecture));
+            auto const table = stagedOn(row.feature, ArchitectureSet {}.with(staged.architecture));
+            for (auto const& target: ArchitectureTable)
+            {
+                auto const checked = checkModuleWithin(*module, moduleFeaturesOf(table, target.architecture));
+                if (target.architecture == staged.architecture)
+                    CHECK(checked.has_value());
+                else
+                    CHECK(checked == std::unexpected { row.refused });
+            }
+        }
+    }
+}
+
+TEST_CASE("FeatureSupport.compiledFeaturesIgnoreStaging")
+{
+    // compiledFeatures() is one constexpr set on every host (P5b Decision D2): its Compiled rows alone. No
+    // row short of Compiled joins it, however many targets lower it, so a row staged for one target, or for
+    // both, is never offered before its flip.
+    static_assert(compiledFeatures() == compiledFeaturesOf(CompilerFeatureTable));
+    auto const stagings = std::to_array<ArchitectureSet>({
+        ArchitectureSet {}.with(Architecture::X64),
+        ArchitectureSet {}.with(Architecture::Arm64),
+        EveryTarget,
+    });
+    for (auto const& row: CompilerFeatureTable)
+    {
+        if (row.support == CompilerSupport::Compiled)
+            continue;
+        for (auto const& lowered: stagings)
+        {
+            INFO(isoline::featureRow(row.feature).name);
+            CHECK(compiledFeaturesOf(stagedOn(row.feature, lowered)) == compiledFeatures());
+        }
+    }
 }
 
 TEST_CASE("FeatureSupport.checkValueType")
@@ -433,19 +545,19 @@ TEST_CASE("FeatureSupport.acceptsASharedMemory")
     {
         auto builder = ModuleBuilder {};
         builder.type(FuncType {}).memory(shared);
-        CHECK(checkModule(*validatedUnrunnable(builder)).has_value());
+        CHECK(checkOnEveryTarget(*validatedUnrunnable(builder)).has_value());
     }
     SECTION("imported")
     {
         auto builder = ModuleBuilder {};
         builder.type(FuncType {}).importMemory("m", "memory", shared);
-        CHECK(checkModule(*validatedUnrunnable(builder)).has_value());
+        CHECK(checkOnEveryTarget(*validatedUnrunnable(builder)).has_value());
     }
     SECTION("unshared, defined and imported")
     {
         auto builder = ModuleBuilder {};
         builder.type(FuncType {}).importMemory("m", "memory", unshared).memory(unshared);
-        CHECK(checkModule(*validatedUnrunnable(builder)).has_value());
+        CHECK(checkOnEveryTarget(*validatedUnrunnable(builder)).has_value());
     }
 }
 

@@ -182,7 +182,7 @@ namespace
         /// Compiles every function, then the trampoline and the adapters.
         [[nodiscard]] std::expected<CompiledCode, CompileError> run()
         {
-            if (auto const checked = checkModule(_module); !checked)
+            if (auto const checked = checkModule(_module, _config.target.architecture); !checked)
                 return std::unexpected { checked.error() };
             try
             {

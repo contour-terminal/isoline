@@ -1,8 +1,11 @@
 # The commands the compiled engine skips beyond files.txt's pins, per imported .wast file: those on a module
 # whose compiler refuses a feature P5 defers to P5b (SIMD, relaxed SIMD, exception handling, tail calls), and
 # on every module importing from one. A row is the suite source,
-# the file's path within it, and the count; a file without a row skips none. tests/spec/CMakeLists.txt adds
-# each to the file's pin for spec.compiled.*; docs/conformance.md pins the total.
+# the file's path within it, the count, and optionally an architecture (X64 or Arm64, as
+# compiler::machine::Architecture spells it): a row naming one counts on that target alone, for a feature staged
+# for the other target first (CompilerFeatureTable's lowered column); a file may have a row for every target and
+# one per architecture, which add up. A file without a row skips none. tests/spec/CMakeLists.txt adds the rows of
+# the host's target to the file's pin for spec.compiled.*; docs/conformance.md pins the totals per target.
 compact-imports core/compact-import-section/imports-compact 19
 wasm3 core/exceptions/tag 3
 wasm3 core/exceptions/throw 10

@@ -186,17 +186,32 @@ if(NOT specDispatches)
 endif()
 
 # The commands the compiled engine skips beyond files.txt's, per file: those on a module whose compiler
-# refuses a feature it defers to P5b, and on every module importing from one (`<source> <path> <skips>`, a
-# file without a row skips none). docs/conformance.md pins their total.
+# refuses a feature it defers to P5b, and on every module importing from one (`<source> <path> <skips>
+# [<architecture>]`, a file without a row skips none). A row naming an architecture adds its skips on that target
+# alone: a feature staged for one target while the other's lowering is open (CompilerFeatureTable's lowered
+# column). docs/conformance.md pins their totals per target.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS compiled-skips.txt)
 file(STRINGS compiled-skips.txt specCompiledSkipRows REGEX "^[^#]" ENCODING UTF-8)
-foreach(entry IN LISTS specCompiledSkipRows)
-    if(NOT entry MATCHES "^([^ ]+) +([^ ]+) +([0-9]+)$")
-        message(FATAL_ERROR "tests/spec/compiled-skips.txt: expected '<source> <path> <skips>', got '${entry}'")
-    endif()
-    set("specCompiledSkips_${CMAKE_MATCH_1}/${CMAKE_MATCH_2}" "${CMAKE_MATCH_3}")
-    list(APPEND specCompiledSkipFiles "${CMAKE_MATCH_1}/${CMAKE_MATCH_2}")
+include("${CMAKE_CURRENT_SOURCE_DIR}/CompiledSkips.cmake")
+get_property(specCompiledArchitectures GLOBAL PROPERTY ISOLINE_COMPILED_ARCHITECTURES)
+get_property(specHostArchitecture GLOBAL PROPERTY ISOLINE_HOST_ARCHITECTURE)
+isoline_read_compiled_skips(PREFIX specCompiledSkips HOST "${specHostArchitecture}"
+                            ARCHITECTURES ${specCompiledArchitectures} ROWS ${specCompiledSkipRows})
+# How CompiledSkips.cmake reads the rows: an architecture's row on its target alone, and a malformed architecture
+# name, a trailing blank or two rows of one file and architecture refused at configure time.
+add_test(NAME spec-compiled-skips-rows
+         COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/CompiledSkips_test.cmake")
+set_tests_properties(spec-compiled-skips-rows PROPERTIES LABELS lint PASS_REGULAR_EXPRESSION "compiled-skips: ok")
+foreach(case IN ITEMS unknown-architecture empty-architecture duplicate)
+    add_test(NAME spec-compiled-skips-refuses-${case}
+             COMMAND "${CMAKE_COMMAND}" -DCASE=${case} -P "${CMAKE_CURRENT_SOURCE_DIR}/CompiledSkips_test.cmake")
 endforeach()
+set_tests_properties(spec-compiled-skips-refuses-unknown-architecture PROPERTIES LABELS lint
+                     PASS_REGULAR_EXPRESSION "unknown architecture 'aarch64'")
+set_tests_properties(spec-compiled-skips-refuses-empty-architecture PROPERTIES LABELS lint
+                     PASS_REGULAR_EXPRESSION "\\[<architecture>\\]', got 'wasm3 core/a 3 '")
+set_tests_properties(spec-compiled-skips-refuses-duplicate PROPERTIES LABELS lint
+                     PASS_REGULAR_EXPRESSION "names wasm3/core/a twice for Arm64")
 # The compiled engine's tests run where a backend generates code for the host and its float row pins the
 # control register (src/isoline/CMakeLists.txt).
 get_property(specHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)

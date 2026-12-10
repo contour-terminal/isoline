@@ -52,6 +52,58 @@ static_assert(
     }(),
     "ArchitectureTable holds one row per Architecture, at its enumerator's index");
 
+/// A set of architectures: one bit per Architecture.
+class ArchitectureSet
+{
+  public:
+    /// The empty set.
+    constexpr ArchitectureSet() noexcept = default;
+
+    /// Every Architecture.
+    /// @return The set.
+    [[nodiscard]] static constexpr ArchitectureSet every() noexcept
+    {
+        auto all = ArchitectureSet {};
+        for (auto const& row: ArchitectureTable)
+            all = all.with(row.architecture);
+        return all;
+    }
+
+    /// This set and @p architecture.
+    /// @param architecture The architecture to add.
+    /// @return The new set.
+    [[nodiscard]] constexpr ArchitectureSet with(Architecture architecture) const noexcept
+    {
+        return ArchitectureSet { static_cast<uint8_t>(_bits | bitOf(architecture)) };
+    }
+
+    /// Whether @p architecture is in the set.
+    /// @param architecture The architecture.
+    /// @return Whether it is.
+    [[nodiscard]] constexpr bool contains(Architecture architecture) const noexcept
+    {
+        return (_bits & bitOf(architecture)) != 0;
+    }
+
+    /// Whether the set holds no architecture.
+    [[nodiscard]] constexpr bool empty() const noexcept { return _bits == 0; }
+
+    /// Whether both sets hold the same architectures.
+    [[nodiscard]] constexpr bool operator==(ArchitectureSet const&) const noexcept = default;
+
+  private:
+    static_assert(ArchitectureCount <= 8, "ArchitectureSet stores one bit per Architecture in a uint8_t");
+
+    constexpr explicit ArchitectureSet(uint8_t bits) noexcept: _bits { bits } {}
+
+    [[nodiscard]] static constexpr uint8_t bitOf(Architecture architecture) noexcept
+    {
+        return static_cast<uint8_t>(1U << std::to_underlying(architecture));
+    }
+
+    uint8_t _bits = 0;
+};
+
 /// The platform layer's name of @p architecture.
 /// @param architecture The architecture.
 /// @return Its ArchitectureTable row's platform::Architecture.

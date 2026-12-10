@@ -14,6 +14,7 @@ Two sources, both sealed under cache::testing::fixedSealingKey(), the fuzzer's k
 The corpus directory is emptied first, so it holds this run's seeds and nothing from an earlier layout.
 """
 import pathlib
+import platform
 import shutil
 import subprocess
 import sys
@@ -29,13 +30,24 @@ SPEC_FILES = ["address", "block", "br_table", "call", "call_indirect", "conversi
               "loop", "memory", "memory_grow", "select"]
 
 
+# The architecture compiled-skips.txt names this host's target by (a compiler::machine::Architecture enumerator),
+# by the machine name Python reports; none for a host no backend generates code for.
+HOST_ARCHITECTURES = {"x86_64": "X64", "amd64": "X64", "aarch64": "Arm64", "arm64": "Arm64"}
+
+
 def pinned_counts(pins: str) -> dict[str, int]:
-    """The counts of the wasm3 core rows of the pin file tests/spec/<pins> (`<source> <path> <count>`), by file path."""
+    """The counts of the wasm3 core rows of the pin file tests/spec/<pins> (`<source> <path> <count>`, and in
+    compiled-skips.txt an optional architecture: such a row counts on that target alone), by file path, for this
+    host."""
+    host = HOST_ARCHITECTURES.get(platform.machine().lower())
     counts = {}
     for line in (ROOT / "tests" / "spec" / pins).read_text().splitlines():
         fields = line.split()
-        if len(fields) == 3 and fields[0] == "wasm3" and fields[1].startswith("core/"):
-            counts[fields[1].removeprefix("core/")] = int(fields[2])
+        if len(fields) not in (3, 4) or line.startswith("#") or (len(fields) == 4 and fields[3] != host):
+            continue
+        if fields[0] == "wasm3" and fields[1].startswith("core/"):
+            name = fields[1].removeprefix("core/")
+            counts[name] = counts.get(name, 0) + int(fields[2])
     return counts
 
 # The first byte of an input names its mode (ObjectMode in ObjectFuzzTargets.hpp).
