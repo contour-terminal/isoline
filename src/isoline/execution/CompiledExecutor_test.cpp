@@ -1441,8 +1441,11 @@ TEST_CASE("Contract.invokesAHostFunctionDirectly")
 
 TEST_CASE("Contract.noSweepSeesACompiledFrame")
 {
-    // A host function creates exceptions up to the store's cap while a compiled frame is active: no sweep
-    // runs under a host call, so none charges a step or visits a frame the compiler keeps no roots of.
+    // A compiled invocation registers its frames' exception roots with the store for its whole run
+    // (execution::CompiledRoots, P5b D16), as every engine's invocation registers its own: a host function it
+    // calls sees as many holders registered as under the reference, one per invocation in progress. The host
+    // creates exceptions up to the store's cap meanwhile: no sweep runs under a host call, so none charges a
+    // step or reads a compiled frame there.
     if (!hostRunsCompiledCode())
         SKIP("the compiled engine runs no code on this host");
     constexpr auto Calling = std::string_view { R"((module
@@ -1450,17 +1453,19 @@ TEST_CASE("Contract.noSweepSeesACompiledFrame")
   (func (result i32) (local i32) (call $make) (local.set 0 (i32.const 3)) (call $make) (local.get 0)))
 )" };
     auto created = std::make_shared<std::vector<std::optional<TrapCode>>>();
+    auto holders = std::make_shared<std::vector<std::size_t>>();
     auto const options = [&] {
         auto limits = HarnessLimits;
         limits.maxExceptions = 4;
-        auto imports = [created](Store& store) {
+        auto imports = [created, holders](Store& store) {
             auto const tagType = store.internType(isoline::binary::FuncType {});
             auto const tag = store.addTag(tagType);
             REQUIRE(tag.has_value());
             return hostImport(isoline::binary::FuncType {},
-                              [created, tag = *tag](HostContext& context,
-                                                    std::span<Value const>,
-                                                    std::span<Value>) -> HostOutcome {
+                              [created, holders, tag = *tag](HostContext& context,
+                                                             std::span<Value const>,
+                                                             std::span<Value>) -> HostOutcome {
+                                  holders->push_back(context.store().exceptionRootHolders());
                                   for ([[maybe_unused]] auto const attempt: std::views::iota(0, 6))
                                   {
                                       auto const exception = context.addException(tag, {});
@@ -1480,7 +1485,10 @@ TEST_CASE("Contract.noSweepSeesACompiledFrame")
     auto referenceOptions = options;
     referenceOptions.observer = &referencePolls;
     auto const reference = runReference(moduleOf(Calling), 0, {}, referenceOptions);
+    auto const referenceHolders = *holders;
+    CHECK(referenceHolders == std::vector<std::size_t> { 1, 1 });
     created->clear();
+    holders->clear();
     auto polls = PollCounter {};
     auto compiledOptions = options;
     compiledOptions.observer = &polls;
@@ -1488,6 +1496,8 @@ TEST_CASE("Contract.noSweepSeesACompiledFrame")
     auto const called = instance->call(0, {});
     CHECK(called == reference.outcome);
     CHECK(called == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(3) } });
+    CHECK(*holders == referenceHolders);
+    CHECK(instance->store().exceptionRootHolders() == 0);
     CHECK(polls.count(PollSite::Sweep) == 0);
     CHECK(instance->store().used(Limit::Steps) == reference.steps);
     CHECK(*created == std::vector<std::optional<TrapCode>>(2, TrapCode::ExceptionLimitExceeded));

@@ -34,12 +34,21 @@ if(MSVC)
 else()
     set(isolineStackAddress StackAddressGnu.cpp)
 endif()
-message(STATUS "[isoline] execution rows: ${isolineStackBounds}, ${isolineCpuFeatureProbe}, ${isolineProfilerSink}")
+# The frame walker's return-address strip (FrameWalker.hpp): xpaclri where the float row is arm64's, the one
+# arm64 target GCC or Clang builds, whose return addresses may be signed; the address itself everywhere else
+# (MSVC on arm64 takes the portable float row, so runs no compiled code to walk).
+if(isolineFloatControl STREQUAL "runtime/FloatControlArm64.cpp")
+    set(isolineReturnAddress ReturnAddressArm64.cpp)
+else()
+    set(isolineReturnAddress ReturnAddressPortable.cpp)
+endif()
+message(STATUS "[isoline] execution rows: ${isolineStackBounds}, ${isolineCpuFeatureProbe}, ${isolineProfilerSink}, ${isolineReturnAddress}")
 # The files the chains above and the CPU probe's other rows pick on another platform are the engine's there,
 # and hashed into the build identity there (cmake/IsolineBuildIdentity.cmake).
 set(isolineExecutionChoices
     StackBoundsFreeBsd.cpp StackBoundsKeyPosix.cpp StackBoundsMacOS.cpp StackBoundsPosix.cpp StackBoundsWindows.cpp
-    StackAddressGnu.cpp StackAddressMsvc.cpp ProfilerSinkLinux.cpp ProfilerSinkPortable.cpp)
+    StackAddressGnu.cpp StackAddressMsvc.cpp ProfilerSinkLinux.cpp ProfilerSinkPortable.cpp
+    ReturnAddressArm64.cpp ReturnAddressPortable.cpp)
 foreach(row IN LISTS ISOLINE_CPU_FEATURE_PROBE_ROWS)
     string(REGEX REPLACE "^.*[|]" "" rowSources "${row}")
     string(REPLACE "," ";" rowSources "${rowSources}")
@@ -49,7 +58,8 @@ list(REMOVE_DUPLICATES isolineExecutionChoices)
 set(isolineOtherExecutionSources "")
 foreach(source IN LISTS isolineExecutionChoices)
     if(NOT source IN_LIST isolineStackBounds AND NOT source IN_LIST isolineCpuFeatureProbe
-       AND NOT source STREQUAL isolineStackAddress AND NOT source STREQUAL isolineProfilerSink)
+       AND NOT source STREQUAL isolineStackAddress AND NOT source STREQUAL isolineProfilerSink
+       AND NOT source STREQUAL isolineReturnAddress)
         list(APPEND isolineOtherExecutionSources "${CMAKE_CURRENT_SOURCE_DIR}/${source}")
     endif()
 endforeach()
@@ -59,30 +69,38 @@ target_sources(isoline_core
         ${isolineStackBounds}
         ${isolineStackAddress}
         ${isolineProfilerSink}
+        ${isolineReturnAddress}
         AlternateSignalStack.cpp
         CodeRegistry.cpp
+        CompiledCodeIndex.cpp
         CompiledExecutor.cpp
         CompiledModuleCode.cpp
+        CompiledRoots.cpp
         FaultClassification.cpp
         FaultHandler.cpp
         PlatformCodeMemory.cpp
         Profiler.cpp
         ProfilerFiles.cpp
         RuntimeStubs.cpp
+        FrameWalker.cpp
         StackBounds.cpp
+        Unwinder.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
             AlternateSignalStack.hpp
             CodeMemory.hpp
             CodeRegistry.hpp
+            CompiledCodeIndex.hpp
             CompiledExecutor.hpp
             CompiledModuleCode.hpp
             FaultClassification.hpp
             FaultHandler.hpp
+            FrameWalker.hpp
             InlineCells.hpp
             Profiler.hpp
             ProfilerFiles.hpp
             PlatformCodeMemory.hpp
             RuntimeStubs.hpp
-            StackBounds.hpp)
+            StackBounds.hpp
+            Unwinder.hpp)

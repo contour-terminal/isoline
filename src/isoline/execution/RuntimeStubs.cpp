@@ -24,6 +24,7 @@
 #include <isoline/compiler/HostScratch.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/execution/InlineCells.hpp>
+#include <isoline/execution/Unwinder.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/numerics/Float.hpp>
 #include <isoline/runtime/AtomicExecution.hpp>
@@ -172,27 +173,6 @@ namespace
         Settles _settles;  ///< Whether this call settles: Yes or No, WhenObserved resolved.
     };
 
-    /// The Ref a word of generated code's holds: kind | heap.kind << 8 | address << 32 (P5 Decision "Types").
-    [[nodiscard]] runtime::Ref refOfWord(uint64_t word) noexcept
-    {
-        constexpr auto Byte = uint64_t { 0xff };
-        return runtime::Ref {
-            .kind = static_cast<runtime::RefKind>(word & Byte),
-            .heap = binary::HeapType { .kind = static_cast<binary::AbstractHeapType>(
-                                           (word >> compiler::intermediate::RefWordHeapKindShift) & Byte) },
-            .address = static_cast<uint32_t>(word >> compiler::intermediate::RefWordAddressShift),
-        };
-    }
-
-    /// The word generated code holds @p ref in: refOfWord()'s inverse.
-    [[nodiscard]] uint64_t wordOfRef(runtime::Ref const& ref) noexcept
-    {
-        return uint64_t { std::to_underlying(ref.kind) }
-               | (uint64_t { std::to_underlying(ref.heap.kind) }
-                  << compiler::intermediate::RefWordHeapKindShift)
-               | (uint64_t { ref.address } << compiler::intermediate::RefWordAddressShift);
-    }
-
     /// What a refused grow returns: -1 as an I64, which translation narrows for a 32-bit memory or table.
     constexpr auto RefusedGrowth = ~uint64_t { 0 };
 
@@ -259,6 +239,24 @@ namespace
     }
 
 } // namespace
+
+runtime::Ref decodeReferenceWord(uint64_t word) noexcept
+{
+    constexpr auto Byte = uint64_t { 0xff };
+    return runtime::Ref {
+        .kind = static_cast<runtime::RefKind>(word & Byte),
+        .heap = binary::HeapType { .kind = static_cast<binary::AbstractHeapType>(
+                                       (word >> compiler::intermediate::RefWordHeapKindShift) & Byte) },
+        .address = static_cast<uint32_t>(word >> compiler::intermediate::RefWordAddressShift),
+    };
+}
+
+uint64_t encodeReferenceWord(runtime::Ref const& ref) noexcept
+{
+    return uint64_t { std::to_underlying(ref.kind) }
+           | (uint64_t { std::to_underlying(ref.heap.kind) } << compiler::intermediate::RefWordHeapKindShift)
+           | (uint64_t { ref.address } << compiler::intermediate::RefWordAddressShift);
+}
 
 void const* entryAddress(StubEntry const& entry) noexcept
 {
@@ -459,7 +457,8 @@ StubResult tableGrow(ExecutionState* state,
 {
     auto const call = StubCall { *state, RuntimeStub::TableGrow };
     auto const address = itemAt(call.instance(*context).tables, table);
-    return StubCall::done(call.store().growTable(address, delta, refOfWord(initial)).value_or(RefusedGrowth));
+    return StubCall::done(
+        call.store().growTable(address, delta, decodeReferenceWord(initial)).value_or(RefusedGrowth));
 }
 
 StubResult tableFill(ExecutionState* state,
@@ -474,7 +473,7 @@ StubResult tableFill(ExecutionState* state,
     return call.finish(runtime::fillItems(tableAt(call, *context, table).elements(),
                                           destination,
                                           count,
-                                          refOfWord(value),
+                                          decodeReferenceWord(value),
                                           runtime::TrapCode::OutOfBoundsTableAccess,
                                           poll));
 }
@@ -536,7 +535,7 @@ StubResult tableGet(ExecutionState* state,
     auto const elements = tableAt(call, *context, table).elements();
     if (index >= elements.size())
         return call.pending(runtime::Abrupt { runtime::Trap { runtime::TrapCode::OutOfBoundsTableAccess } });
-    return StubCall::done(wordOfRef(elements[static_cast<std::size_t>(index)]));
+    return StubCall::done(encodeReferenceWord(elements[static_cast<std::size_t>(index)]));
 }
 
 StubResult tableSet(ExecutionState* state,
@@ -549,9 +548,30 @@ StubResult tableSet(ExecutionState* state,
     auto const elements = tableAt(call, *context, table).elements();
     if (index >= elements.size())
         return call.pending(runtime::Abrupt { runtime::Trap { runtime::TrapCode::OutOfBoundsTableAccess } });
-    elements[static_cast<std::size_t>(index)] = refOfWord(value);
+    elements[static_cast<std::size_t>(index)] = decodeReferenceWord(value);
     return StubCall::done();
 }
+
+namespace
+{
+    /// Unwinds @p exception from the exit frame generated code recorded before it called @p call's stub
+    /// (unwind()): Resume where a compiled frame of the invocation catches it, ExecutionState::resume saying
+    /// where; else its Abrupt pending, Thrown where none catches it, as the trap exit takes it out of the
+    /// invocation. No lowering takes Resume yet (P5b Tasks 14 and 15), and none can be asked for it: only a
+    /// site with a try_table catches, and no compiled code has one before ExceptionHandling compiles.
+    [[nodiscard]] StubResult unwound(StubCall const& call,
+                                     ExecutionState& state,
+                                     runtime::ExnAddr exception) noexcept
+    {
+        auto& record = call.record();
+        ISOLINE_PRECONDITION(record.codeIndex != nullptr);
+        auto const resumed = unwind(call.store(), *record.gate, state, *record.codeIndex, exception);
+        if (!resumed)
+            return call.pending(resumed.error());
+        state.resume = *resumed;
+        return StubResult { .status = std::to_underlying(StubStatus::Resume), .value = 0 };
+    }
+} // namespace
 
 StubResult callHost(ExecutionState* state, InstanceContext const* context, uint64_t function) noexcept
 {
@@ -576,7 +596,12 @@ StubResult callHost(ExecutionState* state, InstanceContext const* context, uint6
         auto const done = runtime::callHostFunction(
             store, *call.record().executor, host, context->moduleInstance, arguments, results);
         if (!done)
+        {
+            // A host's exception unwinds from the dispatched call's site that took the host path (P5b D15).
+            if (auto const* thrown = std::get_if<runtime::Thrown>(&done.error()))
+                return unwound(call, *state, thrown->exception);
             return call.pending(done.error());
+        }
         // The host may have added a wider host function, which generated code may call next, or a wider tag.
         coverHostScratch(*state, call.record());
         for (auto const [index, result]: core::views::enumerate(results))
@@ -789,16 +814,6 @@ StubResult sharedMemoryInit(ExecutionState* state,
                                                     call.granulePoll()));
 }
 
-namespace
-{
-    /// Leaves @p exception pending for @p call as uncaught (runtime::Thrown), as the trap exit takes it out
-    /// of the invocation: until compiled frames catch (P5b Task 13), no frame of a compiled invocation does.
-    [[nodiscard]] StubResult unwound(StubCall const& call, runtime::ExnAddr exception) noexcept
-    {
-        return call.pending(runtime::Abrupt { runtime::Thrown { .exception = exception } });
-    }
-} // namespace
-
 StubResult throwException(ExecutionState* state, InstanceContext const* context, uint64_t tag) noexcept
 {
     auto const call = StubCall { *state, RuntimeStub::Throw };
@@ -816,7 +831,7 @@ StubResult throwException(ExecutionState* state, InstanceContext const* context,
         auto const exception = store.addException(address, std::move(payload));
         if (!exception)
             return call.pending(runtime::Abrupt { exception.error() });
-        return unwound(call, *exception);
+        return unwound(call, *state, *exception);
     }
     catch (std::bad_alloc const&)
     {
@@ -830,14 +845,14 @@ StubResult throwReference(ExecutionState* state,
                           uint64_t reference) noexcept
 {
     auto const call = StubCall { *state, RuntimeStub::ThrowReference };
-    auto const ref = refOfWord(reference);
+    auto const ref = decodeReferenceWord(reference);
     if (ref.kind == runtime::RefKind::Null)
         return call.pending(runtime::Abrupt { runtime::Trap { runtime::TrapCode::NullExceptionReference } });
     // Validation typed it an exnref, and every exnref from a host is checked: its address is an exception's,
-    // and a live one while every root that holds it is one a sweep reads (execution::CompiledRoots, P5b Task
-    // 13, before compiled code may hold an exnref).
+    // and a live one, as every root that holds it is one a sweep reads (compiled frames' through
+    // CompiledRoots).
     ISOLINE_INVARIANT(call.store().isLiveException(ref.address));
-    return unwound(call, ref.address);
+    return unwound(call, *state, ref.address);
 }
 
 } // namespace isoline::execution
