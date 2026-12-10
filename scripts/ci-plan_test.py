@@ -1,18 +1,22 @@
 #!/usr/bin/env -S python3 -I
 # SPDX-License-Identifier: Apache-2.0
-"""Self-test of ci-plan.py: which lane each event runs, a merge group's from its pull requests' labels, and the
-matrices each lane's jobs get."""
+"""Self-test of ci-plan.py: which lane each event runs, a merge group's from its pull requests' labels, which job
+groups each run enables, the matrices each lane's jobs get, and that the workflows and docs/ci.md agree with the
+group table."""
 
 import contextlib
 import importlib.util
 import io
 import json
 import pathlib
+import re
 import unittest
 import urllib.error
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 SCRIPT = SCRIPTS / "ci-plan.py"
+WORKFLOWS = SCRIPTS.parent / ".github" / "workflows"
+CI_DOC = SCRIPTS.parent / "docs" / "ci.md"
 
 
 def loadCiPlan():
@@ -136,14 +140,16 @@ class CiPlanTest(unittest.TestCase):
     def test_aMasterPushRunsTheQuickLane(self):
         self.assertEqual(ciPlan.plan("push", MASTER, {}, "")["lane"], "quick")
 
-    def test_theNightlyRunIsTheFullLaneAndPublishes(self):
+    def test_theNightlyRunIsTheNightlyLaneRunsTheFullLanesJobsAndPublishes(self):
         result = ciPlan.plan("schedule", MASTER, {}, "")
-        self.assertEqual((result["lane"], result["publish"]), ("full", True))
+        self.assertEqual((result["lane"], result["jobsLane"], result["publish"]), ("nightly", "full", True))
+        self.assertIn("lane=full\n", ciPlan.outputs(result))
 
     def test_aDispatchChoosesItsLaneAndPublishesOnlyMastersFullRun(self):
         self.assertEqual(ciPlan.plan("workflow_dispatch", MASTER, {}, "")["publish"], True)
         self.assertEqual(ciPlan.plan("workflow_dispatch", MASTER, {}, "quick")["publish"], False)
         self.assertEqual(ciPlan.plan("workflow_dispatch", "refs/heads/topic", {}, "full")["publish"], False)
+        self.assertEqual(ciPlan.plan("workflow_dispatch", MASTER, {}, "nightly")["publish"], True)
         with self.assertRaises(SystemExit):
             ciPlan.plan("workflow_dispatch", MASTER, {}, "everything")
 
@@ -257,7 +263,7 @@ class CiPlanTest(unittest.TestCase):
 
     def test_everyShardedJobHasBothLanesAndConsistentShards(self):
         for job, lanes in ciPlan.MATRICES.items():
-            for lane in ciPlan.LANES:
+            for lane in sorted(set(ciPlan.JOBS_LANE.values())):
                 with self.subTest(job=job, lane=lane):
                     rows = lanes[lane]
                     self.assertTrue(rows)
@@ -282,11 +288,219 @@ class CiPlanTest(unittest.TestCase):
     def test_theOutputsAreOneLineEach(self):
         text = ciPlan.outputs(ciPlan.plan("pull_request", "refs/pull/7/merge", pullRequest(), ""))
         lines = text.splitlines()
-        self.assertEqual(lines[:2], ["lane=quick", "publish=false"])
-        for line in lines[2:]:
+        self.assertEqual(lines[:3], ["lane=quick", "groups=[]", "publish=false"])
+        for line in lines[3:]:
             name, value = line.split("=", 1)
             self.assertTrue(name.endswith("_matrix"))
             self.assertIn("include", json.loads(value))
+
+
+
+FULL_TIER = [group.name for group in ciPlan.GROUPS if group.tier == "full"]
+EVERY_GROUP = list(ciPlan.GROUP_NAMES)
+NO_CHANGE = ()
+
+
+def groupsOf(event, changed=NO_CHANGE, eventName="pull_request", dispatchLane="", dispatchGroups=""):
+    """The groups a run of @p eventName enables."""
+    return ciPlan.plan(eventName, "refs/pull/7/merge", event, dispatchLane, changedFiles=changed,
+                       dispatchGroups=dispatchGroups)["groups"]
+
+
+class JobGroupsTest(unittest.TestCase):
+    """#151's acceptance list, the path rules, a dispatch's groups, and the table's own consistency."""
+
+    def test_aQuickPullRequestRunsNoGroup(self):
+        self.assertEqual(groupsOf(pullRequest(labels=["performance"])), [])
+
+    def test_theFullLabelRunsEveryFullTierGroupButNotFreeBsdArm64(self):
+        groups = groupsOf(pullRequest(labels=[ciPlan.FULL_LABEL]))
+        self.assertEqual(groups, FULL_TIER)
+        self.assertNotIn("freebsd-arm64", groups)
+        self.assertIn("freebsd-x86", groups)
+
+    def test_theFreeBsdLabelAloneRunsFreeBsdX86Only(self):
+        result = ciPlan.plan("pull_request", "refs/pull/7/merge", pullRequest(labels=["ci:freebsd"]), "")
+        self.assertEqual((result["lane"], result["groups"]), ("quick", ["freebsd-x86"]))
+
+    def test_theFreeBsdArm64LabelRunsThatGroup(self):
+        self.assertEqual(groupsOf(pullRequest(labels=["ci:freebsd-arm64"])), ["freebsd-arm64"])
+        # Beside ci:full too: the label adds it, the lane does not.
+        self.assertEqual(groupsOf(pullRequest(labels=[ciPlan.FULL_LABEL, "ci:freebsd-arm64"])), EVERY_GROUP)
+
+    def test_labelsCombine(self):
+        self.assertEqual(groupsOf(pullRequest(labels=["ci:tsan", "ci:freebsd", "ci:bench"])),
+                         ["freebsd-x86", "bench-arm64", "tsan"])
+
+    def test_theNightlyLaneRunsEveryGroup(self):
+        self.assertEqual(groupsOf({}, eventName="schedule"), EVERY_GROUP)
+        self.assertEqual(groupsOf({}, eventName="workflow_dispatch", dispatchLane="nightly"), EVERY_GROUP)
+
+    def test_aDispatchRunsItsLanesGroupsAndThoseItNames(self):
+        self.assertEqual(groupsOf({}, eventName="workflow_dispatch"), FULL_TIER)
+        self.assertEqual(groupsOf({}, eventName="workflow_dispatch", dispatchLane="quick",
+                                  dispatchGroups="freebsd-arm64, tsan"), ["freebsd-arm64", "tsan"])
+        self.assertEqual(groupsOf({}, eventName="workflow_dispatch", dispatchLane="full",
+                                  dispatchGroups="freebsd-arm64"), EVERY_GROUP)
+        with self.assertRaises(SystemExit):
+            groupsOf({}, eventName="workflow_dispatch", dispatchGroups="freebsd")
+
+    def test_aMasterPushRunsNoGroupAndATagPushThoseItNames(self):
+        self.assertEqual(groupsOf({}, eventName="push"), [])
+        self.assertEqual(groupsOf({}, eventName="push", dispatchGroups="bench-arm64"), ["bench-arm64"])
+
+    def test_aMergeGroupRunsTheUnionOfItsMembersLabels(self):
+        event = mergeGroup()
+        labels = ciPlan.mergeGroupLabels(event, chainOf(*TWO_MERGES),
+                                         pullsOf({FIRST: ["ci:freebsd"], SECOND: ["ci:tsan", "ci:freebsd-arm64"]}))
+        result = ciPlan.plan("merge_group", event["merge_group"]["head_ref"], event, "", list(labels.values()))
+        self.assertEqual((result["lane"], result["groups"]), ("quick", ["freebsd-x86", "freebsd-arm64", "tsan"]))
+        # With a ci:full member: its lane's groups, and the members' labels besides.
+        labels = ciPlan.mergeGroupLabels(event, chainOf(*TWO_MERGES),
+                                         pullsOf({FIRST: [ciPlan.FULL_LABEL], SECOND: ["ci:freebsd-arm64"]}))
+        result = ciPlan.plan("merge_group", event["merge_group"]["head_ref"], event, "", list(labels.values()))
+        self.assertEqual((result["lane"], result["groups"]), ("full", EVERY_GROUP))
+
+    def test_aMergeGroupWhoseLabelsCannotBeReadRunsTheFullTier(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            result = groupLane(mergeGroup(), chainOf(*TWO_MERGES), failing)
+        self.assertEqual((result["lane"], result["groups"]), ("full", FULL_TIER))
+
+    def test_anUnknownCiLabelIsIgnoredWithAWarning(self):
+        result = ciPlan.plan("pull_request", "refs/pull/7/merge",
+                             pullRequest(labels=["ci:freebsd-x86", "ci:tsan", "performance"]), "")
+        self.assertEqual(result["groups"], ["tsan"])
+        self.assertEqual(len(result["warnings"]), 1)
+        self.assertIn("ci:freebsd-x86", result["warnings"][0])
+        self.assertEqual(ciPlan.plan("pull_request", "refs/pull/7/merge", pullRequest(labels=["ci:full"]),
+                                     "")["warnings"], [])
+
+    def test_aPathRuleRunsItsGroup(self):
+        cases = {
+            "src/isoline/compiler/arm64/Emitter.cpp": ["bench-arm64"],
+            "benchmarks/shootout/fib.wat": ["bench-arm64"],
+            "src/isoline/platform/FaultContextFreeBSDArm64.cpp": ["freebsd-x86"],
+            "src/isoline/execution/StackBoundsFreeBsd.cpp": ["freebsd-x86", "bench-arm64"],
+            "tests/fuzz/CompileFuzzer.cpp": ["fuzz-smoke"],
+            "coverage-baseline-arm64.txt": ["coverage"],
+            "src/isoline/interpreter/Interpreter.cpp": [],
+            "docs/ci.md": [],
+        }
+        for path, groups in cases.items():
+            with self.subTest(path=path):
+                self.assertEqual(groupsOf(pullRequest(), changed=[path]), groups)
+
+    def test_noPathRuleRunsANightlyTierGroup(self):
+        for group in ciPlan.GROUPS:
+            if group.tier != "full":
+                with self.subTest(group=group.name):
+                    self.assertEqual(group.paths, ())
+        everything = [f"{group.name}/{pattern}" for group in ciPlan.GROUPS for pattern in group.paths]
+        self.assertNotIn("freebsd-arm64", groupsOf(pullRequest(), changed=everything + ["x/FreeBSDArm64.cpp"]))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertNotIn("freebsd-arm64", groupsOf(pullRequest(), changed=None))
+
+    def test_unreadChangedFilesRunEveryGroupWithPathRules(self):
+        result = ciPlan.plan("pull_request", "refs/pull/7/merge", pullRequest(), "", changedFiles=None)
+        self.assertEqual(result["groups"], [group.name for group in ciPlan.GROUPS if group.paths])
+        self.assertTrue(any("changed files" in warning for warning in result["warnings"]))
+
+    def test_theChangedFilesComeFromTheMergeCommitOrTheGroupsRange(self):
+        calls = []
+
+        def diff(base, head):
+            calls.append((base, head))
+            return ["a.cpp"]
+
+        self.assertEqual(ciPlan.changedFiles("pull_request", {}, diff), ["a.cpp"])
+        self.assertEqual(ciPlan.changedFiles("merge_group", mergeGroup(), diff), ["a.cpp"])
+        self.assertEqual(ciPlan.changedFiles("schedule", {}, diff), ())
+        self.assertEqual(calls, [("HEAD^1", "HEAD"), (BASE, MERGE2)])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(ciPlan.changedFiles("pull_request", {}, failing))
+            self.assertIsNone(ciPlan.changedFiles("merge_group", {}, diff))
+
+    def test_theGroupsOutputIsAJsonArray(self):
+        text = ciPlan.outputs(ciPlan.plan("pull_request", "refs/pull/7/merge", pullRequest(labels=["ci:qemu"]), ""))
+        self.assertIn('groups=["qemu"]\n', text)
+
+    def test_theTableIsConsistent(self):
+        self.assertEqual(len(set(ciPlan.GROUP_NAMES)), len(ciPlan.GROUPS))
+        labels = [group.label for group in ciPlan.GROUPS]
+        self.assertEqual(len(set(labels)), len(labels))
+        self.assertNotIn(ciPlan.FULL_LABEL, labels)
+        jobs = [(group.workflow, job) for group in ciPlan.GROUPS for job in group.jobs]
+        self.assertEqual(len(set(jobs)), len(jobs), "a job in two groups")
+        for group in ciPlan.GROUPS:
+            with self.subTest(group=group.name):
+                self.assertIn(group.tier, ciPlan.TIERS)
+                self.assertTrue(group.label.startswith(ciPlan.CI_LABEL_PREFIX))
+                self.assertTrue(group.jobs and group.title and group.measured)
+                self.assertTrue((WORKFLOWS / group.workflow).is_file())
+        # Each lane covers the one before.
+        for lower, higher in zip(ciPlan.LANES, ciPlan.LANES[1:]):
+            self.assertLessEqual(set(ciPlan.LANE_TIERS[lower]), set(ciPlan.LANE_TIERS[higher]))
+        self.assertEqual(set(ciPlan.LANE_TIERS["nightly"]), set(ciPlan.TIERS))
+
+    def test_theDocumentsTablesAreTheScripts(self):
+        text = CI_DOC.read_text(encoding="utf-8")
+        match = re.search(r"<!-- groups-table:begin -->\n(.*?)<!-- groups-table:end -->", text, re.S)
+        self.assertIsNotNone(match, "docs/ci.md lacks its groups-table markers")
+        self.assertEqual(match.group(1), ciPlan.groupsTable(),
+                         "docs/ci.md's tables differ from the script's: python3 -I scripts/ci-plan.py "
+                         "--print-groups-table, and paste it between the markers")
+
+
+def workflowJobs(name):
+    """The jobs of workflow @p name: {id: {"name", "if", "needs"}}, read line by line (no YAML parser: the selftest
+    runs wherever ctest does). Each job's keys are at four spaces' indentation, its `if` on one line."""
+    text = (WORKFLOWS / name).read_text(encoding="utf-8")
+    jobs = {}
+    for match in re.finditer(r"^  ([A-Za-z0-9_-]+):\n((?:(?!^  \S).*\n|\n)*)", text[text.index("\njobs:\n"):], re.M):
+        def key(field):
+            found = re.search(rf"^    {field}: (.*)$", match.group(2), re.M)
+            return found.group(1).strip() if found else ""
+        needs = key("needs").strip("[]")
+        jobs[match.group(1)] = {"name": key("name"), "if": key("if"),
+                                "needs": [need.strip() for need in needs.split(",") if need.strip()]}
+    return jobs
+
+
+def groupCondition(name):
+    return f"contains(fromJSON(needs.plan.outputs.groups), '{name}')"
+
+
+class WorkflowsTest(unittest.TestCase):
+    """The workflows gate each group's jobs on it, and keep the required checks out of every group."""
+
+    def test_eachGroupsJobsAreGatedOnItAndNoOtherJobIs(self):
+        owners = {(group.workflow, job): group.name for group in ciPlan.GROUPS for job in group.jobs}
+        for workflow in sorted({group.workflow for group in ciPlan.GROUPS}):
+            for job, fields in workflowJobs(workflow).items():
+                with self.subTest(workflow=workflow, job=job):
+                    named = re.findall(r"needs\.plan\.outputs\.groups\), '([^']+)'", fields["if"])
+                    owner = owners.pop((workflow, job), None)
+                    self.assertEqual(named, [owner] if owner else [])
+                    if owner:
+                        self.assertEqual(fields["if"], groupCondition(owner))
+        self.assertEqual(owners, {}, "a group names a job its workflow lacks")
+
+    def test_noRequiredCheckIsInAGroup(self):
+        jobs = workflowJobs("build.yml")
+        grouped = {job for group in ciPlan.GROUPS if group.workflow == "build.yml" for job in group.jobs}
+        required = [job for job, fields in jobs.items() if fields["name"] in ciPlan.REQUIRED_CHECKS]
+        self.assertEqual(sorted(jobs[job]["name"] for job in required), sorted(ciPlan.REQUIRED_CHECKS))
+        # A required check's job, and every job its verdict needs, transitively.
+        pending, behind = list(required), set()
+        while pending:
+            job = pending.pop()
+            if job not in behind:
+                behind.add(job)
+                pending += jobs[job]["needs"]
+        for job in sorted(behind):
+            with self.subTest(job=job):
+                self.assertNotIn(job, grouped)
+                self.assertNotIn("outputs.groups", jobs[job]["if"])
 
 
 if __name__ == "__main__":

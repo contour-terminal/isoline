@@ -1,12 +1,34 @@
 # Continuous integration
 
-The Build workflow (`.github/workflows/build.yml`) runs in one of two lanes. `scripts/ci-plan.py`
-decides the lane from the event, and holds the sharded jobs' matrices as data.
+The Build workflow (`.github/workflows/build.yml`) runs in one of three lanes, and runs the job groups
+the lane, the pull request's labels and its changed files enable. `scripts/ci-plan.py` decides both from the
+event, and holds the groups and the sharded jobs' matrices as data.
 
-| Lane | Runs on | What it runs |
-| --- | --- | --- |
-| **quick** | every pull request push, every merge group, every master push | the five checks the ruleset requires, on fewer shards, each running the quick share of its suite; clang-format, the vendor and guest checks |
-| **full** | nightly (01:23 UTC), a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture |
+<!-- The tables between these markers are generated: python3 -I scripts/ci-plan.py --print-groups-table.
+     scripts/ci-plan_test.py fails when they differ from the script's. -->
+<!-- groups-table:begin -->
+| Lane | Runs on | What it runs | Groups |
+| --- | --- | --- | --- |
+| **quick** | every pull request push, every merge group, every master push | the five checks the ruleset requires, on fewer shards, each running the quick share of its suite; clang-format, the vendor and guest checks | none, unless labelled or matched |
+| **full** | a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture | `freebsd-x86`, `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `linux-arm64`, `macos`, `windows-arm64` |
+| **nightly** | the schedule (01:23 UTC), a dispatch choosing it | the full lane | `freebsd-x86`, `freebsd-arm64`, `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `linux-arm64`, `macos`, `windows-arm64` |
+
+| Group | Jobs | Measured | Tier | Label | Path rules |
+| --- | --- | --- | --- | --- | --- |
+| `freebsd-x86` | FreeBSD x86_64 Clang, in a VM | 10–22 min | full | `ci:freebsd` | `*FreeBSD*`, `*FreeBsd*`, `.github/actions/freebsd/*` |
+| `freebsd-arm64` | FreeBSD aarch64 Clang, in an emulated VM | 222–300 min (its cap) | nightly | `ci:freebsd-arm64` | none |
+| `bench-arm64` | Floor and Wasmtime bars (arm64), the compiler's merge bars; never scheduled (`benchmark-arm64.yml`) | 71–211 min | full | `ci:bench` | `src/isoline/compiler/*`, `src/isoline/execution/*`, `benchmarks/*`, `scripts/benchmark.py`, `.github/workflows/benchmark-arm64.yml` |
+| `coverage` | Linux Clang coverage, x86-64 and arm64, four shards each, and the ratchet | 56–86 min | full | `ci:coverage` | `coverage-baseline*.txt`, `scripts/coverage-check.py`, `scripts/coverage-test-times.txt` |
+| `fuzz-smoke` | fuzz smoke, x86-64 and arm64 | 41–60 min | full | `ci:fuzz` | `tests/fuzz/*`, `.github/workflows/fuzz.yml` |
+| `tsan` | Linux Clang TSan, eight shards | 70–96 min | full | `ci:tsan` | none |
+| `modules` | C++ modules: Clang (four rows), GCC (two shards), MSVC | 39–95 min | full | `ci:modules` | none |
+| `cxx26` | GCC 16 C++26 reflection and contracts, six shards | 56–92 min | full | `ci:cxx26` | none |
+| `qemu` | arm64 cross under qemu (cortex-a53), s390x big-endian under qemu | 46–82 min | full | `ci:qemu` | none |
+| `hardening` | CET shadow stacks, hardened libc++, Windows /guard:cf /CETCOMPAT | 11–80 min | full | `ci:hardening` | none |
+| `linux-arm64` | Linux arm64 Clang, release interrupt latency (arm64) | 34–59 min | full | `ci:linux-arm64` | none |
+| `macos` | macOS hardened runtime (arm64, and x86-64 on macos-15-intel), macOS x86-64 compile | 5–89 min | full | `ci:macos` | none |
+| `windows-arm64` | Windows arm64 MSVC compile and unwind, on windows-11-arm | 7–14 min | full | `ci:windows-arm64` | none |
+<!-- groups-table:end -->
 
 The quick lane aims for a verdict in about 20 minutes. That keeps a fleet of agents landing changes
 on master at the rate they make them. Each agent waits only for the checks that catch most breaks,
@@ -37,11 +59,36 @@ and the runners stay free for the other pull requests' runs.
   - the guest suites, the differential corpus, the fuzz smoke runs, the encoding oracles
   - Windows CFG/CET and arm64
 
-CodeQL runs on master pushes and weekly, not on pull requests. The arm64 benchmark keeps its own
-trigger: it is a merge bar for changes to the compiler (docs/performance.md).
+CodeQL runs on master pushes and weekly, not on pull requests. The arm64 benchmark is a workflow of its own
+(`benchmark-arm64.yml`), a merge bar for changes to the compiler (docs/performance.md). On a pull request it is
+the `bench-arm64` group: its path rules run it for the changes it measures, as its path filter used to. It has no
+schedule, so the nightly lane does not run it.
 
 The Project status workflow builds and tests nothing: it keeps the Status of the project board's issues
 current (docs/project-board.md).
+
+## Job groups
+
+A **job group** is jobs that run together or not at all: those of about 45 minutes or more, or on scarce runners
+(macOS Intel, Windows arm64), measured on the full runs above. Each is a row of `GROUPS` in
+`scripts/ci-plan.py`, with:
+- **a tier.** The full lane runs every full-tier group, the nightly lane every group. A nightly-tier group runs on
+  a pull request only through its own label: neither `ci:full` nor a path rule ever enables it. FreeBSD aarch64,
+  emulated for five hours and more, is the one nightly-tier group.
+- **a label**, which adds the group to any lane, the quick one included: `ci:freebsd` alone runs FreeBSD x86-64
+  beside the quick lane's checks, and nothing else. Labels combine freely. A `ci:` label that names no group is
+  ignored, with a warning in the plan job.
+- **path rules**, optionally. A pull request that changes a matching file runs the group, as one changing the
+  compiler runs the arm64 bars. Only a full-tier group has them.
+
+The plan job lists the enabled groups in its `groups` output, and each group's jobs run when their group is in
+it: `if: contains(fromJSON(needs.plan.outputs.groups), '<group>')`. The five required checks are in no group, so
+they run in every lane. A group's job is never a required check: a skipped one reports "skipped".
+
+**When a label takes effect.** Build reads a pull request's labels when it runs, so adding a group's label takes
+effect on the next push. To run a group now, dispatch Build on the branch:
+`gh workflow run build.yml --ref <branch> -f lane=quick -f groups=freebsd-x86`. A merge group runs its lane's
+groups and those of every member's labels.
 
 ## The full lane
 
@@ -58,7 +105,8 @@ Adding the label starts the full lane at once (`.github/workflows/ci-full.yml`; 
 the full lane, rather than auto-merging on the quick lane's checks.
 
 A dispatch of Build chooses its lane. On master, the full lane also publishes, as the nightly run does:
-the badges, the cache refresh, the report.
+the badges, the cache refresh, the report. `lane=nightly` runs the nightly-tier groups too, and `groups` adds
+single ones to any lane.
 
 ## Merging
 
@@ -76,7 +124,9 @@ change alone:
   to its head: one merge per pull request, whose second parent is that pull request's head. The API names the
   pull request of each head, with its labels. The group takes the full lane when any of them carries
   `ci:full`, and also when any of this cannot be read (a failed request, a commit that is not such a merge, a
-  head with no pull request): a failure to look never lets a `ci:full` change merge on the quick lane. A
+  head with no pull request): a failure to look never lets a `ci:full` change merge on the quick lane. The
+  group runs its lane's job groups, and those of every member's labels (a failure to read them runs the
+  full-tier groups, which the full lane does anyway). A
   transient failure of a request (a 5xx, a 429, a timeout, a dropped connection) is retried first, twice, after
   2 and 4 seconds or the response's Retry-After up to 10, so that one blip does not cost a group of 20 minutes
   the full lane's hours; a 401, 403 or 404, or a malformed answer, is not retried.

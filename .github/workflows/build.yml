@@ -1,10 +1,11 @@
 name: Build
 
-# Two lanes (docs/ci.md, scripts/ci-plan.py decides): a pull request, a merge group and a master push run the quick
-# lane, the five jobs the ruleset requires on fewer shards and the quick share of each suite; the nightly run, a
-# dispatch, a pull request labelled ci:full and a merge group holding one so labelled run the full lane, every
-# job (ci-full.yml calls this workflow when the label is added). The nightly run also publishes the badges,
-# refreshes the compile caches and reports a failure as an issue.
+# Three lanes and the job groups (docs/ci.md, scripts/ci-plan.py decides): a pull request, a merge group and a master
+# push run the quick lane, the five jobs the ruleset requires on fewer shards and the quick share of each suite; a
+# dispatch, a pull request labelled ci:full and a merge group holding one so labelled run the full lane, every job
+# and every full-tier group (ci-full.yml calls this workflow when the label is added); the nightly run runs every
+# group, the nightly-tier ones too. A group's label (ci:freebsd, ci:freebsd-arm64, ...) adds that group to any
+# lane. The nightly run also publishes the badges, refreshes the compile caches and reports a failure as an issue.
 on:
   push:
     branches: [master]
@@ -13,17 +14,21 @@ on:
   # ruleset requires report for a merge group as they do for a pull request. No path filter here or on
   # pull_request: merge_group takes none, and a required check a filter skips would never report.
   merge_group:
-  # 01:23 UTC, before differential-nightly.yml (02:17): the full lane on master, the compile caches' refresh.
+  # 01:23 UTC, before differential-nightly.yml (02:17): the nightly lane on master, the compile caches' refresh.
   schedule:
     - cron: "23 1 * * *"
   workflow_dispatch:
     inputs:
       lane:
-        description: "quick or full (full on master also publishes and refreshes the compile caches)"
+        description: "quick, full or nightly (full and nightly on master also publish and refresh the compile caches)"
         required: false
         default: "full"
         type: choice
-        options: [full, quick]
+        options: [full, quick, nightly]
+      groups:
+        description: "Job groups to add to the lane, separated by commas (docs/ci.md), such as freebsd-x86,tsan"
+        required: false
+        default: ""
       differential-sample:
         description: "Lane 2 and the oracle replay the corpus seeds divisible by this (1: everything, as nightly)"
         required: false
@@ -31,9 +36,14 @@ on:
   workflow_call:
     inputs:
       lane:
-        description: "quick or full; a pull request's lane follows its labels"
+        description: "quick, full or nightly; a pull request's lane follows its labels"
         required: false
         default: "full"
+        type: string
+      groups:
+        description: "Job groups to add to the lane, separated by commas; a pull request's follow its labels too"
+        required: false
+        default: ""
         type: string
       differential-sample:
         description: "Lane 2 and the oracle replay the corpus seeds divisible by this"
@@ -59,10 +69,11 @@ env:
   GCC_VERSION: "14"
 
 jobs:
-  # The run's lane and the sharded jobs' matrices (scripts/ci-plan.py): every job of the full lane alone
-  # waits on `lane == 'full'`, and the four sharded jobs take their rows from here. A merge group's lane follows
-  # its pull requests' labels, which the event does not carry: the script finds the pull requests in the group's
-  # history and reads their labels through the API, and runs the full lane when it cannot.
+  # The run's lane, its job groups and the sharded jobs' matrices (scripts/ci-plan.py): every job of the full lane
+  # outside a group waits on `lane == 'full'`, every group's job on its group being in `groups`, and the four
+  # sharded jobs take their rows from here. A merge group's lane and groups follow its pull requests' labels, which
+  # the event does not carry: the script finds the pull requests in the group's history and reads their labels
+  # through the API, and runs the full lane when it cannot.
   plan:
     name: Plan the lane
     runs-on: ubuntu-24.04
@@ -72,6 +83,7 @@ jobs:
       pull-requests: read
     outputs:
       lane: ${{ steps.plan.outputs.lane }}
+      groups: ${{ steps.plan.outputs.groups }}
       publish: ${{ steps.plan.outputs.publish }}
       asan_matrix: ${{ steps.plan.outputs.asan_matrix }}
       gcc_matrix: ${{ steps.plan.outputs.gcc_matrix }}
@@ -81,15 +93,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: scripts
-          # A merge group's history down to its base: one merge per pull request of the group. A string: the
-          # number 0 is false in an expression. Commits and trees alone, which the walk needs, as history grows
-          # (sparse-checkout implies the same filter; said here, the full fetch keeps it without one).
-          fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '1' }}
+          # A merge group's history down to its base: one merge per pull request of the group; a pull request's
+          # merge commit and its base, the first parent, whose difference the path rules read. A string: the
+          # number 0 is false in an expression. Commits and trees alone, which the walk and the difference need,
+          # as history grows (sparse-checkout implies the same filter; said here, the full fetch keeps it without
+          # one).
+          fetch-depth: >-
+            ${{ github.event_name == 'merge_group' && '0' || github.event_name == 'pull_request' && '2' || '1' }}
           filter: ${{ github.event_name == 'merge_group' && 'blob:none' || '' }}
       - name: Plan
         id: plan
         env:
           ISOLINE_CI_LANE: ${{ inputs.lane }}
+          ISOLINE_CI_GROUPS: ${{ inputs.groups }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I scripts/ci-plan.py >> "$GITHUB_OUTPUT"
 
@@ -300,7 +316,7 @@ jobs:
   linux-shadow-stack:
     name: Linux Clang (CET shadow stacks)
     needs: plan
-    if: needs.plan.outputs.lane == 'full'
+    if: contains(fromJSON(needs.plan.outputs.groups), 'hardening')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -344,7 +360,7 @@ jobs:
   linux-clang-tsan:
     name: Linux Clang (TSan, shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: plan
-    if: needs.plan.outputs.lane == 'full'
+    if: contains(fromJSON(needs.plan.outputs.groups), 'tsan')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
@@ -470,7 +486,7 @@ jobs:
   linux-gcc-cxx26:
     name: Linux GCC ${{ matrix.compilerVersion }} (${{ matrix.preset }}, C++26 reflection and contracts, shard ${{ matrix.shard }}/${{ matrix.shards }})
     needs: plan
-    if: needs.plan.outputs.lane == 'full'
+    if: contains(fromJSON(needs.plan.outputs.groups), 'cxx26')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     # The tag's index digest, Debian trixie; GCC 16.2 is the first release with -freflection and -fcontracts.
@@ -587,7 +603,7 @@ jobs:
   linux-gcc-s390x-qemu:
     name: Linux GCC (s390x big-endian, qemu)
     needs: plan
-    if: needs.plan.outputs.lane == 'full'
+    if: contains(fromJSON(needs.plan.outputs.groups), 'qemu')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -638,7 +654,7 @@ jobs:
   linux-clang-coverage-shard:
     name: Linux Clang (coverage, shard ${{ matrix.shard }}/4)${{ matrix.platform.suffix }}
     needs: plan
-    if: needs.plan.outputs.lane == 'full'
+    if: contains(fromJSON(needs.plan.outputs.groups), 'coverage')
     runs-on: ${{ matrix.platform.runner }}
     timeout-minutes: 120
     strategy:
@@ -711,7 +727,7 @@ jobs:
   linux-clang-coverage:
     name: Linux Clang (coverage)${{ matrix.platform.suffix }}
     needs: [plan, linux-clang-coverage-shard]
-    if: needs.plan.outputs.lane == 'full'
+    if: contains(fromJSON(needs.plan.outputs.groups), 'coverage')
     runs-on: ${{ matrix.platform.runner }}
     timeout-minutes: 30
     strategy:
@@ -790,7 +806,7 @@ jobs:
     # (a message length, a vector size) are held to it. The hardened-stdlib label names the tests it runs.
     name: Linux Clang (hardened libc++)
     needs: plan
-    if: needs.plan.outputs.lane == 'full'
+    if: contains(fromJSON(needs.plan.outputs.groups), 'hardening')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -820,7 +836,7 @@ jobs:
   linux-clang-release-perf-arm64:
     name: Linux Clang (release, interrupt latency) arm64
     needs: plan
-    if: needs.plan.outputs.lane == 'full'
+    if: contains(fromJSON(needs.plan.outputs.groups), 'linux-arm64')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
@@ -964,7 +980,7 @@ jobs:
   linux-clang-fuzz-smoke:
     name: Linux Clang (fuzz smoke, ${{ matrix.part.name }})${{ matrix.arch.suffix }}
     needs: plan
-    if: needs.plan.outputs.lane == 'full'
+    if: contains(fromJSON(needs.plan.outputs.groups), 'fuzz-smoke')
     strategy:
       fail-fast: false
       matrix:
@@ -1056,7 +1072,7 @@ jobs:
   linux-arm64-qemu-smoke:
     name: Linux arm64 cross (qemu, cortex-a53)
     needs: plan
-    if: needs.plan.outputs.lane == 'full'
+    if: contains(fromJSON(needs.plan.outputs.groups), 'qemu')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -1168,7 +1184,7 @@ jobs:
   macos-hardened-jit:
     name: macOS hardened runtime, allow-jit (${{ matrix.architecture }})
     needs: plan
-    if: needs.plan.outputs.lane == 'full'
+    if: contains(fromJSON(needs.plan.outputs.groups), 'macos')
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     strategy:
@@ -1240,7 +1256,7 @@ jobs:
   macos-x86_64-compile:
     name: macOS x86-64 Apple Clang (compile)
     needs: plan
-    if: needs.plan.outputs.lane == 'full'
+    if: contains(fromJSON(needs.plan.outputs.groups), 'macos')
     runs-on: macos-15
     timeout-minutes: 120
     steps:
@@ -1260,7 +1276,7 @@ jobs:
   linux-arm64-clang:
     name: Linux arm64 Clang
     needs: plan
-    if: needs.plan.outputs.lane == 'full'
+    if: contains(fromJSON(needs.plan.outputs.groups), 'linux-arm64')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
@@ -1337,44 +1353,33 @@ jobs:
             qemu-aarch64-static $gcs out/clang-release/src/isoline/isoline_test \
               "[gcs],Arm64Executed*,Arm64Trampoline*,Arm64Memory*"'
 
-  # FreeBSD, x86-64 and arm64, in a VM: what no hosted runner is. The native fault contexts and the fault-code
-  # rows, the platform code memory (W^X sealing by its row, the instruction cache), the CPU feature probe
-  # (elf_aux_info's hardware capability words on arm64, which the compiler's rows read), the guard-page cases in
-  # both protection-fault translations, and the subprocess fault probes (fault.*: chaining, sent signals, a
-  # write to sealed code).
-  freebsd:
-    name: FreeBSD ${{ matrix.architecture }} Clang
+  # FreeBSD, x86-64 and arm64, in a VM: what no hosted runner is (.github/actions/freebsd says what it tests).
+  # Two jobs, two groups (docs/ci.md): x86-64 is virtualized, 10 to 22 minutes, and a full-tier group; arm64 is
+  # emulated, 222 minutes to its five-hour cap (2026-12-06 to 2026-12-10), and a nightly-tier group that a pull
+  # request runs only through its own label, ci:freebsd-arm64.
+  freebsd-x86:
+    name: FreeBSD x86_64 Clang
     needs: plan
-    if: needs.plan.outputs.lane == 'full'
+    if: contains(fromJSON(needs.plan.outputs.groups), 'freebsd-x86')
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
-    strategy:
-      fail-fast: false
-      matrix:
-        architecture: [x86_64, aarch64]
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Build and test in a FreeBSD VM
-        uses: vmactions/freebsd-vm@v1
+      - uses: ./.github/actions/freebsd
         with:
-          release: "14.3"
-          arch: ${{ matrix.architecture }}
-          usesh: true
-          prepare: pkg install -y cmake ninja git python3 pkgconf
-          # The guard-page tests run twice: in FreeBSD's default protection-fault translation (SIGSEGV's
-          # SEGV_ACCERR), and in its compatibility translation (SIGBUS with UCODE_PAGEFLT).
-          run: |
-            set -e
-            cmake --preset clang-release -DISOLINE_CLANG_TIDY=OFF -DISOLINE_FETCH_DEPS=ON
-            cmake --build --preset clang-release --target isoline_test isoline_fault_probe
-            out/clang-release/src/isoline/isoline_test "FaultContext.*,FaultCodes.*,ChainAction.*,FaultInterception.*"
-            out/clang-release/src/isoline/isoline_test "PlatformCodeMemory.*,InstructionCache.*,CpuFeatureProbe.*"
-            out/clang-release/src/isoline/isoline_test "[guardpages]"
-            ctest --test-dir out/clang-release -R '^fault\.' --output-on-failure
-            sysctl machdep.prot_fault_translation=1
-            out/clang-release/src/isoline/isoline_test "[guardpages]"
-            ctest --test-dir out/clang-release -R '^fault\.' --output-on-failure
-            sysctl machdep.prot_fault_translation=0
+          architecture: x86_64
+
+  freebsd-arm64:
+    name: FreeBSD aarch64 Clang
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.groups), 'freebsd-arm64')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/freebsd
+        with:
+          architecture: aarch64
 
   # Sharded as the coverage job is: each shard builds the tree and runs its share of the ctest entries, by
   # measured cost (scripts/ctest-shards.py over scripts/msvc-<arch>-test-times.txt). ctest -I's every N-th
@@ -1465,7 +1470,7 @@ jobs:
   linux-clang-modules:
     name: Linux Clang (C++ modules, ${{ matrix.row }})
     needs: plan
-    if: needs.plan.outputs.lane == 'full'
+    if: contains(fromJSON(needs.plan.outputs.groups), 'modules')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
@@ -1657,7 +1662,7 @@ jobs:
   linux-gcc-modules:
     name: Linux GCC (C++ modules, ${{ matrix.preset }}, shard ${{ matrix.shard }}/${{ matrix.shards }})
     needs: plan
-    if: needs.plan.outputs.lane == 'full'
+    if: contains(fromJSON(needs.plan.outputs.groups), 'modules')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     # The GCC modules floor, 15.2, which no ubuntu-24.04 package provides. Pinned by the digest of the
@@ -1720,7 +1725,7 @@ jobs:
   windows-msvc-modules:
     name: Windows MSVC (C++ modules, ${{ matrix.preset }})
     needs: plan
-    if: needs.plan.outputs.lane == 'full'
+    if: contains(fromJSON(needs.plan.outputs.groups), 'modules')
     # Visual Studio 2026, which also carries the v143 toolset of the MSVC modules floor (19.44, VS 17.14).
     # The Visual Studio generator is a column, so a runner image that moves on is a row change.
     runs-on: windows-latest
@@ -1850,7 +1855,7 @@ jobs:
   windows-cfg-cet:
     name: Windows MSVC /guard:cf /CETCOMPAT
     needs: plan
-    if: needs.plan.outputs.lane == 'full'
+    if: contains(fromJSON(needs.plan.outputs.groups), 'hardening')
     runs-on: windows-latest
     timeout-minutes: 120
     steps:
@@ -1930,7 +1935,7 @@ jobs:
   windows-arm64-compile:
     name: Windows arm64 MSVC (compile, unwind)
     needs: plan
-    if: needs.plan.outputs.lane == 'full'
+    if: contains(fromJSON(needs.plan.outputs.groups), 'windows-arm64')
     runs-on: windows-11-arm
     timeout-minutes: 120
     steps:
@@ -2124,9 +2129,10 @@ jobs:
     needs: [plan, linux-clang-asan-result, linux-shadow-stack, linux-clang-tsan, linux-gcc-result, linux-gcc-cxx26,
             linux-gcc-s390x-qemu, linux-clang-coverage, linux-clang-libcxx-hardened, linux-clang-release-perf-arm64,
             linux-clang-differential, linux-encoding-oracle, linux-avx512-sde, linux-clang-fuzz-smoke,
-            linux-arm64-qemu-smoke, macos-clang-result, macos-hardened-jit, macos-x86_64-compile, linux-arm64-clang, freebsd,
-            windows-msvc-result, linux-clang-modules, linux-gcc-modules, windows-msvc-modules, windows-cfg-cet,
-            windows-arm64-compile, clang-format, vendor-check, extension-guests, benchmark-guests]
+            linux-arm64-qemu-smoke, macos-clang-result, macos-hardened-jit, macos-x86_64-compile, linux-arm64-clang,
+            freebsd-x86, freebsd-arm64, windows-msvc-result, linux-clang-modules, linux-gcc-modules,
+            windows-msvc-modules, windows-cfg-cet, windows-arm64-compile, clang-format, vendor-check, extension-guests,
+            benchmark-guests]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

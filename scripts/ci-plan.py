@@ -1,16 +1,25 @@
 #!/usr/bin/env -S python3 -I
 # SPDX-License-Identifier: Apache-2.0
-"""Decides the Build workflow's lane, and the sharded jobs' matrices for it (docs/ci.md).
+"""Decides the Build workflow's lane, the job groups it runs, and the sharded jobs' matrices (docs/ci.md).
 
-Two lanes:
-  quick  a pull request's, a merge group's and a master push's: the five jobs the ruleset requires, each on fewer
-         shards, each shard running the quick share of its suite (scripts/ctest-shards.py --lane quick); every
-         other job is skipped. Its aim is a verdict within about 20 minutes, beside the other pull requests' runs.
-  full   the nightly run's, a dispatch's, a pull request's labelled ci:full, and a merge group's of which any pull
-         request is labelled ci:full: every job, every entry, on every architecture, as the workflow ran before
-         the lanes.
+Three lanes, each running what the one before it runs:
+  quick    a pull request's, a merge group's and a master push's: the five jobs the ruleset requires, each on fewer
+           shards, each shard running the quick share of its suite (scripts/ctest-shards.py --lane quick); every
+           other job is skipped unless a group of it is enabled. Its aim is a verdict within about 20 minutes,
+           beside the other pull requests' runs.
+  full     a dispatch's, a pull request's labelled ci:full, and a merge group's of which any pull request is
+           labelled ci:full: every job, every entry, on every architecture, and every full-tier group.
+  nightly  the scheduled run's, and a dispatch's that chooses it: the full lane and every group, the nightly-tier
+           ones too (the emulated FreeBSD arm64 build, five hours and more).
 Adding ci:full to an open pull request starts the full lane at once, through .github/workflows/ci-full.yml,
 which calls this workflow; the next push to it runs the full lane here too, since the label is on it.
+
+Job groups (GROUPS) are the jobs worth running alone, or not running by default: those of about 45 minutes or
+more, or on scarce runners. Each group has a tier (full or nightly), an opt-in label, and optionally path rules.
+A lane enables the groups of the tiers it runs whole (LANE_TIERS); labels add single groups to any lane, path
+rules add full-tier groups, and a dispatch adds those it names. A nightly-tier group runs only in the nightly lane or
+through its own label: neither ci:full nor a path rule ever enables it. The plan's `groups` output lists the
+enabled groups, and each group's jobs run only when it is listed. No required check is in a group.
 
 A merge_group event carries no labels. The group's pull requests are read from its history instead: the merge
 queue merges each one as a merge commit onto the one before, so the first-parent chain from base_sha to head_sha
@@ -18,19 +27,23 @@ holds one merge per pull request, whose second parent is that pull request's hea
 of each head, with its labels. Whatever of that cannot be read runs the full lane: a failure to look never lets a
 ci:full change merge on the quick lane. A transient failure of a request (a 5xx, a 429, a timeout, a dropped
 connection) is retried first, a bounded number of times (API_RETRY_DELAYS), so that one blip does not cost a group
-of 20 minutes three hours.
+of 20 minutes three hours. A merge group's groups are its lane's and those of every member's labels.
 
 The matrices are data: MATRICES holds one list of rows per sharded job and lane, each row the job's matrix
 `include` entry. A shard more or less is an edit of a row's `shards`, never of the workflow. The lane rule is data
 too: EVENT_LANES says how each event's run takes its lane.
 
 Usage: python3 -I scripts/ci-plan.py >> "$GITHUB_OUTPUT"
-       reading GITHUB_EVENT_NAME, GITHUB_REF and GITHUB_EVENT_PATH as GitHub Actions sets them, and
-       ISOLINE_CI_LANE, a dispatch's choice (quick or full; empty: full). A merge group's run also reads
-       GITHUB_TOKEN, GITHUB_API_URL and GITHUB_REPOSITORY, and runs git in a checkout holding the group's history
-       down to its base.
+       reading GITHUB_EVENT_NAME, GITHUB_REF and GITHUB_EVENT_PATH as GitHub Actions sets them, ISOLINE_CI_LANE,
+       a dispatch's choice (quick, full or nightly; empty: full), and ISOLINE_CI_GROUPS, the groups a dispatch
+       adds (names separated by commas or spaces). A pull request's and a merge group's run read their changed
+       files with git, for the path rules. A merge group's run also reads GITHUB_TOKEN, GITHUB_API_URL and
+       GITHUB_REPOSITORY, and runs git in a checkout holding the group's history down to its base.
+       python3 -I scripts/ci-plan.py --print-groups-table
+       prints docs/ci.md's lane and group tables, which ci-plan_test.py checks the document against.
 """
 
+import fnmatch
 import json
 import os
 import pathlib
@@ -40,6 +53,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from typing import NamedTuple
 
 # The label that runs the full lane on a pull request, and on a merge group any of whose pull requests carries it.
 FULL_LABEL = "ci:full"
@@ -89,12 +103,93 @@ MATRICES = {
     },
 }
 
-LANES = ("quick", "full")
+LANES = ("quick", "full", "nightly")
+
+# The lane of MATRICES, and of the jobs gated on the plan's `lane` output, that each lane runs: the nightly lane runs
+# the full lane's jobs and matrices, and adds the nightly-tier groups.
+JOBS_LANE = {"quick": "quick", "full": "full", "nightly": "full"}
+
+# The tiers whose groups a lane enables whole, before labels, path rules and a dispatch's choice add single ones.
+TIERS = ("full", "nightly")
+LANE_TIERS = {"quick": (), "full": ("full",), "nightly": ("full", "nightly")}
+
+# What docs/ci.md's lane table says of each lane: when it runs, and what it runs besides its groups.
+LANE_DOCS = {
+    "quick": ("every pull request push, every merge group, every master push",
+              "the five checks the ruleset requires, on fewer shards, each running the quick share of its suite; "
+              "clang-format, the vendor and guest checks"),
+    "full": ("a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled",
+             "every job, every test, every architecture"),
+    "nightly": ("the schedule (01:23 UTC), a dispatch choosing it", "the full lane"),
+}
+
+
+class Group(NamedTuple):
+    """A row of GROUPS: jobs enabled together, by their tier's lanes, their label, or a changed file."""
+
+    name: str  # The name the plan's `groups` output lists, and each of its jobs' `if` tests for.
+    tier: str  # One of TIERS: the lowest lane that enables the group whole.
+    label: str  # The pull request label that enables the group in any lane.
+    jobs: tuple  # The ids of the group's jobs in `workflow`.
+    title: str  # What the jobs run, for docs/ci.md.
+    measured: str  # The jobs' measured durations, a job's each, for docs/ci.md.
+    paths: tuple = ()  # Path rules (fnmatch patterns, `*` matching `/` too): a changed file matching one enables it.
+    workflow: str = "build.yml"  # The workflow under .github/workflows that holds the jobs.
+
+
+# The job groups. A group is for jobs of about 45 minutes or more, or on scarce runners (macOS Intel, Windows arm64),
+# measured on the full runs of 2026-12-06 to 2026-12-10 (Build 47795286968, 48054470453, 48306975743, 48475962780;
+# Benchmark arm64 48418437972 to 48475962832). A required check's jobs are never in one: they run in every lane.
+# Path rules only for full-tier groups: a nightly-tier group runs on a pull request through its own label alone.
+GROUPS = (
+    Group("freebsd-x86", "full", "ci:freebsd", ("freebsd-x86",),
+          "FreeBSD x86_64 Clang, in a VM", "10–22 min",
+          paths=("*FreeBSD*", "*FreeBsd*", ".github/actions/freebsd/*")),
+    Group("freebsd-arm64", "nightly", "ci:freebsd-arm64", ("freebsd-arm64",),
+          "FreeBSD aarch64 Clang, in an emulated VM", "222–300 min (its cap)"),
+    Group("bench-arm64", "full", "ci:bench", ("bars",),
+          "Floor and Wasmtime bars (arm64), the compiler's merge bars; never scheduled", "71–211 min",
+          paths=("src/isoline/compiler/*", "src/isoline/execution/*", "benchmarks/*", "scripts/benchmark.py",
+                 ".github/workflows/benchmark-arm64.yml"),
+          workflow="benchmark-arm64.yml"),
+    Group("coverage", "full", "ci:coverage", ("linux-clang-coverage-shard", "linux-clang-coverage"),
+          "Linux Clang coverage, x86-64 and arm64, four shards each, and the ratchet", "56–86 min",
+          paths=("coverage-baseline*.txt", "scripts/coverage-check.py", "scripts/coverage-test-times.txt")),
+    Group("fuzz-smoke", "full", "ci:fuzz", ("linux-clang-fuzz-smoke",),
+          "fuzz smoke, x86-64 and arm64", "41–60 min",
+          paths=("tests/fuzz/*", ".github/workflows/fuzz.yml")),
+    Group("tsan", "full", "ci:tsan", ("linux-clang-tsan",),
+          "Linux Clang TSan, eight shards", "70–96 min"),
+    Group("modules", "full", "ci:modules", ("linux-clang-modules", "linux-gcc-modules", "windows-msvc-modules"),
+          "C++ modules: Clang (four rows), GCC (two shards), MSVC", "39–95 min"),
+    Group("cxx26", "full", "ci:cxx26", ("linux-gcc-cxx26",),
+          "GCC 16 C++26 reflection and contracts, six shards", "56–92 min"),
+    Group("qemu", "full", "ci:qemu", ("linux-arm64-qemu-smoke", "linux-gcc-s390x-qemu"),
+          "arm64 cross under qemu (cortex-a53), s390x big-endian under qemu", "46–82 min"),
+    Group("hardening", "full", "ci:hardening",
+          ("linux-shadow-stack", "linux-clang-libcxx-hardened", "windows-cfg-cet"),
+          "CET shadow stacks, hardened libc++, Windows /guard:cf /CETCOMPAT", "11–80 min"),
+    Group("linux-arm64", "full", "ci:linux-arm64", ("linux-arm64-clang", "linux-clang-release-perf-arm64"),
+          "Linux arm64 Clang, release interrupt latency (arm64)", "34–59 min"),
+    Group("macos", "full", "ci:macos", ("macos-hardened-jit", "macos-x86_64-compile"),
+          "macOS hardened runtime (arm64, and x86-64 on macos-15-intel), macOS x86-64 compile", "5–89 min"),
+    Group("windows-arm64", "full", "ci:windows-arm64", ("windows-arm64-compile",),
+          "Windows arm64 MSVC compile and unwind, on windows-11-arm", "7–14 min"),
+)
+GROUP_NAMES = tuple(group.name for group in GROUPS)
+
+# The checks the ruleset requires (CONTRIBUTING.md): their jobs are in no group, and run in every lane.
+REQUIRED_CHECKS = ("clang-format", "Linux GCC (gcc-debug)", "Linux Clang (ASan + UBSan, clang-tidy)", "Windows MSVC",
+                   "macOS Apple Clang")
+
+# A label of this prefix that is neither FULL_LABEL nor a group's is a typo or a group since removed: warned of, and
+# ignored.
+CI_LABEL_PREFIX = "ci:"
 
 # How each event's run takes its lane: a lane of LANES, or a rule of LANE_RULES. An event not listed here (a master
 # push) runs DEFAULT_LANE.
 EVENT_LANES = {
-    "schedule": "full",
+    "schedule": "nightly",
     "workflow_dispatch": "dispatch",
     "pull_request": "pull request's labels",
     "merge_group": "merge group's labels",
@@ -182,22 +277,91 @@ LANE_RULES = {
 }
 
 
-def plan(eventName, ref, event, dispatchLane, groupLabels=None):
-    """The plan of a run: {lane, publish, matrices}. @p groupLabels are a merge group's pull requests' label sets
-    (mergeGroupLabels), None when they could not be read. publish is whether the run is the default branch's full run
-    that publishes its reports and refreshes the compile caches: the nightly one, or a dispatch of the full lane."""
+def requestedGroups(text):
+    """The groups a dispatch names in @p text, separated by commas or spaces; an unknown name stops the run."""
+    names = [name for name in re.split(r"[\s,]+", text or "") if name]
+    unknown = [name for name in names if name not in GROUP_NAMES]
+    if unknown:
+        raise SystemExit(f"unknown group {', '.join(unknown)}: expected some of {', '.join(GROUP_NAMES)}")
+    return set(names)
+
+
+def matchesPaths(group, changedFiles):
+    """Whether one of @p changedFiles matches a path rule of @p group."""
+    return any(fnmatch.fnmatchcase(path, pattern) for path in changedFiles for pattern in group.paths)
+
+
+def enabledGroups(lane, labelSets, changedFiles, requested=()):
+    """The names of the groups a run of @p lane enables, in GROUPS' order: the tiers its lane runs whole, those whose
+    label one of @p labelSets carries, the full-tier ones a file of @p changedFiles matches the path rules of (every
+    full-tier one with path rules when @p changedFiles is None: they could not be read), and the @p requested ones."""
+    labels = set().union(*labelSets) if labelSets else set()
+
+    def enabled(group):
+        if group.tier in LANE_TIERS[lane] or group.label in labels or group.name in requested:
+            return True
+        if group.tier != "full" or not group.paths:
+            return False
+        return changedFiles is None or matchesPaths(group, changedFiles)
+
+    return [group.name for group in GROUPS if enabled(group)]
+
+
+def unknownLabels(labelSets):
+    """The labels of @p labelSets that look like CI's (CI_LABEL_PREFIX) but name nothing: sorted."""
+    known = {FULL_LABEL, *(group.label for group in GROUPS)}
+    return sorted({label for labels in labelSets or () for label in labels
+                   if label.startswith(CI_LABEL_PREFIX) and label not in known})
+
+
+def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(), dispatchGroups=""):
+    """The plan of a run: {lane, jobsLane, groups, publish, matrices, warnings}. @p groupLabels are a merge group's
+    pull requests' label sets (mergeGroupLabels), None when they could not be read; @p changedFiles the files a pull
+    request or merge group changes, for the path rules (None when they could not be read); @p dispatchGroups the
+    groups a dispatch adds (requestedGroups). publish is whether the run is the default branch's full run that
+    publishes its reports and refreshes the compile caches: the nightly one, or a dispatch of the full or nightly
+    lane."""
     rule = EVENT_LANES.get(eventName, DEFAULT_LANE)
     lane = rule if rule in LANES else LANE_RULES[rule](event, dispatchLane, groupLabels)
-    publish = lane == "full" and eventName in ("schedule", "workflow_dispatch") and ref == DEFAULT_BRANCH_REF
-    matrices = {job: {"include": lanes[lane]} for job, lanes in MATRICES.items()}
-    return {"lane": lane, "publish": publish, "matrices": matrices}
+    labelSets = pullRequestLabels(event) if eventName == "pull_request" else groupLabels or []
+    jobsLane = JOBS_LANE[lane]
+    publish = jobsLane == "full" and eventName in ("schedule", "workflow_dispatch") and ref == DEFAULT_BRANCH_REF
+    matrices = {job: {"include": lanes[jobsLane]} for job, lanes in MATRICES.items()}
+    groups = enabledGroups(lane, labelSets, changedFiles, requestedGroups(dispatchGroups))
+    warnings = [f"label {label} names no CI group (docs/ci.md), ignored" for label in unknownLabels(labelSets)]
+    if changedFiles is None:
+        warnings.append("the changed files could not be read: every group with path rules runs")
+    return {"lane": lane, "jobsLane": jobsLane, "groups": groups, "publish": publish, "matrices": matrices,
+            "warnings": warnings}
 
 
 def outputs(result):
-    """The plan as GITHUB_OUTPUT lines: lane, publish, and one <job>_matrix per sharded job (an underscore: an
-    expression reads it as needs.plan.outputs.<job>_matrix)."""
-    lines = [f"lane={result['lane']}", f"publish={'true' if result['publish'] else 'false'}"]
+    """The plan as GITHUB_OUTPUT lines: lane (the jobs' lane, quick or full: the nightly lane runs the full lane's
+    jobs), groups (a JSON array of the enabled groups' names), publish, and one <job>_matrix per sharded job (an
+    underscore: an expression reads it as needs.plan.outputs.<job>_matrix)."""
+    lines = [f"lane={result['jobsLane']}", f"groups={json.dumps(result['groups'], separators=(',', ':'))}",
+             f"publish={'true' if result['publish'] else 'false'}"]
     lines += [f"{job}_matrix={json.dumps(matrix, separators=(',', ':'))}" for job, matrix in result["matrices"].items()]
+    return "".join(f"{line}\n" for line in lines)
+
+
+def groupsTable():
+    """docs/ci.md's lane and group tables, in Markdown, from LANE_DOCS and GROUPS: what --print-groups-table
+    prints, between the document's markers."""
+    def code(text):
+        return f"`{text}`"
+
+    lines = ["| Lane | Runs on | What it runs | Groups |", "| --- | --- | --- | --- |"]
+    for lane in LANES:
+        runsOn, runs = LANE_DOCS[lane]
+        groups = ", ".join(code(name) for name in enabledGroups(lane, [], ())) or "none, unless labelled or matched"
+        lines.append(f"| **{lane}** | {runsOn} | {runs} | {groups} |")
+    lines += ["", "| Group | Jobs | Measured | Tier | Label | Path rules |", "| --- | --- | --- | --- | --- | --- |"]
+    for group in GROUPS:
+        workflow = "" if group.workflow == "build.yml" else f" ({code(group.workflow)})"
+        paths = ", ".join(code(pattern) for pattern in group.paths) or "none"
+        lines.append(f"| {code(group.name)} | {group.title}{workflow} | {group.measured} | {group.tier} "
+                     f"| {code(group.label)} | {paths} |")
     return "".join(f"{line}\n" for line in lines)
 
 
@@ -269,23 +433,55 @@ def githubPullsOfCommit(sha):
         return json.load(response)
 
 
-def main():
+def gitChangedFiles(base, head):
+    """The files changed from @p base to @p head in the checkout. Without rename detection: it would fetch the blobs
+    a partial clone leaves out, and a rename lists both of its paths anyway."""
+    output = subprocess.run(["git", "diff", "--no-renames", "--name-only", base, head], check=True,
+                            capture_output=True, text=True).stdout
+    return output.splitlines()
+
+
+def changedFiles(eventName, event, diff):
+    """The files a pull request (its merge commit against its base, the first parent) or a merge group (its head
+    against its base) changes, by @p diff(base, head); () for any other event, which has no path rules; None when
+    they cannot be read."""
+    try:
+        if eventName == "pull_request":
+            return diff("HEAD^1", "HEAD")
+        if eventName == "merge_group":
+            return diff(event["merge_group"]["base_sha"], event["merge_group"]["head_sha"])
+        return ()
+    except Exception as error:  # Unread, every group with path rules runs (plan's warning).
+        print(f"changed files: {error!r}", file=sys.stderr)
+        return None
+
+
+def main(arguments):
+    if arguments == ["--print-groups-table"]:
+        sys.stdout.write(groupsTable())
+        return 0
+    if arguments:
+        raise SystemExit("usage: ci-plan.py [--print-groups-table]")
     eventPath = os.environ.get("GITHUB_EVENT_PATH", "")
     event = json.loads(pathlib.Path(eventPath).read_text(encoding="utf-8")) if eventPath else {}
     eventName = os.environ.get("GITHUB_EVENT_NAME", "")
     groupLabels = None
     if eventName == "merge_group":
         groupLabels = mergeGroupLabels(event, gitFirstParentChain, retrying(githubPullsOfCommit))
-        members = ", ".join(f"#{number}{' (' + FULL_LABEL + ')' if FULL_LABEL in labels else ''}"
+        members = ", ".join(f"#{number}{' (' + ', '.join(sorted(labels)) + ')' if labels else ''}"
                             for number, labels in (groupLabels or {}).items())
         print(f"merge group: {members or 'unread'}", file=sys.stderr)
         groupLabels = None if groupLabels is None else list(groupLabels.values())
     result = plan(eventName, os.environ.get("GITHUB_REF", ""), event, os.environ.get("ISOLINE_CI_LANE", ""),
-                  groupLabels)
-    print(f"lane {result['lane']}, publish {result['publish']}", file=sys.stderr)
+                  groupLabels, changedFiles(eventName, event, gitChangedFiles), os.environ.get("ISOLINE_CI_GROUPS", ""))
+    # Workflow commands on stderr: stdout is GITHUB_OUTPUT's.
+    for warning in result["warnings"]:
+        print(f"::warning title=ci-plan::{warning}", file=sys.stderr)
+    print(f"lane {result['lane']}, groups {', '.join(result['groups']) or 'none'}, publish {result['publish']}",
+          file=sys.stderr)
     sys.stdout.write(outputs(result))
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
