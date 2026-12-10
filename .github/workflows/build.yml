@@ -74,7 +74,7 @@ env:
 jobs:
   # The run's lane, its job groups and the sharded jobs' matrices (scripts/ci-plan.py): every job of the full lane
   # outside a group waits on `lane == 'full'`, every group's job on its group being in `groups`, and the four
-  # sharded jobs take their rows from here. A merge group's lane and groups follow its pull requests' labels, which
+  # sharded jobs and their build jobs take their rows from here. A merge group's lane and groups follow its pull requests' labels, which
   # the event does not carry: the script finds the pull requests in the group's history and reads their labels
   # through the API, and runs the full lane when it cannot. A draft pull request's run plans nothing, so every job
   # needing the plan is skipped.
@@ -90,10 +90,16 @@ jobs:
       lane: ${{ steps.plan.outputs.lane }}
       groups: ${{ steps.plan.outputs.groups }}
       publish: ${{ steps.plan.outputs.publish }}
+      store_save: ${{ steps.plan.outputs.store_save }}
+      docs_only: ${{ steps.plan.outputs.docs_only }}
       asan_matrix: ${{ steps.plan.outputs.asan_matrix }}
+      asan_build_matrix: ${{ steps.plan.outputs.asan_build_matrix }}
       gcc_matrix: ${{ steps.plan.outputs.gcc_matrix }}
+      gcc_build_matrix: ${{ steps.plan.outputs.gcc_build_matrix }}
       msvc_matrix: ${{ steps.plan.outputs.msvc_matrix }}
+      msvc_build_matrix: ${{ steps.plan.outputs.msvc_build_matrix }}
       macos_matrix: ${{ steps.plan.outputs.macos_matrix }}
+      macos_build_matrix: ${{ steps.plan.outputs.macos_build_matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -114,47 +120,36 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I scripts/ci-plan.py >> "$GITHUB_OUTPUT"
 
-  # The suite under ASan takes hours serially, past any job's cap, so it runs as shards: each builds the tree and
-  # runs its share of the ctest entries, by measured cost as the coverage shards are (scripts/ctest-shards.py
-  # over a table per architecture, scripts/asan-test-times.txt and scripts/asan-arm64-test-times.txt, from the
-  # 2026-12-04 run 47235346180: 346 and 574 minutes of tests serially). Six and ten shards by the 2026-12-02
+  # The suite under ASan takes hours serially, past any job's cap, so it runs as shards, each its share of the ctest
+  # entries by measured cost as the coverage shards are (scripts/ctest-shards.py over a table per architecture,
+  # scripts/asan-test-times.txt and scripts/asan-arm64-test-times.txt, from the 2026-12-04 run 47235346180: 346 and
+  # 574 minutes of tests serially). The tree is compiled once per architecture (linux-clang-asan-build), and every
+  # shard tests that build's tree (docs/ci.md, "Build once, test in shards"). Six and ten shards by the 2026-12-02
   # tables took 45 to 73 minutes of tests on x86-64 and 30 to 82 on arm64, after a build of 14 to 44, and the
   # slowest job reached 117 of the 120-minute cap. Every shard is now sized so that half again its measured
   # tests (a slow runner) take at most 45 % of the cap, 54 minutes: x86-64 takes ten shards and arm64
   # seventeen, about 35 and 34 minutes of tests each. clang-tidy is a job of its own (linux-clang-tidy): it
-  # doubled its shard's build. When a shard nears its share, regenerate the table, then add a shard; a test's
+  # doubled the build. When a shard nears its share, regenerate the table, then add a shard; a test's
   # TIMEOUT is never raised to fit a runner.
-  # One row per Linux architecture and shard: x86-64, and arm64 natively on GitHub's Cobalt 100 runners (PAC;
-  # weak memory ordering and instruction-cache rules that qemu cannot show). The rows are scripts/ci-plan.py's
-  # (MATRICES["asan"]): the full lane's as above, the quick lane's four x86-64 shards of the quick share
-  # (scripts/ctest-shards.py --lane quick), about 46 minutes of tests in all.
-  linux-clang-asan:
-    name: Linux Clang (ASan + UBSan, shard ${{ matrix.shard }}/${{ matrix.shards }})${{ matrix.suffix }}
+  # One build and its shards per Linux architecture: x86-64, and arm64 natively on GitHub's Cobalt 100 runners
+  # (PAC; weak memory ordering and instruction-cache rules that qemu cannot show). The rows are scripts/ci-plan.py's
+  # (MATRICES["asan"], the builds' derived from the shards'): the full lane's as above, the quick lane's three
+  # x86-64 shards of the quick share (scripts/ctest-shards.py --lane quick), about 49 minutes of tests in all.
+  linux-clang-asan-build:
+    name: Linux Clang (ASan + UBSan, build)${{ matrix.suffix }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     needs: plan
+    if: needs.plan.outputs.docs_only != 'true'
+    # The store's save deletes its earlier entries (.github/actions/pace).
+    permissions:
+      contents: read
+      actions: write
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.asan_matrix) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.asan_build_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Require the hardening the row promises (Arm64Hardening proves it on real hardware)
-        if: matrix.hardening != ''
-        run: |
-          # The kernel's Features line names HWCAP_PACA "paca" and HWCAP2_BTI "bti" (set only when it enforces
-          # BTI too): without what the row promises its proofs cannot run here, and the row fails saying so
-          # instead of letting the cases relax.
-          features=" $(sed -n 's/^Features[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1) "
-          echo "Features:$features"
-          missing=""
-          for feature in ${{ matrix.features }}; do
-            case "$features" in *" $feature "*) ;; *) missing="$missing $feature" ;; esac
-          done
-          if [ -n "$missing" ]; then
-            echo "::error::this arm64 runner's kernel does not report$missing: the Arm64Hardening proofs it promises cannot run on it"
-            exit 1
-          fi
-          echo "ISOLINE_EXPECT_ARM64_HARDENING=${{ matrix.hardening }}" >> "$GITHUB_ENV"
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
         uses: ./.github/actions/install-llvm
         # Three bounded attempts of a normally 30- to 53-second install (the action's).
@@ -182,24 +177,84 @@ jobs:
         run: >
           out/clang-asan/src/isoline/isoline_test
           "Trampoline.entryOverheadCoversTheEntry,StackBounds.stubReserveCoversEveryStub,RuntimeStubs.nestedInvocationFitsItsBytes"
-      - name: Pick the shard's tests
-        # The list's path is absolute: with --preset, ctest reads a relative one against the build tree.
+      - name: Save the build tree
+        uses: ./.github/actions/build-tree
+        with:
+          step: save
+          name: build-tree-${{ matrix.build }}
+          path: out/clang-asan
+      - name: Report and save the compile cache
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/pace
+        with:
+          step: finish
+          store: ${{ matrix.pace }}
+          tree: out/clang-asan
+          # Master's runs refresh it (scripts/ci-plan.py, STORE_SAVES): a push at most every two hours, the
+          # nightly run always, right after the build, before the shards test.
+          save: ${{ needs.plan.outputs.store_save != '' }}
+          throttle-minutes: ${{ needs.plan.outputs.store_save || '0' }}
+
+  # The ASan shards: each downloads its architecture's tree and runs its share of the entries, compiling nothing. A
+  # failed build fails every shard, which finds no tree to download, rather than skipping it.
+  linux-clang-asan:
+    name: Linux Clang (ASan + UBSan, shard ${{ matrix.shard }}/${{ matrix.shards }})${{ matrix.suffix }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    needs: [plan, linux-clang-asan-build]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.asan_matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Restore the build tree
+        uses: ./.github/actions/build-tree
+        with:
+          step: restore
+          name: build-tree-${{ matrix.build }}
+          path: out/clang-asan
+      - name: Require the hardening the row promises (Arm64Hardening proves it on real hardware)
+        if: matrix.hardening != ''
         run: |
-          ctest --preset clang-asan --show-only=json-v1 > out/clang-asan/tests.json
-          python3 -I scripts/ctest-shards.py shard --tests out/clang-asan/tests.json \
-            --times scripts/${{ matrix.times }}-test-times.txt --lane ${{ matrix.lane }} \
-            --shard ${{ matrix.shard }} --shards ${{ matrix.shards }} > "$SHARD_TESTS"
-          test -s "$SHARD_TESTS"
-        env:
-          SHARD_TESTS: ${{ github.workspace }}/out/clang-asan/shard-tests.txt
+          # The kernel's Features line names HWCAP_PACA "paca" and HWCAP2_BTI "bti" (set only when it enforces
+          # BTI too): without what the row promises its proofs cannot run here, and the row fails saying so
+          # instead of letting the cases relax.
+          features=" $(sed -n 's/^Features[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -n 1) "
+          echo "Features:$features"
+          missing=""
+          for feature in ${{ matrix.features }}; do
+            case "$features" in *" $feature "*) ;; *) missing="$missing $feature" ;; esac
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::this arm64 runner's kernel does not report$missing: the Arm64Hardening proofs it promises cannot run on it"
+            exit 1
+          fi
+          echo "ISOLINE_EXPECT_ARM64_HARDENING=${{ matrix.hardening }}" >> "$GITHUB_ENV"
+      # The build's toolchain, whose paths the tree's tests name: the consumer and install tests compile with it,
+      # the C headers' targets build through Ninja, and ASan symbolizes with its llvm-symbolizer.
+      - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
+        uses: ./.github/actions/install-llvm
+        # Three bounded attempts of a normally 30- to 53-second install (the action's).
+        timeout-minutes: 8
+        with:
+          version: ${{ env.LLVM_VERSION }}
+          packages: ninja-build
+      # The tree compiles through pace-cc, so a target a test builds does too: an empty store, nothing restored.
+      - name: Start the compile cache for the targets tests build
+        uses: ./.github/actions/pace
+        with:
+          step: start
+          store: ${{ matrix.pace }}
+          restore: false
       - name: Test
-        # The JUnit reports, one per shard, written into the build tree, are the spec-tests badge's input
-        # (scripts/badges.py).
-        run: >
-          ctest --preset clang-asan --tests-from-file "$SHARD_TESTS" --output-on-failure --no-tests=error
-          --output-junit ctest-junit-${{ matrix.shard }}.xml
-        env:
-          SHARD_TESTS: ${{ github.workspace }}/out/clang-asan/shard-tests.txt
+        uses: ./.github/actions/ctest-shard
+        with:
+          preset: clang-asan
+          times: ${{ matrix.times }}
+          lane: ${{ matrix.lane }}
+          shard: ${{ matrix.shard }}
+          shards: ${{ matrix.shards }}
       - name: Large cache cases
         # The hidden [.large] case (isoline_cache_large, label large: hashing a module past the default cap) is
         # left out of every preset's selection, so no shard runs it; one x86-64 shard does, by --test-dir (a
@@ -207,14 +262,6 @@ jobs:
         # large case.
         if: ${{ needs.plan.outputs.lane == 'full' && matrix.arch == 'x64' && matrix.shard == 1 }}
         run: ctest --test-dir out/clang-asan -L '^large$' --output-on-failure --no-tests=error
-      - name: Report and save the compile cache
-        if: ${{ !cancelled() }}
-        uses: ./.github/actions/pace
-        with:
-          step: finish
-          store: ${{ matrix.pace }}
-          # The nightly run's first shard of each variant saves it: one save per store and night.
-          save: ${{ needs.plan.outputs.publish == 'true' && matrix.shard == 1 }}
       - name: Upload the test report
         # x86-64's rows alone, of the nightly run: the badge counts one architecture's entries, all of them.
         if: ${{ !cancelled() && matrix.suffix == '' && needs.plan.outputs.publish == 'true' }}
@@ -235,6 +282,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     needs: plan
+    if: needs.plan.outputs.docs_only != 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -298,21 +346,23 @@ jobs:
         with:
           step: finish
           store: clang-asan-x64
+          tree: out/clang-asan
 
-  # The ASan shards' and clang-tidy's verdict under the one name the ruleset requires: every one passed.
+  # The ASan build's, its shards' and clang-tidy's verdict under the one name the ruleset requires: every one passed.
   # It and the other three verdicts are skipped only with the plan, on a draft: a failed plan fails them.
   linux-clang-asan-result:
     name: Linux Clang (ASan + UBSan, clang-tidy)
-    if: ${{ !cancelled() && needs.plan.result != 'skipped' }}
-    needs: [plan, linux-clang-asan, linux-clang-tidy]
+    if: ${{ !cancelled() && needs.plan.result != 'skipped' && needs.plan.outputs.docs_only != 'true' }}
+    needs: [plan, linux-clang-asan-build, linux-clang-asan, linux-clang-tidy]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Check that every shard passed
         env:
+          BUILD: ${{ needs.linux-clang-asan-build.result }}
           SHARDS: ${{ needs.linux-clang-asan.result }}
           TIDY: ${{ needs.linux-clang-tidy.result }}
-        run: test "$SHARDS" = success && test "$TIDY" = success
+        run: test "$BUILD" = success && test "$SHARDS" = success && test "$TIDY" = success
 
   # Intel CET shadow stacks (P7 Task 6), probe first, then require: every target marked (clang-cet,
   # ISOLINE_SHADOW_STACK), every test run with glibc asked for the shadow stack. platform.shadowStackEnforceable
@@ -415,17 +465,23 @@ jobs:
   # runner took it past the 120-minute cap under load (2026-12-03); so it runs as three shards by measured cost,
   # as the ASan job does (scripts/gcc-debug-test-times.txt), about 23 minutes of tests each. The release build's
   # suite runs whole: its row's one shard takes every entry. When a shard nears the cap, regenerate the table,
-  # then add a shard.
-  linux-gcc:
-    name: Linux GCC (${{ matrix.preset }}${{ matrix.shards > 1 && format(', shard {0}/{1}', matrix.shard, matrix.shards) || '' }})
+  # then add a shard. Each preset is compiled once (linux-gcc-build), and its shards test that tree (docs/ci.md,
+  # "Build once, test in shards").
+  linux-gcc-build:
+    name: Linux GCC (${{ matrix.preset }}, build)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     needs: plan
+    if: needs.plan.outputs.docs_only != 'true'
+    # The store's save deletes its earlier entries (.github/actions/pace).
+    permissions:
+      contents: read
+      actions: write
     strategy:
       fail-fast: false
-      # scripts/ci-plan.py's rows (MATRICES["gcc"]): the full lane's gcc-debug in three shards and gcc-release
-      # in one, the quick lane's gcc-debug in two shards of the quick share.
-      matrix: ${{ fromJSON(needs.plan.outputs.gcc_matrix) }}
+      # scripts/ci-plan.py's rows (MATRICES["gcc"], one per preset of the shards'): gcc-debug and gcc-release in
+      # the full lane, gcc-debug in the quick lane.
+      matrix: ${{ fromJSON(needs.plan.outputs.gcc_build_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install GCC ${{ env.GCC_VERSION }} and Ninja
@@ -447,42 +503,79 @@ jobs:
           -DISOLINE_FETCH_DEPS=ON
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
-      - name: Pick the shard's tests
-        # The list's path is absolute: with --preset, ctest reads a relative one against the build tree.
-        run: |
-          ctest --preset ${{ matrix.preset }} --show-only=json-v1 > "out/${{ matrix.preset }}/tests.json"
-          python3 -I scripts/ctest-shards.py shard --tests "out/${{ matrix.preset }}/tests.json" \
-            --times scripts/gcc-debug-test-times.txt --lane ${{ matrix.lane }} \
-            --shard ${{ matrix.shard }} --shards ${{ matrix.shards }} > "$SHARD_TESTS"
-          test -s "$SHARD_TESTS"
-        env:
-          SHARD_TESTS: ${{ github.workspace }}/out/${{ matrix.preset }}/shard-tests.txt
-      - name: Test
-        run: ctest --preset ${{ matrix.preset }} --tests-from-file "$SHARD_TESTS" --output-on-failure --no-tests=error
-        env:
-          SHARD_TESTS: ${{ github.workspace }}/out/${{ matrix.preset }}/shard-tests.txt
+      - name: Save the build tree
+        uses: ./.github/actions/build-tree
+        with:
+          step: save
+          name: build-tree-${{ matrix.build }}
+          path: out/${{ matrix.preset }}
       - name: Report and save the compile cache
         if: ${{ !cancelled() }}
         uses: ./.github/actions/pace
         with:
           step: finish
           store: ${{ matrix.pace }}
-          # The nightly run's first shard of each variant saves it: one save per store and night.
-          save: ${{ needs.plan.outputs.publish == 'true' && matrix.shard == 1 }}
+          tree: out/${{ matrix.preset }}
+          # Master's runs refresh it (scripts/ci-plan.py, STORE_SAVES): a push at most every two hours, the
+          # nightly run always, right after the build, before the shards test.
+          save: ${{ needs.plan.outputs.store_save != '' }}
+          throttle-minutes: ${{ needs.plan.outputs.store_save || '0' }}
+
+  # The GCC shards: each downloads its preset's tree and runs its share of the entries; a failed build fails them.
+  linux-gcc:
+    name: Linux GCC (${{ matrix.preset }}${{ matrix.shards > 1 && format(', shard {0}/{1}', matrix.shard, matrix.shards) || '' }})
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    needs: [plan, linux-gcc-build]
+    strategy:
+      fail-fast: false
+      # scripts/ci-plan.py's rows (MATRICES["gcc"]): the full lane's gcc-debug in three shards and gcc-release
+      # in one, the quick lane's gcc-debug in three shards of the quick share.
+      matrix: ${{ fromJSON(needs.plan.outputs.gcc_matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Restore the build tree
+        uses: ./.github/actions/build-tree
+        with:
+          step: restore
+          name: build-tree-${{ matrix.build }}
+          path: out/${{ matrix.preset }}
+      # The build's toolchain, whose paths the tree's tests name (the consumer and install tests compile with it).
+      - name: Install GCC ${{ env.GCC_VERSION }} and Ninja
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy "g++-$GCC_VERSION" ninja-build
+      # The tree compiles through pace-cc, so a target a test builds does too: an empty store, nothing restored.
+      - name: Start the compile cache for the targets tests build
+        uses: ./.github/actions/pace
+        with:
+          step: start
+          store: ${{ matrix.pace }}
+          restore: false
+      - name: Test
+        uses: ./.github/actions/ctest-shard
+        with:
+          preset: ${{ matrix.preset }}
+          times: gcc-debug
+          lane: ${{ matrix.lane }}
+          shard: ${{ matrix.shard }}
+          shards: ${{ matrix.shards }}
 
   # The GCC rows' verdict under the one name the ruleset requires (the debug build's, from before it was
-  # sharded): every shard of both builds passed.
+  # sharded): both builds and every shard of each passed.
   linux-gcc-result:
     name: Linux GCC (gcc-debug)
-    if: ${{ !cancelled() && needs.plan.result != 'skipped' }}
-    needs: [plan, linux-gcc]
+    if: ${{ !cancelled() && needs.plan.result != 'skipped' && needs.plan.outputs.docs_only != 'true' }}
+    needs: [plan, linux-gcc-build, linux-gcc]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Check that every shard passed
         env:
+          BUILD: ${{ needs.linux-gcc-build.result }}
           SHARDS: ${{ needs.linux-gcc.result }}
-        run: test "$SHARDS" = success
+        run: test "$BUILD" = success && test "$SHARDS" = success
 
   # The suite runs as shards by measured cost, as the ASan job does (scripts/<preset>-test-times.txt): in run
   # 47235346180 (2026-12-04) gcc-cxx26 took 95 minutes of tests serially, its three shards 23 to 43 minutes
@@ -535,7 +628,8 @@ jobs:
       # The archives only, keyed by the lock file that pins them: a changed row is a new key. The export lint's
       # LLVM is 1.9 GB, which a cache hit saves downloading; extracting it again takes a minute.
       - name: Restore the pinned tools' archives
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.TOOLS_CACHE }}/downloads
           key: isoline-tools-${{ runner.os }}-${{ hashFiles('scripts/tools.lock') }}
@@ -556,6 +650,14 @@ jobs:
             esac
             if [ "$tool" != llvm-lint ]; then dirname "$executable" >> "$GITHUB_PATH"; fi
           done
+      # Saved from master alone (docs/ci.md, "The compile cache"): a pull request's or a queue entry's entry is
+      # read by no other run, and would push master's compile-cache stores out of the repository's 10 GB.
+      - name: Save the pinned tools' archives
+        if: github.ref == 'refs/heads/master' && steps.tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.TOOLS_CACHE }}/downloads
+          key: isoline-tools-${{ runner.os }}-${{ hashFiles('scripts/tools.lock') }}
       - name: Show the tools, each of its row's version
         run: |
           check() { python3 -I scripts/fetch-tools.py --check-version "$@"; }
@@ -946,7 +1048,8 @@ jobs:
           set -euo pipefail
           echo "version=$(python3 -I scripts/fetch-tools.py --tool llvm-mc --print-version)" >> "$GITHUB_OUTPUT"
       - name: Restore the pinned llvm-mc
-        uses: actions/cache@v6
+        id: llvm-mc-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/isoline-tools/llvm-mc-${{ steps.llvm-mc-key.outputs.version }}-x86_64-linux
           key: llvm-mc-${{ hashFiles('scripts/tools.lock') }}
@@ -957,6 +1060,14 @@ jobs:
           python3 -I scripts/fetch-tools.py --check-version "$llvm_mc" --tool llvm-mc
           python3 -I scripts/fetch-tools.py --check-libraries "$llvm_mc"
           echo "ISOLINE_LLVM_MC=$llvm_mc" >> "$GITHUB_ENV"
+      # Saved from master alone (docs/ci.md, "The compile cache"): a pull request's or a queue entry's entry is
+      # read by no other run, and would push master's compile-cache stores out of the repository's 10 GB.
+      - name: Save the pinned llvm-mc
+        if: github.ref == 'refs/heads/master' && steps.llvm-mc-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/isoline-tools/llvm-mc-${{ steps.llvm-mc-key.outputs.version }}-x86_64-linux
+          key: llvm-mc-${{ hashFiles('scripts/tools.lock') }}
       - name: Configure
         # clang-tidy runs in the ASan job already.
         run: >
@@ -1034,7 +1145,8 @@ jobs:
           set -euo pipefail
           echo "version=$(python3 -I scripts/fetch-tools.py --tool sde --print-version)" >> "$GITHUB_OUTPUT"
       - name: Restore the pinned SDE
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: sde-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/isoline-tools/sde-${{ steps.sde-key.outputs.version }}-x86_64-linux
           key: sde-${{ hashFiles('scripts/tools.lock') }}
@@ -1043,6 +1155,14 @@ jobs:
           set -euo pipefail
           echo "SDE=$(python3 -I scripts/fetch-tools.py --tool sde)" >> "$GITHUB_ENV"
           sudo sysctl -w kernel.yama.ptrace_scope=0
+      # Saved from master alone (docs/ci.md, "The compile cache"): a pull request's or a queue entry's entry is
+      # read by no other run, and would push master's compile-cache stores out of the repository's 10 GB.
+      - name: Save the pinned SDE
+        if: github.ref == 'refs/heads/master' && steps.sde-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/isoline-tools/sde-${{ steps.sde-key.outputs.version }}-x86_64-linux
+          key: sde-${{ hashFiles('scripts/tools.lock') }}
       - name: Configure
         # clang-tidy runs in the ASan job already.
         run: >
@@ -1094,12 +1214,21 @@ jobs:
         # The toolchain file finds clang, clang++ and ld.lld by their plain names.
         run: echo "/usr/lib/llvm-$LLVM_VERSION/bin" >> "$GITHUB_PATH"
       - name: Restore the sysroot
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: sysroot-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/isoline/sysroot-aarch64-trixie
           key: sysroot-aarch64-${{ hashFiles('scripts/make-aarch64-sysroot.sh') }}
       - name: Create the sysroot
         run: scripts/make-aarch64-sysroot.sh
+      # Saved from master alone (docs/ci.md, "The compile cache"): a pull request's or a queue entry's entry is
+      # read by no other run, and would push master's compile-cache stores out of the repository's 10 GB.
+      - name: Save the sysroot
+        if: github.ref == 'refs/heads/master' && steps.sysroot-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/isoline/sysroot-aarch64-trixie
+          key: sysroot-aarch64-${{ hashFiles('scripts/make-aarch64-sysroot.sh') }}
       - name: Build and test under qemu
         run: scripts/arm64-cross.sh --cpu cortex-a53 -- -L unit -LE oracle --no-tests=error
 
@@ -1109,8 +1238,10 @@ jobs:
   # serially. Sized as the ASan shards are (half again a shard's tests within 45 % of the cap): four shards,
   # about 34 minutes of tests each. The code is the Apple row's (compiler/arm64/Hardening.hpp): x18
   # untouched, no PAC and no BTI, in MAP_JIT memory (P7).
-  macos-clang:
-    name: macOS Apple Clang (shard ${{ matrix.shard }}/${{ matrix.shards }})
+  # The tree is compiled once (macos-clang-build), and every shard tests it (docs/ci.md, "Build once, test in
+  # shards").
+  macos-clang-build:
+    name: macOS Apple Clang (build)
     runs-on: macos-15
     timeout-minutes: 120
     env:
@@ -1118,10 +1249,15 @@ jobs:
       # (src/isoline/CMakeLists.txt's ISOLINE_HOST_RUNS_COMPILED_CODE) registers none.
       MIN_SPEC_COMPILED_TESTS: 500
     needs: plan
+    if: needs.plan.outputs.docs_only != 'true'
+    # The store's save deletes its earlier entries (.github/actions/pace).
+    permissions:
+      contents: read
+      actions: write
     strategy:
       fail-fast: false
-      # scripts/ci-plan.py's rows (MATRICES["macos"]): four shards in the full lane, three of the quick share.
-      matrix: ${{ fromJSON(needs.plan.outputs.macos_matrix) }}
+      # scripts/ci-plan.py's row (MATRICES["macos"], the shards' one build).
+      matrix: ${{ fromJSON(needs.plan.outputs.macos_build_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Ninja
@@ -1145,41 +1281,75 @@ jobs:
             echo "::error::the macOS selection holds $count spec.compiled.* tests, fewer than $MIN_SPEC_COMPILED_TESTS"
             exit 1
           fi
-      - name: Pick the shard's tests
-        # The list's path is absolute: with --preset, ctest reads a relative one against the build tree.
-        run: |
-          ctest --preset macos-clang --show-only=json-v1 > out/macos-clang/tests.json
-          python3 -I scripts/ctest-shards.py shard --tests out/macos-clang/tests.json \
-            --times scripts/macos-clang-test-times.txt --lane ${{ matrix.lane }} \
-            --shard ${{ matrix.shard }} --shards ${{ matrix.shards }} > "$SHARD_TESTS"
-          test -s "$SHARD_TESTS"
-        env:
-          SHARD_TESTS: ${{ github.workspace }}/out/macos-clang/shard-tests.txt
-      - name: Test
-        run: ctest --preset macos-clang --tests-from-file "$SHARD_TESTS" --output-on-failure --no-tests=error
-        env:
-          SHARD_TESTS: ${{ github.workspace }}/out/macos-clang/shard-tests.txt
+      - name: Save the build tree
+        uses: ./.github/actions/build-tree
+        with:
+          step: save
+          name: build-tree-${{ matrix.build }}
+          path: out/macos-clang
       - name: Report and save the compile cache
         if: ${{ !cancelled() }}
         uses: ./.github/actions/pace
         with:
           step: finish
           store: ${{ matrix.pace }}
-          # The nightly run's first shard of each variant saves it: one save per store and night.
-          save: ${{ needs.plan.outputs.publish == 'true' && matrix.shard == 1 }}
+          tree: out/macos-clang
+          # Master's runs refresh it (scripts/ci-plan.py, STORE_SAVES): a push at most every two hours, the
+          # nightly run always, right after the build, before the shards test.
+          save: ${{ needs.plan.outputs.store_save != '' }}
+          throttle-minutes: ${{ needs.plan.outputs.store_save || '0' }}
 
-  # The macOS shards' verdict under the one name the ruleset requires: every shard passed.
+  # The macOS shards: each downloads the tree and runs its share of the entries; a failed build fails them.
+  macos-clang:
+    name: macOS Apple Clang (shard ${{ matrix.shard }}/${{ matrix.shards }})
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' }}
+    runs-on: macos-15
+    timeout-minutes: 120
+    needs: [plan, macos-clang-build]
+    strategy:
+      fail-fast: false
+      # scripts/ci-plan.py's rows (MATRICES["macos"]): four shards in the full lane, three of the quick share.
+      matrix: ${{ fromJSON(needs.plan.outputs.macos_matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Restore the build tree
+        uses: ./.github/actions/build-tree
+        with:
+          step: restore
+          name: build-tree-${{ matrix.build }}
+          path: out/macos-clang
+      # The Ninja the tree's tests build targets with (the C headers' checks, the consumer and install tests).
+      - name: Install Ninja
+        run: brew install ninja
+      # The tree compiles through pace-cc, so a target a test builds does too: an empty store, nothing restored.
+      - name: Start the compile cache for the targets tests build
+        uses: ./.github/actions/pace
+        with:
+          step: start
+          store: ${{ matrix.pace }}
+          restore: false
+      - name: Test
+        uses: ./.github/actions/ctest-shard
+        with:
+          preset: macos-clang
+          times: macos-clang
+          lane: ${{ matrix.lane }}
+          shard: ${{ matrix.shard }}
+          shards: ${{ matrix.shards }}
+
+  # The macOS build's and shards' verdict under the one name the ruleset requires: every one passed.
   macos-clang-result:
     name: macOS Apple Clang
-    if: ${{ !cancelled() && needs.plan.result != 'skipped' }}
-    needs: [plan, macos-clang]
+    if: ${{ !cancelled() && needs.plan.result != 'skipped' && needs.plan.outputs.docs_only != 'true' }}
+    needs: [plan, macos-clang-build, macos-clang]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Check that every shard passed
         env:
+          BUILD: ${{ needs.macos-clang-build.result }}
           SHARDS: ${{ needs.macos-clang.result }}
-        run: test "$SHARDS" = success
+        run: test "$BUILD" = success && test "$SHARDS" = success
 
   # macOS under a hardened runtime with com.apple.security.cs.allow-jit alone, on both architectures (P7 Task 3):
   # the code memory's MAP_JIT rows, the per-thread toggle on arm64 and the RW -> RX protection on Intel, each
@@ -1390,83 +1560,124 @@ jobs:
         with:
           architecture: aarch64
 
-  # Sharded as the coverage job is: each shard builds the tree and runs its share of the ctest entries, by
-  # measured cost (scripts/ctest-shards.py over scripts/msvc-<arch>-test-times.txt). ctest -I's every N-th
+  # Sharded as the coverage job is: each shard runs its share of the ctest entries, by measured cost
+  # (scripts/ctest-shards.py over scripts/msvc-<arch>-test-times.txt), of the tree compiled once per architecture
+  # (windows-msvc-build; docs/ci.md, "Build once, test in shards"). ctest -I's every N-th
   # entry over two shards left x64's at 81 and 53 minutes of tests after a 26-minute build, and ARM64's two,
   # now that its arm64 compiler runs the code it compiles, at the two-hour cap after 95 minutes of tests with
   # about 20 entries each still to run (2026-12-02: 135 minutes of tests serially on x64, about 236 on ARM64).
   # ARM64 takes six shards, about 40 minutes of tests each after a 20-minute build (56 to 60 minutes a job,
   # 2026-12-02). x64 takes four, about 33 minutes each: its runners differ by a third in speed, and with three
   # the slow one's shard ran 92 minutes (a 32-minute build, 58 of tests where 44 were predicted).
-  # One row per Windows architecture and shard: x64 runs the whole suite, ARM64 (tier 2) the unit label. Each
-  # architecture's row names its shard count (`shards`): the matrix's shard list runs to the largest, and the
-  # exclusions drop the shards past an architecture's own. A shard must end well within the cap; when one
-  # nears it, regenerate the architecture's table, then add a shard.
-  windows-msvc:
-    name: Windows MSVC (shard ${{ matrix.shard }}/${{ matrix.shards }})${{ matrix.suffix }}
+  # One build and its shards per Windows architecture: x64 runs the whole suite, ARM64 (tier 2) the unit label. A
+  # shard must end well within the cap; when one nears it, regenerate the architecture's table, then add a shard.
+  windows-msvc-build:
+    name: Windows MSVC (build)${{ matrix.suffix }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     needs: plan
+    if: needs.plan.outputs.docs_only != 'true'
+    # The store's save deletes its earlier entries (.github/actions/pace).
+    permissions:
+      contents: read
+      actions: write
     strategy:
       fail-fast: false
-      # scripts/ci-plan.py's rows (MATRICES["msvc"]): x64 in four shards and ARM64 in six in the full lane, x64
-      # in two shards of the quick share in the quick lane. The ARM64 rows have no compile cache (`pace` empty):
-      # Pace ships no Windows ARM64 build.
-      matrix: ${{ fromJSON(needs.plan.outputs.msvc_matrix) }}
+      # scripts/ci-plan.py's rows (MATRICES["msvc"], one per architecture of the shards'): x64 and ARM64 in the
+      # full lane, x64 in the quick lane. The ARM64 row has no compile cache (`pace` empty): Pace ships no Windows
+      # ARM64 build.
+      matrix: ${{ fromJSON(needs.plan.outputs.msvc_build_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # First: the compile cache's start compiles through pace-cc with cl until pace-kv answers.
+      - name: Enter the MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: ${{ matrix.arch }}
       - name: Start the compile cache
         uses: ./.github/actions/pace
         with:
           step: start
           store: ${{ matrix.pace }}
-      - name: Enter the MSVC developer environment
-        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
-        with:
-          arch: ${{ matrix.arch }}
       - name: Configure
         run: cmake --preset msvc-debug
       - name: Build
         run: cmake --build --preset msvc-debug
-      - name: Pick the shard's tests
-        # The list's path is absolute: with --preset, ctest reads a relative one against the build tree.
-        shell: pwsh
-        run: |
-          ctest --preset msvc-debug --show-only=json-v1 ${{ matrix.tests }} > out/msvc-debug/tests.json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -I scripts/ctest-shards.py shard --tests out/msvc-debug/tests.json `
-            --times scripts/msvc-${{ matrix.arch }}-test-times.txt --lane ${{ matrix.lane }} `
-            --shard ${{ matrix.shard }} --shards ${{ matrix.shards }} > $env:SHARD_TESTS
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ((Get-Item $env:SHARD_TESTS).Length -eq 0) { exit 1 }
-        env:
-          SHARD_TESTS: ${{ github.workspace }}/out/msvc-debug/shard-tests.txt
-      - name: Test
-        shell: pwsh
-        run: ctest --preset msvc-debug --tests-from-file "$env:SHARD_TESTS" --output-on-failure --no-tests=error
-        env:
-          SHARD_TESTS: ${{ github.workspace }}/out/msvc-debug/shard-tests.txt
+      - name: Save the build tree
+        uses: ./.github/actions/build-tree
+        with:
+          step: save
+          name: build-tree-${{ matrix.build }}
+          path: out/msvc-debug
       - name: Report and save the compile cache
         if: ${{ !cancelled() }}
         uses: ./.github/actions/pace
         with:
           step: finish
           store: ${{ matrix.pace }}
-          # The nightly run's first shard of each variant saves it: one save per store and night.
-          save: ${{ needs.plan.outputs.publish == 'true' && matrix.shard == 1 }}
+          tree: out/msvc-debug
+          # Master's runs refresh it (scripts/ci-plan.py, STORE_SAVES): a push at most every two hours, the
+          # nightly run always, right after the build, before the shards test.
+          save: ${{ needs.plan.outputs.store_save != '' }}
+          throttle-minutes: ${{ needs.plan.outputs.store_save || '0' }}
 
-  # The MSVC shards' verdict under the one name the ruleset requires: every shard passed.
+  # The MSVC shards: each downloads its architecture's tree and runs its share of the entries; a failed build fails
+  # them.
+  windows-msvc:
+    name: Windows MSVC (shard ${{ matrix.shard }}/${{ matrix.shards }})${{ matrix.suffix }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.docs_only != 'true' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    needs: [plan, windows-msvc-build]
+    strategy:
+      fail-fast: false
+      # scripts/ci-plan.py's rows (MATRICES["msvc"]): x64 in four shards and ARM64 in six in the full lane, x64
+      # in three shards of the quick share in the quick lane.
+      matrix: ${{ fromJSON(needs.plan.outputs.msvc_matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Restore the build tree
+        uses: ./.github/actions/build-tree
+        with:
+          step: restore
+          name: build-tree-${{ matrix.build }}
+          path: out/msvc-debug
+      # The build's environment, which the tree's tests compile and run in (the consumer and install tests, the
+      # debug runtime's DLLs); first, as in the build job, for the compile cache's start.
+      - name: Enter the MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: ${{ matrix.arch }}
+      # The tree compiles through pace-cc, so a target a test builds does too: an empty store, nothing restored.
+      - name: Start the compile cache for the targets tests build
+        uses: ./.github/actions/pace
+        with:
+          step: start
+          store: ${{ matrix.pace }}
+          restore: false
+      - name: Test
+        uses: ./.github/actions/ctest-shard
+        with:
+          preset: msvc-debug
+          times: msvc-${{ matrix.arch }}
+          lane: ${{ matrix.lane }}
+          shard: ${{ matrix.shard }}
+          shards: ${{ matrix.shards }}
+          select: ${{ matrix.tests }}
+
+  # The MSVC builds' and shards' verdict under the one name the ruleset requires: every one passed.
   windows-msvc-result:
     name: Windows MSVC
-    if: ${{ !cancelled() && needs.plan.result != 'skipped' }}
-    needs: [plan, windows-msvc]
+    if: ${{ !cancelled() && needs.plan.result != 'skipped' && needs.plan.outputs.docs_only != 'true' }}
+    needs: [plan, windows-msvc-build, windows-msvc]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Check that every shard passed
         env:
+          BUILD: ${{ needs.windows-msvc-build.result }}
           SHARDS: ${{ needs.windows-msvc.result }}
-        run: test "$SHARDS" = success
+        run: test "$BUILD" = success && test "$SHARDS" = success
 
   # The C++ module lanes (ISOLINE_MODULES, docs/modules.md). Each lane is a matrix of rows, so a
   # toolchain is a row: `preset` to configure, build and test; `compiler`; `cmake` and `ninja`, where
@@ -1964,6 +2175,21 @@ jobs:
       - name: The native fault context and the vectored handler
         run: out/msvc-debug/src/isoline/isoline_test "FaultContext.*,FaultCodes.*,FaultInterception.*"
 
+  # A change to documentation alone (scripts/ci-plan.py, DOC_PATHS; docs/ci.md) runs no build or test job: the
+  # required checks' verdicts are skipped, which the ruleset counts as passed, and this job runs the checks of the
+  # suite that read the documents and nothing but the source tree (DOC_CHECKS). Every other run has them in its
+  # shards' ctest, as the lint label.
+  doc-checks:
+    name: Documentation checks
+    needs: plan
+    if: needs.plan.outputs.docs_only == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check the documents
+        run: python3 -I scripts/ci-plan.py --run-doc-checks
+
   clang-format:
     name: clang-format
     if: github.event.pull_request.draft != true
@@ -2059,7 +2285,9 @@ jobs:
 
   extension-guests:
     name: The extension world's prebuilt guests match their sources
-    if: github.event.pull_request.draft != true
+    # Skipped with the plan, on a draft, and on a change to documentation alone (docs/ci.md).
+    needs: plan
+    if: needs.plan.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -2071,13 +2299,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The archives only, keyed by the lock file that pins them: a changed row is a new key.
       - name: Restore the pinned tools' archives
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.TOOLS_CACHE }}/downloads
           key: isoline-extension-tools-${{ runner.os }}-${{ hashFiles('scripts/tools.lock') }}
       # The crates Contour's Cargo.lock names, which the pinned Contour commit (a row of the lock) fixes.
       - name: Restore the clock extension's crates
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: crates-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CRATES_CACHE }}
           key: contour-clock-crates-${{ runner.os }}-${{ hashFiles('scripts/tools.lock') }}
@@ -2104,10 +2334,28 @@ jobs:
           CARGO_REGISTRY_CACHE="$GITHUB_WORKSPACE/$CRATES_CACHE"
           export WASM_TOOLS RUST_INSTALLER RUST_STD_INSTALLER WASI_ADAPTER CARGO_REGISTRY_CACHE
           tests/component/contour-clock/build-clock.sh --check
+      # Saved from master alone (docs/ci.md, "The compile cache"): a pull request's or a queue entry's entry is
+      # read by no other run, and would push master's compile-cache stores out of the repository's 10 GB.
+      - name: Save the pinned tools' archives
+        if: github.ref == 'refs/heads/master' && steps.tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.TOOLS_CACHE }}/downloads
+          key: isoline-extension-tools-${{ runner.os }}-${{ hashFiles('scripts/tools.lock') }}
+      # Saved from master alone (docs/ci.md, "The compile cache"): a pull request's or a queue entry's entry is
+      # read by no other run, and would push master's compile-cache stores out of the repository's 10 GB.
+      - name: Save the clock extension's crates
+        if: github.ref == 'refs/heads/master' && steps.crates-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CRATES_CACHE }}
+          key: contour-clock-crates-${{ runner.os }}-${{ hashFiles('scripts/tools.lock') }}
 
   benchmark-guests:
     name: The benchmark guests match their sources
-    if: github.event.pull_request.draft != true
+    # Skipped with the plan, on a draft, and on a change to documentation alone (docs/ci.md).
+    needs: plan
+    if: needs.plan.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -2117,7 +2365,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The archives only, keyed by the lock file that pins them: a changed row is a new key.
       - name: Restore the pinned tools' archives
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.TOOLS_CACHE }}/downloads
           key: isoline-benchmark-guest-tools-${{ runner.os }}-${{ hashFiles('scripts/tools.lock') }}
@@ -2131,6 +2380,14 @@ jobs:
           WASI_SDK="$(dirname "$(dirname "$(fetch wasi-sdk)")")"
           export WASM_TOOLS
           benchmarks/build-guests.sh --check "$WASI_SDK"
+      # Saved from master alone (docs/ci.md, "The compile cache"): a pull request's or a queue entry's entry is
+      # read by no other run, and would push master's compile-cache stores out of the repository's 10 GB.
+      - name: Save the pinned tools' archives
+        if: github.ref == 'refs/heads/master' && steps.tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.TOOLS_CACHE }}/downloads
+          key: isoline-benchmark-guest-tools-${{ runner.os }}-${{ hashFiles('scripts/tools.lock') }}
 
   # The nightly run's verdict as an issue, the one place a failure of the full lane is seen: no pull request
   # waits on that lane, so a break it alone catches (TSan, the modules, C++26, FreeBSD, s390x, arm64) lands on
@@ -2169,29 +2426,3 @@ jobs:
             gh issue comment "$issue" --body "The nightly full lane passed at $GITHUB_SHA ($RUN_URL)."
             gh issue close "$issue"
           fi
-
-  # The compile caches' store entries of earlier nights, deleted once this night's are saved: each night saves a
-  # store per variant under a new key (.github/actions/pace), and the repository's caches share 10 GB, of which
-  # GitHub evicts the least recently used. A variant whose save this night did not land keeps its last one.
-  pace-prune:
-    name: Prune the compile caches
-    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' }}
-    needs: [plan, linux-clang-asan, linux-gcc, macos-clang, windows-msvc]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: Delete the superseded store entries
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          gh cache list --key pace- --limit 200 --json id,key > caches.json
-          # A store's name is its key without the run id; this run's keys end in it.
-          fresh=$(jq -r --arg run "-$GITHUB_RUN_ID" '.[] | select(.key | endswith($run)) | .key | rtrimstr($run)' caches.json)
-          for store in $fresh; do
-            jq -r --arg store "$store-" --arg run "-$GITHUB_RUN_ID" \
-              '.[] | select((.key | startswith($store)) and (.key | endswith($run) | not)) | .id' caches.json \
-              | while read -r id; do echo "deleting $id ($store)"; gh cache delete "$id"; done
-          done

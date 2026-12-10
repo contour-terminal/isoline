@@ -32,8 +32,11 @@ a nightly-tier label is dropped there (LABEL_TIERS), since its member ran that g
 the queue, waiting for the required checks alone, would merge the group with the hours-long job still running.
 
 The matrices are data: MATRICES holds one list of rows per sharded job and lane, each row the job's matrix
-`include` entry. A shard more or less is an edit of a row's `shards`, never of the workflow. The lane rule is data
-too: EVENT_LANES says how each event's run takes its lane.
+`include` entry. A shard more or less is an edit of a row's `shards`, never of the workflow. Each row names its
+`build`, the configuration it tests: one build job per configuration compiles it once and uploads the tree, and the
+shard jobs download it and only test (BUILD_JOBS, docs/ci.md "Build once, test in shards"); the build jobs' matrix
+is derived from the shards' (buildRows). The lane rule is data too: EVENT_LANES says how each event's run takes
+its lane.
 
 Usage: python3 -I scripts/ci-plan.py >> "$GITHUB_OUTPUT"
        reading GITHUB_EVENT_NAME, GITHUB_REF and GITHUB_EVENT_PATH as GitHub Actions sets them, ISOLINE_CI_LANE,
@@ -43,6 +46,8 @@ Usage: python3 -I scripts/ci-plan.py >> "$GITHUB_OUTPUT"
        GITHUB_REPOSITORY, and runs git in a checkout holding the group's history down to its base.
        python3 -I scripts/ci-plan.py --print-groups-table
        prints docs/ci.md's lane and group tables, which ci-plan_test.py checks the document against.
+       python3 -I scripts/ci-plan.py --run-doc-checks
+       runs the documentation checks (DOC_CHECKS), as a docs-only run does instead of the build.
 """
 
 import fnmatch
@@ -60,7 +65,7 @@ from typing import NamedTuple
 # The label that runs the full lane on a pull request, and on a merge group any of whose pull requests carries it.
 FULL_LABEL = "ci:full"
 
-# The branch whose full runs publish (badges, reports) and refresh the compile caches.
+# The branch whose full runs publish (badges, reports), and whose runs alone refresh the compile caches.
 DEFAULT_BRANCH_REF = "refs/heads/master"
 
 
@@ -69,39 +74,77 @@ def shardRows(count, **fields):
     return [dict(fields, shard=shard, shards=count) for shard in range(1, count + 1)]
 
 
+# The fields of a shard row that are the shard's own; every other field is its configuration's, which the build job
+# that compiles that configuration takes too.
+SHARD_FIELDS = ("shard", "shards")
+
+
+def buildRows(rows):
+    """The build jobs' matrix rows of the shard rows @p rows: one per configuration (`build`), in the order the rows
+    first name it, each the row without SHARD_FIELDS. Two rows of one build that disagree on any other field are a
+    mistake in MATRICES: one build cannot serve both."""
+    builds = {}
+    for row in rows:
+        build = {key: value for key, value in row.items() if key not in SHARD_FIELDS}
+        if builds.setdefault(row["build"], build) != build:
+            raise ValueError(f"the rows of build {row['build']!r} disagree: {builds[row['build']]} and {build}")
+    return list(builds.values())
+
+
+class BuildJobs(NamedTuple):
+    """A sharded configuration's jobs in build.yml, wired as docs/ci.md's "Build once, test in shards" says."""
+
+    build: str  # Compiles each configuration once and uploads its tree (its matrix: <job>_build_matrix).
+    shards: str  # Downloads its row's tree and runs its ctest shard (<job>_matrix); a failed build fails it.
+    verdict: str  # The one check the ruleset requires: the build, every shard and any further job needed passed.
+
+
+# The jobs of each sharded configuration of MATRICES, by its key: scripts/ci-plan_test.py checks build.yml's wiring
+# of each against this table.
+BUILD_JOBS = {
+    "asan": BuildJobs("linux-clang-asan-build", "linux-clang-asan", "linux-clang-asan-result"),
+    "gcc": BuildJobs("linux-gcc-build", "linux-gcc", "linux-gcc-result"),
+    "msvc": BuildJobs("windows-msvc-build", "windows-msvc", "windows-msvc-result"),
+    "macos": BuildJobs("macos-clang-build", "macos-clang", "macos-clang-result"),
+}
+
+
 ASAN_X64 = {"arch": "x64", "runner": "ubuntu-24.04", "suffix": "", "times": "asan", "hardening": "",
-            "features": "", "pace": "clang-asan-x64"}
+            "features": "", "pace": "clang-asan-x64", "build": "asan-x64"}
 # Cobalt 100 (Neoverse N2): the runner VM's kernel reports PAC (paca) but not BTI, so the Arm64Hardening cases
 # must prove PAC on silicon here; BTI's proof is qemu max's (arm64-cross.sh).
 ASAN_ARM64 = {"arch": "arm64", "runner": "ubuntu-24.04-arm", "suffix": " arm64", "times": "asan-arm64",
-              "hardening": "pac", "features": "paca", "pace": "clang-asan-arm64"}
-MSVC_X64 = {"arch": "x64", "runner": "windows-latest", "suffix": "", "tests": "", "pace": "msvc-debug-x64"}
+              "hardening": "pac", "features": "paca", "pace": "clang-asan-arm64", "build": "asan-arm64"}
+MSVC_X64 = {"arch": "x64", "runner": "windows-latest", "suffix": "", "tests": "", "pace": "msvc-debug-x64",
+            "build": "msvc-x64"}
 # Pace ships no Windows ARM64 build: the ARM64 rows compile without a cache (`pace` empty).
-MSVC_ARM64 = {"arch": "arm64", "runner": "windows-11-arm", "suffix": " ARM64", "tests": "-L unit", "pace": ""}
+MSVC_ARM64 = {"arch": "arm64", "runner": "windows-11-arm", "suffix": " ARM64", "tests": "-L unit", "pace": "",
+              "build": "msvc-arm64"}
 
 # One entry per sharded job: its rows in each lane. Shard counts are sized from the measured tables
-# (scripts/<build>-test-times.txt): the full lane's as the jobs' comments derive them, the quick lane's so that
-# a shard's quick share takes about 10 minutes of tests (46 minutes under ASan on x86-64: four shards; 23
-# under GCC debug: two; 30 under MSVC on x64: two; 32 under Apple Clang: three; the tables of 2026-12-08).
+# (scripts/<build>-test-times.txt): the full lane's as the jobs' comments derive them; the quick lane's so that a
+# shard's tests take at most about 20 minutes on the runners, now that a shard compiles nothing. The quick share
+# took 49 minutes of tests under ASan on x86-64, 41 under GCC debug, 54 under MSVC on x64 and 52 under Apple Clang
+# (master's quick run 48527915217, 2026-12-10, every shard's Test step summed): three shards each.
 MATRICES = {
     "asan": {
         "full": shardRows(10, lane="full", **ASAN_X64) + shardRows(17, lane="full", **ASAN_ARM64),
-        "quick": shardRows(4, lane="quick", **ASAN_X64),
+        "quick": shardRows(3, lane="quick", **ASAN_X64),
     },
     # Release too in the full lane: its optimizer raises warnings, -Wmaybe-uninitialized among them, Debug
     # does not.
     "gcc": {
-        "full": shardRows(3, lane="full", preset="gcc-debug", pace="gcc-debug")
-        + shardRows(1, lane="full", preset="gcc-release", pace="gcc-release"),
-        "quick": shardRows(2, lane="quick", preset="gcc-debug", pace="gcc-debug"),
+        "full": shardRows(3, lane="full", preset="gcc-debug", pace="gcc-debug", build="gcc-debug")
+        + shardRows(1, lane="full", preset="gcc-release", pace="gcc-release", build="gcc-release"),
+        "quick": shardRows(3, lane="quick", preset="gcc-debug", pace="gcc-debug", build="gcc-debug"),
     },
     "msvc": {
         "full": shardRows(4, lane="full", **MSVC_X64) + shardRows(6, lane="full", **MSVC_ARM64),
-        "quick": shardRows(2, lane="quick", **MSVC_X64),
+        "quick": shardRows(3, lane="quick", **MSVC_X64),
     },
     "macos": {
-        "full": shardRows(4, lane="full", pace="macos-clang"),
-        "quick": shardRows(3, lane="quick", pace="macos-clang"),
+        "full": shardRows(4, lane="full", pace="macos-clang", build="macos-clang"),
+        "quick": shardRows(3, lane="quick", pace="macos-clang", build="macos-clang"),
     },
 }
 
@@ -209,6 +252,52 @@ EVENT_LANES = {
     "merge_group": "merge group's labels",
 }
 DEFAULT_LANE = "quick"
+
+# The runs that refresh the compile cache's stores (docs/ci.md, "The compile cache"), the default branch's alone: by
+# event, the minutes a store's newest entry must have aged before the run saves another. The nightly run and a
+# dispatch always save; a master push at most every two hours, so that after a merge that touches a widely included
+# header the pull requests are warm again within the hour rather than after the next night (#154), without a store
+# saved for every push of a train.
+STORE_SAVES = {"schedule": 0, "workflow_dispatch": 0, "push": 120}
+
+# A change to documentation alone (docs/ci.md, "A change to documentation alone"): a pull request or a merge group
+# whose every changed file matches DOC_PATHS, and none DOCS_READ_BY_TESTS, runs no build or test job, only the
+# documentation checks (DOC_CHECKS) beside the jobs that need no plan. The required checks' verdicts are skipped then,
+# which the ruleset counts as passed, as it does a draft's. Patterns as GROUPS' path rules (`*` matching `/` too).
+DOC_PATHS = ("*.md", "docs/*", "LICENSE*", "NOTICE", "*.png", "*.svg", "*.jpg", "*.jpeg", "*.gif", "*.webp")
+DOCS_ONLY_EVENTS = ("pull_request", "merge_group")
+
+# The documents a test, a script a test runs, or the configure reads: a change to one is checked by the build alone,
+# so it is never docs-only. Conservative: scripts/ci-plan_test.py finds every document the sources name outside a
+# comment or a docstring (documentsNamedBySources) and fails until it is listed here or in DOCS_NAMED_NOT_READ.
+DOCS_READ_BY_TESTS = (
+    "CONTRIBUTING.md", "README.md", "docs/c-api.md", "docs/cache.md", "docs/cli.md", "docs/compiler.md",
+    "docs/conformance.md", "docs/cross-compiling.md", "docs/design/component-model.md", "docs/embedding.md",
+    "docs/fuzzing.md", "docs/interpreter.md", "docs/language-features.md", "docs/modules.md", "docs/performance.md",
+    "docs/platform.md", "docs/project-board.md",
+)
+# Documents the sources name without reading them, each with where and why.
+DOCS_NAMED_NOT_READ = {
+    "docs/ci.md": "scripts/tidy-selection_test.py names it as a changed file; DOC_CHECKS' ci-plan_test.py reads it",
+}
+
+# The documentation checks a docs-only run runs instead of the build (`--run-doc-checks`): each a script of the
+# ctest suite's lint label that reads only the source tree, as it is run there. A document the build's tests read
+# needs no row: a change to it is not docs-only.
+DOC_CHECKS = (
+    ("scripts/ci-plan_test.py",),  # docs/ci.md's tables are the script's
+    ("scripts/badges.py", "readme"),  # README's badges
+    ("scripts/check-conformance.py",),  # docs/conformance.md lists the suites' exclusions
+    ("scripts/derive-spec-tests.py", "--check"),  # docs/conformance.md pins the compiled engine's totals
+    ("scripts/c-api-error-docs.py", "check", "--source", "."),  # docs/c-api.md's Errors section
+)
+
+# Where documentsNamedBySources looks, and in which files: every directory a test, its scripts or the configure
+# come from. ci-plan.py and its selftest name documents as data, not as inputs.
+DOC_SCAN_ROOTS = ("src", "tests", "benchmarks", "examples", "cmake", "CMakeLists.txt", "scripts")
+DOC_SCAN_SUFFIXES = (".cpp", ".hpp", ".h", ".c", ".cmake", ".py", ".in", ".txt", ".sh")
+DOC_SCAN_SKIP = ("scripts/ci-plan.py", "scripts/ci-plan_test.py")
+DOC_SCAN_IGNORED = ("vendor/", "out/", ".git/")
 
 # The lane of a run whose pull requests' labels could not be read: the full one, so that a failure to look never
 # lets a ci:full change merge on the quick lane.
@@ -332,13 +421,66 @@ def unknownLabels(labelSets):
                    if label.startswith(CI_LABEL_PREFIX) and label not in known})
 
 
+def isDocumentation(path):
+    """Whether the changed file @p path is documentation that no test reads."""
+    return (any(fnmatch.fnmatchcase(path, pattern) for pattern in DOC_PATHS)
+            and path not in DOCS_READ_BY_TESTS)
+
+
+def documentsNamedBySources(root):
+    """The repository's documents (*.md outside DOC_SCAN_IGNORED) that a file of DOC_SCAN_ROOTS under @p root names
+    outside a comment line or a Python docstring: a path, or a bare file name (the root's file of that name, else
+    every document of it)."""
+    root = pathlib.Path(root)
+    documents = {path.relative_to(root).as_posix() for path in root.rglob("*.md")}
+    documents = {path for path in documents if not path.startswith(DOC_SCAN_IGNORED)}
+    name, comment = re.compile(r"[\w./-]*\.md\b"), re.compile(r"^\s*(#|//|/\*|\*)")
+    docstring = re.compile('""".*?"""', re.S)
+
+    def resolve(text):
+        text = text.lstrip("./")
+        if "/" in text:
+            return {path for path in documents if path == text or path.endswith(f"/{text}")}
+        return {text} if text in documents else {path for path in documents if path.rsplit("/", 1)[-1] == text}
+
+    named = set()
+    for top in DOC_SCAN_ROOTS:
+        base = root / top
+        files = [base] if base.is_file() else [path for path in base.rglob("*") if path.is_file() and (
+            path.suffix in DOC_SCAN_SUFFIXES or path.name == "CMakeLists.txt")]
+        for path in files:
+            if path.relative_to(root).as_posix() in DOC_SCAN_SKIP:
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            if path.suffix == ".py":
+                text = docstring.sub("", text)
+            named.update(document for line in text.splitlines() if not comment.match(line)
+                         for found in name.findall(line) for document in resolve(found))
+    return named
+
+
+def runDocChecks(root, run=subprocess.run):
+    """Runs DOC_CHECKS in @p root, each with this interpreter in isolated mode; the number that failed."""
+    failed = 0
+    for check in DOC_CHECKS:
+        print(f"::group::{' '.join(check)}", flush=True)
+        code = run([sys.executable, "-I", *check], cwd=root).returncode
+        print("::endgroup::", flush=True)
+        if code != 0:
+            print(f"::error title=Documentation check::{' '.join(check)} failed ({code})", flush=True)
+            failed += 1
+    return failed
+
+
 def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(), dispatchGroups=""):
-    """The plan of a run: {lane, jobsLane, groups, publish, matrices, warnings, notes}. @p groupLabels are a merge
-    group's pull requests' label sets (mergeGroupLabels), None when they could not be read; @p changedFiles the files
-    a pull request or merge group changes, for the path rules (None when they could not be read); @p dispatchGroups
-    the groups a dispatch adds (requestedGroups). publish is whether the run is the default branch's full run that
-    publishes its reports and refreshes the compile caches: the nightly one, or a dispatch of the full or nightly
-    lane."""
+    """The plan of a run: {lane, jobsLane, groups, publish, storeSave, docsOnly, matrices, warnings, notes}.
+    @p groupLabels
+    are a merge group's pull requests' label sets (mergeGroupLabels), None when they could not be read;
+    @p changedFiles the files a pull request or merge group changes, for the path rules (None when they could not be
+    read); @p dispatchGroups the groups a dispatch adds (requestedGroups). publish is whether the run is the default
+    branch's full run that publishes its reports: the nightly one, or a dispatch of the full or nightly lane.
+    storeSave is the minutes of STORE_SAVES when the run refreshes the compile cache's stores, None when it does
+    not. docsOnly is whether the run changes documentation alone (DOC_PATHS), and runs no build or test job."""
     rule = EVENT_LANES.get(eventName, DEFAULT_LANE)
     lane = rule if rule in LANES else LANE_RULES[rule](event, dispatchLane, groupLabels)
     labelSets = pullRequestLabels(event) if eventName == "pull_request" else groupLabels or []
@@ -352,17 +494,29 @@ def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(),
     warnings = [f"label {label} names no CI group (docs/ci.md), ignored" for label in unknownLabels(labelSets)]
     if changedFiles is None:
         warnings.append("the changed files could not be read: every group with path rules runs")
-    return {"lane": lane, "jobsLane": jobsLane, "groups": groups, "publish": publish, "matrices": matrices,
-            "warnings": warnings, "notes": notes}
+    storeSave = STORE_SAVES.get(eventName) if ref == DEFAULT_BRANCH_REF else None
+    # A label or a group asks for the build: only a quick run with no group is docs-only.
+    docsOnly = (eventName in DOCS_ONLY_EVENTS and jobsLane == "quick" and not groups and bool(changedFiles)
+                and all(isDocumentation(path) for path in changedFiles))
+    return {"lane": lane, "jobsLane": jobsLane, "groups": groups, "publish": publish, "storeSave": storeSave,
+            "docsOnly": docsOnly, "matrices": matrices, "warnings": warnings, "notes": notes}
 
 
 def outputs(result):
     """The plan as GITHUB_OUTPUT lines: lane (the jobs' lane, quick or full: the nightly lane runs the full lane's
-    jobs), groups (a JSON array of the enabled groups' names), publish, and one <job>_matrix per sharded job (an
-    underscore: an expression reads it as needs.plan.outputs.<job>_matrix)."""
-    lines = [f"lane={result['jobsLane']}", f"groups={json.dumps(result['groups'], separators=(',', ':'))}",
-             f"publish={'true' if result['publish'] else 'false'}"]
-    lines += [f"{job}_matrix={json.dumps(matrix, separators=(',', ':'))}" for job, matrix in result["matrices"].items()]
+    jobs), groups (a JSON array of the enabled groups' names), publish, store_save (the minutes of STORE_SAVES, empty
+    when the run saves no store), docs_only, and per sharded job its shards' <job>_matrix
+    and its builds' <job>_build_matrix (an underscore: an expression reads it as needs.plan.outputs.<job>_matrix)."""
+    def compact(value):
+        return json.dumps(value, separators=(",", ":"))
+
+    storeSave = "" if result["storeSave"] is None else str(result["storeSave"])
+    lines = [f"lane={result['jobsLane']}", f"groups={compact(result['groups'])}",
+             f"publish={'true' if result['publish'] else 'false'}", f"store_save={storeSave}",
+             f"docs_only={'true' if result['docsOnly'] else 'false'}"]
+    for job, matrix in result["matrices"].items():
+        builds = {"include": buildRows(matrix["include"])}
+        lines += [f"{job}_matrix={compact(matrix)}", f"{job}_build_matrix={compact(builds)}"]
     return "".join(f"{line}\n" for line in lines)
 
 
@@ -481,8 +635,10 @@ def main(arguments):
     if arguments == ["--print-groups-table"]:
         sys.stdout.write(groupsTable())
         return 0
+    if arguments == ["--run-doc-checks"]:
+        return 1 if runDocChecks(pathlib.Path(__file__).resolve().parent.parent) else 0
     if arguments:
-        raise SystemExit("usage: ci-plan.py [--print-groups-table]")
+        raise SystemExit("usage: ci-plan.py [--print-groups-table | --run-doc-checks]")
     eventPath = os.environ.get("GITHUB_EVENT_PATH", "")
     event = json.loads(pathlib.Path(eventPath).read_text(encoding="utf-8")) if eventPath else {}
     eventName = os.environ.get("GITHUB_EVENT_NAME", "")

@@ -102,6 +102,66 @@ groups and the full-tier groups of its members' labels. It drops a nightly-tier 
 log says so: the member ran that group on its own pull request, and the queue waits for the required checks
 alone, so it would merge the group while an hours-long job kept a runner busy, again for every group it re-forms.
 
+## A change to documentation alone
+
+A pull request or a merge group whose changed files are all documentation runs no build or test job. Documentation
+means the files matching `DOC_PATHS` in `scripts/ci-plan.py`: `*.md`, `docs/*`, `LICENSE*`, `NOTICE` and images.
+The plan's `docs_only` output says so, and then:
+- **The build, shard and clang-tidy jobs are skipped,** and so are the guest checks.
+- **The four verdicts are skipped too.** The ruleset counts a skipped required check as passed, as it does a
+  draft's. clang-format and the vendor check still run.
+- **The Documentation checks job runs** the suite's checks that read documents and nothing but the source tree
+  (`DOC_CHECKS`): `docs/ci.md`'s tables (`ci-plan_test.py`), the README's badges, `docs/conformance.md` and
+  `docs/c-api.md`'s Errors section. In any other run they are part of the shards' ctest (label `lint`).
+
+Three things keep a documentation change on the build:
+- **A document a test reads.** Some documents are read by a compiled test, a script the suite runs, or the
+  configure: the README's example and exit codes, `docs/embedding.md`'s limits, `docs/cache.md` and more. A
+  change to one of these (`DOCS_READ_BY_TESTS`) is checked by the build alone, so it is never docs-only. The
+  list is kept honest by a selftest: `ci-plan_test.py` scans the sources for every document they name outside a
+  comment or a docstring, and fails until the document is listed there or in `DOCS_NAMED_NOT_READ`.
+- **A label or a group.** A `ci:full` label or any enabled group asks for the build.
+- **Another event.** A master push, a dispatch and the nightly run always build.
+
+## Build once, test in shards
+
+The four jobs behind the required checks (ASan, GCC, MSVC, macOS) compile each configuration once and test it in
+shards. Each configuration has two jobs (`BUILD_JOBS` in `scripts/ci-plan.py`):
+- **The build job** (`linux-clang-asan-build`, `linux-gcc-build`, `windows-msvc-build`, `macos-clang-build`) builds
+  the tree, with the compile cache. It uploads the tree as one artifact of the run, `build-tree-<build>`
+  (`.github/actions/build-tree`).
+- **The shard jobs** download that tree into the same path and run their share of its tests
+  (`.github/actions/ctest-shard`). They compile nothing and start no compile cache of their own.
+
+Each sharded row of `MATRICES` names its configuration in `build`. The build jobs' matrix is derived from the shards'
+rows, one row per configuration (`buildRows`). In the full lane, ASan and MSVC have an x86-64 and an arm64
+configuration, and GCC has a debug and a release one.
+
+**What the artifact holds.** The artifact is the whole build tree, packed as a tar and compressed with zstd. The tests
+use more of the tree than their executables:
+- they build targets through it (`cmake --build --target`: the C headers' checks, the compile-fail cases);
+- they install from it (the install and consumer tests);
+- they read its objects (`interpreter-spectre-select`), its `compile_commands.json` and its generated files.
+
+A tar keeps the executable bits and the modification times, which a zip would lose. The shard dates the checkout's
+files before the tree's outputs, so a test that builds a target builds that target alone. Without that, the fresh
+checkout is newer than the tree, and Ninja would rerun the configure and rebuild everything the target depends on.
+The tests name every path absolutely. A runner image gives each of its jobs the same workspace: the build records
+it, and the shard checks it.
+
+**What a shard installs.** It installs the build's toolchain: the tests compile with it and run Ninja. It starts
+`pace-kv` on an empty store, without restoring one: the tree compiles through `pace-cc`, so the few targets a test
+builds do too.
+
+**A failed build.** The shard jobs run whenever the plan did (`!cancelled()`), never skipped by a failed build. Each
+finds no tree to download and fails. The verdict job, which needs the build job and the shards, fails with them, under
+the check name the ruleset requires. A shard needs its job's whole build matrix, so in the full lane the x86-64 shards
+wait for the arm64 build too.
+
+**Shard counts.** The quick lane's counts aim at about 20 minutes of tests a shard. On master's quick run of
+2026-12-10, the quick share took 49 minutes of tests under ASan, 41 under GCC debug, 54 under MSVC and 52 under Apple
+Clang. That makes three shards each. The full lane's counts are unchanged.
+
 ## Draft pull requests
 
 Build, CI full and the arm64 benchmark run nothing on a draft. The plan job is skipped there, and with it every
@@ -158,10 +218,8 @@ change alone:
 - **Not in the queue.** The arm64 benchmark, CodeQL and the Scorecard have no `merge_group` trigger. A
   member's performance is measured on its own pull request, before it joins a train, so that a regression
   stays attributable.
-- **Caches.** The compile caches are saved by the nightly run alone. The plain `actions/cache` steps (the
-  pinned tools' archives, `llvm-mc`, the sysroot, the crates, the guest tools) save on a miss, and a queue
-  entry's ref is its own, so what one saves there is never read again: quota spent for nothing. Their keys
-  hash `scripts/tools.lock` or the sysroot's script, so only a group that changes one of those misses.
+- **Caches.** A queue entry, like a pull request, saves no cache: [The compile cache](#the-compile-cache) says
+  which runs do.
 - **A train by hand** merges its members after its own green run, when their own required checks may be stale
   or cancelled; the ruleset then refuses `gh pr merge`, and the train's green run on the identical tree is what
   licenses `--admin`. The check that `master`'s tree is the train's is mandatory after it
@@ -175,25 +233,50 @@ or on the nightly run.
 The jobs of the quick lane, and their full-lane rows, compile through
 [Pace](https://github.com/LASTRADA-Software/pace) 0.8.0 (`.github/actions/pace`).
 
-**How a run uses it.** The action works in three steps:
+**How a run uses it.** The action works in four steps:
 1. It installs `pace-cc` and `pace-kv`, each archive checked against its pinned SHA-256.
 2. It restores the job's store from the GitHub Actions cache.
 3. It starts `pace-kv` on that store.
+4. It compiles a probe through `pace-cc` until `pace-kv` reports a hit or a miss, for up to two minutes, and logs
+   the wait. A daemon that accepts a connection may not yet serve a fetch from a store it has just opened. On
+   macOS, the configure's single probe (a 2-second exchange, capped at 10 seconds) failed that way in 14 of 15
+   jobs, and those builds compiled uncached without a warning (#154). The probe uses the system's C compiler, or
+   `cl` on Windows, so a Windows job enters the MSVC developer environment first.
 
 The configure's `cmake/portable/CompileCache.cmake` then finds the daemon answering and compiles
 through `pace-cc` (docs/compile-cache.md).
 
 **Which run writes a store.** There is one store per build variant: the matrix row's `pace` column,
 for example `clang-asan-x64` or `gcc-debug`.
-- **The nightly run** saves each store once, from the variant's first shard, under a new key. The
-  `pace-prune` job then deletes the earlier nights' entries.
-- **A pull request's run** reads the store its base branch's nightly run saved. It never writes one.
+- **Master's runs** save each store from the variant's build job, right after the build and before the shards
+  test, under a new key. The same step then deletes the store's earlier entries. The nightly run and a dispatch on
+  master always save. A master push saves only when the store's newest entry is two hours old or more
+  (`STORE_SAVES` in `scripts/ci-plan.py`, the plan's `store_save`).
+- **A pull request's run** reads the store master saved last. It never writes one.
 
-So a pull request's compiles hit on every translation unit it shares with master as of that night.
+So a pull request's compiles hit on every translation unit it shares with master as of that save. Before master
+pushes saved, the stores were refreshed only by a nightly run that started hours late. After a merge that changed a
+widely included header (#107), every pull request compiled cold until the next night: GCC went from 1.3 to 24–32
+minutes, MSVC from 2.6 to 32–46 (#154).
 Hits need the same checkout path, which GitHub's runners give every run of the repository.
 
-**Size.** A store is capped at 1 GB on disk, after compression. One build's objects compress to about
-0.5 to 0.6 GB. The six stores fit the repository's 10 GB of caches beside the others.
+**What else is cached, and where from.** The repository's caches share 10 GB, and GitHub evicts the least
+recently used entry first. A store that has just been saved, and not yet read, is the first to go. Two rules keep
+the stores in:
+- **Only master saves.** The other caches (the pinned tools' archives, `llvm-mc`, SDE, the sysroot, the crates,
+  the differential corpus) restore everywhere and save only on a run of `refs/heads/master`
+  (`actions/cache/restore`, then `actions/cache/save` under `if: github.ref == 'refs/heads/master'`).
+  A pull request's or a queue entry's entry would be read by no other run: on 2026-12-10, before this rule,
+  6 of the 10 GB were such entries, and the ASan store had been evicted. Their keys hash `scripts/tools.lock`
+  or the sysroot's script, so a pull request that changes one of those downloads the tools anew.
+  FreeBSD's VM images are cached by `vmactions/freebsd-vm` itself, outside this rule.
+- **One generation per store.** The job that saves a store deletes its earlier entries right after the save.
+
+**Size.** A store is capped at 1.5 GB on disk, after compression (the action's `max-disk`). By 2026-12-10 the
+GCC, MSVC and ASan stores had reached the former 1 GB cap. Past its cap, a build's later objects evict its earlier
+ones, so the next build in the same order hits almost nothing, and the hits do not tail off first. `finish` prints
+each saved store's share of the cap, and warns at 90 %. Six stores of one generation each, about 4 GB on
+2026-12-10, fit the repository's 10 GB of caches beside the tools' archives.
 
 **Builds without a cache.**
 - The C++ modules, coverage and C++26 contracts lanes: Pace 0.8.0 caches none of them.
@@ -202,5 +285,23 @@ Hits need the same checkout path, which GitHub's runners give every run of the r
 - Windows ARM64: Pace ships no build for it.
 
 **Failure handling.** A store `pace-kv` will not open is dropped, and the run starts with an empty
-store. A daemon that does not start leaves the build compiling uncached. Neither fails the run. Each
-job's summary shows the cache's statistics.
+store. A daemon that does not start, or does not answer the probe within two minutes, leaves the build
+compiling uncached. Neither fails the run, but neither is silent:
+- A daemon that does not answer the probe is a warning, with `pace-kv`'s log.
+- So is a configure that chose no `pace-cc` launcher while a store was at hand: `finish` reads the build tree's
+  `ISOLINE_CXX_COMPILER_LAUNCHER`.
+- Either way, the job saves no store: a store the build did not use is the one it restored, and saving it would
+  pass off old objects as the night's.
+
+`cmake/portable/CompileCache.cmake` is a verbatim copy of Pace's, so its probe's single attempt is changed
+there, not here. The action's probe in step 4 is what makes it reliable.
+
+**Statistics.** Each build job's `finish` prints `pace-cc --show-stats` to its log and to its summary, and one line
+to search for across runs, also shown as a notice:
+
+```
+pace-stats store=gcc-debug compiles=1621 hits=1598 misses=23 hit-rate=98.6%
+```
+
+`gh api repos/<owner>/<repo>/actions/jobs/<id>/logs | grep pace-stats` reads it; the job summary is not in the
+API. A build that compiled nothing through `pace-cc` did not use its store, which is then not saved.

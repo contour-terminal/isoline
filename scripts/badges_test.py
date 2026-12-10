@@ -28,12 +28,12 @@ def loadBadges():
 BADGES = loadBadges()
 
 # Each claim of a static badge, and the build.yml job that alone vouches for it.
-LANES = (("platforms", "Linux", "linux-clang-asan"), ("platforms", "macOS", "macos-clang"),
-         ("platforms", "Windows", "windows-msvc"), ("architectures", "x86-64", "linux-clang-asan"),
-         ("architectures", "arm64", "macos-clang"), ("compilers", "GCC 14", "linux-gcc"),
+LANES = (("platforms", "Linux", "linux-clang-asan-build"), ("platforms", "macOS", "macos-clang-build"),
+         ("platforms", "Windows", "windows-msvc-build"), ("architectures", "x86-64", "linux-clang-asan-build"),
+         ("architectures", "arm64", "macos-clang-build"), ("compilers", "GCC 14", "linux-gcc-build"),
          ("compilers", "GCC 15", "linux-gcc-modules"), ("compilers", "GCC 16", "linux-gcc-cxx26"),
-         ("compilers", "Clang 19", "linux-clang-modules"), ("compilers", "Clang 22", "linux-clang-asan"),
-         ("compilers", "Apple Clang", "macos-clang"), ("compilers", "MSVC", "windows-msvc"))
+         ("compilers", "Clang 19", "linux-clang-modules"), ("compilers", "Clang 22", "linux-clang-asan-build"),
+         ("compilers", "Apple Clang", "macos-clang-build"), ("compilers", "MSVC", "windows-msvc-build"))
 
 
 def withoutJob(workflow, job):
