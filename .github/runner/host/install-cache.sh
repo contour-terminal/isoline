@@ -18,8 +18,8 @@ cpus=$(sed -n 's/^AllowedCPUs=//p' /etc/systemd/system/isoline-runner.slice 2>/d
   echo "# The CI compile caches of this machine together (written by install-cache.sh)."
   echo "[Slice]"
   [ -z "$cpus" ] || echo "AllowedCPUs=$cpus"
-  echo "CPUWeight=20"
-  echo "IOWeight=20"
+  echo "CPUWeight=100"
+  echo "IOWeight=100"
   echo "MemoryMax=6G"
   echo "MemorySwapMax=0"
 } > /etc/systemd/system/isoline-cache.slice

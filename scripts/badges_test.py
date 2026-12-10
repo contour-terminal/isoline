@@ -185,10 +185,10 @@ class BadgesReadmeTest(unittest.TestCase):
                 self.assertClaimFails(label, claim)
 
     def test_lookalikeRunnersFail(self):
-        # An anchored runner: macos-15-intel is no arm64 lane, ubuntu-24.04-arm no x86-64 one (the ASan rows are
-        # the plan's, scripts/ci-plan.py).
+        # An anchored runner: macos-15-intel is no arm64 lane, ubuntu-24.04-arm no x86-64 one (the ASan and macOS
+        # rows are the plan's, scripts/ci-plan.py).
         for path, old, new, label, claim in (
-                (self.workflow, "runs-on: macos-15\n", "runs-on: macos-15-intel\n", "architectures", "arm64"),
+                (self.plan, '"runner": "macos-15", ', '"runner": "macos-15-intel", ', "architectures", "arm64"),
                 (self.plan, '"arch": "x64", "runner": "ubuntu-24.04", ',
                  '"arch": "x64", "runner": "ubuntu-24.04-arm", ', "architectures", "x86-64")):
             original = path.read_text(encoding="utf-8")

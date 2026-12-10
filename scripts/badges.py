@@ -124,6 +124,8 @@ def workflowRuns():
 PLAN = "scripts/ci-plan.py"
 LINUX_X64_ROW = r'^ASAN_X64 = \{"arch": "x64", "runner": "ubuntu-24\.04", '
 WINDOWS_X64_ROW = r'^MSVC_X64 = \{"arch": "x64", "runner": "windows-latest", '
+# macos-15 is GitHub's arm64 (Apple silicon) macOS runner; the macOS rows on our Mac are arm64 too.
+MACOS_ROW = r'^MACOS_CLANG = \{"runner": "macos-15", '
 GCC_DEBUG_ROW = r'^        "quick": shardRows\(\d+, lane="quick", \*\*GCC_DEBUG\),$'
 
 
@@ -163,12 +165,12 @@ BADGES = (
     # Each platform, architecture and compiler names the job that builds on it. No FreeBSD lane runs on master.
     Badge("reach", "platforms", "platforms", "static", message="Linux | macOS | Windows", link=workflowRuns(),
           evidence=(*planned("Linux", "linux-clang-asan-build", "asan", LINUX_X64_ROW, buildStep("clang-asan")),
-                    *lane("macOS", "macos-clang-build", r"^    runs-on: macos-15$", buildStep("macos-clang")),
+                    *planned("macOS", "macos-clang-build", "macos", MACOS_ROW, buildStep("macos-clang")),
                     *planned("Windows", "windows-msvc-build", "msvc", WINDOWS_X64_ROW, buildStep("msvc-debug")))),
     # ubuntu-24.04 is GitHub's x86-64 runner and macos-15 its arm64 (Apple silicon) one; no s390x lane runs.
     Badge("reach", "architectures", "architectures", "static", message="x86-64 | arm64", link=workflowRuns(),
           evidence=(*planned("x86-64", "linux-clang-asan-build", "asan", LINUX_X64_ROW, buildStep("clang-asan")),
-                    *lane("arm64", "macos-clang-build", r"^    runs-on: macos-15$", buildStep("macos-clang")))),
+                    *planned("arm64", "macos-clang-build", "macos", MACOS_ROW, buildStep("macos-clang")))),
     Badge("reach", "compilers", "compilers", "static",
           message="GCC 14 | 15 | 16, Clang 19 | 22, Apple Clang, MSVC", link=workflowRuns(),
           evidence=(Evidence("GCC 14", WORKFLOW, r'^  GCC_VERSION: "14"$'),
@@ -185,7 +187,7 @@ BADGES = (
                     *lane("Clang 22", "linux-clang-asan-build",
                           r'^          -DCMAKE_CXX_COMPILER="clang\+\+-\$LLVM_VERSION"$',
                           buildStep("clang-asan")),
-                    *lane("Apple Clang", "macos-clang-build", r"^    runs-on: macos-15$", buildStep("macos-clang")),
+                    *planned("Apple Clang", "macos-clang-build", "macos", MACOS_ROW, buildStep("macos-clang")),
                     *planned("MSVC", "windows-msvc-build", "msvc", WINDOWS_X64_ROW, buildStep("msvc-debug")))),
     Badge("reach", "performance", "performance", "placeholder",
           message="the fast interpreter against Wasmtime, once P4 is merged"),

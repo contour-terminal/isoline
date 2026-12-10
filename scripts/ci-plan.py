@@ -132,6 +132,7 @@ MSVC_X64 = {"arch": "x64", "runner": "windows-latest", "suffix": "", "tests": ""
 # Pace ships no Windows ARM64 build: the ARM64 rows compile without a cache (`pace` empty).
 MSVC_ARM64 = {"arch": "arm64", "runner": "windows-11-arm", "suffix": " ARM64", "tests": "-L unit", "pace": "",
               "build": "msvc-arm64"}
+MACOS_CLANG = {"runner": "macos-15", "pace": "macos-clang", "build": "macos-clang"}
 GCC_DEBUG = {"runner": "ubuntu-24.04", "preset": "gcc-debug", "pace": "gcc-debug", "build": "gcc-debug"}
 GCC_RELEASE = {"runner": "ubuntu-24.04", "preset": "gcc-release", "pace": "gcc-release", "build": "gcc-release"}
 
@@ -156,25 +157,38 @@ MATRICES = {
         "quick": shardRows(3, lane="quick", **MSVC_X64),
     },
     "macos": {
-        "full": shardRows(4, lane="full", pace="macos-clang", build="macos-clang"),
-        "quick": shardRows(3, lane="quick", pace="macos-clang", build="macos-clang"),
+        "full": shardRows(4, lane="full", **MACOS_CLANG),
+        "quick": shardRows(3, lane="quick", **MACOS_CLANG),
     },
 }
 
-# Our own runners (docs/ci.md, "Self-hosted runners"): the labels every one of them carries, and no hosted runner does.
-# A job runs on them only in a trusted run (TRUST_RULES) while the kill switch is on (SELF_HOSTED_SWITCH); any other
-# run, a fork's pull request above all, keeps the hosted runners. Never named in a workflow: a job takes its runner
-# from the plan, so that the trust rule and the switch decide for every job.
-SELF_HOSTED_RUNNER = ["self-hosted", "linux", "x64", "isoline"]
+class Platform(NamedTuple):
+    """A kind of runner of ours: a row of PLATFORMS."""
+
+    labels: list  # The labels every runner of the kind carries, and no hosted runner does.
+    switch: str  # The repository variable that turns the kind on (SELF_HOSTED_ON) or off: its kill switch.
 
 
-def ours(configuration, parallel):
+# Our own runners (docs/ci.md, "Self-hosted runners"), by kind. A job runs on them only in a trusted run (TRUST_RULES)
+# while its kind's switch is on; any other run, a fork's pull request above all, keeps the hosted runners. Each kind
+# has a switch of its own, so that a Mac that is off sends the macOS rows back to hosted runners and nothing else
+# (the watchdog, scripts/runner-watchdog.py, turns each off by itself). Never named in a workflow: a job takes its
+# runner from the plan, so that the trust rule and the switches decide for every job.
+PLATFORMS = {
+    "linux": Platform(["self-hosted", "linux", "x64", "isoline"], "ISOLINE_SELF_HOSTED"),
+    "macos": Platform(["self-hosted", "macos", "arm64", "isoline"], "ISOLINE_SELF_HOSTED_MACOS"),
+}
+SELF_HOSTED_RUNNER = PLATFORMS["linux"].labels
+
+
+def ours(configuration, parallel, platform="linux"):
     """@p configuration, a hosted x86-64 row's fields, on our runners: the same build and selection, its tests run
     @p parallel at a time (ctest --parallel: one of our machines has 30 or 32 threads where a hosted runner has 4),
     in the build's own job (testsInBuild): a shard job would download the tree the build job uploads, 2.7 GB for
     ASan, and our uplink carries 6 MB/s (measured 2026-12-10), seven minutes for nothing. So such a row is the one
-    shard of its build, and the shards' matrix leaves it out (outputs)."""
-    return dict(configuration, runner=SELF_HOSTED_RUNNER, parallel=parallel, testsInBuild=True)
+    shard of its build, and the shards' matrix leaves it out (outputs). @p platform is the kind of runner of ours
+    (PLATFORMS)."""
+    return dict(configuration, runner=PLATFORMS[platform].labels, parallel=parallel, testsInBuild=True)
 
 
 # The sharded jobs' rows on our runners, by job and lane; a job or lane absent here keeps MATRICES' rows. Each row is
@@ -191,7 +205,16 @@ SELF_HOSTED_MATRICES = {
         "full": shardRows(1, lane="full", **ours(GCC_DEBUG, 8)) + shardRows(1, lane="full", **ours(GCC_RELEASE, 8)),
         "quick": shardRows(1, lane="quick", **ours(GCC_DEBUG, 8)),
     },
+    # The M1 Max's 8 performance cores, its one slot: the quick share took 52 minutes of tests serially under Apple
+    # Clang (2026-12-10), so six at a time leave about 9; the full suite, 131 (2026-12-04), about 22.
+    "macos": {
+        "full": shardRows(1, lane="full", **ours(MACOS_CLANG, 6, "macos")),
+        "quick": shardRows(1, lane="quick", **ours(MACOS_CLANG, 6, "macos")),
+    },
 }
+
+# The kind of runner of ours each job of SELF_HOSTED_MATRICES takes, whose switch decides for it.
+MATRIX_PLATFORMS = {"asan": "linux", "gcc": "linux", "macos": "macos"}
 
 # The jobs outside MATRICES that may run on our runners, each with the hosted runner it takes otherwise: the plan's
 # `runners` output, which each job's runs-on reads. Left out, and why (docs/ci.md): TSan sets a kernel sysctl, the
@@ -216,10 +239,11 @@ RUNNER_JOBS = {
 PLANLESS_JOBS = ("plan", "vendor-check")
 PLAN_HOSTED_RUNNER = "ubuntu-24.04"
 
-# The kill switch: the repository variable ISOLINE_SELF_HOSTED, which the plan job reads. Only SELF_HOSTED_ON gives
-# a trusted run our runners; off, or absent, every job runs hosted, so a dead runner never strands a run. Any other
-# value is warned of, and reads as off.
-SELF_HOSTED_SWITCH = "ISOLINE_SELF_HOSTED"
+# The kill switches: one repository variable per kind of runner (PLATFORMS), which the plan job reads. Only
+# SELF_HOSTED_ON gives a trusted run that kind; off, or absent, its jobs run hosted, so a dead runner never strands a
+# run. Any other value is warned of, and reads as off. The Linux one also decides for the plan, the verdicts and the
+# other jobs of RUNNER_JOBS.
+SELF_HOSTED_SWITCH = PLATFORMS["linux"].switch
 SELF_HOSTED_ON = "on"
 SELF_HOSTED_VALUES = (SELF_HOSTED_ON, "off", "")
 
@@ -620,7 +644,7 @@ def runDocChecks(root, run=subprocess.run):
 
 
 def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(), dispatchGroups="", repository="",
-         selfHostedSwitch=""):
+         selfHostedSwitch="", switches=None):
     """The plan of a run: {lane, jobsLane, groups, publish, storeSave, docsOnly, matrices, warnings, notes}.
     @p groupLabels
     are a merge group's pull requests' label sets (mergeGroupLabels), None when they could not be read;
@@ -630,18 +654,24 @@ def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(),
     storeSave is the minutes of STORE_SAVES when the run refreshes the compile cache's stores, None when it does
     not. docsOnly is whether the run changes documentation alone (DOC_PATHS), and runs no build or test job.
     selfHosted is whether the run takes our runners (a trusted run, TRUST_RULES, of @p repository while
-    @p selfHostedSwitch is SELF_HOSTED_ON): then runners, RUNNER_JOBS' runs-on by job, names ours, and the matrices
-    are SELF_HOSTED_MATRICES' where it has rows, unless the run saves a store."""
+    @p selfHostedSwitch, the Linux switch, is SELF_HOSTED_ON): then runners, RUNNER_JOBS' runs-on by job, names ours.
+    @p switches holds every kind's switch by its variable's name (PLATFORMS), the Linux one defaulting to
+    @p selfHostedSwitch; a sharded job takes SELF_HOSTED_MATRICES' rows where its kind's switch is on in a trusted
+    run, unless the run saves a store."""
     rule = EVENT_LANES.get(eventName, DEFAULT_LANE)
     lane = rule if rule in LANES else LANE_RULES[rule](event, dispatchLane, groupLabels)
     labelSets = pullRequestLabels(event) if eventName == "pull_request" else groupLabels or []
     jobsLane = JOBS_LANE[lane]
     publish = jobsLane == "full" and eventName in ("schedule", "workflow_dispatch") and ref == DEFAULT_BRANCH_REF
-    selfHosted = selfHostedSwitch == SELF_HOSTED_ON and trustedRun(eventName, ref, event, repository)
+    switches = {SELF_HOSTED_SWITCH: selfHostedSwitch, **(switches or {})}
+    trusted = trustedRun(eventName, ref, event, repository)
+    kindsOn = {kind for kind, platform in PLATFORMS.items() if trusted and switches.get(platform.switch) == SELF_HOSTED_ON}
+    selfHosted = "linux" in kindsOn
     storeSave = STORE_SAVES.get(eventName) if ref == DEFAULT_BRANCH_REF else None
     # A run that saves a store keeps the sharded jobs' hosted rows: the stores are the Actions cache's, which the
     # hosted runs (a fork's, any with the switch off) compile from, and our runners never save one.
-    ourRows = SELF_HOSTED_MATRICES if selfHosted and storeSave is None else {}
+    ourRows = {job: rows for job, rows in SELF_HOSTED_MATRICES.items()
+               if MATRIX_PLATFORMS[job] in kindsOn and storeSave is None}
     matrices = {job: {"include": ourRows.get(job, {}).get(jobsLane, lanes[jobsLane])} for job, lanes in MATRICES.items()}
     runners = {job: SELF_HOSTED_RUNNER if selfHosted else hosted for job, hosted in RUNNER_JOBS.items()}
     labelTiers = LABEL_TIERS.get(eventName, TIERS)
@@ -651,8 +681,8 @@ def plan(eventName, ref, event, dispatchLane, groupLabels=None, changedFiles=(),
     warnings = [f"label {label} names no CI group (docs/ci.md), ignored" for label in unknownLabels(labelSets)]
     if changedFiles is None:
         warnings.append("the changed files could not be read: every group with path rules runs")
-    if selfHostedSwitch not in SELF_HOSTED_VALUES:
-        warnings.append(f"the variable {SELF_HOSTED_SWITCH} is {selfHostedSwitch!r}, neither on nor off: read as off")
+    warnings += [f"the variable {name} is {value!r}, neither on nor off: read as off"
+                 for name, value in switches.items() if value not in SELF_HOSTED_VALUES]
     # A label or a group asks for the build: only a quick run with no group is docs-only.
     docsOnly = (eventName in DOCS_ONLY_EVENTS and jobsLane == "quick" and not groups and bool(changedFiles)
                 and all(isDocumentation(path) for path in changedFiles))
@@ -816,7 +846,8 @@ def main(arguments):
         groupLabels = None if groupLabels is None else list(groupLabels.values())
     result = plan(eventName, os.environ.get("GITHUB_REF", ""), event, os.environ.get("ISOLINE_CI_LANE", ""),
                   groupLabels, changedFiles(eventName, event, gitChangedFiles), os.environ.get("ISOLINE_CI_GROUPS", ""),
-                  os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get(SELF_HOSTED_SWITCH, ""))
+                  os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get(SELF_HOSTED_SWITCH, ""),
+                  {platform.switch: os.environ.get(platform.switch, "") for platform in PLATFORMS.values()})
     # Workflow commands on stderr: stdout is GITHUB_OUTPUT's.
     for warning in result["warnings"]:
         print(f"::warning title=ci-plan::{warning}", file=sys.stderr)
