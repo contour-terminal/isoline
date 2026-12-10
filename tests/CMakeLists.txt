@@ -1360,6 +1360,12 @@ set(isolineContractRows
     "Contract.Store.lentBudgetForbidsStorePolls|_budgetState == BudgetState::Settled"
     "Contract.Store.lentBudgetForbidsChargingFrames|_budgetState == BudgetState::Settled"
     "Contract.Store.lentBudgetForbidsReleasingFrames|_budgetState == BudgetState::Settled"
+    # A frame's own check, not ~InvocationScope's (whose text reads "_store->"): through an interpreter's
+    # frame, and with both of the states a frame Requires violated at once.
+    "Contract.Interpreter.lentBudgetEndsAtTheEntryFrame|_budgetState == BudgetState::Settled"
+    "Contract.Interpreter.lentBudgetEndsAtAReentryFrame|_budgetState == BudgetState::Settled"
+    "Contract.Observer.chargeFrameWithTheBudgetLent|_pollObservation == PollObservation::Idle"
+    "Contract.Observer.releaseFrameWithTheBudgetLent|_pollObservation == PollObservation::Idle"
     "Contract.Store.invocationEndsSettled|_store->_budgetState == BudgetState::Settled"
     "Contract.Store.bindOnlyModuleFunctions|!functions\\[address\\]\\.isHost\\(\\)"
     "Contract.Store.bindOnlyExistingFunctions|address < _dispatchView\\.rows"
