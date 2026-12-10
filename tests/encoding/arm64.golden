@@ -136481,6 +136481,7 @@ ac bb 31 0e	addv b12, v29.8b	AddvEightBytes
 9f 24 03 d5	bti j	BtiJ	aliased
 3f 23 03 d5	paciasp	Paciasp	aliased
 bf 23 03 d5	autiasp	Autiasp	aliased
+9f 21 03 d5	autia1716	Autia1716	aliased
 9f 22 03 d5	csdb	Csdb	aliased
 df 3f 03 d5	isb sy	Isb
 5f 3f 03 d5	clrex	Clrex	aliased

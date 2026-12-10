@@ -872,7 +872,7 @@ TEST_CASE("Arm64Encoder.hintRowsAreAliased")
         hints += isHint ? 1 : 0;
         registerOffsets += isRegisterOffset ? 1 : 0;
     }
-    CHECK(hints == 5); // bti c, bti j, paciasp, autiasp, csdb
+    CHECK(hints == 6); // bti c, bti j, paciasp, autiasp, autia1716, csdb
     CHECK(registerOffsets == 19);
 }
 

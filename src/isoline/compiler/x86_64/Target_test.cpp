@@ -15,7 +15,9 @@
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/registerallocation/testing/AssignmentChecker.hpp>
 #include <isoline/compiler/testing/AllocationArena.hpp>
@@ -124,7 +126,9 @@ TEST_CASE("Target.allocatesAndEncodesEveryOpcodeOnItsRegisterFile")
         isoline::compiler::registerallocation::LinearScanAllocator { isoline::compiler::CompileLimits {} };
     for (auto const& run: runs)
         for (auto const placement: { Placement::Body, Placement::InLoop })
-            for (auto const& sample: everyCompiledOpcode(placement))
+            for (auto const& sample: everyCompiledOpcode(
+                     placement,
+                     isoline::compiler::moduleFeatures(isoline::compiler::machine::Architecture::X64)))
             {
                 INFO(run.name << ": " << sample.info->text);
                 auto const before = selectOf(sample.module, run.options);

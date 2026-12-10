@@ -826,3 +826,131 @@ TEST_CASE("Arm64Hardening.helperPastItsDeadlineIsKilled")
     REQUIRE(ended.has_value());
     CHECK(ended->ending == ProcessEnding::TimedOut);
 }
+
+namespace
+{
+
+/// Tail calls of every form under the host's row: chains through a table, a reference and the function
+/// itself, and a chain of signed frames 40 deep below them whose last one traps (P5b Decision D7).
+constexpr auto TailCalls = std::string_view { R"((module
+  (type $step (func (param i32) (result i32)))
+  (table $t 1 funcref)
+  (elem (table $t) (i32.const 0) func $indirect)
+  (elem declare func $reference)
+  (func $indirect (type $step)
+    (if (result i32) (i32.eqz (local.get 0)) (then (i32.const 1))
+      (else (return_call_indirect $t (type $step) (i32.sub (local.get 0) (i32.const 1)) (i32.const 0)))))
+  (func $reference (type $step)
+    (if (result i32) (i32.eqz (local.get 0)) (then (i32.const 2))
+      (else (return_call_ref $step (i32.sub (local.get 0) (i32.const 1)) (ref.func $reference)))))
+  (func $direct (type $step)
+    (if (result i32) (i32.eqz (local.get 0)) (then (unreachable))
+      (else (return_call $direct (i32.sub (local.get 0) (i32.const 1))))))
+  (func $deep (param $depth i32) (param $tail i32) (result i32)
+    (if (result i32) (i32.eqz (local.get $depth))
+      (then (return_call_indirect $t (type $step) (local.get $tail) (i32.const 0)))
+      (else (i32.add (call $deep (i32.sub (local.get $depth) (i32.const 1)) (local.get $tail)) (i32.const 1)))))
+  (func $deepTrap (param $depth i32) (result i32)
+    (if (result i32) (i32.eqz (local.get $depth)) (then (return_call $direct (i32.const 40)))
+      (else (i32.add (call $deepTrap (i32.sub (local.get $depth) (i32.const 1))) (i32.const 1)))))
+  ;; Tail calls that pass more stack arguments than came in ($grow: none in, four words out) and fewer
+  ;; ($wide: four words in, none out), directly and through a table: x30 is authenticated away from the
+  ;; entry's sp there (autia1716 against sp + totalBytes in x16), which register-only tail calls never reach.
+  (type $wide (func (param i32 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64) (result i32)))
+  (table $w 2 funcref)
+  (elem (table $w) (i32.const 0) func $growThroughTable $wideThroughTable)
+  (func $grow (type $step)
+    (if (result i32) (i32.eqz (local.get 0)) (then (i32.const 7))
+      (else (return_call $wide (i32.sub (local.get 0) (i32.const 1)) (i64.const 1) (i64.const 2) (i64.const 3)
+              (i64.const 4) (i64.const 5) (i64.const 6) (i64.const 7) (i64.const 8) (i64.const 9) (i64.const 10)
+              (i64.const 11)))))
+  (func $wide (type $wide)
+    (if (i64.ne (i64.add (local.get 8) (local.get 11)) (i64.const 19)) (then (unreachable)))
+    (return_call $grow (local.get 0)))
+  (func $growThroughTable (type $step)
+    (if (result i32) (i32.eqz (local.get 0)) (then (i32.const 8))
+      (else (return_call_indirect $w (type $wide) (i32.sub (local.get 0) (i32.const 1)) (i64.const 1)
+              (i64.const 2) (i64.const 3) (i64.const 4) (i64.const 5) (i64.const 6) (i64.const 7) (i64.const 8)
+              (i64.const 9) (i64.const 10) (i64.const 11) (i32.const 1)))))
+  (func $wideThroughTable (type $wide)
+    (if (i64.ne (i64.add (local.get 8) (local.get 11)) (i64.const 19)) (then (unreachable)))
+    (return_call_indirect $w (type $step) (local.get 0) (i32.const 0)))
+  (func $deepWide (param $depth i32) (param $n i32) (result i32)
+    (if (result i32) (i32.eqz (local.get $depth))
+      (then (i32.add (call $grow (local.get $n)) (call $growThroughTable (local.get $n))))
+      (else (i32.add (call $deepWide (i32.sub (local.get $depth) (i32.const 1)) (local.get $n)) (i32.const 1)))))
+))" };
+
+/// TailCalls compiled under the host's row, sealed by @p memory (the system's for BTI enforcement).
+[[nodiscard]] std::unique_ptr<CompiledInstance> tailCallInstance(
+    isoline::execution::ICodeMemory* memory = nullptr)
+{
+    auto const module = moduleOf(TailCalls);
+    auto const config = configFor(Architecture::Arm64, isoline::runtime::ExecutionMode::Deterministic, {});
+    if (!hostRuns(Architecture::Arm64))
+    {
+        REQUIRE(compileModule(*module, config).has_value());
+        SKIP("the code is arm64's");
+    }
+    auto options = isoline::execution::testing::InstanceOptions {};
+    options.codeMemory = memory;
+    auto instance = CompiledInstance::create(module, config, std::move(options));
+    if (!instance)
+        UNSCOPED_INFO("refused: " << describe(instance.error()));
+    REQUIRE(instance.has_value());
+    return std::move(*instance);
+}
+
+} // namespace
+
+TEST_CASE("Arm64TailCall.indirectTargetAcceptsTheLandingPad")
+{
+    // Where BTI is enforced (qemu -cpu max, arm64 Linux with BTI), a tail call through a row or a reference
+    // lands on the callee's entry by br x16, BTYPE 01, which its paciasp (an implicit bti c) accepts: the
+    // chains run, sealed PROT_BTI, without SIGILL. A br through any other register (x9: BTYPE 11) would die
+    // here. Where nothing is enforced (macOS, Windows, qemu -cpu cortex-a53) it skips: the code's shape is
+    // Arm64TailCall.branchesThroughX16's, read on every host.
+    requireLanePromise();
+    if (!enforcesBranchTargets())
+    {
+        std::ignore = tailCallInstance();
+        SKIP("BTI is not enforced here: run under scripts/arm64-cross.sh --cpu max");
+    }
+    auto instance = tailCallInstance(&isoline::execution::testing::systemCodeMemory());
+    CHECK(instance->code().branchTargets() == isoline::execution::BranchTargetState::Enforced);
+    CHECK(instance->call(0, std::vector<Value> { I32 { 1'000 } })
+          == std::expected<std::vector<Value>, Abrupt> { std::vector<Value> { I32 { 1 } } });
+    CHECK(instance->call(1, std::vector<Value> { I32 { 1'000 } })
+          == std::expected<std::vector<Value>, Abrupt> { std::vector<Value> { I32 { 2 } } });
+    CHECK(instance->call(3, std::vector<Value> { I32 { 40 }, I32 { 1'000 } })
+          == std::expected<std::vector<Value>, Abrupt> { std::vector<Value> { I32 { 41 } } });
+    // With stack arguments: br x16 through the table there too.
+    CHECK(instance->call(9, std::vector<Value> { I32 { 40 }, I32 { 1'000 } })
+          == std::expected<std::vector<Value>, Abrupt> { std::vector<Value> { I32 { 40 + 7 + 8 } } });
+}
+
+TEST_CASE("Arm64TailCall.authenticatesBeforeBranching")
+{
+    // Each tail call authenticates x30 by autiasp at the sp its entry signed against, before sp moves to the
+    // callee's entry, whose paciasp signs it again: a chain of signed frames 40 deep whose last one
+    // tail-calls 40 times and returns unwinds through every ret, and one whose chain traps at its end leaves
+    // through the trap exit; the instance runs on. Under PAC (qemu -cpu max, required where the lane promises
+    // it) a wrong sp would poison x30 and fault (FPAC at the autiasp, else at a ret); where every hint is a
+    // NOP the same calls run, and Arm64TailCall.branchesThroughX16 reads the order on every host. The
+    // stack-argument chains ($deepWide) authenticate by autia1716 against sp + totalBytes in x16 instead
+    // (#79's review): only a PAC lane (Linux under qemu -cpu max) executes that check, as Apple's row signs
+    // nothing; Arm64TailCall.authenticatesAwayFromTheEntry reads its modifier on every host.
+    auto instance = tailCallInstance();
+    requireLanePromise();
+    INFO("PAC " << runsPac());
+    for ([[maybe_unused]] auto const round: { 0, 1 })
+    {
+        CHECK(instance->call(3, std::vector<Value> { I32 { 40 }, I32 { 40 } })
+              == std::expected<std::vector<Value>, Abrupt> { std::vector<Value> { I32 { 41 } } });
+        CHECK(trapOf(instance->call(4, std::vector<Value> { I32 { 40 } })) == TrapCode::Unreachable);
+        // Under 40 signed frames, chains that grow and shrink the stack-argument area (autia1716 against
+        // the entry's sp in x16, then sp straight to the callee's entry), directly and through a table.
+        CHECK(instance->call(9, std::vector<Value> { I32 { 40 }, I32 { 41 } })
+              == std::expected<std::vector<Value>, Abrupt> { std::vector<Value> { I32 { 40 + 7 + 8 } } });
+    }
+}

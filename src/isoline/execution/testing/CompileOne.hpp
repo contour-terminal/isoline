@@ -213,6 +213,14 @@ class CompiledInstance
     [[nodiscard]] std::expected<std::vector<runtime::Value>, runtime::Abrupt> callThrough(
         compiler::EntryTrampoline entry, uint32_t codeIndex, std::span<runtime::Value const> arguments);
 
+    /// Compiles @p module with this instance's config and instantiates it in the same store, through the same
+    /// executor, with @p imports: a second instance that the first one's exports can be imported into, so
+    /// that a call crosses instances (Require: instantiated).
+    /// @return The new instance's functions' addresses, its imports' first; or the compile error.
+    [[nodiscard]] std::expected<std::vector<runtime::FuncAddr>, compiler::CompileError> instantiateBeside(
+        std::shared_ptr<validate::ValidatedModule const> const& module,
+        std::vector<runtime::ExternValue> imports);
+
   private:
     CompiledInstance(std::shared_ptr<validate::ValidatedModule const> module,
                      std::shared_ptr<CompiledModuleCode const> code,
@@ -228,6 +236,8 @@ class CompiledInstance
     runtime::Store _store;
     std::unique_ptr<CompiledExecutor> _executor;
     uint32_t _instance = 0;
+    /// The code of every instance instantiateBeside() added, kept as long as the store.
+    std::vector<std::shared_ptr<CompiledModuleCode const>> _besideCode;
 };
 
 /// What a test reaches of a CompiledExecutor's state, which it keeps to itself otherwise.

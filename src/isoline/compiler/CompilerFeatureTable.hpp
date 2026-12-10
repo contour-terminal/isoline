@@ -82,9 +82,10 @@ inline constexpr auto CompilerFeatureTable = std::to_array<CompilerFeatureRow>({
       .support = CompilerSupport::Deferred,
       .lowered = NoTarget,
       .plan = "P5b" },
+    // Staged on arm64 alone (P5b Task 7): x86-64's lowering is Task 6's, and the flip to Compiled Task 9's.
     { .feature = Feature::TailCall,
-      .support = CompilerSupport::Intermediate,
-      .lowered = NoTarget,
+      .support = CompilerSupport::Staged,
+      .lowered = NoTarget.with(machine::Architecture::Arm64),
       .plan = "P5b" },
     { .feature = Feature::ExtendedConst,
       .support = CompilerSupport::Compiled,

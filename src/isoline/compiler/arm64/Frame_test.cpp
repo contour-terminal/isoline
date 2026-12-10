@@ -1056,11 +1056,15 @@ TEST_CASE("Arm64Frame.allocatesPastTwentyFourBits")
                 sizes.push_back(record.size);
         return sizes;
     };
+    // The frame's own moves of sp: not the return's pop of the 32 stack arguments right before its ret
+    // (StackArgumentCleanup::Callee).
     auto const movesOfStackPointer = [](Disassembly const& function) {
         auto words = std::vector<uint32_t> {};
+        auto const returns = function.positionsOf(Mnemonic::Ret);
         for (auto const mnemonic: { Mnemonic::SubImmediateX, Mnemonic::AddImmediateX })
             for (auto const at: function.positionsOf(mnemonic))
-                if (registerAt(function.words[at], 0) == 31 && registerAt(function.words[at], 5) != 29)
+                if (registerAt(function.words[at], 0) == 31 && registerAt(function.words[at], 5) != 29
+                    && !std::ranges::contains(returns, at + 1))
                     words.push_back(function.words[at]);
         return words;
     };

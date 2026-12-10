@@ -23,9 +23,11 @@
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/intermediate/testing/FixedInterruption.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/translation/NumericRules.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
@@ -124,7 +126,9 @@ std::vector<Example> examples()
 {
     auto result = std::vector<Example> {};
     for (auto const features: { MachineCpuFeatures {}, AllFeatures })
-        for (auto& sample: everyCompiledOpcode())
+        for (auto& sample: everyCompiledOpcode(
+                 isoline::compiler::translation::testing::Placement::Body,
+                 isoline::compiler::moduleFeatures(isoline::compiler::machine::Architecture::X64)))
             result.push_back(Example { .name = std::string { sample.info->text },
                                        .module = std::move(sample.module),
                                        .options = SelectionOptions { .features = features } });

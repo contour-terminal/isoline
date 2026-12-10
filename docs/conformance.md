@@ -479,8 +479,10 @@ them):
 
 | Targets | Mode | Commands passed | Skipped: the GC cut's | Skipped: deferred to P5b | Failed |
 |---|---|---|---|---|---|
-| x86-64, arm64 | Production | 39'573 | 36 | 25'071 | 0 |
-| x86-64, arm64 | Deterministic | 39'573 | 36 | 25'071 | 0 |
+| x86-64 | Production | 39'573 | 36 | 25'071 | 0 |
+| arm64 | Production | 39'701 | 36 | 24'943 | 0 |
+| x86-64 | Deterministic | 39'573 | 36 | 25'071 | 0 |
+| arm64 | Deterministic | 39'701 | 36 | 24'943 | 0 |
 
 **On guard pages.** The compiled engine runs the whole suite, the derived scripts included, with its bounds
 checks left to guard pages too (spec §7, opt-in): CTest registers
@@ -496,10 +498,14 @@ the same steps; the totals are the explicit run's, command for command, with no 
 
 | Layout | Targets | Mode | Commands passed | Skipped: the GC cut's | Skipped: deferred to P5b | Failed | Derived commands |
 |---|---|---|---|---|---|---|---|
-| `parity` | x86-64, arm64 | Production | 39'573 | 36 | 25'071 | 0 | 627 |
-| `parity` | x86-64, arm64 | Deterministic | 39'573 | 36 | 25'071 | 0 | 627 |
-| `capped` | x86-64, arm64 | Production | 39'573 | 36 | 25'071 | 0 | 627 |
-| `capped` | x86-64, arm64 | Deterministic | 39'573 | 36 | 25'071 | 0 | 627 |
+| `parity` | x86-64 | Production | 39'573 | 36 | 25'071 | 0 | 627 |
+| `parity` | arm64 | Production | 39'701 | 36 | 24'943 | 0 | 627 |
+| `parity` | x86-64 | Deterministic | 39'573 | 36 | 25'071 | 0 | 627 |
+| `parity` | arm64 | Deterministic | 39'701 | 36 | 24'943 | 0 | 627 |
+| `capped` | x86-64 | Production | 39'573 | 36 | 25'071 | 0 | 627 |
+| `capped` | arm64 | Production | 39'701 | 36 | 24'943 | 0 | 627 |
+| `capped` | x86-64 | Deterministic | 39'573 | 36 | 25'071 | 0 | 627 |
+| `capped` | arm64 | Deterministic | 39'701 | 36 | 24'943 | 0 | 627 |
 
 ThreadSanitizer's run excludes the `guardpages` label (sanitizer jobs do not run guard mode); AddressSanitizer's
 runs them with Isoline's handler allowed over its own. The guard rows run wherever the suite runs compiled code
@@ -560,8 +566,9 @@ commands in each mode, none skipped:
 relaxed SIMD, tail calls, exception handling), except one, which no stripping keeps meaningful:
 `compact-imports core/compact-import-section/imports-compact` (a compact import group's items are named by
 position, so dropping its tags renumbers every later import). Typed function references compile on both targets
-(P5b Task 3): their files run whole, and only `return_call_ref`, a tail call, still skips; the derived scripts
-above stay until the feature's row flips with tail calls' (Decision D2). Wide arithmetic compiles on both
+(P5b Task 3): their files run whole, and only `return_call_ref`, a tail call, still skips on x86-64; tail calls
+compile on arm64 (P5b Task 7, their row `Staged` there alone until x86-64's Task 6), where the `return_call*`
+files run whole too. The derived scripts above stay until the feature's row flips with tail calls' (Decision D2). Wide arithmetic compiles on both
 targets too (P5b Task 4), its row `Staged` until it flips with them: `wide-arithmetic core/wide-arithmetic` runs
 whole.
 

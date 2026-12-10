@@ -543,6 +543,8 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::Switch: return { { "Switch" } };
         case EmitterKind::Return: return { { "Return" } };
         case EmitterKind::Trap: return { { "Trap" } };
+        case EmitterKind::TailCall: return { { "TailCallDirect", "TailCallDispatched" } };
+        case EmitterKind::TailCallIndirect: return { { "TailCallDispatched" } };
         default: return { { form } };
     }
 }
@@ -603,7 +605,9 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::SharedMemorySize:
         case EmitterKind::Switch:
         case EmitterKind::Return:
-        case EmitterKind::Trap: return emitters::special(emitter.kind);
+        case EmitterKind::Trap:
+        case EmitterKind::TailCall:
+        case EmitterKind::TailCallIndirect: return emitters::special(emitter.kind);
         case EmitterKind::AtomicReadModifyWrite:
         case EmitterKind::AtomicCompareExchange:
             return emitters::atomic(emitter.kind, static_cast<AtomicInstructions>(emitter.parameter));
@@ -690,6 +694,22 @@ std::vector<Example> frameExamples()
               I32,
               code({ { 0x03, 0x40 }, localGet(0), localGet(1), { 0x6D }, drop(), { 0x0C, 0x00, 0x0B } })),
           deterministic() });
+    // Tail calls (P5b Task 7): of the module's own function, of an import, through a table and through a
+    // reference, the last two with stack arguments.
+    result.push_back({ "return_call", {}, none, R"((module
+  (func $f (param i64) (result i64) (return_call $f (local.get 0)))))" });
+    result.push_back({ "return_call of an import", {}, none, R"((module
+  (import "m" "f" (func $g (param i64) (result i64)))
+  (func (param i64) (result i64) (return_call $g (local.get 0)))))" });
+    result.push_back({ "return_call_indirect", {}, none, R"((module
+  (type $wide (func (param i64 i64 i64 i64 i64 i64 i64 i64 i64 i64) (result i64)))
+  (table 1 funcref)
+  (func (param i64) (result i64)
+    (return_call_indirect (type $wide) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0)
+      (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (i32.const 0)))))" });
+    result.push_back({ "return_call_ref", {}, none, R"((module
+  (type $unary (func (param i64) (result i64)))
+  (func (param i64) (param (ref null $unary)) (result i64) (return_call_ref $unary (local.get 0) (local.get 1)))))" });
     // A direct call: the callee charges its frame and gives it back.
     {
         auto builder = ModuleBuilder {};
@@ -1105,7 +1125,8 @@ TEST_CASE("Arm64Selector.everyRowIsExercised")
     }
     for (auto const index: std::views::iota(std::size_t { 0 }, SelectionRowCount))
     {
-        // An Unlowered row refuses rather than selects (Compiler.selectionRefusesTailCallsOnEveryTarget).
+        // An Unlowered row refuses rather than selects (Compiler.selectionRefusesTailCallsWhereUnlowered);
+        // arm64 has none since P5b Task 7.
         if (SelectionTable[index].emitter.kind == EmitterKind::Unlowered)
             continue;
         INFO(SelectionTable[index].name);

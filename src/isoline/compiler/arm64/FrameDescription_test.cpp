@@ -601,3 +601,77 @@ TEST_CASE("Arm64Frame.bodyBytesAreTheLoweredFrames")
     CHECK(saves >= 4);
     CHECK(largest > arm64::ProbePageBytes);
 }
+
+TEST_CASE("FrameDescription.tailCallEpilogueRecorded")
+{
+    // A tail call's epilogue on arm64 (P5b Decision D7): once x29 and x30 are the caller's again, x30
+    // authenticated where the row signs, and sp the callee's entry, the branch is a range of its own with no
+    // record (the frame restored: the return address in x30, sp as the callee finds it), for DWARF-free POSIX
+    // walkers and Windows' unwinder alike; the code after the branch is the function's again, a range entered
+    // with its frame built, whose records describe that frame at its first byte. Under SystemV (signed) and
+    // Windows, both modes; with stack arguments, so that sp moves inside the restored range too.
+    constexpr auto Wat = std::string_view { R"((module
+  (type $wide (func (param i64 i64 i64 i64 i64 i64 i64 i64 i64 i64) (result i64)))
+  (table 1 funcref)
+  (func $f (param i64) (result i64)
+    (if (result i64) (i64.eqz (local.get 0)) (then (i64.const 1))
+      (else (return_call $f (i64.sub (local.get 0) (i64.const 1))))))
+  (func (param i64) (result i64)
+    (if (result i64) (i64.eqz (local.get 0))
+      (then (return_call_indirect (type $wide) (local.get 0) (local.get 0) (local.get 0) (local.get 0)
+              (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (local.get 0) (i32.const 0)))
+      (else (i64.const 2))))
+))" };
+    for (auto const abi: { OperatingSystemAbi::SystemV, OperatingSystemAbi::Windows })
+        for (auto const mode: { ExecutionMode::Production, ExecutionMode::Deterministic })
+        {
+            CAPTURE(std::to_underlying(abi), std::to_underlying(mode));
+            auto const code = compiled(Wat, mode, abi);
+            auto restored = std::size_t { 0 };
+            for (auto const [index, frame]: core::views::enumerate(code.frames))
+            {
+                if (frame.recordCount != 0)
+                    continue;
+                ++restored;
+                CAPTURE(index, frame.functionOffset, frame.functionBytes);
+                CHECK(frame.signing == ReturnAddressSigning::None);
+                REQUIRE(frame.functionBytes >= 4);
+                // It holds the branch alone: b to the callee, or mov x16, x11; br x16. sp is the callee's
+                // entry by then, x30 authenticated and the caller's, which is all the range says.
+                auto const last = wordAt(code.code, frame.functionOffset + frame.functionBytes - 4);
+                if (frame.functionBytes == 4)
+                    CHECK((last & 0xFC00'0000U) == 0x1400'0000U);
+                else
+                {
+                    CHECK(frame.functionBytes == 8);
+                    CHECK(wordAt(code.code, frame.functionOffset) == 0xAA0B'03F0U);
+                    CHECK(last == 0xD61F'0200U);
+                }
+                // The words before it moved sp last, or authenticated x30 where nothing moved it: autiasp
+                // under SystemV, or the ldp x29, x30, [sp], #N otherwise.
+                auto const before = wordAt(code.code, frame.functionOffset - 4);
+                CHECK(((before & 0xFF80'03FFU) == 0x9100'03FFU || before == 0xD503'23BFU
+                       || (before & 0xFFC0'7FFFU) == 0xA8C0'7BFDU));
+                // The function's range resumes past it, entered with its frame built: the records of the
+                // range it interrupted, every one at its first byte.
+                REQUIRE(static_cast<std::size_t>(index) + 1 < code.frames.size());
+                REQUIRE(index > 0);
+                auto const& resumed = code.frames[static_cast<std::size_t>(index) + 1];
+                auto const& interrupted = code.frames[static_cast<std::size_t>(index) - 1];
+                CHECK(resumed.functionOffset == frame.functionOffset + frame.functionBytes);
+                CHECK(resumed.prologueBytes == 0);
+                CHECK(resumed.signing == interrupted.signing);
+                auto const own =
+                    std::span { code.unwindRecords }.subspan(resumed.firstRecord, resumed.recordCount);
+                REQUIRE_FALSE(own.empty());
+                CHECK(std::ranges::all_of(
+                    own, [](UnwindRecord const& record) { return record.prologueOffset == 0; }));
+                CHECK(std::ranges::any_of(own, [](UnwindRecord const& record) {
+                    return record.operation == UnwindOperation::SetFramePointer;
+                }));
+            }
+            CHECK(restored == 2); // one per tail call
+            if (abi == OperatingSystemAbi::Windows)
+                CHECK(code.unwindTableBytes != 0);
+        }
+}

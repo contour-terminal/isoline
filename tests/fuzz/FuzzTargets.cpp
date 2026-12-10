@@ -262,12 +262,13 @@ std::expected<LoadVerdict, std::string> runText(std::span<std::byte const> bytes
 
 bool isCompileFinding(CompileSource source,
                       compiler::CompileError const& error,
-                      uint64_t artifactBound) noexcept
+                      uint64_t artifactBound,
+                      compiler::machine::Architecture target) noexcept
 {
     if (source == CompileSource::Generated)
         return true;
     if (error.code == compiler::CompileErrorCode::UnsupportedFeature)
-        return differential::refusalOf(error) != differential::LoweringRefusal::DeferredFeature;
+        return differential::refusalOf(error, target) != differential::LoweringRefusal::DeferredFeature;
     if (error.code == compiler::CompileErrorCode::ArtifactTooLarge)
         return error.limit != artifactBound || error.requested <= artifactBound;
     return std::ranges::find(RawCompileFindings, error.code) != RawCompileFindings.end();
@@ -336,8 +337,10 @@ std::expected<CompileVerdict, std::string> runCompile(std::span<std::byte const>
     auto const compiled = compiler.compile(**loaded);
     if (compiled)
         return CompileVerdict::Compiled;
-    if (isCompileFinding(
-            request.source, compiled.error(), artifactBoundOf(**loaded, config, compiled.error())))
+    if (isCompileFinding(request.source,
+                         compiled.error(),
+                         artifactBoundOf(**loaded, config, compiled.error()),
+                         config.target.architecture))
         return std::unexpected { std::format("the compiler refused a {} module: {}",
                                              request.source == CompileSource::Generated ? "generated" : "raw",
                                              compiler::describe(compiled.error())) };

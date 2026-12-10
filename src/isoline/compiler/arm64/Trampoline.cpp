@@ -509,6 +509,10 @@ std::expected<void, CompileError> Arm64Target::emitEntryAdapter(binary::FuncType
     }
     transferSlot(assembler, physical(FirstScratch), layout.functionSlot, SaveTransfer::Restore);
     emit(assembler, Mnemonic::Blr, { reg(FirstScratch) });
+    // The function popped its stack arguments (StackArgumentCleanup::Callee): sp moves back to the frame's
+    // bottom, which the slots below are addressed from (through w17 past 2^24 bytes, which the blr no longer
+    // needs).
+    adjustStackPointer(assembler, assignment.arguments.memoryBytes, StackDirection::Down);
     // The results, each into its cell as it is read: x16 (v16) carries one from the result area, x10 and x11
     // a Ref's temporaries.
     transferSlot(assembler, physical(Cells), layout.valuesSlot, SaveTransfer::Restore);

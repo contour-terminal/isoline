@@ -18,8 +18,8 @@
 //
 // The frame, from the caller's sp down (FrameLayout's totalBytes):
 //
-//   [frame record x29, x30][saved x19–x26, d8–d15 ascending][a pad word when they are odd]
-//                                                                      save area: N bytes, a multiple of 16
+//   [frame record x29, x30][context slot, a module's that reloads its context][saved x19–x26, d8–d15
+//   ascending][a pad word when they are odd]                           save area: N bytes, a multiple of 16
 //   [spill slots][outgoing area]                                       body: totalBytes − N, sp at its bottom
 //
 // The prologue is the canonical form P7's unwind information is built from (P6 "What P6 produces for P7"):
@@ -30,7 +30,13 @@
 // the entry's steps in the reference's order: the FunctionEntry poll, the call depth, the stack values, then
 // the native stack check of sp − (totalBytes + StubReserveBytes) against ExecutionState::nativeStackLimit, so
 // that nothing is allocated past the limit. The epilogue reverses it: mov sp, x29, the saves, ldp x29, x30,
-// [sp], #N, ret.
+// [sp], #N, then the stack arguments the caller passed popped (StackArgumentCleanup::Callee: add sp after the
+// autiasp, so that it authenticates at the sp the entry signed against), ret. A caller subtracts them again
+// after its call. A tail call (P5b Decision D7, FunctionLowering::tailCall()) restores the saves and the
+// frame record the same way, moves its stack arguments into its caller's incoming area from the top down, and
+// branches with sp where its callee's caller expects it: b to a function of the module, br x16 to a row's
+// code, moved into x16 right before it (verifyTailBranches()); the code from the restored frame to the branch
+// is a frame description of its own, recording nothing, and the function's resumes after it.
 //
 // Windows arm64 unwinding wants a contiguous prologue (Task 1's carry C12, settled with P7): the entry's
 // steps use x16, x17 and the entry countdown's x15 alone (EntryCountdown) and leave sp, x29 and every
@@ -180,8 +186,9 @@ struct FrameShape
 };
 
 /// The shape of @p frame: its callee-saved registers General then Float in register order, one word each
-/// from [x29, #16] up, all inside the save area, which a pad word rounds to 16 when they are odd (the frame
-/// rule's saveAreaAlignment reserved it).
+/// from [x29, #16] up (past the context slot, [x29, #16], in a frame that has one: contextSlot()), all inside
+/// the save area, which a pad word rounds to 16 when they are odd (the frame rule's saveAreaAlignment
+/// reserved it).
 /// @param frame The allocator's frame.
 /// @param memory What the saves allocate from.
 [[nodiscard]] FrameShape frameShapeOf(machine::FrameLayout const& frame, std::pmr::memory_resource& memory);
@@ -214,6 +221,22 @@ void transferSlot(IAssembler& assembler,
                   machine::PhysicalRegister value,
                   int64_t offset,
                   SaveTransfer transfer);
+
+/// Which way sp moves.
+enum class StackDirection : uint8_t
+{
+    Down, ///< Toward lower addresses: sub.
+    Up,   ///< Toward higher addresses: add.
+};
+
+/// Moves sp by @p bytes in @p direction (Require: below 2^32): one or two add or sub immediates, the high one
+/// shifted by 12, below 2^24; past it the bytes in w17 (movz, movk), added or subtracted zero-extended, so
+/// that x17 is the only register written and what x16 holds survives it. Nothing for no bytes. A callee's pop
+/// of its stack arguments, and its caller's subtraction of them again (StackArgumentCleanup::Callee).
+/// @param assembler Where it is emitted.
+/// @param bytes The bytes.
+/// @param direction Up (add) or Down (sub).
+void adjustStackPointer(IAssembler& assembler, uint64_t bytes, StackDirection direction);
 
 /// The stack the entry poll's slow path takes before the frame, at most: the frame record and every
 /// argument register of the internal convention (x0–x8, v0–v7) it keeps across PollSlow, rounded to 16.
@@ -296,6 +319,13 @@ class FunctionLowering final: public IPseudoExpander
     /// Every deferred path and trap site, after the body.
     void finish(IAssembler& assembler) override;
 
+    /// Where the last emission placed each direct tail call's b (Pseudo::TailCallDirect), as the assembler's
+    /// offsets: the branches leaving the function that verifyTailBranches() checks beside every br x16.
+    [[nodiscard]] std::span<uint64_t const> directTailBranches() const noexcept
+    {
+        return _directTailBranches;
+    }
+
   private:
     /// A path placed after the body.
     struct OutOfLinePath
@@ -307,6 +337,9 @@ class FunctionLowering final: public IPseudoExpander
             PollSlow,    ///< A poll's slow path.
             EntryPoll,   ///< The FunctionEntry poll's slow path, before the frame.
             HostCall,    ///< A dispatched call's host-call path.
+            /// A dispatched tail call's host-call path: the host function called from this frame, then this
+            /// function returns its results (P5b Decision D7: only a host row takes call-then-return).
+            HostTailCall,
         };
 
         Kind kind = Kind::TrapSubject; ///< Which.
@@ -361,6 +394,11 @@ class FunctionLowering final: public IPseudoExpander
     void switchTable(IAssembler& assembler, std::span<machine::MachineOperand const> operands);
     void callDispatched(IAssembler& assembler, uint32_t instruction);
     void hostCallPath(IAssembler& assembler, OutOfLinePath const& path);
+    void tailCall(IAssembler& assembler, uint32_t instruction, Pseudo pseudo);
+    void moveTailArguments(IAssembler& assembler, uint64_t outgoing);
+    void describeBuiltFrame(IAssembler& assembler);
+    void authenticateAwayFromEntry(IAssembler& assembler);
+    void reloadContext(IAssembler& assembler);
     void loadIncoming(IAssembler& assembler,
                       std::span<machine::MachineOperand const> operands,
                       Pseudo pseudo);
@@ -372,8 +410,12 @@ class FunctionLowering final: public IPseudoExpander
     std::pmr::memory_resource* _memory;
     std::pmr::vector<BlockEntry> _blockEntries; ///< Per block, how it is entered.
     FrameShape _shape;
+    /// The bytes of the stack arguments the function's caller passed, which its returns and tail calls pop
+    /// (StackArgumentCleanup::Callee): Pseudo::Entry's fourth operand, 0 without one.
+    uint64_t _incomingStackBytes = 0;
     std::pmr::vector<TrapSite> _trapSites;
     std::pmr::vector<OutOfLinePath> _deferred;
+    std::pmr::vector<uint64_t> _directTailBranches; ///< directTailBranches().
     std::optional<LocalLabel> _pendingExit {};
     std::size_t _prologueTrapSites = 0; ///< The trap sites the prologue named, which every body keeps.
     std::size_t _prologueDeferred = 0;  ///< The paths the prologue deferred, which every body keeps.

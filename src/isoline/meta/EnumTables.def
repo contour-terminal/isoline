@@ -237,6 +237,7 @@ ISOLINE_KEYED_TABLE(compiler::arm64::RelaxationTable, "one row per relaxable bra
 ISOLINE_ENUM_TABLE(compiler::arm64::OsHardeningTable, compiler::machine::OperatingSystemAbi::Apple, compiler::arm64::OsHardeningRow::abi)
 ISOLINE_KEYED_TABLE(compiler::arm64::PadPlacementTable, "what each landing-pad policy places, a policy repeating per site; None places nothing")
 ISOLINE_KEYED_TABLE(compiler::arm64::SigningPlacementTable, "what each signing scheme places, a scheme repeating per site; None places nothing")
+ISOLINE_KEYED_TABLE(compiler::arm64::TailAuthenticationTable, "the tail-call authentication of each signing scheme an OS row uses; schemes no row signs with, None and key B, have none")
 ISOLINE_KEYED_TABLE(compiler::arm64::LandingPadTable, "one row per pad form generated code places, a subset of Mnemonic")
 ISOLINE_ENUM_TABLE(compiler::arm64::SitePadTable, compiler::arm64::HardeningSite::BeforeReturn, compiler::arm64::SitePadRow::site)
 ISOLINE_ENUM_TABLE(compiler::arm64::ValueFormTable, compiler::intermediate::LastType, compiler::arm64::ValueForms::type)

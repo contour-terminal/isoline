@@ -205,6 +205,11 @@ inline constexpr auto CompileWeightOpcodes = std::to_array<CompileWeightOpcode>(
     { .opcode = binary::Opcode::Call, .weightClass = CompileWeightClass::Call },
     { .opcode = binary::Opcode::CallIndirect, .weightClass = CompileWeightClass::CallIndirect },
     { .opcode = binary::Opcode::CallRef, .weightClass = CompileWeightClass::CallIndirect },
+    // A tail call reserves as its call does: the same arguments, checks and dispatch, a frame's release in
+    // place of the result's reload (P5b Decision D7).
+    { .opcode = binary::Opcode::ReturnCall, .weightClass = CompileWeightClass::Call },
+    { .opcode = binary::Opcode::ReturnCallIndirect, .weightClass = CompileWeightClass::CallIndirect },
+    { .opcode = binary::Opcode::ReturnCallRef, .weightClass = CompileWeightClass::CallIndirect },
     { .opcode = binary::Opcode::I32Popcnt, .weightClass = CompileWeightClass::BitCount },
     { .opcode = binary::Opcode::I64Popcnt, .weightClass = CompileWeightClass::BitCount },
     { .opcode = binary::Opcode::I32Clz, .weightClass = CompileWeightClass::BitCount },

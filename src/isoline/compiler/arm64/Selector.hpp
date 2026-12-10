@@ -182,10 +182,16 @@ enum class EmitterKind : uint8_t
     Switch,         ///< Pseudo::Switch: the clamped index through a jump table of count + 1 entries.
     Return,         ///< The results to their registers or the result area, then Pseudo::Return.
     Trap,           ///< Pseudo::Trap of its code.
+    /// A return_call (P5b Decision D7): of a function of the module, Pseudo::TailCallDirect; of an import,
+    /// Pseudo::TailCallDispatched through the import's dispatch row.
+    TailCall,
+    /// A return_call_indirect or return_call_ref through checkDispatch's or checkFunctionReference's row:
+    /// Pseudo::TailCallDispatched.
+    TailCallIndirect,
     /// An operation arm64 does not lower yet: selection refuses it UnsupportedFeature, naming the feature its
-    /// parameter holds, before anything of it is emitted. The tail-call terminators' rows until P5b Task 7
-    /// lowers them; checkModule() refuses their modules first (CompilerSupport::Intermediate), so only a
-    /// selection that skipped it meets one.
+    /// parameter holds, before anything of it is emitted. No row has it since P5b Task 7 lowered the
+    /// tail-call terminators; checkModule() refuses a module of an operation no target lowers first, so only
+    /// a selection that skipped it would meet one.
     Unlowered,
 };
 

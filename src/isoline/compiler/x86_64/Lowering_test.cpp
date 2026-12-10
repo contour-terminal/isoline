@@ -25,10 +25,12 @@
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
+#include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/testing/GuardEdges.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
@@ -2046,7 +2048,9 @@ TEST_CASE("Lowering.dispatchedCallsReserveTheHostCallsArea")
     for (auto const abi: { isoline::compiler::machine::OperatingSystemAbi::SystemV,
                            isoline::compiler::machine::OperatingSystemAbi::Windows })
     {
-        auto const samples = isoline::compiler::translation::testing::everyCompiledOpcode();
+        auto const samples = isoline::compiler::translation::testing::everyCompiledOpcode(
+            isoline::compiler::translation::testing::Placement::Body,
+            isoline::compiler::moduleFeatures(isoline::compiler::machine::Architecture::X64));
         auto const sample = std::ranges::find_if(samples, [](auto const& candidate) {
             return candidate.info->opcode == isoline::binary::Opcode::CallIndirect;
         });

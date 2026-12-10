@@ -22,6 +22,7 @@
 #include <vector>
 
 #include <isoline/Features.hpp>
+#include <isoline/HostArchitecture.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/EngineChoice.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
@@ -36,6 +37,8 @@
 #include <isoline/cache/MacKey.hpp>
 #include <isoline/cache/ObjectError.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/execution/PageSizeProbe.hpp>
@@ -81,12 +84,14 @@ constexpr auto FeatureSamples = std::to_array<FeatureSample>({
       .wat = "(module (memory 1 1 shared) (func (result i32) (i32.atomic.load (i32.const 0))))" },
 });
 
-/// The features of CompilerFeatureTable's Staged rows: compiled by the compiler, not offered by the engine.
+/// The features of CompilerFeatureTable's Staged rows that @p target lowers: compiled by the compiler there,
+/// not offered by the engine. A row staged for the other target alone (#175) compiles nowhere here.
+/// @param target The architecture the host's compiled engine generates code for.
 /// @return The features, in table order.
-[[nodiscard]] auto stagedFeatures()
+[[nodiscard]] auto stagedFeatures(isoline::compiler::machine::Architecture target)
 {
-    return CompilerFeatureTable | std::views::filter([](CompilerFeatureRow const& row) {
-               return row.support == CompilerSupport::Staged;
+    return CompilerFeatureTable | std::views::filter([target](CompilerFeatureRow const& row) {
+               return row.support == CompilerSupport::Staged && row.lowered.contains(target);
            })
            | std::views::transform(&CompilerFeatureRow::feature);
 }
@@ -254,7 +259,9 @@ TEST_CASE("StagedFeatures.noCompiledEngineProducesOrAcceptsTheirCode")
     if (api::bestExecutionEngine().engine != api::ExecutionEngine::Compiled)
         SKIP("this host runs no compiled code");
     auto host = Host {};
-    for (auto const feature: stagedFeatures())
+    auto const* const offered = isoline::compiler::machine::offeredTargetRowOf(isoline::HostArchitecture);
+    REQUIRE(offered != nullptr); // the host runs compiled code
+    for (auto const feature: stagedFeatures(offered->architecture))
     {
         CAPTURE(isoline::featureRow(feature).name);
         auto const engine = api::Engine { compiledChoice(host, feature).config };

@@ -237,6 +237,8 @@ namespace
             case Pseudo::Return:
             case Pseudo::CallDirect:
             case Pseudo::CallDispatched:
+            case Pseudo::TailCallDirect:
+            case Pseudo::TailCallDispatched:
             case Pseudo::CallStub:
             case Pseudo::RestoreInstanceContext:
                 Require(lowering

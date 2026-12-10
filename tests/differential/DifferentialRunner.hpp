@@ -122,12 +122,14 @@ namespace isoline::differential
                                                   std::shared_ptr<std::atomic<uint64_t>> converted);
 
 /// How a compiled participant reports a compile error: DeferredFeature for UnsupportedFeature naming a
-/// feature whose CompilerFeatureTable row checkModule() refuses (compiler::refusesModules(): Deferred or
-/// Intermediate), Refused for every other error, an UnsupportedFeature
-/// of a feature the table says it compiles among them (the compiler's bug).
+/// feature checkModule() refuses for @p target (compiler::refusesModules(Feature, Architecture): Deferred or
+/// Intermediate, or Staged for the other target alone, #175), Refused for every other error, an
+/// UnsupportedFeature of a feature the table says @p target compiles among them (the compiler's bug).
 /// @param error The error.
+/// @param target The architecture the module was compiled for.
 /// @return The refusal.
-[[nodiscard]] LoweringRefusal refusalOf(compiler::CompileError const& error) noexcept;
+[[nodiscard]] LoweringRefusal refusalOf(compiler::CompileError const& error,
+                                        compiler::machine::Architecture target) noexcept;
 
 /// Whether this host runs compiled code: whether everyEngine() has a compiled participant.
 /// @return Whether a compiled backend runs on it (execution::hostFrameRule()).

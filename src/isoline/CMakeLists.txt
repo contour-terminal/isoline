@@ -864,6 +864,7 @@ if(ISOLINE_TESTING)
         "Arm64Memory|300"
         "Arm64Registers"
         "Arm64Selector"
+        "Arm64TailCall|300"
         "Arm64Target|300"
         "Arm64Trampoline|300"
         "AtomicAccess"

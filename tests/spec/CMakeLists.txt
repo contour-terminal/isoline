@@ -164,20 +164,24 @@ function(isoline_add_spec_test engine variant source path skips)
     endif()
 endfunction()
 
-# The modules the object route leaves outside it, per file (`<source> <path> <count>`; derived files have the
-# source `derived/<source>`; a file without a row has none): `--via-object` falls back to the engine's own code for
-# a module the object route's api::Engine cannot decode or validate (a Staged feature's, which the compiler compiles
-# but the engine does not offer: typed references where no value of a concrete type occurs, wide arithmetic), and
-# the runner fails on any count but the pinned one, so the fallback cannot widen unseen. Every row must name a file the object route runs.
+# The modules the object route leaves outside it, per file (`<source> <path> <count> [<architecture>]`; derived
+# files have the source `derived/<source>`; a file without a row has none): `--via-object` falls back to the engine's
+# own code for a module the object route's api::Engine cannot decode or validate (a Staged feature's, which the
+# compiler compiles but the engine does not offer: typed references where no value of a concrete type occurs, wide
+# arithmetic, tail calls), and the runner fails on any count but the pinned one, so the fallback cannot widen unseen.
+# A row naming an architecture (X64 or Arm64, as compiled-skips.txt names them) counts on that target alone: a
+# feature staged for one target first compiles, and so falls back, there alone (CompilerFeatureTable's lowered
+# column). Every row the host counts must name a file the object route runs.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS object-outside.txt)
 file(STRINGS object-outside.txt specObjectOutsideRows REGEX "^[^#]" ENCODING UTF-8)
-foreach(entry IN LISTS specObjectOutsideRows)
-    if(NOT entry MATCHES "^([^ ]+) +([^ ]+) +([0-9]+)$")
-        message(FATAL_ERROR "tests/spec/object-outside.txt: expected '<source> <path> <count>', got '${entry}'")
-    endif()
-    set("specObjectOutside_${CMAKE_MATCH_1}/${CMAKE_MATCH_2}" "${CMAKE_MATCH_3}")
-    list(APPEND specObjectOutsideFiles "${CMAKE_MATCH_1}/${CMAKE_MATCH_2}")
-endforeach()
+include("${CMAKE_CURRENT_SOURCE_DIR}/CompiledSkips.cmake")
+get_property(specObjectOutsideArchitectures GLOBAL PROPERTY ISOLINE_COMPILED_ARCHITECTURES)
+get_property(specObjectOutsideHost GLOBAL PROPERTY ISOLINE_HOST_ARCHITECTURE)
+# The same rows as compiled-skips.txt's, read alike (CompiledSkips_test.cmake pins how): every row's file is one
+# the object route must run, its count the host's.
+isoline_read_compiled_skips(PREFIX specObjectOutside HOST "${specObjectOutsideHost}"
+                            ARCHITECTURES ${specObjectOutsideArchitectures} ROWS ${specObjectOutsideRows}
+                            FILE tests/spec/object-outside.txt)
 
 get_property(specDispatches GLOBAL PROPERTY ISOLINE_INTERPRETER_DISPATCH_NAMES)
 if(NOT specDispatches)
@@ -192,7 +196,6 @@ endif()
 # column). docs/conformance.md pins their totals per target.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS compiled-skips.txt)
 file(STRINGS compiled-skips.txt specCompiledSkipRows REGEX "^[^#]" ENCODING UTF-8)
-include("${CMAKE_CURRENT_SOURCE_DIR}/CompiledSkips.cmake")
 get_property(specCompiledArchitectures GLOBAL PROPERTY ISOLINE_COMPILED_ARCHITECTURES)
 get_property(specHostArchitecture GLOBAL PROPERTY ISOLINE_HOST_ARCHITECTURE)
 isoline_read_compiled_skips(PREFIX specCompiledSkips HOST "${specHostArchitecture}"
@@ -202,7 +205,7 @@ isoline_read_compiled_skips(PREFIX specCompiledSkips HOST "${specHostArchitectur
 add_test(NAME spec-compiled-skips-rows
          COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/CompiledSkips_test.cmake")
 set_tests_properties(spec-compiled-skips-rows PROPERTIES LABELS lint PASS_REGULAR_EXPRESSION "compiled-skips: ok")
-foreach(case IN ITEMS unknown-architecture empty-architecture duplicate)
+foreach(case IN ITEMS unknown-architecture empty-architecture duplicate object-outside)
     add_test(NAME spec-compiled-skips-refuses-${case}
              COMMAND "${CMAKE_COMMAND}" -DCASE=${case} -P "${CMAKE_CURRENT_SOURCE_DIR}/CompiledSkips_test.cmake")
 endforeach()
@@ -212,6 +215,8 @@ set_tests_properties(spec-compiled-skips-refuses-empty-architecture PROPERTIES L
                      PASS_REGULAR_EXPRESSION "\\[<architecture>\\]', got 'wasm3 core/a 3 '")
 set_tests_properties(spec-compiled-skips-refuses-duplicate PROPERTIES LABELS lint
                      PASS_REGULAR_EXPRESSION "names wasm3/core/a twice for Arm64")
+set_tests_properties(spec-compiled-skips-refuses-object-outside PROPERTIES LABELS lint
+                     PASS_REGULAR_EXPRESSION "tests/spec/object-outside.txt: names wasm3/core/a twice for X64")
 # The compiled engine's tests run where a backend generates code for the host and its float row pins the
 # control register (src/isoline/CMakeLists.txt).
 get_property(specHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)

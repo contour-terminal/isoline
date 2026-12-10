@@ -1,5 +1,6 @@
-# The modules `--via-object` leaves outside the object route, per file the object route runs (`<source> <path> <count>`;
-# a derived file has the source `derived/<source>`; a file without a row has none). See tests/spec/CMakeLists.txt.
+# The modules `--via-object` leaves outside the object route, per file the object route runs (`<source> <path> <count>
+# [<architecture>]`; a derived file has the source `derived/<source>`; a file without a row has none; a row naming an
+# architecture, X64 or Arm64, counts on that target alone). See tests/spec/CMakeLists.txt.
 wasm3 core/br_on_non_null 3
 wasm3 core/br_on_null 3
 wasm3 core/br_table 1
@@ -11,6 +12,9 @@ wasm3 core/local_init 2
 wasm3 core/ref 1
 wasm3 core/ref_as_non_null 2
 wasm3 core/ref_is_null 2
+wasm3 core/return_call 3 Arm64
+wasm3 core/return_call_indirect 3 Arm64
+wasm3 core/return_call_ref 5 Arm64
 wasm3 core/table 6
 wasm3 core/type-equivalence 7
 wasm3 core/unreached-valid 2

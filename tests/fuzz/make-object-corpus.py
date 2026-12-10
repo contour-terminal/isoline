@@ -36,9 +36,8 @@ HOST_ARCHITECTURES = {"x86_64": "X64", "amd64": "X64", "aarch64": "Arm64", "arm6
 
 
 def pinned_counts(pins: str) -> dict[str, int]:
-    """The counts of the wasm3 core rows of the pin file tests/spec/<pins> (`<source> <path> <count>`, and in
-    compiled-skips.txt an optional architecture: such a row counts on that target alone), by file path, for this
-    host."""
+    """The counts of the wasm3 core rows of the pin file tests/spec/<pins> (`<source> <path> <count>`, and an
+    optional architecture: such a row counts on that target alone), by file path, for this host."""
     host = HOST_ARCHITECTURES.get(platform.machine().lower())
     counts = {}
     for line in (ROOT / "tests" / "spec" / pins).read_text().splitlines():

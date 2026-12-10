@@ -137,7 +137,16 @@ struct StackRule
     /// area's alignment.
     [[nodiscard]] constexpr uint64_t savedBytes(RegisterSet const& saved) const noexcept
     {
-        auto bytes = uint64_t { 0 };
+        return saveAreaBytes(saved, 0);
+    }
+
+    /// The bytes of a save area that holds @p saved and a context slot of @p contextSlotBytes beside them
+    /// (P5b Decision D7): one area, rounded up to its alignment as a whole, as arm64's prologue lays the slot
+    /// out among the saves.
+    [[nodiscard]] constexpr uint64_t saveAreaBytes(RegisterSet const& saved,
+                                                   uint64_t contextSlotBytes) const noexcept
+    {
+        auto bytes = contextSlotBytes;
         for (auto const registerClass: { RegisterClass::General, RegisterClass::Float })
             bytes += uint64_t { saved.countIn(registerClass) }
                      * savedRegisterBytes[static_cast<std::size_t>(registerClass)];
@@ -210,9 +219,10 @@ struct StackRule
     if (auto const sized = checkFrameSize(rule, frameCost, values, frame.totalBytes); !sized)
         return sized;
     auto const alignment = std::max(stack.alignment, host.stackAlignment);
-    // Above the spills: the saved registers, the caller's frame pointer and the return address.
-    auto const reserved =
-        stack.returnAddressBytes + stack.framePointerBytes + stack.savedBytes(frame.calleeSaved);
+    // Above the spills: the saved registers and the context slot of a module that reloads its context (one
+    // save area, P5b Decision D7), the caller's frame pointer and the return address.
+    auto const reserved = stack.returnAddressBytes + stack.framePointerBytes
+                          + stack.saveAreaBytes(frame.calleeSaved, frame.contextSlotBytes);
     auto const top = frame.totalBytes >= reserved ? frame.totalBytes - reserved : 0;
     auto const aligned = alignment != 0 && frame.totalBytes % alignment == 0;
     auto const shadowed = frame.outgoingBytes >= host.shadowSpaceBytes;
