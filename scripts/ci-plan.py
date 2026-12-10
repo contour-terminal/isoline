@@ -10,7 +10,7 @@ Three lanes, each running what the one before it runs:
   full     a dispatch's, a pull request's labelled ci:full, and a merge group's of which any pull request is
            labelled ci:full: every job, every entry, on every architecture, and every full-tier group.
   nightly  the scheduled run's, and a dispatch's that chooses it: the full lane and every group, the nightly-tier
-           ones too (the emulated FreeBSD arm64 build, five hours and more).
+           ones too (the emulated FreeBSD arm64 build, five hours and more; the arm64 benchmark bars, hours).
 Adding ci:full to an open pull request starts the full lane at once, through .github/workflows/ci-full.yml,
 which calls this workflow; the next push to it runs the full lane here too, since the label is on it.
 
@@ -140,18 +140,19 @@ class Group(NamedTuple):
 # The job groups. A group is for jobs of about 45 minutes or more, or on scarce runners (macOS Intel, Windows arm64),
 # measured on the full runs of 2026-12-06 to 2026-12-10 (Build 47795286968, 48054470453, 48306975743, 48475962780;
 # Benchmark arm64 48418437972 to 48475962832). A required check's jobs are never in one: they run in every lane.
-# Path rules only for full-tier groups: a nightly-tier group runs on a pull request through its own label alone.
+# Path rules only for full-tier groups: a nightly-tier group, a job of hours, runs on a pull request through its own
+# label alone.
 GROUPS = (
     Group("freebsd-x86", "full", "ci:freebsd", ("freebsd-x86",),
           "FreeBSD x86_64 Clang, in a VM", "10–22 min",
           paths=("*FreeBSD*", "*FreeBsd*", ".github/actions/freebsd/*")),
     Group("freebsd-arm64", "nightly", "ci:freebsd-arm64", ("freebsd-arm64",),
           "FreeBSD aarch64 Clang, in an emulated VM", "222–300 min (its cap)"),
-    Group("bench-arm64", "full", "ci:bench", ("bars",),
-          "Floor and Wasmtime bars (arm64), the compiler's merge bars; never scheduled", "71–211 min",
-          paths=("src/isoline/compiler/*", "src/isoline/execution/*", "benchmarks/*", "scripts/benchmark.py",
-                 ".github/workflows/benchmark-arm64.yml"),
-          workflow="benchmark-arm64.yml"),
+    # Hours, so nightly-tier (the owner's rule: a job of hours runs on a pull request only when chosen): ci:bench
+    # alone runs it on one. Per pull request, performance is guarded by the instruction counts each train member
+    # measures (CONTRIBUTING.md, "Merge flow"); a CI gate on them is #149.
+    Group("bench-arm64", "nightly", "ci:bench", ("bars",),
+          "Floor and Wasmtime bars (arm64); never scheduled", "71–211 min", workflow="benchmark-arm64.yml"),
     Group("coverage", "full", "ci:coverage", ("linux-clang-coverage-shard", "linux-clang-coverage"),
           "Linux Clang coverage, x86-64 and arm64, four shards each, and the ratchet", "56–86 min",
           paths=("coverage-baseline*.txt", "scripts/coverage-check.py", "scripts/coverage-test-times.txt")),

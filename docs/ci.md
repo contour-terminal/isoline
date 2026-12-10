@@ -10,14 +10,14 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | Lane | Runs on | What it runs | Groups |
 | --- | --- | --- | --- |
 | **quick** | every pull request push, every merge group, every master push | the five checks the ruleset requires, on fewer shards, each running the quick share of its suite; clang-format, the vendor and guest checks | none, unless labelled or matched |
-| **full** | a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture | `freebsd-x86`, `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `linux-arm64`, `macos`, `windows-arm64` |
+| **full** | a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture | `freebsd-x86`, `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `linux-arm64`, `macos`, `windows-arm64` |
 | **nightly** | the schedule (01:23 UTC), a dispatch choosing it | the full lane | `freebsd-x86`, `freebsd-arm64`, `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `modules`, `cxx26`, `qemu`, `hardening`, `linux-arm64`, `macos`, `windows-arm64` |
 
 | Group | Jobs | Measured | Tier | Label | Path rules |
 | --- | --- | --- | --- | --- | --- |
 | `freebsd-x86` | FreeBSD x86_64 Clang, in a VM | 10–22 min | full | `ci:freebsd` | `*FreeBSD*`, `*FreeBsd*`, `.github/actions/freebsd/*` |
 | `freebsd-arm64` | FreeBSD aarch64 Clang, in an emulated VM | 222–300 min (its cap) | nightly | `ci:freebsd-arm64` | none |
-| `bench-arm64` | Floor and Wasmtime bars (arm64), the compiler's merge bars; never scheduled (`benchmark-arm64.yml`) | 71–211 min | full | `ci:bench` | `src/isoline/compiler/*`, `src/isoline/execution/*`, `benchmarks/*`, `scripts/benchmark.py`, `.github/workflows/benchmark-arm64.yml` |
+| `bench-arm64` | Floor and Wasmtime bars (arm64); never scheduled (`benchmark-arm64.yml`) | 71–211 min | nightly | `ci:bench` | none |
 | `coverage` | Linux Clang coverage, x86-64 and arm64, four shards each, and the ratchet | 56–86 min | full | `ci:coverage` | `coverage-baseline*.txt`, `scripts/coverage-check.py`, `scripts/coverage-test-times.txt` |
 | `fuzz-smoke` | fuzz smoke, x86-64 and arm64 | 41–60 min | full | `ci:fuzz` | `tests/fuzz/*`, `.github/workflows/fuzz.yml` |
 | `tsan` | Linux Clang TSan, eight shards | 70–96 min | full | `ci:tsan` | none |
@@ -60,9 +60,15 @@ and the runners stay free for the other pull requests' runs.
   - Windows CFG/CET and arm64
 
 CodeQL runs on master pushes and weekly, not on pull requests. The arm64 benchmark is a workflow of its own
-(`benchmark-arm64.yml`), a merge bar for changes to the compiler (docs/performance.md). On a pull request it is
-the `bench-arm64` group: its path rules run it for the changes it measures, as its path filter used to. It has no
-schedule, so the nightly lane does not run it.
+(`benchmark-arm64.yml`): the compiled engine's bars on arm64 (docs/performance.md). It takes hours, so on a pull
+request it is the nightly-tier `bench-arm64` group, run only when the pull request carries `ci:bench`; neither
+`ci:full` nor a change to the compiler runs it. A tag `bench-arm64/<name>` or a dispatch runs it on any commit. It
+has no schedule, so the nightly lane does not run it either.
+
+**Where performance is checked per pull request instead.** Each member of a train measures its instruction counts
+on its own before joining (`scripts/benchmark.py instructions --compare`, CONTRIBUTING.md's
+[Merge flow](../CONTRIBUTING.md#merge-flow)), so a regression stays attributable. A CI gate on the instruction
+counts is tracked in #149. A change aimed at the arm64 bars asks for them with `ci:bench`.
 
 The Project status workflow builds and tests nothing: it keeps the Status of the project board's issues
 current (docs/project-board.md).
@@ -73,13 +79,13 @@ A **job group** is jobs that run together or not at all: those of about 45 minut
 (macOS Intel, Windows arm64), measured on the full runs above. Each is a row of `GROUPS` in
 `scripts/ci-plan.py`, with:
 - **a tier.** The full lane runs every full-tier group, the nightly lane every group. A nightly-tier group runs on
-  a pull request only through its own label: neither `ci:full` nor a path rule ever enables it. FreeBSD aarch64,
-  emulated for five hours and more, is the one nightly-tier group.
+  a pull request only through its own label: neither `ci:full` nor a path rule ever enables it. The nightly-tier
+  groups are the jobs of hours: FreeBSD aarch64, emulated for five hours and more, and the arm64 benchmark bars.
 - **a label**, which adds the group to any lane, the quick one included: `ci:freebsd` alone runs FreeBSD x86-64
   beside the quick lane's checks, and nothing else. Labels combine freely. A `ci:` label that names no group is
   ignored, with a warning in the plan job.
-- **path rules**, optionally. A pull request that changes a matching file runs the group, as one changing the
-  compiler runs the arm64 bars. Only a full-tier group has them.
+- **path rules**, optionally. A pull request that changes a matching file runs the group, as one changing a
+  FreeBSD source runs FreeBSD x86-64. Only a full-tier group has them.
 
 The plan job lists the enabled groups in its `groups` output, and each group's jobs run when their group is in
 it: `if: contains(fromJSON(needs.plan.outputs.groups), '<group>')`. The five required checks are in no group, so

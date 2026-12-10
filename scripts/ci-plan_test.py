@@ -313,10 +313,11 @@ class JobGroupsTest(unittest.TestCase):
     def test_aQuickPullRequestRunsNoGroup(self):
         self.assertEqual(groupsOf(pullRequest(labels=["performance"])), [])
 
-    def test_theFullLabelRunsEveryFullTierGroupButNotFreeBsdArm64(self):
+    def test_theFullLabelRunsEveryFullTierGroupButNotTheJobsOfHours(self):
         groups = groupsOf(pullRequest(labels=[ciPlan.FULL_LABEL]))
         self.assertEqual(groups, FULL_TIER)
         self.assertNotIn("freebsd-arm64", groups)
+        self.assertNotIn("bench-arm64", groups)
         self.assertIn("freebsd-x86", groups)
 
     def test_theFreeBsdLabelAloneRunsFreeBsdX86Only(self):
@@ -326,7 +327,17 @@ class JobGroupsTest(unittest.TestCase):
     def test_theFreeBsdArm64LabelRunsThatGroup(self):
         self.assertEqual(groupsOf(pullRequest(labels=["ci:freebsd-arm64"])), ["freebsd-arm64"])
         # Beside ci:full too: the label adds it, the lane does not.
-        self.assertEqual(groupsOf(pullRequest(labels=[ciPlan.FULL_LABEL, "ci:freebsd-arm64"])), EVERY_GROUP)
+        self.assertEqual(groupsOf(pullRequest(labels=[ciPlan.FULL_LABEL, "ci:freebsd-arm64", "ci:bench"])),
+                         EVERY_GROUP)
+
+    def test_theArm64BarsRunOnlyThroughTheirLabelOrNightly(self):
+        compilerChange = ["src/isoline/compiler/arm64/Emitter.cpp", "benchmarks/shootout/fib.wat",
+                          "scripts/benchmark.py", ".github/workflows/benchmark-arm64.yml"]
+        self.assertNotIn("bench-arm64", groupsOf(pullRequest(), changed=compilerChange))
+        self.assertNotIn("bench-arm64", groupsOf(pullRequest(labels=[ciPlan.FULL_LABEL]), changed=compilerChange))
+        self.assertEqual(groupsOf(pullRequest(labels=["ci:bench"]), changed=compilerChange), ["bench-arm64"])
+        self.assertIn("bench-arm64", groupsOf({}, eventName="schedule"))
+        self.assertIn("bench-arm64", groupsOf({}, eventName="workflow_dispatch", dispatchLane="nightly"))
 
     def test_labelsCombine(self):
         self.assertEqual(groupsOf(pullRequest(labels=["ci:tsan", "ci:freebsd", "ci:bench"])),
@@ -341,13 +352,16 @@ class JobGroupsTest(unittest.TestCase):
         self.assertEqual(groupsOf({}, eventName="workflow_dispatch", dispatchLane="quick",
                                   dispatchGroups="freebsd-arm64, tsan"), ["freebsd-arm64", "tsan"])
         self.assertEqual(groupsOf({}, eventName="workflow_dispatch", dispatchLane="full",
-                                  dispatchGroups="freebsd-arm64"), EVERY_GROUP)
+                                  dispatchGroups="freebsd-arm64,bench-arm64"), EVERY_GROUP)
         with self.assertRaises(SystemExit):
             groupsOf({}, eventName="workflow_dispatch", dispatchGroups="freebsd")
 
     def test_aMasterPushRunsNoGroupAndATagPushThoseItNames(self):
         self.assertEqual(groupsOf({}, eventName="push"), [])
         self.assertEqual(groupsOf({}, eventName="push", dispatchGroups="bench-arm64"), ["bench-arm64"])
+        # Benchmark arm64's dispatch names its group too: its full lane alone would not run a nightly-tier one.
+        self.assertEqual(set(groupsOf({}, eventName="workflow_dispatch", dispatchGroups="bench-arm64")),
+                         {*FULL_TIER, "bench-arm64"})
 
     def test_aMergeGroupRunsTheUnionOfItsMembersLabels(self):
         event = mergeGroup()
@@ -357,7 +371,7 @@ class JobGroupsTest(unittest.TestCase):
         self.assertEqual((result["lane"], result["groups"]), ("quick", ["freebsd-x86", "freebsd-arm64", "tsan"]))
         # With a ci:full member: its lane's groups, and the members' labels besides.
         labels = ciPlan.mergeGroupLabels(event, chainOf(*TWO_MERGES),
-                                         pullsOf({FIRST: [ciPlan.FULL_LABEL], SECOND: ["ci:freebsd-arm64"]}))
+                                         pullsOf({FIRST: [ciPlan.FULL_LABEL], SECOND: ["ci:freebsd-arm64", "ci:bench"]}))
         result = ciPlan.plan("merge_group", event["merge_group"]["head_ref"], event, "", list(labels.values()))
         self.assertEqual((result["lane"], result["groups"]), ("full", EVERY_GROUP))
 
@@ -377,10 +391,10 @@ class JobGroupsTest(unittest.TestCase):
 
     def test_aPathRuleRunsItsGroup(self):
         cases = {
-            "src/isoline/compiler/arm64/Emitter.cpp": ["bench-arm64"],
-            "benchmarks/shootout/fib.wat": ["bench-arm64"],
+            "src/isoline/compiler/arm64/Emitter.cpp": [],
+            "benchmarks/shootout/fib.wat": [],
             "src/isoline/platform/FaultContextFreeBSDArm64.cpp": ["freebsd-x86"],
-            "src/isoline/execution/StackBoundsFreeBsd.cpp": ["freebsd-x86", "bench-arm64"],
+            "src/isoline/execution/StackBoundsFreeBsd.cpp": ["freebsd-x86"],
             "tests/fuzz/CompileFuzzer.cpp": ["fuzz-smoke"],
             "coverage-baseline-arm64.txt": ["coverage"],
             "src/isoline/interpreter/Interpreter.cpp": [],
@@ -396,9 +410,11 @@ class JobGroupsTest(unittest.TestCase):
                 with self.subTest(group=group.name):
                     self.assertEqual(group.paths, ())
         everything = [f"{group.name}/{pattern}" for group in ciPlan.GROUPS for pattern in group.paths]
-        self.assertNotIn("freebsd-arm64", groupsOf(pullRequest(), changed=everything + ["x/FreeBSDArm64.cpp"]))
+        nightly = {group.name for group in ciPlan.GROUPS if group.tier == "nightly"}
+        self.assertEqual(nightly, {"freebsd-arm64", "bench-arm64"})
+        self.assertFalse(nightly & set(groupsOf(pullRequest(), changed=everything + ["x/FreeBSDArm64.cpp"])))
         with contextlib.redirect_stderr(io.StringIO()):
-            self.assertNotIn("freebsd-arm64", groupsOf(pullRequest(), changed=None))
+            self.assertFalse(nightly & set(groupsOf(pullRequest(), changed=None)))
 
     def test_unreadChangedFilesRunEveryGroupWithPathRules(self):
         result = ciPlan.plan("pull_request", "refs/pull/7/merge", pullRequest(), "", changedFiles=None)

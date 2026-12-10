@@ -7,9 +7,10 @@ name: Benchmark arm64
 # is measured again, at most three times, and is then unmeasured, which fails the gate as a miss does.
 # A branch without a pull request (or before this workflow reaches master, where workflow_dispatch needs it) is
 # measured by pushing a tag bench-arm64/<anything> at its commit.
-# On a pull request it is the job group bench-arm64 (docs/ci.md, scripts/ci-plan.py): it runs when the pull request
-# changes the compiler, the execution layer or the benchmarks (the group's path rules), or carries ci:bench or
-# ci:full; a plan job decides, so the rule is the table's and not a path filter here. A draft runs nothing until it
+# On a pull request it is the job group bench-arm64 (docs/ci.md, scripts/ci-plan.py), nightly-tier: a run of hours,
+# it runs only on a pull request labelled ci:bench, never through ci:full or a changed path. A plan job decides, so
+# the rule is the table's. Per pull request, performance is guarded by the instruction counts each train member
+# measures (CONTRIBUTING.md, "Merge flow"); a CI gate on them is #149. A draft runs nothing until it
 # is marked ready for review.
 on:
   push:
@@ -30,7 +31,7 @@ env:
 
 jobs:
   # The groups the run enables (scripts/ci-plan.py), of which this workflow reads bench-arm64's alone. A tag push
-  # asks for the bars by its name, as a dispatch of the full lane enables them.
+  # and a dispatch ask for the bars by the group's name.
   plan:
     name: Plan the lane
     if: github.event.pull_request.draft != true
@@ -42,12 +43,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: scripts
-          # A pull request's merge commit and its base, the first parent, whose difference the path rules read.
+          # A pull request's merge commit and its base, the first parent: the plan reads the changed files (for the
+          # other groups' path rules), and warns when it cannot.
           fetch-depth: ${{ github.event_name == 'pull_request' && '2' || '1' }}
       - name: Plan
         id: plan
         env:
-          ISOLINE_CI_GROUPS: ${{ github.event_name == 'push' && 'bench-arm64' || '' }}
+          ISOLINE_CI_GROUPS: ${{ github.event_name != 'pull_request' && 'bench-arm64' || '' }}
         run: python3 -I scripts/ci-plan.py >> "$GITHUB_OUTPUT"
 
   bars:

@@ -128,9 +128,9 @@ These are the rules for landing work. They bind every contributor, and every age
    - CI runs once, on the combination, in merge order.
    - The train takes the quick lane, unless a member carries `ci:full`: then it takes the full lane.
    - It also runs the job groups its members' labels name: `ci:freebsd`, `ci:coverage`, `ci:tsan`, … add one
-     group each, to any lane ([docs/ci.md](docs/ci.md#job-groups)). FreeBSD aarch64, emulated for hours, runs
-     on a pull request or a train only through its own label, `ci:freebsd-arm64`; `ci:full` leaves it to the
-     nightly run.
+     group each, to any lane ([docs/ci.md](docs/ci.md#job-groups)). The jobs of hours run on a pull request or
+     a train only through their own labels: FreeBSD aarch64, emulated, through `ci:freebsd-arm64`, and the arm64
+     benchmark bars through `ci:bench`. `ci:full` leaves them out.
    - A red train drops the member that broke it, and runs again without it.
    - Each member's performance is measured on its own before it joins a train, so that a regression stays
      attributable: its instruction counts (`scripts/benchmark.py instructions --compare`,
