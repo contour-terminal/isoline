@@ -16,8 +16,10 @@ set -euo pipefail
 # machine on the LAN names it once (PACE_CACHE=<host>:6675), and every later run keeps what the config holds.
 declare -A ROW_CPUS=([desktop]=0-5,7-21,23-31 [laptop]=)
 declare -A ROW_RUNNERS=([desktop]=1 [laptop]=2)
-declare -A ROW_SLOT_MEMORY=([desktop]=12 [laptop]=14)
-declare -A ROW_BUILD_PARALLEL=([desktop]=10 [laptop]=10)
+declare -A ROW_SLOT_MEMORY=([desktop]=14 [laptop]=14)
+# A GCC debug build's last stage is its test executables' links, a GNU ld of 1 to 2 GB each: ten at a time in 12 GB
+# held the desktop's slot at its cap for 40 minutes (2026-12-10). Six fit 14 GB, with room for the compiles beside.
+declare -A ROW_BUILD_PARALLEL=([desktop]=6 [laptop]=6)
 declare -A ROW_PACE_CACHE=([desktop]=host.containers.internal:6675)
 [ -n "${ROW_RUNNERS[$MACHINE]+set}" ] || { echo "no row for machine $MACHINE: add one to install.sh" >&2; exit 1; }
 ALLOWED_CPUS=${ALLOWED_CPUS-${ROW_CPUS[$MACHINE]}}
@@ -90,9 +92,9 @@ fi
 install -m 0644 "$here/isoline-runner@.service" /etc/systemd/system/isoline-runner@.service
 install -d -m 0755 /etc/systemd/system/isoline-runner@.service.d
 {
+  # No MemoryHigh: throttling a job at its cap stalled a build for 40 minutes, where an OOM kill fails it at once.
   echo "# One slot's memory (written by install.sh): the slice's cap divided among its slots."
   echo "[Service]"
-  echo "MemoryHigh=$((SLOT_MEMORY * 15 / 16))G"
   echo "MemoryMax=${SLOT_MEMORY}G"
 } > /etc/systemd/system/isoline-runner@.service.d/50-memory.conf
 {

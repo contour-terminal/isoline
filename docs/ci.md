@@ -434,9 +434,11 @@ release, then rerun `install.sh`.
 
 Each machine's `isoline-runner.slice` bounds all of its slots together. Its row in `install.sh` holds the CPUs (the
 desktop's leave threads 6 and 22 free, on every run of the script, not only when an argument says so), `CPUWeight=20`
-and `IOWeight=20` below the owner's work, and each slot's memory, with no swap: 12 GB on the desktop, 14 GB on the
-laptop. The slice's cap is the slots' sum, so no slot takes another's memory. The CI cache has a slice of its own,
-`isoline-cache.slice`. `CMAKE_BUILD_PARALLEL_LEVEL` is 10. The image builds on the slice's CPUs too.
+and `IOWeight=20` below the owner's work, and each slot's memory, with no swap: 14 GB on either machine. The slice's
+cap is the slots' sum, so no slot takes another's memory. The CI cache has a slice of its own, `isoline-cache.slice`.
+`CMAKE_BUILD_PARALLEL_LEVEL` is 6. A GCC debug build ends linking its test executables, a GNU `ld` of 1 to 2 GB each.
+Ten at a time in 12 GB held a slot at its cap for 40 minutes. There is no `MemoryHigh`, so a job that outgrows its
+slot is killed at once rather than throttled. The image builds on the slice's CPUs too.
 
 Tests run eight at a time. Those that measure time are kept out of that: the timing suite is `RUN_SERIAL`, and the
 `perf` label, which asserts wall-clock latency, runs in no preset.
