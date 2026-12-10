@@ -29,7 +29,7 @@ binary/NameSection.cpp | encodeNameSection | 2 | allocates (std::bad_alloc reach
 binary/TypeCanon.cpp | canonicalTypeIds | 1 | a throwing interface
 cache/DirectoryCacheStorage.cpp | DirectoryCacheStorage::open | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 cache/Envelope.cpp | sealObject | 3 | allocates (std::bad_alloc reaches the P17 boundary)
-cache/KeyCustody.cpp | openUserDirectory | 2 | allocates (std::bad_alloc reaches the P17 boundary)
+cache/KeyCustody.cpp | openUserDirectory | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 cache/KeyCustody.cpp | loadOrCreateKey | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/api/Component.cpp | loadCoreModules | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/api/ComponentStore.cpp | exportedFunctionType | 2 | a throwing interface

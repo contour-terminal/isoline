@@ -331,6 +331,12 @@ namespace
         std::filesystem::path userDirectory,
         std::vector<std::string> keyDirectory)
     {
+        // The user's directory comes from the environment (an embedder's, or the tool's XDG_*, HOME,
+        // LOCALAPPDATA): a relative one, or one that is only rooted (`/home/j` on Windows), is input to
+        // refuse, never a contract violation (isoline#193). A key below the working directory is worse
+        // than none.
+        if (!userDirectory.is_absolute())
+            co_return refuse(KeyError::NotAbsolute, core::pathToUtf8(userDirectory));
         // Not folded: the system resolves `..` and links in the part that exists. A trailing separator
         // names no component of its own.
         auto path = std::move(userDirectory);
@@ -372,7 +378,6 @@ Task<std::expected<KeyLocation, KeyFailure>> openUserDirectory(core::fs::IDescri
                                                                std::filesystem::path userDirectory,
                                                                std::vector<std::string> keyDirectory)
 {
-    Require(userDirectory.is_absolute());
     Require(std::ranges::all_of(keyDirectory, detail::isNativeName));
     return openUserDirectoryIn(&fileSystem, std::move(userDirectory), std::move(keyDirectory));
 }
