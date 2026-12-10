@@ -7,6 +7,11 @@ set -euo pipefail
 [ "$(id -u)" -eq 0 ] || { echo "run with sudo" >&2; exit 1; }
 umask 077
 XCODE=${XCODE:-/Applications/Xcode-16.4.0.app}
+# The Mac's own node of the developers' Pace fleet, and the pace built for it (docs/ci.md, "Self-hosted runners"):
+# PACE_BIN= the directory of the fleet's pace-cc (the Mac's /opt/pace/bin, root:wheel 0755, which the runner user
+# runs in place), PACE_NODE= the node's address.
+PACE_BIN=${PACE_BIN:-}
+PACE_NODE=${PACE_NODE:-127.0.0.1:6674}
 [ -d "$XCODE/Contents/Developer" ] || { echo "no Xcode at $XCODE" >&2; exit 1; }
 VERSION=2.339.0
 SHA256=663c02b9a236af59c56083952e19e0e8a92db6118f6dd6bb57f65bb40085d1a0   # actions/runner release page, osx-arm64
@@ -53,6 +58,13 @@ rm -rf "$lib/actions-runner"; mkdir -p "$lib/actions-runner"
 tar -xzf "$work/runner.tgz" -C "$lib/actions-runner"
 rm -rf "$work"
 chown -R root:wheel "$lib/actions-runner"; chmod -R a+rX "$lib/actions-runner"
+
+# The fleet's pace, run in place by the runner user.
+paceEnv=""
+if [ -n "$PACE_BIN" ]; then
+  [ -x "$PACE_BIN/pace-cc" ] || { echo "no pace-cc in $PACE_BIN" >&2; exit 1; }
+  paceEnv="ISOLINE_PACE_BIN=$PACE_BIN ISOLINE_PACE_NODE=$PACE_NODE"
+fi
 
 # The trust hook: identical to .github/runner/image/job-started.sh on the Linux image.
 cat > "$lib/job-started.sh" <<'HOOK'
@@ -109,9 +121,10 @@ while true; do
   if ! response=\$(github -X POST "\$api/generate-jitconfig" -d "\$body"); then failed "minting failed"; continue; fi
   id=\$(/usr/bin/jq -r '.runner.id' <<< "\$response")
   # A fresh home: nothing of the last job survives (workspace, caches, keychains, tool installs). Only what TCC and SIP
-  # protect from root without Full Disk Access stays, and holds no build state: the sandbox containers and
-  # containermanagerd's cache. Everything else of ~/Library goes too: Developer (DerivedData, module caches),
-  # Caches, Logs, Preferences, Keychains. What survives is logged.
+  # protect from root without Full Disk Access stays, or what the system recreates at once, and none of it holds
+  # build state: the sandbox containers, containermanagerd's cache, Mail and Preferences (measured on the Mac,
+  # 2026-12-10). Everything else of ~/Library goes: Developer (DerivedData, module caches), Caches, Logs, Keychains.
+  # What survives is logged.
   pkill -9 -u runner 2>/dev/null; sleep 1
   find /Users/runner -mindepth 1 -maxdepth 1 ! -name Library -exec rm -rf {} + 2>/dev/null
   find /Users/runner/Library -mindepth 1 -maxdepth 1 ! -name Containers ! -name ContainerManager \\
@@ -126,6 +139,7 @@ while true; do
     /usr/bin/sudo -u runner -H /usr/bin/env -i HOME=/Users/runner USER=runner LOGNAME=runner \\
       PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin LANG=en_US.UTF-8 \\
       DEVELOPER_DIR="$XCODE/Contents/Developer" ImageOS=macos15 \\
+      $paceEnv \\
       ACTIONS_RUNNER_HOOK_JOB_STARTED="$lib/job-started.sh" \\
       /usr/sbin/taskpolicy -d throttle \\
       /bin/bash -c 'IFS= read -r ACTIONS_RUNNER_INPUT_JITCONFIG; export ACTIONS_RUNNER_INPUT_JITCONFIG; cd /Users/runner/actions-runner && exec ./run.sh'
