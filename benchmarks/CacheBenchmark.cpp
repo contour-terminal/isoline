@@ -6,8 +6,8 @@
 // What the ahead-of-time cache costs and saves (docs/cache.md, "Measured"): the throughput of
 // cache::hashModule() and cache::verifyObject() at 64 KiB, 1 MiB and 16 MiB; the cache's own operations at
 // those module sizes, on the in-memory and the directory storage (CacheOperationTable: seal, store, a hit, a
-// miss, and a store into a full cache with the eviction round it starts), each timed twice for an A/A
-// spread; and, for each module named, the
+// miss, and a store into a full cache with the eviction round it starts), each timed in two passes for an A/A
+// spread, each pass after one untimed warm-up iteration; and, for each module named, the
 // time from nothing to a module that has made its first call, by a fresh compile (Engine::load()) and from
 // the cache (open the key and the cache, lookup(), loadPrecompiled()), as the median and the 90th percentile
 // of the samples. `--module` modules are instantiated and their run(i32) -> i64 is called with 0, as
@@ -629,6 +629,9 @@ std::expected<void, PassFailure> storeUntimed(isoline::cli::ToolRuntime& runtime
     return {};
 }
 
+/// The iterations of an operation pass's sample loop that run before its samples, untimed in the report.
+inline constexpr auto WarmUpIterations = uint32_t { 1 };
+
 /// One pass over one module size and one storage: every operation's samples.
 struct OperationPass
 {
@@ -641,7 +644,8 @@ struct OperationPass
 /// Times every operation of CacheOperationTable @p samples times, on two caches of storage @p kind holding
 /// ResidentEntries entries each: one without a cap, for the seal, the store, the hit and the miss, and one
 /// whose cap the next store passes, for the evicting store. Each sample leaves both caches as it found them.
-/// @param samples How many samples of each operation.
+/// The samples follow WarmUpIterations iterations that do the same and are discarded.
+/// @param samples How many samples of each operation, the warm-up's not counted.
 /// @param clock The steady clock.
 /// @param scratch The runtime, the wall clock and the scratch directory.
 /// @param environment The tool's environment.
@@ -697,7 +701,7 @@ std::expected<OperationPass, PassFailure> measureOperationPass(uint32_t samples,
         pass.samples.at(static_cast<std::size_t>(operation)).push_back(time);
     };
 
-    for ([[maybe_unused]] auto const sample: std::views::iota(uint32_t { 0 }, samples))
+    for (auto const iteration: std::views::iota(uint32_t { 0 }, WarmUpIterations + samples))
     {
         // The module's hash is the caller's (hashModule's own row), so the contents are made untimed.
         auto contents = maker.next();
@@ -749,6 +753,11 @@ std::expected<OperationPass, PassFailure> measureOperationPass(uint32_t samples,
                 return std::unexpected { refilled.error() };
         if (evictingCache.statistics().evicted != evictedBefore + evicted)
             return std::unexpected { PassFailure { "the refill below the cap evicted" } };
+
+        // A warm-up iteration's samples and evictions are discarded: it alone pays for the first run of the
+        // code and the first use of the allocator's and the file system's caches in this pass.
+        if (iteration < WarmUpIterations)
+            pass = OperationPass { .objectBytes = pass.objectBytes };
     }
     return pass;
 }
