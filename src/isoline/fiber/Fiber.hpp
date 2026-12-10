@@ -3,6 +3,8 @@
 // A fiber (P12 D1, D3): an entry that runs on a stack of its own, suspends back to whoever resumed it, and is
 // resumed again, possibly by another OS thread (D7: nothing thread-affine may be live across suspend()).
 
+#include <core/Assert.hpp>
+
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -57,14 +59,32 @@ class Fiber
     ~Fiber();
 
     /// Switches into the fiber: starts it, or continues it where it suspended, with suspend() returning
-    /// @p signal. Pre (checked): neither running nor finished.
+    /// @p signal. Pre (checked): neither running nor finished. Inline, as suspend(), so that the caller's
+    /// call of the switch site is the only call above the switch: a switch returns into the other stack's
+    /// calls, and every return above it mispredicts once per switch (D20).
     /// @param signal What suspend() returns in the fiber.
     /// @return Whether it suspended again or finished.
-    [[nodiscard]] FiberState resume(ResumeSignal signal);
+    [[nodiscard]] FiberState resume(ResumeSignal signal)
+    {
+        Require(_phase != Phase::Running && _phase != Phase::Finished);
+        _signal = signal;
+        _phase = Phase::Running;
+        switchIntoFiber();
+        return state();
+    }
 
     /// Switches out of the fiber, back to its resumer. Pre (checked): called on this fiber, while it runs.
     /// @return The signal of the resume that continues it.
-    [[nodiscard]] ResumeSignal suspend();
+    [[nodiscard]] ResumeSignal suspend()
+    {
+        Require(_phase == Phase::Running);
+        // A fiber that resumed another is running too: only the innermost one, on whose stack the caller is,
+        // may switch out.
+        Require(_switcher->runsTheCaller());
+        _phase = Phase::Suspended;
+        switchOutOfFiber();
+        return _signal;
+    }
 
     /// Its stack.
     /// @return It.
@@ -72,7 +92,10 @@ class Fiber
 
     /// Where it stands: Suspended until it finishes (a fiber not yet started is Suspended too).
     /// @return Its state.
-    [[nodiscard]] FiberState state() const noexcept;
+    [[nodiscard]] FiberState state() const noexcept
+    {
+        return _phase == Phase::Finished ? FiberState::Finished : FiberState::Suspended;
+    }
 
     /// The stack back, for a pool. Pre (checked): never started, or finished.
     /// @param fiber The fiber, destroyed.

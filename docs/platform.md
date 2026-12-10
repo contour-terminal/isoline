@@ -558,19 +558,46 @@ switch too: code that suspends or resumes a fiber is a listed site of its own, u
 `pthread_self()`, declared `const`, and the first `-O2` build of `Fiber.resumesOnAnotherThread` reused the id it
 read before a `suspend()` after it, on another thread; the test now reads it through a volatile function pointer.
 
-**Cost.** `isoline-benchmark-fiber-switch` (`benchmarks/FiberSwitch.cpp`) times 10 M suspend/resume round
-trips on the host backend after 100 k of warm-up, and prints the median of five runs:
+**Cost.** `isoline-benchmark-fiber-switch` (`benchmarks/FiberSwitch.cpp`) times round trips on the host backend
+(10 M per run after 100 k of warm-up; `--iterations` changes it) and prints the median of five runs per row, as
+`fiber-switch <backend> <row> <shadow stack> <ns>`. The `fiber` row is `Fiber::resume()` into a fiber that
+`suspend()`s right back, with its checked preconditions and the build's sanitizer hooks: what a caller pays. The
+`raw` row is the Switch backend's assembly alone, two `isolineFiberSwitch` calls ping-ponging between two stacks
+(`SwitchFiberAbi.hpp`): the floor under the fiber row. `--row fiber|raw` runs one row alone, for a counter tool.
+The shadow stack is the process's, so one binary gives both columns: glibc puts a CET build on the shadow stack
+with `GLIBC_TUNABLES=glibc.cpu.hwcaps=SHSTK`.
 
-| Machine | Backend | Build | ns per round trip |
-|---|---|---|---|
-| i9-14900HX (Raptor Lake), Linux 7.2, clang 22 | `switch` | `clang-cet` (-O2), no shadow stack | 54 to 57 |
-| i9-14900HX (Raptor Lake), Linux 7.2, clang 22 | `switch` | `clang-cet` (-O2), CET shadow stack enforced | 106 to 108 |
+Recipe: `cmake --preset clang-release -DISOLINE_BENCHMARKS=ON`, `cmake --build out/clang-release --target
+isoline-benchmark-fiber-switch` (clang 22, -O3, `-fcf-protection=full`, no sanitizer), then
+`taskset -c 2 out/clang-release/benchmarks/isoline-benchmark-fiber-switch`, with and without the tunable, seven
+times each after `orchestrate.py wait-quiet --load 12 --timeout 900`. Machine: i9-14900HX (Raptor Lake, CPU 2 a
+P-core), Linux 7.2. The machine never got quiet (load 18 to 34 throughout, other builds sharing the cores), so
+these are **loaded** figures, lower clocks included; the counters below are the steadier comparison.
 
-The assembly alone, two `isolineFiberSwitch` calls ping-ponging between two stacks, takes 19 ns per round trip on
-the same machine: most of the rest is the return-stack mispredictions every return above a switch takes, since
-a switch returns into the other stack's call chain (`Fiber::resume`, the switch site, the backend's switcher,
-the assembly: each level mispredicts once per switch). The shadow stack doubles the cost (`rstorssp` and
-`saveprevssp` per switch). The 9950X3D and M1 figures, against D20's 20 ns bar, are Task 10's.
+| Row | Shadow stack | Before (65128797) | After | Cycles per round trip, before / after |
+|---|---|---|---|---|
+| `fiber` | none | 74 (62 to 79) | 30 (29 to 31) | 261¹ / 106 |
+| `raw` | none | 24 (21 to 25) | 24 (22 to 26) | 83 / 83 |
+| `fiber` | CET | 134 (125 to 143) | 103 | 490¹ / 347 |
+| `raw` | CET | 88 (78 to 92) | 90 | 322 / 322 |
+
+¹ Derived: the before binary had no `--row`, so the two rows were counted together and the raw row's count
+taken off (a fiber-only count of the original code, before the raw row existed, read 218).
+The after column is not the full recipe: six runs of the `fiber` row and single runs of the others, under the
+same load, before the machine went to quiet mode; Task 10 re-measures on a quiet machine.
+
+The switch returns into the other stack's call chain, so every `ret` above it mispredicts once per switch: the
+counters (`BR_MISP_RETIRED.RET`) read 6 per fiber round trip before, 2 after, as for the raw row. Before, a
+switch sat four calls deep (`Fiber::resume`, the switch site, the backend's switcher, the assembly) with the
+no-sanitizer hooks out-of-line calls around it; now `resume()` and `suspend()` are inline, the hooks compile to
+nothing without a sanitizer (`FiberSanitizerChoice.hpp`), and the switch site and the switcher tail-call the
+assembly, so the caller's call into the switch site is the only return above the switch. What is left over the
+raw row, some 20 cycles, is the checked preconditions (`runsTheCaller()` included: removing it changed no cycle
+count), the virtual switcher's indirect jump and the `std::function` around the fiber's loop. Two mispredicted
+returns per round trip are the floor of a switch that returns with `ret`; jumping instead would need a landing
+pad at every return site under IBT and BTI. The shadow stack's `rstorssp` and `saveprevssp` cost some 120 cycles
+per switch, in the assembly alone. The 9950X3D and M1 figures, against D20's 20 ns bar, are Task 10's; at this
+i9's unloaded 5+ GHz, 106 cycles are about 20 ns.
 
 ## P6 obligations (what P6 must produce against P7's seams)
 

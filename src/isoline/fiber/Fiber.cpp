@@ -2,17 +2,17 @@
 // The switch sites of a fiber (D7) are switchIntoFiber() and switchOutOfFiber(), each never inlined
 // (ISOLINE_FIBER_SWITCH_SITE, the front end's noinline attribute, fiber/CMakeLists.txt), so that nothing
 // thread-affine one of their callers holds is live across the switch; scripts/check-thread-local.py holds
-// them to that.
+// them to that. Each ends in its switch, with the sanitizer hooks no-ops in a build without a sanitizer
+// (FiberSanitizer.hpp), so that the switch is a tail call: no return of theirs sits above it, which would
+// mispredict on every switch (a switch returns into the other stack's calls; D20).
 #include <isoline/fiber/Fiber.hpp>
 
 #include <core/Assert.hpp>
 
-#include <cstddef>
 #include <cstdlib>
 #include <expected>
 #include <functional>
 #include <memory>
-#include <span>
 #include <utility>
 
 #include <isoline/fiber/FiberBackend.hpp>
@@ -62,31 +62,6 @@ bool Fiber::hasNoLiveFrames() const noexcept
     return _phase == Phase::Fresh || _phase == Phase::Finished;
 }
 
-FiberState Fiber::state() const noexcept
-{
-    return _phase == Phase::Finished ? FiberState::Finished : FiberState::Suspended;
-}
-
-FiberState Fiber::resume(ResumeSignal signal)
-{
-    Require(_phase != Phase::Running && _phase != Phase::Finished);
-    _signal = signal;
-    _phase = Phase::Running;
-    switchIntoFiber();
-    return state();
-}
-
-ResumeSignal Fiber::suspend()
-{
-    Require(_phase == Phase::Running);
-    // A fiber that resumed another is running too: only the innermost one, on whose stack the caller is, may
-    // switch out.
-    Require(_switcher->runsTheCaller());
-    _phase = Phase::Suspended;
-    switchOutOfFiber();
-    return _signal;
-}
-
 FiberStack Fiber::retire(std::unique_ptr<Fiber> fiber) noexcept
 {
     ISOLINE_PRECONDITION(fiber != nullptr && fiber->hasNoLiveFrames());
@@ -95,10 +70,7 @@ FiberStack Fiber::retire(std::unique_ptr<Fiber> fiber) noexcept
 
 ISOLINE_FIBER_SWITCH_SITE void Fiber::switchIntoFiber() noexcept
 {
-    auto const stack = _stack.placement() == StackPlacement::Isoline
-                           ? std::span<std::byte const> { _stack.usable() }
-                           : std::span<std::byte const> {};
-    _sanitizer.beforeSwitchIn(stack);
+    _sanitizer.beforeSwitchIn(_stack);
     _switcher->switchIn();
     _sanitizer.afterSwitchIn();
 }

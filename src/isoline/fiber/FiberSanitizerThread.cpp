@@ -3,11 +3,10 @@
 // destroyed with it; before a switch in, the resumer's context (the thread's, or another fiber's), which the
 // switch out returns to. A switch synchronizes the two, so a fiber resumed on another thread carries its
 // happens-before.
-#include <cstddef>
-#include <span>
 #include <utility>
 
 #include <isoline/fiber/FiberSanitizer.hpp>
+#include <isoline/fiber/FiberStack.hpp>
 #include <sanitizer/tsan_interface.h>
 
 // The hooks are not instrumented themselves: one that switches ThreadSanitizer's fiber context would
@@ -21,32 +20,32 @@
 namespace isoline::fiber
 {
 
-ISOLINE_FIBER_UNINSTRUMENTED FiberSanitizer::FiberSanitizer() noexcept:
-    _contexts { .fiber = __tsan_create_fiber(0) }
+ISOLINE_FIBER_UNINSTRUMENTED FiberSanitizerContexts FiberSanitizer::hookedContexts() noexcept
 {
+    return { .fiber = __tsan_create_fiber(0) };
 }
 
-ISOLINE_FIBER_UNINSTRUMENTED void FiberSanitizer::beforeSwitchIn(
-    std::span<std::byte const> /*fiberStack*/) noexcept
+ISOLINE_FIBER_UNINSTRUMENTED void FiberSanitizer::hookBeforeSwitchIn(
+    FiberStack const& /*fiberStack*/) noexcept
 {
     _contexts.resumer = __tsan_get_current_fiber();
     __tsan_switch_to_fiber(_contexts.fiber, 0);
 }
 
-ISOLINE_FIBER_UNINSTRUMENTED void FiberSanitizer::afterSwitchIn() const noexcept
+ISOLINE_FIBER_UNINSTRUMENTED void FiberSanitizer::hookAfterSwitchIn() const noexcept
 {
 }
 
-ISOLINE_FIBER_UNINSTRUMENTED void FiberSanitizer::afterArrival() noexcept
+ISOLINE_FIBER_UNINSTRUMENTED void FiberSanitizer::hookAfterArrival() noexcept
 {
 }
 
-ISOLINE_FIBER_UNINSTRUMENTED void FiberSanitizer::beforeSwitchOut(FiberDeparture /*departure*/) noexcept
+ISOLINE_FIBER_UNINSTRUMENTED void FiberSanitizer::hookBeforeSwitchOut(FiberDeparture /*departure*/) noexcept
 {
     __tsan_switch_to_fiber(std::exchange(_contexts.resumer, nullptr), 0);
 }
 
-ISOLINE_FIBER_UNINSTRUMENTED void FiberSanitizer::atDestruction() noexcept
+ISOLINE_FIBER_UNINSTRUMENTED void FiberSanitizer::hookAtDestruction() noexcept
 {
     __tsan_destroy_fiber(std::exchange(_contexts.fiber, nullptr));
 }

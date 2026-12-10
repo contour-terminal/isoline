@@ -10,8 +10,13 @@
 #include <isoline/fiber/FiberBackend.hpp>
 #include <isoline/fiber/FiberBackendChoice.hpp>
 #include <isoline/fiber/FiberError.hpp>
+#include <isoline/fiber/FiberSanitizerChoice.hpp>
+#include <isoline/fiber/FiberStack.hpp>
 #include <isoline/fiber/FiberStackAllocator.hpp>
+#include <isoline/fiber/ShadowStackAllocator.hpp>
+#include <isoline/fiber/SwitchFiberAbi.hpp>
 #include <isoline/fiber/testing/FakeShadowStackAllocator.hpp>
+#include <isoline/fiber/testing/SystemFiberStacks.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/platform/ShadowStackStatus.hpp>
 #include <isoline/platform/ThisPlatform.hpp>
@@ -24,11 +29,17 @@ using isoline::fiber::FiberBackend;
 using isoline::fiber::FiberBackendRow;
 using isoline::fiber::FiberBackendTable;
 using isoline::fiber::FiberError;
+using isoline::fiber::FiberSanitizerHooks;
 using isoline::fiber::FiberStackConfig;
+using isoline::fiber::HostFiberBackend;
 using isoline::fiber::hostFiberBackend;
+using isoline::fiber::HostFiberSanitizerHooks;
 using isoline::fiber::LastFiberBackend;
+using isoline::fiber::SwitchEntry;
+using isoline::fiber::SwitchFrame;
 using isoline::fiber::SystemFiberStackAllocator;
 using isoline::fiber::testing::FakeShadowStackAllocator;
+using isoline::fiber::testing::SystemFiberStacks;
 using isoline::platform::Architecture;
 using isoline::platform::OperatingSystem;
 using isoline::platform::ShadowStackEnforcement;
@@ -80,4 +91,70 @@ TEST_CASE("FiberBackend.noneRefuses")
     auto const fiber = Fiber::create(backendOf(FiberBackend::None), std::move(*stack), {});
     REQUIRE_FALSE(fiber.has_value());
     CHECK(fiber.error() == FiberError::Unsupported);
+}
+
+namespace
+{
+
+/// A fiber on the Switch backend's bare ABI: it counts its arrivals and switches back, until it arrived
+/// @c arrivalsBeforeItReturns times.
+struct BareSwitchFiber
+{
+    SwitchFrame resumer;                  ///< The test's execution, while the fiber runs.
+    SwitchFrame fiber;                    ///< The fiber's, while the test runs.
+    uint64_t arrivals = 0;                ///< How often the fiber was entered.
+    uint64_t arrivalsBeforeItReturns = 0; ///< The arrival on which its main returns.
+};
+
+/// The bare fiber's main; a template for the reason checkTheBareSwitchAbi() is one.
+/// @param argument Its BareSwitchFiber.
+template <FiberBackend Backend>
+void bareSwitchFiberMain(void* argument) noexcept
+{
+    auto& bare = *static_cast<BareSwitchFiber*>(argument);
+    while (++bare.arrivals < bare.arrivalsBeforeItReturns)
+        isolineFiberSwitch(&bare.fiber, &bare.resumer);
+}
+
+/// Starts a bare fiber, switches into it until its main returns, and checks each arrival. A template, so that
+/// a build whose host backend is another never names the assembly, which it lacks.
+template <FiberBackend Backend>
+void checkTheBareSwitchAbi()
+{
+    static_assert(Backend == FiberBackend::Switch, "the bare ABI is the Switch backend's");
+    auto stacks = SystemFiberStacks {};
+    auto const stack = stacks.stack(65'536);
+    auto bare = BareSwitchFiber { .resumer = {}, .fiber = {}, .arrivals = 0, .arrivalsBeforeItReturns = 3 };
+    bare.fiber = SwitchFrame {
+        .stackPointer = stack.top(),
+        .shadowStackPointer = stack.shadowStack() ? isoline::fiber::initialShadowStackPointer(
+                                                        *stack.shadowStack(), ThisPlatform.architecture)
+                                                  : 0,
+    };
+    auto const entry = SwitchEntry { .main = &bareSwitchFiberMain<Backend>,
+                                     .argument = &bare,
+                                     .fiber = &bare.fiber,
+                                     .resumer = &bare.resumer };
+    isolineFiberStart(&bare.resumer, &bare.fiber, &entry);
+    CHECK(bare.arrivals == 1);
+    isolineFiberSwitch(&bare.resumer, &bare.fiber);
+    CHECK(bare.arrivals == 2);
+    // The third arrival returns from main: isolineFiberMain's last switch comes back here, to the entry's
+    // resumer.
+    isolineFiberSwitch(&bare.resumer, &bare.fiber);
+    CHECK(bare.arrivals == 3);
+}
+
+} // namespace
+
+TEST_CASE("FiberBackend.switchAbiRunsTheEntryAndReturnsToItsResumer")
+{
+    // The assembly alone, as isoline-benchmark-fiber-switch's raw row drives it: SwitchEntry is what a fresh
+    // stack runs, its main and then its last switch. Bare switches tell no sanitizer, so a sanitized build
+    // skips.
+    if constexpr (HostFiberBackend == FiberBackend::Switch
+                  && HostFiberSanitizerHooks == FiberSanitizerHooks::Absent)
+        checkTheBareSwitchAbi<HostFiberBackend>();
+    else
+        SKIP("the host's backend is not the Switch backend's assembly, or the build is sanitized");
 }

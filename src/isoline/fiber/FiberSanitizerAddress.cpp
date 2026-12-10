@@ -7,32 +7,38 @@
 #include <span>
 
 #include <isoline/fiber/FiberSanitizer.hpp>
+#include <isoline/fiber/FiberStack.hpp>
 #include <sanitizer/common_interface_defs.h>
 
 namespace isoline::fiber
 {
 
-FiberSanitizer::FiberSanitizer() noexcept: _contexts {}
+FiberSanitizerContexts FiberSanitizer::hookedContexts() noexcept
 {
+    return {};
 }
 
-void FiberSanitizer::beforeSwitchIn(std::span<std::byte const> fiberStack) noexcept
+void FiberSanitizer::hookBeforeSwitchIn(FiberStack const& fiberStack) noexcept
 {
-    __sanitizer_start_switch_fiber(&_contexts.resumerFakeStack, fiberStack.data(), fiberStack.size());
+    // An OS-placed stack's bounds are the OS's: AddressSanitizer is told none.
+    auto const stack = fiberStack.placement() == StackPlacement::Isoline
+                           ? std::span<std::byte const> { fiberStack.usable() }
+                           : std::span<std::byte const> {};
+    __sanitizer_start_switch_fiber(&_contexts.resumerFakeStack, stack.data(), stack.size());
 }
 
-void FiberSanitizer::afterSwitchIn() const noexcept
+void FiberSanitizer::hookAfterSwitchIn() const noexcept
 {
     __sanitizer_finish_switch_fiber(_contexts.resumerFakeStack, nullptr, nullptr);
 }
 
-void FiberSanitizer::afterArrival() noexcept
+void FiberSanitizer::hookAfterArrival() noexcept
 {
     __sanitizer_finish_switch_fiber(
         _contexts.fiberFakeStack, &_contexts.resumerBottom, &_contexts.resumerBytes);
 }
 
-void FiberSanitizer::beforeSwitchOut(FiberDeparture departure) noexcept
+void FiberSanitizer::hookBeforeSwitchOut(FiberDeparture departure) noexcept
 {
     __sanitizer_start_switch_fiber(departure == FiberDeparture::Suspends ? &_contexts.fiberFakeStack
                                                                          : nullptr,
@@ -40,7 +46,7 @@ void FiberSanitizer::beforeSwitchOut(FiberDeparture departure) noexcept
                                    _contexts.resumerBytes);
 }
 
-void FiberSanitizer::atDestruction() noexcept
+void FiberSanitizer::hookAtDestruction() noexcept
 {
 }
 

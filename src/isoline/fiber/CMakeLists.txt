@@ -39,27 +39,27 @@ else()
     set(isolineShadowStackAllocator ShadowStackAllocatorNone.cpp)
 endif()
 
-# The sanitizer's hooks, by ISOLINE_SANITIZE (validated by cmake/IsolinePedantic.cmake).
-set(isolineFiberSanitizerRows "address|FiberSanitizerAddress.cpp" "thread|FiberSanitizerThread.cpp"
-                              "|FiberSanitizerNone.cpp")
+# The sanitizer's hooks, by ISOLINE_SANITIZE (validated by cmake/IsolinePedantic.cmake): sanitizer | source |
+# FiberSanitizerHooks. A build without one compiles no source: its hooks are FiberSanitizer.hpp's inline no-ops,
+# so that the switch sites call nothing around the switch (D20).
+set(isolineFiberSanitizerRows "address|FiberSanitizerAddress.cpp|Present" "thread|FiberSanitizerThread.cpp|Present"
+                              "||Absent")
 set(isolineFiberSanitizer "")
+set(isolineFiberSanitizerHooks "")
 foreach(row IN LISTS isolineFiberSanitizerRows)
-    string(REPLACE "|" ";" fields "${row}")
-    list(LENGTH fields fieldCount)
-    if(fieldCount EQUAL 1)
-        set(rowSanitizer "")
-        list(GET fields 0 rowSource)
-    else()
-        list(GET fields 0 rowSanitizer)
-        list(GET fields 1 rowSource)
+    if(NOT row MATCHES "^([^|]*)[|]([^|]*)[|]([^|]*)$")
+        message(FATAL_ERROR "[isoline] the fiber sanitizer row '${row}' is no 'sanitizer|source|hooks'")
     endif()
-    if("${rowSanitizer}" STREQUAL "${ISOLINE_SANITIZE}")
-        set(isolineFiberSanitizer ${rowSource})
+    if("${CMAKE_MATCH_1}" STREQUAL "${ISOLINE_SANITIZE}")
+        set(isolineFiberSanitizer "${CMAKE_MATCH_2}")
+        set(isolineFiberSanitizerHooks "${CMAKE_MATCH_3}")
     endif()
 endforeach()
-if(NOT isolineFiberSanitizer)
+if(NOT isolineFiberSanitizerHooks)
     message(FATAL_ERROR "[isoline] no fiber sanitizer row for ISOLINE_SANITIZE '${ISOLINE_SANITIZE}'")
 endif()
+configure_file(FiberSanitizerChoice.hpp.in "${PROJECT_BINARY_DIR}/include/isoline/fiber/FiberSanitizerChoice.hpp"
+               @ONLY)
 
 # A switch site is never inlined (D7): the front end's spelling of noinline.
 if(isolineBarrierFrontend STREQUAL "MSVC")
@@ -79,7 +79,7 @@ set_source_files_properties(${isolineFiberSwitchSiteSources} TARGET_DIRECTORY is
 set(isolineOtherFiberSources ${ISOLINE_FIBER_BACKEND_SOURCES})
 list(REMOVE_ITEM isolineOtherFiberSources ${isolineCompiledFiberSources})
 foreach(source IN ITEMS ShadowStackAllocatorLinux.cpp ShadowStackAllocatorNone.cpp FiberSanitizerAddress.cpp
-                        FiberSanitizerThread.cpp FiberSanitizerNone.cpp)
+                        FiberSanitizerThread.cpp)
     if(NOT source STREQUAL isolineShadowStackAllocator AND NOT source STREQUAL isolineFiberSanitizer)
         list(APPEND isolineOtherFiberSources fiber/${source})
     endif()
@@ -105,7 +105,8 @@ target_sources(isoline_core
             FiberStack.hpp
             FiberStackAllocator.hpp
             ShadowStackAllocator.hpp
-            "${PROJECT_BINARY_DIR}/include/isoline/fiber/FiberBackendChoice.hpp")
+            "${PROJECT_BINARY_DIR}/include/isoline/fiber/FiberBackendChoice.hpp"
+            "${PROJECT_BINARY_DIR}/include/isoline/fiber/FiberSanitizerChoice.hpp")
 
 # The fiber tests' probes of the callee-saved registers and the shadow-stack pointer (testing/CalleeSavedProbe.hpp),
 # in the Switch backend's assembly; a build without it compiles a stub its skipped cases never call. Relative to

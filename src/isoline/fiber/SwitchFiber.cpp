@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-// The Switch fiber backend's C++ half (P12 D3): the ABI of its assembly (SwitchX86_64.S, SwitchArm64.S), the
-// switcher that drives it, and isolineFiberMain, the fiber's first C++ frame. The switch sites are the
-// switcher's two members and isolineFiberMain's final switch, each a function of its own that is never
-// inlined (D7: nothing thread-affine is live across a switch; scripts/check-thread-local.py holds the sites
-// to that). ISOLINE_FIBER_SWITCH_SITE is the front end's noinline attribute (fiber/CMakeLists.txt).
+// The Switch fiber backend's C++ half (P12 D3): the switcher that drives its assembly (SwitchX86_64.S,
+// SwitchArm64.S; SwitchFiberAbi.hpp declares the ABI), and isolineFiberMain, the fiber's first C++ frame. The
+// switch sites are the switcher's two members and isolineFiberMain's final switch, each a function of its own
+// that is never inlined (D7: nothing thread-affine is live across a switch; scripts/check-thread-local.py
+// holds the sites to that). ISOLINE_FIBER_SWITCH_SITE is the front end's noinline attribute
+// (fiber/CMakeLists.txt).
 
-#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <expected>
@@ -16,49 +16,8 @@
 #include <isoline/fiber/FiberError.hpp>
 #include <isoline/fiber/FiberStack.hpp>
 #include <isoline/fiber/ShadowStackAllocator.hpp>
+#include <isoline/fiber/SwitchFiberAbi.hpp>
 #include <isoline/platform/ThisPlatform.hpp>
-
-namespace isoline::fiber
-{
-
-namespace
-{
-    /// One execution's saved state, as the assembly keeps it: its stack pointer (the callee-saved registers
-    /// lie above it) and its shadow-stack pointer (x86-64: the SSP, a restore token 8 bytes below it; arm64:
-    /// the address of a cap token; 0 where the process runs on no shadow stack).
-    struct SwitchFrame
-    {
-        std::uintptr_t stackPointer = 0;       ///< Where its callee-saved registers lie.
-        std::uintptr_t shadowStackPointer = 0; ///< Where its shadow stack's token lies.
-    };
-
-    static_assert(offsetof(SwitchFrame, stackPointer) == 0 && offsetof(SwitchFrame, shadowStackPointer) == 8,
-                  "the assembly reads SwitchFrame at these offsets");
-} // namespace
-
-} // namespace isoline::fiber
-
-extern "C"
-{
-    /// Saves the running execution in @p save and resumes the one @p load describes.
-    /// @param save Where the running execution's state goes.
-    /// @param load The execution to resume, which a switch saved.
-    void isolineFiberSwitch(isoline::fiber::SwitchFrame* save,
-                            isoline::fiber::SwitchFrame const* load) noexcept;
-
-    /// Saves the running execution in @p save and enters the fresh stack @p load describes, at its top: it
-    /// runs isolineFiberMain(@p argument) there.
-    /// @param save Where the running execution's state goes.
-    /// @param load The fresh stack's top and its shadow stack's first pointer.
-    /// @param argument isolineFiberMain's argument.
-    void isolineFiberStart(isoline::fiber::SwitchFrame* save,
-                           isoline::fiber::SwitchFrame const* load,
-                           void* argument) noexcept;
-
-    /// The fiber's first C++ frame: runs the switcher's main, then switches out for the last time.
-    /// @param argument The SwitchSwitcher.
-    [[noreturn]] void isolineFiberMain(void* argument) noexcept;
-}
 
 namespace isoline::fiber
 {
@@ -73,8 +32,6 @@ namespace
         /// @param main What the fiber runs.
         /// @param argument Its argument.
         SwitchSwitcher(FiberStack const& stack, FiberMain main, void* argument) noexcept:
-            _main { main },
-            _argument { argument },
             _stackLowest { stack.lowest() },
             _stackTop { stack.top() },
             _resumer {},
@@ -82,9 +39,16 @@ namespace
                      .shadowStackPointer =
                          stack.shadowStack() ? initialShadowStackPointer(*stack.shadowStack(),
                                                                          platform::ThisPlatform.architecture)
-                                             : 0 }
+                                             : 0 },
+            _entry { .main = main, .argument = argument, .fiber = &_fiber, .resumer = &_resumer }
         {
         }
+
+        SwitchSwitcher(SwitchSwitcher const&) = delete;
+        SwitchSwitcher(SwitchSwitcher&&) = delete;
+        SwitchSwitcher& operator=(SwitchSwitcher const&) = delete;
+        SwitchSwitcher& operator=(SwitchSwitcher&&) = delete;
+        ~SwitchSwitcher() override = default;
 
         /// The first switch in starts the fiber at its stack's top; every later one resumes it.
         ISOLINE_FIBER_SWITCH_SITE void switchIn() noexcept override
@@ -92,7 +56,7 @@ namespace
             if (_phase == SwitchPhase::Fresh)
             {
                 _phase = SwitchPhase::Started;
-                isolineFiberStart(&_resumer, &_fiber, this);
+                isolineFiberStart(&_resumer, &_fiber, &_entry);
                 return;
             }
             isolineFiberSwitch(&_resumer, &_fiber);
@@ -112,9 +76,6 @@ namespace
             return _stackLowest <= stackAddress && stackAddress < _stackTop;
         }
 
-        /// Runs the fiber's main, on the fiber.
-        void runMain() const noexcept { _main(_argument); }
-
       private:
         /// Whether the fiber was entered yet.
         enum class SwitchPhase : uint8_t
@@ -123,12 +84,11 @@ namespace
             Started, ///< It was: a switch in resumes it.
         };
 
-        FiberMain _main;                         ///< What the fiber runs.
-        void* _argument;                         ///< Its argument.
         std::uintptr_t _stackLowest;             ///< The fiber's stack's first usable byte.
         std::uintptr_t _stackTop;                ///< One past its last.
         SwitchFrame _resumer;                    ///< The resumer's execution, while the fiber runs.
         SwitchFrame _fiber;                      ///< The fiber's execution, while it is switched out.
+        SwitchEntry _entry;                      ///< What the fiber runs, and its last switch's frames.
         SwitchPhase _phase = SwitchPhase::Fresh; ///< Whether it was entered yet.
     };
 
@@ -164,9 +124,9 @@ namespace detail
 
 ISOLINE_FIBER_SWITCH_SITE void isolineFiberMain(void* argument) noexcept
 {
-    auto* const switcher = static_cast<isoline::fiber::SwitchSwitcher*>(argument);
-    switcher->runMain();
+    auto const& entry = *static_cast<isoline::fiber::SwitchEntry const*>(argument);
+    entry.main(entry.argument);
     // The last switch: the fiber never runs again, and its stack's frames are dead.
-    switcher->switchOut();
+    isolineFiberSwitch(entry.fiber, entry.resumer);
     std::abort();
 }

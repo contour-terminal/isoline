@@ -930,6 +930,7 @@ if(ISOLINE_TESTING)
         "Features"
         "Fiber"
         "FiberBackend"
+        "FiberSanitizer"
         "FiberStack"
         "FixedText"
         "FrameDescription"

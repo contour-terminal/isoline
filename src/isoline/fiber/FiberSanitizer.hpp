@@ -5,11 +5,17 @@
 // no-return handling of a throw and its use-after-return checks see the right stack; ThreadSanitizer the
 // fiber's own context (__tsan_create_fiber, __tsan_switch_to_fiber), so that a fiber resumed on another
 // thread carries its happens-before with it. One file per sanitizer, chosen by ISOLINE_SANITIZE
-// (FiberSanitizerAddress.cpp, FiberSanitizerThread.cpp, FiberSanitizerNone.cpp).
+// (FiberSanitizerAddress.cpp, FiberSanitizerThread.cpp); a build without one compiles none, and every hook is
+// an inline no-op there (FiberSanitizerChoice.hpp), so that a switch site calls nothing but the switch (D20).
+// The hooks are forced inline, so that they never are frames of their own that ThreadSanitizer records on one
+// context and sees return on another.
 
 #include <cstddef>
 #include <cstdint>
-#include <span>
+
+#include <isoline/Inline.hpp>
+#include <isoline/fiber/FiberSanitizerChoice.hpp>
+#include <isoline/fiber/FiberStack.hpp>
 
 namespace isoline::fiber
 {
@@ -38,7 +44,7 @@ class FiberSanitizer
 {
   public:
     /// TSan: creates the fiber's context.
-    FiberSanitizer() noexcept;
+    ISOLINE_ALWAYS_INLINE FiberSanitizer() noexcept: _contexts { initialContexts() } {}
     FiberSanitizer(FiberSanitizer const&) = delete;
     FiberSanitizer(FiberSanitizer&&) = delete;
     FiberSanitizer& operator=(FiberSanitizer const&) = delete;
@@ -47,22 +53,68 @@ class FiberSanitizer
 
     /// On the resumer, right before it switches into the fiber.
     /// @param fiberStack The stack the fiber runs on.
-    void beforeSwitchIn(std::span<std::byte const> fiberStack) noexcept;
+    ISOLINE_ALWAYS_INLINE void beforeSwitchIn(FiberStack const& fiberStack) noexcept
+    {
+        if constexpr (HostFiberSanitizerHooks == FiberSanitizerHooks::Present)
+            hookBeforeSwitchIn(fiberStack);
+    }
 
     /// On the resumer, right after the fiber switched back out.
-    void afterSwitchIn() const noexcept;
+    ISOLINE_ALWAYS_INLINE void afterSwitchIn() const noexcept
+    {
+        if constexpr (HostFiberSanitizerHooks == FiberSanitizerHooks::Present)
+            hookAfterSwitchIn();
+    }
 
     /// On the fiber, right after every arrival, its first included: records the resumer's stack.
-    void afterArrival() noexcept;
+    ISOLINE_ALWAYS_INLINE void afterArrival() noexcept
+    {
+        if constexpr (HostFiberSanitizerHooks == FiberSanitizerHooks::Present)
+            hookAfterArrival();
+    }
 
     /// On the fiber, right before it switches out.
     /// @param departure Whether it will run again.
-    void beforeSwitchOut(FiberDeparture departure) noexcept;
+    ISOLINE_ALWAYS_INLINE void beforeSwitchOut(FiberDeparture departure) noexcept
+    {
+        if constexpr (HostFiberSanitizerHooks == FiberSanitizerHooks::Present)
+            hookBeforeSwitchOut(departure);
+    }
 
     /// On the resumer, as the fiber is destroyed, never on the fiber: TSan destroys the fiber's context.
-    void atDestruction() noexcept;
+    ISOLINE_ALWAYS_INLINE void atDestruction() noexcept
+    {
+        if constexpr (HostFiberSanitizerHooks == FiberSanitizerHooks::Present)
+            hookAtDestruction();
+    }
 
   private:
+    /// The contexts a fiber starts with: the sanitizer's, where the build has one.
+    /// @return They.
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE static FiberSanitizerContexts initialContexts() noexcept
+    {
+        if constexpr (HostFiberSanitizerHooks == FiberSanitizerHooks::Present)
+            return hookedContexts();
+        else
+            return {};
+    }
+
+    // The sanitizer's halves of the hooks above, defined by the row's source file only: a build without a
+    // sanitizer names them in discarded statements alone, which need no definition.
+
+    /// @copydoc initialContexts
+    [[nodiscard]] static FiberSanitizerContexts hookedContexts() noexcept;
+    /// @copydoc beforeSwitchIn
+    void hookBeforeSwitchIn(FiberStack const& fiberStack) noexcept;
+    /// @copydoc afterSwitchIn
+    void hookAfterSwitchIn() const noexcept;
+    /// @copydoc afterArrival
+    void hookAfterArrival() noexcept;
+    /// @copydoc beforeSwitchOut
+    void hookBeforeSwitchOut(FiberDeparture departure) noexcept;
+    /// @copydoc atDestruction
+    void hookAtDestruction() noexcept;
+
     FiberSanitizerContexts _contexts; ///< What the hooks remember.
 };
 
