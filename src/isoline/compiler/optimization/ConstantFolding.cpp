@@ -66,6 +66,14 @@ namespace
         Some, ///< A branch became a jump, or a block a trap.
     };
 
+    /// A wide fold's high half: the constant that defines it, to be listed right after the instruction it
+    /// was split from (Folding::listSplits()).
+    struct Split
+    {
+        std::size_t position = 0; ///< The split instruction's position in its block.
+        uint32_t instruction = 0; ///< The high half's constant.
+    };
+
     /// The pass over one function: its definitions and whether it removed an edge.
     class Folding
     {
@@ -75,6 +83,7 @@ namespace
             _context { context },
             _definitions { definitionsOf(function, context.memory) },
             _operands { &context.memory },
+            _splits { &context.memory },
             _poll { context }
         {
         }
@@ -96,6 +105,15 @@ namespace
         /// cancellation per instruction.
         /// @return Nothing; or Cancelled.
         [[nodiscard]] PassOutcome foldBlock(BlockId block)
+        {
+            auto const folded = foldInstructions(block);
+            listSplits(block);
+            return folded;
+        }
+
+        /// foldBlock()'s walk: the instructions as the block lists them on entry, the splits of wide folds
+        /// recorded to be listed after it (listSplits()).
+        [[nodiscard]] PassOutcome foldInstructions(BlockId block)
         {
             auto const count = _function.block(block).instructions.size();
             for (auto const position: std::views::iota(std::size_t { 0 }, count))
@@ -121,6 +139,7 @@ namespace
                     default:
                         if (foldOperation(block, position, index) == BlockEnd::Ended)
                             return {};
+                        foldWide(position, index);
                         break;
                 }
             }
@@ -237,20 +256,14 @@ namespace
         /// @return Whether it trapped, ending the block.
         BlockEnd foldOperation(BlockId block, std::size_t position, uint32_t index)
         {
-            auto const& instruction = _function.instruction(index);
-            auto const row = foldingRowOf(instruction.operation);
+            auto const row = foldingRowOf(_function.instruction(index).operation);
             if (!row)
                 return BlockEnd::Continues;
-            _operands.clear();
-            for (auto const operand: _function.operands(instruction.operands))
-            {
-                auto const value = constant(operand);
-                if (!value)
-                    return BlockEnd::Continues;
-                _operands.push_back(*value);
-            }
-            auto const type = instruction.type;
-            auto const folded = row->kernel(_operands, type);
+            auto const operands = constantOperands(index);
+            if (!operands)
+                return BlockEnd::Continues;
+            auto const type = _function.instruction(index).type;
+            auto const folded = row->kernel(*operands, type);
             if (!folded)
             {
                 endWithTrap(block, position, folded.error());
@@ -262,6 +275,70 @@ namespace
             rewritten.operation = constantOperationOf(type);
             rewritten.operands = OperandRange { .begin = rewritten.operands.begin, .count = 0 };
             return BlockEnd::Continues;
+        }
+
+        /// The constant values of the operands of the instruction at @p index, when every one is a constant.
+        /// @return Them, gathered in _operands and valid until the next call; nothing when one is not.
+        [[nodiscard]] std::optional<std::span<uint64_t const>> constantOperands(uint32_t index)
+        {
+            _operands.clear();
+            for (auto const operand: _function.operands(_function.instruction(index).operands))
+            {
+                auto const value = constant(operand);
+                if (!value)
+                    return std::nullopt;
+                _operands.push_back(*value);
+            }
+            return std::span<uint64_t const> { _operands };
+        }
+
+        /// Folds the WideFoldingTable operation at @p position, instruction @p index, when all its operands
+        /// are constants: it becomes the constant of its result's low half, and a new constant, listed right
+        /// after it once the block's walk is done (listSplits()), defines its high half. The high half's
+        /// value keeps its ID, so the instructions after it in the block fold on with it.
+        void foldWide(std::size_t position, uint32_t index)
+        {
+            auto const row = wideFoldingRowOf(_function.instruction(index).operation);
+            if (!row)
+                return;
+            auto const operands = constantOperands(index);
+            if (!operands)
+                return;
+            auto const halves = row->kernel(*operands);
+            auto const results = _function.operands(_function.instruction(index).results);
+            Require(results.size() == halves.size());
+            auto const high = results[1];
+            auto builder = Builder { _function };
+            auto const split = builder.splitLastResult(
+                index, constantOperationOf(_function.typeOf(high)), std::array { halves[1] });
+            _definitions[std::to_underlying(high)] = split;
+            _splits.push_back(Split { .position = position, .instruction = split });
+            builder.replaceImmediates(index, std::array { halves[0] });
+            auto& rewritten = _function.instruction(index);
+            rewritten.operation = constantOperationOf(rewritten.type);
+            rewritten.operands = OperandRange { .begin = rewritten.operands.begin, .count = 0 };
+        }
+
+        /// Lists the splits of @p block's walk, each right after the instruction it split, in one pass over
+        /// its list from the back: each instruction moves on by the splits before it.
+        void listSplits(BlockId block)
+        {
+            if (_splits.empty())
+                return;
+            auto& listed = _function.block(block).instructions;
+            auto const original = listed.size();
+            listed.resize(original + _splits.size());
+            auto pending = _splits.size();
+            for (auto const position: std::views::iota(std::size_t { 0 }, original) | std::views::reverse)
+            {
+                if (pending != 0 && _splits[pending - 1].position == position)
+                {
+                    listed[position + pending] = _splits[pending - 1].instruction;
+                    --pending;
+                }
+                listed[position + pending] = listed[position];
+            }
+            _splits.clear();
         }
 
         /// Removes the instructions of @p block from @p position on, and ends it with a trap of @p code: what
@@ -280,7 +357,8 @@ namespace
         Function& _function;
         PassContext& _context;
         std::pmr::vector<uint32_t> _definitions;
-        std::pmr::vector<uint64_t> _operands;            ///< The operands of the operation being folded.
+        std::pmr::vector<uint64_t> _operands;            ///< constantOperands()' storage, reused.
+        std::pmr::vector<Split> _splits;                 ///< The block's wide folds' splits, in its order.
         CancellationPoll _poll;                          ///< Polled per instruction.
         EdgesRemoved _edgesRemoved = EdgesRemoved::None; ///< Then unreachable blocks are removed.
     };

@@ -169,12 +169,13 @@ TEST_CASE("StackBounds.nativeStackFollowsTheLimits")
     {
         auto const limits =
             StoreLimits { .maxCallDepth = 100, .maxStackValues = 1'000, .maxNestedInvocations = 2 };
-        CHECK(requiredNativeStack(Rule, limits)
+        CHECK(requiredNativeStack(Rule, limits, isoline::compiler::machine::WideValues::No)
               == (32 * 1'000) + (256 * 100) + (2 * isoline::execution::NestedInvocationBytes) + StubReserve
                      + isoline::execution::EntryOverheadBytes);
-        CHECK(
-            requiredNativeStack(Rule, StoreLimits { .maxStackValues = std::numeric_limits<uint64_t>::max() })
-            == std::numeric_limits<uint64_t>::max());
+        CHECK(requiredNativeStack(Rule,
+                                  StoreLimits { .maxStackValues = std::numeric_limits<uint64_t>::max() },
+                                  isoline::compiler::machine::WideValues::No)
+              == std::numeric_limits<uint64_t>::max());
     }
     SECTION("the limit: the grant below the entry, but never past the thread's end")
     {

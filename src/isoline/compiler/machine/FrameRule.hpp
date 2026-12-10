@@ -4,9 +4,10 @@
 // The published bound on a native frame: one row per target (ITarget::frameRule()). A function's frame is
 // at most bytesPerStackValue bytes per Wasm stack value it charges (its frame cost) plus a fixed overhead,
 // so that the native stack a store needs follows from its limits alone (P5 Decision "Native frames are
-// bounded by a published per-target rule"). x86-64's row is {32, 256}: per stack value at most 8 B of
-// spill, 8 B of outgoing argument, 8 B of result area and 8 B of slack; the overhead covers the saved
-// registers, alignment, the return address, the frame pointer and the three context values.
+// bounded by a published per-target rule"). x86-64's row is {32, 64, 256}: per stack value at most 8 B of
+// spill, 8 B of outgoing argument, 8 B of result area and 8 B of slack, twice that for a function that
+// involves a v128 (P5b Decision D5: 16 B of each); the overhead covers the saved registers, alignment, the
+// return address, the frame pointer and the three context values.
 
 #include <algorithm>
 #include <array>
@@ -20,6 +21,7 @@
 #include <isoline/compiler/machine/CallingConvention.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/compiler/machine/WideValues.hpp>
 
 namespace isoline::compiler::machine
 {
@@ -75,27 +77,41 @@ inline constexpr auto LargestStubStackBudgetBytes =
 struct FrameRule
 {
     uint32_t bytesPerStackValue = 0; ///< The most frame bytes per Wasm stack value a function charges.
-    uint32_t frameOverhead = 0;      ///< The frame bytes every function may take beyond those.
+    /// The most frame bytes per Wasm stack value of a function that involves a v128 (WideValues::Yes).
+    uint32_t bytesPerWideStackValue = 0;
+    uint32_t frameOverhead = 0; ///< The frame bytes every function may take beyond those.
     /// The most bytes any frame may take, whatever its stack values: what the target's code and unwind
     /// records can describe (arm64: Windows' alloc_l, 2^24 − 1 units of 16 bytes); unbounded by default.
     uint64_t largestFrameBytes = std::numeric_limits<uint64_t>::max();
+
+    /// The most frame bytes per stack value of code that involves @p values.
+    /// @param values Whether it involves a v128.
+    /// @return bytesPerWideStackValue for wide code; bytesPerStackValue otherwise.
+    [[nodiscard]] constexpr uint32_t bytesPerValue(WideValues values) const noexcept
+    {
+        return values == WideValues::Yes ? bytesPerWideStackValue : bytesPerStackValue;
+    }
 
     /// Whether both rules bound frames alike.
     [[nodiscard]] constexpr bool operator==(FrameRule const&) const noexcept = default;
 };
 
 /// The most bytes a frame of @p frameCost stack values may take under @p rule:
-/// bytesPerStackValue × frameCost + frameOverhead, saturated at the largest uint64_t, and at most
+/// bytesPerValue(@p values) × frameCost + frameOverhead, saturated at the largest uint64_t, and at most
 /// largestFrameBytes.
 /// @param rule The target's rule.
 /// @param frameCost The Wasm stack values the function charges.
+/// @param values Whether the function involves a v128, which takes the wide rate.
 /// @return The bound.
-[[nodiscard]] constexpr uint64_t maximumFrameBytes(FrameRule rule, uint64_t frameCost) noexcept
+[[nodiscard]] constexpr uint64_t maximumFrameBytes(FrameRule rule,
+                                                   uint64_t frameCost,
+                                                   WideValues values) noexcept
 {
     constexpr auto Largest = std::numeric_limits<uint64_t>::max();
-    if (rule.bytesPerStackValue != 0 && frameCost > (Largest - rule.frameOverhead) / rule.bytesPerStackValue)
+    auto const perValue = uint64_t { rule.bytesPerValue(values) };
+    if (perValue != 0 && frameCost > (Largest - rule.frameOverhead) / perValue)
         return rule.largestFrameBytes;
-    return std::min((rule.bytesPerStackValue * frameCost) + rule.frameOverhead, rule.largestFrameBytes);
+    return std::min((perValue * frameCost) + rule.frameOverhead, rule.largestFrameBytes);
 }
 
 /// A target's stack rule: the stack pointer's alignment every call leaves with, and what a call pushes.
@@ -136,14 +152,16 @@ struct StackRule
 /// Whether a frame of @p totalBytes keeps @p rule's size bound for a function of @p frameCost stack values.
 /// @param rule The target's rule.
 /// @param frameCost The Wasm stack values the function charges.
+/// @param values Whether the function involves a v128.
 /// @param totalBytes The frame's size.
 /// @return Nothing; or FrameTooLarge, with what the frame needs and what the rule allows, a refusal of
 ///         the function (an implementation limit, never a Require: guest input reaches it).
 [[nodiscard]] constexpr std::expected<void, CompileError> checkFrameSize(FrameRule rule,
                                                                          uint64_t frameCost,
+                                                                         WideValues values,
                                                                          uint64_t totalBytes) noexcept
 {
-    auto const limit = maximumFrameBytes(rule, frameCost);
+    auto const limit = maximumFrameBytes(rule, frameCost, values);
     if (totalBytes > limit)
         return std::unexpected { CompileError {
             .code = CompileErrorCode::FrameTooLarge, .requested = totalBytes, .limit = limit } };
@@ -177,6 +195,7 @@ struct StackRule
 /// @param stack The target's stack rule.
 /// @param host The host convention's row (the stubs').
 /// @param frameCost The Wasm stack values the function charges.
+/// @param values Whether the function involves a v128.
 /// @param frame The frame.
 /// @return Nothing; FrameTooLarge for a frame past the size bound (guest input reaches it); or
 ///         InternalVerificationFailed (pass "frame") for one that misaligns a call, lacks the shadow space or
@@ -185,9 +204,10 @@ struct StackRule
                                                                      StackRule stack,
                                                                      ConventionRow const& host,
                                                                      uint64_t frameCost,
+                                                                     WideValues values,
                                                                      FrameLayout const& frame) noexcept
 {
-    if (auto const sized = checkFrameSize(rule, frameCost, frame.totalBytes); !sized)
+    if (auto const sized = checkFrameSize(rule, frameCost, values, frame.totalBytes); !sized)
         return sized;
     auto const alignment = std::max(stack.alignment, host.stackAlignment);
     // Above the spills: the saved registers, the caller's frame pointer and the return address.

@@ -11,6 +11,8 @@
 #include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/IndirectTargets.hpp>
 #include <isoline/compiler/StackMaps.hpp>
+#include <isoline/compiler/machine/ContextReload.hpp>
+#include <isoline/compiler/machine/WideValues.hpp>
 
 namespace isoline::compiler
 {
@@ -107,6 +109,13 @@ struct CompiledCode
     /// of root cells, each a one-word RefWord, inside their frame's spill range
     /// (FrameDescription::spillOffset).
     std::vector<int32_t> stackMapSlots {};
+    /// Whether the module involves a v128 anywhere (wideValuesOf()), so that its frames take the wide rate
+    /// and a Deterministic store must grant the wide native stack to instantiate it (P5b Decision D5).
+    machine::WideValues wideValues = machine::WideValues::No;
+    /// Whether the module's functions keep their InstanceContext in a frame slot and reload it after every
+    /// call (translation::contextReloadOf(): a module with a cross-instance tail call, P5b Decisions D6 and
+    /// D7).
+    machine::ContextReload contextReload = machine::ContextReload::None;
 
     /// Whether both are the same code with the same metadata.
     [[nodiscard]] bool operator==(CompiledCode const&) const = default;

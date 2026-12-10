@@ -110,7 +110,8 @@ TEST_CASE("Registers.resultIndexOfNamesOnlyAResultRegister")
 TEST_CASE("Registers.frameAndStackRules")
 {
     CHECK(X64FrameRule
-          == isoline::compiler::machine::FrameRule { .bytesPerStackValue = 32, .frameOverhead = 256 });
+          == isoline::compiler::machine::FrameRule {
+              .bytesPerStackValue = 32, .bytesPerWideStackValue = 64, .frameOverhead = 256 });
     CHECK(X64StackRule.alignment == 16);
     CHECK(X64StackRule.returnAddressBytes == 8);
     CHECK(X64StackRule.framePointerBytes == 8);
@@ -246,4 +247,28 @@ TEST_CASE("Contract.Registers.registerRowOfARegister", "[.contract]")
     isoline::runtime::testing::endAtContractViolation();
     std::ignore = registerRow(PhysicalRegister { .registerClass = RegisterClass::General, .number = 16 });
     FAIL("SURVIVED: a row of General register 16");
+}
+
+TEST_CASE("Registers.contextReloadRowLeavesR14ToTheCaller")
+{
+    // P5b Decision D7: what Tasks 6 and 7 lower. A module that reloads its context after every call is to be
+    // called under WasmInternal's row but for r14, which its functions keep in their context slot instead;
+    // every other module under P5's.
+    using isoline::compiler::machine::ContextReload;
+    using isoline::compiler::x86_64::internalConventionRow;
+    // Each row looked up at run time, as the selectors will with their module's ContextReload once Tasks 6
+    // and 7 lower it: no target calls under the context-reload row yet.
+    auto rows = std::vector<isoline::compiler::machine::ConventionRow const*> {};
+    for (auto const reload: { ContextReload::None, ContextReload::AfterEveryCall })
+        rows.push_back(&internalConventionRow(reload));
+    auto const& plain = *rows[0];
+    auto const& reloading = *rows[1];
+    CHECK(&plain == &conventionRow(Convention::WasmInternal));
+    CHECK(plain.calleeSaved.contains(physical(Gpr::R14)));
+    CHECK_FALSE(reloading.calleeSaved.contains(physical(Gpr::R14)));
+    CHECK(reloading.calleeSaved.with(physical(Gpr::R14)) == plain.calleeSaved);
+    CHECK(plain.calleeSaved.without(physical(Gpr::R14)) == reloading.calleeSaved);
+    CHECK(reloading.calleeSaved.contains(physical(Gpr::R15)));
+    CHECK(std::ranges::equal(reloading.integerArguments, plain.integerArguments));
+    CHECK(reloading.stackArgumentCleanup == plain.stackArgumentCleanup);
 }

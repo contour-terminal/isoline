@@ -1039,3 +1039,82 @@ TEST_CASE("Arm64Memory.fieldsPastTheScaledReach")
         CHECK((names[0] == "MoveConstant") == !scaled);
     }
 }
+
+TEST_CASE("TypedReferences.dispatchClampHoldsUnderSpectreOnArm64")
+{
+    // checkFunctionReference (P5b Decision D8): a null reference traps NullFunctionReference, a non-null one
+    // is never compared to trap, and under SpectreGuard::Enabled an address past the rows, which only a
+    // misspeculated path forms, reaches the chunk of address 0 and leaves a row address of 0, as
+    // checkDispatch's selects do (DispatchGuardEdges: the same edges, past the rows no trap).
+    constexpr auto View = uint64_t { 0x3000'0000 };
+    constexpr auto Chunks = uint64_t { 0x4000'0000 };
+    constexpr auto FunctionKind = uint64_t { 1 };
+    auto const chunkOf = [](uint64_t chunk) {
+        return uint64_t { 0x5000'0000 } + (chunk << 24U);
+    };
+    auto const rowOf = [&](uint64_t address) {
+        return chunkOf(address / isoline::runtime::DispatchChunkRows)
+               + ((address % isoline::runtime::DispatchChunkRows)
+                  * sizeof(isoline::runtime::FunctionDispatch));
+    };
+    for (auto const& edge: isoline::compiler::intermediate::testing::DispatchGuardEdges)
+        for (auto const spectre: SpectreModes)
+            for (auto const isNull: { false, true })
+            {
+                auto const address = edge.reference >> isoline::compiler::intermediate::RefWordAddressShift;
+                auto const word =
+                    isNull ? (address << isoline::compiler::intermediate::RefWordAddressShift)
+                           : isoline::compiler::intermediate::testing::refWordOf(address, FunctionKind);
+                INFO("address " << address << " rows " << edge.rows << " null " << isNull << " spectre "
+                                << static_cast<int>(spectre));
+                auto scratch = Scratch {};
+                auto const reference =
+                    scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
+                auto const view = scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
+                auto const pointer = arm64::checkFunctionReference(
+                    scratch.writer,
+                    arm64::FunctionReferenceCheck { .reference = reference,
+                                                    .view = view,
+                                                    .code = TrapCode::NullFunctionReference,
+                                                    .spectre = spectre });
+                auto const rowsAt =
+                    View + isoline::compiler::layoutOf(isoline::compiler::DispatchViewField::Rows).offset;
+                auto const chunksAt =
+                    View + isoline::compiler::layoutOf(isoline::compiler::DispatchViewField::Chunks).offset;
+                auto chunkLoads = std::vector<uint64_t> {};
+                auto const read = [&](uint64_t at, uint32_t /*bytes*/) -> uint64_t {
+                    if (at == rowsAt)
+                        return edge.rows;
+                    if (at == chunksAt)
+                        return Chunks;
+                    REQUIRE(at >= Chunks);
+                    REQUIRE((at - Chunks) % 8 == 0);
+                    chunkLoads.push_back((at - Chunks) / 8);
+                    return chunkOf((at - Chunks) / 8);
+                };
+                auto const evaluation =
+                    evaluate(scratch.function,
+                             scratch.block,
+                             { { std::to_underlying(reference), word }, { std::to_underlying(view), View } },
+                             read);
+                CHECK(evaluation.misunderstood == 0);
+                CHECK_FALSE(evaluation.subject.has_value());
+                if (isNull)
+                    CHECK(evaluation.trap == TrapCode::NullFunctionReference);
+                else
+                    CHECK_FALSE(evaluation.trap.has_value());
+                REQUIRE(chunkLoads.size() == 1);
+                if (address < edge.rows)
+                {
+                    CHECK(chunkLoads.front() == address / isoline::runtime::DispatchChunkRows);
+                    CHECK(evaluation.valueOf(pointer) == rowOf(address));
+                }
+                else if (spectre == SpectreGuard::Enabled)
+                {
+                    CHECK(chunkLoads.front() == 0);
+                    CHECK(evaluation.valueOf(pointer) == 0);
+                }
+                else
+                    CHECK(evaluation.valueOf(pointer) == rowOf(address));
+            }
+}

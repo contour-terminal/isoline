@@ -1581,13 +1581,14 @@ namespace
             auto const packing = packSpillSlots(lifetimes, poll, memory);
             if (!packing)
                 return std::unexpected { packing.error() };
-            placements._slotCount = packing->slotCount;
+            placements._slotBytes = packing->bytes;
             for (auto const index: std::views::iota(std::size_t { 0 }, spilled.size()))
-                placements._slots[spilled[index]] = slotsFrom + (packing->slots[index] * SlotBytes);
+                placements._slots[spilled[index]] = slotsFrom + packing->offsets[index];
             return placements;
         }
 
-        [[nodiscard]] uint32_t slotCount() const noexcept { return _slotCount; }
+        /// The bytes the spill slots take together.
+        [[nodiscard]] uint64_t slotBytes() const noexcept { return _slotBytes; }
 
         /// Where @p reg lives at @p position; kind None where it has no child.
         [[nodiscard]] Location at(uint32_t reg, uint32_t position) const noexcept
@@ -1621,7 +1622,7 @@ namespace
         Facts const& _facts;
         Runs<Child> _children;
         std::pmr::vector<uint32_t> _slots; ///< Per virtual register, its slot's offset, or None.
-        uint32_t _slotCount = 0;
+        uint64_t _slotBytes = 0;           ///< The bytes the spill slots take together (SlotPacking::bytes).
     };
 
     /// Where each register is taken after the scan: the live ranges of the values placed in it (clipped to
@@ -2143,12 +2144,14 @@ namespace
         return result;
     }
 
-    /// The frame from its bottom: the outgoing area, the spill slots, the saved registers, the caller's frame
+    /// The frame from its bottom: the outgoing area, the spill slots, the saved registers and the context
+    /// slot of a module that reloads its context (@p contextSlotBytes, P5b Decision D7), the caller's frame
     /// pointer, the return address.
     [[nodiscard]] FrameLayout frameOf(machine::ITarget const& target,
                                       RegisterSet written,
                                       uint64_t outgoing,
-                                      uint64_t spillBytes)
+                                      uint64_t spillBytes,
+                                      uint64_t contextSlotBytes)
     {
         auto const& host = target.conventionRow(machine::hostConvention(target.description()));
         auto const& internal = target.conventionRow(machine::Convention::WasmInternal);
@@ -2161,7 +2164,8 @@ namespace
                     saved = saved.with(reg);
         // The frame pointer's save counts before the frame is aligned: a prologue's push of it keeps every
         // call aligned.
-        auto const above = stack.savedBytes(saved) + stack.framePointerBytes + stack.returnAddressBytes;
+        auto const above =
+            stack.savedBytes(saved) + contextSlotBytes + stack.framePointerBytes + stack.returnAddressBytes;
         auto const alignment = std::max<uint64_t>({ stack.alignment, host.stackAlignment, 1 });
         return FrameLayout {
             .totalBytes = alignUp(outgoing + spillBytes + above, alignment),
@@ -2169,6 +2173,7 @@ namespace
             .outgoingBytes = outgoing,
             .spillOffset = outgoing,
             .spillBytes = spillBytes,
+            .contextSlotBytes = contextSlotBytes,
         };
     }
 
@@ -2255,6 +2260,10 @@ namespace
         auto& function = in.function;
         auto const& target = in.target;
         auto const frameCost = in.frameCost;
+        // No v128 value reaches the allocator before vectors enter the intermediate representation (P5b
+        // Task 18), which hands it the function's own WideValues: until then every frame takes the narrow
+        // rate, within the wide one.
+        constexpr auto FunctionValues = machine::WideValues::No;
         auto const& facts = in.facts;
         auto const& layout = in.layout;
         auto const& live = in.live;
@@ -2267,7 +2276,7 @@ namespace
             return std::unexpected { CompileError {
                 .code = CompileErrorCode::FrameTooLarge,
                 .requested = requested,
-                .limit = machine::maximumFrameBytes(target.frameRule(), frameCost) } };
+                .limit = machine::maximumFrameBytes(target.frameRule(), frameCost, FunctionValues) } };
         };
         auto outgoing =
             uint64_t { target.conventionRow(machine::hostConvention(target.description())).shadowSpaceBytes };
@@ -2289,7 +2298,7 @@ namespace
         auto const& placements = *placed;
         // The spill slots' offsets, and the scratch slot's past them, are 32 bits wide: past that no frame
         // keeps a frame rule anyway.
-        auto const scratchOffset = outgoing + (uint64_t { placements.slotCount() } * SlotBytes);
+        auto const scratchOffset = outgoing + placements.slotBytes();
         if (scratchOffset + SlotBytes > std::numeric_limits<uint32_t>::max())
             return tooLarge(scratchOffset + SlotBytes);
         auto const scratch = Location::slot(RegisterClass::General, static_cast<uint32_t>(scratchOffset));
@@ -2335,11 +2344,12 @@ namespace
                 written = written.with(child.physical);
         }
         auto const spillBytes =
-            (uint64_t { placements.slotCount() } + (sequential.scratch == ScratchSlot::Used ? 1 : 0))
-            * SlotBytes;
-        auto const frame = frameOf(target, written, outgoing, spillBytes);
+            placements.slotBytes() + (sequential.scratch == ScratchSlot::Used ? uint64_t { SlotBytes } : 0);
+        auto const frame = frameOf(
+            target, written, outgoing, spillBytes, machine::contextSlotBytesOf(function.contextReload()));
         auto const& host = target.conventionRow(machine::hostConvention(target.description()));
-        if (auto checked = machine::checkFrame(target.frameRule(), target.stackRule(), host, frameCost, frame)
+        if (auto checked = machine::checkFrame(
+                               target.frameRule(), target.stackRule(), host, frameCost, FunctionValues, frame)
                                .and_then([&] { return machine::checkOutgoingArea(function, frame); });
             !checked)
             return std::unexpected { checked.error() };

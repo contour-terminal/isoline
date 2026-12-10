@@ -1,24 +1,15 @@
 # The commands the compiled engine skips beyond files.txt's pins, per imported .wast file: those on a module
-# whose compiler refuses a feature P5 defers to P5b (SIMD, relaxed SIMD, exception handling, tail calls, typed
-# function references, wide arithmetic), and on every module importing from one. A row is the suite source,
+# whose compiler refuses a feature P5 defers to P5b (SIMD, relaxed SIMD, exception handling, tail calls), and
+# on every module importing from one. A row is the suite source,
 # the file's path within it, and the count; a file without a row skips none. tests/spec/CMakeLists.txt adds
 # each to the file's pin for spec.compiled.*; docs/conformance.md pins the total.
 compact-imports core/compact-import-section/imports-compact 19
-wasm3 core/br_on_non_null 11
-wasm3 core/br_on_null 9
-wasm3 core/br_table 162
-wasm3 core/bulk-memory/table-sub 1
-wasm3 core/call_ref 31
 wasm3 core/exceptions/tag 3
 wasm3 core/exceptions/throw 10
 wasm3 core/exceptions/throw_ref 13
 wasm3 core/exceptions/try_table 51
 wasm3 core/imports 59
 wasm3 core/instance 21
-wasm3 core/linking 43
-wasm3 core/ref 1
-wasm3 core/ref_as_non_null 6
-wasm3 core/ref_is_null 20
 wasm3 core/relaxed-simd/i16x8_relaxed_q15mulr_s 3
 wasm3 core/relaxed-simd/i32x4_relaxed_trunc 1
 wasm3 core/relaxed-simd/i8x16_relaxed_swizzle 6
@@ -88,8 +79,4 @@ wasm3 core/simd/simd_store 19
 wasm3 core/simd/simd_store32_lane 21
 wasm3 core/simd/simd_store64_lane 13
 wasm3 core/simd/simd_store8_lane 49
-wasm3 core/table 9
-wasm3 core/type-equivalence 10
-wasm3 core/unreached-valid 11
 wasm3 custom/name/name_annot 1
-wide-arithmetic core/wide-arithmetic 101

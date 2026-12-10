@@ -215,6 +215,10 @@ TEST_CASE("ErrorRows.eachErrorHasItsCode", "[c-api]")
                ISOLINE_ERROR_ALLOCATION_FAILURE,
                inFamily(runtime::Refusal::Embedder),
                runtime::Refusal::Embedder),
+        expect(
+            "NativeGrantBelowRequired",
+            api::InstantiateError { api::NativeGrantBelowRequired { .required = 2'048, .granted = 1'024 } },
+            ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED),
         expect("CallError trap",
                api::InstantiateError { api::CallError { .detail = trap, .refusedGrowth = {} } },
                ISOLINE_ERROR_CALL,
@@ -340,12 +344,14 @@ TEST_CASE("ErrorRows.codesAreUniqueAndStable", "[c-api]")
         { 30, "reentrant_call" },
         { 31, "compile_refused" },
         { 32, "observer_polls_missing" },
+        { 33, "native_grant_below_required" },
     });
     STATIC_CHECK(Published.size() == ISOLINE_ERROR_LAST);
     STATIC_CHECK(ISOLINE_ERROR_DECODE == 7);
     STATIC_CHECK(ISOLINE_ERROR_REENTRANT_CALL == 30);
     STATIC_CHECK(ISOLINE_ERROR_COMPILE_REFUSED == 31);
     STATIC_CHECK(ISOLINE_ERROR_OBSERVER_POLLS_MISSING == 32);
+    STATIC_CHECK(ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED == 33);
     for (auto const& row: Published)
     {
         INFO(row.name);

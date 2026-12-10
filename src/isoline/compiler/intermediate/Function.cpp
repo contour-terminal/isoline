@@ -314,6 +314,13 @@ Builder::Builder(Function& function) noexcept: _function { &function }
 {
 }
 
+void Builder::requireUnsizedParameters(BlockId block) const noexcept
+{
+    // Its parameters lie within its room, so a block without room has none either.
+    auto const capacity = _function->_parameterCapacity[std::to_underlying(block)];
+    ISOLINE_PRECONDITION(capacity == 0);
+}
+
 BlockId Builder::createBlock()
 {
     auto const id = BlockId { poolIndex(_function->_blocks.size()) };
@@ -324,26 +331,38 @@ BlockId Builder::createBlock()
     return id;
 }
 
+void Builder::reserveParameters(BlockId block, uint64_t count)
+{
+    requireUnsizedParameters(block);
+    if (count == 0)
+        return;
+    moveParameters(block, count);
+}
+
+void Builder::moveParameters(BlockId block, uint64_t capacity)
+{
+    // The room is counted in 64 bits: doubling a capacity of 2^31 must not wrap to 0.
+    auto& function = *_function;
+    auto& parameters = function.block(block).parameters;
+    auto& pool = function._operands;
+    auto const begin = poolIndex(pool.size());
+    auto const newCapacity = poolIndex(uint64_t { begin } + capacity) - begin;
+    pool.resize(pool.size() + newCapacity);
+    std::ranges::copy(pool.begin() + parameters.begin,
+                      pool.begin() + parameters.begin + parameters.count,
+                      pool.begin() + begin);
+    parameters.begin = begin;
+    function._parameterCapacity[std::to_underlying(block)] = newCapacity;
+}
+
 ValueId Builder::addParameter(BlockId block, Type type)
 {
     auto& function = *_function;
-    auto& parameters = function.block(block).parameters;
-    auto& capacity = function._parameterCapacity[std::to_underlying(block)];
+    // Past its reserved room, the run moves to the pool's end with twice the room, so that parameters
+    // added to a block while others grow cost amortized O(1) each.
     if (auto const growth = function.parameterGrowth(block); growth > 0)
-    {
-        // Move the run to the pool's end with twice the room, so that parameters added to a block
-        // while others grow cost amortized O(1) each. The room is counted in 64 bits: doubling a
-        // capacity of 2^31 must not wrap to 0.
-        auto& pool = function._operands;
-        auto const begin = poolIndex(pool.size());
-        auto const newCapacity = poolIndex(uint64_t { begin } + growth) - begin;
-        pool.resize(pool.size() + newCapacity);
-        std::ranges::copy(pool.begin() + parameters.begin,
-                          pool.begin() + parameters.begin + parameters.count,
-                          pool.begin() + begin);
-        parameters.begin = begin;
-        capacity = newCapacity;
-    }
+        moveParameters(block, growth);
+    auto& parameters = function.block(block).parameters;
     auto const value = createValue(type);
     function._operands[parameters.begin + parameters.count] = value;
     ++parameters.count;
@@ -420,6 +439,27 @@ void Builder::replaceImmediates(uint32_t index, std::span<uint64_t const> immedi
     Require(index < function._instructions.size());
     auto const run = appendRun(function._immediates, immediates);
     function._instructions[index].immediates = ImmediateRange { .begin = run.begin, .count = run.count };
+}
+
+uint32_t Builder::splitLastResult(uint32_t index, Operation operation, std::span<uint64_t const> immediates)
+{
+    auto& function = *_function;
+    Require(index < function._instructions.size());
+    auto const split = function._instructions[index].results;
+    Require(split.count > 1);
+    auto const moved = std::array { function._operands[split.begin + split.count - 1] };
+    function._instructions[index].results.count = split.count - 1;
+    auto const results = appendRun(function._operands, std::span<ValueId const> { moved });
+    auto const immediateRun = appendRun(function._immediates, immediates);
+    auto const created = poolIndex(function._instructions.size());
+    function._instructions.push_back(Instruction {
+        .operation = operation,
+        .type = function.typeOf(moved[0]),
+        .operands = OperandRange { .begin = results.begin, .count = 0 },
+        .immediates = ImmediateRange { .begin = immediateRun.begin, .count = immediateRun.count },
+        .results = results,
+    });
+    return created;
 }
 
 void Builder::ret(std::span<ValueId const> values)

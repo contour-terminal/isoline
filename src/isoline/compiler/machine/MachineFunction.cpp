@@ -26,8 +26,9 @@ namespace
     }
 } // namespace
 
-MachineFunction::MachineFunction(std::pmr::memory_resource& memory):
+MachineFunction::MachineFunction(std::pmr::memory_resource& memory, ContextReload contextReload):
     _memory { &memory },
+    _contextReload { contextReload },
     _registerClasses { &memory },
     _blocks { &memory },
     _instructions { &memory },

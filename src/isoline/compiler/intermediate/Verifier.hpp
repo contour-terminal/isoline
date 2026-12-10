@@ -5,10 +5,12 @@
 // has not first checked to lie within the function, so it may be given any function a pass or a hostile
 // test built, and it walks with explicit worklists only.
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -55,10 +57,13 @@ enum class VerifierErrorCode : uint8_t
     /// A guarded pointer is used in another stretch than its guard ran in (MemoryStretches): an operation
     /// that may grow or move a memory or table lies between, which may have left the pointer dangling.
     AddressAcrossMemoryMotion,
+    /// A tail call's terminator does not come right after leaveFrame: its frame must be released after
+    /// every check and before it leaves, as the reference's tailCall releases it (P5b Decision D7).
+    FrameNotReleased,
 };
 
 /// The last VerifierErrorCode enumerator.
-inline constexpr auto LastVerifierErrorCode = VerifierErrorCode::AddressAcrossMemoryMotion;
+inline constexpr auto LastVerifierErrorCode = VerifierErrorCode::FrameNotReleased;
 
 /// How many VerifierErrorCode enumerators there are.
 inline constexpr auto VerifierErrorCodeCount = std::size_t { std::to_underlying(LastVerifierErrorCode) } + 1;
@@ -99,6 +104,7 @@ inline constexpr auto VerifierErrorTable = std::to_array<VerifierErrorRow>({
     { .code = VerifierErrorCode::CountdownNotStored, .text = "trap site with the countdown not stored" },
     { .code = VerifierErrorCode::AddressAcrossMemoryMotion,
       .text = "guarded address used across memory motion" },
+    { .code = VerifierErrorCode::FrameNotReleased, .text = "tail call not right after leave_frame" },
 });
 
 static_assert(
@@ -151,11 +157,34 @@ inline constexpr auto CountdownRuleTable = std::to_array<CountdownRuleRow>({
     { .operation = Operation::Poll, .rule = CountdownRule::Changes },
     { .operation = Operation::PollStored, .rule = CountdownRule::ReadsStored },
     { .operation = Operation::EnterFrame, .rule = CountdownRule::TrapSite },
+    // A tail call's callee reads the countdown its caller stored, at its FunctionEntry poll.
+    { .operation = Operation::ReturnCall, .rule = CountdownRule::ReadsStored },
+    { .operation = Operation::ReturnCallIndirect, .rule = CountdownRule::ReadsStored },
+    { .operation = Operation::ReturnCallReference, .rule = CountdownRule::ReadsStored },
     { .operation = Operation::Trap, .rule = CountdownRule::TrapSite },
 });
 
 static_assert(isInOperationOrder(CountdownRuleTable, &CountdownRuleRow::operation),
               "CountdownRuleTable must name each operation once, in Operation order");
+
+/// The terminators that leave with their function's frame already released: the tail calls (P5b Decision D7).
+/// Each must come right after leaveFrame in its block (VerifierErrorCode::FrameNotReleased), so that every
+/// check of its callee traps with the frame still charged, and nothing runs between the release and the jump.
+inline constexpr auto FrameReleasingTerminators = std::to_array({
+    Operation::ReturnCall,
+    Operation::ReturnCallIndirect,
+    Operation::ReturnCallReference,
+});
+
+static_assert(isInOperationOrder(FrameReleasingTerminators, std::identity {})
+                  && std::ranges::all_of(FrameReleasingTerminators, isTerminator),
+              "FrameReleasingTerminators must name terminators, each once, in Operation order");
+
+/// Whether @p operation leaves with its function's frame already released (FrameReleasingTerminators).
+[[nodiscard]] constexpr bool releasesFrameFirst(Operation operation) noexcept
+{
+    return std::ranges::contains(FrameReleasingTerminators, operation);
+}
 
 /// What @p operation does to the step countdown's place.
 [[nodiscard]] constexpr CountdownRule countdownRuleOf(Operation operation) noexcept

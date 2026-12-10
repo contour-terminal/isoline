@@ -48,6 +48,7 @@ target_sources(isoline_core
         translation/LoopAssignments.cpp
         translation/Atomics.cpp
         translation/MemoryTranslation.cpp
+        translation/TailCalls.cpp
         translation/Translator.cpp
         x86_64/Disassembler.cpp
         x86_64/Encoder.cpp
@@ -92,6 +93,7 @@ target_sources(isoline_core
             intermediate/Verifier.hpp
             machine/CallingConvention.hpp
             machine/CodeBuffer.hpp
+            machine/ContextReload.hpp
             machine/ConstantDivision.hpp
             machine/Disassembly.hpp
             machine/FaultSiteLocation.hpp
@@ -108,6 +110,7 @@ target_sources(isoline_core
             machine/ShadowStackSamples.hpp
             machine/Target.hpp
             machine/TargetTable.hpp
+            machine/WideValues.hpp
             optimization/FoldingTable.hpp
             optimization/PassTable.hpp
             optimization/Rewrite.hpp
@@ -118,6 +121,7 @@ target_sources(isoline_core
             translation/LoopAssignments.hpp
             translation/MemoryTranslation.hpp
             translation/NumericRules.hpp
+            translation/TailCalls.hpp
             translation/Translator.hpp
             x86_64/Disassembler.hpp
             x86_64/Encoder.hpp

@@ -176,6 +176,13 @@ TEST_CASE("ContextLayout.matchesTheGolden")
     render(rendered, "FunctionDispatch", FunctionDispatchLayout);
     render(rendered, "DispatchView", DispatchViewLayout);
     render(rendered, "Ref", RefFieldLayout);
+    for (auto const& row: isoline::compiler::ContextSlotTable)
+    {
+        auto const& slot = isoline::compiler::contextSlot(row.architecture);
+        CHECK(&slot == &row);
+        std::format_to(
+            std::back_inserter(rendered), "ContextSlot {} {} {}\n", slot.name, slot.frameOffset, slot.size);
+    }
     auto file = std::ifstream { std::string { Golden } };
     REQUIRE(file.is_open());
     auto golden = std::string {};

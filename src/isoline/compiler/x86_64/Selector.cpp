@@ -274,7 +274,7 @@ namespace
             _table { table },
             _statistics { statistics },
             _memory { context.memory },
-            _machine { context.memory },
+            _machine { context.memory, context.contextReload },
             _writer { _machine, machine::BlockId { 0 } },
             _growth { &context.interruption },
             _definition(function.valueCount(), intermediate::Unnumbered, &_memory),
@@ -1009,6 +1009,11 @@ namespace
                         return std::unexpected { CompileError { .code = CompileErrorCode::Cancelled } };
                     auto const& row = _table[_rows[index]];
                     ++_statistics.hits[static_cast<std::size_t>(row.row)];
+                    if (row.emitter.kind == EmitterKind::Unlowered)
+                        return std::unexpected { CompileError {
+                            .code = CompileErrorCode::UnsupportedFeature,
+                            .feature = static_cast<Feature>(row.emitter.parameter),
+                            .function = _context.codeIndex } };
                     emitRow(row, index);
                 }
             }
@@ -1753,6 +1758,22 @@ namespace
                                        static_cast<FloatRoundOperation>(emitter.parameter),
                                        registerOf(operands[0])));
                 return;
+            case EmitterKind::CarryChain: {
+                auto const halves = carryChain(
+                    _writer,
+                    emitter.form,
+                    emitter.alternate,
+                    RegisterPair { .low = registerOf(operands[0]), .high = registerOf(operands[1]) },
+                    RegisterPair { .low = registerOf(operands[2]), .high = registerOf(operands[3]) });
+                defineAll(index, std::array { halves.low, halves.high });
+            }
+                return;
+            case EmitterKind::WideProduct: {
+                auto const halves =
+                    wideProduct(_writer, emitter.form, registerOf(operands[0]), registerOf(operands[1]));
+                defineAll(index, std::array { halves.low, halves.high });
+            }
+                return;
             case EmitterKind::Sequence: emitSequence(static_cast<Sequence>(emitter.parameter), index); return;
             default: Require(false); // uncovered(kind-of-another-group)
         }
@@ -2020,6 +2041,19 @@ namespace
                 define(index, checkDispatch(_writer, check));
             }
                 return;
+            case EmitterKind::CheckFunctionReference: {
+                auto const view = _writer.general();
+                _writer.emit(
+                    Mnemonic::Mov64RM,
+                    { _writer.def(view), at(Gpr::R15, layoutOf(ExecutionStateField::Dispatch).offset) });
+                auto const check =
+                    FunctionReferenceCheck { .reference = registerOf(operands[0]),
+                                             .view = view,
+                                             .code = static_cast<runtime::TrapCode>(immediates[0]),
+                                             .spectre = spectre };
+                define(index, checkFunctionReference(_writer, check));
+            }
+                return;
             case EmitterKind::LoadDispatchType:
                 define(index,
                        fieldOf(registerOf(operands[0]),
@@ -2201,7 +2235,8 @@ namespace
                 return;
             case EmitterKind::CallIndirect: {
                 auto const check = definitionOf(operands[0]);
-                Require(check.has_value()); // its first operand is checkDispatch's row (GuardedUseTable)
+                Require(
+                    check.has_value()); // checkDispatch's or checkFunctionReference's row (GuardedUseTable)
                 auto const reference = registerOf(operandsOf(*check)[0]);
                 defineAll(index,
                           callIndirect(_writer,

@@ -106,7 +106,8 @@ struct Block
 inline constexpr auto Unnumbered = std::numeric_limits<uint32_t>::max();
 
 /// The most entries a Function's operand or immediate pool can hold: what a 32-bit pool index addresses.
-/// Builder Requires it; a translation of guest input refuses before it (CompileLimits::maxPoolEntries).
+/// Builder Requires it; a translation of guest input refuses long before it
+/// (translation::translationPoolCap()).
 inline constexpr auto MaxPoolEntries = uint64_t { std::numeric_limits<uint32_t>::max() };
 
 /// A function of the intermediate representation. Movable, not copyable: a copy would leave the arena.
@@ -255,8 +256,9 @@ class Function
 
     std::pmr::memory_resource* _memory;
     std::pmr::vector<Block> _blocks;
-    /// Per block, the pool slots reserved for its parameters, from parameters.begin on: addParameter()
-    /// moves a block's parameters to the pool's end with twice the room when they fill it.
+    /// Per block, the pool slots reserved for its parameters, from parameters.begin on: sized once by
+    /// Builder::reserveParameters(), else addParameter() moves a block's parameters to the pool's end
+    /// with twice the room when they fill it.
     std::pmr::vector<uint32_t> _parameterCapacity;
     std::pmr::vector<Instruction> _instructions;
     std::pmr::vector<ValueId> _operands;
@@ -275,6 +277,14 @@ class Builder
     /// Appends an empty block.
     /// @return Its ID.
     [[nodiscard]] BlockId createBlock();
+
+    /// Sizes the parameter run of @p block, which has none yet, to hold exactly @p count parameters: the
+    /// next @p count addParameter() calls append nothing else to the operand pool. A translation that
+    /// knows the count up front reserves exactly that many entries, where the doubling runs of unreserved
+    /// blocks would take up to twice as many.
+    /// @param block A block of the function without parameters or reserved room (Require).
+    /// @param count The parameters it is about to receive.
+    void reserveParameters(BlockId block, uint64_t count);
 
     /// Appends a parameter to @p block, which may already hold instructions.
     /// @param block A block of the function.
@@ -326,6 +336,19 @@ class Builder
     /// @param immediates Its new immediates.
     void replaceImmediates(uint32_t index, std::span<uint64_t const> immediates);
 
+    /// Moves the last result of the instruction at @p index, which defines more than one, to a new
+    /// instruction of @p operation over @p immediates, with no operands: for a pass that splits an
+    /// instruction of several results, such as wide arithmetic folded into two constants. The value keeps its
+    /// ID, so its uses stay as they are. The new instruction is listed in no block yet: the caller lists it
+    /// after @p index's, before any use of the value (Function::block()).
+    /// @param index An instruction of the function, of more than one result (Require).
+    /// @param operation The new instruction's operation, of one result of the value's type.
+    /// @param immediates Its immediates, laid out as operation's row says.
+    /// @return The new instruction's index.
+    [[nodiscard]] uint32_t splitLastResult(uint32_t index,
+                                           Operation operation,
+                                           std::span<uint64_t const> immediates);
+
     /// Ends the current block by returning @p values.
     void ret(std::span<ValueId const> values);
 
@@ -339,8 +362,14 @@ class Builder
                                     std::span<std::span<ValueId const> const> operandParts,
                                     std::span<uint64_t const> immediates);
 
+    /// Moves the parameter run of @p block to the operand pool's end, with room for @p capacity.
+    void moveParameters(BlockId block, uint64_t capacity);
+
     /// Appends a value of @p type.
     ValueId createValue(Type type);
+
+    /// Requires that @p block has neither parameters nor reserved room yet.
+    void requireUnsizedParameters(BlockId block) const noexcept;
 
     Function* _function;
     std::optional<BlockId> _current; ///< The block emit() appends to; none before switchTo().

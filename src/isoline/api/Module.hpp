@@ -419,11 +419,13 @@ using LoadError = std::variant<ModuleTooLarge,
 class Module
 {
   public:
-    /// The passkey of the constructor: only an Engine constructs a Module.
+    /// The passkey of the constructor: only an Engine constructs a Module (and testing::ModuleAccess, which
+    /// rewraps one with other code).
     class Key
     {
         Key() = default;
         friend class Engine;
+        friend struct testing::ModuleAccess;
     };
 
     /// Describes a module an engine loaded; reached through Engine::load().

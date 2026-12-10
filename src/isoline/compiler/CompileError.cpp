@@ -26,6 +26,8 @@ std::string describe(CompileError const& error)
                        intermediate::VerifierErrorTable[std::to_underlying(*error.rule)].text);
     if (error.codeOffset)
         std::format_to(std::back_inserter(text), " at code offset {}", *error.codeOffset);
+    if (error.poolCheck == PoolCheck::Backstop)
+        text += " past the translation's reservation";
     return text;
 }
 

@@ -84,11 +84,12 @@ inline constexpr auto GeneratorFeatures =
     FeatureSet::wasm3().with(Feature::WideArithmetic).with(Feature::CustomPageSizes);
 
 /// The features a module of GeneratorMode::Compiled uses: GeneratorFeatures but every feature the compiler
-/// defers (compiler::CompilerFeatureTable), so that the compiled engine compiles what it is given.
+/// does not yet offer (compiler::CompilerFeatureTable: Deferred or Staged), so that the compiled engine
+/// compiles what it is given.
 inline constexpr auto CompiledGeneratorFeatures = [] {
     auto features = GeneratorFeatures;
     for (auto const& row: compiler::CompilerFeatureTable)
-        if (row.support == compiler::CompilerSupport::Deferred)
+        if (row.support != compiler::CompilerSupport::Compiled)
             features = features.without(row.feature);
     return features;
 }();

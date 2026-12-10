@@ -32,6 +32,7 @@
 #include <isoline/compiler/translation/LoopAssignments.hpp>
 #include <isoline/compiler/translation/MemoryTranslation.hpp>
 #include <isoline/compiler/translation/NumericRules.hpp>
+#include <isoline/compiler/translation/TailCalls.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/RawValue.hpp>
@@ -121,6 +122,14 @@ namespace
     /// The pool entries one WebAssembly instruction may append beyond the demand it reserves: its fixed
     /// part, of which the longest (a trapping truncation's checks) takes some 40.
     constexpr auto FixedEmission = uint64_t { 1'024 };
+
+    /// The operand pool entries a loop's edge block emits before its jump: the interrupt flag's address, its
+    /// poll's two operands (the countdown and that address) and the countdown it returns (emitPoll()).
+    constexpr auto LoopEdgePoll = uint64_t { 4 };
+
+    /// The operand pool entry an edge block may emit before its jump or its arguments: the load of memory 0's
+    /// bound when an atomic made it stale (settleContext()).
+    constexpr auto EdgeSettle = uint64_t { 1 };
 
     /// The immediate that holds the argument count of a forward edge's target: a jump's only target, a
     /// branch's taken one. Its arguments are the instruction's last operands.
@@ -253,14 +262,19 @@ namespace
                  uint64_t { layout.addressOffset } };
     }
 
-    /// The refusal @p code of @p function, with what was requested of which @p limit.
+    /// The refusal @p code of @p function, with what was requested of which @p limit, and for PoolTooLarge
+    /// the check that refused (@p poolCheck).
     [[nodiscard]] std::unexpected<CompileError> refusal(CompileErrorCode code,
                                                         uint32_t function,
                                                         uint64_t requested = 0,
-                                                        uint64_t limit = 0) noexcept
+                                                        uint64_t limit = 0,
+                                                        std::optional<PoolCheck> poolCheck = {}) noexcept
     {
-        return std::unexpected { CompileError {
-            .code = code, .function = function, .requested = requested, .limit = limit } };
+        return std::unexpected { CompileError { .code = code,
+                                                .function = function,
+                                                .requested = requested,
+                                                .limit = limit,
+                                                .poolCheck = poolCheck } };
     }
 
     /// The IR type of a WebAssembly value type, which the compiler must compile (checkValueType()).
@@ -305,10 +319,31 @@ namespace
         [[nodiscard]] Outcome enter();
         [[nodiscard]] Outcome translateInstruction(uint32_t index);
         [[nodiscard]] Outcome numeric(binary::Instruction const& instruction, Operation operation);
+        [[nodiscard]] Outcome wideNumeric(binary::Instruction const& instruction,
+                                          Operation operation,
+                                          uint32_t count);
         void checkDivision(NumericCheck check, ValueId lhs, ValueId rhs);
         void checkTruncation(Operation operation, ValueId operand);
-        [[nodiscard]] Outcome call(binary::Instruction const& instruction);
+        /// A call instruction of @p form (CallFormTable): its callee's checks, then the call or the tail
+        /// call.
+        [[nodiscard]] Outcome callOf(binary::Instruction const& instruction, CallFormRow const& form);
+        [[nodiscard]] Outcome call(binary::Instruction const& instruction, CallFormRow const& form);
         [[nodiscard]] Outcome calleeTypes(binary::FuncType const& type);
+        /// call_ref and return_call_ref: checkFunctionReference, then the call through its dispatch row.
+        [[nodiscard]] Outcome callReference(binary::Instruction const& instruction, CallFormRow const& form);
+        /// How a call of @p form ends, its checks done and the countdown stored: @p operation of @p operands
+        /// and @p immediates, its results replacing its @p arguments on the stack and the context reloaded;
+        /// or, for a tail call, the frame released and the terminator, after which the code is unreachable
+        /// (P5b Decision D7).
+        [[nodiscard]] Outcome endCall(CallFormRow const& form,
+                                      Operation operation,
+                                      std::span<ValueId const> operands,
+                                      std::span<uint64_t const> immediates,
+                                      uint32_t arguments);
+        /// br_on_null to the label @p depth deep, of the instruction at @p index (for its branch hint).
+        [[nodiscard]] Outcome branchOnNull(uint32_t index, uint32_t depth);
+        /// br_on_non_null to the label @p depth deep, of the instruction at @p index (for its branch hint).
+        [[nodiscard]] Outcome branchOnNonNull(uint32_t index, uint32_t depth);
         void select();
 
         // --- memories, tables, indirect calls
@@ -336,7 +371,7 @@ namespace
                                std::span<ValueId const> values);
         void atomicStub(binary::Instruction const& instruction, AtomicStubRow const& stub);
         void atomicFence();
-        [[nodiscard]] Outcome callIndirect(binary::Instruction const& instruction);
+        [[nodiscard]] Outcome callIndirect(binary::Instruction const& instruction, CallFormRow const& form);
         [[nodiscard]] MemoryValues memoryValues(uint32_t memory);
         [[nodiscard]] Outcome checkTables(binary::Instruction const& instruction) const;
         [[nodiscard]] ValueId checkTable(uint32_t table, ValueId index, runtime::TrapCode code);
@@ -384,6 +419,7 @@ namespace
         [[nodiscard]] std::span<ValueId const> loopArguments(Frame const& frame);
         [[nodiscard]] BlockId labelOf(Frame& frame);
         [[nodiscard]] Outcome reserve(uint64_t operands, uint64_t immediates) const;
+        [[nodiscard]] Outcome checkPools() const;
         [[nodiscard]] Outcome checkBlockParameters(uint64_t count) const;
         [[nodiscard]] std::expected<void, CompileError> pushTypes(std::span<binary::ValueType const> types);
         [[nodiscard]] std::optional<binary::BranchLikelihood> hintAt(uint32_t index) noexcept;
@@ -403,6 +439,8 @@ namespace
         void loadCountdown();
         void storeCountdown();
         void storeCountdownForTrap();
+        /// Whether the execution state holds the live countdown: stored since it last changed.
+        [[nodiscard]] bool holdsTheCountdown() const noexcept { return _storedCountdown == _context[0]; }
         void trapIf(ValueId condition, runtime::TrapCode code);
         [[nodiscard]] ValueId pop() noexcept;
         [[nodiscard]] std::span<ValueId const> top(uint32_t count) const noexcept;
@@ -548,6 +586,11 @@ namespace
             auto const& instruction = _body[index];
             _unitsRead +=
                 1 + (instruction.opcode == binary::Opcode::BrTable ? uint64_t { instruction.b } : 0);
+            // Room for the instruction's fixed part, which it emits beyond what it reserves: the pools never
+            // pass the cap, however many narrow instructions run between two wide. An instruction that
+            // outran its reservation is refused here, at the next one (checkPools()).
+            if (auto reserved = reserve(0, 0); !reserved)
+                return std::unexpected { reserved.error() };
             if (auto translated = translateInstruction(index); !translated)
                 return std::unexpected { translated.error() };
             if (_function.instructionCount() > limits.maxFunctionInstructions)
@@ -558,6 +601,9 @@ namespace
             ++index;
         }
         Require(_frames.empty());
+        // The last instruction's emission, which no next instruction's reservation checks.
+        if (auto checked = checkPools(); !checked)
+            return std::unexpected { checked.error() }; // uncovered(pool-backstop-never-fires)
         return std::move(_function);
     }
 
@@ -579,7 +625,13 @@ namespace
 
     Translation::Outcome Translation::enter()
     {
+        // Before the entry's parameters, whose run is sized once to hold exactly them.
+        if (auto reserved =
+                reserve(_type.params.size() + _code.localCount, uint64_t { 2 } * _code.localCount);
+            !reserved)
+            return reserved;
         auto const entry = createBlock();
+        _builder.reserveParameters(entry, _type.params.size());
         switchTo(entry);
         for (auto const& parameter: _type.params)
         {
@@ -589,10 +641,6 @@ namespace
             _locals.push_back(_builder.addParameter(entry, *type));
             _localTypes.push_back(*type);
         }
-        if (auto reserved =
-                reserve(_type.params.size() + _code.localCount, uint64_t { 2 } * _code.localCount);
-            !reserved)
-            return reserved;
 
         // The callee's entry, in the reference's order: the poll, then the frame (depth, stack, native).
         emitEffect(Operation::PollStored, {}, std::array { immediateOf(runtime::PollSite::FunctionEntry) });
@@ -627,6 +675,8 @@ namespace
         auto const& instruction = _body[index];
         if (auto checked = checkOpcodeWithin(instruction.opcode, _input.codeIndex, _input.features); !checked)
             return checked;
+        if (auto const form = callFormOf(instruction.opcode))
+            return callOf(instruction, *form);
         switch (instruction.opcode)
         {
             case Opcode::Unreachable:
@@ -654,7 +704,6 @@ namespace
             case Opcode::BrIf: return branchIf(index, instruction.a);
             case Opcode::BrTable: return branchTable(instruction);
             case Opcode::Return: return branch(static_cast<uint32_t>(_frames.size() - 1));
-            case Opcode::Call: return call(instruction);
             case Opcode::Drop: std::ignore = pop(); return {};
             case Opcode::Select:
             case Opcode::SelectTyped: select(); return {};
@@ -682,7 +731,7 @@ namespace
                 // reaches a cell either way.
                 if (auto type = irTypeOf(_input.index.globalType(instruction.a).type, _input.codeIndex);
                     !type)
-                    return std::unexpected { type.error() };
+                    return std::unexpected { type.error() }; // uncovered(unrepresentable-value-unproduced)
                 auto const value = pop();
                 emitEffect(
                     Operation::StoreGlobal, std::array { value }, std::array { uint64_t { instruction.a } });
@@ -708,7 +757,12 @@ namespace
                 _stack.push_back(
                     emitValue(Operation::RefFunc, Type::Ref, {}, std::array { uint64_t { instruction.a } }));
                 return {};
-            case Opcode::CallIndirect: return callIndirect(instruction);
+            case Opcode::RefAsNonNull:
+                trapIf(emitValue(Operation::RefIsNull, Type::I32, std::array { _stack.back() }),
+                       runtime::TrapCode::NullReference);
+                return {};
+            case Opcode::BrOnNull: return branchOnNull(index, instruction.a);
+            case Opcode::BrOnNonNull: return branchOnNonNull(index, instruction.a);
             case Opcode::MemorySize: memorySize(instruction.a); return {};
             case Opcode::AtomicFence: atomicFence(); return {};
             default: break;
@@ -740,6 +794,9 @@ namespace
     Translation::Outcome Translation::numeric(binary::Instruction const& instruction, Operation operation)
     {
         auto const& row = intermediate::operationRow(operation);
+        auto const count = intermediate::operandSignatureRow(row.operands).count;
+        if (row.result == intermediate::ResultRule::Multiple)
+            return wideNumeric(instruction, operation, count);
         auto const resultType = intermediate::fixedTypeOf(row.result);
         Require(resultType.has_value());
         if (row.immediates == intermediate::ImmediateSchema::Value)
@@ -747,7 +804,6 @@ namespace
             _stack.push_back(emitValue(operation, *resultType, {}, std::array { instruction.c }));
             return {};
         }
-        auto const count = intermediate::operandSignatureRow(row.operands).count;
         auto operands = std::array<ValueId, 2> {};
         std::ranges::copy(top(count), operands.begin());
         auto const used = std::span { operands }.first(count);
@@ -764,6 +820,26 @@ namespace
             result = emitValue(Operation::CanonicalizeNan, *resultType, std::array { result });
         _stack.resize(_stack.size() - count);
         _stack.push_back(result);
+        return {};
+    }
+
+    Translation::Outcome Translation::wideNumeric(binary::Instruction const& instruction,
+                                                  Operation operation,
+                                                  uint32_t count)
+    {
+        // Its results are its instruction's, as the signature pushes them: a 128-bit value's low half, then
+        // its high half. No check precedes it: wide arithmetic traps nowhere.
+        _resultScratch.clear();
+        for (auto const kind:
+             binary::signatureInfo(binary::opcodeInfo(instruction.opcode).signature).resultKinds())
+        {
+            auto const type = irTypeOf(binary::ValueType { .kind = kind }, _input.codeIndex);
+            Require(type.has_value()); // a numeric result is a number
+            _resultScratch.push_back(*type);
+        }
+        auto const results = _builder.emit(operation, _resultScratch, top(count));
+        _stack.resize(_stack.size() - count);
+        _stack.insert(_stack.end(), results.begin(), results.end());
         return {};
     }
 
@@ -798,7 +874,18 @@ namespace
                runtime::TrapCode::IntegerOverflow);
     }
 
-    Translation::Outcome Translation::call(binary::Instruction const& instruction)
+    Translation::Outcome Translation::callOf(binary::Instruction const& instruction, CallFormRow const& form)
+    {
+        switch (form.callee)
+        {
+            case CalleeKind::Function: return call(instruction, form);
+            case CalleeKind::Table: return callIndirect(instruction, form);
+            case CalleeKind::Reference: break;
+        }
+        return callReference(instruction, form); // CalleeKind::Reference; -Wswitch holds a new kind to a case
+    }
+
+    Translation::Outcome Translation::call(binary::Instruction const& instruction, CallFormRow const& form)
     {
         auto const callee = instruction.a;
         auto const& type = _module.types[_input.index.functionType(callee)];
@@ -810,10 +897,30 @@ namespace
         // The callee reads the countdown from the execution state: stored unless it holds this one already.
         if (_storedCountdown != _context[0])
             storeCountdown();
-        auto const operation =
-            callee < _input.index.importedFunctionCount() ? Operation::CallImport : Operation::Call;
-        auto const results =
-            _builder.emit(operation, _resultScratch, top(arguments), std::array { uint64_t { callee } });
+        auto const operation = callee < _input.index.importedFunctionCount() ? form.onImport : form.operation;
+        return endCall(form, operation, top(arguments), std::array { uint64_t { callee } }, arguments);
+    }
+
+    Translation::Outcome Translation::endCall(CallFormRow const& form,
+                                              Operation operation,
+                                              std::span<ValueId const> operands,
+                                              std::span<uint64_t const> immediates,
+                                              uint32_t arguments)
+    {
+        if (form.ending == CallEnding::Tail)
+        {
+            // The reference's tailCall: every check of the callee has trapped or passed with the frame still
+            // charged, the countdown stored before them (as for a call); then the frame is released and the
+            // callee entered, whose FunctionEntry poll reads the stored countdown. Its results are this
+            // function's.
+            Require(holdsTheCountdown());
+            emitEffect(Operation::LeaveFrame, {}, std::array { _frameCost });
+            std::ignore = _builder.emit(operation, {}, operands, immediates);
+            _stack.resize(_stack.size() - arguments);
+            _reach = Reach::Unreachable;
+            return {};
+        }
+        auto const results = _builder.emit(operation, _resultScratch, operands, immediates);
         _stack.resize(_stack.size() - arguments);
         _stack.insert(_stack.end(), results.begin(), results.end());
         loadContext();
@@ -833,7 +940,7 @@ namespace
         }
         for (auto const& parameter: type.params)
             if (auto checked = irTypeOf(parameter, _input.codeIndex); !checked)
-                return std::unexpected { checked.error() };
+                return std::unexpected { checked.error() }; // uncovered(unrepresentable-value-unproduced)
         return {};
     }
 
@@ -1044,7 +1151,8 @@ namespace
         }
     }
 
-    Translation::Outcome Translation::callIndirect(binary::Instruction const& instruction)
+    Translation::Outcome Translation::callIndirect(binary::Instruction const& instruction,
+                                                   CallFormRow const& form)
     {
         // The reference's order, all before the callee's FunctionEntry poll: the element (UndefinedElement
         // past the table's end), a null one (UninitializedElement), its dispatch row (UndefinedElement past
@@ -1055,7 +1163,7 @@ namespace
         if (auto typed = calleeTypes(type); !typed)
             return typed;
         if (auto checked = checkTables(instruction); !checked)
-            return checked;
+            return checked; // uncovered(call-indirect-table-compiled)
         if (auto reserved = reserve(type.params.size() + type.results.size() + 1, 0); !reserved)
             return reserved;
         auto const index = pop();
@@ -1084,14 +1192,11 @@ namespace
         auto const passed = top(arguments);
         _arguments.insert(_arguments.end(), passed.begin(), passed.end());
         // The countdown was stored before checkTable, the first trap site, and has not changed since.
-        auto const results = _builder.emit(Operation::CallIndirect,
-                                           _resultScratch,
-                                           _arguments,
-                                           std::array { uint64_t { typeIndex }, uint64_t { table } });
-        _stack.resize(_stack.size() - arguments);
-        _stack.insert(_stack.end(), results.begin(), results.end());
-        loadContext();
-        return {};
+        return endCall(form,
+                       form.operation,
+                       _arguments,
+                       std::array { uint64_t { typeIndex }, uint64_t { table } },
+                       arguments);
     }
 
     bool Translation::isShared(uint32_t memory) const noexcept
@@ -1349,6 +1454,55 @@ namespace
         reloadSharedBounds();
     }
 
+    Translation::Outcome Translation::callReference(binary::Instruction const& instruction,
+                                                    CallFormRow const& form)
+    {
+        // The reference's order, before the callee's FunctionEntry poll: a null reference traps
+        // NullFunctionReference. Nothing else is checked: the validator typed the reference, and the store
+        // issued its address (P5b Decision D8).
+        auto const typeIndex = instruction.a;
+        auto const& type = _module.types[typeIndex];
+        if (auto typed = calleeTypes(type); !typed)
+            return typed;
+        if (auto reserved = reserve(type.params.size() + type.results.size() + 1, 0); !reserved)
+            return reserved;
+        auto const reference = pop();
+        // Stored once for the call, before its trap site, which then stores nothing.
+        if (_storedCountdown != _context[0])
+            storeCountdown();
+        auto const row = emitValue(Operation::CheckFunctionReference,
+                                   Type::Pointer,
+                                   std::array { reference },
+                                   std::array { immediateOf(runtime::TrapCode::NullFunctionReference) });
+        auto const arguments = static_cast<uint32_t>(type.params.size());
+        _arguments.clear();
+        _arguments.push_back(row);
+        auto const passed = top(arguments);
+        _arguments.insert(_arguments.end(), passed.begin(), passed.end());
+        return endCall(form, form.operation, _arguments, std::array { uint64_t { typeIndex } }, arguments);
+    }
+
+    Translation::Outcome Translation::branchOnNull(uint32_t index, uint32_t depth)
+    {
+        // Branches without the reference where it is null; falls through with it, non-null, where not.
+        auto const reference = pop();
+        _stack.push_back(emitValue(Operation::RefIsNull, Type::I32, std::array { reference }));
+        auto outcome = branchIf(index, depth);
+        _stack.push_back(reference);
+        return outcome;
+    }
+
+    Translation::Outcome Translation::branchOnNonNull(uint32_t index, uint32_t depth)
+    {
+        // Branches with the reference, the label's last value, where it is not null; falls through without
+        // it.
+        auto const isNull = emitValue(Operation::RefIsNull, Type::I32, std::array { _stack.back() });
+        _stack.push_back(emitValue(Operation::I32Eqz, Type::I32, std::array { isNull }));
+        auto outcome = branchIf(index, depth);
+        std::ignore = pop();
+        return outcome;
+    }
+
     MemoryValues Translation::memoryValues(uint32_t memory)
     {
         // Memory 0's are context values; another memory's are loaded once per block.
@@ -1390,7 +1544,8 @@ namespace
             case binary::Opcode::TableGrow:
             case binary::Opcode::TableFill: return check(instruction.a);
             case binary::Opcode::TableInit:
-            case binary::Opcode::CallIndirect: return check(instruction.b);
+            case binary::Opcode::CallIndirect:
+            case binary::Opcode::ReturnCallIndirect: return check(instruction.b);
             case binary::Opcode::TableCopy:
                 return check(instruction.a).and_then([&] { return check(instruction.b); });
             default: return {};
@@ -1432,7 +1587,7 @@ namespace
                              .resultCount = static_cast<uint32_t>(results.size()),
                              .modifiedBegin = static_cast<uint32_t>(_modified.size()) };
         if (auto pushed = pushTypes(params); !pushed)
-            return pushed;
+            return pushed; // uncovered(unrepresentable-value-unproduced)
         if (auto pushed = pushTypes(results); !pushed)
             return pushed;
         _frames.push_back(frame);
@@ -1455,9 +1610,11 @@ namespace
         auto const width = widthOf(frame, frame.paramCount);
         if (auto checked = checkBlockParameters(width); !checked)
             return checked;
-        if (auto reserved = reserve(4 * width, 2); !reserved)
+        // The jump's arguments, then the header's parameters in a run sized once to hold exactly them.
+        if (auto reserved = reserve(2 * width, 2); !reserved)
             return reserved;
         auto const header = createBlock();
+        _builder.reserveParameters(header, width);
         _builder.jump(header, loopArguments(frame));
         switchTo(header);
         // Its parameters, in the merge order: the loop's params, its set, the context values. Each local
@@ -1727,10 +1884,10 @@ namespace
             return checked;
         if (auto charged = charge(parameters * _edgeList.size()); !charged)
             return charged;
-        if (auto reserved = reserve(((parameters + 1) * _edgeList.size()) + (2 * parameters) + 4, 2);
-            !reserved)
+        if (auto reserved = reserve(((parameters + 1) * _edgeList.size()) + parameters, 2); !reserved)
             return reserved;
         auto const label = BlockId { frame.label };
+        _builder.reserveParameters(label, parameters);
         addMergeParameters(frame, label, resultTypes);
         settleEdges(frame, parameters);
 
@@ -1833,7 +1990,11 @@ namespace
         }
         ++_tableStamp;
         _edgeDepths.clear();
-        auto demand = uint64_t { labels.size() };
+        // The switch's one operand, its index (its targets take no arguments), then each edge block's: its
+        // jump's or return's arguments, a loop's back-edge poll before its jump, and a stale bound's load
+        // (EdgeSettle). Per distinct target, so a constant per edge is no fixed part of the instruction: a
+        // thousand loops are a thousand polls.
+        auto demand = uint64_t { 1 };
         for (auto const depth: labels)
             if (_edgeStamps[depth] != _tableStamp)
             {
@@ -1841,7 +2002,9 @@ namespace
                 _edgeDepths.push_back(depth);
                 auto const& frame = frameAt(depth);
                 demand +=
-                    widthOf(frame, frame.kind == ConstructKind::Loop ? frame.paramCount : frame.resultCount);
+                    EdgeSettle
+                    + (frame.kind == ConstructKind::Loop ? widthOf(frame, frame.paramCount) + LoopEdgePoll
+                                                         : widthOf(frame, frame.resultCount));
             }
         if (auto reserved = reserve(demand, (2 * labels.size()) + (8 * _edgeDepths.size())); !reserved)
             return reserved;
@@ -2029,14 +2192,32 @@ namespace
         return BlockId { frame.label };
     }
 
+    Translation::Outcome Translation::checkPools() const
+    {
+        // The backstop: an append that outran its reservation took a pool past the cap. Pools only grow
+        // while a function is translated, so the pools as they stand tell whether any append before did. The
+        // same refusal as the reservation's, naming its check; a reservation short of what its emitter
+        // appends is a defect the tests' sweeps require never to happen.
+        auto const pooled = std::max(_function.operandPoolSize(), _function.immediatePoolSize());
+        auto const limit = translationPoolCap(_input.limits);
+        if (pooled <= limit)
+            return {};
+        // uncovered-begin(pool-backstop-never-fires)
+        return refusal(CompileErrorCode::PoolTooLarge, _input.codeIndex, pooled, limit, PoolCheck::Backstop);
+        // uncovered-end(pool-backstop-never-fires)
+    }
+
     Translation::Outcome Translation::reserve(uint64_t operands, uint64_t immediates) const
     {
-        auto const limit = std::min(_input.limits.maxPoolEntries, intermediate::MaxPoolEntries);
+        if (auto checked = checkPools(); !checked)
+            return checked; // uncovered(pool-backstop-never-fires)
+        auto const limit = translationPoolCap(_input.limits);
         auto const operandDemand = _function.operandPoolSize() + operands + FixedEmission;
         auto const immediateDemand = _function.immediatePoolSize() + immediates + FixedEmission;
         auto const demand = std::max(operandDemand, immediateDemand);
         if (demand > limit)
-            return refusal(CompileErrorCode::PoolTooLarge, _input.codeIndex, demand, limit);
+            return refusal(
+                CompileErrorCode::PoolTooLarge, _input.codeIndex, demand, limit, PoolCheck::Reservation);
         return {};
     }
 

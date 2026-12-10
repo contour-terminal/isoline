@@ -116,6 +116,7 @@ using runtime::AllocationFailure;
 using runtime::GrowthRecord;
 using runtime::Limit;
 using runtime::LimitExceeded;
+using runtime::NativeGrantBelowRequired;
 using runtime::Refusal;
 /// How a refusal and an exceeded limit read (runtime/Limits.hpp): describe(Refusal), describe(LimitExceeded).
 using runtime::describe;
@@ -155,6 +156,7 @@ using compiler::CompileLimits;
 using compiler::SpectreGuard;
 using compiler::machine::CpuFeature;
 using compiler::machine::CpuFeatures;
+using compiler::machine::WideValues;
 using execution::BranchTargetEnforcement;
 using execution::BranchTargetState;
 using execution::CodeMemoryError;

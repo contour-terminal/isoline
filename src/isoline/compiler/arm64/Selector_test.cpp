@@ -72,6 +72,7 @@ using isoline::compiler::arm64::testing::trySelect;
 using isoline::compiler::intermediate::Operation;
 using isoline::compiler::translation::testing::Bytes;
 using isoline::compiler::translation::testing::ModuleBuilder;
+using isoline::compiler::translation::testing::ofParameters;
 using isoline::compiler::translation::testing::opcodeBytes;
 using MachineCpuFeatures = isoline::compiler::machine::CpuFeatures;
 using isoline::compiler::machine::MachineOperand;
@@ -225,6 +226,13 @@ std::vector<Example> numericExamples()
             auto const options = SelectionOptions { .features = features };
             if (operands.empty())
                 continue; // a constant: its own examples below
+            if (isoline::binary::signatureInfo(info.signature).resultCount != 1)
+            {
+                // Wide arithmetic: of its parameters, each of its results dropped.
+                result.push_back(Example {
+                    .name = name + " of locals", .module = ofParameters(info), .options = options });
+                continue;
+            }
             auto const type = valueTypeOf(operands[0]);
             if (operands.size() == 1)
             {
@@ -423,7 +431,9 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::FloatCompare:
             return { { form }, { "CsincW", "BCond", "CselW", "CselX", "FcselS", "FcselD" } };
         case EmitterKind::UnaryPair:
-        case EmitterKind::RotateLeft: return { { form }, { alternate } };
+        case EmitterKind::RotateLeft:
+        case EmitterKind::CarryChain:
+        case EmitterKind::WideProduct: return { { form }, { alternate } };
         case EmitterKind::PopulationCount:
             return { { form }, { "CntEightBytes" }, { "AddvEightBytes" }, { "FmovWS" } };
         case EmitterKind::Multiply: return { { form } };
@@ -504,6 +514,12 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
             return {
                 { "UbfmX" }, { "SubsX" }, { "TrapIf", "TrapIfSubject" }, { "LdrXRegister" }, { "MaddX" }
             };
+        case EmitterKind::CheckFunctionReference:
+            return { { "AndsImmediateX" },
+                     { "TrapIf", "TrapIfSubject" },
+                     { "UbfmX" },
+                     { "LdrXRegister" },
+                     { "MaddX" } };
         case EmitterKind::LoadDispatchType:
         case EmitterKind::TypeId: return { { "LdrW", "LdrWRegister" } };
         case EmitterKind::RefNull: return { { "MoveConstant" } };
@@ -591,6 +607,8 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::AtomicReadModifyWrite:
         case EmitterKind::AtomicCompareExchange:
             return emitters::atomic(emitter.kind, static_cast<AtomicInstructions>(emitter.parameter));
+        case EmitterKind::Unlowered:
+            return emitters::unlowered(static_cast<isoline::Feature>(emitter.parameter));
         case EmitterKind::Load:
         case EmitterKind::Store:
             return emitters::access(emitter.kind,
@@ -599,6 +617,8 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::Remainder:
         case EmitterKind::ArithmeticImmediate:
         case EmitterKind::RotateLeft:
+        case EmitterKind::CarryChain:
+        case EmitterKind::WideProduct:
         case EmitterKind::Select:
         case EmitterKind::Branch: return emitters::pair(emitter.kind, emitter.form, emitter.alternate);
         case EmitterKind::CompareZero:
@@ -863,6 +883,12 @@ std::vector<Example> memoryExamples()
     threadsWithLse.features = AllFeatures;
     for (auto const& options: { threads, threadsWithLse })
         result.push_back({ "atomics", {}, options, EveryAtomic });
+    // call_ref of a nullable typed reference: CheckFunctionReference, then CallReference.
+    result.push_back({ "call_ref",
+                       {},
+                       {},
+                       R"((module (type $t (func (param i32) (result i32)))
+  (func (param (ref null $t)) (param i32) (result i32) (call_ref $t (local.get 1) (local.get 0)))))" });
     return result;
 }
 
@@ -1079,6 +1105,9 @@ TEST_CASE("Arm64Selector.everyRowIsExercised")
     }
     for (auto const index: std::views::iota(std::size_t { 0 }, SelectionRowCount))
     {
+        // An Unlowered row refuses rather than selects (Compiler.selectionRefusesTailCallsOnEveryTarget).
+        if (SelectionTable[index].emitter.kind == EmitterKind::Unlowered)
+            continue;
         INFO(SelectionTable[index].name);
         CHECK(hits[index] > 0);
     }

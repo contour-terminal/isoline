@@ -369,8 +369,10 @@ TEST_CASE("Arm64Registers.frameAndStackRules")
     // P6 Decision "Frame rule {32, 256}"; the frame record x29/x30 is the frame-pointer row, below the
     // saved registers, and a bl pushes nothing.
     CHECK(FrameRuleRow
-          == isoline::compiler::machine::FrameRule {
-              .bytesPerStackValue = 32, .frameOverhead = 256, .largestFrameBytes = 268'435'440 });
+          == isoline::compiler::machine::FrameRule { .bytesPerStackValue = 32,
+                                                     .bytesPerWideStackValue = 64,
+                                                     .frameOverhead = 256,
+                                                     .largestFrameBytes = 268'435'440 });
     CHECK(StackRuleRow
           == isoline::compiler::machine::StackRule { .alignment = 16,
                                                      .returnAddressBytes = 0,
@@ -395,4 +397,28 @@ TEST_CASE("Contract.Arm64Conventions.conventionRowOfAnotherArchitecture", "[.con
     isoline::runtime::testing::endAtContractViolation();
     std::ignore = conventionRow(Convention::SystemV);
     FAIL("SURVIVED: arm64's row of SystemV");
+}
+
+TEST_CASE("Arm64Registers.contextReloadRowLeavesX27ToTheCaller")
+{
+    // P5b Decision D7: what Tasks 6 and 7 lower. A module that reloads its context after every call is to be
+    // called under WasmInternal's row but for x27, which its functions keep in their context slot instead;
+    // every other module under P5's.
+    using isoline::compiler::arm64::internalConventionRow;
+    using isoline::compiler::machine::ContextReload;
+    // Each row looked up at run time, as the selectors will with their module's ContextReload once Tasks 6
+    // and 7 lower it: no target calls under the context-reload row yet.
+    auto rows = std::vector<isoline::compiler::machine::ConventionRow const*> {};
+    for (auto const reload: { ContextReload::None, ContextReload::AfterEveryCall })
+        rows.push_back(&internalConventionRow(reload));
+    auto const& plain = *rows[0];
+    auto const& reloading = *rows[1];
+    CHECK(&plain == &conventionRow(Convention::WasmInternal));
+    CHECK(plain.calleeSaved.contains(physical(GeneralRegister::X27)));
+    CHECK_FALSE(reloading.calleeSaved.contains(physical(GeneralRegister::X27)));
+    CHECK(reloading.calleeSaved.with(physical(GeneralRegister::X27)) == plain.calleeSaved);
+    CHECK(plain.calleeSaved.without(physical(GeneralRegister::X27)) == reloading.calleeSaved);
+    CHECK(reloading.calleeSaved.contains(physical(GeneralRegister::X28)));
+    CHECK(std::ranges::equal(reloading.integerArguments, plain.integerArguments));
+    CHECK(reloading.stackArgumentCleanup == plain.stackArgumentCleanup);
 }

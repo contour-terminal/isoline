@@ -29,8 +29,10 @@
 #include <isoline/compiler/LiveInCharge.hpp>
 #include <isoline/compiler/WindowsUnwind.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
+#include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
+#include <isoline/compiler/translation/TailCalls.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 
@@ -172,7 +174,8 @@ namespace
             _cancellation { cancellation },
             _interruption { cancellation },
             _module { module },
-            _sealer { sealer }
+            _sealer { sealer },
+            _contextReload { translation::contextReloadOf(module) }
         {
         }
 
@@ -347,7 +350,9 @@ namespace
                 .unwindTableOffset = narrowedOffset(unwindTableOffset),
                 .unwindTableBytes = narrowedOffset(unwindTableBytes),
                 // The target's landing pads, for sealing to enforce.
-                .branchTargets = _target.branchTargets()
+                .branchTargets = _target.branchTargets(),
+                .wideValues = wideValuesOf(_module),
+                .contextReload = _contextReload,
             };
             // Sealed from the buffer, the code is never copied: the copy would lie outside the budget.
             if (_sealer != nullptr)
@@ -387,7 +392,8 @@ namespace
                                                .memoryPageSizeLog2s = state.pageSizes,
                                                .verification = BuildVerification,
                                                .importedFunctions = importedFunctionsOf(_module.module()),
-                                               .codeIndex = codeIndex };
+                                               .codeIndex = codeIndex,
+                                               .contextReload = _contextReload };
             auto charge = ArenaLiveInCharge { _arena };
             auto const allocator = registerallocation::LinearScanAllocator { _config.limits, charge };
             // Every temporary of the function, from its own monotonic arena: given back chunk by chunk once
@@ -453,6 +459,8 @@ namespace
         CancellationInterruption _interruption; ///< _cancellation, as allocation and encoding ask it.
         validate::ValidatedModule const& _module;
         ICodeSealer* _sealer; ///< Where the code is sealed from the buffer; none to hold it in CompiledCode.
+        /// Whether the module's functions reload their context after every call (P5b Decision D7).
+        machine::ContextReload _contextReload;
         /// Per code index compiled so far, the guest memory accesses translation counted in its function.
         std::vector<uint64_t> _memoryAccesses;
         std::optional<uint32_t> _current {}; ///< The function being compiled, which a refusal names.
@@ -472,13 +480,15 @@ namespace
         "CompileWeightImmediates must hold one row per ImmediateKind, at the index of its enumerator");
 
     // No opcode the compiler compiles reserves as Plain by omission: one whose immediate does not decide its
-    // class has a row. The row lookup is a lambda of the check, not a function: MSVC refuses a consteval call
+    // class has a row. It walks moduleFeatures(), which leaves the Intermediate tail calls out: when their
+    // row turns Staged or Compiled, it demands the weight rows of return_call, return_call_indirect and
+    // return_call_ref. The row lookup is a lambda of the check, not a function: MSVC refuses a consteval call
     // inside the lambda as not a constant expression (C7595), and a constexpr function no code calls at run
     // time is a function no test covers.
     static_assert(
         std::ranges::all_of(binary::OpcodeTable,
                             [](binary::OpcodeInfo const& info) {
-                                return !compiledFeatures().includes(info.required)
+                                return !moduleFeatures().includes(info.required)
                                        || CompileWeightImmediates[std::to_underlying(info.immediate)].weight
                                               != ImmediateWeight::NeedsRow
                                        || std::ranges::any_of(CompileWeightOpcodes,
@@ -611,7 +621,7 @@ std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const
     if (input.config.boundsMode == BoundsMode::GuardPages
         && !machine::offersGuardPages(input.targetRows, input.config.target.architecture))
         return std::unexpected { CompileError { .code = CompileErrorCode::UnsupportedTarget } };
-    auto const lowered = compiledFeatures();
+    auto const lowered = translatedFeatures();
     auto translated = translation::translate(
         translation::TranslationInput {
             .module = input.module,
@@ -634,7 +644,8 @@ std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const
                                                        .importedFunctions = input.importedFunctions,
                                                        .interruption = interruption,
                                                        .memory = memory,
-                                                       .memoryMinimumBytes = input.memoryMinimumBytes };
+                                                       .memoryMinimumBytes = input.memoryMinimumBytes,
+                                                       .contextReload = input.contextReload };
     return translated.and_then([&](intermediate::Function& function) {
         auto const memoryAccesses = translation::memoryAccessesOf(function);
         auto const* const row = machine::targetRowOf(input.targetRows, input.config.target.architecture);
@@ -671,6 +682,9 @@ Compiler::Compiler(CompileConfig config,
     _config { config }, _target { &target }, _arena { &arena }, _cancellation { &cancellation }
 {
     Require(target.description() == _config.target);
+    // A feature no plan of the compiler compiles is refused before any compile; one it does not compile yet
+    // is refused module by module, by use (checkModule()).
+    Require(plannedFeatures().includes(_config.features));
 }
 
 std::expected<CompiledCode, CompileError> Compiler::compile(validate::ValidatedModule const& module) const

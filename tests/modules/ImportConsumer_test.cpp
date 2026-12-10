@@ -79,6 +79,7 @@ enum class Alternative : std::uint8_t
     ForeignHandle,
     StoreDeleted,
     ObserverPollsMissing,
+    NativeGrantBelowRequired,
 };
 
 /// A visitor of every alternative of the API's error variants, each spelled by its name.
@@ -121,6 +122,10 @@ struct AlternativeOf
     Alternative operator()(ObserverPollsMissing const&) const noexcept
     {
         return Alternative::ObserverPollsMissing;
+    }
+    Alternative operator()(NativeGrantBelowRequired const&) const noexcept
+    {
+        return Alternative::NativeGrantBelowRequired;
     }
 };
 
@@ -224,6 +229,8 @@ TEST_CASE("Modules.errorsAreNameable")
 
     auto const instantiateError = InstantiateError { EngineMismatch {} };
     CHECK(std::visit(AlternativeOf {}, instantiateError) == Alternative::EngineMismatch);
+    auto const grantError = InstantiateError { NativeGrantBelowRequired { .required = 2, .granted = 1 } };
+    CHECK(std::visit(AlternativeOf {}, grantError) == Alternative::NativeGrantBelowRequired);
     auto const defineError = DefineError { HostMemoryExhausted {} };
     CHECK(std::visit(AlternativeOf {}, defineError) == Alternative::HostMemoryExhausted);
     auto const callError =

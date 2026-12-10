@@ -41,6 +41,7 @@ using isoline::compiler::machine::RegisterKind;
 using isoline::compiler::machine::RegisterName;
 using isoline::compiler::machine::RegisterOperand;
 using isoline::compiler::machine::RegisterSet;
+using isoline::compiler::machine::WideValues;
 using isoline::compiler::machine::testing::def;
 using isoline::compiler::machine::testing::FakeConstraintTable;
 using isoline::compiler::machine::testing::FakeOpcode;
@@ -149,12 +150,16 @@ TEST_CASE("MachineFunction.registerSets")
 
 TEST_CASE("MachineFunction.frameRuleBoundsTheFrame")
 {
-    // x86-64's row, {32, 256}: 32 bytes per stack value plus 256.
-    constexpr auto Rule = FrameRule { .bytesPerStackValue = 32, .frameOverhead = 256 };
-    STATIC_CHECK(maximumFrameBytes(Rule, 0) == 256);
-    STATIC_CHECK(maximumFrameBytes(Rule, 1'000) == 32'256);
-    CHECK(checkFrameSize(Rule, 1'000, 32'256).has_value());
-    auto const refused = checkFrameSize(Rule, 1'000, 32'257);
+    // x86-64's row, {32, 64, 256}: 32 bytes per stack value plus 256, 64 per value of wide code.
+    constexpr auto Rule =
+        FrameRule { .bytesPerStackValue = 32, .bytesPerWideStackValue = 64, .frameOverhead = 256 };
+    STATIC_CHECK(maximumFrameBytes(Rule, 1'000, WideValues::Yes) == 64'256);
+    CHECK(checkFrameSize(Rule, 1'000, WideValues::Yes, 64'256).has_value());
+    CHECK_FALSE(checkFrameSize(Rule, 1'000, WideValues::Yes, 64'257).has_value());
+    STATIC_CHECK(maximumFrameBytes(Rule, 0, WideValues::No) == 256);
+    STATIC_CHECK(maximumFrameBytes(Rule, 1'000, WideValues::No) == 32'256);
+    CHECK(checkFrameSize(Rule, 1'000, WideValues::No, 32'256).has_value());
+    auto const refused = checkFrameSize(Rule, 1'000, WideValues::No, 32'257);
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error().code == CompileErrorCode::FrameTooLarge);
     CHECK(refused.error().requested == 32'257);
@@ -162,20 +167,22 @@ TEST_CASE("MachineFunction.frameRuleBoundsTheFrame")
 
     // A guest-sized cost saturates rather than wraps, so no frame passes by overflow.
     constexpr auto Largest = std::numeric_limits<uint64_t>::max();
-    STATIC_CHECK(maximumFrameBytes(Rule, Largest / 16) == Largest);
-    CHECK(checkFrameSize(Rule, Largest / 16, Largest).has_value());
+    STATIC_CHECK(maximumFrameBytes(Rule, Largest / 16, WideValues::No) == Largest);
+    CHECK(checkFrameSize(Rule, Largest / 16, WideValues::No, Largest).has_value());
     // A tight test-only rule, {1, 0}, refuses any frame beyond one byte per value.
-    CHECK_FALSE(checkFrameSize(FrameRule { .bytesPerStackValue = 1, .frameOverhead = 0 }, 8, 9).has_value());
+    CHECK_FALSE(
+        checkFrameSize(FrameRule { .bytesPerStackValue = 1, .frameOverhead = 0 }, 8, WideValues::No, 9)
+            .has_value());
 
     // A largest frame bounds every cost, the saturated one too: arm64's, 256 MiB − 16, what alloc_l
     // describes.
     constexpr auto Capped =
         FrameRule { .bytesPerStackValue = 32, .frameOverhead = 256, .largestFrameBytes = 4096 };
-    STATIC_CHECK(maximumFrameBytes(Capped, 120) == 4096);
-    STATIC_CHECK(maximumFrameBytes(Capped, 100) == 3456);
-    STATIC_CHECK(maximumFrameBytes(Capped, Largest / 16) == 4096);
-    CHECK(checkFrameSize(Capped, Largest / 16, 4096).has_value());
-    auto const capped = checkFrameSize(Capped, Largest / 16, 4112);
+    STATIC_CHECK(maximumFrameBytes(Capped, 120, WideValues::No) == 4096);
+    STATIC_CHECK(maximumFrameBytes(Capped, 100, WideValues::No) == 3456);
+    STATIC_CHECK(maximumFrameBytes(Capped, Largest / 16, WideValues::No) == 4096);
+    CHECK(checkFrameSize(Capped, Largest / 16, WideValues::No, 4096).has_value());
+    auto const capped = checkFrameSize(Capped, Largest / 16, WideValues::No, 4112);
     REQUIRE_FALSE(capped.has_value());
     CHECK(capped.error().code == CompileErrorCode::FrameTooLarge);
     CHECK(capped.error().limit == 4096);
@@ -200,22 +207,22 @@ TEST_CASE("MachineFunction.framesKeepTheStackAtEveryCall")
         return !checked.has_value() && checked.error().code == CompileErrorCode::InternalVerificationFailed
                && checked.error().pass == "frame";
     };
-    CHECK(checkFrame(Rule, stack, systemV, 10, frame(32, 0, 0, 16)).has_value());
+    CHECK(checkFrame(Rule, stack, systemV, 10, WideValues::No, frame(32, 0, 0, 16)).has_value());
     // A frame of 8 mod 16 misaligns every call on System V.
-    CHECK(isBroken(checkFrame(Rule, stack, systemV, 10, frame(24, 0, 0, 8))));
+    CHECK(isBroken(checkFrame(Rule, stack, systemV, 10, WideValues::No, frame(24, 0, 0, 8))));
     // Spills that reach into the return address, or are larger than the frame below it.
-    CHECK(isBroken(checkFrame(Rule, stack, systemV, 10, frame(32, 0, 8, 24))));
-    CHECK(isBroken(checkFrame(Rule, stack, systemV, 10, frame(32, 0, 0, 32))));
+    CHECK(isBroken(checkFrame(Rule, stack, systemV, 10, WideValues::No, frame(32, 0, 8, 24))));
+    CHECK(isBroken(checkFrame(Rule, stack, systemV, 10, WideValues::No, frame(32, 0, 0, 32))));
     // A frame smaller than what the call pushed.
-    CHECK(isBroken(checkFrame(Rule, stack, systemV, 10, frame(0, 0, 0, 0))));
+    CHECK(isBroken(checkFrame(Rule, stack, systemV, 10, WideValues::No, frame(0, 0, 0, 0))));
     // Spills that reach into the frame pointer's save, or into a saved register's, below the return address.
-    CHECK(isBroken(checkFrame(Rule, stack, systemV, 10, frame(32, 0, 0, 24))));
+    CHECK(isBroken(checkFrame(Rule, stack, systemV, 10, WideValues::No, frame(32, 0, 0, 24))));
     auto saving = frame(48, 0, 0, 24);
     saving.calleeSaved =
         RegisterSet::of({ PhysicalRegister { .registerClass = RegisterClass::General, .number = 1 } });
-    CHECK(checkFrame(Rule, stack, systemV, 10, saving).has_value());
+    CHECK(checkFrame(Rule, stack, systemV, 10, WideValues::No, saving).has_value());
     saving.spillOffset = 8;
-    CHECK(isBroken(checkFrame(Rule, stack, systemV, 10, saving)));
+    CHECK(isBroken(checkFrame(Rule, stack, systemV, 10, WideValues::No, saving)));
     // A target without an alignment rule names none.
     auto unaligned = systemV;
     unaligned.stackAlignment = 0;
@@ -227,18 +234,21 @@ TEST_CASE("MachineFunction.framesKeepTheStackAtEveryCall")
                                                                       .saveAreaAlignment = 1 },
                               unaligned,
                               10,
+                              WideValues::No,
                               frame(32, 0, 0, 16))));
     // The size bound still comes first, as FrameTooLarge.
-    auto const tooLarge = checkFrame(Rule, stack, systemV, 0, frame(272, 0, 0, 16));
+    auto const tooLarge = checkFrame(Rule, stack, systemV, 0, WideValues::No, frame(272, 0, 0, 16));
     REQUIRE_FALSE(tooLarge.has_value());
     CHECK(tooLarge.error().code == CompileErrorCode::FrameTooLarge);
 
     // Microsoft x64-shaped: 32 bytes of shadow space, which the callee may write.
     auto windows = systemV;
     windows.shadowSpaceBytes = 32;
-    CHECK(isBroken(checkFrame(Rule, stack, windows, 10, frame(48, 0, 0, 16))));   // no shadow space
-    CHECK(isBroken(checkFrame(Rule, stack, windows, 10, frame(64, 32, 16, 16)))); // spills inside it
-    CHECK(checkFrame(Rule, stack, windows, 10, frame(64, 32, 32, 16)).has_value());
+    CHECK(isBroken(
+        checkFrame(Rule, stack, windows, 10, WideValues::No, frame(48, 0, 0, 16)))); // no shadow space
+    CHECK(isBroken(
+        checkFrame(Rule, stack, windows, 10, WideValues::No, frame(64, 32, 16, 16)))); // spills inside it
+    CHECK(checkFrame(Rule, stack, windows, 10, WideValues::No, frame(64, 32, 32, 16)).has_value());
 }
 
 TEST_CASE("MachineFunction.fakeTargetRows")

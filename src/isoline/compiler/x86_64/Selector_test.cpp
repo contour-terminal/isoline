@@ -52,6 +52,7 @@ using isoline::compiler::translation::numericOperationOf;
 using isoline::compiler::translation::testing::Bytes;
 using isoline::compiler::translation::testing::everyCompiledOpcode;
 using isoline::compiler::translation::testing::ModuleBuilder;
+using isoline::compiler::translation::testing::ofParameters;
 using isoline::compiler::translation::testing::opcodeBytes;
 using isoline::compiler::x86_64::Emission;
 using isoline::compiler::x86_64::encodingRow;
@@ -137,6 +138,13 @@ std::vector<Example> examples()
                                   .fixed();
         auto const name = std::string { info.text };
         auto const op = opcodeBytes(info.opcode);
+        if (isoline::binary::signatureInfo(info.signature).resultCount != 1)
+        {
+            // Wide arithmetic: of its parameters, each of its results dropped.
+            result.push_back(
+                Example { .name = name + " of locals", .module = ofParameters(info), .options = {} });
+            continue;
+        }
         if (operands.size() == 1)
         {
             auto const type = valueTypeOf(operands[0]);
@@ -645,6 +653,9 @@ TEST_CASE("Selector.everyRowIsExercised")
     }
     for (auto const& row: SelectionTable)
     {
+        // An Unlowered row refuses rather than selects (Compiler.selectionRefusesTailCallsOnEveryTarget).
+        if (row.emitter.kind == isoline::compiler::x86_64::EmitterKind::Unlowered)
+            continue;
         INFO("row never selected: " << row.name);
         CHECK(hits[static_cast<std::size_t>(row.row)] != 0);
     }

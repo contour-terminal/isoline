@@ -22,7 +22,9 @@
 #include <isoline/compiler/FaultSite.hpp>
 #include <isoline/compiler/FrameDescription.hpp>
 #include <isoline/compiler/IndirectTargets.hpp>
+#include <isoline/compiler/machine/ContextReload.hpp>
 #include <isoline/compiler/machine/FaultSiteLocation.hpp>
+#include <isoline/compiler/machine/WideValues.hpp>
 #include <isoline/object/PayloadError.hpp>
 #include <isoline/runtime/Trap.hpp>
 
@@ -62,10 +64,12 @@ enum class SectionId : uint8_t
     LandingPads,       ///< CompiledCode::landingPads.
     StackMaps,         ///< CompiledCode::stackMaps.
     StackMapSlots,     ///< CompiledCode::stackMapSlots.
+    WideValues,        ///< CompiledCode::wideValues.
+    ContextReload,     ///< CompiledCode::contextReload.
 };
 
 /// The last SectionId enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastSectionId = SectionId::StackMapSlots;
+inline constexpr auto LastSectionId = SectionId::ContextReload;
 
 /// Appends one section's bytes (without its id and length) for @p code compiled from the module @p moduleHash
 /// names.
@@ -121,6 +125,11 @@ namespace detail
     inline constexpr auto LastEnumeratorOf<compiler::SiteKind> = compiler::LastSiteKind;
     template <>
     inline constexpr auto LastEnumeratorOf<binary::CatchKind> = binary::LastCatchKind;
+    template <>
+    inline constexpr auto LastEnumeratorOf<compiler::machine::WideValues> = compiler::machine::LastWideValues;
+    template <>
+    inline constexpr auto LastEnumeratorOf<compiler::machine::ContextReload> =
+        compiler::machine::LastContextReload;
 
     /// An enumeration a field may hold: one whose last enumerator is listed above.
     template <typename Enum>
@@ -516,6 +525,14 @@ inline constexpr auto PayloadSections = std::to_array<SectionRow>({
       .name = "StackMapSlots",
       .encode = &detail::writeRows<&compiler::CompiledCode::stackMapSlots>,
       .decode = &detail::readRows<&compiler::CompiledCode::stackMapSlots> },
+    { .id = SectionId::WideValues,
+      .name = "WideValues",
+      .encode = &detail::writeMembers<&compiler::CompiledCode::wideValues>,
+      .decode = &detail::readMembers<&compiler::CompiledCode::wideValues> },
+    { .id = SectionId::ContextReload,
+      .name = "ContextReload",
+      .encode = &detail::writeMembers<&compiler::CompiledCode::contextReload>,
+      .decode = &detail::readMembers<&compiler::CompiledCode::contextReload> },
 });
 
 static_assert(detail::coversEverySectionInOrder(PayloadSections),

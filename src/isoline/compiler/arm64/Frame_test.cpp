@@ -30,12 +30,14 @@
 #include <isoline/compiler/CompiledCode.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
+#include <isoline/compiler/arm64/Expansion.hpp>
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
 #include <isoline/compiler/arm64/testing/Selection.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
+#include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/ShadowStack.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/registerallocation/LinearScan.hpp>
@@ -190,6 +192,57 @@ struct Disassembly
     return { value, count };
 }
 
+/// Every kind of move the register allocator inserts (machine::Move), one each: register to register of
+/// either file, and a reload, a spill and a slot to a slot at each reach of a slot's offset (the scaled
+/// 12-bit field, past it through `add x16, sp, #hi, lsl #12`, past 16 MiB through movz, movk and an add),
+/// a reload and a spill of either file.
+[[nodiscard]] std::vector<isoline::compiler::machine::Move> allocatorMoveKinds()
+{
+    using isoline::compiler::arm64::FloatRegister;
+    using isoline::compiler::arm64::GeneralRegister;
+    using isoline::compiler::arm64::physical;
+    using isoline::compiler::machine::Location;
+    using isoline::compiler::machine::Move;
+    using isoline::compiler::machine::RegisterClass;
+    auto const x0 = Location::of(physical(GeneralRegister::X0));
+    auto const x1 = Location::of(physical(GeneralRegister::X1));
+    auto const d0 = Location::of(physical(FloatRegister::V0));
+    auto const d1 = Location::of(physical(FloatRegister::V1));
+    auto moves = std::vector { Move { .from = x0, .to = x1 }, Move { .from = d0, .to = d1 } };
+    for (auto const offset: { uint32_t { 8 }, uint32_t { 0x1'0000 }, uint32_t { 0x200'0000 } })
+    {
+        auto const slot = Location::slot(RegisterClass::General, offset);
+        auto const other = Location::slot(RegisterClass::General, offset + 8);
+        auto const floatSlot = Location::slot(RegisterClass::Float, offset + 16);
+        moves.insert(moves.end(),
+                     { Move { .from = slot, .to = x0 },
+                       Move { .from = x1, .to = slot },
+                       Move { .from = slot, .to = other },
+                       Move { .from = floatSlot, .to = d0 },
+                       Move { .from = d1, .to = floatSlot } });
+    }
+    return moves;
+}
+
+/// The rows arm64's move expansion (expandMove()) emits for allocatorMoveKinds(), each once, in the order
+/// they first appear, as the disassembly reads them back.
+[[nodiscard]] std::vector<Mnemonic> allocatorMoveRows()
+{
+    auto arena = std::pmr::monotonic_buffer_resource {};
+    auto buffer = isoline::compiler::machine::CodeBuffer { arena };
+    auto assembler = isoline::compiler::arm64::BufferAssembler { buffer, {}, arena };
+    for (auto const& move: allocatorMoveKinds())
+        isoline::compiler::arm64::expandMove(assembler, move);
+    auto rows = std::vector<Mnemonic> {};
+    for (auto const& row: disassembled(std::as_bytes(buffer.bytes())).rows)
+    {
+        REQUIRE(row.has_value());
+        if (!std::ranges::contains(rows, *row))
+            rows.push_back(*row);
+    }
+    return rows;
+}
+
 } // namespace
 
 TEST_CASE("Arm64Lowering.pollTestsBeforeDecrement")
@@ -248,6 +301,113 @@ TEST_CASE("Arm64Lowering.pollTestsBeforeDecrement")
                 loads.push_back(registerAt(word, 0));
         CHECK(std::ranges::count(loads, 15U) == 2);
         CHECK(loads.size() == 3);
+    }
+}
+
+TEST_CASE("Arm64Lowering.allocatorMovesTakeTheirForms")
+{
+    // Every kind of move the allocator inserts: orr from the zero register and fmov between registers, ldr
+    // and str of either file, a slot to a slot through x17, and a slot's address past the scaled offset's
+    // reach in x16: an add of its upper bits, or past 16 MiB movz, movk and an add of the offset's word.
+    auto const rows = allocatorMoveRows();
+    CHECK(rows
+          == std::vector { Mnemonic::OrrX,
+                           Mnemonic::FmovD,
+                           Mnemonic::LdrX,
+                           Mnemonic::StrX,
+                           Mnemonic::LdrD,
+                           Mnemonic::StrD,
+                           Mnemonic::AddImmediateX,
+                           Mnemonic::MovzW,
+                           Mnemonic::MovkW,
+                           Mnemonic::AddExtendedX });
+}
+
+TEST_CASE("Arm64Lowering.carryChainUnbroken")
+{
+    // add128 and sub128 are one flags chain each (P5b Decision D9): adds then adc, subs then sbc, with no
+    // instruction that writes the flags between them. Where values live across them press the halves out of
+    // their registers, only the rows the allocator's moves expand to (allocatorMoveRows(), none of which
+    // writes the flags) may come between, and some do: the right value's high half, which adc or sbc alone
+    // reads, is the one evicted, and is reloaded right before it. mul_wide's high half is umulh or smulh of
+    // the same factors as its low half's madd.
+    auto const between = allocatorMoveRows();
+    struct Chain
+    {
+        std::string_view instruction; ///< The WebAssembly instruction.
+        Mnemonic low;                 ///< The row of its low halves, which sets the carry.
+        Mnemonic high;                ///< The row of its high halves, which reads it.
+    };
+    auto unpressedStores = std::size_t { 0 };
+    for (auto const& chain: { Chain { "i64.add128", Mnemonic::AddsX, Mnemonic::AdcX },
+                              Chain { "i64.sub128", Mnemonic::SubsX, Mnemonic::SbcX } })
+        for (auto const live: { uint64_t { 0 }, uint64_t { 40 } })
+        {
+            INFO(chain.instruction << " with " << live << " values live across");
+            // live values (local.get 0 xor'd with distinct constants), summed before the instruction of the
+            // four parameters: each value's next use comes before the instruction, so the parameter it next
+            // needs latest, local 3, read by its second row alone, is the one the allocator evicts. The high
+            // half set aside, the low xor'd with the sum and down through the values, the high pushed back.
+            auto wat = std::string { "(module (func (param i64 i64 i64 i64) (result i64 i64) (local i64)" };
+            for ([[maybe_unused]] auto const value: std::views::iota(uint64_t { 0 }, live))
+                wat += " (local i64)";
+            for (auto const value: std::views::iota(uint64_t { 0 }, live))
+                wat += std::format(" (local.set {} (i64.xor (local.get 0) (i64.const {})))",
+                                   5 + value,
+                                   (value + 1) * 0x9E37'79B9);
+            for (auto const value: std::views::iota(uint64_t { 0 }, live))
+                wat += std::format(" local.get {}{}", 5 + value, value == 0 ? "" : " i64.add");
+            wat += std::format(" local.get 0 local.get 1 local.get 2 local.get 3 {} local.set 4{}",
+                               chain.instruction,
+                               live == 0 ? "" : " i64.xor");
+            for (auto const value: std::views::iota(uint64_t { 0 }, live))
+                wat += std::format(" local.get {} i64.xor", 5 + value);
+            wat += " local.get 4))";
+            auto const function = functionOf(compiled(wat), 0);
+            INFO(function.text());
+            auto const highs = function.positionsOf(chain.high);
+            REQUIRE(highs.size() == 1);
+            auto const before = std::views::reverse(std::span { function.rows }.first(highs[0]));
+            auto const setter = std::ranges::find_if(before, [&](std::optional<Mnemonic> const& row) {
+                return !row || !std::ranges::contains(between, *row);
+            });
+            REQUIRE(setter != before.end());
+            CHECK(*setter == chain.low);
+            // Under the pressure, the evicted high half's reload lies between the two.
+            if (live != 0)
+                CHECK(setter != before.begin());
+            // The pressure is real: the values live across spill, past the stores the function makes anyway.
+            auto const stores = function.positionsOf(Mnemonic::StrX).size();
+            if (live == 0)
+                unpressedStores = stores;
+            else
+                CHECK(stores > unpressedStores);
+        }
+    SECTION("mul_wide's halves read the same factors")
+    {
+        for (auto const& [instruction, high]: { std::pair { "i64.mul_wide_s", Mnemonic::SmulhX },
+                                                std::pair { "i64.mul_wide_u", Mnemonic::UmulhX } })
+        {
+            INFO(instruction);
+            auto const function =
+                functionOf(compiled(std::format(
+                               "(module (func (param i64 i64) (result i64 i64) local.get 0 local.get 1 {}))",
+                               instruction)),
+                           0);
+            INFO(function.text());
+            auto const highs = function.positionsOf(high);
+            auto const lows = function.positionsOf(Mnemonic::MaddX);
+            REQUIRE(highs.size() == 1);
+            REQUIRE(lows.size() == 1);
+            auto const product = function.words[lows[0]];
+            auto const upper = function.words[highs[0]];
+            CHECK(registerAt(product, 5) == registerAt(upper, 5));
+            CHECK(registerAt(product, 16) == registerAt(upper, 16));
+            CHECK(registerAt(product, 10) == 31); // the zero register as the addend: mul
+            // Neither factor's register is the low half's, which the high half's instruction reads after.
+            CHECK(registerAt(product, 0) != registerAt(product, 5));
+            CHECK(registerAt(product, 0) != registerAt(product, 16));
+        }
     }
 }
 

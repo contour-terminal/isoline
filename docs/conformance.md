@@ -474,8 +474,8 @@ units of calls, and refuses a larger one `BudgetExceeded` before any of its work
 
 | Mode | Commands passed | Skipped: the GC cut's | Skipped: deferred to P5b | Failed |
 |---|---|---|---|---|
-| Production | 39'158 | 36 | 25'486 | 0 |
-| Deterministic | 39'158 | 36 | 25'486 | 0 |
+| Production | 39'573 | 36 | 25'071 | 0 |
+| Deterministic | 39'573 | 36 | 25'071 | 0 |
 
 **On guard pages.** The compiled engine runs the whole suite, the derived scripts included, with its bounds
 checks left to guard pages too (spec §7, opt-in): CTest registers
@@ -491,10 +491,10 @@ the same steps; the totals are the explicit run's, command for command, with no 
 
 | Layout | Mode | Commands passed | Skipped: the GC cut's | Skipped: deferred to P5b | Failed | Derived commands |
 |---|---|---|---|---|---|---|
-| `parity` | Production | 39'158 | 36 | 25'486 | 0 | 627 |
-| `parity` | Deterministic | 39'158 | 36 | 25'486 | 0 | 627 |
-| `capped` | Production | 39'158 | 36 | 25'486 | 0 | 627 |
-| `capped` | Deterministic | 39'158 | 36 | 25'486 | 0 | 627 |
+| `parity` | Production | 39'573 | 36 | 25'071 | 0 | 627 |
+| `parity` | Deterministic | 39'573 | 36 | 25'071 | 0 | 627 |
+| `capped` | Production | 39'573 | 36 | 25'071 | 0 | 627 |
+| `capped` | Deterministic | 39'573 | 36 | 25'071 | 0 | 627 |
 
 ThreadSanitizer's run excludes the `guardpages` label (sanitizer jobs do not run guard mode); AddressSanitizer's
 runs them with Isoline's handler allowed over its own. The guard rows run wherever the suite runs compiled code
@@ -551,10 +551,13 @@ commands in each mode, none skipped:
 | `wasm3 custom/name/name_annot` | 7 |
 
 **Uncovered in scope.** Every other file with deferred skips is about a deferred proposal as a whole (SIMD,
-relaxed SIMD, tail calls, typed function references' own instructions, exception handling, wide arithmetic),
-except two, which no stripping keeps meaningful: `wasm3 core/type-equivalence` (its modules are typed
-references and recursive types throughout) and `compact-imports core/compact-import-section/imports-compact`
-(a compact import group's items are named by position, so dropping its tags renumbers every later import).
+relaxed SIMD, tail calls, exception handling), except one, which no stripping keeps meaningful:
+`compact-imports core/compact-import-section/imports-compact` (a compact import group's items are named by
+position, so dropping its tags renumbers every later import). Typed function references compile on both targets
+(P5b Task 3): their files run whole, and only `return_call_ref`, a tail call, still skips; the derived scripts
+above stay until the feature's row flips with tail calls' (Decision D2). Wide arithmetic compiles on both
+targets too (P5b Task 4), its row `Staged` until it flips with them: `wide-arithmetic core/wide-arithmetic` runs
+whole.
 
 ### Through objects
 
@@ -562,8 +565,11 @@ The compiled engine's code also runs through the ahead-of-time cache's object fo
 and, on guard pages, `spec.compiled-object-guard.*`, label `object`): each module is precompiled, sealed into
 an object under a fixed test key, then verified, or accepted from the trusted channel, and loaded back from
 the object's bytes, with the same skips and the same assertions as a fresh compile. The object format is
-version 2 (`cache::ObjectFormatVersion`; [cache.md](cache.md)): a change to the format bumps it, an object of
-another version is a miss, and nothing is migrated.
+version 3 (`cache::ObjectFormatVersion`; [cache.md](cache.md)): a change to the format bumps it, an object of
+another version is a miss, and nothing is migrated. A module of a `Staged` feature (typed function references,
+wide arithmetic) stays outside the route: the engine does not offer the feature, so it precompiles no such
+module, and the runner falls back to its own compile, as many times per file as `tests/spec/object-outside.txt`
+pins. No object carries a staged feature's code (`StagedFeatures.*`, the landing gate of P5b Tasks 2–5).
 
 ## The GC cut
 

@@ -24,7 +24,9 @@
 #include <ranges>
 #include <span>
 #include <string_view>
+#include <utility>
 
+#include <isoline/Features.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
@@ -114,6 +116,8 @@ enum class EmitterKind : uint8_t
     FloatBinaryMemory, ///< Two-address float op of a register and the folded load's memory operand.
     Rounding,          ///< roundss/roundsd with its mode (SSE4.1).
     RoundingStub,      ///< callStub(FloatRound) with its operation (baseline).
+    CarryChain,        ///< carryChain(): form on the low halves, alternate (adc, sbb) on the high ones.
+    WideProduct,       ///< wideProduct(): the one-operand form, the full product in rdx:rax.
     Sequence,          ///< A lowering sequence (Lowering.hpp), by its Sequence.
     Select,            ///< test, cmovne.
     CompareSelect,     ///< The folded comparison's cmp, cmovcc.
@@ -138,34 +142,35 @@ enum class EmitterKind : uint8_t
     StoredReadModifyWrite,
     /// readModifyWriteInMemoryImmediate() without the lock: the same of an imm8.
     StoredReadModifyWriteImmediate,
-    AtomicCompareExchange, ///< atomicCompareExchange(): lock cmpxchg.
-    Fence,                 ///< Its form alone: mfence.
-    CheckTable,            ///< checkTable() on the table's view.
-    LoadTableElement,      ///< loadRef().
-    StoreTableElement,     ///< storeRef().
-    TableSize,             ///< A table's size through its view.
-    CheckDispatch,         ///< checkDispatch() on the store's dispatch view.
-    LoadDispatchType,      ///< A dispatch row's TypeId.
-    TypeId,                ///< A module type's TypeId.
-    RefNull,               ///< A null Ref's word.
-    RefFunc,               ///< A function's Ref word, from its address.
-    RefIsNull,             ///< Whether a Ref's kind is Null.
-    LoadGlobal,            ///< A global's cell read.
-    StoreGlobal,           ///< A global's cell written.
-    LoadContext,           ///< A context value: the step countdown, memory 0's base or bound.
-    TrapCountdown,         ///< The step countdown named to the trap sites after it (Writer::trapsStore()).
-    InterruptFlagAddress,  ///< The interrupt flag's address, loaded from the execution state.
-    StoreContext,          ///< The step countdown stored.
-    Poll,                  ///< The Poll pseudo-instruction on a copy of the countdown and the flag's address.
-    PollStored,            ///< The PollStored pseudo-instruction.
-    EnterFrame,            ///< chargeFrame().
-    LeaveFrame,            ///< releaseFrame().
-    Call,                  ///< callDirect().
-    CallIndirect,          ///< callIndirect().
-    CallImport,            ///< callImport().
-    CallStub,              ///< callStub().
-    CopyMemory,            ///< Pseudo::CopyMemory: memory.copy's checks inline, its stub out of line.
-    SharedCopyMemory,      ///< Pseudo::SharedCopyMemory: a shared memory.copy's checks and rep movsb inline.
+    AtomicCompareExchange,  ///< atomicCompareExchange(): lock cmpxchg.
+    Fence,                  ///< Its form alone: mfence.
+    CheckTable,             ///< checkTable() on the table's view.
+    LoadTableElement,       ///< loadRef().
+    StoreTableElement,      ///< storeRef().
+    TableSize,              ///< A table's size through its view.
+    CheckDispatch,          ///< checkDispatch() on the store's dispatch view.
+    LoadDispatchType,       ///< A dispatch row's TypeId.
+    CheckFunctionReference, ///< checkFunctionReference() on the store's dispatch view.
+    TypeId,                 ///< A module type's TypeId.
+    RefNull,                ///< A null Ref's word.
+    RefFunc,                ///< A function's Ref word, from its address.
+    RefIsNull,              ///< Whether a Ref's kind is Null.
+    LoadGlobal,             ///< A global's cell read.
+    StoreGlobal,            ///< A global's cell written.
+    LoadContext,            ///< A context value: the step countdown, memory 0's base or bound.
+    TrapCountdown,          ///< The step countdown named to the trap sites after it (Writer::trapsStore()).
+    InterruptFlagAddress,   ///< The interrupt flag's address, loaded from the execution state.
+    StoreContext,           ///< The step countdown stored.
+    Poll,             ///< The Poll pseudo-instruction on a copy of the countdown and the flag's address.
+    PollStored,       ///< The PollStored pseudo-instruction.
+    EnterFrame,       ///< chargeFrame().
+    LeaveFrame,       ///< releaseFrame().
+    Call,             ///< callDirect().
+    CallIndirect,     ///< callIndirect(): call_indirect's and call_reference's.
+    CallImport,       ///< callImport().
+    CallStub,         ///< callStub().
+    CopyMemory,       ///< Pseudo::CopyMemory: memory.copy's checks inline, its stub out of line.
+    SharedCopyMemory, ///< Pseudo::SharedCopyMemory: a shared memory.copy's checks and rep movsb inline.
     FillMemory, ///< Pseudo::FillMemory: memory.fill's checks and fill call inline, its stub out of line.
     SharedFillMemory, ///< Pseudo::SharedFillMemory: a shared memory.fill's, through the fill kernel.
     TrapIf,           ///< test, a trap on non-zero.
@@ -178,6 +183,11 @@ enum class EmitterKind : uint8_t
     Trap,             ///< The Trap pseudo-instruction.
     EntryPoll,        ///< The FunctionEntry poll, run by the prologue: the Entry pseudo-instruction's.
     EntryCharge,      ///< The frame's charge, run by the prologue: the Entry pseudo-instruction's.
+    /// An operation x86-64 does not lower yet: selection refuses it UnsupportedFeature, naming the feature
+    /// its parameter holds, before anything of it is emitted. The tail-call terminators' rows until P5b Task
+    /// 6 lowers them; checkModule() refuses their modules first (CompilerSupport::Intermediate), so only a
+    /// selection that skipped it meets one.
+    Unlowered,
 };
 
 /// The lowering sequences a Sequence row emits.
@@ -278,6 +288,12 @@ namespace emitters
         };
     }
 
+    /// CarryChain of @p low on the low halves, then @p high on the high ones, which reads the carry.
+    constexpr Emission carryChain(Mnemonic low, Mnemonic high) noexcept
+    {
+        return Emission { .kind = EmitterKind::CarryChain, .form = low, .alternate = high };
+    }
+
     /// TestZero of @p form.
     constexpr Emission testZero(Mnemonic form) noexcept
     {
@@ -313,6 +329,12 @@ namespace emitters
     constexpr Emission roundingStub(FloatRoundOperation operation) noexcept
     {
         return Emission { .kind = EmitterKind::RoundingStub, .parameter = static_cast<uint8_t>(operation) };
+    }
+
+    /// Unlowered: a refusal naming @p feature.
+    constexpr Emission unlowered(Feature feature) noexcept
+    {
+        return Emission { .kind = EmitterKind::Unlowered, .parameter = std::to_underlying(feature) };
     }
 
     /// The lowering sequence @p sequence.

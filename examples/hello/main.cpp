@@ -222,6 +222,10 @@ std::string describe(api::InstantiateError const& error)
             [](api::ObserverPollsMissing const&) {
                 return std::string { "its code lacks the poll sites the store's poll observer needs" };
             },
+            [](api::NativeGrantBelowRequired const& grant) {
+                return std::format(
+                    "it needs a native stack grant of {} bytes, not {}", grant.required, grant.granted);
+            },
         },
         error);
 }

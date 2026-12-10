@@ -64,7 +64,7 @@ ISOLINE_TEST_CASE(codeNames)
 {
     CHECK(strcmp(isoline_error_code_name(ISOLINE_ERROR_DECODE), "decode") == 0);
     CHECK(strcmp(isoline_error_code_name(ISOLINE_ERROR_INVALID_ARGUMENT), "invalid_argument") == 0);
-    CHECK(strcmp(isoline_error_code_name(ISOLINE_ERROR_LAST), "observer_polls_missing") == 0);
+    CHECK(strcmp(isoline_error_code_name(ISOLINE_ERROR_LAST), "native_grant_below_required") == 0);
     CHECK(isoline_error_code_name(0) == NULL);
     CHECK(isoline_error_code_name(ISOLINE_ERROR_LAST + 1) == NULL);
 }

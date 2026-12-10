@@ -42,7 +42,7 @@ enum class CompileWeightClass : uint8_t
     StubCall,       ///< An instruction a runtime stub carries out: memory.grow/fill/copy/init, data.drop and
                     ///< the table instructions.
     Call,           ///< call: the internal convention's argument and result positions, a call site.
-    CallIndirect,   ///< call_indirect: the bounds and signature checks, the dispatch row, the host-call path.
+    CallIndirect,   ///< call_indirect and call_ref: the checks, the dispatch row, the host-call path.
     BitCount,       ///< popcnt, clz or ctz: its baseline lowering, a sequence of its own on a CPU without
                     ///< POPCNT, LZCNT or BMI1.
     FloatOperation, ///< A float operation that may produce a NaN, or a sign operation: min and max, abs, neg
@@ -204,6 +204,7 @@ inline constexpr auto CompileWeightOpcodes = std::to_array<CompileWeightOpcode>(
     { .opcode = binary::Opcode::RefFunc, .weightClass = CompileWeightClass::Plain },
     { .opcode = binary::Opcode::Call, .weightClass = CompileWeightClass::Call },
     { .opcode = binary::Opcode::CallIndirect, .weightClass = CompileWeightClass::CallIndirect },
+    { .opcode = binary::Opcode::CallRef, .weightClass = CompileWeightClass::CallIndirect },
     { .opcode = binary::Opcode::I32Popcnt, .weightClass = CompileWeightClass::BitCount },
     { .opcode = binary::Opcode::I64Popcnt, .weightClass = CompileWeightClass::BitCount },
     { .opcode = binary::Opcode::I32Clz, .weightClass = CompileWeightClass::BitCount },
@@ -425,6 +426,8 @@ struct FunctionInput
     optimization::Verification verification;      ///< When the passes verify.
     uint32_t importedFunctions = 0;               ///< The functions the module imports.
     uint32_t codeIndex = 0;                       ///< The function, by its code-section index.
+    /// The module's translation::contextReloadOf(), computed once per module (P5b Decision D7).
+    machine::ContextReload contextReload = machine::ContextReload::None;
     /// The backend rows whose guard-page offer decides a GuardPages compile (machine::offersGuardPages()):
     /// the compiled backends' own table, or one a test makes (a row withholding guard pages).
     std::span<machine::TargetRow const> targetRows = machine::targetRows();
@@ -466,7 +469,13 @@ class Compiler
 {
   public:
     /// A compiler for @p config's target, which @p target generates code for.
-    /// Precondition (checked): @p target's description is @p config's.
+    /// Preconditions (checked): @p target's description is @p config's, and its features are within
+    /// plannedFeatures(), the features the compiler's plans compile (P5b Task 5's ruling). The bound is what
+    /// is planned, not what is compiled today: a module that uses a feature not compiled yet is refused by
+    /// use (checkModule(), UnsupportedFeature), never miscompiled, and an engine's features are narrowed to
+    /// compiledFeatures() before it makes a Compiler, so no embedder or guest reaches code the compiler
+    /// cannot produce; a configuration naming every planned feature compiles today's modules to today's
+    /// bytes (Compiler.p5CorpusIsByteIdenticalAtAll). A feature a later plan adds stays out.
     /// @param config How every module is compiled.
     /// @param target The code generator; must outlive the compiler.
     /// @param arena What every allocation of a compile draws on; must outlive the compiler.

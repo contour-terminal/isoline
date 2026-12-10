@@ -34,7 +34,9 @@
 #include <span>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
+#include <isoline/Features.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/arm64/AtomicInstructions.hpp>
 #include <isoline/compiler/arm64/DivisionOverflow.hpp>
@@ -104,6 +106,8 @@ enum class EmitterKind : uint8_t
     ShiftedRegister,     ///< A register and the folded shift's operand, shifted: form.
     MultiplyAccumulate,  ///< The folded mul's operands and the other operand: form (madd, msub).
     Multiply,            ///< madd (form) with the zero register as its addend.
+    CarryChain,          ///< adds or subs (form) of the low halves, adc or sbc (alternate) of the high.
+    WideProduct,         ///< madd (form) of the zero register, then umulh or smulh (alternate).
     ShiftImmediate,      ///< A bitfield move (form) by the masked amount, in the parameter's direction.
     RotateLeft,          ///< The amount negated, then a rotate right (form).
     RotateImmediate,     ///< extr (form) of the operand with itself: a rotate by the masked amount, in the
@@ -147,20 +151,22 @@ enum class EmitterKind : uint8_t
     MemoryBound,      ///< A memory's size in bytes through the instance's views.
     CheckTable,       ///< checkTable() on the table's view.
     LoadTableElement, ///< loadRef().
-    StoreTableElement, ///< storeRef().
-    TableSize,         ///< A table's size through its view.
-    CheckDispatch,     ///< checkDispatch() on the store's dispatch view.
-    LoadDispatchType,  ///< A dispatch row's TypeId.
-    TypeId,            ///< A module type's TypeId.
-    RefNull,           ///< A null Ref's word.
-    RefFunc,           ///< A function's Ref word, from its address.
-    RefIsNull,         ///< Whether a Ref's kind is Null: tst of its kind byte, cset eq.
-    LoadGlobal,        ///< A global's cell read.
-    StoreGlobal,       ///< A global's cell written.
-    CallIndirect,      ///< A call through checkDispatch's row (Pseudo::CallDispatched).
-    CheckAlignment,    ///< checkAlignment(): tst of the address's low bits, UnalignedAtomic on ne.
-    AtomicLoad,        ///< atomicLoad(): ldar.
-    AtomicStore,       ///< atomicStore(): stlr.
+    StoreTableElement,      ///< storeRef().
+    TableSize,              ///< A table's size through its view.
+    CheckDispatch,          ///< checkDispatch() on the store's dispatch view.
+    LoadDispatchType,       ///< A dispatch row's TypeId.
+    CheckFunctionReference, ///< checkFunctionReference() on the store's dispatch view.
+    TypeId,                 ///< A module type's TypeId.
+    RefNull,                ///< A null Ref's word.
+    RefFunc,                ///< A function's Ref word, from its address.
+    RefIsNull,              ///< Whether a Ref's kind is Null: tst of its kind byte, cset eq.
+    LoadGlobal,             ///< A global's cell read.
+    StoreGlobal,            ///< A global's cell written.
+    CallIndirect,           ///< A call through checkDispatch's or checkFunctionReference's row
+                            ///< (Pseudo::CallDispatched).
+    CheckAlignment,         ///< checkAlignment(): tst of the address's low bits, UnalignedAtomic on ne.
+    AtomicLoad,             ///< atomicLoad(): ldar.
+    AtomicStore,            ///< atomicStore(): stlr.
     /// atomicReadModifyWrite() by the parameter's AtomicInstructions: an LSE form, or the LL/SC loop.
     AtomicReadModifyWrite,
     /// atomicCompareExchange() by the parameter's AtomicInstructions: casal, or the LL/SC loop.
@@ -176,6 +182,11 @@ enum class EmitterKind : uint8_t
     Switch,         ///< Pseudo::Switch: the clamped index through a jump table of count + 1 entries.
     Return,         ///< The results to their registers or the result area, then Pseudo::Return.
     Trap,           ///< Pseudo::Trap of its code.
+    /// An operation arm64 does not lower yet: selection refuses it UnsupportedFeature, naming the feature its
+    /// parameter holds, before anything of it is emitted. The tail-call terminators' rows until P5b Task 7
+    /// lowers them; checkModule() refuses their modules first (CompilerSupport::Intermediate), so only a
+    /// selection that skipped it meets one.
+    Unlowered,
 };
 
 /// The direction a ShiftImmediate or RotateImmediate row shifts in: its parameter.
@@ -225,6 +236,12 @@ namespace emitters
     constexpr Emission special(EmitterKind kind) noexcept
     {
         return Emission { .kind = kind };
+    }
+
+    /// Unlowered: a refusal naming @p feature.
+    constexpr Emission unlowered(Feature feature) noexcept
+    {
+        return Emission { .kind = EmitterKind::Unlowered, .parameter = std::to_underlying(feature) };
     }
 
     /// An emitter of @p kind with the form @p form.

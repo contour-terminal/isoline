@@ -64,17 +64,28 @@ an operation, a pattern or an encoding is adding a row:
 
 A `Ref` travels through compiled code as one 64-bit word, `kind | heap.kind << 8 | address << 32`
 (`RefWordHeapKindShift`, `RefWordAddressShift`): in a register, a spill slot, a block parameter or an argument
-like an `I64`. It is exact while typed function references are deferred, as `heap.typeIndex` is then always 0.
-Table elements are read and written field by field through the published `RefLayout`. P5b, which compiles
-typed function references, widens the word to two (the type index beside the address), as the value codec's
-`RawValue` already carries it.
+like an `I64`. It is exact with typed function references too (P5b Decision D3): a non-null reference's head
+depends only on its kind and a null's only on its hierarchy (its bottom), so `heap.typeIndex` is always 0.
+Table elements are read and written field by field through the published `RefLayout`.
+
+`call_ref` (P5b Decision D8) is `checkFunctionReference`, which traps `NullFunctionReference` on a null
+reference and returns its dispatch row's guarded address, then `callReference` through that row, as
+`call_indirect`'s call. No `TypeId` is compared, as the validator typed the reference, and the address is never
+compared to trap, as the store issued it; under `SpectreGuard::Enabled` it is clamped all the same.
+`ref.as_non_null` traps `NullReference`, and `br_on_null` and `br_on_non_null` test the kind byte. A
+non-defaultable local starts as its hierarchy's null, which validation guarantees is never read.
 
 ## The native stack
 
 Compiled code runs on the calling thread's stack. Every frame is bounded by the target's frame rule,
-`bytesPerStackValue × frameCost + frameOverhead`: x86-64's is `{32, 256}`, from at most 8 bytes of spill, 8 of
-outgoing argument, 8 of result area and 8 of slack per Wasm stack value, and an overhead for the saved
-registers, the alignment, the return address, `rbp` and the three context values. Host-call arguments and
+`bytesPerStackValue × frameCost + frameOverhead`: x86-64's is `{32, 64, 256}`, from at most 8 bytes of spill, 8
+of outgoing argument, 8 of result area and 8 of slack per Wasm stack value, and an overhead for the saved
+registers, the alignment, the return address, `rbp` and the three context values. A module that involves a
+`v128` anywhere (`wideValuesOf()`, recorded as `CompiledCode::wideValues`) takes the wide rate,
+`bytesPerWideStackValue`: 16 bytes of each per value. Its spill slots are 16 bytes (`SlotSize::Bytes16`),
+packed apart from the 8-byte ones and laid out first, and a convention's `PreservedWidth` says which
+callee-saved Float registers keep a value of each width across a call (`calleeSavedFor()`): AAPCS64 keeps the
+low 64 bits of v8–v15, so a v128 is spilled across a call there. Host-call arguments and
 results never sit in a frame: `CallHost` marshals them through `ExecutionState`'s heap scratch.
 
 Only the outermost entry sets the native limit, `max(entry − nativeStackBytes, lowest + StubReserve)`, the
@@ -396,8 +407,38 @@ ends the compile, and the load is refused `CompileRefused` with `CompileErrorCod
 ## P5b
 
 Deferred to roadmap row P5b, each a `Deferred` row of `CompilerFeatureTable` refused `UnsupportedFeature`:
-SIMD, relaxed SIMD, tail calls, typed function references (with the two-word `Ref`), exception handling (with
-the exception roots above) and wide arithmetic.
+SIMD, relaxed SIMD and exception handling (with the exception roots above).
+Typed function references are `Staged`: compiled on both targets, but left out of `compiledFeatures()` until
+their row flips with tail calls' (Decision D2), as `return_call_ref` needs both.
+
+Tail calls are `Intermediate` (P5b Task 5): `translate()` admits them, `checkModule()` refuses their modules
+`UnsupportedFeature` as it does a deferred feature's, and both `compiledFeatures()` and `moduleFeatures()` leave
+them out until the targets lower them (Tasks 6 and 7, after which the row is `Staged`; the gate task, Task 9,
+flips it to `Compiled`). Every call instruction is a row of `translation::CallFormTable`: a tail call makes its
+call's checks, then `leave_frame` and its terminator, `return_call`, `return_call_indirect` or
+`return_call_reference` (Decision D7), and the verifier refuses a tail call that does not come right after
+`leave_frame`. Each target's selection rows of the three terminators are `Unlowered` until then: a terminator that
+reaches selection is refused, never compiled. What the targets build on is data, in place: the `WasmInternal` rows
+say callee-pop (`StackArgumentCleanup::Callee`), a module with a cross-instance tail call (`return_call_indirect`,
+`return_call_ref`, a `return_call` of an import) is `ContextReload::AfterEveryCall`
+(`CompiledCode::contextReload`, an object section of its own), and its frames reserve the context slot
+(`contextSlot()`: x86-64 `[rbp − 8]`, arm64 `[x29 + 16]`). What Tasks 6 and 7 lower: the callee's pop of its stack
+arguments, the context's store to its slot at entry and reload after every call, and such a module's calls under
+the context-reload `WasmInternal` row (`internalConventionRow()`), which does not preserve r14/x27. A `Compiler`
+may be configured with any feature its plans compile (`plannedFeatures()`), a module of one it does not compile
+yet being refused by use: P5's codegen corpus compiles to P5's bytes under every planned feature
+(`Compiler.p5CorpusIsByteIdenticalAtAll`).
+
+Wide arithmetic is `Staged` too (P5b Decision D9): compiled on both targets, its row flips with tail calls' and
+typed function references' in the gate task, which carries its performance cells and fuzz campaign. Each instruction
+is one IR operation of two results, a 128-bit value's low half and then its high half (`ResultRule::Multiple`, typed
+by the instruction's signature), and constant folding evaluates it through the interpreters' kernels,
+`numerics::add128`, `sub128`, `mulWideS` and `mulWideU` (`WideFoldingTable`): a folded instruction becomes the
+constant of its low half, and a constant of its high half is listed right after it. `i64.add128` and `i64.sub128`
+are one flags chain on each target, with nothing that writes the flags between its two instructions: on x86-64 both
+halves of the left value copied, then `add` and `adc` (`sub`, `sbb`); on arm64 `adds` and `adc` (`subs`, `sbc`). The
+multiplications are x86-64's one-operand `mul` and `imul`, the product in `rdx:rax`, and arm64's `mul` (a `madd` of
+the zero register) for the low half and `umulh` or `smulh` for the high one.
 
 ## Compile memory and the artifact cap
 

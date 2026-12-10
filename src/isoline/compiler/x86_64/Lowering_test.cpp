@@ -23,6 +23,7 @@
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/compiler/CancellationPoll.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
@@ -1725,15 +1726,16 @@ TEST_CASE("Lowering.encodeRefusesWhatTheEncoderRefuses")
     CHECK(encoded.error().pass == "encoder");
 }
 
-TEST_CASE("Lowering.allocatorMovesTakeTheirForms")
+namespace
 {
-    // Every kind of move the allocator inserts: register to register, a reload, a spill, and a slot to a slot
-    // (push m64, pop m64), of either register file.
+
+/// Every kind of move the register allocator inserts (machine::Move), one each: register to register, a
+/// reload, a spill and a slot to a slot, of either register file.
+std::vector<isoline::compiler::machine::Move> allocatorMoveKinds()
+{
     using isoline::compiler::machine::Location;
     using isoline::compiler::machine::Move;
     using isoline::compiler::machine::RegisterClass;
-    auto harness = EncodeHarness {};
-    auto const instruction = harness.function.append(harness.block, x64::opcodeOf(x64::Pseudo::Return), {});
     auto const rax = Location::of(x64::physical(x64::Gpr::Rax));
     auto const rcx = Location::of(x64::physical(x64::Gpr::Rcx));
     auto const xmm0 = Location::of(x64::physical(x64::Xmm::Xmm0));
@@ -1741,28 +1743,53 @@ TEST_CASE("Lowering.allocatorMovesTakeTheirForms")
     auto const slot0 = Location::slot(RegisterClass::General, 0);
     auto const slot8 = Location::slot(RegisterClass::General, 8);
     auto const floatSlot = Location::slot(RegisterClass::Float, 16);
-    auto const moves =
-        std::array { Move { .from = rax, .to = rcx },       Move { .from = slot0, .to = rax },
-                     Move { .from = rcx, .to = slot8 },     Move { .from = slot0, .to = slot8 },
-                     Move { .from = xmm0, .to = xmm1 },     Move { .from = floatSlot, .to = xmm0 },
-                     Move { .from = xmm1, .to = floatSlot } };
-    harness.function.setMovesBefore(instruction, moves);
-    auto const encoded = x64::encodeFunction(harness.function,
-                                             FrameLayout { .totalBytes = 48, .spillBytes = 24 },
-                                             systemV(),
-                                             harness.labels,
-                                             harness.buffer,
-                                             running,
-                                             &harness.trace,
-                                             harness.memory);
-    REQUIRE(encoded.has_value());
-    auto const names = harness.names();
-    INFO(joined(names));
+    return { Move { .from = rax, .to = rcx },       Move { .from = slot0, .to = rax },
+             Move { .from = rcx, .to = slot8 },     Move { .from = slot0, .to = slot8 },
+             Move { .from = xmm0, .to = xmm1 },     Move { .from = floatSlot, .to = xmm0 },
+             Move { .from = xmm1, .to = floatSlot } };
+}
+
+/// The rows the encoder's move expansion (emitMove()) emits for allocatorMoveKinds(), in their order: the
+/// rows of a function whose one return has them before it, less those of the same function without them.
+Names allocatorMoveRows()
+{
+    auto const encoded = [](std::span<isoline::compiler::machine::Move const> moves) {
+        auto harness = EncodeHarness {};
+        auto const instruction =
+            harness.function.append(harness.block, x64::opcodeOf(x64::Pseudo::Return), {});
+        harness.function.setMovesBefore(instruction, moves);
+        auto const result = x64::encodeFunction(harness.function,
+                                                FrameLayout { .totalBytes = 48, .spillBytes = 24 },
+                                                systemV(),
+                                                harness.labels,
+                                                harness.buffer,
+                                                running,
+                                                &harness.trace,
+                                                harness.memory);
+        REQUIRE(result.has_value());
+        return harness.names();
+    };
+    auto const moves = allocatorMoveKinds();
+    auto const with = encoded(moves);
+    auto const without = encoded({});
+    REQUIRE(with.size() > without.size());
+    auto const prefix = static_cast<std::size_t>(std::ranges::mismatch(with, without).in1 - with.begin());
+    REQUIRE(prefix <= without.size());
+    return { with.begin() + static_cast<std::ptrdiff_t>(prefix),
+             with.end() - static_cast<std::ptrdiff_t>(without.size() - prefix) };
+}
+
+} // namespace
+
+TEST_CASE("Lowering.allocatorMovesTakeTheirForms")
+{
+    // Every kind of move the allocator inserts: register to register, a reload, a spill, and a slot to a slot
+    // (push m64, pop m64), of either register file.
+    auto const rows = allocatorMoveRows();
+    INFO(joined(rows));
     CHECK(
-        findRun(
-            names,
-            Names { "Mov64RR", "Mov64RM", "Mov64MR", "Push64M", "Pop64M", "MovapsRR", "MovsdRM", "MovsdMR" })
-            .has_value());
+        rows
+        == Names { "Mov64RR", "Mov64RM", "Mov64MR", "Push64M", "Pop64M", "MovapsRR", "MovsdRM", "MovsdMR" });
 }
 
 TEST_CASE("Lowering.selfCopiesOfAWholeRegisterAreNotEncoded")
@@ -2177,4 +2204,166 @@ TEST_CASE("Contract.Lowering.foldedOffsetFitsADisplacement", "[.contract]")
                                                              .offset = 0x8000'0000U,
                                                              .size = 1 });
     FAIL("SURVIVED");
+}
+
+TEST_CASE("TypedReferences.dispatchClampHoldsUnderSpectre")
+{
+    // checkFunctionReference (P5b Decision D8): a null reference traps NullFunctionReference, a non-null one
+    // is never compared to trap, and under SpectreGuard::Enabled an address past the rows, which only a
+    // misspeculated path forms, reaches the chunk of address 0 and leaves a row address of 0, as
+    // checkDispatch's selects do (DispatchGuardEdges: the same edges, past the rows no trap).
+    constexpr auto View = uint64_t { 0x3000'0000 };
+    constexpr auto Chunks = uint64_t { 0x4000'0000 };
+    constexpr auto FunctionKind = uint64_t { 1 };
+    auto const chunkOf = [](uint64_t chunk) {
+        return uint64_t { 0x5000'0000 } + (chunk << 24U);
+    };
+    auto const rowOf = [&](uint64_t address) {
+        return chunkOf(address / runtime::DispatchChunkRows)
+               + ((address % runtime::DispatchChunkRows) * sizeof(runtime::FunctionDispatch));
+    };
+    for (auto const& edge: isoline::compiler::intermediate::testing::DispatchGuardEdges)
+        for (auto const spectre: { SpectreGuard::Enabled, SpectreGuard::Disabled })
+            for (auto const isNull: { false, true })
+            {
+                auto const address = edge.reference >> isoline::compiler::intermediate::RefWordAddressShift;
+                auto const word =
+                    isNull ? (address << isoline::compiler::intermediate::RefWordAddressShift)
+                           : isoline::compiler::intermediate::testing::refWordOf(address, FunctionKind);
+                INFO("address " << address << " rows " << edge.rows << " null " << isNull << " spectre "
+                                << static_cast<int>(spectre));
+                auto scratch = Scratch {};
+                auto const reference = scratch.writer.general();
+                auto const view = scratch.writer.general();
+                auto const pointer = x64::checkFunctionReference(
+                    scratch.writer,
+                    x64::FunctionReferenceCheck { .reference = reference,
+                                                  .view = view,
+                                                  .code = TrapCode::NullFunctionReference,
+                                                  .spectre = spectre });
+                auto const rowsAt =
+                    View + isoline::compiler::layoutOf(isoline::compiler::DispatchViewField::Rows).offset;
+                auto const chunksAt =
+                    View + isoline::compiler::layoutOf(isoline::compiler::DispatchViewField::Chunks).offset;
+                auto chunkLoads = std::vector<uint64_t> {};
+                auto const read = [&](uint64_t at, uint32_t /*bytes*/) -> uint64_t {
+                    if (at == rowsAt)
+                        return edge.rows;
+                    if (at == chunksAt)
+                        return Chunks;
+                    REQUIRE(at >= Chunks);
+                    REQUIRE((at - Chunks) % 8 == 0);
+                    chunkLoads.push_back((at - Chunks) / 8);
+                    return chunkOf((at - Chunks) / 8);
+                };
+                auto const evaluation =
+                    evaluate(scratch.function,
+                             scratch.block,
+                             { { std::to_underlying(reference), word }, { std::to_underlying(view), View } },
+                             read);
+                CHECK(evaluation.misunderstood == 0);
+                CHECK_FALSE(evaluation.subject.has_value());
+                if (isNull)
+                    CHECK(evaluation.trap == TrapCode::NullFunctionReference);
+                else
+                    CHECK_FALSE(evaluation.trap.has_value());
+                REQUIRE(chunkLoads.size() == 1);
+                if (address < edge.rows)
+                {
+                    CHECK(chunkLoads.front() == address / runtime::DispatchChunkRows);
+                    CHECK(evaluation.valueOf(pointer) == rowOf(address));
+                }
+                else if (spectre == SpectreGuard::Enabled)
+                {
+                    CHECK(chunkLoads.front() == 0);
+                    CHECK(evaluation.valueOf(pointer) == 0);
+                }
+                else
+                    CHECK(evaluation.valueOf(pointer) == rowOf(address));
+            }
+}
+
+TEST_CASE("Lowering.carryChainUnbroken")
+{
+    // add128 and sub128 are one flags chain each (P5b Decision D9): add then adc, sub then sbb, with no
+    // instruction that writes the flags between them. Where values live across them press the halves out of
+    // their registers, only the rows the allocator's moves expand to (allocatorMoveRows(), none of which
+    // writes the flags) may come between, and some do: the right value's high half, which adc or sbb alone
+    // reads, is the one evicted, and is reloaded right before it.
+    REQUIRE(isoline::compiler::moduleFeatures().has(isoline::Feature::WideArithmetic));
+    using isoline::binary::Opcode;
+    using isoline::binary::testing::i64Const;
+    using isoline::binary::testing::localSet;
+    auto const i64 = isoline::binary::I64;
+    auto const between = allocatorMoveRows();
+    INFO("between: " << joined(between));
+    struct Chain
+    {
+        Opcode opcode;         ///< The instruction.
+        std::string_view low;  ///< The row of its low halves, which sets the carry.
+        std::string_view high; ///< The row of its high halves, which reads it.
+    };
+    auto const xorBytes = Bytes { 0x85 };   // i64.xor
+    auto const addBytes = Bytes { 0x7C };   // i64.add
+    constexpr auto High = uint32_t { 4 };   // the local the high half is set aside in
+    constexpr auto Values = uint32_t { 5 }; // the first local of the live values
+    auto unpressedStores = std::ptrdiff_t { 0 };
+    for (auto const& chain: { Chain { Opcode::I64Add128, "Add64RR", "Adc64RR" },
+                              Chain { Opcode::I64Sub128, "Sub64RR", "Sbb64RR" } })
+        for (auto const live: { uint32_t { 0 }, uint32_t { 24 } })
+        {
+            INFO(isoline::binary::opcodeInfo(chain.opcode).text << " with " << live << " values live across");
+            // live values (local.get 0 xor'd with distinct constants), summed before the instruction of the
+            // four parameters: each value's next use comes before the instruction, so the parameter it next
+            // needs latest, local 3, read by its second row alone, is the one the allocator evicts. The high
+            // half set aside, the low xor'd with the sum and down through the values, the high pushed back.
+            auto body = Bytes {};
+            for (auto const value: std::views::iota(uint32_t { 0 }, live))
+                body = code({ body,
+                              localGet(0),
+                              i64Const(static_cast<int64_t>((value + 1) * uint64_t { 0x9E37'79B9 })),
+                              xorBytes,
+                              localSet(Values + value) });
+            for (auto const value: std::views::iota(uint32_t { 0 }, live))
+                body = code({ body, localGet(Values + value), value == 0 ? Bytes {} : addBytes });
+            body = code({ body,
+                          localGet(0),
+                          localGet(1),
+                          localGet(2),
+                          localGet(3),
+                          isoline::compiler::translation::testing::opcodeBytes(chain.opcode),
+                          localSet(High),
+                          live == 0 ? Bytes {} : xorBytes });
+            for (auto const value: std::views::iota(uint32_t { 0 }, live))
+                body = code({ body, localGet(Values + value), xorBytes });
+            body = code({ body, localGet(High) });
+            auto builder = ModuleBuilder {};
+            builder.type(FuncType { .params = { i64, i64, i64, i64 }, .results = { i64, i64 } });
+            builder.function(0, std::vector(std::size_t { 1 } + live, i64), body);
+            auto const names = encodedNamesOf(builder);
+            INFO(joined(names));
+            auto chains = std::size_t { 0 };
+            for (auto const position: std::views::iota(std::size_t { 0 }, names.size()))
+            {
+                if (names[position] != chain.high)
+                    continue;
+                ++chains;
+                // Back from the high half's row, past move rows only, to the low half's.
+                auto const before = std::views::reverse(std::span { names }.first(position));
+                auto const setter = std::ranges::find_if(
+                    before, [&](std::string_view row) { return !std::ranges::contains(between, row); });
+                REQUIRE(setter != before.end());
+                CHECK(*setter == chain.low);
+                // Under the pressure, the evicted high half's reload lies between the two.
+                if (live != 0)
+                    CHECK(setter != before.begin());
+            }
+            CHECK(chains == 1);
+            // The pressure is real: the values live across spill, past the stores the function makes anyway.
+            auto const stores = std::ranges::count(names, std::string_view { "Mov64MR" });
+            if (live == 0)
+                unpressedStores = stores;
+            else
+                CHECK(stores > unpressedStores);
+        }
 }

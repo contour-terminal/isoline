@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <expected>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <utility>
 
@@ -68,13 +69,14 @@ struct FoldingRow
         case ResultRule::F32:
         case ResultRule::F64:
         case ResultRule::SameAsOperand0: return true;
+        // Wide arithmetic's two results are WideFoldingTable's (isWideFoldable()).
+        case ResultRule::Multiple: return false;
         // No operation of numeric operands alone has another result (the table's rows, all checked at run
         // time by Optimization.foldingTableCoversEveryFoldableRow); the cases keep the switch exhaustive.
-        case ResultRule::None:                   // uncovered(non-numeric-result-of-numeric-operands)
-        case ResultRule::Ref:                    // uncovered(non-numeric-result-of-numeric-operands)
-        case ResultRule::Pointer:                // uncovered(non-numeric-result-of-numeric-operands)
-        case ResultRule::FromImmediate:          // uncovered(non-numeric-result-of-numeric-operands)
-        case ResultRule::Multiple: return false; // uncovered(non-numeric-result-of-numeric-operands)
+        case ResultRule::None:                        // uncovered(non-numeric-result-of-numeric-operands)
+        case ResultRule::Ref:                         // uncovered(non-numeric-result-of-numeric-operands)
+        case ResultRule::Pointer:                     // uncovered(non-numeric-result-of-numeric-operands)
+        case ResultRule::FromImmediate: return false; // uncovered(non-numeric-result-of-numeric-operands)
     }
     return false; // uncovered(non-numeric-result-of-numeric-operands)
 }
@@ -374,6 +376,88 @@ namespace detail
     if (index == 0)
         return std::nullopt;
     return FoldingTable[index - 1];
+}
+
+/// A wide-arithmetic kernel: the 128-bit result, {low, high}, of an operation on constant operands, which
+/// traps nowhere.
+/// @param operands The operands' bits, in order.
+using WideFoldKernel = numerics::Halves (*)(std::span<uint64_t const> operands) noexcept;
+
+/// One wide-arithmetic operation folded, and its kernel.
+struct WideFoldingRow
+{
+    intermediate::Operation operation; ///< The operation.
+    WideFoldKernel kernel;             ///< What it computes.
+};
+
+/// Whether constant folding evaluates @p row's operation as wide arithmetic (P5b Decision D9): it is Pure,
+/// takes a fixed list of I64 operands and no immediates, and has Multiple results, a 128-bit value's two
+/// halves. A call's results are Multiple too, but its operands are not a fixed list.
+[[nodiscard]] constexpr bool isWideFoldable(intermediate::OperationRow const& row) noexcept
+{
+    if (row.effect != intermediate::Effect::Pure || row.immediates != intermediate::ImmediateSchema::None
+        || row.result != intermediate::ResultRule::Multiple)
+        return false;
+    auto const& operands = intermediate::operandSignatureRow(row.operands);
+    return operands.tail == intermediate::OperandTail::Fixed && operands.count != 0
+           && std::ranges::all_of(operands.fixed(), [](intermediate::OperandType type) {
+                  return type == intermediate::OperandType::I64;
+              });
+}
+
+namespace detail
+{
+    /// add128's and sub128's adapter: the operands as two 128-bit values, each its low half first.
+    template <numerics::Halves (*Kernel)(numerics::Halves, numerics::Halves) noexcept>
+    [[nodiscard]] numerics::Halves wideSum(std::span<uint64_t const> operands) noexcept
+    {
+        return Kernel(numerics::Halves { operands[0], operands[1] },
+                      numerics::Halves { operands[2], operands[3] });
+    }
+
+    /// mul_wide_s's and mul_wide_u's adapter: the two I64 multiplied.
+    template <numerics::Halves (*Kernel)(uint64_t, uint64_t) noexcept>
+    [[nodiscard]] numerics::Halves wideProduct(std::span<uint64_t const> operands) noexcept
+    {
+        return Kernel(operands[0], operands[1]);
+    }
+} // namespace detail
+
+/// Every wide-arithmetic operation, in Operation order, with the numerics:: kernel reference/Numerics.cpp's
+/// row of the same instruction applies, so a folded result is bit-identical to the interpreters'.
+inline constexpr auto WideFoldingTable = std::to_array<WideFoldingRow>({
+    { .operation = intermediate::Operation::I64Add128, .kernel = detail::wideSum<&numerics::add128> },
+    { .operation = intermediate::Operation::I64Sub128, .kernel = detail::wideSum<&numerics::sub128> },
+    { .operation = intermediate::Operation::I64MulWideS, .kernel = detail::wideProduct<&numerics::mulWideS> },
+    { .operation = intermediate::Operation::I64MulWideU, .kernel = detail::wideProduct<&numerics::mulWideU> },
+});
+
+static_assert(
+    [] {
+        // In Operation order, each operation once, and exactly the wide foldable ones.
+        auto rows = std::size_t { 0 };
+        for (auto const& operation: intermediate::OperationTable)
+        {
+            auto const has =
+                rows < WideFoldingTable.size() && WideFoldingTable[rows].operation == operation.operation;
+            if (has != isWideFoldable(operation))
+                return false;
+            if (has)
+                ++rows;
+        }
+        return rows == WideFoldingTable.size();
+    }(),
+    "WideFoldingTable must hold one row per wide foldable operation (isWideFoldable()), in Operation order");
+
+/// The WideFoldingTable row of @p operation.
+/// @return It; none when the operation is no wide arithmetic.
+[[nodiscard]] constexpr std::optional<WideFoldingRow> wideFoldingRowOf(
+    intermediate::Operation operation) noexcept
+{
+    auto const found = std::ranges::find(WideFoldingTable, operation, &WideFoldingRow::operation);
+    if (found == WideFoldingTable.end())
+        return std::nullopt;
+    return *found;
 }
 
 } // namespace isoline::compiler::optimization

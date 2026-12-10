@@ -531,7 +531,7 @@ namespace
             _ranges { ranges },
             _statistics { statistics },
             _memory { context.memory },
-            _machine { context.memory },
+            _machine { context.memory, context.contextReload },
             _writer { _machine, machine::BlockId { 0 } },
             _definition(function.valueCount(), intermediate::Unnumbered, &_memory),
             _uses(function.valueCount(), 0, &_memory),
@@ -1094,6 +1094,11 @@ namespace
                         continue;
                     auto const& row = _table[_rows[index]];
                     ++_statistics.hits[static_cast<std::size_t>(row.row)];
+                    if (row.emitter.kind == EmitterKind::Unlowered)
+                        return std::unexpected { CompileError {
+                            .code = CompileErrorCode::UnsupportedFeature,
+                            .feature = static_cast<Feature>(row.emitter.parameter),
+                            .function = _context.codeIndex } };
                     emitRow(row, index);
                 }
             }
@@ -1312,6 +1317,8 @@ namespace
                 case EmitterKind::ShiftedRegister:
                 case EmitterKind::MultiplyAccumulate:
                 case EmitterKind::Multiply:
+                case EmitterKind::CarryChain:
+                case EmitterKind::WideProduct:
                 case EmitterKind::ShiftImmediate:
                 case EmitterKind::RotateLeft:
                 case EmitterKind::RotateImmediate:
@@ -1359,6 +1366,7 @@ namespace
                 case EmitterKind::TableSize:
                 case EmitterKind::CheckDispatch:
                 case EmitterKind::LoadDispatchType:
+                case EmitterKind::CheckFunctionReference:
                 case EmitterKind::TypeId:
                 case EmitterKind::RefNull:
                 case EmitterKind::RefFunc:
@@ -1376,6 +1384,7 @@ namespace
                 case EmitterKind::Switch:
                 case EmitterKind::Return:
                 case EmitterKind::Trap:
+                case EmitterKind::Unlowered:
                     // Only a comparison's row folds into a branch or a select (the Into patterns).
                     Require(false);
                     break;
@@ -2167,6 +2176,32 @@ namespace
                                use(operands[1]),
                                zeroRegister(machine::OperandRole::Use) });
                 return;
+            case EmitterKind::CarryChain: {
+                // The high halves are read after the low result is written: each is a use of the second
+                // instruction, so the allocator keeps it out of the low result's register.
+                auto const halves = std::array { _writer.create(RegisterClass::General),
+                                                 _writer.create(RegisterClass::General) };
+                _writer.emit(emitter.form, { _writer.def(halves[0]), use(operands[0]), use(operands[2]) });
+                _writer.emit(emitter.alternate,
+                             { _writer.def(halves[1]), use(operands[1]), use(operands[3]) });
+                defineAll(index, halves);
+            }
+                return;
+            case EmitterKind::WideProduct: {
+                // Both factors are read again by the high half's instruction, so the low result's register
+                // holds neither.
+                auto const halves = std::array { _writer.create(RegisterClass::General),
+                                                 _writer.create(RegisterClass::General) };
+                _writer.emit(emitter.form,
+                             { _writer.def(halves[0]),
+                               use(operands[0]),
+                               use(operands[1]),
+                               zeroRegister(machine::OperandRole::Use) });
+                _writer.emit(emitter.alternate,
+                             { _writer.def(halves[1]), use(operands[0]), use(operands[1]) });
+                defineAll(index, halves);
+            }
+                return;
             case EmitterKind::ShiftImmediate: {
                 // Wasm masks the amount to the width; then lsl #k is ubfm #(-k mod w), #(w-1-k), and lsr or
                 // asr #k is ubfm or sbfm #k, #(w-1).
@@ -2527,6 +2562,15 @@ namespace
                                            .code = static_cast<runtime::TrapCode>(immediatesOf(index)[0]),
                                            .spectre = _context.config.spectre }));
                 return;
+            case EmitterKind::CheckFunctionReference:
+                define(index,
+                       checkFunctionReference(_writer,
+                                              FunctionReferenceCheck { .reference = registerOf(operands[0]),
+                                                                       .view = dispatchView(),
+                                                                       .code = static_cast<runtime::TrapCode>(
+                                                                           immediatesOf(index)[0]),
+                                                                       .spectre = _context.config.spectre }));
+                return;
             case EmitterKind::LoadDispatchType:
                 define(index,
                        loadField(_writer,
@@ -2586,11 +2630,12 @@ namespace
             case EmitterKind::LoadGlobal:
             case EmitterKind::StoreGlobal: emitGlobal(emitter.kind, index); return;
             case EmitterKind::CallIndirect: {
-                // Its first operand is checkDispatch's row (GuardedUseTable), and the function address is the
-                // reference's that checkDispatch checked, clamped with the row.
+                // Its first operand is checkDispatch's or checkFunctionReference's row (GuardedUseTable), and
+                // the function address is the reference's that the check checked, clamped with the row.
                 auto const check = definitionOf(operands[0]);
                 Require(check.has_value()
-                        && _function.instruction(*check).operation == Operation::CheckDispatch);
+                        && intermediate::rootGuardOf(_function.instruction(*check).operation)
+                               == Operation::CheckDispatch);
                 auto const address = dispatchAddressOf(_writer,
                                                        registerOf(operands[0]),
                                                        registerOf(operandsOf(*check)[0]),
@@ -2658,6 +2703,12 @@ namespace
                 _machine.setEdges(_writer.block(), {});
                 _writer.emitTrap(Pseudo::Trap, { immediate(static_cast<int64_t>(immediatesOf(index)[0])) });
                 return;
+            // uncovered-begin(unlowered-refused-before-emission)
+            case EmitterKind::Unlowered:
+                // Refused before emitRow(): no row of this kind emits anything.
+                Require(false);
+                return;
+                // uncovered-end(unlowered-refused-before-emission)
         }
     }
 } // namespace

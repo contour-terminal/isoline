@@ -1302,6 +1302,7 @@ set(isolineContractRows
     "Contract.BranchLayout.farBranchesCountTheSameEveryPass|farForms\\.empty\\(\\) \\|\\| farForms\\.size\\(\\) == observer\\.farBranches\\.size\\(\\)"
     "Contract.BranchLayout.farBranchWithoutAForm|_observer != nullptr \\|\\| site < _forms\\.size\\(\\)"
     "Contract.BranchLayout.farFormWithoutABranch|observer != nullptr \\|\\| far\\.farBranches\\(\\) == farForms\\.size\\(\\)"
+    "Contract.Builder.reserveParametersOnce|capacity == 0"
     "Contract.Function.removeBlocksKeepsTheEntry|index != 0 && index < _blocks\\.size\\(\\) && \\(!previous \\|\\| \\*previous < index\\)"
     "Contract.Function.removeBlocksLeavesNoEdgeIntoThem|target != Unnumbered"
     "Contract.Rewrite.substitutionRefusesACycle|resolve\\(to\\) != from"

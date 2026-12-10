@@ -23,6 +23,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/HostArchitecture.hpp>
@@ -46,6 +47,7 @@
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/testing/CompileOne.hpp>
 #include <isoline/execution/testing/RequireGuardPages.hpp>
+#include <isoline/execution/testing/SystemCodeMemory.hpp>
 #include <isoline/platform/ControlFlowGuard.hpp>
 #include <isoline/platform/FaultInterception.hpp>
 #include <isoline/platform/HardwareCapabilities.hpp>
@@ -603,7 +605,8 @@ TEST_CASE("Contract.nativeStackBoundHolds")
         auto limits = HarnessLimits;
         limits.maxCallDepth = 3'000;
         limits.maxStackValues = uint64_t { 1 } << 16;
-        auto const grant = isoline::execution::requiredNativeStack(hostRule(), limits);
+        auto const grant = isoline::execution::requiredNativeStack(
+            hostRule(), limits, isoline::compiler::machine::WideValues::No);
         auto const options = InstanceOptions { .limits = limits, .nativeStackBytes = grant };
         auto const ran = isoline::runtime::testing::runOnSmallStack(
             static_cast<std::size_t>(grant) + (std::size_t { 2 } << 20),
@@ -629,7 +632,8 @@ TEST_CASE("Contract.nativeStackBoundHolds")
 TEST_CASE("Contract.deterministicRefusesASmallGrant")
 {
     auto const bounds = isoline::execution::ThreadStackBounds {};
-    auto const required = isoline::execution::requiredNativeStack(hostRule(), HarnessLimits);
+    auto const required = isoline::execution::requiredNativeStack(
+        hostRule(), HarnessLimits, isoline::compiler::machine::WideValues::No);
     if (!isoline::execution::hostFrameRule())
     {
         auto const created = CompiledExecutor::create(
@@ -649,13 +653,73 @@ TEST_CASE("Contract.deterministicRefusesASmallGrant")
               .has_value());
 }
 
+TEST_CASE("Contract.wideModuleNeedsTheWideGrant")
+{
+    // P5b Decision D5: a Deterministic executor granted the narrow figure runs scalar modules; a module that
+    // involves a v128 needs the wide one, and is refused before anything of its instance is allocated. No
+    // v128 compiles before the SIMD tasks, so the wide module is a scalar one's code marked wide: the
+    // executor reads only the mark.
+    if (!hostRunsCompiledCode())
+        SKIP("the compiled engine runs no code on this host");
+    using isoline::compiler::machine::WideValues;
+    auto const narrow = isoline::execution::requiredNativeStack(hostRule(), HarnessLimits, WideValues::No);
+    auto const wide = isoline::execution::requiredNativeStack(hostRule(), HarnessLimits, WideValues::Yes);
+    REQUIRE(narrow < wide);
+    constexpr auto Source =
+        std::string_view { R"((module (memory 1) (table 1 funcref) (global (mut i32) (i32.const 1))
+  (func (export "f") (result i32) (i32.const 7)))
+)" };
+    for (auto const mode: { Deterministic, Production })
+    {
+        INFO((mode == Deterministic ? "Deterministic" : "Production"));
+        auto instance = compiled(Source, InstanceOptions { .nativeStackBytes = narrow }, mode);
+        auto& store = instance->store();
+        auto const validated = moduleOf(Source);
+        auto scalar = isoline::execution::testing::compileModule(*validated, hostConfig(mode, {}));
+        REQUIRE(scalar.has_value());
+        REQUIRE((*scalar)->compiled().wideValues == WideValues::No);
+        auto marked = std::make_shared<isoline::compiler::CompiledCode>((*scalar)->compiled());
+        marked->wideValues = WideValues::Yes;
+        auto const wideCode = isoline::execution::CompiledModuleCode::create(
+            std::move(marked), isoline::execution::testing::systemCodeMemory(), nullptr, {});
+        REQUIRE(wideCode.has_value());
+        auto const instances = store.moduleInstanceCount();
+        auto const memories = store.memoryCount();
+        auto const tables = store.tableCount();
+        auto const viaScalar =
+            isoline::runtime::instantiate(store, instance->executor(), validated, *scalar, {});
+        CHECK(viaScalar.has_value());
+        auto const viaWide =
+            isoline::runtime::instantiate(store, instance->executor(), validated, *wideCode, {});
+        if (mode == Production)
+        {
+            // Production promises no order between the native limit and the static ones.
+            CHECK(viaWide.has_value());
+            continue;
+        }
+        REQUIRE_FALSE(viaWide.has_value());
+        auto const* const refusal = std::get_if<isoline::runtime::NativeGrantBelowRequired>(&viaWide.error());
+        REQUIRE(refusal != nullptr);
+        CHECK(*refusal == isoline::runtime::NativeGrantBelowRequired { .required = wide, .granted = narrow });
+        // Nothing of the refused instance is in the store: only the scalar one was added.
+        CHECK(store.moduleInstanceCount() == instances + 1);
+        CHECK(store.memoryCount() == memories + 1);
+        CHECK(store.tableCount() == tables + 1);
+        // The wide grant runs it.
+        auto roomy = compiled(Source, InstanceOptions { .nativeStackBytes = wide }, mode);
+        CHECK(isoline::runtime::instantiate(roomy->store(), roomy->executor(), validated, *wideCode, {})
+                  .has_value());
+    }
+}
+
 TEST_CASE("Contract.deterministicRefusesAThreadWithoutTheGrant")
 {
     // An outermost Deterministic invocation on a thread with less than its grant left is refused before any
     // poll: otherwise the native limit could fire before a static one.
     if (!hostRunsCompiledCode())
         SKIP("the compiled engine runs no code on this host");
-    auto const grant = isoline::execution::requiredNativeStack(hostRule(), HarnessLimits);
+    auto const grant = isoline::execution::requiredNativeStack(
+        hostRule(), HarnessLimits, isoline::compiler::machine::WideValues::No);
     auto const tooLittle = BoundsBelowHere { grant / 2 };
     auto polls = PollCounter {};
     auto instance = compiled("(module (func))", InstanceOptions { .observer = &polls, .bounds = &tooLittle });

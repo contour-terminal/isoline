@@ -18,6 +18,8 @@
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
+#include <isoline/compiler/machine/FrameRule.hpp>
+#include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 #include <isoline/validate/Validator.hpp>
 
@@ -42,6 +44,7 @@ using isoline::compiler::CompileError;
 using isoline::compiler::CompileErrorCode;
 using isoline::compiler::CompilerFeatureTable;
 using isoline::compiler::CompilerSupport;
+using isoline::compiler::moduleFeatures;
 using isoline::validate::ValidatedModule;
 
 namespace
@@ -51,13 +54,18 @@ namespace
 constexpr auto P21bFeatures = FeatureSet::none().with(Feature::Threads);
 
 /// The features the compiler defers: P5's to P5b, as the plan's Decisions list them.
-constexpr auto DeferredFeatures = FeatureSet::none()
-                                      .with(Feature::Simd)
-                                      .with(Feature::RelaxedSimd)
-                                      .with(Feature::TailCall)
-                                      .with(Feature::TypedFunctionReferences)
-                                      .with(Feature::ExceptionHandling)
-                                      .with(Feature::WideArithmetic);
+constexpr auto DeferredFeatures =
+    FeatureSet::none().with(Feature::Simd).with(Feature::RelaxedSimd).with(Feature::ExceptionHandling);
+
+/// The features P5b translates but no target lowers yet (Task 5's ruling, CompilerSupport::Intermediate):
+/// tail calls, until P5b Tasks 6 and 7 lower them (the row then Staged) and the gate task, Task 9, flips it.
+constexpr auto IntermediateFeatures = FeatureSet::none().with(Feature::TailCall);
+
+/// The features P5b compiles on both targets but does not yet offer (Decision D2): typed function references
+/// and wide arithmetic, whose rows flip with TailCall's in the gate task (return_call_ref needs both of the
+/// first, and each flip carries its gate).
+constexpr auto StagedFeatures =
+    FeatureSet::none().with(Feature::TypedFunctionReferences).with(Feature::WideArithmetic);
 
 /// (ref null 0): a nullable reference to the module's first type.
 constexpr auto RefNullType0 = concreteRef(0, Nullable::Yes);
@@ -109,24 +117,44 @@ TEST_CASE("FeatureSupport.tableIsComplete")
 {
     REQUIRE(CompilerFeatureTable.size() == FeatureCount);
     auto deferred = FeatureSet::none();
+    auto intermediate = FeatureSet::none();
+    auto staged = FeatureSet::none();
     auto compiled = FeatureSet::none();
     for (auto const index: std::views::iota(std::size_t { 0 }, FeatureCount))
     {
         auto const& row = CompilerFeatureTable[index];
         INFO("row " << index << ": " << isoline::featureRow(row.feature).name);
         CHECK(static_cast<std::size_t>(row.feature) == index);
-        if (row.support == CompilerSupport::Deferred)
+        switch (row.support)
         {
-            deferred = deferred.with(row.feature);
-            CHECK(row.plan == "P5b");
-        }
-        else
-        {
-            compiled = compiled.with(row.feature);
-            CHECK(row.plan == (P21bFeatures.has(row.feature) ? "P21b" : "P5"));
+            case CompilerSupport::Deferred:
+                deferred = deferred.with(row.feature);
+                CHECK(row.plan == "P5b");
+                break;
+            case CompilerSupport::Intermediate:
+                intermediate = intermediate.with(row.feature);
+                CHECK(row.plan == "P5b");
+                break;
+            case CompilerSupport::Staged:
+                staged = staged.with(row.feature);
+                CHECK(row.plan == "P5b");
+                break;
+            case CompilerSupport::Compiled:
+                compiled = compiled.with(row.feature);
+                CHECK(row.plan == (P21bFeatures.has(row.feature) ? "P21b" : "P5"));
+                break;
         }
     }
     CHECK(deferred == DeferredFeatures);
+    CHECK(intermediate == IntermediateFeatures);
+    CHECK(staged == StagedFeatures);
+    // checkModule() refuses what no target lowers yet, Intermediate as Deferred.
+    for (auto const& row: CompilerFeatureTable)
+        CHECK(isoline::compiler::refusesModules(row.feature)
+              == (deferred.has(row.feature) || intermediate.has(row.feature)));
+    // Every plan's feature, and the ones another plan already compiles (P21b's threads): every Feature today.
+    CHECK(isoline::compiler::plannedFeatures() == FeatureSet::all());
+    CHECK(moduleFeatures() == compiled.with(Feature::TypedFunctionReferences).with(Feature::WideArithmetic));
     CHECK(compiledFeatures() == compiled);
     static_assert(!compiledFeatures().has(Feature::Simd) && compiledFeatures().has(Feature::Memory64));
 }
@@ -140,18 +168,17 @@ TEST_CASE("FeatureSupport.refusesByUseNotBySet")
     CHECK(refused.error().feature == Feature::Simd);
     CHECK(refused.error().function == 3);
 
-    // return_call_ref needs tail calls and typed function references: the first deferred, in Feature order.
-    auto const tailCallRef = checkOpcode(Opcode::ReturnCallRef, 1);
-    REQUIRE_FALSE(tailCallRef.has_value());
-    CHECK(tailCallRef.error() == unsupported(Feature::TailCall, 1));
+    // return_call_ref needs tail calls and typed function references, both of which translation admits (tail
+    // calls are Intermediate: translated, refused by checkModule()).
+    CHECK(checkOpcode(Opcode::ReturnCallRef, 1).has_value());
 
     // Every MVP and compiled-proposal instruction is accepted, and every instruction of a deferred one
-    // refused with a feature it needs.
+    // refused with a feature it needs; an intermediate one's is translated.
     for (auto const& info: isoline::binary::OpcodeTable)
     {
         INFO(info.text);
         auto const checked = checkOpcode(info.opcode, 0);
-        CHECK(checked.has_value() == compiledFeatures().includes(info.required));
+        CHECK(checked.has_value() == moduleFeatures().with(Feature::TailCall).includes(info.required));
         if (!checked)
         {
             REQUIRE(checked.error().feature.has_value());
@@ -184,15 +211,16 @@ TEST_CASE("FeatureSupport.refusesByUseNotBySet")
     CHECK(checkModule(*validated(builder)).has_value());
 }
 
-TEST_CASE("FeatureSupport.refusesAConcreteHeapInAnImportedGlobal")
+TEST_CASE("FeatureSupport.refusesAnExceptionHeapInAnImportedGlobal")
 {
-    // (import "m" "g" (global (ref null 0))): no body refers to it, yet a Ref carries no type index.
+    // (import "m" "g" (global exnref)): no body refers to it, yet the compiler defers exception handling.
     auto builder = ModuleBuilder {};
     builder.type(FuncType {})
-        .importGlobal("m", "g", GlobalType { .type = RefNullType0, .mutability = Mutability::Const });
+        .importGlobal(
+            "m", "g", GlobalType { .type = isoline::binary::ExnRef, .mutability = Mutability::Const });
     auto const checked = checkModule(*validated(builder));
     REQUIRE_FALSE(checked.has_value());
-    CHECK(checked.error() == unsupported(Feature::TypedFunctionReferences, std::nullopt));
+    CHECK(checked.error() == unsupported(Feature::ExceptionHandling, std::nullopt));
 }
 
 TEST_CASE("FeatureSupport.checksEveryTypePosition")
@@ -222,59 +250,38 @@ TEST_CASE("FeatureSupport.checksEveryTypePosition")
         { .position = "an imported table's element",
           .build =
               [](ModuleBuilder& builder) {
-                  builder.importTable("m", "t", TableType { .element = RefNullType0, .limits = atLeast(1) });
+                  builder.importTable(
+                      "m", "t", TableType { .element = isoline::binary::ExnRef, .limits = atLeast(1) });
               },
-          .expected = unsupported(Feature::TypedFunctionReferences, std::nullopt) },
+          .expected = unsupported(Feature::ExceptionHandling, std::nullopt) },
         { .position = "an imported tag",
           .build = [](ModuleBuilder& builder) { builder.importTag("m", "e", 0); },
           .expected = unsupported(Feature::ExceptionHandling, std::nullopt) },
         { .position = "a table's element",
           .build =
               [](ModuleBuilder& builder) {
-                  builder.table(TableType { .element = RefNullType0, .limits = atLeast(1) });
+                  builder.table(TableType { .element = isoline::binary::ExnRef, .limits = atLeast(1) });
               },
-          .expected = unsupported(Feature::TypedFunctionReferences, std::nullopt) },
-        { .position = "a table's initializer",
-          .build =
-              [](ModuleBuilder& builder) {
-                  // (table 1 funcref (ref.null 0)): (ref null 0) is a subtype of funcref.
-                  builder.table(TableType { .element = isoline::binary::FuncRef, .limits = atLeast(1) },
-                                { 0xD0, 0x00 });
-              },
-          .expected = unsupported(Feature::TypedFunctionReferences, std::nullopt) },
+          .expected = unsupported(Feature::ExceptionHandling, std::nullopt) },
         { .position = "a tag",
           .build = [](ModuleBuilder& builder) { builder.tag(0); },
           .expected = unsupported(Feature::ExceptionHandling, std::nullopt) },
         { .position = "a global's type",
           .build =
               [](ModuleBuilder& builder) {
-                  builder.global(GlobalType { .type = RefNullType0, .mutability = Mutability::Const },
-                                 { 0xD0, 0x00 });
-              },
-          .expected = unsupported(Feature::TypedFunctionReferences, std::nullopt) },
-        { .position = "a global's initializer",
-          .build =
-              [](ModuleBuilder& builder) {
                   builder.global(
-                      GlobalType { .type = isoline::binary::FuncRef, .mutability = Mutability::Const },
-                      { 0xD0, 0x00 });
+                      GlobalType { .type = isoline::binary::ExnRef, .mutability = Mutability::Const },
+                      { 0xD0, 0x69 });
               },
-          .expected = unsupported(Feature::TypedFunctionReferences, std::nullopt) },
+          .expected = unsupported(Feature::ExceptionHandling, std::nullopt) },
         { .position = "an element segment's type",
           .build =
               [](ModuleBuilder& builder) {
-                  // A passive segment of (ref null 0) with no items.
-                  builder.element(concat(concat({ 0x05 }, encodeValueType(RefNullType0)), { 0x00 }));
+                  // A passive segment of exnref with no items.
+                  builder.element(
+                      concat(concat({ 0x05 }, encodeValueType(isoline::binary::ExnRef)), { 0x00 }));
               },
-          .expected = unsupported(Feature::TypedFunctionReferences, std::nullopt) },
-        { .position = "an element segment's item",
-          .build =
-              [](ModuleBuilder& builder) {
-                  // A passive funcref segment of one item, (ref.null 0).
-                  builder.element(concat(concat({ 0x05 }, encodeValueType(isoline::binary::FuncRef)),
-                                         { 0x01, 0xD0, 0x00, 0x0B }));
-              },
-          .expected = unsupported(Feature::TypedFunctionReferences, std::nullopt) },
+          .expected = unsupported(Feature::ExceptionHandling, std::nullopt) },
         { .position = "a local",
           .build = [](ModuleBuilder& builder) { builder.function(0, { isoline::binary::V128 }, {}); },
           .expected = unsupported(Feature::Simd, 0) },
@@ -299,13 +306,6 @@ TEST_CASE("FeatureSupport.checksEveryTypePosition")
                   builder.function(0, {}, { 0x12, 0x00 });
               },
           .expected = unsupported(Feature::TailCall, 0) },
-        { .position = "ref.null's heap, in the second body",
-          .build =
-              [](ModuleBuilder& builder) {
-                  // ref.null 0; drop
-                  builder.function(0, {}, {}).function(0, {}, { 0xD0, 0x00, 0x1A });
-              },
-          .expected = unsupported(Feature::TypedFunctionReferences, 1) },
     };
     for (auto const& row: rows)
     {
@@ -319,6 +319,94 @@ TEST_CASE("FeatureSupport.checksEveryTypePosition")
     }
 }
 
+TEST_CASE("FeatureSupport.typedReferencesSkipsOnlyTailCalls")
+{
+    // Typed function references are staged (P5b Decision D2): every opcode and type position of theirs
+    // compiles, and only return_call_ref, which tail calls need too, is still refused, by checkModule(). The
+    // engine does not offer the feature until both rows flip together.
+    static_assert(!compiledFeatures().has(Feature::TypedFunctionReferences));
+    static_assert(moduleFeatures().has(Feature::TypedFunctionReferences));
+    for (auto const opcode: { Opcode::CallRef, Opcode::RefAsNonNull, Opcode::BrOnNull, Opcode::BrOnNonNull })
+    {
+        INFO(isoline::binary::opcodeInfo(opcode).text);
+        CHECK(checkOpcode(opcode, 0).has_value());
+    }
+    // Translation admits it (tail calls are Intermediate); checkModule() refuses its module, naming tail
+    // calls.
+    CHECK(checkOpcode(Opcode::ReturnCallRef, 4).has_value());
+    auto tailCallRef = ModuleBuilder {};
+    tailCallRef.type(FuncType {})
+        .type(FuncType { .params = { RefNullType0 }, .results = {} })
+        .function(1, {}, { 0x20, 0x00, 0x15, 0x00 }); // local.get 0; return_call_ref 0
+    auto const refused = checkModule(*validated(tailCallRef));
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error() == unsupported(Feature::TailCall, 0));
+    // The positions only a typed reference reached: initializers and ref.null's heap, and a concrete type in
+    // an imported global, a table and a segment.
+    struct Row
+    {
+        std::string_view position;                 ///< Where the typed reference is.
+        std::function<void(ModuleBuilder&)> build; ///< Adds it to a module with type 0 = [] -> [].
+    };
+    auto const rows = std::vector<Row> {
+        { .position = "an imported global's type",
+          .build =
+              [](ModuleBuilder& builder) {
+                  builder.importGlobal(
+                      "m", "g", GlobalType { .type = RefNullType0, .mutability = Mutability::Const });
+              } },
+        { .position = "a table's element and initializer",
+          .build =
+              [](ModuleBuilder& builder) {
+                  builder.table(TableType { .element = RefNullType0, .limits = atLeast(1) }, { 0xD0, 0x00 });
+              } },
+        { .position = "a global's initializer",
+          .build =
+              [](ModuleBuilder& builder) {
+                  builder.global(
+                      GlobalType { .type = isoline::binary::FuncRef, .mutability = Mutability::Const },
+                      { 0xD0, 0x00 });
+              } },
+        { .position = "an element segment's type and item",
+          .build =
+              [](ModuleBuilder& builder) {
+                  builder.element(
+                      concat(concat({ 0x05 }, encodeValueType(RefNullType0)), { 0x01, 0xD0, 0x00, 0x0B }));
+              } },
+        { .position = "ref.null's heap, in a body",
+          .build = [](ModuleBuilder& builder) { builder.function(0, {}, { 0xD0, 0x00, 0x1A }); } },
+    };
+    for (auto const& row: rows)
+    {
+        INFO(row.position);
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType {});
+        row.build(builder);
+        CHECK(checkModule(*validated(builder)).has_value());
+    }
+}
+
+TEST_CASE("FeatureSupport.wideArithmeticStaged")
+{
+    // Wide arithmetic compiles on both targets (P5b Decision D9), but its row stays Staged until the gate
+    // task flips it with tail calls' and typed references' (D2): every instruction of it, and a module of
+    // them, compiles, while the engine does not offer it.
+    static_assert(!compiledFeatures().has(Feature::WideArithmetic));
+    static_assert(moduleFeatures().has(Feature::WideArithmetic));
+    for (auto const opcode:
+         { Opcode::I64Add128, Opcode::I64Sub128, Opcode::I64MulWideS, Opcode::I64MulWideU })
+    {
+        INFO(isoline::binary::opcodeInfo(opcode).text);
+        CHECK(checkOpcode(opcode, 0).has_value());
+    }
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = { isoline::binary::I64, isoline::binary::I64 },
+                            .results = { isoline::binary::I64, isoline::binary::I64 } });
+    // local.get 0; local.get 1; local.get 0; local.get 1; i64.add128; i64.mul_wide_u
+    builder.function(0, {}, { 0x20, 0x00, 0x20, 0x01, 0x20, 0x00, 0x20, 0x01, 0xFC, 0x13, 0xFC, 0x16 });
+    CHECK(checkModule(*validated(builder)).has_value());
+}
+
 TEST_CASE("FeatureSupport.checkValueType")
 {
     CHECK(checkValueType(isoline::binary::I64, std::nullopt).has_value());
@@ -326,8 +414,7 @@ TEST_CASE("FeatureSupport.checkValueType")
     CHECK(checkValueType(isoline::binary::ExternRef, 2).has_value());
     CHECK(checkValueType(isoline::binary::NonNullFuncRef, std::nullopt).has_value());
     CHECK(checkValueType(isoline::binary::V128, 2) == std::unexpected { unsupported(Feature::Simd, 2) });
-    CHECK(checkValueType(concreteRef(5, Nullable::No), std::nullopt)
-          == std::unexpected { unsupported(Feature::TypedFunctionReferences, std::nullopt) });
+    CHECK(checkValueType(concreteRef(5, Nullable::No), std::nullopt).has_value());
     CHECK(checkValueType(isoline::binary::ExnRef, std::nullopt)
           == std::unexpected { unsupported(Feature::ExceptionHandling, std::nullopt) });
     CHECK(checkValueType(isoline::binary::NullExnRef, 0)
@@ -377,4 +464,116 @@ TEST_CASE("FeatureSupport.checkOpcodeWithin")
     CHECK(isoline::compiler::checkOpcodeWithin(Opcode::I32Add, 0, FeatureSet::none()).has_value());
     CHECK(isoline::compiler::checkOpcodeWithin(Opcode::ReturnCall, 0, FeatureSet::none())
           == std::unexpected { unsupported(Feature::TailCall, 0) });
+}
+
+TEST_CASE("FrameRule.wideRateCoversWideValues")
+{
+    using isoline::compiler::wideValuesOf;
+    using isoline::compiler::machine::maximumFrameBytes;
+    using isoline::compiler::machine::WideValues;
+    // Every place a v128 enters a frame makes the module wide; scalars and references alone keep it narrow.
+    struct Row
+    {
+        std::string_view what;
+        std::function<void(ModuleBuilder&)> build;
+        WideValues expected;
+    };
+    auto const rows = std::vector<Row> {
+        { .what = "a scalar function",
+          .build = [](ModuleBuilder& builder) { builder.function(0, { isoline::binary::I64 }, {}); },
+          .expected = WideValues::No },
+        { .what = "a reference-only function",
+          .build =
+              [](ModuleBuilder& builder) {
+                  builder.function(0, { isoline::binary::FuncRef, isoline::binary::ExternRef }, {});
+              },
+          .expected = WideValues::No },
+        { .what = "one v128 local",
+          .build = [](ModuleBuilder& builder) { builder.function(0, { isoline::binary::V128 }, {}); },
+          .expected = WideValues::Yes },
+        { .what = "a v128 parameter of a type no function has",
+          .build =
+              [](ModuleBuilder& builder) {
+                  builder.type(FuncType { .params = { isoline::binary::V128 }, .results = {} })
+                      .function(0, {}, {});
+              },
+          .expected = WideValues::Yes },
+        { .what = "a v128 result of a type no function has",
+          .build =
+              [](ModuleBuilder& builder) {
+                  builder.type(FuncType { .params = {}, .results = { isoline::binary::V128 } })
+                      .function(0, {}, {});
+              },
+          .expected = WideValues::Yes },
+        { .what = "an imported v128 global",
+          .build =
+              [](ModuleBuilder& builder) {
+                  builder.importGlobal(
+                      "env",
+                      "g",
+                      GlobalType { .type = isoline::binary::V128, .mutability = Mutability::Const });
+              },
+          .expected = WideValues::Yes },
+        { .what = "a v128 global",
+          .build =
+              [](ModuleBuilder& builder) {
+                  // v128.const 0 (16 zero bytes)
+                  auto init = std::vector<uint8_t> { 0xFD, 0x0C };
+                  init.resize(init.size() + 16, 0);
+                  builder.global(
+                      GlobalType { .type = isoline::binary::V128, .mutability = Mutability::Const }, init);
+              },
+          .expected = WideValues::Yes },
+        { .what = "a block type",
+          .build =
+              [](ModuleBuilder& builder) {
+                  // block (result v128) unreachable end; drop
+                  builder.function(0, {}, { 0x02, 0x7B, 0x00, 0x0B, 0x1A });
+              },
+          .expected = WideValues::Yes },
+        { .what = "a typed select, in dead code",
+          .build =
+              [](ModuleBuilder& builder) {
+                  // unreachable; select (result v128); drop
+                  builder.function(0, {}, { 0x00, 0x1C, 0x01, 0x7B, 0x1A });
+              },
+          .expected = WideValues::Yes },
+        { .what = "a try_table type",
+          .build =
+              [](ModuleBuilder& builder) {
+                  // try_table (result v128) (no catches) unreachable end; drop
+                  builder.function(0, {}, { 0x1F, 0x7B, 0x00, 0x00, 0x0B, 0x1A });
+              },
+          .expected = WideValues::Yes },
+        { .what = "a relaxed SIMD instruction, in dead code",
+          .build =
+              [](ModuleBuilder& builder) {
+                  // unreachable; i8x16.relaxed_swizzle; drop
+                  builder.function(0, {}, { 0x00, 0xFD, 0x80, 0x02, 0x1A });
+              },
+          .expected = WideValues::Yes },
+        { .what = "a SIMD instruction",
+          .build =
+              [](ModuleBuilder& builder) {
+                  // i32.const 0; i8x16.splat; drop
+                  builder.function(0, {}, { 0x41, 0x00, 0xFD, 0x0F, 0x1A });
+              },
+          .expected = WideValues::Yes },
+    };
+    constexpr auto Cost = uint64_t { 1'000 };
+    for (auto const& row: rows)
+    {
+        INFO(row.what);
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType {});
+        row.build(builder);
+        auto const values = wideValuesOf(*validated(builder));
+        CHECK(values == row.expected);
+        // Every target's rule, {32, 64, 256}: the wide rate for the whole frame cost of a wide function.
+        for (auto const& target: isoline::compiler::machine::targetRows())
+        {
+            auto const perValue = uint64_t { row.expected == WideValues::Yes ? 64U : 32U };
+            CHECK(maximumFrameBytes(target.frameRule, Cost, values) == (perValue * Cost) + 256);
+        }
+    }
 }

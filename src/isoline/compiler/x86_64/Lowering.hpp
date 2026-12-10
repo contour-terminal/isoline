@@ -701,6 +701,38 @@ enum class DivisionResult : uint8_t
                                                       machine::VirtualRegister a,
                                                       machine::VirtualRegister b);
 
+/// A 128-bit value in two General registers: its low half and its high half.
+struct RegisterPair
+{
+    machine::VirtualRegister low {};  ///< The low 64 bits.
+    machine::VirtualRegister high {}; ///< The high 64 bits.
+};
+
+/// i64.add128 or i64.sub128 (P5b Decision D9): one flags chain. Both of @p lhs's halves are copied first,
+/// then @p low (add, sub) of the low halves sets the carry and @p high (adc, sbb) of the high halves reads
+/// it, the two adjacent: nothing between them writes the flags, and the register allocator places only
+/// moves there (spills, reloads and copies, none of which writes them).
+/// @param writer Where the instructions go.
+/// @param low The low halves' form: Add64RR or Sub64RR.
+/// @param high The high halves' form: Adc64RR or Sbb64RR.
+/// @param lhs The left value, the halves the chain writes into copies of.
+/// @param rhs The right value, read.
+/// @return The result's halves.
+[[nodiscard]] RegisterPair carryChain(
+    Writer const& writer, Mnemonic low, Mnemonic high, RegisterPair const& lhs, RegisterPair const& rhs);
+
+/// i64.mul_wide_s or i64.mul_wide_u (D9): @p a copied into rax, then the one-operand @p form (imul, mul) of
+/// @p b, which leaves the full product's low half in rax and its high half in rdx.
+/// @param writer Where the instructions go.
+/// @param form Imul64R or Mul64R.
+/// @param a The multiplicand, copied into rax.
+/// @param b The multiplier, the form's operand.
+/// @return The product's halves.
+[[nodiscard]] RegisterPair wideProduct(Writer const& writer,
+                                       Mnemonic form,
+                                       machine::VirtualRegister a,
+                                       machine::VirtualRegister b);
+
 /// div_u or rem_u of a 32-bit @p a by a constant, as @p plan computes it (machine/ConstantDivision.hpp): in
 /// 64-bit registers from a's zero-extension (a itself when the block last wrote it with a 32-bit form,
 /// Writer::highHalfOf()), with no divide, no fixed register and no trap (the divisor is
@@ -840,6 +872,22 @@ struct DispatchCheck
 /// the chunk is loaded, and the row's address replaced by 0 where it traps.
 [[nodiscard]] machine::VirtualRegister checkDispatch(Writer const& writer, DispatchCheck const& check);
 
+/// One checkFunctionReference's operands.
+struct FunctionReferenceCheck
+{
+    machine::VirtualRegister reference {};                   ///< The Ref's word, null or not.
+    machine::VirtualRegister view {};                        ///< The store's DispatchView.
+    runtime::TrapCode code = runtime::TrapCode::Unreachable; ///< The trap of a null reference.
+    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the address and the pointer are clamped.
+};
+
+/// checkFunctionReference: a null reference's kind byte traps (`test; je trap`), then its row's address
+/// through its chunk. The address is never compared to trap, as the store issued it (P5b Decision D8); under
+/// SpectreGuard::Enabled checkDispatch's selects clamp it all the same: where it is not below the view's
+/// rows, the chunk is loaded for address 0, and the row's address is 0.
+[[nodiscard]] machine::VirtualRegister checkFunctionReference(Writer const& writer,
+                                                              FunctionReferenceCheck const& check);
+
 /// The dispatch row of function address @p address (a valid one) in @p view: its chunk, then the row in it.
 [[nodiscard]] machine::VirtualRegister dispatchRowOf(Writer const& writer,
                                                      machine::VirtualRegister view,
@@ -943,7 +991,8 @@ std::pmr::vector<machine::VirtualRegister> callDirect(Writer const& writer,
                                                       std::span<CallValue const> arguments,
                                                       std::span<intermediate::Type const> results);
 
-/// callIndirect: a call through the dispatch row @p row (checkDispatch's), of function address
+/// callIndirect: a call through the dispatch row @p row (checkDispatch's or checkFunctionReference's), of
+/// function address
 /// @p reference >> 32; then r14 restored.
 std::pmr::vector<machine::VirtualRegister> callIndirect(Writer const& writer,
                                                         CallConventions const& conventions,

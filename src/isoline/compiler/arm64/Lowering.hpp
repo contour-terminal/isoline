@@ -1031,6 +1031,22 @@ struct DispatchCheck
 /// clamped to 0 (csel, csdb) before its chunk is loaded, and the row's address to 0 where it traps.
 [[nodiscard]] machine::VirtualRegister checkDispatch(Writer const& writer, DispatchCheck const& check);
 
+/// One checkFunctionReference's operands.
+struct FunctionReferenceCheck
+{
+    machine::VirtualRegister reference {};                   ///< The Ref's word, null or not.
+    machine::VirtualRegister view {};                        ///< The store's DispatchView.
+    runtime::TrapCode code = runtime::TrapCode::Unreachable; ///< The trap of a null reference.
+    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the address and the pointer are clamped.
+};
+
+/// checkFunctionReference: a null reference's kind byte traps (`tst …, #0xff; b.eq trap`), then its row's
+/// address through its chunk. The address is never compared to trap, as the store issued it (P5b Decision
+/// D8); under SpectreGuard::Enabled checkDispatch's selects clamp it all the same: where it is not below the
+/// view's rows, the chunk is loaded for address 0, and the row's address is 0.
+[[nodiscard]] machine::VirtualRegister checkFunctionReference(Writer const& writer,
+                                                              FunctionReferenceCheck const& check);
+
 /// The function address call_indirect passes beside @p row, checkDispatch's row of @p reference: the
 /// reference's address (word >> 32). Under SpectreGuard::Enabled it is clamped to 0 where the row is (cmp,
 /// csel, csdb): misspeculated past checkDispatch's trap, the row was clamped to 0, so the address is too.
