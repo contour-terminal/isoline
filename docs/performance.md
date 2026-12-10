@@ -266,8 +266,58 @@ since are master's, all landed with PR #32 before P7 began (each commit counted,
 the invocation scope across calls), +30 at `02d2f1603` (dispatch rows, moving views and the lendable budget, whose
 `callFunction` and `returnFrom` also take 8 more each on every guest call: about 2 % on micro-call, ackermann and
 fib2), less 4 before them. Under MSVC the same range adds 199 to 2'265, and PR #43 10 more. Master after PR #32
-adds none, P7 none (its harness's per-call outcome test, 3, is gone). Tracked in issue #44. WAMR's fast interpreter under MSVC falls back to a switch, which the
-MSVC row's small ratios show; its keccak cell, the one MSVC cell near the others, is 0.730.
+adds none, P7 none (its harness's per-call outcome test, 3, is gone). Tracked in issue #44, by whose fix the round
+trip is 1'530 (0.780) since 2026-12-10 (the call path, below). WAMR's
+fast interpreter under MSVC falls back to a switch, which the MSVC row's small ratios show; its keccak cell, the one
+MSVC cell near the others, is 0.730.
+
+### The host→guest call path (issue #44, 2026-12-10)
+
+Master had added 76 instructions to the round trip since Task 19b's 1'491 (1'567 at P21b's head, `3974001c5`; the
+attribution is issue #44's), and 8 to every guest→guest call. The fix took back what costs no check: 37 per round
+trip on every Clang dispatch, 48 on every GCC 16 one, 24 in the compiled engine, and 4 per guest→guest call under
+Clang (7 under GCC 16). Counted as `benchmark.py instructions` counts (callgrind, the flag table's trees, the round
+trip 1'001 calls less one, a kernel run(1) less run(0)), Clang 22, tail-call dispatch, each step on top of the one
+before, on master `36917730f` (P21b and merge train A; the interpreters' round trip is still P21b's 1'567). Steps 2
+to 4 leave the guest-call kernels where step 1 put them, within 6 instructions, which is callgrind's spread here (two
+counts of one binary differed by as much); those cells read =:
+
+| step | host→guest call | micro-call | ackermann | fib2 |
+|---|---:|---:|---:|---:|
+| master `36917730f` | 1'567 | 39'900'371 | 129'694'138 | 50'131'753 |
+| the frame's two checks in one compare | 1'556 (−11) | 39'500'374 (−399'997) | 128'308'222 (−1'385'916) | 49'646'180 (−485'573) |
+| `PollGate` reads the stack limit where it lends | 1'554 (−2) | = | = | = |
+| nulls normalized only for a reference parameter | 1'543 (−11) | = | = | = |
+| `GrowthRecord` one word, `growthRecord()` inline | 1'530 (−13) | = | = | = |
+| total | **−37 (−2.4 %)** | **−1.0 %** | **−1.1 %** | **−1.0 %** |
+
+The round trip's rows of `benchmarks/baseline-instructions.json` were recounted with it, against the same count of
+master `36917730f`: −37 on each Clang dispatch (switch 1'663 → 1'626, threaded 1'601 → 1'564), −48 on each GCC 16
+one (switch 1'639 → 1'591, tail calls 1'600 → 1'552, threaded 1'586 → 1'538; GCC 16's micro-call −700'004,
+ackermann −1.9 %, fib2 −2.0 %), −24 on the compiled engine and both guard-page layouts (1'118 → 1'094, 1'119 →
+1'095 guard-capped, 1'110 → 1'086 guard-parity, on top of PR #115's entry check, which had taken 1'138 to 1'118), −36
+on the reference interpreter (8'545 → 8'509: its 6'981 had grown before P21b's head, as had its micro-loop kernel,
+not here). GCC 14's and MSVC's rows are recounted on CI.
+Rebased onto master `d748ade07` (2026-12-11), the compiled rows were recounted there: 1'183 → 1'159, 1'184 →
+1'160 guard-capped, 1'175 → 1'151 guard-parity, the same −24; master's compiled call row had grown by 53 since the
+baseline's recount of 2026-12-03, and its reference rows by about 30 %, neither this change's (issue #237).
+
+What stays, and why (the owner's ruling on issue #44: correctness first):
+
+- **Both frame checks, on every frame.** `Store::chargeFrame()` and `releaseFrame()` Require that no poll observer
+  runs and that the budget is Settled: a lent budget that reaches an interpreter's frame must end the process at
+  the frame, not rest on an argument that none can. The two states are one 16-bit word now (`FrameAdmission`),
+  zero when a frame is legal, tested by one compare (2 instructions a check, not 4); a word that is not zero goes out
+  of line to Require each state, so the process ends on the same text as before. That function is `[[noreturn]]`:
+  a returning call there kept the frame's registers in memory across it and cost 21 more per round trip than the
+  two checks it replaced. `Contract.Interpreter.lentBudgetEndsAt*` and `Contract.Observer.*FrameWithTheBudgetLent`
+  pin it. Taking the checks off the interpreters' frames instead would have saved about 11 more per round trip.
+- **`InvocationScope`'s checks**: no observer at entry, the budget Settled at the end (2 each per round trip).
+- **The null normalization**, at `invokeChecked()`, the one checked entry for every engine: a function with a
+  reference parameter has its arguments scanned and, for a null not yet in its stored form, copied. A function of
+  numbers alone, which `checkCall()` recognizes on its fast path, skips both.
+- **The growth record's three copies per call** (saved and cleared, restored, reported): each is one 32-bit load
+  and store now.
 
 ### Guard pages (2026-12-02, counts 2026-12-03): both blocking bars met by instructions; no timed verdict yet
 
@@ -378,8 +428,8 @@ geomean bar (0.7933) is the one the owner's ruling replaced.
   not price; micro-call_indirect takes 2.7× at 1.57× its instructions, so it also does more work. The
   host→guest round trip was then 3.1× WAMR's (214 ns against 68 ns) at 2.1× its instructions (4'216 against
   1'962, the `host-to-guest-call` row, which `instructions --compare` holds to 1 %); the call-path work of
-  Task 19b took it to 0.897 of WAMR's time at 0.760 of its instructions (1'491); master's PR #32 has since
-  added 68 (issue #44), 0.795 (1'559) now, the bar above.
+  Task 19b took it to 0.897 of WAMR's time at 0.760 of its instructions (1'491); master's PR #32 then
+  added 68, 76 by P21b's head (issue #44), of which the fix took 37 back: 0.780 (1'530) now, the call path above.
 - **IPC.** micro-loop's tail-call dispatch runs at 6.4 instructions per cycle (user-space
   `perf_event_open`, 2'000 iterations less 0, core 2, AMD Ryzen 9 9950X3D): 8.40 M instructions and
   1.31 M cycles per iteration, 3 branch misses; WAMR's fast interpreter runs 11.5 M instructions at 4.3.
@@ -484,7 +534,7 @@ callgrind's (cachegrind for the javascript guests) instruction count of one run(
 
 | guest | isoline-compiled | isoline-compiled-guard-capped | isoline-compiled-guard-parity | isoline-interpreter-switch | isoline-interpreter-switch-gcc | isoline-interpreter-switch-msvc | isoline-interpreter-tailcall | isoline-interpreter-tailcall-gcc | isoline-interpreter-threaded | isoline-interpreter-threaded-gcc | isoline-interpreter-threaded-gcc14 | isoline-reference | wamr-classic | wamr-contour | wamr-contour-msvc | wasmtime | wasmtime-guard-capped | wasmtime-guard-parity |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| host-to-guest-call | 1'130 (0.58×) | 1'131 (0.58×) | 1'122 (0.57×) | 1'664 (0.85×) | 1'638 (0.83×) | 2'479 (1.26×) | 1'559 (0.79×) | 1'597 (0.81×) | 1'604 (0.82×) | 1'582 (0.81×) | 1'606 (0.82×) | 6'981 (3.56×) | 2'830 (1.44×) | 1'962 | 8'755 (4.46×) | – | – | – |
+| host-to-guest-call | 1'094 (0.56×) | 1'095 (0.56×) | 1'086 (0.55×) | 1'626 (0.83×) | 1'591 (0.81×) | 2'479 (1.26×) | 1'530 (0.78×) | 1'552 (0.79×) | 1'564 (0.80×) | 1'538 (0.78×) | 1'606 (0.82×) | 8'509 (4.34×) | 2'830 (1.44×) | 1'962 | 8'755 (4.46×) | – | – | – |
 | js-json | – | – | – | 408'454'740 (0.59×) | – | – | 336'752'349 (0.49×) | – | 358'915'158 (0.52×) | – | – | – | 4'946'815'847 (7.16×) | 690'986'673 | – | – | – | – |
 | js-richards | – | – | – | 759'019'953 (0.58×) | – | – | 596'436'625 (0.46×) | – | 640'167'533 (0.49×) | – | – | – | 225'884'108'477 (172.41×) | 1'310'170'439 | – | – | – | – |
 | js-splay | – | – | – | 355'620'882 (0.62×) | – | – | 286'613'966 (0.50×) | – | 307'212'499 (0.53×) | – | – | – | 41'870'069'608 (72.90×) | 574'370'438 | – | – | – | – |
