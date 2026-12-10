@@ -432,10 +432,19 @@ The runner, `actions/runner` 2.339.0, is pinned in the image. When GitHub's mini
 first updates the runner, or is no longer assigned. So bump `RUNNER_VERSION` and its SHA-256 with each runner
 release, then rerun `install.sh`.
 
-Each machine's `isoline-runner.slice` bounds all of its slots together. Its row in `install.sh` holds the CPUs (the
-desktop's leave threads 6 and 22 free, on every run of the script, not only when an argument says so), `CPUWeight=20`
-and `IOWeight=20` below the owner's work, and each slot's memory, with no swap: 14 GB on either machine. The slice's
-cap is the slots' sum, so no slot takes another's memory. The CI cache has a slice of its own, `isoline-cache.slice`.
+Each machine's `isoline-runner.slice` bounds all of its slots together. Its row in `install.sh` holds the CPUs and
+each slot's memory, with no swap. The desktop leaves threads 6 and 22 free, on every run of the script, not only when an
+argument says so. Each slot gets 14 GB on either machine, and the slice's cap is the slots' sum, so no slot takes
+another's memory.
+
+**CPU and I/O: CI and local work share equally.** Weights only compare sibling cgroups, so the split is set at the top:
+`isoline.slice`, the parent of the runners' and the CI cache's slices, has `CPUWeight=100` and `IOWeight=100`, the same
+as `user.slice`, where local development lives. Under contention each gets about half of the machine, and either takes
+all of it when the other is idle. A nice value only orders processes within a cgroup, so the runners carry none.
+`pace.slice`, the fleet node that compiles the developers' dispatched work, is a third top-level slice at 100. The
+laptop's fleet node stays at weight 20, on the terms agreed with the session working there. The CI cache has a slice
+of its own, `isoline-cache.slice`.
+
 `CMAKE_BUILD_PARALLEL_LEVEL` is 6. A GCC debug build ends linking its test executables, a GNU `ld` of 1 to 2 GB each.
 Ten at a time in 12 GB held a slot at its cap for 40 minutes. There is no `MemoryHigh`, so a job that outgrows its
 slot is killed at once rather than throttled. The image builds on the slice's CPUs too.

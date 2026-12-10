@@ -101,12 +101,22 @@ install -d -m 0755 /etc/systemd/system/isoline-runner@.service.d
   echo "# Every Isoline runner of this machine together (written by install.sh): below the owner's work."
   echo "[Slice]"
   [ -z "$ALLOWED_CPUS" ] || echo "AllowedCPUs=$ALLOWED_CPUS"
-  echo "CPUWeight=20"
-  echo "IOWeight=20"
+  echo "CPUWeight=100"
+  echo "IOWeight=100"
   echo "MemoryMax=$((RUNNERS * SLOT_MEMORY))G"
   echo "MemorySwapMax=0"
 } > /etc/systemd/system/isoline-runner.slice
-chmod 0644 /etc/systemd/system/isoline-runner.slice /etc/systemd/system/isoline-runner@.service \
+# The CI's top-level slice, isoline.slice (the runners' and the CI cache's parent), weighs what user.slice weighs,
+# where local development lives: under contention each gets about half of the machine, and either all of it when the
+# other is idle. Weights only compare siblings, so it is this slice's that splits CI from local work; and a nice value
+# only orders within a cgroup, so the runners run at no nice of their own against it.
+{
+  echo "# The CI's share of this machine (written by install.sh): the same as user.slice's."
+  echo "[Slice]"
+  echo "CPUWeight=${CI_WEIGHT:-100}"
+  echo "IOWeight=${CI_WEIGHT:-100}"
+} > /etc/systemd/system/isoline.slice
+chmod 0644 /etc/systemd/system/isoline.slice /etc/systemd/system/isoline-runner.slice /etc/systemd/system/isoline-runner@.service \
   /etc/systemd/system/isoline-runner@.service.d/50-memory.conf
 systemctl daemon-reload
 # A running slot is left running: a restart would kill the job it may be running. Its supervisor reads the config and
