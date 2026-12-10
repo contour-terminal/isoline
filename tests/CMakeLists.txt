@@ -1312,7 +1312,7 @@ set(isolineContractRows
     "Contract.PollGate.lendOnlyWhenSettled|_store->_frameAdmission\\.budget == BudgetState::Settled"
     "Contract.PollGate.settleOnlyALease|_store->_frameAdmission\\.budget == BudgetState::Lent"
     "Contract.PollGate.settleNoMoreStepsThanLent|left\\.steps <= lent\\.steps"
-    "Contract.PollGate.settleWithinTheStackBudget|left\\.stackValues <= _maxStackValues"
+    "Contract.PollGate.settleWithinTheStackBudget|left\\.stackValues <= maxStackValues"
     "Contract.SlotCodec.storeIntoItsWidth|slots\\.size\\(\\) == width"
     "Contract.SlotCodec.loadFromItsWidth|slots\\.size\\(\\) == width"
     "Contract.ValueWords.decodeRefusesATypedNull|isStoredForm\\(reference\\)"
