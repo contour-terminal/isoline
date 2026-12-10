@@ -79,8 +79,11 @@ isoline_apply_target_policy(isoline)
 # more than the tool looking no symbol up in itself (no dlsym). A replaced global operator new or delete, or a
 # sanitizer hook such as __asan_default_options, is such a definition; hidden, the other images keep binding to
 # the default, silently. Defining one here means adding it to exported-symbols.txt and to this option.
+# __mh_execute_header, the linker-defined Mach-O header symbol, is exported by name too: ld64 (Xcode 16) keeps it
+# exported under an export list, ld-prime (Xcode 26) honours the list strictly and drops it, so naming it makes both
+# produce the same export set, the one exported-symbols.txt holds. It binds nothing weak, so it costs no launch time.
 if(ISOLINE_C_OBJECT_FORMAT STREQUAL "macho")
-    isoline_apply_build_options(isoline LINK "-Wl,-exported_symbol,_main")
+    isoline_apply_build_options(isoline LINK "-Wl,-exported_symbol,_main" "-Wl,-exported_symbol,__mh_execute_header")
 endif()
 # The tool's own tests run it as a process, so its main() and entry points are reached through it alone.
 isoline_coverage_binary(isoline)
