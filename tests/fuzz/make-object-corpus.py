@@ -23,19 +23,20 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 # The spec files whose objects seed the corpus (`<path under tests/spec/wasm3/core>`): between them the
 # compiler's every operation family, calls, tables, memories. The runner is told how many commands each one
-# skips under the compiled engine, which tests/spec/compiled-skips.txt pins (none where it has no row).
+# skips under the compiled engine, which tests/spec/compiled-skips.txt pins, and how many of its modules stay
+# outside the object route, which tests/spec/object-outside.txt pins (none where a file has no row).
 SPEC_FILES = ["address", "block", "br_table", "call", "call_indirect", "conversions", "f64", "func", "i64",
               "loop", "memory", "memory_grow", "select"]
 
 
-def compiled_skips() -> dict[str, int]:
-    """The skip counts of tests/spec/compiled-skips.txt's wasm3 core rows, by file path."""
-    skips = {}
-    for line in (ROOT / "tests" / "spec" / "compiled-skips.txt").read_text().splitlines():
+def pinned_counts(pins: str) -> dict[str, int]:
+    """The counts of the wasm3 core rows of the pin file tests/spec/<pins> (`<source> <path> <count>`), by file path."""
+    counts = {}
+    for line in (ROOT / "tests" / "spec" / pins).read_text().splitlines():
         fields = line.split()
         if len(fields) == 3 and fields[0] == "wasm3" and fields[1].startswith("core/"):
-            skips[fields[1].removeprefix("core/")] = int(fields[2])
-    return skips
+            counts[fields[1].removeprefix("core/")] = int(fields[2])
+    return counts
 
 # The first byte of an input names its mode (ObjectMode in ObjectFuzzTargets.hpp).
 VERIFY_OBJECT = b"\x00"
@@ -51,13 +52,14 @@ def write_spec_seeds(build: pathlib.Path, corpus: pathlib.Path) -> tuple[int, in
     written = 0
     failed = 0
     with tempfile.TemporaryDirectory(prefix="isoline-spec-objects-") as scratch:
-        skips_of = compiled_skips()
+        skips_of = pinned_counts("compiled-skips.txt")
+        outside_of = pinned_counts("object-outside.txt")
         for name in SPEC_FILES:
             directory = pathlib.Path(scratch) / name
             result = subprocess.run(
                 [str(runner), str(ROOT / "tests" / "spec" / "wasm3" / "core" / name), str(skips_of.get(name, 0)),
                  "--features", "wasm3", "--engine", "compiled", "--via-object", "alternate",
-                 "--write-objects", str(directory)],
+                 "--expect-outside", str(outside_of.get(name, 0)), "--write-objects", str(directory)],
                 check=False, capture_output=True, text=True)
             if result.returncode != 0:
                 print(f"make-object-corpus.py: spec file {name} wrote no objects (status {result.returncode}): "
